@@ -53,6 +53,8 @@ const SuccessorNotLaterCode = internal.SuccessorNotLaterCode
 const (
 	BrokerURLVar                  = internal.BrokerURLVar
 	IdentityVar                   = internal.IdentityVar
+	TokenFileVar                  = internal.TokenFileVar
+	IdentityTokenFile             = internal.IdentityTokenFile
 	MachineTokenFileVar           = internal.MachineTokenFileVar
 	MachineAudienceVar            = internal.MachineAudienceVar
 	PoolAudienceVar               = internal.PoolAudienceVar
@@ -80,15 +82,19 @@ const (
 // New forwards to internal/cipherclient.New.
 func New(cfg Config) (*Client, error) { return internal.New(cfg) }
 
+// NewTokenFileClient presents the session runtime's token for the selected kind without trading.
+func NewTokenFileClient(getenv func(string) string, read bool, asOf string) (*Client, error) {
+	return internal.NewTokenFileClient(getenv, read, asOf)
+}
+
 // MachineIdentity forwards to internal/cipherclient.MachineIdentity: the identity IdentityVar
 // names, or nil where this machine proves none.
 func MachineIdentity(getenv func(string) string) (Source, error) {
 	return internal.MachineIdentity(getenv)
 }
 
-// MachineKey forwards to internal/cipherclient.MachineKey: the key a machine trade proves, which
-// is a pod role's own agent-secrets key where IdentityVar is kubernetes and AGENT_SECRETS_KEY_DIR
-// names that role's directory, and a fresh key of this process's own everywhere else.
+// MachineKey forwards to internal/cipherclient.MachineKey: the bound key for a token-file
+// session or registered pod role, otherwise a fresh process key.
 func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
 	return internal.MachineKey(getenv)
 }

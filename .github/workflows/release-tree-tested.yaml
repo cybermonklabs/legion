@@ -1,52 +1,140 @@
 name: Release tree check
-# A reusable workflow that decides whether the commit's tree was tested by a passing CI run.
-# Called by release.yaml, release-envoy-listener.yaml and release-envoy-infra.yaml.
-# why: .github/scripts/release-tree-check.sh
 
 on:
   workflow_call:
+    inputs:
+      relevant:
+        type: boolean
+        required: true
+      ci_run_id:
+        type: string
+        required: false
     outputs:
-      tested:
-        description: "'true' when tested, empty off main or when the check step fails, and 'false' on main when untested"
-        value: ${{ jobs.check.outputs.tested }}
+      release_sha:
+        description: The tested main commit that matches this run's source claims and still needs a release
+        value: ${{ jobs.check.outputs.release_sha }}
 
 permissions: {}
 
 jobs:
   check:
+    if: inputs.relevant
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     permissions:
       actions: read
       checks: read
+      contents: read
+    cache-mode: none
     env:
-      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
+      JOB_TIMEOUT_MINUTES: 5
     outputs:
-      tested: ${{ steps.check.outputs.tested }}
+      release_sha: ${{ steps.coverage.outputs.release_sha }}
     steps:
-      # Case-sensitive ref check: github.ref == 'refs/heads/main' in an expression ignores case.
-      # Off main the remaining steps skip and the output is empty; production jobs that read
-      # tested == 'true' then skip, and off-main candidate builds proceed.
-      # why: .github/scripts/release-tree-check.sh
-      - id: ref
+      - name: Require the exact main ref
+        run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      - name: Wait for the bypass CI run to finish
+        id: relay
+        if: inputs.ci_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN_ID: ${{ inputs.ci_run_id }}
         run: |
-          if [ "$GITHUB_REF" = refs/heads/main ]; then echo "main=true"; else echo "main=false"; fi >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_ACTOR" != 'github-actions[bot]' ||
+              ! "$CI_RUN_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo '::error::The CI relay must be a GitHub Actions dispatch with a numeric CI run id.'
+            exit 1
+          fi
+          for attempt in {1..8}; do
+            run=$(timeout 5s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID")
+            row=$(jq -er --arg repo "$GITHUB_REPOSITORY" '
+              select(.repository.full_name == $repo and .head_repository.full_name == $repo and
+                .path == ".github/workflows/ci.yaml" and .event == "workflow_dispatch" and
+                .head_branch == "main" and .actor.login == "github-actions[bot]" and
+                (.head_sha | test("^[0-9a-f]{40}$")) and (.check_suite_id | type == "number")) |
+              [.head_sha, .check_suite_id,
+                (if .status == "completed" then .conclusion
+                 elif .status == "in_progress" then "in_progress"
+                 else "not completed (\(.status))" end)] | @tsv
+            ' <<< "$run") || { echo '::error::The CI relay is not a main CI run from this repository.'; exit 1; }
+            IFS=$'\t' read -r source suite verdict <<< "$row"
+            if [[ ! "$suite" =~ ^[1-9][0-9]*$ ]]; then
+              echo '::error::The CI relay has no valid check suite id.'
+              exit 1
+            fi
+            case "$verdict" in
+              success)
+                passed=$(timeout 5s gh api --paginate \
+                  "repos/$GITHUB_REPOSITORY/commits/$source/check-runs?check_name=ci-ok&filter=all&per_page=100" \
+                  --jq ".check_runs[] | select(.check_suite.id == $suite and .name == \"ci-ok\" and .conclusion == \"success\") | true")
+                if [[ -z "$passed" ]]; then
+                  echo "::error::CI run $CI_RUN_ID has no passing ci-ok in its own check suite."
+                  exit 1
+                fi
+                if [[ "$source" != "$GITHUB_SHA" ]]; then
+                  echo '::notice::Main moved after the bypass CI run. Checking the receiving source independently.'
+                fi
+                echo 'match=true' >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+              in_progress) [[ $attempt = 8 ]] || sleep 2 ;;
+              *) echo "::error::CI run $CI_RUN_ID cannot release ($verdict)."; exit 1 ;;
+            esac
+          done
+          echo "::error::CI run $CI_RUN_ID did not finish before the relay wait ended."
+          exit 1
+      # The CI completion is a cue, not a source of code or artifacts.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.ref.outputs.main == 'true'
+        if: inputs.ci_run_id == '' || steps.relay.outputs.match == 'true'
         with:
+          ref: ${{ github.sha }}
           sparse-checkout: .github
           persist-credentials: false
-      - name: Check whether this commit's tree was tested by a passing CI run
+      - name: Check main history and its passing CI
         id: check
-        if: steps.ref.outputs.main == 'true'
+        if: inputs.ci_run_id == '' || steps.relay.outputs.match == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/release-tree-check.sh >> "$GITHUB_OUTPUT"
-      - name: A dispatch on an untested tree must fail
-        if: >-
-          steps.ref.outputs.main == 'true' && github.event_name == 'workflow_dispatch' &&
-          steps.check.outputs.tested != 'true' &&
-          (github.event.inputs.lost_races == '' || github.event.inputs.lost_races == '0')
+      - name: Require the tested commit to match the attestation source
+        id: pin
+        if: inputs.ci_run_id == '' || steps.relay.outputs.match == 'true'
+        env:
+          RELEASE_SHA: ${{ steps.check.outputs.release_sha }}
+          CI_RUN_ID: ${{ inputs.ci_run_id }}
         run: |
-          echo "::error::this commit's tree was not tested by any passing CI run; a release cannot be cut from it"
-          exit 1
+          if [[ "$RELEASE_SHA" == "$GITHUB_SHA" ]]; then
+            printf 'release_sha=%s\n' "$RELEASE_SHA" >> "$GITHUB_OUTPUT"
+          elif [[ -n "$RELEASE_SHA" || ( "$GITHUB_EVENT_NAME" == workflow_dispatch && -z "$CI_RUN_ID" ) ]]; then
+            echo '::error::The run source is not a verified release commit on main.'
+            exit 1
+          fi
+      - name: Skip a commit all publishers already finished
+        id: coverage
+        if: steps.pin.outputs.release_sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ steps.pin.outputs.release_sha }}
+        run: |
+          # A successful no-op or a pre-cutover run is not a completion receipt.
+          if ! runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/release.yaml/runs" \
+            -f branch=main -f status=success -f head_sha="$RELEASE_SHA" -F per_page=100 \
+            --jq '.workflow_runs[] | select(.head_branch == "main" and .conclusion == "success") |
+              [.id, .run_attempt, .head_sha] | @tsv'); then
+            echo '::warning::Cannot read prior release runs. Will build the tested source.'
+            runs=''
+          fi
+          while IFS=$'\t' read -r id attempt sha; do
+            [[ "$id" =~ ^[0-9]+$ && "$attempt" =~ ^[0-9]+$ && "$sha" == "$RELEASE_SHA" &&
+              "$id" != "$GITHUB_RUN_ID" ]] || continue
+            if ! receipt=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/$attempt/jobs?per_page=100" \
+              --jq '.jobs[] | select(.name == "Release graph finished" and .conclusion == "success") | .id'); then
+              echo "::warning::Cannot read release attempt $id/$attempt. Will not use it to skip work."
+              continue
+            fi
+            if [[ -n "$receipt" ]]; then
+              echo "::notice::Release $id/$attempt completed all publishers at $RELEASE_SHA; no builds needed."
+              exit 0
+            fi
+          done <<< "$runs"
+          printf 'release_sha=%s\n' "$RELEASE_SHA" >> "$GITHUB_OUTPUT"

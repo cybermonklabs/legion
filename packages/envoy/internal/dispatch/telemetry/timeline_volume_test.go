@@ -65,6 +65,30 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 		merges := count(t, store, "SELECT count() FROM system.merges")
 		return merges, merges == 0
 	})
+	t.Run("IssueRoots", func(t *testing.T) {
+		const at = "2026-12-19 09:00:00"
+		const issues = "P1-%"
+		if err := admin.Exec(t.Context(), `INSERT INTO events.issue_facts (event_id, type, project, issue_key, issued_at, payload)
+SELECT 9900000 + number, 'issue.created', if(number = 0, 'P1', 'CH') AS p,
+    concat(p, '-', toString(9900 + number)), toDateTime64('2026-12-15 09:00:00', 3, 'UTC'),
+    concat('{"labels":[],"parent":"', if(number = 32, '', concat('CH-', toString(9901 + number))), '"}')
+FROM numbers(33)`); err != nil {
+			t.Fatal(err)
+		}
+		if got := timelineRows(t, store, rootsQuery("issue_roots", "P1-9900", at)); got != "P1\tP1-9900\tCH-9901\tCH-9932\t32" {
+			t.Errorf("the 32-link tree on the volume store: got %q", got)
+		}
+		query := rootsQuery("issue_roots", issues, at)
+		rows := timelineRows(t, store, "SELECT count() FROM ("+query+")")
+		// Only the even-numbered issues of P1 get whole events in timelineVolume.
+		if rows != "1251" {
+			t.Fatalf("issue_roots(%s) returned %s rows, want 1251", issues, rows)
+		}
+		for _, pattern := range []string{"TL-1", issues} {
+			read := timedRead(t, store, telemetrytest.DispatchReader, rootsQuery("issue_roots", pattern, at))
+			t.Logf("events.issue_roots(%s): median %d ms, %d rows and %d bytes read", pattern, read.median, read.rows, read.bytes)
+		}
+	})
 	t.Logf("the server's memory before the fill's refreshes: %s", storeMemory(t, store))
 	t.Cleanup(func() {
 		if t.Failed() {

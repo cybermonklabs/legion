@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -48,6 +50,11 @@ func init() {
 	os.Exit(0)
 }
 
+// ompProofSpan bounds the whole re-entered proof, not one wait of it: a proof runs its steps
+// once, or twice for an OLD row (late-completion.sh), and one run has taken up to about 275 s.
+// It is the -test.timeout live-daemon-proof.sh gives the proof itself.
+const ompProofSpan = 20 * time.Minute
+
 // Run the proof in a process group of its own, with a supervisor that adopts
 // detached browsers even after their parent exits.
 func runOwnedOmpProof(t *testing.T, proof func(string)) {
@@ -61,13 +68,18 @@ func runOwnedOmpProof(t *testing.T, proof func(string)) {
 		t.Fatal(err)
 	}
 	args := []string{"-test.run=^" + regexp.QuoteMeta(t.Name()) + "$", "-test.v"}
-	if deadline, ok := t.Deadline(); ok {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			t.Fatal("the proof deadline expired before the supervisor started")
-		}
-		args = append(args, "-test.timeout="+remaining.String())
+	// The re-entered proof ends by its own -test.timeout, which the supervisor hands its worker:
+	// ompProofSpan from now, or testwait.Margin before this binary's deadline where that is
+	// sooner, which leaves the supervisor's 10 s drain inside it. Each wait of the proof gives up
+	// within its own span first, so its message and the alarm's goroutine dump still reach the
+	// output. That end bounds the wait for the supervisor below, as the launcher's re-entered
+	// children are bounded (launcher's reentry): a bound of this test's own would kill the proof
+	// before its report.
+	remaining := testwait.Bounded(t, ompProofSpan, testwait.Margin)
+	if remaining <= 0 {
+		t.Fatal("the proof deadline expired before the supervisor started")
 	}
+	args = append(args, "-test.timeout="+remaining.String())
 	cmd := exec.Command(self, args...)
 	// The parent already entered the runfiles package directory. Only the
 	// outer test binary runs the whole chain and checks its final receipt.
@@ -189,8 +201,13 @@ func TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome(t *testing.T) {
 		defer ready.Close()
 		// The broker starts a new session and exits while its writer runs.
 		// The writer is already an orphan and cannot be found through it.
-		broker := exec.Command("sh", "-c", `env -u HOME sh -c 'set -e; : >"$1/Preferences"; exec 9>"$2"; flock -x 9; echo ready; exec sleep 3600' writer "$1" "$2" &`, "broker", root, lock)
+		// The broker's run ends within testwait's span: at its end the broker's session group is
+		// killed, as fixturegit's runner kills a command's group. fixturegit.Runner.Try does not
+		// fit it: the broker needs a session of its own, and its writer writes ready down the pipe
+		// this proof reads, where Try takes the output itself.
+		broker := exec.CommandContext(testwait.Context(t), "sh", "-c", `env -u HOME sh -c 'set -e; : >"$1/Preferences"; exec 9>"$2"; flock -x 9; echo ready; exec sleep 3600' writer "$1" "$2" &`, "broker", root, lock)
 		broker.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		broker.Cancel = func() error { return syscall.Kill(-broker.Process.Pid, syscall.SIGKILL) }
 		broker.Stdout, broker.Stderr = childOut, os.Stderr
 		err = broker.Run()
 		_ = childOut.Close()

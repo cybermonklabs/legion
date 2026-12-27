@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // lookFence is a test stub for Deps.LookHolds: it holds a single open look and id while the issue
@@ -40,7 +42,7 @@ func (f *lookFence) enterWorkflow() {
 	f.inWorkflow = true
 }
 
-func (f *lookFence) holds(_ context.Context, _ string, look CheckLook, lookID string) (bool, error) {
+func (f *lookFence) holds(_ context.Context, _ string, _ claim.Role, look CheckLook, lookID string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.inWorkflow || f.openID == "" || lookID == "" {
@@ -161,7 +163,7 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				}
 
 				gated.release <- struct{}{}
-				h.m.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 				// Second half: once L1's send is answered, L2's retry replaces L1 as row 3.
 				h.conns.Register(testToken, h.conn)
@@ -200,7 +202,7 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 					t.Fatal("TimerTurn is still armed after L1 retirement")
 				}
 				gated.release <- struct{}{}
-				h.m.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			},
 		},
 		{
@@ -254,7 +256,7 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 
 				// The busy answer takes L2's confirmation back.
 				gated.release <- struct{}{}
-				h.m.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 				if p := h.pending(); p.ID != reqL2.ID || !p.ConfirmedAt.IsZero() {
 					t.Fatalf("pending after busy answer = %+v, want L2 confirmation taken back", p)
 				}
@@ -660,7 +662,7 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				}
 
 				gated.release <- struct{}{}
-				h.m.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 				retired, err := h.m.RetireLookTask(h.ctx, look1, false)
 				if err != nil || !retired {
@@ -898,7 +900,7 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 		h.t.Helper()
 		var mu sync.Mutex
 		count, failing := 0, error(nil)
-		holds := func(ctx context.Context, issue string, look CheckLook, lookID string) (bool, error) {
+		holds := func(ctx context.Context, issue string, role claim.Role, look CheckLook, lookID string) (bool, error) {
 			mu.Lock()
 			count++
 			err := failing
@@ -906,7 +908,7 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 			if err != nil {
 				return false, err
 			}
-			return fence.holds(ctx, issue, look, lookID)
+			return fence.holds(ctx, issue, role, look, lookID)
 		}
 		h.deps.LookHolds = holds
 		h.m.mu.Lock()

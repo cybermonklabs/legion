@@ -697,7 +697,7 @@ func TestARunningChildsNextChangeSurvivesTodoAndBootBeforeWithdrawal(t *testing.
 // whichever of the reassertion's echo and such a document lands first.
 func (r *ownerStepsRig) newestIssueEventSeq(key string) int64 {
 	r.t.Helper()
-	client := dispatch.New(r.dispatch.base, dispatch.BearerTransport(r.dispatch.token, nil))
+	client := dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.dispatch.token, nil))
 	var newest int64
 	for _, event := range issueFactsOf(loggedEventsAfter(r.t, client, key, 0)) {
 		newest = max(newest, event.Seq)
@@ -1035,7 +1035,7 @@ func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int6
 	}
 	// The event log supplies the actual daemon actor, session and sequence.
 	// No status work for the child could run before this post-gate baseline.
-	client := dispatch.New(r.dispatch.base, dispatch.BearerTransport(r.dispatch.token, nil))
+	client := dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.dispatch.token, nil))
 	r.heldOutbox.releaseKind(child, record.OutboxKindDispatchStatus)
 	var echo intake.DispatchIssue
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the creation's real delayed todo echo to be consumed after gate opening", func() bool {

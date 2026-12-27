@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "jobstart",
@@ -6,4 +6,11 @@ go_library(
     importpath = "github.com/sjawhar/legion/tools/quality/internal/jobstart",
     visibility = ["//tools/quality:__subpackages__"],
     deps = ["//tools/quality/internal/process"],
+)
+
+go_test(
+    name = "jobstart_test",
+    srcs = ["jobstart_test.go"],
+    deadline = 900,  # keep
+    embed = [":jobstart"],
 )

@@ -92,10 +92,19 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	}
 	widened := false
 	for _, migration := range all {
+<<<<<<< HEAD
 		// Seeding uses the current issue writer, including the close-wait and next-change columns.
 		if migration.Version >= legacyWaitConversionStamp &&
 			migration.Version != migrations.ObservedCloseWaits && migration.Version != migrations.NextChangeRequest {
 			continue
+||||||| merged common ancestors
+		if migration.Version >= legacyWaitConversionStamp {
+			break
+=======
+		// The current record writer needs start_fresh to seed the pre-conversion rows.
+		if migration.Version >= legacyWaitConversionStamp && !strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
+			continue
+>>>>>>> refs/ft/11862-parent-sg6
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, migration.SQL); err != nil {

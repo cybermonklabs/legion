@@ -38,9 +38,9 @@ var _ = declareSettingGroup(settingGroup{
 				" At startup, Dispatch rejects a malformed proxy address or an address that contains an nkey seed. " +
 				"The error gives the setting name, not its value."},
 		{Name: "ENVOY_NATS_REPLICAS", Default: "`1`", Required: "no",
-			Description: "The webhook redelivery bucket's replica count, a whole number from 1 to 5. A sweep creates the bucket at this count or raises one it finds with fewer copies when it opens the bucket. More than 1 needs a clustered NATS. `redeliver-webhooks` reads it too. Any other value refuses startup."},
+			Description: "The replica count of the webhook redelivery bucket and of the private-projects bucket, a whole number from 1 to 5. A redelivery sweep, and the writer of the private-projects bucket, creates its bucket at this count or raises one it finds with fewer copies when it opens the bucket. More than 1 needs a clustered NATS. `redeliver-webhooks` reads it too. Any other value refuses startup."},
 		{Name: "DISPATCH_NATS_DISABLED", Required: "no",
-			Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay and webhook redelivery are off." +
+			Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay, webhook redelivery and the writer of the private-projects bucket are off." +
 				" The database and live-socket paths still serve without a NATS connection."},
 	},
 })

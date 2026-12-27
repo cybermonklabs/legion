@@ -30,10 +30,10 @@ def view (u : Task) : String × List String × List LineStep × String × String
 
 /-! ## A task whose attestation is complete -/
 
-/-- doc.go lines 565-569: a task's attestation is complete where its needs are done, its join is current, every
-attester of it and of each input they co-read covered its inputs, its join holds the head at which each input was
-attested by an attester that does not read it, and its own head is current: a read of it stands for the inputs it needs
-now (`readStands`, main's `ReadStands` at cybermonklabs/legion#9982's 22fa0ba1). -/
+/-- A task's attestation is complete when its needs are done, its join is current, and its
+attesters and each attester of the inputs they co-read covered their inputs. If the task
+implements or merges, its join also holds every required head from a step of the current plan
+whose task does not read it. The read of its own head must stand for the inputs it needs now. -/
 def AttestationComplete (s : State) (t : Task) : Prop :=
   inputsDone s.tasks t = true ∧ joinedCurrent s.tasks t = true ∧ taskAttested s t.id = true ∧
     attesterCovered s t = true ∧ containsAttestationHeads s t = true ∧ passedHeadCurrent s t = true
@@ -77,8 +77,8 @@ instance (t : Task) : Decidable (GateRead t) := by unfold GateRead; infer_instan
 (`inputDone`: its own pull request merged, LEGION's decision of 2026-12-16 22:42Z), and `t`'s own pull request merged to
 main (`onMain`: `t` stands as merged at its gate, LEGION's decision of 2026-12-17 04:13Z, the spec's R7
 and R24 at v104 and v105) or `t`'s attestation is complete: its own head is current, its needs are done, its join is
-current, every attester of `t` and of each input they co-read covered its inputs, and its join holds the head at which
-each input was attested by an attester that does not read `t` (`AttestationComplete`). -/
+current, every attester of `t` and of each input they co-read covered its inputs, and its join holds the heads
+required by the current plan's attesters that do not read `t` (`AttestationComplete`). -/
 def GateOpen (s : State) (t : Task) : Prop :=
   (∀ u ∈ s.tasks, u.id ≠ t.id → inputDone u = true) ∧ (onMain t = true ∨ AttestationComplete s t)
 
@@ -123,14 +123,14 @@ def RoundsFrame (X Y : Stepping) : Prop :=
 /-! ## What the rounds write -/
 
 /-- doc.go:300-303 and 360-361, the tells of one round from `X`: for each task of `X` that implements and whose steps
-passed, in task order, and each attestation of `X` that passed at that task's passed head, in Evidence's order, the
-head at which the input passed its attestation, told to the worker of each task whose work waits on it, once
-(`tellInputHead`, which marks it in Told, as doc.go:593-595 marks a failed head). -/
+passed, in task order, and each attestation named by the plan that passed at that task's passed head, in evidence
+order, tell the head it read to the worker of each task whose work waits on it, once (`tellInputHead`). -/
 def roundTells (X : Stepping) : Stepping :=
   X.s.tasks.foldl (fun st t =>
     if (!implements t || !stepsPassed t) = true then st
     else X.s.evidence.foldl (fun st a =>
-      if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass) = true then
+      if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass &&
+          attestationNamed X.s.tasks a) = true then
         tellInputHead st t.id t.passedHead "passed" a.readHead
       else st) st) X
 

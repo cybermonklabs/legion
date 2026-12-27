@@ -55,9 +55,11 @@ type markedNotice struct {
 
 // errNoticeWaits is a notice held for its architect: the architect holds no role while its claim
 // can hold it again, or an earlier notice held for the same architect has not gone yet, and a later
-// one must not overtake it. The row is tried again on the outbox's backoff, logged once, or,
-// while the wake pacing holds its architect's launch, at that launch's turn or parkedWakeBound
-// on, whichever comes first (wakeForDelivery's turn, parkedWait).
+// one must not overtake it. The row is tried again on the outbox's backoff, or, while the wake
+// pacing holds its architect's launch, at that launch's turn or parkedWakeBound on, whichever
+// comes first (wakeForDelivery's parkedWait). Each attempt is logged as the row's wait
+// (outbox.settle): at Info on the first, at Debug after it, and at Warn from waitWarnAttempts on
+// unless its wait is routine (wait.OnlyRoutine), as the wait for a parked launch is.
 var errNoticeWaits = wait.New("the notice waits for its architect")
 
 // errNoticeUnroutable is a notice whose architect cannot be resolved from the record: its issue is
@@ -143,23 +145,11 @@ type treeSnapshot struct {
 
 // closeWaitHolds is whether a notice of kind is still true of issue (holds), and whether the
 // delivery judges a notice of kind on its issue at all (judged, readNoticeTree); where a judged
-// notice does not hold, the delivery finishes the row with nothing published (deliverNotice). Only
-// the two close-wait notices are judged, each queued on the issue it is about to tell the owning
-// architect of a wait in that issue's close (workflow's close_wait.go). close-wait-standing, which
-// the workflow queues from tellEachStanding, tells what the issue still waits for in verifying, so
-// it holds only while the issue is in verifying. close-wait-no-result tells that checks of the
-// issue have no result, which holds while the issue is in the workflow (record.InWorkflow), an
-// open next change included: the workflow queues it in verifying (closeNoResultAtRead,
-// tellAtOnce) and, where no role runs the checks after the merge, on an open next change too
-// (tellAtOnce, through judgeOpenChange). The delivery cannot tell those forms apart: not by the
-// project's production check setting, since a check opened under a role keeps that role after the
-// setting goes off, and not by record.OnNextChange, which stays true after a person parks the
-// issue during a next change (workflow's endTaskWithLeave writes phase done and keeps the change).
-// So that kind is judged by record.InWorkflow alone, and its verifying form is still published on
-// an open next change. close-waits is not judged: its set-back form is queued on the issue of the
-// architect whose status was set back (workflow's setBackAndJudge), so its row's issue says
-// nothing of whether it still holds. For a notice that is not judged, holds is false and nothing
-// reads it.
+// notice does not hold, the delivery finishes the row with nothing published (deliverNotice).
+// The daily close notice is only true in verifying. A missing-results notice holds while the
+// issue is in the workflow, including on a next change after production checking is turned off.
+// setBackAndJudge can queue a close-waits notice on the architect's own issue, not the issue whose
+// status was set back. The delivery does not judge that notice by the issue it was queued on.
 func closeWaitHolds(kind record.NoticeKind, issue record.Issue) (holds, judged bool) {
 	switch kind {
 	case record.CloseWaitStandingNotice:
@@ -387,12 +377,17 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 
 // holdsRole is whether held's claim keeps its role through the decision in flight: the record's
 // rule holds (supervise.HoldsRole: it has not ended, and it is not suspended unless the idle
-// release suspended it), and that decision is not stopping its process for good
-// (supervise.ClaimView's Stopping) — a suspension, a failure, a release. The owner walk reads it,
-// so no notice but a catch-up is routed to a sub-architect whose session is being stopped: such a
-// notice goes on up the tree while the stop runs. It goes on up after the stop too, unless the
-// stop is the idle release's, whose released claim holds its role again (supervise.HoldsRole). A
-// catch-up waits for the architect of its own issue (noticeArchitect).
+// release or the project release suspended it), and that decision is not stopping its process for
+// good (supervise.ClaimView's Stopping) — a suspension, a failure, a release. The owner walk reads
+// it, so no notice but a catch-up is routed to a sub-architect whose session is being stopped:
+// such a notice goes on up the tree while the stop runs. It goes on up after the stop too, unless
+// the stop is the idle release's or the project release's, whose claim holds its role again
+// (supervise.HoldsRole). A catch-up waits for the architect of its own issue (noticeArchitect).
+//
+// A notice for a claim the project release stopped waits in the database while the release holds
+// every delivery. After the daemon's next boot it is routed to that owner as to a released one,
+// and it waits for the start the boot queued rather than for a wake, which nothing makes for it
+// (wakeForDelivery's claimWake.bootStart).
 func holdsRole(held supervise.ClaimView) bool {
 	return supervise.HoldsRole(held.State, held.SuspendedBy) && !held.Stopping
 }

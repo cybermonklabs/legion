@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/dispatchbody"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -66,25 +65,6 @@ func backwardMoveReason(from, to phase.Phase, by claim.Role, reason string) stri
 		return asked + ": " + reason
 	}
 	return asked + ": " + reason + "."
-}
-
-// backwardReasonRefusal is the refusal code and message for a backward move whose post Dispatch
-// would refuse, and two empty strings for one it takes. The move posts its reason on the issue
-// (moveReason), and Dispatch refuses a body past the bounds it publishes, or one that holds an
-// ask block, on every attempt: refused at the post, the reason would reach no issue and the
-// worker would never learn why. So backward refuses it before anything moves, as closeRoot does a
-// close's reason (api's closeRoot). The text measured is the post the outbox makes, this move's
-// sentence under its marker (record.LongestPost), read by the server's own reader
-// (dispatchbody.Check), so the daemon refuses exactly what Dispatch refuses.
-func backwardReasonRefusal(from, to phase.Phase, by claim.Role, reason string) (string, string) {
-	over := dispatchbody.Check(record.LongestPost(backwardMoveReason(from, to, by, reason)))
-	if over == nil {
-		return "", ""
-	}
-	if dispatchbody.IsDecisionBlock(over) {
-		return "BACKWARD_REASON_DECISION_BLOCK", fmt.Sprintf("the reason holds an ask block, and the move posts the reason on the issue as a message, where nobody can answer one: %s; the move was not applied, so ask again with a reason that states what is wrong rather than asking a question", over)
-	}
-	return "BACKWARD_REASON_TOO_LONG", fmt.Sprintf("the reason makes a message Dispatch refuses: %s; the move was not applied, so ask again with a shorter reason", over)
 }
 
 // notice tells the architect that owns the issue; a notice of no kind (noticeFor's, for a move
@@ -157,8 +137,7 @@ func ChildReenteredNotice(child, root string) record.Notice {
 // its first phase (Engine.StartFirstPhase), its reason naming that phase, first, the first step of
 // the child's plan (planning on today's default steps), saying why it starts now and that the
 // child's own architect starts with it. waited is every issue the child's mirror row still names,
-// in Dispatch's own order, all of them done by now: the last of them closed, which is what freed
-// the child.
+// in Dispatch's own order. Each wait has ended, but the links do not say how.
 //
 // Empty, the child's own links say nothing about why it starts, and the reason says what is true
 // of every child the line starts instead: it reached the front of the waiting line and took a
@@ -180,9 +159,10 @@ func ChildReenteredNotice(child, root string) record.Notice {
 // the architect above the child — and not phase-finished: no phase of the child ended, it is
 // beginning its first.
 func ChildStartedNotice(child, root string, first phase.Phase, waited []string) record.Notice {
-	why := fmt.Sprintf("every issue it waited on (%s) is done", strings.Join(waited, ", "))
-	if len(waited) == 0 {
-		why = "it reached the front of the waiting line and took an admission slot"
+	why := "it reached the front of the waiting line and took an admission slot"
+	if len(waited) != 0 {
+		why = fmt.Sprintf("it no longer waits on %s: each is done or has its required merges on the default branch",
+			strings.Join(waited, ", "))
 	}
 	reason := fmt.Sprintf("%s starts %s under %s: %s. Its own architect starts with it and owns it while that architect "+
 		"holds its role: its decomposition, its children and its acceptance. You hear its child-status and child-closed "+

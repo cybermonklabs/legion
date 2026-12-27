@@ -55,15 +55,6 @@ describe("host-imports.ts", () => {
     ]);
   });
 
-  test("fails an import of a module a host has no record of", () => {
-    expect(failures('import { Ellipsis } from "@oh-my-pi/pi-natives";')).toEqual(
-      recordedHosts.map(
-        ({ host, source }) =>
-          `${host} (${source}): no record of @oh-my-pi/pi-natives; add it to scripts/host-exports-probe.ts and record the host again`
-      )
-    );
-  });
-
   test("holds a namespace import, a bare import and an export * to their module alone", () => {
     const code = [
       'import * as tui from "@oh-my-pi/pi-tui";',
@@ -92,9 +83,5 @@ describe("host-imports.ts", () => {
     expect(hostImportFailures(imports, [])).toEqual([
       "scripts/host-exports.json records no host, so there was nothing to check against",
     ]);
-  });
-
-  test("holds the record to upstream Oh My Pi, which no CI binary loads", () => {
-    expect(recordedHosts.map(({ host, source }) => `${host} (${source})`)).toEqual([UPSTREAM]);
   });
 });

@@ -37,8 +37,7 @@ type stateChangeBeforeTheDesignGates struct {
 	} `json:"changes"`
 }
 
-// stateFieldsBeforeTheDesignGates is every field a state change may name in the release before
-// (its stateevent.Fields): this release's fields but designGate.
+// Use the fields known before design gates so the test checks what that release accepts.
 var stateFieldsBeforeTheDesignGates = []record.StateField{record.StateFieldPhase, record.StateFieldTree, record.StateFieldSlot,
 	record.StateFieldWaitingOn, record.StateFieldClaim, record.StateFieldStepRole}
 

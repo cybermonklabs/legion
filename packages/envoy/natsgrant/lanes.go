@@ -8,16 +8,19 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The three lanes of notifications.> that one user alone publishes. listenerGrant's publish deny
-// names all three. The grant of a lane's own publisher takes that lane off its deny (publishing),
-// and Dispatch's grant keeps the CI lane open too (Dispatch's comment says why):
+// The three lanes of notifications.> that only their own publishers publish. listenerGrant's
+// publish deny names all three. The grant of a lane's own publisher takes that lane off its deny
+// (publishing), and Dispatch's grant keeps GitHub's lane and the CI lane open too (Dispatch's
+// comment says why):
 //   - Dispatch's lane: Dispatch's user (Dispatch). envoy-dispatch's outbox publishes every issue,
 //     document and project event there. The Legion daemon trusts an event there as Dispatch's.
 //   - GitHub's lane: the user of the listener that receives GitHub's webhook (WebhookListener,
 //     WebhookListenerHost). That listener's webhook route and its CI summary loop publish every
 //     GitHub event. The Legion daemon applies a merge and a deciding review from an event there.
-//   - The CI lane (contracts.CITopicPrefix): the same user. That listener's webhook route
-//     publishes each workflow_job and workflow_run delivery there, and the CI events stream
+//     Dispatch's user publishes there too: its CI repair messages, on each repository's repair
+//     subject (contracts.GithubCIRepairSubject).
+//   - The CI lane (contracts.CITopicPrefix): the webhook listener's user. That listener's webhook
+//     route publishes each workflow_job and workflow_run delivery there, and the CI events stream
 //     (topology.CIEventsStream) stores it.
 //
 // No other program publishes any of the three. A listener without GitHub's webhook publishes

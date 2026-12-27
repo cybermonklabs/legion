@@ -8,23 +8,8 @@ package mergewindow
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
-
-// CheckRunName is the name of the check run the window posts: delivery never names it. It is the
-// shared contracts.MergeWindowCheck, which the listener's CI store reads to tell the window's own
-// run from the CI runs of a head.
-const CheckRunName = contracts.MergeWindowCheck
-
-// BotCheckRunName is excluded from required-check readiness in the window and bot.
-// Requiring this check would make readiness circular.
-const BotCheckRunName = contracts.MergeBotCheck
-
-// OrderCheckRunName is the window's check under its other name. Readiness leaves the check out by
-// either name, as it leaves out CheckRunName and BotCheckRunName: requiring it would make readiness
-// circular.
-const OrderCheckRunName = "Legion merge order"
 
 // The mergeable answers the window keeps of a pull request at its head and base: GitHub's
 // mergeable field as the facts record it (PullRequest.Mergeable).

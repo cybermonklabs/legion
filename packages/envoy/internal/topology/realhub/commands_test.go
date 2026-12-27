@@ -24,6 +24,7 @@ var madeLines = []string{
 	"made stream KV_envoy_listener",
 	"made stream ENVOY_MEASURE",
 	"made stream KV_legion_tasks",
+	"made stream KV_envoy_private_projects",
 	"made stream ENVOY_CI_EVENTS",
 	"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
 	"made stream ENVOY_INTAKE_DELIVERIES",
@@ -228,6 +229,11 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, []string{"$KV.legion_tasks.>"}, got.Subjects, "subjects")
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
 			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
+		}},
+		{"KV_envoy_private_projects", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_private_projects.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Zero(t, got.MaxAge, "age")
 		}},
 		{"ENVOY_CI_EVENTS", func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"notifications.ci.>"}, got.Subjects, "subjects")

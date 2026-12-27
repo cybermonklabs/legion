@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // queuedNews is what a reviewer's phase start carries of news of the approved design, as the start
@@ -634,5 +635,5 @@ func TestATurnTakenForANewerTaskWhileAnOlderTasksSendIsOutRaisesNoneOfThatSendsN
 		t.Fatalf("outbox:42's confirmation records the copy %s, want none: the send in flight carried %s's news, under its id", stored.Carried, older)
 	}
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 }

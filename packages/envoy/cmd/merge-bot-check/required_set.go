@@ -13,16 +13,16 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/checknames"
 	"gopkg.in/yaml.v3"
 )
 
 const (
-	cutoverRulesetID          int64 = 12331919
-	githubActionsAppID        int64 = 15368
-	legionAppID               int64 = 5341240
-	dispatchAppID             int64 = 5341305 // DISPATCH_APP_ID in production.
-	ciWorkflowPath                  = ".github/workflows/ci.yaml"
-	dispatchVerificationCheck       = "Dispatch verification"
+	cutoverRulesetID   int64 = 12331919
+	githubActionsAppID int64 = 15368
+	legionAppID        int64 = 5341240
+	dispatchAppID      int64 = 5341305 // DISPATCH_APP_ID in production.
+	ciWorkflowPath           = ".github/workflows/ci.yaml"
 )
 
 // cutoverCheck identifies the App that must post a check and whether the ruleset must require it.
@@ -33,10 +33,10 @@ type cutoverCheck struct {
 
 // cutoverChecks is every check the ruleset may require; any other required check fails.
 var cutoverChecks = map[string]cutoverCheck{
-	"ci-ok":                   {app: githubActionsAppID, required: true},
-	"pr-title":                {app: githubActionsAppID, required: true},
-	"merge-bot":               {app: legionAppID, required: true},
-	dispatchVerificationCheck: {app: dispatchAppID},
+	"ci-ok":                              {app: githubActionsAppID, required: true},
+	"pr-title":                           {app: githubActionsAppID, required: true},
+	checknames.MergeBotCheck:             {app: legionAppID, required: true},
+	checknames.DispatchVerificationCheck: {app: dispatchAppID},
 }
 
 func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *requiredSetRecord) error {
@@ -284,7 +284,7 @@ func checkCutoverSet(out *result, source string, checks []requiredCheck) (requir
 			out.fail("%s accepts %s from any App, not only App %d", source, check.Context, want.app)
 		case *check.IntegrationID != want.app:
 			out.fail("%s accepts %s from App %d, not App %d", source, check.Context, *check.IntegrationID, want.app)
-		case check.Context == dispatchVerificationCheck:
+		case check.Context == checknames.DispatchVerificationCheck:
 			requiresVerification = true
 		}
 	}

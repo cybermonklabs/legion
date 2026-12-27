@@ -9,11 +9,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/lockwaittest"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The Legion reviewer's Important 1 on #5285 at 7da847c0: two acts on one target (what the act
@@ -35,7 +34,7 @@ func TestTheFinishOfAnActFinishesEveryRecordOfItsTarget(t *testing.T) {
 		{Operation: "launch-2", Issue: rootIssue, PodUID: "pod-a", Act: runtime.VolumeAct("uid-sandbox"), Record: []byte(`{}`)},
 		{Operation: "launch-3", Issue: rootIssue, Act: runtime.VolumeAct("uid-sandbox"), Record: []byte(`{}`)},
 	} {
-		if err := st.RecordPodReplacement(ctx, "legion", r); err != nil {
+		if err := st.RecordPodReplacement(ctx, "legion", r, false); err != nil {
 			t.Fatalf("record %s: %v", r.Operation, err)
 		}
 	}
@@ -89,7 +88,7 @@ func TestTheFinishOfAVolumeActWithItsPodFinishesThatPodsRecords(t *testing.T) {
 				{Operation: "round-b", Issue: rootIssue, PodUID: "pod-b", Act: runtime.PodAct("pod-b"), Record: []byte(`{}`)},
 				{Operation: "launch-volume", Issue: rootIssue, PodUID: "pod-a", Act: runtime.VolumeAct("uid-sandbox"), WithPod: tc.withPod, Record: []byte(`{}`)},
 			} {
-				if err := st.RecordPodReplacement(ctx, "legion", r); err != nil {
+				if err := st.RecordPodReplacement(ctx, "legion", r, false); err != nil {
 					t.Fatalf("record %s: %v", r.Operation, err)
 				}
 			}
@@ -145,7 +144,7 @@ func TestTheFinishOfAnActTakesTheRecordsOfEveryTargetItTook(t *testing.T) {
 				{Operation: "round-b", Issue: rootIssue, PodUID: "pod-b", Act: runtime.PodAct("pod-b"), Record: []byte(`{}`)},
 				{Operation: "launch-next", Issue: rootIssue, Act: runtime.VolumeAct("uid-sandbox"), Record: []byte(`{}`)},
 			} {
-				if err := st.RecordPodReplacement(ctx, "legion", r); err != nil {
+				if err := st.RecordPodReplacement(ctx, "legion", r, false); err != nil {
 					t.Fatalf("record %s: %v", r.Operation, err)
 				}
 			}
@@ -216,7 +215,7 @@ func TestTwoFinishesOfOneIssueAtOnceBothCommit(t *testing.T) {
 		{Operation: "round-a", Issue: rootIssue, PodUID: "pod-a", Act: runtime.PodAct("pod-a"), Record: []byte(`{}`)},
 		{Operation: "round-b", Issue: rootIssue, PodUID: "pod-b", Act: runtime.PodAct("pod-b"), Record: []byte(`{}`)},
 	} {
-		if err := st.RecordPodReplacement(ctx, "legion", r); err != nil {
+		if err := st.RecordPodReplacement(ctx, "legion", r, false); err != nil {
 			t.Fatalf("record %s: %v", r.Operation, err)
 		}
 	}
@@ -249,7 +248,7 @@ func TestTwoFinishesOfOneIssueAtOnceBothCommit(t *testing.T) {
 	if err := other.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := <-finished; got.err != nil || !got.finish.Found {
+	if got := testwait.Receive(t, "the finish of round-b", finished); got.err != nil || !got.finish.Found {
 		t.Fatalf("the finish of round-b = %+v, %v; want its record finished", got.finish, got.err)
 	}
 	if standing := operationsStanding(t, st); !slices.Equal(standing, []string{"round-a"}) {
@@ -274,12 +273,7 @@ func awaitLockWaitUnless(t *testing.T, st *Store, ended <-chan error, failed str
 			t.Fatalf("%s (it ended: %v)", failed, err)
 		default:
 		}
-		var waiting int
-		if err := st.Pool().QueryRow(context.Background(), `select count(*) from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting > 0 {
+		if lockWaiters(t, st) > 0 {
 			return
 		}
 		if time.Now().After(deadline) {

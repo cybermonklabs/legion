@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -440,7 +441,7 @@ func stillInstalledOn(apps appInstallations, from string) string {
 // live records again at its commit (renamePass.written), so the cache set and the heard set name
 // the new names.
 func (w *workflowRuntime) renameAtBoot(ctx context.Context, rt runtime.Runtime) {
-	w.renamePass(bootKeep(rt, w.stateDir)).run(ctx, nil)
+	w.renamePass(bootKeep(rt, w.stateDir)).run(githubrate.WithCaller(ctx, callerBootRename), nil)
 }
 
 // podEndsOn is what the end of issues' pods under rt runs (outbox.podEnded): it drops the

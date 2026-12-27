@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"strconv"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -18,25 +18,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// phaseHeldLine is the line the engine writes once its fact commits at a failed claim's move into
-// held (claimFailed) and at each escalation of a hold (retryOrEscalate), naming the issue, its
-// tree, the phase it was held from, the role and the reason. The other three moves into held write
-// lines of their own: the stop of a task `workflow: a task is stopped` (stopTask), a parent's hold
-// before its retro `workflow: a parent is held before its retro` (holdBeforeRetro), and the move of
-// a task that leaves the issue held for another task's hold `workflow: phase changed` (arrive),
-// which names the phase the issue stands in beside the task's (issuePhase).
+// phaseHeldLine is the line the engine writes once its fact commits at each escalation of a hold
+// (retryOrEscalate), naming the issue, its tree, the phase it was held from, the role and the
+// reason. The other three moves into held write lines of their own: the stop of a task `workflow: a
+// task is stopped` (stopTask), a parent's hold before its retro `workflow: a parent is held before
+// its retro` (holdBeforeRetro), and the move of a task that leaves the issue held for another task's
+// hold `workflow: phase changed` (arrive), which names the phase the issue stands in beside the
+// task's (issuePhase).
 const phaseHeldLine = "workflow: a phase is held"
 
-// claimFailed holds the task of the step whose phase worker's claim failed — a budget ran out — and
-// tells the architect of the hold and of the worker-died that comes with it. The controller is told
-// neither: the hold is the architect's to retry or escalate, and only the escalation reaches the
-// controller (retryOrEscalate). The hold is of the task whose step the failed claim runs
-// (scopeOfRole, holdTask: for a plan of several tasks the task whose step the claim's agent runs,
-// so the failure of one task's agent holds that task), and the issue stands where its tasks put it
-// (putScope): an issue whose plan holds several tasks is held only where no other task runs, and
-// the held notice names the task and its step (heldSummary); an issue of one task is held with its
-// task, and its notice names
-// none. The tree's architect failing holds nothing, since a phase is its
+// claimFailed sends a phase worker's failure to the workflow core without holding the task.
+// The architect receives the worker-died notice. Only an escalation reaches the controller.
+// The failure is of the task whose step the failed claim runs (scopeOfRole: for a plan of several
+// tasks the task whose step the claim's agent runs). The tree's architect failing holds nothing,
+// since a phase is its
 // worker's; it is told as a worker-died of the architect, lingering or not, and while the root is
 // not done the controller hears it from a row of its own, because every notice of the tree that no
 // child's own architect takes reaches that architect and nobody inside the tree is left to act on
@@ -45,7 +40,7 @@ const phaseHeldLine = "workflow: a phase is held"
 // lingering tree's guard. The row sent to the architect's own role finishes undelivered once its
 // claim has failed (the daemon's notice executor).
 //
-// The hold and the worker-died beside it name the failure the fact carries: the one word for
+// The worker-died names the failure the fact carries: the one word for
 // what failed the claim, the sentence written beside it and the four counts the failure left,
 // each against the limit it ran out at (noticeFailure). The worker-died of a role that does not
 // work the issue's phase names it too, since that role's architect decides whether to start it
@@ -93,6 +88,11 @@ const phaseHeldLine = "workflow: a phase is held"
 // as a report of pending would (endFailedLook): a done issue has no phase to hold, and the look's
 // next wake starts the claim again, a backoff out that doubles with each failed look in a row. A
 // failure of that role between looks counts the same (failedBetweenLooks), and either is told.
+//
+// A phase worker's failure on an issue held for its plan's unrecorded needs is kept for the version
+// that ends the hold (holdLostWorker), since the workflow core steps nothing of a held issue: the
+// architect is told it once, and the version gives it to the core (giveHeldLostWorkers), which
+// counts it and sends its entry again then.
 func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFailed) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -229,7 +229,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	}
 	// Two claims of one issue can hold one role: only the failure of the claim of the worker on the
 	// role's step of the failure's task (claimWorksOn: the claim of that step's open run, the role's
-	// own claim where it is not open) holds that task (intake.ClaimFailed.Claim, the role's own claim
+	// own claim where it is not open) is its step's (intake.ClaimFailed.Claim, the role's own claim
 	// where it names none).
 	if works, err := e.claimWorksOn(ctx, tx, s, fact.Role, fact.Claim); err != nil || !works {
 		if err != nil {
@@ -243,55 +243,51 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(), Failure: failure,
 			Reason: reason})
 	}
+	// The architect releases an existing failure hold through retry_or_escalate, not this event.
 	if s.at() == phase.Held {
 		return intake.Result{}, nil
 	}
-	from := s.at()
-	// The hold keeps the task's place (moveTask): the task does not move, and held overlays the
-	// phase its place derives, which the hold is from. The task is held for the failed claim
-	// (holdTask), whatever the plan's count of tasks, and the issue is written where its tasks put
-	// it (putScope): held, for a plan of one task, and for a plan of several only where no other
-	// task runs. left is where the issue stood before, as the one writer last wrote it.
-	left := issue.Phase
-	if err := e.holdTask(ctx, tx, &s, ""); err != nil {
-		return intake.Result{}, err
-	}
-	written, err := e.putScope(ctx, tx, &s)
+	worker, err := claimOf(*issue, fact.Role, fact.Claim)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	// A claim that failed takes its issue into held, which is a phase change and so a movement
-	// (the rule in dispatchIssue). The early return above is what keeps it honest: an issue
-	// already held writes nothing here, so a second report of the same dead claim moves the
-	// tree nowhere. It matters for the measure rather than for the record: a tree stops at the
-	// moment its worker dies, and marking the movement here is what makes the quiet time run
-	// from that moment instead of from whatever last touched the issue before it. The hold of
-	// one task of several is a movement of the same kind: that task held where it stood.
-	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
+	// An issue held for its plan's unrecorded needs keeps the failure for the version that ends the
+	// hold, which gives it to the workflow core (holdLostWorker); a report again of it tells nothing.
+	held, fresh, err := e.holdLostWorker(ctx, tx, *issue, fact.Role, worker, fact.StartRow)
+	if err != nil || held && !fresh {
 		return intake.Result{}, err
 	}
-	// A hold that puts the issue in held records the moment it began (record.Hold.Since), as at
-	// each of the four moves into held (holdBegan): this failed claim's hold, the stop of a task, a
-	// parent's hold before its retro and the move of a task that leaves the issue held for another
-	// task's hold, unless the issue stood held already (left). A hold left on one task while
-	// another runs holds no issue and dates none.
-	if heldAsWritten(written) {
-		if err := e.holdBegan(ctx, tx, issue.Key, left); err != nil {
+	if !held {
+		// Key the event by claim and attempt so replaying a failure after boot does not tell the
+		// architect again.
+		lost, err := e.coreEvents.Request(ctx, tx, issue.Key, workerLostKey(issue.Key, worker, fact.StartRow),
+			coreworkflow.NewWorkerLost(0, coreworkflow.WorkerLost{Claim: string(worker), Role: string(fact.Role), Limit: int64(e.launchFailureLimit())}))
+		if err != nil || lost.Duplicate {
 			return intake.Result{}, err
 		}
 	}
-	// The hold's beginning is a line of its own once the fact commits, so the daemon's log says
-	// when the phase stopped and why: the cause the failed claim names, or
-	// unrecorded for a fact that names none (noticeFailure), which a phase changed line does not
-	// carry.
-	e.logOnCommit(ctx, phaseHeldLine, "issue", issue.Key, "tree", issue.Tree, "from", from,
-		"role", fact.Role, "reason", cmp.Or(string(fact.Cause), string(supervise.CauseUnrecorded)))
-	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "held", Role: fact.Role, Phase: from,
-		Failure: failure, Summary: heldSummary(s)}); err != nil {
-		return intake.Result{}, err
-	}
-	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: from,
+	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(),
 		Failure: failure, Reason: deathReason(fact, failure != nil)})
+}
+
+// workerLostKey is the key of the worker_lost event of the failure of worker, a claim of issue, at
+// its attempt startRow: the outbox start row its launch ran for (supervise.Claim.LastStartRow), which
+// a relaunch raises and a report again of the same failure keeps. "" for a claim no start row ran
+// for, whose attempt nothing names: each of its reports is a failure of its own.
+func workerLostKey(issue string, worker claim.Token, startRow int64) string {
+	if startRow == 0 {
+		return ""
+	}
+	return fmt.Sprintf("worker_lost:%s:%s:%d", issue, worker, startRow)
+}
+
+// launchFailureLimit is the bound of the core's worker_lost (Config.LaunchFailureLimit), the shipped
+// 3 of `launch_failure_limit` where the engine's config names none.
+func (e *Engine) launchFailureLimit() int {
+	if e.cfg.LaunchFailureLimit > 0 {
+		return e.cfg.LaunchFailureLimit
+	}
+	return 3
 }
 
 // chargedCheck is the open production check whose look the failure of fact's claim charges

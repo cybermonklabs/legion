@@ -695,6 +695,10 @@ func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil {
 		return nil, nil, err
 	}
+	return e.mergesOfRunWithOwn(ctx, tx, issue, own, reader)
+}
+
+func (e *Engine) mergesOfRunWithOwn(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
 	set, err := e.pullRequestSet(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, nil, err
@@ -735,6 +739,10 @@ func (e *Engine) newestMergeOfRun(ctx context.Context, tx pgx.Tx, issue record.I
 	if err != nil {
 		return nil, err
 	}
+	return e.newestMerge(merges, applied, snapshot), nil
+}
+
+func (e *Engine) newestMerge(merges []*record.PullRequest, applied, snapshot *record.PullRequest) *record.PullRequest {
 	if applied == nil {
 		applied = snapshot
 	}
@@ -744,7 +752,7 @@ func (e *Engine) newestMergeOfRun(ctx context.Context, tx pgx.Tx, issue record.I
 			newest = pr
 		}
 	}
-	return newest, nil
+	return newest
 }
 
 // heldSnapshotMerge is the merged row issue's merge snapshot names, for a run where no merge counts.
@@ -1068,6 +1076,116 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 	return e.waitEntered(ctx, tx, issue, view, nil)
 }
 
+<<<<<<< HEAD
+||||||| merged common ancestors
+// closeAwaitingMerge takes the merge of merged, which waited on a pull request of its set.
+func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
+	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, merged.Key)
+	if err != nil || pr == nil || pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase {
+		return judgedMerge{}, err
+	}
+	s, err := pullRequestScope(ctx, e.store, tx, merged, *pr)
+	if err != nil {
+		return judgedMerge{}, err
+	}
+	holds, err := e.closeMerged(ctx, tx, s, pr, applied)
+	if err != nil || len(holds) > 0 {
+		return judgedMerge{holds: holds}, err
+	}
+	now, err := e.store.Issue(ctx, tx, merged.Key)
+	if err != nil {
+		return judgedMerge{}, err
+	}
+	if now == nil || !awaitsMerge(*now) {
+		e.logOnCommit(ctx, "workflow: a merge in hand moves its issue on where the wait of its merge is judged again",
+			"issue", merged.Key, "pullRequest", prName(pr.Repo, pr.Number), "why", why)
+		return judgedMerge{moved: true}, nil
+	}
+	waits, err := e.awaitsBoot(ctx, tx)
+	return judgedMerge{waits: waits}, err
+}
+
+=======
+func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
+	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, merged.Key)
+	if err != nil {
+		return judgedMerge{}, err
+	}
+	var s TaskScope
+	switch {
+	case pr == nil:
+		s, pr, err = e.linkedMergeWithoutOwn(ctx, tx, merged, applied)
+	case record.IssueMerged(pr):
+		s, err = pullRequestScope(ctx, e.store, tx, merged, *pr)
+	default:
+		return judgedMerge{}, nil
+	}
+	if err != nil || pr == nil {
+		return judgedMerge{}, err
+	}
+	holds, err := e.closeMerged(ctx, tx, s, pr, applied)
+	if err != nil || len(holds) > 0 {
+		return judgedMerge{holds: holds}, err
+	}
+	now, err := e.store.Issue(ctx, tx, merged.Key)
+	if err != nil {
+		return judgedMerge{}, err
+	}
+	if now == nil || !awaitsMerge(*now) {
+		e.logOnCommit(ctx, "workflow: a merge in hand moves its issue on where the wait of its merge is judged again",
+			"issue", merged.Key, "pullRequest", prName(pr.Repo, pr.Number), "why", why)
+		return judgedMerge{moved: true}, nil
+	}
+	waits, err := e.awaitsBoot(ctx, tx)
+	return judgedMerge{waits: waits}, err
+}
+
+func (e *Engine) linkedMergeWithoutOwn(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest) (TaskScope, *record.PullRequest, error) {
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return TaskScope{}, nil, err
+	}
+	task, merges := stored.MergingTask()
+	if !merges {
+		return TaskScope{}, nil, nil
+	}
+	row, _ := stored.TaskOf(task)
+	s := scopeOfTask(issue, stored, row, task)
+	pr, err := e.linkedMergeOfTask(ctx, tx, s, applied, false)
+	if err != nil || pr == nil {
+		return TaskScope{}, nil, err
+	}
+	s, err = scopeWithRun(ctx, e.store, tx, s)
+	return s, pr, err
+}
+
+func (e *Engine) linkedMergeOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, applied *record.PullRequest, ownAbsenceKnown bool) (*record.PullRequest, error) {
+	if s.plan == nil || !s.walk.Merges || !s.awaitsMerge() || s.plan.Implements(s.Task()) {
+		return nil, nil
+	}
+	// A missing row is not proof that the merge run started without a pull request.
+	named, _, err := e.store.LatestRunPullRequest(ctx, tx, s.taskID, s.walk.Place)
+	if err != nil || named != nil {
+		return nil, err
+	}
+	if !ownAbsenceKnown {
+		own, err := e.store.MergePullRequestRow(ctx, tx, s.issue.Key)
+		if err != nil || own != nil {
+			return nil, err
+		}
+	}
+	eligible, snapshot, err := e.mergesOfRunWithOwn(ctx, tx, s.issue, nil, "the merge snapshot")
+	if err != nil {
+		return nil, err
+	}
+	pr := e.newestMerge(eligible, applied, snapshot)
+	if !record.IssueMerged(pr) || !pr.Linked || pr.Task != "" {
+		return nil, nil
+	}
+	return pr, nil
+}
+
+>>>>>>> refs/ft/11862-parent-sg6
 // awaitsMerge says whether issue awaits its merge: it stands in merging (record.StandsIn), held
 // from it included, as by a failed merger's claim, an escalation, a stopped task's hold or the hold
 // the upgrade's data move left an issue that was held in production_check. The merge is what ends

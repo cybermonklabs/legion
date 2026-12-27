@@ -11,6 +11,7 @@ lean_object* cores_workflow_roundtrip(uint32_t kind, lean_object* bytes);
 lean_object* cores_workflow_step(lean_object* state, lean_object* bytes);
 lean_object* cores_workflow_step_fault_moved_at(lean_object* state, lean_object* bytes);
 lean_object* cores_workflow_step_fault_moved_back(lean_object* state, lean_object* bytes);
+lean_object* cores_workflow_step_fault_unspent_dropped(lean_object* state, lean_object* bytes);
 lean_object* cores_workflow_read_answer(uint32_t kind, lean_object* bytes);
 lean_object* cores_workflow_parent_status(uint32_t kind, lean_object* bytes);
 lean_object* cores_workflow_incomplete_subtree(uint32_t kind, lean_object* bytes);
@@ -21,6 +22,7 @@ static void* lc_roundtrip(void) { return (void*)cores_workflow_roundtrip; }
 static void* lc_step(void) { return (void*)cores_workflow_step; }
 static void* lc_moved_at(void) { return (void*)cores_workflow_step_fault_moved_at; }
 static void* lc_moved_back(void) { return (void*)cores_workflow_step_fault_moved_back; }
+static void* lc_unspent_dropped(void) { return (void*)cores_workflow_step_fault_unspent_dropped; }
 static void* lc_read_answer(void) { return (void*)cores_workflow_read_answer; }
 static void* lc_parent_status(void) { return (void*)cores_workflow_parent_status; }
 static void* lc_incomplete_subtree(void) { return (void*)cores_workflow_incomplete_subtree; }
@@ -36,6 +38,8 @@ var (
 		LoadFn: C.lc_load(), StepFn: C.lc_moved_at()}
 	FaultMovedBack = leanlink.Module{Name: "Cores.Workflow.Faults.Compare moved_back", InitFn: C.lc_init(),
 		LoadFn: C.lc_load(), StepFn: C.lc_moved_back()}
+	FaultUnspentDropped = leanlink.Module{Name: "Cores.Workflow.Faults.Compare unspent_dropped", InitFn: C.lc_init(),
+		LoadFn: C.lc_load(), StepFn: C.lc_unspent_dropped()}
 	// ReadAnswer is the copy's models of a read (Link.readAnswerBytes), which has the round trip's
 	// shape; the kind names the model (ReadAnswerWrite, ReadDigestOnlyMatch, ReadDigestOnlyNoMatch).
 	ReadAnswer = leanlink.Module{Name: "Cores.Workflow.Link read answer", InitFn: C.lc_init(),

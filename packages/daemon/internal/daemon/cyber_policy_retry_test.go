@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The cases of this file are the daemon's own starts of a claim a daemon before this one failed for
@@ -59,7 +60,7 @@ func TestTheKeeperRetriesAControllerAnEarlierDaemonHeldForCyberPolicy(t *testing
 				if err := k.keep(); err != nil {
 					t.Fatalf("keep: %v", err)
 				}
-				m.Wait()
+				testwait.Returns(t, "the controller's machine's decisions in flight to end", m.Wait)
 				if m.Claim().State != supervise.StateFailed {
 					break
 				}
@@ -127,7 +128,7 @@ func TestAStartRowRetriesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
 					t.Fatalf("run the start: %v", err)
 				}
 				m, _ := sup.Machine(token)
-				m.Wait()
+				testwait.Returns(t, "the "+string(tc.role)+"'s machine's decisions in flight to end", m.Wait)
 				if rows := outboxRows(t, pool); rows != 0 {
 					t.Fatalf("the start left %d rows, want it finished", rows)
 				}
@@ -206,7 +207,7 @@ func TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns(
 		if !ok {
 			t.Fatalf("the boot restored no machine of %s", token)
 		}
-		m.Wait()
+		testwait.Returns(t, "the tester's machine's decisions in flight to end", m.Wait)
 		return m.Claim()
 	}
 	// starts counts the supervise rows the outbox holds: the store's own writes may queue rows of

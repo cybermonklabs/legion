@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -61,7 +62,7 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 
 	// The owning architect attempts to close the child that is already verifying.
 	setDispatchStatus(t, baseURL, child, "done")
-	shown, err := dispatch.New(baseURL, dispatch.BearerTransport(token, nil)).IssueRow(ctx, child)
+	shown, err := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).IssueRow(ctx, child)
 	if err != nil {
 		t.Fatalf("read %s: %v", child, err)
 	}
@@ -75,8 +76,16 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 			child, got.Phase, got.Status, got.DispatchStatus)
 	}
 
+<<<<<<< HEAD
 	// A comment lands while the set-back is between its read and its request.
 	client := &interleaving{Client: dispatch.New(baseURL, dispatch.BearerTransport(token, nil)), act: func() {
+||||||| merged common ancestors
+	// A comment lands on the child while the first status row is between its read and its request.
+	client := &interleaving{Client: dispatch.New(baseURL, dispatch.BearerTransport(token, nil)), act: func() {
+=======
+	// A comment lands on the child while the first status row is between its read and its request.
+	client := &interleaving{Client: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), act: func() {
+>>>>>>> refs/ft/11862-parent-sg6
 		dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+child+"/messages", map[string]any{"body": "close-wait.md, version 1"}, nil)
 	}}
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine},

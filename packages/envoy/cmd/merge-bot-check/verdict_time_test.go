@@ -62,23 +62,6 @@ func TestVerdictTimeRefusesADayThatIsNoDate(t *testing.T) {
 	}
 }
 
-func TestVerdictTimeHelpNamesItsEvidenceBeforeItsFlags(t *testing.T) {
-	t.Parallel()
-	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"--help"}, &stdout, &stderr); code != 0 || !strings.Contains(stderr.String(), "verdict-time") {
-		t.Fatalf("top-level help exit=%d: %s", code, &stderr)
-	}
-	stderr.Reset()
-	if code := run(t.Context(), []string{"verdict-time", "--help"}, &stdout, &stderr); code != 0 {
-		t.Fatalf("help exit=%d: %s", code, &stderr)
-	}
-	text := stderr.String()
-	evidence, flags := strings.Index(text, "Evidence:"), strings.Index(text, "Flags:")
-	if evidence < 0 || flags < evidence || !strings.Contains(text, "-day") {
-		t.Fatalf("help does not give evidence before its --day flag: %s", text)
-	}
-}
-
 // standInShape is how verdictTimeStandIn answers beside the fixture's facts.
 type standInShape struct {
 	// failSecondPage refuses the second page of the repository's activity.

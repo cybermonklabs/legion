@@ -71,7 +71,7 @@ func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 					var err error
 					switch change {
 					case "grant revoke":
-						err = m.RevokeGrant(ctx, grantID, enr)
+						err = m.RevokeGrant(ctx, grantID, enr, nil)
 					case "enrollment revoke":
 						_, err = m.Store.Pool.Exec(ctx, `update enrollments set revoked_at=now() where id=$1`, enr)
 					case "adoption":

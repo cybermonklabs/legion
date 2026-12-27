@@ -618,7 +618,7 @@ func TestARedirectSendsNoAuthorizationOutsideTheAPIOrigin(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/first":
-			http.Redirect(w, r, "/second", http.StatusFound)
+			http.Redirect(w, r, githubtest.URL(r, "/second"), http.StatusFound)
 		case "/second":
 			http.Redirect(w, r, other+"/answer", http.StatusFound)
 		default:
@@ -957,7 +957,7 @@ func TestRequestObserverReportsRedirectsAndUnansweredAttempts(t *testing.T) {
 			w.Header().Set("X-RateLimit-Remaining", "4999")
 			w.Header().Set("X-RateLimit-Used", "1")
 			w.Header().Set("X-RateLimit-Reset", "1765000000")
-			w.Header().Set("Location", "/api/v3"+pull)
+			w.Header().Set("Location", githubtest.URL(r, "/api/v3"+pull))
 			w.WriteHeader(http.StatusMovedPermanently)
 		case "/api/v3" + pull:
 			w.Header().Set("X-RateLimit-Remaining", "0")

@@ -34,7 +34,6 @@
     "src/claim-session.test.ts": 100,
     "src/controller-session.test.ts": 1087,
     "src/daemon-api-version.test.ts": 5,
-    "src/fixture-secrets.test.ts": 54,
     "src/host-stop.test.ts": 1313,
     "src/model-fallback.test.ts": 24,
     "src/no-cross-import.test.ts": 6,

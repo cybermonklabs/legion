@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -253,7 +254,7 @@ func (s *server) readCommentThreadPage(ctx context.Context, key, artifact string
 	if len(selected.positions) == 0 {
 		return result, nil
 	}
-	rows, err := pool.Query(ctx, `select `+commentColumns+`
+	rows, err := pool.Query(ctx, `select `+inboxsql.CommentColumns+`
   from comments where (id = any($1::uuid[]) or reply_to = any($1::uuid[]))
    and issue_key = $2 and ask_id is null
   order by created_at, id`, selected.ids(), key)
@@ -399,7 +400,7 @@ var (
 	askThreadPageQueryAll      = askThreadPageStatement("")
 	askThreadPageQueryOpen     = askThreadPageStatement(" and " + asks.NodeStateOf("a") + " = 'open'")
 	askThreadPageQueryAnswered = askThreadPageStatement(" and " + asks.NodeStateOf("a") + " = 'answered'")
-	askThreadRowsQuery         = `select ` + askReadColumns + ` ` + askReadFrom + `
+	askThreadRowsQuery         = `select ` + inboxsql.AskReadColumns + ` ` + inboxsql.AskReadFrom + `
   join unnest($1::uuid[]) with ordinality picked(thread_id, pos) on a.id = picked.thread_id
   order by picked.pos`
 )

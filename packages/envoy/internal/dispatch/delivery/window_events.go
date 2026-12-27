@@ -24,10 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// windowCheckRenamed is the window's check run by the name its writer switch gives it, which a
-// ruleset can require in place of mergewindow.CheckRunName.
-const windowCheckRenamed = "Legion merge order"
-
 // windowPullRequestKinds is the journal's kind of each pull_request action it records. A change of
 // base branch is read from the base the envelope carries, whatever its action (windowFormerBase).
 var windowPullRequestKinds = map[string]string{
@@ -281,10 +277,10 @@ func windowMainPush(ctx context.Context, pool *store.Pool, e windowEnvelope) ([]
 }
 
 // windowCheckRunEvents journals concluded runs in the settlement's per-App view (windowAppRuns).
-// It takes required checks that are not windowOwnCheck, at the current head of an open pull
-// request. Each row uses the run's completed_at from the CI record (windowRunsCompleted).
-// If the record is absent or unreadable, the row uses its write time, and a read failure is
-// returned beside the rows.
+// It takes required checks that are not merge outputs (mergewindow.IsMergeOutputCheck), at the
+// current head of an open pull request. Each row uses the run's completed_at from the CI record
+// (windowRunsCompleted). If the record is absent or unreadable, the row uses its write time, and a
+// read failure is returned beside the rows.
 func windowCheckRunEvents(ctx context.Context, pool *store.Pool, ci CIRecords, e windowEnvelope) ([]windowEvent, error) {
 	number, err := e.number()
 	if err != nil {
@@ -310,7 +306,7 @@ func windowCheckRunEvents(ctx context.Context, pool *store.Pool, ci CIRecords, e
 	}
 	var runs []uint64
 	for _, run := range windowAppRuns(settlement) {
-		if run.Conclusion != "" && slices.Contains(required, run.Name) && !windowOwnCheck(run.Name) {
+		if run.Conclusion != "" && slices.Contains(required, run.Name) && !mergewindow.IsMergeOutputCheck(run.Name) {
 			runs = append(runs, run.ID)
 		}
 	}
@@ -327,12 +323,6 @@ func windowCheckRunEvents(ctx context.Context, pool *store.Pool, ci CIRecords, e
 		journal = append(journal, event)
 	}
 	return journal, err
-}
-
-// windowOwnCheck is whether name is the bot's check or the window's own, by either name: neither
-// is a fact of a verdict, and requiring either would make readiness circular.
-func windowOwnCheck(name string) bool {
-	return name == mergewindow.BotCheckRunName || name == mergewindow.CheckRunName || name == windowCheckRenamed
 }
 
 // windowRunsCompleted is GitHub's completed_at of each completed run the listener's CI record of

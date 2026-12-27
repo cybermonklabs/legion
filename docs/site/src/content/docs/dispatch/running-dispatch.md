@@ -295,7 +295,7 @@ page of another origin is refused, as it is for a session cookie, since a browse
 cookie with it.
 
 A page's live connections, its live socket and each open document's socket, are the one place an
-assertion ages: they re-check the assertion they opened with every 15 seconds, and IAP gives an
+assertion ages: they re-check the assertion they opened with every second, and IAP gives an
 assertion about ten minutes. When it expires, Dispatch closes the socket with a code on which the
 page reopens it at once (`4001` for the live socket, `4412` for a document's), and the reopened
 socket carries IAP's next assertion, which is checked again. So each of an IAP user's sockets
@@ -459,6 +459,18 @@ A group set in part, a setting its kind does not read, and an http endpoint outs
 The [shared pacer](/legion/dispatch/server/rewrite-and-define/#one-pacer-per-deployment) owns the quota, per-call charge and boot-refusal rules for Rewrite, Define and the command bar's card.
 
 The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/), and [Rewrite and Define](/legion/dispatch/server/rewrite-and-define/) says what each part does.
+
+## Command-bar runs
+
+Dispatch stores command-bar runs separately from short answers.
+The creator reads a run with `GET /api/v2/going-runs/{id}` and stops it with `PUT /api/v2/going-runs/{id}/state` and the JSON body `{"state":"stopped"}`.
+The stop releases the worker's lease before returning.
+To reconnect to a run's events, send `Last-Event-ID` on `GET /api/v2/going-runs/{id}/events`.
+
+The maintenance sweep removes a conversation seven days after its newest run starts.
+It stops a run whose worker lease and remaining working time have expired.
+The server logs each terminal transition committed by the run store with `aid=bar-run`.
+A build with no command-bar worker leaves new runs queued; the short-answer model does not take them.
 
 ## The command bar's card
 
@@ -704,6 +716,12 @@ the whole installation, so a rise can include points another server or program s
 of `304 Not Modified` and a call to `GET /rate_limit` cost nothing and are in none of the three.
 No label holds a repository, a path or a token.
 
+`envoy_dispatch_auth_duration_seconds` is a histogram, labelled `credential` (`cookie`, `iap`,
+`header`, `personal_token`, `broker_token`, `shared_token`, `service_token` or `none`), of the time
+each request and each socket upgrade spends resolving its credential and in the limited-token and
+scope gates, summed over every place it does so without counting handler work between them, with
+buckets `0.0025`, `0.005`, `0.01`, `0.025`, `0.05`, `0.1`, `0.25`, `0.5` and `1` second.
+
 `envoy_dispatch_http_request_duration_seconds` is a histogram of the server's time for each
 request it writes a request line for, labelled `method`, `route` and `code`: from the route taking
 the request to the end of its answer's last write, or, for an answer that streams (a websocket's
@@ -736,7 +754,10 @@ text, so a log store such as Cloud Logging keeps its fields. A reading costs eac
 one REST core call, and one more when the server lists the installation's repositories again: at
 its first reading, and after GitHub no longer has the repository it read before. It holds:
 
-- `program` (`dispatch`), `process` (the server's host name) and `project` (empty).
+- `program` (`dispatch`), `process` (the server's host name), `process_started_at` (when the
+  server's process started, in RFC 3339 with nanoseconds) and `project` (empty). A restarted
+  server keeps its host name and counts its own calls from zero again, so `process` and
+  `process_started_at` together name one run; a `github_rate_conflict` line carries both too.
 - `app_id`, `app_slug`, `owner` and `installation_id`, which name the installation, and
   `installations`, how many installations the list held, suspended ones included. The App's id and
   slug come from the
@@ -774,6 +795,8 @@ its first reading, and after GitHub no longer has the repository it read before.
   The account link's calls (`githuboauth`) count in neither own count: GitHub charges none of them
   to an installation, since its `/user` read spends the person's own limit and its token requests
   and revocation the App's OAuth client's.
+  The first counted call from each code path that names no kind logs a JSON `github_call_untagged`
+  warning with the request's method, path, installation and caller stack.
 - `graphql_points_own` and `graphql_points_bound`: the GraphQL points of this server's own calls
   since the counter's last reset, by the part of Dispatch that made them. `graphql_points_own`
   holds the measured points: how far each answer raised GitHub's used count over the largest that
@@ -1146,11 +1169,16 @@ The actual-server proofs and their controls are documented in the [scenario proo
 
 ## Migrations
 
-Dispatch applies its database migrations every time it starts, before it serves anything.
+Dispatch applies required database migrations before it serves.
 Servers starting together take turns, so a migration runs once.
-Each migration waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/).
-When something holds the table longer, the start fails and names the migration and
-what it waited on; end the holder, or let it finish, and start again.
+If a required migration gives up waiting for a lock, startup fails and logs the migration and its blocker.
+The [operating limits reference](/legion/dispatch/reference/limits/) lists the lock timeouts.
+
+The optional indexes for unread threads, dismissed threads, and the Legion facts tree walk build after the server starts serving.
+While one of those builds waits, Dispatch logs the blocking process, its redacted query and its transaction age.
+A failed build leaves its migration pending and does not prevent the other builds.
+Do not start a release that defers these indexes while an earlier release is still building them during startup.
+Before rolling back to a release that builds them at startup, wait until all three migration versions are recorded.
 
 Dispatch records each migration it applies: the name and sha256 of the file the version first
 shipped with, which a later edit of the file names in its first `-- replaces:` line, and the sha256

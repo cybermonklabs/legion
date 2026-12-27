@@ -49,6 +49,9 @@ func (b *recordingBus) PublishEachWithin(_ context.Context, item contracts.Envel
 	return nil
 }
 
+// MaxPayload answers the max payload of a hub at NATS's default, 1 MiB.
+func (b *recordingBus) MaxPayload(context.Context) (int64, bool) { return 1 << 20, true }
+
 // topics are the topics the bus was handed, in order, which is what a fan-out case states.
 func (b *recordingBus) topics() []string {
 	var topics []string
@@ -94,6 +97,12 @@ func testEnvelope(topic string) contracts.Envelope {
 		Supersedes:     "evt_01HQ8XXXXXXXXXXXXXXXXXXXXX",
 		Urgency:        "normal",
 		ExpectsReply:   contracts.ExpectsReplyOptional,
+		GithubEvent:    "issue_comment",
+		GithubBody:     `{"action":"created","comment":{"body":"looks good"}}`,
+		GithubBodyOmitted: &contracts.EnvelopeGithubBodyOmitted{
+			BodyOmitted: "a test marker", BodyBytes: 2 << 20, Event: "issue_comment", Delivery: "d34db33f-0000-4000-8000-000000000001",
+			Repository: "cybermonklabs/legion", ObjectID: "1", Number: "7706",
+		},
 	}
 }
 

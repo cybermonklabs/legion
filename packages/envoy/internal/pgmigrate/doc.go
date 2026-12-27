@@ -256,6 +256,11 @@
 // transactions or attempts. The concurrent operations do not block plain reads or writes on
 // the table, but can make vacuum, ANALYZE, other builds and DDL wait.
 //
+// [Locking.ExecNonTransactionalWaiting] keeps this bound for leftover drops, but runs the
+// optional CREATE without lock_timeout and reports its holders while it waits.
+// It is for a build that does not gate serving: keeping it alive avoids starting over with
+// a different set of older snapshots.
+//
 // Before the transactional statements, [Exec] first takes SHARE UPDATE EXCLUSIVE on each
 // eligible existing table that the migration may lock against autovacuum. The runner orders
 // the tables, including partitions, and takes each lock under [FirstLockTimeout], then restores

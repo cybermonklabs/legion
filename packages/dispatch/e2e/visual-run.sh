@@ -9,16 +9,11 @@
 # with one more flag: a baseline a person takes and a baseline CI compares come out of the same
 # run of the same binaries in the same image, which is the whole point of the layer.
 #
-# A baseline comes from this command alone. A machine with no container, an issue pod among
-# them, takes one from the full lane's run in CI instead:
-#
-#   1. gh run download <failed full-lane run id> --repo <owner>/<repo> \
-#        --name dispatch-browser-visual-<attempt>
-#   2. A failed row's -actual.png is under the results directory this script names on a failed
-#      run, at the same path inside the download.
-#   3. Copy it over e2e/__screenshots__/<project>/<route>-<scheme>.png only if every pixel that
-#      moved was meant to and a second run gave the same bytes (else the page is not settled),
-#      and say why in the commit message.
+# Bazel keeps the visual target's comparison results, new baselines and logs in its test outputs
+# (e2e/visual-sandbox.sh). The actual image for a failed row is under test-results/; a baseline
+# that was missing from the checkout is under __screenshots__/.
+# Replace a baseline only if every pixel that moved was meant to and a second run gave the same
+# bytes (else the page is not settled). Say why in the commit message.
 #
 # ONE SEED, NO WRITES. One seed serves the whole run, so a page that writes state as it draws
 # would change what every row after it compares. The review seed writes each read mark a page of
@@ -47,15 +42,28 @@
 # (packages/dispatch/node_modules/@playwright/test is one). A mount of packages/dispatch alone
 # would be a directory of dangling links, so the root is mounted at its own absolute path - the
 # paths are then the same inside the container and out, which is also what makes a stack trace
-# and a baseline's path readable - and the work directory is that root's packages/dispatch.
+# and a baseline's path readable - and the work directory is that root's packages/dispatch. Under
+# Bazel (//packages/dispatch:e2e_visual) the root is the target's copy of its declared files, whose
+# node_modules/.bun is one link to the declared install outside the copy (bazel/bun/runner.sh), so
+# that store is mounted read-only at its own path as well.
+#
+# WHY THE MOUNTED FILES ARE NOT UNDER /tmp UNDER BAZEL. Docker resolves a mount's source on the
+# daemon's own host, and Bazel's sandbox gives the test a /tmp of its own, which that host's /tmp
+# is not. TEST_TMPDIR, where Bazel sets it, is a directory of the host's at the same path on both
+# sides, so the files this script makes for the container go there; elsewhere they go under
+# TMPDIR.
 #
 # WHY `node` AND NOT `bun`. The image has node and no bun. Node runs this suite: it resolves
 # @playwright/test through the symlinks above, lists the same 1036 tests and reports the same
 # 1.64.1 the host does. The one command below is therefore Playwright's own CLI entry point
 # under node, not `bunx playwright`.
 #
-# The image is the pinned CI copy, named once below as a digest, which
-# .github/scripts/check-ci-images.sh reads out of this file (its REACH list names it).
+# Assign the pinned CI digest directly to the variable `docker run` reads, so
+# .github/scripts/check-ci-images.sh can match the pull to its registry row. Under Bazel
+# the test's Docker holds that image under the tag its loader gives it (bazel/images/tags.bzl),
+# which LEGION_TEST_PLAYWRIGHT_IMAGE names: a loaded image records no registry digest, so the digest
+# would make that Docker pull, which it cannot. A tag that does not end in the first eight hex of
+# the digest below names another image, and the run refuses it.
 set -eu
 
 # CDPATH is emptied for each `cd` so a value in the caller's environment cannot land this
@@ -64,6 +72,29 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 package=$(CDPATH='' cd -- "$here/.." && pwd)
 root=$(CDPATH='' cd -- "$package/../.." && pwd)
 cd "$package"
+
+image=ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
+if [ -n "${LEGION_TEST_PLAYWRIGHT_IMAGE:-}" ]; then
+  short=$(printf '%.8s' "${image##*:}")
+  case $LEGION_TEST_PLAYWRIGHT_IMAGE in
+    *-"$short") image=$LEGION_TEST_PLAYWRIGHT_IMAGE ;;
+    *)
+      echo "e2e/visual-run.sh: LEGION_TEST_PLAYWRIGHT_IMAGE is $LEGION_TEST_PLAYWRIGHT_IMAGE, which does not end in -$short, the start of the digest of $image: it names another image than the one the baselines are compared in." >&2
+      exit 1
+      ;;
+  esac
+fi
+
+# Where the files the container mounts go (the header says why), and the install's store where it
+# is outside the root.
+mounts=${TEST_TMPDIR:-${TMPDIR:-/tmp}}
+store=
+if store_path=$(realpath -e -- "$root/node_modules/.bun" 2>/dev/null); then
+  case $store_path/ in
+    "$(realpath -e -- "$root")"/*) ;;
+    *) store=$store_path ;;
+  esac
+fi
 
 # Bazel's web directory can be outside the checkout mount. Resolve its runfile link on the host
 # and mount the real directory at the same path, so the browser process can read the same dist.
@@ -94,9 +125,10 @@ fi
 # refused: this script starts exactly one stack, `e2e/harness-up.ts` starts no more than the one
 # it is written for, and the run inside the container starts none at all.
 
-# The host's copy of the seed, under this run's temporary directory, and the path the container
-# sees it at: /tmp is the container's own and is writable there whatever the host's layout is.
-seed_json="${TMPDIR:-/tmp}/dispatch-visual-seed.$$.json"
+# The host's copy of the seed, under the directory of the run's mounted files, and the path the
+# container sees it at: /tmp is the container's own and is writable there whatever the host's
+# layout is.
+seed_json="$mounts/dispatch-visual-seed.$$.json"
 seed_in_container=/tmp/dispatch-visual-seed.json
 # How the stack's variables arrive. `e2e/harness-up.ts` prints them as `export NAME=value` lines
 # and then holds the stack up until it is signalled, so its stdout is a pipe this shell reads
@@ -168,12 +200,13 @@ bun e2e/visual-seed.ts "$seed_json"
 # The library every Chromium of the suite preloads so no change of the host's network fails its
 # requests (e2e/chromium-network.ts): the container runs on the host's network, so its Chromium
 # needs it as much as any, and the image has no C compiler to build it. So it is built here, on
-# the host, into a directory this run makes for this user alone (mktemp -d, mode 0700), mounted
-# read-only at the same path, and named to the run inside by DISPATCH_E2E_CHROMIUM_NETLINK, which
-# the prefix sweep below forwards; the run inside uses a named library as given, and neither
-# builds nor removes it. The container runs as this uid, so it can read the directory.
+# the host, into a directory this run makes for this user alone (mktemp -d, mode 0700) under the
+# directory of the run's mounted files, mounted read-only at the same path, and named to the run
+# inside by DISPATCH_E2E_CHROMIUM_NETLINK, which the prefix sweep below forwards; the run inside
+# uses a named library as given, and neither builds nor removes it. The container runs as this
+# uid, so it can read the directory.
 unset DISPATCH_E2E_CHROMIUM_NETLINK_OWNED
-netlink_dir=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-e2e-chromium-netlink-XXXXXX")
+netlink_dir=$(mktemp -d "$mounts/dispatch-e2e-chromium-netlink-XXXXXX")
 cc -shared -fPIC -O2 -o "$netlink_dir/chromium-netlink.so" e2e/chromium-netlink.c
 export DISPATCH_E2E_CHROMIUM_NETLINK="$netlink_dir/chromium-netlink.so"
 
@@ -211,7 +244,8 @@ fi
 # beside it. `--ipc=host` is Playwright's own recommendation for Chromium, whose shared memory
 # would otherwise be the container's 64 MB /dev/shm. `--user` keeps every file the run writes -
 # a new baseline, a diff, a trace - owned by the person who ran it, and `HOME=/tmp` gives that
-# uid, which the image has no home for, a writable one.
+# uid, which the image has no home for, a writable one. The store's mount is there only where the
+# store is outside the root (above).
 status=0
 # shellcheck disable=SC2086
 docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
@@ -220,11 +254,12 @@ docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
   -v "$dist_mount:$dist_mount$dist_mode" \
   -v "$seed_json:$seed_in_container:ro" \
   -v "$netlink_dir:$netlink_dir:ro" \
+  ${store:+-v "$store:$store:ro"} \
   -w "$root/packages/dispatch" \
   -e HOME=/tmp \
   $forward \
   -e "DISPATCH_E2E_VISUAL_SEED=$seed_in_container" \
-  ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f \
+  "$image" \
   node --require ./e2e/tools/module-timing-preload.cjs node_modules/@playwright/test/cli.js test --config e2e/playwright.config.ts \
   --project=visual --project=visual-phone "$@" || status=$?
 

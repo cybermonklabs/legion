@@ -1940,7 +1940,8 @@
     "session": "legion-daemon:LEGION",
     "transitionLaunches": 2,
     "lastTransitionLaunchAt": "2126-09-22T09:17:03Z",
-    "liveLaunchesWithDispatchToken": 3
+    "liveLaunchesWithDispatchToken": 3,
+    "liveLaunchesComplete": true
   },
   "capabilities": [
     {
@@ -2181,6 +2182,7 @@
           }
         },
         "session_store": "postgres",
+        "capture_session_evidence": true,
         "agent_secrets": {
           "url": "https://agent-secrets.internal.example",
           "audience": "fixture-broker-audience",

@@ -204,7 +204,7 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 			marker, release := filepath.Join(root, "holding"), filepath.Join(root, "release")
 			holds := "cat > " + shellprefix.Literal(marker+".tmp") + "\nmv " + shellprefix.Literal(marker+".tmp") + " " + shellprefix.Literal(marker) + "\nwhile [ ! -f " + shellprefix.Literal(release) + " ]; do sleep 0.05; done\n"
 			check := leakguardtest.Write(t, t.TempDir(), holds)
-			// The hook's `legion` is this test binary (TestMain), bounded by its deadline
+			// The hook's `legion` is this test binary (TestMain), bounded by its deadline and span
 			// (legionCopyEnviron).
 			env := slices.Concat(git.Env, []string{"GIT_ALLOW_PROTOCOL=http:file", testMainEnv + "=1"}, legionCopyEnviron())
 			if tc.trusted {

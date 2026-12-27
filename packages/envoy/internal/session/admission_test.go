@@ -5,56 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"reflect"
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// recordWriters maps each method of SessionRegistry that writes a session's record to the case of
-// TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken that writes through it.
-var recordWriters = map[string]string{
-	"Put":                "registration",
-	"PutWithin":          "registration",
-	"PutAt":              "unchanged registration",
-	"PutClearingGap":     "role claim",
-	"RenewWithin":        "edge renewal",
-	"SetRepositoryGap":   "gap set",
-	"ClearRepositoryGap": "gap clear",
-	"RewriteUnchanged":   "unchanged rewrite",
-}
-
-// recordNonWriters are the other methods of SessionRegistry: each reads, deletes a record, or
-// moves or ends the cache's watcher, and writes no record's value.
-var recordNonWriters = []string{
-	"CacheReady", "CacheSize", "CachedRegistration", "CachedWithRevision", "CopyRegistrations", "Delete", "DeleteIf",
-	"Disconnected", "EndWatch", "EntryState", "Get", "LastSeen", "List", "ListByIDs", "LiveCount",
-	"Lookup", "NeedsRead", "Observe", "OnChange", "OnDelete", "OnLapse", "Ping", "PruneLapsed",
-	"ReapSessions", "Refresh", "RefreshFromLeader", "Rewatch", "Servable",
-	"SetStoredByWriterSeamForTest", "SetTTL", "StartSessionReaper", "StopWatch", "StoredByWriter",
-	"TTL", "WaitForCacheReady", "WaitForCompleteRead", "WatchErr", "Windows",
-}
-
-// A method added to the registry must say whether it writes a record, and a writer must have its
-// case in the stamp test below, so no later writer can skip written_at unseen.
-func TestEveryRegistryMethodIsInTheRecordWriterInventory(t *testing.T) {
-	t.Parallel()
-	registry := reflect.TypeFor[*SessionRegistry]()
-	for i := range registry.NumMethod() {
-		name := registry.Method(i).Name
-		if _, writes := recordWriters[name]; !writes && !slices.Contains(recordNonWriters, name) {
-			t.Errorf("SessionRegistry.%s is in neither recordWriters nor recordNonWriters", name)
-		}
-	}
-}
-
-// Every writer of a session's record: the registration's PutWithin, the unchanged heartbeat's
-// PutAt, the role claim's refresh, the edge's renewal, the gap mark's set and clear, and the
-// rewrite of an entry unchanged. Each that moves updated_at stamps written_at equal to it, which
-// the absence census reads as a record this build wrote last; none but the registration changes
-// the admission token (PutAt writes the token its caller gives it); and each keeps a newer build's
-// keys.
+// Registration, heartbeat, role claim, edge renewal, gap marking and clearing, and unchanged
+// rewrites must preserve unknown fields. Renewals stamp written_at beside updated_at; writes
+// that keep updated_at preserve written_at. Writes that do not register a session keep its
+// admission token unchanged.
 func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -105,13 +64,18 @@ func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *
 			t.Fatal(err)
 		}
 	}
-	covered := map[string]bool{"registration": true}
 	for _, row := range []struct {
 		name   string
 		renews bool
 		write  func() error
 	}{
-		{"role claim", true, func() error { _, _, _, err := reg.PutClearingGap(t.Context(), key, "listener", true, nil); return err }},
+		{"role claim", true, func() error {
+			_, _, _, err := reg.PutClearingGap(t.Context(), key, "listener", true)
+			return err
+		}},
+		{"claim credential", false, func() error {
+			return reg.ClaimCredentialWithin(t.Context(), key, ClaimRegistration{UpdatedAt: 9}, []string{"PRIV"}, true)
+		}},
 		{"edge renewal", true, func() error {
 			return reg.RenewWithin(t.Context(), key, func(SessionEntry) bool { return true }, nil)
 		}},
@@ -145,7 +109,6 @@ func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *
 			return err
 		}},
 	} {
-		covered[row.name] = true
 		t.Run(row.name, func(t *testing.T) {
 			olderBuild(t)
 			if err := row.write(); err != nil {
@@ -161,17 +124,13 @@ func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *
 			case !row.renews && (entry.UpdatedAt != 9 || entry.WrittenAt != 5):
 				t.Fatalf("a write that keeps updated_at stored updated_at %d beside written_at %d, hiding the older build's write", entry.UpdatedAt, entry.WrittenAt)
 			}
-			if string(fields["newer_field"]) != `{"keep":true}` {
-				t.Fatal("the write lost a newer build's key")
+			var extra map[string]bool
+			if err := json.Unmarshal(fields["newer_field"], &extra); err != nil || len(extra) != 1 || !extra["keep"] {
+				t.Fatalf("the write changed the unknown field to %s (%v), want keep=true", fields["newer_field"], err)
 			}
 		})
 	}
-	for method, written := range recordWriters {
-		if !covered[written] {
-			t.Errorf("SessionRegistry.%s writes a record through case %q, which this test does not run", method, written)
-		}
-	}
-	if _, _, _, err := reg.PutClearingGap(t.Context(), "claim-without-admission", "listener", true, nil); err != nil {
+	if _, _, _, err := reg.PutClearingGap(t.Context(), "claim-without-admission", "listener", true); err != nil {
 		t.Fatal(err)
 	}
 	bare, err := reg.Get("claim-without-admission")

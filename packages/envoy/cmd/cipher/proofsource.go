@@ -7,7 +7,8 @@
 // under AGENT_SECRETS_KEY_DIR and signs both directly for its own enrollment id (fileSigner), as
 // do a person's sign-in and a machine's own session; a machine session has no key of its own and
 // asks agent-secrets-helper, over AGENT_SECRETS_HELPER_SOCK, which signs only for processes that
-// descend from a registered session root (helperSigner) — the session's key never leaves the
+// descend from a registered session root, or, below omp's service broker, for the registered
+// session the helper names for the caller (helperSigner) — the session's key never leaves the
 // helper process, so building the request object is also the helper's job in that mode.
 // signerChain (chain.go) is the one place that chooses between them, and it builds a helperSigner
 // only after probeHelper said the caller is in a session. The operator's own machine and

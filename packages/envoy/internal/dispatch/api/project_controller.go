@@ -129,14 +129,16 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	// Resolve visibility and read the binding from the same fresh snapshot.
+	key := r.PathValue("key")
+	// What the caller sees is read first in the binding's snapshot, on its own connection, so the
+	// project is held to that snapshot's grants: a project the caller lost after the sight gate's
+	// read answers as one that does not exist, and no binding written since is read for it.
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	key := r.PathValue("key")
 	viewer, err := access.Resolve(ctx, tx, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

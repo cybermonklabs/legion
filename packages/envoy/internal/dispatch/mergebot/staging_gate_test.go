@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -78,11 +79,11 @@ func publishOpenGate(t *testing.T, r *stagingRig, key string) {
 }
 
 func requireLegionVerification(r *stagingRig) {
-	r.readiness.Snapshot.RequiredChecks = append(slices.Clone(r.readiness.Snapshot.RequiredChecks), mergebot.LegionVerificationCheck)
+	r.readiness.Snapshot.RequiredChecks = append(slices.Clone(r.readiness.Snapshot.RequiredChecks), checknames.LegionVerificationCheck)
 	for i := range r.readiness.Snapshot.PullRequests {
 		pr := &r.readiness.Snapshot.PullRequests[i]
-		pr.PassedChecks = append(slices.Clone(pr.PassedChecks), mergebot.LegionVerificationCheck)
-		pr.SuccessfulChecks = append(slices.Clone(pr.SuccessfulChecks), mergebot.LegionVerificationCheck)
+		pr.PassedChecks = append(slices.Clone(pr.PassedChecks), checknames.LegionVerificationCheck)
+		pr.SuccessfulChecks = append(slices.Clone(pr.SuccessfulChecks), checknames.LegionVerificationCheck)
 	}
 }
 

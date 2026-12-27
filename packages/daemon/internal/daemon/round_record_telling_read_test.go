@@ -70,8 +70,8 @@ func TestARoundOverADriftTheRolesKeepWorkingUnderTellsAnotherActsReadThatFoundWo
 		t.Fatalf("record the launch's act: %v", err)
 	}
 	read := workspaceRead{round: podUpdateRound, by: viaIssue, at: rig.clock.Now(), work: roundClean}
-	if _, ok := rig.s.recordRoundReplacement(rig.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, podUpdateDrift, read); !ok {
-		t.Fatal("record the round's replacement by issue")
+	if _, err := rig.s.recordRoundReplacement(rig.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, podUpdateDrift, read); err != nil {
+		t.Fatalf("record the round's replacement by issue: %v", err)
 	}
 
 	// The pod is taken, and the daemon stops before either call says so. The sweep after the

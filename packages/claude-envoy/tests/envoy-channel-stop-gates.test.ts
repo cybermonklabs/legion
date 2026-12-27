@@ -38,22 +38,25 @@ import {
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
-import { type FakeMod, startFakeMod } from "./fake-mod"
+import { startFakeMod } from "./fake-mod"
 import { sessionModSocket } from "./mod-socket-scratch"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { ROW_TIMEOUT_MS, startReopenServer } from "./reopen-server"
+import { reportReleaseFailures, rowReleases } from "./row-release"
 
 // A session whose stop has begun registers, unsubscribes and claims nothing, and writes no role
 // record (R24 of dispatch://INFRA-3589), whichever path is still running when the stop begins:
 // the Legion claim's first-turn bound, `unfollow`, a role restore whose removal of the old record
 // the stop overtakes, and the rest of a start the stop overtakes.
 
+const releases = rowReleases()
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
 afterEach(() => {
   jest.useRealTimers()
 })
+reportReleaseFailures(releases)
 
 /** Holds a call on the wire until the row resolves what this answers. */
 function held(): { readonly promise: Promise<void>; readonly resolve: () => void } {
@@ -658,37 +661,32 @@ test(
         CLAUDE_CODE_SESSION_ID: sessionId,
         CLAUDE_PLUGIN_DATA: stateDirectory,
       }),
+      releases,
     })
-    let mod: FakeMod | undefined
-    try {
-      const socketPath = sessionModSocket(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
-      const never = new Promise<never>(() => undefined)
-      mod = await startFakeMod(socketPath, {
-        sessionId,
-        answers: { "session.model": () => never, "command.list": () => never },
-      })
-      await waitFor(
-        async () => run.broker.subscribed.includes(agentStreamControlSubject(sessionId)),
-        "the live view started",
-        run.state,
-      )
-      await mod.send({ kind: "turn-start", turnId: "turn-at-stop" })
-      const asked = mod
-      await waitFor(
-        async () => asked.madeOf("session.model").length > 0,
-        "the live view's read of the model on the wire",
-        run.state,
-      )
+    const socketPath = sessionModSocket(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
+    const never = new Promise<never>(() => undefined)
+    const mod = await startFakeMod(socketPath, {
+      sessionId,
+      answers: { "session.model": () => never, "command.list": () => never },
+    })
+    releases.push(mod.stop)
+    await waitFor(
+      async () => run.broker.subscribed.includes(agentStreamControlSubject(sessionId)),
+      "the live view started",
+      run.state,
+    )
+    await mod.send({ kind: "turn-start", turnId: "turn-at-stop" })
+    await waitFor(
+      async () => mod.madeOf("session.model").length > 0,
+      "the live view's read of the model on the wire",
+      run.state,
+    )
 
-      run.server.kill("SIGTERM")
-      await run.server.exited
-      await run.stderrEnded
+    run.server.kill("SIGTERM")
+    await run.server.exited
+    await run.stderrEnded
 
-      expect(run.stderr()).not.toContain(LIVE_VIEW_READ_FAILED)
-    } finally {
-      await mod?.stop()
-      await run.stop()
-    }
+    expect(run.stderr()).not.toContain(LIVE_VIEW_READ_FAILED)
   },
   ROW_TIMEOUT_MS,
 )
@@ -704,33 +702,29 @@ test(
         CLAUDE_CODE_SESSION_ID: sessionId,
         CLAUDE_PLUGIN_DATA: stateDirectory,
       }),
+      releases,
     })
-    let mod: FakeMod | undefined
-    try {
-      const socketPath = sessionModSocket(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
-      mod = await startFakeMod(socketPath, {
-        sessionId,
-        answers: {
-          "session.model": () => Promise.reject(new Error("the session's model is unreadable")),
-        },
-      })
-      await waitFor(
-        async () => run.broker.subscribed.includes(agentStreamControlSubject(sessionId)),
-        "the live view started",
-        run.state,
-      )
-      await mod.send({ kind: "turn-start", turnId: "turn-no-stop" })
-      await waitFor(
-        async () => run.stderr().includes(LIVE_VIEW_READ_FAILED),
-        "the live view's warning on stderr",
-        run.state,
-      )
+    const socketPath = sessionModSocket(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
+    const mod = await startFakeMod(socketPath, {
+      sessionId,
+      answers: {
+        "session.model": () => Promise.reject(new Error("the session's model is unreadable")),
+      },
+    })
+    releases.push(mod.stop)
+    await waitFor(
+      async () => run.broker.subscribed.includes(agentStreamControlSubject(sessionId)),
+      "the live view started",
+      run.state,
+    )
+    await mod.send({ kind: "turn-start", turnId: "turn-no-stop" })
+    await waitFor(
+      async () => run.stderr().includes(LIVE_VIEW_READ_FAILED),
+      "the live view's warning on stderr",
+      run.state,
+    )
 
-      expect(run.stderr()).toContain(`envoy-channel: ${LIVE_VIEW_READ_FAILED}model — `)
-    } finally {
-      await mod?.stop()
-      await run.stop()
-    }
+    expect(run.stderr()).toContain(`envoy-channel: ${LIVE_VIEW_READ_FAILED}model — `)
   },
   ROW_TIMEOUT_MS,
 )

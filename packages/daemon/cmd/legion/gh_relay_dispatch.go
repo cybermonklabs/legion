@@ -217,8 +217,7 @@ func (k *ghKeyedWrite) refused(r *ghRelay, upstream *http.Request, refusal []byt
 	request.Header = upstream.Header.Clone()
 	request.Header.Set("Content-Length", strconv.Itoa(len(k.original)))
 	request.ContentLength = int64(len(k.original))
-	response, err := r.transport.RoundTrip(request)
-	r.owner.call.observe(r.kind, request, response, err)
+	response, err := r.roundTrip(request)
 	switch {
 	case err != nil:
 		r.failed(request, err)

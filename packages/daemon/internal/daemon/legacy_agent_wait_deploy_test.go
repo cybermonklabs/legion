@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,8 +42,17 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	widened := false
 	for _, migration := range all {
+<<<<<<< HEAD
 		if migration.Version >= legacyAgentWaitsMigration && migration.Version != migrations.ObservedCloseWaits && migration.Version != migrations.NextChangeRequest {
 			continue
+||||||| merged common ancestors
+		if migration.Version >= legacyAgentWaitsMigration {
+			break
+=======
+		// The current record writer needs start_fresh to seed the pre-conversion rows.
+		if migration.Version >= legacyAgentWaitsMigration && !strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
+			continue
+>>>>>>> refs/ft/11862-parent-sg6
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, migration.SQL); err != nil {

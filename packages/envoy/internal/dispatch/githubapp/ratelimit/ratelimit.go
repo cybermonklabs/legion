@@ -31,6 +31,11 @@ type Store struct {
 // New returns the store on pool.
 func New(pool *store.Pool) *Store { return &Store{pool: pool} }
 
+// TakeGraphQLSlot acquires the installation's lane on the same pool all local clients share.
+func (s *Store) TakeGraphQLSlot(ctx context.Context, installation int64, bulk bool) (func(), error) {
+	return s.pool.TakeGraphQLSlot(ctx, installation, bulk)
+}
+
 // Limit is one scope's row as it was read or written.
 type Limit struct {
 	Scope string

@@ -7,6 +7,8 @@
 // With -envoy-stream it provisions ENVOY_NOTIFICATIONS with one replica and no byte limit
 // after NATS accepts connections. Wait for "natsd: provisioned ENVOY_NOTIFICATIONS" before
 // starting a client that needs the stream. -envoy-stream cannot be used with -callout-keys.
+// With -private-projects it also provisions the private-projects topology row at one replica
+// before reporting the notification stream ready.
 //
 // With -callout-keys <dir> it runs the configuration testnats.StartWithCallout runs instead, on
 // options of its own, so it keeps nats-server's short first PING as a deployed hub does: every
@@ -48,8 +50,10 @@ import (
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -78,6 +82,7 @@ func run(args []string) error {
 	flags := flag.NewFlagSet("natsd", flag.ContinueOnError)
 	calloutDir := flags.String("callout-keys", "", "run behind an auth callout whose keys are in (or are made in) this directory")
 	envoyStream := flags.Bool("envoy-stream", false, "provision the Envoy notification stream before reporting it ready")
+	privateProjects := flags.Bool("private-projects", false, "provision the private-projects topology row")
 	claimFor := flags.Int("claim-for", 0, "with no -a, claim the address for this process id (a script's own, which outlasts a restart) rather than for natsd's own; the claim is free once that process exits, and a later claim sweeps its file")
 	help := func() { flags.PrintDefaults() }
 	opts, err := natsserver.ConfigureOptions(flags, args, help, help, help)
@@ -88,8 +93,8 @@ func run(args []string) error {
 		// -v, -h or -help_tls: ConfigureOptions has printed what was asked for.
 		return nil
 	}
-	if *envoyStream && *calloutDir != "" {
-		return errors.New("-envoy-stream cannot be used with -callout-keys")
+	if (*envoyStream || *privateProjects) && *calloutDir != "" {
+		return errors.New("-envoy-stream and -private-projects cannot be used with -callout-keys")
 	}
 	host, release, err := listenHost(opts.Host, *claimFor)
 	if err != nil {
@@ -142,6 +147,7 @@ func run(args []string) error {
 	}()
 	select {
 	case <-ready:
+		var streamName string
 		if *envoyStream {
 			config, err := testnatsstream.Provision([]string{srv.ClientURL()}, testnatsstream.Settings{
 				Replicas: 1, Environment: testnats.SeedOnly(""),
@@ -149,7 +155,25 @@ func run(args []string) error {
 			if err != nil {
 				return err
 			}
-			fmt.Printf("natsd: provisioned %s\n", config.Name)
+			streamName = config.Name
+		}
+		if *privateProjects {
+			conn, err := nats.Connect(srv.ClientURL())
+			if err != nil {
+				return err
+			}
+			js, err := conn.JetStream()
+			if err == nil {
+				err = bustest.ProvisionPrivateProjects(js, 1)
+			}
+			conn.Close()
+			if err != nil {
+				return err
+			}
+			fmt.Println("natsd: provisioned KV_envoy_private_projects")
+		}
+		if streamName != "" {
+			fmt.Printf("natsd: provisioned %s\n", streamName)
 		}
 		<-signals
 	case <-signals:

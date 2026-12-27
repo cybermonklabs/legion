@@ -27,6 +27,7 @@ export const tailnetLeg = join(acceptance, "outside-agent-tailnet.sh");
 /** The support files the legs source from beside them: a leg copied elsewhere takes them along. */
 const supportFiles = [
   "outside-agent-lib.sh",
+  "outside-agent-codex-install.sh",
   "outside-agent-peer.sh",
   "outside-agent-sweep.sh",
   "outside-agent-pins.sh",

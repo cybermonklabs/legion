@@ -32,14 +32,15 @@ type equivalenceFlow struct {
 	run        func(*flowRun) error
 }
 
-// equivalenceFlows are the flows each document is put through: the comment routes that write a
-// margin record (api/comment_create.go, api/comment_actions.go), both after an operation of their
-// own transaction left a rendering to reuse and as the transaction's first document operation,
-// the record bound's refusal on each of those two paths, and a margin write on each stored tree
-// outside the schema.
-func equivalenceFlows() []equivalenceFlow {
-	longBody := strings.Repeat("A margin record past its bound. ", maxMarginRecordBytes/32+8)
-	flows := []equivalenceFlow{
+func oversizedMarginBody() string {
+	return strings.Repeat("A margin record past its bound. ", maxMarginRecordBytes/32+8)
+}
+
+// The create route reuses the rendering left by MarkQuote, including when a browser edit lands
+// during the transaction. The oversized record must be refused on the same path.
+func anchoredCommentFlows() []equivalenceFlow {
+	longBody := oversizedMarginBody()
+	return []equivalenceFlow{
 		{name: "an anchored comment", refreshing: []string{"MarkQuote"}, run: func(r *flowRun) error {
 			return r.anchoredComment("A new comment on this sentence.", false)
 		}},
@@ -49,6 +50,17 @@ func equivalenceFlows() []equivalenceFlow {
 		{name: "an anchored comment beside a browser edit", refreshing: []string{"MarkQuote"}, run: func(r *flowRun) error {
 			return r.anchoredComment("A new comment written while a browser edits.", true)
 		}},
+		{name: "an anchored comment past the record bound", wantErr: ErrDocumentTooLarge, refreshing: []string{"MarkQuote"}, run: func(r *flowRun) error {
+			return r.anchoredComment(longBody, false)
+		}},
+	}
+}
+
+// A reply, resolve or reopen writes the margin record as its first document operation. Accepting
+// a suggestion changes the document too.
+func existingCommentFlows() []equivalenceFlow {
+	longBody := oversizedMarginBody()
+	return []equivalenceFlow{
 		{name: "a reply", refreshing: []string{"ProjectMark"}, run: func(r *flowRun) error {
 			return r.reply("A reply to the seeded comment.")
 		}},
@@ -58,10 +70,11 @@ func equivalenceFlows() []equivalenceFlow {
 		{name: "a reply past the record bound", wantErr: ErrDocumentTooLarge, run: func(r *flowRun) error {
 			return r.reply(longBody)
 		}},
-		{name: "an anchored comment past the record bound", wantErr: ErrDocumentTooLarge, refreshing: []string{"MarkQuote"}, run: func(r *flowRun) error {
-			return r.anchoredComment(longBody, false)
-		}},
 	}
+}
+
+func invalidSchemaMarginFlows() []equivalenceFlow {
+	flows := make([]equivalenceFlow, 0, len(OutsideSchemaCorruptionsForTest)+1)
 	for _, corruption := range OutsideSchemaCorruptionsForTest {
 		flows = append(flows, equivalenceFlow{
 			name: "a reply on " + corruption.Name, corrupt: corruption.Corrupt, wantErr: ErrDocSchema,

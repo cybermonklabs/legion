@@ -38,7 +38,6 @@ go_test(
         "azure_test.go",
         "azuretoken_test.go",
         "bedrock_test.go",
-        "dev_test.go",
         "embed_test.go",
         "ratelimit_test.go",
         "windows_test.go",

@@ -32,10 +32,14 @@ const (
 // (relayFrame.receipt, owedReceipt): the relay sends the receipt where it reads the session's
 // answer, and only there, since an acknowledgement of the session's consumer does not mean the
 // session received the frame. A frame the relay copies away to the role's next holder
-// (takeOverFrame) and one NATS refused as too large to relay (passTooLarge) are acknowledged with
-// no done from the session, and send no receipt; the copy a takeover makes owes one of its own at
-// its next holder. An edge listener's relay socket answers a frame it withholds from its session
-// done with the Envoy-Relay-Withheld header (relayHeaderWithheld), which sends no receipt either.
+// (takeOverFrame) is acknowledged with no done from the session, and sends no receipt; the copy a
+// takeover makes owes one of its own at its next holder. A message whose frame NATS refused as too
+// large to relay goes to the session as a notice in its place, under a reply subject of the
+// notice's own (noticeReply), whose done settles the message and sends no receipt, since the
+// session never receives the message; a done for a whole frame of it, which a probe can send
+// before or after a notice, still sends one. An edge listener's relay socket answers a frame it
+// withholds from its session done with the Envoy-Relay-Withheld header (relayHeaderWithheld),
+// which sends no receipt either.
 // A session of an edge listener that answers a frame done sends its receipt as any other does: the
 // edge's grant publishes the report subject of each project it serves (natsgrant.Edge). The
 // receipt goes to the sending daemon's project (daemonReports), not the role's; the two are one

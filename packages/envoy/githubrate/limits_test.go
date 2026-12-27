@@ -31,7 +31,7 @@ func TestTheCounterNotesEachSecondaryLimitAsTheClassifierWaitsIt(t *testing.T) {
 			base := refusingServer(t, status, header, string(body))
 			counter := NewCounterWithClock(func() time.Time { return now })
 			counter.Register("ghs_first", "7")
-			client := &http.Client{Transport: counter.Transport(nil)}
+			client := &http.Client{Transport: counter.Transport(base, nil)}
 			call(t, client, base+"/repos/acme/widgets", "Bearer ghs_first", "api")
 			var want time.Time
 			if row.wait != 0 {
@@ -51,7 +51,7 @@ func TestARetryAfterPastWhatADurationHoldsIsTheLargestWait(t *testing.T) {
 			base := refusingServer(t, http.StatusTooManyRequests, http.Header{"Retry-After": {seconds}}, `{}`)
 			counter := NewCounterWithClock(func() time.Time { return now })
 			counter.Register("ghs_first", "7")
-			client := &http.Client{Transport: counter.Transport(nil)}
+			client := &http.Client{Transport: counter.Transport(base, nil)}
 			call(t, client, base+"/repos/acme/widgets", "Bearer ghs_first", "api")
 			if got := counter.SecondaryUntil("7").Sub(now); got != time.Duration(math.MaxInt64) || !counter.SecondaryUntil("7").After(now) {
 				t.Fatalf("secondary limit asks for %s seconds: recorded %s, want the largest positive duration", seconds, got)

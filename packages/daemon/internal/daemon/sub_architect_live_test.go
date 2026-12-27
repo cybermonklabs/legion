@@ -348,10 +348,10 @@ func (r *subArchitectLive) todoStep() {
 	r.catchUpNames(d, r.waitCatchUp(d, r.todoArchitect.launch), d)
 }
 
-// blocker: E, a person's todo under T, is held by its blocked_by link to B, which Legion does not
-// work and which stands in progress: E waits admitted with no architect, its why blocked on B.
-// Once a person closes B, E starts planning with an architect of its own, and T's architect is
-// told that it started because every issue it waited on, B, is done.
+// blockerStep holds E, a person's todo under T, on its blocked_by link to B, which Legion does
+// not work and which stands in progress. E waits admitted with no architect and names B as the
+// reason. Once a person closes B, E starts planning with its own architect and T's architect
+// receives a notice that E started and no longer waits on B.
 func (r *subArchitectLive) blockerStep() {
 	t := r.t
 	b, e := r.blocker, r.heldChild
@@ -378,7 +378,9 @@ func (r *subArchitectLive) blockerStep() {
 	told := r.waitTold(r.tree, "the child-status notice that "+e+" started", func(n record.Notice) bool {
 		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, e+" starts planning under "+r.tree)
 	})
-	if want := fmt.Sprintf("%s starts planning under %s: every issue it waited on (%s) is done", e, r.tree, b); !strings.HasPrefix(told.Reason, want) {
+	want := fmt.Sprintf("%s starts planning under %s: it no longer waits on %s: "+
+		"each is done or has its required merges on the default branch.", e, r.tree, b)
+	if !strings.HasPrefix(told.Reason, want) {
 		t.Fatalf("%s's architect was told that %s started as %q, want it to begin %q", r.tree, e, told.Reason, want)
 	}
 	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, told.Reason)

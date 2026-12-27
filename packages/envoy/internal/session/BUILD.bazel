@@ -84,9 +84,11 @@ go_test(
         "replicated_conflict_test.go",
         "repository_gap_test.go",
         "republished_record_test.go",
+        "scope_test.go",
         "session_test.go",
         "session_timing_test.go",
         "state_test.go",
+        "stop_scope_test.go",
         "stopwatch_test.go",
     ],
     deadline = 1800,  # keep

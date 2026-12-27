@@ -34,8 +34,11 @@ const (
 // `operator` where it is left out; --source names the reference to that person's word, such as the
 // answered Dispatch ask. The daemon refuses a pod that is not the issue's pod now, and a pod it does
 // not keep because no path can read it; a read that found work keeps its pod whatever a person
-// says. The record stops no role and ends no turn: the next act over the pod goes on under it while
-// no role of the issue starts or starts a turn.
+// says. A recorded pause stop that covers the pod while the workflow or a retro keeps it live adds
+// a warning, not a refusal. The warning reaches stderr, including with --json; stdout keeps the
+// normal records. Owed-only stops add no warning. Neither kind lets idle release, an update round
+// or a launch use the confirmation; only a later left-pod close may use it once the issue has left
+// the workflow and no retro holds the pod. The record stops no role and ends no turn.
 func newIssueConfirmPodReleaseCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "confirm-pod-release <issue> --pod-uid <uid> --reason <text> --operator-token-file <file>",
@@ -91,6 +94,13 @@ func podReleaseRun(c *operatorCall, request func(issue string) (method, path str
 			print = writeAnswer
 		}
 		method, path, body := request(args[0])
+		if method == http.MethodPost && path == podReleaseConfirmationRoute {
+			op.onSuccess = func(headers http.Header) {
+				if warning := headers.Get(api.PodReleaseWarningHeader); warning != "" {
+					fmt.Fprintf(c.stderr, "%s: warning: %s\n", c.name(), terminalText(warning))
+				}
+			}
+		}
 		return c.send(ctx, op, method, path, body, print)
 	})
 }

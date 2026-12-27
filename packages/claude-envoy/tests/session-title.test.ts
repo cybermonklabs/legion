@@ -6,6 +6,7 @@ import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { skipWithout } from "@legion/test-fixtures/host-tools"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { settled, timeLeft } from "@legion/test-fixtures/wait"
 import {
   queryTmux,
   sessionTitle,
@@ -425,7 +426,7 @@ test.skipIf(withoutTmux)(
         [
           process.execPath,
           "-e",
-          `import { queryTmux } from ${JSON.stringify(source)}; process.stdout.write(JSON.stringify(await queryTmux(${JSON.stringify(socket)}, ${JSON.stringify(pane)}, "#{session_name}\\t#{pid}")))`,
+          `import { queryTmux } from ${JSON.stringify(source)}; process.stdout.write(JSON.stringify(await queryTmux(${JSON.stringify(socket)}, ${JSON.stringify(pane)}, "#{session_name}\\t#{pid}", ${Date.now() + timeLeft()} - Date.now())))`,
         ],
         { env: { PATH: process.env["PATH"] ?? "", HOME: directory, ...NO_TRANSPILER_CACHE } },
       )
@@ -436,46 +437,43 @@ test.skipIf(withoutTmux)(
   },
 )
 
-test("queryTmux is bounded even by a tmux that ignores SIGTERM", () => {
+test("queryTmux is bounded even by a tmux that ignores SIGTERM", async () => {
   const directory = standInTmuxDirectory()
-  const marker = join(directory, "ran")
+  const standIn = join(directory, "tmux")
+  // The stub ignores TERM, and a child of its own holds the pipe open for as long as this
+  // directory stands, which is to the row's end (`standInTmuxDirectory`), so a call that waited
+  // for the stub, or for the pipe it left behind, never answers.
   writeFileSync(
-    join(directory, "tmux"),
-    // The marker first, as the ps stub below writes its own: the call kills this tmux at its
-    // bound, and a step before the marker can leave a run that happened unrecorded.
-    `#!/bin/sh\ntouch ${shellQuote(marker)}\ntrap "" TERM\nsleep 5\n`,
+    standIn,
+    `#!/bin/sh\ntrap "" TERM\n(while [ -d ${shellQuote(directory)} ]; do sleep 0.02; done)\n`,
     { mode: 0o755 },
   )
-  // A child of its own, so the stub is first on the PATH it starts with, wherever the spawn looks
-  // `tmux` up. The child times its own call and prints the milliseconds beside the answer, because
-  // what is bounded is `queryTmux`, not Bun's start-up and this import, which on a loaded machine
-  // take longer than the bound itself.
-  const source = join(import.meta.dir, "../src/session-title.ts")
-  const started = Date.now()
-  const child = Bun.spawnSync(
-    [
-      process.execPath,
-      "-e",
-      `import { queryTmux } from ${JSON.stringify(source)}; const started = Date.now(); const answer = await queryTmux("/nonexistent/tmux.sock", "%0", "x"); process.stdout.write(\`\${String(answer)} \${Date.now() - started}\`)`,
-    ],
+  // A child of its own, so the stub is first on the PATH it starts with. The child reports the
+  // order of its timers and the call's answer (`fixtures/query-tmux-sigterm.ts`).
+  const child = Bun.spawn(
+    [process.execPath, join(import.meta.dir, "fixtures/query-tmux-sigterm.ts")],
     {
       env: {
         PATH: `${directory}:${process.env["PATH"] ?? ""}`,
         HOME: directory,
         ...NO_TRANSPILER_CACHE,
       },
+      stdout: "pipe",
     },
   )
-  const ran = Date.now() - started
-  const [answer, elapsed] = child.stdout.toString().split(" ")
-  expect(answer).toBe("undefined")
-  expect(existsSync(marker)).toBe(true)
-  // The stub ignores TERM and would sleep five seconds: the call waits out the one-second
-  // timeout, then is killed rather than waited for.
-  expect(Number(elapsed)).toBeGreaterThanOrEqual(1_000)
-  expect(Number(elapsed)).toBeLessThan(3_000)
-  // The killed stub's `sleep` still holds the pipe open; the child exits without waiting for it.
-  expect(ran).toBeLessThan(5_000)
+  try {
+    const [exitCode, reported] = await settled(
+      "the child to report its order while the stub and its pipe still stand",
+      Promise.all([child.exited, new Response(child.stdout).text()]),
+    )
+    expect(exitCode).toBe(0)
+    expect(JSON.parse(reported)).toEqual({
+      which: standIn,
+      order: ["999 ms", "answer undefined", "2000 ms"],
+    })
+  } finally {
+    child.kill("SIGKILL")
+  }
 })
 
 test.skipIf(withoutTmux)(
@@ -508,6 +506,7 @@ test.skipIf(withoutTmux)(
           proc: (path: string) =>
             path.endsWith("/stat") ? "900 (claude) S 800 800 800 1 800\n" : "/opt/bun\0",
         },
+        tmuxTimeoutMs: timeLeft,
       }
       const input = tmuxPaneInput(env, sources)
       if (input === undefined) throw new Error("expected a tmux pane")
@@ -632,7 +631,7 @@ esac
   process.env["FOREGROUND_SENT"] = sent
   const input: TmuxPaneInput | undefined = tmuxPaneInput(
     { TMUX, TMUX_PANE: "%3" },
-    { ownPane: ours, foreground },
+    { ownPane: ours, foreground, tmuxTimeoutMs: timeLeft },
   )
   if (input === undefined) throw new Error("expected a pane input")
   return { input, sent, directory }
@@ -888,11 +887,16 @@ test.each([
   "the complete ps lookup bounds an uncooperative %s command and inherited pipe on %s",
   async (phase, ending) => {
     const pane = foregroundPane({ platform: "darwin", parentPid: () => 900 })
+    // The leader rows' first ps answers this late, which the fixture's later timer adds to the
+    // shared bound: a bound per ps would end the lookup that much past the shared one.
+    const idsAnswerSeconds = 3
+    // The descendant holds the ps's pipe for as long as the pane's directory stands, which is to
+    // the row's end (`foregroundScratch`), so only the lookup's bound or the abort ends the call.
     writeFileSync(
       join(pane.directory, "ps"),
       `#!/bin/sh
 if [ "$4" = "pgid=,tpgid=" ] && [ "${phase}" = leader ]; then
-  sleep 3
+  sleep ${idsAnswerSeconds}
   printf '800 800\\n'
   exit 0
 fi
@@ -901,7 +905,7 @@ fi
 # nothing wrote.
 printf started > "$FOREGROUND_STARTED"
 trap "" TERM
-sleep 10 &
+(while [ -d ${shellQuote(pane.directory)} ]; do sleep 0.02; done) &
 printf '%s' "$!" > "$FOREGROUND_DESCENDANT.tmp" && mv "$FOREGROUND_DESCENDANT.tmp" "$FOREGROUND_DESCENDANT"
 wait
 `,
@@ -910,7 +914,13 @@ wait
     const marker = join(pane.directory, "started")
     const descendant = join(pane.directory, "descendant")
     const child = Bun.spawn(
-      [process.execPath, join(import.meta.dir, "fixtures/foreground-timeout.ts"), ending],
+      [
+        process.execPath,
+        join(import.meta.dir, "fixtures/foreground-timeout.ts"),
+        ending,
+        String(Date.now() + timeLeft()),
+        String(idsAnswerSeconds * 1_000),
+      ],
       {
         env: {
           ...process.env,
@@ -927,7 +937,7 @@ wait
       if (ending === "abort") {
         // After the trap and the fork, which the stand-in records last: an abort sent earlier
         // would reach a ps that still dies on TERM and has no descendant holding its pipe. In the
-        // leader rows that comes after the fixture's start and the 3 s ids answer.
+        // leader rows that comes after the fixture's start and the ids answer.
         await waitFor(
           async () => existsSync(descendant),
           "the uncooperative ps to start its descendant",
@@ -935,22 +945,29 @@ wait
         child.stdin.write("abort")
       }
       child.stdin.end()
-      const [output, error, code] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ])
+      const [output, error, code] = await settled(
+        "the foreground-timeout fixture to answer",
+        Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ]),
+      )
       expect(error).toBe("")
       expect(code).toBe(0)
-      const result = JSON.parse(output) as { elapsed: number; ready: number; reason: string }
+      const result = JSON.parse(output) as { order: string[]; ready: number; reason: string }
+      // The order on the fixture's one event loop, which fires the earlier deadline first however
+      // loaded the machine. Timeout rows: the answer comes after a timer just short of the shared
+      // 6 s bound and before one as much later as the ids answer, which a bound per ps would take
+      // in the leader rows. Abort rows: the answer comes with the abort, before a timer armed at
+      // it, where an abort that missed the ps would leave the call to the lookup's 20 s bound.
+      expect(result.order).toEqual(
+        ending === "timeout"
+          ? ["5999 ms", "answer", `${idsAnswerSeconds * 1_000 + 5_999} ms`]
+          : ["abort", "answer", "1 s after the abort"],
+      )
       expect(result.reason).toContain("foreground")
       expect(result.ready).toBe(0)
-      // The fixture's bound is 6 s in the timeout rows and 20 s in the abort rows
-      // (fixtures/foreground-timeout.ts).
-      if (ending === "timeout") expect(result.elapsed).toBeGreaterThanOrEqual(5_400)
-      // Timeout rows: giving each ps its own 6 s would take at least 9 s in the leader case.
-      // Abort rows: an abort that misses the ps leaves the call to the stand-in's 10 s child.
-      expect(result.elapsed).toBeLessThan(8_500)
       expect(existsSync(marker)).toBe(true)
       expect(existsSync(pane.sent)).toBe(false)
     } finally {

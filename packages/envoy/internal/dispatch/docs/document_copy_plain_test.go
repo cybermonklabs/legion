@@ -6,7 +6,7 @@
 // binary by about 2.7 GB (envoy-go-race-docs job 137302424274, whose memory sampler ran it alone).
 // The test starts no goroutine of its own: the settlement runs once, on its goroutine. The
 // settlement's concurrent paths stay under the detector in the package's other settlement tests.
-// docs_norace_test, a plain build (BUILD.bazel), runs it at full size.
+// docs_norace_settlement_test runs it at full size.
 
 package docs
 
@@ -36,7 +36,7 @@ func TestASettlementStampsMoreBlocksThanYgosDefaultQueue(t *testing.T) {
 	holdRoomsResident(t, service)
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
-	const blocks = 150_000
+	const blocks = 100_001 // Each stamp parks one item in a new decoder with a 100,000-item queue.
 	if err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		fragment := doc.GetXmlFragment(fragmentName)
 		transact(func(txn *crdt.Transaction) {

@@ -80,7 +80,7 @@ func TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline(t *test
 	running, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() { w.wakeAtLingerDeadlines(pg.Worker(running, pg.ClassSupervise)); close(stopped) }()
-	t.Cleanup(func() { stop(); <-stopped })
+	t.Cleanup(func() { stop(); testwait.Receive(t, "the linger wake loop to end", stopped) })
 
 	// A tree a person parked while it ran: its root left the workflow at backlog, its linger armed
 	// (the workflow's beginLinger puts the root at done), and its member waits in it.

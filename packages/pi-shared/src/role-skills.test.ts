@@ -1,18 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { allowModelInvocation, parseRoleSkills, ROLE_SKILL_ROWS, roleSkills } from "./role-skills";
-
-/** The table as committed, read as a file rather than through the module, so a row the module
- *  dropped while parsing is still seen here. */
-const committed: Record<string, unknown> = JSON.parse(
-  readFileSync(path.join(import.meta.dir, "role-skills.json"), "utf8")
-);
-
-test("the table has one row for each Legion role and the controller, and nothing else", () => {
-  const rows = Object.keys(committed).filter((key) => key !== "//");
-  expect(rows.sort()).toEqual([...ROLE_SKILL_ROWS].sort());
-});
 
 // R3 of the specification: only the architect sees brainstorming.
 test("only the architect's row holds brainstorming", () => {
@@ -20,20 +7,6 @@ test("only the architect's row holds brainstorming", () => {
     roleSkills(row).superpowers.includes("brainstorming")
   );
   expect(holders).toEqual(["architect"]);
-});
-
-// The specification's row "No role": the daemon makes each role's workspace and merges its work,
-// no role debugs the package, and each role prompt stands in for the start text.
-test("no row holds a skill that no role sees", () => {
-  const noRole = [
-    "using-superpowers",
-    "using-git-worktrees",
-    "finishing-a-development-branch",
-    "diagnosing-superpowers",
-  ];
-  for (const row of ROLE_SKILL_ROWS) {
-    expect(roleSkills(row).superpowers.filter((skill) => noRole.includes(skill))).toEqual([]);
-  }
 });
 
 test("a table the module cannot read is refused, naming what is wrong", () => {

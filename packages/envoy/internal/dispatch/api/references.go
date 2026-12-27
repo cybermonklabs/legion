@@ -135,7 +135,7 @@ func (s *server) readReferences(
 		s.writeHandlerError(w, r, missingReferencedDocument(query, ref))
 		return graphReferencesRead{}, false
 	}
-	who := caller.Recorded()
+	who := caller
 	if query.Direction == "in" {
 		resolved, ok := s.wholeReference(w, r, ref, who, human)
 		if !ok {
@@ -1478,7 +1478,10 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := artifactReferencesRead{Outgoing: outgoing, ReferencedBy: displaymodel.ReferencedByWithTrees(referencedBy)}
+	answer := artifactReferencesRead{
+		Outgoing:     seenOutgoing(r.Context(), outgoing),
+		ReferencedBy: displaymodel.ReferencedByWithTrees(seenReferencedBy(r.Context(), referencedBy)),
+	}
 	registerBacklinkExcerpts(answer.ReferencedBy, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, answer)
 }

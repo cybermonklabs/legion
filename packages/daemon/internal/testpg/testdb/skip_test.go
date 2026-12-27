@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"runtime"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // verdictTB is a testing.TB that records the verdict a helper reaches, a failure or a skip, and
@@ -35,15 +37,11 @@ func (v *verdictTB) end(verdict string) {
 }
 
 // verdictOf runs helper on a verdictTB, in a goroutine of its own since the verdict ends it, and
-// answers the verdict helper reached, "" where it reached none.
-func verdictOf(helper func(testing.TB)) string {
+// answers the verdict helper reached, "" where it reached none. t's test waits for that goroutine
+// within testwait's span.
+func verdictOf(t *testing.T, helper func(testing.TB)) string {
 	var tb verdictTB
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		helper(&tb)
-	}()
-	<-done
+	testwait.Returns(t, "the helper's verdict", func() { helper(&tb) })
 	return tb.verdict
 }
 
@@ -73,7 +71,7 @@ func TestAMissingServerFailsTheTestInCIAndSkipsItElsewhere(t *testing.T) {
 			t.Run(helper.name+"/GITHUB_ACTIONS="+row.githubActions, func(t *testing.T) {
 				t.Setenv("LEGION_TEST_PG_DSN", "")
 				t.Setenv("GITHUB_ACTIONS", row.githubActions)
-				if got := verdictOf(helper.call); got != row.want {
+				if got := verdictOf(t, helper.call); got != row.want {
 					t.Errorf("%s with no LEGION_TEST_PG_DSN:\n%q\nwant\n%q", helper.name, got, row.want)
 				}
 			})

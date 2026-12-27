@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -200,7 +200,7 @@ func collectWriter(ctx context.Context, c *apiClient, o options, r *writerRecord
 			continue
 		}
 		path := "/repos/" + o.repo + "/commits/" + url.PathEscape(head) + "/check-runs?" +
-			url.Values{"check_name": {contracts.MergeBotCheck}, "app_id": {strconv.FormatInt(legionAppID, 10)}, "filter": {"all"}}.Encode()
+			url.Values{"check_name": {checknames.MergeBotCheck}, "app_id": {strconv.FormatInt(legionAppID, 10)}, "filter": {"all"}}.Encode()
 		runs, err := pageList[writerCheckRun](ctx, c, path, "check_runs")
 		if err != nil {
 			return err
@@ -753,7 +753,7 @@ func (d *writerDay) ownRuns(head string) ([]writerCheckRun, bool) {
 	}
 	var own []writerCheckRun
 	for _, run := range runs {
-		if run.App.ID != legionAppID || run.Name != contracts.MergeBotCheck {
+		if run.App.ID != legionAppID || run.Name != checknames.MergeBotCheck {
 			continue
 		}
 		if run.StartedAt.IsZero() {

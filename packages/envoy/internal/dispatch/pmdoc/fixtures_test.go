@@ -36,7 +36,12 @@ type spliceFixtureFile struct {
 
 func loadFixtures(t *testing.T) []fixture {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "fixtures.json"))
+	return loadFixtureFile(t, "fixtures.json")
+}
+
+func loadFixtureFile(t *testing.T, name string) []fixture {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", name))
 	if err != nil {
 		t.Fatalf("read fixtures: %v (run `bun run gen` in pmdoc/gen)", err)
 	}
@@ -44,6 +49,9 @@ func loadFixtures(t *testing.T) []fixture {
 	var fixtures []fixture
 	if err := json.Unmarshal(raw, &fixtures); err != nil {
 		t.Fatalf("decode fixtures: %v", err)
+	}
+	if len(fixtures) == 0 {
+		t.Fatalf("%s holds no fixtures", name)
 	}
 	for i := range fixtures {
 		b, err := base64.StdEncoding.DecodeString(fixtures[i].YjsUpdateV1B64)

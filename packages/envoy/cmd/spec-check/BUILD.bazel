@@ -259,3 +259,12 @@ harness_test(
     ],
     tags = ["x86_64"],
 )
+
+# Exercise the scanner without requiring any workflow from the checkout.
+# gazelle:exclude cifiles_test.go
+# keep
+go_test(
+    name = "spec-check_scanner_test",
+    srcs = ["cifiles_test.go"],
+    embed = [":spec-check_lib"],
+)

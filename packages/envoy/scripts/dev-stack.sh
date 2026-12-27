@@ -194,7 +194,7 @@ usage() {
   cat <<'EOF'
 Usage: dev-stack.sh [--database-url <postgres url>] [--binaries <dir>] [--callout]
                     [--project-access] [--approve [--approve-allow-all]]
-                    [--broker-bin <file>] [--dispatch-bin <file>] [--help]
+                    [--no-private-projects-bucket] [--broker-bin <file>] [--dispatch-bin <file>] [--help]
 
 Boot dev-oidc-issuer, the secrets broker, a throwaway NATS, the Envoy listener and the Dispatch
 server on one machine, each on a port the kernel chooses, and print the exports a second shell
@@ -212,6 +212,9 @@ passes it at the first start, then -a and -p at each restart.
 
 With --callout, run the hub behind the NATS auth service in two brokers, and the listener and
 Dispatch with NATS service tokens rather than no credential.
+
+With --no-private-projects-bucket, leave the private-projects topology bucket absent for a
+cold-start test. Otherwise fixturebuckets provisions it before Dispatch and the listener start.
 
 With --project-access, the broker asks this run's Dispatch whether a project is private and who
 may see it (BROKER_PROJECT_ACCESS_URL, with a token of its own account for Dispatch's audience),
@@ -245,6 +248,7 @@ EOF
 }
 
 CALLOUT=false
+PRIVATE_PROJECTS_BUCKET=true
 DATABASE_URL_OPTION=""
 BINARIES_OPTION=""
 PROJECT_ACCESS=false
@@ -268,6 +272,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --callout)
       CALLOUT=true
+      shift
+      ;;
+    --no-private-projects-bucket)
+      PRIVATE_PROJECTS_BUCKET=false
       shift
       ;;
     --binaries)
@@ -918,10 +926,12 @@ start_natsd() {
   NATS_HOST="${awaited%:*}"
   NATS_PORT="${awaited##*:}"
 }
-# provision_buckets URL gives the natsd at URL every bucket a listener copies, which no listener
-# creates (fixturebuckets), or stops the run naming fixturebuckets' log.
+# provision_buckets gives this run's NATS the copied buckets and, unless skipped, the
+# private-projects topology row; fixturebuckets reports a failure in its log.
 provision_buckets() {
-  if ! env -i PATH="$PATH" "$BIN_DIR/fixturebuckets" -url "$1" >"$FIXTUREBUCKETS_LOG" 2>&1; then
+  local -a private_args=()
+  [ "$PRIVATE_PROJECTS_BUCKET" != true ] || private_args=(-private-projects)
+  if ! env -i PATH="$PATH" "$BIN_DIR/fixturebuckets" -url "$1" "${private_args[@]}" >"$FIXTUREBUCKETS_LOG" 2>&1; then
     echo "dev-stack: fixturebuckets could not provision $1; see $FIXTUREBUCKETS_LOG" >&2
     exit 1
   fi

@@ -84,8 +84,8 @@ func TestRowsIndexesTheProjectByKey(t *testing.T) {
 		{Key: "LEGION-901", Project: "LEGION", Status: "done", Blockers: []string{}, Seq: 1},
 	})
 	want := map[string]Row{
-		"LEGION-900": {Status: "todo", Blockers: []string{"LEGION-901"}},
-		"LEGION-901": {Status: "done", Blockers: []string{}},
+		"LEGION-900": {Status: "todo", Blockers: []string{"LEGION-901"}, Seq: 2},
+		"LEGION-901": {Status: "done", Blockers: []string{}, Seq: 1},
 	}
 	if !reflect.DeepEqual(rows, want) {
 		t.Fatalf("Rows = %#v, want %#v", rows, want)

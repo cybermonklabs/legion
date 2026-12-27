@@ -12,6 +12,7 @@ COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/
 RUN go-third-party-notices.sh --install
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
 COPY packages/envoy/cmd/intake-receiver/*.go ./cmd/intake-receiver/
+COPY packages/envoy/checknames/*.go ./checknames/
 COPY packages/envoy/cievidence/*.go ./cievidence/
 COPY packages/envoy/consumernames/*.go ./consumernames/
 COPY packages/envoy/internal/buildversion/*.go ./internal/buildversion/

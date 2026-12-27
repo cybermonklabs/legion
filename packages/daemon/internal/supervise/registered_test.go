@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // Every registration the claim persists is told to Deps.Registered with the claim as written — the
@@ -74,7 +76,7 @@ func TestARegisteredThatNeverAnswersEndsAtTheClaimWriteBound(t *testing.T) {
 		CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract}
 	answered, done := make(chan error, 1), make(chan struct{})
 	// A registration that never answers is let go by the daemon's stop, so the test ends.
-	t.Cleanup(func() { h.shutdown(); <-done })
+	t.Cleanup(func() { h.shutdown(); testwait.Receive(t, "the registration's goroutine after the stop", done) })
 	go func() {
 		defer close(done)
 		answered <- h.handle(registration)
@@ -87,7 +89,7 @@ func TestARegisteredThatNeverAnswersEndsAtTheClaimWriteBound(t *testing.T) {
 	case <-time.After(answerWithin):
 		t.Fatalf("the registration did not answer within %s of a %s claim-write bound: Deps.Registered held the machine's lock past the bound", answerWithin, bound)
 	}
-	got := <-telling
+	got := testwait.Receive(t, "Deps.Registered's report", telling)
 	if got.left <= 0 || got.left > bound || !errors.Is(got.ended, context.DeadlineExceeded) {
 		t.Fatalf("Deps.Registered began with %s left on its deadline and ended with %v, want at most the %s claim-write bound and its deadline", got.left, got.ended, bound)
 	}

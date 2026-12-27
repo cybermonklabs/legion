@@ -1411,7 +1411,8 @@ func exitWakeStart(t *testing.T, pool *pgxpool.Pool, kind string) record.Supervi
 // an exit's wake, whose task says its own exit stopped the session, and record no pod resume. Over
 // every suspension source supervise records (supervise.SuspendSources), a role message wakes the
 // architect only where its own exit or an idle release suspended it: the operator's, the
-// controller's, the daemon's and an unknown suspension hold, and a source with no row fails the
+// controller's, the daemon's and an unknown suspension hold, a project release's waits for the
+// daemon's next boot while its tree runs, and a source with no row fails the
 // test. An exit suspension of an issue that left the workflow, or of a lingering tree, wakes
 // nothing, a start already queued for the architect takes the wake, and a wake while a pause holds
 // the project carries the pause on its start. With listenerWakeExited taken away, listenerWake
@@ -1419,9 +1420,10 @@ func exitWakeStart(t *testing.T, pool *pgxpool.Pool, kind string) record.Supervi
 //
 // A role message to the root architect of a closed tree, while a retro after that close is open,
 // is the wake of a retro's finding (retroWake), over every suspension source too: one start of a
-// retro's wake where its own exit, the tree's close (the daemon's suspension) or an idle release
-// (wakeReleased) suspended it, and no start where the operator, the controller or an unknown
-// source did. The exit's start is the retro's wake, with the retro's task and no exit's mark.
+// retro's wake where its own exit, the tree's close (the daemon's suspension), an idle release
+// (wakeReleased) or the project release suspended it, and no start where the operator, the
+// controller or an unknown source did. The exit's start is the retro's wake, with the retro's task
+// and no exit's mark.
 // While a pause holds the project, that start is queued and the pause holds it in the outbox
 // (record.Store.PauseHeldRows). With retroWake's acceptance of an exit's suspension taken away,
 // the exit's case and the pause's case queue no start.
@@ -1434,12 +1436,13 @@ func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 
 	t.Run("every suspension source", func(t *testing.T) {
 		wakes := map[supervise.SuspendSource]bool{
-			supervise.SuspendedByExit:       true,
-			supervise.SuspendedByReleased:   true,
-			supervise.SuspendedByOperator:   false,
-			supervise.SuspendedByController: false,
-			supervise.SuspendedByDaemon:     false,
-			supervise.SuspendedByUnknown:    false,
+			supervise.SuspendedByExit:           true,
+			supervise.SuspendedByReleased:       true,
+			supervise.SuspendedByOperator:       false,
+			supervise.SuspendedByController:     false,
+			supervise.SuspendedByDaemon:         false,
+			supervise.SuspendedByUnknown:        false,
+			supervise.SuspendedByProjectRelease: false,
 		}
 		for _, source := range supervise.SuspendSources() {
 			want, ok := wakes[source]
@@ -1575,12 +1578,13 @@ func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 
 	t.Run("a retro after the tree's close, every suspension source", func(t *testing.T) {
 		wakes := map[supervise.SuspendSource]bool{
-			supervise.SuspendedByExit:       true,
-			supervise.SuspendedByDaemon:     true,
-			supervise.SuspendedByReleased:   true,
-			supervise.SuspendedByOperator:   false,
-			supervise.SuspendedByController: false,
-			supervise.SuspendedByUnknown:    false,
+			supervise.SuspendedByExit:           true,
+			supervise.SuspendedByDaemon:         true,
+			supervise.SuspendedByReleased:       true,
+			supervise.SuspendedByProjectRelease: true,
+			supervise.SuspendedByOperator:       false,
+			supervise.SuspendedByController:     false,
+			supervise.SuspendedByUnknown:        false,
 		}
 		for _, source := range supervise.SuspendSources() {
 			want, ok := wakes[source]

@@ -20,6 +20,13 @@ import (
 // can ask for is bounded on both sides of the choice.
 const ReadFanout = 25
 
+// WaitReads names what the controller re-reads: issue summaries, parents' children, and merge
+// evidence by blocker, with each blocker's dependent keys sorted.
+type WaitReads struct {
+	IssueKeys, ParentKeys []string
+	MergeReads            map[string][]string
+}
+
 // WaitedOn is the distinct keys of everything project's daemon holds something back for, read in
 // tx, and the parents whose Dispatch children a tick reads as well. The keys are the judgement the
 // deciders themselves make, read rather than remade (Blocked), over every root on the waiting line
@@ -58,25 +65,56 @@ const ReadFanout = 25
 // waitedOn) calls. The judgement drops the held rows, so now decides nothing here; it is the
 // caller's own clock.
 func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
-	now time.Time,
-) (keys, parents []string, err error) {
+	now time.Time, readMerges bool,
+) (WaitReads, error) {
 	issues, rows, facts, line, err := waitedOnJudgement(ctx, tx, store, project, steps, now)
 	if err != nil {
-		return nil, nil, err
+		return WaitReads{}, err
 	}
+	var reads WaitReads
 	seen := make(map[string]struct{})
 	add := func(key string) {
 		if _, repeated := seen[key]; repeated {
 			return
 		}
 		seen[key] = struct{}{}
-		keys = append(keys, key)
+		reads.IssueKeys = append(reads.IssueKeys, key)
 	}
 	for _, blocked := range Blocked(rows, issues, line, facts) {
 		for _, blocker := range blocked.BlockedBy {
 			add(blocker)
 		}
 	}
+	if readMerges {
+		// A provisional acceptance needs a read even while Dispatch still shows the blocker done.
+		takeLinks := func(key string, ordinary bool) {
+			row := rows[key]
+			for _, link := range row.Blockers {
+				kind := row.Accepted[link]
+				if kind == "merge" || kind != "done" && (!ordinary || rows[link].Status == record.DoneStatus) {
+					continue
+				}
+				if reads.MergeReads == nil {
+					reads.MergeReads = make(map[string][]string)
+				}
+				add(link)
+				reads.MergeReads[link] = append(reads.MergeReads[link], key)
+			}
+		}
+		for _, issue := range issues {
+			takeLinks(issue.Key, Holdable(issue) || facts.KeepsSlot(issue))
+		}
+		for _, entry := range line {
+			if !Exempt(entry.Issue) {
+				takeLinks(entry.Issue.Key, true)
+			}
+		}
+		for key, dependents := range reads.MergeReads {
+			slices.Sort(dependents)
+			reads.MergeReads[key] = slices.Compact(dependents)
+		}
+	}
+	var parents []string
 	parents = slices.AppendSeq(record.StartedParents(issues, facts.Owed), maps.Keys(facts.RetroHolds))
 	slices.Sort(parents)
 	parents = slices.Compact(parents)
@@ -91,7 +129,8 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 	parents = append(parents, record.ChildrenFirstCandidates(issues, facts.Gates)...)
 	slices.Sort(parents)
 	parents = slices.Compact(parents)
-	return keys, parents, nil
+	reads.ParentKeys = parents
+	return reads, nil
 }
 
 // waitedOnJudgement is the judgement WaitedOn reads its keys from: project's live records, read in

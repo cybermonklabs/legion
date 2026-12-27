@@ -147,6 +147,13 @@ def with_job_urls(env_inherit, urls):
     """env_inherit, with each of urls it does not name added."""
     return list(env_inherit) + [key for key in urls if key not in env_inherit]
 
+def external_job_env_inherit(env_inherit, fixed_env):
+    """Job URLs fill only the variables the external test does not set itself."""
+    return with_job_urls(
+        [key for key in env_inherit if key not in fixed_env],
+        [key for key in JOB_URLS if key not in fixed_env],
+    )
+
 def service_env(target, services, env):
     """The variables services give the test of target, a label for a refusal's text: each URL of
     each service, refusing a service SERVICES does not hold and a key of env a service gives."""

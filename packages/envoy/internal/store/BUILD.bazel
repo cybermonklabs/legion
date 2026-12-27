@@ -93,7 +93,7 @@ go_test(
         "topic_matcher_test.go",
     ],
     data = [
-        "//packages/contracts:fixtures/github-ci-follow.json",  # keep
+        "//packages/contracts:fixtures/github-named-only-follow.json",  # keep
         "//packages/contracts:fixtures/subject-project.json",  # keep
     ],
     deadline = 1800,  # keep

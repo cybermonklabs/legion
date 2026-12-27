@@ -86,7 +86,7 @@ func ownerStore(t *testing.T, statements ...string) *Store {
 }
 
 // migrateChildrenWaitOwner is Migrate over the embedded migrations through this one alone
-// (Store.migrate), the set the release that ships it deploys, and answers how many it applied.
+// (pg.Pool.Migrate), the set the release that ships it deploys, and answers how many it applied.
 func migrateChildrenWaitOwner(t *testing.T, store *Store) (int, error) {
 	t.Helper()
 	all, err := migrations.All()

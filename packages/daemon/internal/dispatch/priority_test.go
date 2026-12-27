@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
 // An issue's own priority is Dispatch's integer from 0 (P0) to 3 (P3), or null for none: the
@@ -28,7 +30,7 @@ func TestListAndDetailCarryTheIssuesOwnPriority(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 	level := func(n int) *int { return &n }
 
 	issues, err := client.ListIssues(context.Background(), "LEGION", nil)

@@ -1,6 +1,19 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
+# Check accept backlog and recovery from synthetic observations and fixed times.
+# gazelle:exclude accept_test.go
+# gazelle:exclude recovery_test.go
+# keep
+go_test(
+    name = "loadtest_accept_recovery_test",
+    srcs = [
+        "accept_test.go",
+        "recovery_test.go",
+    ],
+    embed = [":loadtest_lib"],
+)
+
 go_library(
     name = "loadtest_lib",
     srcs = [
@@ -133,10 +146,39 @@ go_library(
     ],
 )
 
+# Check scheduled session counts and event stream parsing with fixed inputs.
+# gazelle:exclude main_test.go
+# gazelle:exclude sse_test.go
+# keep
+go_test(
+    name = "loadtest_stream_observation_test",
+    srcs = [
+        "main_test.go",
+        "sse_test.go",
+    ],
+    embed = [":loadtest_lib"],
+)
+
 go_binary(
     name = "loadtest",
     embed = [":loadtest_lib"],
     visibility = ["//visibility:public"],
+)
+
+# These tests use synthetic replay bundles and loopback HTTP only.
+# gazelle:exclude replay_plan_bundle_test.go
+# gazelle:exclude replay_plan_test.go
+# gazelle:exclude replay_reconstruction_fixture_test.go
+# keep
+go_test(
+    name = "loadtest_replay_plan_test",
+    srcs = [
+        "replay_plan_bundle_test.go",
+        "replay_plan_test.go",
+        "replay_reconstruction_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = ["//packages/envoy/internal/dispatch/model"],
 )
 
 go_test(
@@ -186,12 +228,43 @@ go_test(
     ],
 )
 
+# Report tests use synthetic profile and delivery inputs.
+# gazelle:exclude codepaths_test.go
+# gazelle:exclude delivery_test.go
+# keep
+go_test(
+    name = "loadtest_report_test",
+    srcs = [
+        "codepaths_test.go",
+        "delivery_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = ["@com_github_google_pprof//profile"],
+)
+
 # The shell harnesses of loadtest, loadtest/cluster and loadtest/vm. The cluster and vm harnesses
 # are here, not in BUILD files of their own directories:
 # loadtest_lib embeds vm/sample.sh and oidcmint_test.go reads cluster/manifests, which a package
 # boundary at either directory would cut off from this package. Each target's comment names the
 # test leg that runs it and what it tests; each runs through harness.sh, from a copy of its
 # runfiles under $TEST_TMPDIR, and each takes its paths from its own (BASH_SOURCE[0]).
+
+# Exercise the document edit and anchor parsers without a live service.
+# gazelle:exclude replay_anchor_test.go
+# gazelle:exclude replay_edit_test.go
+# keep
+go_test(
+    name = "loadtest_replay_edits_test",
+    srcs = [
+        "replay_anchor_test.go",
+        "replay_edit_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
+    ],
+)
 
 # common.sh, which each script under test sources, and the stack.sh its functions run, which
 # sources replay.sh and scripts/e2e/lib/nats-server.sh.
@@ -205,6 +278,28 @@ filegroup(
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+)
+
+# Exercise marker encoding and isolation between runs without a database.
+# gazelle:exclude marker_test.go
+# keep
+go_test(
+    name = "loadtest_marker_test",
+    srcs = ["marker_test.go"],
+    embed = [":loadtest_lib"],
+)
+
+# gazelle:exclude marker_trigger_test.go
+# keep
+go_test(
+    name = "loadtest_marker_trigger_test",
+    srcs = ["marker_trigger_test.go"],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
 )
 
 # Job test-x86_64: cluster.sh's seven parts (fakes kubectl, gh and curl; no cluster): harness.sh
@@ -231,6 +326,15 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# The transaction sampler tests use fixed records and a synthetic sample clock.
+# gazelle:exclude xactsampler_test.go
+# keep
+go_test(
+    name = "loadtest_xact_sampler_test",
+    srcs = ["xactsampler_test.go"],
+    embed = [":loadtest_lib"],
+)
+
 # Job test-x86_64: vm.sh's seven parts (fakes ssh, docker, curl, psql, nc and loadgen; no VMs):
 # harness.sh runs each part that --parts prints, spread over four shards. vm.sh reads the route mix
 # a deployment file names by a bare name from this directory's committed mixes.
@@ -248,10 +352,41 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# Run the replay parsers on the shared Dispatch key and fence corpus.
+# gazelle:exclude fence_cases_test.go
+# gazelle:exclude key_cases_test.go
+# keep
+go_test(
+    name = "loadtest_text_cases_test",
+    srcs = [
+        "fence_cases_test.go",
+        "key_cases_test.go",
+    ],
+    data = [
+        "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",
+        "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",
+    ],
+    embed = [":loadtest_lib"],
+    deps = ["//packages/envoy/internal/dispatch/text/fencecases"],
+)
+
 # cluster.sh, which stored_order_export_delta_test.go of //packages/envoy/internal/dispatch/store
 # sources.
 # keep
 exports_files(
     ["cluster/cluster.sh"],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+)
+
+# These tests need only captured curve inputs, not a Listener build or services.
+# gazelle:exclude cgroup_fixture_test.go
+# gazelle:exclude curves_test.go
+# keep
+go_test(
+    name = "loadtest_curves_test",
+    srcs = [
+        "cgroup_fixture_test.go",
+        "curves_test.go",
+    ],
+    embed = [":loadtest_lib"],
 )

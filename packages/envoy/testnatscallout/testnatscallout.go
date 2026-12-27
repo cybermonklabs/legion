@@ -20,6 +20,8 @@ package testnatscallout
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -33,13 +35,16 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // Verifier is the test's own verifier of a service's platform identity token, in the broker's
@@ -105,7 +110,10 @@ type Hub struct {
 // The service's Decide and its grants are natscallout's own and cannot be replaced: what a client
 // is admitted to is what the deployed hub admits it to. The broker behind the service introspects
 // no token, so a test presents it no session's credential (a token beside a proof, with no user).
-func Start(t testing.TB, services string, verify Verifier) *Hub {
+// Without an option the service reads no writer hold's row (natscallout.Deps.Hold nil), as a broker
+// whose BROKER_NATS_HOLD_READ is false, and answers the operator entry with released's grant;
+// Held sets the hold.
+func Start(t testing.TB, services string, verify Verifier, options ...Option) *Hub {
 	t.Helper()
 	if verify == nil {
 		t.Fatal("testnatscallout: a hub verifies each service token with the test's Verifier, and Start was given none")
@@ -161,8 +169,40 @@ func Start(t testing.TB, services string, verify Verifier) *Hub {
 		Log:     slog.New(slog.NewTextHandler(log, nil)),
 		Metrics: natscallout.NewMetrics(registry),
 	}
+	for _, option := range options {
+		option(t, &h.deps)
+	}
 	h.StartService(t)
 	return h
+}
+
+// Option changes the auth service Start runs.
+type Option func(testing.TB, *natscallout.Deps)
+
+// Held sets the NATS writer hold: the service reads the hold's row as holding held, a row signed
+// with an ed25519 key Start makes for the hub and verified against its public half, as the broker
+// reads and verifies its Postgres row (natscallout.NewHoldView). The operator entry is then
+// answered with natsgrant.Operator(OperatorPhaseHeld); every other client is decided as before,
+// since natscallout refuses no other client under a known hold.
+func Held() Option {
+	return func(t testing.TB, deps *natscallout.Deps) {
+		t.Helper()
+		public, private, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatalf("testnatscallout: make the hold row's signing key: %v", err)
+		}
+		// Cut to the microsecond, as the hold row's column keeps it, so the row is one the broker
+		// could have read back.
+		signedAt := time.Now().UTC().Truncate(time.Microsecond)
+		held := string(natsgrant.OperatorPhaseHeld)
+		sig, err := signedrecord.Sign(private, signedrecord.HoldRow(1, held, "hold-1", signedAt))
+		if err != nil {
+			t.Fatalf("testnatscallout: sign the hold row: %v", err)
+		}
+		row := natshold.Reading{Gen: 1, Phase: held, HoldID: "hold-1", SignedAt: signedAt, Sig: sig}
+		read := func(context.Context) (natshold.Reading, bool, error) { return row, true, nil }
+		deps.Hold = natscallout.NewHoldView(read, []ed25519.PublicKey{public}, nil, nil)
+	}
 }
 
 // URL is the hub's client URL, the same across every StopServer and StartServer (testnats.Server.URL).

@@ -96,7 +96,7 @@ func TestProvisionsOfTwoIssuesOverlapAndTheirStoreStepsDoNot(t *testing.T) {
 			}
 		}(key)
 	}
-	wg.Wait()
+	testwait.Returns(t, "the two provisions", wg.Wait)
 	if got := worst.Load(); got != 1 {
 		t.Errorf("%d store steps ran at once, want one at a time", got)
 	}
@@ -165,7 +165,7 @@ func TestCheckoutsAreBoundedByTheirConcurrency(t *testing.T) {
 		t.Errorf("%d checkouts run at once with %d asked for, want %d", got, provisionConcurrency+1, provisionConcurrency)
 	}
 	close(release)
-	wg.Wait()
+	testwait.Returns(t, "the provisions", wg.Wait)
 	if got := most.Load(); got != provisionConcurrency {
 		t.Errorf("at most %d checkouts ran at once, want %d", got, provisionConcurrency)
 	}
@@ -231,7 +231,7 @@ func TestAProvisionOfAnotherRepositoryIsNotBlockedByProvisionsWaitingOnOneStoreL
 		t.Errorf("a provision of acme/gadgets waited 10s behind %d provisions of acme/widgets (%d of them waiting on its store lock), want it to check out at once", provisionConcurrency+1, waiting.Load()-1)
 	}
 	close(hold)
-	wg.Wait()
+	testwait.Returns(t, "the provisions of acme/widgets", wg.Wait)
 }
 
 // Two launches of one issue that both found its workspace missing (ensureWorkspace) provision it
@@ -279,7 +279,7 @@ func TestTwoLaunchesThatFindOneWorkspaceMissingProvisionItOnce(t *testing.T) {
 			}
 		}()
 	}
-	wg.Wait()
+	testwait.Returns(t, "the two provisions of WIDGETS-7", wg.Wait)
 	if got := provisions.Load(); got != 1 {
 		t.Errorf("two launches provisioned the missing workspace %d times, want once", got)
 	}

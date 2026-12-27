@@ -122,6 +122,9 @@ type UserArgs struct {
 	Publish   *nats.RulesArgs `pulumi:"publish,optional"`
 	Subscribe *nats.RulesArgs `pulumi:"subscribe,optional"`
 	HasSeed   bool            `pulumi:"hasSeed,optional"` // the consumer stores a seed for this user
+	// The event store's reader, granted core.ClickHousePermissions; publish and subscribe are
+	// refused beside it.
+	ClickHouse bool `pulumi:"clickHouse,optional"`
 }
 
 // Annotate names the type aws:User in the schema, for the reason AuthorizationArgs's Annotate gives.
@@ -131,7 +134,9 @@ func (u *UserArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "User") }
 func (a *AuthorizationArgs) core() *core.Authorization {
 	users := make([]core.User, len(a.Users))
 	for i, u := range a.Users {
-		users[i] = core.User{Name: u.Name, NKey: u.NKey, Publish: u.Publish.Core(), Subscribe: u.Subscribe.Core(), HasSeed: u.HasSeed}
+		users[i] = core.User{
+			Name: u.Name, NKey: u.NKey, Publish: u.Publish.Core(), Subscribe: u.Subscribe.Core(), HasSeed: u.HasSeed, ClickHouse: u.ClickHouse,
+		}
 	}
 	return &core.Authorization{Users: users, NoAuthUser: a.NoAuthUser, Callout: a.Callout.Core(), PrivateProjects: a.PrivateProjects}
 }

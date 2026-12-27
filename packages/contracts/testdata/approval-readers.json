@@ -34,7 +34,10 @@
         ["envoy/internal/dispatch/api/reviews.go", "func (s *server) loadReviews("],
         ["envoy/internal/dispatch/api/reviews.go", "func applyApprovals("],
         ["envoy/internal/dispatch/api/reviews.go", "type approvalFacts struct {"],
-        ["envoy/internal/dispatch/api/approval_gate.go", "var gateReviewsStatement ="],
+        ["envoy/internal/dispatch/inbox/inboxsql/gates.go", "var GateReviews ="],
+        ["envoy/internal/dispatch/api/approval_gate.go", "func queueApprovalGates("],
+        ["envoy/internal/dispatch/inbox/statement.go", "func build("],
+        ["envoy/internal/dispatch/api/me_inbox.go", "func decodeInboxGates("],
         ["envoy/internal/dispatch/api/reviews.go", "func scanLatestReviews("],
         ["envoy/internal/dispatch/api/reviews.go", "func queueApprovalFacts("],
         ["envoy/internal/dispatch/api/reviews.go", "func (s *server) listArtifactReviews("],
@@ -787,9 +790,7 @@
     {
       "id": "T9",
       "reads": "pi-envoy, which renders through T8 and runs the envoy-client CLI",
-      "anchors": [
-        ["pi-envoy/extensions/envoy.ts", "renderInbound(raw, session, subject, wholeBody"]
-      ],
+      "anchors": [],
       "mode": "zod passthrough",
       "held": [],
       "later": ["pi-envoy baseline plugin bundle replay of the captured review frames"]
@@ -852,5 +853,5 @@
     "WrittenArtifactReviewEventPayloadSchema",
     "WrittenArtifactVersionEventPayloadSchema"
   ],
-  "deployed_sources": ["dispatch/web/src", "pi-envoy/extensions", "pi-envoy/src"]
+  "deployed_sources": []
 }
