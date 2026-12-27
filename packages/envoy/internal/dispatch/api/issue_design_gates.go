@@ -77,6 +77,10 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 	publication := designGatePublication{
 		by: writer.actor, daemon: provesIssueDaemon(writer.credential, key), open: input.Open, openPresent: openPresent,
 	}
+	if err := refuseMissingIssue(r.Context(), s.deps.Store.Pool, key); err != nil {
+		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
+		return
+	}
 
 	tx, err := s.begin(r.Context())
 	if err != nil {
