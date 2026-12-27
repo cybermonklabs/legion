@@ -35,8 +35,10 @@ the prepack's `bun build` runs in the stage, and Bun reads a `\` in a path as a 
    Every other top-level entry of the checkout and every other package is a symlink to the checkout, so prepack's scripts, skills and workspace imports resolve without writing to the checkout.
 
 2. use `jq` to read the original manifest and write a new `package.json` in the stage, so a read-only input needs no permission change.
-   Set `omp.extensions` to `["dist/<entry>.js"]` from the committed `extensions/<entry>.ts`, as the `pi_envoy_build` and `pi_legion_build` jobs in `.github/workflows/release.yaml` do in "Point extensions at the packed bundle". For `pi-legion`, set `legion.daemonApiVersion` to the tree's contract or the value of `--daemon-contract`.
-   Copy bundled dependencies and their transitive dependencies into the stage's own `node_modules`, so prepack can normalize their modes without changing the install. Other imports still resolve through links to the checkout;
+   Set `omp.extensions` to `["dist/<entry>.js"]` from the committed `extensions/<entry>.ts`, as the `pi_envoy_build` and `pi_legion_build` jobs in `.github/workflows/release.yaml` do in "Point extensions at the packed bundle".
+   For `pi-legion`, set `legion.daemonApiVersion` to the tree's contract or the value of `--daemon-contract`.
+   Copy bundled dependencies and their transitive dependencies into the stage's own `node_modules`, so prepack can normalize their modes without changing the install.
+   Other imports still resolve through links to the checkout;
 
 3. `bun pm pack` in the staged copy, into a directory of the run's own (`--destination`), whose `prepack` builds the copy's `dist/` (the release's "Pack extension" step, `scripts/pi-plugin-prepack.sh`);
    the bundle inlines `package.json`, so it is built while the staged manifest names the packed bundle, as the release builds it.
@@ -44,10 +46,12 @@ the prepack's `bun build` runs in the stage, and Bun reads a `\` in a path as a 
 
 The release's version bump (its "Set release version" step) is not a step: the tarball carries the checkout's own version.
 
-The tarball holds the files, manifest, notices and skills an in-place pack makes, and the bundles' code is the same. Prepack removes group and other write permissions; a file copied from a read-only input can remain read-only in the archive.
+The tarball holds the files, manifest, notices and skills an in-place pack makes, and the bundles' code is the same.
+Prepack removes group and other write permissions; a file copied from a read-only input can remain read-only in the archive.
 Only bun's source-path comments above each inlined module differ: bun writes them from the stage to the module's real path, so they name the checkout by its absolute path.
 The stage is removed on every way out, `SIGHUP`/`SIGINT`/`SIGTERM` included (each routed through `exit`), and the script ignores SIGPIPE, so this holds when whoever read its stderr has gone too.
-Read-only directories in the private stage become writable only during cleanup, after archive modes are set. Cleanup does not follow links into the checkout.
+Read-only directories in the private stage become writable only during cleanup, after archive modes are set.
+Cleanup does not follow links into the checkout.
 The run's exit status is the pack's own: a stage the script cannot remove leaves a message on stderr and does not change it.
 A staging step that fails (the stage's `mkdir`, an `ln` or a `cp`) first lists the stage and its `packages/` on stderr with `ls -la`, or prints the error of an `ls` that cannot list one;
 the run still ends with that step's own status, and the stage is removed as on every other way out.
