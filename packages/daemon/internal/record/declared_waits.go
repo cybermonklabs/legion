@@ -52,7 +52,7 @@ func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project stri
 	}
 	standing := make(map[string]RunWait)
 	for key, runs := range waiting {
-		if !stepWorksBeside(byKey[key], runs) {
+		if !stepWorksBeside(byKey[key], runs) || len(runs) > 0 {
 			standing[key] = *runs[0].Wait
 		}
 	}
