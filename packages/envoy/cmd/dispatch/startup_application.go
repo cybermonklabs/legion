@@ -42,6 +42,7 @@ func (startup *startupState) buildAppContext() bool {
 	built.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, recipientDeps, ids)
 	}
+	built.CommandReachesAgent = outbox.CommandReachesAgent
 	listenerHub := &pglisten.Hub{
 		Owner: "dispatch",
 		Dial: func(ctx context.Context) (*pgx.Conn, error) {

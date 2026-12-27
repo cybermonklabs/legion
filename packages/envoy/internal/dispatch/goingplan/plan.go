@@ -43,6 +43,7 @@ type Row struct {
 	State     string                `json:"state" enum:"waiting,approved,done,failed,skipped"`
 	Arguments json.RawMessage       `json:"arguments"`
 	Needs     []int                 `json:"needs"`
+	Automatic bool                  `json:"-"`
 	Observation
 }
 

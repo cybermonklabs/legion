@@ -15,6 +15,7 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import { issueOfPage } from "../search/bar-scope";
 import { AnswerBlock } from "../search/blocks/AnswerBlock";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { ReviewChoice, type ReviewMode } from "./ReviewMode";
 
 const runs = "/api/v2/going-runs";
 const runPath = "/api/v2/going-runs/{id}";
@@ -80,7 +81,7 @@ export function PlanReview({ plan, refresh }: { plan: Plan; refresh: () => void 
         const args = row.arguments as Record<string, unknown> | null;
         const editable = (row.fields ?? (row.class === "create_plain" ? ["title"] : []))
           .filter((name) => typeof args?.[name] === "string" && row.class !== "document");
-        const diff = (row.after as { diff?: string } | null)?.diff;
+        const after = row.after as { diff?: string; summary?: string; target?: string; delivery?: string; body?: string } | null;
         return (
           <fieldset className={`space-y-2 rounded border p-3 ${borderDefault}`} key={row.row}>
             <label className="flex items-center gap-2 font-medium">
@@ -97,10 +98,19 @@ export function PlanReview({ plan, refresh }: { plan: Plan; refresh: () => void 
                   type="checkbox"
                 />
               ) : <span>{row.state}</span>}
-              {row.issue || row.item} · {row.fields?.join(", ") || row.class.replaceAll("_", " ")}
+              {row.issue || row.item} · {row.class === "message" ? "Message" : row.fields?.join(", ") || row.class.replaceAll("_", " ")}
             </label>
-            {typeof diff === "string" ? (
-              <details><summary>Show changes</summary><pre className="whitespace-pre-wrap">{diff}</pre></details>
+            {row.class === "message" ? (
+              <div className="space-y-1">
+                <p>To {after?.target} · {after?.delivery}</p>
+                <p className="whitespace-pre-wrap">{after?.body}</p>
+                <p className={textMutedOnSurface}>Undo cannot recall a sent message.</p>
+              </div>
+            ) : typeof after?.diff === "string" ? (
+              <>
+                {after.summary && after.summary !== plan.summary && <p>{after.summary}</p>}
+                <details><summary>Show changes</summary><pre className="whitespace-pre-wrap">{after.diff}</pre></details>
+              </>
             ) : (
               <div className="grid grid-cols-2 gap-3 break-words text-xs">
                 <div><strong>Before</strong><pre className="whitespace-pre-wrap">{valueText(row.before)}</pre></div>
@@ -141,6 +151,7 @@ function Turn({ id, login, send }: { id: string; login: string; send: (input: Co
   const [receipt, setReceipt] = useState<Receipt>();
   const [streamError, setStreamError] = useState(false);
   const [level, setLevel] = useState("standard");
+  const [mode, choose] = useState<ReviewMode>("ask");
   const key = ["going-run", login, id];
   const run = useQuery({
     queryKey: key,
@@ -198,7 +209,7 @@ function Turn({ id, login, send }: { id: string; login: string; send: (input: Co
   const follow = (line: CommandInput["line"]) => {
     if (words.trim() === "") return;
     const { pathname, search } = location;
-    send({ words, line, level, continues: id, context: {
+    send({ words, line, level, mode: line === "do" ? mode : "ask", continues: id, context: {
       path: pathname, issue: issueOfPage(pathname, search) ?? "", project: routeProjectOf(pathname) ?? "",
     } });
   };
@@ -217,7 +228,8 @@ function Turn({ id, login, send }: { id: string; login: string; send: (input: Co
       {run.data.finished_at && (
         <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); follow("ask"); }}>
           <input aria-label="Follow up" className={inputClasses(false)} onChange={(event) => setWords(event.target.value)} placeholder="Follow up" value={words} />
-          <div className="flex gap-2">
+          <ReviewChoice choose={choose} value={mode} />
+          <div className="flex flex-wrap gap-2">
             <select aria-label="Work level" onChange={(event) => setLevel(event.target.value)} value={level}>
               <option value="fast">Fast</option><option value="standard">Standard</option><option value="deep">Deep</option>
             </select>
@@ -241,8 +253,9 @@ export default function CommandPanel({ input, login }: { input?: CommandInput; l
     initialPageParam: 0,
     queryFn: ({ pageParam, signal }) => api.get(runs, {}, { offset: pageParam }, { signal }),
     getNextPageParam: (page) => {
-      const next = page.offset + page.items.length;
-      return next < page.total && page.items.length > 0 ? next : undefined;
+      const count = page.items?.length ?? 0;
+      const next = page.offset + count;
+      return count && next < page.total ? next : undefined;
     },
     gcTime: 0,
     retry: false,
@@ -285,7 +298,7 @@ export default function CommandPanel({ input, login }: { input?: CommandInput; l
       <header className={`mb-4 flex items-center gap-2 ${textMutedOnSurface}`}>
         <select aria-label="History" className="min-w-0 flex-1" onChange={(event) => select(event.target.value)} value={id ?? ""}>
           <option value="">History</option>
-          {history.data?.pages.flatMap((page) => page.items.map((entry) => (
+          {history.data?.pages.flatMap((page) => (page.items ?? []).map((entry) => (
             <option key={entry.id} value={entry.id}>
               {entry.state === "waiting" ? "Review: " : ""}{entry.words}
             </option>

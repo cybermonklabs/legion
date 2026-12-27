@@ -594,6 +594,18 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 	if refusal := goingRunID(req.Run, req.LeaseToken); refusal != nil {
 		return agentwire.EndAnswer{}, refusal
 	}
+	if a.private != nil && req.State == agentwire.StateDone {
+		var awaiting bool
+		if err := a.s.deps.Store.Pool.QueryRow(ctx, `select exists (
+			select from going_plans p join going_runs r on r.id=p.run_id
+			where p.run_id=$1::uuid and r.lease_token=$2::uuid and r.mode='auto_review' and p.state='waiting'
+		)`, req.Run, req.LeaseToken).Scan(&awaiting); err != nil {
+			return agentwire.EndAnswer{}, goingWorkerError(agentwire.CallEnd, req.Run, err)
+		}
+		if awaiting {
+			req.State = agentwire.StateWaiting
+		}
+	}
 	if req.State == agentwire.StateWaiting {
 		err := goingrun.ParkPlan(a.publicationContext(ctx, req.Run), a.s.deps.Store.Pool, req.Run, req.LeaseToken, a.workerPublicationConfirm(req.Run, req.LeaseToken))
 		return agentwire.EndAnswer{}, goingWorkerError(agentwire.CallEnd, req.Run, err)

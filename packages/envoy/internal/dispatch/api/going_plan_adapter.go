@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest, admitted resolvedCaller, woken <-chan struct{}) (agentwire.CallAnswer, *agentwire.Error) {
 	if request.Proposal == nil || request.Step < 1 || request.Row != nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a plan call needs a proposal and a positive step, not an approved row")
 	}
@@ -27,6 +27,10 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		}
 		park = &goingrun.Used{Calls: used.Calls, WorkingMS: used.WorkingMS, Tokens: used.Tokens,
 			ModelMS: used.ModelMS, PaceMS: used.PaceMS, ToolMS: used.ToolMS}
+	}
+	review, denied := a.reviewCommand(ctx, request, admitted, woken)
+	if denied != nil {
+		return agentwire.CallAnswer{}, denied
 	}
 	var (
 		body []byte
@@ -66,6 +70,9 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 			return 0, err
 		}
 		if inserted {
+			if err := a.s.keepCommandReview(ctx, tx, caller.actor, plan, review); err != nil {
+				return 0, err
+			}
 			return plan.Number, nil
 		}
 		return 0, nil

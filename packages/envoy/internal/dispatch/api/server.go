@@ -105,6 +105,9 @@ type AgentPublisher interface {
 // It can return partial destinations with an error.
 type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error)
 
+// CommandDelivery checks proposed events using the outbox's own routing logic.
+type CommandDelivery func(context.Context, store.Queryer, model.Event) (bool, error)
+
 type CIRecords = delivery.CIRecords
 
 // Deps are the API's application dependencies.
@@ -193,6 +196,7 @@ type Deps struct {
 	Envoy                    *envoy.Client
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
+	CommandReachesAgent      CommandDelivery
 	// GitHub calls the GitHub App API for architecture-source access checks and the web app's
 	// GitHub reads; nil is the "no app credentials yet" state and answers ErrNoAppKey.
 	GitHub *githubapp.Client
@@ -639,6 +643,7 @@ type DepsInput struct {
 	TestModels               map[string]reviewer.Model
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
+	CommandReachesAgent      CommandDelivery
 	// MergeWindowRepos is the repositories the merge window runs for, as the boot reads
 	// DISPATCH_MERGE_WINDOW_REPOS, and none where the window does not run (cmd/dispatch's main):
 	// Deps.Attributor owes the window a read of an open pull request of one of them whose link an
@@ -887,6 +892,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Envoy:                        envoyClient,
 		Events:                       input.Events,
 		ResolveWriteDestinations:     input.ResolveWriteDestinations,
+		CommandReachesAgent:          input.CommandReachesAgent,
 		GitHub:                       github,
 		ResultsGitHub:                resultsGitHub,
 		GitHubConnections:            connections,

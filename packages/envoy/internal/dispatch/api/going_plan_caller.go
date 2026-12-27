@@ -194,6 +194,12 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	if !goingplan.SameBefore(row.Observation, before) {
 		return none, a.refreshGoingRow(ctx, request, *plan, row.Number)
 	}
+	if row.Automatic {
+		ok, err := a.s.canAutoReview(ctx, guard, caller.actor, resolved)
+		if err != nil || !ok {
+			return none, a.refreshGoingRow(ctx, request, *plan, row.Number)
+		}
+	}
 	if err := backend.Authorize(ctx, resolved.Change(), plan.Rows[:row.Number]); err != nil {
 		return denied("the run's person can no longer make this change")
 	}
@@ -276,6 +282,15 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		}
 		if err := a.s.confirmGoingApproval(ctx, tx, request.Run, plan.Number, current.actor.ID); err != nil {
 			return err
+		}
+		if row.Automatic {
+			ok, err := a.s.canAutoReview(ctx, tx, current.actor, resolved)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return errIssueChanged()
+			}
 		}
 		reader, err := a.s.goingPlanReader(ctx, tx, current.actor)
 		if err != nil {
@@ -423,6 +438,11 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 		}
 		plan.State = "waiting"
 		plan.Rows[index].State, plan.Rows[index].Observation = "waiting", before
+		for i := range plan.Rows {
+			if plan.Rows[i].Automatic && plan.Rows[i].State == "approved" {
+				plan.Rows[i].State = "waiting"
+			}
+		}
 		plan.Version, err = goingplan.Version(plan)
 		if err != nil {
 			return err

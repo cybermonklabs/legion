@@ -87,7 +87,7 @@ func Review(ctx context.Context, plan Plan, ticks []Tick, backend Backend) (Plan
 				return Plan{}, false, changeError(i, row.Tool, err)
 			}
 		}
-		edited.State, edited.Observation = "approved", shown
+		edited.State, edited.Observation, edited.Automatic = "approved", shown, false
 		next.Rows[i] = edited
 	}
 	if changed {

@@ -2,6 +2,7 @@ import { Button } from "@legion/design/ui";
 import { type RefObject, useLayoutEffect, useState } from "react";
 
 import { ShortAnswerPanel } from "../going/card/AnswerPanel";
+import { ReviewChoice, type ReviewMode } from "../going/ReviewMode";
 import { type CardTrial, useGoingBar } from "./useGoingBar";
 
 export default function GoingCard({
@@ -17,10 +18,11 @@ export default function GoingCard({
 }: Omit<CardTrial, "stopped"> & {
   readonly inputRef: RefObject<HTMLInputElement | null>;
   readonly onOpen?: (() => void) | undefined;
-  readonly onPropose?: (() => void) | undefined;
+  readonly onPropose?: ((mode: ReviewMode) => void) | undefined;
   readonly stopRef: RefObject<(() => boolean) | undefined>;
 }) {
   const [trial] = useState<CardTrial>(() => ({ input, login, project, started, words }));
+  const [mode, choose] = useState<ReviewMode>("ask");
   const { answer, recordPaintedAnswer, stoppable, stopAnswer } = useGoingBar(trial);
   useLayoutEffect(() => {
     stopRef.current = stopAnswer;
@@ -43,9 +45,12 @@ export default function GoingCard({
       }
     >
       {onPropose ? (
-        <Button onClick={onPropose} type="button" variant="secondary-compact">
-          Propose changes
-        </Button>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <ReviewChoice choose={choose} value={mode} />
+          <Button onClick={() => onPropose(mode)} type="button" variant="secondary-compact">
+            Propose changes
+          </Button>
+        </div>
       ) : null}
     </ShortAnswerPanel>
   );

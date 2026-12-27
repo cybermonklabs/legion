@@ -132,3 +132,63 @@ test("opening a signed-in history turn reads its stored answer without starting 
     client.clear();
   }
 });
+
+test("an Auto-review run still waits for an explicit decision on the suggestion and message", async () => {
+  const user = userEvent.setup();
+  const client = signedInClient();
+  const path = "/api/v2/going-runs";
+  const sent: unknown[] = [];
+  const reviews: unknown[] = [];
+  const words = "Update the spec and ask the agent to review it";
+  const plan = {
+    run: "draft", plan: 1, version: "reviewed", mode: "auto_review", state: "waiting",
+    summary: "Update the schedule and ask for review.",
+    rows: [
+      { row: 0, issue: "PORT-2", item: "spec", class: "document", state: "waiting",
+        after: { diff: "-Old schedule\\n+New schedule" } },
+      { row: 1, issue: "PORT-2", item: "PORT-2", class: "message", state: "waiting", needs: [0],
+        after: { target: "session:reader", delivery: "btw", body: "Read the new schedule." } },
+    ],
+  };
+  answerRequests(
+    http.get(path, () => Response.json({ items: [], total: 0, limit: 50, offset: 0 })),
+    http.post(path, async ({ request }) => {
+      sent.push(await request.json());
+      return Response.json({ id: sent.length === 1 ? "ask" : "draft", words }, { status: 201 });
+    }),
+    http.get(`${path}/ask`, () => Response.json({ id: "ask", state: "done", words: "Departures?", finished_at: new Date().toISOString() })),
+    http.get(`${path}/:id/events`, () => new Response('event: end\ndata: {"state":"done"}\n\n', { headers: { "Content-Type": "text/event-stream" } })),
+    http.get(`${path}/draft`, () => Response.json({ id: "draft", words, state: reviews.length ? "done" : "waiting", plan })),
+    http.put(`${path}/draft/plan-review`, async ({ request }) => {
+      reviews.push(await request.json());
+      return Response.json({ ...plan, state: "approved" });
+    })
+  );
+  const view = render(
+    <MemoryRouter initialEntries={["/issues/PORT-2"]}>
+      <QueryClientProvider client={client}>
+        <CommandPanel input={{ words: "Departures?", line: "ask" }} login="alice" />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const mode = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Approval for this run" });
+    expect(mode.value).toBe("ask");
+    await user.selectOptions(mode, "auto_review");
+    await user.type(screen.getByRole("textbox", { name: "Follow up" }), words);
+    await user.click(screen.getByRole("button", { name: "Propose changes" }));
+    await screen.findByText("Read the new schedule.");
+    expect(sent[1]).toMatchObject({ words, line: "do", mode: "auto_review", continues: "ask", context: { issue: "PORT-2" } });
+    expect(screen.getByText("To session:reader · btw")).toBeDefined();
+    expect(screen.getByText("Show changes").closest("details")?.open).toBe(false);
+    expect(reviews).toEqual([]);
+    await user.click(screen.getByRole("checkbox", { name: "PORT-2 · Message" }));
+    await user.click(screen.getByRole("button", { name: "Approve selected" }));
+    await waitFor(() => expect(reviews).toEqual([{
+      decision: "approve", plan: 1, version: "reviewed", rows: [{ row: 0, tick: true }, { row: 1, tick: false }],
+    }]));
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});

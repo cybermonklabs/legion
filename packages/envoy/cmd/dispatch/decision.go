@@ -17,6 +17,7 @@ type decisionConfig struct {
 	Model     string
 	Endpoint  string
 	TokenFile string
+	ReviewConfidence float64
 }
 
 func resolveDecisionModel(env settingValues, problems *settingProblems) decisionConfig {
@@ -24,6 +25,11 @@ func resolveDecisionModel(env settingValues, problems *settingProblems) decision
 		Model:     strings.TrimSpace(env.get("DISPATCH_DECISION_MODEL")),
 		Endpoint:  strings.TrimSpace(env.get("DISPATCH_DECISION_MODEL_ENDPOINT")),
 		TokenFile: strings.TrimSpace(env.get("DISPATCH_DECISION_MODEL_TOKEN_FILE")),
+	}
+	if threshold, err := commandConfidence(strings.TrimSpace(env.get(workerPlanConfidence))); err != nil {
+		problems.invalid(workerPlanConfidence, err)
+	} else {
+		cfg.ReviewConfidence = threshold
 	}
 	const endpoint = "DISPATCH_DECISION_MODEL_ENDPOINT"
 	const tokenFile = "DISPATCH_DECISION_MODEL_TOKEN_FILE"
@@ -71,6 +77,7 @@ func newDecider(cfg decisionConfig) *api.Decider {
 		slog.Warn("dispatch: the decision model is not one the committed measurement holds, so the command bar decides nothing", "model", cfg.Model, "record", "packages/envoy/going/decision_models.json")
 		return nil
 	}
+	decider.ReviewConfidence = cfg.ReviewConfidence
 	host := cfg.Endpoint
 	if parsed, err := url.Parse(cfg.Endpoint); err == nil {
 		host = strings.ToLower(parsed.Host)

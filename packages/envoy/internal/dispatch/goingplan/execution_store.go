@@ -24,7 +24,7 @@ func UpdateReview(ctx context.Context, tx pgx.Tx, plan Plan) error {
 	}
 	rows := make([]saved, 0, len(plan.Rows))
 	for _, row := range plan.Rows {
-		rows = append(rows, saved{row.Number, row.State, storedChange{row.Tool, row.Class, row.Arguments}, row.Observation})
+		rows = append(rows, saved{row.Number, row.State, storedChange{row.Tool, row.Class, row.Arguments, row.Automatic}, row.Observation})
 	}
 	body, err := json.Marshal(rows)
 	if err != nil {
@@ -84,7 +84,9 @@ func KeepLanding(ctx context.Context, tx pgx.Tx, run string, landing Landing, st
 	if tag.RowsAffected() != 1 {
 		return errors.New("the plan row is no longer approved")
 	}
-	_, err = tx.Exec(ctx, `update going_plans p set state = 'done'
+	_, err = tx.Exec(ctx, `update going_plans p set state = case when exists (
+		select from going_plan_rows w where w.run_id = p.run_id and w.plan = p.plan and w.state = 'waiting'
+	) then 'waiting' else 'done' end
 		where p.run_id = $1::uuid and p.plan = $2 and p.state = 'approved'
 		and not exists (select from going_plan_rows r where r.run_id = p.run_id and r.plan = p.plan and r.state = 'approved')`, run, landing.Plan)
 	return err

@@ -299,10 +299,12 @@ func WithLeasedPlan(ctx context.Context, pool *store.Pool, id, token string, par
 			if plan == 0 {
 				return errors.New("only a new plan can park in its storage transaction")
 			}
-			tag, err := tx.Exec(ctx, `update going_runs set state = 'waiting', lease_owner = null,
+			tag, err := tx.Exec(ctx, `update going_runs set state = case when exists (
+				select from going_plans where run_id=$1::uuid and plan=$9 and state='approved'
+			) then 'queued' else 'waiting' end, lease_owner = null,
 			lease_token = null, lease_ends_at = null, `+addBudgetUsed+`
 			where id = $1::uuid and lease_token = $8::uuid and state = 'working' and lease_ends_at > clock_timestamp()`,
-				id, park.Calls, park.WorkingMS, park.Tokens, park.ModelMS, park.PaceMS, park.ToolMS, token)
+				id, park.Calls, park.WorkingMS, park.Tokens, park.ModelMS, park.PaceMS, park.ToolMS, token, plan)
 			if err != nil {
 				return err
 			}

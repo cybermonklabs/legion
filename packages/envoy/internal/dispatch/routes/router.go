@@ -135,6 +135,7 @@ type AppContextOptions struct {
 	Events                       *events.Broker
 	Notices                      *pglisten.Hub
 	ResolveWriteDestinations     api.WriteDestinationResolver
+	CommandReachesAgent          api.CommandDelivery
 	App                          *auth.AppConfig
 	GitHubAPIBase                string
 	ResultsGitHubTokenSource     githubapp.RepositoryTokenSource
@@ -269,6 +270,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Events:                       opts.Events,
 		Notices:                      opts.Notices,
 		ResolveWriteDestinations:     opts.ResolveWriteDestinations,
+		CommandReachesAgent:          opts.CommandReachesAgent,
 		MergeWindowRepos:             opts.MergeWindowRepos,
 		MergeWindowQueueCaps:         opts.MergeWindowQueueCaps,
 		ConflictWorker:               opts.ConflictWorker,

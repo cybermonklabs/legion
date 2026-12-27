@@ -10,5 +10,9 @@ body: |-
   The answer preview can open a panel beside the page. The signed-in person's
   History keeps a conversation for seven days after its newest turn. Opening a
   saved turn does not start a new model call.
+  Choose Ask or Auto-review for each change request. A separate typed decision
+  checks each eligible change. Messages, document edits and changes that notify
+  an agent still wait for the person. A spec suggestion can include a separate
+  message to the issue's agent. Undo reports sent messages without recalling them.
   Set DISPATCH_AGENT_PLAN_CONFIDENCE from the held-out decision evaluation to
   enable drafting. With no policy, Do refuses to draft and other runs continue.

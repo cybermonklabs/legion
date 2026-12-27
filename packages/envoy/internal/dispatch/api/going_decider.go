@@ -19,6 +19,7 @@ type Decider struct {
 	model   agentloop.Model
 	record  going.Record
 	timeout time.Duration
+	ReviewConfidence float64
 }
 
 func NewDecider(model agentloop.Model) (*Decider, bool) {

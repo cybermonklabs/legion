@@ -600,9 +600,9 @@ function PaletteDialog({
   const stopAnswer = useRef<() => boolean>(undefined);
   const [selectedHitFor, selectHitFor] = useState("");
   const canOpenPanel = answerAllowed && configured && login !== undefined && onCommand;
-  const openPanel = (line: "ask" | "do") => {
+  const openPanel = (line: "ask" | "do", mode: "ask" | "auto_review" = "ask") => {
     if (!canOpenPanel) return;
-    canOpenPanel({ words: searchText, context: scope.context, line });
+    canOpenPanel({ words: searchText, context: scope.context, line, mode });
     onClose();
   };
   const actionOptions = actions
@@ -890,7 +890,7 @@ function PaletteDialog({
                 key={`${project}\0${login}\0${searchText}`}
                 login={login}
                 onOpen={canOpenPanel ? () => openPanel("ask") : undefined}
-                onPropose={canOpenPanel ? () => openPanel("do") : undefined}
+                onPropose={canOpenPanel ? (mode) => openPanel("do", mode) : undefined}
                 project={project}
                 started={pausedAt}
                 stopRef={stopAnswer}

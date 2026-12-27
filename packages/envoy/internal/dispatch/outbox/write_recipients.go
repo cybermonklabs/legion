@@ -10,7 +10,47 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// CommandReachesAgent reports whether the proposed event would notify a session or role.
+// It selects recipients without publishing, recording attempts or refreshing any routing.
+func CommandReachesAgent(ctx context.Context, q store.Queryer, event model.Event) (bool, error) {
+	item := &batchEvent{pendingEvent: pendingEvent{event: event}}
+	if event.IssueKey != nil {
+		if err := q.QueryRow(ctx, `select project_key, route,
+			coalesce(case when claimed_by->>'kind' = 'session' then claimed_by->>'id' end, '')
+			from issues where key=$1`, *event.IssueKey).Scan(&item.event.Project, &item.routing.route, &item.routing.claimant); err != nil {
+			return false, err
+		}
+		if item.routing.claimant != "" {
+			return true, nil
+		}
+	}
+	var err error
+	item.item, err = envelope(item.event, "", nil)
+	if err != nil {
+		return false, err
+	}
+	want := newWanted()
+	if _, err := selectEventDestinations(item, want); err != nil {
+		return false, err
+	}
+	found, err := loadLookups(ctx, q, want)
+	if err != nil {
+		return false, err
+	}
+	selected, err := selectEventDestinations(item, found)
+	if err != nil {
+		return false, err
+	}
+	for _, dest := range selected.list {
+		if dest.role != "" || strings.HasPrefix(dest.subject, contracts.AgentTopicPrefix) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 
 func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]model.WriteEventDestinations, error) {
 	rows, err := deps.Store.Pool.Query(ctx, `
