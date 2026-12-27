@@ -98,7 +98,7 @@ func (in ClaimInput) grant() ClaimDecision {
 	}
 	next := Lease{Role: in.Lease.Role, Epoch: NextEpoch(last, in.Now), GapAt: in.Lease.GapAt, Holder: &Holder{
 		Session: in.By.Session, Process: in.Ask.ClientInstanceID, Principal: in.By.Principal,
-		Context: in.By.Context, Sees: in.By.sight(), ClaimedAt: in.Now,
+		Context: in.By.Context, Owner: in.By.Owner, Sees: in.By.sight(), ClaimedAt: in.Now,
 	}}
 	d := in.won(next.Epoch)
 	d.Next = &next
@@ -111,10 +111,10 @@ func (in ClaimInput) grant() ClaimDecision {
 func (in ClaimInput) keep() ClaimDecision {
 	d := in.won(in.Lease.Epoch)
 	h, sight := *in.Lease.Holder, in.By.sight()
-	if h.Context == in.By.Context && h.Sees.Known == sight.Known && slices.Equal(h.Sees.Projects, sight.Projects) {
+	if h.Context == in.By.Context && h.Owner == in.By.Owner && h.Sees.Known == sight.Known && slices.Equal(h.Sees.Projects, sight.Projects) {
 		return d
 	}
-	h.Context, h.Sees = in.By.Context, sight
+	h.Context, h.Owner, h.Sees = in.By.Context, in.By.Owner, sight
 	next := in.Lease
 	next.Holder = &h
 	d.Next = &next

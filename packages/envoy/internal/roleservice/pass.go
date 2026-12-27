@@ -20,11 +20,6 @@ const (
 	passAtOnce = 16
 )
 
-type passMemory struct {
-	tidied time.Time
-	told   map[string]toldMark
-}
-
 // Run does a pass at once and then each minute, until its context ends.
 func (e *Engine) Run(ctx context.Context) {
 	minute := time.NewTicker(passEvery)
@@ -43,20 +38,18 @@ func (e *Engine) Run(ctx context.Context) {
 
 // Pass does the work of one minute for the roles that this service serves. It ends the messages that
 // are 72 hours old, tells whoever can take the others, keeps the keys of suspended roles in step with
-// the leases, answers their owners, and cleans up once an hour. An error at one role stops nothing at
-// another, and is returned at the end: the pass was not whole then. An engine runs one pass at a time.
+// the leases, and cleans up once an hour. An error at one role stops nothing at another, and is returned
+// at the end: the pass was not whole then. An engine runs one pass at a time.
 func (e *Engine) Pass(ctx context.Context) error {
-	servesAll, err := e.passGroups(ctx)
-	if err != nil {
+	if err := e.passGroups(ctx); err != nil {
 		return err
 	}
-	err = e.passMail(ctx)
-	// The marks are read first, so the leases have each role that a session claimed before its mark.
+	mailErr := e.passMail(ctx)
 	standing, marksErr := e.standingMarks(ctx)
 	held, heldErr := e.heldLeases(ctx)
-	err = errors.Join(err, e.passSuspended(ctx, standing, held, errors.Join(marksErr, heldErr), servesAll))
-	if now := e.now(); now.Sub(e.pass.tidied) >= tidyEvery {
-		e.pass.tidied = now
+	err := errors.Join(mailErr, marksErr, heldErr, e.passSuspended(ctx, standing, held))
+	if now := e.now(); now.Sub(e.tidied) >= tidyEvery {
+		e.tidied = now
 		err = errors.Join(err, e.tidy(ctx, held))
 	}
 	if err == nil {
@@ -65,24 +58,24 @@ func (e *Engine) Pass(ctx context.Context) error {
 	return err
 }
 
-// passGroups says whether this service serves both groups.
-func (e *Engine) passGroups(ctx context.Context) (bool, error) {
+// passGroups notes who serves each group. It is an error while the clocks do not agree.
+func (e *Engine) passGroups(ctx context.Context) error {
 	var before time.Time
 	answer, err := twice(func() (Groups, error) {
 		before = e.now()
 		return e.stores.Groups.Read(ctx)
 	})
 	if err != nil {
-		return false, fmt.Errorf("read who serves the roles: %w", err)
+		return fmt.Errorf("read who serves the roles: %w", err)
 	}
 	apart := max(before.Sub(answer.StoreTime), answer.StoreTime.Sub(e.now()), 0)
 	e.signals.clock.Set(apart.Seconds())
 	e.signals.sideOf("small", answer.Small.Side)
 	e.signals.sideOf("rest", answer.Rest.Side)
 	if apart > clockLimit {
-		return false, errClock
+		return errClock
 	}
-	return answer.Small.Side == SideService && answer.Rest.Side == SideService, nil
+	return nil
 }
 
 type mailSight struct {
@@ -147,10 +140,10 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 	if err != nil || len(mail) == 0 {
 		return sight, errors.Join(expired, err)
 	}
-	sight.first = mail[0].First
-	for _, u := range mail {
-		if u.First.Before(sight.first) {
-			sight.first = u.First
+	sight.first = box.Copies[0].First
+	for _, c := range box.Copies {
+		if c.First.Before(sight.first) {
+			sight.first = c.First
 		}
 	}
 	f, err := e.read(ctx, group, role, false)
@@ -174,7 +167,7 @@ func (e *Engine) mailboxOf(ctx context.Context, role rolelease.Role) (rolemailbo
 func unread(box rolemailbox.Mailbox) ([]rolelease.Unread, error) {
 	mail := make([]rolelease.Unread, len(box.Copies))
 	for i, c := range box.Copies {
-		mail[i] = rolelease.Unread{ID: string(c.ID), First: c.First}
+		mail[i] = rolelease.Unread{ID: string(c.ID)}
 		if err := json.Unmarshal([]byte(c.Note), &mail[i].Mentions); err != nil {
 			return nil, fmt.Errorf("the note of copy %s: %w", c.ID, err)
 		}

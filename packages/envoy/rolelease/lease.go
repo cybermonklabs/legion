@@ -21,6 +21,9 @@ type Holder struct {
 	Principal string
 	// Context is the context that claimed last, where a push goes. It is empty if nobody knows it.
 	Context string
+	// Owner is the program that suspends and resumes the session, by the sign-in of that context. It is
+	// empty if there is none.
+	Owner string
 	// Sees is what that context sees. If it is not known, no push and no wake is held back.
 	Sees native.Visibility
 	// ClaimedAt is when the session became the holder. A new context keeps it.
@@ -50,6 +53,7 @@ type holderWire struct {
 	Process      string    `json:"process"`
 	Principal    *string   `json:"principal"`
 	Context      string    `json:"context"`
+	Owner        string    `json:"owner"`
 	Sees         *[]string `json:"sees"`
 	ClaimedAt    *int64    `json:"claimed_at"`
 	HandedBackAt *int64    `json:"handed_back_at"`
@@ -109,7 +113,7 @@ func (l Lease) check() error {
 	case h.Context != "" && !native.ValidContextID(h.Context):
 		return fmt.Errorf("%q is no context", h.Context)
 	default:
-		return errors.Join(checkSession(h.Session, h.Process), checkProjects(h.Sees.Projects),
+		return errors.Join(checkSession(h.Session, h.Process), checkOwner(h.Owner), checkProjects(h.Sees.Projects),
 			checkTimes(l.GapAt, l.GoneAt, h.ClaimedAt, h.HandedBackAt))
 	}
 }
@@ -122,7 +126,7 @@ func EncodeLease(l Lease) ([]byte, error) {
 	}
 	if h := l.Holder; h != nil {
 		wire.Holder = &holderWire{
-			Session: h.Session, Process: h.Process, Principal: orNull(h.Principal), Context: h.Context,
+			Session: h.Session, Process: h.Process, Principal: orNull(h.Principal), Context: h.Context, Owner: h.Owner,
 			ClaimedAt: millis(h.ClaimedAt), HandedBackAt: millis(h.HandedBackAt),
 		}
 		if h.Sees.Known {
@@ -141,7 +145,7 @@ func DecodeLease(role Role, raw []byte) (Lease, error) {
 		}
 		if h := wire.Holder; h != nil {
 			l.Holder = &Holder{
-				Session: h.Session, Process: h.Process, Principal: orZero(h.Principal), Context: h.Context,
+				Session: h.Session, Process: h.Process, Principal: orZero(h.Principal), Context: h.Context, Owner: h.Owner,
 				Sees:      native.Visibility{Known: h.Sees != nil, Projects: orZero(h.Sees)},
 				ClaimedAt: instant(h.ClaimedAt), HandedBackAt: instant(h.HandedBackAt),
 			}

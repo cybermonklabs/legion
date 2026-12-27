@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -79,24 +78,20 @@ func (e *Engine) wakeKey(ctx context.Context) ([]byte, error) {
 	return nil, errContended
 }
 
-// nudge tells the holder of a role, its owner or the Legion daemons that this mail waits. A push needs
-// no secret, so it goes out also while nobody can read that.
+// nudge tells the holder of a role or the Legion daemons that this mail waits. A push needs no secret, so
+// it goes out also while nobody can read that.
 func (e *Engine) nudge(ctx context.Context, f rolelease.Facts, mail []rolelease.Unread) error {
-	key, keyErr := e.wakeKey(ctx)
-	var errs []error
-	for _, n := range rolelease.Nudges(f, mail, e.public(ctx), key) {
-		switch {
-		case n.Kind == rolelease.NudgePush:
-			errs = append(errs, e.push(ctx, n))
-		case keyErr != nil:
-			errs = append(errs, keyErr)
-		case n.Kind == rolelease.NudgeOwner:
-			errs = append(errs, e.wakeOwner(ctx, n))
-		default:
-			errs = append(errs, e.wakeRole(ctx, n, f.Now))
-		}
+	key, err := e.wakeKey(ctx)
+	n := rolelease.NudgeFor(f, mail, e.public(ctx), key)
+	switch {
+	case n == nil:
+		return nil
+	case n.Kind == rolelease.NudgePush:
+		return e.push(ctx, *n)
+	case err != nil:
+		return err
 	}
-	return errors.Join(errs...)
+	return e.wakeRole(ctx, *n, f.Now)
 }
 
 type rolePush struct {
@@ -115,14 +110,6 @@ func (e *Engine) push(ctx context.Context, n rolelease.Nudge) error {
 		return err
 	}
 	return e.stores.Notices.Push(ctx, subject, body)
-}
-
-func (e *Engine) wakeOwner(ctx context.Context, n rolelease.Nudge) error {
-	body, err := native.EncodeLaneMessage(native.LaneMessage{MarkedMail: &native.MarkedMail{Session: n.Session, OldestWaitingAt: n.Since}})
-	if err != nil {
-		return err
-	}
-	return e.stores.Notices.Store(ctx, n.Lane, n.ID, body)
 }
 
 // wakeSubjects are where the daemons that may know the role read. Every daemon reads the shared subject,

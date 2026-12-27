@@ -3,8 +3,8 @@ package rolelease
 import (
 	"crypto/hmac"
 	"crypto/sha256"
+	"slices"
 	"strconv"
-	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -12,8 +12,6 @@ import (
 // Unread is a copy that waits in the role's mailbox.
 type Unread struct {
 	ID string
-	// First is when the message was first stored.
-	First time.Time
 	Mentions
 }
 
@@ -23,8 +21,6 @@ type NudgeKind uint8
 const (
 	// NudgePush tells the holder that runs.
 	NudgePush NudgeKind = iota + 1
-	// NudgeOwner stores a wake for the owner of a suspended session. It names no role and no project.
-	NudgeOwner
 	// NudgeRole stores a wake for the agent of the role, whose holder does not run or that has none.
 	NudgeRole
 )
@@ -33,67 +29,43 @@ const (
 // into a message that may not hold it.
 type Nudge struct {
 	Kind NudgeKind
-	// ID is the message id of a wake.
-	ID string
-	// Role is for NudgePush and NudgeRole.
 	Role Role
-	// Epoch and Context are for NudgePush, Session also for NudgeOwner.
+	// ID is the message id of a NudgeRole.
+	ID string
+	// Epoch, Session and Context are for NudgePush.
 	Epoch   uint64
 	Session string
 	Context string
-	// Lane is where the owner reads, and Since how long mail waits, for NudgeOwner.
-	Lane  string
-	Since time.Time
 }
 
-const (
-	// ownerWakePrefix tells the wakes of this service from those of fan-out on the same lane.
-	ownerWakePrefix = "envoy-roles:wake:"
-	roleWakePrefix  = "legion.wake.role."
-)
+const roleWakePrefix = "legion.wake.role."
 
-// Nudges says whom to tell of the mail of one role, in stored order: of the one message that a send has
-// stored, or of all that waits in a minute pass. It tells nobody if nothing waits that somebody could
-// see, or if it is unknown whom to tell.
+// NudgeFor says whom to tell of the mail of one role, in stored order: of the one message that a send has
+// stored, or of all that waits in a minute pass. It is nil if nothing waits that somebody could see, if it
+// is unknown whom to tell, and for a suspended holder that does not run.
 //
-// The owner of a session with a standing mark is told also while the session is still present, since
-// such a session takes no new turn. A wake's id changes with the hour, with the first message and with
-// the time at which the agent was last seen. So a wake that led to nothing is repeated each hour, and
-// an agent that woke and crashed is woken again. key is the service's own secret: without it a session
-// could take an id first, and the wake would be dropped as a repeat.
-func Nudges(f Facts, mail []Unread, public Public, key []byte) []Nudge {
+// A wake's id changes with the hour, with the first message and with the time at which the agent was last
+// seen. So a wake that led to nothing is repeated each hour, and an agent that woke and crashed is woken
+// again. key is the service's own secret: without it a session could take an id first, and the wake would
+// be dropped as a repeat.
+func NudgeFor(f Facts, mail []Unread, public Public, key []byte) *Nudge {
 	held := f.Held()
-	first := func(sees func(m Mentions) bool) *Unread {
-		for i := range mail {
-			if mail[i].Placed && sees(mail[i].Mentions) {
-				return &mail[i]
-			}
-		}
+	i := slices.IndexFunc(mail, func(u Unread) bool {
+		return u.Placed && (held.Holder == nil || holderSees(u.Mentions, *held.Holder, public) != No)
+	})
+	if i < 0 {
 		return nil
-	}
-	notHidden := func(m Mentions) bool { return held.Holder == nil || holderSees(m, *held.Holder, public) != No }
-	id := func(prefix string, u *Unread) string {
-		return prefix + digestOf(hmac.New(sha256.New, key), f.Lease.Role.Key(), u.ID,
-			strconv.FormatInt(orZero(millis(f.Presence.Seen)), 10), strconv.FormatInt(f.Now.Unix()/3600, 10))
-	}
-	var nudges []Nudge
-	marked := held.Holds == Yes && held.Suspended == Yes
-	if marked {
-		if u := first(func(m Mentions) bool { return markSees(m, f.Mark.Sees, public) == Yes }); u != nil {
-			nudges = append(nudges, Nudge{Kind: NudgeOwner, ID: id(ownerWakePrefix, u), Session: held.Holder.Session, Lane: f.Mark.Lane, Since: u.First})
-		}
 	}
 	switch running := held.State == native.HolderLive || held.State == ""; {
 	case held.Holds == Unknown, held.ByKey && running:
 	case held.Holds == Yes && running:
-		if u := first(notHidden); u != nil && held.Holder.Context != "" {
-			nudges = append(nudges, Nudge{Kind: NudgePush, Role: f.Lease.Role, Epoch: held.Epoch, Session: held.Holder.Session, Context: held.Holder.Context})
+		if held.Holder.Context != "" {
+			return &Nudge{Kind: NudgePush, Role: f.Lease.Role, Epoch: held.Epoch, Session: held.Holder.Session, Context: held.Holder.Context}
 		}
-	case marked, held.Holds == Yes && held.Suspended == Unknown:
+	case held.Holds == Yes && held.Suspended != No:
 	default:
-		if u := first(notHidden); u != nil {
-			nudges = append(nudges, Nudge{Kind: NudgeRole, ID: id(roleWakePrefix, u), Role: f.Lease.Role})
-		}
+		return &Nudge{Kind: NudgeRole, Role: f.Lease.Role, ID: roleWakePrefix + digestOf(hmac.New(sha256.New, key), f.Lease.Role.Key(), mail[i].ID,
+			strconv.FormatInt(orZero(millis(f.Presence.Seen)), 10), strconv.FormatInt(f.Now.Unix()/3600, 10))}
 	}
-	return nudges
+	return nil
 }

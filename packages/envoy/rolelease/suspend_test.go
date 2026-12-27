@@ -1,6 +1,7 @@
 package rolelease_test
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
@@ -25,10 +26,10 @@ func TestKeysOfSuspendedRolesFollowTheLeases(t *testing.T) {
 		}
 	}
 	tidies := map[string]rolelease.Tidy{"keep": rolelease.Keep, "write": rolelease.Write, "delete": rolelease.Delete}
-	want := rolelease.SuspendedRole{Role: architect, Session: "s1", Process: "p1", Principal: "ann", Epoch: oldEpoch, Mark: 5}
+	want := rolelease.SuspendedRole{Role: architect, Session: "s1", Process: "p1", Principal: "ann", Owner: "watch-1", Sees: seeing("ACME"), Epoch: oldEpoch}
 	table(t, []string{"key"}, lines, func(t *testing.T, f rolelease.Facts, _, word string) {
 		key, tidy := rolelease.TidyKey(f)
-		if tidy != tidies[word] || tidy == rolelease.Write && key != want {
+		if tidy != tidies[word] || tidy == rolelease.Write && !reflect.DeepEqual(key, want) {
 			t.Errorf("%v with %+v, want %s", tidy, key, word)
 		}
 		if tidy != rolelease.Write {
@@ -57,37 +58,8 @@ func TestKeysOfSuspendedRolesFollowTheLeases(t *testing.T) {
 	}
 }
 
-func TestNoneWaitsOnlyWhenNothingWaitsThatTheMarkSees(t *testing.T) {
-	mark := rolelease.Mark{Stands: rolelease.Yes, Number: 5, Sees: seeing("ACME")}
-	noSight := mark
-	noSight.Sees = native.Visibility{}
-	own, other := unread("c1", 1, "ACME"), unread("c2", 1, "CORE")
-	for _, row := range []struct {
-		what   string
-		mark   rolelease.Mark
-		mail   []rolelease.Unread
-		public rolelease.Public
-		want   rolelease.Answer
-	}{
-		{"nothing waits", mark, nil, nobodyKnows, rolelease.Yes},
-		{"a message waits", mark, []rolelease.Unread{own}, private, rolelease.No},
-		{"a private one waits that the mark does not list", mark, []rolelease.Unread{other}, private, rolelease.Yes},
-		{"a public one waits", mark, []rolelease.Unread{other}, everyoneSees, rolelease.No},
-		{"nobody can say whether it is public", mark, []rolelease.Unread{other}, nobodyKnows, rolelease.Unknown},
-		{"nobody can say, and another one waits", mark, []rolelease.Unread{other, own}, nobodyKnows, rolelease.No},
-		{"nobody knows what the mark lists", noSight, []rolelease.Unread{own}, private, rolelease.Unknown},
-		{"one waits that nobody can ever see", mark, []rolelease.Unread{unplaced(own)}, private, rolelease.Yes},
-		{"the mark cannot be read", rolelease.Mark{}, nil, private, rolelease.Unknown},
-		{"the mark has ended", rolelease.Mark{Stands: rolelease.No}, nil, private, rolelease.Unknown},
-	} {
-		if got := rolelease.NoneWaits(row.mark, row.mail, row.public); got != row.want {
-			t.Errorf("%s: %v, want %v", row.what, got, row.want)
-		}
-	}
-}
-
 func TestSuspendedRolesAreReadWholeOrNotAtAll(t *testing.T) {
-	good := rolelease.SuspendedRole{Role: architect, Session: "s1", Process: "p1", Principal: "ann", Epoch: oldEpoch, Mark: 5}
+	good := rolelease.SuspendedRole{Role: architect, Session: "s1", Process: "p1", Principal: "ann", Owner: "watch-1", Sees: seeing("ACME"), Epoch: oldEpoch}
 	changed := func(change func(*rolelease.SuspendedRole)) rolelease.SuspendedRole {
 		s := good
 		change(&s)
@@ -96,12 +68,13 @@ func TestSuspendedRolesAreReadWholeOrNotAtAll(t *testing.T) {
 	codec(t, rolelease.EncodeSuspendedRole, func(raw []byte) (rolelease.SuspendedRole, error) {
 		return rolelease.DecodeSuspendedRole(architect, raw)
 	},
-		[]rolelease.SuspendedRole{good, changed(func(s *rolelease.SuspendedRole) { s.Process = "" })},
+		[]rolelease.SuspendedRole{good, changed(func(s *rolelease.SuspendedRole) { s.Process, s.Owner, s.Sees = "", "", native.Visibility{} })},
 		map[string]rolelease.SuspendedRole{
-			"nothing":    {},
-			"no session": changed(func(s *rolelease.SuspendedRole) { s.Session = "" }),
-			"no epoch":   changed(func(s *rolelease.SuspendedRole) { s.Epoch = 0 }),
-			"no mark":    changed(func(s *rolelease.SuspendedRole) { s.Mark = 0 }),
+			"nothing":               {},
+			"no session":            changed(func(s *rolelease.SuspendedRole) { s.Session = "" }),
+			"no epoch":              changed(func(s *rolelease.SuspendedRole) { s.Epoch = 0 }),
+			"an owner that is none": changed(func(s *rolelease.SuspendedRole) { s.Owner = "watch.1" }),
+			"projects out of order": changed(func(s *rolelease.SuspendedRole) { s.Sees = seeing("CORE", "ACME") }),
 		})
 	if key := rolelease.SuspendedKey(rolelease.Role{Project: "ACME", Name: "reviewer"}); key != "suspended.ACME.reviewer" {
 		t.Errorf("the key is %q", key)

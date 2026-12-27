@@ -36,8 +36,9 @@ type Engine struct {
 	signals *Signals
 	groups  *groups
 	mail    *rolemailbox.Box
-	pass    passMemory
-	wake    wakeSecret
+	// tidied is when the last hourly clean-up ran. The pass alone uses it.
+	tidied time.Time
+	wake   wakeSecret
 }
 
 // New is an engine on these stores.

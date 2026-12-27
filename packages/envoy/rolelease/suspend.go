@@ -3,6 +3,9 @@ package rolelease
 import (
 	"errors"
 	"fmt"
+	"reflect"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // SuspendedRole is the key of a role whose holder is suspended. After a loss of the leases it stands
@@ -12,9 +15,9 @@ type SuspendedRole struct {
 	Session   string
 	Process   string
 	Principal string
+	Owner     string
+	Sees      native.Visibility
 	Epoch     uint64
-	// Mark is the number of the session's suspend mark.
-	Mark uint64
 }
 
 const suspendedPrefix = "suspended."
@@ -33,9 +36,9 @@ func SuspendedKey(role Role) string { return suspendedPrefix + role.Key() }
 func TidyKey(f Facts) (SuspendedRole, Tidy) {
 	if h := f.Lease.Holder; h != nil && f.Mark.Stands == Yes {
 		want := SuspendedRole{
-			Role: f.Lease.Role, Session: h.Session, Process: h.Process, Principal: h.Principal, Epoch: f.Lease.Epoch, Mark: f.Mark.Number,
+			Role: f.Lease.Role, Session: h.Session, Process: h.Process, Principal: h.Principal, Owner: h.Owner, Sees: h.Sees, Epoch: f.Lease.Epoch,
 		}
-		if f.Key != nil && *f.Key == want {
+		if f.Key != nil && reflect.DeepEqual(*f.Key, want) {
 			return want, Keep
 		}
 		return want, Write
@@ -49,51 +52,37 @@ func TidyKey(f Facts) (SuspendedRole, Tidy) {
 	return *f.Key, Keep
 }
 
-// NoneWaits says whether the owner of a suspended session may hear that no message waits for one of its
-// roles. A message of a private project that the mark does not list holds that back as little as it
-// wakes the owner. The answer is Unknown without a standing mark.
-func NoneWaits(mark Mark, mail []Unread, public Public) Answer {
-	if mark.Stands != Yes {
-		return Unknown
-	}
-	none := Yes
-	for _, u := range mail {
-		switch markSees(u.Mentions, mark.Sees, public) {
-		case Yes:
-			return No
-		case Unknown:
-			none = Unknown
-		}
-	}
-	return none
-}
-
 type suspendedWire struct {
-	V         int     `json:"v"`
-	Project   string  `json:"project"`
-	Role      string  `json:"role"`
-	Session   string  `json:"session"`
-	Process   string  `json:"process"`
-	Principal *string `json:"principal"`
-	Epoch     uint64  `json:"epoch"`
-	Mark      uint64  `json:"mark"`
+	V         int       `json:"v"`
+	Project   string    `json:"project"`
+	Role      string    `json:"role"`
+	Session   string    `json:"session"`
+	Process   string    `json:"process"`
+	Principal *string   `json:"principal"`
+	Owner     string    `json:"owner"`
+	Sees      *[]string `json:"sees"`
+	Epoch     uint64    `json:"epoch"`
 }
 
 func (s SuspendedRole) check() error {
 	if _, err := NewRole(s.Role.Project, s.Role.Name); err != nil {
 		return err
 	}
-	if s.Epoch == 0 || s.Epoch > maxEpoch || s.Mark == 0 || s.Mark > maxEpoch {
-		return errors.New("it has no epoch or no mark")
+	if s.Epoch == 0 || s.Epoch > maxEpoch {
+		return fmt.Errorf("epoch %d is none", s.Epoch)
 	}
-	return checkSession(s.Session, s.Process)
+	return errors.Join(checkSession(s.Session, s.Process), checkOwner(s.Owner), checkProjects(s.Sees.Projects))
 }
 
 // EncodeSuspendedRole is the stored text of s.
 func EncodeSuspendedRole(s SuspendedRole) ([]byte, error) {
-	return encodeRecord("the key of a suspended role", s.check(), suspendedWire{
-		V: recordVersion, Project: s.Role.Project, Role: s.Role.Name, Session: s.Session, Process: s.Process, Principal: orNull(s.Principal), Epoch: s.Epoch, Mark: s.Mark,
-	})
+	wire := suspendedWire{
+		V: recordVersion, Project: s.Role.Project, Role: s.Role.Name, Session: s.Session, Process: s.Process, Principal: orNull(s.Principal), Owner: s.Owner, Epoch: s.Epoch,
+	}
+	if s.Sees.Known {
+		wire.Sees = &s.Sees.Projects
+	}
+	return encodeRecord("the key of a suspended role", s.check(), wire)
 }
 
 // DecodeSuspendedRole reads the key that stands at SuspendedKey(role). An error is never "no key": the
@@ -101,7 +90,8 @@ func EncodeSuspendedRole(s SuspendedRole) ([]byte, error) {
 func DecodeSuspendedRole(role Role, raw []byte) (SuspendedRole, error) {
 	return decodeRecord("the key of the suspended role "+role.Key(), raw, func(wire suspendedWire) SuspendedRole {
 		return SuspendedRole{
-			Role: Role{Project: wire.Project, Name: wire.Role}, Session: wire.Session, Process: wire.Process, Principal: orZero(wire.Principal), Epoch: wire.Epoch, Mark: wire.Mark,
+			Role: Role{Project: wire.Project, Name: wire.Role}, Session: wire.Session, Process: wire.Process, Principal: orZero(wire.Principal), Owner: wire.Owner,
+			Sees: native.Visibility{Known: wire.Sees != nil, Projects: orZero(wire.Sees)}, Epoch: wire.Epoch,
 		}
 	}, func(s SuspendedRole) ([]byte, error) {
 		if s.Role != role {

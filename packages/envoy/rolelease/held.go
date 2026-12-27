@@ -26,14 +26,6 @@ type Mark struct {
 	Stands Answer
 	// EndedAt is when the last mark ended, zero if no trace of one is left.
 	EndedAt time.Time
-	// The rest is that of a standing mark: its number, which starts again with each actor and with each
-	// binding of the session to one, the projects that it lists, and the subject where the session's owner
-	// reads.
-	Number  uint64
-	Actor   string
-	Binding uint64
-	Lane    string
-	Sees    native.Visibility
 }
 
 // Facts is what the stores say about one role. A zero Mark and a zero Presence are unknown.
@@ -93,7 +85,7 @@ func (m Mark) keepsKey(now time.Time) Answer {
 // without a lease the session of the key. It is nil if there is neither.
 func (f Facts) Named() *Holder {
 	if k := f.Key; f.Lease.None() && k != nil {
-		return &Holder{Session: k.Session, Process: k.Process, Principal: k.Principal, Sees: f.Mark.Sees}
+		return &Holder{Session: k.Session, Process: k.Process, Principal: k.Principal, Owner: k.Owner, Sees: k.Sees}
 	}
 	return f.Lease.Holder
 }

@@ -54,6 +54,8 @@ type Caller struct {
 	// Session and Context are set for a CallerSession alone.
 	Session string
 	Context string
+	// Owner is the program that suspends and resumes the session, empty if its sign-in names none.
+	Owner string
 	// Projects are the projects that the token names.
 	Projects []string
 	// SeesAll is a service that no project is hidden from.

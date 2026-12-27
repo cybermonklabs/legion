@@ -149,19 +149,14 @@ func (e *Engine) decide(ctx context.Context, in *rolelease.SendInput, role rolel
 	return rolelease.Send(*in), err
 }
 
-// tellOf tells of a message that is stored now. It reads the facts again: a suspend mark can have come
-// since the decision, and the pass that looked for mail then has not seen this copy. The copy's first time
-// is the store's, so the copy is read too. The next pass repeats what fails here.
+// tellOf tells of a message that is stored now. It reads the facts again, since another session can have
+// claimed the role after the decision. The next pass repeats what fails here.
 func (e *Engine) tellOf(ctx context.Context, group Group, role rolelease.Role, m message) {
-	stored, err := e.mail.Find(ctx, rolemailbox.Name(role.Mailbox()), rolemailbox.ID(m.id))
-	var f facts
+	f, err := e.read(ctx, group, role, false)
 	if err == nil {
-		f, err = e.read(ctx, group, role, false)
+		err = e.nudge(ctx, f.Facts, []rolelease.Unread{{ID: m.id, Mentions: m.record.Mentions}})
 	}
-	if err == nil {
-		err = e.nudge(ctx, f.Facts, []rolelease.Unread{{ID: m.id, First: stored.First, Mentions: m.record.Mentions}})
-	}
-	if err != nil && !errors.Is(err, rolemailbox.ErrGone) {
+	if err != nil {
 		e.logger.WarnContext(ctx, "nobody is told of a message until the next pass", "role", role.Key(), "copy", m.id, "error", err)
 	}
 }
