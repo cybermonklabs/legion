@@ -74,7 +74,7 @@ def _parsers_actions(ctx, plans, plan_files, builds, build_files, go_srcs, mnemo
         ),
         tools = [ctx.executable._seedcache] if seed else [],
         outputs = [output],
-        env = {"GOMAXPROCS": str(_build_resources(None, 0)["cpu"]), "PATH": "/usr/bin:/bin"},
+        env = {"PATH": "/usr/bin:/bin"},
         execution_requirements = {"block-network": "1"},
         resource_set = _build_resources,
         mnemonic = mnemonic,

@@ -78,7 +78,7 @@ export function buildAskOracle(module: string, oracle: string, form: AskOracleFo
         ),
       path.dirname(oracle)
     );
-    if (built.exitCode !== 0 || built.stderr.toString() !== "") {
+    if (built.exitCode !== 0) {
       throw new Error(
         `go build of the ask oracle in ${module} exited ${built.exitCode}: ${built.stderr.toString()}`
       );
