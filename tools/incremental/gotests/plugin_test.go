@@ -361,7 +361,7 @@ func newHost(t *testing.T) *host {
 	} else if rewriter = filepath.Join(t.TempDir(), "rewrite"); true {
 		buildRewriter(t, rewriter)
 	}
-	return &host{t: t, root: project(t), args: []string{"-rewrite", rewriter, "-keep", t.TempDir()}, records: map[string]kept{}}
+	return &host{t: t, root: project(t), args: []string{"-rewrite", rewriter, "-keep", t.TempDir(), "-watched"}, records: map[string]kept{}}
 }
 
 func buildRewriter(t *testing.T, rewriter string) {
@@ -477,6 +477,15 @@ func TestATestThatIsAloneNeedsNoWordAboutTheOthers(t *testing.T) {
 	expect("no edit, where one test reads what another one sets")
 	h.edit("store/store.go", `return "one"`, `return "o" + "ne"`)
 	expect("an edit to what starts the server that two tests use", "TestServerFirst", "TestServerSecond")
+}
+
+func TestNothingIsKeptOfAProcessThatNobodyWatched(t *testing.T) {
+	h := newHost(t)
+	h.args = slices.DeleteFunc(h.args, func(a string) bool { return a == "-watched" })
+	all := len(h.settle())
+	if again := len(h.settle()); all == 0 || again != all {
+		t.Errorf("%d tests ran, and then %d", all, again)
+	}
 }
 
 func TestATestThatEndsTheProcessLeavesTheOthersToRunAgain(t *testing.T) {

@@ -204,8 +204,15 @@ func (f *facts) add(key fact, line any) any {
 	return i
 }
 
+// word is what somebody else has shown about the tests of a package, which no run of the plug-in can.
+//
+// isolated: no test changes the result of another one. watched: in a traced run of all of them, no process
+// looked at a file, reached a server or started a program that the records do not name. Go's test logger
+// reports what the os package does; a raw system call, a connection and a started program are not in it.
+type word struct{ isolated, watched bool }
+
 // say reports one process: its shared questions, and each of its tests.
-func (p *process) say(to *speaker, f *facts, b *analysis.Binary, root, name string, isolated bool, unitOf func(test string) string) error {
+func (p *process) say(to *speaker, f *facts, b *analysis.Binary, root, name string, w word, unitOf func(test string) string) error {
 	run := uses.Of(p.marks, b)
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -240,10 +247,12 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, root, name stri
 			r.Complete = "no mark names it"
 		case t.Unknown != "":
 			r.Complete = "the analysis does not hold " + t.Unknown + ", which it ran"
-		case started(p, b, run.Shared, t) != "":
-			r.Complete = started(p, b, run.Shared, t) + " starts a program, and what that one looked at is not recorded"
-		case t.Shares != "" && !isolated:
+		case t.Shares != "" && !w.isolated:
 			r.Complete = "another test can have changed " + t.Shares
+		case !w.watched && started(p, b, run.Shared, t) != "":
+			r.Complete = started(p, b, run.Shared, t) + " starts a program, and nobody watched what that one looked at"
+		case !w.watched:
+			r.Complete = "nobody watched the process, and Go's test logger does not see each thing that one can look at"
 		default:
 			r.Complete = true
 		}

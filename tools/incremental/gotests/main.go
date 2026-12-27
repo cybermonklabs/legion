@@ -1,7 +1,7 @@
 // Command gotests is the engine's plug-in for Go tests (tools/incremental/engine). A unit is one top-level
 // test, fuzz target or example of a package, named by the package's import path and its own name.
 //
-//	gotests -rewrite <program> [-tags <list>] [-race] [-keep <dir>] [-timeout <duration>] [-alone] [-isolated] [-marks <dir>] [<package>...]
+//	gotests -rewrite <program> [-tags <list>] [-race] [-keep <dir>] [-timeout <duration>] [-alone] [-isolated] [-watched] [-marks <dir>] [<package>...]
 //
 // It asks nothing of the project but that go test works in it. gotests action (action.go) is the other way
 // round: something else decides when tests run, and calls the engine.
@@ -10,6 +10,10 @@
 // one. Without it, a test that another one can have handed a value, or with which it can share a
 // server, has an incomplete record and runs each time. -alone runs each test in a process of its own, where
 // no other test can do either.
+//
+// -watched says that somebody traced the tests and found nothing that their records do not name. Without it,
+// and until the engine itself watches a process, no record is complete, because Go's test logger does not
+// see all that a process can look at.
 package main
 
 import (
@@ -35,7 +39,7 @@ type plugin struct {
 	patterns []string
 	flags    flags
 	limit    time.Duration
-	isolated bool
+	word     word
 	alone    bool
 	marks    string
 	say      *speaker
@@ -79,7 +83,8 @@ func run() error {
 	flag.BoolVar(&p.flags.race, "race", false, "build with the race detector")
 	flag.StringVar(&p.keep, "keep", "", "a directory that keeps the analysis of each package")
 	flag.DurationVar(&p.limit, "timeout", 0, "how long one process may take (default 10m)")
-	flag.BoolVar(&p.isolated, "isolated", false, "no test of these packages changes the result of another")
+	flag.BoolVar(&p.word.isolated, "isolated", false, "no test of these packages changes the result of another")
+	flag.BoolVar(&p.word.watched, "watched", false, "a traced run of these packages looked at nothing that their records do not name")
 	flag.BoolVar(&p.alone, "alone", false, "run each test in a process of its own")
 	flag.StringVar(&p.marks, "marks", "", "a directory that keeps the marks of each run, for a person or a check")
 	flag.Parse()
@@ -204,6 +209,6 @@ func (p *plugin) run(ctx context.Context, units []string) error {
 
 func (p *plugin) each(ctx context.Context, b *analysis.Binary, binary, dir, work, run string, names []string) error {
 	return inTurn(ctx, binary, dir, work, batches(names, p.alone), max(1, runtime.GOMAXPROCS(0)/2), limitOr(p.limit), os.Stderr, func(i int, one process) error {
-		return one.say(p.say, &p.facts, b, p.root, fmt.Sprintf("%s process %d", run, i), p.isolated, func(test string) string { return unitName(b.Name, test) })
+		return one.say(p.say, &p.facts, b, p.root, fmt.Sprintf("%s process %d", run, i), p.word, func(test string) string { return unitName(b.Name, test) })
 	})
 }

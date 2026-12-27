@@ -17,7 +17,7 @@ trap 'for i in $(seq 0 $((parts - 1))); do git -C "$root" worktree remove --forc
 python3 - "$work" "$package" "$alone" <<'PY'
 import json, os, subprocess, sys
 work, package, alone = sys.argv[1:]
-plug = subprocess.Popen([f"{work}/bin/gotests", "-rewrite", f"{work}/bin/rewrite", "-keep", f"{work}/keep", "-marks", f"{work}/kept", *([alone] if alone else []), package],
+plug = subprocess.Popen([f"{work}/bin/gotests", "-rewrite", f"{work}/bin/rewrite", "-keep", f"{work}/keep", "-marks", f"{work}/kept", "-watched", *([alone] if alone else []), package],
                         cwd=f"{work}/tree0", stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(f"{work}/record.log", "w"), text=True)
 def say(what):
     plug.stdin.write(json.dumps(what) + "\n"); plug.stdin.flush()
