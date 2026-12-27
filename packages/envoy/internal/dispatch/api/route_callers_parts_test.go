@@ -21,34 +21,55 @@ type callerPart struct {
 
 func callerParts() []callerPart {
 	return []callerPart{
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads1, callerServer{}, true, 1, 3},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads2, callerServer{}, true, 2, 3},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads3, callerServer{}, true, 3, 3},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads1, callerServer{public: true}, true, 1, 4},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads2, callerServer{public: true}, true, 2, 4},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads3, callerServer{public: true}, true, 3, 4},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads4, callerServer{public: true}, true, 4, 4},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads1, callerServer{}, true, 1, 5},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads2, callerServer{}, true, 2, 5},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads3, callerServer{}, true, 3, 5},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads4, callerServer{}, true, 4, 5},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads5, callerServer{}, true, 5, 5},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads1, callerServer{public: true}, true, 1, 7},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads2, callerServer{public: true}, true, 2, 7},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads3, callerServer{public: true}, true, 3, 7},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads4, callerServer{public: true}, true, 4, 7},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads5, callerServer{public: true}, true, 5, 7},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads6, callerServer{public: true}, true, 6, 7},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads7, callerServer{public: true}, true, 7, 7},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites1, callerServer{}, false, 1, 16},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites2, callerServer{}, false, 2, 16},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites3, callerServer{}, false, 3, 16},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites4, callerServer{}, false, 4, 16},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites5, callerServer{}, false, 5, 16},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites6, callerServer{}, false, 6, 16},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites7, callerServer{}, false, 7, 16},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites8, callerServer{}, false, 8, 16},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites9, callerServer{}, false, 9, 16},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites10, callerServer{}, false, 10, 16},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites11, callerServer{}, false, 11, 16},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites12, callerServer{}, false, 12, 16},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites13, callerServer{}, false, 13, 16},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites14, callerServer{}, false, 14, 16},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites15, callerServer{}, false, 15, 16},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites16, callerServer{}, false, 16, 16},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites1, callerServer{public: true}, false, 1, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites2, callerServer{public: true}, false, 2, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites3, callerServer{public: true}, false, 3, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites4, callerServer{public: true}, false, 4, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites5, callerServer{public: true}, false, 5, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites6, callerServer{public: true}, false, 6, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites7, callerServer{public: true}, false, 7, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites8, callerServer{public: true}, false, 8, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites9, callerServer{public: true}, false, 9, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites10, callerServer{public: true}, false, 10, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites11, callerServer{public: true}, false, 11, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites12, callerServer{public: true}, false, 12, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites13, callerServer{public: true}, false, 13, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites14, callerServer{public: true}, false, 14, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites15, callerServer{public: true}, false, 15, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites16, callerServer{public: true}, false, 16, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites17, callerServer{public: true}, false, 17, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites18, callerServer{public: true}, false, 18, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites19, callerServer{public: true}, false, 19, 20},
+		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites20, callerServer{public: true}, false, 20, 20},
 		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnHookReads, callerServer{hooks: true}, true, 1, 1},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites1, callerServer{}, false, 1, 8},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites2, callerServer{}, false, 2, 8},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites3, callerServer{}, false, 3, 8},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites4, callerServer{}, false, 4, 8},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites5, callerServer{}, false, 5, 8},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites6, callerServer{}, false, 6, 8},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites7, callerServer{}, false, 7, 8},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites8, callerServer{}, false, 8, 8},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites1, callerServer{public: true}, false, 1, 12},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites2, callerServer{public: true}, false, 2, 12},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites3, callerServer{public: true}, false, 3, 12},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites4, callerServer{public: true}, false, 4, 12},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites5, callerServer{public: true}, false, 5, 12},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites6, callerServer{public: true}, false, 6, 12},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites7, callerServer{public: true}, false, 7, 12},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites8, callerServer{public: true}, false, 8, 12},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites9, callerServer{public: true}, false, 9, 12},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites10, callerServer{public: true}, false, 10, 12},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites11, callerServer{public: true}, false, 11, 12},
-		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites12, callerServer{public: true}, false, 12, 12},
 		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnHookWrites1, callerServer{hooks: true}, false, 1, 2},
 		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnHookWrites2, callerServer{hooks: true}, false, 2, 2},
 		{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnIssueCreateScopeWrites, callerServer{issueCreateScope: true}, false, 1, 1},
@@ -66,6 +87,16 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads2(t *testing.T) {
 }
 
 func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads3(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads4(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnReads5(t *testing.T) {
 	t.Parallel()
 	compareCallerPart(t)
 }
@@ -90,7 +121,17 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads4(t *testing
 	compareCallerPart(t)
 }
 
-func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnHookReads(t *testing.T) {
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads5(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads6(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicReads7(t *testing.T) {
 	t.Parallel()
 	compareCallerPart(t)
 }
@@ -131,6 +172,46 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites7(t *testing.T) {
 }
 
 func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites8(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites9(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites10(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites11(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites12(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites13(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites14(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites15(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnWrites16(t *testing.T) {
 	t.Parallel()
 	compareCallerPart(t)
 }
@@ -191,6 +272,51 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites11(t *testi
 }
 
 func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites12(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites13(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites14(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites15(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites16(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites17(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites18(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites19(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnPublicWrites20(t *testing.T) {
+	t.Parallel()
+	compareCallerPart(t)
+}
+
+func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmitOnHookReads(t *testing.T) {
 	t.Parallel()
 	compareCallerPart(t)
 }
@@ -382,6 +508,16 @@ func TestCallerPartitionNamesWhatItsPartsMissOrRepeat(t *testing.T) {
 	dealt := dealtCallerParts(mounts)
 	first, second := dealt[0], dealt[1]
 	missed := "no part sends " + callerMounted{first.part.server, first.mounts[0].name()}.String()
+	writes := slices.IndexFunc(dealt, func(held callerDealt) bool { return !held.part.reads })
+	expect := func(t *testing.T, dealt []callerDealt, want map[callerRow]callerAnswer, witnesses []callerWitness, says ...string) {
+		t.Helper()
+		problems := callerPartitionProblems("TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit", dealt, mounts, want, witnesses)
+		for _, opens := range says {
+			if !slices.ContainsFunc(problems, func(problem string) bool { return strings.HasPrefix(problem, opens) }) {
+				t.Errorf("the check of the partition says %q, want a problem that opens %q", problems, opens)
+			}
+		}
+	}
 	for _, row := range []struct {
 		name  string
 		spoil func(dealt []callerDealt)
@@ -394,18 +530,25 @@ func TestCallerPartitionNamesWhatItsPartsMissOrRepeat(t *testing.T) {
 		}},
 		{"one test listed for two lanes", func(dealt []callerDealt) { dealt[1].part.test = first.part.test },
 			[]string{"callerParts lists " + first.part.name() + " twice"}},
+		{"writes in lanes that are no multiple of the capture's", func(dealt []callerDealt) { dealt[writes].part.lanes = callerWriteLanes + 1 },
+			[]string{fmt.Sprintf("%s is one of %d lanes of writes", dealt[writes].part.name(), callerWriteLanes+1)}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			spoiled := slices.Clone(dealt)
 			row.spoil(spoiled)
-			problems := callerPartitionProblems("TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit", spoiled, mounts, want, nil)
-			for _, says := range row.says {
-				if !slices.ContainsFunc(problems, func(problem string) bool { return strings.HasPrefix(problem, says) }) {
-					t.Errorf("the check of the partition says %q, want a problem that opens %q", problems, says)
-				}
-			}
+			expect(t, spoiled, want, nil, row.says...)
 		})
 	}
+	stray := callerAnswer{Method: http.MethodGet, Pattern: "/api/v1/nowhere", Hooks: callerSetting(false), Caller: capturedCallers[0].id}
+	t.Run("a table row no part sends", func(t *testing.T) {
+		held := maps.Clone(want)
+		held[stray.row()] = stray
+		expect(t, dealt, held, nil, callerAnswersPath+" holds a row that no part sends, "+stray.mounted().mount)
+	})
+	t.Run("a witness no part sends", func(t *testing.T) {
+		witness := callerWitness{callerReach: callerReach{"a listed check", stray.mounted()}}
+		expect(t, dealt, want, []callerWitness{witness}, "the witness of "+witness.entry)
+	})
 }
 
 func compareCallerPart(t *testing.T) {
