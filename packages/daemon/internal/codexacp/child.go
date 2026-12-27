@@ -61,7 +61,7 @@ func (w *Wakes) readChildren() {
 	for _, child := range w.children {
 		err := w.readChild(child)
 		if err == nil && child.file == nil && time.Since(child.since) > childFileGrace {
-			err = errors.New("Codex has written no file for it")
+			err = errors.New("it has no file yet")
 		}
 		if err != nil && !child.warned {
 			child.warned = true

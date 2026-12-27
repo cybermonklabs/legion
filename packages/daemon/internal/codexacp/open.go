@@ -43,7 +43,7 @@ type Launch struct {
 	dir     string
 	session acp.SessionId
 	adapter string
-	agent   Reopener
+	conn    *acpclient.Conn
 
 	prepared *Prepared
 	private  string
@@ -128,8 +128,14 @@ func (l *Launch) Capabilities() acp.ClientCapabilities { return Capabilities() }
 // Session resumes the thread that Open prepared. It opens no other one, because a session that the adapter opens by
 // itself trusts the checkout, whose own settings can then replace Legion's.
 func (l *Launch) Session(ctx context.Context, c *acpclient.Conn) (*acpclient.Session, error) {
-	l.agent = c
+	l.conn = c
 	return c.Resume(ctx, l.session, acpclient.ReopenRequest{Cwd: l.dir})
+}
+
+type reopener struct{ launch *Launch }
+
+func (r reopener) Resume(ctx context.Context, id acp.SessionId, request acpclient.ReopenRequest) (*acpclient.Session, error) {
+	return r.launch.conn.Resume(ctx, id, request)
 }
 
 // Turns runs the turns of that thread. Codex starts no turn by itself, so host hears nothing.
@@ -145,7 +151,7 @@ func (l *Launch) turns(log *slog.Logger, adapter int) (*Turns, error) {
 	home := shimwire.EnvValue(l.env, runtime.CodexHomeVariable)
 	wakes := New(log, filepath.Join(home, "sessions"))
 	wakes.Watch(adapter)
-	return &Turns{Wakes: wakes, log: log, session: l.session, uptake: uptake, agent: l.agent, home: home, dir: l.dir}, nil
+	return &Turns{Wakes: wakes, log: log, session: l.session, uptake: uptake, agent: reopener{l}, home: home, dir: l.dir}, nil
 }
 
 // Close removes the claim's secret and lets another launch take the claim. Codex itself must have ended, not only
