@@ -11,11 +11,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
-	"syscall"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/testwait"
 )
@@ -23,11 +20,11 @@ import (
 // TestMain runs the plug-in itself where the test below starts this binary as one.
 func TestMain(m *testing.M) {
 	if args := os.Getenv("GOTESTS_PLUGIN"); args != "" {
-		os.Args = append(os.Args[:1], strings.Split(args, "\n")...)
-		if err := run(); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+		// The plug-in starts itself again with arguments of its own.
+		if len(os.Args) == 1 {
+			os.Args = append(os.Args, strings.Split(args, "\n")...)
 		}
+		main()
 		os.Exit(0)
 	}
 	os.Exit(testwait.Run(m))
@@ -550,60 +547,14 @@ func TestATestThatEndsTheProcessLeavesTheOthersToRunAgain(t *testing.T) {
 // one's tests.
 func TestATestEndsWithThePluginThatStartedIt(t *testing.T) {
 	h := newHost(t)
-	h.write("waits_test.go", `package project
-
-import (
-	"fmt"
-	"os"
-	"testing"
-	"time"
-)
-
-func TestWaits(t *testing.T) {
-	if err := os.WriteFile("number.new", fmt.Appendf(nil, "%d", os.Getpid()), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename("number.new", "number"); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(2 * time.Minute)
-}
-`)
+	h.write("waits_test.go", waits)
 	c := h.start()
-	c.say(map[string]any{"run": map[string]any{"id": 1, "units": []map[string]string{{"unit": "example.com/project TestWaits"}}}})
-	var number int
-	wait := func(what string, done func() bool) {
-		t.Helper()
-		for range 600 {
-			if done() {
-				return
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		t.Fatal(what)
-	}
-	wait("the test never started", func() bool {
-		data, err := os.ReadFile(filepath.Join(h.root, "number"))
-		if err != nil {
-			return false
-		}
-		number, err = strconv.Atoi(string(data))
-		return err == nil
-	})
-	if err := syscall.Kill(number, 0); err != nil {
-		t.Fatalf("the test's process is not there: %v", err)
-	}
+	c.say(map[string]any{"run": map[string]any{"id": 1, "units": []map[string]string{{"unit": root + "TestWaits"}}}})
+	number := h.number()
 	if err := c.cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = syscall.Kill(number, syscall.SIGKILL) })
-	began := time.Now()
-	for syscall.Kill(number, 0) == nil && !zombie(number) {
-		if time.Since(began) > 10*time.Second {
-			t.Fatal("the test still runs 10 s after its plug-in was killed")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	h.gone(number, "its plug-in was killed")
 }
 
 // zombie says whether a process has ended and nobody has asked for its end yet.

@@ -9,6 +9,7 @@ go_library(
         "build.go",
         "events.go",
         "main.go",
+        "marked.go",
         "run.go",
         "wire.go",
     ],
@@ -41,6 +42,7 @@ go_test(
         "engine_test.go",
         "grain_test.go",
         "plugin_test.go",
+        "watched_test.go",
     ],
     data = ["//tools/reusego/rewrite"] + glob(["testdata/**"]),  # keep
     embed = [":gotests_lib"],

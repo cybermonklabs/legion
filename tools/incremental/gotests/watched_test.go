@@ -1,0 +1,328 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// Here the engine watches each test (--watch), and nobody vouches for anything. So whatever is kept is kept for what
+// the engine saw and for the declarations that the plug-in names.
+
+const root = "example.com/project "
+
+// watching is the engine with its recorder over a project of these files. given are more variables for the plug-in.
+type watching struct {
+	*host
+	program, store string
+	given          []string
+	// withheld is a variable that the plug-in does not get.
+	withheld string
+	// blind is a run that the engine does not watch.
+	blind bool
+}
+
+func watch(t *testing.T, files map[string]string, given ...string) *watching {
+	t.Helper()
+	w := &watching{host: only(t, files), program: program(t), store: t.TempDir(), given: given}
+	w.args = slices.DeleteFunc(w.args, func(a string) bool { return a == "-watched" })
+	return w
+}
+
+func (w *watching) options() []string {
+	options := []string{"--accept", "plug-in"}
+	if w.blind {
+		return options
+	}
+	options = append(options, "--watch")
+	for _, name := range append(w.given, "GOTESTS_PLUGIN", "HOME", "GOCACHE", "GOMODCACHE", "GOPATH", "GOFLAGS", "GOWORK", "GOTOOLCHAIN", "GOPROXY", "GOROOT") {
+		if name != w.withheld {
+			options = append(options, "--give", name)
+		}
+	}
+	return options
+}
+
+// run gives each test with the line that the engine says of it.
+func (w *watching) run() map[string]string {
+	w.t.Helper()
+	out := map[string]string{}
+	lines, _ := w.lines(w.program, w.store, w.options()...)
+	for _, line := range lines {
+		word, rest, _ := strings.Cut(line, " ")
+		_, rest, _ = strings.Cut(rest, root)
+		test, why, _ := strings.Cut(rest, " ")
+		out[strings.TrimSuffix(test, ":")] = word + " " + why
+	}
+	return out
+}
+
+func (w *watching) ran() []string {
+	w.t.Helper()
+	var out []string
+	for test, said := range w.run() {
+		if !strings.HasPrefix(said, "kept ") {
+			out = append(out, test)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// settled runs the engine until it keeps all, so that a later run is one for the edit.
+func (w *watching) settled() {
+	w.t.Helper()
+	var said map[string]string
+	for range 4 {
+		if said = w.run(); !slices.ContainsFunc(w.words(said), func(s string) bool { return !strings.HasPrefix(s, "kept ") }) {
+			return
+		}
+	}
+	w.t.Fatalf("with no edit the engine does not keep all:\n%s", strings.Join(w.words(said), "\n"))
+}
+
+func (w *watching) words(said map[string]string) (out []string) {
+	for test, one := range said {
+		out = append(out, one+"   ("+test+")")
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (w *watching) expect(what string, tests ...string) {
+	w.t.Helper()
+	if ran := w.ran(); !slices.Equal(ran, tests) {
+		w.t.Errorf("after %s these ran: %v, want %v", what, ran, tests)
+	}
+}
+
+const lookers = `package project
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"testing"
+)
+
+func TestDouble(t *testing.T) { t.Log(Double(2)) }
+
+func TestTriple(t *testing.T) { t.Log(Triple(2)) }
+
+func TestProgram(t *testing.T) {
+	out, err := exec.Command("/bin/cat", "program.txt").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Log(string(out))
+}
+
+func TestLink(t *testing.T) {
+	to, err := os.Readlink("link")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Log(to)
+}
+
+func TestRaw(t *testing.T) {
+	fd, err := syscall.Open("raw.txt", syscall.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(fd)
+	data := make([]byte, 100)
+	n, err := syscall.Read(fd, data)
+	t.Log(string(data[:n]), err)
+}
+
+func TestTemporary(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "x"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadDir(dir); err != nil {
+		t.Fatal(err)
+	}
+}
+`
+
+// lookersIn is a project whose tests each use one thing, most of them in a way of which Go's logger says nothing.
+func lookersIn(t *testing.T) *watching {
+	t.Helper()
+	w := watch(t, map[string]string{
+		"p.go":        "package project\n\nfunc Double(n int) int { return 2 * n }\n\nfunc Triple(n int) int { return 3 * n }\n",
+		"p_test.go":   lookers,
+		"program.txt": "one", "raw.txt": "one", "one.txt": "1", "two.txt": "2",
+	})
+	if err := os.Symlink("one.txt", filepath.Join(w.root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+func TestTheEngineSeesWhatNoLoggerOfGoTells(t *testing.T) {
+	w := lookersIn(t)
+	link := filepath.Join(w.root, "link")
+	w.settled()
+	w.expect("no edit")
+
+	w.edit("p.go", "2 * n", "n + n")
+	w.expect("an edit to a function that one test runs", "TestDouble")
+	w.write("program.txt", "two")
+	w.expect("an edit to a file that a started program reads", "TestProgram")
+	w.write("raw.txt", "two")
+	w.expect("an edit to a file that a test reads by a raw call", "TestRaw")
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("two.txt", link); err != nil {
+		t.Fatal(err)
+	}
+	w.expect("another target of a link", "TestLink")
+	w.expect("no further edit")
+}
+
+// A run that is not watched, and in which nobody vouches, makes no record, and uses those of the watched runs.
+func TestARunThatIsNotWatchedUsesTheRecordsOfWatchedOnes(t *testing.T) {
+	w := lookersIn(t)
+	w.settled()
+	w.blind = true
+	if said := w.run(); slices.ContainsFunc(w.words(said), func(s string) bool { return !strings.HasPrefix(s, "kept ") }) {
+		t.Errorf("with no edit and nobody watching:\n%s", strings.Join(w.words(said), "\n"))
+	}
+	w.write("raw.txt", "two")
+	for range 2 {
+		w.expect("an edit that nobody sees tested", "TestRaw")
+	}
+}
+
+// The plug-in gets only the variables that the client gives. So where the list grows, the go command can build another
+// binary, though the engine itself had the same variables all the time.
+func TestAVariableThatIsNewlyGivenBuildsAnotherBinary(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go":       "package project\n\nfunc Name() string { return name }\n",
+		"plain.go":   "//go:build !special\n\npackage project\n\nconst name = \"plain\"\n",
+		"special.go": "//go:build special\n\npackage project\n\nconst name = \"special\"\n",
+		"p_test.go":  "package project\n\nimport \"testing\"\n\nfunc TestName(t *testing.T) {\n\tif Name() != \"plain\" {\n\t\tt.Fatal(Name())\n\t}\n}\n",
+	})
+	w.unset = append(w.unset, "GOFLAGS")
+	w.env = append(w.env, "GOFLAGS=-tags=special")
+	w.withheld = "GOFLAGS"
+	w.settled()
+	w.withheld = ""
+	if said := w.run()["TestName"]; !strings.HasPrefix(said, "failed ") {
+		t.Errorf("GOFLAGS now reaches the go command, the test fails with it, and the engine says %q", said)
+	}
+}
+
+// In one process nobody can tell which test used what, so each use counts for all.
+func TestAWatchedProcessOfManyTestsSharesWhatItUsed(t *testing.T) {
+	w := lookersIn(t)
+	w.args = append(w.args, "-together")
+	w.settled()
+	w.edit("p.go", "2 * n", "n + n")
+	w.expect("an edit to a function that one test runs", "TestDouble")
+	w.settled()
+	w.write("raw.txt", "two")
+	if ran := w.ran(); !slices.Contains(ran, "TestRaw") {
+		t.Errorf("after an edit to a file that one test reads %v ran", ran)
+	}
+}
+
+// The free space of the disk is in no record, and the plug-in does not answer for it.
+func TestATestThatAsksForFreeSpaceIsNotKept(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go": "package project\n",
+		"p_test.go": `package project
+
+import (
+	"syscall"
+	"testing"
+)
+
+func TestSpace(t *testing.T) {
+	var s syscall.Statfs_t
+	if err := syscall.Statfs(t.TempDir(), &s); err != nil {
+		t.Fatal(err)
+	}
+	t.Log(s.Bavail)
+}
+`,
+	})
+	w.run()
+	w.run()
+	if said := w.run()["TestSpace"]; strings.HasPrefix(said, "kept ") || !strings.Contains(said, "space") {
+		t.Errorf("the engine says %q", said)
+	}
+}
+
+// The engine closes the input of a plug-in when it is gone or has all it wants, and the next one works in the same tree.
+func TestTheTestsEndWhereTheInputEnds(t *testing.T) {
+	h := only(t, map[string]string{"p.go": "package project\n", "p_test.go": waits})
+	c := h.start()
+	c.say(map[string]any{"run": map[string]any{"id": 1, "units": []map[string]string{{"unit": root + "TestWaits"}}}})
+	number := h.number()
+	if err := c.in.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h.gone(number, "its plug-in's input ended")
+}
+
+const waits = `package project
+
+import (
+	"fmt"
+	"os"
+	"testing"
+	"time"
+)
+
+func TestWaits(t *testing.T) {
+	if err := os.WriteFile("number.new", fmt.Appendf(nil, "%d", os.Getpid()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename("number.new", "number"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Minute)
+}
+`
+
+// number waits for a test of the source above, and gives the number of its process.
+func (h *host) number() int {
+	h.t.Helper()
+	for range 600 {
+		var number int
+		data, err := os.ReadFile(filepath.Join(h.root, "number"))
+		if _, scan := fmt.Sscan(string(data), &number); err == nil && scan == nil {
+			h.t.Cleanup(func() { _ = syscall.Kill(number, syscall.SIGKILL) })
+			if err := syscall.Kill(number, 0); err != nil {
+				h.t.Fatalf("the test's process is not there: %v", err)
+			}
+			return number
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	h.t.Fatal("the test never started")
+	return 0
+}
+
+// gone waits until this process has ended.
+func (h *host) gone(number int, since string) {
+	h.t.Helper()
+	for began := time.Now(); syscall.Kill(number, 0) == nil && !zombie(number); time.Sleep(50 * time.Millisecond) {
+		if time.Since(began) > 10*time.Second {
+			h.t.Fatalf("the test still runs 10 s after %s", since)
+		}
+	}
+}

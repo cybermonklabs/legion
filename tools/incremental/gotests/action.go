@@ -98,12 +98,7 @@ func action(args []string) (int, error) {
 	if *onlyList || len(stale) == 0 {
 		return 0, h.end()
 	}
-	work, err := os.MkdirTemp("", "gotests-")
-	if err != nil {
-		return 2, err
-	}
-	defer os.RemoveAll(work)
-	code, err := h.run(b, *binary, *dir, work, *root, batches(stale, w.together), *jobs, w, limitOr(*limit))
+	code, err := h.run(b, *binary, *dir, *root, batches(stale, w.together), *jobs, w, limitOr(*limit))
 	return code, errors.Join(err, h.end())
 }
 
@@ -229,16 +224,17 @@ func (h *hired) each(say func(unit string, verdict json.RawMessage)) error {
 }
 
 // run runs these processes, prints what they print, and hands the engine the records of their tests.
-func (h *hired) run(b *analysis.Binary, binary, dir, work, root string, all [][]string, jobs int, w word, limit time.Duration) (int, error) {
+func (h *hired) run(b *analysis.Binary, binary, dir, root string, all [][]string, jobs int, w word, limit time.Duration) (int, error) {
 	f := &facts{at: map[fact]int{}}
 	code := 0
-	err := inTurn(context.Background(), binary, dir, work, all, jobs, limit, os.Stdout, func(i int, one process) error {
+	r := &runner{binary: binary, dir: dir, limit: limit, to: os.Stdout, unitOf: func(test string) string { return unitName(b.Name, test) }}
+	err := r.inTurn(context.Background(), all, jobs, func(i int, one process) error {
 		for _, r := range one.ends() {
 			if r.Ended != "done" {
 				code = 1
 			}
 		}
-		return one.say(h.to, f, b, root, fmt.Sprintf("process %d", i), w, func(test string) string { return unitName(b.Name, test) })
+		return one.say(h.to, f, b, root, fmt.Sprintf("process %d", i), w, r.unitOf)
 	})
 	if err != nil {
 		return 2, err

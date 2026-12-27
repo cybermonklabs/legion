@@ -15,9 +15,13 @@
 // a line number of its own source is kept when only that line moves, and one that asks for the rights or the time
 // of a file is kept when only those change: the engine asks for the content, and for whether it may be executed.
 //
-// -watched says that somebody traced the tests and found nothing that their records do not name. Without it,
-// and until the engine itself watches a process, no record is complete, because Go's test logger does not
-// see all that a process can look at.
+// What a test used is known where the engine watches: incremental-engine run --watch --accept plug-in, with --give for
+// HOME and for each variable that the go command needs. Each test process then marks its begin and its end (marked.go).
+// The plug-in answers for one thing that no recorder sees, which is what the test binary is made of.
+//
+// Without that, a record counts only with -watched. It is the word of somebody who traced the tests and found nothing that
+// their records do not name, because Go's test logger does not see all that a process can look at. It is for a machine
+// that has no recorder, and for gotests action, where the tests are not started by the engine.
 package main
 
 import (
@@ -61,8 +65,12 @@ type plugin struct {
 const takes = 4
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "action" {
-		code, err := action(os.Args[2:])
+	if len(os.Args) > 1 && (os.Args[1] == "action" || os.Args[1] == "marked") {
+		do := action
+		if os.Args[1] == "marked" {
+			do = marked
+		}
+		code, err := do(os.Args[2:])
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "gotests:", err)
 		}
@@ -123,12 +131,15 @@ func run() error {
 	if err := p.say.tell("plugin", map[string]any{"speaks": 3, "name": "gotests", "version": made, "takes": takes}); err != nil {
 		return err
 	}
+	// Where the input ends, the engine is gone, and the next one works in the same tree.
+	ctx, stop := context.WithCancel(context.Background())
 	var running sync.WaitGroup
 	defer running.Wait()
+	defer stop()
 	return requests(os.Stdin, func(r request) error {
 		switch {
 		case r.Answer != nil:
-			if err := p.answer(context.Background(), r.Answer.Questions, r.Answer.Asker, r.Answer.Values); err != nil {
+			if err := p.answer(ctx, r.Answer.Questions, r.Answer.Asker, r.Answer.Values); err != nil {
 				return p.say.tell("failed", err.Error())
 			}
 		case r.Run != nil:
@@ -137,7 +148,7 @@ func run() error {
 				units[i] = u.Unit
 			}
 			running.Go(func() {
-				err := p.run(context.Background(), units)
+				err := p.run(ctx, units)
 				if err != nil {
 					err = p.say.tell("failed", err.Error())
 				} else {
@@ -225,20 +236,19 @@ func (p *plugin) run(ctx context.Context, units []string) error {
 	} else if !same {
 		changed = "a file that the binary is built from can have changed while it was built"
 	}
-	if err := p.each(ctx, b.Binary, binary, dir, work, of+" "+number, changed, names); err != nil {
+	if err := p.each(ctx, b.Binary, binary, dir, of+" "+number, changed, names); err != nil {
 		return err
-	}
-	if p.marks != "" {
-		if err := os.CopyFS(filepath.Join(p.marks, number), os.DirFS(work)); err != nil {
-			return err
-		}
 	}
 	return os.RemoveAll(work)
 }
 
-func (p *plugin) each(ctx context.Context, b *analysis.Binary, binary, dir, work, run, changed string, names []string) error {
-	return inTurn(ctx, binary, dir, work, batches(names, p.word.together), max(1, runtime.GOMAXPROCS(0)/2), limitOr(p.limit), os.Stderr, func(i int, one process) error {
+func (p *plugin) each(ctx context.Context, b *analysis.Binary, binary, dir, run, changed string, names []string) error {
+	r := &runner{binary: binary, dir: dir, limit: limitOr(p.limit), to: os.Stderr, unitOf: func(test string) string { return unitName(b.Name, test) }}
+	if p.marks != "" {
+		r.marks = filepath.Join(p.marks, run[strings.LastIndex(run, " ")+1:])
+	}
+	return r.inTurn(ctx, batches(names, p.word.together), max(1, runtime.GOMAXPROCS(0)/2), func(i int, one process) error {
 		one.blind = cmp.Or(one.blind, changed)
-		return one.say(p.say, &p.facts, b, p.root, fmt.Sprintf("%s process %d", run, i), p.word, func(test string) string { return unitName(b.Name, test) })
+		return one.say(p.say, &p.facts, b, p.root, fmt.Sprintf("%s process %d", run, i), p.word, r.unitOf)
 	})
 }

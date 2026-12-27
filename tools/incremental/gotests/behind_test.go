@@ -400,3 +400,21 @@ func TestOwnGroup(t *testing.T) { read(t, "/proc/self/cgroup") }
 		}
 	}
 }
+
+// Many programs share the directory for temporary files, and what they do there is nothing to a test that only makes a
+// directory of its own in it and asks where that is.
+func TestATestThatResolvesItsTemporaryDirectoryIsKept(t *testing.T) {
+	h := only(t, map[string]string{
+		"p.go":      "package project\n",
+		"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"path/filepath\"\n\t\"testing\"\n)\n\nfunc TestResolves(t *testing.T) {\n\tdir, err := filepath.EvalSymlinks(t.TempDir())\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n\tif _, err := os.Stat(filepath.Dir(filepath.Dir(dir))); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n",
+	})
+	temporary := t.TempDir()
+	h.env = append(h.env, "TMPDIR="+temporary)
+	h.settle()
+	if err := os.WriteFile(filepath.Join(temporary, "another program's"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if ran := h.settle(); len(ran) != 0 {
+		t.Errorf("another program made a file in the directory for temporary files, and %v ran", ran)
+	}
+}

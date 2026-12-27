@@ -91,12 +91,19 @@ type fact struct {
 // MarshalJSON writes the form [question, answer].
 func (f fact) MarshalJSON() ([]byte, error) { return json.Marshal([]any{f.question, f.answer}) }
 
+// part names files that a process used only in part, and the questions that stand for them.
+type part struct {
+	Files []string `json:"files"`
+	Asked []any    `json:"asked"`
+}
+
 // ran is how a unit ended. ObservedBy says who vouches that its process used nothing but what is named.
 type ran struct {
 	Unit       string   `json:"unit"`
 	Ended      string   `json:"ended"`
 	Word       string   `json:"word,omitempty"`
 	Asked      []any    `json:"asked,omitempty"`
+	Parts      []part   `json:"parts,omitempty"`
 	Shared     []string `json:"shared,omitempty"`
 	Complete   any      `json:"complete"`
 	ObservedBy string   `json:"observed_by,omitempty"`

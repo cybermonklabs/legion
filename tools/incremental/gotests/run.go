@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -62,40 +63,61 @@ type process struct {
 	marks marks.Process
 	// blind says why the marks and the analysis do not show what the process ran, and is empty where they do.
 	blind string
-	temp  string
+	home  home
+	// watched is the recorded binary where the engine watches the process, and else empty.
+	watched string
 	// numbers are those of the process and of each copy of itself that it started.
 	numbers []string
 }
 
-// start runs these tests in one process of the recorded binary, in the directory of their package.
-func start(ctx context.Context, binary, dir, work string, names []string, limit time.Duration, to io.Writer) (process, error) {
-	p := process{asked: names}
-	raw, err := os.MkdirTemp(work, "marks-")
-	if err != nil {
-		return p, err
-	}
-	if p.temp, err = os.MkdirTemp(work, "tmp-"); err != nil {
-		return p, err
-	}
+// runner runs tests of one recorded binary, in the directory of their package.
+type runner struct {
+	binary, dir string
+	limit       time.Duration
+	to          io.Writer
+	// marks is a directory that gets the marks of each process, or empty.
+	marks  string
+	unitOf func(test string) string
+}
+
+// start runs these tests in one process.
+func (r *runner) start(ctx context.Context, names []string) (process, error) {
+	p := process{asked: names, home: newHome()}
+	// A test can leave a file there that nobody but it may remove.
+	defer func() { _ = os.RemoveAll(string(p.home)) }()
 	quoted := make([]string, len(names))
 	for i, name := range names {
 		quoted[i] = regexp.QuoteMeta(name)
 	}
 	// go test gives -test.paniconexit0 as well, so that a test that ends the process with 0 fails.
-	cmd := exec.CommandContext(ctx, binary, "-test.v=test2json", "-test.count=1", "-test.paniconexit0", "-test.timeout="+limit.String(), "-test.run=^("+strings.Join(quoted, "|")+")$")
-	cmd.Dir, cmd.SysProcAttr = dir, endWithUs()
-	cmd.Env = append(os.Environ(), "LEGION_RECORD_RAW="+raw, "LEGION_RECORD_WHOLE=1", "TMPDIR="+p.temp, "PWD="+dir)
+	command := []string{r.binary, "-test.v=test2json", "-test.count=1", "-test.paniconexit0", "-test.timeout=" + r.limit.String(), "-test.run=^(" + strings.Join(quoted, "|") + ")$"}
+	if os.Getenv(markVariable) != "" {
+		self, err := os.Executable()
+		if err != nil {
+			return p, err
+		}
+		starter := []string{self, "marked", string(p.home)}
+		for _, name := range names {
+			starter = append(starter, r.unitOf(name))
+		}
+		p.watched, command = r.binary, slices.Concat(starter, []string{"--"}, command)
+	} else if err := p.home.make(); err != nil {
+		return p, err
+	}
+	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
+	cmd.Dir, cmd.SysProcAttr = r.dir, endWithUs()
+	cmd.Env = append(os.Environ(), "LEGION_RECORD_RAW="+p.home.marks(), "LEGION_RECORD_WHOLE=1", "TMPDIR="+p.home.temp(), "PWD="+r.dir)
 	// A program that a test left running can hold the output open. go test waits a little for it, and then
 	// calls the run failed.
 	cmd.WaitDelay = leftover
 	out, said := io.Pipe()
-	cmd.Stdout, cmd.Stderr = said, to
+	cmd.Stdout, cmd.Stderr = said, r.to
 	if err := cmd.Start(); err != nil {
 		return p, err
 	}
 	heard := make(chan map[string]outcome)
-	go func() { heard <- read(out, to) }()
-	err = cmd.Wait()
+	go func() { heard <- read(out, r.to) }()
+	err := cmd.Wait()
 	_ = said.Close()
 	p.outcomes = <-heard
 	var failed *exec.ExitError
@@ -107,7 +129,16 @@ func start(ctx context.Context, binary, dir, work string, names []string, limit 
 	case err != nil:
 		return p, err
 	}
-	p.blind = p.read(raw, fmt.Sprint(cmd.Process.Pid)+".jsonl")
+	number := []byte(strconv.Itoa(cmd.Process.Pid))
+	if p.watched != "" {
+		if number, err = os.ReadFile(p.home.number()); err != nil {
+			return p, fmt.Errorf("%s started no test: %w", command[0], err)
+		}
+	}
+	p.blind = p.read(p.home.marks(), string(number)+".jsonl")
+	if r.marks != "" {
+		return p, os.CopyFS(filepath.Join(r.marks, strings.Replace(filepath.Base(string(p.home)), "gotest", "marks", 1)), os.DirFS(p.home.marks()))
+	}
 	return p, nil
 }
 
@@ -115,11 +146,13 @@ func start(ctx context.Context, binary, dir, work string, names []string, limit 
 // they do not show all that ran. A test can start the test binary again. What such a process ran is in
 // a file of its own, and nothing says which test started it, so it is shared by all of them.
 func (p *process) read(raw, main string) string {
+	blind := "the process wrote no marks"
 	entries, err := os.ReadDir(raw)
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
+		return blind
+	} else if err != nil {
 		return err.Error()
 	}
-	blind := "the process wrote no marks"
 	for _, e := range entries {
 		p.numbers = append(p.numbers, strings.TrimSuffix(e.Name(), ".jsonl"))
 		one, err := marks.Read(filepath.Join(raw, e.Name()))
@@ -219,10 +252,14 @@ func (f *facts) add(key fact, line any) any {
 // of all of them, no process looked at a file, reached a server or started a program that the records do not
 // name. Go's test logger reports what the os package does; a raw system call, a connection and what a started
 // program does are not in it. So without this word the plug-in vouches for no process, and the engine has to
-// watch it.
+// watch it (marked.go).
 type word struct{ together, watched bool }
 
 // say reports one process: its shared questions, and each of its tests.
+//
+// Where the engine watched the process, it knows what each test looked at better than the marks do. The plug-in then says
+// only what the engine cannot see: which part of the binary each test used. The binary itself is another file at each
+// build, and the declarations stand for it.
 func (p *process) say(to *speaker, f *facts, b *analysis.Binary, root, name string, w word, unitOf func(test string) string) error {
 	run := uses.Of(p.marks, b)
 	f.mu.Lock()
@@ -238,11 +275,16 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, root, name stri
 		shared.Asked = append(shared.Asked, decl(i))
 	}
 	shared.Asked = append(shared.Asked, f.number(own(kindProcessors, ""), processors()))
-	for _, q := range runtimeReads {
-		shared.Asked = append(shared.Asked, f.alone(q))
+	if p.watched == "" {
+		for _, q := range runtimeReads {
+			shared.Asked = append(shared.Asked, f.alone(q))
+		}
 	}
 	blind := p.blind
 	looks := func(list []marks.Seen) (asked []any) {
+		if p.watched != "" {
+			return nil
+		}
 		for _, s := range list {
 			q, why := p.outside(f, root, s)
 			asked, blind = append(asked, q...), cmp.Or(blind, why)
@@ -289,6 +331,9 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, root, name stri
 		if w.watched {
 			r.ObservedBy = "plug-in"
 		}
+		if p.watched != "" {
+			r.Parts, r.Asked = []part{{Files: []string{p.watched}, Asked: r.Asked}}, nil
+		}
 		lines = append(lines, r)
 	}
 	if len(f.fresh) > 0 {
@@ -334,8 +379,7 @@ var runtimeReads = []question{
 }
 
 // outside turns something that the process looked at into the engine's questions about it, or says why it
-// cannot. What stands in the process's own temporary directory, which was empty as it started, the process
-// made.
+// cannot. What stands in the process's own directory, which was empty as it started, the process made.
 func (p *process) outside(f *facts, root string, s marks.Seen) (asked []any, why string) {
 	kind, name := s[0], s[1]
 	if kind == "getenv" {
@@ -352,7 +396,7 @@ func (p *process) outside(f *facts, root string, s marks.Seen) (asked []any, why
 		if p.itself(name) {
 			return nil, ""
 		}
-		if name == p.temp || strings.HasPrefix(name, p.temp+"/") {
+		if p.home.holds(name) {
 			return nil, ""
 		}
 		if rel, err := filepath.Rel(root, name); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
@@ -367,7 +411,8 @@ func (p *process) outside(f *facts, root string, s marks.Seen) (asked []any, why
 		// os.Lstat is a stat for the logger too, and asks whether the name is a link.
 		asked = append(asked, f.alone(question{kind: "link", of: name}))
 	}
-	if info, err := os.Stat(at); err == nil && info.IsDir() {
+	// A stat of a directory says that it is one, and nothing of what is in it.
+	if info, err := os.Stat(at); kind == "open" && err == nil && info.IsDir() {
 		return append(asked, f.alone(question{kind: "dir", of: name})), ""
 	}
 	return append(asked, f.alone(question{kind: "file", of: name})), ""
@@ -406,7 +451,7 @@ func plain(name string) string {
 
 // inTurn runs these processes, at most jobs of them at the same time, and hands each to ended as it ends,
 // one after the other.
-func inTurn(ctx context.Context, binary, dir, work string, all [][]string, jobs int, limit time.Duration, to io.Writer, ended func(int, process) error) error {
+func (r *runner) inTurn(ctx context.Context, all [][]string, jobs int, ended func(int, process) error) error {
 	type end struct {
 		at      int
 		process process
@@ -418,7 +463,7 @@ func inTurn(ctx context.Context, binary, dir, work string, all [][]string, jobs 
 		go func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			one, err := start(ctx, binary, dir, work, batch, limit, to)
+			one, err := r.start(ctx, batch)
 			done <- end{i, one, err}
 		}()
 	}
