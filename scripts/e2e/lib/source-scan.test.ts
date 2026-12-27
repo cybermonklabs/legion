@@ -1033,6 +1033,26 @@ describe("the parser", () => {
     expect(readFileSync(join(dir, "bin", "shelltree.calls"), "utf8")).toBe("called:0\n");
   });
 
+  test("control: a bare LEGION_TEST_SHELLTREE is the working directory's file, not a program on PATH", () => {
+    const standIn = (at: string, from: string) =>
+      writeFileSync(
+        at,
+        `#!/bin/sh\n/bin/cat >/dev/null\nprintf '%s\\n' '{"Type":"File","From":"${from}"}'\n`,
+        { mode: 0o755 }
+      );
+    const { run } = scanWith(
+      (dir) => {
+        standIn(join(dir, "shelltree"), "working directory");
+        standIn(join(dir, "bin", "shelltree"), "PATH");
+        return "shelltree";
+      },
+      `delete process.env.TEST_SRCDIR; process.chdir(process.env.TMPDIR);
+       console.log(parseShellText("bare", "echo hi").tree.From);`
+    );
+    expect({ status: run.status, stderr: run.stderr }).toEqual({ status: 0, stderr: "" });
+    expect(run.stdout).toBe("working directory\n");
+  });
+
   test("a LEGION_TEST_SHELLTREE that names no executable file fails the scan, naming the variable", () => {
     for (const kind of ["missing", "directory", "not-executable"]) {
       const { dir, run } = scanWith((dir) => {

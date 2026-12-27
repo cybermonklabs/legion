@@ -152,6 +152,7 @@ The real computed clean targets assign ports, pids, timestamps or names; they do
 Command output and file contents are not evaluated.
 A name and `=` assembled only by output, such as `$(printf '%s=%s' NAME "$v")`, or a setting read from a file can therefore be unseen.
 The reader also reads the following forms as clean; in the scanned scripts, none of them carries a secret-named setting or runs a shell.
+A setting that a function writes to a variable its caller declares `local`, as in `add() { a+=("DATABASE_URL=$t"); }; run() { local -a a=(); add; env "${a[@]}" …; }`, is not followed back to the caller.
 A command name built from several expansions and no written text, such as `"$a$b"`, is read by what each variable holds, not by what they spell together.
 A shell behind a command that is not one of the reader's runners, such as `stdbuf -oL bash <<<"…"`, is not read, so its standard input is not refused.
 A shell option that a variable holds, as in `f=-c; bash "$f" '…'`, stops the reader at that word, so the command string after it is not read.
@@ -171,16 +172,18 @@ A `docker run` gives a container a generated password through `--env-file`, a fi
 ### Secret-named settings whose value is no credential
 
 The scan finds these settings in a process's arguments, and each name matches the secret pattern, but no value is a credential.
-The row that asks for no finding matches this table by file and finding, not by source line.
+The row that asks for no finding matches this table by file and finding.
+A finding is the whole word as the script writes it, or the name with the expansion that carries it.
+So a new value of a listed whole word is found again, and a new value behind a listed expansion is not.
 
-| Site | Name | Why the value is no credential |
+| File | Finding | Why the value is no credential |
 | --- | --- | --- |
-| `scripts/e2e/lib/tmux-deployment.sh:209` | `GH_TOKEN (through $run_gh)` | The word is wrapper-script text (`GH_TOKEN="$<var>" exec gh "$@"`), not a token: `run_gh` in `route_proof_human_gh` holds that text, which `single_quoted` quotes for the bare `printf` that writes the wrapper. |
-| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh:36` | `DATABASE_URL` | The value is `$base`, which the script sets to a fixed commit id, in `--build-dispatch NAME=COMMIT`; the test expects the client to refuse that name. |
-| `scripts/e2e/pack-memory-probe.sh:476` | `JJ_RANDOMNESS_SEED (through $label)` | `measure` shifts its arguments, so the reader reads them together and `label` carries the seed too; callers give `measure` fixed test randomness seeds, not credentials. |
-| `scripts/e2e/pack-memory-probe.sh:476` | `JJ_RANDOMNESS_SEED (through $@)` | `measure` gives its arguments to `python3 "$peak"`; its callers supply fixed test randomness seeds. |
-| `scripts/e2e/pack-memory-probe.sh:1512` | `JJ_RANDOMNESS_SEED` | `$((300 + n))`, where `n` counts the provision steps of `r10_provision` from `0`. |
-| `scripts/e2e/lib/pane-user-box.sh:276` | `LEGION_E2E_PG_DSN` | The value is `postgres://<daemon user>@127.0.0.1:5432/<daemon user>`, the loopback address of the cluster that `pane_user_box_provision` makes in its throwaway container, with a user and a database and no password; `pane_user_box_provision` writes the daemon's password only to that user's `~/.pgpass`, and `pane_user_box_become_the_daemon_user` passes the URL through `sudo … env`, whose arguments carry a name across sudo's environment reset. |
+| `scripts/e2e/lib/tmux-deployment.sh` | `GH_TOKEN (through $run_gh)` | The word is wrapper-script text (`GH_TOKEN="$<var>" exec gh "$@"`), not a token: `run_gh` in `route_proof_human_gh` holds that text, which `single_quoted` quotes for the bare `printf` that writes the wrapper. |
+| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh` | `"DATABASE_URL=$base"` | The value is `$base`, which the script sets to a fixed commit id, in `--build-dispatch NAME=COMMIT`; the test expects the client to refuse that name. |
+| `scripts/e2e/pack-memory-probe.sh` | `JJ_RANDOMNESS_SEED (through $label)` | `measure` shifts its arguments, so the reader reads them together and `label` carries the seed too; callers give `measure` fixed test randomness seeds, not credentials. |
+| `scripts/e2e/pack-memory-probe.sh` | `JJ_RANDOMNESS_SEED (through $@)` | `measure` gives its arguments to `python3 "$peak"`; its callers supply fixed test randomness seeds. |
+| `scripts/e2e/pack-memory-probe.sh` | `"JJ_RANDOMNESS_SEED=$((300 + n))"` | `n` counts the provision steps of `r10_provision` from `0`. |
+| `scripts/e2e/lib/pane-user-box.sh` | `LEGION_E2E_PG_DSN="postgres://$daemon_user@127.0.0.1:5432/$daemon_user"` | The value is `postgres://<daemon user>@127.0.0.1:5432/<daemon user>`, the loopback address of the cluster that `pane_user_box_provision` makes in its throwaway container, with a user and a database and no password; `pane_user_box_provision` writes the daemon's password only to that user's `~/.pgpass`, and `pane_user_box_become_the_daemon_user` passes the URL through `sudo … env`, whose arguments carry a name across sudo's environment reset. |
 
 ### Written settings that hold no credential
 
@@ -188,17 +191,16 @@ All scanned files share one variable namespace, so a setting that one call gives
 Each word below names a secret, ends in the name of one, or builds a name that could be one, and holds no credential, so the reader carries no setting of its text.
 An entry clears that whole word in that file, as the script writes it, and nothing that a variable or a substitution brings to it.
 The row fails when a listed word no longer stands in its file.
-The line helps a reader find the word, and the row does not check it.
 
-| Site | Word | Why the word holds no credential |
+| File | Word | Why the word holds no credential |
 | --- | --- | --- |
-| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh:36` | `"DATABASE_URL=$base"` | The script sets `base` to a fixed commit id, the value of `--build-dispatch NAME=COMMIT`; the test expects the client to refuse that name. |
-| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh:36` | `'a build over the runner-owned DATABASE_URL'` | The label of that test. |
-| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh:36` | `DATABASE_URL` | The name the refusal must print. |
-| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh:37` | `'--env of the runner-owned DATABASE_URL'` | The label of that test. |
-| `scripts/e2e/lib/daemon-go-job-run.sh:583` | `"$build_name=$scratch/build-dispatch/bin/$build_name"` | The path of a program the Job built, under the name that `--build-dispatch` gave it; the client refuses the names the runner sets, `DATABASE_URL` among them. |
-| `scripts/e2e/lib/daemon-go-job-script-runner-steps.test.sh:75` | `"$name=x"` | The value is `x`; the test expects the client to refuse each name. |
-| `scripts/e2e/lib/daemon-go-job-script-step.test.sh:174` | `'^DATABASE_URL='` | A search pattern that `named` gives `grep` to read a step's log. |
+| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh` | `"DATABASE_URL=$base"` | The script sets `base` to a fixed commit id, the value of `--build-dispatch NAME=COMMIT`; the test expects the client to refuse that name. |
+| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh` | `'a build over the runner-owned DATABASE_URL'` | The label of that test. |
+| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh` | `DATABASE_URL` | The name the refusal must print. |
+| `scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh` | `'--env of the runner-owned DATABASE_URL'` | The label of that test. |
+| `scripts/e2e/lib/daemon-go-job-run.sh` | `"$build_name=$scratch/build-dispatch/bin/$build_name"` | The path of a program the Job built, under the name that `--build-dispatch` gave it; the client refuses the names the runner sets, `DATABASE_URL` among them. |
+| `scripts/e2e/lib/daemon-go-job-script-runner-steps.test.sh` | `"$name=x"` | The value is `x`; the test expects the client to refuse each name. |
+| `scripts/e2e/lib/daemon-go-job-script-step.test.sh` | `'^DATABASE_URL='` | A search pattern that `named` gives `grep` to read a step's log. |
 
 ## The line reader
 

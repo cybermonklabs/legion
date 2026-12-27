@@ -90,6 +90,7 @@ _SOURCE_SCAN_DATA = glob(
     ["**"],
     exclude = ["**/*.test.ts"],
 ) + [
+    "//:.github/scripts/ci-tools.sh",
     "//packages/dispatch:reads_scripts_e2e_lib_shell",
     "//packages/envoy/deploy/scripts:compose-refusal.sh",
     "//packages/envoy/scripts:reads_scripts_e2e_lib",

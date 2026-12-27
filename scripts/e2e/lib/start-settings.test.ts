@@ -495,14 +495,15 @@ function mayBeDashes(word: ShellNode): boolean {
   return literalWord(word) === "--";
 }
 
-/** The array a word splices whole and quoted (`"${name[@]}"`), or undefined. */
+/** The array a word splices whole and quoted (`"${name[@]}"`), or undefined. A quoted
+ *  `"${name[*]}"` is one word, the join of them all, so it is no splice of settings. */
 function wholeSplice(word: ShellNode): string | undefined {
   const parts = nodes(word, "Parts");
   const quoted =
     parts.length === 1 && parts[0]?.Type === "DblQuoted" ? nodes(parts[0], "Parts") : [];
   const part = quoted.length === 1 ? quoted[0] : undefined;
   const index = literalWord(child(part, "Index"));
-  if (part?.Type !== "ParamExp" || (index !== "@" && index !== "*")) return undefined;
+  if (part?.Type !== "ParamExp" || index !== "@") return undefined;
   if (part.Excl || part.Length || part.Width || part.Slice || part.Repl || part.Names || part.Exp)
     return undefined;
   return value(child(part, "Param"));
@@ -1976,24 +1977,27 @@ function readWrites(units: readonly Unit[]): Reading {
   }
 }
 
-type CommandReading = { names: string[]; refused: string[] };
+/** `written` holds the finding of each of `names`, with the whole word that gives it for one that
+ *  stands in the command itself (secretSettingsFound). */
+type CommandReading = { names: string[]; written: string[]; refused: string[] };
 
 /** One simple command, read: each secret-named setting its words give a process's arguments,
  *  directly or through a variable (readWord), each word the reader cannot read, and each
  *  program it runs that the reader cannot read (programsOf), refused by name. */
 function readCommand(reading: Reading, unit: Unit, call: ShellNode, scope: string): CommandReading {
   const names: string[] = [];
+  const written: string[] = [];
   const refused: string[] = [];
   const args = nodes(call, "Args");
   const literals = args.map(literalWord);
   const first = commandAt(literals);
-  if (first === undefined) return { names, refused };
+  if (first === undefined) return { names, written, refused };
   if (args.length === 0 || passedOver(literals[first], literals[first + 1], first === 0))
-    return { names, refused };
+    return { names, written, refused };
   const command = literals[first] ?? sourceOf(unit.text, args[first] as ShellNode);
   if (literals[first] === "eval") {
     refused.push(`${sourceOf(unit.text, call)}: eval runs text this reader does not read`);
-    return { names, refused };
+    return { names, written, refused };
   }
   for (const program of programsOf(args)) {
     if (program.kind === "word") {
@@ -2029,8 +2033,11 @@ function readCommand(reading: Reading, unit: Unit, call: ShellNode, scope: strin
   args.forEach((word, at) => {
     if (at < first || channel.has(at)) return;
     const read = readWord(reading, unit, word, scope, false);
-    for (const { name, through } of read.found)
-      names.push(through === undefined ? name : `${name} (through ${through})`);
+    for (const { name, through } of read.found) {
+      const finding = through === undefined ? name : `${name} (through ${through})`;
+      names.push(finding);
+      written.push(through === undefined ? sourceOf(unit.text, word) : finding);
+    }
     for (const { text, why, whole, from } of read.unread)
       refused.push(
         whole
@@ -2040,7 +2047,7 @@ function readCommand(reading: Reading, unit: Unit, call: ShellNode, scope: strin
             : `${text}: ${why}, from ${from.join(" ")}`
       );
   });
-  return { names: [...new Set(names)], refused: [...new Set(refused)] };
+  return { names: [...new Set(names)], written, refused: [...new Set(refused)] };
 }
 
 /** What the scan takes as given about the environment the scripts run in: LEGION_E2E_KIND names
@@ -2158,10 +2165,11 @@ function scannedCommands(tree: string): { at: string; reading: CommandReading }[
   const { units, unparsed } = scanOf(tree);
   const found: { at: string; reading: CommandReading }[] = unparsed.map(({ file, why }) => ({
     at: file,
-    reading: { names: [], refused: [why] },
+    reading: { names: [], written: [], refused: [why] },
   }));
   const reading = readWrites(units);
-  for (const [at, refused] of reading.refused) found.push({ at, reading: { names: [], refused } });
+  for (const [at, refused] of reading.refused)
+    found.push({ at, reading: { names: [], written: [], refused } });
   for (const unit of units)
     commandsOf(unit, (node, scope) => {
       if (node.Type !== "CallExpr") return;
@@ -2197,17 +2205,17 @@ function unreadableStarts(tree: string = repoRoot): string[] {
   ].sort();
 }
 
-/** Each finding the scan makes in a process's arguments, as `file:line: FINDING`, with the
- *  expansion that carries it (`NAME (through $x)`) where one does. */
+/** Each finding the scan makes in a process's arguments, as `file:line: FINDING`: the whole word
+ *  as the script writes it, or `NAME (through $x)` where an expansion carries the setting. */
 function secretSettingsFound(tree: string = repoRoot): string[] {
   const found = new Set<string>();
   for (const { at, reading } of scannedCommands(tree))
-    for (const name of reading.names) found.add(`${at}: ${name}`);
+    for (const finding of reading.written) found.add(`${at}: ${finding}`);
   return [...found];
 }
 
 /** The heading of the doc's list of settings whose name matches secretName and whose value is no
- *  credential, each a table row `| \`file:line\` | \`FINDING\` | reason |`. */
+ *  credential, each a table row `| \`file\` | \`FINDING\` | reason |`. */
 const noCredentialHeading = "Secret-named settings whose value is no credential";
 
 /** The section of the doc under `heading`. */
@@ -2219,13 +2227,11 @@ function docSection(heading: string): string {
   return doc.split(/^### /m).find((part) => part.startsWith(heading)) ?? "";
 }
 
-/** The doc's no-credential list, as `file:line: FINDING`. */
+/** The doc's no-credential list, as `file:: FINDING` (withoutLines). */
 function noCredentialSettings(): string[] {
-  return [
-    ...docSection(noCredentialHeading).matchAll(
-      /^\| `([^`]+:\d+)` \| `([A-Z_][A-Z0-9_]*(?: \(through [^`]+\))?)` \| \S/gm
-    ),
-  ].map(([, at, finding]) => `${at}: ${finding}`);
+  return [...docSection(noCredentialHeading).matchAll(/^\| `([^`]+)` \| `([^`]+)` \| \S/gm)].map(
+    ([, file, finding]) => `${file}:: ${finding}`
+  );
 }
 
 /** The heading of the doc's list of written words whose setting holds no credential. */
@@ -2235,7 +2241,7 @@ const clearedHeading = "Written settings that hold no credential";
 let cleared: ReadonlySet<string> | undefined;
 function clearedWrites(): ReadonlySet<string> {
   cleared ??= new Set(
-    [...docSection(clearedHeading).matchAll(/^\| `([^`]+):\d+` \| `([^`]+)` \| \S/gm)].map(
+    [...docSection(clearedHeading).matchAll(/^\| `([^`]+)` \| `([^`]+)` \| \S/gm)].map(
       ([, file, word]) => `${file}: ${word}`
     )
   );
@@ -2362,6 +2368,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       "scripts/e2e/dispatch-session-settings.sh",
       "packages/envoy/scripts/lib/exec-env.sh",
       "packages/pi-envoy/scripts/role-takeover/clients.sh",
+      ".github/scripts/ci-tools.sh",
     ]) {
       expect({ name, read: read.includes(name) }).toEqual({ name, read: true });
     }
@@ -2403,6 +2410,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     const file = "scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh";
     const elsewhere = "scripts/e2e/lib/elsewhere.sh";
     const listed = '"DATABASE_URL=$base"';
+    const other = '"DATABASE_URL=$database_url"';
     const read = (path: string, word: string, ...before: string[]) => {
       let answer: { found: string[]; met: boolean } | undefined;
       const text = [...before, 'take() { env "$@"; }', `take ${word}`].join("\n");
@@ -2414,19 +2422,19 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       });
       return answer;
     };
-    expect(read(file, listed)).toEqual({ found: [`${file}:3: DATABASE_URL`], met: true });
+    expect(read(file, listed)).toEqual({ found: [`${file}:3: ${listed}`], met: true });
     expect(read(elsewhere, listed)).toEqual({
-      found: [`${elsewhere}:2: DATABASE_URL (through $@)`, `${elsewhere}:3: DATABASE_URL`],
+      found: [`${elsewhere}:2: DATABASE_URL (through $@)`, `${elsewhere}:3: ${listed}`],
       met: false,
     });
-    expect(read(file, '"DATABASE_URL=$database_url"')).toEqual({
-      found: [`${file}:2: DATABASE_URL (through $@)`, `${file}:3: DATABASE_URL`],
+    expect(read(file, other)).toEqual({
+      found: [`${file}:2: DATABASE_URL (through $@)`, `${file}:3: ${other}`],
       met: false,
     });
     expect(read(file, listed, 'base="TOKEN=$t"')).toEqual({
       found: [
         `${file}:3: TOKEN (through $@)`,
-        `${file}:4: DATABASE_URL`,
+        `${file}:4: ${listed}`,
         `${file}:4: TOKEN (through $base)`,
       ],
       met: true,
@@ -3146,6 +3154,25 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
     );
   });
 
+  test("control: a listed setting whose value gains a password is no longer the listed one", () => {
+    const path = "scripts/e2e/lib/pane-user-box.sh";
+    const text = readFileSync(join(repoRoot, path), "utf8");
+    const found: string[][] = [];
+    for (const each of [
+      text,
+      text.replace("postgres://$daemon_user@", "postgres://$daemon_user:$password@"),
+    ])
+      inTree([{ path, text: each }], (tree) => found.push(withoutLines(secretSettingsFound(tree))));
+    const listed = noCredentialSettings().filter((each) => each.startsWith(`${path}:`));
+    expect(listed.length).toBe(1);
+    expect(found).toEqual([
+      listed,
+      [
+        `${path}:: LEGION_E2E_PG_DSN="postgres://$daemon_user:$password@127.0.0.1:5432/$daemon_user"`,
+      ],
+    ]);
+  });
+
   // A --setting an array holds is decided where the array is spliced, as one written on the line
   // is, at every splice of the start: among a wrapper's own options its value goes through the
   // environment, and after the wrapper's first standalone -- it is the service's own argument. An
@@ -3662,6 +3689,19 @@ describe("start settings controls", () => {
         'start_held svc port FD "${h[@]}" -- true',
       ],
       names: [`4: ${secret}`, `5: ${secret}`, `6: ${secret}`],
+      refused: [],
+    },
+    {
+      title: "a quoted * join of a settings array is one argument, never its settings",
+      withChannels: true,
+      lines: [
+        `s=(PATH="$PATH" ${secret}="$t")`,
+        'exec_with_env "${s[*]}" -- true',
+        `h=(--setting ${secret}="$t")`,
+        'start_held svc port FD "${h[*]}" -- true',
+        'start_held svc port FD "${h[@]}" -- true',
+      ],
+      names: [`3: ${secret} (through \${s[*]})`, `5: ${secret} (through \${h[*]})`],
       refused: [],
     },
     {
@@ -4476,6 +4516,18 @@ describe("start settings controls", () => {
       refused: [
         '4: env "$n$eq$t": a secret-named name (DATABASE_URL) that an expansion follows, which may supply its `=`',
       ],
+    },
+    {
+      title:
+        "a callee's write to its caller's local array is a named limit, and to a global one is read",
+      lines: [
+        `fixture_env() { runfiles+=("${secret}=$t"); }`,
+        'main() { local -a runfiles=(); fixture_env; env "${runfiles[@]}" go test; }',
+        `other_env() { shared+=("${secret}=$t"); }`,
+        'other() { shared=(); other_env; env "${shared[@]}" go test; }',
+      ],
+      names: [`5: ${secret} (through \${shared[@]})`],
+      refused: [],
     },
     {
       title: "an unwritten variable command is a named limit, not a known shell program",

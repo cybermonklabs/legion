@@ -7,6 +7,7 @@ trap 'rm -rf -- "$work"' EXIT
 # shellcheck source=bazel/sh/test-lib.sh
 source "$repository/bazel/sh/test-lib.sh"
 
+unset "${!GIT_@}"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME='Skew test' GIT_AUTHOR_EMAIL=skew-test@example.invalid
 export GIT_COMMITTER_NAME='Skew test' GIT_COMMITTER_EMAIL=skew-test@example.invalid
@@ -39,59 +40,61 @@ git -C "$repo" add packages
 git -C "$repo" -c core.hooksPath=/dev/null commit -qm current
 git -C "$repo" branch current
 
-cat >"$bin/boundary" <<'PY'
-#!/usr/bin/env python3
-import json
-import os
-from pathlib import Path
-import re
-import sys
-
-name, args = Path(sys.argv[0]).name, sys.argv[1:]
-case = Path(os.environ["FIXTURE_CASE"])
-with (case / "calls").open("a") as log:
-    log.write(name + "\n")
-with (case / (name + ".args")).open("a") as log:
-    log.write("\n".join(args) + "\n")
-if name == "omp":
-    print("fixture omp")
-elif name == "psql":
-    print("1039")
-elif name == "docker":
-    container = case / "container"
-    if args[:2] == ["run", "--detach"]:
-        container.write_text(args[args.index("--name") + 1])
-        print("fixture-container")
-    elif args[0] == "exec":
-        assert args[1] == container.read_text()
-    elif args[:2] == ["inspect", "-f"]:
-        assert args[3] == container.read_text()
-        print("192.0.2.2")
-    elif args[:3] == ["rm", "--force", "--volumes"]:
-        assert args[3] == container.read_text()
-        container.unlink()
-    else:
-        sys.exit(f"unexpected Docker invocation: {args}")
-elif name == "daemon-go-job.sh":
-    sys.exit("unexpected Job launch")
-elif name == "go":
-    pattern = args[args.index("-run") + 1]
-    names = [test for test in ["TestAlpha", "TestBeta", "TestAlphaExtra", "TestOther"] if re.search(pattern, test)]
-    (case / "refs").write_text(Path("fixture").read_text() + (Path(os.environ["LEGION_E2E_REPO_ROOT"]) / "packages/daemon/fixture").read_text())
-    count = int(next(arg.removeprefix("-count=") for arg in args if arg.startswith("-count=")))
-    mode = os.environ["FIXTURE_MODE"]
-    for test in names:
-        for run in range(count):
-            if test == "TestBeta" and (mode == "missing" or (mode == "short" and run > 0)):
-                continue
-            action = mode if test == "TestBeta" and mode in ("skip", "fail") else "pass"
-            if action == "fail":
-                print(json.dumps({"Action": "output", "Test": test, "Output": "fixture failure details\n"}))
-            print(json.dumps({"Action": action, "Test": test}))
-    sys.exit(1 if mode in ("fail", "go-error") else 0)
-else:
-    sys.exit(f"unexpected external command: {name}")
-PY
+cat >"$bin/boundary" <<'BASH'
+#!/usr/bin/env bash
+set -euo pipefail
+name=${0##*/} container=$FIXTURE_CASE/container
+echo "$name" >>"$FIXTURE_CASE/calls"
+printf '%s\n' "$@" >>"$FIXTURE_CASE/$name.args"
+case $name in
+  omp) echo 'fixture omp' ;;
+  psql) echo 1039 ;;
+  docker)
+    case $1 in
+      run)
+        [ "$2" = --detach ]
+        while [ "$1" != --name ]; do shift; done
+        echo "$2" >"$container"
+        echo fixture-container ;;
+      exec) [ "$2" = "$(<"$container")" ] ;;
+      inspect)
+        [ "$2 $4" = "-f $(<"$container")" ]
+        echo 192.0.2.2 ;;
+      rm)
+        [ "$2 $3 $4" = "--force --volumes $(<"$container")" ]
+        rm "$container" ;;
+      *) echo "unexpected Docker invocation: $*" >&2; exit 1 ;;
+    esac ;;
+  go)
+    while [ "$#" -gt 0 ]; do
+      case $1 in
+        -run) pattern=$2; shift ;;
+        -count=*) count=${1#-count=} ;;
+      esac
+      shift
+    done
+    printf '%s\n' "$(<fixture)" "$(<"$LEGION_E2E_REPO_ROOT/packages/daemon/fixture")" >"$FIXTURE_CASE/refs"
+    for test in TestAlpha TestBeta TestAlphaExtra TestOther; do
+      [[ $test =~ $pattern ]] || continue
+      for ((at = 0; at < count; at++)); do
+        action=pass
+        if [ "$test" = TestBeta ]; then
+          case $FIXTURE_MODE in
+            missing) continue ;;
+            short) [ "$at" = 0 ] || continue ;;
+            skip | fail) action=$FIXTURE_MODE ;;
+          esac
+        fi
+        if [ "$action" = fail ]; then
+          printf '{"Action":"output","Test":"%s","Output":"fixture failure details\\n"}\n' "$test"
+        fi
+        printf '{"Action":"%s","Test":"%s"}\n' "$action" "$test"
+      done
+    done
+    case $FIXTURE_MODE in fail | go-error) exit 1 ;; esac ;;
+  *) echo "unexpected external command: $name" >&2; exit 1 ;;
+esac
+BASH
 chmod +x "$bin/boundary"
 for name in go docker psql omp curl; do ln -s boundary "$bin/$name"; done
 ln -s "$bin/boundary" "$repo/scripts/e2e/daemon-go-job.sh"
@@ -104,7 +107,7 @@ run() {
   mkdir -p "$case_dir/tmp"
   : >"$case_dir/calls"
   status=0
-  output=$(PATH="$bin:$PATH" TMPDIR="$case_dir/tmp" LEGION_TEST_OMP="$bin/omp" DOCKER_HOST=unix:///fixture/docker.sock \
+  output=$(PATH="$bin:$PATH" TMPDIR="$case_dir/tmp" LEGION_TEST_OMP="$bin/omp" DOCKER_HOST="${docker_host:-unix:///fixture/docker.sock}" \
     FIXTURE_CASE="$case_dir" FIXTURE_MODE="$mode" \
     bash "$repo/scripts/e2e/daemon-dispatch-skew.sh" --out "$case_dir/out" "$@" 2>&1) || status=$?
   check "$case_name: removes temporary worktrees and scratch files" "$(is "$(find "$case_dir/tmp" -mindepth 1 -print -quit)" '')"
@@ -129,6 +132,12 @@ expect_status 0
 check "$case_name: uses only the two exact names" "$(is "$(cat "$case_dir/out/verdict.tsv")" "$(row TestAlpha PASS 2 0 0; row TestBeta PASS 2 0 0)")"
 check "$case_name: passes the anchored pattern" "$(is "$(grep -Fx '^(TestAlpha|TestBeta)$' "$case_dir/go.args")" '^(TestAlpha|TestBeta)$')"
 check "$case_name: uses the two selected commits" "$(is "$(cat "$case_dir/refs")" $'historical\ncurrent')"
+
+case_name='a remote DOCKER_HOST beside a local DOCKER_CONTEXT'
+docker_host=tcp://fixture.invalid:2375 DOCKER_CONTEXT=local run --daemon-ref historical --dispatch-ref current --group 2
+expect_status 3
+check "$case_name: names the daemon" "$(contains "$output" 'tcp://fixture.invalid:2375, not a local socket')"
+check "$case_name: calls no docker" "$(is "$(test -e "$case_dir/docker.args" && echo called || echo none)" none)"
 
 case_name='current explicit regex keeps unanchored Go selection'
 run --daemon-ref current --dispatch-ref historical --run Alpha

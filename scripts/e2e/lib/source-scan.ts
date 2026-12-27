@@ -341,8 +341,7 @@ export function buildShelltreeIn(directory: string | undefined): void {
 function shelltree(): string {
   const declared = process.env[declaredShelltree];
   if (declared !== undefined && declared !== "") {
-    const runfiles = process.env.TEST_SRCDIR;
-    const program = !isAbsolute(declared) && runfiles ? join(runfiles, declared) : declared;
+    const program = resolve(process.env.TEST_SRCDIR ?? "", declared);
     try {
       accessSync(program, constants.X_OK);
       if (statSync(program).isFile()) return program;
