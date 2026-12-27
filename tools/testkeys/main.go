@@ -58,7 +58,8 @@
 //
 // What a test gets when it runs comes from -bazel-runfiles, Bazel's own list of it. Each file on the list
 // is in the keys by its declarations, where the go command compiles it into the binary, or in every key by
-// its content, or leaves no key and is named; runfiles.go holds that rule. ci reads the files that Bazel
+// its content, or leaves no key and is named; runfiles.go holds that rule. A compiled file that the test
+// can read as text is in every key by its content too (source.go). ci reads the files that Bazel
 // fetched from the directory that the build events name, by the names that -bazel-repos gives.
 package main
 
