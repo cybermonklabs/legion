@@ -468,16 +468,16 @@ func TestTheRepairReadsACopyTheDurableProvedLostWhileTheStreamKeepsItsPrefix(t *
 	}
 }
 
-// TestTheRepairReadsACopyAReplacedConsumerCannotProve pins the repair of a consumer replacement. A
-// replacement counts from its own start, so nothing proves a copy that left the stream before its
-// first delivery. The lane records the span it cannot prove, from the sequence after the last
-// fetched copy to the stream's last sequence when it saw the new consumer, as a loss range the
-// durable did not prove. While a copy of that span is still in the stream the repair reads nothing;
-// once the span has left, it reads the receipt whose copy was never applied, skips the copy the
-// replacement delivered and applied late, and the head's receipt gap clears. Mutants: no range for
-// the replacement (the repair reads nothing and the head keeps the unapplied receipt's gap; fails);
-// the range marked as the durable's proof (it is not the unproved range, and the repair reads
-// while the span is still in the stream; fails).
+// TestTheRepairReadsACopyAReplacedConsumerCannotProve pins the repair of a consumer replacement
+// whose first delivery the lane cannot judge: another reader takes it and hands it back, so the
+// lane sees it redelivered under the next consumer sequence. The lane records the span it cannot
+// prove, from the sequence after the last fetched copy to the stream's last sequence when it saw
+// the new consumer, as a loss range the durable did not prove. While a copy of that span is still
+// in the stream the repair reads nothing; once the span has left, it reads the receipt whose copy
+// was never applied, skips the copy the replacement delivered and applied late, and the head's
+// receipt gap clears. Mutants: no range for the replacement (the repair reads nothing and the head
+// keeps the unapplied receipt's gap; fails); the range marked as the durable's proof (it is not the
+// unproved range, and the repair reads while the span is still in the stream; fails).
 func TestTheRepairReadsACopyAReplacedConsumerCannotProve(t *testing.T) {
 	t.Parallel()
 	c := newCopyRepairRig(t, 123)
@@ -493,6 +493,7 @@ func TestTheRepairReadsACopyAReplacedConsumerCannotProve(t *testing.T) {
 		t.Fatalf("delete the copy durable: %v", err)
 	}
 	makeDedicatedTestConsumer(t, c.js, cievidence.CopiesStream, bus.DispatchCIDurable, cievidence.CopiesSubjects)
+	c.handBackFirstDelivery()
 	c.publishReceipt(lostReceipt)
 	receiptSeq := c.publishReceipt(lateReceipt)
 	c.set(runRead(missed), http.StatusOK, c.seed(missed).json())
@@ -528,6 +529,78 @@ func TestTheRepairReadsACopyAReplacedConsumerCannotProve(t *testing.T) {
 	}
 	if !testwait.Holds(time.Minute, testwait.Poll, func() bool { return !hasReceiptGap(c.head(c.sha), "") }) {
 		t.Fatalf("after the repair's answer the head still reads %+v", c.head(c.sha))
+	}
+}
+
+func (c *copyRepairRig) handBackFirstDelivery() {
+	c.t.Helper()
+	sub, err := c.js.PullSubscribe(cievidence.CopiesSubjects, bus.DispatchCIDurable, natsgo.Bind(cievidence.CopiesStream, bus.DispatchCIDurable))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	msgs, err := sub.Fetch(1, natsgo.MaxWait(10*time.Second))
+	if err != nil || len(msgs) != 1 {
+		c.t.Fatalf("take the replacement's first delivery: %d, %v", len(msgs), err)
+	}
+	if err := msgs[0].Nak(); err != nil {
+		c.t.Fatal(err)
+	}
+	if err := sub.Unsubscribe(); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func (c *copyRepairRig) consumerSeen() int64 {
+	c.t.Helper()
+	var created int64
+	if err := c.pool.QueryRow(c.t.Context(), `select consumer_created from ci_event_positions where durable=$1 and worker=0`,
+		bus.DispatchCICopiesPosition).Scan(&created); err != nil {
+		c.t.Fatal(err)
+	}
+	return created
+}
+
+// TestTheRepairReadsACopyLostBeforeAReplacedConsumersFirstDelivery pins the copies after the watch
+// that saw a replacement: a copy published after that watch and gone before the new consumer's
+// first delivery lies past the span that watch recorded. The lane saves the replacement's start,
+// the last fetched copy and consumer sequence 0, as the delivery it judges the next one against,
+// so the new consumer's first delivery proves the copy lost even across a restart, and the repair
+// reads it. Mutant: the replacement clears the saved delivery (the copy is in no range and the
+// repair reads nothing; fails).
+func TestTheRepairReadsACopyLostBeforeAReplacedConsumersFirstDelivery(t *testing.T) {
+	t.Parallel()
+	c := newCopyRepairRig(t, 124)
+	const kept, missed, first = 74000, 74001, 74002
+	stop := c.start()
+	_, floor := c.copy("kept-before-the-replacement", kept)
+	c.awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, floor)
+	stop()
+	old := c.consumerSeen()
+	c.remove(floor)
+	if err := c.js.DeleteConsumer(cievidence.CopiesStream, bus.DispatchCIDurable); err != nil {
+		t.Fatalf("delete the copy durable: %v", err)
+	}
+	makeDedicatedTestConsumer(t, c.js, cievidence.CopiesStream, bus.DispatchCIDurable, cievidence.CopiesSubjects)
+	stop = c.start()
+	if !testwait.Holds(time.Minute, testwait.Poll, func() bool { return c.consumerSeen() != old }) {
+		t.Fatalf("the lane did not record the replacement consumer\n%s", c.logs.String())
+	}
+	stop()
+	receipt, lost := c.copy("lost-before-the-first-delivery", missed)
+	receiptSeq := c.publishReceipt(receipt)
+	c.remove(lost)
+	c.set(runRead(missed), http.StatusOK, c.seed(missed).json())
+	_, delivered := c.copy("the-replacements-first-delivery", first)
+	stop = c.start()
+	defer stop()
+	c.awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, delivered)
+	c.awaitFloor(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, receiptSeq)
+	if !c.repairUntilRead() {
+		t.Fatalf("the repair read nothing for copy %d, lost before the replacement's first delivery: loss ranges %s\n%s\n%s",
+			lost, c.lossRanges(), c.logs.String(), c.stepLogs.String())
+	}
+	if got := c.paths(); !slices.Equal(got, []string{runRead(missed)}) {
+		t.Fatalf("the repair read %v, want one %s", got, runRead(missed))
 	}
 }
 

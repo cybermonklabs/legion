@@ -639,13 +639,17 @@ type durableGapRow struct {
 // durable-proved, whose sequence pair is a one-sequence marker and whose bounds gap_from..gap_to
 // run from the last applied copy's publish time to the watch that saw the new consumer, and as a
 // loss range from the sequence after the last fetched copy to the stream's last sequence at that
-// watch. Both are wider than the copies truly lost and must hold each one, the row by its publish
-// time and the range by its sequence; a copy the new consumer does prove lost still gets its own
-// exact row. The range must stay one the durable did not prove, so the repair waits for the span
-// to leave the stream before it reads. Mutants: the row ends at the new consumer's creation time
-// (misses the copy lost after it; fails); the row starts at that creation time (misses the copy
-// lost before it; fails); the loss range ends at the row's marker (misses the copy lost after the
-// replacement; fails); the range marked as the durable's proof (fails).
+// watch. Both are wider than the copies truly lost and must hold each one the new consumer cannot
+// prove, the row by its publish time and the range by its sequence. The lane also saves the
+// replacement's start, the last fetched copy and consumer sequence 0, as the delivery it judges the
+// next one against: the new consumer's first delivery proves every copy between them lost in an
+// exact row, and a later jump proves its own. The range must stay one the durable did not prove, so
+// the repair waits for the span to leave the stream before it reads. Mutants: the row ends at the
+// new consumer's creation time (misses the copy lost after it; fails); the row starts at that
+// creation time (misses the copy lost before it; fails); the loss range ends at the row's marker
+// (misses the copy lost after the replacement; fails); the range marked as the durable's proof
+// (fails); the replacement clears the saved delivery (no exact row for the copies before the first
+// delivery; fails).
 func TestAReplacedConsumersGapHoldsEveryCopyItCannotProve(t *testing.T) {
 	t.Parallel()
 	r := newDurableGapRig(t, time.Minute)
@@ -681,14 +685,17 @@ func TestAReplacedConsumersGapHoldsEveryCopyItCannotProve(t *testing.T) {
 			var g durableGapRow
 			return g, row.Scan(&g.first, &g.last, &g.from, &g.to, &g.proved)
 		})
-		exact := func(g durableGapRow) bool { return g.proved && g.first == int64(proved) && g.last == int64(proved) }
-		return fmt.Sprintf("%+v (%v)", rows, err), err == nil && len(rows) == 2 && slices.ContainsFunc(rows, exact) &&
+		exact := func(first, last uint64) func(durableGapRow) bool {
+			return func(g durableGapRow) bool { return g.proved && g.first == int64(first) && g.last == int64(last) }
+		}
+		return fmt.Sprintf("%+v (%v)", rows, err), err == nil && len(rows) == 3 &&
+			slices.ContainsFunc(rows, exact(before, after)) && slices.ContainsFunc(rows, exact(proved, proved)) &&
 			slices.ContainsFunc(rows, func(g durableGapRow) bool { return !g.proved })
 	})
 	for seq, at := range lost {
 		held := slices.ContainsFunc(rows, func(g durableGapRow) bool {
 			if g.proved {
-				return g.first <= int64(seq) && int64(seq) <= g.last
+				return seq == proved && g.first <= int64(seq) && int64(seq) <= g.last
 			}
 			return !at.Before(g.from) && !at.After(g.to)
 		})
