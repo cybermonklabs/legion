@@ -70,6 +70,7 @@ func Drop(ctx context.Context, conn *pgx.Conn, name string) error {
 	const terminate = "select pg_terminate_backend(pid) from pg_stat_activity" +
 		" where datname = $1 and backend_type = 'client backend' and pid <> pg_backend_pid()"
 	statement := dropStatement(name)
+	defer Cost("drop database", name, time.Now(), "")
 	var (
 		refused  error
 		backends = "not read"
@@ -372,7 +373,9 @@ func acquireAdmin(t testing.TB, pool *pgxpool.Pool, adminURL, host, name string)
 		}
 		wait, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
+		began := time.Now()
 		conn, err := pool.Acquire(wait)
+		Cost("acquire", name, began, "")
 		if err != nil {
 			t.Fatalf("acquire an admin connection for database %s: %v", name, pgdsn.ConnectError("admin URL", adminURL, err))
 		}
@@ -392,6 +395,7 @@ func acquireAdmin(t testing.TB, pool *pgxpool.Pool, adminURL, host, name string)
 
 func adminExec(t testing.TB, conn *pgx.Conn, host, statement string) {
 	t.Helper()
+	defer Cost(strings.Join(strings.Fields(statement)[:2], " "), strings.Fields(statement)[2], time.Now(), "")
 	if _, err := conn.Exec(context.Background(), statement); err != nil {
 		t.Fatalf("%s on %s: %v", statement, host, err)
 	}

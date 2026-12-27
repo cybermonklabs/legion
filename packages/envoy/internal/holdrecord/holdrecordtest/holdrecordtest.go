@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
 )
@@ -95,9 +96,11 @@ func Start(t testing.TB) *Broker {
 		t.Fatalf("holdrecordtest: open the test schema: %v", err)
 	}
 	t.Cleanup(pool.Close)
+	began := time.Now()
 	if _, err := pool.Exec(context.Background(), schemaStatement(schema)); err != nil {
 		t.Fatalf("holdrecordtest: make the test schema: %v", err)
 	}
+	testdb.Cost("create schema", schema, began, "")
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("holdrecordtest: generate the hold signing key: %v", err)

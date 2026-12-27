@@ -310,6 +310,7 @@ func copyTemplate(raw, from string) (string, error) {
 		return "", err
 	}
 	defer conn.Close(ctx)
+	defer testdb.Cost("create database", name, time.Now(), "shared")
 	for _, statement := range []string{"create database " + name + " template " + from + " strategy file_copy", testdb.WithoutJIT(name)} {
 		if _, err := conn.Exec(ctx, statement); err != nil {
 			return "", fmt.Errorf("%s: %w", statement, err)
