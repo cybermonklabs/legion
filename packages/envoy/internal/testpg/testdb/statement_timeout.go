@@ -19,7 +19,9 @@ const migrateCalls = 3
 // file applies whole or not at all, so migrate must go on from the files the database records, or
 // apply one file alone. Any other error is migrate's answer at once, the runner's own cancel of a
 // lock wait included, which PostgreSQL reports under the same SQLSTATE, and so is every error once
-// ctx is done. Each repeat logs the error that ended the call before it, which names the file.
+// ctx is done. So is an error that joins others, whatever they are: a timeout beside a cleanup's
+// failure would hide that failure, and a cleanup that times out says nothing of the migration. Each
+// repeat logs the error that ended the call before it, which names the file.
 func RepeatStatementTimeouts(ctx context.Context, migrate func(context.Context) error) error {
 	for call := 1; ; call++ {
 		err := migrate(ctx)
@@ -32,6 +34,10 @@ func RepeatStatementTimeouts(ctx context.Context, migrate func(context.Context) 
 }
 
 func isStatementTimeout(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.QueryCanceled && strings.Contains(pgErr.Message, "statement timeout")
+	for ; err != nil; err = errors.Unwrap(err) {
+		if pgErr, ok := err.(*pgconn.PgError); ok {
+			return pgErr.Code == pgerrcode.QueryCanceled && strings.Contains(pgErr.Message, "statement timeout")
+		}
+	}
+	return false
 }

@@ -5,11 +5,14 @@ import (
 	"maps"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -149,5 +152,52 @@ func TestTheLadderRunsAgainOnlyTheFileThatTimedOut(t *testing.T) {
 	}
 	if tries < 2 {
 		t.Errorf("0002_slow.up.sql ran %d times, want at least 2: once to its timeout and once to its end", tries)
+	}
+}
+
+type beforeSessionReset func()
+
+func (f beforeSessionReset) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == "discard all" {
+		f()
+	}
+	return ctx
+}
+
+func (beforeSessionReset) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestATemplatesFileRunsOnceWhereItsSessionResetTimesOut(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	migrations, err := pgmigrate.Load(fstest.MapFS{"migrations/0001_parts.up.sql": {Data: []byte(`create table parts (id int);
+		create temporary sequence numbers;
+		alter table parts alter column id set default nextval('numbers');
+		set statement_timeout = '200ms'`)}}, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold := func() {}
+	database := openIsolatedStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = beforeSessionReset(func() { hold() }) })
+	if _, err := database.prepareVersionTable(ctx, migrations); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := connectForTest(t, ctx, database).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold = func() {
+		if _, err := reader.Exec(ctx, `lock table parts in access share mode`); err != nil {
+			t.Errorf("hold back the reset, which drops the file's temporary sequence and so the default that parts takes from it: %v", err)
+		}
+	}
+	err = applyForTemplate(database, ctx, migrations, migrations[0])
+	if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) || !strings.Contains(err.Error(), "discard the session's state") {
+		t.Errorf("the file whose session reset times out answered %v, want the reset's statement timeout", err)
+	}
+	if err := reader.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := versionsOfRows(readVersionRows(t, database)); !slices.Equal(got, []int64{1}) {
+		t.Errorf("the database records the versions %v, want [1]", got)
 	}
 }

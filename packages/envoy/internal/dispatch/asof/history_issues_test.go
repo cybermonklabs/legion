@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -215,7 +214,6 @@ func init() {
 	claimShapes := []historyShapeColumn{{"claimed_by", []string{"claim", "actor"}}}
 	registerHistory(historyEntity{
 		table:        "issues",
-		types:        slices.Clone(contracts.DispatchEventTypes),
 		owners:       trackedOwners,
 		ownerColumns: []string{"issue_key"},
 		keys:         []string{"key"},
@@ -311,17 +309,17 @@ func init() {
 }
 
 func issuesWorkload() []historyWorkloadRow {
-	everyType := []historyStep{seedTracked}
+	everyType, types := []historyStep{seedTracked}, everyWrittenType()
 	at := trackedAt("10:00:00")
 	moment := func(eventType string) string {
-		return at.Add(time.Duration(slices.Index(contracts.DispatchEventTypes, eventType)) * time.Second).Format("15:04:05")
+		return at.Add(time.Duration(slices.Index(types, eventType)) * time.Second).Format("15:04:05")
 	}
-	for index, eventType := range contracts.DispatchEventTypes {
+	for index, eventType := range types {
 		write := trackedEventOf(eventType)
 		written := at.Add(time.Duration(index) * time.Second)
 		everyType = append(everyType, func(w world) { w.event(write.owner, write.kind, alice, write.payload, written) })
 	}
-	last := moment(contracts.DispatchEventTypes[len(contracts.DispatchEventTypes)-1])
+	last := moment(types[len(types)-1])
 	claimed := trackedAt(moment("issue.claimed"))
 	return []historyWorkloadRow{
 		{
@@ -348,10 +346,10 @@ func issuesWorkload() []historyWorkloadRow {
 			},
 		},
 		{
-			name:  "an event of each type of the when list on the issue",
+			name:  "an event of each type, an unlisted one last, on the issue",
 			steps: everyType,
 			pins: []historyPin{
-				trackedSeqAt(last, strconv.Itoa(len(contracts.DispatchEventTypes)+1)), trackedUpdatedAt(last, last),
+				trackedSeqAt(last, strconv.Itoa(len(types)+1)), trackedUpdatedAt(last, last),
 				trackedTitleAt(moment("issue.created"), "Written by issue.created"), trackedTitleAt(last, "Written by issue.updated"),
 				trackedClaimantAt(claimed.Add(-time.Second).Format("15:04:05"), nil), trackedClaimantAt(moment("issue.claimed"), "s-1"),
 			},

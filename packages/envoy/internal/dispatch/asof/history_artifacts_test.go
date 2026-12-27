@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -22,7 +21,6 @@ const (
 func init() {
 	registerHistory(historyEntity{
 		table: "artifacts",
-		types: slices.Clone(contracts.DispatchEventTypes),
 		owners: func(row string) string {
 			return row + ".artifact_id is not null or " + row + ".type = 'artifact.renamed' or (" +
 				row + ".issue_key is not null and " + row + ".type = 'document.retired')"
@@ -252,11 +250,11 @@ func requireHistoryCount(w world, what, where string, want int) {
 }
 
 func artifactsWorkload() []historyWorkloadRow {
-	everyType := []historyStep{seedDocuments}
+	everyType, types := []historyStep{seedDocuments}, everyWrittenType()
 	at := docsClock("10:00:00")
-	retired := at.Add(time.Duration(slices.Index(contracts.DispatchEventTypes, model.DocumentRetiredEventType)) * time.Second)
-	last := at.Add(time.Duration(len(contracts.DispatchEventTypes)-1) * time.Second)
-	for index, eventType := range contracts.DispatchEventTypes {
+	retired := at.Add(time.Duration(slices.Index(types, model.DocumentRetiredEventType)) * time.Second)
+	last := at.Add(time.Duration(len(types)-1) * time.Second)
+	for index, eventType := range types {
 		written := at.Add(time.Duration(index) * time.Second)
 		switch eventType {
 		case "artifact.renamed":
@@ -298,10 +296,10 @@ func artifactsWorkload() []historyWorkloadRow {
 			thenPins: []historyPin{rowsAt("10:30:00", draftID, "0"), rowsAt("09:45:00", draftID, "0")},
 		},
 		{
-			name:  "an event of each type of the when list on the project's document",
+			name:  "an event of each type, an unlisted one last, on the project's document",
 			steps: everyType,
 			pins: []historyPin{
-				lastSeqAt(clock(last), handbookID, strconv.Itoa(len(contracts.DispatchEventTypes)+1)),
+				lastSeqAt(clock(last), handbookID, strconv.Itoa(len(types)+1)),
 				roleAt(clock(retired.Add(-time.Second)), handbookID, "guide"), roleAt(clock(retired), handbookID, nil),
 				nameAt("09:30:00", handbookID, "handbook.md"),
 			},

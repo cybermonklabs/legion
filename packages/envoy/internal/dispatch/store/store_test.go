@@ -1395,9 +1395,13 @@ type templateRung struct {
 func newTemplateLadder(migrations func(t *testing.T) []pgmigrate.Migration) *templateLadder {
 	return &templateLadder{
 		migrations: migrations,
-		apply:      (*Store).applyMigration,
+		apply:      applyMigrationRepeating,
 		rungs:      map[int]*templateRung{},
 	}
+}
+
+func applyMigrationRepeating(store *Store, ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
+	return testdb.RepeatStatementTimeouts(ctx, func(ctx context.Context) error { return store.applyMigration(ctx, migrations, migration) })
 }
 
 var builtFixtureMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
@@ -1550,9 +1554,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 			t.Fatalf("record applied checksums for the template through version %d: %v", rung.version, err)
 		}
 	} else {
-		applyAboveWith(t, database, l.migrations(t), from, rung.version, func(store *Store, ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
-			return testdb.RepeatStatementTimeouts(ctx, func(ctx context.Context) error { return l.apply(store, ctx, migrations, migration) })
-		})
+		applyAboveWith(t, database, l.migrations(t), from, rung.version, l.apply)
 	}
 	// Postgres refuses to copy a database a session is connected to, so the template is left
 	// with none, and refuses connections from here on so a stray one cannot make a copy fail.

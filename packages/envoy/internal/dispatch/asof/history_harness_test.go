@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -171,6 +172,14 @@ func registeredHistory() []*historyEntity {
 	}
 	return entities
 }
+
+const unlistedEventType = "history.unlisted"
+
+func everyWrittenType() []string {
+	return append(slices.Clone(contracts.DispatchEventTypes), unlistedEventType)
+}
+
+func (e *historyEntity) readsEveryType() bool { return e.types == nil }
 
 func (e *historyEntity) history() string { return e.table + "_history" }
 
@@ -396,7 +405,7 @@ func (r *historyRun) applyTriggers() {
 
 func (r *historyRun) applyFill() {
 	r.t.Helper()
-	if wrong := r.recordedWrong(r.watermark, triggerTypes(r.t, r.w.database.Pool, r.entity)); len(wrong) > 0 {
+	if wrong := r.recordedWrong(r.watermark, readTriggerSelection(r.t, r.w.database.Pool, r.entity)); len(wrong) > 0 {
 		r.t.Errorf("%s: the trigger in force did not write exactly one history row of each of the events %v, written after it and before the fill",
 			r.entity.table, wrong)
 	}
@@ -441,32 +450,44 @@ func (r *historyRun) texts(statement string, args ...any) []string {
 	return texts
 }
 
-func (r *historyRun) recordedWrong(after int64, types []string) []string {
+func (r *historyRun) recordedWrong(after int64, selects triggerSelection) []string {
 	r.t.Helper()
 	return r.texts(`select e.id::text || ' ' || e.type || ' (' || count(h.event_id) || ' rows)' from public.events e
 		left join public.`+r.entity.history()+` h on h.event_id = e.id
-		where e.id > $2 and e.type = any($1) and (`+r.entity.owners("e")+`) is true
+		where e.id > $2 and (e.type = any($1) or $3) and (`+r.entity.owners("e")+`) is true
 		group by e.id, e.type having count(h.event_id) <> 1
-		order by e.id`, types, after)
+		order by e.id`, selects.named, after, selects.every)
 }
 
 func (r *historyRun) requireTheRecordSet() {
 	r.t.Helper()
-	types := triggerTypes(r.t, r.w.database.Pool, r.entity)
-	if wrong := r.recordedWrong(0, types); len(wrong) > 0 {
-		r.t.Errorf("%s: the history does not hold exactly one row of each of the events %v, which its trigger names and its owners select",
+	selects := readTriggerSelection(r.t, r.w.database.Pool, r.entity)
+	if wrong := r.recordedWrong(0, selects); len(wrong) > 0 {
+		r.t.Errorf("%s: the history does not hold exactly one row of each of the events %v, which its trigger and its owners select",
 			r.entity.table, wrong)
 	}
 	extra := r.texts(`select h.event_id::text || ' ' || h.kind from public.`+r.entity.history()+` h
 		where not exists (select from public.events e
-			where e.id = h.event_id and e.type = any($1) and (`+r.entity.owners("e")+`) is true)
-		order by h.event_id`, types)
+			where e.id = h.event_id and (e.type = any($1) or $2) and (`+r.entity.owners("e")+`) is true)
+		order by h.event_id`, selects.named, selects.every)
 	if len(extra) > 0 {
 		r.t.Errorf("%s: the history holds rows of the events %v, which its trigger and owners do not select", r.entity.table, extra)
 	}
 }
 
-func triggerTypes(t *testing.T, q eventAppender, entity *historyEntity) []string {
+type triggerSelection struct {
+	named []string
+	every bool
+}
+
+func (s triggerSelection) listed() []string {
+	if s.every {
+		return contracts.DispatchEventTypes
+	}
+	return s.named
+}
+
+func readTriggerSelection(t *testing.T, q eventAppender, entity *historyEntity) triggerSelection {
 	t.Helper()
 	var definition *string
 	if err := q.QueryRow(context.Background(), `select (select pg_get_triggerdef(tg.oid) from pg_trigger tg
@@ -474,9 +495,10 @@ func triggerTypes(t *testing.T, q eventAppender, entity *historyEntity) []string
 		t.Fatalf("read the trigger %s: %v", entity.trigger(), err)
 	}
 	if definition == nil {
-		return nil
+		return triggerSelection{}
 	}
-	return whenTypes(*definition)
+	named := whenTypes(*definition)
+	return triggerSelection{named: named, every: named == nil}
 }
 
 func (r *historyRun) cuts(extra ...string) []asof.Cut {

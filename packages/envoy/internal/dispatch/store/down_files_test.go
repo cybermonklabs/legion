@@ -195,18 +195,20 @@ func newDownFileLadder(t *testing.T, migrations []pgmigrate.Migration) *template
 
 func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
 	if migration.NonTransactional || migration.Baseline != nil || migration.StatementTimeout > 0 || migration.Name == documentBlockPositionMigration {
-		return store.applyMigration(ctx, migrations, migration)
+		return applyMigrationRepeating(store, ctx, migrations, migration)
 	}
 	conn, err := store.Pool.Acquire(ctx)
 	if err != nil {
 		return err
 	}
 	defer conn.Release()
-	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
-			return fmt.Errorf("execute migration %s: %w", migration.Name, err)
-		}
-		return pgmigrate.Record(ctx, tx, versionTable, migration)
+	if err := testdb.RepeatStatementTimeouts(ctx, func(ctx context.Context) error {
+		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+				return fmt.Errorf("execute migration %s: %w", migration.Name, err)
+			}
+			return pgmigrate.Record(ctx, tx, versionTable, migration)
+		})
 	}); err != nil {
 		return err
 	}

@@ -101,14 +101,15 @@ var historyCommitAt = time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
 // inventory: the history table holds the event's id, seq, created_at and type, unique by the id
 // and with no foreign key; the trigger on events fires after each insert, for each row, at once
 // and not at the commit, when the event's type is one the trigger names, and those types are
-// exactly L, so a type added to the log later that the shadow reads fails here until a migration
-// replaces the trigger; where L is every type, its when clause holds P after L too, so an event
-// its owners do not select calls no function; its function's first statement leaves out any event
-// its owners P do not select, where P is SQL null as well as false. Then each event of each type
-// the trigger names that P selects commits its history row, copying the event's id, seq,
-// created_at, type and owner columns; a write that rolls back leaves none; an event of a type the
-// trigger does not name writes none. And the entity's own rows: each event its shadow reads that
-// writes no row of its table, and each event that its owners leave out.
+// exactly L; where the shadow reads every type, its when clause is its owners P alone and holds no
+// list, so a type added to the log later is recorded with no change here, and an event its owners
+// do not select calls no function; its function's first statement leaves out any event its owners
+// P do not select, where P is SQL null as well as false. Then each event of each type the trigger
+// selects that P selects commits its history row, copying the event's id, seq, created_at, type
+// and owner columns; a write that rolls back leaves none; an event of a type outside L writes
+// none, and one of a type that contracts does not list writes its row where the shadow reads every
+// type. And the entity's own rows: each event its shadow reads that writes no row of its table,
+// and each event that its owners leave out.
 //
 //nolint:paralleltest // it runs alone, so that its own variants hold the binary's parallel slots and it ends within the 60 s case cap.
 func TestAHistoryRowCommitsWithItsWrite(t *testing.T) {
@@ -120,12 +121,15 @@ func TestAHistoryRowCommitsWithItsWrite(t *testing.T) {
 			t.Run("its history table keys each event once and refers to nothing", func(t *testing.T) {
 				requireTheHistoryTable(t, w.on(t), entity)
 			})
-			t.Run("its trigger selects by its when list and its owners", func(t *testing.T) {
+			t.Run("its trigger selects by the types its shadow reads and its owners", func(t *testing.T) {
 				requireTheSelectionRule(t, w.on(t), entity)
 			})
-			named := triggerTypes(t, w.database.Pool, entity)
-			t.Run("each type of its when list commits its history row", func(t *testing.T) {
-				for index, eventType := range named {
+			listed := readTriggerSelection(t, w.database.Pool, entity).listed()
+			t.Run("each type its trigger selects commits its history row", func(t *testing.T) {
+				if len(listed) == 0 {
+					t.Fatalf("%s: the trigger %s selects no type", entity.table, entity.trigger())
+				}
+				for index, eventType := range listed {
 					id := commitHistoryWrite(t, w.on(t), entity.eventOf(eventType), historyCommitAt.Add(time.Duration(index)*time.Second))
 					requireRecorded(t, w.on(t), entity, id, eventType)
 				}
@@ -137,7 +141,7 @@ func TestAHistoryRowCommitsWithItsWrite(t *testing.T) {
 					t.Fatalf("begin: %v", err)
 				}
 				defer func() { _ = tx.Rollback(ctx) }()
-				write := entity.eventOf(entity.types[0])
+				write := entity.eventOf(listed[0])
 				id := w.on(t).eventThrough(tx, write.owner, write.kind, alice, write.payload, historyCommitAt.Add(-time.Hour))
 				if row := historyRow(t, tx, entity, id); row == nil {
 					t.Errorf("%s: the trigger wrote no history row of event %d (%s) in its own transaction", entity.table, id, write.kind)
@@ -149,21 +153,22 @@ func TestAHistoryRowCommitsWithItsWrite(t *testing.T) {
 					t.Errorf("%s: event %d rolled back and left its history row %v", entity.table, id, row)
 				}
 			})
-			t.Run("a type outside its when list writes no history row", func(t *testing.T) {
-				outside := "history.unread"
-				for _, eventType := range contracts.DispatchEventTypes {
-					if !slices.Contains(named, eventType) {
-						outside = eventType
-						break
+			if entity.readsEveryType() {
+				t.Run("a type that contracts does not list commits its history row", func(t *testing.T) {
+					id := commitHistoryWrite(t, w.on(t), entity.eventOf(unlistedEventType), historyCommitAt.Add(-2*time.Hour))
+					requireRecorded(t, w.on(t), entity, id, unlistedEventType)
+				})
+			} else {
+				t.Run("a type outside its when list writes no history row", func(t *testing.T) {
+					outside := slicesWithout(contracts.DispatchEventTypes, listed)[0]
+					write := entity.eventOf(listed[0])
+					write.kind = outside
+					id := commitHistoryWrite(t, w.on(t), write, historyCommitAt.Add(-2*time.Hour))
+					if row := historyRow(t, w.database.Pool, entity, id); row != nil {
+						t.Errorf("%s: event %d of the type %s, outside its when list, wrote the history row %v", entity.table, id, outside, row)
 					}
-				}
-				write := entity.eventOf(entity.types[0])
-				write.kind = outside
-				id := commitHistoryWrite(t, w.on(t), write, historyCommitAt.Add(-2*time.Hour))
-				if row := historyRow(t, w.database.Pool, entity, id); row != nil {
-					t.Errorf("%s: event %d of the type %s, outside its when list, wrote the history row %v", entity.table, id, outside, row)
-				}
-			})
+				})
+			}
 			for index, row := range entity.commits {
 				t.Run(row.name, func(t *testing.T) {
 					at := historyCommitAt.Add(-3*time.Hour + time.Duration(index)*time.Minute)
@@ -345,14 +350,13 @@ func requireTheSelectionRule(t *testing.T, w world, entity *historyEntity) {
 		t.Errorf("%s: the function %s() begins %q, want its first statement the guard of its owners, %q",
 			entity.table, entity.trigger(), body[:min(len(body), len(guard))], guard)
 	}
-	quoted := make([]string, len(entity.types))
-	for index, eventType := range entity.types {
-		quoted[index] = "'" + strings.ReplaceAll(eventType, "'", "''") + "'"
-	}
-	clause, what := "new.type in ("+strings.Join(quoted, ", ")+")", "its when list alone"
-	if slices.Equal(entity.types, contracts.DispatchEventTypes) {
-		clause += " and (" + owners + ")"
-		what = "its when list and then the owners of its function's guard, since that list is every type"
+	clause, what := owners, "the owners of its function's guard alone, since its shadow reads every type"
+	if !entity.readsEveryType() {
+		quoted := make([]string, len(entity.types))
+		for index, eventType := range entity.types {
+			quoted[index] = "'" + strings.ReplaceAll(eventType, "'", "''") + "'"
+		}
+		clause, what = "new.type in ("+strings.Join(quoted, ", ")+")", "its when list alone"
 	}
 	if got, want := whenWithoutTypes(definition, entity.trigger()), deparsedWhen(t, w, entity, clause); got != want {
 		t.Errorf("%s: the trigger's when clause is %s, want %s, %s", entity.table, got, what, want)
@@ -639,7 +643,7 @@ func versionsBeforeTheHistoryAnswerAtTheirCut(t *testing.T, tables ...string) {
 }
 
 // Production's log holds each payload in the shape of the build that wrote it. For each captured
-// event of a type of a picked entity's when list (testdata/payloads, which
+// event of a type that a picked entity's trigger selects (testdata/payloads, which
 // TestEachShadowReadsEveryPayloadShapeProductionHolds reads), the trigger writes a history row
 // where the entity's owners select the event and none where they do not; the fill, run over the
 // same event, writes the row the trigger wrote; the row copies the event's id, seq, created_at,
@@ -656,11 +660,13 @@ func TestTheHistoryTakesEveryPayloadShapeProductionHolds(t *testing.T) {
 	for _, entity := range registeredHistory() {
 		t.Run(entity.table, func(t *testing.T) {
 			fill := store.HistoryFillWriteForTest(entity.table)
-			named := triggerTypes(t, w.database.Pool, entity)
+			listed := readTriggerSelection(t, w.database.Pool, entity).listed()
+			taken := 0
 			for _, shape := range shapes {
-				if !slices.Contains(named, shape.eventType) || !captured[shape.name()] {
+				if !slices.Contains(listed, shape.eventType) || !captured[shape.name()] {
 					continue
 				}
+				taken++
 				t.Run(shape.name(), func(t *testing.T) {
 					s := seedShape(t, w, defaults, readCapturedEvent(t, shape), store.AllHistoriesDone)
 					s.appendCaptured()
@@ -695,6 +701,9 @@ func TestTheHistoryTakesEveryPayloadShapeProductionHolds(t *testing.T) {
 						}
 					}
 				})
+			}
+			if taken == 0 {
+				t.Errorf("%s: the trigger selects no captured payload", entity.table)
 			}
 		})
 	}
