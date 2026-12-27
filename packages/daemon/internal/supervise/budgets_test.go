@@ -851,6 +851,13 @@ func failBySessionConflict(h *harness) {
 	h.wantState(StateFailed)
 }
 
+func failChargedBySessionConflict(h *harness) {
+	h.t.Helper()
+	h.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod was never scheduled")})
+	_ = h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}})
+	failBySessionConflict(h)
+}
+
 func dieThrice(h *harness) {
 	h.t.Helper()
 	for range 3 {
@@ -868,13 +875,16 @@ func TestRetryRelaunchesAFailedClaimOnItsSessionWithFreshBudgets(t *testing.T) {
 		retry Event
 	}{
 		{"the architect's retry of a worker", queuedClaim(), dieThrice, RequestRetry{Claim: testToken}},
-		{"the operator's retry of an architect", rootClaim(), failBySessionConflict, RequestAskedRetry{Claim: rootToken, By: AskedByOperator}},
+		{"the operator's retry of an architect", rootClaim(), failChargedBySessionConflict, RequestAskedRetry{Claim: rootToken, By: AskedByOperator}},
 		{"the operator's retry of a phase worker", queuedClaim(), dieThrice, RequestAskedRetry{Claim: testToken, By: AskedByOperator}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarnessOf(t, tc.claim)
 			h.reach(StateReady)
 			tc.fail(h)
+			if spent := h.claim().Budgets; spent == (Budgets{}) {
+				t.Fatalf("the failed claim spent no budget, want some: the retry's fresh budgets would prove nothing")
+			}
 			if _, workflow := tc.retry.(RequestRetry); workflow {
 				h.advance(time.Hour)
 			}

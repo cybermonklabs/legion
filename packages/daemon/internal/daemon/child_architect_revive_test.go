@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -12,6 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -34,12 +37,16 @@ func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t
 		t.Fatalf("the child's architect after its boot = %+v, want it ready on the session it registered", booted)
 	}
 
+	rig.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod was never scheduled")})
+	_ = machine.Handle(rig.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *booted.Locator, Kind: runtime.Gone, At: time.Now()}})
 	if err := machine.Handle(rig.ctx, supervise.SessionConflict{Claim: token, Reason: "session name not its own: session ses-taken"}); err != nil {
 		t.Fatalf("fail the child's architect over a session name not its own: %v", err)
 	}
 	failed := machine.Claim()
-	if failed.State != supervise.StateFailed || failed.Session != booted.Session || failed.SessionFile != booted.SessionFile {
-		t.Fatalf("the child's architect after its session conflict = %+v, want it failed with its session kept", failed)
+	if failed.State != supervise.StateFailed || failed.Budgets == (supervise.Budgets{}) || failed.Session != booted.Session ||
+		failed.SessionFile != booted.SessionFile {
+		t.Fatalf("the child's architect after its session conflict = %+v, want it failed with its session kept, charged for the relaunch "+
+			"that failed before it", failed)
 	}
 	rig.drain()
 	if root := rig.noticesTo(doorRoot); !holdsNotice(root, "worker-died", claim.RoleArchitect) {
