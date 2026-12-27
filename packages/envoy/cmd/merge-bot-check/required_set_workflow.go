@@ -126,8 +126,12 @@ func checkCIExecution(job evidence.Value) {
 		runner.RequireText("the audit requires a recorded runner label or list of labels")
 	}
 	for _, step := range rows {
-		run, action := step.Field("run"), step.Field("uses")
+		run, action, wait := step.Field("run"), step.Field("uses"), step.Field("wait")
 		switch {
+		// A wait step names the step it waits for and executes nothing of its own, so it
+		// emits no check and carries neither run nor uses (ci.yaml's `- wait: free-disk`).
+		case run.Missing() && action.Missing() && !wait.Missing():
+			wait.Text()
 		case run.Missing():
 			action.Text()
 		case action.Missing():

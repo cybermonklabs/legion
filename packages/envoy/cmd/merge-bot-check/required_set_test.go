@@ -83,6 +83,15 @@ func withCI(text string) func(*requiredSetRecord) {
 	return func(r *requiredSetRecord) { r.CIWorkflow.Text, r.CIWorkflow.SHA = text, gitBlobSHA(text) }
 }
 
+// withCIJobSteps replaces the ci job's steps with one step, keeping the fixture's triggers and
+// runner, so a case says only what shape of step the audit is being shown.
+func withCIJobSteps(step string) func(*requiredSetRecord) {
+	return withCI("on:\n" +
+		"  pull_request:\n    types: [opened, reopened, synchronize, ready_for_review]\n" +
+		"  push:\n    branches: ['automation/merge-bot/**']\n" +
+		"jobs:\n  ci:\n    runs-on: ubuntu-24.04\n    steps:\n" + step)
+}
+
 func editChecks(edit func([]requiredCheck) []requiredCheck) func(*requiredSetRecord) {
 	return func(r *requiredSetRecord) {
 		for i, rule := range r.Ruleset.Rules {
@@ -316,6 +325,11 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"ci-map-empty-key", "cutover", withCI("on:\n  pull_request: {}\n  '': {}\njobs: {}"), 3, "names an event that is not a non-empty string"},
 		{"ci-map-complex-key", "cutover", withCI("on:\n  pull_request: {}\n  ? [merge_group]\n  : {}\njobs: {}"), 3, "has a key that is not a scalar"},
 		{"ci-second-document-not-yaml", "cutover", withCI("on: pull_request\njobs: {}\n---\non: [merge_group"), 3, "not YAML"},
+		// A wait step runs nothing of its own, so the audit reads it; a step that declares
+		// none of run, uses or wait is a shape the audit cannot read and must refuse.
+		{"ci-wait-step", "cutover", withCIJobSteps("      - wait: free-disk\n"), 0, ""},
+		{"ci-wait-empty", "cutover", withCIJobSteps("      - wait: ''\n"), 3, "is not a non-empty string"},
+		{"ci-step-without-execution", "cutover", withCIJobSteps("      - name: Nothing at all\n"), 3, "is not a non-empty string"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
