@@ -199,6 +199,7 @@ func TestLeanPlaceholdersCountsStandaloneTokensInCode(t *testing.T) {
 		{"a string with escapes", `"\" sorry \\" sorry`, 1},
 		{"a string over lines", "\"a\nsorry\nb\" admit", 1},
 		{"a raw string", `r"\" sorry r#"a " sorry "# admit`, 2},
+		{"a byte string", `b"\" sorry " sorry throwErrorAt x "{sorry}" b"{sorry}"`, 2},
 		{"a character that is a quote", `'"' sorry '\"' sorry '\'' sorry '\x41' sorry 'λ' sorry`, 5},
 		{"an escape that ends no character", `'\u03b1' sorry a '\ sorry b' sorry`, 3},
 		{"a primed name before a string", `h' "sorry" h'' sorry`, 1},
@@ -243,6 +244,13 @@ logNamedError a.b "{"sorry"}" logNamedErrorAt x a.b "{"sorry"}" logNamedWarning 
 		{"a letter Lean leaves out of names", "λsorry Πadmit Σsorry ×sorry÷ sorryᵀ admitª sorry²", 7},
 		{"an escaped name", "«sorry» x.«admit» «a sorry b» «admit».y", 0},
 		{"code after an escaped name", "«a»sorry", 1},
+		{"a bracket in a trace's escaped name", `trace[«x] sorry»] "x"`, 0},
+		{"a bracket in a trace_goal's escaped name", `trace_goal[«x] admit»] "x"`, 0},
+		{"a bracket in a Macro.trace's escaped name", `Macro.trace[«x] sorry»] "x"`, 0},
+		{"a message after a bracket in a trace's escaped name", `trace[a.«x] sorry».b ] "{sorry}"`, 1},
+		{"an escaped name that ends at the next closing mark", "«a sorry\n«b» sorry", 1},
+		{"an opening mark in a string, a comment and a character", "\"«\" sorry /- « -/ sorry -- «\n'«' sorry", 3},
+		{"a constructor that opens an interpolation", `s!"{.sorry}"`, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -279,6 +287,7 @@ func TestLeanPlaceholdersAreUncertainWhenTheMessageIsUnclear(t *testing.T) {
 		"a quoted name as the argument":                      "throwErrorAt `a \"{sorry}\"",
 		"a character as the argument":                        `throwErrorAt 'a' "{sorry}"`,
 		"a raw string as the argument":                       `throwErrorAt r"a" "{sorry}"`,
+		"a byte string as the argument":                      `throwErrorAt b"a" "{sorry}"`,
 		"braces as the arguments":                            `throwNamedErrorAt {} "{sorry}"`,
 		"a clear message after an unclear one":               `throwErrorAt x e throwError "{sorry}"`,
 		"an unclear message in braces that have closed":      `s!"{throwErrorAt x e}" "{sorry}"`,
@@ -286,6 +295,13 @@ func TestLeanPlaceholdersAreUncertainWhenTheMessageIsUnclear(t *testing.T) {
 		"braces that close on a form with no message":        `s!"{throwErrorAt x}" "{sorry}"`,
 		"a string in braces after an unclear message":        `throwErrorAt x e s!"{f "{"}"`,
 		"brackets that hold more than a trace's name":        `trace[f x] "{sorry}"`,
+		"a line's end in an argument's escaped name":         "throwErrorAt «a\nb» \"{sorry}\"",
+		"a line's end in a trace's escaped name":             "trace[«a\nb»] \"{sorry}\"",
+		"a line's end before a trace's name":                 "trace[\n  a] \"{sorry}\"",
+		"an escaped name left open":                          "sorry «a sorry",
+		"an escaped name left open after a dot":              "a.«b sorry",
+		"a quoted escaped name left open":                    "`«a sorry",
+		"an escaped name left open inside an interpolation":  `s!"{«a"} sorry`,
 	}
 	for _, form := range []string{"println!", "throwError", "dbg_trace", "reportIssue!", "reportDbgIssue!", "reportEMatchIssue!",
 		"trace[a]", "trace_goal[a]", "Macro.trace[a]", "throwErrorAt x", "throwNamedError a.b", "throwNamedErrorAt x a.b", "logNamedError a.b",
@@ -336,6 +352,75 @@ func TestLeanPlaceholdersAreUncertainWhereverOneFormSitsInAnother(t *testing.T) 
 			check(call(outer, arguments, `"{`+call(inner, append(slices.Clone(innerArguments), "e"), `"{sorry}"`)+`}"`), 0, false)
 		}
 	}
+}
+
+func TestLeanPlaceholdersNeverReadTheTextOfAnEscapedName(t *testing.T) {
+	t.Parallel()
+	pieces := []string{"]", "[", `"`, "{", "}", "--", "/-", "-/", "\n", "sorry", "admit"}
+	const onOneLine = true
+	type place struct {
+		text      string
+		want      uint32
+		onOneLine bool
+	}
+	places := map[string]place{
+		"code":                        {`exact @ sorry`, 1, false},
+		"part of a dotted name":       {`exact a.@.b sorry`, 1, false},
+		"a field":                     {`(m).@ sorry`, 1, false},
+		"a quoted name":               {"`@ sorry", 1, false},
+		"before a string":             {`@ "{sorry}" sorry`, 1, false},
+		"a part after a form's name":  {`throwError.@ "{sorry}" sorry`, 1, false},
+		"a part before a form's name": {`@.throwError "{sorry}" sorry`, 1, false},
+		"in a message":                {`throwError "{f @ sorry} {admit}"`, 2, false},
+		"after a prefix":              {`s! @ "{sorry}" sorry`, 1, false},
+	}
+	for _, trace := range []string{"trace", "trace_goal", "Macro.trace"} {
+		places["the name of "+trace] = place{trace + `[@] "{sorry}" sorry`, 2, onOneLine}
+		places["the name of "+trace+" with no brace in its message"] = place{trace + `[@] "x" sorry`, 1, false}
+	}
+	for form, arguments := range map[string][]string{"throwErrorAt": {"@"}, "throwNamedError": {"@"}, "logNamedError": {"@"}, "logNamedWarning": {"@"},
+		"throwNamedErrorAt": {"@ b", "a @", "@ @"}, "logNamedErrorAt": {"@ b", "a @", "@ @"}, "logNamedWarningAt": {"@ b", "a @", "@ @"}} {
+		for _, argument := range arguments {
+			places["an argument, "+form+" "+argument] = place{form + " " + argument + ` "{sorry}" sorry`, 2, onOneLine}
+		}
+	}
+	for name, place := range places {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, start := range []string{"x", "throwErrorAt", "trace[a", "s!", "sorry"} {
+				for _, first := range pieces {
+					for _, second := range pieces {
+						open := "«" + start + first + " sorry " + second + " admit"
+						for _, wrap := range []string{"%", `s!"{%}"`, `throwError "{%}"`} {
+							text := strings.ReplaceAll(wrap, "%", place.text)
+							wantCertain := !place.onOneLine || (first != "\n" && second != "\n")
+							whole := strings.ReplaceAll(text, "@", open+"»")
+							if got, certain := leanPlaceholders([]byte(whole)); certain != wantCertain || (certain && got != place.want) {
+								t.Errorf("placeholders of %q = %d, certain %v; want %d, certain %v", whole, got, certain, place.want, wantCertain)
+							}
+							whole = strings.ReplaceAll(text, "@", open)
+							if got, certain := leanPlaceholders([]byte(whole)); certain {
+								t.Errorf("placeholders of %q, which leaves a name open, = %d, certain; want an uncertain count", whole, got)
+							}
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestGitFactsRecordsNoFallingCountFromTheTextOfAName(t *testing.T) {
+	t.Parallel()
+	const a, b = "Linux/lib/a/A/Proof.lean", "Linux/lib/b/B/Proof.lean"
+	trace := func(name string) string {
+		return "elab \"a\" : tactic => trace[" + name + "] \"x\"\n" + proofText("A", 0)
+	}
+	h := newProofHistory(t, proofRepo, map[string]string{a: trace("«x] sorry»"), b: proofText("B", 1)})
+	sha := h.landed("Rename a trace and prove B (#5)", map[string]string{a: trace("«x] done»"), b: proofText("B", 0)})
+	wantProofs(t, h.only(3, sha), "complete",
+		proofFile{OldPath: a, NewPath: a, Status: "modified", Before: countOf(0), After: countOf(0), Complete: 1},
+		proofFile{OldPath: b, NewPath: b, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1})
 }
 
 func TestGitFactsKeepsTheClearCountsBesideAnUnclearSide(t *testing.T) {
