@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
 """Divide main-cache.yaml's one selection of targets among the machines that build it.
 
-Usage:
-  main-cache-parts.py divide SELECTION DIRECTORY
-  main-cache-parts.py check SELECTION DIRECTORY
+Usage: main-cache-parts.py divide SELECTION DIRECTORY
 
-SELECTION holds one target label a line, or the one line //... for every target. divide writes
+SELECTION holds one target label a line, or the one line //... for every target. The script writes
 DIRECTORY/<part>.txt for each part that has a target and prints those parts as a JSON list, which
 is the workflow's matrix. A target belongs to the part that names the deepest directory above its
 package. A target below no named directory belongs to `rest`, so a new package needs no edit here.
-For //... the targets are //<package>:all for each package that the checkout tracks.
+It fails, and prints no list, unless the files hold each selected target exactly once.
 
-check fails unless the files of DIRECTORY hold each selected target exactly once. divide runs it
-before it prints.
+For //... the targets are //<package>:all for each package that the checkout tracks. Bazel reads
+that as one target where a package has a target of the name `all`, so a BUILD file that names one
+is refused. One that a macro names is not seen.
 """
 
 import json
@@ -48,6 +47,8 @@ def targets(selection):
         tracked = subprocess.check_output(
             ['git', 'ls-files', '-z', '--', ':(glob)**/BUILD.bazel', ':(glob)**/BUILD'], text=True
         ).split('\0')[:-1]
+        if named := [path for path in tracked if re.search(r'\bname\s*=\s*[\'"]all[\'"]', Path(path).read_text())]:
+            sys.exit(f'::error::{named}: a target named all hides the rest of its package from //<package>:all')
         lines = [f'//{path.rpartition("/")[0]}:all' for path in tracked]
     for line in lines:
         if not LABEL.fullmatch(line):
@@ -77,7 +78,6 @@ def divide(selection, directory):
 
 
 if __name__ == '__main__':
-    modes = {'divide': divide, 'check': check}
-    if len(sys.argv) != 4 or sys.argv[1] not in modes:
+    if len(sys.argv) != 4 or sys.argv[1] != 'divide':
         sys.exit(__doc__)
-    modes[sys.argv[1]](Path(sys.argv[2]), Path(sys.argv[3]))
+    divide(Path(sys.argv[2]), Path(sys.argv[3]))

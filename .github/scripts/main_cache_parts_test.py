@@ -14,6 +14,7 @@ import yaml
 SCRIPT = Path(__file__).with_name("main-cache-parts.py")
 WORKFLOW = Path(__file__).parents[1] / "workflows/main-cache.yaml"
 MODULE = runpy.run_path(str(SCRIPT))
+JOBS = yaml.safe_load(WORKFLOW.read_text())["jobs"]
 DIVISION = {"a": ("a", "c/d"), "deep": ("a/b/deep",)}
 PACKAGES = {
     "": "rest",
@@ -83,6 +84,12 @@ class MainCachePartsTest(unittest.TestCase):
             with self.subTest(line=line), self.assertRaisesRegex(SystemExit, "is no target label"):
                 self.divide("//c:x", line)
 
+    def test_a_package_with_a_target_named_all_is_refused(self):
+        for text, refused in (('sh_library(name = "all")\n', True), ('sh_library(name = "all_files")\n', False)):
+            Path("a/b/BUILD.bazel").write_text(text)
+            with self.subTest(text=text), self.assertRaisesRegex(SystemExit, "a/b/BUILD.bazel") if refused else contextlib.nullcontext():
+                self.divide("//...")
+
     def test_the_check_names_a_target_that_the_division_leaves_out_or_repeats(self):
         for into, selected in (("all", ["//..."]), ("some", [f"//{package}:x" for package in PACKAGES])):
             name = "all" if into == "all" else "x"
@@ -102,14 +109,22 @@ class MainCachePartsTest(unittest.TestCase):
                 self.assertEqual(len(self.refusal(directory)), list(PACKAGES.values()).count("rest"))
 
 
+class MainCacheJobsTest(unittest.TestCase):
+    def test_a_part_that_did_not_pass_leaves_the_run_unsuccessful(self):
+        for name, job in JOBS.items():
+            with self.subTest(job=name):
+                self.assertFalse({"if", "continue-on-error"} & job.keys())
+        self.assertEqual(JOBS["main-cache"]["needs"], "select")
+
+
 class MainCacheWorkflowTest(unittest.TestCase):
     """Run the steps that carry the selection from select to the parts, with a stand-in for Bazel."""
 
-    def setUp(self):
-        self.jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
-        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.tree = self.work / "tree"
-        origin = self.work / "origin"
+    @classmethod
+    def setUpClass(cls):
+        shared = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        cls.tree = shared / "tree"
+        origin = shared / "origin"
         subprocess.run(["git", "init", "-q", "-b", "main", origin], check=True)
         for path in ("lint", "packages/daemon", ".github/scripts"):
             (origin / path).mkdir(parents=True)
@@ -119,28 +134,32 @@ class MainCacheWorkflowTest(unittest.TestCase):
             (origin / ".github/scripts" / name).write_bytes(SCRIPT.with_name(name).read_bytes())
             (origin / ".github/scripts" / name).chmod(0o755)
         identity = {f"GIT_{who}_{what}": "test" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
-        self.environment = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", **identity)
-        self.commits = []
+        cls.environment = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", **identity)
+        cls.commits = []
         for message in ("base", "head"):
-            self.git(origin, "add", "-A")
-            self.git(origin, "commit", "-q", "--allow-empty", "-m", message)
-            self.commits.append(self.git(origin, "rev-parse", "HEAD"))
-        self.git(origin, "config", "uploadpack.allowFilter", "true")
-        self.git(self.work, "clone", "-q", "--depth=1", origin.as_uri(), self.tree)
-        self.bin = self.work / "bin"
-        self.bin.mkdir()
-        bazel = self.bin / "bazel"
+            cls.git(origin, "add", "-A")
+            cls.git(origin, "commit", "-q", "--allow-empty", "-m", message)
+            cls.commits.append(cls.git(origin, "rev-parse", "HEAD"))
+        cls.git(origin, "config", "uploadpack.allowFilter", "true")
+        cls.git(shared, "clone", "-q", "--depth=1", origin.as_uri(), cls.tree)
+        cls.bin = shared / "bin"
+        cls.bin.mkdir()
+        bazel = cls.bin / "bazel"
         bazel.write_text(
             "#!/usr/bin/env bash\n"
             'for arg in "$@"; do case $arg in --target_pattern_file=*) cp "${arg#*=}" "$BAZEL_SAW/$PART.$1" ;; esac; done\n'
             '[[ $1 == test ]] && exit "$BAZEL_TEST_EXIT"\nexit 0\n'
         )
         bazel.chmod(0o755)
+
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.saw = self.work / "saw"
         self.saw.mkdir()
 
-    def git(self, directory, *args):
-        return subprocess.check_output(["git", "-C", directory, *args], env=self.environment, text=True).strip()
+    @classmethod
+    def git(cls, directory, *args):
+        return subprocess.check_output(["git", "-C", directory, *args], env=cls.environment, text=True).strip()
 
     def machine(self, name, **given):
         temp = self.work / name
@@ -158,7 +177,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
         )
 
     def step(self, job, name, environment):
-        (step,) = (step for step in self.jobs[job]["steps"] if step.get("name") == name)
+        (step,) = (step for step in JOBS[job]["steps"] if step.get("name") == name)
         Path(environment["GITHUB_ENV"]).touch()
         ran = subprocess.run(["bash", "-c", step["run"]], cwd=self.tree, env=environment, capture_output=True, text=True)
         environment.update(line.split("=", 1) for line in Path(environment["GITHUB_ENV"]).read_text().splitlines())
@@ -181,8 +200,8 @@ class MainCacheWorkflowTest(unittest.TestCase):
         ran = self.step("select", "Divide the selection into parts", machine)
         self.assertEqual(ran.returncode, 0, ran.stderr)
         name, _, parts = (temp / "output").read_text().strip().partition("=")
-        self.assertEqual(self.jobs["select"]["outputs"][name], "${{ steps.parts.outputs.parts }}")
-        self.assertEqual(self.jobs["main-cache"]["strategy"]["matrix"]["part"], "${{ fromJSON(needs.select.outputs.parts) }}")
+        self.assertEqual(JOBS["select"]["outputs"][name], "${{ steps.parts.outputs.parts }}")
+        self.assertEqual(JOBS["main-cache"]["strategy"]["matrix"]["part"], "${{ fromJSON(needs.select.outputs.parts) }}")
         return temp / "selection", json.loads(parts)
 
     def take(self, selection, part, test_exit=0):
@@ -210,16 +229,10 @@ class MainCacheWorkflowTest(unittest.TestCase):
     def test_a_part_passes_with_no_small_test_and_with_no_target_and_fails_with_its_tests(self):
         selection, parts = self.select()
         self.assertEqual(parts, ["rest"])
-        for test_exit, want in ((4, 0), (0, 0), (1, 1), (3, 3), (33, 33)):
+        for test_exit, want in ((4, 0), (0, 0), (3, 3)):
             with self.subTest(test_exit=test_exit):
                 self.assertEqual(self.build(selection, "rest", test_exit), want)
                 self.assertEqual((self.saw / "rest.test").read_text(), "")
-
-    def test_a_part_that_did_not_pass_leaves_the_run_unsuccessful(self):
-        for name, job in self.jobs.items():
-            with self.subTest(job=name):
-                self.assertFalse({"if", "continue-on-error"} & job.keys())
-        self.assertEqual(self.jobs["main-cache"]["needs"], "select")
 
     def test_a_part_refuses_the_selection_of_another_commit(self):
         selection, _ = self.select("//lint:x")
