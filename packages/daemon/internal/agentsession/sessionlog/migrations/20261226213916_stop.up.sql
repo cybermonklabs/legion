@@ -1379,7 +1379,12 @@ begin
                         and (e.kind = 'calls_fenced'
                             or (e.kind = 'processes_ended'
                                 and coalesce(e.body ->> 'drain_id', '') <> ''
-                                and (e.body ->> 'generation')::bigint = t.generation)))) > 0
+                                and ((e.body ->> 'generation')::bigint = t.generation
+                                    -- Group evidence covers every generation of the instance it
+                                    -- names, and only of that exact recorded instance.
+                                    or (e.body ->> 'scope' = 'session_cgroup'
+                                        and t.cgroup_id <> 0
+                                        and (e.body ->> 'cgroup_id')::bigint = t.cgroup_id)))))) > 0
             or jsonb_array_length(coalesce(entry -> 'lost', '[]'::jsonb)) > 0
     into covered, owed
     from public.launch_tickets t

@@ -341,7 +341,7 @@ func TestLossAndRetirementDischargeNothing(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	l := openLog(t, time.Minute)
-	sid, _ := registeredToolWorkspace(t, l, "loss-exec")
+	sid, fixtureStart := registeredToolWorkspace(t, l, "loss-exec")
 	reg := testRegistration(Executor{ID: "loss-exec-2", URL: "http://127.0.0.1:1", Token: "test"})
 	if _, err := l.RegisterExecutor(ctx, reg); err != nil {
 		t.Fatal(err)
@@ -381,6 +381,60 @@ func TestLossAndRetirementDischargeNothing(t *testing.T) {
 	head, err := l.Head(ctx, sid)
 	if err != nil || head.Spec.Workspace == nil {
 		t.Fatalf("the workspace after a loss is %+v, %v; want it still claimed", head.Spec.Workspace, err)
+	}
+
+	// A revoked reservation of the same instance: its sequence is covered, and it owes nothing.
+	revoked := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "helper", Generation: 1,
+		CgroupID: 7, LauncherID: uuid.New()}
+	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, revoked); !errors.Is(err, ErrStopping) {
+		t.Fatalf("a right taken during the stop: %v, want ErrStopping", err)
+	}
+	drain, err := l.ConfirmDrained(ctx, sid, reporter, DrainRequest{RequestSeq: request,
+		Incarnation: reporter.Incarnation, Generation: 1, CgroupID: 7})
+	if err != nil {
+		t.Fatalf("the drain of the retired instance: %v", err)
+	}
+	group := mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor, event.ProcessesEnded{
+		Incarnation: event.Incarnation{ExecutorID: reporter.ExecutorID, Incarnation: reporter.Incarnation},
+		Generation:  1, Scope: "session_cgroup", CgroupID: 7, RequestSeq: request, DrainID: &drain.DrainID})
+	first, err := l.AppendEvidence(ctx, sid, reporter, group)
+	if err != nil {
+		t.Fatalf("the group report after the loss: %v", err)
+	}
+	again, err := l.AppendEvidence(ctx, sid, reporter, group)
+	if err != nil || (again != first && again != 0) {
+		t.Fatalf("a repeat of the group report: %d, %v; want its first sequence %d or nothing written", again, err, first)
+	}
+	if seen := settlements(t, l, sid); seen != 1 {
+		t.Fatalf("the group report and its retry wrote %d settlements; want exactly one", seen)
+	}
+	settled := lastSettlement(t, l, sid)
+	if settled.Basis != event.BasisSessionCgroup || settled.CoveredThrough < drain.CoversSeq {
+		t.Fatalf("the aggregate is %+v; want a session_cgroup basis covering every reservation", settled)
+	}
+	// The fixture's own instance still owes its evidence, so the stop waits for it.
+	if _, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
+		event.StopComplete{RequestSeq: request, DeliveryID: "stop-loss"})); !errors.Is(err, ErrStopNotDone) {
+		t.Fatalf("the stop completed while another instance owed evidence: %v", err)
+	}
+	other := reporterOf(t, fixtureStart)
+	otherDrain, err := l.ConfirmDrained(ctx, sid, other, DrainRequest{RequestSeq: request,
+		Incarnation: other.Incarnation, Generation: 1})
+	if err != nil {
+		t.Fatalf("the drain of the fixture's instance: %v", err)
+	}
+	if _, err := l.AppendEvidence(ctx, sid, other, mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor,
+		event.ProcessesEnded{Incarnation: event.Incarnation{ExecutorID: other.ExecutorID, Incarnation: other.Incarnation},
+			Generation: 1, RequestSeq: request, DrainID: &otherDrain.DrainID})); err != nil {
+		t.Fatalf("the fixture instance's report: %v", err)
+	}
+	if _, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
+		event.StopComplete{RequestSeq: request, DeliveryID: "stop-loss"})); err != nil {
+		t.Fatalf("the stop after the group report: %v", err)
+	}
+	after, err := l.Head(ctx, sid)
+	if err != nil || after.Spec.Workspace != nil {
+		t.Fatalf("the workspace after the completion is %+v, %v; want it released", after.Spec.Workspace, err)
 	}
 }
 
