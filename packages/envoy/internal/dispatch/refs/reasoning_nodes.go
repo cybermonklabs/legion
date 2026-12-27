@@ -554,7 +554,6 @@ func readPlacedParents(ctx context.Context, q store.Queryer, who model.Actor, vi
 		` + placementJoins("held", placing) + `
 		where e.other_kind in (` + store.QuoteLiterals(kinds) + `) and held.state <> '` + graphstore.StateGone + `'
 			and ` + VisibleRow("held", seen) + ` and ` + placedOnBlock(`'`+graphstore.StateGone+`'`) + `
-			and ` + placing.parentHeld(`placed.to_kind`, `placed.to_id`) + `
 		group by e.other_kind`
 	scanned, err := q.Query(ctx, statement, plannedWithValues(args)...)
 	if err != nil {
