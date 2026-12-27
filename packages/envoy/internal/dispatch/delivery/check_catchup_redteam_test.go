@@ -1,0 +1,372 @@
+package delivery
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+)
+
+func redTeamJob(run int64, attempt, n int, name string, done *time.Time) map[string]any {
+	status, conclusion, completed := "in_progress", any(nil), any(nil)
+	if done != nil {
+		status, conclusion, completed = "completed", "success", done.UTC().Format("2006-01-02T15:04:05Z")
+	}
+	return map[string]any{
+		"id": run*100 + int64(attempt*10+n), "name": name, "run_attempt": attempt, "head_sha": fmt.Sprintf("%040x", run),
+		"status": status, "conclusion": conclusion, "started_at": "2026-12-24T17:00:00Z", "completed_at": completed, "steps": []any{},
+	}
+}
+
+func (r *checksRig) storedJobNames(id int64) []string {
+	r.t.Helper()
+	stored, _ := readStoredRun(r.t, r.ctx, r.pool, r.settings.DeployRepo, id)
+	var names []string
+	for _, job := range stored.jobs {
+		names = append(names, job.Name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func (r *checksRig) enumerationStopRecorded(requested time.Time) bool {
+	r.t.Helper()
+	var reason *string
+	if err := r.pool.QueryRow(r.ctx, `select to_jsonb(c) ->> 'stop_reason' from delivery_check_catchups c where repo = $1 and requested_at = $2`,
+		r.settings.DeployRepo, requested).Scan(&reason); err != nil {
+		r.t.Fatalf("read the request's stop reason: %v", err)
+	}
+	return reason != nil && *reason != ""
+}
+
+func TestDeliveryCheckCatchUpRereadCountsAPathlessLegacyRunDeletedBeforeListingAsUnavailable(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	const legacy = 70011
+	repo, path := rig.settings.DeployRepo, rig.settings.PRChecksWorkflowPath
+	created := checksStart.Add(-30 * time.Minute)
+	running, _ := checksRunAnswer(repo, path, legacy, 1, created, created.Add(time.Minute), nil)
+	rig.github.put(legacy, running, nil)
+	if err := rig.releaseBefore().upsertRun(rig.ctx, StoredRun(repo, DeliveryRunKindPRChecks, fetchedOf(t, running))); err != nil {
+		t.Fatalf("store run %d running as the release before does: %v", legacy, err)
+	}
+	if _, err := rig.pool.Exec(rig.ctx, `update delivery_runs set workflow_path = null where repo = $1 and run_id = $2`, repo, legacy); err != nil {
+		t.Fatalf("leave run %d with no workflow path as an earlier writer did: %v", legacy, err)
+	}
+	rig.github.remove(legacy)
+	requested := checksStart.Add(-time.Minute)
+	rig.requestRereadProved(requested, legacy)
+
+	rig.catchUp(checksStart)
+	if !rig.gapKept(requested, legacy) {
+		t.Fatalf("the reread kept no gap of run %d, a running kind='pr_checks' row with no workflow path that GitHub deleted before the listing; want a gap: a run the old poll's window held must be read or counted unavailable", legacy)
+	}
+	rig.requireOutcomes("after the reread request's pass", requested, 0, 0, 1)
+	rig.requireGap("after the reread request's pass", requested, legacy, "unavailable", "run_not_found", 1)
+}
+
+func TestDeliveryCheckCatchUpRereadCountsADeployRowOfThePRChecksWorkflowDeletedBeforeListingAsUnavailable(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	const deployRow = 70012
+	repo, workflowA := rig.settings.DeployRepo, rig.settings.DeployWorkflowPath
+	created, done := checksStart.Add(-35*time.Minute), checksStart.Add(-20*time.Minute)
+	rig.putPushRun(deployRow, workflowA, created, &done)
+	rig.relayEnvelope(deployRow, 1, "completed")
+	if stored, found := readStoredRun(t, rig.ctx, rig.pool, repo, deployRow); !found || stored.run.Kind != DeliveryRunKindDeploy {
+		t.Fatalf("control: run %d is stored as a %s run (found %v), want the deploy run the intake stored", deployRow, stored.run.Kind, found)
+	}
+	switched := rig.settings
+	switched.PRChecksWorkflowPath, switched.DeployWorkflowPath = workflowA, ".github/workflows/release.yml"
+	rig.saveSettings("make workflow A the PR-checks workflow and another the deploy workflow", switched)
+	rig.github.remove(deployRow)
+	requested := checksStart.Add(-time.Minute)
+	rig.requestRereadProved(requested, deployRow)
+
+	rig.catchUp(checksStart)
+	if !rig.gapKept(requested, deployRow) {
+		t.Fatalf("the reread kept no gap of run %d, a running deploy row of the workflow now named for PR checks that GitHub deleted before the listing; want a gap counted unavailable", deployRow)
+	}
+	rig.requireOutcomes("after the reread request's pass", requested, 0, 0, 1)
+	rig.requireGap("after the reread request's pass", requested, deployRow, "unavailable", "run_not_found", 1)
+}
+
+func TestDeliveryCheckCatchUpRereadBoundToANewerRunStillReadsAnOlderRunOfThePollsWindow(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	const older, newer = 70021, 70022
+	olderCreated, newerCreated := checksStart.Add(-50*time.Minute), checksStart.Add(-30*time.Minute)
+	rig.putChecksRun(older, 1, olderCreated, olderCreated.Add(time.Minute), nil)
+	rig.storeAsThePoll(older)
+	newerDone := newerCreated.Add(5 * time.Minute)
+	rig.putChecksRun(newer, 1, newerCreated, newerCreated.Add(time.Minute), &newerDone)
+	rig.storeAsThePoll(newer)
+	olderDone := checksStart.Add(-5 * time.Minute)
+	rig.putChecksRun(older, 1, olderCreated, olderCreated.Add(time.Minute), &olderDone)
+	requested := checksStart.Add(-time.Minute)
+	rig.requestRereadProved(requested, newer)
+
+	rig.catchUp(checksStart)
+	if !rig.gapKept(requested, older) {
+		t.Fatalf("the reread bound to run %d (created %s) kept no gap of run %d, created %s inside the old poll's window and completed during the roll; want it read: the lower bound may not be later than the old poll's floor",
+			newer, newerCreated.Format(time.RFC3339), older, olderCreated.Format(time.RFC3339))
+	}
+	rig.requireCompleted(older, 1, olderDone)
+}
+
+func TestDeliveryCheckCatchUpBoundsAnOrdinaryRequestByTheCursorAtRequestTime(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	requested := checksStart.Add(-time.Minute)
+	rig.request(requested)
+	scope := runsStepScope(rig.settings.DeployRepo, rig.settings.PRChecksWorkflowPath, rig.settings.Production())
+	if err := RecordReconcileProgress(rig.ctx, rig.pool, checksRunsStep, scope, checksStart.Add(-2*time.Minute)); err != nil {
+		t.Fatalf("move the poll's cursor after the request: %v", err)
+	}
+
+	asked := rig.catchUp(checksStart)
+	if len(asked) == 0 {
+		t.Fatalf("the request's pass asked GitHub nothing, want a listing from the cursor at request time")
+	}
+	since, listed := listingFrom(t, asked[0])
+	if want := checksStart.Add(-70 * time.Minute); !listed || !since.Equal(want) {
+		t.Fatalf("the request's first listing is %q (since %s), want a listing since %s: the bound is the cursor when the request was recorded, not when it was first processed",
+			asked[0], since.Format(time.RFC3339), want.Format(time.RFC3339))
+	}
+}
+
+func TestDeliveryCheckCatchUpTreatsACompletedRunWithAnUnfetchableMarkAndNoProofAsAGap(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	const marked = 70041
+	repo := rig.settings.DeployRepo
+	created, done := checksStart.Add(-30*time.Minute), checksStart.Add(-20*time.Minute)
+	rig.putChecksRun(marked, 1, created, created.Add(time.Minute), &done)
+	rig.storeAsThePoll(marked)
+	if _, err := rig.pool.Exec(rig.ctx, `delete from delivery_run_jobs where repo = $1 and run_id = $2`, repo, marked); err != nil {
+		t.Fatalf("drop run %d's jobs: %v", marked, err)
+	}
+	if _, err := rig.pool.Exec(rig.ctx, `update delivery_runs set jobs_final_attempt = null, jobs_complete = false,
+		jobs_unfetchable_at = now(), jobs_unfetchable_reason = 'jobs listing answered 404', jobs_unfetchable_attempt = 1, jobs_unfetchable_attempt_at = now()
+		where repo = $1 and run_id = $2`, repo, marked); err != nil {
+		t.Fatalf("mark run %d's jobs unfetchable with no final jobs proof: %v", marked, err)
+	}
+	requested := checksStart.Add(-time.Minute)
+	rig.request(requested)
+
+	rig.catchUp(checksStart)
+	if !rig.gapKept(requested, marked) {
+		t.Fatalf("the ordinary request kept no gap of run %d, completed with a jobs-unfetchable mark and no final jobs proof; want a gap: the mark is no proof the run's jobs were read", marked)
+	}
+}
+
+func TestDeliveryCheckCatchUpStoresExactlyTheNumberedJobsOfTheNewAttempt(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	const rerun = 70051
+	repo, path := rig.settings.DeployRepo, rig.settings.PRChecksWorkflowPath
+	created := checksStart.Add(-30 * time.Minute)
+	first, _ := checksRunAnswer(repo, path, rerun, 1, created, created.Add(time.Minute), nil)
+	oldJobs := []map[string]any{redTeamJob(rerun, 1, 1, "lint", nil), redTeamJob(rerun, 1, 2, "build", nil)}
+	rig.github.put(rerun, first, oldJobs)
+	rig.storeAsThePoll(rerun)
+	if got := rig.storedJobNames(rerun); !slices.Equal(got, []string{"build", "lint"}) {
+		t.Fatalf("control: run %d holds jobs %v after the poll stored attempt 1, want [build lint]", rerun, got)
+	}
+	done := checksStart.Add(-10 * time.Minute)
+	second, _ := checksRunAnswer(repo, path, rerun, 2, created, created.Add(10*time.Minute), &done)
+	rig.github.put(rerun, second, []map[string]any{redTeamJob(rerun, 2, 1, "test", &done)})
+	rig.github.putAttemptJobs(rerun, 1, oldJobs)
+	requested := checksStart.Add(-time.Minute)
+	rig.request(requested)
+
+	rig.catchUp(checksStart)
+	if got := rig.storedJobNames(rerun); !slices.Equal(got, []string{"test"}) {
+		t.Fatalf("run %d holds jobs %v after attempt 2's numbered listing answered exactly [test]; want exactly [test]: names of an older attempt may not stay in the proof", rerun, got)
+	}
+	rig.requireFinalJobsProof(rerun)
+}
+
+func TestDeliveryCheckCatchUpWritesAnEmptyJobsProofForANewAttemptWithNoJobs(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	const rerun = 70052
+	repo, path := rig.settings.DeployRepo, rig.settings.PRChecksWorkflowPath
+	created := checksStart.Add(-30 * time.Minute)
+	first, _ := checksRunAnswer(repo, path, rerun, 1, created, created.Add(time.Minute), nil)
+	oldJobs := []map[string]any{redTeamJob(rerun, 1, 1, "lint", nil), redTeamJob(rerun, 1, 2, "build", nil)}
+	rig.github.put(rerun, first, oldJobs)
+	rig.storeAsThePoll(rerun)
+	done := checksStart.Add(-10 * time.Minute)
+	second, _ := checksRunAnswer(repo, path, rerun, 2, created, created.Add(10*time.Minute), &done)
+	rig.github.put(rerun, second, []map[string]any{})
+	rig.github.putAttemptJobs(rerun, 1, oldJobs)
+	requested := checksStart.Add(-time.Minute)
+	rig.request(requested)
+
+	rig.catchUp(checksStart)
+	stored, _ := readStoredRun(t, rig.ctx, rig.pool, repo, rerun)
+	if got := rig.storedJobNames(rerun); len(got) != 0 || stored.proof == nil || *stored.proof != 2 {
+		t.Fatalf("run %d holds jobs %v and the final jobs proof of attempt %s after attempt 2's numbered listing answered total_count 0; want no job and attempt 2's proof: an empty attempt must replace the old names before its gap closes",
+			rerun, got, describeCount(stored.proof))
+	}
+}
+
+func TestDeliveryCheckCatchUpRefusesAListingOfRunsWithNoTotalCount(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{`{}`, `{"workflow_runs": []}`} {
+		t.Run(body, func(t *testing.T) {
+			t.Parallel()
+			rig := newChecksRig(t)
+			rig.github.answerListingBody(body)
+			requested := checksStart.Add(-time.Minute)
+			rig.request(requested)
+
+			rig.catchUp(checksStart)
+			rig.requireUnenumerated("after a listing that answered 200 with "+body, requested)
+		})
+	}
+}
+
+func TestDeliveryCheckCatchUpRefusesAnEmptyCountedPageThatLinksANextPage(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	rig.github.answerListingBody(`{"total_count": 0, "workflow_runs": []}`)
+	rig.github.linkNextListingPage()
+	requested := checksStart.Add(-time.Minute)
+	rig.request(requested)
+
+	rig.catchUp(checksStart)
+	rig.requireUnenumerated("after an empty page with total_count 0 and a next link", requested)
+}
+
+func TestDeliveryCheckCatchUpCountsARunTheSplitParentNamedThatIsDeletedBeforeItsChildren(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	repo, path := rig.settings.DeployRepo, rig.settings.PRChecksWorkflowPath
+	created := checksStart.Add(-40 * time.Minute)
+	const first = 70061
+	vanishing := int64(first)
+	for n := range int64(checkCatchupWindowRuns + 1) {
+		id := first + n
+		at := created.Add(time.Duration(n) * time.Second)
+		run, jobs := checksRunAnswer(repo, path, id, 1, at, at, nil)
+		rig.github.put(id, run, jobs)
+	}
+	parentRead := false
+	rig.github.answerListingsBy(func(since, until time.Time) (int, int) {
+		if parentRead {
+			rig.github.removeLocked(vanishing)
+		}
+		parentRead = true
+		return 0, 0
+	})
+	requested := checksStart.Add(-time.Minute)
+	rig.request(requested)
+
+	rig.catchUp(checksStart)
+	if !rig.gapKept(requested, vanishing) {
+		t.Fatalf("the request kept no gap of run %d, which the split's parent page named and GitHub deleted before the child windows were read; want it counted unavailable", vanishing)
+	}
+}
+
+func TestDeliveryCheckCatchUpReadsARunWithAFractionalCreationAtTheListingsUpperEdge(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	const fractional = 70071
+	repo, path := rig.settings.DeployRepo, rig.settings.PRChecksWorkflowPath
+	requested := checksStart.Add(-time.Minute + 700*time.Millisecond)
+	created := requested.Add(-400 * time.Millisecond)
+	run, jobs := checksRunAnswer(repo, path, fractional, 1, created, created, nil)
+	run["created_at"] = created.UTC().Format("2006-01-02T15:04:05.000Z")
+	rig.github.put(fractional, run, jobs)
+	rig.request(requested)
+
+	rig.catchUp(checksStart)
+	if !rig.gapKept(requested, fractional) {
+		t.Fatalf("the request kept no gap of run %d, created %s, after its last whole second and before the request at %s; want it read: a fraction may not fall between the listing's upper edge and the request",
+			fractional, run["created_at"], requested.Format(time.RFC3339))
+	}
+}
+
+func TestDeliveryCheckCatchUpResumesInsideAWindowThatCannotBeHalved(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	repo, path := rig.settings.DeployRepo, rig.settings.PRChecksWorkflowPath
+	created := checksStart.Add(-30 * time.Minute)
+	const first, count = 70100, 1100
+	for n := range int64(count) {
+		run, jobs := checksRunAnswer(repo, path, first+n, 1, created, created, nil)
+		rig.github.put(first+n, run, jobs)
+	}
+	rig.github.pageListings(10)
+	requested := checksStart.Add(-time.Minute)
+	rig.request(requested)
+
+	for pass := range 3 {
+		rig.catchUp(checksStart.Add(time.Duration(pass) * time.Minute))
+	}
+	got := newestCatchUpRequest(t, rig.ctx, rig.pool, repo)
+	if got.enumeratedAt == nil && !rig.enumerationStopRecorded(requested) {
+		t.Fatalf("after 3 passes over a one-second window of %d runs listed 10 to a page, the request is %s: neither enumerated nor stopped with a recorded reason; want progress across passes or a recorded stop, never pending forever", count, got)
+	}
+}
+
+func TestDeliveryCheckCatchUpResumesAJobsListingLongerThanOnePass(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	const long, count = 70201, 150
+	repo, path := rig.settings.DeployRepo, rig.settings.PRChecksWorkflowPath
+	created := checksStart.Add(-30 * time.Minute)
+	rig.putChecksRun(long, 1, created, created.Add(time.Minute), nil)
+	rig.storeAsThePoll(long)
+	done := checksStart.Add(-10 * time.Minute)
+	run, _ := checksRunAnswer(repo, path, long, 1, created, created.Add(time.Minute), &done)
+	var jobs []map[string]any
+	for n := range count {
+		jobs = append(jobs, redTeamJob(long, 1, n+1, fmt.Sprintf("job-%03d", n), &done))
+	}
+	rig.github.put(long, run, jobs)
+	rig.github.pageJobs(1)
+	requested := checksStart.Add(-time.Minute)
+	rig.request(requested)
+
+	for pass := range 3 {
+		rig.catchUp(checksStart.Add(time.Duration(pass) * time.Minute))
+	}
+	var outcome *string
+	if err := rig.pool.QueryRow(rig.ctx, `select outcome from delivery_check_catchup_gaps where repo = $1 and requested_at = $2 and run_id = $3`,
+		repo, requested, long).Scan(&outcome); err != nil {
+		t.Fatalf("read the gap of run %d: %v", long, err)
+	}
+	if got := rig.storedJobNames(long); len(got) != count && outcome == nil {
+		t.Fatalf("after 3 passes over attempt 1's numbered jobs listing of %d jobs one to a page, run %d holds %d jobs and its gap no outcome; want the listing resumed across passes to all %d jobs, or a recorded stop: never open forever",
+			count, long, len(got), count)
+	}
+}
+
+func TestDeliveryCheckCatchUpReadsARunWithAFractionalCreationAtTheSplitBoundary(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	repo, path := rig.settings.DeployRepo, rig.settings.PRChecksWorkflowPath
+	const first, fractional = 70300, 70999
+	crowded := checksStart.Add(-time.Hour)
+	for n := range int64(500) {
+		at := crowded.Add(time.Duration(n) * time.Second)
+		run, jobs := checksRunAnswer(repo, path, first+n, 1, at, at, nil)
+		rig.github.put(first+n, run, jobs)
+	}
+	requested := checksStart.Add(-time.Minute)
+	since := checksStart.Add(-70 * time.Minute)
+	created := since.Add(requested.Sub(since)/2 + 600*time.Millisecond)
+	run, jobs := checksRunAnswer(repo, path, fractional, 1, created, created, nil)
+	run["created_at"] = created.UTC().Format("2006-01-02T15:04:05.000Z")
+	rig.github.put(fractional, run, jobs)
+	rig.request(requested)
+
+	rig.catchUp(checksStart)
+	if !rig.gapKept(requested, fractional) {
+		t.Fatalf("the request kept no gap of run %d, created %s between the split's left upper edge and the right lower edge one second later; want it read: a fraction may not fall between two child windows",
+			fractional, run["created_at"])
+	}
+}

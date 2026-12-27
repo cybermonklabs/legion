@@ -42,6 +42,9 @@ type runsGitHub struct {
 	listingBy       func(since, until time.Time) (status, countedMore int)
 	jobsPerPage     int
 	jobsCountedMore int
+	listingBody     string
+	listingLinkNext bool
+	listingPerPage  int
 	redirect        func(*http.Request) bool
 	asked           []string
 	served          []string
@@ -186,6 +189,28 @@ func (g *runsGitHub) remove(id int64) {
 	delete(g.jobs, id)
 }
 
+func (g *runsGitHub) removeLocked(id int64) {
+	delete(g.runs, id)
+}
+
+func (g *runsGitHub) answerListingBody(body string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.listingBody = body
+}
+
+func (g *runsGitHub) linkNextListingPage() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.listingLinkNext = true
+}
+
+func (g *runsGitHub) pageListings(perPage int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.listingPerPage = perPage
+}
+
 func (g *runsGitHub) answerOf(id int64) map[string]any {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -301,6 +326,16 @@ func (g *runsGitHub) answerListing(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if g.listingBody != "" {
+		if g.listingLinkNext {
+			number, _ := strconv.Atoi(r.URL.Query().Get("page"))
+			githubtest.LinkNextPage(w, r, max(number, 1)+1)
+		}
+		if _, err := w.Write([]byte(g.listingBody)); err != nil {
+			g.t.Errorf("write the listing body: %v", err)
+		}
+		return
+	}
 	listed, total := []map[string]any{}, countedMore
 	for _, id := range slices.Sorted(maps.Keys(g.runs)) {
 		run := g.runs[id]
@@ -322,6 +357,9 @@ func (g *runsGitHub) answerListing(w http.ResponseWriter, r *http.Request) {
 		perPage = 30
 	}
 	perPage = min(perPage, 100)
+	if g.listingPerPage > 0 {
+		perPage = min(perPage, g.listingPerPage)
+	}
 	number, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	number = max(number, 1)
 	first := min((number-1)*perPage, len(listed))

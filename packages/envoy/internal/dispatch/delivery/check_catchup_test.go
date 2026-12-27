@@ -2475,9 +2475,9 @@ func TestDeliveryCheckCatchUpSpendsItsBudgetOnTheTokenAndEachRedirectHop(t *test
 			hops++
 		}
 	}
-	if len(served) > CheckCatchupRequestsPerPass {
-		t.Fatalf("GitHub received %d requests in the pass, %d installation lookups, %d token mints and %d redirect hops among them; want at most %d: the pass's budget counts each",
-			len(served), lookups, mints, hops, CheckCatchupRequestsPerPass)
+	if len(served) > 100 {
+		t.Fatalf("GitHub received %d requests in the pass, %d installation lookups, %d token mints and %d redirect hops among them; want at most 100: the pass's budget counts each",
+			len(served), lookups, mints, hops)
 	}
 	if lookups != 1 || mints != 1 || hops == 0 {
 		t.Fatalf("control: GitHub received %d installation lookups, %d token mints and %d redirect hops in the pass (%s), want 1, 1 and at least 1",
