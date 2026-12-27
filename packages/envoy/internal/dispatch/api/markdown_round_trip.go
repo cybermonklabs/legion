@@ -84,9 +84,6 @@ func (s *server) answerFileRoundTrip(w http.ResponseWriter, r *http.Request, inp
 }
 
 func (s *server) decodeRoundTrip(w http.ResponseWriter, r *http.Request, limit int64, tooLarge *apiError, input any) bool {
-	if !s.requireAuthenticated(w, r) {
-		return false
-	}
 	body, err := readJSONBodyAllowingNUL(r, input, limit, tooLarge)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

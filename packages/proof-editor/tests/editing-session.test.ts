@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { span, until } from "@legion/test-fixtures/wait";
+import { settled, span, until } from "@legion/test-fixtures/wait";
 import { IDBObjectStore } from "fake-indexeddb";
 import * as Y from "yjs";
 
@@ -306,7 +306,7 @@ test("saveBeforeUnload settles with what the store answered of the view's unread
           outcome = answered;
         }
       );
-      await store.reached;
+      await settled("the unread input's write reaching its hold", store.reached);
       await Promise.resolve();
       expect(outcome, "the save settles before the store answers").toBeUndefined();
 

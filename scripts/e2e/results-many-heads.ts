@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { withDatabase } from "@legion/dispatch-e2e/pg-url";
 import { connect } from "nats";
 import {
   awaitDeliveryIntake,
@@ -13,6 +14,7 @@ import {
   psql,
   publishPullRequestEnvelope,
   publishRoleHolders,
+  reportCase,
   runDispatchCommand,
 } from "./lib/dispatch-results-rig";
 import {
@@ -72,7 +74,9 @@ const wordsClient = "21.104.0";
 
 const [mode, ...args] = process.argv.slice(2);
 const agentToken = process.env.RESULTS_MANY_HEADS_AGENT_TOKEN ?? "";
-const databaseUrl = process.env.RESULTS_MANY_HEADS_DATABASE_URL ?? "";
+const serverUrl = process.env.RESULTS_MANY_HEADS_DATABASE_URL ?? "";
+const database = process.env.RESULTS_MANY_HEADS_DATABASE ?? "";
+const databaseUrl = serverUrl === "" || database === "" ? "" : withDatabase(serverUrl, database);
 const workDir = process.env.RESULTS_MANY_HEADS_WORK ?? "";
 const evidenceDir = process.env.RESULTS_MANY_HEADS_EVIDENCE ?? "";
 const webhookSecret = process.env.RESULTS_MANY_HEADS_WEBHOOK_SECRET ?? "";
@@ -81,6 +85,7 @@ function usage(): never {
   process.stderr.write(
     "usage: bun results-many-heads.ts cells | released | seed <stack.json> | cell <id> <stack.json> | report\n" +
       "  seed, cell and report read RESULTS_MANY_HEADS_AGENT_TOKEN, RESULTS_MANY_HEADS_DATABASE_URL,\n" +
+      "  RESULTS_MANY_HEADS_DATABASE,\n" +
       "  RESULTS_MANY_HEADS_WORK, RESULTS_MANY_HEADS_EVIDENCE and RESULTS_MANY_HEADS_WEBHOOK_SECRET\n"
   );
   process.exit(2);
@@ -317,7 +322,8 @@ interface Provenance {
 function requireEnvironment(): void {
   const missing = Object.entries({
     RESULTS_MANY_HEADS_AGENT_TOKEN: agentToken,
-    RESULTS_MANY_HEADS_DATABASE_URL: databaseUrl,
+    RESULTS_MANY_HEADS_DATABASE: database,
+    RESULTS_MANY_HEADS_DATABASE_URL: serverUrl,
     RESULTS_MANY_HEADS_EVIDENCE: evidenceDir,
     RESULTS_MANY_HEADS_WEBHOOK_SECRET: webhookSecret,
     RESULTS_MANY_HEADS_WORK: workDir,
@@ -1795,6 +1801,11 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
   return out;
 }
 
+function caseOf(id: string): string {
+  const [name] = id.split("-");
+  return name ?? id;
+}
+
 function report(): number {
   const manifest = readOwn<Manifest>(join(workDir, "manifest.json"));
   const provenance = readOwn<Provenance>(join(workDir, "provenance.json"));
@@ -1804,11 +1815,15 @@ function report(): number {
     "| cell | plan | server | clients | delay ms | fault | exits | wall ms | GitHub requests / fetches / peak in flight | verdict |",
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   ];
-  for (const cell of cellsOf()) {
+  const cells = cellsOf();
+  const cases = new Set(cells.map((cell) => caseOf(cell.id)));
+  const unrun = new Set<string>();
+  for (const cell of cells) {
     const stored = loadCell(cell.id);
     const kind = cell.judge.kind;
     if (stored === undefined) {
       failures.push(`${cell.id}: not run`);
+      unrun.add(caseOf(cell.id));
       rows.push({ id: cell.id, plan: cell.plan, verdict: "not run" });
       table.push(`| ${cell.id} | ${cell.plan} | ${cell.server} | | | | | | | not run |`);
       continue;
@@ -1840,6 +1855,7 @@ function report(): number {
       `| ${cell.id} | ${cell.plan} | ${stored.server.label} ${stored.server.commit.slice(0, 12)} | ${[...new Set(stored.reads.map((read) => `${read.client.label} ${read.client.version}`))].join(", ")} | ${stored.delay_ms} | ${stored.fault ?? ""} | ${stored.reads.map((read) => read.code).join(", ")} | ${stored.reads.map((read) => read.wall_ms).join(", ")} | ${github.join(", ")} | ${verdict} |`
     );
   }
+  for (const name of cases) if (!unrun.has(name)) reportCase(name);
   const controls = negativeControls(manifest);
   for (const control of controls) {
     if (!control.rejected) failures.push(`cell 8: the checker did not reject ${control.name}`);

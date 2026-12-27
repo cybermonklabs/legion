@@ -20,6 +20,15 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   `New` has no wait-arm option either: build with `NewKeys` and `NewWithKeys`.
   The `NewIAPVerifier` constructors inherit their key source's arm from `NewKeysAt`.
 
+- A test that reads its own issuer through the listener's binary builds it with `-X main.identityGiveUpBuild=none`: `armedListenerBinary` in `packages/envoy/cmd/listener`, and the armed builds of `infra/gcp` and `loadtest`, each of which `cmd/listener/BUILD.bazel` declares for Bazel.
+  Both of the binary's verifiers then wait on the issuer with no end of their own, in place of each read's 10 s and `identityBudget`, so the test's request, made on `testwait.Context(t)`, is what gives up.
+  The listener's 10 s write deadline still cuts off an answer written later than that, so an issuer delay a test forces stays under it.
+  A listener that must answer an unreachable issuer's token 503 at `identityBudget` stays on an unarmed build, as does `TestTheListenerServesWhileItsIssuersCannotBeDiscovered`, whose answers the write deadline decides.
+
+- The broker's approval page builds its own code flow: `approval.Config.WaitArm` carries a test's arm to it, and `ciphertest.NewApprovalPage` gives it `testwait.BoundArm(t)`.
+  `cmd/cipherd`'s `checkSignInClient` takes the arm of its discovery and code request as a parameter.
+  Production leaves both nil.
+
 - The broker's Kubernetes identity provider reads its clusters' issuers itself, through an `oidc.NewIssuerSet` of its own, and never reads through the key source its boot hands it.
   Give the test's arm to `kubernetes.Config.WaitArm` where a test builds the provider with `kubernetes.New`, and to `boot.Settings.WithWaitArm` on the settings `boot.Load` answered where it builds the provider through `boot.Open`.
   The arm then reaches each discovery attempt, key-set read and `IssuerSet.Boot` try of those issuers.
@@ -43,6 +52,10 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   A send held past the window can be held past the claim lease too.
   A test whose premise is that only the held send delivers its attempt also gives the process `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` at the span left to its give-up, or the longest duration under `-timeout 0`, as that test does (`sweepPastGiveUp`): the maintenance loop, whose pass ends with the delivery sweep, then makes no pass before the test gives up.
 
+- Give a Dispatch process that a test starts `DISPATCH_TEST_OIDC_GIVE_UP`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, when the process reads the test's own issuer, as `cookieSignIn` and `TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLater` do.
+  The process then ends each discovery attempt, key-set read and token request of the OIDC readers it builds (the sign-in flow, the service-account token issuers and Identity-Aware Proxy's key set) at that moment, in place of each one's 10 s bound.
+  An in-process test that builds those readers from a `bootConfig` sets its `OIDCGiveUp` instead, as `iapBoot` does.
+
 - A test that cuts a request knows that Dispatch has had the cut while the route's handler runs from the line a test-hooked Dispatch writes when a request's context ends before its handler returns (`reportsContextEnd` in `packages/envoy/internal/dispatch/api`); only a Dispatch under `DISPATCH_TEST_HOOKS=1` writes it.
   The line names the request's method, path and remote address, and no listener send.
   No request sends a delivery itself: its write commits a delivery intent, and the outbox's relay sends it after the commit on a context of its own, in whichever process holds the publisher hold (`relay_intent.go`), so a cut request cannot end that send.
@@ -56,6 +69,10 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   A broker test that does not measure those IO bounds gives it to the API server as `api.Deps.Clock` too, which replaces every `WithTimeout` on that clock, not only the route bounds.
   The identity keys deadline is the request's deadline less a reserve, so it follows the armed route bound.
   The exchange's keys deadline is 3 s on the wall clock, which an armed request deadline does not extend, so such a test also sets `oauth.ExchangeConfig.KeysWaitArm` to the test's arm.
+  A test of the exchange keys deadline or of a Dispatch read that must not wait the 3 s keeps the arm unset and shortens the bound itself with `oauth.ExchangeConfig.KeysReadLimit`, `oauth.ExchangeConfig.DispatchReadLimit` or, for the hold's ask before the read, `hold.Config.AskTimeout`: only tests set these fields, and the shortened bound still ends on the wall clock.
+
+- The in-process legacy CI-polling fixture also sets `boot.CIReconcilePassDeadline` to `clock.DeadlineAt(testwait.GiveUpAt(t))`: its record writes inherit the pass context, so a writer clock cannot extend the pass's deadline.
+  The loop keeps its polling interval and mode-read retry spacing; production keeps its interval-bound pass.
 
 - A test that publishes the events a process consumes, as the listener publishes them, does not measure the bus's publish bound either.
   `bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` and `bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` hold each publish's bound (`publishBound`, 5 s on the wall clock) to the give-up: `Publish` and a core publish arm it on the client's clock, and a stored publish on the acknowledgement clock.
@@ -71,6 +88,25 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   A broker test of a route bound, the identity or exchange keys deadline, the member-kind read or the edge health ping keeps the server clock it measures unwrapped and the arm of the bound it measures unset.
   An issuer read the test does not measure can stay armed beside it.
 
-- A test that runs the real `cipherd` binary cannot set these Go-only arms through its environment.
+- A test that runs the real `cipherd` binary gives it `BROKER_TEST_GIVE_UP`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, on the `cipher_test_time_unit` build (`brokerGivingUp` in `cmd/cipherd`'s tests).
+  The binary gives that give-up to the approval page's code flow, the sign-in client check, the Google and GitHub key sources, the Kubernetes provider's issuer set (`boot.Settings.WithWaitArm`), the exchange's keys deadline, and the API server's clock, whose `WithTimeout` arms the route bounds, the machine-login page's member-kind read and the edge health ping.
+  The 45 s request deadline, the 60 s write timeout and the 30 s boot discovery bound stay.
+  Every ordinary build refuses the setting, and every build refuses it on a production store.
+  In a cluster every build refuses it too, but for the test-only link `cipherd_test_time_unit_in_cluster` (config's `testGiveUpInCluster`), which a test that starts its broker in a cluster takes (`brokerGivingUpInCluster`).
+  A test of one of those bounds starts the ordinary build without the setting, as `TestATokenOfAnIssuerWhoseDiscoveryHangsIsAnswered503OnEveryRoute` does.
   An in-process test that calls `config.Load` and `boot.Open` itself can arm the returned settings with `Settings.WithWaitArm`.
-  Keep the distinction even when that test lives in `cmd/cipherd`.
+  A shared fixture retains both the selected binary and its give-up environment for every initial, replacement and replica process; callers that measure a bound keep an explicit ordinary binary with no give-up.
+
+- `TestTheBinaryBoundsScalarValidity` authenticates an inactive-token introspection on its restarted serving process before it sets the six-second future-hold deadline.
+  This completes the serving process's issuer reads before the measured request without reading the measured person's hold.
+  The six-second window, whole-second deadline guard and token-expiry assertions stay unchanged.
+  The readiness answer guarantees neither a fresh hold query nor immunity to later cache ageing or process pauses.
+
+- The released-scalar verifier test builds its hold-window candidate with `cipher_test_time_unit` and retains that actual VCS-identified binary and one give-up across all serving starts.
+  It clears `BROKER_TEST_SECOND` in its broker environments and authenticates an unrelated inactive-token request before starting the six-second future-hold window.
+  The released-producer test also clears `BROKER_TEST_SECOND` and polls an authenticated inactive-token read at a one-second pace after each released-broker start until the broker completes its issuer read (retrying `503 ISSUER_UNAVAILABLE`), without arming that released binary.
+  Its released-broker starts use `NoWaitForListening` and wait on `broker listening` and `token exchange`.
+  For every release, the released-producer test opts into `projectaccesstest.NewReleasedServer`, which accepts both `/api/v1/projects/{key}/membership` and the old `/api/v1/access/projects/{key}` on the same authenticated handler and mutable fixture state.
+  The candidate-broker verifier test uses `NewServer`, which refuses the old route.
+  The released verifier still runs inside that window with its whole-second guard.
+  Its `BROKER_TEST_RELEASED_CLIENT` input must name the actual selected release's verifier bundle; a build recipe or matching stamp alone proves no executable provenance.

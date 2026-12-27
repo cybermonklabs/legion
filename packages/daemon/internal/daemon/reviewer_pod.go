@@ -123,7 +123,7 @@ func (p *reviewRolePods) keepOnly(groups map[string][]supervise.Claim) {
 	maps.DeleteFunc(p.waiting, func(issue string, held reviewPodWait) bool {
 		maps.DeleteFunc(held.holds, func(key reviewHoldKey, _ time.Time) bool {
 			return !slices.ContainsFunc(groups[issue], func(c supervise.Claim) bool {
-				return c.Token == key.token && !supervise.FailedOrRetired(c.State)
+				return c.Token == key.token && !supervise.RunsNothingState(c.State)
 			})
 		})
 		return len(held.holds) == 0

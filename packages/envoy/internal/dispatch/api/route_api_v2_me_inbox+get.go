@@ -6,12 +6,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/me/inbox", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/me/inbox", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Read:  readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: meInboxAtACut},
 		Description: "The caller's whole Inbox (the person scope) in one read: each open ask that waits on them, with " +
@@ -39,7 +38,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{
 			Status: http.StatusOK, Response: meInbox{},
 		},
-		OAuthScopes: routeScopeSet{model.ScopePerson},
 		AbsentFields: slices.Concat([]asof.AbsentField{
 			{Pointer: "/items/*/ask/snoozed_until", Reason: asof.ReasonNoEvent},
 			{Pointer: "/items/*/priority_rank", Reason: asof.ReasonPriorityRank},
