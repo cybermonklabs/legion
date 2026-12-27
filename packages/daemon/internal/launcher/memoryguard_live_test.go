@@ -3,6 +3,7 @@
 package launcher
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -520,7 +522,7 @@ func (r *controllerLiveRun) startGeneration() string {
 	}
 	r.shim = conn.latest.Child.PID
 	r.frames = &controllerLiveFrames{out: r.out, notify: make(chan struct{}, 1)}
-	go r.frames.read(conn)
+	go r.frames.read(conn.conn, conn.raw())
 	return ""
 }
 
@@ -1643,11 +1645,11 @@ type controllerLiveFrames struct {
 	err     error
 }
 
-func (f *controllerLiveFrames) read(conn *roleConn) {
-	err := conn.conn.SetReadDeadline(time.Time{})
+func (f *controllerLiveFrames) read(conn net.Conn, reader *bufio.Reader) {
+	err := conn.SetReadDeadline(time.Time{})
 	for err == nil {
 		var line []byte
-		if line, err = conn.reader.ReadBytes('\n'); err != nil {
+		if line, err = reader.ReadBytes('\n'); err != nil {
 			break
 		}
 		var frame shimwire.Frame
@@ -2498,7 +2500,7 @@ func (r *issueLiveRun) startPod() string {
 		}
 		r.inits[role] = conn.latest.Child.PID
 		r.frames[role] = &controllerLiveFrames{out: r.out, notify: r.notify}
-		go r.frames[role].read(conn)
+		go r.frames[role].read(conn.conn, conn.raw())
 	}
 	return ""
 }
