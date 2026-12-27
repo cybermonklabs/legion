@@ -185,7 +185,7 @@ var keptCursorExpect = map[lastseqfault.Shape]map[lastseqfault.Trial]lastseqfaul
 		{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.BeforeReads, Variant: lastseqfault.PlantedSuccess}:  {Harms: []string{"skipped"}},
 		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}:  {Harms: []string{"lost"}},
 		{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}:   {Harms: []string{"lost"}},
-		{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}:                                        {None: keptCursorNoControl, EveryBuild: true},
+		{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}:                                        {None: keptCursorNoControl},
 	},
 	lastseqfault.BeforeLanding: {
 		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}: {Harms: []string{"skipped"}},
