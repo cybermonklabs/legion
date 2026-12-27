@@ -4,7 +4,7 @@ The integrated acceptance of the v36 forward repair: it runs every case of the r
 
 ```sh
 bash scripts/e2e/v36-acceptance.sh --repair-commit <combined revision> --compat-commit <compatibility image commit> \
-  [--fixtures <directory of dumps>] [--shared-verdict rollback-compat=<file>] [--shared-verdict rollback-old=<file>] \
+  [--fixtures <directory of dumps>] [--cite <leg>=<file>]... [--lineage <name>=<commit>]... \
   [--old-commit <predecessor>] [--release-commit <published release>] [--pg-bin /usr/lib/postgresql/18/bin] \
   [--gh <path of the real gh>] [--evidence <new or empty directory>] [--cases <case>,...]
 ```
@@ -17,7 +17,7 @@ The run exits 0 only when every selected case is PASS.
 
 ## Inputs
 
-Each input can come from the environment instead of a flag, because a [`daemon-go-job.sh`](daemon-go-job.md#script-steps) script step passes no argument: `V36_ACCEPTANCE_REPAIR`, `V36_ACCEPTANCE_COMPAT`, `V36_ACCEPTANCE_OLD`, `V36_ACCEPTANCE_RELEASE`, `V36_ACCEPTANCE_FIXTURES`, `V36_ACCEPTANCE_SHARED` (`CASE=FILE` entries separated by `;`), `V36_ACCEPTANCE_PG_BIN`, `V36_ACCEPTANCE_GH`, `V36_ACCEPTANCE_EVIDENCE` and `V36_ACCEPTANCE_CASES`.
+Each input can come from the environment instead of a flag, because a [`daemon-go-job.sh`](daemon-go-job.md#script-steps) script step passes no argument: `V36_ACCEPTANCE_REPAIR`, `V36_ACCEPTANCE_COMPAT`, `V36_ACCEPTANCE_OLD`, `V36_ACCEPTANCE_RELEASE`, `V36_ACCEPTANCE_FIXTURES`, `V36_ACCEPTANCE_CITE` and `V36_ACCEPTANCE_LINEAGE` (entries separated by `;`), `V36_ACCEPTANCE_PG_BIN`, `V36_ACCEPTANCE_GH`, `V36_ACCEPTANCE_EVIDENCE` and `V36_ACCEPTANCE_CASES`.
 
 - `--repair-commit` and `--compat-commit` — required
 
@@ -32,12 +32,16 @@ Each input can come from the environment instead of a flag, because a [`daemon-g
   the `<name>.dump` stores that old daemons left through their own paths, which [`store-precheck.sh`](store-precheck.md) reads as its `fixture-<name>` cases.
   Without it, those legs are UNKNOWN.
 
-- `--shared-verdict CASE=FILE` — optional, repeatable, for `rollback-compat` and `rollback-old`
+- `--cite <leg>=<file>` — optional, repeatable, for the legs `v34-physical-inverse`, `v35-compat-boot` and `v35-downgrade-refused`
 
-  the verdict of the real-writer rollback case that another run executes once for every slice.
-  The file is a JSON object with `verdict` (`PASS`, `FAIL` or `UNKNOWN`), `reason`, and optionally `firstFailingLine` and `evidence`, a list of the artifacts it cites.
+  the verdict of a real-writer rollback run that another run executes once for every slice.
+  The file is a JSON object with `verdict` (`PASS`, `FAIL` or `UNKNOWN`), `reason`, `commit` (the repair commit that run used), `evidence` (the paths of the artifacts it rests on) and optionally `firstFailingLine`.
   The entry copies it into the evidence and records its SHA-256; it does not run the case again.
-  Without it, the leg is UNKNOWN.
+  The leg takes the cited verdict only when the file names evidence and a commit whose `packages/daemon` tree is the repair commit's; otherwise, and without `--cite`, the leg is UNKNOWN.
+
+- `--lineage <name>=<commit>` — optional, repeatable
+
+  a commit that the combined revision carries a part of, recorded in `pins.json` with whether it is an ancestor of the repair commit, for a part taken by cherry-pick.
 
 - `--gh` — optional
 
@@ -64,7 +68,7 @@ Each leg is one result of one instrument:
 
 - `go <package> <test>` — one Go test of the combined revision, run with `go test -run` against a PostgreSQL cluster of the entry's own, in process on the real server
 
-- `shared <case>` — the cited verdict of `--shared-verdict`
+- `cited <leg>` — the verdict that `--cite` names, counted only on the repair commit's `packages/daemon` tree
 
 - `not run` — a leg the design asks for that no instrument runs yet, which is always UNKNOWN, with its reason and the slice that owns it
 
@@ -77,9 +81,9 @@ Each leg is one result of one instrument:
 | `already-applied` | `rig already-applied`; not run: the repair booted on an already-applied copy |
 | `old-writer` | four `go` store tests of a write beside the conversion, the leader admission test; not run: a gated write of the old binary held at the fence |
 | `interrupt` | six `go` store tests of a conversion or downgrade killed or with its commit reply lost; not run: the repair binary killed at each point |
-| `downgrade-refused` | four `go` store tests and one `legion store downgrade` test of a refused downgrade; not run: the downgrade on a daemon-produced store with an open operator pause |
-| `rollback-compat` | `shared rollback-compat`; the `go` tests of the embedded versions and of a rollback from a conversion killed after its commit |
-| `rollback-old` | `shared rollback-old`; six `go` tests of the downgrade to the predecessor and of an upgrade after it, and the `legion store downgrade` test |
+| `downgrade-refused` | `cited v35-downgrade-refused`; four `go` store tests and one `legion store downgrade` test of a refused downgrade; not run: the downgrade on a daemon-produced store with an open operator pause |
+| `rollback-compat` | `cited v35-compat-boot`; the `go` tests of the embedded versions and of a rollback from a conversion killed after its commit |
+| `rollback-old` | `cited v34-physical-inverse`; six `go` tests of the downgrade to the predecessor and of an upgrade after it, and the `legion store downgrade` test |
 | `reports`, `old-clients`, `plans` | not run |
 | `snapshot-recovery` | not run: a private job this entry cannot reach |
 
@@ -91,6 +95,7 @@ A leg is PASS or FAIL only when its instrument wrote a result for it that says s
 A case is FAIL when any leg fails, UNKNOWN when any other leg is not PASS or it has no leg, and PASS only when every leg passed.
 A case the run did not select is UNKNOWN.
 A Go package that failed before a test reported a result fails that test's leg.
+A cited verdict counts only when it names its evidence and ran on a commit whose `packages/daemon` tree is the repair commit's; a run on another tree is UNKNOWN, and its reason says what it read there.
 `lib/v36-acceptance-verdicts.test.sh` feeds each of these rules a result that must pass and one that must not.
 
 ## What it keeps
@@ -99,11 +104,11 @@ The evidence directory holds:
 
 - `cases/<case>.json`: the verdict (`format` `v36-acceptance/1`), its reason, the owner, the first failing line, each leg with its verdict, reason, first failing line and evidence paths relative to the directory, and the pins
 
-- `pins.json`: each commit, the contracts, whether the compatibility commit is an ancestor of the combined revision, the commit of the checkout that ran the entry, the SHA-256 of the three scripts, of each fixture and of each cited verdict
+- `pins.json`: each commit, the contracts, whether the compatibility commit is an ancestor of the combined revision, each `--lineage` commit, the commit of the checkout that ran the entry, the SHA-256 of the three scripts, of each fixture and of each cited verdict
 
 - `summary.json`: each case's verdict and reason, the exit status and how each run ended
 
-- `driver/` and `driver.log`, `rig/` and `rig.log`, `go/<package>.json` and `go/<package>.log`, and `shared/`
+- `driver/` and `driver.log`, `rig/` and `rig.log`, `go/<package>.json` and `go/<package>.log`, and `cited/`
 
 Where `ip` is missing and `busybox` is there, the rig runs with an `ip` that runs `busybox ip`, and `rig-ip.txt` says so.
 Each run writes the name of every case to `LEGION_E2E_CASE_RECEIPTS` when that is set.
@@ -118,5 +123,5 @@ LEGION_BUILD_JOB_SETTINGS=<settings> bash scripts/e2e/daemon-go-job.sh --ref <co
   --step 'script:scripts/e2e/v36-acceptance.sh' \
   --env V36_ACCEPTANCE_REPAIR=<combined revision> --env V36_ACCEPTANCE_COMPAT=<compatibility image commit> \
   --env V36_ACCEPTANCE_FIXTURES=<path of the dumps in the tested tree> \
-  --deadline 21600 --disk 60Gi --out <new directory>
+  --deadline 14400 --disk 60Gi --out <new directory>
 ```
