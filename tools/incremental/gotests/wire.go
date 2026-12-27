@@ -97,17 +97,17 @@ type part struct {
 	Asked []any    `json:"asked"`
 }
 
-// ran is how a unit ended. ObservedBy says who vouches that its process used nothing but what is named.
+// ran is how a unit ended. Nobody but the engine that watched says what else its process used, so without that its record
+// is never used.
 type ran struct {
-	Unit       string   `json:"unit"`
-	Ended      string   `json:"ended"`
-	Word       string   `json:"word,omitempty"`
-	Asked      []any    `json:"asked,omitempty"`
-	Parts      []part   `json:"parts,omitempty"`
-	Shared     []string `json:"shared,omitempty"`
-	Complete   any      `json:"complete"`
-	ObservedBy string   `json:"observed_by,omitempty"`
-	TookMS     int64    `json:"took_ms"`
+	Unit     string   `json:"unit"`
+	Ended    string   `json:"ended"`
+	Word     string   `json:"word,omitempty"`
+	Asked    []any    `json:"asked,omitempty"`
+	Parts    []part   `json:"parts,omitempty"`
+	Shared   []string `json:"shared,omitempty"`
+	Complete any      `json:"complete"`
+	TookMS   int64    `json:"took_ms"`
 }
 
 type sharedLine struct {

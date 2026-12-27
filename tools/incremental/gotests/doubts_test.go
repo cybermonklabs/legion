@@ -149,20 +149,16 @@ func (h *host) goTest(test string) string {
 // tree that does not build, as an answer.
 func (h *host) keptBy(engine, store, test string) (held bool, analysed int) {
 	h.t.Helper()
-	cmd := exec.Command(engine, "run", "--store", store, "--root", h.root, "--", os.Args[0])
-	cmd.Env = append(h.environ(), "GOTESTS_PLUGIN="+strings.Join(h.args, "\n"))
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	analysed = strings.Count(stderr.String(), "gotests: analysed ")
-	for line := range strings.Lines(string(out)) {
-		// Such as "kept      example.com/project TestArea: seen by the plug-in".
+	lines, said, err := h.try("run", engine, store)
+	analysed = strings.Count(said, "gotests: analysed ")
+	for _, line := range lines {
+		// Such as "kept      example.com/project TestArea: seen by the engine".
 		if words := strings.Fields(line); len(words) > 2 && words[0] == "kept" && words[2] == test+":" {
 			return true, analysed
 		}
 	}
 	if err != nil {
-		h.t.Logf("the engine: %v\n%s%s", err, out, stderr.String())
+		h.t.Logf("the engine: %v\n%s%s", err, strings.Join(lines, "\n"), said)
 	}
 	return false, analysed
 }
@@ -708,130 +704,6 @@ func TestDoubtWhatTestMainSaysAfterTheTests(t *testing.T) {
 			t.Errorf("WRONG KEEP: every record says done after %d more rounds, and go test ends with %v", rounds, err)
 		}
 	})
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// The host-driven way.
-
-func (h *host) prepared() (binary, analysis string) {
-	h.t.Helper()
-	h.t.Chdir(h.root)
-	out := h.t.TempDir()
-	binary, analysis = filepath.Join(out, "test"), filepath.Join(out, "analysis")
-	if err := prepare([]string{"-rewrite", h.args[1], "-binary", binary, "-analysis", analysis, "."}); err != nil {
-		h.t.Fatal(err)
-	}
-	return binary, analysis
-}
-
-func (h *host) action(tests ...string) int {
-	h.t.Helper()
-	engine := program(h.t)
-	binary, analysis := h.prepared()
-	code, err := action(append([]string{"-engine", engine, "-binary", binary, "-analysis", analysis, "-store", filepath.Join(h.t.TempDir(), "store"), "-watched"}, tests...))
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	return code
-}
-
-// The host-driven way sees an edit to a function, to a file and to a variable, each time from the store of the run before.
-func TestDoubtAnActionKeepsAndRuns(t *testing.T) {
-	h := only(t, map[string]string{
-		"words.txt": "one",
-		"p.go":      "package project\n\nimport \"os\"\n\nfunc Words() string {\n\tdata, _ := os.ReadFile(\"words.txt\")\n\treturn string(data) + os.Getenv(\"READER_ACTION\")\n}\n",
-		"p_test.go": "package project\n\nimport \"testing\"\n\nfunc TestWords(t *testing.T) { t.Log(Words()) }\n",
-	})
-	engine, kept := program(t), ""
-	for i, one := range []struct {
-		what, want string
-		edit       func()
-	}{
-		{"the first run", "run ", func() {}},
-		{"no edit", "keep", func() {}},
-		{"an edit to a function", "run ", func() { h.edit("p.go", "return string", "return \"not \" + string") }},
-		{"no edit again", "keep", func() {}},
-		{"an edit to a file", "run ", func() { h.write("words.txt", "two") }},
-		{"no edit a third time", "keep", func() {}},
-		{"a variable", "run ", func() { t.Setenv("READER_ACTION", "set") }},
-	} {
-		one.edit()
-		binary, analysis := h.prepared()
-		out, err := os.Create(filepath.Join(t.TempDir(), "said"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		stdout := os.Stdout
-		os.Stdout = out
-		store := filepath.Join(t.TempDir(), fmt.Sprint("store", i))
-		_, err = action([]string{"-engine", engine, "-binary", binary, "-analysis", analysis, "-store", store, "-kept", kept, "-watched"})
-		os.Stdout = stdout
-		if err != nil {
-			t.Fatal(err)
-		}
-		kept = store
-		said, err := os.ReadFile(out.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.HasPrefix(string(said), one.want) {
-			t.Errorf("after %s the action says %q, want %q", one.what, said, one.want)
-		}
-	}
-}
-
-// go test gives its binary -test.paniconexit0, so a test that ends the process with 0 fails.
-func TestDoubtAnActionWhoseTestEndsTheProcessWithNought(t *testing.T) {
-	files := func(code string) map[string]string {
-		return map[string]string{
-			"p.go":      "package project\n",
-			"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestEnds(t *testing.T) { os.Exit(" + code + ") }\n\nfunc TestLater(t *testing.T) { t.Fatal(\"no\") }\n",
-		}
-	}
-	t.Run("sees", func(t *testing.T) {
-		if code := only(t, files("3")).action(); code == 0 {
-			t.Error("the action ends with 0")
-		}
-	})
-	t.Run("misses", func(t *testing.T) {
-		h := only(t, files("0"))
-		if code, now := h.action(), h.goTest("TestEnds"); code == 0 {
-			t.Errorf("WRONG RESULT: the action ends with 0 although TestEnds ended the process and TestLater never ran, and go test says %s", now)
-		}
-	})
-}
-
-// A name that the binary has no test of, as after a rename, or in a list that somebody else keeps.
-func TestDoubtAnActionThatIsAskedForATestThatIsNotThere(t *testing.T) {
-	files := map[string]string{
-		"p.go":      "package project\n",
-		"p_test.go": "package project\n\nimport \"testing\"\n\nfunc TestHere(t *testing.T) {}\n",
-	}
-	h := only(t, files)
-	engine := program(t)
-	binary, said := h.prepared()
-	code, err := action([]string{"-engine", engine, "-binary", binary, "-analysis", said, "-store", filepath.Join(t.TempDir(), "store"), "-watched", "TestGone"})
-	if code == 0 || err == nil {
-		t.Error("WRONG RESULT: the action ends with 0, and no test ran")
-	}
-}
-
-// The binary and the analysis come to the action as two files, and only together do they say anything.
-func TestAnActionRefusesABinaryThatIsNotOfItsAnalysis(t *testing.T) {
-	h := only(t, map[string]string{
-		"p.go":      "package project\n\nfunc Answer() int { return 42 }\n",
-		"p_test.go": "package project\n\nimport \"testing\"\n\nfunc TestAnswer(t *testing.T) { t.Log(Answer()) }\n",
-	})
-	engine := program(t)
-	binary, said := h.prepared()
-	h.edit("p.go", "42", "43")
-	_, other := h.prepared()
-	for file, want := range map[string]int{said: 0, other: 2} {
-		code, err := action([]string{"-engine", engine, "-binary", binary, "-analysis", file, "-store", filepath.Join(t.TempDir(), "store"), "-watched"})
-		if code != want {
-			t.Errorf("the action ends with %d and %v, want %d", code, err, want)
-		}
-	}
 }
 
 // Where tests share a process, an end with an error says nothing of the tests that passed.

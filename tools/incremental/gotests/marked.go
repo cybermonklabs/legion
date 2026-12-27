@@ -11,8 +11,8 @@ import (
 	"strings"
 )
 
-// markVariable tells where the marks of the engine's recorder are (tools/incremental/engine/README.md). It is set where
-// the engine watches this run.
+// markVariable tells where the marks of the engine's recorder are (tools/incremental/engine/README.md). It is not set
+// where the engine does not watch this run. Then a look at a mark is a look at a path that is not there.
 const markVariable = "INCREMENTAL_MARK"
 
 // home is a directory that one test process has for itself. It stands right below the directory for temporary files. So
@@ -39,7 +39,7 @@ func (h home) holds(name string) bool {
 	return name == string(h) || strings.HasPrefix(name, string(h)+"/")
 }
 
-// marked does the work of these units in a process of its own, for an engine that watches:
+// marked does the work of these units in a process of its own:
 //
 //	gotests marked <home> <unit>... -- <program> [<argument>...]
 //

@@ -207,8 +207,6 @@ func TestTheVersionChangesWithWhatMakesARecord(t *testing.T) {
 	add("the plug-in")
 	h.args = append(h.args, "-together")
 	add("-together")
-	h.args = slices.DeleteFunc(h.args, func(a string) bool { return a == "-watched" })
-	add("the same with no word of a watcher")
 	other := filepath.Join(t.TempDir(), "rewrite")
 	if err := os.WriteFile(other, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)

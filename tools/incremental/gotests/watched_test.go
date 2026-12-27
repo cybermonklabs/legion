@@ -17,43 +17,22 @@ import (
 
 const root = "example.com/project "
 
-// watching is the engine with its recorder over a project of these files. given are more variables for the plug-in.
+// watching is the engine with its recorder over a project of these files.
 type watching struct {
 	*host
 	program, store string
-	given          []string
-	// withheld is a variable that the plug-in does not get.
-	withheld string
-	// blind is a run that the engine does not watch.
-	blind bool
 }
 
-func watch(t *testing.T, files map[string]string, given ...string) *watching {
+func watch(t *testing.T, files map[string]string) *watching {
 	t.Helper()
-	w := &watching{host: only(t, files), program: program(t), store: t.TempDir(), given: given}
-	w.args = slices.DeleteFunc(w.args, func(a string) bool { return a == "-watched" })
-	return w
-}
-
-func (w *watching) options() []string {
-	options := []string{"--accept", "plug-in"}
-	if w.blind {
-		return options
-	}
-	options = append(options, "--watch")
-	for _, name := range append(w.given, "GOTESTS_PLUGIN", "HOME", "GOCACHE", "GOMODCACHE", "GOPATH", "GOFLAGS", "GOWORK", "GOTOOLCHAIN", "GOPROXY", "GOROOT") {
-		if name != w.withheld {
-			options = append(options, "--give", name)
-		}
-	}
-	return options
+	return &watching{host: only(t, files), program: program(t), store: t.TempDir()}
 }
 
 // run gives each test with the line that the engine says of it.
 func (w *watching) run() map[string]string {
 	w.t.Helper()
 	out := map[string]string{}
-	lines, _ := w.lines(w.program, w.store, w.options()...)
+	lines, _ := w.lines(w.program, w.store)
 	for _, line := range lines {
 		word, rest, _ := strings.Cut(line, " ")
 		_, rest, _ = strings.Cut(rest, root)

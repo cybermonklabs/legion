@@ -2,8 +2,8 @@ package main
 
 import (
 	"bufio"
-	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -31,14 +31,20 @@ func TestMain(m *testing.M) {
 }
 
 // host stands in for the engine: it holds one record for each unit and compares answers, as the
-// contract says, with no layer and no store. So these tests show the plug-in alone.
+// contract says, with no layer and no store. It sees nothing of what a test does, so it shows what the plug-in alone says
+// of the test binary. Where a file or a variable matters, a test uses the engine's own program (lines).
 type host struct {
-	t       *testing.T
-	root    string
-	env     []string
-	unset   []string
-	args    []string
-	records map[string]kept
+	t     *testing.T
+	root  string
+	env   []string
+	unset []string
+	// withheld is a variable that the plug-in does not get from the engine, and blind a run that nobody watches.
+	withheld string
+	blind    bool
+	// rewriter is the program of the first arguments, where a prepared binary has taken their place.
+	rewriter string
+	args     []string
+	records  map[string]kept
 }
 
 type kept struct {
@@ -184,50 +190,6 @@ func (h *host) environ() []string {
 	return append(kept, h.env...)
 }
 
-// outside answers a question of the engine's own.
-func (h *host) outside(q question) string {
-	path := q.of
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(h.root, path)
-	}
-	switch q.kind {
-	case "variable":
-		for _, e := range slices.Backward(h.environ()) {
-			if value, ok := strings.CutPrefix(e, q.of+"="); ok {
-				return "=" + value
-			}
-		}
-		return "none"
-	case "link":
-		to, err := os.Readlink(path)
-		if err != nil {
-			return "no link"
-		}
-		return to
-	case "file":
-		if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() {
-			return info.Mode().Type().String()
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return "none"
-		}
-		return fmt.Sprintf("%x", sha256.Sum256(data))
-	case "dir":
-		entries, err := os.ReadDir(path)
-		if err != nil {
-			return "none"
-		}
-		names := ""
-		for _, e := range entries {
-			names += e.Name() + "\n"
-		}
-		return names
-	}
-	h.t.Fatalf("the engine has no question of the kind %s", q.kind)
-	return ""
-}
-
 // settle runs what does not hold, and gives the word of each unit that ran, by the unit's test.
 func (h *host) settle() map[string]string {
 	h.t.Helper()
@@ -265,14 +227,7 @@ func (h *host) settleAll() map[string]string {
 }
 
 func (h *host) holds(c *talk, asker string, r kept) bool {
-	var own []question
-	for q, answer := range r.facts {
-		if q.kind == "own" {
-			own = append(own, q)
-		} else if h.outside(q) != answer {
-			return false
-		}
-	}
+	own := slices.Collect(maps.Keys(r.facts))
 	if len(own) == 0 {
 		return true
 	}
@@ -306,16 +261,10 @@ func (h *host) record(c *talk, out map[string]string) {
 			for _, one := range raw {
 				var q question
 				var two [2]json.RawMessage
-				if json.Unmarshal(one, &two) == nil {
-					if err := json.Unmarshal(two[0], &q); err != nil {
-						h.t.Fatal(err)
-					}
-					c.facts = append(c.facts, numbered{q, string(two[1])})
-				} else if err := json.Unmarshal(one, &q); err != nil {
+				if err := errors.Join(json.Unmarshal(one, &two), json.Unmarshal(two[0], &q)); err != nil {
 					h.t.Fatal(err)
-				} else {
-					c.facts = append(c.facts, numbered{q, h.outside(q)})
 				}
+				c.facts = append(c.facts, numbered{q, string(two[1])})
 			}
 		case m["shared"] != nil:
 			var s struct {
@@ -338,12 +287,12 @@ func (h *host) record(c *talk, out map[string]string) {
 		k := kept{ended: r.Ended, facts: map[question]string{}}
 		if r.Complete != true {
 			k.why = fmt.Sprint(r.Complete)
-		} else if r.ObservedBy == "" {
-			k.why = "nobody watched this process"
 		}
 		var numbers []int
-		for _, a := range r.Asked {
-			numbers = append(numbers, int(a.(float64)))
+		for _, p := range r.Parts {
+			for _, a := range p.Asked {
+				numbers = append(numbers, int(a.(float64)))
+			}
 		}
 		for _, name := range r.Shared {
 			numbers = append(numbers, shared[name]...)
@@ -396,7 +345,7 @@ func newHost(t *testing.T) *host {
 	} else if rewriter = filepath.Join(t.TempDir(), "rewrite"); true {
 		buildRewriter(t, rewriter)
 	}
-	return &host{t: t, root: project(t), args: []string{"-rewrite", rewriter, "-keep", t.TempDir(), "-watched"}, records: map[string]kept{}}
+	return &host{t: t, root: project(t), args: []string{"-rewrite", rewriter, "-keep", t.TempDir()}, records: map[string]kept{}}
 }
 
 func buildRewriter(t *testing.T, rewriter string) {
@@ -426,11 +375,6 @@ func (h *host) edit(name, from, to string) {
 		h.t.Fatalf("%s holds no %q", name, from)
 	}
 	h.write(name, strings.Replace(string(data), from, to, 1))
-}
-
-func TestAnEditRunsTheTestsThatUsedWhatItChanged(t *testing.T) {
-	h := newHost(t)
-	edits(h, func() []string { return slices.Sorted(maps.Keys(h.settle())) })
 }
 
 // edits makes one edit after the other, and compares the tests that settle says ran after each with those
@@ -507,15 +451,6 @@ func TestATestThatEndsItsProcessLeavesTheOthersAsTheyAre(t *testing.T) {
 	}
 	if ran := slices.Sorted(maps.Keys(h.settle())); !slices.Equal(ran, []string{"TestPanics", "TestSkips"}) {
 		t.Errorf("with no edit %v ran", ran)
-	}
-}
-
-func TestNothingIsKeptOfAProcessThatNobodyWatched(t *testing.T) {
-	h := newHost(t)
-	h.args = slices.DeleteFunc(h.args, func(a string) bool { return a == "-watched" })
-	all := len(h.settle())
-	if again := len(h.settle()); all == 0 || again != all {
-		t.Errorf("%d tests ran, and then %d", all, again)
 	}
 }
 

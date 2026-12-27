@@ -8,6 +8,13 @@ import (
 	"testing"
 )
 
+// given are the variables that the engine gives the plug-in here: what the go command needs, and each that a test sets.
+var given = []string{
+	"GOTESTS_PLUGIN", "HOME", "TMPDIR", "XDG_CONFIG_HOME",
+	"GOCACHE", "GOENV", "GOFLAGS", "GOMODCACHE", "GOPATH", "GOPROXY", "GOROOT", "GOSUMDB", "GOTOOLCHAIN", "GOWORK",
+	"HTTP_PROXY", "PROJECT_NAME", "PROJECT_ROOT", "READER_ACTION", "READER_EARLY", "READER_LATE", "READER_WORDS",
+}
+
 // engine runs the plug-in under the engine's own program, which INCREMENTAL_ENGINE names. It gives the
 // tests that ran, and how many times the plug-in analysed the binary.
 func (h *host) engine(program, store string) (ran []string, analysed int) {
@@ -24,29 +31,42 @@ func (h *host) engine(program, store string) (ran []string, analysed int) {
 }
 
 // lines gives what the engine's program says of each unit.
-func (h *host) lines(program, store string, options ...string) (lines []string, analysed int) {
+func (h *host) lines(program, store string) (lines []string, analysed int) {
 	h.t.Helper()
-	cmd := exec.Command(program, slices.Concat([]string{"run", "--store", store, "--root", h.root}, options, []string{"--", os.Args[0]})...)
+	lines, said, err := h.try("run", program, store)
+	if err != nil {
+		h.t.Fatalf("the engine: %v\n%s%s", err, strings.Join(lines, "\n"), said)
+	}
+	return lines, strings.Count(said, "gotests: analysed ")
+}
+
+// try gives a command of the engine's program, what it says on its standard error, and how it ended.
+func (h *host) try(command, program, store string) (lines []string, said string, err error) {
+	h.t.Helper()
+	args := []string{command, "--store", store, "--root", h.root, "--accept", "plug-in"}
+	if command == "run" && !h.blind {
+		args = append(args, "--watch")
+		for _, name := range given {
+			if name != h.withheld {
+				args = append(args, "--give", name)
+			}
+		}
+	}
+	cmd := exec.Command(program, append(args, "--", os.Args[0])...)
 	cmd.Env = append(h.environ(), "GOTESTS_PLUGIN="+strings.Join(h.args, "\n"))
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
-	if err != nil {
-		h.t.Fatalf("the engine: %v\n%s%s", err, out, stderr.String())
-	}
-	return strings.Split(strings.TrimSpace(string(out)), "\n"), strings.Count(stderr.String(), "gotests: analysed ")
+	return strings.Split(strings.TrimSpace(string(out)), "\n"), stderr.String(), err
 }
 
-func TestAnEditRunsTheSameTestsUnderTheEngine(t *testing.T) {
-	program := os.Getenv("INCREMENTAL_ENGINE")
-	if program == "" {
-		t.Skip("INCREMENTAL_ENGINE names no program")
-	}
+func TestAnEditRunsTheTestsThatUsedWhatItChanged(t *testing.T) {
+	engine := program(t)
 	h := newHost(t)
 	h.env = []string{"GOWORK=off"}
 	store := t.TempDir()
 	edits(h, func() []string {
-		ran, _ := h.engine(program, store)
+		ran, _ := h.engine(engine, store)
 		return ran
 	})
 }

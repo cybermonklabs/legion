@@ -219,6 +219,9 @@ func (a *answering) units() (any, error) {
 }
 
 func (a *answering) packages(patterns []string) ([]string, error) {
+	if a.ready != nil {
+		return []string{a.ready.Name}, nil
+	}
 	args := append([]string{"list", "-f", "{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}"}, a.flags.args()...)
 	out, err := command(a.ctx, a.root, "go", append(args, patterns...)...)
 	names := []string{}
