@@ -186,6 +186,22 @@ func TestAccessReturnTakesTopicChangesBeforeItStarts(t *testing.T) {
 	}
 }
 
+func TestAccessReturnEndsAnUnfollowOfAReturnedHandleOnlyWithItsCommit(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(9))
+	r.settle()
+	returned := one[nativeclient.Deliver](t, r.live(r.liveCopy(10, 9)))
+	r.written(one[nativeclient.WritePosition](t, r.host(returned.Ticket, nativeclient.HostApplied)).Write)
+	open := one[nativeclient.Deliver](t, r.live(r.liveCopy(11, 10)))
+	accessChange(r, r.ctx, accessPerson(r.sibling))
+	accessChange(r, r.sibling, accessContext(r.ctx, []string{"INFRA"}, []string{originTopic, accessTopic}))
+	none[nativeclient.TopicsChanged](t, r.step(nativeclient.ChangeTopics{
+		Now: r.now, Context: r.ctx, Ticket: 1, Verb: listenerwire.CatchupVerbUnfollow, Topics: []string{accessTopic}, HandleTicket: returned.Ticket,
+	}))
+	one[nativeclient.ResumeContext](t, r.host(open.Ticket, nativeclient.HostWait))
+	one[nativeclient.SendUnfollow](t, accessResume(r, activatedPosition(r.ctx, 10), 30))
+}
+
 func TestAccessReturnThatMovesOnAgainStillRetiresTheEarlierRun(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, activatedAt(9))

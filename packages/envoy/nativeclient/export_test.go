@@ -252,7 +252,8 @@ type HostLane struct {
 	// mailbox's ordered read waits for its timer before it asks again. ReadOwed says the mailbox
 	// owes or wants an ordered read, Replacing that it owes the report of a new identity, Page that
 	// a page of its read is in flight, FormatWaiting that a newer-format copy stops the context's
-	// reads, and Untold that the host has not taken the start's saved source place yet.
+	// reads, Untold that the host has not taken the start's saved source place yet, and Telling that
+	// it was given that place.
 	Receipt       bool
 	Claimed       bool
 	Leaving       bool
@@ -263,6 +264,7 @@ type HostLane struct {
 	Page          bool
 	FormatWaiting bool
 	Untold        bool
+	Telling       bool
 }
 
 // HostLanes is every lane of host calls m holds, by context in order.
@@ -270,7 +272,7 @@ func HostLanes(m *Machine) []HostLane {
 	var lanes []HostLane
 	for _, id := range slices.Sorted(maps.Keys(m.contexts)) {
 		c := m.contexts[id]
-		own := HostLane{Context: id, Waiting: c.hostWaiting, Question: c.question}
+		own := HostLane{Context: id, Waiting: c.hostWaiting, Question: c.question, Leaving: c.leaving(), Untold: !c.source.told, Telling: c.source.ticket != 0}
 		if it := c.item; it != nil {
 			own.Refused = it.refusal != nil
 			if own.Refused {

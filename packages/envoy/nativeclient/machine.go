@@ -228,7 +228,9 @@ type contextState struct {
 
 	source     savedSource
 	registered bool
-	accepted   []string
+	// requested are the topics that the context's last registration asked for, which admit a held
+	// copy; a later follow does not.
+	requested []string
 	// unmatched says pos is a start's or found record whose pair still needs confirmation by a
 	// registered tail answer.
 	unmatched bool
@@ -744,7 +746,7 @@ func (m *Machine) Step(in Input) []Effect {
 		return m.flush()
 	case ChangeTopics:
 		if o := m.contexts[in.Context]; o != nil && o.returning != nil && !m.ending {
-			m.changeReturningTopics(o.returning, in)
+			m.changeReturningTopics(o, in)
 		} else {
 			m.takeTopics(now, in)
 		}
@@ -905,6 +907,12 @@ func (c *contextState) idle() bool {
 // suspension wait only for the calls hostBusy names, since no retry goes once they begin.
 func (c *contextState) hostHeld() bool {
 	return c.item != nil || c.hostBusy(nil)
+}
+
+// handling says ticket is the context's open Handle of a session copy.
+func (c *contextState) handling(ticket uint64) bool {
+	it := c.item
+	return ticket != 0 && it != nil && it.copy != nil && it.ticket == ticket && !c.hostWaiting
 }
 
 // hostBusy says a host call of the context's own is outstanding: the copy or gap with the host

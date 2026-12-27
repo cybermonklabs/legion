@@ -431,3 +431,51 @@ func TestAccessChangeAdmitsByTheRequestedTopicsNotLaterFollows(t *testing.T) {
 		})
 	}
 }
+
+func TestAHeldCopyTheStreamLostGoesBeforeALaterOwnRead(t *testing.T) {
+	t.Parallel()
+	for _, way := range []string{"a refused inherited read comes due", "a tail check offers predecessor mail"} {
+		for _, during := range []bool{true, false} {
+			t.Run(way+map[bool]string{true: " during the own read", false: " never"}[during], func(t *testing.T) {
+				t.Parallel()
+				refused := way == "a refused inherited read comes due"
+				r := newRig(t, activatedAt(9))
+				r.settle()
+				tail := func(id string, mail bool) []nativeclient.Effect {
+					return r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{RequestID: id, Result: &listenerwire.CatchupTailResult{
+						MailboxStreamID: streamA, TailSeq: 14, TailAt: r.now, PredecessorMail: listenerwire.CatchupPredecessorMail(mail), Registration: r.registrationOf(r.ctx),
+					}}})
+				}
+				r.host(one[nativeclient.Deliver](t, r.live(r.liveCopy(10, 9))).Ticket, nativeclient.HostWait)
+				for seq := uint64(11); seq <= 13; seq++ {
+					r.live(r.liveCopy(seq, seq-1))
+				}
+				r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+				tail(r.subscribe(), refused)
+				again := one[nativeclient.Deliver](t, r.fire(nativeclient.TimerHost, r.now.Add(nativeclient.DefaultRetry)))
+				effects := r.written(one[nativeclient.WritePosition](t, r.host(again.Ticket, nativeclient.HostApplied)).Write)
+				var due time.Time
+				if refused {
+					wait := uint64(1000)
+					effects = r.step(nativeclient.InheritedAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupInheritedAnswer{
+						RequestID: one[nativeclient.SendInherited](t, effects).Request.Request,
+						Refusal:   &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &wait},
+					}})
+					due = r.armedAt(effects, nativeclient.TimerInherited)
+				}
+				own := one[nativeclient.SendCatchup](t, effects).Request.RequestID
+				open := one[nativeclient.Deliver](t, append(r.live(r.catchCopy(own, r.mailbox, 14, 10)), r.readDone(own, 14, 14)...))
+				switch {
+				case during && refused:
+					r.fire(nativeclient.TimerInherited, due)
+				case during:
+					follow := one[nativeclient.SendFollow](t, r.follow(r.ctx, 1, accessTopic))
+					check := one[nativeclient.SendTail](t, r.followAnswer(follow, &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnknown}))
+					tail(check.Request.RequestID, true)
+				}
+				got := append([]nativeclient.Deliver{open}, accessDrain(r, r.host(open.Ticket, nativeclient.HostApplied))...)
+				accessWant(t, got, r.ctx, 11, 12, 13, 14)
+			})
+		}
+	}
+}

@@ -176,7 +176,7 @@ func (m *Machine) accepted(c *contextState, e *entry) bool {
 }
 
 func (m *Machine) keepPassed(c *contextState, next int) bool {
-	if !c.reading || c.inherited.attempt != nil || c.inherited.wanted && !c.inherited.hold {
+	if !c.reading || c.inheritedFirst() {
 		return false
 	}
 	var before uint64
@@ -223,7 +223,7 @@ func (m *Machine) placePassed(c *contextState, f *native.Frame, next int) bool {
 		return !in.wanted && in.attempt == nil
 	}
 	switch {
-	case in.wanted && !in.hold || in.attempt != nil:
+	case c.inheritedFirst():
 		return false
 	case !c.reading || f.Sequence <= c.pos.ReadSeq:
 		return true
@@ -445,7 +445,7 @@ func (m *Machine) redeliver(c *contextState) {
 			it.ticket, c.hostWaiting = t, false
 		})
 	}
-	if c.markerCheck || !c.source.told {
+	if c.markerCheck {
 		return
 	}
 	for _, r := range c.roles {

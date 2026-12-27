@@ -59,7 +59,9 @@ The four share one module, which pins their dependency versions, and one image; 
   The host's record of a message is durable before the context's position passes the message.
   So before the first `Handle` of a start the library gives the host the source place of the saved position, and a place that the host's record lacks shows the host that an older conversation was put back.
   A context's session mail is one lane and each role mailbox it holds is another, and what one lane waits for holds up no other lane.
-  The one exception is a stored marker that says the context's own registration was lost: every lane waits for the tail check that follows it.
+  There are two exceptions.
+  A stored marker that says the context's own registration was lost holds every lane until the tail check that follows it.
+  A start holds every lane's messages until the host has taken the saved source place, which a start with no saved position learns from its first position write.
   A change of scope waits at most two heartbeats for a write, a dead letter or a receipt that an earlier context owes, since each names a finished message that is safe to meet again; an open host call and a report that the host has not saved have no limit, because both wait for the host alone.
   A message that the host still holds back does not delay the change: the new context gets it again, from the stream or from the earlier context's held copies where the new access admits it.
   One run of a context writes its position record at a time, so a return to an earlier scope starts a new run only once the earlier run writes no more.

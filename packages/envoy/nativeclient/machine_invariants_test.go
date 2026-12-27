@@ -927,6 +927,8 @@ func (v *invariants) live() {
 			v.fail("invariant: %s owes a role receipt with no receipt or lease timer armed", lane)
 		case l.Refused && l.Mailbox != "" && !l.Receipt && !l.Ended:
 			v.fail("invariant: %s holds a refused copy whose refusal receipt is neither pending nor queued", lane)
+		case l.Mailbox == "" && l.Untold && !l.Telling && !l.Leaving && !v.sourceComing(l.Context):
+			v.fail("invariant: context %s started, and nothing brings the saved source place its messages wait for: no position write is in flight or waits for its retry", l.Context)
 		case l.ReadHold && !timer(nativeclient.TimerRoleRead):
 			v.fail("invariant: %s holds its role read for its retry with no role read timer armed", lane)
 		case l.Page && !timer(nativeclient.TimerRoleRead):
@@ -1011,10 +1013,18 @@ func (v *invariants) roleReads(in nativeclient.Input, effects []nativeclient.Eff
 	}
 }
 
+// sourceComing says context cid can still learn the saved source place it starts from: it has no
+// registration yet, or its first position write is in flight or waits for its retry.
+func (v *invariants) sourceComing(cid string) bool {
+	view, _ := v.m.View(cid)
+	_, retry := v.armed[nativeclient.Timer{Kind: nativeclient.TimerWrite, Context: cid}]
+	return !v.subscribed[cid] || !view.Registered || len(v.writes[cid]) > 0 || retry
+}
+
 // roleReadHeld says a role read that lane i of lanes owes waits for something the context still
 // expects: its subscription, its identity, the answer or the retry of a tail check, the host's
-// answer for the lane's own item or for the saved source place, or the handover of the mailbox by another lane that still works
-// it; or that nothing may start it, in a context a scope change stops, at an ended pair or behind a
+// answer for the lane's own item, the saved source place (which live holds to sourceComing), or the
+// handover of the mailbox by another lane that still works it; or that nothing may start it, in a context a scope change stops, at an ended pair or behind a
 // newer-format copy. The report a new identity owes holds the read only while it is the lane's
 // item, so a report that never went to the host is a stall too.
 func (v *invariants) roleReadHeld(lanes []nativeclient.HostLane, i int) bool {

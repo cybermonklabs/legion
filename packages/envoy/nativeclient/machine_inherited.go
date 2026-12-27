@@ -62,6 +62,13 @@ func (c *contextState) inheritedFrame(f *native.Frame) bool {
 	return a != nil && !a.validated && f.Kind == native.FrameKindCatchup && f.CatchupRequestID == a.request.Request
 }
 
+// inheritedFirst says ended sessions' mail goes before the context's own: an inherited read is in
+// progress, or is wanted and no read of the context's own is open to go first.
+func (c *contextState) inheritedFirst() bool {
+	i := &c.inherited
+	return i.attempt != nil || i.wanted && !i.hold && c.attempt == nil
+}
+
 // sendInherited sends the next inherited read once the context could send a catch-up read: never
 // beside a read of its own, so the host takes one read's copies at a time.
 func (m *Machine) sendInherited(c *contextState, now time.Time) {

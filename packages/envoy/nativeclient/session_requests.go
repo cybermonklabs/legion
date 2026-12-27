@@ -24,8 +24,8 @@ import (
 // A context has at most one request of each kind in flight, and one role read, one receipt and
 // one lease read for each role mailbox, so each kind holds a slot: a new send in a slot ends the
 // token of the request before it, and a late answer there is dropped and counted as one that names
-// no request. A lost connection ends every token of its context: the machine asks again on the
-// next one.
+// no request. A lost connection ends every token of its context, and so does a return to it: the
+// machine asks again once the context is subscribed.
 
 // requestKind is what a request in flight asks.
 type requestKind int
@@ -43,10 +43,6 @@ const (
 	requestReceipt
 	requestLease
 )
-
-func (k requestKind) role() bool {
-	return k == requestRoleCatchup || k == requestReceipt || k == requestLease
-}
 
 // slot is the place of a request in flight among its context's: its kind, and the role mailbox
 // of a role read, a receipt or a lease read.

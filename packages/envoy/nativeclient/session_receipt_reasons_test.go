@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -902,5 +903,44 @@ func TestAScopeChangeWhileTheConnectionIsDownCountsAnInputClaimedReceiptAsRefuse
 	testwait.Until(t, "the old context's connection to close", func() (bool, bool) { closed := r.linkOf(r.ctx).isClosed(); return closed, closed })
 	if got := r.hostSeqs(projectA); len(got) != 0 {
 		t.Fatalf("the host was given mailbox A's copies %v, want none", got)
+	}
+}
+
+func TestALateAnswerToAnEarlierRunsReceiptDecidesNothing(t *testing.T) {
+	t.Parallel()
+	r := startReasonsRig(t, roleCopyAt(t, 11))
+	r.drainB()
+	first := r.receiptFor(r.ctx, projectA, 11, 1)
+	r.stopOld()
+	gate := make(chan struct{})
+	confirm := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(confirm)
+	r.bucket.mu.Lock()
+	r.bucket.gate = gate
+	r.bucket.mu.Unlock()
+	accessSessionMove(r.sessionRig, "scope-o")
+	testwait.Until(t, "the returned context's confirmation on its way", func() (bool, bool) {
+		r.bucket.mu.Lock()
+		defer r.bucket.mu.Unlock()
+		return r.bucket.gate == nil, r.bucket.gate == nil
+	})
+	if err := r.s.HoldRole(testwait.Context(t), r.ctx, reasonsRole, triageClaim(map[string]uint64{projectA: 10, projectB: 12})); err != nil {
+		t.Fatal(err)
+	}
+	unmatched := r.countsOf(nativeclient.CountReplyUnmatched)
+	r.answerText(first, retry(11, 2000))
+	awaitCount(t, r.counts, nativeclient.CountReplyUnmatched, unmatched+1)
+	r.clock.Advance(3 * time.Second)
+	confirm()
+	subject, err := native.RoleSessionSubject(native.RoleSessionVerbRead, session, r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answerOn(r.sessionRig, r.publishedOn(subject, 1), native.RoleLeaseRead{
+		Result: native.LeaseResultLease, Holder: &native.RoleLeaseHolder{Session: session, ClientInstanceID: "instance-1", HolderState: native.HolderLive},
+		HolderGeneration: 1, HolderEpoch: 7, ServingSide: native.ServingRoleService,
+	}, native.EncodeRoleLeaseRead)
+	if again := r.receiptFor(r.ctx, projectA, 11, 2); !again.req.Equal(first.req) {
+		t.Fatalf("the receipt after the lease read is %+v, want %+v", again.req, first.req)
 	}
 }
