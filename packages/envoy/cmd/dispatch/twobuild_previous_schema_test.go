@@ -1,0 +1,42 @@
+//go:build twobuild
+
+package main
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// The previous release serves beside this tree's migrations while a release rolls, and it serves
+// them alone after a rollback.
+func TestThePreviousReleaseServesTheSchemaOfThisTree(t *testing.T) {
+	build := openPreviousBuild(t)
+	b := &twoBuilds{dispatchPair: newPairOn(t, storetest.Open(t)), build: build}
+	previous := b.startPrevious(t, nil)
+	waitReadyz(t, previous)
+	t.Logf("the build of %s is ready", shortCommit(build.commit))
+	const project = "PREV"
+	previous.createProject(t, project, "Written by the previous release")
+	issue, document := previous.createIssueIn(t, project, "Written by the previous release", "It writes a document too.")
+	for _, page := range []string{
+		"/",
+		"/api/v1/inbox",
+		"/api/v1/agents",
+		"/api/v1/priorities",
+		"/api/v1/projects",
+		"/api/v1/projects/" + project + "/artifacts",
+		"/api/v1/issues?project=" + project,
+		"/api/v1/issues/" + issue,
+		"/api/v1/issues/" + issue + "/comments",
+		"/api/v1/issues/" + issue + "/asks",
+		"/api/v1/issues/" + issue + "/artifacts",
+		"/api/v1/artifacts/" + document,
+		"/api/v1/search?q=release",
+		"/api/v2/issues?project=" + project,
+	} {
+		previous.call(t, http.MethodGet, page, "", http.StatusOK)
+	}
+	previous.documentText(t, document)
+}
