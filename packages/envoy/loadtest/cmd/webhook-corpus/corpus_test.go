@@ -59,8 +59,18 @@ func generate(args ...string) (int, string) {
 func sharedCorpus(t *testing.T) string {
 	t.Helper()
 	shared.once.Do(func() {
+		provisional, err := os.ReadFile(provisionalMix)
+		if err != nil {
+			shared.err = err.Error()
+			return
+		}
+		mix := filepath.Join(shared.root, finalMix)
+		if err := os.WriteFile(mix, bytes.Replace(provisional, []byte(`"provisional": true`), []byte(`"provisional": false`), 1), 0o600); err != nil {
+			shared.err = err.Error()
+			return
+		}
 		shared.dir = filepath.Join(shared.root, "provisional-seed-1")
-		if code, stderr := generate("-mix", provisionalMix, "-seed", "1", "-out", shared.dir); code != 0 {
+		if code, stderr := generate("-mix", mix, "-seed", "1", "-out", shared.dir); code != 0 {
 			shared.err = fmt.Sprintf("exit %d: %s", code, stderr)
 		}
 	})
@@ -69,6 +79,8 @@ func sharedCorpus(t *testing.T) string {
 	}
 	return shared.dir
 }
+
+const finalMix = "final-mix.json"
 
 const withActionRead = "testdata/prometheus/session-capture.json"
 
@@ -330,7 +342,10 @@ func TestTheCorpusHoldsItsLargeBodies(t *testing.T) {
 		len(lines) != m.Deliveries+len(m.LargeBodies) {
 		t.Fatalf("manifest/index counts: %d mixed + %d large, %d lines, want 10,000 + 291", m.Deliveries, len(m.LargeBodies), len(lines))
 	}
-	mix, err := readMix(provisionalMix)
+	if m.Mix.Provisional || m.Mix.File != finalMix {
+		t.Errorf("the manifest's mix: %+v, want %s, not provisional", m.Mix, finalMix)
+	}
+	mix, err := readMix(filepath.Join(shared.root, finalMix))
 	if err != nil {
 		t.Fatal(err)
 	}
