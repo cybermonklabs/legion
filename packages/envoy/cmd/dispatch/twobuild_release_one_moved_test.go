@@ -20,10 +20,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -129,51 +127,6 @@ func releaseOneDirectPosts(t *testing.T, p *dispatchProcess, session, format str
 		}
 	}
 	return ids
-}
-
-// releaseOneStreamCopy is one message the stream holds on a session's subject.
-type releaseOneStreamCopy struct {
-	subject, msgID string
-	data           []byte
-}
-
-// releaseOneStreamCopies is every message the stream holds on one of session's subjects (its
-// agent subject under any project, and its legacy one) whose data names post.
-func releaseOneStreamCopies(t *testing.T, js natsgo.JetStreamContext, session, post string) []releaseOneStreamCopy {
-	t.Helper()
-	subscription, err := js.SubscribeSync("notifications.agent.>", natsgo.OrderedConsumer(), natsgo.DeliverAll())
-	if err != nil {
-		t.Fatalf("read the session subjects: %v", err)
-	}
-	defer func() { _ = subscription.Unsubscribe() }()
-	var copies []releaseOneStreamCopy
-	for {
-		msg, err := subscription.NextMsg(time.Second)
-		if err != nil {
-			return copies
-		}
-		if (msg.Subject == contracts.LegacyAgentSubject(session) || strings.HasSuffix(msg.Subject, "."+session)) &&
-			strings.Contains(string(msg.Data), post) {
-			copies = append(copies, releaseOneStreamCopy{subject: msg.Subject, msgID: msg.Header.Get(natsgo.MsgIdHdr), data: msg.Data})
-		}
-	}
-}
-
-// releaseOneOutboxCopies is each copy releaseOneStreamCopies reads of post on session's subjects
-// that no send the listener stand-in answered published: a copy the outbox's publisher put there.
-func releaseOneOutboxCopies(t *testing.T, roll *releaseOneRoll, session, post string) []releaseOneStreamCopy {
-	t.Helper()
-	sent := map[string]bool{}
-	for _, send := range roll.listener.sends() {
-		sent[send.msgID] = true
-	}
-	var copies []releaseOneStreamCopy
-	for _, copied := range releaseOneStreamCopies(t, roll.js, session, post) {
-		if !sent[copied.msgID] {
-			copies = append(copies, copied)
-		}
-	}
-	return copies
 }
 
 func TestACarriedPendingAttemptIsSentOnceUnderItsMessageKeyAfterTheBaseStops(t *testing.T) {
@@ -711,7 +664,7 @@ func TestAKeptRoleCopysEndIsSettledByReleaseOne(t *testing.T) {
 	cursorWait := time.Now()
 	base.createIssueIn(t, roll.project, "Release one kept-role wake", "# Spec\n\nA base write that wakes the base's outbox.\n")
 	testwait.Until(t, "the base's kept-role expiry pass to read past the notices of release 1's attempts and of its own role message while the test holds the owner lock of "+
-		issue+", taking no owner lock and reading no owner key for them ("+releaseOneLacksKeptExpirySkip+" where it does not)", func() (string, bool) {
+		issue+", taking no owner lock and reading no owner key for them", func() (string, bool) {
 		cursor := releaseOneKeptExpiryCursor(t, roll.database)
 		return fmt.Sprintf("cursor %d, notices %d to %d", cursor, first, last), cursor >= last
 	})
@@ -719,10 +672,10 @@ func TestAKeptRoleCopysEndIsSettledByReleaseOne(t *testing.T) {
 	for _, post := range []string{carried, ownerless} {
 		kept := retried[post]
 		if attempt := releaseOneAttemptOf(t, roll.database, post, target, kept.attempt); attempt.State != model.DeliveryStateQueued {
-			t.Errorf("the base's kept-role expiry pass settled release 1's attempt %d of %s, which reads %s: %s", kept.attempt, post, attempt.State, releaseOneLacksKeptExpirySkip)
+			t.Errorf("the base's kept-role expiry pass settled release 1's attempt %d of %s, which reads %s", kept.attempt, post, attempt.State)
 		}
 		if records := releaseOneKeptRecords(t, roll.database, kept); !slices.Contains(records, listenerwire.DispatchPostComment) {
-			t.Errorf("the base's pass kept no record of the end of release 1's copy of %s, whose records are of kinds %v: %s", post, records, releaseOneLacksKeptExpirySkip)
+			t.Errorf("the base's pass kept no record of the end of release 1's copy of %s, whose records are of kinds %v", post, records)
 		}
 	}
 	letGo()
@@ -751,8 +704,7 @@ func TestAKeptRoleCopysEndIsSettledByReleaseOne(t *testing.T) {
 	})
 	t.Logf("phase=base prune wait elapsed=%s", time.Since(pruneWait))
 	if records := releaseOneKeptRecords(t, roll.database, aged); !slices.Contains(records, listenerwire.DispatchPostComment) {
-		t.Errorf("the comment-kind record of the end of release 1's copy of %s is gone with the message-kind one past 73 hours: the base pruned it (%s)",
-			ownerless, releaseOneLacksKeptExpirySkip)
+		t.Errorf("the comment-kind record of the end of release 1's copy of %s is gone with the message-kind one past 73 hours: the base pruned it", ownerless)
 	}
 
 	head = roll.startHead(t)

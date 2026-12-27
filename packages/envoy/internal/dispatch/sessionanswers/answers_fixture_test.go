@@ -474,12 +474,24 @@ type fixtureMessage struct {
 	target    *string
 	inReplyTo *writtenMessage
 	at        time.Time
+	// broadcast is the broadcast the message is a copy of (answersFixture.broadcast), "" for none, and
+	// position its place among the copies.
+	broadcast string
+	position  int
 }
 
 type writtenMessage struct {
 	model.Message
 	owner     eventOwner
 	replyBody string
+}
+
+// broadcast writes a broadcast and answers its id, which each copy names from its insert, as the
+// base's broadcast route writes them.
+func (f *answersFixture) broadcast(author model.Actor, body, delivery string) string {
+	id := uuid.NewString()
+	f.exec(`insert into broadcasts (id, author, body, delivery) values ($1, $2, $3, $4)`, id, f.encode(author), body, delivery)
+	return id
 }
 
 func (f *answersFixture) message(m fixtureMessage) *writtenMessage {
@@ -495,9 +507,13 @@ func (f *answersFixture) message(m fixtureMessage) *writtenMessage {
 		written.InReplyTo = &m.inReplyTo.ID
 		written.replyBody = m.inReplyTo.Body
 	}
+	if m.broadcast != "" {
+		written.BroadcastID = &m.broadcast
+	}
 	f.exec(`
-		insert into messages (id, issue_key, author, body, target, in_reply_to, created_at) values ($1, $2, $3, $4, $5, $6, $7)
-	`, written.ID, written.IssueKey, f.encode(m.author), m.body, m.target, written.InReplyTo, m.at)
+		insert into messages (id, issue_key, author, body, target, in_reply_to, created_at, broadcast_id, broadcast_position)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, case when $8::uuid is not null then $9::integer end)
+	`, written.ID, written.IssueKey, f.encode(m.author), m.body, m.target, written.InReplyTo, m.at, written.BroadcastID, m.position)
 	return written
 }
 

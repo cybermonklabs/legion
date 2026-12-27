@@ -126,9 +126,9 @@ func keptReceipts(state, failure string) string {
 // envelope cleared and its receipt saying the same, so the attempt ends settled in either order,
 // for a comment and for a message alike, as the base's sender settled it. A notice that names
 // another role's copy, or another copy, is no record of this attempt's, and the attempt is queued
-// as ever. With the check taken away, every row ends queued, and the two rows that expect the
-// attempt failed - the notice that the copy ended, and the notice that its forward may have
-// reached the holder - fail.
+// as ever. The kind the end was recorded under decides nothing: the release before records a
+// message's, and this one can settle the same send as its comment's. With the check taken away,
+// every row ends queued, and the three rows that expect the attempt failed fail.
 func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -145,12 +145,14 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 			recordRole, recordEnvelope string
 			forward                    bool
 			failed                     bool
+			otherKind                  bool
 		}{
-			{"the outbox has read no notice", "", "", false, false},
-			{"the outbox read the notice that the copy ended", role, envelope, false, true},
-			{"the outbox read the notice that the copy's forward may have reached the holder", role, envelope, true, true},
-			{"the notice is another role's", another, envelope, true, false},
-			{"the notice is another copy's", role, "another-envelope", true, false},
+			{"the outbox has read no notice", "", "", false, false, false},
+			{"the outbox read the notice that the copy ended", role, envelope, false, true, false},
+			{"the outbox read the notice that the copy's forward may have reached the holder", role, envelope, true, true, false},
+			{"the outbox recorded the end under the post's other kind", role, envelope, true, true, true},
+			{"the notice is another role's", another, envelope, true, false, false},
+			{"the notice is another copy's", role, "another-envelope", true, false, false},
 		} {
 			t.Run(kind+", "+tc.name, func(t *testing.T) {
 				ctx := context.Background()
@@ -162,6 +164,12 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 					}
 					defer tx.Rollback(ctx)
 					end := store.KeptDeliveryExpiry{EnvelopeID: tc.recordEnvelope, Role: tc.recordRole, PostKind: kind, PostID: attempt.post.ID}
+					if tc.otherKind {
+						end.PostKind = map[string]string{
+							listenerwire.DispatchPostComment: listenerwire.DispatchPostMessage,
+							listenerwire.DispatchPostMessage: listenerwire.DispatchPostComment,
+						}[kind]
+					}
 					if err := store.RecordKeptDeliveryExpiry(ctx, tx, end, tc.forward); err != nil {
 						t.Fatalf("record the end of the copy: %v", err)
 					}

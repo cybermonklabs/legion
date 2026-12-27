@@ -19,14 +19,12 @@ interface Reply {
 const harness = createStackHarness("base-first-rollout-moved");
 describe.skipIf(!stackEnabled)("release 1's outbox beside a base process on a local stack", () => {
   const {
-    answersOf,
     baseBinary,
     deliveredTo,
     expectNotInjected,
     expectTaken,
     expectWithdrawn,
     holdsPublisher,
-    personAt,
     phase,
     promptedTurn,
     row,
@@ -48,8 +46,8 @@ describe.skipIf(!stackEnabled)("release 1's outbox beside a base process on a lo
         const { base, release1Process, release1, atBase, s5 } = rollout;
         const sid = encodeURIComponent(s5.sid);
 
-        // The conversation's root is the person's direct message on the base, which the mirror
-        // gives a comment twin, and which S5 takes as its turn.
+        // The conversation's root is the person's direct message on the base, whose comment the
+        // bridge makes, and which S5 takes as its turn.
         await s5.settled();
         const rootMark = stand().turns.length;
         const rootBody = `Watch the canary through the rollout ${randomUUID()}`;
@@ -63,13 +61,13 @@ describe.skipIf(!stackEnabled)("release 1's outbox beside a base process on a lo
 
         // A base process that holds the outbox leaves a direct post, a reply in a moved direct
         // conversation among them, to release 1 (the guard's rule), so release 1 takes the hold
-        // while another base process serves.
+        // while another base process runs, whose delivery sweep reads the same attempts.
         await s5.settled();
         await phase("the outbox's publisher hold handed to release 1", async () => {
           await base.stopFirst();
           await holdsPublisher(release1Process.log, "release 1");
         });
-        const serving = await phase("a base Dispatch process beside release 1's outbox", () =>
+        await phase("a base Dispatch process beside release 1's outbox", () =>
           base.startProcess({ binary: baseBinary() })
         );
 
@@ -122,13 +120,6 @@ describe.skipIf(!stackEnabled)("release 1's outbox beside a base process on a lo
         const next = await reply(`Roll the next stage once the canary is green ${randomUUID()}`);
         await takingTurn("S5", takeMark, next.body);
         await expectTaken(next.id, "S5", 1, base);
-
-        const atServing = personAt(serving.url);
-        await until("the serving base process's listing of the person's next reply", async () =>
-          (await answersOf(atServing, s5.sid, "command_outcomes=true&targeted_comments=true")).some(
-            (item) => item.id === next.id
-          )
-        );
       } finally {
         for (const step of local.splice(0).reverse()) await step();
       }

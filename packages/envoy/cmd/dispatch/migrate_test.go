@@ -535,11 +535,10 @@ func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 		db := copied(t, kept, edited)
 		const edit = "The second section, edited by the base."
 		migrateSQL(t, db, `
-			with history as (
-				insert into post_body_history (message_id, body, edited_by)
-				select id, body, '{"kind":"user","id":"alice"}' from messages where id = $1
-			)
-			update messages set body = $2, edited_at = now() where id = $1`, edited, strings.Replace(body, "The second section.", edit, 1))
+			insert into post_body_history (message_id, body, edited_by)
+			select id, body, '{"kind":"user","id":"alice"}' from messages where id = $1`, edited)
+		migrateSQL(t, db, `update messages set body = $2, edited_at = now() where id = $1`,
+			edited, strings.Replace(body, "The second section.", edit, 1))
 		indexBasePost(t, db, edited)
 		if queued := copiedQueue(t, db, edited); !slices.Equal(queued, []int32{1}) {
 			t.Fatalf("the base edit after the copy left the revisions %v of its post queued, want 1 alone", queued)

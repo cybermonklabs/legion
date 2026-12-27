@@ -829,21 +829,21 @@ func testCarriedPendingAttemptIsSentOnceUnderItsMessageKey(t *testing.T, baseLiv
 			requireReleaseOneKeysOnce(t, roll, post, "the carried attempt")
 		}
 		if base != nil {
-			// The guard answers no by-id comment route of a direct post, and the base's comment
-			// Retry of a carried issue message finds no comment of its own; neither writes a row of
-			// the post.
+			// The base answers no by-id comment route of a direct post, and the comment of an issue
+			// message written to nobody has no mention to retry; neither answer writes a row of the
+			// post.
 			for _, leg := range []struct {
 				post, what string
 				status     int
 				code       string
 			}{
 				{carried.pending, "the carried direct post", http.StatusForbidden, "THREAD_FORBIDDEN"},
-				{carried.shapes[storetest.ShapeIssueMessage][0], "the carried issue message", http.StatusNotFound, ""},
+				{carried.shapes[storetest.ShapeIssueMessage][0], "the carried issue message to nobody", http.StatusNotFound, "COMMENT_NOT_FOUND"},
 			} {
 				before := releaseOnePostRows(t, roll.database, leg.post)
 				retry := releaseOneCall(t, base, http.MethodPost, "/api/v1/comments/"+leg.post+"/deliveries",
 					map[string]any{"delivery": "steer", "target": "session:" + carried.sessions[0]}, asReleaseOnePerson())
-				if retry.status != leg.status || (leg.code != "" && retry.code() != leg.code) {
+				if retry.status != leg.status || retry.code() != leg.code {
 					t.Errorf("a base tab's comment Retry of %s answered %s, want %d %s", leg.what, retry, leg.status, leg.code)
 				}
 				if after := releaseOnePostRows(t, roll.database, leg.post); after != before {

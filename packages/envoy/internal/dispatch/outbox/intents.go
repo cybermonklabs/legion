@@ -121,6 +121,20 @@ func newerPendingIntentOf(row string) string {
 // (newerPendingIntentOf).
 var newerPendingIntentSQL = newerPendingIntentOf("d")
 
+// overtakenIntentOf is whether a later attempt delivered the post of the delivery_intents row named
+// row, as model.MentionAttemptDeliveredLaterSQL reads it of an attempt. The relay settles such an
+// intent with no send, so it owes its addressee nothing: its back-off holds back no later post, in
+// the pass (earlierUnreadIntentSQL) or in its event's batch (loadEventIntents).
+func overtakenIntentOf(row string) string {
+	return `exists (
+		      select 1 from comment_deliveries later
+		      where later.comment_id = ` + row + `.post_id
+		        and later.target = ` + row + `.target
+		        and later.attempt > ` + row + `.attempt
+		        and later.state in ` + model.DeliveryTakenStatesSQL + `
+		  )`
+}
+
 // earlierUnreadIntentSQL keeps the owner's order (R2) for the delivery_intents row named d, across
 // the intent pass's passes and across events recorded published out of their order: d waits while
 // its lane has an earlier pending intent that this pass cannot read. That is one waiting out a
@@ -146,7 +160,8 @@ var newerPendingIntentSQL = newerPendingIntentOf("d")
 // lane back until its bound (model.IntentBoundSQL) and no longer. An intent held behind a
 // newer pending attempt of its own delivery (newerPendingIntentOf) holds back nothing either: it
 // waits for that attempt, not for its back-off or its event, and a person's Retry, which comes
-// after it in that order, is sent at once beside it.
+// after it in that order, is sent at once beside it. Nor does one a later attempt delivered in the
+// place of (overtakenIntentOf), which stays pending until its back-off ends.
 //
 // It compares targets, not the destination keys the pass splits its lanes by (intentKey): a role
 // target's key is its holder's, which the pass resolves after this read. So each target keeps its
@@ -170,6 +185,7 @@ func earlierUnreadIntentSQL(relayOnly bool) string {
 		        and (coalesce(earlier.event_seq, 0), coalesce(earlier.event_id, 0), earlier.created_at, earlier.id)
 		          < (coalesce(d.event_seq, 0), coalesce(d.event_id, 0), d.created_at, d.id)
 		        and not ` + newerPendingIntentOf("earlier") + `
+		        and not ` + overtakenIntentOf("earlier") + `
 		  )`
 }
 
@@ -182,7 +198,8 @@ func intentPastBoundOf(row string) string {
 }
 
 // loadEventIntents reads the intents of the batch's events, their bound on the database's clock,
-// and whether a newer pending intent holds each back (newerPendingIntentOf).
+// and whether a later attempt has the place of each: a newer pending intent, which holds it back
+// (newerPendingIntentOf), or an attempt that delivered its post (overtakenIntentOf).
 // An event's intents map is populated for every event_id that has at least one delivery_intents
 // row (pending or settled), so destinations.hasIntents distinguishes new-build events from
 // old-build events with no intents.
@@ -192,7 +209,7 @@ func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, f
 	}
 	rows, err := db.Query(ctx, `
 		select `+intentSelectColumns+`,
-		       `+newerPendingIntentSQL+` as waiting_on_newer, `+intentPastBoundOf("d")+` as past_bound
+		       (`+newerPendingIntentSQL+` or `+overtakenIntentOf("d")+`) as left_to_later, `+intentPastBoundOf("d")+` as past_bound
 		from delivery_intents d
 		where d.event_id = any($1::bigint[])
 		order by d.event_id, d.created_at, d.id
@@ -202,8 +219,8 @@ func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, f
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var waitingOnNewer, pastBound bool
-		intent, err := scanIntent(rows, &waitingOnNewer, &pastBound)
+		var leftToLater, pastBound bool
+		intent, err := scanIntent(rows, &leftToLater, &pastBound)
 		if err != nil {
 			return fmt.Errorf("scan a delivery intent for the batch: %w", err)
 		}
@@ -213,18 +230,18 @@ func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, f
 		}
 		eid := *intent.EventID
 		found.eventIntents[eid] = append(found.eventIntents[eid], eventIntent{
-			intent:         intent,
-			waitingOnNewer: waitingOnNewer,
+			intent:      intent,
+			leftToLater: leftToLater,
 		})
 	}
 	return rows.Err()
 }
 
-// eventIntent is one delivery_intents row loaded for an event in a batch, with whether D2's
-// newest rule currently holds it behind a newer pending intent of the same dedupe_id.
+// eventIntent is one delivery_intents row loaded for an event in a batch, with whether a later
+// attempt has its place, so that the batch sends nothing for it and the pass settles it.
 type eventIntent struct {
-	intent         model.DeliveryIntent
-	waitingOnNewer bool
+	intent      model.DeliveryIntent
+	leftToLater bool
 }
 
 // intentPassWorkers bounds how many lanes the intent pass relays side by side: concurrentBatches,

@@ -415,9 +415,11 @@ func (queue OwedQueue) Table() string {
 	return queue.table
 }
 
+// Count leaves out a message's row, as the lists do: only the release before drains one, and a pass
+// that counted it would never find its queue empty.
 func (queue OwedQueue) Count(ctx context.Context, q store.Queryer) (int, error) {
 	var owed int
-	if err := q.QueryRow(ctx, `select count(*) from `+queue.table).Scan(&owed); err != nil {
+	if err := q.QueryRow(ctx, `select count(*) from `+queue.table+` where kind <> 'message'`).Scan(&owed); err != nil {
 		return 0, fmt.Errorf("count what %s owes an index: %w", queue.table, err)
 	}
 	return owed, nil

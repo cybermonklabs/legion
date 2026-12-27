@@ -250,20 +250,16 @@ func TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner(t *testing.T) {
 			on conflict do nothing`, table, column, extraColumn, extraValue)
 	}
 
-	for _, owner := range []struct {
-		table, column, kind, id string
-		twin                    bool
-	}{
-		{"block_refs", "artifact_id", "artifact", fixture.document, false},
-		{"comment_block_refs", "comment_id", "comment", fixture.comment, false},
-		{"message_block_refs", "message_id", "message", fixture.message, true},
-		{"ask_block_refs", "ask_id", "ask", fixture.ask, false},
+	// The comment of a message owes its index by its own text, so the message's block reference owes
+	// the message alone, and the comment's own reference the comment.
+	for _, owner := range []struct{ table, column, kind, id string }{
+		{"block_refs", "artifact_id", "artifact", fixture.document},
+		{"comment_block_refs", "comment_id", "comment", fixture.comment},
+		{"message_block_refs", "message_id", "message", fixture.message},
+		{"comment_block_refs", "comment_id", "comment", fixture.message},
+		{"ask_block_refs", "ask_id", "ask", fixture.ask},
 	} {
 		source := owedSource{owner.kind, owner.id}
-		owes := []owedSource{source}
-		if owner.twin {
-			owes = append(owes, fixture.twin())
-		}
 		query := insert(owner.table, owner.column)
 
 		for _, target := range [][2]string{{"issue", "CORE-1"}, {"artifact", "CORE-1/spec"}, {"block", "CORE-1/decisions-md#b1"}, {"artifact", "CORE-1/decisions-md-notes"}} {
@@ -272,14 +268,14 @@ func TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner(t *testing.T) {
 		assertOwedIn(t, store, queue)
 
 		write(owner.table+" retired document", query, owner.id, "artifact", "CORE-1/decisions-md")
-		assertOwedIn(t, store, queue, owes...)
+		assertOwedIn(t, store, queue, source)
 
 		write("clear the row", `delete from refs_decisions_forms_owed`)
 		write(owner.table+" retired document again", query, owner.id, "artifact", "CORE-1/decisions-md")
 		assertOwedIn(t, store, queue)
 
 		write(owner.table+" a project's retired document", query, owner.id, "artifact", "CORE/decisions-md")
-		owed := assertOwedIn(t, store, queue, owes...)
+		owed := assertOwedIn(t, store, queue, source)
 		write(owner.table+" an agent's retired document", query, owner.id, "artifact", "agent/s1/decisions-md")
 		if at := readOwedIn(t, store, queue)[source]; !at.Equal(owed[source]) {
 			t.Fatalf("%s: a second insert moved the owed row's enqueued_at to %v, want %v", owner.table, at, owed[source])

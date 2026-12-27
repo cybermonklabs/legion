@@ -211,6 +211,56 @@ func TestARetryIsSentAtOnceBesideAPendingAttempt(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 //
+// TestADeliveredRetryLeavesTheLaterPostsFree: once a Retry delivered a post, in the same mode or in
+// another, the attempt it overtook holds back no later post to that session, though it stays pending
+// for the rest of its back-off, here an hour. The next post is sent with no timer moved. The
+// mention's rows hold it for the batch of the later event, whose issue has the earlier event
+// unpublished; the others for the intent pass, which orders posts that no batch does. A lane that
+// waits for the overtaken attempt sends the next post an hour later.
+func TestADeliveredRetryLeavesTheLaterPostsFree(t *testing.T) {
+	t.Parallel()
+	for _, row := range retriedPosts {
+		for _, mode := range []string{"steer", "btw"} {
+			t.Run(row.name+", retried in "+mode, func(t *testing.T) {
+				t.Parallel()
+				listener := newStandInListener(t, map[string]string{retriedSession: answersOutage}, nil)
+				rig := newRelayRig(t, listener)
+				_, atRest := rig.runRelay(t, clocktest.New(time.Time{}))
+				post := row.write(t, rig)
+				first := requireCommittedIntents(t, rig.database, post, 1)[0]
+				awaitFailedTry(t, rig.database, first.ID, 1)
+				atRest("the holder resting with attempt 1 backed off")
+				if _, err := rig.database.Pool.Exec(context.Background(), `
+					with held as (
+						update delivery_intents set next_attempt_at = now() + interval '1 hour' where id = $1 returning event_id
+					)
+					update events set next_attempt_at = now() + interval '1 hour'
+					where id = (select event_id from held) and published_at is null
+				`, first.ID); err != nil {
+					t.Fatalf("back attempt 1 and its event off for an hour: %v", err)
+				}
+				listener.answer(retriedSession, answersStored)
+				if settled := awaitIntentSettled(t, rig.database, rig.retry(t, post, mode).ID); settled.State != model.IntentSent {
+					t.Fatalf("the Retry's intent settled as %+v, want sent", settled)
+				}
+
+				next := intentsOfPost(t, rig.database, row.write(t, rig))
+				if len(next) != 1 {
+					t.Fatalf("the next post committed %d delivery intents (%+v), want 1", len(next), next)
+				}
+				if settled := awaitIntentSettled(t, rig.database, next[0].ID); settled.State != model.IntentSent {
+					t.Errorf("the next post's intent settled as %+v, want sent", settled)
+				}
+				if waiting := intentByID(t, rig.database, first.ID); waiting.State != model.IntentPending {
+					t.Errorf("attempt 1's intent reads %+v, want it pending: the row held no back-off", waiting)
+				}
+			})
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+//
 // TestAnAttemptWaitsBehindALaterOneThatWaitsToo: while a Retry waits out a back-off, the attempt it
 // overtook stays pending and is not sent, though its own back-off ran out first; once the Retry is
 // sent, it is settled with no send. A pass that read the earlier attempt hands the session both. The

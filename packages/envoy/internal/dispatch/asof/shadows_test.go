@@ -467,8 +467,8 @@ func TestABodyAtACutBetweenTwoOverlappingEditsIsTheFirstEditsBody(t *testing.T) 
 		commentID, key, w.encode(alice), made.Add(time.Millisecond), second)
 	w.event(issueOwned(key), "comment.created", alice, commentPayload(comment), made)
 	message := model.Message{ID: messageID, IssueKey: &key, Author: alice, Body: "draft", CreatedAt: made, Deliveries: []model.MessageDelivery{}}
-	w.exec(`insert into messages (id, issue_key, author, body, created_at, edited_at) values ($1, $2, $3, 'final', $4, $5)`,
-		messageID, key, w.encode(alice), made, second)
+	w.exec(`insert into messages (id, issue_key, author, body, created_at) values ($1, $2, $3, 'draft', $4)`,
+		messageID, key, w.encode(alice), made)
 	w.event(issueOwned(key), "message.created", alice, messagePayload(message), made)
 
 	for _, edit := range []struct {
@@ -488,6 +488,9 @@ func TestABodyAtACutBetweenTwoOverlappingEditsIsTheFirstEditsBody(t *testing.T) 
 		w.event(issueOwned(key), "message.edited", alice, messagePayload(message), edit.at)
 		w.exec(`insert into post_body_history (message_id, body, edited_by, edited_at) values ($1, $2, $3, $4)`,
 			messageID, edit.replaced, w.encode(alice), edit.kept)
+		// The bridge takes the replaced text from the comment, so the message's text changes after its
+		// history row, as the release before writes the two.
+		w.exec(`update messages set body = $2, edited_at = $3 where id = $1`, messageID, edit.body, edit.at)
 	}
 
 	for _, row := range []struct {

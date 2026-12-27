@@ -702,30 +702,41 @@ func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
 	drainSearchItems(t, store)
 
 	direct, onIssue := uuid.NewString(), uuid.NewString()
+	const absent = "<absent>"
+	// comment is the text search_items holds for the message's comment. A build deletes a message by
+	// clearing its row, which clears the comment's text too; the rows after that delete are writes no
+	// build makes, which queue the message by its issue and bring no deleted text back.
 	for _, row := range []struct {
 		name      string
 		id        string
 		statement string
 		args      []any
 		queued    int
-		held      bool
+		comment   string
 	}{
 		{"a direct message's insert", direct,
 			`insert into messages (id, author, body, target) values ($1, $2, 'A direct message.', 'session:sess-1')`,
-			[]any{direct, searchItemsAlice}, 0, false},
+			[]any{direct, searchItemsAlice}, 0, absent},
 		{"a direct message's edit", direct,
-			`update messages set body = 'A direct message, edited.', edited_at = now() where id = $1`, []any{direct}, 0, false},
-		{"a direct message's delete", direct, `delete from messages where id = $1`, []any{direct}, 0, false},
+			`update messages set body = 'A direct message, edited.', edited_at = now() where id = $1`, []any{direct}, 0, absent},
+		{"a direct message's delete", direct,
+			`update messages set body = '', deleted_at = now(), deleted_by = $2 where id = $1`, []any{direct, searchItemsAlice}, 0, absent},
+		{"the removal of a direct message's row", direct, `delete from messages where id = $1`, []any{direct}, 0, absent},
 		{"an issue's message's insert", onIssue,
 			`insert into messages (id, issue_key, author, body) values ($1, 'SRCH-1', $2, 'A message on the issue.')`,
-			[]any{onIssue, searchItemsAlice}, 1, true},
+			[]any{onIssue, searchItemsAlice}, 1, "A message on the issue."},
+		{"the issue's message's edit", onIssue,
+			`update messages set body = 'A message on the issue, edited.', edited_at = now() where id = $1`, []any{onIssue}, 1,
+			"A message on the issue, edited."},
+		{"the issue's message's delete", onIssue,
+			`update messages set body = '', deleted_at = now(), deleted_by = $2 where id = $1`, []any{onIssue, searchItemsAlice}, 1, ""},
 		{"the message moved off its issue", onIssue,
-			`update messages set issue_key = null, target = 'session:sess-1' where id = $1`, []any{onIssue}, 1, false},
+			`update messages set issue_key = null, target = 'session:sess-1' where id = $1`, []any{onIssue}, 1, ""},
 		{"the message's edit on no issue", onIssue,
-			`update messages set body = 'A message on no issue, edited.', edited_at = now() where id = $1`, []any{onIssue}, 0, false},
+			`update messages set body = 'A message on no issue, edited.', edited_at = now() where id = $1`, []any{onIssue}, 0, ""},
 		{"the message moved back onto its issue", onIssue,
-			`update messages set issue_key = 'SRCH-1' where id = $1`, []any{onIssue}, 1, true},
-		{"the issue's message's delete", onIssue, `delete from messages where id = $1`, []any{onIssue}, 1, false},
+			`update messages set issue_key = 'SRCH-1' where id = $1`, []any{onIssue}, 1, ""},
+		{"the removal of the issue's message's row", onIssue, `delete from messages where id = $1`, []any{onIssue}, 1, ""},
 	} {
 		seedSearchItemsExec(t, store, row.name, row.statement, row.args...)
 		var queued int
@@ -741,8 +752,12 @@ func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
 		if _, held := stored[searchItemKey{"message", row.id}]; held {
 			t.Errorf("after %s search_items holds a row of kind message for the message, which no source reads", row.name)
 		}
-		if _, held := stored[searchItemKey{"comment", row.id}]; held != row.held {
-			t.Errorf("after %s search_items holds a row for the message's comment: %v, want %v", row.name, held, row.held)
+		comment := absent
+		if held, ok := stored[searchItemKey{"comment", row.id}]; ok {
+			comment = strings.TrimSpace(held[searchItemText])
+		}
+		if comment != row.comment {
+			t.Errorf("after %s search_items holds %q for the message's comment, want %q", row.name, comment, row.comment)
 		}
 	}
 }

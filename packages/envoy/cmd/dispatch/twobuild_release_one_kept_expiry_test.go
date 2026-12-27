@@ -1,10 +1,8 @@
 // The helpers of row 35 of the release-one rows (TestAKeptRoleCopysEndIsSettledByReleaseOne, in
-// twobuild_release_one_moved_test.go), c-rollout's step 17's expiry legs: the kept-role expiry
-// skip spec v37's guard gives the base, which release 1 replaces with a settle pass and a prune of
-// its own, run with the base as the earlier build and this tree as the later one. A failure of the
-// base's side names the skip that the base build RELEASE_ONE_BASE_COMMIT pins lacks. Step 17's leg
-// (v), beside that row, ends its pair's kept copy with them too. It carries no build tag, so both
-// inners hold it.
+// twobuild_release_one_moved_test.go): the base's skip of the end of a kept copy that release 1
+// sent, which release 1 replaces with a settle pass and a prune of its own, run with the base as
+// the earlier build and this tree as the later one. It carries no build tag, so both inners hold
+// it.
 
 package main
 
@@ -23,10 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
-
-// The skip of spec v37's guard ("Attempts that a base sender must leave alone") that a failure of
-// the base's side of the row names.
-const releaseOneLacksKeptExpirySkip = "the base build RELEASE_ONE_BASE_COMMIT pins lacks the guard's kept-role expiry skip of spec v37"
 
 // releaseOneAttemptOf is attempt of post to target as the comment side holds it.
 func releaseOneAttemptOf(t *testing.T, database *store.Store, post, target string, attempt int) releaseOneAttempt {

@@ -1338,7 +1338,6 @@ RELEASE_ONE_TWOBUILD = [
     "TestTheBaseAloneWindowsBothSidesAfterARollback",
     "TestAReleaseOneAttemptOfAPostDeletedOnTheBaseIsSettledFailedUnsent",
     "TestTheBaseReadsACopiedPostsBlocksAfterTheMigrateStep",
-    "TestABaseProcessCountsNoDirectPostReference",
     "TestAMovedPostDeletedOnTheBaseGivesNoBlockText",
     "TestABaseActOnAPostReleaseOneChangedCarriesTheActAlone",
     "TestAReleaseOneDeleteReadsOnTheBaseAsItsOwn",

@@ -793,13 +793,13 @@ func TestOlderItemTextCitingABlockIsReindexed(t *testing.T) {
 	for _, item := range []struct {
 		kind, id string
 		at       time.Time
-	}{{"comment", comment, commentAt}, {"message", message, messageAt}} {
+	}{{"comment", comment, commentAt}, {"comment", message, messageAt}} {
 		got := refsFrom(t, database, item.kind, item.id)
 		if len(got) != 1 || got[0].ToKind != "block" || got[0].ToID != "CORE-1/spec#ship_it" || !got[0].CreatedAt.Equal(item.at) || got[0].SourceSeq != nil {
 			t.Fatalf("refs from the %s = %#v, want one edge to block CORE-1/spec#ship_it created at %s by no event", item.kind, got, item.at)
 		}
 	}
-	commentRefs, messageRefs := refsFrom(t, database, "comment", comment), refsFrom(t, database, "message", message)
+	commentRefs, messageRefs := refsFrom(t, database, "comment", comment), refsFrom(t, database, "comment", message)
 
 	if again := reconcileBlockIndex(t, service, ""); again.Items != 0 || again.OwedItems != 0 {
 		t.Fatalf("second tick = %#v, want nothing owed", again)
@@ -807,8 +807,8 @@ func TestOlderItemTextCitingABlockIsReindexed(t *testing.T) {
 	if got := refsFrom(t, database, "comment", comment); !reflect.DeepEqual(got, commentRefs) {
 		t.Fatalf("the second tick changed the comment's refs: %#v -> %#v", commentRefs, got)
 	}
-	if got := refsFrom(t, database, "message", message); !reflect.DeepEqual(got, messageRefs) {
-		t.Fatalf("the second tick changed the message's refs: %#v -> %#v", messageRefs, got)
+	if got := refsFrom(t, database, "comment", message); !reflect.DeepEqual(got, messageRefs) {
+		t.Fatalf("the second tick changed the refs of the message's comment: %#v -> %#v", messageRefs, got)
 	}
 }
 
@@ -998,28 +998,33 @@ func TestTheBlockIndexIndexesItemsAnOlderBuildWrote(t *testing.T) {
 	if got := refsFrom(t, database, "comment", comment); len(got) != 1 || got[0].ToID != "CORE-2" || !got[0].CreatedAt.Equal(commentAt) || got[0].SourceSeq != nil {
 		t.Fatalf("refs from the comment = %#v, want one edge to CORE-2 at %s by no event", got, commentAt)
 	}
-	blocks = itemBlocksOf(t, database, "message", message)
+	blocks = itemBlocksOf(t, database, "comment", message)
 	if len(blocks) != 1 {
-		t.Fatalf("message blocks = %#v, want one", blocks)
+		t.Fatalf("blocks of the issue message's comment = %#v, want one", blocks)
 	}
-	checkItemBlock(t, "message", blocks, "b1", 0, 0, messageAt, messageAt)
-	if links := itemBlockRefsOf(t, database, "message", message); len(links) != 1 || !links["b1 issue CORE-2"].Equal(messageAt) {
-		t.Fatalf("message block links = %#v, want b1's link to CORE-2 at %s", links, messageAt)
+	checkItemBlock(t, "the issue message's comment", blocks, "b1", 0, 1, messageAt, messageAt)
+	if links := itemBlockRefsOf(t, database, "comment", message); len(links) != 1 || !links["b1 issue CORE-2"].Equal(messageAt) {
+		t.Fatalf("block links of the issue message's comment = %#v, want b1's link to CORE-2 at %s", links, messageAt)
 	}
-	if got := refsFrom(t, database, "message", message); len(got) != 1 || got[0].ToID != "CORE-2" || !got[0].CreatedAt.Equal(messageAt) {
-		t.Fatalf("refs from the message = %#v, want one edge to CORE-2 at %s", got, messageAt)
+	if got := refsFrom(t, database, "comment", message); len(got) != 1 || got[0].ToID != "CORE-2" || !got[0].CreatedAt.Equal(messageAt) {
+		t.Fatalf("refs from the issue message's comment = %#v, want one edge to CORE-2 at %s", got, messageAt)
 	}
-	blocks = itemBlocksOf(t, database, "message", direct)
+	blocks = itemBlocksOf(t, database, "comment", direct)
 	if len(blocks) != 2 {
-		t.Fatalf("direct message blocks = %#v, want two", blocks)
+		t.Fatalf("blocks of the direct message's comment = %#v, want two", blocks)
 	}
-	checkItemBlock(t, "direct message", blocks, "b1", 0, 0, directAt, directAt)
-	checkItemBlock(t, "direct message", blocks, "b2", 1, 0, directAt, directAt)
-	if links := itemBlockRefsOf(t, database, "message", direct); len(links) != 0 {
-		t.Fatalf("direct message block links = %#v, want none", links)
+	checkItemBlock(t, "the direct message's comment", blocks, "b1", 0, 1, directAt, directAt)
+	checkItemBlock(t, "the direct message's comment", blocks, "b2", 1, 1, directAt, directAt)
+	if links := itemBlockRefsOf(t, database, "comment", direct); len(links) != 1 || !links["b2 issue CORE-2"].Equal(directAt) {
+		t.Fatalf("block links of the direct message's comment = %#v, want b2's link to CORE-2 at %s", links, directAt)
 	}
-	if got := refsFrom(t, database, "message", direct); len(got) != 0 {
-		t.Fatalf("refs from the direct message = %#v, want none", got)
+	if got := refsFrom(t, database, "comment", direct); len(got) != 1 || got[0].ToID != "CORE-2" || !got[0].CreatedAt.Equal(directAt) {
+		t.Fatalf("refs from the direct message's comment = %#v, want one edge to CORE-2 at %s", got, directAt)
+	}
+	for _, id := range []string{message, direct} {
+		if indexed := itemBlocksOf(t, database, "message", id); len(indexed) != 0 {
+			t.Fatalf("the tick indexed the message %s itself: %#v, want its comment alone", id, indexed)
+		}
 	}
 	blocks = itemBlocksOf(t, database, "comment", edited)
 	if len(blocks) != 3 {

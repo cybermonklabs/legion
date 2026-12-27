@@ -178,21 +178,32 @@ func TestABaseActOnAPostReleaseOneChangedCarriesTheActAlone(t *testing.T) {
 
 // ───── (3) a release-1 delete reads on the base as its own ──────────────────
 
-// releaseOneDeletedPair is two messages of the base alike but for their word, their attempts pending:
-// deleted, which release 1 deleted, and own, which the base deleted. resume lets their sends through.
+// releaseOneDeletedMessage is one message of the base that holds the word stem, to session, its attempt
+// pending after a send that the listener turned away.
+type releaseOneDeletedMessage struct {
+	id, stem, session string
+}
+
+// releaseOneDeletedPair is two such messages: deleted, which release 1 deleted, and own, which the base
+// deleted. resume lets their sends through.
 type releaseOneDeletedPair struct {
-	deleted, deletedStem string
-	own, ownStem         string
-	resume               func()
+	deleted, own releaseOneDeletedMessage
+	resume       func()
 }
 
 var releaseOneTimestamp = regexp.MustCompile(`\d{4}-\d\d-\d\dT[0-9:.]+(?:Z|[+-]\d\d:\d\d)`)
 
-// TestAReleaseOneDeleteReadsOnTheBaseAsItsOwn: the base writes and edits two messages whose sends the
-// listener turns away, release 1 deletes one and the base the other. Each read of the base, by id,
-// of the history and of the blocks, at both versions, gives the first the answer it gives the
-// second, its search finds neither, and its events hold the first's word only where they hold the
-// second's. Once the listener takes sends again, no build sends either.
+// releaseOneDeleteOwn is what the reads of two messages deleted alike still differ in: the id of a
+// history row, which is a serial, and whether the message's blocks are indexed, which the base's own
+// delete writes and a delete of release 1 leaves to the base's next index pass.
+var releaseOneDeleteOwn = regexp.MustCompile(`"id":\d+|"indexed":(?:true|false)`)
+
+// TestAReleaseOneDeleteReadsOnTheBaseAsItsOwn: the base writes and edits two messages, each to a
+// session of its own, so a send of each is tried, and the listener turns both away. Release 1 deletes
+// one and the base the other. Each read of the base, by id, of the history and of the blocks, at both
+// versions, gives the first the answer it gives the second (but for releaseOneDeleteOwn), its search
+// finds neither, and its events hold the first's word only where they hold the second's. Once the
+// listener takes sends again, no build sends either.
 //
 // Production changes that fail it: a delete that stays on the comment, and the base reads the text;
 // one that leaves the message's blocks' excerpts or its attempt pending, and the blocks' or the
@@ -205,29 +216,32 @@ func TestAReleaseOneDeleteReadsOnTheBaseAsItsOwn(t *testing.T) {
 	defer roll.logActions(t)
 	releaseOneRollAndRollback(t, roll, func(base, head *dispatchProcess, when string) releaseOneDeletedPair {
 		issue := roll.makeIssue(t, base, "RDO")
-		stem, s := "harebell"+strings.ToLower(uniqueProjectKey(t, "W")), releaseOneSessionID()
-		pair := releaseOneDeletedPair{deletedStem: stem + "x", ownStem: stem + "y"}
-		pair.resume = roll.listener.failSends(func(string, string) bool { return true })
-		write := func(stem string) string {
-			post := releaseOneIssueMessage(t, base, issue, "A message of "+stem+".\n\nIts second paragraph.", "session:"+s, nil)
+		stem := "harebell" + strings.ToLower(uniqueProjectKey(t, "W"))
+		pair := releaseOneDeletedPair{resume: roll.listener.failSends(func(string, string) bool { return true })}
+		write := func(stem string) releaseOneDeletedMessage {
+			session := releaseOneSessionID()
+			post := releaseOneIssueMessage(t, base, issue, "A message of "+stem+".\n\nIts second paragraph.", "session:"+session, nil)
+			// The relay stores the attempt's session before it tries the send.
+			roll.listener.awaitArrival(t, releaseOneRelayWait, "the send of "+post, func(a releaseOneArrival) bool { return strings.HasPrefix(a.key, post) })
 			requireReleaseOneStatus(t, "the base's edit of "+post, releaseOneCall(t, base, http.MethodPatch, "/api/v1/messages/"+post,
 				map[string]any{"body": "An edited message of " + stem + ".\n\nIts second paragraph."}, asReleaseOnePerson()), http.StatusOK)
-			return post
+			return releaseOneDeletedMessage{id: post, stem: stem, session: session}
 		}
-		pair.deleted, pair.own = write(pair.deletedStem), write(pair.ownStem)
-		requireReleaseOneStatus(t, "release 1's delete "+when, releaseOneCall(t, head, http.MethodDelete, "/api/v1/comments/"+pair.deleted, nil, asReleaseOnePerson()), http.StatusOK)
-		requireReleaseOneStatus(t, "the base's delete "+when, releaseOneCall(t, base, http.MethodDelete, "/api/v1/messages/"+pair.own, nil, asReleaseOnePerson()), http.StatusOK)
+		pair.deleted, pair.own = write(stem+"x"), write(stem+"y")
+		requireReleaseOneStatus(t, "release 1's delete "+when, releaseOneCall(t, head, http.MethodDelete, "/api/v1/comments/"+pair.deleted.id, nil, asReleaseOnePerson()), http.StatusOK)
+		requireReleaseOneStatus(t, "the base's delete "+when, releaseOneCall(t, base, http.MethodDelete, "/api/v1/messages/"+pair.own.id, nil, asReleaseOnePerson()), http.StatusOK)
 		return pair
 	}, func(base, _ *dispatchProcess, when string, pair releaseOneDeletedPair) {
-		read := func(path, post, stem string) string {
-			answer := releaseOneCall(t, base, http.MethodGet, strings.ReplaceAll(path, "{id}", post), nil, asReleaseOnePerson())
-			body := strings.NewReplacer(post, "{id}", stem, "{stem}").Replace(string(answer.body))
-			return fmt.Sprintf("%d %s", answer.status, releaseOneTimestamp.ReplaceAllString(body, "{time}"))
+		read := func(path string, post releaseOneDeletedMessage) string {
+			answer := releaseOneCall(t, base, http.MethodGet, strings.ReplaceAll(path, "{id}", post.id), nil, asReleaseOnePerson())
+			body := strings.NewReplacer(post.id, "{id}", post.stem, "{stem}", post.session, "{session}").Replace(string(answer.body))
+			body = releaseOneDeleteOwn.ReplaceAllString(releaseOneTimestamp.ReplaceAllString(body, "{time}"), "{own}")
+			return fmt.Sprintf("%d %s", answer.status, body)
 		}
 		for _, path := range []string{
 			"/api/v1/messages/{id}", "/api/v1/messages/{id}/history", "/api/v1/messages/{id}/blocks", "/api/v2/messages/{id}", "/api/v2/messages/{id}/corrections",
 		} {
-			got, want := read(path, pair.deleted, pair.deletedStem), read(path, pair.own, pair.ownStem)
+			got, want := read(path, pair.deleted), read(path, pair.own)
 			if got != want {
 				t.Errorf("%s: the base answers GET %s of a message release 1 deleted\n%s\nand of one it deleted itself\n%s", when, path, got, want)
 			}
@@ -235,23 +249,23 @@ func TestAReleaseOneDeleteReadsOnTheBaseAsItsOwn(t *testing.T) {
 				t.Errorf("%s: the base's GET %s gives the text of a message release 1 deleted: %s", when, path, got)
 			}
 		}
-		for _, stem := range []string{pair.deletedStem, pair.ownStem} {
+		for _, stem := range []string{pair.deleted.stem, pair.own.stem} {
 			if hits := releaseOneSearch(t, base, stem, releaseOnePersonReader()); len(hits) > 0 {
 				t.Errorf("%s: the base's search for a deleted message's word %s finds %+v", when, stem, hits)
 			}
 		}
 		events := string(requireReleaseOneStatus(t, "the base's events of the issue "+when, releaseOneCall(t, base, http.MethodGet,
 			"/api/v1/issues/"+roll.issue+"/events", nil, asReleaseOnePerson()), http.StatusOK).body)
-		if got, want := strings.Contains(events, pair.deletedStem), strings.Contains(events, pair.ownStem); got != want {
+		if got, want := strings.Contains(events, pair.deleted.stem), strings.Contains(events, pair.own.stem); got != want {
 			t.Errorf("%s: the base's events hold the word of the message release 1 deleted: %t, and of the one it deleted itself: %t", when, got, want)
 		}
 
 		pair.resume()
-		for _, post := range []string{pair.deleted, pair.own} {
+		for _, post := range []string{pair.deleted.id, pair.own.id} {
 			releaseOneEndBackOff(t, roll.database, post)
 		}
 		releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the deletes "+when)
-		for _, post := range []string{pair.deleted, pair.own} {
+		for _, post := range []string{pair.deleted.id, pair.own.id} {
 			if sends := roll.listener.sendsOf(post, ""); len(sends) > 0 {
 				t.Errorf("%s: the attempt of the deleted message %s was sent: %+v", when, post, sends)
 			}
@@ -436,10 +450,13 @@ func TestBothBuildsNumberTheAttemptsOfAMessageAlike(t *testing.T) {
 // TestEachWayTheBaseOpensAnAttemptWorksOnItsOwnPost: the base opens an attempt in five ways, by a new
 // message, a message Retry, a broadcast, a comment with a mention or an edit that adds one, and a
 // comment Retry. Each, on a post of the base's own beside release 1, is answered and sent, and
-// release 1 reads its attempt.
+// release 1 reads its attempt. The base's comment Retry on the comment of its message on the issue
+// opens the next attempt on both sides, which the base leaves pending, though its claim has lapsed,
+// and release 1 sends once it holds the publisher.
 //
-// Production change that fails it: a trigger that refuses an attempt for the reason the base inserts
-// it, and the write answers 500.
+// Production changes that fail it: a trigger that refuses an attempt for the reason the base inserts
+// it, and the write answers 500; one that carries no attempt of a comment to its message, and the
+// message side lacks the attempt that waits.
 //
 // If this test fails because it is brittle, delete it.
 func TestEachWayTheBaseOpensAnAttemptWorksOnItsOwnPost(t *testing.T) {
@@ -449,7 +466,7 @@ func TestEachWayTheBaseOpensAnAttemptWorksOnItsOwnPost(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	base := roll.startBase(t)
 	awaitReleaseOnePublisher(t, base, "the base")
-	roll.startHead(t)
+	head := roll.startHead(t)
 	issue := roll.makeIssue(t, base, "RFW")
 	first, second, third, added := releaseOneSessionID(), releaseOneSessionID(), releaseOneSessionID(), releaseOneSessionID()
 
@@ -484,6 +501,26 @@ func TestEachWayTheBaseOpensAnAttemptWorksOnItsOwnPost(t *testing.T) {
 	}
 	requireReleaseOneNumbers(t, roll.database, message, "after the base's Retry", "1 steer", "2 aside")
 	requireReleaseOneNumbers(t, roll.database, copies[second], "after the base's broadcast", "1 steer")
+
+	target := "session:" + first
+	if number := releaseOneRetry(t, base, message, target, "btw"); number != 3 {
+		t.Errorf("the base numbered its Retry on the comment of its message %d, want 3", number)
+	}
+	requireReleaseOneNumbers(t, roll.database, message, "after the base's Retry on its comment", "1 steer", "2 aside", "3 btw")
+	ageReleaseOneAttempts(t, roll.database, message)
+	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the base's sweeps over its Retry on the comment of its message")
+	if attempt := releaseOneAttemptOf(t, roll.database, message, target, 3); attempt.State != model.DeliveryStatePending {
+		t.Errorf("while the base held the publisher its attempt on the comment of its message became %+v, want it pending", attempt)
+	}
+	if sends := roll.listener.sendsOf(message, ""); len(sends) != 2 {
+		t.Errorf("while the base held the publisher the message had %d sends, want the two of its own attempts: %+v", len(sends), sends)
+	}
+	stop(t, base)
+	awaitReleaseOnePublisher(t, head, "release 1")
+	sent := roll.listener.awaitSends(t, message, 3, releaseOneRelayWait, "the attempt the base opened on the comment of its message")
+	if last := sent[len(sent)-1]; last.sender != releaseOneHeadSender || last.duplicate {
+		t.Errorf("the attempt the base opened on the comment of its message was sent as %+v, want release 1 to send it and the session to take it", last)
+	}
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 

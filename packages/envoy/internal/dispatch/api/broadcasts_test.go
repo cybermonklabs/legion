@@ -787,8 +787,10 @@ func TestBroadcastAnswersBeforeDeliveringAndStillReachesEveryRecipient(t *testin
 }
 
 // The relay's send of a broadcast copy waits on its reading of the recipient's record, and a person
-// retries the copy from the agent card meanwhile. The relay reads after that wait whether a later
-// attempt delivered the copy, and sends nothing where one did.
+// retries the copy from the agent card meanwhile. The outbox runs one intent pass at a time, so the
+// Retry goes out by the relay of another process, which takes the outbox over while the first waits.
+// The first relay reads after its wait whether a later attempt delivered the copy, and sends nothing
+// where one did.
 func TestTheRelaySkipsABroadcastCopyARetryDeliveredMeanwhile(t *testing.T) {
 	t.Parallel()
 	release, releaseRead := heldUntilReleased(t)
@@ -829,7 +831,7 @@ func TestTheRelaySkipsABroadcastCopyARetryDeliveredMeanwhile(t *testing.T) {
 		}
 	}))
 	testcleanup.Add(t, listener.Close)
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL, envoyTimeout: pastTheRun, relay: true,
 	})
 
@@ -849,7 +851,13 @@ func TestTheRelaySkipsABroadcastCopyARetryDeliveredMeanwhile(t *testing.T) {
 	if change.Code != http.StatusCreated {
 		t.Fatalf("mode change: status=%d body=%s", change.Code, change.Body.String())
 	}
-	awaitAttemptSettled(t, database, message, "session:planner", 2)
+	later, err := readDeliveryIntents(t.Context(), database.Pool, `post_id = $1 and attempt = 2`, message)
+	if err != nil || len(later) != 1 {
+		t.Fatalf("read the Retry's delivery intent: %d rows, %v", len(later), err)
+	}
+	if outcome, err := served.background().RelayIntent(t.Context(), later[0], nil, model.Fence{}); err != nil || outcome.State != model.IntentSent {
+		t.Fatalf("relay the Retry from another process: %+v, %v, want it sent", outcome, err)
+	}
 	releaseRead()
 
 	testwait.Until(t, "the relay to settle every attempt of the broadcast's copy (those still pending)",

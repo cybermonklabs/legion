@@ -164,6 +164,7 @@ What the two processes share, and what each keeps to itself:
   An intent still pending 24 hours after its commit settles `failed` with no further send, whether or not the relay tried it before; later deliveries to the same addressee then go on (`loadDuePassIntents`, `settlePastBoundIntent`).
   It records its last failure verbatim; without one, a tried intent reports that it may already have been delivered, and an untried one reports that it was not sent.
   Where the post or its attempt holds a value that the server cannot decode, the intent and its attempt end with that error, after the last failure if there is one, and with no receipt event; an ERROR line names the intent (`endUnreadableIntent`).
+  An intent whose post a later attempt delivered, as after a Retry, holds back no later delivery, though it stays pending until its own back-off ends (`overtakenIntentOf`).
   The request waits none of that out:
   a message's create and a Retry wait at most a second on the server's clock for the relay to settle the attempt they opened, and answer it `pending` when it has not settled by then (`awaitRelayOutcome`, R5 of dispatch://INFRA-7343), while a comment's create and a broadcast's create wait for nothing and answer their attempts pending.
   A mention of a session that is really gone therefore reads `failed: no live session` about twelve seconds after the write, whenever its reader next reads it.
@@ -764,7 +765,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
     Where a process of this build answers it, the page lists each issue comment on no text twice, since this build's message list holds them all (`listIssueMessageRootsQuery`).
     The earlier build's agents' answers view can list a moved post twice while a carried attempt is sent or queued.
 
-  - On a page of the earlier build, Retry on a carried post's comment card answers `404` and writes nothing, since that build finds no `comment.created` event of a carried post (`retryCommentMention`).
+  - On a page of the earlier build, Retry on the comment card of a carried issue post opens a new attempt, which waits until a process of this build holds the relay.
+    Where the post was written to nobody, that Retry answers `404` and writes nothing.
     The Retry on its message card works, and so does a Retry from a page of this build.
 
   - A message, a broadcast copy or a comment mention that the earlier build writes while a process of this build holds the relay is sent by this build at once, under the key the earlier build gave it.
@@ -775,6 +777,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
   - The earlier build's message readers, such as its Agents page, show no post, reply, answer, edit or dismissal that this build writes.
     Each of those stays on the comment, and the earlier build shows a message as it was last written there, or as deleted.
+    A reference count that the earlier build answers can include a direct post of this build, and it gives neither the post's text nor its id.
 
   - Where both builds open an attempt at one old message at the same moment, the database refuses the later one, nothing of it is stored, and its caller sends it again.
 

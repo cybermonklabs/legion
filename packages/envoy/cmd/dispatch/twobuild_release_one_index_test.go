@@ -3,7 +3,7 @@
 // (startAzureEmbeddingsFake), each under a key of its own so each call names its build; the test
 // holds the block-index and forms leases (holdWorkerLeases) and frees them with only the build it
 // lets drain running; and a trigger only the test installs counts, per post, the writes that set
-// body_sha256 on a kind's block state with dispatch.mirroring off, which leaves out the window
+// body_sha256 on its comment's block state with dispatch.mirroring off, which leaves out the window
 // arm's marker clear and the comments the bridge makes. It carries no build tag, so both inners hold it.
 
 package main
@@ -71,37 +71,26 @@ func (r *releaseOneIndexRoll) writeThenStartIndexedBase(t *testing.T, write func
 }
 
 // installReleaseOneIndexCounter installs the trigger that counts each write of body_sha256 on a
-// comment's or a message's block state made with dispatch.mirroring off.
+// comment's block state made with dispatch.mirroring off.
 func installReleaseOneIndexCounter(t *testing.T, database *store.Store) {
 	t.Helper()
 	releaseOneExec(t, database, "install the index counter", `
-		create table if not exists release_one_index_writes (post uuid not null, side text not null, at timestamptz not null default clock_timestamp());
+		create table if not exists release_one_index_writes (post uuid not null, at timestamptz not null default clock_timestamp());
 		create or replace function release_one_comment_index_write() returns trigger language plpgsql as $$
 		begin
 		  if coalesce(current_setting('dispatch.mirroring', true), '') <> 'on' and new.body_sha256 is not null
 		     and (tg_op = 'INSERT' or old.body_sha256 is distinct from new.body_sha256) then
-		    insert into release_one_index_writes (post, side) values (new.comment_id, 'comment');
-		  end if;
-		  return new;
-		end $$;
-		create or replace function release_one_message_index_write() returns trigger language plpgsql as $$
-		begin
-		  if coalesce(current_setting('dispatch.mirroring', true), '') <> 'on' and new.body_sha256 is not null
-		     and (tg_op = 'INSERT' or old.body_sha256 is distinct from new.body_sha256) then
-		    insert into release_one_index_writes (post, side) values (new.message_id, 'message');
+		    insert into release_one_index_writes (post) values (new.comment_id);
 		  end if;
 		  return new;
 		end $$;
 		drop trigger if exists release_one_comment_index_write on comment_block_state;
 		create trigger release_one_comment_index_write after insert or update on comment_block_state
-		  for each row execute function release_one_comment_index_write();
-		drop trigger if exists release_one_message_index_write on message_block_state;
-		create trigger release_one_message_index_write after insert or update on message_block_state
-		  for each row execute function release_one_message_index_write();`)
+		  for each row execute function release_one_comment_index_write();`)
 }
 
-// releaseOneIndexWrites is how many times post was indexed in effect: the counted writes of its
-// body_sha256 on either side.
+// releaseOneIndexWrites is how many times post's comment was indexed in effect: the counted writes of
+// its body_sha256. The base indexes its own message beside it.
 func releaseOneIndexWrites(t *testing.T, database *store.Store, post string) int {
 	t.Helper()
 	return releaseOneCount(t, database, "count the index writes of "+post,

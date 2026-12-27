@@ -398,7 +398,8 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 		{item: "message", key: message, write: "body", holds: "gecko",
 			apply: statements(searchItemsSQL(`update messages set body = 'The gecko, edited.', edited_at = now() where id = $1`, message.id))},
 		{item: "message", key: message, write: "visibility"},
-		{item: "message", key: message, write: "delete", apply: statements(searchItemsSQL(`delete from messages where id = $1`, message.id))},
+		{item: "message", key: message, write: "clear", apply: statements(searchItemsSQL(`
+			update messages set body = '', deleted_at = now(), deleted_by = author where id = $1`, message.id))},
 	}
 	failed := map[string]bool{}
 	for _, row := range rows {
@@ -422,6 +423,10 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 				}
 			case !held:
 				t.Errorf("search_items holds no row for %s %s after its %s", row.key.kind, row.key.id, row.write)
+			case row.write == "clear":
+				if strings.TrimSpace(state.text) != "" {
+					t.Errorf("search_items holds %q for %s %s after the message's delete, want no words", state.text, row.key.kind, row.key.id)
+				}
 			case !strings.Contains(state.text, row.holds):
 				t.Errorf("%s %s's text after its %s is %q, which does not hold %q", row.key.kind, row.key.id, row.write, state.text, row.holds)
 			case row.name != "" && state.name != row.name:

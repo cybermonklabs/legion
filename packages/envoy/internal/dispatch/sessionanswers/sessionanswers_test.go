@@ -151,14 +151,9 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 	deliver(direct, answersReader, "sent")
 	onIssue := written(fixtureMessage{issue: "AN-1", author: alice, body: "Please resize the pool.", target: &toReader, at: at.Add(time.Second)})
 	deliver(onIssue, answersReader, "queued")
-	readerCopy := written(fixtureMessage{author: alice, body: "Stand down.", target: &toReader, at: at.Add(2 * time.Second)})
-	askerCopy := written(fixtureMessage{author: alice, body: "Stand down.", target: &toAsker, at: at.Add(2 * time.Second)})
-	f.exec(`
-		with sent as (
-			insert into broadcasts (author, body, delivery) values ($1, 'Stand down.', 'btw') returning id
-		)
-		update messages set broadcast_id = (select id from sent) where id in ($2::uuid, $3::uuid)
-	`, f.encode(alice), readerCopy.ID, askerCopy.ID)
+	broadcast := f.broadcast(alice, "Stand down.", "btw")
+	readerCopy := written(fixtureMessage{author: alice, body: "Stand down.", target: &toReader, at: at.Add(2 * time.Second), broadcast: broadcast})
+	askerCopy := written(fixtureMessage{author: alice, body: "Stand down.", target: &toAsker, at: at.Add(2 * time.Second), broadcast: broadcast, position: 1})
 	deliver(readerCopy, answersReader, "sent")
 	deliver(askerCopy, answersAsker, "sent")
 	routed := written(fixtureMessage{issue: "AN-1", author: alice, body: "Ship it today.", at: at.Add(3 * time.Second)}, agentTopic(answersReader))
@@ -336,13 +331,7 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 	target := "session:" + answersReader
 	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
 	f.issue("AN-1", 1, "Not a direct Send", &target, nil)
-	broadcast := f.message(fixtureMessage{author: alice, body: "/cost", target: &target, at: at})
-	f.exec(`
-		with delivery_group as (
-			insert into broadcasts (author, body, delivery) values ($1, '/cost', 'steer') returning id
-		)
-		update messages set broadcast_id = (select id from delivery_group) where id = $2
-	`, f.encode(alice), broadcast.ID)
+	broadcast := f.message(fixtureMessage{author: alice, body: "/cost", target: &target, at: at, broadcast: f.broadcast(alice, "/cost", "steer")})
 	f.commandDelivery(broadcast, 1, commandAttempt{mode: "steer", state: "sent", receiptAt: at})
 	// These are literal examples of what the hosts store, not output produced by the reader.
 	const hardStop = "The message was not sent: this session closed before the command ran."

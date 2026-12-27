@@ -32,10 +32,10 @@ const bridgeIssue = "BRIDGE-1"
 
 func newMessageBridge(t *testing.T) *messageBridge {
 	t.Helper()
-	b := &messageBridge{T: t, database: storetest.Open(t)}
+	b := &messageBridge{T: t, database: store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())}
 	b.exec(queryOne[string](t, context.Background(), b.database, "the search_path of each function", `
 		select string_agg(format('alter routine %s set search_path = %s', p.oid::regprocedure,
-			case when p.proname = any($1) then '""' else 'public' end), ';')
+			case when p.proname = any($1) then quote_literal('') else 'public' end), ';')
 		from pg_proc p join pg_language l on l.oid = p.prolang
 		where p.pronamespace = 'public'::regnamespace and p.prokind in ('f', 'p') and l.lanname in ('plpgsql', 'sql')
 		  and not exists (select from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')`,
@@ -155,11 +155,12 @@ func TestASecondAnswerBecomesAReply(t *testing.T) {
 	b.attempt(id, 1, "s1", "sent")
 	first := uuid.NewString()
 	b.exec(`insert into comments (id, issue_key, author, body, answers, reply_to) values ($1, 'BRIDGE-1', '{"kind":"session","id":"s1"}', 'The first.', $2, $2)`, first, id)
-	b.exec(`update comment_deliveries set reply_id = $2, command_outcome = 'done' where comment_id = $1`, id, first)
+	b.exec(`update comment_deliveries set reply_id = $2, accepted_at = now(), accepted_as = 'user_turn', command_outcome = 'ran', command_outcome_at = now()
+		where comment_id = $1`, id, first)
 	b.want("the answer the message's attempt names", "null", `select reply_id from message_deliveries where message_id = $1`, id)
 	second := b.message(bridgeIssue, nil, "The second.", id)
-	b.exec(`update message_deliveries set reply_id = $2, command_outcome = 'failed' where message_id = $1`, id, second)
-	b.want("the answer the comment's attempt names", first+" done", `select reply_id || ' ' || command_outcome from comment_deliveries where comment_id = $1`, id)
+	b.exec(`update message_deliveries set reply_id = $2, command_outcome = 'refused', command_outcome_at = now() where message_id = $1`, id, second)
+	b.want("the answer the comment's attempt names", first+" ran", `select reply_id || ' ' || command_outcome from comment_deliveries where comment_id = $1`, id)
 	b.want("the second answer", "The second.", `select body from comments where id = $1 and answers = $2::uuid`, second, id)
 }
 
@@ -350,17 +351,20 @@ func TestAWriteThatMeetsAnOpenCopyBatchReachesTheComment(t *testing.T) {
 	if _, err := batch.Exec(ctx, `select message_comments_make(array(select id from messages))`); err != nil {
 		t.Fatalf("the copy batch: %v", err)
 	}
+	// Each write is one transaction of the older build, its statements in the order that build runs them.
 	writes := []struct {
-		sql  string
-		args []any
+		id         string
+		statements []string
 	}{
-		{`with replaced as (insert into post_body_history (message_id, body, edited_by) values ($1, 'Message 0.', '{}'))
-			update messages set body = 'Edited.', edited_at = now() where id = $1`, []any{ids[0]}},
-		{`update message_deliveries set state = 'sent' where message_id = $1`, []any{ids[1]}},
-		{`insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 2, 'btw', 's1', 'pending')`, []any{ids[2]}},
-		{`update messages set body = '', deleted_at = now(), deleted_by = '{}' where id = $1`, []any{ids[3]}},
-		{`delete from user_agent_thread_dismissed where message_id = $1`, []any{ids[4]}},
-		{`insert into messages (author, body, target, in_reply_to) values ('{"kind":"session","id":"s1"}', 'An answer.', 'session:s1', $1)`, []any{ids[5]}},
+		{ids[0], []string{
+			`insert into post_body_history (message_id, body, edited_by) values ($1, 'Message 0.', '{}')`,
+			`update messages set body = 'Edited.', edited_at = now() where id = $1`,
+		}},
+		{ids[1], []string{`update message_deliveries set state = 'sent' where message_id = $1`}},
+		{ids[2], []string{`insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 2, 'btw', 's1', 'pending')`}},
+		{ids[3], []string{`update messages set body = '', deleted_at = now(), deleted_by = '{}' where id = $1`}},
+		{ids[4], []string{`delete from user_agent_thread_dismissed where message_id = $1`}},
+		{ids[5], []string{`insert into messages (author, body, target, in_reply_to) values ('{"kind":"session","id":"s1"}', 'An answer.', 'session:s1', $1)`}},
 	}
 	ended := make(chan error, len(writes))
 	for _, write := range writes {
@@ -370,8 +374,14 @@ func TestAWriteThatMeetsAnOpenCopyBatchReachesTheComment(t *testing.T) {
 		}
 		go func() {
 			defer connection.Close(ctx)
-			_, err := connection.Exec(ctx, write.sql, write.args...)
-			ended <- err
+			ended <- pgx.BeginFunc(ctx, connection, func(tx pgx.Tx) error {
+				for _, statement := range write.statements {
+					if _, err := tx.Exec(ctx, statement, write.id); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
 		}()
 	}
 	awaitLockWaits(t, ctx, b.database, len(writes))

@@ -2120,17 +2120,17 @@
     ]
   },
   {
-    "row": "a message's older attempt sent after a Retry's attempt of the same mode landed",
+    "row": "a message's older attempt whose message a Retry's attempt delivered",
     "v1_deliveries": [
       {
         "message_id": "00000000-0000-4000-8000-000000000001",
         "attempt": 1,
         "delivery": "steer",
         "session_id": "s-message-retried",
-        "envelope_id": "envelope-s-message-retried-1",
+        "envelope_id": null,
         "duplicate": false,
-        "state": "sent",
-        "error": null,
+        "state": "failed",
+        "error": "not sent: a later attempt of this mention superseded it",
         "reply_id": null,
         "created_at": "2026-01-01T00:00:01Z",
         "requested_by": {
@@ -2167,10 +2167,10 @@
         "attempt": 1,
         "delivery": "steer",
         "session_id": "s-message-retried",
-        "envelope_id": "envelope-s-message-retried-1",
+        "envelope_id": null,
         "duplicate": false,
-        "state": "sent",
-        "error": null,
+        "state": "failed",
+        "error": "not sent: a later attempt of this mention superseded it",
         "reply_id": null,
         "created_at": "2026-01-01T00:00:01Z",
         "requested_by": {
@@ -2209,7 +2209,8 @@
           "proven": true
         },
         "payload": {
-          "state": "sent",
+          "error": "not sent: a later attempt of this mention superseded it",
+          "state": "failed",
           "title": "message retried",
           "target": "session:s-message-retried",
           "attempt": 1,

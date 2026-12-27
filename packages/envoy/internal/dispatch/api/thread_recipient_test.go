@@ -122,7 +122,7 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 		{name: "a release-one reply to a session, edited on the base", write: releaseOneReply, target: new(written), want: new(written), edit: baseEdit, reply: true, alone: true},
 		{name: "a release-one reply to nobody, edited on release one", write: releaseOneReply, edit: releaseOneEdit, reply: true, alone: true},
 		{name: "a release-one reply to nobody, edited on the base", write: releaseOneReply, edit: baseEdit, reply: true, alone: true},
-		{name: "a session's answer, edited on the base", write: answer, edit: baseEdit, reply: true},
+		{name: "a session's answer, edited on the base", write: answer, edit: baseEdit, reply: true, alone: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			want := deref(row.want)

@@ -90,27 +90,30 @@ func editBaseMessage(t *testing.T, database *store.Store, id, body string) {
 }
 
 // writeBaseEdit writes the edit of message id to body by SQL as the base writes it, the body it
-// replaces kept in post_body_history, and indexes nothing: the edit leaves the message owed its
-// block index, as an edit the base's route did not index does.
+// replaces kept in post_body_history first, and indexes nothing: the edit leaves the message owed
+// its block index, as an edit the base's route did not index does.
 func writeBaseEdit(t *testing.T, database *store.Store, id, body string) {
 	t.Helper()
-	movedExec(t, database.Pool, `
-		with kept as (
-			insert into post_body_history (message_id, body, edited_by)
-			select id, body, '{"kind":"user","id":"alice"}' from messages where id = $1
-		)
-		update messages set body = $2, edited_at = now() where id = $1`, id, body)
+	keepBaseBody(t, database.Pool, id)
+	movedExec(t, database.Pool, `update messages set body = $2, edited_at = now() where id = $1`, id, body)
+}
+
+// keepBaseBody keeps the body message id has now in post_body_history. The base writes it in a
+// statement of its own, before the one that changes the body, and the bridge reads the comment's
+// body at that moment.
+func keepBaseBody(t *testing.T, q movedExecer, id string) {
+	t.Helper()
+	movedExec(t, q, `
+		insert into post_body_history (message_id, body, edited_by)
+		select id, body, '{"kind":"user","id":"alice"}' from messages where id = $1`, id)
 }
 
 // deleteBaseMessage deletes message id as the base's message route does: the body it clears kept
 // in post_body_history, the delete mark and the empty body written.
 func deleteBaseMessage(t *testing.T, q movedExecer, id string) {
 	t.Helper()
+	keepBaseBody(t, q, id)
 	movedExec(t, q, `
-		with kept as (
-			insert into post_body_history (message_id, body, edited_by)
-			select id, body, '{"kind":"user","id":"alice"}' from messages where id = $1
-		)
 		update messages set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1`, id)
 }
 
@@ -220,6 +223,8 @@ func TestTheMovedPostsTickRunsWhileAnotherBuildServesTheBlockIndexLease(t *testi
 	post := movedID(81)
 	writeIndexedBaseMessage(t, database, post, twoSections)
 	migrateMovedPosts(t, database)
+	// The tick marks no old post while an embedding waits, and the issue of these posts has one.
+	embedPendingBatch(t, database, &countedEmbedder{texts: map[string]int{}})
 	movedExec(t, database.Pool, `
 		insert into duty_passes (lease, boundary, period_ns) values ($1, now() + interval '1 hour', $2)`,
 		BlockIndexLease, BlockIndexReconcileInterval.Nanoseconds())

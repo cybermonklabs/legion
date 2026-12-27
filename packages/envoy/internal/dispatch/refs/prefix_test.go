@@ -450,14 +450,18 @@ func TestResolvePrefixNamesADocument(t *testing.T) {
 
 func markPrefixPost(t *testing.T, tx pgx.Tx, table, id string, edited, deleted *time.Time) {
 	t.Helper()
-	if _, err := tx.Exec(context.Background(), `
-		update `+table+` set edited_at = $2,
-		       deleted_at = $3,
-		       deleted_by = case when $3::timestamptz is not null then '{"kind":"user","id":"alice"}'::jsonb end,
-		       body = case when $3::timestamptz is not null then '' else body end
-		where id = $1::uuid
-	`, id, edited, deleted); err != nil {
-		t.Fatalf("mark %s %s: %v", table, id, err)
+	// An edit and a delete are two writes, as each build makes them.
+	if edited != nil {
+		if _, err := tx.Exec(context.Background(), `update `+table+` set edited_at = $2 where id = $1::uuid`, id, edited); err != nil {
+			t.Fatalf("mark %s %s edited: %v", table, id, err)
+		}
+	}
+	if deleted != nil {
+		if _, err := tx.Exec(context.Background(), `
+			update `+table+` set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid
+		`, id, deleted); err != nil {
+			t.Fatalf("mark %s %s deleted: %v", table, id, err)
+		}
 	}
 }
 

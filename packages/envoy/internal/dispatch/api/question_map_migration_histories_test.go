@@ -127,13 +127,13 @@ func qmRequireHistoryAnswers(t *testing.T, database *store.Store) {
 	}
 	require304(t, srv, "alice", "artifact", document, documentTag, "document unchanged")
 
-	seedExec(t, database, "move kind message A->B", `update messages set issue_key = $1 where id = $2::uuid`, issueB.Key, message)
+	seedExec(t, database, "move kind message A->B", `update comments set issue_key = $1 where id = $2::uuid`, issueB.Key, message)
 	messageTag = requireInvalidatedMatchesNoTag(t, srv, "alice", "message", message, messageTag, "kind message moved A->B")
 	_, moved := requireFreshTag(t, srv, "alice", "message", message, "kind message on B")
 	if moved.Document != issueB.PrimaryArtifactID {
 		t.Fatalf("kind message on B document=%q, want %q", moved.Document, issueB.PrimaryArtifactID)
 	}
-	seedExec(t, database, "delete kind message", `delete from messages where id = $1::uuid`, message)
+	seedExec(t, database, "delete kind message", `delete from comments where id = $1::uuid`, message)
 	if tag := requireInvalidatedMatchesNoTag(t, srv, "alice", "message", message, messageTag, "kind message deleted"); tag != "" {
 		t.Errorf("kind message deleted ETag=%q, want none", tag)
 	}

@@ -147,8 +147,11 @@ var postReaders = []postReader{
 		}
 		return known
 	}},
+	// A person's pins stay as they were written, so a moved post's marker names the message. The page
+	// reads it as the comment's (web/src/features/issue/pins.ts).
 	{"", "state", pinnedPosts, func(t *testing.T, rig *releaseOneRig, id string) any {
-		return readNaming(t, rig.read(t, "/api/v1/me/state"), id, "pinned_items:comment:"+id)
+		read := readNaming(t, rig.read(t, "/api/v1/me/state"), id, "pinned_items:comment:"+id)
+		return readNaming(t, read, id, "pinned_items:message:"+id)
 	}},
 	// The badge counts replies and names none, so the row reads the post by its own reply: marking
 	// that reply read by id takes one from s-alpha's count only where the count held it.
