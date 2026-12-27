@@ -304,7 +304,7 @@ case $program in
     event consume legion "$VERSION" "$PI_ENVOY_VERSION" "$PI_LEGION_VERSION"
     mkdir -p assets; echo legion > assets/legion-linux-amd64.tar.gz ;;
   release-smoke-legion.sh) event consume legion-smoke "$VERSION" "$PI_ENVOY_VERSION" "$PI_LEGION_VERSION" ;;
-  release-pi-envoy-version.sh | release-pi-legion-version.sh | release-claude-envoy-version.sh | release-claude-envoy-check-packed.sh | release-codex-envoy-check-packed.sh)
+  release-pi-envoy-version.sh | release-pi-legion-version.sh | release-claude-envoy-version.sh | release-claude-envoy-check-packed.sh | release-codex-envoy-check-packed.sh | release-pi-dispatch-manifest.sh)
     event consume "$program" "$VERSION" ;;
   release-build-agent-secrets.sh)
     event consume agent-secrets "$TAG"
@@ -481,7 +481,7 @@ class ReleaseFixtures:
         for path in [scripts / f"release-{name}.sh" for name in (
             "plan", "create", "publish-npm", "push", "build-legion", "smoke-legion", "pi-envoy-version",
             "pi-legion-version", "claude-envoy-version", "claude-envoy-check-packed", "codex-envoy-check-packed",
-            "build-agent-secrets", "build-envoy-infra", "publish-index", "registry-image", "npm-package-exists",
+            "build-agent-secrets", "build-envoy-infra", "publish-index", "registry-image", "npm-package-exists", "pi-dispatch-manifest",
         )] + [scripts / "repo-paths.sh", scripts / "check-loadtest-image.sh", provider / "build.sh"] + [
             self.seed / "bin" / name for name in ("go", "docker", "skopeo", "gh", "npm", "bazel")
         ]:
@@ -958,7 +958,7 @@ class WorkflowRun:
         elif key == "contract_order":
             return True, {"stamp": "v1:fixture"}
         elif "run" in step and (kind != "build" or re.search(
-            r"scripts/(release-(plan|build|smoke|\w+-\w+-(version|check-packed))|repo-paths|check-loadtest-image)"
+            r"scripts/(release-(plan|build|smoke|\w+-\w+-(version|check-packed)|pi-dispatch-manifest\.sh)|repo-paths|check-loadtest-image)"
             r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|TestIntakeImageInventory", step["run"]
         )) and key != "go":
             values = {name: string(value) for name, value in (ctx["env"] | {
@@ -1497,7 +1497,7 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         self.assertTrue({f"fixture-dependency/{target}/" for target in ("linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64")} <= set(inputs["envoy-infra-v"]))
         self.assertEqual(Counter(row[1:] for row in run.ledger("consume")), Counter([
             ("legion", "11.2.3", "33.4.5", "44.5.6"), ("legion-smoke", "11.2.3", "33.4.5", "44.5.6"),
-            ("release-pi-envoy-version.sh", "33.4.5"), ("release-pi-legion-version.sh", "44.5.6"),
+            ("release-pi-envoy-version.sh", "33.4.5"), ("release-pi-legion-version.sh", "44.5.6"), ("release-pi-dispatch-manifest.sh", "77.8.9"),
             ("release-claude-envoy-version.sh", "55.6.7"), ("release-claude-envoy-check-packed.sh", "55.6.7"),
             ("release-codex-envoy-check-packed.sh", "55.6.7"), ("agent-secrets", "legion-envoy-v22.3.4"), ("envoy-infra", "66.7.8"),
         ]))
