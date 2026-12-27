@@ -73,7 +73,8 @@ type Package struct {
 // toolchain and godebug lines of the workspace file, and GODEBUG the binary's default GODEBUG,
 // which the //go:debug lines of its main package and its module set. Unknown says why these
 // settings do not show what the binary is made of. GOROOT is the Go toolchain's directory, and
-// GCCFlags are those the go command always gives the C compiler; neither enters a key.
+// GCCFlags are those the go command always gives the C compiler; neither enters a key. Versions is what
+// versionFiles gives.
 type Binary struct {
 	Target    string
 	Packages  []*Package
@@ -86,6 +87,7 @@ type Binary struct {
 	Unknown   string
 	GOROOT    string
 	GCCFlags  []string
+	Versions  []string
 }
 
 var places = []string{"AR", "GCCGO", "GO111MODULE", "GOAUTH", "GOBIN", "GOCACHE", "GOCACHEPROG", "GOENV", "GOEXE", "GOGCCFLAGS", "GOHOSTARCH", "GOHOSTOS",
@@ -182,6 +184,9 @@ func Load(ctx context.Context, dir, pattern string, opt Options) (*Binary, error
 	}
 	var err error
 	if b.Workspace, err = workspaceLines(b.Env["GOWORK"]); err != nil {
+		return nil, err
+	}
+	if b.Versions, err = versionFiles(b.Env["GOWORK"], b.Env["GOMOD"]); err != nil {
 		return nil, err
 	}
 	b.GOROOT, b.GCCFlags = b.Env["GOROOT"], strings.Fields(b.Env["GOGCCFLAGS"])
@@ -355,6 +360,64 @@ func ModuleFiles(root string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// versionFiles are the files that decide which version of each module a build links, for what the go
+// command says in GOWORK and GOMOD: the workspace file, the go.mod of each module that it uses and of each
+// directory that stands for a module, and the checksums and the lists of vendored modules beside them. A
+// module of the workspace can decide a version though no package of the build is from it. One that is not
+// there is named as well, because it can come.
+func versionFiles(gowork, gomod string) ([]string, error) {
+	var out, mains []string
+	local := func(base string, replaces []*modfile.Replace) {
+		for _, r := range replaces {
+			if r.New.Version != "" {
+				continue
+			}
+			dir := filepath.FromSlash(r.New.Path)
+			if !filepath.IsAbs(dir) {
+				dir = filepath.Join(base, dir)
+			}
+			out = append(out, filepath.Join(dir, "go.mod"))
+		}
+	}
+	if gowork != "" && gowork != "off" {
+		raw, err := os.ReadFile(gowork)
+		if err != nil {
+			return nil, err
+		}
+		work, err := modfile.ParseWork(gowork, raw, nil)
+		if err != nil {
+			return nil, err
+		}
+		base := filepath.Dir(gowork)
+		out = append(out, gowork, strings.TrimSuffix(gowork, ".work")+".work.sum", filepath.Join(base, "vendor", "modules.txt"))
+		local(base, work.Replace)
+		for _, use := range work.Use {
+			dir := filepath.FromSlash(use.Path)
+			if !filepath.IsAbs(dir) {
+				dir = filepath.Join(base, dir)
+			}
+			mains = append(mains, filepath.Join(dir, "go.mod"))
+		}
+	} else if gomod != "" && gomod != os.DevNull {
+		mains = append(mains, gomod)
+	}
+	for _, file := range mains {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			return nil, err
+		}
+		mod, err := modfile.Parse(file, raw, nil)
+		if err != nil {
+			return nil, err
+		}
+		base := filepath.Dir(file)
+		out = append(out, file, filepath.Join(base, "go.sum"), filepath.Join(base, "vendor", "modules.txt"))
+		local(base, mod.Replace)
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
 }
 
 func workspaceLines(gowork string) ([]string, error) {

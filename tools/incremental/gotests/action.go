@@ -73,7 +73,11 @@ func action(args []string) (int, error) {
 	if len(tests) == 0 {
 		tests = b.Tests
 	}
-	h, err := hire(*engine, *store, *root)
+	made, err := maker(b.Recorder, w, *alone)
+	if err != nil {
+		return 2, err
+	}
+	h, err := hire(*engine, *store, *root, made)
 	if err != nil {
 		return 2, err
 	}
@@ -101,8 +105,8 @@ type hired struct {
 	out *json.Decoder
 }
 
-func hire(engine, store, root string) (*hired, error) {
-	cmd := exec.Command(engine, "host", "--store", store, "--root", root, "--maker", "gotests="+version())
+func hire(engine, store, root, maker string) (*hired, error) {
+	cmd := exec.Command(engine, "host", "--store", store, "--root", root, "--maker", "gotests="+maker)
 	cmd.Stderr = os.Stderr
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -248,8 +252,11 @@ func prepare(args []string) error {
 	if err != nil {
 		return err
 	}
-	b, err := analysis.Load(context.Background(), root, fs.Arg(0), f.options(*keep))
+	b, err := analyse(context.Background(), root, f.options("").Name(fs.Arg(0)), *keep, f)
 	if err != nil {
+		return err
+	}
+	if b.Recorder, err = recorder(program); err != nil {
 		return err
 	}
 	work, err := os.MkdirTemp("", "gotests-")
@@ -257,9 +264,12 @@ func prepare(args []string) error {
 		return err
 	}
 	defer os.RemoveAll(work)
-	built, err := build(context.Background(), b, program, root, work, f)
+	built, err := build(context.Background(), b.Binary, program, root, work, f)
 	if err != nil {
 		return err
+	}
+	if !b.holds(context.Background(), root) {
+		return errors.New("a file that the binary is built from can have changed while it was built")
 	}
 	data, err := os.ReadFile(built)
 	if err != nil {

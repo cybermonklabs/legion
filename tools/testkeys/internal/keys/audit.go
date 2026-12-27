@@ -104,6 +104,7 @@ func (r *run) shadow(ctx context.Context, names []string) (string, string, error
 				}
 			}
 		}
+		r.searched = root
 		out, err := exec.CommandContext(ctx, "git", "-C", root, "ls-files", "--full-name", "-z", "--", ":/").Output()
 		if err != nil {
 			return "", "", err

@@ -58,7 +58,7 @@ type process struct {
 	outcomes map[string]outcome
 	exit     int
 	marks    marks.Process
-	// blind says why the marks do not show what the process ran, and is empty where they do.
+	// blind says why the marks and the analysis do not show what the process ran, and is empty where they do.
 	blind string
 	temp  string
 }

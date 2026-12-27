@@ -18,7 +18,10 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"os"
@@ -46,10 +49,9 @@ type plugin struct {
 	facts    facts
 
 	mu sync.Mutex
-	// today is what is known of each test binary. No test needs another unit, so what is so as the
-	// plug-in starts is what every test ran with.
-	today map[string]*analysis.Binary
-	runs  int
+	// last is the newest analysis of each test binary, for as long as it holds.
+	last map[string]*analysed
+	runs int
 }
 
 // takes is how many packages the plug-in builds and runs at the same time.
@@ -77,7 +79,7 @@ func main() {
 }
 
 func run() error {
-	p := &plugin{today: map[string]*analysis.Binary{}, say: &speaker{to: bufio.NewWriter(os.Stdout)}, facts: facts{at: map[fact]int{}}}
+	p := &plugin{last: map[string]*analysed{}, say: &speaker{to: bufio.NewWriter(os.Stdout)}, facts: facts{at: map[fact]int{}}}
 	flag.StringVar(&p.rewriter, "rewrite", "", "the program of tools/reusego/rewrite")
 	flag.StringVar(&p.flags.tags, "tags", "", "comma-separated build tags")
 	flag.BoolVar(&p.flags.race, "race", false, "build with the race detector")
@@ -98,6 +100,14 @@ func run() error {
 	if p.rewriter, err = filepath.Abs(p.rewriter); err != nil {
 		return err
 	}
+	recorder, err := recorder(p.rewriter)
+	if err != nil {
+		return err
+	}
+	made, err := maker(recorder, p.word, p.alone)
+	if err != nil {
+		return err
+	}
 	if p.root, err = os.Getwd(); err != nil {
 		return err
 	}
@@ -108,7 +118,7 @@ func run() error {
 		return err
 	}
 	defer os.RemoveAll(p.work)
-	if err := p.say.tell("plugin", map[string]any{"speaks": 3, "name": "gotests", "version": version(), "takes": takes}); err != nil {
+	if err := p.say.tell("plugin", map[string]any{"speaks": 3, "name": "gotests", "version": made, "takes": takes}); err != nil {
 		return err
 	}
 	var running sync.WaitGroup
@@ -140,32 +150,43 @@ func run() error {
 	})
 }
 
-// version is the hash of this program, because an answer or a record of another one may mean something else.
-func version() string {
-	v, err := analysis.Version()
+// recorder names what builds a recorded binary: this program and the rewriter, by their content.
+func recorder(rewriter string) (string, error) {
+	program, err := analysis.Version()
 	if err != nil {
-		return "unknown: " + err.Error()
+		return "", err
 	}
-	return v[:16]
+	data, err := os.ReadFile(rewriter)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%.16s %.16x", program, sha256.Sum256(data)), nil
 }
 
-// binary analyses the test binary of a name once.
-func (p *plugin) binary(ctx context.Context, name string) (*analysis.Binary, error) {
+// maker is the version of the plug-in for the engine, which keeps no record and no answer of another one. It
+// changes with this program, with what built the recorded binary, and with what somebody's word makes
+// complete.
+func maker(recorder string, w word, alone bool) (string, error) {
+	program, err := analysis.Version()
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s\n%s\n%+v\nalone %t", program, recorder, w, alone))
+	return hex.EncodeToString(sum[:8]), nil
+}
+
+// binary gives the analysis of the test binary of a name in the tree as it is now.
+func (p *plugin) binary(ctx context.Context, name string) (*analysed, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if b := p.today[name]; b != nil {
+	if b := p.last[name]; b != nil && b.holds(ctx, p.root) {
 		return b, nil
 	}
-	o := p.flags.options(p.keep)
-	if o.Name(analysis.PathOf(name)) != name {
-		return nil, fmt.Errorf("%s is built with other flags than these", name)
-	}
-	b, err := analysis.Load(ctx, p.root, analysis.PathOf(name), o)
+	b, err := analyse(ctx, p.root, name, p.keep, p.flags)
 	if err != nil {
 		return nil, err
 	}
-	fmt.Fprintf(os.Stderr, "gotests: analysed %s: %d of its %d packages from their source, in %.1f s\n", name, b.Stats.Analysed, b.Stats.Packages, b.Stats.Seconds)
-	p.today[name] = b
+	p.last[name] = b
 	return b, nil
 }
 
@@ -188,7 +209,7 @@ func (p *plugin) run(ctx context.Context, units []string) error {
 	if err := os.MkdirAll(work, 0o755); err != nil {
 		return err
 	}
-	binary, err := build(ctx, b, p.rewriter, p.root, work, p.flags)
+	binary, err := build(ctx, b.Binary, p.rewriter, p.root, work, p.flags)
 	if err != nil {
 		return err
 	}
@@ -196,7 +217,11 @@ func (p *plugin) run(ctx context.Context, units []string) error {
 	if err != nil {
 		return err
 	}
-	if err := p.each(ctx, b, binary, dir, work, of+" "+number, names); err != nil {
+	changed := ""
+	if !b.holds(ctx, p.root) {
+		changed = "a file that the binary is built from can have changed while it was built"
+	}
+	if err := p.each(ctx, b.Binary, binary, dir, work, of+" "+number, changed, names); err != nil {
 		return err
 	}
 	if p.marks != "" {
@@ -207,8 +232,9 @@ func (p *plugin) run(ctx context.Context, units []string) error {
 	return os.RemoveAll(work)
 }
 
-func (p *plugin) each(ctx context.Context, b *analysis.Binary, binary, dir, work, run string, names []string) error {
+func (p *plugin) each(ctx context.Context, b *analysis.Binary, binary, dir, work, run, changed string, names []string) error {
 	return inTurn(ctx, binary, dir, work, batches(names, p.alone), max(1, runtime.GOMAXPROCS(0)/2), limitOr(p.limit), os.Stderr, func(i int, one process) error {
+		one.blind = cmp.Or(one.blind, changed)
 		return one.say(p.say, &p.facts, b, p.root, fmt.Sprintf("%s process %d", run, i), p.word, func(test string) string { return unitName(b.Name, test) })
 	})
 }

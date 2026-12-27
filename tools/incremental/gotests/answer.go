@@ -5,13 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
-
-	"github.com/sjawhar/legion/tools/testkeys/analysis"
 )
 
 // The plug-in's own questions. Each but the last four names a test binary (analysis.Options.Name), which is
@@ -23,7 +19,8 @@ import (
 //	order    what fixes when each package's initialization runs
 //	code     what one declaration is to a test that executed it (keys.Use); it names the declaration
 //	packages the test binaries of the packages that the plug-in was given; it names their patterns
-//	names    the names of the repository's files, which an include of C or assembly code could find
+//	names    the names of the files that a repository tracks, which an include of C or assembly code could
+//	         find; it names a directory in the repository
 //	processors how many processors Go code uses here
 const (
 	kindBinary     = "binary"
@@ -48,17 +45,19 @@ type summary struct {
 	Order   string   `json:"order"`
 }
 
-// answering is one request for answers.
+// answering is one request for answers. Got holds the analyses that it used, so that all its answers about
+// one binary are of one moment.
 type answering struct {
 	*plugin
 	ctx    context.Context
 	asker  string
 	values map[question]json.RawMessage
+	got    map[string]*analysed
 	code   map[string]string
 }
 
 func (p *plugin) answer(ctx context.Context, questions []question, asker *string, values []handed) error {
-	a := answering{plugin: p, ctx: ctx, values: map[question]json.RawMessage{}}
+	a := answering{plugin: p, ctx: ctx, values: map[question]json.RawMessage{}, got: map[string]*analysed{}}
 	if asker != nil {
 		a.asker = *asker
 	}
@@ -108,20 +107,15 @@ func (a *answering) one(q question) (any, error) {
 	case kindProcessors:
 		return processors(), nil
 	case kindNames:
-		names, err := analysis.RepositoryNames(a.ctx, a.root)
-		if err != nil {
-			return "no repository: " + err.Error(), nil
-		}
-		return names, nil
+		return names(a.ctx, q.name), nil
 	case kindBinary:
-		b, err := a.binary(a.ctx, q.name)
+		b, err := a.get(q.name)
 		if err != nil {
 			return nil, err
 		}
-		rests, complete, err := a.restsOn(b)
 		// The answer is not the digest of the value, which leaves the declarations out: every answer about
 		// one of them rests on this one, and has to be asked again where any of them changed.
-		return full{Answer: b.Digest(), Value: summaryOf(b), RestsOn: rests, Complete: complete}, err
+		return full{Answer: b.Digest(), Value: summaryOf(b), RestsOn: b.rests, Complete: b.complete}, nil
 	case kindBuild, kindOrder:
 		s, need := a.summary(q.name)
 		if need != nil {
@@ -144,7 +138,7 @@ func (a *answering) one(q question) (any, error) {
 // declaration answers for one declaration, false where the binary has none of that name.
 func (a *answering) declaration(id string) (any, error) {
 	if a.code == nil {
-		b, err := a.binary(a.ctx, a.asker)
+		b, err := a.get(a.asker)
 		if err != nil {
 			return nil, err
 		}
@@ -160,16 +154,25 @@ func (a *answering) declaration(id string) (any, error) {
 	return full{Answer: answer, RestsOn: []question{own(kindBinary, a.asker)}, Complete: true}, nil
 }
 
-func summaryOf(b *analysis.Binary) *summary {
+func (a *answering) get(name string) (*analysed, error) {
+	if b := a.got[name]; b != nil {
+		return b, nil
+	}
+	b, err := a.binary(a.ctx, name)
+	if err == nil {
+		a.got[name] = b
+	}
+	return b, err
+}
+
+func summaryOf(b *analysed) *summary {
 	return &summary{Unknown: b.Unknown, Tests: b.Tests, Build: b.Build, Order: b.Order}
 }
 
-// summary gives what is known of a binary, or what the plug-in has to be handed first.
+// summary gives what is known of a binary, or what the plug-in has to be handed first. The engine hands over
+// a value only while it holds.
 func (a *answering) summary(of string) (*summary, any) {
-	a.mu.Lock()
-	b := a.today[of]
-	a.mu.Unlock()
-	if b != nil {
+	if b := a.got[of]; b != nil {
 		return summaryOf(b), nil
 	}
 	q := own(kindBinary, of)
@@ -223,85 +226,4 @@ func (a *answering) packages(patterns []string) ([]string, error) {
 		names = append(names, a.flags.options("").Name(one))
 	}
 	return names, err
-}
-
-// restsOn lists what the analysis of a binary looked at, and says why the list is not complete, where it is
-// not. A file that a build constraint leaves out is on it, because an edit can bring it in, and so is
-// the directory of each package, because a new file can. The files of the module cache and of the standard
-// library are fixed by the sums of go.sum and by the version of Go.
-func (a *answering) restsOn(b *analysis.Binary) (rests []question, complete any, err error) {
-	seen := map[question]bool{}
-	add := func(kind, name string) {
-		if rel, err := filepath.Rel(a.root, name); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
-			name = rel
-		}
-		q := question{kind: kind, of: name}
-		if !seen[q] {
-			seen[q] = true
-			rests = append(rests, q)
-		}
-	}
-	complete = true
-	modules := map[string]bool{a.root: true}
-	for _, p := range b.Packages {
-		if !p.Own {
-			if len(p.CgoFiles) > 0 && !p.Std {
-				complete = p.Path + " compiles C, and the headers that its compiler finds are not listed"
-			}
-			continue
-		}
-		modules[p.Root] = true
-		add("dir", p.Dir)
-		for _, file := range slices.Concat(p.GoFiles, p.Others) {
-			add("file", file)
-		}
-		for _, name := range p.Ignored {
-			add("file", filepath.Join(p.Dir, name))
-		}
-		for _, name := range p.Embeds {
-			add("file", filepath.Join(p.Dir, filepath.FromSlash(name)))
-			// A new file can match the pattern in any directory between the package's and this file's.
-			for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
-				add("dir", filepath.Join(p.Dir, filepath.FromSlash(dir)))
-			}
-		}
-	}
-	for root := range modules {
-		add("file", filepath.Join(root, "go.mod"))
-		add("file", filepath.Join(root, "go.sum"))
-		add("file", filepath.Join(root, "vendor", "modules.txt"))
-	}
-	// The go command looks for a workspace in each directory above the one it runs in.
-	for dir := a.root; ; dir = filepath.Dir(dir) {
-		add("file", filepath.Join(dir, "go.work"))
-		add("file", filepath.Join(dir, "go.work.sum"))
-		if dir == filepath.Dir(dir) {
-			break
-		}
-	}
-	env, err := command(a.ctx, a.root, "go", "env", "-json")
-	if err != nil {
-		return nil, nil, err
-	}
-	var settings map[string]string
-	if err := json.Unmarshal([]byte(env), &settings); err != nil {
-		return nil, nil, err
-	}
-	add("file", filepath.Join(settings["GOROOT"], "VERSION"))
-	if file := settings["GOENV"]; file != "" && file != "off" {
-		add("file", file)
-	}
-	if file := settings["GOWORK"]; file != "" && file != "off" {
-		add("file", file)
-	}
-	names := make([]string, 0, len(settings))
-	for name := range settings {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	for _, name := range names {
-		rests = append(rests, question{kind: "variable", of: name})
-	}
-	slices.SortFunc(rests, func(x, y question) int { return strings.Compare(x.kind+" "+x.of, y.kind+" "+y.of) })
-	return append(rests, question{kind: "program", of: "go"}, own(kindNames, "")), complete, nil
 }

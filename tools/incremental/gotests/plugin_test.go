@@ -36,6 +36,7 @@ type host struct {
 	t       *testing.T
 	root    string
 	env     []string
+	unset   []string
 	args    []string
 	records map[string]kept
 }
@@ -47,15 +48,16 @@ type kept struct {
 }
 
 type talk struct {
-	t   *testing.T
-	in  io.WriteCloser
-	out *json.Decoder
+	t       *testing.T
+	in      io.WriteCloser
+	out     *json.Decoder
+	version string
 }
 
 func (h *host) start() *talk {
 	cmd := exec.Command(os.Args[0])
 	cmd.Dir = h.root
-	cmd.Env = append(append(os.Environ(), h.env...), "GOTESTS_PLUGIN="+strings.Join(h.args, "\n"))
+	cmd.Env = append(h.environ(), "GOTESTS_PLUGIN="+strings.Join(h.args, "\n"))
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		h.t.Fatal(err)
@@ -77,9 +79,12 @@ func (h *host) start() *talk {
 			h.t.Log(stderr.String())
 		}
 	})
-	if hello := c.next(); hello["plugin"] == nil {
+	hello := c.next()
+	var said struct{ Version string }
+	if hello["plugin"] == nil || json.Unmarshal(hello["plugin"], &said) != nil {
 		h.t.Fatalf("the first line is %v", hello)
 	}
+	c.version = said.Version
 	return c
 }
 
@@ -162,6 +167,15 @@ func (c *talk) askWith(asker string, held map[question]json.RawMessage, question
 	}
 }
 
+// environ is what the plug-in's process is given: this one's variables without those of unset, and env.
+func (h *host) environ() []string {
+	kept := slices.DeleteFunc(os.Environ(), func(e string) bool {
+		name, _, _ := strings.Cut(e, "=")
+		return slices.Contains(h.unset, name)
+	})
+	return append(kept, h.env...)
+}
+
 // outside answers a question of the engine's own.
 func (h *host) outside(q question) string {
 	path := q.of
@@ -170,7 +184,7 @@ func (h *host) outside(q question) string {
 	}
 	switch q.kind {
 	case "variable":
-		for _, e := range slices.Backward(append(os.Environ(), h.env...)) {
+		for _, e := range slices.Backward(h.environ()) {
 			if value, ok := strings.CutPrefix(e, q.of+"="); ok {
 				return "=" + value
 			}
@@ -377,6 +391,9 @@ func buildRewriter(t *testing.T, rewriter string) {
 
 func (h *host) write(name, text string) {
 	h.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(h.root, name)), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(h.root, name), []byte(text), 0o644); err != nil {
 		h.t.Fatal(err)
 	}

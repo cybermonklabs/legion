@@ -77,6 +77,12 @@ type Binary struct {
 	Closed   map[string]string `json:"-"`
 	Packages []*golist.Package `json:"-"`
 	Stats    keys.Stats        `json:"-"`
+	// Versions are the files that decide which version of each module the binary links, there or not. And
+	// Repository is a directory of the repository whose list of files the analysis looked through, or empty.
+	Versions   []string `json:"-"`
+	Repository string   `json:"-"`
+	// Recorder names the programs that built the recorded binary that goes with this, where there is one.
+	Recorder string `json:"recorder,omitempty"`
 	// Settings and Inits are the lines that Build and Order hash, for a person who asks what moved.
 	Settings []string `json:"settings"`
 	Inits    []string `json:"inits"`
@@ -101,7 +107,7 @@ func Load(ctx context.Context, dir, pattern string, o Options) (*Binary, error) 
 	if err != nil {
 		return nil, err
 	}
-	b := &Binary{Format: Format, Path: listed.Target, Name: o.Name(listed.Target), Packages: listed.Packages, Stats: res.Stats, Keys: map[string]string{}}
+	b := &Binary{Format: Format, Path: listed.Target, Name: o.Name(listed.Target), Packages: listed.Packages, Stats: res.Stats, Versions: listed.Versions, Repository: res.Repository, Keys: map[string]string{}}
 	if res.Graph == nil {
 		return nil, fmt.Errorf("%s: the analysis gave no graph", pattern)
 	}

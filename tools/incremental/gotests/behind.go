@@ -1,0 +1,238 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/sjawhar/legion/tools/testkeys/analysis"
+)
+
+// analysed is the analysis of a test binary with what stands behind it.
+//
+// Rests is what the analysis looked at, and complete is true, or says what may be missing there. Stamps
+// are the times of those files as they were just after the analysis. They are nil where nothing can show
+// later that the analysis still holds.
+type analysed struct {
+	*analysis.Binary
+	rests    []question
+	complete any
+	stamps   map[string]stamp
+}
+
+// tick is more than the step in which a file's time moves on.
+const tick = 20 * time.Millisecond
+
+// analyse analyses the test binary of a name in the tree as it is now.
+func analyse(ctx context.Context, root, name, keep string, f flags) (*analysed, error) {
+	o := f.options(keep)
+	if o.Name(analysis.PathOf(name)) != name {
+		return nil, fmt.Errorf("%s is built with other flags than these", name)
+	}
+	began := time.Now()
+	b, err := analysis.Load(ctx, root, analysis.PathOf(name), o)
+	if err != nil {
+		return nil, err
+	}
+	fmt.Fprintf(os.Stderr, "gotests: analysed %s: %d of its %d packages from their source, in %.1f s\n", name, b.Stats.Analysed, b.Stats.Packages, b.Stats.Seconds)
+	a := &analysed{Binary: b}
+	if a.rests, a.complete, err = restsOn(ctx, root, b); err != nil {
+		return nil, err
+	}
+	if a.complete != true {
+		return a, nil
+	}
+	a.stamps = stamps(ctx, root, a.rests)
+	for _, s := range a.stamps {
+		// Somebody can have changed this file after the analysis read it.
+		if !s.changed.Before(began.Add(-tick)) {
+			a.stamps = nil
+			break
+		}
+	}
+	return a, nil
+}
+
+// holds says whether nothing that the analysis looked at has changed since.
+func (a *analysed) holds(ctx context.Context, root string) bool {
+	if a.stamps == nil {
+		return false
+	}
+	now := stamps(ctx, root, a.rests)
+	for name, s := range a.stamps {
+		if now[name] != s {
+			return false
+		}
+	}
+	return len(now) == len(a.stamps)
+}
+
+// stamp is what the file system says of a file without its content, and is empty where there is none. The
+// kernel sets the time changed at each change of the content, and no program can set it back.
+type stamp struct {
+	device, inode uint64
+	size          int64
+	changed       time.Time
+}
+
+func stampOf(info os.FileInfo) stamp {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return stamp{}
+	}
+	return stamp{device: uint64(st.Dev), inode: st.Ino, size: st.Size, changed: time.Unix(st.Ctim.Unix())}
+}
+
+// stamps gives a stamp for each file and directory of these questions, and for what a link at that place
+// is as well. The variables of a process do not change, so they have none.
+func stamps(ctx context.Context, root string, questions []question) map[string]stamp {
+	out := map[string]stamp{}
+	add := func(name string) {
+		if !filepath.IsAbs(name) {
+			name = filepath.Join(root, name)
+		}
+		out[name], out[name+" itself"] = stamp{}, stamp{}
+		if info, err := os.Stat(name); err == nil {
+			out[name] = stampOf(info)
+		}
+		if info, err := os.Lstat(name); err == nil {
+			out[name+" itself"] = stampOf(info)
+		}
+	}
+	for _, q := range questions {
+		switch {
+		case q.kind == "file" || q.kind == "dir":
+			add(q.of)
+		case q.kind == "program":
+			at, err := exec.LookPath(q.of)
+			if err == nil {
+				add(at)
+			}
+			out[q.of+" is "+at] = stamp{}
+		case q.kind == "own" && q.of == kindNames:
+			for _, file := range indexFiles(ctx, q.name) {
+				add(file)
+			}
+		}
+	}
+	return out
+}
+
+// indexFiles are the files in which git keeps the list of the files that the repository around dir tracks,
+// or none where there is no repository.
+func indexFiles(ctx context.Context, dir string) []string {
+	out, err := command(ctx, dir, "git", "rev-parse", "--path-format=absolute", "--git-path", "index", "--show-toplevel")
+	if err != nil {
+		return nil
+	}
+	index, top, _ := strings.Cut(out, "\n")
+	return []string{index, filepath.Join(top, ".git")}
+}
+
+// names answers for the list of the files that the repository around dir tracks.
+func names(ctx context.Context, dir string) full {
+	files := indexFiles(ctx, dir)
+	list, err := analysis.RepositoryNames(ctx, dir)
+	if err != nil || files == nil {
+		return full{Answer: "there is no list of the repository's files", Complete: "nothing says what would bring one"}
+	}
+	rests := []question{{kind: "variable", of: "GIT_DIR"}, {kind: "variable", of: "GIT_WORK_TREE"}, {kind: "variable", of: "GIT_INDEX_FILE"}, {kind: "program", of: "git"}}
+	for _, file := range files {
+		rests = append(rests, question{kind: "file", of: file})
+	}
+	return full{Answer: list, RestsOn: rests, Complete: true}
+}
+
+// elsewhere are the variables through which the go command finds its settings, and which it does not list
+// among them.
+var elsewhere = []string{"HOME", "XDG_CONFIG_HOME"}
+
+// restsOn lists what the analysis of a binary looked at, and says why the list is not complete, where it is
+// not. A file that a build constraint leaves out is on it, because an edit can bring it in, and so is
+// the directory of each package, because a new file can. The files of the module cache and of the standard
+// library are fixed by the sums of go.sum and by the version of Go.
+func restsOn(ctx context.Context, root string, b *analysis.Binary) (rests []question, complete any, err error) {
+	seen := map[question]bool{}
+	add := func(kind, name string) {
+		if rel, err := filepath.Rel(root, name); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+			name = rel
+		}
+		q := question{kind: kind, of: name}
+		if !seen[q] {
+			seen[q] = true
+			rests = append(rests, q)
+		}
+	}
+	complete = true
+	for _, p := range b.Packages {
+		if !p.Own {
+			if len(p.CgoFiles) > 0 && !p.Std {
+				complete = p.Path + " compiles C, and the headers that its compiler finds are not listed"
+			}
+			continue
+		}
+		add("file", filepath.Join(p.Root, "go.mod"))
+		add("dir", p.Dir)
+		for _, file := range slices.Concat(p.GoFiles, p.Others) {
+			add("file", file)
+		}
+		for _, name := range p.Ignored {
+			add("file", filepath.Join(p.Dir, name))
+		}
+		for _, name := range p.Embeds {
+			add("file", filepath.Join(p.Dir, filepath.FromSlash(name)))
+			// A new file can match the pattern in any directory between the package's and this file's.
+			for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
+				add("dir", filepath.Join(p.Dir, filepath.FromSlash(dir)))
+			}
+		}
+	}
+	for _, file := range b.Versions {
+		add("file", file)
+	}
+	// The go command looks for a module and a workspace in each directory above the one it runs in.
+	for dir := root; ; dir = filepath.Dir(dir) {
+		add("file", filepath.Join(dir, "go.mod"))
+		add("file", filepath.Join(dir, "go.work"))
+		if dir == filepath.Dir(dir) {
+			break
+		}
+	}
+	env, err := command(ctx, root, "go", "env", "-json")
+	if err != nil {
+		return nil, nil, err
+	}
+	var settings map[string]string
+	if err := json.Unmarshal([]byte(env), &settings); err != nil {
+		return nil, nil, err
+	}
+	if strings.Contains(settings["GOFLAGS"], "-modfile") {
+		complete = "GOFLAGS names a module file of its own, which is not listed"
+	}
+	add("file", filepath.Join(settings["GOROOT"], "VERSION"))
+	add("file", filepath.Join(settings["GOROOT"], "go.env"))
+	if file := settings["GOENV"]; file != "" && file != "off" {
+		add("file", file)
+	}
+	variables := slices.Clone(elsewhere)
+	for name := range settings {
+		variables = append(variables, name)
+	}
+	for _, name := range variables {
+		rests = append(rests, question{kind: "variable", of: name})
+	}
+	slices.SortFunc(rests, func(x, y question) int { return strings.Compare(x.kind+" "+x.of, y.kind+" "+y.of) })
+	rests = append(rests, question{kind: "program", of: "go"})
+	if b.Repository != "" {
+		rests = append(rests, own(kindNames, b.Repository))
+	}
+	return rests, complete, nil
+}

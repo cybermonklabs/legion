@@ -107,6 +107,8 @@ type Result struct {
 	Analysed  []string
 	Graph     *Graph
 	Summaries []*summary.Summary
+	// Repository is a directory of the repository whose list of files the analysis looked through, or empty.
+	Repository string
 }
 
 // AnalyserVersion identifies the running binary by the hash of its bytes.
@@ -136,6 +138,7 @@ type run struct {
 	unfollowed string
 	audited    []link
 	repo       []string
+	searched   string
 	variant    string
 	analysed   []string
 	mu         sync.Mutex
@@ -213,7 +216,7 @@ func (r *run) result(binary string, ks *keysetRecord, g *Graph, sums []*summary.
 	r.stats.Own = len(r.own)
 	r.stats.StoreErrors = int(r.errs.Load())
 	r.stats.Seconds = time.Since(start).Seconds()
-	return &Result{Tests: ks.Tests, Groups: ks.Groups, Stats: r.stats, Binary: binary, Analysed: r.analysed, Graph: g, Summaries: sums}
+	return &Result{Tests: ks.Tests, Groups: ks.Groups, Stats: r.stats, Binary: binary, Analysed: r.analysed, Graph: g, Summaries: sums, Repository: r.searched}
 }
 
 func (r *run) packages() []Package {

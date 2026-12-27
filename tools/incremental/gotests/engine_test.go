@@ -13,7 +13,7 @@ import (
 func (h *host) engine(program, store string) (ran []string, analysed int) {
 	h.t.Helper()
 	cmd := exec.Command(program, "run", "--store", store, "--root", h.root, "--", os.Args[0])
-	cmd.Env = append(append(os.Environ(), h.env...), "GOTESTS_PLUGIN="+strings.Join(h.args, "\n"))
+	cmd.Env = append(h.environ(), "GOTESTS_PLUGIN="+strings.Join(h.args, "\n"))
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

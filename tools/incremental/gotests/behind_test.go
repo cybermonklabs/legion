@@ -1,0 +1,151 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+)
+
+// These tests are about what stands behind an answer and is no file of the test binary's own packages, and
+// about an edit while the plug-in works.
+
+func program(t *testing.T) string {
+	t.Helper()
+	engine := os.Getenv("INCREMENTAL_ENGINE")
+	if engine == "" {
+		t.Skip("INCREMENTAL_ENGINE names no program")
+	}
+	return engine
+}
+
+// A module of the workspace that no package of the binary comes from can still decide the version of one
+// that is in it.
+func TestTheEngineAsksAgainWhereAnotherModuleOfTheWorkspaceChanged(t *testing.T) {
+	engine := program(t)
+	h := newHost(t)
+	h.args = append(h.args, "-isolated")
+	h.unset = []string{"GOFLAGS", "GOWORK"}
+	h.edit("go.mod", "go 1.24\n", "go 1.24\n\nrequire example.com/x v1.0.0\n")
+	h.write("go.work", "go 1.24\n\nuse (\n\t.\n\t./other\n)\n\nreplace (\n\texample.com/x v1.0.0 => ./x1\n\texample.com/x v1.1.0 => ./x2\n)\n")
+	h.write("other/go.mod", "module example.com/other\n\ngo 1.24\n\nrequire example.com/x v1.0.0\n")
+	for dir, name := range map[string]string{"x1": "one", "x2": "two"} {
+		h.write(dir+"/go.mod", "module example.com/x\n\ngo 1.24\n")
+		h.write(dir+"/x.go", "package x\n\nfunc Name() string { return \""+name+"\" }\n")
+	}
+	h.write("x_test.go", "package project\n\nimport (\n\t\"testing\"\n\n\t\"example.com/x\"\n)\n\nfunc TestVersion(t *testing.T) { t.Log(x.Name()) }\n")
+	store := t.TempDir()
+	h.engine(engine, store)
+	h.engine(engine, store)
+	if ran, _ := h.engine(engine, store); slices.Contains(ran, "TestVersion") {
+		t.Fatalf("with no edit %v ran", ran)
+	}
+	h.edit("other/go.mod", "v1.0.0", "v1.1.0")
+	if ran, _ := h.engine(engine, store); !slices.Contains(ran, "TestVersion") {
+		t.Errorf("another module now asks for a newer version of what a test uses, and only %v ran", ran)
+	}
+}
+
+// The go command finds the file of its settings through a variable that go env does not list.
+func TestTheEngineAsksAgainWhereTheGoCommandReadsOtherSettings(t *testing.T) {
+	engine := program(t)
+	h := newHost(t)
+	h.args = append(h.args, "-isolated")
+	h.write("shape/special.go", "//go:build special\n\npackage shape\n\nvar Loaded = make([]int, len(\"x\"))\n")
+	config := t.TempDir()
+	settings := filepath.Join(config, "with", "go", "env")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte("GOFLAGS=-tags=special\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A variable counts before the settings file, so the process must not hold one of its own.
+	h.unset = []string{"GOFLAGS", "GOENV"}
+	h.env = []string{"XDG_CONFIG_HOME=" + filepath.Join(config, "without")}
+	store := t.TempDir()
+	h.engine(engine, store)
+	h.engine(engine, store)
+	if ran, _ := h.engine(engine, store); slices.Contains(ran, "TestArea") {
+		t.Fatalf("with no edit %v ran", ran)
+	}
+	h.env = []string{"XDG_CONFIG_HOME=" + filepath.Join(config, "with")}
+	if ran, _ := h.engine(engine, store); !slices.Contains(ran, "TestArea") {
+		t.Errorf("the settings file now brings a file into the binary, and only %v ran", ran)
+	}
+}
+
+// A plug-in lives for a whole build, and somebody can edit a file at any time in it.
+func TestALongLivedPluginReadsTheTreeAgain(t *testing.T) {
+	h := newHost(t)
+	c := h.start()
+	const asker = "example.com/project"
+	area := own(kindCode, "example.com/project/shape.(Square).Area")
+	before, _ := c.ask(asker, area)
+	if again, _ := c.ask(asker, area); before[0] == "null" || before[0] == "false" || again[0] != before[0] {
+		t.Fatalf("with no edit the answer is %s and then %s", before[0], again[0])
+	}
+	h.edit("shape/shape.go", "return s.Side * s.Side", "return s.Side * s.Side * 1")
+	if after, _ := c.ask(asker, area); after[0] == before[0] {
+		t.Errorf("the answer is still %s after an edit", after[0])
+	}
+}
+
+// The marks are of the sources that the rewriter read, and the answers of those that the analysis read.
+func TestAnEditWhileTheBinaryIsBuiltLeavesNoCompleteRecord(t *testing.T) {
+	h := newHost(t)
+	rewriter := h.args[1]
+	h.args[1] = filepath.Join(t.TempDir(), "rewrite")
+	source := filepath.Join(h.root, "shape", "shape.go")
+	script := fmt.Sprintf("#!/bin/sh\nif mkdir '%s.once' 2>/dev/null; then echo 'func Late() {}' >> '%s'; fi\nexec '%s' \"$@\"\n", h.args[1], source, rewriter)
+	if err := os.WriteFile(h.args[1], []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.settle()
+	if len(h.records) == 0 {
+		t.Fatal("nothing ran")
+	}
+	for name, r := range h.records {
+		if r.why == "" {
+			t.Errorf("the record of %s is complete", name)
+		}
+	}
+	h.settle()
+	complete := 0
+	for _, r := range h.records {
+		if r.why == "" {
+			complete++
+		}
+	}
+	if complete == 0 {
+		t.Error("no record is complete once nobody edits a file")
+	}
+}
+
+// Another rewriter marks other code, and a record made on somebody's word is worth nothing without it.
+func TestTheVersionChangesWithWhatMakesARecord(t *testing.T) {
+	h := newHost(t)
+	versions := map[string]string{}
+	add := func(what string) {
+		t.Helper()
+		v := h.start().version
+		if other, ok := versions[v]; ok || v == "" {
+			t.Errorf("%s has the version %q of %s", what, v, other)
+		}
+		versions[v] = what
+	}
+	add("the plug-in")
+	for _, word := range []string{"-isolated", "-alone"} {
+		h.args = append(h.args, word)
+		add(word)
+	}
+	h.args = slices.DeleteFunc(h.args, func(a string) bool { return a == "-watched" })
+	add("the same with no word of a watcher")
+	other := filepath.Join(t.TempDir(), "rewrite")
+	if err := os.WriteFile(other, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.args[1] = other
+	add("another rewriter")
+}
