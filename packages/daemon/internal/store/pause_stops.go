@@ -144,12 +144,11 @@ func pauseLaunchesTx(ctx context.Context, tx pgx.Tx, pause int64) ([]PauseLaunch
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `select distinct on (s.claim) s.claim, s.issue, s.role, s.project, i.key is not null,
-			coalesce(i.tree, ''), coalesce(i.generation, 0), coalesce(i.tree_generation, 0)
+			coalesce(i.tree, ''), coalesce(i.generation, 0), coalesce(i.tree_generation, 0), c.last_start_row, c.stopped_start_row
 		from project_pause_stops s
 		join claims c on c.token = s.claim
 		left join issues i on i.key = s.issue
-		where s.pause_id = $1 and s.ended_as = $2 and s.launch_owed and s.issue <> ''
-			and not c.over and not (c.stopped_start_row <> 0 and c.last_start_row <= c.stopped_start_row)
+		where s.pause_id = $1 and s.ended_as = $2 and s.launch_owed and s.issue <> '' and not c.over
 		order by s.claim, s.id`, pause, string(PauseStopStopped))
 	if err != nil {
 		return nil, fmt.Errorf("read the launches pause %d owes: %w", pause, err)
@@ -161,8 +160,13 @@ func pauseLaunchesTx(ctx context.Context, tx pgx.Tx, pause int64) ([]PauseLaunch
 		var token, role, project string
 		var recorded bool
 		var generation, treeRun int64
-		if err := rows.Scan(&token, &l.Issue, &role, &project, &recorded, &l.Tree, &generation, &treeRun); err != nil {
+		var starts supervise.Claim
+		if err := rows.Scan(&token, &l.Issue, &role, &project, &recorded, &l.Tree, &generation, &treeRun,
+			&starts.LastStartRow, &starts.StoppedStartRow); err != nil {
 			return nil, fmt.Errorf("read the launches pause %d owes: %w", pause, err)
+		}
+		if starts.StopFenced() {
+			continue
 		}
 		l.Claim, l.Role = claim.Token(token), claim.Role(role)
 		l.Recorded = recorded && claim.KeyOfProject(project, l.Issue)
