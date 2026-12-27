@@ -110,6 +110,7 @@ type connectOpts struct {
 	connectTimeout              setWait
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
 	startDeadline               clock.Deadline
+	unreadable                  unreadableSeries
 }
 
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
@@ -507,6 +508,7 @@ type Client struct {
 	requestWait             setWait
 	connectTimeout          setWait
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
+	unreadable              unreadableSeries
 	finishedTakeovers       finishedTakeovers
 
 	recovering int32
@@ -694,6 +696,7 @@ func startClient(ctx context.Context, urls []string, ownsStream bool, opts conne
 		requestWait:                 opts.requestWait,
 		connectTimeout:              opts.connectTimeout,
 		connectedVersion:            opts.connectedVersion,
+		unreadable:                  opts.unreadable,
 		requestExpiry:               opts.requestExpiry,
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,

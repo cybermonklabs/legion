@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,7 +50,7 @@ func TestStreamStateUnchanged(t *testing.T) {
 
 const streamReadBehindALostOne = time.Second
 
-func lostStreamRead(t *testing.T) (*SessionConsumers, *testnats.UnansweredRelay) {
+func lostStreamRead(t *testing.T) (*SessionConsumers, *atomic.Int64) {
 	t.Helper()
 	_, uri := testnats.StartOnMemoryFilesystem(t)
 	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
@@ -58,11 +59,27 @@ func lostStreamRead(t *testing.T) (*SessionConsumers, *testnats.UnansweredRelay)
 	}
 	t.Cleanup(owner.Close)
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
-	consumers, err := ConnectSessionConsumers([]string{relay.URL()}, 0, nil, answered(t)...)
+	var streamReads atomic.Int64
+	counted := testnats.StartPublishRewriteRelayOn(t, relay.URL(), streamInfoSubject, func(data []byte) ([]byte, error) {
+		var request struct {
+			Filter string `json:"subjects_filter"`
+		}
+		if len(data) != 0 {
+			if err := json.Unmarshal(data, &request); err != nil {
+				return nil, err
+			}
+		}
+		if request.Filter == "" {
+			streamReads.Add(1)
+		}
+		return data, nil
+	})
+	consumers, err := ConnectSessionConsumers([]string{counted.URL()}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect session consumers through the relay: %v", err)
 	}
 	t.Cleanup(consumers.Close)
+	streamReads.Store(0)
 
 	relay.ArmOwnInbox(1)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -73,7 +90,10 @@ func lostStreamRead(t *testing.T) (*SessionConsumers, *testnats.UnansweredRelay)
 		answered <- err
 	}()
 	testnats.AwaitSent(t, relay, 1, "the session consumers' read of the stream", answered)
-	return consumers, relay
+	if reads := streamReads.Load(); reads != 1 {
+		t.Fatalf("the lost stream read sent %d unfiltered stream reads, want 1", reads)
+	}
+	return consumers, &streamReads
 }
 
 func ensureFresh(consumers *SessionConsumers, sessionID string) (time.Duration, error) {
@@ -87,8 +107,6 @@ func ensureFresh(consumers *SessionConsumers, sessionID string) (time.Duration, 
 	return time.Since(started), err
 }
 
-// If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // the create must answer within streamReadBehindALostOne (1 s), a wall-clock bound.
 func TestALostStreamReadHoldsAnotherSessionsCreateOnlyForTheOverlap(t *testing.T) {
 	consumers, _ := lostStreamRead(t)
@@ -103,12 +121,10 @@ func TestALostStreamReadHoldsAnotherSessionsCreateOnlyForTheOverlap(t *testing.T
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // each create of the burst must answer within streamReadBehindALostOne (1 s), a wall-clock bound.
 func TestABurstOfCreatesBehindALostStreamReadSharesOneRead(t *testing.T) {
 	const burst = 10
-	consumers, relay := lostStreamRead(t)
+	consumers, streamReads := lostStreamRead(t)
 
 	var wg sync.WaitGroup
 	errs := make([]error, burst)
@@ -126,8 +142,8 @@ func TestABurstOfCreatesBehindALostStreamReadSharesOneRead(t *testing.T) {
 			t.Fatalf("create %d of the burst took %s, want within %s", i, took[i].Round(time.Millisecond), streamReadBehindALostOne)
 		}
 	}
-	if reads := relay.Sent() - 1; reads != 1 {
-		t.Fatalf("a burst of %d creates behind a lost stream read sent %d stream reads, want 1 shared by all of them", burst, reads)
+	if reads := streamReads.Load() - 1; reads != 1 {
+		t.Fatalf("a burst of %d creates behind a lost stream read sent %d unfiltered stream reads, want 1 shared by all of them", burst, reads)
 	}
 }
 
