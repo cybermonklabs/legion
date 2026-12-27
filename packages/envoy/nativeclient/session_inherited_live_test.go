@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -610,11 +611,33 @@ func TestLibsVProtocolInheritedPageLargerThanBufferResumesEachHandledPrefix(t *t
 // progress the session reports. The real intake cannot return bad_request for these valid requests.
 type inheritedMailboxCatchup struct {
 	*mailboxCatchup
-	seqs    []uint64
-	intake  *deadLetterIntake
-	pending atomic.Bool
-	mu      sync.Mutex
-	passed  uint64
+	seqs       []uint64
+	intake     *deadLetterIntake
+	pending    atomic.Bool
+	repeatCode listenerwire.CatchupRefusalCode
+	lost       *recorded[inheritedProgressLoss]
+	mu         sync.Mutex
+	passed     uint64
+}
+
+type inheritedProgressLoss struct {
+	verb    listenerwire.CatchupVerb
+	request string
+	report  native.ProgressReport
+	stored  uint64
+}
+
+func (s *inheritedMailboxCatchup) loseReport(verb listenerwire.CatchupVerb, request string, report native.ProgressReport) bool {
+	if s.lost == nil || len(report) == 0 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.lost.all()) != 0 {
+		return false
+	}
+	s.lost.add(inheritedProgressLoss{verb: verb, request: request, report: slices.Clone(report), stored: s.passed})
+	return true
 }
 
 func (s *inheritedMailboxCatchup) progress(report native.ProgressReport) uint64 {
@@ -663,11 +686,15 @@ func (s *inheritedMailboxCatchup) serve(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
+		report := inheritedTailProgress(req)
+		if s.loseReport(listenerwire.CatchupVerbTail, req.RequestID, report) {
+			return nil, nil
+		}
 		answer, err := s.tailAnswer(ctx, s.r.ctx, req.RequestID, pairOfRig(s.r))
 		if err != nil {
 			return nil, err
 		}
-		answer.Result.PredecessorMail = listenerwire.CatchupPredecessorMail(s.progress(inheritedTailProgress(req)) < s.seqs[len(s.seqs)-1])
+		answer.Result.PredecessorMail = listenerwire.CatchupPredecessorMail(s.progress(report) < s.seqs[len(s.seqs)-1])
 		return listenerwire.EncodeCatchup(answer)
 	})
 	subscribe(listenerwire.CatchupVerbCatchup, func(msg *nats.Msg) ([]byte, error) {
@@ -689,6 +716,9 @@ func (s *inheritedMailboxCatchup) serve(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
+		if s.loseReport(listenerwire.CatchupVerbInherited, req.Request, req.Progress) {
+			return nil, nil
+		}
 		frames, result, err := s.page(ctx, req)
 		if err != nil {
 			return nil, err
@@ -704,9 +734,16 @@ func (s *inheritedMailboxCatchup) serve(t *testing.T) {
 			return nil, err
 		}
 		s.intake.letters.add(deadLetterCall{req: req, msg: msg})
+		code := s.repeatCode
+		if len(s.intake.letters.all()) == 1 {
+			code = ""
+		}
 		if s.pending.Load() {
+			code = listenerwire.CatchupRefusalBadRequest
+		}
+		if code != "" {
 			return listenerwire.EncodeCatchup(listenerwire.CatchupDeadLetterAnswer{
-				RequestID: req.RequestID, Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalBadRequest},
+				RequestID: req.RequestID, Refusal: &listenerwire.CatchupRefusal{Code: code},
 			})
 		}
 		return nil, nil
@@ -742,6 +779,53 @@ func (s *inheritedMailboxCatchup) page(ctx context.Context, req listenerwire.Cat
 	return frames, result, nil
 }
 
+func inheritedRefusalsVisible(t *testing.T, tap *wireTap, intake *deadLetterIntake, counts *recorded[nativeclient.Count], logs *logtest.Buffer, want nativeclient.DeadLetterRefused) {
+	t.Helper()
+	requests := make(map[string]bool)
+	for _, call := range intake.letters.all() {
+		requests[call.req.RequestID] = true
+	}
+	answers := 0
+	for _, msg := range messagesOf(tap.carried.all(), false) {
+		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupDeadLetterAnswer](msg.body)
+		if err != nil || !requests[answer.RequestID] {
+			continue
+		}
+		if answer.Refusal == nil || answer.Refusal.Code != want.Code {
+			t.Fatalf("A's dead letter received %+v, want the terminal code %s", answer, want.Code)
+		}
+		answers++
+	}
+	if answers == 0 {
+		t.Fatal("A received no terminal dead-letter answer")
+	}
+	counted := slices.DeleteFunc(counts.all(), func(c nativeclient.Count) bool { return c.Reason != nativeclient.CountDeadLetterRefused })
+	if len(counted) != answers {
+		t.Fatalf("the session counted %+v for %d received terminal answers", counted, answers)
+	}
+	for _, count := range counted {
+		if count != (nativeclient.Count{Context: want.Context, Reason: nativeclient.CountDeadLetterRefused, Detail: string(want.Code)}) {
+			t.Fatalf("the terminal refusal count is %+v, want context %s and code %s", count, want.Context, want.Code)
+		}
+	}
+	lines := logtest.JSONLines(t, logs.String())
+	if len(lines) != answers {
+		t.Fatalf("the session logged %d lines for %d received terminal answers: %s", len(lines), answers, logs)
+	}
+	expected := map[string]any{
+		slog.LevelKey: slog.LevelError.String(), "session": liveSession, "context": want.Context,
+		"mailbox_subject": want.MailboxSubject, "mailbox_seq": float64(want.MailboxSeq), "mailbox_stream_id": want.MailboxStreamID,
+		"publication_digest": want.PublicationDigest, "reason": want.Reason, "detail": want.Detail, "refusal": string(want.Code),
+	}
+	for _, line := range lines {
+		delete(line, slog.TimeKey)
+		delete(line, slog.MessageKey)
+		if !maps.Equal(line, expected) {
+			t.Fatalf("the session logged %v, want %v", line, expected)
+		}
+	}
+}
+
 // libs-v-protocol-go, d8: a one-frame inherited prefix excludes A only after an explicit terminal
 // answer, then a further inherited read reaches B without expiry. Unavailable and unanswered
 // attempts remain barriers at heartbeat tail checks. A separate three-frame run holds A0 at the
@@ -749,7 +833,10 @@ func (s *inheritedMailboxCatchup) page(ctx context.Context, req listenerwire.Cat
 // progress through an unprocessed covered tail, and exclusion through pending earlier work.
 func TestLibsVProtocolInheritedTerminalExclusionPassesOnlyTheCompletedPrefix(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"bad_request", "copy_not_found", "unavailable-lost-bad_request", "earlier-host-call"} {
+	for _, name := range []string{
+		"bad_request", "copy_not_found", "unavailable-lost-bad_request", "earlier-host-call",
+		"lost-progress-bad_request", "lost-progress-copy_not_found",
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newLiveRig(t, false)
@@ -763,6 +850,11 @@ func TestLibsVProtocolInheritedTerminalExclusionPassesOnlyTheCompletedPrefix(t *
 				t.Fatal(err)
 			}
 			barrier := name == "earlier-host-call"
+			lost := strings.HasPrefix(name, "lost-progress-")
+			code := listenerwire.CatchupRefusalBadRequest
+			if strings.HasSuffix(name, "copy_not_found") {
+				code = listenerwire.CatchupRefusalCopyNotFound
+			}
 			var prior uint64
 			if barrier {
 				prior = r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: inheritedP, ContextID: pctx, Data: r.envelope(1)})
@@ -777,6 +869,10 @@ func TestLibsVProtocolInheritedTerminalExclusionPassesOnlyTheCompletedPrefix(t *
 			})
 			further := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: inheritedP, ContextID: pctx, Data: r.envelope(3)})
 			standin.seqs = append(standin.seqs, refused.seq, further)
+			if lost {
+				standin.lost = &recorded[inheritedProgressLoss]{}
+				standin.repeatCode = code
+			}
 			standin.serve(t)
 			tap, logs := newWireTap(), &logtest.Buffer{}
 			handling, before := make(chan struct{}), make(chan struct{})
@@ -801,6 +897,9 @@ func TestLibsVProtocolInheritedTerminalExclusionPassesOnlyTheCompletedPrefix(t *
 				v := r.view(s, "the native position", func(nativeclient.ContextView) bool { return true })
 				if v.MailboxSeq != r.marker {
 					t.Fatalf("predecessor mail moved the native position: %+v", v)
+				}
+				if lost && (v.Held != base.identity || v.MailboxStreamID != base.identity || v.ReadSeq != r.marker) {
+					t.Fatalf("predecessor progress changed the held identity or own read position: %+v", v)
 				}
 			}
 			tail := func(blocked uint64) native.ProgressReport {
@@ -846,10 +945,6 @@ func TestLibsVProtocolInheritedTerminalExclusionPassesOnlyTheCompletedPrefix(t *
 				r.flushed(s)
 				inheritedReportedPast(t, tap, r.ctx, inheritedP, blocked)
 				return inheritedTailProgress(req)
-			}
-			code := listenerwire.CatchupRefusalBadRequest
-			if name == "copy_not_found" {
-				code = listenerwire.CatchupRefusalCopyNotFound
 			}
 			early := false
 			if barrier {
@@ -903,12 +998,33 @@ func TestLibsVProtocolInheritedTerminalExclusionPassesOnlyTheCompletedPrefix(t *
 				tail(refused.seq)
 				wantLetters = 3
 			}
+			if lost {
+				inheritedReportedPast(t, tap, r.ctx, inheritedP, refused.seq)
+			}
 			requestsBefore := len(inheritedRequests(t, tap, r.ctx))
 			if !early {
 				standin.intake.refuse(letter, listenerwire.CatchupRefusal{Code: code})
 			}
 			awaitCount(t, r.counts, nativeclient.CountDeadLetterRefused, 1)
-			if !barrier {
+			var loss inheritedProgressLoss
+			if lost {
+				r.until("the first predecessor-progress request lost before storage", func() bool {
+					check()
+					losses := standin.lost.all()
+					if len(losses) == 0 {
+						return false
+					}
+					loss = losses[0]
+					if loss.stored != 0 || !slices.Equal(loss.report, native.ProgressReport{{Session: inheritedP, LastSeq: refused.seq}}) {
+						t.Fatalf("lost %+v, want the first unstored progress through A=%d alone, not B=%d", loss, refused.seq, further)
+					}
+					return true
+				})
+				if len(r.host.calls.all()) == 0 {
+					r.clock.Advance(sessionPeriods.CatchupAnswer)
+				}
+			}
+			if !barrier && !lost {
 				r.until("the inherited read after terminally excluding A", func() bool {
 					check()
 					requests := inheritedRequests(t, tap, r.ctx)
@@ -933,6 +1049,30 @@ func TestLibsVProtocolInheritedTerminalExclusionPassesOnlyTheCompletedPrefix(t *
 					t.Fatalf("while B is pending the tail reported %+v, want the completed prefix through A=%d", progress, refused.seq)
 				}
 			}
+			if lost {
+				tail(further)
+				if progress := standin.progress(nil); progress != refused.seq {
+					t.Fatalf("while B is pending the service stored progress %d, want A=%d", progress, refused.seq)
+				}
+				for _, msg := range messagesOf(tap.carried.all(), false) {
+					var answered string
+					switch loss.verb {
+					case listenerwire.CatchupVerbTail:
+						answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailAnswer](msg.body)
+						if err == nil {
+							answered = answer.RequestID
+						}
+					case listenerwire.CatchupVerbInherited:
+						answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupInheritedAnswer](msg.body)
+						if err == nil {
+							answered = answer.RequestID
+						}
+					}
+					if answered == loss.request {
+						t.Fatalf("the lost %s progress request %s received an answer", loss.verb, loss.request)
+					}
+				}
+			}
 			retention, err := time.ParseDuration(native.FanoutCopyTTL)
 			if err != nil {
 				t.Fatal(err)
@@ -946,12 +1086,26 @@ func TestLibsVProtocolInheritedTerminalExclusionPassesOnlyTheCompletedPrefix(t *
 			for _, c := range standin.intake.of(refused.seq) {
 				refused.namedBy(t, c.req)
 			}
-			lostLetters(t, liveSession, r.counts, logs, nativeclient.DeadLetterRefused{
+			wantRefusal := nativeclient.DeadLetterRefused{
 				Context: r.ctx, MailboxSubject: mailbox, MailboxSeq: refused.seq, MailboxStreamID: refused.identity, PublicationDigest: refused.digest,
 				Reason: native.AgentInputRefused, Detail: native.AgentInputRefusalOtherSession, Code: code,
-			})
-			if letters := standin.intake.of(refused.seq); len(letters) != wantLetters || len(standin.intake.letters.all()) != wantLetters || standin.intake.stored.Load() != 0 {
-				t.Fatalf("dead letters %+v, want %d requests for A and no stored record", letters, wantLetters)
+			}
+			if lost {
+				if calls := shown(r.host.calls.all()); !slices.Equal(calls, []string{copyLine(further, 3)}) {
+					t.Fatalf("after the lost progress report the host saw %q, want only B=%d", calls, further)
+				}
+				inheritedRefusalsVisible(t, tap, standin.intake, r.counts, logs, wantRefusal)
+				if letters := standin.intake.letters.all(); len(letters) != len(standin.intake.of(refused.seq)) || standin.intake.stored.Load() != 0 {
+					t.Fatalf("the intake received a dead letter other than A or stored a record: %+v", letters)
+				}
+				if records := r.deadLetters(); len(records) != 0 {
+					t.Fatalf("the permanently refused A has durable dead-letter records: %+v", records)
+				}
+			} else {
+				lostLetters(t, liveSession, r.counts, logs, wantRefusal)
+				if letters := standin.intake.of(refused.seq); len(letters) != wantLetters || len(standin.intake.letters.all()) != wantLetters || standin.intake.stored.Load() != 0 {
+					t.Fatalf("dead letters %+v, want %d requests for A and no stored record", letters, wantLetters)
+				}
 			}
 			key, err := native.NativePositionKeySubject(inheritedP, pctx)
 			if err != nil {
