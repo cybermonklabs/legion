@@ -59,7 +59,7 @@ Each Bazel package that holds Go files or a `go_sleeps.txt` has a small `:go_sle
 It checks the package's test files, regardless of build tags or module, against the allowed sleeps in `go_sleeps.txt` beside `BUILD.bazel`.
 After removing a listed sleep, run `sleeplist prune -root <checkout>` (`packages/envoy/internal/lint/testsleep/sleeplist`) and commit the updated lists.
 `//packages/envoy/internal/lint/testsleep:testsleep_test` checks the lists (`//:go_sleeps_tree`) and `seed.txt` against the change base and reports the counts for each category at the base and the head.
-To compare locally, pass `--repo_env=LEGION_BASE_SHA=<commit>`; pull-request CI passes the merge base.
+To compare locally, stage the base's files and name the base as the header of `bazel/change_base.bzl` shows; pull-request CI passes the merge base.
 To inspect the base's files, use `bash bazel/change-base.sh <checkout> <commit> <out> <path>...`.
 For a historical source archive, `change_base(archive = True, preserve_symlinks = True, paths = ["."])` retains the root tree, symbolic-link text and executable file modes.
 Every selected link must resolve inside that selection; omitted targets, escapes and unsupported file types fail staging.

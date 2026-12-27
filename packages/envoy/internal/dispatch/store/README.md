@@ -177,7 +177,8 @@ go run ./internal/dispatch/tables/cmd/sqllint -baseline-add-files <file-list> -p
 ```
 
 Run `go run ./internal/dispatch/tables/cmd/sqllint -check` to check exactness locally.
-The command checks exactness against the working tree; `bazel test --config=ci //packages/envoy/internal/dispatch/tables/sqllint:sqllint_test` also compares the list with the change base.
+The command checks exactness against the working tree.
+To compare the list with the change base too, run `//packages/envoy/internal/dispatch/tables/sqllint:sqllint_test` with a base, as the header of `bazel/change_base.bzl` shows; without one, that test also checks exactness alone.
 CI supplies the pull request number through `LEGION_PULL_REQUESTS`; without a number, a run admits no numbered additions.
 
 ### Migration owner lines and contractions
@@ -209,21 +210,22 @@ The comparison consumes those declared artifacts without compiling either tree a
 The pinned release's summary changes only with the pin, the reader and the Go toolchain, so CI's cache holds it.
 The base's summary is built only where the change adds a migration; without one there is no contraction, and nothing reads it.
 The Go reader takes every program of this module that opens the store, and finds them itself in each tree.
-It leaves out one that makes its own test database, and one that needs a build tag, whose source is searched like any other.
-It follows each statement that they run back to the texts that build it, and refuses where a part of the text can come from outside the build.
+It leaves out one that makes its own test database, which no check reads, and one that needs a build tag, whose source is searched like any other.
+It follows each statement that they run back to the texts that build it, and refuses where a part that is no number and no quoted value can come from outside the build.
 Missing or mismatched source, build, dependency, driver or coverage inputs refuse the contraction.
 Historical source archives retain symbolic-link text and the canonical target bytes at their original paths.
 A protected link must resolve wholly inside that archive; missing targets, cycles and unsupported file types refuse the comparison.
 Migration aliases are refused rather than silently omitted.
-Every other source of both trees is searched for the name that goes away, in any case, in quotes and inside a longer name: scripts, SQL files, web code, build files, images, workflows, and the code blocks and inline code of documents.
+Every other source of both trees, but one that only such a test-database program holds, is searched for the name that goes away, in any case, in quotes and inside a longer name: scripts, SQL files, web code, build files, images, workflows, and the code blocks and inline code of documents.
 The search leaves out the comments of programs and scripts, the names of files and targets in a build file or an image, the schema and its records, history, and a source that only tests reach.
 A test's directory does not prove that alone: a script that a workflow, a deployment or a document outside the tests starts counts wherever it stands.
 It also leaves out a few sources by their path, each with its reason in `tables/contractstore/search.go`: the evaluations and measurements that work on a database that they make or copy, and `packages/dispatch/e2e/reset.ts`, which empties its whole database and has to name every table.
 The refusal names the file and the line; remove the use there, release, and then contract.
 A place where a table's name is open, such as `psql -c "vacuum $1"` or `pg_dump -t 'draft_*'`, refuses the contraction of every table that the name can be.
 Write such a name as a constant or a list of constants, or read it from the catalog.
-A parameter that a Go statement casts to `regclass` or runs with `ts_stat` is such a name too, so its value must be a constant that the reader can follow.
+A parameter that a Go statement casts to `regclass` or runs with `ts_stat` is such a name too, so its value must be a constant that the reader can follow or a name read from the catalog.
 A statement from a setting or a command that no source writes, such as `psql -c "$PLAN"`, refuses every contraction.
+So does a restore of an archive to a database that no source names, or with a list of entries that no source writes.
 A whole statement or file that a person passes to a script, such as `psql -f "$1"`, is saved external SQL.
 A bare key of a JavaScript object counts as a written table name, because a program can list the keys.
 A column also needs every whole row of its table (`select *`, `to_jsonb(t)`, an insert with no column list) gone.

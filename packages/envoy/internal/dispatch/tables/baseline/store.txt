@@ -74,8 +74,10 @@ owner func RecordMachineLoginRevocation sites=1 writes=machine_login_revocations
 owner func Store.ExtractFileTexts sites=2 writes=file_text
 owner func Store.FillMeaningVectorsBatch sites=1 writes=meaning_vectors,meaning_vectors_fill
 owner func Store.ReopenStaleBM25CountsFill sites=1 writes=search_items_bm25_terms_fill
+owner func Store.SettleSearchRanking sites=1 writes=search_builtin_ranking
 owner func Store.claimFileTexts sites=1 writes=file_text
 owner func Store.fillBM25CountsBatch sites=3 writes=search_items_bm25_terms,search_items_bm25_terms_fill
+owner func Store.forgetBuiltinRanking sites=1 writes=search_builtin_ranking
 owner func SweepEmbeddingsWriteCounts sites=1 writes=embeddings_write_counts
 owner func fillVersionCountsBatch sites=1 writes=artifact_version_counts
 owner func foldWriteCounts sites=1 writes=embeddings_write_counts

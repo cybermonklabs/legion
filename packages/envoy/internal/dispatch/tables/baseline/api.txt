@@ -97,6 +97,7 @@ dynamic func relatedAskStates sites=1 writes=
 dynamic func renameAcceptedVersion sites=1 writes=
 dynamic func renewMessageIntentClaimTx sites=1 writes=
 dynamic func runSuggestionRules sites=1 writes=
+dynamic func searchOwnIssueKeys sites=1 writes=
 dynamic func seenDescendants sites=1 writes=
 dynamic func seenIssue sites=1 writes=
 dynamic func seenIssueKeys sites=1 writes=
@@ -901,6 +902,7 @@ place func searchBM25TextScore sites=1 writes=
 place func searchLabelReadable sites=2 writes=
 place func searchMeaningIssueArm sites=2 writes=
 place func searchMeaningIssueArmJoined sites=1 writes=
+place func searchOwnIssueKeys sites=1 writes=
 place func searchOwnWindowLeg sites=1 writes=
 place func searchOwnedReadable sites=1 writes=
 place func searchProjectScope.ofOwnedReadable sites=1 writes=
@@ -1248,7 +1250,6 @@ place func server.runningAskRewrite sites=1 writes=
 place func server.scanPriorityPage sites=1 writes=
 place func server.searchAsksAtTheCut sites=1 writes=
 place func server.searchCoverage sites=1 writes=
-place func server.searchOwnIssueKeys sites=1 writes=
 place func server.searchRecordsReach sites=1 writes=
 place func server.sendRewriteSideQuestion sites=1 writes=ask_rewrites
 place func server.serveArtifactVersion sites=1 writes=

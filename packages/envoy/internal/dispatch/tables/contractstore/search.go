@@ -314,7 +314,7 @@ func (f *sourceFile) read() {
 	}
 	for _, text := range f.texts {
 		if f.language != "unknown" && f.language != "yaml" && (strings.Contains(text.text, "psql") || strings.Contains(text.text, "pg")) && strings.ContainsAny(strings.TrimSpace(text.text), " \n") && clientCommand.MatchString(text.text) {
-			f.script(text)
+			f.script(text.shell())
 		}
 	}
 }

@@ -133,6 +133,40 @@ func (o *origins) operands(script *shellScript, function, parameter string) []so
 	return given
 }
 
+func (o *origins) targetGap(script *shellScript, word sourceText) string {
+	for _, computed := range word.holes {
+		switch {
+		case positional(computed.name), dispatchSetting.MatchString(computed.name), computed.name == brokerDatabase:
+			continue
+		case computed.script == nil:
+			return "an archive restored to the database that " + shortened(computed.name) + " gives"
+		case computed.output != nil:
+			if gap := o.outputsGap(script, computed.output); gap != "" {
+				return gap
+			}
+			continue
+		}
+		leave, entered := o.enter("target", script, computed.function, computed.name)
+		if !entered {
+			return ""
+		}
+		defer leave()
+		bindings := o.bindings(script, computed.function, computed.name)
+		if len(bindings) == 0 {
+			return "an archive restored to the database " + computed.name + ", which nothing here names"
+		}
+		for _, binding := range bindings {
+			if binding.unknown != "" {
+				return binding.unknown
+			}
+			if gap := o.targetGap(script, binding.text); gap != "" {
+				return gap
+			}
+		}
+	}
+	return ""
+}
+
 func positional(name string) bool {
 	return name == "@" || name == "*" || len(name) == 1 && name[0] >= '0' && name[0] <= '9'
 }
@@ -429,7 +463,11 @@ func (o *origins) writtenGap(script *shellScript, file sourceText) string {
 		return ""
 	}
 	defer leave()
-	written := false
+	name := spelled(file)
+	gap, written := o.writers(script, name)
+	if gap != "" {
+		return gap
+	}
 	if file.alone() && file.holes[0].name != "" {
 		for _, binding := range o.bindings(script, file.holes[0].function, file.holes[0].name) {
 			if binding.unknown != "" {
@@ -438,20 +476,31 @@ func (o *origins) writtenGap(script *shellScript, file sourceText) string {
 			if made := binding.text; len(made.holes) == 1 && made.alone() && made.holes[0].output != nil {
 				continue
 			}
-			written = true
 			if gap := o.fileGap(script, binding.text); gap != "" {
+				if path, exact := binding.text.exact(); exact && written {
+					if _, known := o.writers(script, path); !known {
+						continue
+					}
+				}
 				return gap
 			}
+			written = true
 		}
 	}
-	name := spelled(file)
+	if !written {
+		return "the file " + strings.ReplaceAll(file.text, string(hole), "…") + ", which nothing here writes"
+	}
+	return ""
+}
+
+func (o *origins) writers(script *shellScript, name string) (gap string, written bool) {
 	for _, other := range o.scope(script) {
 		for _, call := range other.calls {
 			for _, target := range call.files {
 				if spelled(target) == name {
 					written = true
 					if gap := o.outputGap(other, call); gap != "" {
-						return gap
+						return gap, true
 					}
 				}
 			}
@@ -460,15 +509,18 @@ func (o *origins) writtenGap(script *shellScript, file sourceText) string {
 					continue
 				}
 				switch command := call.name(); {
+				case command == "pg_restore" || command == "pg_dump":
+					output, held := optionValue(call.words, "-f", "--file")
+					written = written || held && spelled(output) == name
 				case command == "tee":
 					written = true
 					if gap := o.inputGap(other, call.input); gap != "" {
-						return gap
+						return gap, true
 					}
 				case (command == "cp" || command == "mv" || command == "install") && index == len(call.words)-1:
 					written = true
 					if gap := o.fileGap(other, call.words[index-1]); gap != "" {
-						return gap
+						return gap, true
 					}
 				case slices.ContainsFunc(call.words, o.program):
 					written = true
@@ -477,15 +529,28 @@ func (o *origins) writtenGap(script *shellScript, file sourceText) string {
 					if o.function(other, command) {
 						continue
 					}
-					return fmt.Sprintf("a file that %s can write", command)
+					return fmt.Sprintf("a file that %s can write", command), true
 				}
 			}
 		}
 	}
-	if !written {
-		return "the file " + strings.ReplaceAll(file.text, string(hole), "…") + ", which nothing here writes"
+	return "", written
+}
+
+func archive(call *shellCall) bool { return call.name() == "pg_restore" || call.name() == "pg_dump" }
+
+func (o *origins) archived(script *shellScript, call *shellCall, files []sourceText) bool {
+	if call.input != nil && slices.ContainsFunc(call.input.from, archive) {
+		return true
 	}
-	return ""
+	for _, other := range o.scope(script) {
+		for _, from := range other.calls {
+			if output, held := optionValue(from.words, "-f", "--file"); held && archive(from) && slices.ContainsFunc(files, func(file sourceText) bool { return spelled(file) == spelled(output) }) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (o *origins) function(script *shellScript, name string) bool {

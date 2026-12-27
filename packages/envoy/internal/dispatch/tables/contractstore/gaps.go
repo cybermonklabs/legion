@@ -462,7 +462,18 @@ func clientGaps(origin *origins, file *sourceFile, script *shellScript) []source
 			if len(commands)+len(files) == 0 {
 				add(client.call.line, callerInput(origin, script, client.call))
 			}
+			if origin.archived(script, client.call, files) {
+				add(client.call.line, origin.targetGap(script, databaseWord(client.words)))
+			}
 		case "pg_dump", "pg_restore":
+			if client.client == "pg_restore" {
+				if list, held := optionValue(client.words, "-L", "--use-list"); held {
+					add(client.call.line, origin.fileGap(script, list))
+				}
+				if target, held := optionValue(client.words, "-d", "--dbname"); held {
+					add(client.call.line, origin.targetGap(script, target))
+				}
+			}
 			for index, word := range client.words {
 				selector := tableSelector(client.words, index)
 				if strings.IndexByte(selector, hole) >= 0 {
@@ -477,6 +488,37 @@ func clientGaps(origin *origins, file *sourceFile, script *shellScript) []source
 		add(call.line, unknownProgram(origin, call))
 	}
 	return gaps
+}
+
+func optionValue(words []sourceText, short, long string) (sourceText, bool) {
+	for index, word := range words {
+		if (word.text == short || word.text == long) && index+1 < len(words) {
+			return words[index+1], true
+		}
+		for _, option := range []string{long + "=", short} {
+			if value, ok := strings.CutPrefix(word.text, option); ok && value != "" {
+				return sourceText{text: value, holes: word.holes, line: word.line}, true
+			}
+		}
+	}
+	return sourceText{}, false
+}
+
+func databaseWord(words []sourceText) sourceText {
+	if named, held := optionValue(words, "-d", "--dbname"); held {
+		return named
+	}
+	for index, word := range words {
+		if !strings.HasPrefix(word.text, "-") && (index == 0 || !takesValue[words[index-1].text]) {
+			return word
+		}
+	}
+	return sourceText{}
+}
+
+var takesValue = map[string]bool{
+	"-c": true, "--command": true, "-f": true, "--file": true, "-v": true, "--set": true, "--variable": true, "-h": true, "--host": true, "-p": true, "--port": true, "-U": true, "--username": true,
+	"-F": true, "-R": true, "-P": true, "-T": true, "-o": true, "-L": true,
 }
 
 func tableSelector(words []sourceText, index int) string {

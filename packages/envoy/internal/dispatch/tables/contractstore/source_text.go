@@ -86,7 +86,11 @@ func gapText(text string, line int, gap *regexp.Regexp) sourceText {
 		}
 		written.WriteString(text[last:at])
 		written.WriteByte(hole)
-		result.holes = append(result.holes, sourceHole{name: strings.Trim(mark, "${}% ")})
+		computed := sourceHole{name: strings.Trim(mark, "${}% ")}
+		if mark[0] == '$' {
+			computed.variable = mark
+		}
+		result.holes = append(result.holes, computed)
 		last = at + len(mark)
 		at = last - 1
 	}
@@ -95,6 +99,27 @@ func gapText(text string, line int, gap *regexp.Regexp) sourceText {
 		return result
 	}
 	written.WriteString(text[last:])
+	result.text = written.String()
+	return result
+}
+
+func (t sourceText) shell() sourceText {
+	result := sourceText{line: t.line}
+	var written strings.Builder
+	at := 0
+	for index := range len(t.text) {
+		if t.text[index] != hole {
+			written.WriteByte(t.text[index])
+			continue
+		}
+		if variable := t.holes[at].variable; variable != "" {
+			written.WriteString(variable)
+		} else {
+			written.WriteByte(hole)
+			result.holes = append(result.holes, t.holes[at])
+		}
+		at++
+	}
 	result.text = written.String()
 	return result
 }

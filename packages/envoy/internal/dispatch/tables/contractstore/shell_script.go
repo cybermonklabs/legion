@@ -15,6 +15,7 @@ const hole = '\x00'
 
 type sourceHole struct {
 	name     string
+	variable string
 	function string
 	also     []sourceText
 	output   []*shellCall
