@@ -504,6 +504,7 @@ func (run *callerRun) answers(t *testing.T, w *callerWorld, mount callerMount, b
 			Method: mount.method, Pattern: mount.pattern, Hooks: callerSetting(w.server.hooks), IssueCreateScope: w.server.issueCreateScopeSetting(),
 			Projects: w.server.projectsSetting(), Caller: kind.id, Status: reply.status, Code: reply.code, WWWAuthenticate: reply.challenge,
 			Connection: reply.connection, CacheControl: reply.cacheControl, NamesKey: reply.namesKey, NamesExpiry: reply.namesExpiry,
+			NamedCaller: reply.caller,
 		}
 		if want, ok := run.take(answer, mount, kind); ok && callerRuleChecks != nil {
 			callerRuleChecks.judge(t, run, selected, bound, kind, built, want)
@@ -528,6 +529,7 @@ func (run *callerRun) take(got callerAnswer, mount callerMount, kind capturedCal
 		run.fail(passBase, "%s answered %s, and %s holds no row for it: a mount or a caller the table was not captured with", where, got.reply(), callerAnswersPath)
 		return callerReply{}, false
 	}
+	want = want.naming(got)
 	if callerRuleChecks != nil {
 		public := want
 		public.Projects = callerServer{public: true}.projectsSetting()
@@ -597,8 +599,10 @@ func (w *callerWorld) send(t *testing.T, mount callerMount, request *http.Reques
 //     (Dispatch-Token-Expires), must be its row's of the table, or, where a decision changes the
 //     row, the answer the decision gives in its place (callerRuleCheck.decided); a mount or a
 //     caller with no row fails, and so does a row of the part's mounts no answer was held to.
-//   - (b), (c) and (d), on a tree whose routes declare who may call them, are
-//     route_callers_db_test.go's (callerRuleChecks).
+//   - (b), (c), (d) and (e), on a tree whose routes declare who may call them, are
+//     route_callers_db_test.go's (callerRuleChecks). An answer that names its caller carries the
+//     cache policy of that name (NameCaller) where its row holds none stricter, and (e) judges
+//     which answers name one.
 //
 // With -capture-caller-answers this test alone runs. It writes the table from the answers it gets,
 // and judges only the mounts no caller is answered below 400 on, which must be callerUnadmitted's

@@ -28,6 +28,7 @@ type callerReply struct {
 	status                                    int
 	code, challenge, connection, cacheControl string
 	namesKey, namesExpiry                     bool
+	caller                                    string
 }
 
 func callerReplyOf(t *testing.T, sent string, status int, header http.Header, body io.Reader, key string) callerReply {
@@ -39,7 +40,8 @@ func callerReplyOf(t *testing.T, sent string, status int, header http.Header, bo
 			sent, status, keys, key)
 	}
 	reply := callerReply{status: status, challenge: header.Get("WWW-Authenticate"), connection: header.Get("Connection"),
-		cacheControl: header.Get("Cache-Control"), namesKey: named, namesExpiry: header.Get(tokenExpiresHeader) != ""}
+		cacheControl: header.Get("Cache-Control"), namesKey: named, namesExpiry: header.Get(tokenExpiresHeader) != "",
+		caller: header.Get(callerHeader)}
 	if status < http.StatusBadRequest {
 		return reply
 	}
@@ -134,6 +136,19 @@ type callerAnswer struct {
 	Status                                          int
 	Code, WWWAuthenticate, Connection, CacheControl string
 	NamesKey, NamesExpiry                           bool
+	NamedCaller                                     string
+}
+
+func (answer callerAnswer) naming(got callerAnswer) callerAnswer {
+	answer.NamedCaller = got.NamedCaller
+	switch {
+	case got.NamedCaller == "" || strings.Contains(answer.CacheControl, "no-store"):
+	case got.Status >= http.StatusBadRequest && got.Method == http.MethodGet:
+		answer.CacheControl = "private, no-store"
+	default:
+		answer.CacheControl = taggedAnswerCacheControl
+	}
+	return answer
 }
 
 type callerRow struct{ pattern, method, hooks, issueCreateScope, projects, caller string }
@@ -144,7 +159,7 @@ func (answer callerAnswer) row() callerRow {
 
 func (answer callerAnswer) reply() callerReply {
 	return callerReply{status: answer.Status, code: answer.Code, challenge: answer.WWWAuthenticate, connection: answer.Connection,
-		cacheControl: answer.CacheControl, namesKey: answer.NamesKey, namesExpiry: answer.NamesExpiry}
+		cacheControl: answer.CacheControl, namesKey: answer.NamesKey, namesExpiry: answer.NamesExpiry, caller: answer.NamedCaller}
 }
 
 func (answer callerAnswer) where() string {
