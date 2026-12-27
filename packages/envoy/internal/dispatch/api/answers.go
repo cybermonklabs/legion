@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"net/url"
 	"time"
 
 	"github.com/google/uuid"
@@ -88,9 +87,9 @@ func readMyAnswers(ctx context.Context, q queryer, caller model.Actor, limit, of
 			where c.ask_id is not null and c.author->>'kind' = 'user' and user_threads_login(c.author->>'id') = $1
 		)
 		select m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, m.act,
-		       `+inboxsql.AskItemRefExpression+` as ref,
+		       `+inboxsql.AskItemRefColumns+`,
 		       a.question, a.kind, a.state, a.answer, `+asks.NodeAnswerColumn("a")+`, a.edited_at,
-		       i.key, i.title, ar.project_key, ar.slug, ar.name, ar.session_id, `+inboxsql.AskedOfPersonExpression+` as waiting_on_person,
+		       i.key, i.title, ar.project_key, ar.slug, ar.name, `+inboxsql.AskedOfPersonExpression+` as waiting_on_person,
 		       count(*) over () as total, i.project_key, `+historyRoot("coalesce(a.issue_key, ar.issue_key)")+`,
 		       `+myAnswerScopeColumns+`
 		from mine m
@@ -133,6 +132,7 @@ func readMyAnswers(ctx context.Context, q queryer, caller model.Actor, limit, of
 			&replyDeletedBy,
 			&act,
 			&ref,
+			&session,
 			&row.Question,
 			&row.AskKind,
 			&askState,
@@ -144,7 +144,6 @@ func readMyAnswers(ctx context.Context, q queryer, caller model.Actor, limit, of
 			&project,
 			&slug,
 			&name,
-			&session,
 			&waitingOnPerson,
 			&total,
 			&issueProject,
@@ -158,11 +157,7 @@ func readMyAnswers(ctx context.Context, q queryer, caller model.Actor, limit, of
 		if waitingOnPerson != nil {
 			row.WaitingOnPerson = *waitingOnPerson
 		}
-		if ref != nil {
-			row.Ref = *ref
-		} else if session != nil {
-			row.Ref = "/agents/" + url.PathEscape(*session) + "/live"
-		}
+		row.Ref = inboxsql.AskItemRef(ref, session)
 		if issueKey != nil {
 			row.Owner.Issue = &model.OpenAskIssue{Key: *issueKey, Title: *issueTitle}
 			if issueProject != nil {

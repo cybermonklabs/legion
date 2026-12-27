@@ -126,7 +126,7 @@ func scanMyAgentRow(scanned pgx.Row, origins text.Origins, extra ...any) (displa
 	if err := json.Unmarshal(author, &row.Reply.Author); err != nil {
 		return displaymodel.MyReplyRow{}, fmt.Errorf("decode my agent reply author: %w", err)
 	}
-	row.Ref = "/agents/" + session + "/live"
+	row.Ref = model.AgentLiveHref(session)
 	row.Subject, row.SubjectPiece = refs.FirstLine(subject, origins)
 	row.Reply.FirstLine, _ = refs.FirstLine(body, origins)
 	row.NamedDocument = model.NamedDocumentOf(model.TextScope{Named: true})

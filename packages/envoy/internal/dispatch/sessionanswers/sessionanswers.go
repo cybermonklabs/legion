@@ -17,7 +17,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -700,6 +699,6 @@ func place(kind, id, session string, issueKey, issueTitle, docProject, docSlug, 
 		return &model.OpenAskOwner{Document: &model.OpenAskDocument{Project: *docProject, Slug: *docSlug, Name: *docName}},
 			&ref, "/projects/" + *docProject + "/documents/" + *docSlug + "?" + segment + "=" + id
 	default:
-		return nil, nil, "/agents/" + url.PathEscape(session) + "/live"
+		return nil, nil, model.AgentLiveHref(session)
 	}
 }

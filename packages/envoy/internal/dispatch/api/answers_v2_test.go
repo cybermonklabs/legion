@@ -364,18 +364,8 @@ func TestTheAnswersReadOnAPIV2ReadsItsPageAndItsMarksInOneSnapshot(t *testing.T)
 	}
 }
 
-// An ask on a file an agent's conversation holds, opened before such an ask was refused, is on no
-// issue and in no project document. Both answers reads list alice's answer on it: its owner names
-// neither, its ref is the link to that conversation, as the session answers read links an item on
-// no issue or document, and it waits on nobody, which /api/v1 says by omitting waiting_on_person
-// and project, and /api/v2 by naming waiting_on_person null, as its committed document holds.
-func TestTheAnswersReadsListAnAnswerOnAnAskOfAConversationsFile(t *testing.T) {
-	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	route, mounted := tourRouteIndex(served)[http.MethodGet+" /api/v2/me/answers"]
-	if !mounted {
-		t.Fatal("the server mounts no GET /api/v2/me/answers")
-	}
+func seedConversationFileAsk(t *testing.T, database *store.Store, session string) string {
+	t.Helper()
 	var ask string
 	if err := database.Pool.QueryRow(context.Background(), `
 		with file as (
@@ -390,9 +380,25 @@ func TestTheAnswersReadsListAnAnswerOnAnAskOfAConversationsFile(t *testing.T) {
 			insert into events (artifact_id, seq, type, actor, payload, notify, published_at)
 			select artifact_id, 1, 'ask.opened', author, to_jsonb(asked), true, now() from asked
 		)
-		select id::text from asked`, conversationSession).Scan(&ask); err != nil {
+		select id::text from asked`, session).Scan(&ask); err != nil {
 		t.Fatalf("store an ask on a conversation's file, opened before such an ask was refused: %v", err)
 	}
+	return ask
+}
+
+// An ask on a file an agent's conversation holds, opened before such an ask was refused, is on no
+// issue and in no project document. Both answers reads list alice's answer on it: its owner names
+// neither, its ref is the link to that conversation, as the session answers read links an item on
+// no issue or document, and it waits on nobody, which /api/v1 says by omitting waiting_on_person
+// and project, and /api/v2 by naming waiting_on_person null, as its committed document holds.
+func TestTheAnswersReadsListAnAnswerOnAnAskOfAConversationsFile(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	route, mounted := tourRouteIndex(served)[http.MethodGet+" /api/v2/me/answers"]
+	if !mounted {
+		t.Fatal("the server mounts no GET /api/v2/me/answers")
+	}
+	ask := seedConversationFileAsk(t, database, conversationSession)
 	seedExec(t, database, "alice's answer on the ask of the conversation's file", `
 		with answered as (
 			update asks set state = 'answered', answer = jsonb_build_object('user', 'alice', 'text', 'The second one.', 'at', now())

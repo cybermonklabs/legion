@@ -3,7 +3,11 @@ body: |-
   `GET /api/v1/me/answers` and `GET /api/v2/me/answers` no longer answer 500 to a person who answered
   an ask on a file an agent's conversation holds, opened before such an ask was refused. The answer is
   listed with an `owner` that names no issue or document, a `ref` to that conversation
-  (`/agents/<session>/live`), and no person it waits on.
+  (`/agents/<session>/live`), and no person it waits on. `GET /api/v1/asks/open?author_session=` lists
+  such an ask while it is open with the same `owner` and `ref`, where it gave a `ref` of `""` and an
+  `owner` naming a document with an empty project. The `/agents/<session>/live` link of an agent's
+  thread in `GET /api/v1/me/replies`, `GET /api/v2/me/threads` and `GET /api/v2/me/inbox` now escapes
+  the session id as one path segment, as the other links to that view do.
 time: 2026-12-27T20:29:13Z
 custom:
   Issue: INFRA-9398
