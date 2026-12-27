@@ -180,11 +180,12 @@ func (b *bench) engine(ctx context.Context, command string, more ...string) ([]s
 	args := []string{command, "--store", filepath.Join(b.work, "store"), "--root", b.tree}
 	if command == "run" {
 		args = append(args, "--watch")
+	}
+	if command != "show" {
+		// The list of given variables is in each record, so status holds nothing without the same list.
 		for _, name := range given {
 			args = append(args, "--give", name)
 		}
-	}
-	if command != "show" {
 		args = append(args, "--accept", "plug-in", "--", filepath.Join(b.bin, "gotests"), "-rewrite", filepath.Join(b.bin, "rewrite"), "-keep", b.options.Store, b.pkg)
 	} else {
 		args = []string{command, "--store", filepath.Join(b.work, "store")}

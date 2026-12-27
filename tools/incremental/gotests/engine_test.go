@@ -46,10 +46,10 @@ func (h *host) try(command, program, store string) (lines []string, said string,
 	args := []string{command, "--store", store, "--root", h.root, "--accept", "plug-in"}
 	if command == "run" && !h.blind {
 		args = append(args, "--watch")
-		for _, name := range given {
-			if name != h.withheld {
-				args = append(args, "--give", name)
-			}
+	}
+	for _, name := range given {
+		if name != h.withheld {
+			args = append(args, "--give", name)
 		}
 	}
 	cmd := exec.Command(program, slices.Concat(args, []string{"--", os.Args[0]}, h.args)...)
