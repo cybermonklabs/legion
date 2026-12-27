@@ -297,9 +297,10 @@ func Through(target int) func(version int) bool {
 // database whose version table it reads empty again under its advisory lock; where an object it
 // creates already exists, the first such CREATE fails (a function's or a type's before any table's,
 // since pg_dump writes those first) and the baseline's one transaction rolls back; an extension
-// already installed stays at its version, since the baseline creates each with IF NOT EXISTS. The
-// first lock's scan of a baseline's text would cost about a second at each empty boot under -race
-// and protect nothing. It refuses an ordinary file before it sends a statement.
+// already installed stays at its version, since the baseline creates each with IF NOT EXISTS, unless
+// the text its caller passes also updates it. The first lock's scan of a baseline's text would cost
+// about a second at each empty boot under -race and protect nothing. It refuses an ordinary file
+// before it sends a statement.
 func (l Locking) ExecBaseline(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	if migration.Baseline == nil {
 		return fmt.Errorf("migration %s is no baseline; ExecBaseline runs a baseline alone", migration.Name)
