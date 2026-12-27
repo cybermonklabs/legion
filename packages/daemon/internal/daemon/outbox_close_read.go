@@ -259,8 +259,11 @@ func (r *outbox) snapshotPullRequestOnGitHub(ctx context.Context, issue record.I
 
 type closeHeads struct {
 	candidates  []record.UnmergedHead
-	carried     []record.UnmergedHead
+	live        []record.UnmergedHead
 	mergedHeads []string
+	// openHeads are the heads the issue's own pull requests still hold open. A head in flight, in
+	// the merge queue or not, is not a head no merge holds: it is work on its way in.
+	openHeads []string
 }
 
 func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHeads, error) {
@@ -305,12 +308,12 @@ func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHea
 				}
 			}
 		}
-		carried, err := r.records.CarriedUnmergedHeads(ctx, tx, issue.Key, issue.Generation)
+		live, err := r.records.LiveUnmergedHeads(ctx, tx, issue.Key)
 		if err != nil {
 			return err
 		}
-		heads.candidates = append(heads.candidates, carried...)
-		heads.carried = carried
+		heads.candidates = append(heads.candidates, live...)
+		heads.live = live
 		sets, err := r.records.PullRequestSetsOf(ctx, tx, issues)
 		if err != nil {
 			return err
@@ -326,6 +329,12 @@ func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHea
 		for i := range pulls {
 			if record.IssueMerged(&pulls[i]) {
 				keepHead(pulls[i].MergeSnapshot())
+				continue
+			}
+			head := pulls[i].HeadSHA
+			if pulls[i].State == record.PullRequestOpen && head != "" && r.sameRepository(pulls[i].Repo, issue.Repo) &&
+				!slices.Contains(heads.openHeads, head) {
+				heads.openHeads = append(heads.openHeads, head)
 			}
 		}
 		return nil
@@ -412,6 +421,13 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 		if _, seen := judged[candidate.Head]; seen {
 			continue
 		}
+		// An open pull request of this issue still holds the head. It is neither unmerged work nor
+		// evidence that a merge holds it, so this read says nothing about it: no reason is recorded
+		// for it, and a reason already recorded for it stays as it is until a read finds it held or
+		// finds the pull gone.
+		if slices.Contains(heads.openHeads, candidate.Head) {
+			continue
+		}
 		if len(heads.mergedHeads) > 0 && !commitid.Valid(candidate.Head) {
 			return nil, nil, fmt.Errorf("compare the passed head of task %q of %s: the recorded head is not a GitHub commit ID", candidate.Task, issue.Key)
 		}
@@ -450,9 +466,9 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 			unmerged = append(unmerged, candidate)
 		}
 	}
-	for _, carried := range heads.carried {
-		if judged[carried.Head] {
-			heldCarried = append(heldCarried, carried.Head)
+	for _, live := range heads.live {
+		if judged[live.Head] {
+			heldCarried = append(heldCarried, live.Head)
 		}
 	}
 	return unmerged, heldCarried, nil

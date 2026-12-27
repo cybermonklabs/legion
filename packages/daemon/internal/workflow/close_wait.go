@@ -549,7 +549,7 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 			return intake.Result{}, err
 		}
 		if readCounted(&read, stored, issue.Generation) {
-			if err := e.store.ProveCarriedUnmergedHeads(ctx, tx, issue.Key, issue.Generation, answer.HeldCarriedHeads, read.ReadAt); err != nil {
+			if err := e.store.ProveUnmergedHeads(ctx, tx, issue.Key, answer.HeldCarriedHeads, read.ReadAt); err != nil {
 				return intake.Result{}, err
 			}
 		}

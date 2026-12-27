@@ -117,15 +117,16 @@ func (s *Postgres) OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]
 		"select "+defectColumns+" from defects where issue = $1 and "+openDefect+" order by id", issue)
 }
 
-func (s *Postgres) CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]UnmergedHead, error) {
-	if generation > maxInt64 {
-		return nil, fmt.Errorf("read carried task heads of %s: generation %d does not fit a bigint", issue, generation)
-	}
+// LiveUnmergedHeads reads every unmerged-head reason of the issue that still stands, whether a
+// change carries it or not. A reason recorded outside a change has no carried_by and no merged_at,
+// so the carried-only read never compared its head and the reason outlived the merge that answered
+// it.
+func (s *Postgres) LiveUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string) ([]UnmergedHead, error) {
 	rows, err := tx.Query(ctx, `select head, unmerged_task from defects
-		where issue = $1 and carried_by <= $2 and `+pendingUnmergedHeadProof+` and head <> ''
-		order by head`, issue, int64(generation))
+		where issue = $1 and `+liveUnmergedHead+` and head <> ''
+		order by head`, issue)
 	if err != nil {
-		return nil, fmt.Errorf("read carried task heads of %s: %w", issue, err)
+		return nil, fmt.Errorf("read the live task heads of %s: %w", issue, err)
 	}
 	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (UnmergedHead, error) {
 		var head UnmergedHead
@@ -133,22 +134,22 @@ func (s *Postgres) CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue st
 		return head, err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("read carried task heads of %s: %w", issue, err)
+		return nil, fmt.Errorf("read the live task heads of %s: %w", issue, err)
 	}
 	return heads, nil
 }
 
-func (s *Postgres) ProveCarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, heads []string, at time.Time) error {
+// ProveUnmergedHeads ends each live unmerged-head reason whose head a counted read found held by a
+// merged head. The read's comparison is the whole evidence: no merge of a change and no person's
+// write ends one of these.
+func (s *Postgres) ProveUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, heads []string, at time.Time) error {
 	if len(heads) == 0 {
 		return nil
 	}
-	if generation > maxInt64 {
-		return fmt.Errorf("record containment of %s's carried heads: generation %d does not fit a bigint", issue, generation)
-	}
-	if _, err := tx.Exec(ctx, `update defects set unmerged_head_proved_at = $4
-		where issue = $1 and carried_by <= $2 and head = any($3) and `+pendingUnmergedHeadProof,
-		issue, int64(generation), heads, at); err != nil {
-		return fmt.Errorf("record containment of %s's carried heads: %w", issue, err)
+	if _, err := tx.Exec(ctx, `update defects set unmerged_head_proved_at = $3
+		where issue = $1 and head = any($2) and `+liveUnmergedHead,
+		issue, heads, at); err != nil {
+		return fmt.Errorf("record containment of %s's task heads: %w", issue, err)
 	}
 	return nil
 }

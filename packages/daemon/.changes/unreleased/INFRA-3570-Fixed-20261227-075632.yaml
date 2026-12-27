@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+    A task's passed head is no longer recorded as an unmerged reason while the issue's own pull
+    request still holds that head open. Before, a close read that ran while the pull request waited
+    in the merge queue recorded the head as one no merge holds, and nothing re-tested the record
+    after the merge, so the stale reason opened a next change with nothing to build. A pull request
+    that then ends without a merge is unchanged: the next read names the head again and the change
+    opens.
+    The same read now also ends a reason it finds held, whether a change carries it or not. Before,
+    only a carried reason with a merge time was compared, so a reason recorded outside a change was
+    never re-tested at all. The reason ends on the read's own comparison, with no further merge and
+    no person's status write; a head no merged head holds, and a read that does not count, leave it
+    standing. The read asks GitHub for at most one comparison per live reason, inside the read it
+    already makes.
+    The next change takes no reason whose head the counted read no longer reports unmerged, which is
+    what a failed check reason already did.

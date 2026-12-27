@@ -209,9 +209,19 @@ func changeReasons(issue record.Issue, view closeView) []record.Defect {
 		if defect.Kind == record.DefectKindCheck && !failedInRead(view, defect.Check) {
 			continue
 		}
+		// The counterpart for a head: a counted read that no longer reports the head as unmerged has
+		// answered the reason, so the next change does not take it. An unread or failed read reports
+		// no heads at all and leaves every one of them standing.
+		if defect.Kind == record.DefectKindUnmergedHead && !view.wait.Unread && !unmergedInRead(view, defect.Head) {
+			continue
+		}
 		reasons = append(reasons, defect)
 	}
 	return reasons
+}
+
+func unmergedInRead(view closeView, head string) bool {
+	return slices.ContainsFunc(view.wait.Unmerged, func(unmerged record.UnmergedHead) bool { return unmerged.Head == head })
 }
 
 func failedInRead(view closeView, check string) bool {
