@@ -1300,8 +1300,8 @@ export function renderInbound(
             };
             if (direct) {
               dispatchReply = {
-                command: commandLine("dispatch_message", {
-                  in_reply_to: requested.comment_id,
+                command: commandLine("dispatch_comment", {
+                  reply_to: requested.comment_id,
                   body: "...",
                 }),
               };

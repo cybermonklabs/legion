@@ -39,10 +39,18 @@ import {
   DocumentNotFoundError,
   dispatchAnswered,
   refuseMissingOfRef,
+  refuseMissingPost,
   throughPostCorrections,
 } from "./failures";
 import { planViewRead } from "./plan-view";
-import { messageIdOf, refOwnerName, refTarget, refuseItemOffRef, resolveIdPrefix } from "./refs";
+import {
+  messageIdOf,
+  normalizeUUID,
+  refOwnerName,
+  refTarget,
+  refuseItemOffRef,
+  resolveIdPrefix,
+} from "./refs";
 import {
   askPartNoun,
   blockLines,
@@ -120,6 +128,27 @@ export async function readCommand(
         message: thread.message.id,
         ...(issueKey === null ? {} : { issue: issueKey }),
       },
+      ...showImages(pictures),
+    };
+  }
+  const comment = optionalString(args, "comment");
+  if (comment !== undefined) {
+    const id = normalizeUUID(comment) as string;
+    const thread = await client
+      .getComment(id, cut, undefined, sessionId || undefined)
+      .catch((error: unknown) => {
+        throw refuseMissingPost(error, { kind: "comment", id });
+      });
+    const issueKey = thread.comment.issue_key;
+    const [pictures, graph] = await Promise.all([
+      picturesOf(datedBodies([thread.comment, ...(thread.replies ?? [])])),
+      issueKey === null
+        ? []
+        : graphSections(client, dispatchChildRef(dispatchIssueRef(issueKey), "comment", id), cut),
+    ]);
+    return {
+      text: commentSummary(thread, [...pictures.lines, ...graph], cut?.asOf),
+      details: { comment: id, ...(issueKey === null ? {} : { issue: issueKey }) },
       ...showImages(pictures),
     };
   }
