@@ -593,7 +593,7 @@ func awaitCloseWaitingForRepair(t *testing.T, service *Service, closed <-chan st
 			t.Fatal("the room's close returned without waiting for the repair's commit")
 		default:
 		}
-		waiting := closeWaitsForRepair()
+		waiting := closeWaitsForRepair() || lockWaits(t, context.Background(), service.store, "select pg_advisory_xact_lock(%") > 0
 		return fmt.Sprintf("close waits for repair: %t", waiting), waiting
 	})
 }

@@ -391,7 +391,9 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
   Admission holds the room's record before reading the issue, and issue reads are ordered by when they started, so a delayed read cannot replace a newer one.
   A socket registered before it joins is cancelled when its admission is revoked, even if the room's close fails.
   A room with no record still closes on a wake.
-  A wake closes only the room that was loaded or loading when it recorded the change, so a room that a browser loads while the wake waits stays open.
+  A wake closes only the room that was loaded or loading when it began to apply the change, so a room that a browser loads later stays open.
+  If a settlement of the document is running, the wake lets it finish before it closes the room.
+  The close leaves the document's stored latest editor as it is: each stored edit named its own editor in its own transaction.
   A browser's append also reads the issue's state in its own transaction.
   The append is refused when its room took the edit more than 2 seconds (`closeMargin`) after the close committed.
   The issue-close test admits an edit that the room took before then, even when its append reaches the database after the close.
@@ -421,6 +423,7 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
 
   A rebuild asks whether any member holds the room.
   It answers `409 DOCUMENT_LIVE` when this process holds one, or when a member that answered holds one.
+  While a rebuild runs, its process refuses to load the document's room, so a browser that joins then must try again and cannot load the history that the rebuild replaces.
 
 - **Reads.**
   A read compares the room with the stored head.

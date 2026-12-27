@@ -122,6 +122,19 @@ type servicePersistenceAdapter struct {
 	service *Service
 }
 
+var _ websocket.PersistenceAdapterLoadContext = (*servicePersistenceAdapter)(nil)
+
+func (a *servicePersistenceAdapter) LoadDocContext(ctx context.Context, room string) ([]byte, error) {
+	if isRoomClose(ctx) {
+		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, websocket.ErrRoomNotFound)
+	}
+	if err := a.service.refuseIfRebuilding(room); err != nil {
+		a.service.logLoadFailure(room, "load_doc", &err)
+		return nil, err
+	}
+	return a.LoadDoc(room)
+}
+
 func (a *servicePersistenceAdapter) LoadDoc(room string) (_ []byte, err error) {
 	defer a.service.logLoadFailure(room, "load_doc", &err)
 	load := a.service.beginRoomLoad(room)
