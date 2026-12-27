@@ -54,8 +54,8 @@ event("targetCompleted", {"label": "//a:arm"}, aborted={"reason": "SKIPPED"})
 event("targetCompleted", {"label": "//a:a"}, completed={"success": True})
 if mode == "slow":
     if args[0] == "test":
-        # Bazel names a test that it did not start.
-        event("testSummary", {"label": "//a:b"}, testSummary={"overallStatus": "NO_STATUS"})
+        # Bazel names a test that it did not start, and leaves its status out: it is the default.
+        event("testSummary", {"label": "//a:b"}, testSummary={"totalRunCount": 0})
     signal.signal(signal.SIGTERM, lambda *_: finish(8, "INTERRUPTED", 1))
     time.sleep(60)
 if mode == "crash":

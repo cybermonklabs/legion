@@ -55,10 +55,10 @@ def main():
     asked, ended, unclean, found, validations = count(sys.argv[1])
     judged = {kinds['testSummary'].get('label'): event.get('testSummary', {}).get('overallStatus')
               for kinds, event in events_of(sys.argv[3]) if 'testSummary' in kinds}
-    # Bazel also names a test that it did not start.
-    judged = {label: verdict for label, verdict in judged.items() if verdict != 'NO_STATUS'}
-    # Exit 3 says that every test ran and one failed.
-    whole = bool(asked) and ended == asked and bool(judged) and tests in (0, 3)
+    # Bazel also names a test that it did not start, and leaves its status out.
+    judged = {label: verdict for label, verdict in judged.items() if verdict not in (None, 'NO_STATUS')}
+    # Exit 1 says that a lint or a build failed and the rest went on, 3 that every test ran and one failed.
+    whole = bool(asked) and ended == asked and bool(judged) and lint in (0, 1) and tests in (0, 3)
     status = lint or tests or (0 if whole else 1)
     exits = f'exits {lint} and {tests}'
     if not asked:
