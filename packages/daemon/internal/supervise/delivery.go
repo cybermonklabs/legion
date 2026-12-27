@@ -1374,6 +1374,10 @@ func (m *Machine) ackedPromptStands(p *Delivery) bool {
 	return p.AckedPromptGeneration != 0 && p.AckedPromptGeneration == m.claim.Generation && p.ConfirmedAt.IsZero()
 }
 
+// reportsBack says that a completion ends the delivery's task. Every other delivery, an operator's
+// task, news and the sentence of a relaunch among them, ends with the turn that took it.
+func (d Delivery) reportsBack() bool { return d.Phase != "" && !d.NewsOnly && !d.Relaunch() }
+
 func (m *Machine) settle(ctx context.Context) error {
 	p := m.claim.Pending
 	if p == nil {
@@ -1400,6 +1404,12 @@ func (m *Machine) settle(ctx context.Context) error {
 		}
 		if holds {
 			return nil
+		}
+	}
+	if turnOver && !ended && p.reportsBack() {
+		drop, err := m.pendingDrop(ctx, *p)
+		if err != nil || drop == keepsTask {
+			return err
 		}
 	}
 	completed := turnOver && !ended && p.Ran && m.completedTask == p.ID &&
