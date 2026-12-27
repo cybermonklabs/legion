@@ -677,7 +677,7 @@ each unit not merged yet it:
    of the merge-window lease left; the lease ends the step at the bound
    [`Evaluator.LeasedPass`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/evaluator.go)
    sets, and a unit the bot does not start waits for the next step.
-   A merge call, and a reset of the success that follows a failed one in the same step, runs on a context of its own bounded at `landUnitBudget`, so that the end of the lease does not cut it off.
+   A merge call, and a reset of the success that follows a failed one in the same step, runs apart from the lease's context, bounded at `landUnitBudget`, so that the end of the lease does not cut it off.
 5. Takes the merge's grant from the secrets broker, of `GITHUB_MERGE_BOT_LAND` or, for a unit
    that changes a workflow file, its `_WORKFLOWS` profile, then journals the unit, one row with
    each of its layers and the commit it read, then posts the `merge-bot` check as success on each

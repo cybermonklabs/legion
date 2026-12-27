@@ -10,9 +10,10 @@ time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST rou
 ```
 
 The line must never hold a token, a cookie, the raw query string, a request body or a response body: most tokens and the session cookie let their holder act as the caller, and a query or a body can quote private text.
+An issue list's line names only the query parameters that the lists take (`query_keys`): any other name in a query can be text that its caller wrote, as after an `&` that a search did not encode.
 
 Dispatch writes each line synchronously to its standard error, so a log pipe that stops reading stalls each request that writes one.
-Dashboard pages and assets, health checks and metrics scrapes write no access line, so that they do not bury the callers.
+Dashboard pages and assets, health checks and metrics scrapes write no access line, so that they do not bury the callers; a page or asset request refused for its `X-Forwarded-For` does write one.
 A missing line does not prove that a request never arrived: the `403` for a cookie write from another origin or at a former address, the `421` for a wrong host in local sign-in mode, and the `307` that Go's request router gives an unclean path or one without its trailing slash come before any route and write none.
 After `DISPATCH_API_V1_END`, the `410` for a request to a path under `/api/v1` does write one, so that its `address` and `user_agent` show what still calls that version.
 On a `caller_kind=session` line the session id is the caller's own text unless `credential` starts with `broker-token:`, since the secrets broker binds its token to one session.

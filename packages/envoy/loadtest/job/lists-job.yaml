@@ -49,7 +49,7 @@ spec:
   podReplacementPolicy: Failed   # the next pod starts only once this one has ended
   ttlSecondsAfterFinished: 86400 # [measured] the admission maximum; the Job object then deletes itself
   # [placeholder] 6 h. Estimated: cmd/dispatch-seed --scale 1 about 80 min
-  # (cmd/dispatch/README.md, "A large test database"); loadgen seed 14 to 27 min and seed-refs
+  # (docs/site/src/content/docs/dispatch/server/large-test-database.md); loadgen seed 14 to 27 min and seed-refs
   # about 23 min on 2 vCPU (loadtest/README.md, "The seed"); the list seed, seed-finish's vacuum,
   # the builds and the reset's copy of the template; the step's 5 min warm-up, 30 min window, grace
   # and tables: about 3.3 h, which the Spot class's 4 h for a pod that cannot resume leaves too
@@ -103,7 +103,7 @@ spec:
               resources:
                 requests:
                   # [placeholder] cmd/dispatch-seed's database at scale 1 is about 14 GB
-                  # (cmd/dispatch/README.md), held twice (the template dispatch_seed and the step's
+                  # (docs/site/src/content/docs/dispatch/server/large-test-database.md), held twice (the template dispatch_seed and the step's
                   # clone of it, which the reset writes through the WAL), beside the stack's own seed
                   # (about 520 MB, loadtest/README.md "Requirements"), two source snapshots, Go's build
                   # and module caches and the logs: about 45 GB, with a margin of three.

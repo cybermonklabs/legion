@@ -184,8 +184,7 @@ A session name belongs to one principal: a service account, a workflow, a result
 A Dispatch sign-in is a principal of its own, not its person's: it is refused a name that its person's machine login or another of its person's sign-ins holds, and a new sign-in is a new principal (`oauthwire.ConsentedPrincipal`).
 A service account is that principal by its name alone, whichever cluster's issuer signed its token.
 A result entry's workflow keeps its principal across refs.
-Another principal naming that session gets `invalid_grant` (`claimSession`, the same file), except for the transfers and the admission below and for a trade under the holder's enrolled key.
-A trade whose entry fixes another session, or that names a `legion-daemon:` session its entry does not fix, gets `invalid_request` before that check, and a pane's trade that names such a session gets `invalid_grant`.
+Another principal naming that session, whose own entry admits the name, gets `invalid_grant` (`claimSession`, the same file), except for the transfers and the admission below and for a trade under the holder's enrolled key.
 A trade under the holder's enrolled key is a machine's own trade, with its Google identity token naming no person and no project and asking for no `read`, whose DPoP proof is signed with the key of the holder's own live session enrollment of the name (`enrolledKeyHolder`, the same file).
 It writes under the name and leaves the name the holder's, and it never reaches a fixed or reserved name.
 

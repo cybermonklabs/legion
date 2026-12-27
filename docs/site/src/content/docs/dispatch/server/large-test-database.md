@@ -22,7 +22,7 @@ The seed disables `statement_timeout` on its connections because it loads a data
 
 Complete the server's release passes before timing requests through a server; seeding does not replace server startup.
 The seed finishes the indexing that its writes leave owed, so that a server started on the seeded database does not rewrite those rows and make the two sides of a comparison read different data.
-A serving process still runs the embeddings' `project_key` fill, the text tree fill, the references forms index and the coverage counts fill over the seeded rows, so let them finish before timing too.
+A serving process still runs the embeddings' `project_key` fill, the text tree fill (unless `DISPATCH_TEXT_TREE_FILL=off`), the references forms index and the coverage counts fill over the seeded rows, so let them finish before timing too.
 Keep the seed's block asks out of issue specs, so that the decisions step finds nothing to restore and `/healthz` answers `decisions_step_owed` 0.
 Do not assume an ask list can read an ask merely because its row exists: an ask also needs an `ask.opened`, `ask.answered`, `ask.resolved` or `ask.edited` event, or the read fails.
 The seed builds `search_term_stats` before measurements so a related-terms measurement does not pay for a first-use full build.
