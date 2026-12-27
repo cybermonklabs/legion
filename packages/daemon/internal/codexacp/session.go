@@ -1,0 +1,48 @@
+package codexacp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	acp "github.com/coder/acp-go-sdk"
+
+	"github.com/sjawhar/envoy/acpclient"
+)
+
+const codeAppServerLost = 1001
+
+// OpenSession is the session that Move closes.
+type OpenSession interface {
+	ID() acp.SessionId
+	Close(context.Context) error
+}
+
+// Reopener opens a session that the agent has stored.
+type Reopener interface {
+	Resume(context.Context, acp.SessionId, acpclient.ReopenRequest) (*acpclient.Session, error)
+}
+
+// Move continues the conversation of session in dir. A Codex session has one directory, and a resume of an open
+// session answers well and keeps the old one, so the session closes first. The close ends the session's background
+// commands and children: move only while no turn runs and Wakes.Running is empty.
+func Move(ctx context.Context, agent Reopener, session OpenSession, home, dir string) (*acpclient.Session, error) {
+	if err := Distrust(home, dir); err != nil {
+		return nil, err
+	}
+	if err := session.Close(ctx); err != nil {
+		return nil, fmt.Errorf("close the Codex session before its move: %w", err)
+	}
+	moved, err := agent.Resume(ctx, session.ID(), acpclient.ReopenRequest{Cwd: dir})
+	if err != nil {
+		return nil, fmt.Errorf("reopen the Codex session in its new directory: %w", err)
+	}
+	return moved, nil
+}
+
+// AgentLost tells whether err is the adapter's answer that its Codex process died. The adapter itself lives on and
+// starts another Codex for the next prompt, so its own exit is no sign of Codex's.
+func AgentLost(err error) bool {
+	var answer *acp.RequestError
+	return errors.As(err, &answer) && answer.Code == codeAppServerLost
+}
