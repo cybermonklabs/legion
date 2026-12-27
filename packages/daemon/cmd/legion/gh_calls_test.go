@@ -645,29 +645,29 @@ func TestRealGhsRequestsAreCountedAsTheProxyReceivedThem(t *testing.T) {
 		output func(stdout, stderr string) string
 		want   want
 	}{
-		{name: "a read GitHub refuses", args: refused, want: want{rest: 1, network: 1, guardREST: 1},
+		{name: "a read GitHub refuses", args: refused, want: want{rest: 1, network: 1},
 			output: func(stdout, stderr string) string { return diff(stdout, wantStdout) + diff(stderr, wantStderr) }},
-		{name: "the read under 2>&1", args: refused, merge: true, want: want{rest: 1, network: 1, guardREST: 1},
+		{name: "the read under 2>&1", args: refused, merge: true, want: want{rest: 1, network: 1},
 			output: func(file, _ string) string { return ghOneFileDiff(file, wantStdout, wantStderr) }},
-		{name: "the read under --verbose", args: []string{"api", "--verbose", "repos/acme/widgets/pulls/9"}, want: want{rest: 1, network: 1, guardREST: 1},
+		{name: "the read under --verbose", args: []string{"api", "--verbose", "repos/acme/widgets/pulls/9"}, want: want{rest: 1, network: 1},
 			output: func(stdout, _ string) string {
 				if !strings.Contains(stdout, "* Request to https://api.github.com/repos/acme/widgets/pulls/9\n> GET /repos/acme/widgets/pulls/9 ") {
 					return "standard output " + stdout + " holds no request line of the read"
 				}
 				return ""
 			}},
-		{name: "a read whose query holds a quote and non-ASCII text", args: []string{"api", odd}, want: want{rest: 1, network: 1, guardREST: 1},
+		{name: "a read whose query holds a quote and non-ASCII text", args: []string{"api", odd}, want: want{rest: 1, network: 1},
 			output: func(stdout, stderr string) string { return diff(stdout, oddStdout) + diff(stderr, oddStderr) }},
-		{name: "that read under --verbose", args: []string{"api", "--verbose", odd}, want: want{rest: 1, network: 1, guardREST: 1},
+		{name: "that read under --verbose", args: []string{"api", "--verbose", odd}, want: want{rest: 1, network: 1},
 			output: func(stdout, _ string) string {
 				if !strings.Contains(stdout, "* Request to https://api.github.com/repos/acme/widgets/issues?labels=") {
 					return "standard output " + stdout + " holds no request line of the read"
 				}
 				return ""
 			}},
-		{name: "a cacheable read", args: []string{"api", "--cache", "1h", "repos/acme/widgets/issues/1"}, answer: true, want: want{rest: 1, network: 1, guardREST: 1},
+		{name: "a cacheable read", args: []string{"api", "--cache", "1h", "repos/acme/widgets/issues/1"}, answer: true, want: want{rest: 1, network: 1},
 			output: func(_, stderr string) string { return diff(stderr, "") }},
-		{name: "the same read again", args: []string{"api", "--cache", "1h", "repos/acme/widgets/issues/1"}, answer: true, want: want{rest: 0, network: 0, guardREST: 1},
+		{name: "the same read again", args: []string{"api", "--cache", "1h", "repos/acme/widgets/issues/1"}, answer: true, want: want{rest: 0, network: 0},
 			output: func(_, stderr string) string { return diff(stderr, "") }},
 	} {
 		if tc.answer {

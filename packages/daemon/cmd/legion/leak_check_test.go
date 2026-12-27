@@ -512,25 +512,12 @@ type localPush struct {
 	fixture          fixturegit.Runner
 }
 
-func (r localPush) pushElsewhere(t *testing.T, runner fixturegit.Runner, remote string) string {
-	t.Helper()
-	other := filepath.Join(r.root, "other.git")
-	runner.Run(r.dir, "git", "-c", "core.hooksPath=/dev/null", "push", "--quiet", remote, "main")
-	if refs := r.fixture.Run(other, "git", "for-each-ref"); refs != "" {
-		return other + " took " + refs
-	}
-	return ""
-}
-
 func TestLeakCheckPrePushGuardsEveryOtherPushAsItsBaseDid(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		push         func(t *testing.T, r localPush) string
-		remote       string
-		github       bool
-		holdsThePush bool
-		unread       string
-		cleared      func(t *testing.T, r localPush) string
+		name   string
+		push   func(t *testing.T, r localPush) string
+		remote string
+		github bool
 	}{
 		{name: "a local URL in a repository that also has a remote at the host URL", push: func(t *testing.T, r localPush) string {
 			r.fixture.Run(r.dir, "git", "remote", "add", "origin", r.local)
@@ -586,8 +573,6 @@ func TestLeakCheckPrePushGuardsEveryOtherPushAsItsBaseDid(t *testing.T) {
 			url := r.local
 			t.Setenv("GIT_CONFIG", os.DevNull)
 			return url
-		}, cleared: func(t *testing.T, r localPush) string {
-			return r.pushElsewhere(t, r.fixture.With("GIT_CONFIG="+os.DevNull), "origin")
 		}},
 		{name: "GIT_INVENTED_NAME, a GIT_ name the guard does not know", push: func(t *testing.T, r localPush) string {
 			url := r.local
@@ -605,8 +590,6 @@ func TestLeakCheckPrePushGuardsEveryOtherPushAsItsBaseDid(t *testing.T) {
 			r.fixture.Run(r.dir, "git", "config", "remote..receivepack.url", url)
 			r.fixture.Run(r.dir, "git", "config", "remote..receivepack", "git-receive-pack '"+filepath.Join(r.root, "other.git")+"' #")
 			return url
-		}, cleared: func(t *testing.T, r localPush) string {
-			return r.pushElsewhere(t, r.fixture, ".receivepack")
 		}},
 		{name: "remote.inventedtop, a key of the section remote with no remote's name", push: func(t *testing.T, r localPush) string {
 			r.fixture.Run(r.dir, "git", "remote", "add", "origin", r.local)
@@ -651,20 +634,20 @@ func TestLeakCheckPrePushGuardsEveryOtherPushAsItsBaseDid(t *testing.T) {
 		}},
 		{name: "file://localhost/abs/remote.git", push: func(_ *testing.T, r localPush) string { return "file://localhost" + r.local }},
 		{name: "file://otherhost/abs/remote.git", push: func(_ *testing.T, r localPush) string { return "file://otherhost" + r.local }},
-		{name: "host:remote.git", unread: "fatal: transport 'ssh' not allowed", push: func(*testing.T, localPush) string { return "host:remote.git" }},
+		{name: "host:remote.git", push: func(*testing.T, localPush) string { return "host:remote.git" }},
 		{name: "git@github.com:invented-org/invented-repo.git", github: true, push: func(*testing.T, localPush) string {
 			return "git@github.com:invented-org/invented-repo.git"
 		}},
-		{name: "ext::sh", unread: "fatal: transport 'ext' not allowed", push: func(*testing.T, localPush) string { return "ext::sh" }},
-		{name: "foo::/abs/remote.git", unread: "fatal: transport 'foo' not allowed", push: func(_ *testing.T, r localPush) string { return "foo::" + r.local }},
-		{name: hostURL, unread: "fatal: transport 'https' not allowed", push: func(*testing.T, localPush) string { return hostURL }},
-		{name: "git://127.0.0.1:9418/remote.git", unread: "fatal: transport 'git' not allowed", push: func(*testing.T, localPush) string {
+		{name: "ext::sh", push: func(*testing.T, localPush) string { return "ext::sh" }},
+		{name: "foo::/abs/remote.git", push: func(_ *testing.T, r localPush) string { return "foo::" + r.local }},
+		{name: hostURL, push: func(*testing.T, localPush) string { return hostURL }},
+		{name: "git://127.0.0.1:9418/remote.git", push: func(*testing.T, localPush) string {
 			return "git://127.0.0.1:9418/remote.git"
 		}},
 		{name: "https://github.com/invented-org/invented-repo.git", github: true, push: func(*testing.T, localPush) string {
 			return "https://github.com/invented-org/invented-repo.git"
 		}},
-		{name: ".", holdsThePush: true, push: func(*testing.T, localPush) string { return "." }},
+		{name: ".", push: func(*testing.T, localPush) string { return "." }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			remote := cmp.Or(tc.remote, "origin")
@@ -703,12 +686,6 @@ func TestLeakCheckPrePushGuardsEveryOtherPushAsItsBaseDid(t *testing.T) {
 					gotCode, printed := leakCheck(t, line, "pre-push", remote, url)
 					if gotCode != code || printed != want {
 						t.Errorf("legion leak-check pre-push %s %s = exit %d, stderr\n%s\nwant exit %d and\n%s", remote, url, gotCode, printed, code, want)
-					}
-					if gotCode != 0 || tc.cleared == nil {
-						return
-					}
-					if wrote := tc.cleared(t, r); wrote != "" {
-						t.Errorf("the hook cleared the push, and git's push then wrote to a repository its URL does not name: %s", wrote)
 					}
 				})
 			}

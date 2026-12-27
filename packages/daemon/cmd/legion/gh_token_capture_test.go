@@ -220,10 +220,10 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		{nil, []string{"--help", "pr", "view", "1", "-R", "sjawhar/legion", "--help=false", "--json", "title"}, "sjawhar", ""},
 		{nil, []string{"secret", "set", "TOKEN", "--org", "sjawhar", "--repos", "legion", "--body", "dummy", "-R", "sjawhar/legion"}, "sjawhar", ""},
 		{nil, []string{"browse", "-c", "-R", "sjawhar/legion", "--no-browser"}, "sjawhar", ""},
-		{nil, []string{"pv", "1", "--json", "title"}, "", "is a gh alias that does not expand to a guarded write"},
-		{nil, []string{"pr", "pv2", "1", "--json", "title"}, "", "is a gh alias that does not expand to a guarded write"},
-		{nil, []string{"co", "https://github.com/sjawhar/legion/pull/1"}, "", "is a gh alias that does not expand to a guarded write"},
-		{nil, []string{"shx"}, "", "a gh shell alias can run another program"},
+		{nil, []string{"pv", "1", "--json", "title"}, "", "is a gh alias, whose expansion may name a repository of its own"},
+		{nil, []string{"pr", "pv2", "1", "--json", "title"}, "", "is a gh alias, whose expansion may name a repository of its own"},
+		{nil, []string{"co", "https://github.com/sjawhar/legion/pull/1"}, "", "is a gh alias, whose expansion may name a repository of its own"},
+		{nil, []string{"shx"}, "", "is a gh alias, whose expansion may name a repository of its own"},
 		{nil, []string{"hello", "-R", "sjawhar/legion"}, "", `"hello" is a gh extension`},
 		{nil, []string{"copilot"}, "", "`gh copilot` runs another program"},
 		{nil, []string{"search", "issues", "(repo:sjawhar/legion)"}, "", "is a search qualifier this cannot read for certain"},
@@ -642,14 +642,13 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		check(tc.dir, proven, tc.args, "", `the role's GitHub App is not installed on "octocat"`)
 	}
 
-	guardsRead := capturedRequest{host: "api.github.com", path: "/repos/acme/widgets", owner: "acme", auth: "token " + tokens["acme"]}
 	for _, option := range []string{"--view", "-v"} {
 		what := "legion gh repo set-default " + option
 		if code, out := runIn(marked, ghEnv, legionCopy(t), "gh", "repo", "set-default", option); code != 0 || !strings.Contains(out, "acme/widgets") {
 			t.Errorf("%s = exit %d, %q; want exit 0 naming acme/widgets", what, code, out)
 		}
-		if sent := proxy.take(); !slices.Equal(sent, []capturedRequest{guardsRead}) {
-			t.Errorf("%s sent %+v, want the leak guard's visibility read alone, %+v", what, sent, guardsRead)
+		if sent := proxy.take(); len(sent) != 0 {
+			t.Errorf("%s sent %+v, want nothing: it reads the local default alone", what, sent)
 		}
 	}
 

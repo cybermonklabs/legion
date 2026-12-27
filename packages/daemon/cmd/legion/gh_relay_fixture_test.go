@@ -123,7 +123,6 @@ func (p *captureProxy) relayTake() []ghRelayCapturedRequest {
 	requests := p.relayRequests
 	p.relayRequests = nil
 	p.requests = nil
-	p.visibility = true
 	return requests
 }
 
