@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -481,7 +482,8 @@ func TestASeededSpecPointsIntoItsParentsSpec(t *testing.T) {
 }
 
 func testABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved(t *testing.T) {
-	documents, handler, database := browserDocumentService(t)
+	settles := clocktest.New(time.Now())
+	documents, handler, database := browserDocumentServiceOn(t, settles)
 	issue, _ := pointerSpec(t, handler)
 	if response := uploadChecks(t, handler, issue.Key, "Before.\n"); response.Code != http.StatusCreated {
 		t.Fatalf("upload checks.md: status=%d body=%s, want 201", response.Code, response.Body.String())
@@ -497,9 +499,7 @@ func testABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved(t *testing.T) 
 	if !owed {
 		t.Fatal("checks.md owes no settlement, want the upload's still owed")
 	}
-	if err := documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
-		t.Fatalf("settle the issue's documents: %v", err)
-	}
+	settleIssueDocumentsOn(t, documents, issue.Key, settles)
 	if version := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+checks.ID+"/versions/2", nil, "alice"); version.Code != http.StatusOK {
 		t.Fatalf("checks.md version 2 once settled: status=%d body=%s, want 200", version.Code, version.Body.String())
 	}
@@ -509,6 +509,27 @@ func testABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved(t *testing.T) 
 		t.Fatalf("block_refs of checks.md = %#v, want c1's serves row at the missing block", stored)
 	}
 	requireReferenceNotFound(t, handler, url.Values{"to": {missing}}, `no block "nowhere" in dispatch://`+issue.Key+"/spec")
+}
+
+func settleIssueDocumentsOn(t *testing.T, documents *docs.Service, issueKey string, settles *clocktest.Fake) {
+	t.Helper()
+	var err error
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		err = documents.SettleIssueDocuments(context.Background(), issueKey)
+	}()
+	awaitSettledOn(t, "the settlement of "+issueKey+"'s documents to return (whether it had)", func() (bool, bool) {
+		select {
+		case <-returned:
+			return true, true
+		default:
+			return false, false
+		}
+	}, settles)
+	if err != nil {
+		t.Fatalf("settle the issue's documents: %v", err)
+	}
 }
 
 func insertLiveBlocks(database *store.Store, documentService docs.API, artifactID, markdown string, actor model.Actor) error {

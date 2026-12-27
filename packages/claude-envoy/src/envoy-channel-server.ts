@@ -223,6 +223,7 @@ import { shorterInterval } from "./shorter-interval"
 import { gatedStderr } from "./stop-gates"
 import { recordTakenMessage, type TakenMessage } from "./taken-messages"
 import {
+  type ClaudeUserTurnRouterOptions,
   COMMAND_WAITING_MS,
   COMMAND_WAITING_VARIABLE,
   createUserTurnRouter,
@@ -241,7 +242,9 @@ import {
 } from "./user-turn-state"
 
 const CHANNEL_INSTRUCTIONS =
-  "Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through the `dispatch` command in Bash (`dispatch --help` lists its commands; the `using-dispatch` skill teaches them). Dispatch asks stay on Dispatch."
+  "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
+  "For Dispatch work, including asks, run `dispatch` in Bash. Run `dispatch --help` to find a command. " +
+  "Load the `using-dispatch` skill for the workflow."
 const CHANNEL_INBOX_LIMIT = 50
 const encoder = new TextEncoder()
 const HANDOFF_POLL_MS = 250
@@ -310,6 +313,7 @@ export type ChannelNotificationOutcome = "taken" | ChannelWithdrawal
 export interface ChannelNotifier {
   notification(
     notification: ChannelNotification,
+    relayDeliveryKey?: string,
   ): Promise<ChannelNotificationOutcome> | Promise<void>
   card?(notification: ChannelNotification): Promise<ChannelNotificationOutcome | undefined>
 }
@@ -969,7 +973,7 @@ export function createChannelDelivery(input: {
                 const card = notification(shown, shown.content)
                 return shown.envelope !== undefined && input.notifier.card !== undefined
                   ? input.notifier.card(card)
-                  : input.notifier.notification(card)
+                  : input.notifier.notification(card, deliveryKey)
               })
             : await write.handoff()
         if (typeof outcome === "object") {
@@ -2770,7 +2774,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     reply: UserTurnRouterOptions["reply"],
     taken: UserTurnRouterOptions["taken"],
   ): UserTurnRouter => {
-    const options: UserTurnRouterOptions = {
+    const options: ClaudeUserTurnRouterOptions = {
       commandWaitingMs,
       dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
       effortPicked: (effort) => agentStream?.pickedEffort(effort),

@@ -156,7 +156,7 @@ type askV2Include struct {
 func (s *server) askIncludeOf(w http.ResponseWriter, r *http.Request, include []string) (askV2Include, bool) {
 	read := askV2Include{thread: slices.Contains(include, "thread")}
 	if slices.Contains(include, "mark") {
-		person, ok := s.actingPerson(w, r)
+		person, ok := s.actingPersonWithCredential(w, r)
 		if !ok {
 			return askV2Include{}, false
 		}
@@ -170,6 +170,7 @@ type askV2Read struct {
 	arguments  []any
 	order      string
 	markOf     string
+	scopeFor   *model.Actor
 }
 
 func (read *askV2Read) argument(value any) string {
@@ -198,33 +199,46 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 		snoozeJoin = `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = ` + read.argument(read.markOf)
 	}
-	statement := `select ` + inboxsql.AskReadColumns + askV2Columns + `, ` + snooze + `
-		` + inboxsql.AskReadFrom + askScopeJoin + snoozeJoin + `
-		where ` + read.clause() + `
-		order by ` + read.order
-	if page != nil {
-		statement += ` limit ` + read.argument(page.Limit) + ` offset ` + read.argument(page.Offset)
+	scope := ``
+	if read.scopeFor != nil {
+		read.arguments = append(read.arguments, refs.VisibilityArg(*read.scopeFor))
+		scope = `, ` + askReaderScopeColumn(len(read.arguments))
 	}
-	rows, err := q.Query(ctx, statement, read.arguments...)
+	conditions, paging := read.clause(), ``
+	if page != nil {
+		paging = ` limit ` + read.argument(page.Limit) + ` offset ` + read.argument(page.Offset)
+	}
+	rows, err := q.Query(ctx, `select `+inboxsql.AskReadColumns+askV2Columns+`, `+snooze+scope+`
+		`+inboxsql.AskReadFrom+askScopeJoin+snoozeJoin+`
+		where `+conditions+`
+		order by `+read.order+paging, read.arguments...)
 	if err != nil {
 		return nil, fmt.Errorf("read the asks: %w", err)
 	}
-	return scanAskV2Rows(rows, read.markOf != "")
+	return scanAskV2Rows(rows, read.markOf != "", read.scopeFor != nil)
 }
 
-func scanAskV2Rows(rows pgx.Rows, marked bool) ([]askV2, error) {
+func scanAskV2Rows(rows pgx.Rows, marked, scoped bool) ([]askV2, error) {
 	defer rows.Close()
 	listed := []askV2{}
+	var row askV2
+	var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName, scopeArtifact, askScope *string
+	var snoozedUntil *time.Time
+	extra := []any{&issueKey, &issueTitle, &issueAssignee, &row.Priority,
+		&documentProject, &documentSlug, &documentName, &scopeArtifact, &snoozedUntil}
+	if scoped {
+		extra = append(extra, &askScope)
+	}
 	for rows.Next() {
-		var row askV2
-		var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName, scope *string
-		var snoozedUntil *time.Time
-		ask, reply, err := scanAskRead(rows, &issueKey, &issueTitle, &issueAssignee, &row.Priority,
-			&documentProject, &documentSlug, &documentName, &scope, &snoozedUntil)
+		row = askV2{}
+		ask, reply, err := scanAskRead(rows, extra...)
 		if err != nil {
 			return nil, err
 		}
-		row.Ask, row.LastReply, row.ScopeArtifactID = ask, reply, deref(scope)
+		if scoped {
+			ask.Scope = model.ScopeNamed(askScope)
+		}
+		row.Ask, row.LastReply, row.ScopeArtifactID = ask, reply, deref(scopeArtifact)
 		if issueKey != nil {
 			row.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee}
 		}
@@ -355,30 +369,10 @@ func askV2Ref(row askV2) string {
 	return refs.AskRef(ref)
 }
 
-var (
-	askV2ByIDRead = `select ` + inboxsql.AskReadColumns + askV2Columns + `, null::timestamptz
-		` + inboxsql.AskReadFrom + askScopeJoin + `
-		where a.id = $1
-		order by a.id`
-	askV2MarkedByIDRead = `select ` + inboxsql.AskReadColumns + askV2Columns + `, sn.snoozed_until
-		` + inboxsql.AskReadFrom + askScopeJoin + `
-		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $2
-		where a.id = $1
-		order by a.id`
-)
-
-func (s *server) askV2ByID(ctx context.Context, q queryer, id, markOf string) ([]askV2, error) {
-	var held pgx.Rows
-	var err error
-	if markOf == "" {
-		held, err = q.Query(ctx, askV2ByIDRead, id)
-	} else {
-		held, err = q.Query(ctx, askV2MarkedByIDRead, id, markOf)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the asks: %w", err)
-	}
-	rows, err := scanAskV2Rows(held, markOf != "")
+func (s *server) askV2ByID(ctx context.Context, q queryer, id, markOf string, scopeFor *model.Actor) ([]askV2, error) {
+	read := askV2Read{order: "a.id", markOf: markOf, scopeFor: scopeFor}
+	read.where("a.id = " + read.argument(id))
+	rows, err := s.askV2Rows(ctx, q, read, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -393,7 +387,7 @@ func askNotFoundV2(id string) *apiError {
 }
 
 func (s *server) readAskV2(ctx context.Context, r *http.Request, who model.Actor, id string, include askV2Include) (askV2, error) {
-	rows, err := s.askV2ByID(ctx, s.deps.Store.Pool, id, include.markOf)
+	rows, err := s.askV2ByID(ctx, s.deps.Store.Pool, id, include.markOf, &who)
 	if err != nil {
 		return askV2{}, err
 	}
@@ -404,7 +398,7 @@ func (s *server) readAskV2(ctx context.Context, r *http.Request, who model.Actor
 }
 
 func (s *server) writtenAskRowsV2(ctx context.Context, q queryer, who model.Actor, id string) ([]askV2, error) {
-	rows, err := s.askV2ByID(ctx, q, id, "")
+	rows, err := s.askV2ByID(ctx, q, id, "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -510,9 +504,8 @@ func askSource(source string) (kind, id string, err error) {
 }
 
 func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	who := actor.Recorded()
@@ -548,7 +541,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where(inboxsql.AskedOfPersonExpression + " is null")
 	case waitingOn.Value == "":
 	case waitingOn.Value == "me":
-		person, ok := s.actingPerson(w, r)
+		person, ok := s.actingPersonWithCredential(w, r)
 		if !ok {
 			return
 		}
@@ -571,13 +564,14 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where("a.created_at < " + read.argument(*query.To))
 	}
 
+	read.scopeFor = &who
 	answer := askListV2{}
 	var questions *referenceQuestions
 	var rows []askV2
 	var asOf time.Time
 	ctx := r.Context()
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
-	err = pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(r.Context(), `select statement_timestamp()`).Scan(&asOf); err != nil {
 			return fmt.Errorf("read the asks' snapshot time: %w", err)
 		}
@@ -685,9 +679,6 @@ func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	if !s.requireAskV2(w, r, id) {
 		return
@@ -700,7 +691,7 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidAsk, "a PATCH of an ask rewords it or hands it on (asked_of), not both; send them as two requests")
 		return
 	case input.AskedOf != nil:
-		actor, ok := s.actingPerson(w, r)
+		actor, ok := s.actingPersonWithCredential(w, r)
 		if !ok {
 			return
 		}
@@ -716,9 +707,6 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	if !s.requireAskV2(w, r, id) {
 		return
@@ -731,17 +719,20 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 	written := s.newWrittenAskV2(r)
 	switch body := v2BodyArm(r).(type) {
 	case answerAskStateInput:
-		actor, ok := s.actingPerson(w, r)
+		actor, ok := s.actingPersonWithCredential(w, r)
 		if !ok {
 			return
 		}
 		if ask.State == "answered" && ask.Answer != nil {
 			warnLoneCRActSession(r, actor, body.Actor)
-			// person's own answer is no 200 (refusePersonPodDecision).
-			if refusePersonPodDecision(w, r, "an answer") {
+			credential, ok := s.admittedCredential(w, r)
+			if !ok {
 				return
 			}
-			if err := approveOnlyAnswerRefusal(approveOnlyRequest(r), ask.Kind); err != nil {
+			if s.refusePersonPodDecision(w, r, "an answer") {
+				return
+			}
+			if err := approveOnlyAnswerRefusal(credential.ApproveOnly, ask.Kind); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -783,14 +774,14 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case declineAskStateInput:
-		actor, ok := s.actingPerson(w, r)
+		actor, ok := s.actingPersonWithCredential(w, r)
 		if !ok {
 			return
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == model.AskResolutionDeclined {
 			warnLoneCRActSession(r, actor, body.Actor)
 			// repeat of the person's own decline is no 200 (refusePersonPodDecision).
-			if refusePersonPodDecision(w, r, "a decline") {
+			if s.refusePersonPodDecision(w, r, "a decline") {
 				return
 			}
 			note := ""
@@ -825,9 +816,8 @@ func actorIdentity(actor model.Actor) string {
 func (s *server) changeAskFollowerV2(
 	w http.ResponseWriter, r *http.Request, follow bool, readBack func(ctx context.Context, q queryer, askID, sessionID string) error,
 ) bool {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return false
 	}
 	askID := r.PathValue("id")
@@ -892,7 +882,7 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	read := askV2Read{order: "a.created_at, a.id", markOf: include.markOf}
+	read := askV2Read{order: "a.created_at, a.id", markOf: include.markOf, scopeFor: &who}
 	read.where("a.issue_key = " + read.argument(key))
 	if condition := askStateCondition(query.State, false); condition != "" {
 		read.where(condition)
@@ -915,9 +905,6 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) createIssueAskV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return

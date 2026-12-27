@@ -2,13 +2,10 @@ import { spyOn } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { RECONNECT_SPREAD_MS } from "../api/live-socket";
-import { deliveryRunQuery, deliveryTimelineQuery } from "../api/queries";
 import type {
   DeliveryLiveBody,
   DeliveryLiveRevs,
   DeliveryLiveSnapshot,
-  DeliveryRunDetail,
-  DeliveryTimelineWithMeasures,
   LiveClientFrame,
   LiveError,
   LiveServerFrame,
@@ -153,23 +150,4 @@ export function snapshotFrame(
 
 export function errorFrame(sub: string, code: string, message: string): LiveError {
   return { type: "error", sub, code, message };
-}
-
-export function seedDeliveryReads(queryClient: QueryClient): {
-  live: readonly unknown[];
-  run: readonly unknown[];
-} {
-  const timeline = deliveryTimelineQuery({ kind: "timeline", window: { preset: 28 }, query: "" });
-  const live: readonly unknown[] = timeline.queryKey;
-  const run: readonly unknown[] = deliveryRunQuery(42).queryKey;
-  const cache = queryClient.getQueryCache();
-  cache.build(queryClient, {
-    queryKey: live,
-    meta: timeline.meta,
-    gcTime: Number.POSITIVE_INFINITY,
-  });
-  cache.build(queryClient, { queryKey: run });
-  queryClient.setQueryData(live, {} as DeliveryTimelineWithMeasures);
-  queryClient.setQueryData(run, { id: 42, jobs: [] } as unknown as DeliveryRunDetail);
-  return { live, run };
 }

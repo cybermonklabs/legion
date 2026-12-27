@@ -156,8 +156,11 @@ func TestASnoozeIsInTheFutureByTheDatabasesClock(t *testing.T) {
 
 	ahead := deps
 	ahead.Store = databaseClockAhead(t, database, 24*time.Hour)
+	snoozing := directServer(ahead)
 	snoozes := http.NewServeMux()
-	snoozes.HandleFunc("PUT /api/v1/me/asks/{id}/snooze", directServer(ahead).putAskSnooze)
+	snoozes.HandleFunc("PUT /api/v1/me/asks/{id}/snooze", func(w http.ResponseWriter, r *http.Request) {
+		snoozing.putAskSnooze(w, withAdmittedCaller(t, snoozing, r))
+	})
 
 	hostNow := databaseNow(t, database.Pool).UTC()
 	for _, probe := range []struct {

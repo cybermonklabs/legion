@@ -15,6 +15,7 @@ const provenSessionsSettingEnv = "LEGION_E2E_PROVEN_SESSIONS"
 
 const provenSessionsControlMatched = "PROVEN_SESSIONS_CONTROL_MATCHED"
 
+//nolint:paralleltest // fixtureenv.Live gives the process back the operator's own environment.
 func TestProvenSessionsLive(t *testing.T) {
 	var controlMatched bool
 	t.Cleanup(func() {

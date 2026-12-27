@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The listener has a link-time value for test builds, `main.identityGiveUpBuild`: an RFC 3339
+  moment or `none`. Where a build sets it, both identity token verifiers end each discovery
+  attempt, key-set read and identity check at that moment, or never for `none`, in place of their
+  10 s bounds and the 4 s `identityBudget`. A value it cannot read stops the binary at start. No
+  production build sets it, so a deployed listener keeps its bounds. The three tests that read their
+  own issuer through the listener's binary build it with `none`.
+time: 2026-12-23T11:31:35Z
+custom:
+  Issue: INFRA-8088

@@ -11,6 +11,7 @@ import type { InboxRow, Issue, IssueDetails, MyRepliesResponse, MyReplyRow } fro
 import { useHistoryEntry, usePageAddress } from "../../lib/page-address";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
+import { PageReadTogether } from "../refs/reference-reads-together";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DIALOG_SCOPE } from "../shell/keymap";
 import { READING_PANE_QUERY } from "../shell/useDialog";
@@ -101,6 +102,7 @@ export function renderInbox(
     commits,
     main = false,
     pane = true,
+    pageReads = false,
     runtime,
   }: {
     beside?: ReactNode;
@@ -108,6 +110,7 @@ export function renderInbox(
     commits?: Commits<null>;
     main?: boolean;
     pane?: boolean;
+    pageReads?: boolean;
     runtime?: DocumentRuntimeValue;
   } = {}
 ) {
@@ -125,13 +128,14 @@ export function renderInbox(
   ) : (
     page
   );
-  const inbox = (
+  const content = (
     <KeymapProvider>
       <RouteProbe />
       {beside}
       {commits === undefined ? list : <commits.Recorded host={null}>{list}</commits.Recorded>}
     </KeymapProvider>
   );
+  const inbox = pageReads ? <PageReadTogether page="/">{content}</PageReadTogether> : content;
   const view = render(
     <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
       <QueryClientProvider client={queryClient}>

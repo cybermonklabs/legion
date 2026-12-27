@@ -162,7 +162,7 @@ func RoleChainSubject(caller, identity string) (string, error) {
 }
 
 func RoleChainReplyPrefix(caller, identity string) (string, error) {
-	return underRoleChain(callerInboxPrefix, caller, identity)
+	return underRoleChain(inboxRoot, caller, identity)
 }
 
 func ParseRoleChainSubject(subject string) (caller, identity string, ok bool) {
