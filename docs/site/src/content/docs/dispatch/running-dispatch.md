@@ -1437,9 +1437,11 @@ What the release passes leave, and how each one fails:
   run reads its one progress row and stops. `migrate` also fails when it cannot count the asks
   outside `asks_anchor_artifact_id`; a start with the step off only logs a warning for that count.
 - The `issue_last_event` fill writes the row of each issue whose events were stored before the
-  table's triggers, in batches of up to 1,000 issues; `changed_after=` would miss such an issue
-  without its row. Telling it done would scan every issue, so the pass records a receipt in
-  `release_pass_receipts` for this build, as the `artifact_version_counts` fill does.
+  table's triggers; `changed_after=` would miss such an issue without its row. It reads the event
+  log once, 20,000 events at a time, and locks at most 100 issues at a time, only to write their
+  rows. A later run finds no such issue and stops, but telling that looks at every issue, so the
+  pass records a receipt in `release_pass_receipts` for this build, as the
+  `artifact_version_counts` fill does.
 - The `artifact_version_counts` fill stores the version count of each document that has none, in
   batches of up to 1,000 documents. A document with no stored count is counted when it is read, so
   the fill changes no answer. No table can say when the fill is done, because a document made
