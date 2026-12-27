@@ -27,6 +27,15 @@ func (s *server) resultsNow() time.Time {
 	return time.Now()
 }
 
+// branchWrite is what a writer's results read records a repository's default branch through. The
+// server holds the pool and the broker for the process; its Branches cache holds neither.
+func (s *server) branchWrite() *delivery.BranchWrite {
+	if s.deps.Store == nil {
+		return nil
+	}
+	return &delivery.BranchWrite{Pool: s.deps.Store.Pool, Broker: s.deps.Events}
+}
+
 type comparisonReader struct {
 	server            *server
 	words             checkWordsMemo
@@ -1117,7 +1126,7 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 	if c.readOnly {
 		branch, read = c.server.branches.ReadDefaultBranchOf(ctx, c.server.deps.resultsGitHub(), &c.carried, repo, c.server.resultsNow())
 	} else {
-		branch, read = c.server.branches.DefaultBranchOf(ctx, c.server.deps.resultsGitHub(), repo, c.server.resultsNow())
+		branch, read = c.server.branches.DefaultBranchOf(ctx, c.server.deps.resultsGitHub(), c.server.branchWrite(), repo, c.server.resultsNow())
 	}
 	c.defaults[repo] = defaultBranchAnswer{branch: branch, read: read}
 	return branch, read
@@ -1133,7 +1142,7 @@ func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha strin
 		carry = &c.carried
 	}
 	answer, stored := c.server.branches.ObserveCommitOnBranch(
-		ctx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), c.answers,
+		ctx, c.server.branchWrite(), c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), c.answers,
 		carry, repo, branch, sha, c.server.resultsNow(), c.branchFetches[memo])
 	delete(c.branchFetches, memo)
 	c.commits[memo] = comparedBranchCommit{answer: answer, stored: stored}
