@@ -571,7 +571,7 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 					t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1", withheldPrivateProject, count)
 				}
 			}
-			lines, ended := linesIn(rig.harness.logs.String(), roleLaneWildcardLine, map[string]any{"level": "WARN", "event_id": item.EventID,
+			lines, ended := linesIn(rig.harness.logs.String(), roleSubjectRefusedLine, map[string]any{"level": "WARN", "event_id": item.EventID,
 				"source": item.Source, "source_session": sender, "subject": contracts.RoleTopicPrefix + row.subject}), skipped()-before
 			if wantLines := map[bool]int{true: 1}[row.ends]; len(lines) != wantLines || ended != int64(wantLines) {
 				t.Errorf("the lane wrote %d lines of an ended message and counted %d, want %d", len(lines), ended, wantLines)
@@ -580,7 +580,7 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 	}
 }
 
-func TestARoleMessageOnAWildcardSubjectLeavesNoKeptCopyForARoleNobodyHolds(t *testing.T) {
+func TestARoleMessageOnAWildcardOrMalformedSubjectLeavesNoKeptCopyForARoleNobodyHolds(t *testing.T) {
 	t.Parallel()
 	const role = "lead-reviewer-unheld"
 	rig := newPrivateRig(t)
@@ -591,15 +591,19 @@ func TestARoleMessageOnAWildcardSubjectLeavesNoKeptCopyForARoleNobodyHolds(t *te
 		coreNATSDeliveryHandler(rig.harness.config)(&natsgo.Msg{Subject: contracts.RoleTopicPrefix + subject, Data: marshalListenerEnvelope(t, item)})
 		return item.EventID
 	}
-	deliver("PRIV.*")
-	deliver("PRIV.>")
+	for _, refused := range []string{"PRIV.*", "PRIV.>", "PRIV.." + role, "PRIV. " + role} {
+		eventID, subject := deliver(refused), contracts.RoleTopicPrefix+refused
+		if lines := linesIn(rig.harness.logs.String(), roleSubjectRefusedLine, map[string]any{"level": "WARN", "event_id": eventID, "subject": subject}); len(lines) != 1 {
+			t.Errorf("the lane logged %v for the message on %q, want one line", lines, subject)
+		}
+	}
 	want := []string{deliver("PRIV." + role), deliver(role)}
 	var kept []string
 	for _, stored := range storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)) {
 		kept = append(kept, stored.item.EventID)
 	}
 	if !slices.Equal(kept, want) {
-		t.Errorf("the role's kept lane holds %v, want only the two messages on subjects with no wildcard, %v", kept, want)
+		t.Errorf("the role's kept lane holds %v, want only the two messages on well-formed subjects with no wildcard, %v", kept, want)
 	}
 }
 
@@ -616,7 +620,7 @@ func TestAStoredRoleMessageOnAWildcardSubjectLeavesNoKeptCopy(t *testing.T) {
 	}
 	requireEnded := func(t *testing.T, rig *privateRig, item contracts.Envelope) {
 		t.Helper()
-		if lines := linesIn(rig.harness.logs.String(), roleLaneWildcardLine, map[string]any{"level": "WARN", "event_id": item.EventID, "subject": wild}); len(lines) != 1 {
+		if lines := linesIn(rig.harness.logs.String(), roleSubjectRefusedLine, map[string]any{"level": "WARN", "event_id": item.EventID, "subject": wild}); len(lines) != 1 {
 			t.Errorf("the listener logged %v for the message on %s, want one line", lines, wild)
 		}
 	}

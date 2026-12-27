@@ -13,9 +13,8 @@ import (
 )
 
 // OriginTooLargeError is the size refusal of a copy that fits the server's max payload only without
-// its Envoy-Origin-Subject header, where that header names a project or repository that the copy's own
-// role and topic do not name. Such a copy is never stored without the header, since a reader would
-// then judge it as a message of no project.
+// its Envoy-Origin-Subject header, where a reader could withhold the copy for that header alone
+// (OriginNamesMore). Such a copy is never stored without the header.
 type OriginTooLargeError struct {
 	MessageTooLargeError
 	Origin string
@@ -57,9 +56,15 @@ func (c *Client) fitForward(msg *nats.Msg, item contracts.Envelope, originDroppe
 	return nil
 }
 
-// OriginNamesMore reports whether origin names a project or a repository that item's own topic and role do
-// not. A copy or a relay frame of item without that origin would be judged as a message of no project.
+// OriginNamesMore reports whether a reader could withhold a copy or a relay frame of item for origin and
+// show it without: origin names a project or a repository that item's own topic and role do not, or it is on
+// the merge-state form, whose repository the edge rule reads from the payload. The readers are the
+// private-project rule and the edge rule of cmd/listener, and an item's role counts only by its claim, and its
+// agent topic not at all, since the private-project rule reads no more than that in a copy on an agent subject.
 func OriginNamesMore(origin string, item contracts.Envelope) bool {
+	if form, ok := contracts.PerSessionFormOf(origin); ok && form.Kind == contracts.PerSessionFormMergeState {
+		return true
+	}
 	_, repository, _ := contracts.SubjectProject(origin)
 	if _, named, _ := contracts.SubjectProject(item.Topic); repository != "" && repository != named {
 		return true
@@ -68,9 +73,6 @@ func OriginNamesMore(origin string, item contracts.Envelope) bool {
 	return slices.ContainsFunc(contracts.SubjectProjects(origin), func(project string) bool { return !slices.Contains(named, project) })
 }
 
-// projectsReadIn is every project that each reader of a copy on an agent subject reads in item itself.
-// The readers take a role from its claim alone, so a mark such as PRIV.x.y names no project to them, and
-// the private-project rule reads none in an agent topic.
 func projectsReadIn(item contracts.Envelope) []string {
 	var named []string
 	roles := []string{item.Role}

@@ -47,12 +47,15 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 			return framePasses()
 		}
 	}
-	scope := messageScope(sessionID, msg)
+	return privateFrameVerdict(held, m.private.current, messageScope(sessionID, msg))
+}
+
+func privateFrameVerdict(held sessionScope, current func() (private []string, readable bool), scope copyScope) frameVerdict {
 	named, unread, issue := privateFrameProjects(scope)
 	if len(named) == 0 && unread == "" {
 		return framePasses()
 	}
-	private, readable := m.private.current()
+	private, readable := current()
 	if unread != "" {
 		unnamed := slices.ContainsFunc(private, func(project string) bool { return !slices.Contains(held.projects, project) })
 		switch {

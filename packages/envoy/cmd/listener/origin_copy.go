@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -32,8 +33,6 @@ const (
 	publishersHandOverLine = "listener handed over a publisher's copy that was first published on an agent subject"
 )
 
-var envelopeSources = []string{"agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch", "dispatch-repair", "legion-daemon"}
-
 func newOriginCopiesTooLargeCounter(met *metrics.Registry) *metrics.FixedCounter {
 	return met.NewFixedCounter("envoy_origin_copies_too_large_total",
 		"Messages the listener ended because their copy fits the server's max payload only without the Envoy-Origin-Subject header, which alone names their project or repository, by path: lane, takeover, handover, relay or drain. Each is logged at ERROR, or at WARN where the path sends the sender a dead letter; the drain always logs ERROR, and its dead letter has a count and a line of its own",
@@ -44,7 +43,7 @@ func newOriginsDroppedCounter(met *metrics.Registry) *metrics.FixedCounter {
 	return met.NewFixedCounter("envoy_origin_headers_dropped_total",
 		"Messages the listener sent a copy of without the Envoy-Origin-Subject header because only that header took the copy past the server's max payload, by path (lane, route, keep, drain, late, relay, takeover or handover) and the source the message claims, other for a source no envelope has. Counted before the send, whatever comes of it. Each is logged at WARN",
 		metrics.Label{Name: "path", Values: []string{originCopyLane, originCopyRoute, originCopyKeep, originCopyDrain, originCopyLate, originCopyRelay, originCopyTakeover, originCopyHandover}},
-		metrics.Label{Name: "source", Values: envelopeSources})
+		metrics.Label{Name: "source", Values: listenerwire.EnvelopeSources()})
 }
 
 func originCopyTooLarge(err error) bool {

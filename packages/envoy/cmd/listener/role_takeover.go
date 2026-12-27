@@ -881,7 +881,7 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 		return giveBack("its role's claim could not be read", err)
 	}
 	item := frame.envelope()
-	uncopied := endsOnWildcard(m.cfg, msg.Subject, item)
+	uncopied := endsUnlessConcrete(m.cfg, msg.Subject, item)
 	if !uncopied {
 		keep := takenFrameKeep(bus.KeepOf(msg.Subject, msg.Header), item, msg.StoredAt)
 		err = relayCopyFrame(ctx, m.cfg, role, item, msg.StreamSeq, keep)

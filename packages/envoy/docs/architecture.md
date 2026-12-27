@@ -106,6 +106,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   One request, forward or copy counts once, however often it is sent again; a later pass or walk that sends the copy again counts again.
   So a Dispatch direct message of no project that a successor is handed without it reaches only a successor that every project's frames reach.
   A header that names a project or a repository that the copy's own role and topic do not name is never left out, since a reader could then show a private project's message to a session without that project (`bus.OriginNamesMore`).
+  Neither is one on the merge-state form, whatever repository it names: the edge rule reads that copy's repository from the payload, and only for the form.
   The role and the topic name only what each reader reads in them: a role names the project of its claim, so a mark with a dot too many, such as `PRIV.x.y`, names none, and an agent topic names none, since the private-project rule reads none there.
   Where the stored copy is past the limit only with such a header, no copy is made (`bus.OriginTooLargeError`), the end is counted on `envoy_origin_copies_too_large_total{path}`, and no message behind it is held back.
   The kept walk ends it at once with the step that ends an expired copy, so a session sender gets a dead letter whose reason is `too_large`, Dispatch gets its expiry notice, and a copy with neither counts on `envoy_role_kept_expired_unaccounted_total`; where a holder may already have an earlier forward, the letter says so.
@@ -235,6 +236,7 @@ requires a bearer checks no `Host`.
 The publish route refuses `dedupe_key` values beginning with `agent.takeover.` with `400` naming `dedupe_key`.
 The send route refuses the target session `takeover`, including surrounding whitespace, with `400` naming `target_session`.
 Those forms belong to the listener's takeover copies.
+The send route also refuses `400` a `target_session` that is no session id, one that holds a dot, a `*`, a `>`, whitespace or a control character, since a role send that is kept names that session's agent subject as its origin.
 
 `ENVOY_LEGION_KEY_POLICY` decides a publish whose `dedupe_key` begins `legion-`, the Legion daemon's key family (`contracts.IsLegionDaemonKey`).
 Its decision allows such a publish only when the request's broker token proves the daemon (`daemonCaller`: broker Legion status, one named project and that project's daemon session); every other credential, the shared bearer and no identity included, is refused.
@@ -1912,8 +1914,8 @@ direct send's own store carries no such header, since it lies on that subject. E
 (`bus.ForwardKeep`), so it carries the listener's one value and never one the message brought, and no route
 takes it from a caller. `bus.KeepOf` reads it back, whatever well-formed subject with no wildcard it names, only
 on the three-token agent subject and the listener's own lanes, and takes the stored subject everywhere else.
-A role message on a subject that holds a literal `*` or `>` is copied by no path (`endsOnWildcard`): nats-server takes
-such a publish from a client that asks for no strict checks, no reader takes such an origin, and the copy would then
+A role message on a subject that holds a literal `*` or `>`, or is malformed, is copied by no path (`endsUnlessConcrete`): nats-server takes
+a publish on a literal wildcard from a client that asks for no strict checks, no reader takes such an origin, and the copy would then
 lose the project that the subject names. The role lane, the durable path and a relay that would copy the message to
 its role's kept lane each end it, with one WARN line and the `skipped` count, and no dead letter. A session whose
 relay hands it the message itself still gets it, judged by the subject it is stored on.

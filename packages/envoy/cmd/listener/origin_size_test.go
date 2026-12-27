@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -341,6 +342,55 @@ func TestAWithdrawalMarkThatLosesItsOriginIsCounted(t *testing.T) {
 	}
 }
 
+func TestAWalkThatForwardsPastAWithdrawnFrameCountsItsDroppedOriginOnce(t *testing.T) {
+	t.Parallel()
+	const calibration = 300
+	rig, role := newSizedRig(t), "ORIGIN.sized-walk-"+strings.Repeat("r", 120)
+	claimRoleFor(t, rig.harness.registry, rig.harness.sessions, sizedHolder, role, nil)
+	topic, lane, holder := contracts.RoleTopicPrefix+role, bus.KeptRoleSubject(role), contracts.LegacyAgentSubject(sizedHolder)
+	walked := func(length int) (*natsgo.RawStreamMsg, []map[string]any) {
+		t.Helper()
+		item := listenerCopy(role, sizedSender, "a kept message")
+		item.Payload = sizedPayload(length)
+		handed := roleForward{item: item, sessionID: sizedHolder}
+		late := handed.forwarded()
+		late.IssuedAt = time.Now().Add(-2 * lateFrameAge).UnixMilli()
+		stored := rig.store(t, holder, late, handed.msgID(holder), topic)
+		key := strings.TrimPrefix(late.DedupeKey, contracts.RoleForwardDedupePrefix)
+		rig.store(t, lane, withdrawnFrame(late, key, stored.Sequence), takenFrameMsgID(key, role, stored.Sequence), topic)
+		rig.store(t, lane, item, bus.KeptMsgID(item.DedupeKey, role), topic)
+		if err := drainKeptRole(testwait.Context(t), rig.cfg, role, time.Now); err != nil {
+			t.Fatalf("drain the role's lane: %v", err)
+		}
+		var again uint64
+		for _, held := range storedEnvelopes(t, rig.harness.client, holder) {
+			if held.item.EventID == item.EventID && held.seq > stored.Sequence {
+				again = held.seq
+			}
+		}
+		if again == 0 {
+			t.Fatalf("UNKNOWN: the walk forwarded nothing past the withdrawn frame at %d", stored.Sequence)
+		}
+		raw, err := rig.harness.client.JS().GetMsg(bus.Stream, again)
+		if err != nil {
+			t.Fatalf("read the forward at %d: %v", again, err)
+		}
+		return raw, linesIn(rig.harness.logs.String(), originDroppedLine, map[string]any{"path": originCopyDrain, "event_id": item.EventID})
+	}
+	first, lines := walked(calibration)
+	requireOrigin(t, "the first forward past a withdrawn frame", first.Header[originWire], topic)
+	if len(lines) != 0 {
+		t.Errorf("the first walk logged %v, want nothing", lines)
+	}
+	second, lines := walked(sizedCap - storedBytes(first.Header, first.Data) + calibration + len(role)/2)
+	if got := second.Header[originWire]; len(got) != 0 {
+		t.Fatalf("UNKNOWN: the second forward names origin %q: it is not in the gap", got)
+	}
+	if len(lines) != 1 {
+		t.Errorf("the walk that sent its copy twice logged %d dropped headers, want 1", len(lines))
+	}
+}
+
 func inProcessTwice(cfg *listenerDeliveryHandlerConfig) {
 	publish := cfg.keepPublish
 	var sent sync.Map
@@ -545,6 +595,36 @@ func TestARoleMessageOnAPrivateAgentSubjectNeverLosesItsProject(t *testing.T) {
 	requireWithheldWithoutPRIV(t, rig, sizedHolder)
 }
 
+func TestAHandedMergeStateCopyOfNoRepositoryNeverLosesItsOrigin(t *testing.T) {
+	t.Parallel()
+	const previous, calibration = "ses_sized_merge_state", 300
+	const form = native.GithubMergeStatePrefix + previous + "._._.7"
+	rig := newSizedRig(t)
+	handed := func(length int) (contracts.Envelope, error) {
+		item := listenerTestEnvelope(form, "merge-state."+id.New())
+		item.Source, item.Payload = "github", `{"kind":"merge_state","repo":"acme/secret","note":"`+sizedPayload(length)+`"}`
+		stored := rig.store(t, form, item, item.DedupeKey, "")
+		frame, err := readRoleFrame(stored.Data)
+		if err != nil {
+			t.Fatalf("read the message's frame: %v", err)
+		}
+		return item, handOverDirectFrame(testwait.Context(t), rig.cfg, previous, sizedHolder, frame, stored)
+	}
+	first, err := handed(calibration)
+	if err != nil {
+		t.Fatalf("hand the first copy over: %v", err)
+	}
+	own := contracts.LegacyAgentSubject(sizedHolder)
+	raw := rawCopy(t, rig.harness.client, own, first.EventID)
+	requireOrigin(t, "the first copy", raw.Header[originWire], form)
+	if _, err := handed(sizedCap - storedBytes(raw.Header, raw.Data) + calibration + sizedMargin); !originCopyTooLarge(err) {
+		t.Errorf("the copy that only its header takes past the limit ended with %v, want it refused for its origin", err)
+	}
+	if copies := storedEnvelopes(t, rig.harness.client, own); len(copies) != 1 {
+		t.Errorf("the successor's subject holds %d copies, want the first alone", len(copies))
+	}
+}
+
 func TestACopysClaimedSourceAddsNoSeries(t *testing.T) {
 	t.Parallel()
 	const role, previous, calibration = "sized-sources", "ses_sized_sources", 300
@@ -574,11 +654,6 @@ func TestACopysClaimedSourceAddsNoSeries(t *testing.T) {
 	}
 	if after := series(); !slices.Equal(after, before) {
 		t.Errorf("the claimed sources changed the counter's series from %v to %v", before, after)
-	}
-	item := listenerTestEnvelope(own, "sources."+id.New())
-	item.Source = "forged"
-	if err := item.Validate(); err == nil || err.Error() != "source must be one of: "+strings.Join(envelopeSources, ", ") {
-		t.Errorf("an envelope of another source is refused with %v, want the counter's list, %v", err, envelopeSources)
 	}
 }
 

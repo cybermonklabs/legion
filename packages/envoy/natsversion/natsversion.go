@@ -26,16 +26,17 @@ func Refusal(serverVersion string) error {
 
 // ListenerRefusal is Refusal for the session listener, whose session consumers filter on a
 // session's follows and on its own subjects, which can overlap in part. A server before v2.12.5
-// refuses such a consumer, and with it the session's registration, so the listener takes none.
+// refuses such a consumer, and with it the session's registration, so the listener takes none, and
+// it takes no 2.13, which has no release.
 func ListenerRefusal(serverVersion string) error {
 	if err := refusal(serverVersion, ListenerReleases); err != nil {
 		return err
 	}
 	major, minor, patch, prerelease, _ := Parse(serverVersion)
-	if major != 2 || minor > 12 || minor == 12 && (patch > 5 || patch == 5 && !prerelease) {
+	if major != 2 || minor >= 14 || minor == 12 && (patch > 5 || patch == 5 && !prerelease) {
 		return nil
 	}
-	return fmt.Errorf("the NATS server is nats-server %s, which refuses a consumer two of whose filters overlap in part, as a session's do where it follows every kind of Dispatch event of a project; the listener needs nats-server %s", serverVersion, ListenerReleases)
+	return fmt.Errorf("the NATS server is nats-server %s, which is not a release that takes a consumer two of whose filters overlap in part, as a session's do where it follows every kind of Dispatch event of a project; the listener needs nats-server %s", serverVersion, ListenerReleases)
 }
 
 func refusal(serverVersion, releases string) error {

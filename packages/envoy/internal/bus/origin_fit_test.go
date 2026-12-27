@@ -27,6 +27,7 @@ func TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge(t *testing.T) {
 	const claimed = "_.legion-acme-acme-5-tester"
 	marked := func(topic, mark string) contracts.Envelope { return contracts.Envelope{Topic: topic, Role: mark} }
 	agentSubject := contracts.AgentSubject("ACME", "ses_"+strings.Repeat("s", 400))
+	const mergeState = native.GithubMergeStatePrefix + "ses_fit_previous._._.7"
 	const keeps, loses, refuses, fails = "keeps its origin", "loses its origin", "is refused for its origin", "is too large either way"
 	for _, row := range []struct {
 		name, origin string
@@ -42,6 +43,8 @@ func TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge(t *testing.T) {
 		{"a copy whose origin alone names its project, at its limit", roleSubject(long), named("fit"), stored(roleSubject(long)), keeps},
 		{"a copy whose origin alone names its project", roleSubject(long), named("fit"), stored(roleSubject(long)) + 1, refuses},
 		{"a copy whose origin's role claim alone names its project", roleSubject(claimed), named("fit"), stored(roleSubject(claimed)) + 1, refuses},
+		{"a copy whose origin is a merge-state form of no repository, which the edge rule reads from the payload", mergeState, marked(contracts.LegacyAgentSubject("ses_fit"), ""), stored(mergeState) + 1, refuses},
+		{"a copy whose topic is the merge-state form of its origin", mergeState, marked(mergeState, ""), stored(mergeState) + 1, refuses},
 		{"a copy whose role mark names its project", roleSubject(long), marked(roleSubject("fit"), short), stored(roleSubject(long)) + 1, loses},
 		{"a copy whose role mark has a dot too many, so no reader finds its project there", roleSubject(long), marked(roleSubject("fit"), "ACME.fit.x"), stored(roleSubject(long)) + 1, refuses},
 		{"a copy whose role topic has a dot too many", roleSubject(long), marked(roleSubject("ACME.fit.x"), ""), stored(roleSubject(long)) + 1, refuses},

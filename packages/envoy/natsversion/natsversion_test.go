@@ -26,6 +26,8 @@ func TestEachProgramRefusesTheServersItsConsumersCannotRunOn(t *testing.T) {
 		"2.12.4":        {true, false},
 		"2.12.5":        {true, true},
 		"2.12.15":       {true, true},
+		"2.13.0":        {true, false},
+		"2.13.0-RC.1":   {true, false},
 		"2.14.0":        {true, true},
 		"2.15.1":        {true, true},
 		"v2.15.3":       {true, true},

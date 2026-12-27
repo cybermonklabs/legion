@@ -4,13 +4,16 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func handOverOne(t *testing.T, cfg listenerDeliveryHandlerConfig, client *bus.Client, previous, successor string, item contracts.Envelope) {
@@ -147,10 +150,19 @@ func TestAFrameThatMayNotLoseItsScopeSubjectReachesTheEdgeAsItsNotice(t *testing
 				t.Fatalf("hand the message over: %v", err)
 			}
 		}},
+		{"a merge-state copy of no repository handed over", native.GithubMergeStatePrefix + previous + "._._.7", func(t *testing.T, rig *relayScopeRig, scope, text string) {
+			item := listenerTestEnvelope(scope, "scope-merge-state."+id.New())
+			item.Source, item.Payload = "github", `{"kind":"merge_state","repo":"acme/pub","note":"`+text+`"}`
+			rig.handOver(t, previous, session, scope, item)
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newRelayScopeRig(t)
+			at := time.Now()
+			rig.sockets.repositories = &edgeRepositories{now: func() time.Time { return at }, withheld: newEdgeWithheldCounter(metrics.New()), answers: map[string]repositoryAnswer{
+				relaySocketProject: {repositories: []string{"acme/pub"}, readAt: at},
+			}}
 			client, tap := rig.open(t, session, []string{relaySocketProject}, []string{relaySocketProject})
 			const calibration = 512
 			row.send(t, rig, row.scope, strings.Repeat("m", calibration))

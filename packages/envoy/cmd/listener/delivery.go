@@ -38,7 +38,7 @@ var listenerLaneForwardTimeout = listenerBuildDuration("laneForwardTimeoutBuild"
 
 const (
 	exceptionPublishFailedLine = "listener exception publish failed"
-	roleLaneWildcardLine       = "listener ended a role message published on a subject that holds a wildcard, which no copy of it can name as its origin"
+	roleSubjectRefusedLine     = "listener ended a role message published on a subject that is malformed or holds a wildcard, which no copy of it can name as its origin"
 )
 
 const listenerDurableOutcomesMetric = "envoy_listener_durable_outcomes_total"
@@ -377,7 +377,7 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 		}
 		cfg.messagesReceived.Inc([2]string{"source", item.Source}, [2]string{"topic_prefix", metrics.TopicPrefix(item.Topic)})
 		cfg.logger.Info("listener received", slog.String("source", item.Source), slog.String("source_session", item.SourceSession), slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("payload_summary", item.PayloadSummary))
-		if (message.mode == coreDelivery || strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix)) && endsOnWildcard(cfg, message.subject, item) {
+		if (message.mode == coreDelivery || strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix)) && endsUnlessConcrete(cfg, message.subject, item) {
 			message.finalize(false)
 			return
 		}
@@ -400,12 +400,12 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 	}
 }
 
-func endsOnWildcard(cfg listenerDeliveryHandlerConfig, subject string, item contracts.Envelope) bool {
-	if !strings.ContainsAny(subject, "*>") {
+func endsUnlessConcrete(cfg listenerDeliveryHandlerConfig, subject string, item contracts.Envelope) bool {
+	if bus.ConcreteSubject(subject) {
 		return false
 	}
 	applyDeliveryOutcome(cfg, item, deliveryOutcome{metricStatus: "skipped", log: func(logger *logging.Logger) {
-		logger.Warn(roleLaneWildcardLine, slog.String("event_id", item.EventID), slog.String("source", item.Source),
+		logger.Warn(roleSubjectRefusedLine, slog.String("event_id", item.EventID), slog.String("source", item.Source),
 			slog.String("source_session", item.SourceSession), slog.String("subject", subject))
 	}})
 	return true
