@@ -2,16 +2,13 @@ package api
 
 import (
 	"context"
-	"encoding/binary"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -413,10 +410,10 @@ func TestASecondReadOfAMapAtOneVersionReadsNoMarkdown(t *testing.T) {
 }
 
 type questionMapRead struct {
-	mu                        sync.Mutex
-	statements                []string
-	trips, prepares, acquires int
-	held                      time.Duration
+	mu         sync.Mutex
+	statements []string
+	acquires   int
+	held       time.Duration
 }
 
 type questionMapReadKey struct{}
@@ -436,30 +433,6 @@ func (r *questionMapRead) ran(sql string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.statements = append(r.statements, sql)
-}
-
-func (r *questionMapRead) sent(p []byte) {
-	var syncs, queries int
-	runs := false
-	for len(p) >= 5 {
-		switch p[0] {
-		case 'S':
-			syncs++
-		case 'Q':
-			queries++
-			runs = true
-		case 'E':
-			runs = true
-		}
-		p = p[min(1+int(binary.BigEndian.Uint32(p[1:5])), len(p)):]
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if runs {
-		r.trips += syncs + queries
-	} else {
-		r.prepares += syncs
-	}
 }
 
 type questionMapTracer struct {
@@ -527,29 +500,6 @@ func (q *questionMapTracer) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceRele
 	hold.read.mu.Lock()
 	defer hold.read.mu.Unlock()
 	hold.read.held += released.Sub(hold.at)
-}
-
-type questionMapWire struct {
-	net.Conn
-	read atomic.Pointer[questionMapRead]
-}
-
-func (w *questionMapWire) Write(p []byte) (int, error) {
-	if read := w.read.Load(); read != nil {
-		read.sent(p)
-	}
-	return w.Conn.Write(p)
-}
-
-func dialQuestionMapWires(config *pgxpool.Config) {
-	dial := config.ConnConfig.DialFunc
-	config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
-		conn, err := dial(ctx, network, address)
-		if err != nil {
-			return nil, err
-		}
-		return &questionMapWire{Conn: conn}, nil
-	}
 }
 
 type questionMapReadCost struct {
