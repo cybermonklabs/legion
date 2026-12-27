@@ -1,19 +1,16 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/testwait"
 )
 
 func TestADaemonsRolePublishUnderItsOwnSessionAsksForReceipts(t *testing.T) {
@@ -175,23 +172,17 @@ func TestVacantDaemonOutboxStillRefusesAndWakesWithoutKeeping(t *testing.T) {
 	rig := newBrokerRig(t)
 	const token, role = "receipt-daemon-vacant", "legion-example-example-59-implementer"
 	rig.broker.Says(token, daemonAnswer("EXAMPLE", "ada@example.com", rig.caller.JKT()))
-	justBefore, beforeErr := rig.deps.client.JS().GetLastMsg(bus.Stream, contracts.LegionWakeSubject("example"))
-	if beforeErr != nil && !errors.Is(beforeErr, natsgo.ErrMsgNotFound) {
-		t.Fatal(beforeErr)
-	}
+	wakes := reportWakes(t, rig.deps)
 	recorder := publishForReceipts(t, rig, token, messageJSON(t, map[string]any{
 		"topic": contracts.RoleTopicPrefix + role, "message": "A vacant role notice.", "dedupe_key": "legion-outbox:59", "keep": true,
 	}, nil))
 	if recorder.Code != http.StatusNotFound || !strings.Contains(recorder.Body.String(), "names no source_session") {
 		t.Fatalf("the unheld publish took a different ownership path: %d %s", recorder.Code, recorder.Body)
 	}
-	if msg, err := rig.deps.client.JS().GetLastMsg(bus.Stream, contracts.RoleTopicPrefix+role); !errors.Is(err, natsgo.ErrMsgNotFound) {
+	if msg, err := rig.deps.client.JS().GetLastMsg(bus.Stream, bus.KeptRoleSubject(role)); !errors.Is(err, natsgo.ErrMsgNotFound) {
 		t.Fatalf("the unheld role unexpectedly stored the notice: %v %v", msg, err)
 	}
-	testwait.Eventually(t, "the refused retained notice to wake its original vacant role", func() bool {
-		msg, err := rig.deps.client.JS().GetLastMsg(bus.Stream, contracts.LegionWakeSubject("example"))
-		return err == nil && (justBefore == nil || msg.Sequence > justBefore.Sequence) && bytes.Contains(msg.Data, []byte(role))
-	})
+	awaitWake(t, wakes, wakeKindRole, role)
 }
 
 func publishForReceipts(t *testing.T, rig *brokerRig, token, body string) *httptest.ResponseRecorder {
