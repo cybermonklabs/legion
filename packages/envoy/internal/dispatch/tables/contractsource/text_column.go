@@ -3,6 +3,7 @@ package contractsource
 import (
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 	"strings"
 
@@ -273,9 +274,9 @@ func catalogValue(text string, index int) (*pg.Node, map[string]string) {
 }
 
 func definesCatalog(text string, index int) bool {
-	value, _ := catalogValue(text, index)
+	value, aliases := catalogValue(text, index)
 	name := value.GetFuncCall().GetFuncname()
-	return len(name) != 0 && slices.Contains([]string{"pg_get_indexdef", "pg_get_constraintdef"}, name[len(name)-1].GetString_().GetSval())
+	return len(name) != 0 && !readsOther(aliases) && slices.Contains([]string{"pg_get_indexdef", "pg_get_constraintdef"}, name[len(name)-1].GetString_().GetSval())
 }
 
 func namesCatalog(text string, index int) bool {
@@ -283,12 +284,12 @@ func namesCatalog(text string, index int) bool {
 	fields := value.GetColumnRef().GetFields()
 	switch len(fields) {
 	case 1:
+		if readsOther(aliases) {
+			return false
+		}
 		name := fields[0].GetString_().GetSval()
 		found := 0
 		for _, table := range aliases {
-			if table == otherTable {
-				return false
-			}
 			if slices.Contains(strings.Fields(catalogColumns[table]), name) {
 				found++
 			}
@@ -301,6 +302,10 @@ func namesCatalog(text string, index int) bool {
 }
 
 const otherTable = ""
+
+func readsOther(aliases map[string]string) bool {
+	return slices.Contains(slices.Collect(maps.Values(aliases)), otherTable)
+}
 
 func catalogTables(item *pg.Node, aliases map[string]string) bool {
 	if join := item.GetJoinExpr(); join != nil {
