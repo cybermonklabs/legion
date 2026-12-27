@@ -511,7 +511,7 @@ describe("renderInbound dispatch events", () => {
     expect(decoded.envoy.reply_with).toBeUndefined();
   });
 
-  test("renders a targeted Dispatch message with its reply path", () => {
+  test("renders a targeted Dispatch message with its reply command", () => {
     const rendered = renderInbound(
       JSON.stringify(
         envelope({
@@ -538,14 +538,13 @@ describe("renderInbound dispatch events", () => {
       id: targetedMessageID,
       attempt: 1,
       mode: "btw",
-      replyPath: `/api/v1/messages/${targetedMessageID}/reply`,
       replyFields: {},
       issueKey: "CORE-1",
       body: "Can this ship?",
     });
   });
 
-  test("decodes a targeted comment with its comment reply address and hint", () => {
+  test("decodes a targeted comment with its target and its comment reply hint", () => {
     const rendered = renderInbound(
       JSON.stringify(
         envelope({
@@ -563,7 +562,6 @@ describe("renderInbound dispatch events", () => {
       id: targetedCommentDeliveryID,
       attempt: 1,
       mode: "aside",
-      replyPath: `/api/v1/comments/${targetedCommentDeliveryID}/reply`,
       replyFields: { target: "session:ses_target" },
       issueKey: "CORE-1",
       body: "Please update this.",
@@ -574,7 +572,7 @@ describe("renderInbound dispatch events", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("decodes a direct post with its direct-reply address and an issue-less hint", () => {
+  test("decodes a direct post with its broadcast and an issue-less hint", () => {
     const id = targetedCommentDeliveryID;
     const target = `session:${reader}`;
     const author = { kind: "user", id: "alice" };
@@ -629,7 +627,6 @@ describe("renderInbound dispatch events", () => {
       id,
       attempt: 1,
       mode: "steer",
-      replyPath: `/api/v1/comments/${id}/direct-replies`,
       replyFields: { target },
       issueKey: null,
       body: "Look at the build.",
@@ -683,53 +680,6 @@ describe("renderInbound dispatch events", () => {
             attempt: 1,
             target: "session:ses_target",
             error: "Invalid Dispatch targeted delivery frame",
-          },
-        },
-      ]);
-    } finally {
-      server.stop(true);
-    }
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("answers a direct post's delivery at its direct-reply route", async () => {
-    const replies: Array<{ readonly path: string; readonly body: unknown }> = [];
-    const server = Bun.serve({
-      port: 0,
-      fetch: keyedLayer(async (request: Request) => {
-        const url = new URL(request.url);
-        replies.push({ path: `${url.pathname}${url.search}`, body: await request.json() });
-        return Response.json({});
-      }),
-    });
-    const delivery: DispatchDelivery = {
-      resource: "comment",
-      id: targetedCommentDeliveryID,
-      attempt: 1,
-      mode: "btw",
-      replyPath: `/api/v1/comments/${targetedCommentDeliveryID}/direct-replies`,
-      replyFields: { target: `session:${reader}` },
-      issueKey: null,
-      body: "status?",
-      direct: true,
-    };
-
-    try {
-      await postDeliveryReply(
-        { url: `http://127.0.0.1:${server.port}`, credential: bearerCredential(REPLY_TOKEN) },
-        reader,
-        delivery,
-        { body: "Green since noon.", followUp: true }
-      );
-
-      expect(replies).toEqual([
-        {
-          path: `/api/v1/comments/${targetedCommentDeliveryID}/direct-replies?follow_up=true`,
-          body: {
-            actor: { kind: "session", id: reader },
-            attempt: 1,
-            target: `session:${reader}`,
-            body: "Green since noon.",
           },
         },
       ]);
@@ -796,7 +746,6 @@ describe("renderInbound dispatch events", () => {
         id: "../comments/comment-1",
         attempt: 1,
         mode: "aside",
-        replyPath: "/api/v1/comments/comment-1/reply",
         replyFields: {},
         issueKey: "CORE-1",
         body: "message",
@@ -806,7 +755,6 @@ describe("renderInbound dispatch events", () => {
         id: "../messages/message-1",
         attempt: 1,
         mode: "aside",
-        replyPath: "/api/v1/messages/message-1/reply",
         replyFields: { target: "session:ses_target" },
         issueKey: "CORE-1",
         body: "comment",
@@ -860,7 +808,6 @@ describe("renderInbound dispatch events", () => {
             id: "message-1",
             attempt: 1,
             mode: "btw",
-            replyPath: "/api/v1/messages/message-1/reply",
             replyFields: {},
             issueKey: null,
             body: "status?",
@@ -891,7 +838,7 @@ describe("renderInbound dispatch events", () => {
     }
   );
 
-  test("renders an issue-less targeted BTW with a reply address and an issue-less reply hint", () => {
+  test("renders an issue-less targeted BTW with an issue-less reply hint", () => {
     const frame = JSON.parse(targetedDispatchPayload) as {
       event: { issue_key: string | null; payload: { issue_key: string | null; target: string } };
     };
@@ -916,7 +863,6 @@ describe("renderInbound dispatch events", () => {
       id: targetedMessageID,
       attempt: 1,
       mode: "btw",
-      replyPath: `/api/v1/messages/${targetedMessageID}/reply`,
       replyFields: {},
       issueKey: null,
     });
@@ -1966,13 +1912,42 @@ describe("renderInbound dispatch events", () => {
       ],
     ] as const) {
       // If this test fails because it is brittle, delete it.
-      test(`${name} is answered at the ${direct ? "direct-reply" : "comment reply"} route`, () => {
-        const { delivery } = renderTargeted(frame(1, null));
+      test(`${name} is answered at the ${direct ? "direct-reply route, which finds the attempt without a target" : "comment reply route, with its target"}`, async () => {
+        const replies: { readonly path: string; readonly body: unknown }[] = [];
+        const server = Bun.serve({
+          port: 0,
+          fetch: keyedLayer(async (request: Request) => {
+            const url = new URL(request.url);
+            replies.push({ path: `${url.pathname}${url.search}`, body: await request.json() });
+            return Response.json({});
+          }),
+        });
+        const targeted = frame(2, null);
+        const { delivery } = renderTargeted(targeted);
+        if (delivery === undefined) throw new Error(`${name} rendered no delivery`);
 
-        expect(delivery?.direct).toBe(direct ? true : undefined);
-        expect(delivery?.replyPath).toBe(
-          `/api/v1/comments/${targetedCommentDeliveryID}/${direct ? "direct-replies" : "reply"}`
-        );
+        try {
+          await postDeliveryReply(
+            { url: `http://127.0.0.1:${server.port}`, credential: bearerCredential(REPLY_TOKEN) },
+            reader,
+            delivery,
+            { body: "Green since noon.", followUp: true }
+          );
+        } finally {
+          server.stop(true);
+        }
+
+        expect(replies).toEqual([
+          {
+            path: `/api/v1/comments/${targetedCommentDeliveryID}/${direct ? "direct-replies" : "reply"}?follow_up=true`,
+            body: {
+              actor: { kind: "session", id: reader },
+              attempt: 2,
+              ...(direct ? {} : { target: targeted.delivery.target }),
+              body: "Green since noon.",
+            },
+          },
+        ]);
       });
     }
   });

@@ -232,7 +232,6 @@ import {
   handledAttemptKey,
   handledAttempts,
   handledMessages,
-  isTargetedPost,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
   slashCommandFrom,
@@ -2597,8 +2596,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     let rendered = initial;
     const cardSession = (): string => (rendered.delivery !== undefined ? session : hostSessionID());
     const envelope = rendered.envelope;
-    const deliveredMessage = isTargetedPost(rendered.delivery) ? rendered.delivery.id : undefined;
-    const cardTake = deliveredMessage === undefined ? rendered.delivery?.id : undefined;
     if (rendered.payloadShownAsText !== undefined) {
       logger.warn(
         "envoy: a message's payload is shown as its text; the card could not lay it out",
@@ -2784,8 +2781,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           "inert",
           identity,
           claim,
-          deliveredMessage,
-          cardTake
+          rendered.delivery
         );
       } else if (rendered.delivery?.mode === "btw") {
         noteBtw(identity?.event_id);
@@ -2860,8 +2856,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             rendered.delivery?.mode === "aside" ? "aside" : "card",
             identity,
             claim,
-            deliveredMessage,
-            cardTake
+            rendered.delivery
           );
           if (outcome !== "closed") markPicturesShown(shownPictures(destination), card.shown);
         } else {

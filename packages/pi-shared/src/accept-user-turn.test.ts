@@ -3,14 +3,16 @@ import {
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_HEADER,
-  NO_ROUTE_RETRY_DELAYS_MS,
 } from "@legion/contracts";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { type DispatchDelivery, renderInbound } from "@legion/envoy-client/delivery";
 import {
+  DISPATCH_WRITE_RETRY,
   DispatchClient,
+  DispatchNoRouteError,
   DispatchServiceError,
   DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
 } from "@legion/envoy-client/dispatch-http";
 import { settledInRealTime, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { settled } from "@legion/test-fixtures/wait";
@@ -483,22 +485,25 @@ describe("a person's direct post", () => {
     }
   });
 
-  function takesAnswering(answer: () => Response | undefined) {
-    const takes: string[] = [];
+  const NO_ROUTE_FOR_THE_TAKE = {
+    code: "NO_ROUTE",
+    error: `no route for PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`,
+    hint: "GET /api/v2 lists every route",
+  };
+
+  function wire(answer: (sent: number) => Response) {
+    const sent: { path: string; key: string | null; body: unknown }[] = [];
     const waits: number[] = [];
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
-      takes.push(`${init?.method} ${new URL(String(input)).pathname}`);
-      return (
-        answer() ??
-        Response.json(
-          {
-            code: "NO_ROUTE",
-            error: `no route for PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`,
-            hint: "GET /api/v2 lists every route",
-          },
-          { status: 404 }
-        )
-      );
+      const key = new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER);
+      sent.push({
+        path: `${init?.method} ${new URL(String(input)).pathname}`,
+        key,
+        body: JSON.parse(String(init?.body)),
+      });
+      const response = answer(sent.length);
+      if (key !== null && response.ok) response.headers.set(IDEMPOTENCY_KEY_HEADER, key);
+      return response;
     }) as typeof fetch;
     const dispatch = async (deadlineMs: number) =>
       new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
@@ -506,45 +511,99 @@ describe("a person's direct post", () => {
         sleep: async (ms) => {
           waits.push(ms);
         },
+        writeRetry: { ...DISPATCH_WRITE_RETRY, pause: async () => undefined },
       });
-    return { dispatch, takes, waits };
+    return { dispatch, sent, waits };
+  }
+
+  const noRoute = () => Response.json(NO_ROUTE_FOR_THE_TAKE, { status: 404 });
+
+  const connectionLost = (): never => {
+    throw new TypeError("The socket connection was closed unexpectedly");
+  };
+
+  for (const [lost, firstAnswer] of [
+    ["a connection reset", connectionLost],
+    [
+      "a 502 gateway page",
+      () =>
+        new Response("<h1>502 Bad Gateway</h1>", {
+          status: 502,
+          headers: { "Content-Type": "text/html" },
+        }),
+    ],
+    [
+      "a 503 DATABASE_BUSY",
+      () =>
+        Response.json({ code: "DATABASE_BUSY", error: "the database is busy" }, { status: 503 }),
+    ],
+  ] as const) {
+    // If this test fails because it is brittle, delete it.
+    test(`a take first answered with ${lost} is sent again under its key and ends as the turn, as a message's is`, async () => {
+      for (const [frame, id] of [
+        [personSends("Ship it?"), "message_id"],
+        [personPosts("Ship it?"), "comment_id"],
+      ] as const) {
+        const { dispatch, sent } = wire((count) =>
+          count === 1
+            ? firstAnswer()
+            : Response.json({ body: "Ship it.", delivery: "steer", [id]: MESSAGE, attempt: 1 })
+        );
+        const session = host({ dispatch });
+
+        const accepted = await acceptUserTurn({
+          rendered: renderInbound(frame, SESSION, DIRECT),
+          ...session,
+        });
+
+        expect(taken(accepted)?.turn).toEqual({
+          body: "Ship it.",
+          messageId: MESSAGE,
+          mode: "steer",
+        });
+        expect(session.refusals).toEqual([]);
+        expect(sent).toHaveLength(2);
+        expect(sent[0]?.key).toEqual(expect.any(String));
+        expect(sent[1]).toEqual(sent[0] as (typeof sent)[number]);
+      }
+    });
   }
 
   // If this test fails because it is brittle, delete it.
-  test("a take that gets no route is sent again after each wait, inside the host's accept timeout", async () => {
-    let sent = 0;
-    const { dispatch, takes, waits } = takesAnswering(() => {
-      sent += 1;
-      return sent <= 3
-        ? undefined
-        : Response.json({ body: "Ship it.", delivery: "aside", comment_id: MESSAGE, attempt: 1 });
-    });
+  test("a take that gets no route is sent again after each wait, and the longest waits leave its limit 10 s", async () => {
+    const { dispatch, sent, waits } = wire((count) =>
+      count <= 3
+        ? noRoute()
+        : Response.json({ body: "Ship it.", delivery: "aside", comment_id: MESSAGE, attempt: 1 })
+    );
     const session = host({ dispatch });
+    const random = spyOn(Math, "random").mockReturnValue(1);
+    try {
+      const accepted = await acceptUserTurn({
+        rendered: renderInbound(personPosts("Ship it?", { mode: "aside" }), SESSION, DIRECT),
+        ...session,
+      });
+      expect(taken(accepted)?.turn).toEqual({
+        body: "Ship it.",
+        messageId: MESSAGE,
+        mode: "aside",
+      });
+    } finally {
+      random.mockRestore();
+    }
 
-    const accepted = await acceptUserTurn({
-      rendered: renderInbound(personPosts("Ship it?", { mode: "aside" }), SESSION, DIRECT),
-      ...session,
-    });
-
-    expect(taken(accepted)?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "aside" });
-    expect(takes).toEqual(
+    expect(sent.map(({ path }) => path)).toEqual(
       Array.from({ length: 4 }, () => `PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`)
     );
-    expect(waits).toHaveLength(NO_ROUTE_RETRY_DELAYS_MS.length);
-    for (const [index, wait] of waits.entries()) {
-      const delay = NO_ROUTE_RETRY_DELAYS_MS[index] ?? 0;
-      expect(wait).toBeGreaterThanOrEqual(delay * 0.75);
-      expect(wait).toBeLessThanOrEqual(delay * 1.25);
-    }
-    const longest = NO_ROUTE_RETRY_DELAYS_MS.reduce((total, delay) => total + delay * 1.25, 0);
-    expect(USER_TURN_ACCEPT_TIMEOUT_MS.comment - longest).toBeGreaterThanOrEqual(10_000);
+    expect(waits).toEqual([1_250, 2_500, 5_000]);
+    expect(USER_TURN_ACCEPT_TIMEOUT_MS).toEqual({ message: 10_000, comment: 18_750 });
   });
 
   // If this test fails because it is brittle, delete it.
   test("a take that never gets a route keeps the card after its fourth send, for a session that retains its request too", async () => {
     for (const retains of [false, true]) {
       const forgotten: string[] = [];
-      const { dispatch, takes } = takesAnswering(() => undefined);
+      const { dispatch, sent } = wire(noRoute);
       const session = host({ dispatch });
       const accepted = await acceptUserTurn({
         rendered: renderInbound(personPosts("Ship it?"), SESSION, DIRECT),
@@ -562,34 +621,18 @@ describe("a person's direct post", () => {
       });
 
       expect(accepted).toBeUndefined();
-      expect(takes).toHaveLength(4);
+      expect(sent).toHaveLength(4);
       expect(session.order).toEqual([`handle:${MESSAGE}#1`, "warn:failed"]);
       expect(forgotten).toEqual(retains ? [MESSAGE] : []);
     }
   });
 
   async function takeOnTheWire(frame: UserTurnAcceptFrame) {
-    const sent: { path: string; key: string | null; body: unknown }[] = [];
-    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
-      sent.push({
-        path: `${init?.method} ${new URL(String(input)).pathname}`,
-        key: new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER),
-        body: JSON.parse(String(init?.body)),
-      });
-      return Response.json({
-        body: "Ship it.",
-        delivery: "steer",
-        comment_id: MESSAGE,
-        attempt: 1,
-      });
-    }) as typeof fetch;
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl
+    const { dispatch, sent } = wire(() =>
+      Response.json({ body: "Ship it.", delivery: "steer", comment_id: MESSAGE, attempt: 1 })
     );
     const accepted = await acceptUserTurn({
-      ...host({ dispatch: async () => client }),
+      ...host({ dispatch }),
       rendered: renderInbound(personPosts("Ship it?"), SESSION, DIRECT),
       frame,
     });
@@ -629,7 +672,7 @@ describe("a person's direct post", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("a take whose frame holds no first-handling proof sends no token and no key", async () => {
+  test("a take whose frame holds no first-handling proof sends no token, under a key of its own", async () => {
     const storedAt = "2026-12-03T04:05:06.123456789Z";
     for (const frame of [
       { storedAt, receivedAtMonotonicMs: performance.now() },
@@ -640,7 +683,7 @@ describe("a person's direct post", () => {
       expect(sent).toEqual([
         {
           path: `PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`,
-          key: null,
+          key: expect.any(String),
           body: {
             state: "accepted",
             actor: { id: SESSION, kind: "session" },
@@ -653,10 +696,8 @@ describe("a person's direct post", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("retained recovery of a direct comment without a first-handling proof sends the retained key", async () => {
+  test("a retained take that lost its answer stays pending when the frame comes again and finds no route, and is the turn once the route answers", async () => {
     const storedAt = "2026-12-03T04:05:06.123456789Z";
-    const acceptedAt = "2026-12-03T04:05:07.000Z";
-    const sent: { path: string; key: string | null; body: unknown }[] = [];
     let kept: RetainedUserTurnRequest | undefined;
     let forgotten = 0;
     const retained = {
@@ -669,80 +710,57 @@ describe("a person's direct post", () => {
         kept = undefined;
       },
     };
-    let failFirst = true;
-    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
-      sent.push({
-        path: `${init?.method} ${new URL(String(input)).pathname}`,
-        key: new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER),
-        body: JSON.parse(String(init?.body)),
+    let answer: () => Response = connectionLost;
+    const { dispatch, sent } = wire(() => answer());
+    const session = host({ dispatch });
+    const frameComes = (elapsedMs: number) =>
+      acceptUserTurn({
+        ...session,
+        frame: { storedAt, receivedAtMonotonicMs: performance.now() - elapsedMs },
+        rendered: renderInbound(personPosts("Ship it?"), SESSION, DIRECT),
+        retained,
       });
-      if (failFirst) {
-        failFirst = false;
-        throw new Error("connection lost after commit");
-      }
-      return Response.json({
+
+    await expect(frameComes(0)).rejects.toBeInstanceOf(DispatchWriteUnsettledError);
+    const first = kept;
+    expect(first).toEqual({
+      key: expect.any(String),
+      proof: undefined,
+      timing: { envoy_stored_at: storedAt, plugin_receipt_to_accept_ms: expect.any(Number) },
+    });
+
+    answer = noRoute;
+    await expect(frameComes(500)).rejects.toBeInstanceOf(DispatchNoRouteError);
+    expect(kept).toBe(first);
+
+    answer = () =>
+      Response.json({
         accepted_as: "user_turn",
-        accepted_at: acceptedAt,
+        accepted_at: "2026-12-03T04:05:07.000Z",
         attempt: 1,
         body: "Ship it.",
         comment_id: MESSAGE,
         delivery: "steer",
         session_id: SESSION,
       });
-    }) as typeof fetch;
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl,
-      { sleep: async () => undefined }
-    );
-    const frame = { storedAt, receivedAtMonotonicMs: performance.now() };
-    const first = host({ dispatch: async () => client });
-
-    await expect(
-      acceptUserTurn({
-        ...first,
-        frame,
-        rendered: renderInbound(personPosts("Ship it?"), SESSION, DIRECT),
-        retained,
-      })
-    ).rejects.toThrow("connection lost after commit");
-    expect(kept?.key).toEqual(expect.any(String));
-    expect(kept?.proof).toBeUndefined();
-    expect(forgotten).toBe(0);
-
-    const recovered = host({
-      dispatch: async () => client,
-      handledAlready: [`${MESSAGE}#1`],
-    });
-    const accepted = await acceptUserTurn({
-      ...recovered,
-      frame: { storedAt, receivedAtMonotonicMs: performance.now() + 500 },
-      rendered: renderInbound(personPosts("Ship it?"), SESSION, DIRECT),
-      retained,
+    expect(taken(await frameComes(1_000))?.turn).toEqual({
+      body: "Ship it.",
+      messageId: MESSAGE,
+      mode: "steer",
     });
 
-    expect(taken(accepted)?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "steer" });
     expect(forgotten).toBe(0);
-    expect(sent).toEqual([
-      {
+    expect(session.refusals).toEqual([]);
+    for (const request of sent) {
+      expect(request).toEqual({
         path: `PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`,
-        key: kept?.key ?? null,
+        key: first?.key ?? null,
         body: {
           state: "accepted",
           actor: { id: SESSION, kind: "session" },
-          ...kept?.timing,
+          ...first?.timing,
         },
-      },
-      {
-        path: `PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`,
-        key: kept?.key ?? null,
-        body: {
-          state: "accepted",
-          actor: { id: SESSION, kind: "session" },
-          ...kept?.timing,
-        },
-      },
-    ]);
+      });
+    }
   });
 });

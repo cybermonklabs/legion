@@ -4,6 +4,7 @@ import {
   DISPATCH_AS_OF_HEADER,
   type DispatchEvent,
 } from "@legion/contracts";
+import { decode } from "@toon-format/toon";
 
 import { bearerCredential } from "../bearer";
 import {
@@ -282,7 +283,11 @@ describe("renderInbound and a body an event did not carry whole", () => {
 
   test("a card that re-reads an item edited since holds its words and the edited mark as its note", async () => {
     const edit = { body: STORED_BODY, edited_at: "2026-09-10T00:00:00Z" };
-    const marked = { body: STORED_BODY, mark: "edited 2026-09-10T00:00:00Z" };
+    const marked = {
+      body: STORED_BODY,
+      editedAt: "2026-09-10T00:00:00Z",
+      mark: "edited 2026-09-10T00:00:00Z",
+    };
     const { client, requests } = dispatch(false, edit, edit);
 
     const body = await wholeCarriedBody(client, ITEM, SESSION);
@@ -299,6 +304,47 @@ describe("renderInbound and a body an event did not carry whole", () => {
         SESSION
       )
     ).toEqual(marked);
+  });
+
+  // If this test fails because it is brittle, delete it.
+  test("a body read whole brings its own edit time, on a reply on an ask and on a mention", async () => {
+    const { client } = dispatch(false, { body: STORED_BODY, edited_at: "2026-09-10T11:00:00Z" });
+    const whole = await wholeCarriedBody(client, ITEM, SESSION);
+    const carried = {
+      ...comment,
+      body_truncated: true,
+      artifact_name: "",
+      edited_at: "2026-09-10T10:00:00Z",
+    };
+    const target = `session:${SESSION}`;
+    const mention = {
+      event: {
+        ...cutEvent,
+        payload: { ...carried, mentions: [{ target, delivery: "steer", session_id: SESSION }] },
+      },
+      delivery: { attempt: 2, mode: "steer", comment_id: COMMENT_ID, target },
+    };
+    const reply = { ...cutEvent, payload: { ...carried, ask_id: "ask-1", ask_question: "Ship?" } };
+    type Card = {
+      envoy: {
+        dispatch: { edited_at?: string; reply?: string; payload?: Record<string, unknown> };
+      };
+    };
+    const shown = (frame: object) => {
+      const card = decode(
+        renderInbound(envelopeOf(frame), SESSION, undefined, whole).content
+      ) as Card;
+      return card.envoy.dispatch;
+    };
+
+    expect(shown(mention)).toMatchObject({
+      attempt: 2,
+      payload: { body: STORED_BODY, edited_at: "2026-09-10T11:00:00Z" },
+    });
+    expect(shown(reply)).toMatchObject({
+      reply: STORED_BODY,
+      edited_at: "2026-09-10T11:00:00Z",
+    });
   });
 
   test("a card that prints only what its frame carried carries no edited mark", () => {
