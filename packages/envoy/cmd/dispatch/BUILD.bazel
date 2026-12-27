@@ -1277,3 +1277,9 @@ exports_files(
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
+
+# keep
+exports_files(
+    ["testdata/alert-series.txt"],
+    visibility = ["//packages/envoy/alerts:__pkg__"],
+)

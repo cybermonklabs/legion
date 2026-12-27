@@ -23,7 +23,7 @@ named after `<n>` rather than after the hub's own name:
 | Kubernetes provider `<n>-kubernetes` | The hub's own provider, built from `kubeconfig` with server-side apply and mutable ConfigMaps (see [Its own Kubernetes provider](#its-own-kubernetes-provider)). Every resource below runs on it. |
 | PriorityClass read `<n>-priority-class` (only with `priorityClassName`) | Reads the class. The chart, the tailnet hosts and the session listener wait on the read, so a missing class fails the preview rather than the rollout. |
 | Helm chart `<n>` (`kubernetes:helm.sh/v4:Chart`) | The bundled NATS chart, release `<n>`. It renders the protected StatefulSet `<n>` (see [The protected StatefulSet](#the-protected-statefulset)); the client ClusterIP Service `serviceName` on port 4222 and, with `websocket`, port 8080; the headless Service `<n>-headless`; the ConfigMap `<n>-config` with `nats.conf` and `auth.conf`; and the PodDisruptionBudget `<n>` with `maxUnavailable: 1`. It renders no load balancer, nats-box Deployment or test Pod. |
-| NetworkPolicy `<n>` | An Ingress policy on the hub pods: TCP 4222 from every pod of each `clientNamespaces` namespace, with `tailnet` from the tailnet hosts and with a session listener from the listener's pod; with `websocket`, TCP 8080 from any source; TCP 6222 from the hub pods alone; TCP 8222 from each `monitorNamespaces` namespace, and from none without one; TCP 7777 from each `metricsNamespaces` namespace. |
+| NetworkPolicy `<n>` | An Ingress policy on the hub pods: TCP 4222 from every pod of each `clientNamespaces` namespace, with `tailnet` from the tailnet hosts and with a session listener from the listener's pod; with `websocket`, TCP 8080 from any source; TCP 6222 from the hub pods alone; TCP 8222 from each `monitorNamespaces` namespace, and from none without one; TCP 7777 from each `metricsNamespaces` namespace; with `floorCensus`, TCP 7778 from each `floorCensus.namespaces` namespace. |
 | PodMonitoring `<n>` (`monitoring.googleapis.com/v1`) | Google Managed Prometheus scrapes each hub pod's exporter on its port `prom-metrics` every 30 seconds, and keeps no `nats_consumer_*` series but those of the consumer `ossv-find-builder`, without their `consumer_desc` ([Metrics and alerts](#metrics-and-alerts)). |
 | Secret `<n>-tailnet-authkey` (only with `tailnetAuthKey`) | `tailnetAuthKey`, under the key `TS_AUTHKEY`. |
 | ConfigMap `<n>-tailnet` (only with `tailnet`) | The tailnet hosts' serve config, `serve.json`: the Service's port 4222 forwarded as TCP to `<serviceName>.<namespace>.svc.cluster.local:4222`, and its port 9020 to the session listener's own Service, `<n>-listener.<namespace>.svc.cluster.local:9020`. |
@@ -38,7 +38,8 @@ named after `<n>` rather than after the hub's own name:
 
 Each hub pod runs nats-server at `natsCpu` and `natsMemory`, each its request and its limit, under
 a `GOMEMLIMIT` (see [Sizing](#sizing)), beside the chart's config reloader at `50m` and `64Mi` and
-its Prometheus exporter at `50m` and `128Mi`. The three servers form one cluster that advertises no
+its Prometheus exporter at `50m` and `128Mi`, and with `floorCensus` the floor census's reader at
+`50m` and `64Mi`. The three servers form one cluster that advertises no
 pod address to its clients (`no_advertise`), since every client reaches the hub through a Service.
 JetStream keeps its file store on the pod's own claim, `<n>-js-<n>-<ordinal>`, of `diskSizeGb`, up
 to `maxFileStoreGb`, with no memory store, and monitoring listens on 8222. The pods spread one per
@@ -108,8 +109,9 @@ is replaced can fail to start because the old pod has not mounted the certificat
 | `natsCpu`, `natsMemory` | `1` and `2Gi`; with `streamMaxBytes`, `natsMemory` is larger (see [Sizing](#sizing)) | nats-server's container size, Kubernetes quantities, each rendered as both its request and its limit. |
 | `priorityClassName` | none | The name, a DNS subdomain, of an existing PriorityClass that every pod of the component names, hub pods, tailnet hosts and the listener pod alike. The component reads the class and never creates it. |
 | `clientNamespaces` | required | The namespaces admitted to NATS's client port, 4222: at least one, each a DNS label, none repeated. |
-| `monitorNamespaces` | none | The namespaces admitted to NATS's monitoring port, 8222, with the same rules. Without one, no namespace is. Refused beside `privateProjects`: the port answers `/connz`, `/subsz` and `/jsz` with no authentication, naming every client's subjects, connections and consumers, a private project's among them. No reader needs it then: the kubelet probes from the pod's own node, which the NetworkPolicy does not fence; the exporter in each pod reads `localhost:8222`; `kubectl port-forward` and `exec` go through the API server; and Managed Prometheus reads the exporter's port. |
+| `monitorNamespaces` | none | The namespaces admitted to NATS's monitoring port, 8222, with the same rules. Without one, no namespace is. Refused beside `privateProjects`: the port answers `/connz`, `/subsz` and `/jsz` with no authentication, naming every client's subjects, connections and consumers, a private project's among them. No reader needs it then: the kubelet probes from the pod's own node, which the NetworkPolicy does not fence; the exporter and the floor census's reader in each pod read `localhost:8222`; `kubectl port-forward` and `exec` go through the API server; and Managed Prometheus reads the exporter's port. |
 | `metricsNamespaces` | `gmp-system`, `gke-gmp-system` | The namespaces admitted to the exporter's port, 7777, with the same rules: by default Google Managed Prometheus's, whose collectors run in `gmp-system` on a Standard cluster and in `gke-gmp-system` on Autopilot. |
+| `floorCensus` | unset | The floor census's reader in each hub pod (see [The floor census's readers](#the-floor-censuss-readers)): `image`, an Envoy image pinned by digest that carries `/usr/local/bin/envoy-floor-census`, and `namespaces`, the namespaces admitted to the readers' port, 7778, at least one, with the same rules as `clientNamespaces`. Taken with and without `privateProjects`. Unset, the hub renders no reader and no rule for it. |
 | `users` | none | The NATS server's nkey users, as [for `gcp:NatsHub`](nats-hub.md#the-hubs-users). At least one is required unless the hub runs a session listener, which with a seed is a user of its own. A listener with `natsAudience` is no user, and the `authCallout` it needs names its `serviceUser` among `users`. |
 | `sessionUser` | unset | `name` and `nkey`, the user a TCP client presenting no credential becomes, granted `SessionPermissions()`, as for `gcp:NatsHub`. With `websocket`, it cannot connect over WebSocket. |
 | `authCallout` | unset | The auth service's callout, a `nats:AuthCallout` (`issuer`, `xkey`, `serviceUser`, each required), as for `gcp:NatsHub` (see [The auth service](nats-hub.md#the-auth-service)). The session listener, `listener` or `tailnet.listener`, stays beside it. With a seed the listener connects as a user with a stored seed, whose key is in `auth_users`, so it never reaches the auth service, and `privateProjects` refuses it; with `natsAudience` it connects through the auth service by a projected token of its own ServiceAccount, and the hub renders no user for it ([The session listener](#the-session-listener)). While `sessionUser` is set, a TCP client presenting no credential still becomes the session user past the auth service. Set, `auth.conf` ends with the ping lines, followed beside `privateProjects` by the server tag ([NATS authorization](nats-authorization.md)), and `nats.conf`'s `cluster` block keeps the routes' ping at `ping_interval: "30s"` and `ping_max: 2` ([routes](nats-hub.md#two-ports-guarded-by-the-networkpolicy-alone-unless-routeauthorization-has-reached-authorization)). The hub pods' annotation `envoy-infra.sjawhar.dev/auth-callout` is the SHA-256 of `core.Authorization.CalloutLines()`, the `auth_callout` block, the ping lines and, beside `privateProjects`, the server tag, so a change to `authCallout`, to the keys of `users` or the listener's key while it is set, the listener's move between a seed and `natsAudience` among them, to `privateProjects`, or to the ping lines rolls the hub pods ([why](nats-hub.md#a-reload-not-a-replacement)). A change of a user's grant alone does not roll them. Unset, the hub renders exactly what it rendered before callouts existed. |
@@ -717,11 +719,32 @@ pod has no sized input at all: its two fixed containers, the tailscale container
 the ratio and the ceilings. The hub pod counts nats-server with the reloader's `50m`
 and `64Mi` and the exporter's `50m` and `128Mi`, so `5Gi` at the default `natsCpu` of 1 makes a
 pod of `1100m` and `5312Mi`, about 4.7 GiB per CPU, and a larger `natsMemory` may need `natsCpu`
-raised with it: the refusal names `natsCpu` then. The listener pod holds the listener container
+raised with it: the refusal names `natsCpu` then. With `floorCensus` the hub pod counts its
+reader's `50m` and `64Mi` too. The listener pod holds the listener container
 alone, so `<l>.cpu` and `<l>.memory` are that pod's whole request and
 meet the floors, the ratio and the ceilings on their own. Each of those two refusals names the
 listener pod and the input: `<l>.cpu` or `<l>.memory`, with `<l>` the path the listener is
 declared at, `listener` or `tailnet.listener`.
+
+### The floor census's readers
+
+The floor census (`packages/envoy/cmd/envoy-floor-census`) reads the connections of each of a hub's
+servers from its monitoring port. With `monitorNamespaces` it reads that port itself, from its own
+pod. A hub with `privateProjects` admits no other pod to the port, so `floorCensus` puts a reader in
+each hub pod instead: the container `floor-census`, which reads `http://localhost:8222` there, as
+the exporter does, and answers the census on port 7778. A reader names the connections that the
+census records, those of listeners and of the auth service, and gives any other connection as an id
+with no name, user or subject, so no pod of `floorCensus.namespaces` learns of a private project's
+clients. The NetworkPolicy admits those namespaces to 7778 and nobody to 8222.
+
+The component renders no census. Give the one you run a URL for each of the three servers, in
+`ENVOY_FLOOR_CENSUS_SERVERS`:
+`http://<n>-<ordinal>.<n>-headless.<namespace>.svc.cluster.local:7778`, for the ordinals 0, 1 and 2.
+
+The reader is a container of the hub pods, so setting `floorCensus`, removing it and changing its
+`image` each restart the hub pods one at a time. A pod is ready only while each of its containers
+runs, the reader among them, so an image that does not carry the program stops that roll at its
+first pod.
 
 ### Metrics and alerts
 

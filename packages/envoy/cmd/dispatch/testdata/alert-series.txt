@@ -1,0 +1,1 @@
+# TYPE envoy_dispatch_listener_floor_probes_admitted_total counter

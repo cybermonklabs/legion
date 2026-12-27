@@ -12,6 +12,38 @@ Without that override, Bazel reads `PREVIOUS_RELEASE_COMMIT` from `packages/envo
 Use `//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test` to run both sides from this tree.
 See [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) for the release roles.
 
+## A comment's sends and copies
+
+`TestFormCopies*` in `twobuild_compatible_post_*_test.go` run this tree's Dispatch and listener on a database that release 1's own migrations have changed, and count what a session is shown.
+Each case runs on two hosts:
+
+- `recorder` registers a session with the host rule `comment-once` and checks each frame that the listener hands it against the stored one.
+- `older` is the session code of `claude-envoy` and `codex-envoy` at the commit in `olderHostCommit`. It must be a commit of `main` from before the plugins know the comment rules. The cases check what its agent is shown.
+
+Build the older host once, from a checkout that has that commit:
+
+```sh
+packages/envoy/scripts/build-comment-host.sh --commit <olderHostCommit> --out "$TMPDIR/older-host"
+ENVOY_OLDER_HOST_BUILD="$TMPDIR/older-host" go test -tags twobuild -run '^TestFormCopiesOfASendAndItsRetry$/^FC01$' ./cmd/dispatch
+```
+
+Without `ENVOY_OLDER_HOST_BUILD` each `older` row skips.
+`TestFormCopiesBesideTheBuildBeforeTheBase` also needs `DISPATCH_COMPATIBLE_BASE_PREDECESSOR_BUILD`, a build of `build-dispatch-build.sh`.
+A row's name begins with its case number, so `-run` takes one case.
+
+## A frame that a listener withholds
+
+`twobuild_compatible_post_withheld_test.go` runs this tree's Dispatch with this tree's edge and shared listeners.
+A session's listener withholds a frame of a project that the listener or the session's token does not name, and the case reads the listener's report, the stored attempt and the withheld counter.
+Each case's name begins with its number:
+
+```sh
+go test -tags twobuild -run '^TestWithheldSendReadsNotDelivered$/^EW1$' ./cmd/dispatch
+```
+
+`TestWithheldFrameWhoseReportFindsNoRoute` also needs `DISPATCH_COMPATIBLE_BASE_PREDECESSOR_BUILD`.
+No case uses the older host, so leave `ENVOY_OLDER_HOST_BUILD` unset: the shared rig starts that host wherever it is set.
+
 ## Forward repair
 
 The forward-repair rows also accept image directories through optional `DISPATCH_SERVED_BUILD`, `DISPATCH_FAILED_BUILD`, `DISPATCH_REPAIR_BUILD` and `DISPATCH_BROKER_BUILD` (R/F/N/B).

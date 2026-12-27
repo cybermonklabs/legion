@@ -1,8 +1,8 @@
 // Package check holds the alert rules' expression tests. Each parses every rule of a fresh render
 // of packages/envoy/alerts/delivery.rules.yaml with Prometheus's own PromQL parser, of the release
 // whose promtool runs the rule tests. packages/envoy/alerts/README.md, "The check module", says why
-// they are a module of their own, and packages/envoy/alerts/test-rules.sh runs the four of them by
-// name with GOWORK=off.
+// they are a module of their own, and packages/envoy/alerts/test-rules.sh runs them by name with
+// GOWORK=off.
 package check
 
 import (
@@ -26,20 +26,34 @@ import (
 )
 
 var (
-	rulesFile      = filepath.Join("..", "delivery.rules.yaml")
-	ruleTestsFile  = filepath.Join("..", "delivery.rules.test.yaml")
-	listenerSeries = filepath.Join("..", "..", "cmd", "listener", "testdata", "served-series.txt")
-	probeSeries    = filepath.Join("..", "..", "cmd", "envoy-probe", "testdata", "served-series.txt")
-	ciTools        = filepath.Join("..", "..", "..", "..", ".github", "ci-tools.yaml")
+	rulesFile     = filepath.Join("..", "delivery.rules.yaml")
+	ruleTestsFile = filepath.Join("..", "delivery.rules.test.yaml")
+	ciTools       = filepath.Join("..", "..", "..", "..", ".github", "ci-tools.yaml")
 )
 
 const renderedFile = "delivery.rules.rendered.yaml"
 
-const (
-	evaluationInterval = 30 * time.Second
-	probeInterval      = 10 * time.Second
-	listenerInterval   = time.Minute
-)
+const evaluationInterval = 30 * time.Second
+
+type servedBy struct {
+	program, file string
+	interval      time.Duration
+}
+
+var programs = []servedBy{
+	{"listener", filepath.Join("..", "..", "cmd", "listener", "testdata", "served-series.txt"), time.Minute},
+	{"probe", filepath.Join("..", "..", "cmd", "envoy-probe", "testdata", "served-series.txt"), 10 * time.Second},
+	{"Dispatch server", filepath.Join("..", "..", "cmd", "dispatch", "testdata", "alert-series.txt"), time.Minute},
+	{"floor census", filepath.Join("..", "..", "cmd", "envoy-floor-census", "testdata", "served-series.txt"), time.Minute},
+}
+
+func seriesLists() string {
+	lists := make([]string, len(programs))
+	for i, by := range programs {
+		lists[i] = fmt.Sprintf("the %s's %s", by.program, by.file)
+	}
+	return strings.Join(lists, ", ")
+}
 
 var targetLabels = []string{"pod", "instance"}
 
@@ -73,14 +87,10 @@ func freshRender(t *testing.T) (alertrules.File, []rule) {
 	return file, rules
 }
 
-type servedBy struct {
-	program, file string
-}
-
 func servedSeries(t *testing.T) map[string]servedBy {
 	t.Helper()
 	series := make(map[string]servedBy)
-	for _, list := range []servedBy{{"listener", listenerSeries}, {"probe", probeSeries}} {
+	for _, list := range programs {
 		raw, err := os.ReadFile(list.file)
 		if err != nil {
 			t.Fatalf("read %s: %v", list.file, err)
@@ -117,7 +127,7 @@ func metricName(vs *parser.VectorSelector) string {
 	return ""
 }
 
-// Each series a rule's expression names is one the listener or the probe serves, and each rule's
+// Each series a rule's expression names is on the list of a program that serves it, and each rule's
 // thresholds are its parameters, each compared at its production value.
 func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T) {
 	t.Parallel()
@@ -135,7 +145,7 @@ func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T)
 			case name == "":
 				problems = append(problems, fmt.Sprintf("%s: the selector %s names no series", r.source.Name, vs))
 			case !ok:
-				problems = append(problems, fmt.Sprintf("%s: it names the series %s, which neither the listener (%s) nor the probe (%s) serves", r.source.Name, name, listenerSeries, probeSeries))
+				problems = append(problems, fmt.Sprintf("%s: it names the series %s, which is on none of %s", r.source.Name, name, seriesLists()))
 			}
 			return nil
 		})
@@ -163,8 +173,35 @@ func TestEveryRuleAggregatesAwayTargetLabels(t *testing.T) {
 	}
 }
 
-// The rule tests name the committed render and evaluate every 30 s, each group gives the listener's
-// series every 60 s or the probe's every 10 s, and each rule has a group whose input passes its
+// A set operation's result carries the labels of its left side alone for and and unless, and of
+// either side for or, so targetLabelsKept shows a target label gone only where that side drops it.
+func TestASetOperationKeepsTheTargetLabelsOfTheSideItsResultCarries(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		expr string
+		kept bool
+	}{
+		{`max by (hub, build) (a) and on (hub) b`, false},
+		{`max by (hub, build) (a) unless on (hub) b`, false},
+		{`a and on (hub) max by (hub) (b)`, true},
+		{`a unless on (hub) max by (hub) (b)`, true},
+		{`max by (hub, pod) (a) and on (hub) max by (hub) (b)`, true},
+		{`(max by (hub) (a) and on (hub) b) or on (hub) max by (hub) (b)`, false},
+		{`(max by (hub) (a) and on (hub) b) or on (hub) b`, true},
+		{`max by (hub) (a) * on (hub) group_left (instance) b`, true},
+	} {
+		expr, err := promql.ParseExpr(row.expr)
+		if err != nil {
+			t.Fatalf("parse %q: %v", row.expr, err)
+		}
+		if kept := targetLabelsKept(expr); (kept != nil) != row.kept {
+			t.Errorf("targetLabelsKept(%s) = %v, want a kept label: %t", row.expr, kept, row.kept)
+		}
+	}
+}
+
+// The rule tests name the committed render and evaluate every 30 s, each group gives the series of
+// programs that are scraped at its interval, and each rule has a group whose input passes its
 // production threshold, where its alert fires after an empty alert list at every evaluation
 // before, and a group whose input stands at that threshold, where its alert list is empty. A
 // group shows where its input stands by a promql_expr_test of the expression the rule compares
@@ -455,7 +492,10 @@ func targetLabelsKept(e parser.Expr) parser.Expr {
 			}
 		}
 	case *parser.BinaryExpr:
-		if n.Op == parser.LOR || n.LHS.Type() == parser.ValueTypeScalar || n.RHS.Type() == parser.ValueTypeScalar {
+		switch {
+		case n.Op == parser.LAND || n.Op == parser.LUNLESS:
+			return targetLabelsKept(n.LHS)
+		case n.Op == parser.LOR || n.LHS.Type() == parser.ValueTypeScalar || n.RHS.Type() == parser.ValueTypeScalar:
 			if kept := targetLabelsKept(n.LHS); kept != nil {
 				return kept
 			}
@@ -503,7 +543,7 @@ type testGroup struct {
 func readGroup(g ruleTestGroup, served map[string]servedBy, ruleNames map[string]bool) (testGroup, []string) {
 	group := testGroup{name: g.Name, alerts: map[string]map[time.Duration]bool{}, values: map[string]map[time.Duration][]float64{}}
 	var problems []string
-	programs := map[string]bool{}
+	intervals := map[string]time.Duration{}
 	for _, s := range g.InputSeries {
 		series, _, err := promql.ParseSeriesDesc(s.Series + " " + s.Values)
 		if err != nil {
@@ -513,21 +553,23 @@ func readGroup(g ruleTestGroup, served map[string]servedBy, ruleNames map[string
 		name := series.Get(labels.MetricName)
 		by, ok := served[name]
 		if !ok {
-			problems = append(problems, fmt.Sprintf("group %q: its input series %s is served by neither the listener nor the probe", g.Name, name))
+			problems = append(problems, fmt.Sprintf("group %q: its input series %s is on none of %s", g.Name, name, seriesLists()))
 			continue
 		}
-		programs[by.program] = true
+		intervals[by.program] = by.interval
 	}
 	interval, err := duration(g.Interval)
 	switch {
 	case err != nil:
 		problems = append(problems, fmt.Sprintf("group %q: its interval %q is no duration: %v", g.Name, g.Interval, err))
-	case len(programs) != 1:
-		problems = append(problems, fmt.Sprintf("group %q: its input series are those of %q, and a group gives one program's series, at that program's scrape interval", g.Name, slices.Sorted(maps.Keys(programs))))
-	case programs["probe"] && interval != probeInterval:
-		problems = append(problems, fmt.Sprintf("group %q: it gives the probe's series every %s, and the probe is scraped every %s", g.Name, model.Duration(interval), model.Duration(probeInterval)))
-	case programs["listener"] && interval != listenerInterval:
-		problems = append(problems, fmt.Sprintf("group %q: it gives the listener's series every %s, and the listener is scraped every %s", g.Name, model.Duration(interval), model.Duration(listenerInterval)))
+	case len(intervals) == 0:
+		problems = append(problems, fmt.Sprintf("group %q: it gives no program's series", g.Name))
+	default:
+		for _, program := range slices.Sorted(maps.Keys(intervals)) {
+			if interval != intervals[program] {
+				problems = append(problems, fmt.Sprintf("group %q: it gives the %s's series every %s, and the %s is scraped every %s", g.Name, program, model.Duration(interval), program, model.Duration(intervals[program])))
+			}
+		}
 	}
 	for _, a := range g.AlertRuleTests {
 		at, err := duration(a.EvalTime)
