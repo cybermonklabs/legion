@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Test NATS servers retain shutdown completion across repeated stop and cleanup calls:
+  a later stop or cleanup joins the shutdown already running. An unfinished shutdown
+  keeps its store, refuses restart and prevents stream or configuration mutations until
+  that instance finishes.
+time: 2026-12-26T20:00:00Z
+custom:
+  Issue: INFRA-8286
