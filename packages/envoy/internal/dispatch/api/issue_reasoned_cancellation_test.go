@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -9,10 +10,15 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const cancellationReason = "The dependent still needs a delivery, but this child will not deliver it."
+
+// cancelledChildPull is the open, unmerged pull request the unfinished child holds when it is cancelled.
+const cancelledChildPull = 4401
 
 func TestManagingParentCancelsAnUnfinishedChild(t *testing.T) {
 	t.Parallel()
@@ -47,13 +53,21 @@ func TestManagingParentCancelsAnUnfinishedChild(t *testing.T) {
 			t.Errorf("refusal left %d close events for %s, want none", count, child)
 		}
 	}
-	open := func(t *testing.T, child string) bool {
+	openChildKeys := func(t *testing.T, claim string) []string {
 		t.Helper()
 		children, err := openChildren(t.Context(), rig.database.Pool, parent)
 		if err != nil {
 			t.Fatalf("read open children of %s: %v", parent, err)
 		}
-		return slices.ContainsFunc(children, func(row closeReasonDetail) bool { return row.Key == child })
+		keys := make([]string, 0, len(children))
+		for _, row := range children {
+			keys = append(keys, row.Key)
+		}
+		t.Logf("CAPACITY_NOTICE_SUBJECT claim=%s size=%d parent=%s children=%v", claim, len(keys), parent, keys)
+		if len(keys) == 0 {
+			t.Fatalf("CAPACITY_NOTICE_INCOMPLETE empty-subject claim=%s parent=%s", claim, parent)
+		}
+		return keys
 	}
 
 	child := newChild(t)
@@ -132,8 +146,16 @@ func TestManagingParentCancelsAnUnfinishedChild(t *testing.T) {
 	})
 
 	t.Run("unfinished", func(t *testing.T) {
-		if !open(t, child) {
-			t.Fatalf("open-child check cannot see fixture child %s before the request", child)
+		// A sibling stays open, so the open-child check after the close still reads a non-empty population.
+		sibling := newChild(t)
+		// The child gets a real attempt and an open, unmerged pull request. The no-credit check after the
+		// close then reads at least one attempt and one pull request.
+		subject := taskWorkflowRig{routeTour: tour, issue: tourIssue{Key: child}, daemon: outageByItsDaemon(t, tour, brokerTestProject, nil).As}
+		subject.setPlan(t, map[string]any{"id": "work", "role": "implementer"})
+		subjectAttempt := subject.take(t, "work", uuid.NewString())
+		writeHeadOnBase(t, rig.database, closeRepo, cancelledChildPull, headCommit, "open", child, "main")
+		if openBefore := openChildKeys(t, "open-children-before"); !slices.Contains(openBefore, child) || !slices.Contains(openBefore, sibling) {
+			t.Fatalf("open-child check cannot see fixture children %s and %s before the request: %v", child, sibling, openBefore)
 		}
 		body := request(t, child)
 		body["reason"] = cancellationReason
@@ -171,8 +193,12 @@ func TestManagingParentCancelsAnUnfinishedChild(t *testing.T) {
 			t.Errorf("stored event request=%q reason=%q actor=%s/%q folded_into present=%t, want request %q reason %q and the managing session with no fold target",
 				eventRequest, reason, actorKind, actor, foldedInto, requestID, cancellationReason)
 		}
-		if open(t, child) {
+		openAfter := openChildKeys(t, "open-children-after")
+		if slices.Contains(openAfter, child) {
 			t.Errorf("parent's open-child check still counts %s", child)
+		}
+		if !slices.Contains(openAfter, sibling) {
+			t.Errorf("parent's open-child check no longer counts the open sibling %s: %v", sibling, openAfter)
 		}
 		if t.Failed() {
 			return
@@ -191,40 +217,113 @@ func TestManagingParentCancelsAnUnfinishedChild(t *testing.T) {
 		if err != nil || !found || after.Reason != recorded.Reason || after.Actor != recorded.Actor || !after.AnsweredAt.Equal(recorded.AnsweredAt) {
 			t.Errorf("retry changed the stored receipt from %+v to %+v (found=%t err=%v)", recorded, after, found, err)
 		}
-		assertNoCancellationCredit(t, rig, child)
+		credit := assertNoCancellationCredit(t, rig.database, child)
+		if !slices.ContainsFunc(credit.attempts, func(attempt workflowstore.TaskAttempt) bool { return attempt.ID == subjectAttempt }) {
+			t.Errorf("the no-credit check did not read the cancelled child's attempt %s: %+v", subjectAttempt, credit.attempts)
+		}
+		if !slices.ContainsFunc(credit.pulls, func(pull workflowstore.TaskPull) bool {
+			return pull.Repository == closeRepo && pull.Number == cancelledChildPull && pull.State == "open"
+		}) {
+			t.Errorf("the no-credit check did not read the cancelled child's open pull request %s#%d: %+v", closeRepo, cancelledChildPull, credit.pulls)
+		}
 	})
 
 	t.Run("verified_close_of_complete_work", func(t *testing.T) {
 		complete := newCloseRig(t, "CCMP")
+		// Positive counterpart: verified, delivered work shows credit on the surfaces the no-credit check reads.
+		complete.approveVerification(t, checkStatesBlock("k1", ciCheckOrdinary, "The command exits successfully."))
+		plan := map[string]any{"tasks": []any{closeTask("work", map[string]any{"merges": true})}}
+		wantStatus(t, "register the complete issue's task plan", complete.putPlan(t, uuid.NewString(), plan), http.StatusOK)
+		delivered := uuid.NewString()
+		complete.seedAttempt(t, "work", delivered, uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, closeRepo))
 		complete.protectedMerge(t, 70)
+		complete.record(t, "k1", "pass", headCommit)
+		complete.passStands(t, "k1", model.PassStandsYes)
 		wantClosed(t, complete.close(t, complete.daemon, uuid.NewString(), complete.revision(t)), closeOutcomeClosed)
 		if status, mark := complete.status(t), complete.closedMark(t); status != "done" || mark == nil || mark.Disposition != "verified" {
 			t.Errorf("complete issue status=%s close=%+v, want done with a verified close", status, mark)
 		}
+		requireCancellationCreditVisible(t, complete.database, complete.issue, delivered)
 	})
 }
 
-func assertNoCancellationCredit(t *testing.T, rig *legionStatusRig, child string) {
+// cancellationCredit is what the no-credit check reads for one issue: the issue rows the pass count
+// covers, the stored passes, the pull requests a close considers and the task attempts.
+type cancellationCredit struct {
+	issues   int
+	passes   int
+	pulls    []workflowstore.TaskPull
+	attempts []workflowstore.TaskAttempt
+}
+
+func readCancellationCredit(t *testing.T, database *store.Store, issue string) cancellationCredit {
 	t.Helper()
-	var passes int
-	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from check_results where issue_key = $1 and verdict = 'pass'`, child).Scan(&passes); err != nil {
-		t.Fatalf("read stored passes on %s: %v", child, err)
+	var credit cancellationCredit
+	if err := database.Pool.QueryRow(t.Context(), `select count(distinct i.key), count(r.id) filter (where r.verdict = 'pass')
+		from issues i left join check_results r on r.issue_key = i.key or r.check_issue_key = i.key
+		where i.key = $1`, issue).Scan(&credit.issues, &credit.passes); err != nil {
+		t.Fatalf("read stored passes on %s: %v", issue, err)
 	}
-	if passes != 0 {
-		t.Errorf("cancellation recorded %d passes on %s, want none", passes, child)
-	}
-	view, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.database.Pool, child)
+	view, err := workflowstore.ReadTaskWorkflow(t.Context(), database.Pool, issue)
 	if err != nil {
-		t.Fatalf("read stored delivery on %s: %v", child, err)
+		t.Fatalf("read stored delivery on %s: %v", issue, err)
 	}
-	for _, pull := range view.PullRequestsForClose() {
+	credit.pulls, credit.attempts = view.PullRequestsForClose(), view.Attempts
+	return credit
+}
+
+func assertNoCancellationCredit(t *testing.T, database *store.Store, child string) cancellationCredit {
+	t.Helper()
+	credit := readCancellationCredit(t, database, child)
+	for _, subject := range []struct {
+		claim string
+		size  int
+	}{
+		{"cancelled-child-pass-count", credit.issues},
+		{"cancelled-child-close-pulls", len(credit.pulls)},
+		{"cancelled-child-attempts", len(credit.attempts)},
+	} {
+		t.Logf("CAPACITY_NOTICE_SUBJECT claim=%s size=%d issue=%s", subject.claim, subject.size, child)
+		if subject.size == 0 {
+			t.Errorf("CAPACITY_NOTICE_INCOMPLETE empty-subject claim=%s issue=%s", subject.claim, child)
+		}
+	}
+	if credit.passes != 0 {
+		t.Errorf("cancellation recorded %d passes on %s, want none", credit.passes, child)
+	}
+	for _, pull := range credit.pulls {
 		if merge := pull.DeliveryMerge(); merge != "" {
 			t.Errorf("cancellation gave %s protected delivery %s", child, merge)
 		}
 	}
-	for _, attempt := range view.Attempts {
+	for _, attempt := range credit.attempts {
 		if attempt.Delivered {
 			t.Errorf("cancellation credited delivery to %s attempt %s", child, attempt.ID)
 		}
+	}
+	return credit
+}
+
+// requireCancellationCreditVisible reads the surfaces assertNoCancellationCredit reads and requires each
+// to show credit: a stored pass, a protected merge and the delivered attempt.
+func requireCancellationCreditVisible(t *testing.T, database *store.Store, issue, attempt string) {
+	t.Helper()
+	credit := readCancellationCredit(t, database, issue)
+	var merges, delivered []string
+	for _, pull := range credit.pulls {
+		if merge := pull.DeliveryMerge(); merge != "" {
+			merges = append(merges, merge)
+		}
+	}
+	for _, a := range credit.attempts {
+		if a.Delivered {
+			delivered = append(delivered, a.ID)
+		}
+	}
+	t.Logf("CAPACITY_NOTICE_CREDIT_VISIBLE claim=verified-close-credit issue=%s issues=%d passes=%d pulls=%d delivery_merges=%v attempts=%d delivered_attempts=%v",
+		issue, credit.issues, credit.passes, len(credit.pulls), merges, len(credit.attempts), delivered)
+	if credit.issues != 1 || credit.passes == 0 || len(merges) == 0 || !slices.Contains(delivered, attempt) {
+		t.Errorf("the no-credit surfaces show no credit for verified, delivered work on %s: issues=%d passes=%d delivery_merges=%v delivered_attempts=%v, want attempt %s delivered",
+			issue, credit.issues, credit.passes, merges, delivered, attempt)
 	}
 }

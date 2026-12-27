@@ -81,6 +81,16 @@ func requireStandaloneParentSlot(t *testing.T, r *personHandoverRig, parent stri
 	if current.issue != original.issue || current.index != original.index || !current.admittedAt.Equal(original.admittedAt) {
 		t.Fatalf("%s: parent %s changed its slot: before=%+v after=%+v", checkpoint, parent, original, current)
 	}
+	// The no-transition read below is meaningful only if the same capture saw the parent's own grant.
+	captured := standaloneSlotDeltas(t, r, parent, 0)
+	granted := slices.ContainsFunc(captured, func(delta slotDelta) bool {
+		return delta.old == nil && delta.new != nil && *delta.new == strconv.Itoa(original.index)
+	})
+	t.Logf("CAPACITY_NOTICE_SUBJECT claim=parent-slot-capture checkpoint=%s parent=%s size=%d granted=%t", checkpoint, parent, len(captured), granted)
+	if !granted {
+		t.Fatalf("CAPACITY_NOTICE_INCOMPLETE empty-subject claim=parent-slot-capture checkpoint=%s parent=%s: %d captured slot changes, none grants slot %d",
+			checkpoint, parent, len(captured), original.index)
+	}
 	if deltas := standaloneSlotDeltas(t, r, parent, watermark); len(deltas) != 0 {
 		t.Fatalf("%s: parent %s had %d slot transitions after marker %d", checkpoint, parent, len(deltas), watermark)
 	}
@@ -133,6 +143,19 @@ func TestComposedStandaloneCancellationOfAChildWaitingForCapacity(t *testing.T) 
 	f.admitWithApprovedSpec(f.other, typed)
 	independent := f.worker(f.other, typed.Key, claim.RoleTester)
 	f.assertStart(independent, typed.Key, f.workflow("waiting-child-independent", typed.Key).slot(t, "independent"))
+	// The waiting child holds a real outside attempt, so the no-delivery read after the close iterates at least one attempt.
+	executing := f.team(f.other, "Other team holding the waiting child's outside task")
+	f.home.approve(child.PrimaryArtifactID)
+	f.ownerPlan("waiting-child-plan", child.Key, f.document(child.Key, "outside"), 1, composedOutsideTask("outside"))
+	outsideSlot := f.workflow("waiting-child-before-outside-take", child.Key).slot(t, "outside")
+	if !outsideSlot.Ready || outsideSlot.Attempt != "" {
+		t.Fatalf("the waiting child's outside task is not available: %+v", outsideSlot)
+	}
+	grant := f.requireDaemonTaskTake("waiting-child-outside-take", executing, child.Key, outsideSlot)
+	outside := f.worker(f.other, child.Key, claim.RoleImplementer)
+	if outside.start.Attempt != grant.Attempt || outside.start.Task != outsideSlot.Key || outside.start.TeamIssue != executing.issue {
+		t.Fatalf("the waiting child's outside worker is not from the actual take: %+v / %+v", grant, outside.start)
+	}
 	legacyTodo := f.other.setStatus(legacy.Key, "todo")
 	f.other.applied(f.other.newestEvent(legacy.Key, "issue.updated", func(event scratchEvent) bool { return event.Seq == legacyTodo.LastSeq }))
 	f.home.approve(child.PrimaryArtifactID)
@@ -150,6 +173,12 @@ func TestComposedStandaloneCancellationOfAChildWaitingForCapacity(t *testing.T) 
 		t.Fatalf("the queued child is not the parent's open todo: %+v", queued)
 	}
 	requireStandaloneUnslotted(t, f.home, child.Key)
+	homeLaunches := f.workerRuntimes[f.home].launchesFor(parent.Key)
+	t.Logf("CAPACITY_NOTICE_SUBJECT claim=waiting-child-home-launches size=%d runtime=%s control_issue=%s",
+		len(homeLaunches), f.home.cfg.Project, parent.Key)
+	if len(homeLaunches) == 0 {
+		t.Fatalf("CAPACITY_NOTICE_INCOMPLETE empty-subject claim=waiting-child-home-launches runtime=%s control_issue=%s", f.home.cfg.Project, parent.Key)
+	}
 	if count := len(f.workerRuntimes[f.home].launchesFor(child.Key)); count != 0 {
 		t.Fatalf("the waiting child already launched %d workers", count)
 	}
@@ -198,13 +227,22 @@ func TestComposedStandaloneCancellationOfAChildWaitingForCapacity(t *testing.T) 
 	var status, outcome, storedReason, actor string
 	var passes int
 	if err := board.QueryRow(t.Context(), `select i.status, c.outcome, c.reason, c.actor->>'id',
-		(select count(*) from check_results r where r.issue_key = i.key and r.verdict = 'pass')
+		(select count(*) from check_results r where (r.issue_key = i.key or r.check_issue_key = i.key) and r.verdict = 'pass')
 		from issues i join issue_close_requests c on c.issue_key = i.key where i.key = $1 and c.request_id = $2`, child.Key, requestID).
 		Scan(&status, &outcome, &storedReason, &actor, &passes); err != nil || status != "done" || outcome != "closed" ||
 		storedReason != reason || actor != principal || passes != 0 {
 		t.Fatalf("waiting-child stored status=%s outcome=%s reason=%q actor=%s passes=%d: %v", status, outcome, storedReason, actor, passes, err)
 	}
-	if view := r36FoldSnapshot(f, "waiting-child-no-delivery", child.Key); view.Revision < event.Seq ||
+	t.Logf("CAPACITY_NOTICE_SUBJECT claim=waiting-child-pass-count size=1 issue=%s request=%s", child.Key, requestID)
+	view := r36FoldSnapshot(f, "waiting-child-no-delivery", child.Key)
+	t.Logf("CAPACITY_NOTICE_SUBJECT claim=waiting-child-attempts size=%d issue=%s", len(view.Attempts), child.Key)
+	if len(view.Attempts) == 0 {
+		t.Fatalf("CAPACITY_NOTICE_INCOMPLETE empty-subject claim=waiting-child-attempts issue=%s", child.Key)
+	}
+	if !slices.ContainsFunc(view.Attempts, func(attempt dispatch.WorkflowAttempt) bool { return attempt.ID == grant.Attempt }) {
+		t.Fatalf("the no-delivery read lost the waiting child's outside attempt %s: %+v", grant.Attempt, view.Attempts)
+	}
+	if view.Revision < event.Seq ||
 		slices.ContainsFunc(view.Attempts, func(attempt dispatch.WorkflowAttempt) bool { return attempt.Delivered || attempt.PassStands }) {
 		t.Fatalf("waiting child has missing close revision or recorded delivery: %+v", view)
 	}
@@ -221,6 +259,34 @@ func TestComposedStandaloneDependencyDeliveryControl(t *testing.T) {
 	}
 	composedWholeIssueDeliveryWithIdentity(t, "standalone-protected-delivery-control", false, standaloneOriginalRepoID)
 	t.Log("STANDALONE_CANCEL_DELIVERY_CONTROL both dependent readers accepted exact protected delivery")
+}
+
+// requireStandaloneCreditVisible reads the attempt surface the waiting child's no-delivery check reads
+// and requires the named attempts of a genuinely delivered source to hold delivery and a standing pass.
+func requireStandaloneCreditVisible(f *composedOutside, label, issue string, attempts ...string) {
+	t := f.t
+	t.Helper()
+	view := r36FoldSnapshot(f, label, issue)
+	if len(attempts) == 0 {
+		t.Fatalf("CAPACITY_NOTICE_INCOMPLETE empty-subject claim=%s issue=%s: no attempt named", label, issue)
+	}
+	var delivered, standing []string
+	for _, attempt := range view.Attempts {
+		if attempt.Delivered {
+			delivered = append(delivered, attempt.ID)
+		}
+		if attempt.PassStands {
+			standing = append(standing, attempt.ID)
+		}
+	}
+	t.Logf("CAPACITY_NOTICE_CREDIT_VISIBLE claim=%s issue=%s attempts=%d delivered=%v pass_stands=%v want=%v",
+		label, issue, len(view.Attempts), delivered, standing, attempts)
+	for _, want := range attempts {
+		if !slices.Contains(delivered, want) || !slices.Contains(standing, want) {
+			t.Fatalf("%s: the no-delivery surface shows no credit for delivered attempt %s of %s: delivered=%v pass_stands=%v, want it on both",
+				label, want, issue, delivered, standing)
+		}
+	}
 }
 
 func requireStandaloneUnslotted(t *testing.T, r *personHandoverRig, issue string) {

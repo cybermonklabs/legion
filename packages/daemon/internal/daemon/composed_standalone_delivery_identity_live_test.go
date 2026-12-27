@@ -212,6 +212,10 @@ func (f *composedOutside) requireDeliverySurvivesReplay(source string, pull comp
 ) {
 	t := f.t
 	t.Helper()
+	t.Logf("CAPACITY_NOTICE_SUBJECT claim=replay-dependent-takes size=%d source=%s", len(dependents), source)
+	if len(dependents) == 0 {
+		t.Fatalf("CAPACITY_NOTICE_INCOMPLETE empty-subject claim=replay-dependent-takes source=%s", source)
+	}
 	f.requireAttributedDeliveryPull(pull)
 	f.completed("delivered-before-restart", source, producer, receipt)
 	for _, dependent := range dependents {
@@ -339,9 +343,16 @@ func proveStandaloneIdentityFence(t *testing.T, contradictory bool) {
 	requireStandaloneDependentHeld(f, dependent.Key, producer.Key, "after-identity-fence")
 	f.requireNoDeliveryTake(dependent.Key)
 	view := r36FoldSnapshot(f, "identity-fence-source", producer.Key)
-	if slices.ContainsFunc(view.Attempts, func(a dispatch.WorkflowAttempt) bool {
-		return a.ID == worker.start.Attempt && (a.Delivered || a.Report != nil)
-	}) {
+	fenced := slices.IndexFunc(view.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.ID == worker.start.Attempt })
+	size := 0
+	if fenced >= 0 {
+		size = 1
+	}
+	t.Logf("CAPACITY_NOTICE_SUBJECT claim=identity-fence-attempt case=%s size=%d attempts=%d attempt=%s", name, size, len(view.Attempts), worker.start.Attempt)
+	if fenced < 0 {
+		t.Fatalf("CAPACITY_NOTICE_INCOMPLETE empty-subject claim=identity-fence-attempt case=%s: %s lost attempt %s", name, producer.Key, worker.start.Attempt)
+	}
+	if a := view.Attempts[fenced]; a.Delivered || a.Report != nil {
 		t.Fatalf("%s earned receipt or delivery for %s", name, worker.start.Attempt)
 	}
 	t.Logf("STANDALONE_DELIVERY_IDENTITY_FENCE case=%s source=%s dependent=%s placed_repository=%d placed_pull=%d replacement_repository=%d",

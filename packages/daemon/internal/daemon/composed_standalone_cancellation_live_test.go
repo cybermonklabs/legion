@@ -259,9 +259,18 @@ func TestComposedStandaloneCancellationStopsLocalWorkAndKeepsOutsideAttempt(t *t
 		attempt.Report != nil && attempt.Report.Status != report.Historical {
 		t.Fatalf("the late local report earned live credit or restored custody: %+v", attempt)
 	}
-	var passes int
-	if err := board.QueryRow(t.Context(), `select count(*) from check_results where issue_key = $1 and verdict = 'pass'`, child.Key).Scan(&passes); err != nil || passes != 0 {
-		t.Fatalf("the cancelled child has %d recorded passes after the late report: %v", passes, err)
+	var passes, passIssues int
+	if err := board.QueryRow(t.Context(), `select count(distinct i.key), count(r.id) filter (where r.verdict = 'pass')
+		from issues i left join check_results r on r.issue_key = i.key or r.check_issue_key = i.key
+		where i.key = $1`, child.Key).Scan(&passIssues, &passes); err != nil {
+		t.Fatalf("read the cancelled child's recorded passes after the late report: %v", err)
+	}
+	t.Logf("CAPACITY_NOTICE_SUBJECT claim=late-report-pass-count size=%d issue=%s", passIssues, child.Key)
+	if passIssues == 0 {
+		t.Fatalf("CAPACITY_NOTICE_INCOMPLETE empty-subject claim=late-report-pass-count issue=%s", child.Key)
+	}
+	if passes != 0 {
+		t.Fatalf("the cancelled child has %d recorded passes after the late report", passes)
 	}
 	t.Logf("STANDALONE_CANCEL_LOCAL_REPORT child=%s attempt=%s binding=%s receipt=%s disposition=%s passes=%d", child.Key, localAttempt.ID, localLaunch.BindingID, late.ID, late.Status, passes)
 
@@ -365,7 +374,12 @@ func requireStandaloneDependentHeld(f *composedOutside, issue, source, label str
 	if held.Ready || held.Attempt != "" || len(held.DependencyInputs) != 0 {
 		t.Fatalf("%s: typed dependency released %s before exact delivery from %s: %+v", label, issue, source, held)
 	}
-	for _, launch := range f.workerRuntimes[f.other].launchesFor(issue) {
+	launches := f.workerRuntimes[f.other].launchesFor(issue)
+	t.Logf("CAPACITY_NOTICE_SUBJECT claim=dependent-launches phase=%s issue=%s size=%d", label, issue, len(launches))
+	if len(launches) == 0 {
+		t.Fatalf("CAPACITY_NOTICE_INCOMPLETE empty-subject claim=dependent-launches phase=%s issue=%s", label, issue)
+	}
+	for _, launch := range launches {
 		if launch.spec.Role == claim.RoleImplementer {
 			t.Fatalf("%s: delivery-dependent issue %s launched as %s", label, issue, launch.spec.Claim)
 		}

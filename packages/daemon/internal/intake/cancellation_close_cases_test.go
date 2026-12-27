@@ -118,6 +118,22 @@ var cancellationCloseCases = []struct {
 
 func TestStandaloneAndFoldCancellationSequencesOnLiveAndRecoveredEvents(t *testing.T) {
 	t.Parallel()
+	var refused, cancelled, zero int
+	for _, tc := range cancellationCloseCases {
+		switch {
+		case tc.invalid:
+			refused++
+		case tc.standalone || tc.fold:
+			cancelled++
+		default:
+			zero++
+		}
+	}
+	t.Logf("CAPACITY_NOTICE_SUBJECT claim=decoder-refused-cases size=%d", refused)
+	t.Logf("CAPACITY_NOTICE_SUBJECT claim=decoder-zero-sequence-cases size=%d control_cases=%d", zero, cancelled)
+	if refused == 0 || zero == 0 || cancelled == 0 {
+		t.Fatalf("CAPACITY_NOTICE_INCOMPLETE empty-subject claim=decoder-cases refused=%d zero=%d cancelled=%d", refused, zero, cancelled)
+	}
 	for _, tc := range cancellationCloseCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
