@@ -70,6 +70,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(issueReferencesRead{}):                   "IssueReferences",
 	reflect.TypeOf(referenceLinkRead{}):                     "ReferenceLink",
 	reflect.TypeOf(proposedExcerptRead{}):                   "GraphExcerpt",
+	reflect.TypeOf(specSourceResponse{}):                    "SpecSource",
 
 	reflect.TypeOf(artifactReferencesRead{}): "ArtifactReferences",
 	reflect.TypeOf(myReviewRead{}):           "MyReviewRow",

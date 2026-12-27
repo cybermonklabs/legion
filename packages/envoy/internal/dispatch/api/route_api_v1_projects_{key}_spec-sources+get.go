@@ -2,8 +2,6 @@ package api
 
 import (
 	"net/http"
-
-	"github.com/sjawhar/envoy/internal/dispatch/specsource"
 )
 
 var _ = declareRoute(routeDecl{
@@ -14,5 +12,5 @@ var _ = declareRoute(routeDecl{
 	Description: "A project's spec sources, the repositories whose approved spec of The Spec it holds, by repository; [] when it names none, 404 for a project that does not exist.",
 	Handler:     (*server).listProjectSpecSources,
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:       routeShape{Status: http.StatusOK, Response: []specsource.SpecSource{}},
+	Shape:       routeShape{Status: http.StatusOK, Response: []specSourceResponse{}},
 })

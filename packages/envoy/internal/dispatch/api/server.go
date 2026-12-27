@@ -59,6 +59,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/specsource/specsourcestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -4006,6 +4007,10 @@ func (s *server) readyPool() (*store.Pool, error) {
 		return nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
 	return s.deps.Store.Pool, nil
+}
+
+func (s *server) specSources() *specsourcestore.Store {
+	return specsourcestore.New(func() (specsourcestore.Queryer, error) { return s.readyPool() }, s.begin, s.appendEvent)
 }
 
 // lockIssue takes the issue's owner lock and returns its lifecycle status, closed or not. It is

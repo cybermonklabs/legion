@@ -2,8 +2,6 @@ package api
 
 import (
 	"net/http"
-
-	"github.com/sjawhar/envoy/internal/dispatch/specsource"
 )
 
 var _ = declareRoute(routeDecl{
@@ -17,6 +15,6 @@ var _ = declareRoute(routeDecl{
 	OAuthScopes:      settingsScope,
 	OAuthAlternative: controllerRule,
 	Shape: routeShape{
-		Status: http.StatusOK, Response: specsource.SpecSource{}, Request: putSpecSourceInput{},
+		Status: http.StatusOK, Response: specSourceResponse{}, Request: putSpecSourceInput{},
 	},
 })
