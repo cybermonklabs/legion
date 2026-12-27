@@ -207,10 +207,11 @@ func (st *stepping) moveBack(ti int, target int64, reason string, ended Notice, 
 // backwardJudged is what a move back decides: a refusal, which changes nothing, or the index of the
 // task it moves and the place it moves that task to.
 type backwardJudged struct {
-	refused bool
-	refusal Refusal
-	ti      int
-	target  int64
+	refused     bool
+	refusal     Refusal
+	ti          int
+	target      int64
+	mergeReturn bool
 }
 
 func backwardRefused(status int64, code, words string) backwardJudged {
@@ -308,6 +309,11 @@ func backwardJudge(s State, b Backward) backwardJudged {
 	if stands == AwaitingChildren {
 		return backwardRefused(409, waitingOnChildren, waitingRefusalWords(s, t, b.Role))
 	}
+	if stands == Merging && b.Role == Merger && b.To == Implementing && b.ReturnTo == 0 && t.PullRequestWork && !implements(t) {
+		judged := backwardGuard(s, b, ti, t.At, nil)
+		judged.mergeReturn = !judged.refused
+		return judged
+	}
 	if b.ReturnTo > 0 && b.To != "" {
 		if !backwardReturnFits(t, b.ReturnTo) {
 			return backwardRefused(409, "BACKWARD_REFUSED", backwardReturnRefusal(s.Issue, t, stands, b.ReturnTo))
@@ -357,8 +363,33 @@ func backward(s State, at core.Time, b Backward) (State, []Effect) {
 		st.emit(Effect{Kind: EffectRefuse, Refuse: judged.refusal})
 		return st.s, st.effects
 	}
-	st.applyBackward(judged.ti, judged.target, b)
+	if judged.mergeReturn {
+		st.tellMergeReturn(s.Tasks[judged.ti], b.Reason)
+	} else {
+		st.applyBackward(judged.ti, judged.target, b)
+	}
 	return st.s, st.effects
+}
+
+// A task that reads an existing pull request cannot send its branch back for work. Keep its
+// merger at the same place so the merger can retry on the author's update.
+func (st *stepping) tellMergeReturn(t Task, reason string) {
+	st.emit(Effect{Kind: EffectPost, Message: Message{Role: Merger, Body: "The merger could not merge the pull request: " + reason}})
+	why := fmt.Sprintf("The merger could not merge %s#%d: %s", t.PullRepo, t.PullNumber, reason)
+	for i := range t.Line {
+		step := &t.Line[i]
+		if !step.Attests {
+			continue
+		}
+		place := int64(i + 1)
+		claim := claimOf(st.s, t, place)
+		if run, ok := entryRun(st.s.Runs, t.ID, place, step.Role); ok && run.Claim != "" {
+			claim = run.Claim
+		}
+		st.emit(Effect{Kind: EffectTell, Tell: Tell{Claim: claim, Role: step.Role, Task: t.ID, Why: why}})
+		return
+	}
+	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: "merge-returned", Task: t.ID, Place: t.At, Role: Merger, Phase: Merging, Why: why}})
 }
 
 // retryScope is the task a retry is of: the task it names, else the task of its claim's run of its

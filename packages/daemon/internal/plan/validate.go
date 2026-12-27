@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -43,6 +44,47 @@ func Refusals(p Plan, d Deployment, roleFiles ...Refusal) []Refusal {
 func PullRequestRefusals(p Plan, repo, rename string) []Refusal {
 	var found reasons
 	pullRequestReasons(p.Tasks, repo, rename, &found)
+	return found.refusals()
+}
+
+// BoundPullRequestRefusals keeps a revision from reassigning a pull request even when it removes
+// the task that holds it.
+func BoundPullRequestRefusals(given, inForce Plan, renames ghrepo.Renames) []Refusal {
+	type identity struct {
+		repo   string
+		number int64
+	}
+	keyOf := func(pull PullRequest) identity {
+		repo := pull.Repo.String()
+		if moved, ok := renames.MovedTo(pull.Repo); ok {
+			repo = moved.String()
+		}
+		return identity{repo: strings.ToLower(repo), number: pull.Number}
+	}
+	var bound map[identity]string
+	for _, task := range inForce.Tasks {
+		if !task.PullRequest.IsZero() {
+			if bound == nil {
+				bound = make(map[identity]string)
+			}
+			bound[keyOf(task.PullRequest)] = task.ID
+		}
+	}
+	if bound == nil {
+		return nil
+	}
+	var found reasons
+	for _, task := range given.Tasks {
+		if task.PullRequest.IsZero() {
+			continue
+		}
+		if holder, ok := bound[keyOf(task.PullRequest)]; ok && holder != task.ID {
+			found.add(workBoundPullRequest, task.ID, func() string {
+				return fmt.Sprintf("task %s names the pull request %s, which already belongs to task %s in the selected plan.",
+					task.ID, quoted(task.PullRequest.String()), holder)
+			})
+		}
+	}
 	return found.refusals()
 }
 
@@ -215,6 +257,7 @@ const (
 	roleFile
 	workOutsideRepository
 	workSharedPullRequest
+	workBoundPullRequest
 	causes // how many kinds there are
 )
 
@@ -254,6 +297,7 @@ var causeWords = [causes]string{
 	roleFile:               "role files of the issue's repository that define no role",
 	workOutsideRepository:  "tasks that name a pull request outside the issue's repositories",
 	workSharedPullRequest:  "pull requests that more than one task names",
+	workBoundPullRequest:   "pull requests already bound to another task",
 }
 
 // reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each

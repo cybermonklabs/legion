@@ -119,6 +119,8 @@ type tasksRig struct {
 	// attestationCompareControl is the one false ancestry answer of the old-test-pass control.
 	// It is guarded by githubMu and is empty in every positive walk.
 	attestationCompareControl string
+	// A non-nil map makes unit a required check of each proposed head on main.
+	mergeChecks map[string]bool
 
 	// What the walk saw.
 	// queue holds the prompts nextPrompt took while waiting for others (takeStarts, stepWhere).
@@ -628,6 +630,9 @@ func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
 		r.pullAnswers(w, req)
 	case req.Method == http.MethodPost && ofRepo && rest == "/pulls":
 		r.openPull(w, req)
+	case req.Method == http.MethodPost && ofRepo && rest == "/merges" && r.mergeCheckMissing(req):
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		_, _ = io.WriteString(w, `{"message":"Required check unit has not passed"}`)
 	case req.Method == http.MethodPost && ofRepo && rest == "/merges" && r.mergeDropped(req):
 		w.WriteHeader(http.StatusNoContent)
 	case req.Method == http.MethodGet && ofRepo && r.compareFaked(rest):
@@ -640,6 +645,21 @@ func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 	}
+}
+
+func (r *tasksRig) mergeCheckMissing(req *http.Request) bool {
+	r.githubMu.Lock()
+	defer r.githubMu.Unlock()
+	if r.mergeChecks == nil {
+		return false
+	}
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		return false
+	}
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	var merge struct{ Base, Head string }
+	return json.Unmarshal(body, &merge) == nil && merge.Base == "main" && !r.mergeChecks[merge.Head]
 }
 
 // pullAnswers is the repository's answer to a read of pull requests, each with its merge state
@@ -1542,7 +1562,7 @@ func (r *tasksRig) mergeOf(step taskStep) {
 	var merge struct {
 		SHA string `json:"sha"`
 	}
-	r.hub(step.task, http.MethodPost, "/repos/"+liveRepo+"/merges", map[string]string{"base": "main", "head": step.branch,
+	r.hub(step.task, http.MethodPost, "/repos/"+liveRepo+"/merges", map[string]string{"base": "main", "head": head,
 		"commit_message": fmt.Sprintf("Merge pull request #%d from %s", number, step.branch)}, http.StatusCreated, &merge)
 	r.hub(step.task, http.MethodPatch, fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, number), map[string]string{"state": "closed"}, http.StatusOK, nil)
 	r.githubMu.Lock()

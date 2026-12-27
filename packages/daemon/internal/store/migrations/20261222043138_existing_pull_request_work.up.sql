@@ -7,6 +7,7 @@
 -- Rolling forward restores the columns but not the discarded identities.
 --
 -- begin;
+-- delete from outbox where kind = 'notice' and payload->>'kind' = 'merge-returned';
 -- alter table plan_tasks drop column if exists work_repo, drop column if exists work_number;
 -- alter table issues drop column if exists opened_for_repo, drop column if exists opened_for_number;
 -- delete from schema_version where version = 20261222043138;

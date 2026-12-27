@@ -294,6 +294,47 @@ func TestPullRequestWorkRetryReplacesOwedStart(t *testing.T) {
 	}
 }
 
+func TestPullRequestMergeReturnKeepsTheMergerAtItsPlace(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		attester bool
+		want     EffectKind
+	}{
+		{name: "the reviewer who read the pull request", attester: true, want: EffectTell},
+		{name: "the owner when only acceptance is planned", want: EffectNotice},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := existingPullReview(true, DecisionApproved)
+			s.Owner = "owning-architect"
+			if !tc.attester {
+				s.Tasks[0].Line = s.Tasks[0].Line[1:]
+				s.Runs = nil
+			} else {
+				s.Runs[0].Claim = "reviewer-who-read-the-head"
+			}
+			at := int64(len(s.Tasks[0].Line))
+			s.Tasks[0].At = at
+			s.Runs = append(s.Runs, Run{Task: "m", Place: at, Role: Merger, Claim: "merger", Entry: 2, Given: true})
+			got, effects := Step(s, NewBackward(203, Backward{Task: "m", Role: Merger, By: "merger",
+				Entry: 2, To: Implementing, Reason: "Merge conflict in x.txt"}))
+			if !reflect.DeepEqual(got.Tasks, s.Tasks) || !reflect.DeepEqual(got.Runs, s.Runs) || !reflect.DeepEqual(got.Rows, s.Rows) {
+				t.Fatalf("return changed the task, its runs or its rows: %+v, %+v, %+v", got.Tasks, got.Runs, got.Rows)
+			}
+			if len(effects) != 2 || effects[0].Kind != EffectPost || effects[1].Kind != tc.want {
+				t.Fatalf("return effects = %+v, want the cause posted and %s", effects, tc.want)
+			}
+			if tc.attester {
+				if message := effects[1].Tell; message.Claim != "reviewer-who-read-the-head" || message.Role != Reviewer {
+					t.Errorf("return told %+v, want to wake the reviewer of the pull request", message)
+				}
+			} else if notice := effects[1].Notice; notice.To != "owning-architect" || notice.Kind != "merge-returned" {
+				t.Errorf("return sent %+v, want the owner's merge-returned notice", notice)
+			}
+		})
+	}
+}
+
 func checkPullRequestWorkEffects(t *testing.T, effects []Effect) {
 	t.Helper()
 	for _, e := range effects {
