@@ -22,11 +22,12 @@ import (
 const mergeStateCaller = "merge_state"
 
 func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, counted *githubrate.Counter,
-	lanes *ratelimit.GraphQLLanes) (*duty.WokenLoop, error) {
+	lanes *ratelimit.GraphQLLanes, conditional *githubapp.ConditionalReads) (*duty.WokenLoop, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
-	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(ratelimit.New(database.Pool, lanes)), githubapp.WithRateCounter(counted))
+	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(ratelimit.New(database.Pool, lanes)), githubapp.WithRateCounter(counted),
+		githubapp.WithConditionalReads(conditional))
 	if err != nil || github == nil {
 		return nil, err
 	}
