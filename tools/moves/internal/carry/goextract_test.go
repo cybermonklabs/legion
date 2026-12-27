@@ -3,6 +3,7 @@ package carry_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -64,10 +65,8 @@ type extract struct {
 
 func newExtract(t *testing.T, onMain func(anchors string) string, branch map[string]string) extract {
 	t.Helper()
-	dir := testrepo.Init(t, extractBase())
-	r := openRepo(t, dir)
-	h := extract{dir: dir, repo: r, base: testrepo.Git(t, dir, "rev-parse", "HEAD")}
-	h.upstream = testrepo.MoveCommit(t, r, h.base, anchorsMap())
+	dir, base, upstream := movedHistory(t, extractBase(), nil, []manifest.Manifest{anchorsMap()})
+	h := extract{dir: dir, repo: openRepo(t, dir), base: base, upstream: upstream}
 	testrepo.Git(t, dir, "update-ref", "refs/heads/main", h.upstream)
 	if onMain != nil {
 		testrepo.Git(t, dir, "reset", "-q", "--hard", "main")
@@ -111,19 +110,24 @@ func TestTransformedBaseCarryGoExtract(t *testing.T) {
 	if !slices.Equal(o.result.Moves, []string{anchorsID}) {
 		t.Fatalf("Moves = %v, want [%s]", o.result.Moves, anchorsID)
 	}
-	if p1, p2 := testrepo.Git(t, h.dir, "rev-parse", "HEAD^1"), testrepo.Git(t, h.dir, "rev-parse", "HEAD^2"); p1 != h.head || p2 != h.upstream {
-		t.Fatalf("the carry's merge has parents %s %s, want H %s and U %s", p1, p2, h.head, h.upstream)
+	p := revParse(t, h.dir, "HEAD^1", "HEAD^2", "HEAD^{tree}")
+	if p[0] != h.head || p[1] != h.upstream {
+		t.Fatalf("the carry's merge has parents %s %s, want H %s and U %s", p[0], p[1], h.head, h.upstream)
 	}
 	if status := testrepo.Git(t, h.dir, "status", "--porcelain"); status != "" {
 		t.Fatalf("the checkout is not clean after the carry: %s", status)
 	}
-	testrepo.Contains(t, anchorsFile, testrepo.Show(t, h.dir, "HEAD", anchorsFile),
+	carried := filesUnder(t, h.repo, "HEAD", "")
+	testrepo.Contains(t, anchorsFile, carried[anchorsFile],
 		"\tNode       string `json:\"node\"`\n", "// NodeOf is the block the anchor names.\nfunc (a Anchor) NodeOf() string { return a.Node }", `"decode the stored anchor"`, "type AnchorInput struct")
-	testrepo.Contains(t, modelDir+"/model.go", testrepo.Show(t, h.dir, "HEAD", modelDir+"/model.go"),
+	testrepo.Contains(t, modelDir+"/model.go", carried[modelDir+"/model.go"],
 		"//go:fix inline\ntype Anchor = anchors.Anchor", "//go:fix inline\ntype AnchorInput = anchors.AnchorInput", "return anchors.DecodeAnchor(data, anchor)", "\tID   string\n\tName string\n")
-	paths := testrepo.Paths(t, h.dir, "HEAD")
-	if slices.Contains(paths, modelDir+"/anchor_node.go") || slices.Contains(paths, modelDir+"/anchor_test.go") || !slices.Contains(paths, anchorsDir+"/anchor_test.go") || !slices.Contains(paths, "carryprobe/probe.go") {
-		t.Fatalf("the carried tree holds %v", paths)
+	_, node := carried[modelDir+"/anchor_node.go"]
+	_, oldTest := carried[modelDir+"/anchor_test.go"]
+	_, newTest := carried[anchorsDir+"/anchor_test.go"]
+	_, probe := carried["carryprobe/probe.go"]
+	if node || oldTest || !newTest || !probe {
+		t.Fatalf("the carried tree holds %v", slices.Sorted(maps.Keys(carried)))
 	}
 	testrepo.GoBuildVet(t, testrepo.CheckoutTree(t, h.dir, "HEAD"))
 
@@ -147,7 +151,7 @@ func TestTransformedBaseCarryGoExtract(t *testing.T) {
 
 	t.Run("in a jj workspace the carry gives the same tree", func(t *testing.T) {
 		testrepo.RequireJJ(t)
-		want := testrepo.Git(t, h.dir, "rev-parse", "HEAD^{tree}")
+		want := p[2]
 		for _, mode := range []string{"--colocate", "--no-colocate"} {
 			t.Run(mode, func(t *testing.T) {
 				t.Parallel()
@@ -158,11 +162,12 @@ func TestTransformedBaseCarryGoExtract(t *testing.T) {
 					t.Fatalf("the jj carry did not carry clean:\n%s", o)
 				}
 				merge := testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
-				got, err := openRepo(t, ws).Tree(ctx, merge)
+				r := openRepo(t, ws)
+				got, err := r.Tree(ctx, merge)
 				if err != nil || got != want {
 					t.Fatalf("the jj carry gave tree %s (%v), the git carry %s", got, err, want)
 				}
-				noLeftovers(t, ws)
+				noLeftovers(t, r)
 			})
 		}
 	})

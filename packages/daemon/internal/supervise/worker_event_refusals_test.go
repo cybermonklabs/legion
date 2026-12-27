@@ -24,7 +24,7 @@ func TestAPromptRefusedAfterItsAcknowledgementIsRecordedUnderItsSend(t *testing.
 	h := newBareHarness(t)
 	events := workerFacts(h)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -69,7 +69,7 @@ func TestARefusalReadDuringItsSendIsRecordedUnderItsSend(t *testing.T) {
 			h := newBareHarness(t)
 			events := workerFacts(h)
 			c := queuedClaim()
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			h.start(c)
@@ -113,7 +113,7 @@ func TestALateRefusalOfAnEarlierOutstandingPromptIsRecordedUnderItsSend(t *testi
 	h := newBareHarness(t)
 	events := workerFacts(h)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -143,7 +143,7 @@ func TestARefusalReadTwiceIsRecordedOnce(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -165,7 +165,7 @@ func TestARefusalWithNoCodeNamesItUnrecognised(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -184,7 +184,7 @@ func TestAReplayedRefusalOfAnEarlierSendLeavesTheReSendDelivered(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -224,7 +224,7 @@ func TestAReplayedCopyOfAnOutrightRefusalRecordsNoRefusal(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -254,7 +254,7 @@ func TestAReplayedRefusalLeavesTheReSendDeliveredInEitherOrder(t *testing.T) {
 			h := newBareHarness(t)
 			events := workerFacts(h)
 			c := queuedClaim()
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			h.start(c)
@@ -298,7 +298,7 @@ func TestAReplayedRefusalOfASendWhoseWaitRanOutIsRecorded(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -324,7 +324,7 @@ func TestARefusalOfASendThisDaemonNeverMadeIsItsResult(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -363,7 +363,7 @@ func TestARefusalWhoseWriteFailsIsRecordedByTheNextOne(t *testing.T) {
 		return nil
 	}
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -448,7 +448,7 @@ func TestALateRefusalIsRecordedWhenItsSettleFails(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -457,9 +457,9 @@ func TestALateRefusalIsRecordedWhenItsSettleFails(t *testing.T) {
 		Generation: 1, CheckLook: CheckLook{Look: 1, OpenedAt: h.clock.Now()}, LookID: "LOOKID00000000000000000001"})
 	sent := h.wantPrompts(1)[0]
 	h.m.Wait()
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: h.token})
 	if p := h.claim().Pending; p == nil || p.CheckLook.Look != 1 || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the suspension = %+v, want the look task unconfirmed: this test proves nothing", p)
+		t.Fatalf("pending after the end = %+v, want the look task unconfirmed: this test proves nothing", p)
 	}
 	failed := errors.New("the look fence could not be read")
 	h.m.mu.Lock()

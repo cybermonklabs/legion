@@ -1,0 +1,17 @@
+# nats-clustered-hub-skips-refusal: the clustered hub's path holds no user to the protected-subject rule: it gives every permissions user the four denies before the assembly judges it, so a refused user renders.
+# package: ./infra/gcp/
+# must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/clustered
+--- a/packages/envoy/infra/gcp/clusteredhub.go
++++ b/packages/envoy/infra/gcp/clusteredhub.go
+@@ -413,6 +413,11 @@
+ 	if args.PrivateProjects && s.listener != nil && s.listener.natsAudience != "" && s.listener.credential == nil {
+ 		return clusteredHubSettings{}, openListenerBesidePrivateProjects()
+ 	}
++	for _, u := range args.Users {
++		if u.Permissions != nil {
++			u.Permissions.Publish.Deny = append(u.Permissions.Publish.Deny, core.RequiredDenySubjects()...)
++		}
++	}
+ 	auth, err := authorization(args.Users, listener, args.SessionUser, args.AuthCallout, args.PrivateProjects, args.StaticPublishDeny)
+ 	if err != nil {
+ 		return clusteredHubSettings{}, err

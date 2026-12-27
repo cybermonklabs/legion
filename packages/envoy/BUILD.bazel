@@ -11,6 +11,7 @@ load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/go:vet.bzl", "go_vet", "vet_subpackages", "vet_tag_sources")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/images:defs.bzl", "built_image_loader")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":image_targets.bzl", "envoy_images")  # keep
 
@@ -18,6 +19,21 @@ load(":image_targets.bzl", "envoy_images")  # keep
 # gazelle:exclude intake_inventory_test.go
 
 all_files()
+
+harness_test(
+    name = "github_probe_authorization_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/testdata/merge-verdict",
+        "github_probe_authorization_test",
+    ],
+    data = [
+        "testdata/merge-verdict/github_probe_authorization_test.py",
+        "testdata/merge-verdict/github_probe_live.py",
+    ],
+    tags = ["block-network"],
+)
 
 workspace_sources(name = "tree")
 
@@ -235,8 +251,8 @@ _CIPHER_VET_INPUTS = [
 _VET_TAG_SOURCES = vet_tag_sources(PACKAGES)
 
 _VET_TAG_SETS = [
-    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,envoy_observation_test,failover,farm,hubruletest,intake_image,memory,moto,multiprocess,natslive,onepasswordlive,recordproofs,serverchange,smoke,taskprogressroll,testhooks,twobuild",
-    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,envoy_observation_test,failover,farm,hubruletest,intake_image,memory,moto,multiprocess,natslive,recordproofs,serverchange,smoke,taskprogressroll,twobuild",
+    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,envoy_observation_test,failover,farm,harnesslive,hubruletest,intake_image,memory,modellive,moto,multiprocess,natslive,onepasswordlive,recordproofs,serverchange,smoke,taskprogressroll,testhooks,twobuild",
+    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,envoy_observation_test,failover,farm,harnesslive,hubruletest,intake_image,memory,modellive,moto,multiprocess,natslive,recordproofs,serverchange,smoke,taskprogressroll,twobuild",
 ]
 
 # keep
@@ -287,12 +303,6 @@ go_vet(
     derived_host = True,
     tag_sources = _VET_TAG_SOURCES,
     variants = {"host": _VET_TAG_SETS},
-)
-
-# keep
-test_suite(
-    name = "gofmt",
-    tests = [":envoy_gofmt_subtree"],
 )
 
 # keep
@@ -499,6 +509,19 @@ static_binaries(
 
 # keep
 static_binaries(
+    name = "delivery_intents_binaries",
+    binaries = {
+        "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
+        "//packages/envoy/cmd/dispatch": "dispatch",
+        "//packages/envoy/cmd/listener": "listener",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
+        "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
+    },
+    visibility = ["//scripts:__pkg__"],
+)
+
+# keep
+static_binaries(
     name = "dispatch_e2e_verified_github_binaries",
     testonly = True,
     binaries = {
@@ -565,6 +588,20 @@ go_srcs(
         "//packages/envoy/internal/dispatch/store/cmd/connections",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/loopbackhost",
+    ],
+)
+
+# The imports of the overlaid dispatch-blocks and ask-oracle programs, not the server's main package.
+# keep
+go_srcs(
+    name = "pi_legion_parser_go_srcs",
+    visibility = ["//packages/pi-legion:__pkg__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/routes",
     ],
 )
 

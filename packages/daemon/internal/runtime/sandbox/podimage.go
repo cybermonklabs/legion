@@ -18,17 +18,6 @@ var (
 	_ runtime.WorkerImageReader = (*Runtime)(nil)
 )
 
-func (r *Runtime) IssuePodImage(issue string) runtime.PodImage {
-	pod := r.liveIssuePod(issue)
-	if pod == nil {
-		return runtime.PodImageUnread
-	}
-	if _, drifted := imageDrift(pod, r.image); drifted {
-		return runtime.PodImageOther
-	}
-	return runtime.PodImageConfigured
-}
-
 func (r *Runtime) WorkerImageReference(issue string) (string, bool) {
 	pod := r.liveIssuePod(issue)
 	if pod == nil {

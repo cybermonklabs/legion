@@ -1,4 +1,4 @@
-import { URGENCY_LABELS } from "../inbox/ask-urgency";
+import { URGENCY_LABELS } from "../../components/list/urgency-words";
 import { EMPTY_DRAFT_REFUSAL } from "../inbox/draft-store";
 import { ASK_RESOLUTION_WORDS } from "../refs/actor";
 import { stillSendingText } from "../writes/write-words";
