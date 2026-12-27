@@ -1,0 +1,4 @@
+kind: Fixed
+body: Pod replacement stops waiting for a missing activity report when the daemon confirms that the worker's recorded process has exited.
+custom:
+  Issue: INFRA-3570

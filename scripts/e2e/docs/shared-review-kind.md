@@ -23,7 +23,7 @@ Every kubectl call names that cluster's kubeconfig and context.
 Otherwise the script resolves the worker image tag for that commit.
 The script loads the image once into the kind node and checks that revision before launching pod roles.
 It records the node's full `crictl inspecti -o json` output, the roles container's actual imageID, pod JSON/YAML, and `legion version` separately from the tmux runner-host evidence.
-If the checkout's worker image tag is absent, dispatch `worker-image.yaml` on a ref at that commit before running the proof.
+If the checkout's worker image is absent, dispatch `release.yaml` on a non-main ref at that commit and wait for its test image publisher.
 
 ## The two runtime arms
 

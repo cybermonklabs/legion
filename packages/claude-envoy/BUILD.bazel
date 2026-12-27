@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_output", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "bun_build", "bun_output", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -72,6 +72,25 @@ bun_output(
         "bash",
         "packages/claude-envoy/tests/built.sh",
     ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+bun_build(
+    name = "delivery_rank_clients_bundle",
+    srcs = [
+        "tests/delivery-rank-clients.ts",
+        "tests/transpiler-cache.ts",
+    ],
+    command = [
+        "bun",
+        "build",
+        "tests/delivery-rank-clients.ts",
+        "--target=bun",
+        "--format=esm",
+        "--outfile=bundle/delivery-rank-clients.js",
+    ],
+    out_dir = "bundle",
+    visibility = ["//scripts:__pkg__"],
 )
 
 bun_script_test(
@@ -136,8 +155,11 @@ _CODEX_SHARED_TESTS = [
     "tests/codex-shared.test.ts",
 ]
 
+_CODEX_NO_PROC_TEST = "tests/codex-no-proc.test.ts"
+
 _SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_SHARED_TESTS + [
     _BUILD_INPUTS_TEST,
+    _CODEX_NO_PROC_TEST,
     "tests/codex-shared-real.test.ts",
     "tests/envoy-channel-stall.test.ts",
 ]
@@ -225,6 +247,16 @@ bun_test(
     name = "bun_test_codex_shared",
     size = "small",
     srcs = _CODEX_SHARED_TESTS,
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_codex_no_proc",
+    size = "small",
+    srcs = [_CODEX_NO_PROC_TEST],
     data = _TEST_DATA,
     script = "test:main",
     tags = ["cpu:4"],
