@@ -184,14 +184,21 @@ while IFS=$'\t' read -r id timed; do
     cshaped-*) cp "$T/cshaped/$id.json" "$T/rendered/$id.json" ;;
     *) OUT=$T/rendered/$id.json bash "$stub/render.sh" 2 Complete cloudlog ;;
   esac || stop "$id has no rendered Job"
-  jq --arg id "$id" --argjson timed "$timed" '
+  # A part that keeps every other pod off its machine still does once the submitter labelled it.
+  alone='[]'
+  if [ "$id" = climits-lh ]; then
+    alone='[{"labelSelector":{},"topologyKey":"kubernetes.io/hostname"}]'
+    jq --argjson alone "$alone" '.spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution = $alone' \
+      "$T/rendered/$id.json" > "$T/alone.json" && mv "$T/alone.json" "$T/rendered/$id.json" || stop "$id takes no machine rule"
+  fi
+  jq --arg id "$id" --argjson timed "$timed" --argjson alone "$alone" '
     .metadata.generateName = "infra-7290-dryrun-m9-\($id)-"
     | .metadata.labels["infra-7290-frozen-run"] = "dryrun-m9" | .metadata.labels["infra-7290-frozen-id"] = $id
     | .spec.template.metadata.labels["infra-7290-frozen-run"] = "dryrun-m9" | .spec.template.metadata.labels["infra-7290-frozen-id"] = $id
     | if $timed then
         .spec.template.metadata.labels["infra-7290-freeze"] = "timed"
         | .spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution = [
-            {labelSelector: {matchLabels: {"infra-7290-freeze": "timed"}}, topologyKey: "kubernetes.io/hostname"}]
+            {labelSelector: {matchLabels: {"infra-7290-freeze": "timed"}}, topologyKey: "kubernetes.io/hostname"}] + $alone
       else . end' "$T/rendered/$id.json" > "$T/want/$id.json" || stop "$id has no wanted Job file"
 done < <(jq -r '[.id, .timed] | @tsv' "$T/direct.jsonl")
 jq -c --arg d "$T/rendered" '.render = "cp \($d)/\(.id).json \"$OUT\""' "$T/direct.jsonl" > "$run/manifest.jsonl"

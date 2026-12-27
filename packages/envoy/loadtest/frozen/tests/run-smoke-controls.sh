@@ -18,7 +18,8 @@ for c in "ctl-s1-every-cshaped-part.patch selection: 3 c-shaped parts of the rec
   "ctl-s4-every-job-not-a-reading.patch names: the full Job carries a not-a-reading label|full: climits-lv.json is not its rendered Job with the run's name and labels" \
   "ctl-s5-deadline-not-read.patch full: with CSHAPED_DEADLINE=21600 the deadlines are [43200,43200]" \
   "ctl-s6-new-run-no-deadline-name.patch full: new-run.sh took params that name no CSHAPED_DEADLINE" \
-  "ctl-s7-deadline-default.patch full: the renderer took params that name no CSHAPED_DEADLINE"; do
+  "ctl-s7-deadline-default.patch full: the renderer took params that name no CSHAPED_DEADLINE" \
+  "ctl-s8-machine-rule-lost.patch full: climits-lh.json is not its rendered Job with the run's name and labels"; do
   patch=${c%% *} want=${c#* }
   copy=$(mktemp -d)
   cp -r "$tools"/{lib.sh,make-manifest.sh,make-smoke.sh,new-run.sh,poller.sh,submitter.sh,params-m9-dryrun.conf,render,runtime,analyze,stub,inputs} "$copy"/

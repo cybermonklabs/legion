@@ -1,0 +1,11 @@
+--- a/submitter.sh
++++ b/submitter.sh
+@@ -120,7 +120,7 @@
+     | if $timed then
+         .spec.template.metadata.labels["infra-7290-freeze"] = "timed"
+         | {labelSelector: {matchLabels: {"infra-7290-freeze": "timed"}}, topologyKey: "kubernetes.io/hostname"} as $freeze
+-        | .spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution |= [$freeze] + ((. // []) - [$freeze])
++        | .spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution = [$freeze]
+       else . end
+     | if $nar then
+         .metadata.labels["infra-7290-reading"] = "not-a-reading" | .spec.template.metadata.labels["infra-7290-reading"] = "not-a-reading"

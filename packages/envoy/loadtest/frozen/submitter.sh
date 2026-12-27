@@ -25,9 +25,10 @@
 #   3. re-places a placed part's Job that the run script's CPU guard stopped (a PLACEMENT line), and
 #      runs each analyzer owed;
 #   4. while fewer than CAP timed Jobs live, renders the next part, gives it the run's labels (a
-#      timed one also infra-7290-freeze=timed with the required anti-affinity by node), has the
-#      manager dry-run it (it must print kueue.x-k8s.io/multikueue), creates it, and checks that a
-#      timed Job's every container kept CPU request = limit (deleting it where not).
+#      timed one also infra-7290-freeze=timed with the required anti-affinity by node, beside any
+#      other that its render gave it), has the manager dry-run it (it must print
+#      kueue.x-k8s.io/multikueue), creates it, and checks that a timed Job's every container kept
+#      CPU request = limit (deleting it where not).
 # A part whose render, dry run or create fails goes to failed/<id> and is not tried again.
 # With --dry-run it renders, labels and dry-runs every part in the order it would submit them,
 # and creates nothing. It ends once every part and request is submitted or failed and every Job
@@ -118,8 +119,8 @@ prepare() {
     | .spec.template.metadata.labels["infra-7290-frozen-run"] = $label | .spec.template.metadata.labels["infra-7290-frozen-id"] = $id
     | if $timed then
         .spec.template.metadata.labels["infra-7290-freeze"] = "timed"
-        | .spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution = [
-            {labelSelector: {matchLabels: {"infra-7290-freeze": "timed"}}, topologyKey: "kubernetes.io/hostname"}]
+        | {labelSelector: {matchLabels: {"infra-7290-freeze": "timed"}}, topologyKey: "kubernetes.io/hostname"} as $freeze
+        | .spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution |= [$freeze] + ((. // []) - [$freeze])
       else . end
     | if $nar then
         .metadata.labels["infra-7290-reading"] = "not-a-reading" | .spec.template.metadata.labels["infra-7290-reading"] = "not-a-reading"
