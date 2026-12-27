@@ -38,6 +38,13 @@ type callerValueCheck struct {
 func callerALayer(callerMount, callerCredential) bool { return true }
 
 var callerValueChecks = []callerValueCheck{
+	{code: apicode.ActorSessionMismatch, check: "the Referenced by page's and count's hold of a session's credential to its own session (referencedByListing)",
+		value: "the session the query names", why: "a credential that proved one session reads as that session; the query's session parameter names another",
+		mounts:  []string{"GET /api/v1/reference-rows", "GET /api/v2/reference-rows", "GET /api/v1/reference-row-count", "GET /api/v2/reference-row-count"},
+		witness: callerMounted{mount: "GET /api/v2/reference-rows"},
+		vary: func(t *testing.T, v callerVary) callerReply {
+			return v.send(t, callerQueryEdited(v.built.send, func(query url.Values) { query.Del("session") }), v.built.target)
+		}},
 	{code: apicode.ActorSessionMismatch, check: "bearerSessionActor, which the late parts of the session and daemon rules run as the handler does",
 		value: "the writer the body's actor member names", why: "a credential that proved one session writes as that session; the body names another",
 		witness: callerMounted{mount: "POST /api/v1/comments/{id}/reply"},
