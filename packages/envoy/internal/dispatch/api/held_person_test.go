@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -581,7 +582,13 @@ func requireClosedByTheHeartbeatAfter(t *testing.T, fake *clocktest.Fake, client
 	if client.open() {
 		t.Fatalf("%s stayed open through its heartbeat at %s, the first after its person was held, want it closed with 1008", what, next.Format(time.RFC3339Nano))
 	}
-	if code, _ := client.closeCode(t); code != gws.ClosePolicyViolation {
+	// A held person signs in again: the socket closes (1008), and is not rotated, as an expired
+	// credential is (4001, which the page answers by reopening it at once through her credential).
+	switch code, _ := client.closeCode(t); code {
+	case gws.ClosePolicyViolation:
+	case contracts.LiveSocketMaxAgeClose:
+		t.Fatalf("%s was rotated (%d) once its person was held, want it closed with 1008", what, code)
+	default:
 		t.Fatalf("%s closed with %d once its person was held, want 1008", what, code)
 	}
 }
