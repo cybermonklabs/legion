@@ -495,7 +495,7 @@ var rowIndependent = map[string]string{
 	"api.normalizeAskUrgency":         "it refuses an urgency the body names that is none of low, med, high and blocking, the request's shape",
 	"api.server.actSessionFromBody":   "it refuses a body's actor session that differs from the session the credential acts for (actSessionOf), the caller's class",
 	"api.askedOfRefusal":              "it refuses an empty asked_of by the body's text, the request's shape",
-	"api.handOnMissingV1":             "it refuses the person the body names by people and the caller's sight, reads no row of the ask or its project, is handed no ask, and answers the same for every ask id",
+	"api.handOnMissingV1":             "it reads only the people table, for the person the body names, and the caller's sight; it is handed no ask, so it answers the same for every ask id",
 	"api.askEventBodyRefusal":         "it refuses a text of the body over the event body's bound by its length, the request's shape",
 	"api.answerPreconditions":         "it parses the body's expected_edited_at and expected_answer_at, the request's shape",
 	"api.approveOnlyRequest":          "it reads whether the request's credential is approve-only, the caller's class",
