@@ -361,7 +361,7 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 	testwait.Until(t, "the server's clock a second past TL-5's refresh", func() (string, bool) {
 		got := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC') > max(computed_at) + INTERVAL 1 SECOND FROM events.issue_timeline_rows WHERE project = 'TL' AND issue_key = 'TL-5'")
 		return got, got == "1"
-	})
+	}); forceTimelineClocksApart(t, store)
 	if row, endsInRead := readOpenEnd(); !endsInRead || !strings.HasPrefix(row, "1\t1\t") {
 		t.Errorf("TL-5's stored open segment (ends after its refresh, minutes to its end, its end) reads %q, want 1 for the first two and an end between the clock before the read and after it (%t)", row, endsInRead)
 	}
@@ -1061,4 +1061,23 @@ func TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot(t *testing.T) 
 		t.Errorf("control: with no stored row copied, legion_reader reads %s issues of PB, want 0", got)
 	}
 	t.Run("TreeFacts", func(t *testing.T) { checkTreeFacts(t, store) })
+}
+
+func forceTimelineClocksApart(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	statement := timelineStatement(t, "CREATE OR REPLACE VIEW events.issue_timeline\n")
+	for _, edit := range [][2]string{
+		{"WITH now64(3, 'UTC') AS as_of\n", "WITH (SELECT sleep(1.2)) AS before_clock, if(before_clock = 0, now64(3, 'UTC'), toDateTime64(0, 3, 'UTC')) AS as_of, (SELECT sleep(1.3)) AS after_clock\n"},
+		{"ARRAY JOIN segments AS s", "ARRAY JOIN segments AS s WHERE after_clock = 0"},
+	} {
+		if strings.Count(statement, edit[0]) != 1 {
+			t.Fatalf("FORCED: the view holds %d of %q, want 1", strings.Count(statement, edit[0]), edit[0])
+		}
+		statement = strings.Replace(statement, edit[0], edit[1], 1)
+	}
+	if err := store.Client(telemetrytest.Schema).Exec(t.Context(), statement); err != nil {
+		t.Fatalf("FORCED: make the view slow: %v", err)
+	}
+	t.Logf("FORCED: in one query the view's clock and the query's are %s ms apart", timelineRows(t, store,
+		"SELECT abs(dateDiff('millisecond', to_at, now64(3, 'UTC'))) FROM events.issue_timeline WHERE project = 'TL' AND issue_key = 'TL-5' AND open"))
 }
