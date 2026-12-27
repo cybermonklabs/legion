@@ -1755,14 +1755,21 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
 	if owned != "" {
 		owned = "\n\t\t\t\tand " + owned
 	}
-	address, order := "d.node_id", ""
-	if reader != nil {
+	nodeID, holderKey := "d.node_id", ""
+	if scope.riskPlacement {
+		nodeID, holderKey = blockStoreAddress("d"), ", a.ref_key"
+	}
+	address, order := nodeID, ""
+	if scope.riskPlacement {
+		order = "\n\t\torder by " + nodeID + ", a.ref_key <> split_part(" + nodeID + ", '#', 1), " +
+			blockStoreAddress("d") + " <> d.node_id, d.artifact_id, d.block_id"
+	} else if reader != nil {
 		address = shownBlockAddress("d", "$2", viewer)
 		order = "\n\t\torder by d.node_id, " + blockStoreAddress("d") + " <> d.node_id, d.artifact_id, d.block_id"
 	}
 	storedJoin, storedColumns, visible := visibleStoredKind("block", address, "$2")
 	admitted := visible
-	if reader != nil || scope.placement {
+	if reader != nil && !scope.riskPlacement {
 		admitted = documentBlockReadable("d", "$2", viewer)
 	}
 	documentAccess := documentReadable("a", "$2", viewer)
@@ -1770,11 +1777,11 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
 		args = plannedWithValues(args)
 	}
 	rows, err := q.Query(ctx, `
-		select d.node_id, d.block_id, d.excerpt, d.text_sha256, d.changed_version, d.changed_at, changed.authors,
+		select `+nodeID+`, d.block_id, d.excerpt, d.text_sha256, d.changed_version, d.changed_at, changed.authors,
 		       `+documentColumns("a")+`, `+blockFirstColumns("first")+`, `+storedColumns+`
 		from document_blocks d
 		cross join lateral (
-			select a.id, a.issue_key, a.project_key, a.session_id, a.slug, a.kind, a.is_primary
+			select a.id, a.issue_key, a.project_key, a.session_id, a.slug, a.kind, a.is_primary`+holderKey+`
 			from artifacts a where a.id = d.artifact_id`+owned+` and `+documentAccess+`
 				and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = a.id and deletion.deleted_at is not null)
 			limit 1
@@ -1826,7 +1833,7 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
 		}
 		setStored(&node, stored)
 		key := [2]string{"block", nodeID}
-		if _, shown := nodes[key]; shown && reader != nil {
+		if _, shown := nodes[key]; shown && (reader != nil || scope.riskPlacement) {
 			continue
 		}
 		nodes[key] = resolvedNode{GraphNode: node, text: excerpt, textSum: textSum}
@@ -1873,6 +1880,17 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
 // the values does for so few: the far ends of the edges into one node, the 7 blocks citing a node
 // of the read-cost corpus, are read in 0.4 ms against 2.3 ms planned each time.
 func blockNodesAddressed(ids []string, scope blockScope, who model.Actor) (held, owned string, args []any, planned bool) {
+	if scope.riskPlacement {
+		if len(ids) == 1 {
+			return blockHeldAt("d", "$1"), "", []any{ids[0], VisibilityArg(who)}, false
+		}
+		kept := len(ids) <= blockNodesKeptPlan
+		idsExpr := `$1::text[]`
+		if kept {
+			idsExpr = `(select $1::text[])::text[]`
+		}
+		return blockHeldAt("d", "any("+idsExpr+")"), "", []any{ids, VisibilityArg(who)}, !kept
+	}
 	if scope.alone {
 		return `d.node_id = $1`, "", []any{ids[0], VisibilityArg(who)}, false
 	}
