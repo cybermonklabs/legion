@@ -158,6 +158,7 @@ func TestClusteredNatsHubRoutesKeepTheirPingBesideACallout(t *testing.T) {
 		t.Parallel()
 		pair := routeAToB(t, r, natsServer, withoutPin)
 		pair.publish(t, "load.elsewhere", routeBurst)
+		row167Stop(t, pair.b)
 		published := len(pair.a.proc.Output.String())
 		testwait.Until(t, "five ping timers of one idle route on A, which closes a route at the fourth when no ping is answered", func() (map[string]int, bool) {
 			timers := map[string]int{}
