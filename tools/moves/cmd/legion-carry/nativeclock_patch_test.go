@@ -159,8 +159,9 @@ type nativeClockBoundExpr struct {
 }
 
 type nativeClockEvaluationKey struct {
-	expr build.Expr
-	at   build.Expr
+	expr          build.Expr
+	at            build.Expr
+	includeInside bool
 }
 
 type nativeClockLookupState uint8
@@ -179,9 +180,16 @@ type nativeClockLookupResult struct {
 }
 
 type nativeClockTableState struct {
-	keys    []string
-	entries map[string]nativeClockLookupResult
-	unknown []nativeClockBoundExpr
+	keys     []string
+	entries  map[string]nativeClockLookupResult
+	keyExprs map[string][]nativeClockBoundExpr
+	unknown  []nativeClockBoundExpr
+}
+
+type nativeClockListState struct {
+	known    bool
+	elements []nativeClockBoundExpr
+	unknown  []nativeClockBoundExpr
 }
 
 type nativeClockLookupStep struct {
@@ -214,6 +222,8 @@ type nativeClockScope struct {
 	receiverUses   map[build.Expr]map[string][]nativeClockReceiverUse
 	tableActive    map[nativeClockEvaluationKey]bool
 	tableCache     map[nativeClockEvaluationKey]nativeClockTableState
+	listActive     map[nativeClockEvaluationKey]bool
+	listCache      map[nativeClockEvaluationKey]nativeClockListState
 	stacks         map[build.Expr][]build.Expr
 	owners         map[build.Expr]string
 	paramCache     map[*build.DefStmt]map[string][3]nativeClockRole
@@ -810,6 +820,54 @@ func (s *nativeClockScope) assignmentEffect(expr, at build.Expr) (bool, bool) {
 	return true, definite
 }
 
+func (s *nativeClockScope) inDefBody(def *build.DefStmt, at build.Expr) bool {
+	if def == nil || at == nil {
+		return false
+	}
+	child := s.branch(def, at)
+	if child == nil {
+		return false
+	}
+	return slices.Contains(def.Body, child)
+}
+
+func (s *nativeClockScope) bindingPoint(scope build.Expr, name string, at build.Expr) build.Expr {
+	if _, local := s.bindings[scope][name]; !local {
+		if def, ok := scope.(*build.DefStmt); ok && s.inDefBody(def, at) {
+			return nil
+		}
+	}
+	return at
+}
+
+func (s *nativeClockScope) mutationPoint(containerScope, at build.Expr) build.Expr {
+	if at == nil {
+		return nil
+	}
+	if containerScope == s.parsed {
+		if def, ok := s.lexicalScope(at).(*build.DefStmt); ok && s.inDefBody(def, at) {
+			return nil
+		}
+	}
+	return at
+}
+
+func nativeClockMutationPrecedes(mutation, at build.Expr, includeInside bool) bool {
+	if at == nil {
+		return true
+	}
+	if mutation == at {
+		return false
+	}
+	_, mutEnd := mutation.Span()
+	if includeInside {
+		_, atEnd := at.Span()
+		return mutEnd.Byte <= atEnd.Byte
+	}
+	atStart, _ := at.Span()
+	return mutEnd.Byte <= atStart.Byte
+}
+
 func (s *nativeClockScope) bindingAssignments(scope build.Expr, name string, at build.Expr, augmented bool) []*build.AssignExpr {
 	assignments, local := s.bindings[scope][name]
 	if !local {
@@ -819,6 +877,7 @@ func (s *nativeClockScope) bindingAssignments(scope build.Expr, name string, at 
 				return nil
 			}
 		}
+		at = s.bindingPoint(scope, name, at)
 		scope = s.parsed
 		assignments = s.bindings[scope][name]
 	}
@@ -885,12 +944,27 @@ func (s *nativeClockScope) literalStrings(scope, expr build.Expr, seen map[build
 		return []*build.StringExpr{value}, true
 	case *build.Ident:
 		bindings := s.binding(scope, value.Name, expr)
-		if len(bindings) == 0 || !s.bindingDefinite(bindings, expr) {
+		if len(bindings) == 0 || !s.bindingDefinite(bindings, s.bindingPoint(scope, value.Name, expr)) {
 			return nil, false
 		}
 		var out []*build.StringExpr
 		for _, bound := range bindings {
 			resolved, ok := s.literalStrings(s.lexicalScope(bound), bound.RHS, seen)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, resolved...)
+		}
+		return out, len(out) > 0
+	}
+	if container, keyExpr, fallback, _, ok := nativeClockLookup(expr); ok {
+		result := s.lookupValues(scope, container, keyExpr, fallback, expr, map[nativeClockEvaluationKey]bool{})
+		if result.state != nativeClockLookupHit || len(result.unknown) != 0 || len(result.values) == 0 {
+			return nil, false
+		}
+		var out []*build.StringExpr
+		for _, entry := range result.values {
+			resolved, ok := s.literalStrings(entry.scope, entry.expr, seen)
 			if !ok {
 				return nil, false
 			}
@@ -915,6 +989,27 @@ func (s *nativeClockScope) literalString(scope, expr build.Expr) (string, bool) 
 	return value, true
 }
 
+func nativeClockLiteralInt(expr build.Expr) (int, bool) {
+	switch value := expr.(type) {
+	case *build.ParenExpr:
+		return nativeClockLiteralInt(value.X)
+	case *build.LiteralExpr:
+		n, err := strconv.Atoi(value.Token)
+		return n, err == nil
+	case *build.UnaryExpr:
+		if value.Op == "-" || value.Op == "+" {
+			n, ok := nativeClockLiteralInt(value.X)
+			if !ok {
+				return 0, false
+			}
+			if value.Op == "-" {
+				return -n, true
+			}
+			return n, true
+		}
+	}
+	return 0, false
+}
 func nativeClockLookupAlternatives(left, right nativeClockLookupResult) nativeClockLookupResult {
 	result := nativeClockLookupResult{state: nativeClockLookupUnresolved, missing: left.missing || right.missing}
 	for i, branch := range []nativeClockLookupResult{left, right} {
@@ -953,6 +1048,16 @@ func nativeClockTableSet(table *nativeClockTableState, key string, result native
 	table.entries[key] = result
 }
 
+func nativeClockTableSetKeyExprs(table *nativeClockTableState, key string, exprs []nativeClockBoundExpr) {
+	if len(exprs) == 0 {
+		return
+	}
+	if table.keyExprs == nil {
+		table.keyExprs = map[string][]nativeClockBoundExpr{}
+	}
+	table.keyExprs[key] = slices.Clone(exprs)
+}
+
 func nativeClockTableMerge(table *nativeClockTableState, right nativeClockTableState, conditional bool) {
 	keys := slices.Clone(table.keys)
 	for _, key := range right.keys {
@@ -967,6 +1072,9 @@ func nativeClockTableMerge(table *nativeClockTableState, right nativeClockTableS
 		}
 		if !conditional && !next.missing {
 			nativeClockTableSet(table, key, next)
+			if exprs := right.keyExprs[key]; len(exprs) != 0 {
+				nativeClockTableSetKeyExprs(table, key, exprs)
+			}
 		} else {
 			result := nativeClockLookupAlternatives(old, next)
 			result.missing = old.missing
@@ -974,6 +1082,9 @@ func nativeClockTableMerge(table *nativeClockTableState, right nativeClockTableS
 				result.missing = result.missing && next.missing
 			}
 			nativeClockTableSet(table, key, result)
+			if exprs := right.keyExprs[key]; len(exprs) != 0 {
+				nativeClockTableSetKeyExprs(table, key, append(slices.Clone(table.keyExprs[key]), exprs...))
+			}
 		}
 	}
 	table.unknown = append(table.unknown, right.unknown...)
@@ -1015,7 +1126,7 @@ func (s *nativeClockScope) resolveTables(scope, expr, at build.Expr, seen map[na
 			return nil, false
 		}
 		var out []nativeClockBoundExpr
-		complete := s.bindingDefinite(assignments, at)
+		complete := s.bindingDefinite(assignments, s.bindingPoint(scope, value.Name, at))
 		for i, assignment := range assignments {
 			tables, ok := s.resolveTables(s.lexicalScope(assignment), assignment.RHS, assignment.RHS, seen)
 			complete = complete && ok
@@ -1027,6 +1138,10 @@ func (s *nativeClockScope) resolveTables(scope, expr, at build.Expr, seen map[na
 			out = append(out, tables...)
 		}
 		return out, complete
+	case *build.AssignExpr:
+		if value.Op == "|=" {
+			return []nativeClockBoundExpr{{expr: value, scope: scope}}, true
+		}
 	case *build.CallExpr:
 		if nativeClockCallName(value.X) == "dict" {
 			return []nativeClockBoundExpr{{expr: value, scope: scope}}, true
@@ -1049,11 +1164,11 @@ func (s *nativeClockScope) resolveTables(scope, expr, at build.Expr, seen map[na
 	return nil, false
 }
 
-func (s *nativeClockScope) tableSource(scope, expr, at build.Expr, seen map[nativeClockEvaluationKey]bool) nativeClockTableState {
-	tables, complete := s.resolveTables(scope, expr, at, seen)
+func (s *nativeClockScope) tableSourceAt(scope, expr, identityAt, stateAt build.Expr, includeInside bool, seen map[nativeClockEvaluationKey]bool) nativeClockTableState {
+	tables, complete := s.resolveTables(scope, expr, identityAt, seen)
 	var state nativeClockTableState
 	for i, table := range tables {
-		next := s.tableState(table, at, seen)
+		next := s.tableStateAt(table, stateAt, includeInside, seen)
 		keys := slices.Clone(state.keys)
 		for _, key := range next.keys {
 			if !slices.Contains(keys, key) {
@@ -1074,6 +1189,13 @@ func (s *nativeClockScope) tableSource(scope, expr, at build.Expr, seen map[nati
 				result = nativeClockLookupAlternatives(nativeClockTableLookup(state, key), result)
 			}
 			nativeClockTableSet(&state, key, result)
+			if exprs := next.keyExprs[key]; len(exprs) != 0 {
+				if i == 0 {
+					nativeClockTableSetKeyExprs(&state, key, exprs)
+				} else {
+					nativeClockTableSetKeyExprs(&state, key, append(slices.Clone(state.keyExprs[key]), exprs...))
+				}
+			}
 		}
 		for _, entry := range next.unknown {
 			entry.choice = table.choice + entry.choice
@@ -1085,6 +1207,10 @@ func (s *nativeClockScope) tableSource(scope, expr, at build.Expr, seen map[nati
 		nativeClockTableMerge(&state, unknown, false)
 	}
 	return state
+}
+
+func (s *nativeClockScope) tableSource(scope, expr, at build.Expr, seen map[nativeClockEvaluationKey]bool) nativeClockTableState {
+	return s.tableSourceAt(scope, expr, at, at, false, seen)
 }
 
 func (s *nativeClockScope) tableArguments(scope build.Expr, args []build.Expr, at build.Expr, seen map[nativeClockEvaluationKey]bool) nativeClockTableState {
@@ -1100,13 +1226,18 @@ func (s *nativeClockScope) tableArguments(scope build.Expr, args []build.Expr, a
 		if unary, ok := source.(*build.UnaryExpr); ok && unary.Op == "**" {
 			source = unary.X
 		}
-		nativeClockTableMerge(&state, s.tableSource(scope, source, at, seen), false)
+		nativeClockTableMerge(&state, s.tableSourceAt(scope, source, arg, at, true, seen), false)
 	}
 	return state
 }
 
 func (s *nativeClockScope) tableState(table nativeClockBoundExpr, at build.Expr, seen map[nativeClockEvaluationKey]bool) nativeClockTableState {
-	key := nativeClockEvaluationKey{expr: table.expr, at: at}
+	return s.tableStateAt(table, at, false, seen)
+}
+
+func (s *nativeClockScope) tableStateAt(table nativeClockBoundExpr, at build.Expr, includeInside bool, seen map[nativeClockEvaluationKey]bool) nativeClockTableState {
+	effectiveAt := s.mutationPoint(table.scope, at)
+	key := nativeClockEvaluationKey{expr: table.expr, at: effectiveAt, includeInside: includeInside}
 	if state, ok := s.tableCache[key]; ok {
 		return state
 	}
@@ -1122,8 +1253,9 @@ func (s *nativeClockScope) tableState(table nativeClockBoundExpr, at build.Expr,
 	case *build.DictExpr:
 		for _, entry := range value.List {
 			result := nativeClockLookupResult{state: nativeClockLookupHit, values: []nativeClockBoundExpr{{expr: entry.Value, scope: table.scope}}}
-			if key, ok := s.literalString(table.scope, entry.Key); ok {
-				nativeClockTableSet(&state, key, result)
+			if k, ok := s.literalString(table.scope, entry.Key); ok {
+				nativeClockTableSet(&state, k, result)
+				nativeClockTableSetKeyExprs(&state, k, []nativeClockBoundExpr{{expr: entry.Key, scope: table.scope}})
 			} else {
 				unknown := nativeClockTableState{unknown: []nativeClockBoundExpr{{expr: entry, scope: table.scope}}}
 				nativeClockTableMerge(&state, unknown, false)
@@ -1134,12 +1266,17 @@ func (s *nativeClockScope) tableState(table nativeClockBoundExpr, at build.Expr,
 	case *build.BinaryExpr:
 		state = s.tableSource(table.scope, value.X, value, seen)
 		nativeClockTableMerge(&state, s.tableSource(table.scope, value.Y, value, seen), false)
+	case *build.AssignExpr:
+		if value.Op == "|=" {
+			state = s.tableSource(table.scope, value.LHS, value, seen)
+			nativeClockTableMerge(&state, s.tableSource(table.scope, value.RHS, value, seen), false)
+		}
 	}
 	for _, mutation := range s.mutations[table.scope] {
-		if !nativeClockBefore(table.expr, mutation) || !nativeClockBefore(mutation, at) {
+		if !nativeClockBefore(table.expr, mutation) || !nativeClockMutationPrecedes(mutation, effectiveAt, includeInside) {
 			continue
 		}
-		reachable, definite := s.assignmentEffect(mutation, at)
+		reachable, definite := s.assignmentEffect(mutation, effectiveAt)
 		if !reachable {
 			continue
 		}
@@ -1181,8 +1318,8 @@ func (s *nativeClockScope) tableState(table nativeClockBoundExpr, at build.Expr,
 			if definite {
 				state = nativeClockTableState{}
 			} else {
-				for _, key := range state.keys {
-					nativeClockTableSet(&state, key, nativeClockLookupAlternatives(nativeClockTableLookup(state, key), nativeClockLookupResult{state: nativeClockLookupMiss, missing: true}))
+				for _, k := range state.keys {
+					nativeClockTableSet(&state, k, nativeClockLookupAlternatives(nativeClockTableLookup(state, k), nativeClockLookupResult{state: nativeClockLookupMiss, missing: true}))
 				}
 				if len(state.unknown) != 0 {
 					state.unknown = slices.Clone(state.unknown)
@@ -1193,13 +1330,13 @@ func (s *nativeClockScope) tableState(table nativeClockBoundExpr, at build.Expr,
 			}
 			continue
 		}
-		key, known := s.literalString(table.scope, keyExpr)
+		k, known := s.literalString(table.scope, keyExpr)
 		keys := state.keys
 		if known {
-			keys = []string{key}
+			keys = []string{k}
 		}
-		for _, key := range keys {
-			old := nativeClockTableLookup(state, key)
+		for _, k := range keys {
+			old := nativeClockTableLookup(state, k)
 			next := nativeClockLookupResult{state: nativeClockLookupHit, values: []nativeClockBoundExpr{{expr: rhs, scope: table.scope}}}
 			switch op {
 			case "pop", "popitem":
@@ -1212,9 +1349,11 @@ func (s *nativeClockScope) tableState(table nativeClockBoundExpr, at build.Expr,
 					next = nativeClockLookupAlternatives(old, next)
 					next.missing = false
 				}
-			case "+=", "|=":
+			case "+=":
 				next.values = append(slices.Clone(old.values), next.values...)
 				next.unknown, next.missing, next.state = old.unknown, old.missing, old.state
+			case "|=":
+				next = nativeClockLookupResult{state: nativeClockLookupHit, values: []nativeClockBoundExpr{{expr: mutation, scope: table.scope}}}
 			case "=":
 			default:
 				continue
@@ -1222,7 +1361,10 @@ func (s *nativeClockScope) tableState(table nativeClockBoundExpr, at build.Expr,
 			if !definite || !known {
 				next = nativeClockLookupAlternatives(old, next)
 			}
-			nativeClockTableSet(&state, key, next)
+			nativeClockTableSet(&state, k, next)
+			if known && keyExpr != nil && (op == "=" || op == "setdefault" || op == "|=") {
+				nativeClockTableSetKeyExprs(&state, k, []nativeClockBoundExpr{{expr: keyExpr, scope: table.scope}})
+			}
 		}
 		if !known && rhs != nil && (op == "=" || op == "setdefault") {
 			state.unknown = append(state.unknown, nativeClockBoundExpr{expr: mutation, scope: table.scope})
@@ -1230,6 +1372,284 @@ func (s *nativeClockScope) tableState(table nativeClockBoundExpr, at build.Expr,
 	}
 	if s.cycleHits == hits {
 		s.tableCache[key] = state
+	}
+	return state
+}
+
+func (s *nativeClockScope) resolveLists(scope, expr, at build.Expr, seen map[nativeClockEvaluationKey]bool) ([]nativeClockBoundExpr, bool) {
+	if expr == nil {
+		return nil, false
+	}
+	key := nativeClockEvaluationKey{expr: expr, at: at}
+	if seen[key] {
+		s.cycleHits++
+		return nil, false
+	}
+	seen[key] = true
+	defer delete(seen, key)
+	switch value := expr.(type) {
+	case *build.ParenExpr:
+		return s.resolveLists(scope, value.X, at, seen)
+	case *build.ListExpr:
+		return []nativeClockBoundExpr{{expr: value, scope: scope}}, true
+	case *build.BinaryExpr:
+		if value.Op == "+" {
+			return []nativeClockBoundExpr{{expr: value, scope: scope}}, true
+		}
+	case *build.CallExpr:
+		if nativeClockCallName(value.X) == "list" && len(value.List) <= 1 {
+			return []nativeClockBoundExpr{{expr: value, scope: scope}}, true
+		}
+	case *build.Ident:
+		assignments := s.bindingAssignments(scope, value.Name, at, false)
+		if len(assignments) == 0 {
+			return nil, false
+		}
+		var out []nativeClockBoundExpr
+		complete := s.bindingDefinite(assignments, s.bindingPoint(scope, value.Name, at))
+		for i, assignment := range assignments {
+			lists, ok := s.resolveLists(s.lexicalScope(assignment), assignment.RHS, assignment.RHS, seen)
+			complete = complete && ok
+			if len(assignments) > 1 {
+				for j := range lists {
+					lists[j].choice = fmt.Sprintf("/binding-alternative:%d", i) + lists[j].choice
+				}
+			}
+			out = append(out, lists...)
+		}
+		return out, complete && len(out) != 0
+	}
+	if container, keyExpr, fallback, _, ok := nativeClockLookup(expr); ok {
+		result := s.lookupValues(scope, container, keyExpr, fallback, expr, seen)
+		var out []nativeClockBoundExpr
+		complete := len(result.unknown) == 0
+		for _, entry := range result.values {
+			lists, ok := s.resolveLists(entry.scope, entry.expr, entry.expr, seen)
+			complete = complete && ok
+			for i := range lists {
+				lists[i].choice = entry.choice + lists[i].choice
+			}
+			out = append(out, lists...)
+		}
+		return out, complete && len(out) != 0
+	}
+	return nil, false
+}
+
+func nativeClockListExtend(state *nativeClockListState, added nativeClockListState, fallback nativeClockBoundExpr, definite bool) {
+	if definite && added.known {
+		state.elements = append(slices.Clone(state.elements), added.elements...)
+	} else if definite {
+		state.unknown = append(append(slices.Clone(state.unknown), state.elements...), added.unknown...)
+		state.elements = slices.Clone(added.elements)
+		state.known = false
+	} else {
+		state.known = false
+		state.unknown = append(state.unknown, fallback)
+	}
+}
+
+func (s *nativeClockScope) listSourceAt(scope, expr, identityAt, stateAt build.Expr, includeInside bool, seen map[nativeClockEvaluationKey]bool) nativeClockListState {
+	lists, complete := s.resolveLists(scope, expr, identityAt, seen)
+	if !complete || len(lists) != 1 {
+		return nativeClockListState{unknown: []nativeClockBoundExpr{{expr: expr, scope: scope}}}
+	}
+	state := s.listStateAt(lists[0], stateAt, includeInside, seen)
+	if lists[0].choice != "" {
+		state.elements = slices.Clone(state.elements)
+		for i := range state.elements {
+			state.elements[i].choice = lists[0].choice + state.elements[i].choice
+		}
+		state.unknown = slices.Clone(state.unknown)
+		for i := range state.unknown {
+			state.unknown[i].choice = lists[0].choice + state.unknown[i].choice
+		}
+	}
+	return state
+}
+
+func (s *nativeClockScope) listStateAt(list nativeClockBoundExpr, at build.Expr, includeInside bool, seen map[nativeClockEvaluationKey]bool) nativeClockListState {
+	effectiveAt := s.mutationPoint(list.scope, at)
+	key := nativeClockEvaluationKey{expr: list.expr, at: effectiveAt, includeInside: includeInside}
+	if state, ok := s.listCache[key]; ok {
+		return state
+	}
+	if s.listActive[key] {
+		s.cycleHits++
+		return nativeClockListState{unknown: []nativeClockBoundExpr{list}}
+	}
+	hits := s.cycleHits
+	s.listActive[key] = true
+	defer delete(s.listActive, key)
+	var state nativeClockListState
+	switch value := list.expr.(type) {
+	case *build.ListExpr:
+		state.known = true
+		for _, elem := range value.List {
+			state.elements = append(state.elements, nativeClockBoundExpr{expr: elem, scope: list.scope})
+		}
+	case *build.CallExpr:
+		if len(value.List) == 0 {
+			state.known = true
+		} else if len(value.List) == 1 {
+			state = s.listSourceAt(list.scope, value.List[0], value.List[0], value, true, seen)
+		}
+	case *build.BinaryExpr:
+		left := s.listSourceAt(list.scope, value.X, value, value, false, seen)
+		right := s.listSourceAt(list.scope, value.Y, value, value, false, seen)
+		if left.known && right.known {
+			state.known = true
+			state.elements = append(slices.Clone(left.elements), right.elements...)
+		} else if right.known {
+			state.known = false
+			state.unknown = slices.Clone(left.unknown)
+			state.elements = append(slices.Clone(left.elements), right.elements...)
+		} else {
+			state.known = false
+			state.unknown = append(append(slices.Clone(left.unknown), left.elements...), right.unknown...)
+			state.elements = slices.Clone(right.elements)
+		}
+	}
+	for _, mutation := range s.mutations[list.scope] {
+		if !nativeClockBefore(list.expr, mutation) || !nativeClockMutationPrecedes(mutation, effectiveAt, includeInside) {
+			continue
+		}
+		reachable, definite := s.assignmentEffect(mutation, effectiveAt)
+		if !reachable {
+			continue
+		}
+		if assign, ok := mutation.(*build.AssignExpr); ok {
+			if assign.Op == "+=" {
+				targets, complete := s.resolveLists(s.lexicalScope(assign.LHS), assign.LHS, mutation, seen)
+				if !slices.ContainsFunc(targets, func(target nativeClockBoundExpr) bool { return target.expr == list.expr }) {
+					continue
+				}
+				definite = definite && complete && len(targets) == 1
+				rhsScope := s.lexicalScope(assign.RHS)
+				added := s.listSourceAt(rhsScope, assign.RHS, assign.RHS, mutation, true, seen)
+				nativeClockListExtend(&state, added, nativeClockBoundExpr{expr: assign.RHS, scope: rhsScope}, definite)
+			} else if index, ok := assign.LHS.(*build.IndexExpr); ok && assign.Op == "=" {
+				targets, complete := s.resolveLists(s.lexicalScope(index.X), index.X, mutation, seen)
+				if !slices.ContainsFunc(targets, func(target nativeClockBoundExpr) bool { return target.expr == list.expr }) {
+					continue
+				}
+				definite = definite && complete && len(targets) == 1
+				rhsScope := s.lexicalScope(assign.RHS)
+				if definite {
+					if idx, ok := nativeClockLiteralInt(index.Y); ok {
+						pos := -1
+						if idx < 0 && -idx <= len(state.elements) {
+							pos = len(state.elements) + idx
+						} else if state.known && idx >= 0 && idx < len(state.elements) {
+							pos = idx
+						}
+						if pos >= 0 {
+							state.elements = slices.Clone(state.elements)
+							state.elements[pos] = nativeClockBoundExpr{expr: assign.RHS, scope: rhsScope}
+							continue
+						}
+					}
+				}
+				state.known = false
+				state.unknown = append(state.unknown, nativeClockBoundExpr{expr: assign.RHS, scope: rhsScope})
+			}
+			continue
+		}
+		call, ok := mutation.(*build.CallExpr)
+		if !ok {
+			continue
+		}
+		dot, ok := call.X.(*build.DotExpr)
+		if !ok {
+			continue
+		}
+		targets, complete := s.resolveLists(s.lexicalScope(dot.X), dot.X, mutation, seen)
+		if !slices.ContainsFunc(targets, func(target nativeClockBoundExpr) bool { return target.expr == list.expr }) {
+			continue
+		}
+		definite = definite && complete && len(targets) == 1
+		switch dot.Name {
+		case "clear":
+			if definite {
+				state = nativeClockListState{known: true}
+			} else {
+				state.known = false
+				state.unknown = append(state.unknown, nativeClockBoundExpr{expr: mutation, scope: list.scope})
+			}
+		case "pop":
+			if definite && len(call.List) <= 1 {
+				idx := -1
+				ok := true
+				if len(call.List) == 1 {
+					idx, ok = nativeClockLiteralInt(call.List[0])
+				}
+				if ok {
+					pos := -1
+					if idx < 0 && -idx <= len(state.elements) {
+						pos = len(state.elements) + idx
+					} else if state.known && idx >= 0 && idx < len(state.elements) {
+						pos = idx
+					}
+					if pos >= 0 {
+						state.elements = append(slices.Clone(state.elements[:pos]), state.elements[pos+1:]...)
+						continue
+					}
+				}
+			}
+			state.known = false
+			state.unknown = append(state.unknown, nativeClockBoundExpr{expr: mutation, scope: list.scope})
+		case "append":
+			if len(call.List) == 1 {
+				if definite {
+					state.elements = append(slices.Clone(state.elements), nativeClockBoundExpr{expr: call.List[0], scope: list.scope})
+				} else {
+					state.known = false
+					state.unknown = append(state.unknown, nativeClockBoundExpr{expr: call.List[0], scope: list.scope})
+				}
+			}
+		case "extend":
+			if len(call.List) == 1 {
+				added := s.listSourceAt(list.scope, call.List[0], call.List[0], mutation, true, seen)
+				nativeClockListExtend(&state, added, nativeClockBoundExpr{expr: call.List[0], scope: list.scope}, definite)
+			}
+		case "remove":
+			if state.known && definite && len(call.List) == 1 {
+				if target, ok := s.literalString(list.scope, call.List[0]); ok {
+					pos := slices.IndexFunc(state.elements, func(elem nativeClockBoundExpr) bool {
+						str, ok := s.literalString(elem.scope, elem.expr)
+						return ok && str == target
+					})
+					if pos >= 0 {
+						state.elements = append(slices.Clone(state.elements[:pos]), state.elements[pos+1:]...)
+						continue
+					}
+				}
+			}
+			state.known = false
+			state.unknown = append(state.unknown, nativeClockBoundExpr{expr: mutation, scope: list.scope})
+		case "insert":
+			if state.known && definite && len(call.List) == 2 {
+				if idx, ok := nativeClockLiteralInt(call.List[0]); ok {
+					if idx < 0 {
+						idx += len(state.elements)
+					}
+					if idx < 0 {
+						idx = 0
+					}
+					if idx > len(state.elements) {
+						idx = len(state.elements)
+					}
+					next := slices.Clone(state.elements)
+					state.elements = slices.Insert(next, idx, nativeClockBoundExpr{expr: call.List[1], scope: list.scope})
+					continue
+				}
+			}
+			state.known = false
+			state.unknown = append(state.unknown, nativeClockBoundExpr{expr: mutation, scope: list.scope})
+		}
+	}
+	if s.cycleHits == hits {
+		s.listCache[key] = state
 	}
 	return state
 }
@@ -1548,6 +1968,39 @@ func (s *nativeClockScope) project(value nativeClockProjection, seen map[build.E
 	element := func(role nativeClockRole) nativeClockMeaning {
 		return nativeClockMeaning{roles: [3]nativeClockRole{role}}
 	}
+	if value.dictMode == nativeClockDictNormal && len(value.lookups) == 0 && value.meaning.roles[nativeClockElement]&^(nativeClockLabelRole|nativeClockDirectiveRole) == 0 {
+		switch value.expr.(type) {
+		case *build.ListExpr, *build.BinaryExpr:
+		default:
+			if lists, complete := s.resolveLists(value.scope, value.expr, value.expr, map[nativeClockEvaluationKey]bool{}); complete && len(lists) == 1 {
+				state := s.listStateAt(lists[0], value.expr, false, map[nativeClockEvaluationKey]bool{})
+				cycled := slices.ContainsFunc(state.unknown, func(unk nativeClockBoundExpr) bool {
+					return unk.expr == value.expr || unk.expr == lists[0].expr
+				})
+				if !cycled && (state.known || len(state.elements) != 0 || len(state.unknown) != 0) {
+					for _, unk := range state.unknown {
+						next := value
+						next.expr, next.scope = unk.expr, unk.scope
+						next.owner += lists[0].choice + unk.choice
+						if next.at == nil {
+							next.at = value.expr
+						}
+						s.project(next, seen, emit)
+					}
+					for _, elem := range state.elements {
+						next := value
+						next.expr, next.scope = elem.expr, elem.scope
+						next.owner += lists[0].choice + elem.choice
+						if next.at == nil {
+							next.at = value.expr
+						}
+						s.project(next, seen, emit)
+					}
+					return
+				}
+			}
+		}
+	}
 	if container, keyExpr, fallback, _, ok := nativeClockLookup(value.expr); ok {
 		s.projectLookup(value, container, keyExpr, fallback, seen, emit)
 		return
@@ -1679,6 +2132,52 @@ func (s *nativeClockScope) project(value nativeClockProjection, seen map[build.E
 		switch nativeClockCallName(expr.X) {
 		case "select":
 			if len(expr.List) != 0 {
+				if tables, complete := s.resolveTables(value.scope, expr.List[0], expr, map[nativeClockEvaluationKey]bool{}); complete && len(tables) != 0 {
+					_, directDict := expr.List[0].(*build.DictExpr)
+					emitSelect := func(target nativeClockBoundExpr, owner string, meaning nativeClockMeaning, mode nativeClockDictMode) {
+						next := value
+						next.dictMode = mode
+						next.expr, next.scope = target.expr, target.scope
+						next.meaning = meaning
+						next.owner = owner
+						if !directDict && next.at == nil {
+							next.at = expr.List[0]
+						}
+						s.project(next, seen, emit)
+					}
+					state := s.tableSource(value.scope, expr.List[0], expr, map[nativeClockEvaluationKey]bool{})
+					for _, k := range state.keys {
+						entry := nativeClockTableLookup(state, k)
+						if entry.state == nativeClockLookupMiss {
+							continue
+						}
+						owner := value.owner + "/select:" + strconv.Quote(k)
+						if k == "//conditions:default" {
+							if s.selectDefaults != nil {
+								for _, ke := range state.keyExprs[k] {
+									literals, _ := s.literalStrings(ke.scope, ke.expr, map[build.Expr]bool{})
+									for _, lit := range literals {
+										s.selectDefaults[lit] = true
+									}
+								}
+							}
+						} else {
+							for _, ke := range state.keyExprs[k] {
+								emitSelect(ke, owner, element(nativeClockLabelRole), nativeClockDictNormal)
+							}
+						}
+						for _, val := range entry.values {
+							emitSelect(val, owner+val.choice, value.meaning, nativeClockDictNormal)
+						}
+						for _, unk := range entry.unknown {
+							emitSelect(unk, owner+"/select-unresolved"+unk.choice, value.meaning, nativeClockDictNormal)
+						}
+					}
+					for _, unk := range state.unknown {
+						emitSelect(unk, value.owner+unk.choice, value.meaning, nativeClockDictSelect)
+					}
+					return
+				}
 				next := value
 				next.expr = expr.List[0]
 				next.dictMode = nativeClockDictSelect
@@ -2163,6 +2662,8 @@ func nativeClockBuildItems(file string, data []byte) ([]nativeClockProtectedItem
 		receiverUses:   map[build.Expr]map[string][]nativeClockReceiverUse{},
 		tableActive:    map[nativeClockEvaluationKey]bool{},
 		tableCache:     map[nativeClockEvaluationKey]nativeClockTableState{},
+		listActive:     map[nativeClockEvaluationKey]bool{},
+		listCache:      map[nativeClockEvaluationKey]nativeClockListState{},
 		stacks:         map[build.Expr][]build.Expr{},
 		owners:         map[build.Expr]string{},
 		paramCache:     map[*build.DefStmt]map[string][3]nativeClockRole{},
@@ -2241,7 +2742,7 @@ func nativeClockBuildItems(file string, data []byte) ([]nativeClockProtectedItem
 		case *build.CallExpr:
 			kind := nativeClockCallName(value.X)
 			lex := scope.lexicalScope(expr)
-			if dot, ok := value.X.(*build.DotExpr); ok && slices.Contains([]string{"pop", "popitem", "setdefault", "update", "clear"}, dot.Name) {
+			if dot, ok := value.X.(*build.DotExpr); ok && slices.Contains([]string{"pop", "popitem", "setdefault", "update", "clear", "append", "extend", "insert", "remove"}, dot.Name) {
 				scope.mutations[lex] = append(scope.mutations[lex], expr)
 			}
 			for _, arg := range value.List {
@@ -2295,7 +2796,7 @@ func nativeClockBuildItems(file string, data []byte) ([]nativeClockProtectedItem
 		case *build.AssignExpr:
 			name := nativeClockCallName(value.LHS)
 			scope.owners[expr] = owner + "/binding:" + name
-			if _, indexed := value.LHS.(*build.IndexExpr); indexed || value.Op == "|=" {
+			if _, indexed := value.LHS.(*build.IndexExpr); indexed || value.Op == "|=" || value.Op == "+=" {
 				lex := scope.lexicalScope(expr)
 				scope.mutations[lex] = append(scope.mutations[lex], expr)
 			}
