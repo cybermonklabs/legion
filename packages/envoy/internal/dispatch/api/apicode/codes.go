@@ -411,7 +411,7 @@ var (
 	IssueChecksNotPassing = both("ISSUE_CHECKS_NOT_PASSING", http.StatusConflict)
 	// IssueChecksUnreadable asks the client to retry when failed reads are the only reason to refuse the close.
 	IssueChecksUnreadable = both("ISSUE_CHECKS_UNREADABLE", http.StatusServiceUnavailable)
-	// IssueChecksChanged asks for a retry when the stored inputs to the close keep changing.
+	// IssueChecksChanged asks for a retry when the close cannot confirm the check answers against stored state.
 	IssueChecksChanged = both("ISSUE_CHECKS_CHANGED", http.StatusServiceUnavailable)
 	// IssueCloseBasisChanged asks the caller to save a change of comparison basis separately.
 	IssueCloseBasisChanged = both("ISSUE_CLOSE_BASIS_CHANGED", http.StatusConflict)

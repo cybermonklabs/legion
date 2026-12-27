@@ -164,7 +164,7 @@ export const issueFieldWrites = ({
         "longer apply from its Verification document. An issue with no merged pull request or no Verification document " +
         "closes as before. A status change's dry run answers the same check refusal. A real status change checks all " +
         "issues it would close before changing any status. Document versions settled before a recheck are saved even " +
-        "if the recheck refuses. Retry 503 ISSUE_CHECKS_CHANGED if the stored inputs keep changing. " +
+        "if the recheck refuses. Retry 503 ISSUE_CHECKS_CHANGED when Dispatch cannot confirm the check answers against stored state. " +
         "409 ISSUE_CLOSE_BASIS_CHANGED means the close also changes the pull requests that decide its checks; " +
         "save the links, repository, or parent first, then retry. " +
         "The example is for the CLI. The version 1 catalogue forwards arguments as supplied. Its PATCH takes a nested rank object and structured external_links. " +

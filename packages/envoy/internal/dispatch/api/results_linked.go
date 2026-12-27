@@ -351,25 +351,47 @@ func (c *comparisonReader) spelledOnce(repo string) string {
 func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaymodel.CheckBlock, repo string) comparison {
 	key := [3]string{check.IssueKey, check.When, strings.ToLower(repo)}
 	if compared, held := c.linkedBases[key]; held {
+		if c.closing != nil {
+			c.closing.using.add(c.closing.linkedFacts[key])
+		}
 		return compared
 	}
+	var facts *closeFacts
+	if c.closing != nil {
+		facts = &closeFacts{}
+	}
+	restore := c.pushCloseFacts(facts)
+	compared, cache := c.computeLinkedBranchBases(ctx, check, repo)
+	restore()
+	if c.closing != nil {
+		c.closing.using.add(facts)
+	}
+	if cache {
+		c.linkedBases[key] = compared
+		if c.closing != nil {
+			c.closing.linkedFacts[key] = facts
+		}
+	}
+	return compared
+}
+
+func (c *comparisonReader) computeLinkedBranchBases(ctx context.Context, check displaymodel.CheckBlock, repo string) (comparison, bool) {
 	walked := c.spelledOnce(repo)
 	if check.When == checkWhenAfterMerge {
 		compared := c.repositoryBranchBases(ctx, check, walked, true)
 		for index := range compared.bases {
 			compared.bases[index].Repo = repo
 		}
-		c.linkedBases[key] = compared
-		return compared
+		return compared, true
 	}
 	ownRepo, answered := c.repositoryOf(ctx, check.IssueKey)
 	if !answered || ownRepo == nil {
-		return noBases(model.ReasonReadFailed)
+		return noBases(model.ReasonReadFailed), false
 	}
 	own := c.mergesIn(ctx, check.IssueKey, *ownRepo, false)
 	linked := c.linkedMergeCandidates(ctx, check.IssueKey)
 	if !own.read || len(own.pulls) == 0 && !linked.read {
-		return noBases(model.ReasonReadFailed)
+		return noBases(model.ReasonReadFailed), false
 	}
 	merged := len(own.pulls) > 0 || len(linked.repos) > 0
 	missed := !merged && c.discoveryFailedFor(check.IssueKey, "")
@@ -386,8 +408,7 @@ func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaym
 	if missed {
 		compared.mergeUnread = model.ReasonReadFailed
 	}
-	c.linkedBases[key] = compared
-	return compared
+	return compared, true
 }
 
 type linkedMergesAnswer struct {
@@ -397,6 +418,9 @@ type linkedMergesAnswer struct {
 
 func (c *comparisonReader) linkedMergeCandidates(ctx context.Context, issueKey string) linkedMergesAnswer {
 	if answer, held := c.linkedMerges[issueKey]; held {
+		if c.closing != nil && issueKey == c.closing.issue && answer.read {
+			c.closing.using.recordLinkedRepos(issueKey, answer.repos)
+		}
 		return answer
 	}
 	links, err := c.server.linkedRepositories(ctx, c.server.deps.Store.Pool, issueKey)
@@ -412,5 +436,8 @@ func (c *comparisonReader) linkedMergeCandidates(ctx context.Context, issueKey s
 		}
 	}
 	c.linkedMerges[issueKey] = answer
+	if c.closing != nil && issueKey == c.closing.issue && answer.read {
+		c.closing.using.recordLinkedRepos(issueKey, answer.repos)
+	}
 	return answer
 }

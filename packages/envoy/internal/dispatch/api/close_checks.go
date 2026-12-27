@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -29,14 +30,14 @@ const issueCloseChecksText = " A close of an issue with a merged pull request is
 	"longer apply from its Verification document. An issue with no merged pull request or no Verification document " +
 	"closes as before. A status change's dry run answers the same check refusal. A real status change checks all " +
 	"issues it would close before changing any status. Document versions settled before a recheck are saved even " +
-	"if the recheck refuses. Retry 503 ISSUE_CHECKS_CHANGED if the stored inputs keep changing. " +
+	"if the recheck refuses. Retry 503 ISSUE_CHECKS_CHANGED when Dispatch cannot confirm the check answers against stored state. " +
 	"409 ISSUE_CLOSE_BASIS_CHANGED means the close also changes the pull requests that decide its checks; " +
 	"save the links, repository, or parent first, then retry."
 
 var errStaleCloseChecks = errors.New("close check inputs changed")
 
 func closeCheckInputsChanged(key string) error {
-	return errorf(apicode.IssueChecksChanged, "%s cannot be done yet: the inputs to its Verification checks changed while Dispatch read them. Retry the close.", key)
+	return errorf(apicode.IssueChecksChanged, "%s cannot be done yet: Dispatch could not confirm its Verification check answers against stored state. Retry the close.", key)
 }
 
 type closeCheckHead struct {
@@ -167,7 +168,12 @@ func closeCheckBasisOf(repo *string, heads []delivery.AttributedHead) closeCheck
 	if repo != nil {
 		basis.repo = *repo
 	}
-	basis.heads = make([]closeCheckHead, len(heads))
+	basis.heads = closeCheckHeadsOf(heads)
+	return basis
+}
+
+func closeCheckHeadsOf(heads []delivery.AttributedHead) []closeCheckHead {
+	identities := make([]closeCheckHead, len(heads))
 	for i, head := range heads {
 		identity := closeCheckHead{
 			repo: head.Repo, pullRepo: head.PullRepo, sha: head.HeadSHA, branch: head.ApplicabilityBranch(), linkedRepo: head.LinkedRepo,
@@ -177,12 +183,31 @@ func closeCheckBasisOf(repo *string, heads []delivery.AttributedHead) closeCheck
 		if head.MergedAt != nil {
 			identity.mergedTimeKnown, identity.mergedAt = true, head.MergedAt.UnixMicro()
 		}
-		basis.heads[i] = identity
+		identities[i] = identity
 	}
-	slices.SortFunc(basis.heads, func(a, b closeCheckHead) int {
+	slices.SortFunc(identities, func(a, b closeCheckHead) int {
+		if a.open != b.open {
+			if a.open {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(b.number, a.number), cmp.Compare(a.repo, b.repo), cmp.Compare(a.pullRepo, b.pullRepo))
+	})
+	openRank, mergedRank := 0, 0
+	for i := range identities {
+		if identities[i].open {
+			openRank++
+			identities[i].rank = openRank
+		} else {
+			mergedRank++
+			identities[i].rank = mergedRank
+		}
+	}
+	slices.SortFunc(identities, func(a, b closeCheckHead) int {
 		return cmp.Or(cmp.Compare(a.repo, b.repo), cmp.Compare(a.number, b.number), cmp.Compare(a.pullRepo, b.pullRepo))
 	})
-	return basis
+	return identities
 }
 
 func (s *server) readCloseCheckInputs(ctx context.Context, q queryer, key string) (closeCheckInputs, error) {
@@ -215,7 +240,6 @@ type closeCheckRead struct {
 	edit         *closeBasisEdit
 	basisRefused bool
 	deploys      map[string]currentDeploysAnswer
-	commits      map[[3]string]comparedBranchCommit
 	defaults     map[string]defaultBranchAnswer
 	reader       *comparisonReader
 	refusal      error
@@ -271,13 +295,17 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 	}
 	if reader != nil {
 		read.deploys = reader.deploys
-		read.commits = reader.commits
 		read.reader = reader
 		if !reader.readOnly {
 			read.defaults = reader.defaults
 		}
 	}
 	read.refusal = closeChecksRefusal(key, results)
+	if read.refusal == nil && edit != nil {
+		if err := s.confirmCloseBasisChange(ctx, pool, key, read); err != nil {
+			read.refusal = err
+		}
+	}
 	return read, nil
 }
 
@@ -299,10 +327,7 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 	if read.basisRefused || !read.inputs.equal(inputs) {
 		return false, errStaleCloseChecks
 	}
-	if err := confirmCloseHeads(ctx, q, read.reader); err != nil {
-		return false, err
-	}
-	if err := s.confirmCloseMerges(ctx, q, read.reader); err != nil {
+	if err := s.confirmCloseEvidence(ctx, q, key, read); err != nil {
 		return false, err
 	}
 	for repo, before := range read.deploys {
@@ -317,137 +342,382 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 			return false, errStaleCloseChecks
 		}
 	}
-	for repo, before := range read.defaults {
-		branch, access := s.branches.CachedDefaultBranch(repo)
+	for _, before := range read.defaults {
+		branch, access := s.branches.CachedDefaultBranch(before.spelled)
 		if before.branch != branch || before.read != access {
 			return false, errStaleCloseChecks
 		}
 	}
-	if len(read.commits) != 0 {
-		now := s.resultsNow()
-		for key, before := range read.commits {
-			current, err := before.stored.StillCurrent(ctx, q, key[0], key[2], now)
-			if err != nil {
-				return false, err
-			}
-			if !current {
-				return false, errStaleCloseChecks
-			}
-		}
-	}
 	return recheck, read.refusal
-}
-
-type closeMergeSet struct {
-	repo  string
-	pulls []delivery.MergedPullRequest
-	read  bool
 }
 
 type closeHeadAnswer struct {
 	stored, unattributed bool
 }
 
+type closeAfterMergeFact struct {
+	issue, repo string
+	linked      bool
+	selection   afterMergeSelection
+}
+
+type closeMergeOnFact struct {
+	issue, repo, branch string
+	linked              bool
+	answer              mergeAnswer
+}
+
+type closeFacts struct {
+	heads         map[string][]closeCheckHead
+	discovery     map[string]bool
+	branches      map[delivery.CloseBranchQuery]delivery.BranchAnswer
+	mergePresence map[[2]string]bool
+	linkedRepos   map[string][]string
+	afterMerges   map[[2]string]closeAfterMergeFact
+	merges        map[[3]string]closeMergeOnFact
+}
+
+func (f *closeFacts) add(other *closeFacts) {
+	if f == nil || other == nil {
+		return
+	}
+	for scope, heads := range other.heads {
+		if f.heads == nil {
+			f.heads = map[string][]closeCheckHead{}
+		}
+		f.heads[scope] = heads
+	}
+	for scope := range other.discovery {
+		f.recordDiscovery(scope)
+	}
+	for key, answer := range other.branches {
+		if f.branches == nil {
+			f.branches = map[delivery.CloseBranchQuery]delivery.BranchAnswer{}
+		}
+		f.branches[key] = answer
+	}
+	for key, present := range other.mergePresence {
+		f.recordMergePresence(key, present)
+	}
+	for issue, repos := range other.linkedRepos {
+		if f.linkedRepos == nil {
+			f.linkedRepos = map[string][]string{}
+		}
+		f.linkedRepos[issue] = repos
+	}
+	for key, fact := range other.afterMerges {
+		f.recordAfterMerge(key, fact)
+	}
+	for key, fact := range other.merges {
+		f.recordMergeOn(key, fact)
+	}
+}
+
+func (f *closeFacts) recordHeads(scope string, heads []delivery.AttributedHead) {
+	if f == nil {
+		return
+	}
+	if f.heads == nil {
+		f.heads = map[string][]closeCheckHead{}
+	}
+	f.heads[strings.ToLower(scope)] = closeCheckHeadsOf(heads)
+}
+
+func (f *closeFacts) recordDiscovery(scope string) {
+	if f == nil {
+		return
+	}
+	if f.discovery == nil {
+		f.discovery = map[string]bool{}
+	}
+	f.discovery[strings.ToLower(scope)] = true
+}
+
+func (f *closeFacts) recordBranch(repo, branch, sha string, answer delivery.BranchAnswer) {
+	if f == nil {
+		return
+	}
+	if f.branches == nil {
+		f.branches = map[delivery.CloseBranchQuery]delivery.BranchAnswer{}
+	}
+	f.branches[delivery.CloseBranchQuery{Repo: strings.ToLower(repo), Branch: branch, Commit: sha}] = answer
+}
+
+func (f *closeFacts) recordMergePresence(key [2]string, present bool) {
+	if f == nil {
+		return
+	}
+	if f.mergePresence == nil {
+		f.mergePresence = map[[2]string]bool{}
+	}
+	f.mergePresence[key] = present
+}
+
+func (f *closeFacts) recordLinkedRepos(issue string, repos []string) {
+	if f == nil {
+		return
+	}
+	if f.linkedRepos == nil {
+		f.linkedRepos = map[string][]string{}
+	}
+	names := make([]string, len(repos))
+	for i, repo := range repos {
+		names[i] = strings.ToLower(repo)
+	}
+	slices.Sort(names)
+	f.linkedRepos[issue] = slices.Compact(names)
+}
+
+func (f *closeFacts) recordAfterMerge(key [2]string, fact closeAfterMergeFact) {
+	if f == nil {
+		return
+	}
+	if f.afterMerges == nil {
+		f.afterMerges = map[[2]string]closeAfterMergeFact{}
+	}
+	f.afterMerges[key] = fact
+}
+
+func (f *closeFacts) recordMergeOn(key [3]string, fact closeMergeOnFact) {
+	if f == nil {
+		return
+	}
+	if f.merges == nil {
+		f.merges = map[[3]string]closeMergeOnFact{}
+	}
+	f.merges[key] = fact
+}
+
 type closeComparisonRead struct {
+	issue       string
 	heads       map[[3]string]closeHeadAnswer
-	mergeSets   map[[2]string]closeMergeSet
-	landingSets map[[2]string]mergeSet
-	afterMerges map[[2]string]afterMergeSelection
-	merges      map[[3]string]mergeAnswer
+	landings    map[delivery.CloseLandingQuery]bool
+	checks      map[string]*closeFacts
+	using       *closeFacts
+	baseFacts   map[comparisonKey]*closeFacts
+	linkedFacts map[[3]string]*closeFacts
 }
 
-func newCloseComparisonRead() *closeComparisonRead {
+func newCloseComparisonRead(issue string) *closeComparisonRead {
 	return &closeComparisonRead{
+		issue:       issue,
 		heads:       map[[3]string]closeHeadAnswer{},
-		mergeSets:   map[[2]string]closeMergeSet{},
-		landingSets: map[[2]string]mergeSet{},
-		afterMerges: map[[2]string]afterMergeSelection{},
-		merges:      map[[3]string]mergeAnswer{},
+		landings:    map[delivery.CloseLandingQuery]bool{},
+		checks:      map[string]*closeFacts{},
+		baseFacts:   map[comparisonKey]*closeFacts{},
+		linkedFacts: map[[3]string]*closeFacts{},
 	}
 }
 
-func confirmCloseHeads(ctx context.Context, q queryer, before *comparisonReader) error {
-	if before == nil || before.closing == nil {
+func (c *comparisonReader) pushCloseFacts(facts *closeFacts) func() {
+	if c.closing == nil {
+		return func() {}
+	}
+	previous := c.closing.using
+	c.closing.using = facts
+	return func() { c.closing.using = previous }
+}
+
+func closeCheckEvidence(check displaymodel.CheckBlock, compared comparison, base *closeFacts, results []*closeFacts) *closeFacts {
+	kept := &closeFacts{}
+	kept.add(base)
+	if compared.live || check.When == checkWhenAfterMerge || check.When == checkWhenDefaultBranch {
+		for i, result := range check.Results {
+			state := standingCommit(result)
+			if state == "" {
+				continue
+			}
+			kept.add(results[i])
+			if state == model.CommitUnknown {
+				break
+			}
+			if state == model.CommitAtBasis {
+				for j := i + 1; j < len(check.Results); j++ {
+					at := check.Results[j]
+					if standingCommit(at) == model.CommitAtBasis && (compared.live || at.CommitSHA == result.CommitSHA) {
+						kept.add(results[j])
+					}
+				}
+				break
+			}
+		}
+		return kept
+	}
+	for i, result := range check.Results {
+		if standingCommit(result) == model.CommitAtBasis || len(compared.subjects) == 0 && standingCommit(result) != "" {
+			kept.add(results[i])
+		}
+	}
+	return kept
+}
+
+func closeFactQueries(key string, read *closeCheckRead) delivery.CloseFactQueries {
+	closing := read.reader.closing
+	var queries delivery.CloseFactQueries
+	if read.edit != nil {
+		queries.Edit = &delivery.CloseBasisEdit{
+			Repo: read.edit.repo, Parent: read.edit.parent,
+			NamesRepo: read.edit.namesRepo, NamesParent: read.edit.namesParent,
+			Links: read.edit.links,
+		}
+	}
+	needLandings := false
+	for _, facts := range closing.checks {
+		for scope := range facts.discovery {
+			for headKey := range closing.heads {
+				if headKey[2] == key && (scope == "" || scope == headKey[0]) {
+					queries.Heads = append(queries.Heads, delivery.CloseHeadQuery{Repo: headKey[0], Commit: headKey[1]})
+				}
+			}
+		}
+		for branchKey := range facts.branches {
+			queries.Branches = append(queries.Branches, branchKey)
+		}
+		if len(facts.afterMerges) > 0 || len(facts.merges) > 0 {
+			needLandings = true
+		}
+	}
+	if needLandings {
+		for landingKey := range closing.landings {
+			queries.Landings = append(queries.Landings, landingKey)
+		}
+	}
+	return queries
+}
+
+func (s *server) confirmCloseBasisChange(ctx context.Context, q queryer, key string, read *closeCheckRead) error {
+	if read.reader == nil || read.reader.closing == nil || len(read.reader.closing.checks) == 0 || read.edit == nil {
 		return nil
 	}
-	for key, answer := range before.closing.heads {
-		stored, unattributed, err := delivery.HeadStoredAt(ctx, q, key[0], key[1], key[2], delivery.HeadAnswers{})
-		if err != nil {
-			return err
-		}
-		if answer.stored != stored || answer.unattributed != unattributed {
-			return errStaleCloseChecks
-		}
+	snapshot, err := delivery.ReadCloseFacts(ctx, q, key, closeFactQueries(key, read))
+	if err != nil {
+		return err
+	}
+	if !snapshot.Found || snapshot.Proposed == nil {
+		return nil
+	}
+	now := s.resultsNow()
+	if s.closeFactsMatch(ctx, q, read.reader, snapshot.Stored, now) &&
+		!s.closeFactsMatch(ctx, q, read.reader, *snapshot.Proposed, now) {
+		return closeBasisChanged(key)
 	}
 	return nil
 }
 
-func (s *server) confirmCloseMerges(ctx context.Context, q queryer, before *comparisonReader) error {
-	if before == nil || before.closing == nil || len(before.closing.mergeSets) == 0 {
+func (s *server) confirmCloseEvidence(ctx context.Context, q queryer, key string, read *closeCheckRead) error {
+	if read.reader == nil || read.reader.closing == nil || len(read.reader.closing.checks) == 0 {
 		return nil
 	}
-	reads := before.closing
-	current := comparisonReader{
-		server:      s,
-		confirmOn:   q,
-		defaults:    before.defaults,
-		holdAnswers: before.holdAnswers,
-		mergeSets:   make(map[[2]string]mergeSet, len(reads.mergeSets)),
-		landingSets: make(map[[2]string]mergeSet, len(reads.landingSets)),
-		afterMerges: make(map[[2]string]afterMergeSelection, len(reads.afterMerges)),
-		merges:      make(map[[3]string]mergeAnswer, len(reads.merges)),
+	snapshot, err := delivery.ReadCloseFacts(ctx, q, key, closeFactQueries(key, read))
+	if err != nil {
+		return err
 	}
-	changed := false
-	for key, set := range reads.mergeSets {
-		repo, linked := set.repo, key[1] != ""
-		var pulls []delivery.MergedPullRequest
-		var err error
-		if linked {
-			pulls, err = s.deps.Attributor.MergeIn(ctx, q, key[0], repo, delivery.HeadAnswers{})
-		} else {
-			pulls, err = s.deps.Attributor.MergeOfIssue(ctx, q, key[0], delivery.HeadAnswers{})
-		}
-		if err != nil {
-			return err
-		}
-		current.mergeSets[key] = mergeSet{pulls: pulls, read: true}
-		if !set.read || (len(set.pulls) == 0) != (len(pulls) == 0) {
-			return errStaleCloseChecks
-		}
-		changed = changed || !equalCloseMerges(set.pulls, pulls)
+	if !snapshot.Found {
+		return errStaleCloseChecks
 	}
-	for key, set := range reads.landingSets {
-		pulls, err := delivery.LandingOf(ctx, q, key[0], key[1], delivery.HeadAnswers{})
-		if err != nil {
-			return err
-		}
-		current.landingSets[key] = mergeSet{pulls: pulls, read: true}
-		changed = changed || !set.read || !equalCloseMerges(set.pulls, pulls)
-	}
-	if !changed {
-		return nil
-	}
-	for key, selection := range reads.afterMerges {
-		repo, linked := reads.mergeSets[key].repo, key[1] != ""
-		if current.afterMergeIn(ctx, key[0], repo, linked) != selection {
+	now := s.resultsNow()
+	storedOK := s.closeFactsMatch(ctx, q, read.reader, snapshot.Stored, now)
+	if snapshot.Proposed != nil {
+		if !s.closeFactsMatch(ctx, q, read.reader, *snapshot.Proposed, now) {
+			if storedOK {
+				return closeBasisChanged(key)
+			}
 			return errStaleCloseChecks
 		}
 	}
-	for key, selection := range reads.merges {
-		repo, linked := reads.mergeSets[[2]string{key[0], key[1]}].repo, key[1] != ""
-		if current.mergeOn(ctx, key[0], repo, key[2], linked) != selection {
-			return errStaleCloseChecks
-		}
+	if !storedOK {
+		return errStaleCloseChecks
 	}
 	return nil
 }
 
-func equalCloseMerges(a, b []delivery.MergedPullRequest) bool {
-	return slices.EqualFunc(a, b, func(a, b delivery.MergedPullRequest) bool {
-		return a.Repo == b.Repo && a.Number == b.Number && a.BaseRef == b.BaseRef && a.HeadSHA == b.HeadSHA &&
-			a.MergeCommitSHA == b.MergeCommitSHA && a.AttributionRule == b.AttributionRule &&
-			(a.MergedAt == nil && b.MergedAt == nil || a.MergedAt != nil && b.MergedAt != nil && a.MergedAt.Equal(*b.MergedAt))
-	})
+func (s *server) closeFactsMatch(ctx context.Context, q queryer, before *comparisonReader, facts delivery.CloseFacts, now time.Time) bool {
+	closing := before.closing
+	predicates := make(map[delivery.CloseHeadQuery]closeHeadAnswer, len(facts.Predicates))
+	for _, predicate := range facts.Predicates {
+		predicates[delivery.CloseHeadQuery{Repo: strings.ToLower(predicate.Repo), Commit: predicate.Commit}] = closeHeadAnswer{
+			stored: predicate.Stored, unattributed: predicate.Unattributed,
+		}
+	}
+	branches := make(map[delivery.CloseBranchQuery]delivery.BranchAnswer, len(facts.Branches))
+	for _, branch := range facts.Branches {
+		branches[delivery.CloseBranchQuery{Repo: strings.ToLower(branch.Repo), Branch: branch.Branch, Commit: branch.Commit}] = branch.Answer(now)
+	}
+	linked := make(map[string][]delivery.MergedPullRequest, len(facts.Linked))
+	linkedNames := make([]string, 0, len(facts.Linked))
+	for _, entry := range facts.Linked {
+		name := strings.ToLower(entry.Repo)
+		linked[name] = entry.Pulls
+		if len(entry.Pulls) > 0 {
+			linkedNames = append(linkedNames, name)
+		}
+	}
+	slices.Sort(linkedNames)
+
+	var replay *comparisonReader
+	for _, checkFacts := range closing.checks {
+		for scope, want := range checkFacts.heads {
+			got := facts.Heads
+			if scope != "" {
+				got = repositoryHeads(got, scope)
+			}
+			if !slices.Equal(want, closeCheckHeadsOf(got)) {
+				return false
+			}
+		}
+		for scope := range checkFacts.discovery {
+			for headKey, want := range closing.heads {
+				if headKey[2] != closing.issue || scope != "" && scope != headKey[0] {
+					continue
+				}
+				got, ok := predicates[delivery.CloseHeadQuery{Repo: headKey[0], Commit: headKey[1]}]
+				if !ok || got != want {
+					return false
+				}
+			}
+		}
+		for branchKey, want := range checkFacts.branches {
+			got, ok := branches[branchKey]
+			if !ok || got != want {
+				return false
+			}
+		}
+		for key, want := range checkFacts.mergePresence {
+			if key[0] != closing.issue {
+				return false
+			}
+			var got bool
+			if key[1] == "" {
+				got = len(facts.Merges) > 0
+			} else {
+				got = len(linked[key[1]]) > 0
+			}
+			if got != want {
+				return false
+			}
+		}
+		for issue, want := range checkFacts.linkedRepos {
+			if issue != closing.issue || !slices.Equal(want, linkedNames) {
+				return false
+			}
+		}
+		if len(checkFacts.afterMerges) > 0 || len(checkFacts.merges) > 0 {
+			if replay == nil {
+				replay = newCloseReplayReader(s, before, q, facts)
+			}
+			for _, fact := range checkFacts.afterMerges {
+				if replay.afterMergeIn(ctx, fact.issue, fact.repo, fact.linked) != fact.selection {
+					return false
+				}
+			}
+			for _, fact := range checkFacts.merges {
+				if replay.mergeOn(ctx, fact.issue, fact.repo, fact.branch, fact.linked) != fact.answer {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 func closeChecksRefusal(key string, results issueCheckResults) error {

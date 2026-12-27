@@ -22,6 +22,7 @@ go_library(
         "ci_results.go",
         "ci_results_repair.go",
         "ci_results_repair_apps.go",
+        "close_facts.go",
         "commit_held.go",
         "commit_pull_reads.go",
         "containment.go",

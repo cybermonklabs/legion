@@ -1430,7 +1430,7 @@ func (a HeadAnswers) args() []any {
 	}
 }
 
-var headsAttributedQuery = `
+const headsAttributedSelect = `
 	select repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule,
 		row_number() over (partition by is_open order by ` + NewestMergeFirst + `, pull_repo) as merge_rank,
 		pull_request_head_in_repo(coalesce(nullif(pull_repo, ''), repo), number) as in_repo, coalesce(ci_read_whole_sha, '') from (
@@ -1453,6 +1453,8 @@ var headsAttributedQuery = `
 		order by lower(repo), number, head_sha, checked_at, event_at, pull_repo, linked_repo desc
 	) heads
 	order by greatest(checked_at, event_at) desc nulls last, number desc, repo, pull_repo`
+
+var headsAttributedQuery = headsAttributedSelect
 
 // HeadWinsItsSpellings is true of the row h that wins among the rows of its pull request under
 // every case spelling of its repository: the one whose repository sorts first, the order the CI

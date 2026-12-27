@@ -1,9 +1,11 @@
 kind: Fixed
 body: |-
-  Dispatch rechecks, against stored rows, what the checks of a closing issue relied on.
-  It no longer closes an issue on an attribution that only the closing request read from
-  GitHub and did not store, or on a pass that a newer linked merge or an uncredited branch
-  landing has overtaken. A landing that changes no check does not prevent the close.
+  Dispatch confirms the required heads, branch membership and merge selections that
+  each passing check used before closing its issue. It checks one database snapshot,
+  including links the close would change, without calling GitHub in the transaction.
+  A failed store or a held fetch cannot let request-only attribution permit a close.
+  An unrelated landing preserves a successful close once its ancestry can be read;
+  new inputs on every retry can still return ISSUE_CHECKS_CHANGED.
 time: 2026-12-27T09:55:00Z
 custom:
   Issue: INFRA-8661

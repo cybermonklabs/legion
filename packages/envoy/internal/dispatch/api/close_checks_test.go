@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,9 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1269,6 +1274,127 @@ func TestACloseRechecksLandingSelection(t *testing.T) {
 	}
 }
 
+func TestACloseFinishesBesideUnrelatedLandingsAndRetriesAfterOneInEachAttempt(t *testing.T) {
+	t.Parallel()
+	const (
+		integration = "integration/work"
+		side        = "1111111111111111111111111111111111111111"
+		oldHead     = "2222222222222222222222222222222222222222"
+		oldMerge    = "3333333333333333333333333333333333333333"
+	)
+	landingHead := func(n int) string { return fmt.Sprintf("8%039x", n) }
+	landingMerge := func(n int) string { return fmt.Sprintf("9%039x", n) }
+	rows := []struct {
+		name           string
+		landings       int
+		preSeed        bool
+		older          bool
+		permit503      bool
+		wantLanded     int
+		wantCached     int
+		wantNoAncestry bool
+	}{
+		{name: "side-branch landing"},
+		{name: "one uncached unrelated landing", landings: 1, wantLanded: 1, wantCached: 1},
+		{name: "two distinct uncached unrelated landings", landings: 2, wantLanded: 2, wantCached: 2},
+		{name: "cached unrelated landing each attempt", landings: 3, preSeed: true, wantLanded: 1},
+		{name: "landing needing no ancestry each attempt", landings: 3, older: true, wantLanded: 1, wantNoAncestry: true},
+		{name: "three distinct uncached unrelated landings then retry", landings: 3, permit503: true, wantLanded: 3},
+	}
+	for _, when := range []string{"after_merge", "default_branch"} {
+		for _, row := range rows {
+			t.Run(when+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				handler, database, served := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true}, nil, "main",
+					func(base, head string) (int, string) {
+						if base == "main" && (head == oldMerge || strings.HasPrefix(head, "9")) ||
+							head == side && (base == oldHead || base == oldMerge) {
+							return http.StatusOK, "behind"
+						}
+						return http.StatusOK, "diverged"
+					})
+				issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Close beside concurrent landings").Key
+				closeCheckDocument(t, handler, issue, ciCheckBlock("k9", `when="`+when+`"`))
+				writeKnownMergeOnBase(t, database, closeCheckRepo, 70, side, issue, integration, side)
+				writeKnownBranchLanding(t, database, 5, integration, "main", oldHead, oldMerge)
+				closeCheckResult(t, handler, issue, "k9", "pass", oldMerge)
+				if stands := checkOf(t, readResults(t, handler, issue), "k9").PassStands; stands.Answer != "yes" {
+					t.Fatalf("before settlement k9 stands %+v, want yes", stands)
+				}
+				if row.preSeed {
+					for n := 1; n <= row.landings; n++ {
+						seedExec(t, database, "pre-store unrelated landing ancestry", `
+							insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
+							values ($1, $2, $3, false, now())
+						`, closeCheckRepo, landingHead(n), side)
+					}
+				}
+				landings := 0
+				served.deps.Docs = closeCheckBeforeSettlementDocs{API: served.deps.Docs, before: func(key string) {
+					if key != issue || landings >= row.landings {
+						return
+					}
+					landings++
+					writeKnownBranchLanding(t, database, 100+landings, integration, "main", landingHead(landings), landingMerge(landings))
+					statement := `update pull_request_heads set merged_at = merged_at + make_interval(hours => $3) where repo = $1 and number = $2`
+					if row.older {
+						statement = `update pull_request_heads set merged_at = merged_at - make_interval(hours => $3) where repo = $1 and number = $2`
+					}
+					if _, err := database.Pool.Exec(t.Context(), statement, closeCheckRepo, 100+landings, landings); err != nil {
+						t.Fatal(err)
+					}
+				}}
+
+				send := keyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
+				const requestKey = "close-beside-unrelated-landings"
+				answer := send(requestKey)
+				if row.permit503 {
+					if answer.Code == http.StatusServiceUnavailable {
+						closeCheckRefusal(t, answer, http.StatusServiceUnavailable, "ISSUE_CHECKS_CHANGED", "Retry the close")
+						closeCheckStatus(t, database, issue, "triage", false)
+						if landings != row.wantLanded {
+							t.Fatalf("close stored %d unrelated landings before 503, want %d", landings, row.wantLanded)
+						}
+						requireTaken(t, "retry after distinct unrelated landings stop", send(requestKey), http.StatusOK)
+						closeCheckStatus(t, database, issue, "done", true)
+					} else {
+						requireTaken(t, "first close beside distinct unrelated landings", answer, http.StatusOK)
+						closeCheckStatus(t, database, issue, "done", true)
+						if landings == 0 {
+							t.Fatal("the close did not reach the concurrent unrelated landing")
+						}
+					}
+				} else {
+					requireTaken(t, "first close "+row.name, answer, http.StatusOK)
+					closeCheckStatus(t, database, issue, "done", true)
+					if row.wantLanded > 0 && landings < row.wantLanded {
+						t.Fatalf("close reached %d concurrent landing(s), want at least %d", landings, row.wantLanded)
+					}
+					for n := 1; n <= row.wantCached; n++ {
+						if got := countRows(t, database, `
+							select count(*) from commit_holds
+							where repo = $1 and commit_sha = $2 and merge_sha = $3 and not holds
+						`, closeCheckRepo, landingHead(n), side); got != 1 {
+							t.Fatalf("stored ancestry rows for landing %d = %d, want one", n, got)
+						}
+					}
+					if row.wantNoAncestry {
+						if got := countRows(t, database, `
+							select count(*) from commit_holds
+							where repo = $1 and commit_sha = $2 and merge_sha = $3
+						`, closeCheckRepo, landingHead(1), side); got != 0 {
+							t.Fatalf("ancestry rows stored for a landing needing none = %d, want none", got)
+						}
+					}
+				}
+				if stands := checkOf(t, readResults(t, handler, issue), "k9").PassStands; stands.Answer != "yes" {
+					t.Fatalf("fresh comparison stands %+v, want yes", stands)
+				}
+			})
+		}
+	}
+}
+
 func TestACloseRechecksLinkedReadViaMergeSelection(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1354,6 +1480,8 @@ func TestACloseRechecksTheLandingSnapshotItsRefreshConsumed(t *testing.T) {
 				pulls: map[int]map[string]any{}, pullStatus: map[int]int{}, pullReads: map[int]int{},
 			}
 			github.setPull(5, afterMergePull("", 5, landingHead, integration, "main", passed, "2026-11-21T12:00:00Z"), 0)
+			var inTx atomic.Bool
+			var txPullReads atomic.Int32
 			handler, database, served := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true}, nil, "main",
 				func(base, head string) (int, string) {
 					if base == "main" && head == passed || base == landingHead && head == side {
@@ -1361,10 +1489,16 @@ func TestACloseRechecksTheLandingSnapshotItsRefreshConsumed(t *testing.T) {
 					}
 					return http.StatusOK, "diverged"
 				},
-				gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}", handler: github.pull},
+				gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}", handler: func(w http.ResponseWriter, r *http.Request) {
+					if inTx.Load() {
+						txPullReads.Add(1)
+					}
+					github.pull(w, r)
+				}},
 				gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", handler: func(w http.ResponseWriter, _ *http.Request) {
 					fmt.Fprint(w, `[]`)
 				}})
+			served.resultsPrefetched = func() { inTx.Store(false) }
 			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Close confirms the landing read after its refresh").Key
 			closeCheckDocument(t, handler, issue, ciCheckBlock("k9", `when="`+when+`"`))
 			writeKnownMergeOnBase(t, database, closeCheckRepo, 70, side, issue, integration, side)
@@ -1384,6 +1518,7 @@ func TestACloseRechecksTheLandingSnapshotItsRefreshConsumed(t *testing.T) {
 			unreadLanding()
 			settlement := &afterCloseSettlementDocs{API: served.deps.Docs}
 			served.deps.Docs = settlement
+			var settled, rearmed atomic.Bool
 			settlement.after = sync.OnceFunc(func() {
 				var commit string
 				if err := database.Pool.QueryRow(t.Context(), `
@@ -1395,16 +1530,604 @@ func TestACloseRechecksTheLandingSnapshotItsRefreshConsumed(t *testing.T) {
 					t.Fatalf("close preflight stored merge %q after %d detail reads, want %s from its own refresh",
 						commit, github.pullReadsOf(5), passed)
 				}
-				unreadLanding()
-				github.setPull(5, afterMergePull("", 5, landingHead, integration, "main", restored, "2026-11-21T12:00:00Z"), 0)
+				settled.Store(true)
 			})
+			served.afterIssueLoad = func(context.Context, string) {
+				inTx.Store(true)
+				if settled.Load() && rearmed.CompareAndSwap(false, true) {
+					unreadLanding()
+					github.setPull(5, afterMergePull("", 5, landingHead, integration, "main", restored, "2026-11-21T12:00:00Z"), 0)
+				}
+			}
 
-			closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"),
-				http.StatusConflict, closeCheckNotPassing, "k9 (no, no_result)")
+			answer := closeCheckPatch(t, handler, issue, "done")
+			if got := txPullReads.Load(); got != 0 {
+				t.Fatalf("close confirmation read pull request 5 from GitHub %d time(s) inside the transaction, want none", got)
+			}
+			closeCheckRefusal(t, answer, http.StatusConflict, closeCheckNotPassing, "k9 (no, no_result)")
 			closeCheckStatus(t, database, issue, "triage", false)
 			if stands := checkOf(t, readResults(t, handler, issue), "k9").PassStands; stands.Answer != "no" {
 				t.Fatalf("fresh comparison stands %+v, want no at the restored landing", stands)
 			}
 		})
+	}
+}
+
+func TestAStatusChangeDryRunStoresNoLandingItsBasisCheckReplays(t *testing.T) {
+	t.Parallel()
+	const (
+		integration = "integration/work"
+		side        = "8181818181818181818181818181818181818181"
+		landingHead = "8282828282828282828282828282828282828282"
+		otherHead   = "8383838383838383838383838383838383838383"
+		passed      = "8484848484848484848484848484848484848484"
+		otherMerge  = "8686868686868686868686868686868686868686"
+	)
+	for _, when := range []string{"after_merge", "default_branch"} {
+		t.Run(when, func(t *testing.T) {
+			t.Parallel()
+			github := &afterMergeGitHub{
+				pulls: map[int]map[string]any{}, pullStatus: map[int]int{}, pullReads: map[int]int{},
+			}
+			github.setPull(5, afterMergePull("", 5, landingHead, integration, "main", passed, "2026-11-21T12:00:00Z"), 0)
+			handler, database, _ := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true}, nil, "main",
+				func(base, head string) (int, string) {
+					if base == "main" && head == passed || base == landingHead && head == side {
+						return http.StatusOK, "behind"
+					}
+					return http.StatusOK, "diverged"
+				},
+				gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}", handler: github.pull},
+				gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", handler: func(w http.ResponseWriter, _ *http.Request) {
+					fmt.Fprint(w, `[]`)
+				}})
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A dry run's basis check replays an unread landing").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k9", `when="`+when+`"`))
+			writeKnownMergeOnBase(t, database, closeCheckRepo, 70, side, issue, integration, side)
+			closeCheckResult(t, handler, issue, "k9", "pass", passed)
+			writeKnownBranchLanding(t, database, 5, integration, "main", landingHead, "")
+			writeKnownBranchLanding(t, database, 6, integration, "main", otherHead, otherMerge)
+			seedExec(t, database, "leave the landing's merge unread in storage", `
+				update pull_request_heads set merge_commit_sha = '', merged_at = null,
+					attribution_rule = 0, event_at = null
+				where repo = $1 and number = 5
+			`, closeCheckRepo)
+			writeBranchAnswer(t, database, closeCheckRepo, "main", passed, true)
+
+			preview := dispatchRequest(t, handler, http.MethodPost, legionStatusChangePath(issue),
+				map[string]any{"status": "done", "dry_run": true, "repo": closeCheckRepo}, "alice")
+			requireTaken(t, "dry run that names the issue's own repository", preview, http.StatusOK)
+			if github.pullReadsOf(5) == 0 {
+				t.Fatal("the dry run did not read pull request 5's merge from GitHub")
+			}
+			var commit string
+			var rule int
+			if err := database.Pool.QueryRow(t.Context(), `
+				select merge_commit_sha, attribution_rule from pull_request_heads where repo = $1 and number = 5
+			`, closeCheckRepo).Scan(&commit, &rule); err != nil {
+				t.Fatal(err)
+			}
+			if commit != "" || rule != 0 {
+				t.Fatalf("the dry run stored merge %q under rule %d for pull request 5, want it unread", commit, rule)
+			}
+			closeCheckStatus(t, database, issue, "triage", false)
+		})
+	}
+}
+
+func closeCheckHoldDiscovery(t *testing.T, handler http.Handler, served *server, issue, repo, sha string) func() {
+	t.Helper()
+	entered, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	var armed atomic.Bool
+	armed.Store(true)
+	served.resultsClaimed = func(ctx context.Context, readRepo, readSHA string) {
+		if readRepo == repo && readSHA == sha && armed.CompareAndSwap(true, false) {
+			close(entered)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+	}
+	ctx := testwait.Context(t)
+	leader := startJSONRequest(t, ctx, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil)
+	select {
+	case <-entered:
+	case response := <-leader:
+		t.Fatalf("leader did not hold the discovery: %d %s", response.Code, response.Body.String())
+	case <-ctx.Done():
+		t.Fatal("leader did not reach the discovery")
+	}
+	return func() {
+		resume()
+		requireTaken(t, "finish the held discovery", testwait.Receive(t, "the held results request", leader), http.StatusOK)
+	}
+}
+
+func TestACloseRequiresDurableRequiredHeads(t *testing.T) {
+	t.Parallel()
+	const oldPass = "abababababababababababababababababababab"
+	for _, row := range []struct {
+		name       string
+		storeFails bool
+		heldClaim  bool
+		namesMoved bool
+		wantRead   string
+		wantStatus int
+		wantCode   string
+		wantName   string
+	}{
+		{
+			name: "store fails", storeFails: true, namesMoved: true,
+			wantRead: "yes", wantStatus: http.StatusServiceUnavailable, wantCode: "ISSUE_CHECKS_CHANGED", wantName: "Retry the close",
+		},
+		{
+			name: "held claim", heldClaim: true, namesMoved: true,
+			wantRead: "yes", wantStatus: http.StatusServiceUnavailable, wantCode: "ISSUE_CHECKS_CHANGED", wantName: "Retry the close",
+		},
+		{
+			name: "github names none", storeFails: true,
+			wantRead: "no", wantStatus: http.StatusConflict, wantCode: closeCheckNotPassing, wantName: "k1 (no, fail)",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database, served, fake := readThroughGitHub(t, closeCheckRepo)
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "An unstored answer moves a required head").Key
+			other := createOutcomeIssue(t, handler, "CLOSE", "Another issue the answer credits")
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+			merged := closeCheckStoredMerge(t, database, issue)
+			closeCheckResult(t, handler, issue, "k1", "pass", merged)
+			writeHead(t, database, closeCheckRepo, 91, headCommit, "open", issue)
+			seedExec(t, database, "allow the fetched pull request answer to overlay the stored head", `
+				update pull_request_heads set event_at = null where repo = $1 and number = 91
+			`, closeCheckRepo)
+			closeCheckResult(t, handler, issue, "k1", "fail", headCommit)
+			closeCheckResult(t, handler, issue, "k1", "pass", oldPass)
+			fake.answers(func(repo, sha string) string {
+				if !row.namesMoved || sha != oldPass {
+					return "[]"
+				}
+				return openPullAt(91, other)(repo, headCommit)
+			})
+			forgetCommitPullReads(t, served)
+			if row.storeFails {
+				refuseHeadWrites(t, database, 91)
+			}
+			if row.heldClaim {
+				finish := closeCheckHoldDiscovery(t, handler, served, issue, closeCheckRepo, oldPass)
+				defer finish()
+			}
+			if stands := checkOf(t, readResults(t, handler, issue), "k1").PassStands; stands.Answer != row.wantRead {
+				t.Fatalf("ordinary read stands %+v, want %s", stands, row.wantRead)
+			}
+			if stored, unattributed, err := delivery.HeadStoredAt(t.Context(), database.Pool, closeCheckRepo, oldPass, issue, delivery.HeadAnswers{}); err != nil || stored || unattributed {
+				t.Fatalf("durable discovery predicate at %s = %t, %t, %v; want false, false, nil", oldPass, stored, unattributed, err)
+			}
+			if !row.heldClaim {
+				forgetCommitPullReads(t, served)
+			}
+			answer := closeCheckPatch(t, handler, issue, "done")
+			closeCheckRefusal(t, answer, row.wantStatus, row.wantCode, row.wantName)
+			closeCheckStatus(t, database, issue, "triage", false)
+			var credited string
+			if err := database.Pool.QueryRow(t.Context(), `
+				select coalesce(issue_key, '') from pull_request_heads where repo = $1 and number = 91
+			`, closeCheckRepo).Scan(&credited); err != nil {
+				t.Fatal(err)
+			}
+			if credited != issue {
+				t.Fatalf("storage credits pull request 91 to %q, want %s", credited, issue)
+			}
+		})
+	}
+}
+
+func TestACloseRequiresTheBranchMembershipThatPlacedItsPass(t *testing.T) {
+	t.Parallel()
+	const (
+		discovery = "9191919191919191919191919191919191919191"
+		fetched   = "9292929292929292929292929292929292929292"
+		passed    = "9393939393939393939393939393939393939393"
+	)
+	handler, database, served, fake := readThroughGitHub(t, closeCheckRepo)
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "An unstored merge supplies branch membership").Key
+	other := createOutcomeIssue(t, handler, "CLOSE", "Another issue owns the discovered merge")
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary)+"\n"+
+		ciCheckBlock("k2", ciCheckOrdinary+` when="after_merge"`))
+	merged := closeCheckStoredMerge(t, database, issue)
+	writeKnownMergeOnBase(t, database, closeCheckRepo, 12, merged, issue, "main", merged)
+	closeCheckResult(t, handler, issue, "k1", "pass", merged)
+	closeCheckResult(t, handler, issue, "k1", "fail", discovery)
+	closeCheckResult(t, handler, issue, "k2", "pass", passed)
+	writeBranchAnswer(t, database, closeCheckRepo, "main", passed, false)
+	seedExec(t, database, "the passed commit contains the issue's merge", `
+		insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
+		values ($1, $2, $3, true, now())
+	`, closeCheckRepo, passed, merged)
+	if stands := checkOf(t, readResults(t, handler, issue), "k2").PassStands; stands.Answer != "no" {
+		t.Fatalf("durable comparison stands %+v, want no without branch membership", stands)
+	}
+	pull := afterMergePull(other, 91, fetched, "legion/other", "main", passed, "2026-11-21T12:00:00Z")
+	pull["base"] = map[string]any{"ref": "main", "repo": map[string]any{"full_name": closeCheckRepo}}
+	body, err := json.Marshal([]map[string]any{pull})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.answers(func(_ string, sha string) string {
+		if sha == discovery {
+			return string(body)
+		}
+		return "[]"
+	})
+	refuseHeadWrites(t, database, 91)
+	forgetCommitPullReads(t, served)
+	overlay := readResults(t, handler, issue)
+	for _, id := range []string{"k1", "k2"} {
+		if stands := checkOf(t, overlay, id).PassStands; stands.Answer != "yes" {
+			t.Fatalf("ordinary request-local comparison of %s stands %+v, want yes", id, stands)
+		}
+	}
+	if stored, unattributed, err := delivery.HeadStoredAt(t.Context(), database.Pool, closeCheckRepo, discovery, issue, delivery.HeadAnswers{}); err != nil || stored || unattributed {
+		t.Fatalf("durable discovery predicate = %t, %t, %v; want false, false, nil", stored, unattributed, err)
+	}
+	var onBranch bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select on_branch from branch_commits where repo = $1 and branch = 'main' and sha = $2
+	`, closeCheckRepo, passed).Scan(&onBranch); err != nil || onBranch {
+		t.Fatalf("durable branch membership = %t, %v; want false, nil", onBranch, err)
+	}
+	if got := countRows(t, database, `select count(*) from pull_request_heads where repo = $1 and number = 91`, closeCheckRepo); got != 0 {
+		t.Fatalf("the ordinary read stored %d discovered merges, want none", got)
+	}
+	forgetCommitPullReads(t, served)
+	answer := closeCheckPatch(t, handler, issue, "done")
+	closeCheckStatus(t, database, issue, "triage", false)
+	closeCheckRefusal(t, answer, http.StatusServiceUnavailable, "ISSUE_CHECKS_CHANGED", "Retry the close")
+}
+
+type closeCheckHeadMove struct {
+	armed         atomic.Bool
+	first, second string
+	before, after func(string)
+}
+
+type closeCheckHeadMoveKey struct{}
+
+func (m *closeCheckHeadMove) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if conn.PgConn().TxStatus() != 'T' || !m.armed.Load() {
+		return ctx
+	}
+	var sha string
+	for _, arg := range data.Args {
+		switch value := arg.(type) {
+		case string:
+			if value == m.first || value == m.second {
+				sha = value
+			}
+		case []string:
+			for _, commit := range value {
+				if commit == m.first || commit == m.second {
+					sha = commit
+					break
+				}
+			}
+		}
+		if sha != "" {
+			break
+		}
+	}
+	if sha == "" || !m.armed.CompareAndSwap(true, false) {
+		return ctx
+	}
+	m.before(sha)
+	return context.WithValue(ctx, closeCheckHeadMoveKey{}, sha)
+}
+
+func (m *closeCheckHeadMove) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if sha, held := ctx.Value(closeCheckHeadMoveKey{}).(string); held && data.Err == nil {
+		m.after(sha)
+	}
+}
+
+func TestACloseConfirmsAllHeadExclusionsFromOneSnapshot(t *testing.T) {
+	t.Parallel()
+	const (
+		first  = "9494949494949494949494949494949494949494"
+		second = "9595959595959595959595959595959595959595"
+	)
+	database := storetest.Open(t)
+	moving := &closeCheckHeadMove{first: first, second: second}
+	options := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
+	options.store, options.tracer = database, moving
+	handler, _, _, served := newRegisteredTestServer(t, options)
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "An unresolved head moves between excluded commits").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+	merged := closeCheckStoredMerge(t, database, issue)
+	closeCheckResult(t, handler, issue, "k1", "pass", merged)
+	closeCheckResult(t, handler, issue, "k1", "fail", first)
+	closeCheckResult(t, handler, issue, "k1", "fail", second)
+	if stands := checkOf(t, readResults(t, handler, issue), "k1").PassStands; stands.Answer != "yes" {
+		t.Fatalf("initial comparison stands %+v, want yes", stands)
+	}
+	forgetCommitPullReads(t, served)
+	move := func(sha string) {
+		seedExec(t, database, "move the unresolved head", `
+			update pull_request_heads set head_sha = $1 where repo = $2 and number = 91
+		`, sha, closeCheckRepo)
+	}
+	moving.before = func(sha string) {
+		if sha == first {
+			move(second)
+		} else {
+			move(first)
+		}
+	}
+	moving.after = move
+	insert := sync.OnceFunc(func() {
+		writeHead(t, database, closeCheckRepo, 91, first, "open", "")
+		seedExec(t, database, "leave the concurrent head unresolved", `
+			update pull_request_heads set attribution_complete = false, event_at = null
+			where repo = $1 and number = 91
+		`, closeCheckRepo)
+		moving.armed.Store(true)
+	})
+	served.afterIssueLoad = func(context.Context, string) { insert() }
+	answer := closeCheckPatch(t, handler, issue, "done")
+	closeCheckStatus(t, database, issue, "triage", false)
+	if got := countRows(t, database, `
+		select count(*) from pull_request_heads
+		where repo = $1 and number = 91 and head_sha in ($2, $3)
+			and state = 'open' and not attribution_complete and issue_key is null
+	`, closeCheckRepo, first, second); got != 1 {
+		t.Fatalf("concurrent unresolved heads = %d, want one at one of the excluded commits", got)
+	}
+	closeCheckRefusal(t, answer, http.StatusServiceUnavailable, closeCheckUnreadable, "k1")
+}
+
+func TestACloseRecomputesAnEarlierCheckAfterALaterCheckRefreshesItsLanding(t *testing.T) {
+	t.Parallel()
+	const (
+		integration = "integration/work"
+		side        = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+		landingHead = "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+		passed      = "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
+		refreshed   = "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4"
+		unrelated   = "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+	)
+	for _, dryRun := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dry_run=%t", dryRun), func(t *testing.T) {
+			t.Parallel()
+			github := &afterMergeGitHub{
+				pulls: map[int]map[string]any{}, pullStatus: map[int]int{}, pullReads: map[int]int{},
+			}
+			var database *store.Store
+			var inserted atomic.Bool
+			handler, database, _ := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true}, nil, "main",
+				func(base, head string) (int, string) {
+					if base == "main" && (head == passed || head == refreshed) || base == landingHead && head == side {
+						return http.StatusOK, "behind"
+					}
+					return http.StatusOK, "diverged"
+				},
+				gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}", handler: func(w http.ResponseWriter, r *http.Request) {
+					if r.PathValue("number") == "7" && inserted.CompareAndSwap(false, true) {
+						if _, err := database.Pool.Exec(r.Context(), `
+							insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state,
+								merge_commit_sha, merged_at, attribution_rule, event_at, checked_at)
+							values ($1, 6, $2, $3, 'main', 'merged', $4, '2026-11-21T12:00:00Z', $5, now(), now())
+						`, closeCheckRepo, landingHead, integration, refreshed, delivery.AttributionRuleVersion); err != nil {
+							t.Errorf("store the newer landing during the later check's refresh: %v", err)
+							w.WriteHeader(http.StatusInternalServerError)
+							return
+						}
+					}
+					github.pull(w, r)
+				}},
+				gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", handler: func(w http.ResponseWriter, _ *http.Request) {
+					fmt.Fprint(w, `[]`)
+				}})
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A later check refreshes an earlier check's selected landing").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary+` when="after_merge"`)+"\n"+
+				ciCheckBlock("k2", ciCheckOrdinary+` when="default_branch"`))
+			writeKnownMergeOnBase(t, database, closeCheckRepo, 70, side, issue, integration, side)
+			writeKnownBranchLanding(t, database, 5, integration, "main", landingHead, passed)
+			writeKnownBranchLanding(t, database, 7, integration, "main", unrelated, unrelated)
+			closeCheckResult(t, handler, issue, "k1", "pass", passed)
+			closeCheckResult(t, handler, issue, "k2", "pass", refreshed)
+			github.setPull(7, afterMergePull("", 7, unrelated, integration, "main", unrelated, "2026-11-19T12:00:00Z"), 0)
+			seedExec(t, database, "only the later check orders the unrelated landing's unread time", `
+				update pull_request_heads set merged_at = null, attribution_rule = 0, event_at = null
+				where repo = $1 and number = 7
+			`, closeCheckRepo)
+			var answer *httptest.ResponseRecorder
+			if dryRun {
+				answer = dispatchRequest(t, handler, http.MethodPost, legionStatusChangePath(issue),
+					map[string]any{"status": "done", "dry_run": true}, "alice")
+			} else {
+				answer = closeCheckPatch(t, handler, issue, "done")
+			}
+			closeCheckStatus(t, database, issue, "triage", false)
+			if !inserted.Load() || github.pullReadsOf(7) == 0 {
+				t.Fatalf("the later check did not refresh and discover the newer landing: inserted=%t, refreshes=%d",
+					inserted.Load(), github.pullReadsOf(7))
+			}
+			fresh := readResults(t, handler, issue)
+			if stands := checkOf(t, fresh, "k1").PassStands; stands.Answer != "no" {
+				t.Fatalf("fresh first check stands %+v, want no at the refreshed landing", stands)
+			}
+			if stands := checkOf(t, fresh, "k2").PassStands; stands.Answer != "yes" {
+				t.Fatalf("fresh later check stands %+v, want yes at the refreshed landing", stands)
+			}
+			closeCheckRefusal(t, answer, http.StatusConflict, closeCheckNotPassing, "k1 (no, no_result)")
+			if dryRun {
+				closeCheckNoChanges(t, answer)
+			}
+		})
+	}
+}
+
+func TestACloseJudgesTheLinkedMergeAddedByItsOwnPatch(t *testing.T) {
+	t.Parallel()
+	const (
+		linked   = "acme/tools"
+		oldMerge = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+		newMerge = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+		oldURL   = "https://github.com/acme/tools/pull/70"
+		newURL   = "https://github.com/acme/tools/pull/71"
+	)
+	handler, database, _ := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true, linked: true}, nil, "main",
+		func(base, head string) (int, string) {
+			if base == "main" && (head == oldMerge || head == newMerge) {
+				return http.StatusOK, "behind"
+			}
+			return http.StatusOK, "diverged"
+		})
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A closing patch adds a newer read-via merge").Key
+	closeCheckStoredMerge(t, database, issue)
+	linkPullRequests(t, handler, issue, oldURL)
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k9", ciCheckOrdinary+` when="after_merge" ci_repo="`+linked+`"`))
+	writeKnownMergeOnBase(t, database, linked, 70, oldMerge, "", "main", oldMerge)
+	writeKnownMergeOnBase(t, database, linked, 71, newMerge, "", "main", newMerge)
+	seedExec(t, database, "the unlinked merge is newer and read through the issue repository", `
+		update pull_request_heads set read_via = $1, merged_at = merged_at + interval '1 hour'
+		where repo = $2 and number = 71
+	`, closeCheckRepo, linked)
+	closeCheckResult(t, handler, issue, "k9", "pass", oldMerge)
+	if stands := checkOf(t, readResults(t, handler, issue), "k9").PassStands; stands.Answer != "yes" {
+		t.Fatalf("comparison before adding the link stands %+v, want yes", stands)
+	}
+	answer := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{
+		"status":         "done",
+		"external_links": []map[string]string{{"url": oldURL}, {"url": newURL}},
+	}, "alice")
+	closeCheckStatus(t, database, issue, "triage", false)
+	if got := countRows(t, database, `select count(*) from issue_external_links where issue_key = $1 and url = $2`, issue, newURL); got != 0 {
+		t.Errorf("refused close stored %d copies of the new link, want none", got)
+	}
+	closeCheckRefusal(t, answer, http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED")
+	linkPullRequests(t, handler, issue, oldURL, newURL)
+	if stands := checkOf(t, readResults(t, handler, issue), "k9").PassStands; stands.Answer != "no" {
+		t.Fatalf("fresh comparison after saving the link stands %+v, want no", stands)
+	}
+}
+
+func TestACloseIgnoresAHeldDiscoveryOutsideItsChecksRepository(t *testing.T) {
+	t.Parallel()
+	const linked = "acme/tools"
+	handler, database, served, fake := readThroughGitHub(t, closeCheckRepo, linked)
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "An unused repository's discovery changes no check").Key
+	other := issueInRepository(t, handler, "TOOLS", linked, "Another issue owns the unrelated pull request").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary+` ci_repo="`+closeCheckRepo+`"`))
+	merged := closeCheckStoredMerge(t, database, issue)
+	closeCheckResult(t, handler, issue, "k1", "pass", merged)
+	closeCheckResult(t, handler, issue, "k1", "fail", headCommit)
+	seedExec(t, database, "the old result belongs to the other repository", `
+		update check_results set commit_repo = $1 where commit_sha = $2
+	`, linked, headCommit)
+	fake.answers(func(repo, sha string) string {
+		if repo == linked && sha == headCommit {
+			return openPullAt(91, other)(repo, sha)
+		}
+		return "[]"
+	})
+	forgetCommitPullReads(t, served)
+	finish := closeCheckHoldDiscovery(t, handler, served, issue, linked, headCommit)
+	released := false
+	defer func() {
+		if !released {
+			finish()
+		}
+	}()
+	if stored, unattributed, err := delivery.HeadStoredAt(t.Context(), database.Pool, linked, headCommit, issue, delivery.HeadAnswers{}); err != nil || stored || unattributed {
+		t.Fatalf("durable unrelated discovery predicate = %t, %t, %v; want false, false, nil", stored, unattributed, err)
+	}
+	if check := checkOf(t, readResults(t, handler, issue), "k1"); check.PassStands.Answer != "yes" ||
+		len(check.PassStands.Subjects) != 1 || check.PassStands.Subjects[0].Basis.Commit != merged {
+		t.Fatalf("the scoped check consumed the unrelated head: %+v", check)
+	}
+	if got := countRows(t, database, `select count(*) from pull_request_heads where repo = $1 and number = 91`, linked); got != 0 {
+		t.Fatalf("held discovery stored %d unrelated heads, want none", got)
+	}
+	requireTaken(t, "first close with an unused request-local head", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+	closeCheckStatus(t, database, issue, "done", true)
+	released = true
+	finish()
+	if got := countRows(t, database, `
+		select count(*) from pull_request_heads
+		where repo = $1 and number = 91 and head_sha = $2 and state = 'open' and attribution_complete and issue_key = $3
+	`, linked, headCommit, other); got != 1 {
+		t.Fatalf("released discovery stored %d complete unrelated heads for %s, want one", got, other)
+	}
+}
+
+func TestACloseKeepsRepositoryIdentityWhenRecheckingALinkedLanding(t *testing.T) {
+	t.Parallel()
+	const (
+		linked      = "acme/tools"
+		spelled     = "Acme/Tools"
+		integration = "integration/work"
+		current     = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
+		side        = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+		landingHead = "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
+		passed      = "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5"
+		unrelated   = "c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6"
+	)
+	handler, database, served := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true, linked: true, spelled: true}, nil, "main",
+		func(base, head string) (int, string) {
+			if base == "main" && head == passed || base == landingHead && head == side {
+				return http.StatusOK, "behind"
+			}
+			return http.StatusOK, "diverged"
+		})
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A carried repository spelling survives a linked landing recheck").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary+` ci_repo="`+linked+`"`)+"\n"+
+		ciCheckBlock("k2", ciCheckOrdinary+` when="after_merge"`))
+	merged := closeCheckStoredMerge(t, database, issue)
+	writeKnownMergeOnBase(t, database, closeCheckRepo, 12, merged, issue, "main", merged)
+	linkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/70", "https://github.com/acme/tools/pull/71")
+	writeHead(t, database, spelled, 70, current, "open", "")
+	writeKnownMergeOnBase(t, database, spelled, 71, side, "", integration, side)
+	writeKnownMergeOnBase(t, database, spelled, 5, landingHead, "", "main", passed)
+	seedExec(t, database, "the linked merge landed from the integration branch", `
+		update pull_request_heads set head_ref = $1 where repo = $2 and number = 5
+	`, integration, spelled)
+	closeCheckResult(t, handler, issue, "k1", "pass", current)
+	closeCheckResult(t, handler, issue, "k2", "pass", passed)
+	seedExec(t, database, "the stored results preserve the repository spelling that a carry reads", `
+		update check_results set commit_repo = $1 where commit_sha in ($2, $3)
+	`, spelled, current, passed)
+	forgetCommitPullReads(t, served)
+	initial := readResults(t, handler, issue)
+	for _, id := range []string{"k1", "k2"} {
+		if stands := checkOf(t, initial, id).PassStands; stands.Answer != "yes" {
+			t.Fatalf("initial comparison of %s stands %+v, want yes", id, stands)
+		}
+	}
+	landings := 0
+	served.deps.Docs = closeCheckBeforeSettlementDocs{API: served.deps.Docs, before: func(key string) {
+		if key != issue {
+			return
+		}
+		landings++
+		writeKnownMergeOnBase(t, database, spelled, 100+landings, unrelated, "", "main", unrelated)
+		seedExec(t, database, "an unrelated landing changes no selected merge", `
+			update pull_request_heads set head_ref = $1, merged_at = merged_at + interval '1 hour'
+			where repo = $2 and number = $3
+		`, integration, spelled, 100+landings)
+	}}
+	answer := closeCheckPatch(t, handler, issue, "done")
+	if landings == 0 {
+		t.Fatal("the close did not reach the unrelated landing")
+	}
+	requireTaken(t, "first close despite repository spelling and an unrelated landing", answer, http.StatusOK)
+	closeCheckStatus(t, database, issue, "done", true)
+	fresh := readResults(t, handler, issue)
+	for _, id := range []string{"k1", "k2"} {
+		if stands := checkOf(t, fresh, id).PassStands; stands.Answer != "yes" {
+			t.Fatalf("comparison after the unrelated landing of %s stands %+v, want yes", id, stands)
+		}
 	}
 }

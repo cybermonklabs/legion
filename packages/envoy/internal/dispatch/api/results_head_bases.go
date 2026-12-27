@@ -74,9 +74,12 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 	}
 	if scope != "" {
 		heads = repositoryHeads(heads, scope)
-		if len(heads) == 0 {
-			return c.noHeadBases(ctx, issueKey, unread)
-		}
+	}
+	if c.closing != nil && issueKey == c.closing.issue {
+		c.closing.using.recordHeads(scope, heads)
+	}
+	if scope != "" && len(heads) == 0 {
+		return c.noHeadBases(ctx, issueKey, unread)
 	}
 	hadHeads := len(heads) != 0
 	if scope == "" {

@@ -32,7 +32,8 @@ type comparisonReader struct {
 	words             checkWordsMemo
 	readOnly          bool
 	closing           *closeComparisonRead
-	confirmOn         queryer
+	replaying         bool
+	replayHoldsOn     queryer
 	at                string
 	repos             map[string]repositoryAnswer
 	defaults          map[string]defaultBranchAnswer
@@ -124,8 +125,9 @@ type repositoryAnswer struct {
 }
 
 type defaultBranchAnswer struct {
-	branch string
-	read   delivery.RepositoryRead
+	spelled string
+	branch  string
+	read    delivery.RepositoryRead
 }
 
 type comparedBranchCommit struct {
@@ -162,6 +164,30 @@ func newComparisonReader(ctx context.Context, s *server, at string, repos map[st
 	return reader
 }
 
+func newCloseReplayReader(s *server, before *comparisonReader, q queryer, facts delivery.CloseFacts) *comparisonReader {
+	mergeSets := make(map[[2]string]mergeSet, 1+len(facts.Linked))
+	mergeSets[[2]string{before.closing.issue, ""}] = mergeSet{pulls: slices.Clone(facts.Merges), read: true}
+	for _, link := range facts.Linked {
+		mergeSets[[2]string{before.closing.issue, strings.ToLower(link.Repo)}] = mergeSet{pulls: slices.Clone(link.Pulls), read: true}
+	}
+	landingSets := make(map[[2]string]mergeSet, len(facts.Landings))
+	for _, landing := range facts.Landings {
+		landingSets[[2]string{strings.ToLower(landing.Repo), landing.Branch}] = mergeSet{pulls: slices.Clone(landing.Pulls), read: true}
+	}
+	return &comparisonReader{
+		server:        s,
+		replaying:     true,
+		replayHoldsOn: q,
+		defaults:      before.defaults,
+		holdAnswers:   before.holdAnswers,
+		fills:         &mergeTimeFills{storedOnly: true, answers: &delivery.HeadAnswers{}, refreshed: map[mergeRow]refreshedMerge{}},
+		mergeSets:     mergeSets,
+		landingSets:   landingSets,
+		afterMerges:   map[[2]string]afterMergeSelection{},
+		merges:        map[[3]string]mergeAnswer{},
+	}
+}
+
 const noMergedBranch = ""
 
 const noDefaultBranchNamed = ""
@@ -170,7 +196,13 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	if repo, answered := c.repositoryOf(ctx, check.IssueKey); answered && repo != nil {
 		check.Repo = *repo
 	}
+	var baseFacts *closeFacts
+	if c.closing != nil {
+		baseFacts = &closeFacts{}
+	}
+	restoreBase := c.pushCloseFacts(baseFacts)
 	compared := c.comparedWith(ctx, *check)
+	restoreBase()
 	compared.ci = c.headCI[check.BlockID]
 	check.ComparedWith = compared.served()
 	check.ComparedNothing = compared.reason
@@ -178,13 +210,27 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	if err := c.words.annotate(ctx, c.server.deps.Store.Pool, check); err != nil {
 		return err
 	}
+	var resultFacts []*closeFacts
+	if c.closing != nil {
+		resultFacts = make([]*closeFacts, len(check.Results))
+	}
 	for index := range check.Results {
 		result := &check.Results[index]
+		var facts *closeFacts
+		if c.closing != nil {
+			facts = &closeFacts{}
+			resultFacts[index] = facts
+		}
+		restoreResult := c.pushCloseFacts(facts)
 		stands := c.commitStands(ctx, *check, compared, *result)
+		restoreResult()
 		result.CommitStands = &stands
 	}
 	markNotCounted(check, compared)
 	check.PassStands = passStandsOf(*check, compared)
+	if c.closing != nil && check.PassStands.Answer == model.PassStandsYes {
+		c.closing.checks[check.BlockID] = closeCheckEvidence(*check, compared, baseFacts, resultFacts)
+	}
 	return nil
 }
 
@@ -201,13 +247,13 @@ func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check disp
 	}
 	repo := *own.repo
 	basis := compared.bases[0]
-	if named := c.defaults[repo]; basis.Repo != "" || named.read != delivery.RepositoryReadable || named.branch != basis.Branch {
+	if named := c.defaults[strings.ToLower(repo)]; basis.Repo != "" || named.read != delivery.RepositoryReadable || named.branch != basis.Branch {
 		return
 	}
 	var keys [][3]string
 	planned := map[[3]string]bool{}
 	for _, result := range check.Results {
-		key := [3]string{repo, basis.Branch, result.CommitSHA}
+		key := [3]string{strings.ToLower(repo), basis.Branch, result.CommitSHA}
 		if result.CommitRepo != nil || compared.derivedAt(result) != nil || planned[key] {
 			continue
 		}
@@ -229,7 +275,7 @@ func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check disp
 		key := keys[index]
 		reads[index] = c.server.branches.PrefetchDefaultBranchCommit(
 			fetchCtx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(),
-			c.answers, carry, key[0], key[1], key[2], c.server.resultsNow())
+			c.answers, carry, repo, key[1], key[2], c.server.resultsNow())
 	})
 	c.branchFetches = make(map[[3]string]*delivery.BranchComparison, len(keys))
 	for index, key := range keys {
@@ -268,18 +314,41 @@ func (c *comparisonReader) comparedWith(ctx context.Context, check displaymodel.
 		}
 		generation := c.fills.generation
 		compared, held := c.bases[key]
-		if !held {
+		var memoFacts *closeFacts
+		if held {
+			if c.closing != nil {
+				memoFacts = c.closing.baseFacts[key]
+			}
+		} else {
+			if c.closing != nil {
+				memoFacts = &closeFacts{}
+			}
+			restore := c.pushCloseFacts(memoFacts)
 			if check.When == docs.CheckWhenBeforeMerge {
 				compared = c.headBases(ctx, check, scope)
 			} else {
 				compared = c.branchBases(ctx, check)
 			}
+			restore()
 		}
+		var deployFacts *closeFacts
+		if c.closing != nil {
+			deployFacts = &closeFacts{}
+		}
+		restoreDeploy := c.pushCloseFacts(deployFacts)
 		answer := c.withLiveDeploy(ctx, check, compared)
+		restoreDeploy()
 		if generation != c.fills.generation {
 			continue
 		}
 		c.bases[key] = compared
+		if c.closing != nil {
+			if !held {
+				c.closing.baseFacts[key] = memoFacts
+			}
+			c.closing.using.add(memoFacts)
+			c.closing.using.add(deployFacts)
+		}
 		return answer
 	}
 }
@@ -293,6 +362,10 @@ func (c *comparisonReader) clearHeadComparisons() {
 	clear(c.afterMerges)
 	clear(c.landingSets)
 	clear(c.merges)
+	if c.closing != nil {
+		clear(c.closing.baseFacts)
+		clear(c.closing.linkedFacts)
+	}
 	c.headGeneration = c.fills.generation
 }
 
@@ -908,7 +981,7 @@ func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymo
 
 func (c *comparisonReader) headsForClose(repo, sha, issueKey string, stored, unattributed bool) {
 	if c.closing != nil {
-		c.closing.heads[[3]string{repo, sha, issueKey}] = closeHeadAnswer{stored: stored, unattributed: unattributed}
+		c.closing.heads[[3]string{strings.ToLower(repo), sha, issueKey}] = closeHeadAnswer{stored: stored, unattributed: unattributed}
 	}
 }
 
@@ -1084,6 +1157,9 @@ func (c *comparisonReader) discoveryFailed(issueKey, repo string) {
 }
 
 func (c *comparisonReader) discoveryFailedFor(issueKey, scope string) bool {
+	if c.closing != nil && issueKey == c.closing.issue {
+		c.closing.using.recordDiscovery(scope)
+	}
 	repos := c.failedDiscoveries[issueKey]
 	if scope == "" {
 		return len(repos) > 0
@@ -1122,10 +1198,11 @@ func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*
 }
 
 func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (string, delivery.RepositoryRead) {
-	if answer, memoized := c.defaults[repo]; memoized {
+	key := strings.ToLower(repo)
+	if answer, memoized := c.defaults[key]; memoized {
 		return answer.branch, answer.read
 	}
-	if c.confirmOn != nil {
+	if c.replaying {
 		return noDefaultBranchNamed, delivery.RepositoryReadFailed
 	}
 	var branch string
@@ -1135,13 +1212,16 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 	} else {
 		branch, read = c.server.branches.DefaultBranchOf(ctx, c.server.deps.resultsGitHub(), repo, c.server.resultsNow())
 	}
-	c.defaults[repo] = defaultBranchAnswer{branch: branch, read: read}
+	c.defaults[key] = defaultBranchAnswer{spelled: repo, branch: branch, read: read}
 	return branch, read
 }
 
 func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
-	memo := [3]string{repo, branch, sha}
+	memo := [3]string{strings.ToLower(repo), branch, sha}
 	if compared, memoized := c.commits[memo]; memoized {
+		if c.closing != nil {
+			c.closing.using.recordBranch(memo[0], branch, sha, compared.answer)
+		}
 		return compared.answer
 	}
 	var carry *delivery.BranchCarry
@@ -1153,5 +1233,8 @@ func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha strin
 		carry, repo, branch, sha, c.server.resultsNow(), c.branchFetches[memo])
 	delete(c.branchFetches, memo)
 	c.commits[memo] = comparedBranchCommit{answer: answer, stored: stored}
+	if c.closing != nil {
+		c.closing.using.recordBranch(memo[0], branch, sha, answer)
+	}
 	return answer
 }

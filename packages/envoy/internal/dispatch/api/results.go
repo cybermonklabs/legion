@@ -718,7 +718,7 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 		}
 		reader = newComparisonReader(ctx, s, at, map[string]repositoryAnswer{issueKey: repo})
 		if view.closeChecks {
-			reader.closing = newCloseComparisonRead()
+			reader.closing = newCloseComparisonRead(issueKey)
 		}
 		if gate != nil {
 			reader.gateHeads = gate.heads
@@ -733,10 +733,20 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	if atCut {
 		checksAtTheCut(ctx, checks)
 	} else {
-		for index := range checks {
-			if err := reader.answer(ctx, &checks[index]); err != nil {
-				return issueCheckResults{}, reader, err
+		for {
+			generation := reader.fills.generation
+			if reader.closing != nil {
+				clear(reader.closing.checks)
 			}
+			for index := range checks {
+				if err := reader.answer(ctx, &checks[index]); err != nil {
+					return issueCheckResults{}, reader, err
+				}
+			}
+			if reader.closing == nil || generation == reader.fills.generation {
+				break
+			}
+			reader.clearHeadComparisons()
 		}
 	}
 	if view.check != "" {

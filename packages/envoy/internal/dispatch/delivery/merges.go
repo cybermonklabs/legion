@@ -79,10 +79,12 @@ func (a *Attributor) MergeOfIssue(ctx context.Context, q store.Queryer, issueKey
 	return readMerged(ctx, q, answers, "the merged pull requests of "+issueKey, mergeOfIssueWriterRead, mergeOfIssueAnsweredRead, issueKey)
 }
 
-const mergeOfIssueQuery = `
+const mergeOfIssueSelect = `
 	select ` + mergedColumns + ` from pull_request_heads
 	where issue_key = $1 and state = 'merged' and read_via is null
 	order by ` + NewestMergeFirst
+
+const mergeOfIssueQuery = mergeOfIssueSelect
 
 const mergeOfIssueWriterRead = storedHeadsWith + mergeOfIssueQuery
 
@@ -220,19 +222,32 @@ func (c *Branches) CommitHolds(
 	return answer
 }
 
-func (c *Branches) commitHolds(
-	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
-) (HoldAnswer, error) {
+// StoredCommitHold reports whether commit_holds already records if commit's history holds merge.
+// It returns HoldUnknown with a nil error when no row is stored.
+func StoredCommitHold(ctx context.Context, q store.Queryer, repoFull, commit, merge string) (HoldAnswer, error) {
 	var holds bool
-	err := pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select holds from commit_holds where repo = lower($1) and commit_sha = $2 and merge_sha = $3
 	`, repoFull, commit, merge).Scan(&holds)
 	switch {
 	case err == nil:
 		return holdAnswerOf(holds), nil
-	case !errors.Is(err, pgx.ErrNoRows):
-		slog.Warn("dispatch: read whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "error", err)
+	case errors.Is(err, pgx.ErrNoRows):
+		return HoldUnknown, nil
+	default:
+		return HoldUnknown, err
 	}
+}
+
+func (c *Branches) commitHolds(
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
+) (HoldAnswer, error) {
+	if answer, err := StoredCommitHold(ctx, pool, repoFull, commit, merge); err != nil {
+		slog.Warn("dispatch: read whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "error", err)
+	} else if answer != HoldUnknown {
+		return answer, nil
+	}
+	var holds bool
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
 	if err == nil {
 		holds, err = client.CommitOnBranch(ctx, token, owner, repo, commit, merge)
