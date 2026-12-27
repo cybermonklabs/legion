@@ -111,15 +111,15 @@ type oneRecordPart struct {
 var oneRecordParts = [4]oneRecordPart{
 	{
 		cases:  []string{"ci-job", "github-delivery", "github-rate"},
-		tables: []string{"ci_jobs", "ci_markers", "github_deliveries", "github_rate"},
+		tables: []string{"ci_jobs", "ci_markers", "github_deliveries"},
 	},
 	{
-		cases:  []string{"ci-run", "dispatch-event"},
+		cases:  []string{"ci-run", "dispatch-event", "gone"},
 		tables: []string{"ci_runs", "dispatch_events"},
 	},
 	{
-		cases:  []string{"daemon-state", "dispatch-record", "refused-message-end"},
-		tables: []string{"dispatch_records", "envoy_delivery_ends", "legion_state_events"},
+		cases:  []string{"daemon-state", "refused-message-end"},
+		tables: []string{"ci_runs", "dispatch_records", "envoy_delivery_ends", "legion_state_events"},
 	},
 	{
 		cases:  []string{"design-gate", "github-review-body", "worker-events", "worker-lane"},
