@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -217,10 +218,11 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 	}
 }
 
-// A read of /api/v2's answers under `Dispatch-Trees: 1` reads the trees of its page's texts from the
-// table in one statement and stores each tree it had to build. Its snapshot holds a connection while
-// it reads the page and the marks, and a reader resolved while that connection is held asks the
-// table for nothing and stores nothing, so the read resolves its trees after the snapshot ends.
+// A read of /api/v2's answers under `Dispatch-Trees: 1` sends its page read and its marks read
+// inside one `begin isolation level repeatable read read only` … `commit`, reads the trees of its
+// page's texts from the table in one statement after that commit, and stores each tree it had to
+// build. A reader resolved while the snapshot holds its connection asks the table for nothing and
+// stores nothing, so the read resolves its trees after the snapshot ends.
 func TestTheAnswersReadOnAPIV2ReadsItsStoredTreesAndStoresTheTreesItBuilt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -253,14 +255,30 @@ func TestTheAnswersReadOnAPIV2ReadsItsStoredTreesAndStoresTheTreesItBuilt(t *tes
 
 	response := countedTreesRead(t, handler, "/api/v2/me/answers")
 	counted := counter.take()
+	lines := strings.Join(roundTripLines(counted), "\n")
+	begin := slices.Index(counted, "begin isolation level repeatable read read only")
+	commit := max(begin, 0) + slices.Index(counted[max(begin, 0):], "commit")
+	if begin < 0 || commit < begin {
+		t.Fatalf("the read of /api/v2's answers sent no begin isolation level repeatable read read only followed by a commit:\n%s", lines)
+	}
+	for _, read := range []struct{ what, fragment string }{{"page read", "with answered as"}, {"marks read", "from answer_agreements g"}} {
+		if index := slices.IndexFunc(counted, func(statement string) bool { return strings.Contains(statement, read.fragment) }); index <= begin || index >= commit {
+			t.Fatalf("the read of /api/v2's answers sent its %s as statement %d, want it inside its snapshot, statements %d to %d:\n%s",
+				read.what, index+1, begin+1, commit+1, lines)
+		}
+	}
 	reads := 0
-	for _, statement := range counted {
+	for index, statement := range counted {
 		if strings.Contains(statement, "from text_trees") {
 			reads++
+			if index <= commit {
+				t.Errorf("the read of /api/v2's answers read text_trees as statement %d, want it after its snapshot's commit, statement %d:\n%s",
+					index+1, commit+1, lines)
+			}
 		}
 	}
 	if reads != 1 {
-		t.Errorf("the read of /api/v2's answers made %d reads of text_trees, want 1:\n%s", reads, strings.Join(roundTripLines(counted), "\n"))
+		t.Errorf("the read of /api/v2's answers made %d reads of text_trees, want 1:\n%s", reads, lines)
 	}
 	awaitBackgroundWrites(t, served)
 	for _, text := range []string{question, answer} {

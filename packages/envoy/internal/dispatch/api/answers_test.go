@@ -466,8 +466,11 @@ func TestMyAnswersFiltersByTime(t *testing.T) {
 	}
 }
 
-// v1's rows and v2's items agree on every member both carry. v2 carries no project or root, has the
-// agreement only it carries, and names null a through_token or waiting_on_person that v1 omits.
+// v1's rows and v2's items list the same answers in the same order and agree on every member both
+// carry. v2's items hold to the committed /api/v2 document, which settles each member only one side
+// carries: a member v1 carries and v2 does not is one v2's arm of that kind does not declare, and a
+// member v2 carries and v1 does not is null, since v1 omits a member it has no value for and alice
+// made no agree mark.
 func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
 	t.Parallel()
 	f := newAnswerFilterFixture(t)
@@ -491,27 +494,35 @@ func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
 	if err := json.Unmarshal(v2.Body.Bytes(), &v2Read); err != nil {
 		t.Fatal(err)
 	}
-	v1Only := []string{"project", "root"}
-	for _, row := range v2Read.Items {
-		for _, property := range v1Only {
-			if _, exists := row[property]; exists {
-				t.Fatalf("a v2 answer carries v1-only %s: %s", property, v2.Body)
+	contract := newTourContract(t)
+	contract.hold(t, apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v2/me/answers"}}, v2)
+	if len(v1Read.Rows) != len(v2Read.Items) || v1Read.Total != v2Read.Total {
+		t.Fatalf("v1 lists %d of %d rows and v2 %d of %d items: v1=%s v2=%s",
+			len(v1Read.Rows), v1Read.Total, len(v2Read.Items), v2Read.Total, v1.Body, v2.Body)
+	}
+	arms := openAPIAt(contract.document, "components", "schemas", "MyAnswerRow", "x-discriminator", "mapping")
+	for index, row := range v1Read.Rows {
+		item := v2Read.Items[index]
+		kind, _ := item["kind"].(string)
+		ref, _ := arms[kind].(string)
+		declared := openAPIAt(contract.document, "components", "schemas", strings.TrimPrefix(ref, "#/components/schemas/"), "properties")
+		if declared == nil {
+			t.Fatalf("UNKNOWN: the committed /api/v2 document declares no arm of MyAnswerRow for kind %q, so item %d has no members to hold to", kind, index)
+		}
+		for name, value := range row {
+			held, carried := item[name]
+			if carried && !reflect.DeepEqual(value, held) {
+				t.Fatalf("v1's row %d has %s = %v, and v2's item %v: v1=%s v2=%s", index, name, value, held, v1.Body, v2.Body)
+			}
+			if !carried && declared[name] != nil {
+				t.Fatalf("v2's item %d carries no %s, which v1's row carries and v2's %s arm declares: v1=%s v2=%s", index, name, kind, v1.Body, v2.Body)
 			}
 		}
-		delete(row, "agreement")
-		for _, nullable := range []string{"through_token", "waiting_on_person"} {
-			if value, named := row[nullable]; named && value == nil {
-				delete(row, nullable)
+		for name, held := range item {
+			if _, both := row[name]; !both && held != nil {
+				t.Fatalf("v2's item %d has %s = %v, which v1's row omits as having no value: v1=%s v2=%s", index, name, held, v1.Body, v2.Body)
 			}
 		}
-	}
-	for _, row := range v1Read.Rows {
-		for _, property := range v1Only {
-			delete(row, property)
-		}
-	}
-	if !reflect.DeepEqual(v1Read.Rows, v2Read.Items) || v1Read.Total != v2Read.Total {
-		t.Fatalf("v1's rows differ from v2's items in the members both carry: v1=%s v2=%s", v1.Body, v2.Body)
 	}
 	response := dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/me/answers?project=TEST", nil, "alice")
 	var read struct {

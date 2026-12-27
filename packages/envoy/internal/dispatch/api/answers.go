@@ -69,10 +69,6 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 var myAnswerScopeColumns = askReaderScopeColumn(4) + `,
 		       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
 
-// readMyAnswers reads through q a page of the caller's answers and replies that filters keep, and
-// registers with reader each text whose tree a row answers. It leaves reader unresolved: a caller
-// that reads in a transaction resolves it once the transaction has given its connection back, since
-// a reader resolved while the request holds a connection neither reads nor stores a tree.
 func (s *server) readMyAnswers(ctx context.Context, q queryer, caller model.Actor, limit, offset int, filters historyFilters, reader *displayTreeReader) (displaymodel.MyAnswersResponse, error) {
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller)}
 	where := filters.where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at")

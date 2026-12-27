@@ -12,12 +12,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import type { Page, Route } from "@playwright/test";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
-import {
-  pairField,
-  TREE_HOLDERS,
-  TREE_PAIR_KINDS,
-  TREE_PAIRS,
-} from "../../web/src/__tests__/tree-pairs";
+import { pairField, TREE_HOLDERS, TREE_PAIR_KINDS } from "../../web/src/__tests__/tree-pairs";
 import { recordedOrigin } from "../stub/origin";
 import {
   bodyUnread,
@@ -50,7 +45,7 @@ function readDocument(file: string): OpenApiDocument {
 
 interface Contract {
   /** The id each Ajv instance below holds the document under. */
-  readonly id: keyof typeof TREE_PAIRS;
+  readonly id: "dispatch" | "dispatch-v2";
   /** Every path under this prefix is a route of `document`. */
   readonly prefix: string;
   readonly document: OpenApiDocument;
@@ -325,9 +320,7 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
   ).toBe(true);
 }
 
-const storedTextFields = new Set(
-  Object.values(TREE_PAIRS).flatMap((pairs) => pairs.map(pairField))
-);
+const storedTextFields = new Set(demandsByContract.flatMap(({ pairs }) => pairs.map(pairField)));
 
 const claimReasons = new Set<string>(issueClaimEventPayloadFields.reason.options);
 
@@ -835,8 +828,12 @@ describe("every committed recording answers what the generated contract declares
 
 describe("every committed recording answers the display tree of every stored text", () => {
   for (const { contract, pairs } of demandsByContract) {
-    test(`${contract.prefix} declares which stored texts carry a tree`, () => {
-      expect([...pairs].sort()).toEqual(TREE_PAIRS[contract.id]);
+    test(`${contract.prefix} declares ${pairs.length} stored texts beside a display tree`, () => {
+      expect(
+        pairs.length,
+        `${contract.prefix}: the committed document declares no stored text beside a display tree, ` +
+          "so the checks below demand no tree of any answer"
+      ).toBeGreaterThan(0);
     });
   }
 

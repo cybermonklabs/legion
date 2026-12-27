@@ -198,14 +198,8 @@ type myAnswersV2Query struct {
 	pageQuery
 }
 
-// myAnswerArms is the arm of each kind of item GET /api/v2/me/answers lists. The document keys the
-// union by it (itemUnions), and readMyAnswersV2 writes each item as the arm its kind names here, so
-// an item's kind is always the one the document gives its shape.
 var myAnswerArms = map[string]any{"answer": myAnswerV2{}, "reply": myReplyV2{}}
 
-// myAnswerItemV2 is one item of GET /api/v2/me/answers, written as its arm alone: an answer the
-// caller gave (myAnswerV2) or a reply they wrote on an ask (myReplyV2). Kind is the item's kind, the
-// union's key, whose values the document enumerates from myAnswerArms.
 type myAnswerItemV2 struct {
 	Kind string `json:"kind"`
 	arm  any
@@ -215,10 +209,6 @@ func (item myAnswerItemV2) MarshalJSON() ([]byte, error) {
 	return json.Marshal(item.arm)
 }
 
-// myAnswerV2 is an answer the caller gave: the answer and whether it is still its ask's current
-// one; the id of its ask.answered event, which an agree mark names; the personal token it was made
-// through, null for an answer given in the browser; the caller's agree mark on it, null where they
-// made none; and the person its ask waits on.
 type myAnswerV2 struct {
 	displaymodel.MyAnswerAsk
 	Answer  displaymodel.AskAnswerWithTree `json:"answer"`
@@ -230,8 +220,6 @@ type myAnswerV2 struct {
 	WaitingOnPerson *string              `json:"waiting_on_person"`
 }
 
-// myReplyV2 is a reply the caller wrote on an ask, with the person that ask waits on. Its current
-// is false: only an answer is its ask's current one.
 type myReplyV2 struct {
 	displaymodel.MyAnswerAsk
 	Current bool                       `json:"current"`
@@ -240,8 +228,6 @@ type myReplyV2 struct {
 	WaitingOnPerson *string `json:"waiting_on_person"`
 }
 
-// waitingOnPerson is the person an ask waits on, as /api/v1 gives it (its asked-of person, else its
-// issue's assignee, else its project's default assignee), and null where it has none of them.
 func waitingOnPerson(person string) *string {
 	if person == "" {
 		return nil
@@ -249,10 +235,6 @@ func waitingOnPerson(person string) *string {
 	return &person
 }
 
-// myAgreementV2 is the caller's agree mark on one answer: when they made it, the first answer the
-// ask took after that answer, null while it took none, and the agent's act the mark was made
-// through, null on a mark made in the browser. Whether the answer is still current is the
-// answer's own current.
 type myAgreementV2 struct {
 	AgreedAt     time.Time                `json:"agreed_at"`
 	Change       *model.MyAgreementChange `json:"change"`
@@ -273,10 +255,6 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newPage(items, total, query))
 }
 
-// readMyAnswersV2 reads a page of the caller's answers and replies and the caller's agree marks on
-// its answers in one snapshot, so each mark is read beside the answers as they stood then. It
-// resolves the page's display trees once the snapshot has ended, and only then writes each item's
-// arm, which copies the row's texts and trees.
 func (s *server) readMyAnswersV2(r *http.Request, caller model.Actor, query pageQuery) ([]myAnswerItemV2, int, error) {
 	ctx := r.Context()
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
