@@ -1,7 +1,5 @@
 package refs
 
-import "github.com/sjawhar/envoy/internal/dispatch/store"
-
 func scopeOwnerEvidence(issue, artifact string) string {
 	return `row((select row(scope_issue.key, scope_issue.project_key)::text from issues scope_issue where scope_issue.key = ` + issue + `),
 		(select row(scope_owner.id, scope_owner.project_key, scope_owner.session_id)::text from artifacts scope_owner where scope_owner.id = ` + artifact + `))::text`
@@ -30,14 +28,12 @@ func commentEvidenceWalk(start string) string {
 	askCrosses := commentOwnScopeOf(`null::uuid`) + ` is null and k.id is not null
 		and ` + scopeAccessOwner(`k.issue_key`, `k.artifact_id`) + ` is distinct from ` + owner + `
 		and not ` + reservedNode("ask", `k.id::text`) + ` and not ` + reservedNode("artifact", documentAddressOf(askScope))
-	askReserved := commentOwnScopeOf(`null::uuid`) + ` is null and k.block_artifact_id is null
-		and ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + ` is not null and ` + reservedNode("ask", `k.id::text`)
 	replyCrosses := `exists (select 1 from comments scope_parent where scope_parent.id = c.reply_to
 		and ` + scopeAccessOwner(`scope_parent.issue_key`, `scope_parent.artifact_id`) + ` is distinct from ` + owner + `
 		and not ` + reservedNode("comment", `scope_parent.id::text`) + `
 		and not ` + reservedNode("artifact", documentAddressOf(replySelection(`scope_parent.id`))) + `)`
 	joins := commentOwnScopeJoin + ` ` + commentSpecJoin + `
-		cross join lateral (select ` + commentOwnScope + ` is null or (` + askCrosses + `) or (` + askReserved + `) as passes offset 0) scope_passes`
+		cross join lateral (select ` + commentOwnScope + ` is null or (` + askCrosses + `) as passes offset 0) scope_passes`
 	step := commentOwnScope + `, c.reply_to, cs.id, c.issue_key, c.artifact_id, scope_passes.passes,
 		scope_passes.passes and (c.reply_to is null or ` + replyCrosses + `)`
 	return `walk (depth, id, own_doc, reply_to, spec_doc, issue_key, artifact_id, passes, spec_read, path) as (
@@ -62,7 +58,8 @@ func sourceEvidence(kind string) string {
 			select array_agg(row(w.id, w.own_doc, w.reply_to, w.spec_doc,
 			       ` + scopeOwnerEvidence(`w.issue_key`, `w.artifact_id`) + `,
 			       ` + visibilityEvidence("comment", `w.id::text`) + `,
-			       (select case when ` + commentOwnScopeOf(`null::uuid`) + ` is null then ` + scopeAskEvidence(`c.ask_id`) + ` end from comments c where c.id = w.id),
+			       (select case when ` + commentOwnScopeOf(`null::uuid`) + ` is null then (select row(k.id, ` + askDocuments("k") + `, ` + askScope + `,
+			         ` + scopeOwnerEvidence(`k.issue_key`, `k.artifact_id`) + `, ` + scopeDocumentEvidence(askScope) + `)::text ` + askScopeFrom(`c.ask_id`) + `) end from comments c where c.id = w.id),
 			       ` + scopeDocumentEvidence(`w.own_doc`) + `,
 			       case when w.spec_read then ` + scopeDocumentEvidence(`w.spec_doc`) + ` end)::text order by w.depth)::text
 			from walk w))::text`
