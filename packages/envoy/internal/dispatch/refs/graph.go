@@ -1757,7 +1757,7 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
 	}
 	nodeID, holderKey := "d.node_id", ""
 	if scope.riskPlacement {
-		nodeID, holderKey = blockStoreAddress("d"), ", a.ref_key"
+		holderKey = ", a.ref_key"
 	}
 	address, order := nodeID, ""
 	if scope.riskPlacement {
@@ -1882,14 +1882,14 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
 func blockNodesAddressed(ids []string, scope blockScope, who model.Actor) (held, owned string, args []any, planned bool) {
 	if scope.riskPlacement {
 		if len(ids) == 1 {
-			return blockHeldAt("d", "$1"), "", []any{ids[0], VisibilityArg(who)}, false
+			return `d.node_id = $1`, "", []any{ids[0], VisibilityArg(who)}, false
 		}
 		kept := len(ids) <= blockNodesKeptPlan
 		idsExpr := `$1::text[]`
 		if kept {
 			idsExpr = `(select $1::text[])::text[]`
 		}
-		return blockHeldAt("d", "any("+idsExpr+")"), "", []any{ids, VisibilityArg(who)}, !kept
+		return `d.node_id = any(` + idsExpr + `)`, "", []any{ids, VisibilityArg(who)}, !kept
 	}
 	if scope.alone {
 		return `d.node_id = $1`, "", []any{ids[0], VisibilityArg(who)}, false
