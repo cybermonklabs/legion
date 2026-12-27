@@ -227,7 +227,8 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 	}
 	// An App the applied set still serves by its own name (a refused login alias leaves it so)
 	// carries no profile, so the loop above never compares it; the conversion grants it no use
-	// permit, so today's by-name grant becomes a difference the gate must report.
+	// permit, so today's by-name grant becomes a difference the gate must report. One pass is enough:
+	// any use allowed today differs from no permit, whoever approves it.
 	for _, name := range slices.Sorted(maps.Keys(in.Set.Secrets)) {
 		secret := in.Set.Secrets[name]
 		if secret.Profile != nil || !policy.ActsAsGitHubApp(secret.Type()) {

@@ -262,8 +262,6 @@ func TestGateReadsTheOrderAndTheBodyOfAllowRows(t *testing.T) {
 	}
 }
 
-// TestGateComparesTheRowOfARefusedEntry: today's broker refuses this entry for an account its App
-// does not list. Its row still carries the limits it would be served under once that is mended.
 // TestGateCatchesEachChangedFieldOfAProfilesRow fails when a row gains a field that no case here changes,
 // since the gate may then compare it with nothing.
 func TestGateCatchesEachChangedFieldOfAProfilesRow(t *testing.T) {
@@ -315,6 +313,8 @@ func TestGateCatchesEachChangedFieldOfAProfilesRow(t *testing.T) {
 	}
 }
 
+// TestGateComparesTheRowOfARefusedEntry: today's broker refuses this entry for an account its App
+// does not list. Its row still carries the limits it would be served under once that is mended.
 func TestGateComparesTheRowOfARefusedEntry(t *testing.T) {
 	const refused = `{"name":"EXAMPLE_REFUSED","source":"EXAMPLE_APP","tier":"human","github":{"accounts":["elsewhere"],"permissions":{"metadata":"read"}},"proxy":{"hosts":["api.github.com"],"headers":["Authorization"]}}`
 	in := decisionFixture(t, decisionOwner, policy.TierAgent, nil, policytest.ProfilesFile(decisionProfile, refused))
