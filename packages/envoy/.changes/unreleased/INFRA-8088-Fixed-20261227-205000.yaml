@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Two checks of a test-only give-up setting left unset, as production runs, are back:
+  Dispatch chooses no clock for the membership refresh, and the broker's startup check
+  makes its four access-account reads.
+time: 2026-12-27T20:50:00Z
+custom:
+  Issue: INFRA-8088
