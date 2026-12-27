@@ -245,12 +245,16 @@ type tools struct {
 	// pids is where each started tool appends "<token> <pid>" before it blocks, so a watcher can
 	// read the tool's parent from /proc while the tool is still held.
 	pids string
+	// descendants is where a "spawn" tool appends "held <pid>" for a child it keeps and
+	// "survivor <pid>" for a process it double-forks into a session of its own, outside its tree.
+	descendants string
 }
 
 func newTools(t *testing.T) *tools {
 	t.Helper()
 	dir := t.TempDir()
-	tl := &tools{journal: filepath.Join(dir, "journal"), release: filepath.Join(dir, "release"), pids: filepath.Join(dir, "pids")}
+	tl := &tools{journal: filepath.Join(dir, "journal"), release: filepath.Join(dir, "release"),
+		pids: filepath.Join(dir, "pids"), descendants: filepath.Join(dir, "descendants")}
 	if err := os.Mkdir(tl.release, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -280,9 +284,22 @@ func (tl *tools) resolve(name string, args json.RawMessage) (executor.Program, e
 		}
 	}
 	token := a.token(name)
+	// A token starting "spawn" also leaves two processes behind it: a held child, and a survivor
+	// that double-forks into a session of its own, so it is reparented out of the tool's tree but
+	// still inside the call's cgroup leaf. Only a kill of the group ends them.
+	spawn := ""
+	if strings.HasPrefix(token, "spawn") {
+		// The path goes through the environment: the survivor's script is single-quoted, and the
+		// path's own quoting cannot nest inside it.
+		spawn = fmt.Sprintf(`SIM_DESCENDANTS=%s; export SIM_DESCENDANTS
+sleep 600 </dev/null >/dev/null 2>&1 &
+printf 'held %%s\n' "$!" >> "$SIM_DESCENDANTS"
+( setsid sh -c 'printf "survivor %%s\n" "$$" >> "$SIM_DESCENDANTS"; exec sleep 600' </dev/null >/dev/null 2>&1 & )
+`, shellQuote(tl.descendants))
+	}
 	script := fmt.Sprintf(`printf '%%s %%s\n' "$1" "$$" >> %s
 printf '%%s\n' "$1" >> %s
-while [ ! -e %s/"$1" ]; do sleep 0.01; done`, shellQuote(tl.pids), shellQuote(tl.journal), shellQuote(tl.release))
+%swhile [ ! -e %s/"$1" ]; do sleep 0.01; done`, shellQuote(tl.pids), shellQuote(tl.journal), spawn, shellQuote(tl.release))
 	return executor.Program{Argv: []string{"sh", "-c", script, "sh", token}}, nil
 }
 
@@ -321,6 +338,9 @@ type execLog struct {
 	// evidence, when set, is called after each evidence row the log accepted, with the reporter
 	// that sent it, so a schedule can send the same observation again under its challenge.
 	evidence func(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, ev event.Event, seq int64)
+	// consume, when set, is called with each launch ticket's forker before the consume reaches
+	// the log, and may hold it there.
+	consume func(ctx context.Context, sid uuid.UUID, f sessionlog.Forker)
 }
 
 func (l *execLog) held(key string) bool { return l.hold == nil || l.hold(key) }
@@ -412,6 +432,9 @@ func (l *execLog) ReserveToolAttempt(ctx context.Context, sid uuid.UUID, reporte
 }
 
 func (l *execLog) ConsumeLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, f sessionlog.Forker) (bool, error) {
+	if l.consume != nil {
+		l.consume(ctx, sid, f)
+	}
 	return l.log.ConsumeLaunchTicket(ctx, sid, reporter, attemptID, launcherID, f)
 }
 
@@ -497,7 +520,7 @@ func (m *machine) newest(sid uuid.UUID) (int64, error) {
 	return strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
 }
 
-func newMachine(t *testing.T, log *execLog, tl *tools, opts ...machineOption) *machine {
+func newMachine(t *testing.T, log *execLog, tl *tools) *machine {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
@@ -511,9 +534,6 @@ func newMachine(t *testing.T, log *execLog, tl *tools, opts ...machineOption) *m
 	}
 	if err := os.Mkdir(m.eof, 0o700); err != nil {
 		t.Fatal(err)
-	}
-	for _, opt := range opts {
-		opt(m)
 	}
 	m.start()
 	t.Cleanup(func() {

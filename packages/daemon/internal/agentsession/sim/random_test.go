@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -54,9 +55,13 @@ type plan struct {
 	// replayReport sends the first drained processes_ended again under its challenge, once
 	// unchanged and once with another cutoff, and records what the log answered.
 	replayReport bool
-	// noToolwrap points the executor at a helper path that does not exist, so a call's generation
-	// opens and its reaper runs but the reaper's exec fails and nothing is cloned.
-	noToolwrap bool
+	// holdConsume holds the call's ConsumeLaunchTicket, the one carrying the reaper's tuple, until
+	// a stop is pending, then lets it through for the log to refuse. The reaper is up and handed
+	// off, and nothing of the call is ever cloned. A missing Toolwrap path is not this case: the
+	// reaper clones a child whose exec then fails (strace, 2026-12-27).
+	holdConsume bool
+	// spawn makes each tool leave a held child and an outside survivor behind it (tools.resolve).
+	spawn bool
 	// settlements, when positive, is the exact number of evidence_settled rows the run must hold.
 	settlements int
 	// killReaper makes loseAt a machine loss: the generation's reaper is killed with the record,
@@ -113,15 +118,19 @@ var savedPlans = []plan{
 // run by //packages/daemon/internal/agentsession/credentialtest:stop_test. Elsewhere the executor
 // pins its own cgroup as a shared scope, EndProcesses refuses, and these schedules fail there.
 var stopPlans = []plan{
-	// A generation whose reaper is up and forks nothing: the reaper's exec of the helper fails, the
-	// call ends not_started with no tool_started, and the stop's drained report has cutoff 0.
+	// A generation whose reaper is up and forks nothing. The reaper's live identity is read against
+	// its handoff ticket, with no process having the reaper as its parent, before the call's consume
+	// is let through under the pending stop. The call ends not_started with no tool_started, and the
+	// stop's drained report has cutoff 0.
 	{name: "stop-reaper-no-tool", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 1, maxCalls: 1,
-		noToolwrap: true, stop: true, settlements: 1,
+		holdConsume: true, stop: true, settlements: 1,
 		reach: []string{"tool_result:not_started", "processes_ended", "evidence_settled", "stop_complete"}},
-	// The drained report answers its challenge once: the same body again writes nothing, and a
-	// different body under that challenge is refused with stale_report.
+	// The positive leg. The tool leaves a held child and an outside survivor in its call leaf, both
+	// observed live before the stop and gone after it. The drained report answers its challenge
+	// once: the same body again writes nothing, and a different body under it is refused with
+	// stale_report.
 	{name: "stop-replayed-report", inputs: []string{"u1"}, toolTime: 300 * time.Millisecond, calls: 1, maxCalls: 1,
-		stop: true, replayReport: true, settlements: 1,
+		stop: true, replayReport: true, spawn: true, settlements: 1,
 		reach: []string{"tool_result:ok", "processes_ended", "evidence_settled", "stop_complete"}},
 	// The machine loses its record and its reaper while the tool runs: the executor's EndProcesses
 	// answers that incarnation lost and writes no evidence for it, the log records processes_lost,
@@ -268,6 +277,9 @@ func (m *fakeModel) call(ctx context.Context, req agentloop.CallRequest) (agentl
 			}
 			m.calls++
 			token := fmt.Sprintf("tok%d", m.calls)
+			if m.plan.spawn {
+				token = fmt.Sprintf("spawn%d", m.calls)
+			}
 			args, _ := json.Marshal(map[string]string{"command": token})
 			res.Step.Blocks = append(res.Step.Blocks, agentloop.Block{Kind: agentloop.ToolCallBlock, ToolCallID: fmt.Sprintf("call_%d", m.calls), Name: "bash", Input: args})
 		}
@@ -747,11 +759,18 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 			}
 		}
 	}
-	var opts []machineOption
-	if p.noToolwrap {
-		opts = append(opts, withoutToolwrap)
+	noStart := &heldConsume{}
+	if p.holdConsume {
+		xl.consume = func(ctx context.Context, sid uuid.UUID, f sessionlog.Forker) {
+			// The reaper's own right is consumed with this process's tuple, the executor's; the call's
+			// right carries the reaper's tuple. Only the call's consume is held.
+			if f.PID == os.Getpid() {
+				return
+			}
+			noStart.hold(ctx, w, sid)
+		}
 	}
-	w.m = newMachine(t, xl, w.tools, opts...)
+	w.m = newMachine(t, xl, w.tools)
 	gl := &gatewayLog{Log: db.log, gate: newGate(), hold: func(string) bool { return false }, dup: w.dup}
 	w.front = newFront(t, w.ctx, gl, "sim-executor")
 	w.model = &fakeModel{t: t, w: w, plan: p}
@@ -767,6 +786,7 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 	acks := w.submitAll(gl)
 	t.Cleanup(func() { <-acks.done })
 
+	var spawned []spawnedProc
 	released := map[string]bool{}
 	startedAt := map[string]time.Time{}
 	poll := time.NewTicker(50 * time.Millisecond)
@@ -846,6 +866,9 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 				break
 			}
 			if !fired("stop") {
+				if p.spawn {
+					spawned = observeSpawned(t, ctx, w.tools)
+				}
 				w.fire("stop")
 				if _, err := w.front.stop(w.sid, "stop-"+p.name); err != nil {
 					t.Fatalf("request the stop: %v", err)
@@ -924,7 +947,7 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 		}
 	}
 	if p.stop {
-		checkStop(t, p, evs, replay)
+		checkStop(t, readCtx, db, w.sid, p, evs, replay, noStart, spawned)
 	}
 	if len(obs.acquired) < p.acquires {
 		t.Errorf("the schedule took %d leases, want at least %d", len(obs.acquired), p.acquires)
