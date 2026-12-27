@@ -762,7 +762,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
     Where a process of this build answers it, the page lists each issue comment on no text twice, since this build's message list holds them all (`listIssueMessageRootsQuery`).
     The earlier build's agents' answers view can list a moved post twice while a carried attempt is sent or queued.
 
-  - On a page of the earlier build, Retry on a carried post's comment card answers `404` and writes nothing, since that build finds no `comment.created` event of a carried post (`retryCommentMention`).
+  - On a page of the earlier build, Retry on the comment card of a carried issue post opens a new attempt, which waits until a process of this build holds the relay.
+    Where the post was written to nobody, that Retry answers `404` and writes nothing.
     The Retry on its message card works, and so does a Retry from a page of this build.
 
   - A message, a broadcast copy or a comment mention that the earlier build writes while a process of this build holds the relay is sent by this build at once, under the key the earlier build gave it.

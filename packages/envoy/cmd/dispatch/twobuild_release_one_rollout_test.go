@@ -436,10 +436,13 @@ func TestBothBuildsNumberTheAttemptsOfAMessageAlike(t *testing.T) {
 // TestEachWayTheBaseOpensAnAttemptWorksOnItsOwnPost: the base opens an attempt in five ways, by a new
 // message, a message Retry, a broadcast, a comment with a mention or an edit that adds one, and a
 // comment Retry. Each, on a post of the base's own beside release 1, is answered and sent, and
-// release 1 reads its attempt.
+// release 1 reads its attempt. The base's comment Retry on the comment of its message on the issue
+// opens the next attempt on both sides, which the base leaves pending, though its claim has lapsed,
+// and release 1 sends once it holds the publisher.
 //
-// Production change that fails it: a trigger that refuses an attempt for the reason the base inserts
-// it, and the write answers 500.
+// Production changes that fail it: a trigger that refuses an attempt for the reason the base inserts
+// it, and the write answers 500; one that carries no attempt of a comment to its message, and the
+// message side lacks the attempt that waits.
 //
 // If this test fails because it is brittle, delete it.
 func TestEachWayTheBaseOpensAnAttemptWorksOnItsOwnPost(t *testing.T) {
@@ -449,7 +452,7 @@ func TestEachWayTheBaseOpensAnAttemptWorksOnItsOwnPost(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	base := roll.startBase(t)
 	awaitReleaseOnePublisher(t, base, "the base")
-	roll.startHead(t)
+	head := roll.startHead(t)
 	issue := roll.makeIssue(t, base, "RFW")
 	first, second, third, added := releaseOneSessionID(), releaseOneSessionID(), releaseOneSessionID(), releaseOneSessionID()
 
@@ -484,6 +487,26 @@ func TestEachWayTheBaseOpensAnAttemptWorksOnItsOwnPost(t *testing.T) {
 	}
 	requireReleaseOneNumbers(t, roll.database, message, "after the base's Retry", "1 steer", "2 aside")
 	requireReleaseOneNumbers(t, roll.database, copies[second], "after the base's broadcast", "1 steer")
+
+	target := "session:" + first
+	if number := releaseOneRetry(t, base, message, target, "btw"); number != 3 {
+		t.Errorf("the base numbered its Retry on the comment of its message %d, want 3", number)
+	}
+	requireReleaseOneNumbers(t, roll.database, message, "after the base's Retry on its comment", "1 steer", "2 aside", "3 btw")
+	ageReleaseOneAttempts(t, roll.database, message)
+	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the base's sweeps over its Retry on the comment of its message")
+	if attempt := releaseOneAttemptOf(t, roll.database, message, target, 3); attempt.State != model.DeliveryStatePending {
+		t.Errorf("while the base held the publisher its attempt on the comment of its message became %+v, want it pending", attempt)
+	}
+	if sends := roll.listener.sendsOf(message, ""); len(sends) != 2 {
+		t.Errorf("while the base held the publisher the message had %d sends, want the two of its own attempts: %+v", len(sends), sends)
+	}
+	stop(t, base)
+	awaitReleaseOnePublisher(t, head, "release 1")
+	sent := roll.listener.awaitSends(t, message, 3, releaseOneRelayWait, "the attempt the base opened on the comment of its message")
+	if last := sent[len(sent)-1]; last.sender != releaseOneHeadSender || last.duplicate {
+		t.Errorf("the attempt the base opened on the comment of its message was sent as %+v, want release 1 to send it and the session to take it", last)
+	}
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
