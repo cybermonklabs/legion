@@ -171,11 +171,27 @@ _CODEX_PARTITIONS = {
     "bun_test_codex_native_relay_refusal_recovery": "tests/codex-native-relay-refusal-recovery.test.ts",
     "bun_test_codex_native_relay_admission": "tests/codex-native-relay-admission.test.ts",
     "bun_test_codex_native_relay_admission_restart": "tests/codex-native-relay-admission-restart.test.ts",
-    "bun_test_codex_role_server": "tests/codex-role-server.test.ts",
-    "bun_test_codex_role_waits": "tests/codex-role-waits.test.ts",
+}
+
+_CODEX_ROLE_TESTS = {
+    "bun_test_codex_role_server": [
+        "tests/codex-role-outcomes.test.ts",
+        "tests/codex-role-server.test.ts",
+        "tests/codex-role-stale-plugin.test.ts",
+    ],
+    "bun_test_codex_role_waits": [
+        "tests/codex-role-waits.test.ts",
+        "tests/codex-role-waits-declaration.test.ts",
+        "tests/codex-role-waits-hook.test.ts",
+        "tests/codex-role-waits-relay.test.ts",
+    ],
 }
 
 _SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _CODEX_PARTITIONS.values() + [
+    test_file
+    for test_files in _CODEX_ROLE_TESTS.values()
+    for test_file in test_files
+] + [
     _BUILD_INPUTS_TEST,
     _CODEX_NO_PROC_TEST,
     _CODEX_WORKING_COPY_TEST,
@@ -281,6 +297,21 @@ bun_test(
         tools = ["codex"],
     )
     for name, test_file in _CODEX_PARTITIONS.items()
+]
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = test_files,
+        bun_args = ["--timeout=30000"],
+        data = _TEST_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+        tools = ["codex"],
+    )
+    for name, test_files in _CODEX_ROLE_TESTS.items()
 ]
 
 bun_test(
