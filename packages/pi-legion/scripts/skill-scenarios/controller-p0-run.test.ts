@@ -193,7 +193,9 @@ function runShell(
   const errors = path.join(workRoot, "docker-errors.txt");
   mkdirSync(bin, { recursive: true });
   writeFileSync(errors, "");
-  const traceDir = process.env.TEST_UNDECLARED_OUTPUTS_DIR ?? workRoot;
+  const traceDir = path.join(workRoot, "xtrace");
+  mkdirSync(traceDir, { recursive: true });
+  const shellStarted = Date.now() / 1000;
   const traceEnv = path.join(workRoot, "trace.env");
   writeFileSync(
     traceEnv,
@@ -248,6 +250,21 @@ exit "$status"
     },
     timeout,
   });
+  console.log(`SHELL ${args.slice(0, 2).join(" ").slice(-60)} ${(Date.now() / 1000 - shellStarted).toFixed(2)}s`);
+  for (const name of readdirSync(traceDir)) {
+    const last = new Map<string, { at: number; what: string }>();
+    for (const line of readFileSync(path.join(traceDir, name), "utf8").split("\n")) {
+      const m = /^\++ ([0-9.]+) ([0-9]+) (.*)$/.exec(line);
+      if (m === null) continue;
+      const [, at = "", pid = "", what = ""] = m;
+      const before = last.get(pid);
+      const took = before === undefined ? 0 : Number(at) - before.at;
+      if (before !== undefined && took >= 0.1)
+        console.log(`STEP ${name.split(".")[1]}/${pid} +${(before.at - shellStarted).toFixed(2)} ${took.toFixed(2)}s ${before.what.slice(0, 150)}`);
+      last.set(pid, { at: Number(at), what });
+    }
+  }
+  rmSync(traceDir, { recursive: true, force: true });
   const output = `${result.stdout}${result.stderr}${
     result.exitCode === 0 ? "" : readFileSync(errors, "utf8")
   }`;
