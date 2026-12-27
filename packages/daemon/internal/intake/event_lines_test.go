@@ -24,8 +24,8 @@ import (
 )
 
 // The intake writes one envoy.durable_ack line for each answer it sends on its legion-go-PROJECT-*
-// durables, run in process as TestAWatchedRunsAlertWithNoTopicIsAcknowledgedAndGivesNothingUp
-// runs it: an applied Dispatch fact's acknowledgement and a watched run's on the GitHub durable,
+// durables, run in process: an applied Dispatch fact's acknowledgement and a captured pull-request
+// message's on the GitHub durable,
 // the nak of a Dispatch fact whose handler fails, and that fact's give-up at its second delivery,
 // which the server takes as a term, as its advisory of the terminated message shows, and which
 // writes one give_up line and no term line. Each line names the durable's logical name, the
