@@ -13,10 +13,11 @@ import (
 )
 
 const (
-	awsCliImage       = "public.ecr.aws/aws-cli/aws-cli@sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4"
-	defaultWebDist    = "/srv/dispatch-web"
-	backupKeyPrefix   = "dispatch"
-	backupWaitMinutes = 30
+	awsCliImage             = "public.ecr.aws/aws-cli/aws-cli@sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4"
+	defaultWebDist          = "/srv/dispatch-web"
+	backupKeyPrefix         = "dispatch"
+	databaseTaskWaitMinutes = 30
+	databaseTaskTimeout     = "40m"
 )
 
 func (b *dispatchBuild) fargateDefinition(part string, t fargateTask, volumes ecs.TaskDefinitionVolumeArray,
@@ -351,8 +352,8 @@ func (b *dispatchBuild) newBackup() error {
 		return err
 	}
 	firstRun, err := b.runOnce("backup-first-run", b.backupTask, logs,
-		onceTask{containerName: upload, exitContainer: upload, otherContainers: []string{dump}, waitMinutes: backupWaitMinutes},
-		"40m", pulumi.Array{b.backupTask.Arn},
+		onceTask{containerName: upload, exitContainer: upload, otherContainers: []string{dump}, waitMinutes: databaseTaskWaitMinutes},
+		databaseTaskTimeout, pulumi.Array{b.backupTask.Arn},
 		pulumi.DependsOn(append([]pulumi.Resource{b.backupTask, b.service}, b.secretPolicies...)), b.keptPolicies())
 	if err != nil {
 		return err

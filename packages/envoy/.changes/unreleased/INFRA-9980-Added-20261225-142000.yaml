@@ -18,7 +18,7 @@ body: |-
   by a stored project label. The keyword half applies the rule before its candidate bound.
   Dispatch also starts where the database holds a `vector` from 0.7.0 to 0.8.6 that Dispatch's login
   may not update, and runs on that version.
-  A database that already ranks with BM25 changes nothing. Dispatch now refuses to start, and says
+  A database that already ranks with BM25 keeps that ranking. Dispatch now refuses to start, and says
   how to repair it, where the database holds `pg_textsearch` and its server no longer loads the
   library. The ERROR line about repacking `search_items` is logged only below `pg_textsearch` 1.7.0,
   which fixes the defect it names.
