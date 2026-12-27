@@ -258,62 +258,89 @@ func TestExpiredPreviouslyTriedMessageSettlesWithoutAnotherSend(t *testing.T) {
 	}
 }
 
-// A message meant only for a session running now - one that asks for it with connected_only, or a
-// typed model or thinking switch, which carries no mark - is not sent once a day has passed since
-// its write, though no relay tried it: it settles failed, naming those 24 hours. An ordinary
-// message as old beside them is still inside its window and is sent.
-func TestAMessageForARunningSessionIsNotSentAfterItsFirstDay(t *testing.T) {
+// A post meant only for a session running now asks for it with connected_only, or is a typed /model
+// or /effort to that session, which carries no mark. Where nobody tried it for more than 24 hours
+// from its write, it settles failed, naming those hours, and is not sent; an hour short of them it
+// is sent. An ordinary post an hour past them is still inside its window and is sent. So is an
+// issue comment's mention, which has neither form: a comment with no connected_only to ask by, whose
+// text is words, whatever it says.
+func TestAPostForARunningSessionIsNotSentAfterItsFirstDay(t *testing.T) {
 	t.Parallel()
+	direct := func(route, body string, connectedOnly bool) func(*testing.T, *relayRig, string) string {
+		return func(t *testing.T, rig *relayRig, session string) string {
+			t.Helper()
+			return createdID(t, "the post "+body, dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/agents/"+session+"/"+route,
+				map[string]any{"body": body, "delivery": "steer", "connected_only": connectedOnly}))
+		}
+	}
+	const marked, typedModel, typedEffort = "Only if you are running now.", "/model claude-opus", "/effort high"
+	posts := []struct {
+		name       string
+		write      func(*testing.T, *relayRig, string) string
+		forRunning bool
+	}{
+		{"a direct post with connected_only", direct("comments", marked, true), true},
+		{"a direct post that types /model", direct("comments", typedModel, false), true},
+		{"a direct post that types /effort", direct("comments", typedEffort, false), true},
+		{"a post through the message route with connected_only", direct("messages", marked, true), true},
+		{"a post through the message route that types /model", direct("messages", typedModel, false), true},
+		{"an old message that types /model", func(t *testing.T, rig *relayRig, session string) string {
+			return rig.baseDirectMessage(t, session, typedModel)
+		}, true},
+		{"an ordinary direct post", direct("comments", "An ordinary post.", false), false},
+		{"an issue comment's mention that reads /model", func(t *testing.T, rig *relayRig, session string) string {
+			return rig.mention(t, typedModel, nil, "session:"+session)
+		}, false},
+	}
 	for _, path := range []string{"event batch", "intent pass"} {
-		t.Run(path, func(t *testing.T) {
-			t.Parallel()
-			const markedSession, switchSession, ordinarySession = "s-marked", "s-switch", "s-ordinary"
-			listener := newStandInListener(t, map[string]string{
-				markedSession: answersStored, switchSession: answersStored, ordinarySession: answersStored,
-			}, nil)
-			rig := newRelayRig(t, listener)
-			marked := createdID(t, "the message for a running session", dispatchAs(t, rig.handler, http.MethodPost,
-				"/api/v1/agents/"+markedSession+"/messages",
-				map[string]any{"body": "Only if you are running now.", "delivery": "steer", "connected_only": true}))
-			typed := rig.directMessage(t, switchSession, "/model claude-opus")
-			ordinary := rig.directMessage(t, ordinarySession, "An ordinary message.")
-			posts := []string{marked, typed, ordinary}
-			intents := make([]model.DeliveryIntent, len(posts))
-			for index, post := range posts {
-				intents[index] = requireCommittedIntents(t, rig.database, post, 1)[0]
-				if _, err := rig.database.Pool.Exec(t.Context(), `
-					update delivery_intents set created_at = now() - interval '30 hours' where id = $1
-				`, intents[index].ID); err != nil {
-					t.Fatalf("age message %s's intent: %v", post, err)
+		for _, hours := range []int{23, 25} {
+			t.Run(fmt.Sprintf("%s, %d hours after the write", path, hours), func(t *testing.T) {
+				t.Parallel()
+				session := func(index int) string { return fmt.Sprintf("s-running-%d", index) }
+				answers := map[string]string{}
+				for index := range posts {
+					answers[session(index)] = answersStored
 				}
-				if path == "intent pass" {
-					if _, err := rig.database.Pool.Exec(t.Context(), `update events set published_at = now() where id = $1`,
-						eventOfPost(t, rig.database, "comment.created", post)); err != nil {
-						t.Fatalf("publish message %s's event for the intent pass: %v", post, err)
+				listener := newStandInListener(t, answers, nil)
+				rig := newRelayRig(t, listener)
+				intents := make([]model.DeliveryIntent, len(posts))
+				for index, post := range posts {
+					intents[index] = requireCommittedIntents(t, rig.database, post.write(t, rig, session(index)), 1)[0]
+					if _, err := rig.database.Pool.Exec(t.Context(), `
+						update delivery_intents set created_at = now() - make_interval(hours => $2) where id = $1
+					`, intents[index].ID, hours); err != nil {
+						t.Fatalf("date the intent of %s: %v", post.name, err)
+					}
+					if path == "intent pass" {
+						if _, err := rig.database.Pool.Exec(t.Context(), `update events set published_at = now() where id = $1`,
+							*intents[index].EventID); err != nil {
+							t.Fatalf("publish the event of %s for the intent pass: %v", post.name, err)
+						}
 					}
 				}
-			}
-			t.Cleanup(runOn(t, New(rig.deps(t))))
+				t.Cleanup(runOn(t, New(rig.deps(t))))
 
-			got := awaitIntentSettled(t, rig.database, intents[2].ID)
-			if sends := listener.sendsUnder(intents[2].DedupeID); len(sends) != 1 || sends[0].answered != sendStored || got.State != model.IntentSent {
-				t.Errorf("the ordinary message 30 hours old: sends = %v, intent = %+v; want one stored send", sends, got)
-			}
-			for index, session := range []string{markedSession, switchSession} {
-				name := []string{"the message with connected_only", "the typed model switch"}[index]
-				got := awaitIntentSettled(t, rig.database, intents[index].ID)
-				sends, attempt := listener.sendsUnder(intents[index].DedupeID), commentAttempt(t, rig.database, posts[index], "session:"+session, 1)
-				if len(sends) != 0 || got.State != model.IntentFailed || got.LastError == nil ||
-					attempt.state != model.DeliveryStateFailed || attempt.failure == nil || *attempt.failure != *got.LastError {
-					t.Errorf("%s 30 hours old: sends = %v, intent = %+v, attempt = %+v; want no send and both failed with one reason",
-						name, sends, got, attempt)
-					continue
+				for index, post := range posts {
+					got := awaitIntentSettled(t, rig.database, intents[index].ID)
+					sends, attempt := listener.sendsUnder(got.DedupeID), commentAttempt(t, rig.database, got.PostID, got.Target, 1)
+					if !post.forRunning || hours < 24 {
+						if len(sends) != 1 || sends[0].answered != sendStored || got.State != model.IntentSent || attempt.state != model.DeliveryStateSent {
+							t.Errorf("%s: sends = %v, intent = %+v, attempt = %+v; want one stored send", post.name, sends, got, attempt)
+						}
+						continue
+					}
+					if len(sends) != 0 || got.State != model.IntentFailed || got.LastError == nil ||
+						attempt.state != model.DeliveryStateFailed || attempt.failure == nil || *attempt.failure != *got.LastError {
+						t.Errorf("%s: sends = %v, intent = %+v, attempt = %+v; want no send and both failed with one reason",
+							post.name, sends, got, attempt)
+						continue
+					}
+					if bound, named := boundHours(*got.LastError); !strings.Contains(*got.LastError, "not sent") || !named || bound != 24 {
+						t.Errorf("%s failed with %q, want it not sent within 24 hours", post.name, *got.LastError)
+					}
 				}
-				if hours, named := boundHours(*got.LastError); !strings.Contains(*got.LastError, "not sent") || !named || hours != 24 {
-					t.Errorf("%s failed with %q, want it not sent within 24 hours", name, *got.LastError)
-				}
-			}
-		})
+			})
+		}
 	}
 }
 
