@@ -79,7 +79,7 @@ func (a MarkApplicability) of(holder, project string) ApplicabilityState {
 	return a.State
 }
 
-// Withheld is what an unavailable send admission waits for.
+// Withheld is what an unavailable answer waits for.
 type Withheld string
 
 // The withheld admissions: a daemon's send to a lapsed holder whose suspend mark is unknown, and
@@ -87,6 +87,19 @@ type Withheld string
 const (
 	WithheldMark          Withheld = "mark_evidence"
 	WithheldApplicability Withheld = "mark_applicability"
+)
+
+// What a withheld change of a role's holder waits for: a read of the former holder's suspend record; that
+// record made again, since the lease's pair is above the record's; a newer read of the lease, since the
+// record's pair is above the lease's; the links that the lease already owes; and a read of whether the
+// role's project is private. All but WithheldOwedLinks end with a new attempt. That one ends only once the
+// succession bucket takes links again, so the role service logs it with the role.
+const (
+	WithheldSuspendRecord Withheld = "suspend_record"
+	WithheldSuspendRemake Withheld = "suspend_remake"
+	WithheldLeaseBehind   Withheld = "lease_behind"
+	WithheldOwedLinks     Withheld = "owed_links"
+	WithheldRoleProject   Withheld = "role_project"
 )
 
 func (in SendAdmissionInput) markedAnswer(lapsed SelectedAnswer) (SelectedAnswer, Withheld) {

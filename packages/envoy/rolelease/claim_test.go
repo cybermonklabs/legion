@@ -127,7 +127,7 @@ var errReceiptRefused = errors.New("the receipt names another holder or pair")
 type leaseOps struct {
 	claim      func(r *claimRig, read rolelease.LeaseRead, req rolelease.ClaimRequest) (rolelease.ClaimDecision, error)
 	release    func(r *claimRig, read rolelease.LeaseRead, req rolelease.ReleaseRequest) (rolelease.ReleaseDecision, error)
-	releaseAll func(r *claimRig, reads []rolelease.LeaseRead, req rolelease.ReleaseAllRequest) ([]rolelease.ReleaseDecision, error)
+	releaseAll func(r *claimRig, reads []rolelease.LeaseRead, req rolelease.ReleaseAllRequest) (rolelease.ReleaseAllDecision, error)
 	reap       func(r *claimRig, read rolelease.LeaseRead) (rolelease.ReapDecision, error)
 	cut        func(r *claimRig, read rolelease.LeaseRead, req rolelease.CutRequest) (rolelease.CutDecision, error)
 	boundary   func(r *claimRig, read rolelease.LeaseRead, req rolelease.BoundaryRequest) (rolelease.BoundaryDecision, error)
@@ -143,16 +143,16 @@ type leaseOps struct {
 func clReal() leaseOps {
 	return leaseOps{
 		claim: func(r *claimRig, read rolelease.LeaseRead, req rolelease.ClaimRequest) (rolelease.ClaimDecision, error) {
-			return rolelease.DecideClaim(context.Background(), read, req, r.ops.presence(r), leasetest.NoMarkOf(read), time.Now(), r.firstUseMoves)
+			return rolelease.DecideClaim(context.Background(), read, req, r.ops.presence(r), leasetest.NoMarkOf(read), r.suspended(read), r.project, time.Now(), r.firstUseMoves)
 		},
 		release: func(r *claimRig, read rolelease.LeaseRead, req rolelease.ReleaseRequest) (rolelease.ReleaseDecision, error) {
-			return rolelease.DecideRelease(context.Background(), read, req, r.ops.presence(r))
+			return rolelease.DecideRelease(context.Background(), read, req, r.ops.presence(r), r.suspended(read))
 		},
-		releaseAll: func(r *claimRig, reads []rolelease.LeaseRead, req rolelease.ReleaseAllRequest) ([]rolelease.ReleaseDecision, error) {
-			return rolelease.DecideReleaseAll(reads, req)
+		releaseAll: func(r *claimRig, reads []rolelease.LeaseRead, req rolelease.ReleaseAllRequest) (rolelease.ReleaseAllDecision, error) {
+			return rolelease.DecideReleaseAll(reads, req, readSuspended(r.succession, req.Session, r.seen))
 		},
 		reap: func(r *claimRig, read rolelease.LeaseRead) (rolelease.ReapDecision, error) {
-			return rolelease.DecideReap(context.Background(), read, r.ops.presence(r), leasetest.NoMarkOf(read), time.Now())
+			return rolelease.DecideReap(context.Background(), read, r.ops.presence(r), leasetest.NoMarkOf(read), r.suspended(read), time.Now())
 		},
 		cut: func(r *claimRig, read rolelease.LeaseRead, req rolelease.CutRequest) (rolelease.CutDecision, error) {
 			return rolelease.DecideAdapterCut(read, req)
@@ -188,11 +188,14 @@ type claimRig struct {
 	ops           leaseOps
 	journal       *leasetest.Journal
 	bucket        *leasetest.Bucket
+	succession    *leasetest.Bucket
 	presence      *leasetest.Presence
 	mailbox       *leasetest.Mailbox
 	executor      *leasetest.Executor
 	key           string
 	firstUseMoves bool
+	seen          rolelease.HolderState
+	project       rolelease.ProjectPrivacy
 	interests     map[string][]string
 	processes     map[string][]string
 }
@@ -201,12 +204,13 @@ func newClaimRig(ops leaseOps) *claimRig {
 	journal := leasetest.NewJournal()
 	return &claimRig{
 		ops: ops, journal: journal, key: leaseKey,
-		bucket:    leasetest.NewBucket(rolelease.LeaseBucket, journal),
-		presence:  leasetest.NewPresence(),
-		mailbox:   leasetest.NewMailbox("ENVOY_MAILBOXES", leaseStream, journal),
-		executor:  leasetest.NewExecutor(journal),
-		interests: map[string][]string{},
-		processes: map[string][]string{},
+		bucket:     leasetest.NewBucket(rolelease.LeaseBucket, journal),
+		succession: leasetest.NewBucket(rolelease.SuccessionBucket, journal),
+		presence:   leasetest.NewPresence(),
+		mailbox:    leasetest.NewMailbox("ENVOY_MAILBOXES", leaseStream, journal),
+		executor:   leasetest.NewExecutor(journal),
+		interests:  map[string][]string{},
+		processes:  map[string][]string{},
 	}
 }
 
@@ -255,6 +259,38 @@ func (r *claimRig) read() rolelease.LeaseRead {
 	return read
 }
 
+func holderSession(read rolelease.LeaseRead) string {
+	record, err := read.Record()
+	if err != nil || record.State != rolelease.RecordActive || record.Lease.Active.Holder == nil {
+		return ""
+	}
+	return record.Lease.Active.Holder.Session
+}
+
+// noSuspendRecord is the leader's answer that the holder of the lease that read holds has no suspend
+// record, as for each holder without a mark.
+func noSuspendRecord(read rolelease.LeaseRead) rolelease.SuspendRead {
+	return rolelease.SuspendRead{Record: rolelease.LeaseRead{Key: "suspended." + holderSession(read), Absent: true}}
+}
+
+func readSuspended(b *leasetest.Bucket, session string, presence rolelease.HolderState) rolelease.SuspendRead {
+	read := rolelease.LeaseRead{Key: "suspended." + session}
+	entry, err := b.Get(context.Background(), read.Key)
+	switch {
+	case err == nil:
+		read.Found, read.Entry = true, entry
+	case errors.Is(err, rolelease.ErrUnreadableSubject):
+		read.Unreadable = true
+	default:
+		read.Absent, _ = b.Absent(context.Background(), read.Key)
+	}
+	return rolelease.SuspendRead{Record: read, Presence: presence}
+}
+
+func (r *claimRig) suspended(read rolelease.LeaseRead) rolelease.SuspendRead {
+	return readSuspended(r.succession, holderSession(read), r.seen)
+}
+
 func (r *claimRig) current() (rolelease.Lease, uint64, bool) {
 	entry, ok := r.bucket.Peek(r.key)
 	if !ok || entry.Deleted {
@@ -284,7 +320,11 @@ func applyBatch(r *claimRig, w *rolelease.Batch) error {
 	if w == nil {
 		return nil
 	}
-	_, err := r.bucket.Apply(context.Background(), *w)
+	bucket := r.bucket
+	if w.Bucket == rolelease.SuccessionBucket {
+		bucket = r.succession
+	}
+	_, err := bucket.Apply(context.Background(), *w)
 	return err
 }
 
@@ -304,37 +344,47 @@ func attempt[D any](r *claimRig, decide func(read rolelease.LeaseRead) (D, *role
 	return zero, errors.New("the write's condition failed on each of 3 attempts")
 }
 
+func (r *claimRig) leave(leaving *rolelease.Batch, err error) error {
+	if err != nil {
+		return err
+	}
+	return r.ops.apply(r, leaving)
+}
+
 func (r *claimRig) claim(req rolelease.ClaimRequest) (rolelease.ClaimDecision, error) {
 	return attempt(r, func(read rolelease.LeaseRead) (rolelease.ClaimDecision, *rolelease.Batch, error) {
 		d, err := r.ops.claim(r, read, req)
-		return d, d.Write, err
+		return d, d.Write, r.leave(d.Leaving, err)
 	})
 }
 
 func (r *claimRig) release(req rolelease.ReleaseRequest) (rolelease.ReleaseDecision, error) {
 	return attempt(r, func(read rolelease.LeaseRead) (rolelease.ReleaseDecision, *rolelease.Batch, error) {
 		d, err := r.ops.release(r, read, req)
-		return d, d.Write, err
+		return d, d.Write, r.leave(d.Leaving, err)
 	})
 }
 
-func (r *claimRig) releaseAll(req rolelease.ReleaseAllRequest) ([]rolelease.ReleaseDecision, error) {
-	decisions, err := r.ops.releaseAll(r, []rolelease.LeaseRead{r.read()}, req)
+func (r *claimRig) releaseAll(req rolelease.ReleaseAllRequest) (rolelease.ReleaseAllDecision, error) {
+	d, err := r.ops.releaseAll(r, []rolelease.LeaseRead{r.read()}, req)
 	if err != nil {
-		return nil, err
+		return d, err
 	}
-	for _, d := range decisions {
-		if err := r.ops.apply(r, d.Write); err != nil {
-			return decisions, err
+	if err := r.ops.apply(r, d.Leaving); err != nil {
+		return d, err
+	}
+	for _, release := range d.Releases {
+		if err := r.ops.apply(r, release.Write); err != nil {
+			return d, err
 		}
 	}
-	return decisions, nil
+	return d, nil
 }
 
 func (r *claimRig) reap() (rolelease.ReapDecision, error) {
 	return attempt(r, func(read rolelease.LeaseRead) (rolelease.ReapDecision, *rolelease.Batch, error) {
 		d, err := r.ops.reap(r, read)
-		return d, d.Write, err
+		return d, d.Write, r.leave(d.Leaving, err)
 	})
 }
 
@@ -689,7 +739,7 @@ func releaseByInterest(r *claimRig, read rolelease.LeaseRead, req rolelease.Rele
 	return clReal().release(r, read, req)
 }
 
-func releaseAllIgnoringProcess(r *claimRig, reads []rolelease.LeaseRead, req rolelease.ReleaseAllRequest) ([]rolelease.ReleaseDecision, error) {
+func releaseAllIgnoringProcess(r *claimRig, reads []rolelease.LeaseRead, req rolelease.ReleaseAllRequest) (rolelease.ReleaseAllDecision, error) {
 	if lease, _, ok := r.current(); ok && lease.Active.Holder != nil {
 		req.ClientInstanceID = lease.Active.Holder.ClientInstanceID
 	}
@@ -927,6 +977,7 @@ func outOfScopeCallerIsRefused(ops leaseOps) error {
 	r.interests["ses-x"] = []string{clLane}
 	req := softClaim("ses-x", "proc-x", 1)
 	req.Projects = []string{clOther}
+	r.project = rolelease.ProjectPrivate
 	before := r.bucket.LastSequence()
 	d, err := r.claim(req)
 	if err != nil {
@@ -1975,7 +2026,7 @@ func markAtTheMarkTime(r *claimRig, read rolelease.LeaseRead, req rolelease.Rele
 	now := presenceFunc(func(ctx context.Context, session, instance string) (rolelease.PresenceRecord, error) {
 		return rolelease.PresenceRecord{Session: session, ClientInstanceID: instance, StoredAt: time.Now()}, nil
 	})
-	return rolelease.DecideRelease(context.Background(), read, req, now)
+	return rolelease.DecideRelease(context.Background(), read, req, now, r.suspended(read))
 }
 
 func repeatedMarkAdvancingTheBase(r *claimRig, read rolelease.LeaseRead, req rolelease.ReleaseRequest) (rolelease.ReleaseDecision, error) {
@@ -2745,4 +2796,743 @@ func vacantLeaseStaysAfterItsMailSettles(ops leaseOps) error {
 		return err
 	}
 	return wantPair("the claim of the settled vacant role", r.lease(), clPair(6))
+}
+
+type taken struct {
+	outcome        string
+	leaving, write *rolelease.Batch
+	withheld       rolelease.Withheld
+}
+
+func claimTaken(d rolelease.ClaimDecision, err error) (taken, error) {
+	return taken{string(d.Outcome), d.Leaving, d.Write, d.Withheld}, err
+}
+
+// takeWay is one way to take PROJ.reviewer from ses-a, whose process proc-a holds it at clPair(4) and has
+// no presence.
+type takeWay struct {
+	name            string
+	done, withholds string
+	decide          func(r *claimRig, suspended rolelease.SuspendRead) (taken, error)
+}
+
+func takeWays() []takeWay {
+	ctx := context.Background()
+	claim := func(req rolelease.ClaimRequest, project rolelease.ProjectPrivacy) func(*claimRig, rolelease.SuspendRead) (taken, error) {
+		return func(r *claimRig, suspended rolelease.SuspendRead) (taken, error) {
+			return claimTaken(rolelease.DecideClaim(ctx, r.read(), req, r.presence, leasetest.NoMark("ses-a"), suspended, project, time.Now(), false))
+		}
+	}
+	release := func(req rolelease.ReleaseRequest) func(*claimRig, rolelease.SuspendRead) (taken, error) {
+		return func(r *claimRig, suspended rolelease.SuspendRead) (taken, error) {
+			d, err := rolelease.DecideRelease(ctx, r.read(), req, r.presence, suspended)
+			return taken{string(d.Outcome), d.Leaving, d.Write, d.Withheld}, err
+		}
+	}
+	blind := softClaim("ses-a", "proc-a", 1)
+	blind.Projects = []string{clOther}
+	granted, released, unavailable := string(rolelease.ClaimGranted), string(rolelease.ReleaseReleased), string(rolelease.ClaimUnavailable)
+	return []takeWay{
+		{"another session's hard claim", granted, unavailable, claim(hardClaim("ses-b", "proc-b", 2), rolelease.ProjectUnread)},
+		{"another session's soft claim", granted, unavailable, claim(softClaim("ses-b", "proc-b", 2), rolelease.ProjectUnread)},
+		{"a claim that lost the project", string(rolelease.ClaimForbidden), unavailable, claim(blind, rolelease.ProjectPrivate)},
+		{"a release", released, unavailable, release(laneRelease("ses-a", "proc-a", clPair(4)))},
+		{"a forced release", released, unavailable, release(rolelease.ReleaseRequest{Session: "ses-a", Force: true})},
+		{"a release of all", released, unavailable, func(r *claimRig, suspended rolelease.SuspendRead) (taken, error) {
+			d, err := rolelease.DecideReleaseAll([]rolelease.LeaseRead{r.read()}, rolelease.ReleaseAllRequest{Session: "ses-a", ClientInstanceID: "proc-a"}, suspended)
+			if err != nil || len(d.Releases) != 1 {
+				return taken{}, fmt.Errorf("the release of all answers %+v, %v", d, err)
+			}
+			return taken{string(d.Releases[0].Outcome), d.Leaving, d.Releases[0].Write, d.Releases[0].Withheld}, nil
+		}},
+		{"a reap", string(rolelease.ReapReaped), string(rolelease.ReapWithheld), func(r *claimRig, suspended rolelease.SuspendRead) (taken, error) {
+			d, err := rolelease.DecideReap(ctx, r.read(), r.presence, leasetest.NoMark("ses-a"), suspended, time.Now())
+			return taken{string(d.Outcome), d.Leaving, d.Write, d.Withheld}, err
+		}},
+	}
+}
+
+type takeImpl struct {
+	evidence func(rolelease.SuspendRead) rolelease.SuspendRead
+	decided  func(rolelease.SuspendRead, taken) taken
+}
+
+func (i takeImpl) take(way takeWay, r *claimRig, suspended rolelease.SuspendRead) (taken, error) {
+	t, err := way.decide(r, i.evidence(suspended))
+	return i.decided(suspended, t), err
+}
+
+const clSuspendKey = "suspended.ses-a"
+
+func clSuspended(role string, count uint64) rolelease.SuspendedRole {
+	h := clHolder("ses-a", "proc-a", 1, time.Now())
+	return rolelease.SuspendedRole{Role: role, ClientInstanceID: h.ClientInstanceID, Pair: clPair(count), ClaimedAt: time.Now(), LivePushContext: h.LivePushContext, Context: h.Context}
+}
+
+func clRecord(state rolelease.SuspendState, form rolelease.SuspendForm, last *rolelease.SuspendForm) []byte {
+	value, err := rolelease.EncodeSuspendRecord(clSuspendKey, rolelease.SuspendRecord{Session: "ses-a", State: state, Form: form, Last: last, MadeAt: time.Now()})
+	if err != nil {
+		panic(err)
+	}
+	return value
+}
+
+func reRecorded(read rolelease.SuspendRead, change func(*rolelease.SuspendRecord)) rolelease.SuspendRead {
+	record, err := rolelease.DecodeSuspendRecord(read.Record.Key, read.Record.Entry.Value)
+	if err != nil {
+		return read
+	}
+	change(&record)
+	if value, err := rolelease.EncodeSuspendRecord(read.Record.Key, record); err == nil {
+		read.Record.Entry.Value = value
+	}
+	return read
+}
+
+func reBatched(batch *rolelease.Batch, change func(*rolelease.SuspendRecord)) *rolelease.Batch {
+	if batch == nil {
+		return nil
+	}
+	changed := *batch
+	changed.Ops = slices.Clone(batch.Ops)
+	read := rolelease.SuspendRead{Record: rolelease.LeaseRead{Key: batch.Ops[0].Key, Entry: rolelease.Entry{Value: batch.Ops[0].Value}}}
+	changed.Ops[0].Value = reRecorded(read, change).Record.Entry.Value
+	return &changed
+}
+
+func eachTake(check func(way takeWay, r *claimRig) error) error {
+	var errs []error
+	for _, way := range takeWays() {
+		r := newClaimRig(clReal())
+		r.put(clHeld(clHolder("ses-a", "proc-a", 1, time.Now()), 4))
+		if err := check(way, r); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", way.name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (r *claimRig) record() rolelease.SuspendRecord {
+	entry, _ := r.succession.Peek(clSuspendKey)
+	record, err := rolelease.DecodeSuspendRecord(clSuspendKey, entry.Value)
+	if err != nil {
+		panic(err)
+	}
+	return record
+}
+
+func leavingIn(form *rolelease.SuspendForm) string {
+	var roles []string
+	for _, role := range form.Roles {
+		roles = append(roles, fmt.Sprintf("%s:%t", role.Role, role.Leaving))
+	}
+	return strings.Join(roles, " ")
+}
+
+func wantWithheld(r *claimRig, way takeWay, t taken, err error, want rolelease.Withheld) error {
+	if err != nil {
+		return err
+	}
+	return s3Expect(t.outcome == way.withholds && t.withheld == want && t.leaving == nil && t.write == nil,
+		"the take answers %q waiting for %q, marks %+v and writes %+v; want %q waiting for %q and no write", t.outcome, t.withheld, t.leaving, t.write, way.withholds, want)
+}
+
+func takeMarksBeforeItTakes(impl takeImpl) error {
+	return eachTake(func(way takeWay, r *claimRig) error {
+		before := suspendForm(5, clSuspended("PROJ.author", 9), clSuspended(clRole, 4))
+		revision := r.succession.Put(clSuspendKey, clRecord(rolelease.SuspendComplete, before, nil))
+		t, err := impl.take(way, r, readSuspended(r.succession, "ses-a", rolelease.HolderGone))
+		if err != nil {
+			return err
+		}
+		if t.outcome != way.done || t.write == nil || t.leaving == nil {
+			return fmt.Errorf("the take answers %q, marks %+v and writes %+v; want %q with both", t.outcome, t.leaving, t.write, way.done)
+		}
+		if t.leaving.Bucket != rolelease.SuccessionBucket || !slices.Equal(t.leaving.Kinds, []rolelease.WriteKind{rolelease.WriteSuspendLeaving}) || t.leaving.Ops[0].Revision != revision || len(t.leaving.Ops) != 1 {
+			return fmt.Errorf("the mark is %+v, want one update of the record at revision %d", t.leaving, revision)
+		}
+		if err := applyBatch(r, t.leaving); err != nil {
+			return err
+		}
+		record := r.record()
+		before.Roles[1].Leaving = true
+		if got := leavingIn(&record.Form); record.State != rolelease.SuspendComplete || got != leavingIn(&before) || record.Last != nil {
+			return fmt.Errorf("the marked record is %s and says %q, want complete and %q", record.State, got, leavingIn(&before))
+		}
+		if err := wantHolder("the mark alone", r.lease(), "ses-a", "proc-a"); err != nil {
+			return err
+		}
+		return applyBatch(r, t.write)
+	})
+}
+
+func takeMarksBothForms(impl takeImpl) error {
+	return eachTake(func(way takeWay, r *claimRig) error {
+		last := suspendForm(5, clSuspended(clRole, 2))
+		r.succession.Put(clSuspendKey, clRecord(rolelease.SuspendIncomplete, suspendForm(5, clSuspended(clRole, 4)), &last))
+		t, err := impl.take(way, r, readSuspended(r.succession, "ses-a", rolelease.HolderGone))
+		if err != nil || t.leaving == nil {
+			return fmt.Errorf("the take answers %q waiting for %q, and marks nothing: %v", t.outcome, t.withheld, err)
+		}
+		if err := applyBatch(r, t.leaving); err != nil {
+			return err
+		}
+		record := r.record()
+		return s3Expect(record.Form.Roles[0].Leaving && record.Last.Roles[0].Leaving && record.Last.Roles[0].Pair == clPair(2),
+			"the record says %q, and its last complete form %q", leavingIn(&record.Form), leavingIn(record.Last))
+	})
+}
+
+func takeNeedsTheRecordRead(impl takeImpl) error {
+	reads := map[string]rolelease.LeaseRead{
+		"an unconfirmed absence":   {Key: clSuspendKey},
+		"an unreadable subject":    {Key: clSuspendKey, Unreadable: true},
+		"a value of no record":     {Key: clSuspendKey, Found: true, Entry: rolelease.Entry{Key: clSuspendKey, Value: []byte(`{}`), Revision: 3}},
+		"another session's read":   {Key: "suspended.ses-c", Absent: true},
+		"a read that names no key": {},
+	}
+	return eachTake(func(way takeWay, r *claimRig) error {
+		var errs []error
+		for name, read := range reads {
+			t, err := impl.take(way, r, rolelease.SuspendRead{Record: read, Presence: rolelease.HolderGone})
+			if err := wantWithheld(r, way, t, err, rolelease.WithheldSuspendRecord); err != nil {
+				errs = append(errs, fmt.Errorf("on %s: %w", name, err))
+			}
+		}
+		return errors.Join(errs...)
+	})
+}
+
+func takeWithNothingToMark(impl takeImpl) error {
+	leaving := clSuspended(clRole, 4)
+	leaving.Leaving = true
+	return eachTake(func(way takeWay, r *claimRig) error {
+		var errs []error
+		for name, value := range map[string][]byte{
+			"no record": nil, "a record that does not name the role": clRecord(rolelease.SuspendComplete, suspendForm(5, clSuspended("PROJ.author", 9)), nil),
+			"a record that already says so": clRecord(rolelease.SuspendComplete, suspendForm(5, leaving), nil),
+		} {
+			if value != nil {
+				r.succession.Put(clSuspendKey, value)
+			} else {
+				r.succession.Recreate()
+			}
+			t, err := impl.take(way, r, readSuspended(r.succession, "ses-a", rolelease.HolderGone))
+			errs = append(errs, err, s3Expect(t.outcome == way.done && t.leaving == nil && t.write != nil, "with %s the take answers %q, marks %+v and writes %+v", name, t.outcome, t.leaving, t.write))
+		}
+		return errors.Join(errs...)
+	})
+}
+
+func takeComparesThePairs(count uint64, want rolelease.Withheld) func(takeImpl) error {
+	return func(impl takeImpl) error {
+		return eachTake(func(way takeWay, r *claimRig) error {
+			r.succession.Put(clSuspendKey, clRecord(rolelease.SuspendComplete, suspendForm(5, clSuspended(clRole, count)), nil))
+			t, err := impl.take(way, r, readSuspended(r.succession, "ses-a", rolelease.HolderGone))
+			return wantWithheld(r, way, t, err, want)
+		})
+	}
+}
+
+func takeMarksALostRecordAsItStands(impl takeImpl) error {
+	return eachTake(func(way takeWay, r *claimRig) error {
+		r.succession.Put(clSuspendKey, clRecord(rolelease.SuspendLost, suspendForm(5, clSuspended(clRole, 3)), nil))
+		var errs []error
+		for _, presence := range []rolelease.HolderState{rolelease.HolderUnresponsive, rolelease.HolderGone, rolelease.HolderStopped} {
+			t, err := impl.take(way, r, readSuspended(r.succession, "ses-a", presence))
+			errs = append(errs, err, s3Expect(t.outcome == way.done && t.leaving != nil && t.write != nil, "while the session is %s the take answers %q waiting for %q and marks %+v", presence, t.outcome, t.withheld, t.leaving))
+		}
+		for _, presence := range []rolelease.HolderState{rolelease.HolderLive, ""} {
+			t, err := impl.take(way, r, readSuspended(r.succession, "ses-a", presence))
+			if err := wantWithheld(r, way, t, err, rolelease.WithheldSuspendRemake); err != nil {
+				errs = append(errs, fmt.Errorf("while the session's presence reads %q: %w", presence, err))
+			}
+		}
+		return errors.Join(errs...)
+	})
+}
+
+func takeRestsOnTheRecordItRead(impl takeImpl) error {
+	return eachTake(func(way takeWay, r *claimRig) error {
+		value := clRecord(rolelease.SuspendComplete, suspendForm(5, clSuspended(clRole, 4)), nil)
+		r.succession.Put(clSuspendKey, value)
+		t, err := impl.take(way, r, readSuspended(r.succession, "ses-a", rolelease.HolderGone))
+		if err != nil || t.leaving == nil {
+			return fmt.Errorf("the take answers %q and marks nothing: %v", t.outcome, err)
+		}
+		r.succession.Put(clSuspendKey, value)
+		if err := applyBatch(r, t.leaving); !errors.Is(err, rolelease.ErrConditionFailed) {
+			return fmt.Errorf("the mark on a record written since the read answers %v, want the condition to fail", err)
+		}
+		return nil
+	})
+}
+
+func ownProcessTakesWithNoMark(impl takeImpl) error {
+	r := newClaimRig(clReal())
+	r.put(clHeld(clHolder("ses-a", "proc-a", 1, time.Now()), 4))
+	own := takeWay{decide: func(r *claimRig, suspended rolelease.SuspendRead) (taken, error) {
+		return claimTaken(rolelease.DecideClaim(context.Background(), r.read(), hardClaim("ses-a", "proc-b", 2), r.presence, rolelease.MarkEvidence{}, suspended, rolelease.ProjectUnread, time.Now(), false))
+	}}
+	r.succession.Put(clSuspendKey, clRecord(rolelease.SuspendComplete, suspendForm(5, clSuspended(clRole, 4)), nil))
+	for _, suspended := range []rolelease.SuspendRead{readSuspended(r.succession, "ses-a", rolelease.HolderLive), {}} {
+		t, err := impl.take(own, r, suspended)
+		if err != nil || t.outcome != string(rolelease.ClaimGranted) || t.leaving != nil || t.write == nil {
+			return fmt.Errorf("the session's new process answers %q waiting for %q and marks %+v, %v", t.outcome, t.withheld, t.leaving, err)
+		}
+	}
+	return nil
+}
+
+func releaseOfAllMarksOnce(impl takeImpl) error {
+	r := newClaimRig(clReal())
+	const author = "PROJ.author"
+	var reads []rolelease.LeaseRead
+	for _, role := range []string{clRole, author} {
+		lease := clHeld(clHolder("ses-a", "proc-a", 1, time.Now()), 4)
+		lease.Role = role
+		if role == author {
+			lease.Active.Projects = map[string]rolelease.ProjectState{}
+		}
+		r.put(lease)
+		r.key = "lease.7." + role
+		reads = append(reads, r.read())
+	}
+	r.succession.Put(clSuspendKey, clRecord(rolelease.SuspendComplete, suspendForm(5, clSuspended(author, 4), clSuspended("PROJ.other", 4), clSuspended(clRole, 4)), nil))
+	t, err := impl.take(takeWay{decide: func(r *claimRig, suspended rolelease.SuspendRead) (taken, error) {
+		d, err := rolelease.DecideReleaseAll(reads, rolelease.ReleaseAllRequest{Session: "ses-a", Force: true}, suspended)
+		for _, release := range d.Releases {
+			if release.Outcome != rolelease.ReleaseReleased || release.Write == nil || release.Leaving != nil {
+				return taken{}, fmt.Errorf("one release answers %+v", release)
+			}
+		}
+		return taken{leaving: d.Leaving}, err
+	}}, r, readSuspended(r.succession, "ses-a", rolelease.HolderGone))
+	if err != nil || t.leaving == nil {
+		return fmt.Errorf("the release of all marks %+v, %v", t.leaving, err)
+	}
+	if err := applyBatch(r, t.leaving); err != nil {
+		return err
+	}
+	record := r.record()
+	return s3Expect(leavingIn(&record.Form) == "PROJ.author:true PROJ.other:false PROJ.reviewer:true", "the record says %q", leavingIn(&record.Form))
+}
+
+// TestATakeMarksTheSuspendRecordFirst takes a role from a session in each way that there is, and reads what
+// the take does with the session's suspend record.
+func TestATakeMarksTheSuspendRecordFirst(t *testing.T) {
+	same := func(read rolelease.SuspendRead) rolelease.SuspendRead { return read }
+	asIs := func(_ rolelease.SuspendRead, t taken) taken { return t }
+	marking := func(change func(*rolelease.Batch) *rolelease.Batch) takeImpl {
+		return takeImpl{same, func(_ rolelease.SuspendRead, t taken) taken {
+			t.leaving = change(t.leaving)
+			return t
+		}}
+	}
+	unmark := func(role string) func(*rolelease.SuspendForm) {
+		return func(form *rolelease.SuspendForm) {
+			for n := range form.Roles {
+				form.Roles[n].Leaving = form.Roles[n].Leaving && form.Roles[n].Role != role
+			}
+		}
+	}
+	anyPair := takeImpl{func(read rolelease.SuspendRead) rolelease.SuspendRead {
+		return reRecorded(read, func(r *rolelease.SuspendRecord) {
+			for n := range r.Form.Roles {
+				r.Form.Roles[n].Pair = clPair(4)
+			}
+		})
+	}, asIs}
+	recRunRows(t, takeImpl{same, asIs}, []recRow[takeImpl]{
+		{"marks-before-it-takes", takeMarksBeforeItTakes},
+		{"marks-both-forms", takeMarksBothForms},
+		{"unread-record", takeNeedsTheRecordRead},
+		{"nothing-to-mark", takeWithNothingToMark},
+		{"lease-above-the-record", takeComparesThePairs(3, rolelease.WithheldSuspendRemake)},
+		{"record-above-the-lease", takeComparesThePairs(5, rolelease.WithheldLeaseBehind)},
+		{"lost-record", takeMarksALostRecordAsItStands},
+		{"record-written-since", takeRestsOnTheRecordItRead},
+		{"own-new-process", ownProcessTakesWithNoMark},
+		{"release-of-all", releaseOfAllMarksOnce},
+	}, []recFault[takeImpl]{
+		{"take-commits-before-leaving", "marks-before-it-takes", marking(func(*rolelease.Batch) *rolelease.Batch { return nil })},
+		{"take-removes-role-in-place-of-leaving", "marks-before-it-takes", marking(func(b *rolelease.Batch) *rolelease.Batch {
+			return reBatched(b, func(r *rolelease.SuspendRecord) {
+				r.Form.Roles = slices.DeleteFunc(r.Form.Roles, func(role rolelease.SuspendedRole) bool { return role.Leaving })
+			})
+		})},
+		{"mark-the-newer-form-alone", "marks-both-forms", marking(func(b *rolelease.Batch) *rolelease.Batch {
+			return reBatched(b, func(r *rolelease.SuspendRecord) { unmark(clRole)(r.Last) })
+		})},
+		{"mark-the-last-complete-form-alone", "marks-both-forms", marking(func(b *rolelease.Batch) *rolelease.Batch {
+			return reBatched(b, func(r *rolelease.SuspendRecord) { unmark(clRole)(&r.Form) })
+		})},
+		{"unread-record-as-absent", "unread-record", takeImpl{func(read rolelease.SuspendRead) rolelease.SuspendRead {
+			read.Record = rolelease.LeaseRead{Key: clSuspendKey, Absent: true}
+			return read
+		}, asIs}},
+		{"wait-for-a-record-that-is-absent", "nothing-to-mark", takeImpl{func(read rolelease.SuspendRead) rolelease.SuspendRead {
+			read.Record.Absent = false
+			return read
+		}, asIs}},
+		{"leaving-ignores-pair", "lease-above-the-record", anyPair},
+		{"leaving-ignores-pair", "record-above-the-lease", anyPair},
+		{"make-a-lost-record-again", "lost-record", takeImpl{func(read rolelease.SuspendRead) rolelease.SuspendRead {
+			read.Presence = rolelease.HolderLive
+			return read
+		}, asIs}},
+		{"mark-a-live-session's-lost-record-as-it-stands", "lost-record", takeImpl{func(read rolelease.SuspendRead) rolelease.SuspendRead {
+			read.Presence = rolelease.HolderGone
+			return read
+		}, asIs}},
+		{"mark-at-any-revision", "record-written-since", marking(func(b *rolelease.Batch) *rolelease.Batch {
+			put := *b
+			put.Ops = []rolelease.KeyOp{rolelease.PutOp(b.Ops[0].Key, b.Ops[0].Value)}
+			return &put
+		})},
+		{"mark-the-session's-own-new-process", "own-new-process", takeImpl{same, func(read rolelease.SuspendRead, t taken) taken {
+			if !read.Record.Found && !read.Record.Absent {
+				t.outcome, t.write = string(rolelease.ClaimUnavailable), nil
+			}
+			return t
+		}}},
+		{"mark-one-role-of-a-release-of-all", "release-of-all", marking(func(b *rolelease.Batch) *rolelease.Batch {
+			return reBatched(b, func(r *rolelease.SuspendRecord) { unmark("PROJ.author")(&r.Form) })
+		})},
+	})
+}
+
+type owedImpl struct {
+	claim func(*claimRig, rolelease.LeaseRead, rolelease.ClaimRequest) (rolelease.ClaimDecision, error)
+	other func(*claimRig, taken) taken
+}
+
+func sixteenTakes(impl owedImpl) (*claimRig, error) {
+	r := newClaimRig(clReal())
+	r.put(clHeld(clHolder("ses-00", "proc", 1, time.Now()), 0+1))
+	for n := 1; n <= 16; n++ {
+		time.Sleep(time.Second)
+		if err := r.takeOwing(impl, n, n); err != nil {
+			return nil, fmt.Errorf("take %d: %w", n, err)
+		}
+	}
+	return r, nil
+}
+
+// takeOwing takes the role for session n from session n-1, and checks that the lease then owes notes links,
+// the last of them this take's.
+func (r *claimRig) takeOwing(impl owedImpl, n, notes int) error {
+	session, former := fmt.Sprintf("ses-%02d", n), fmt.Sprintf("ses-%02d", n-1)
+	d, err := impl.claim(r, r.read(), hardClaim(session, "proc", n))
+	if err != nil || d.Outcome != rolelease.ClaimGranted || d.Withheld != "" {
+		return fmt.Errorf("the claim of %s answers %q waiting for %q, %v", session, d.Outcome, d.Withheld, err)
+	}
+	if err := errors.Join(applyBatch(r, d.Leaving), applyBatch(r, d.Write)); err != nil {
+		return err
+	}
+	owed := r.lease().Active.OwedLinks
+	want := rolelease.OwedLink{Successor: session, Predecessor: former, ClaimedAt: r.lease().Active.Holder.ClaimedAt}
+	return s3Expect(len(owed) == notes && owed[len(owed)-1].Successor == want.Successor && owed[len(owed)-1].Predecessor == want.Predecessor && time.Time(owed[len(owed)-1].ClaimedAt).Equal(time.Time(want.ClaimedAt)),
+		"the lease owes %+v, want %d links and the last %+v", owed, notes, want)
+}
+
+func seventeenthTakeWaitsForTheLinks(impl owedImpl) error {
+	r, err := sixteenTakes(impl)
+	if err != nil {
+		return err
+	}
+	h := r.lease().Active.Holder
+	record, err := rolelease.EncodeSuspendRecord("suspended.ses-16", rolelease.SuspendRecord{Session: "ses-16", State: rolelease.SuspendComplete, MadeAt: time.Now(), Form: suspendForm(5, rolelease.SuspendedRole{
+		Role: clRole, ClientInstanceID: h.ClientInstanceID, Pair: r.lease().Active.Pair, ClaimedAt: time.Time(h.ClaimedAt), LivePushContext: h.LivePushContext, Context: h.Context,
+	})})
+	if err != nil {
+		return err
+	}
+	r.succession.Put("suspended.ses-16", record)
+	full, before := r.lease(), r.bucket.LastSequence()
+	d, err := impl.claim(r, r.read(), hardClaim("ses-17", "proc", 17))
+	switch {
+	case err != nil:
+		return err
+	case d.Outcome != rolelease.ClaimUnavailable || d.Withheld != rolelease.WithheldOwedLinks:
+		return fmt.Errorf("the 17th take answers %q waiting for %q, want unavailable for the owed links", d.Outcome, d.Withheld)
+	case d.Leaving != nil || d.Write != nil || r.bucket.LastSequence() != before:
+		return fmt.Errorf("the 17th take marks %+v and writes %+v, want neither", d.Leaving, d.Write)
+	case d.Lease == nil || d.Lease.Role != clRole || !reflect.DeepEqual(*d.Lease, full):
+		return fmt.Errorf("the 17th take answers with the lease %+v, want the full one of %s", d.Lease, clRole)
+	}
+	if busy, err := impl.claim(r, rolelease.LeaseRead{Key: r.key}, hardClaim("ses-17", "proc", 17)); err != nil || busy.Outcome != rolelease.ClaimUnavailable || busy.Withheld != "" {
+		return fmt.Errorf("an ordinary busy answer is %q waiting for %q, %v; want no cause", busy.Outcome, busy.Withheld, err)
+	}
+	full.Active.OwedLinks = nil
+	r.put(full)
+	return r.takeOwing(impl, 17, 1)
+}
+
+func onlyATakeMeetsTheBound(impl owedImpl) error {
+	var errs []error
+	for _, way := range append(takeWays()[2:], takeWay{name: "the session's new process", done: string(rolelease.ClaimGranted), decide: func(r *claimRig, suspended rolelease.SuspendRead) (taken, error) {
+		return claimTaken(rolelease.DecideClaim(context.Background(), r.read(), hardClaim("ses-a", "proc-b", 2), r.presence, rolelease.MarkEvidence{}, suspended, rolelease.ProjectUnread, time.Now(), false))
+	}}) {
+		r := newClaimRig(clReal())
+		lease := clHeld(clHolder("ses-a", "proc-a", 1, time.Now()), 4)
+		for n := range rolelease.MaxOwedLinks {
+			lease.Active.OwedLinks = append(lease.Active.OwedLinks, rolelease.OwedLink{Successor: "ses-a", Predecessor: fmt.Sprintf("ses-%02d", n), ClaimedAt: rolelease.RecordTime(time.Now())})
+		}
+		r.put(lease)
+		notes := r.lease().Active.OwedLinks
+		t, err := way.decide(r, noSuspendRecord(r.read()))
+		t = impl.other(r, t)
+		if err != nil || t.outcome != way.done || t.write == nil {
+			errs = append(errs, fmt.Errorf("%s on a full lease answers %q waiting for %q, %v; want %q", way.name, t.outcome, t.withheld, err, way.done))
+			continue
+		}
+		if err := applyBatch(r, t.write); err != nil || !reflect.DeepEqual(r.lease().Active.OwedLinks, notes) {
+			errs = append(errs, fmt.Errorf("%s leaves the notes %+v, %v; want %+v", way.name, r.lease().Active.OwedLinks, err, notes))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// TestAClaimOwesAtMost16Links takes a role 16 times while no succession link can be written: the 17th take
+// leaves no trace and says what it waits for, and the next one after the links came through goes on.
+func TestAClaimOwesAtMost16Links(t *testing.T) {
+	real := owedImpl{claim: clReal().claim, other: func(_ *claimRig, t taken) taken { return t }}
+	claiming := func(change func(r *claimRig, read rolelease.LeaseRead, req rolelease.ClaimRequest) (rolelease.ClaimDecision, error)) owedImpl {
+		return owedImpl{claim: change, other: real.other}
+	}
+	withNotes := func(read rolelease.LeaseRead, notes func([]rolelease.OwedLink) []rolelease.OwedLink) rolelease.LeaseRead {
+		if !read.Found {
+			return read
+		}
+		return rewriteRead(read, func(l *rolelease.Lease) {
+			if l.Active.OwedLinks = notes(l.Active.OwedLinks); len(l.Active.OwedLinks) == 0 {
+				l.Active.OwedLinks = nil
+			}
+		})
+	}
+	recRunRows(t, real, []recRow[owedImpl]{
+		{"the-17th-waits-for-the-links", seventeenthTakeWaitsForTheLinks},
+		{"no-other-change-meets-the-bound", onlyATakeMeetsTheBound},
+	}, []recFault[owedImpl]{
+		{"mark-before-the-bound", "the-17th-waits-for-the-links", claiming(func(r *claimRig, read rolelease.LeaseRead, req rolelease.ClaimRequest) (rolelease.ClaimDecision, error) {
+			d, err := real.claim(r, read, req)
+			if d.Withheld == rolelease.WithheldOwedLinks {
+				marked, _ := real.claim(r, withNotes(read, func([]rolelease.OwedLink) []rolelease.OwedLink { return nil }), req)
+				d.Leaving = marked.Leaving
+			}
+			return d, err
+		})},
+		{"drop-the-oldest-note", "the-17th-waits-for-the-links", claiming(func(r *claimRig, read rolelease.LeaseRead, req rolelease.ClaimRequest) (rolelease.ClaimDecision, error) {
+			return real.claim(r, withNotes(read, func(owed []rolelease.OwedLink) []rolelease.OwedLink {
+				if len(owed) == rolelease.MaxOwedLinks {
+					return owed[1:]
+				}
+				return owed
+			}), req)
+		})},
+		{"answer-as-an-ordinary-busy-one", "the-17th-waits-for-the-links", claiming(func(r *claimRig, read rolelease.LeaseRead, req rolelease.ClaimRequest) (rolelease.ClaimDecision, error) {
+			d, err := real.claim(r, read, req)
+			d.Withheld = ""
+			return d, err
+		})},
+		{"take-with-no-note", "the-17th-waits-for-the-links", claiming(func(r *claimRig, read rolelease.LeaseRead, req rolelease.ClaimRequest) (rolelease.ClaimDecision, error) {
+			d, err := real.claim(r, read, req)
+			if d.Write != nil {
+				d.Lease.Active.OwedLinks = nil
+				d.Write.Ops[0].Value, _ = rolelease.EncodeLease(*d.Lease)
+			}
+			return d, err
+		})},
+		{"hold-every-change-to-the-bound", "no-other-change-meets-the-bound", owedImpl{claim: real.claim, other: func(r *claimRig, t taken) taken {
+			if r.lease().Active.RoomForOwedLink() != nil {
+				return taken{outcome: string(rolelease.ClaimUnavailable), withheld: rolelease.WithheldOwedLinks}
+			}
+			return t
+		}}},
+	})
+}
+
+type contextClaim struct {
+	read      rolelease.LeaseRead
+	req       rolelease.ClaimRequest
+	suspended rolelease.SuspendRead
+	project   rolelease.ProjectPrivacy
+}
+
+type contextImpl func(contextClaim) (rolelease.ClaimDecision, error)
+
+func decideContextClaim(c contextClaim) (rolelease.ClaimDecision, error) {
+	return rolelease.DecideClaim(context.Background(), c.read, c.req, leasetest.NewPresence(), leasetest.NoMark("ses-a"), c.suspended, c.project, time.Now(), true)
+}
+
+// blindClaim is a claim of ses-a from its context n, which does not see the role's private project.
+func blindClaim(instance string, n int) contextClaim {
+	r := newClaimRig(clReal())
+	r.put(clHeld(clHolder("ses-a", "proc-a", 1, time.Now()), 4))
+	req := softClaim("ses-a", instance, n)
+	req.Projects = []string{clOther}
+	return contextClaim{read: r.read(), req: req, suspended: noSuspendRecord(r.read()), project: rolelease.ProjectPrivate}
+}
+
+func readOnly(req rolelease.ClaimRequest) rolelease.ClaimRequest {
+	id, scope, err := rolelease.NewHolderScope(req.Session, "named", true, req.Scope.Projects)
+	if err != nil {
+		panic(err)
+	}
+	req.Context, req.Scope = id, scope
+	return req
+}
+
+func wantRefused(what string, d rolelease.ClaimDecision, err error, outcome rolelease.ClaimOutcome, withheld rolelease.Withheld) error {
+	return errors.Join(err, s3Expect(d.Outcome == outcome && d.Withheld == withheld && d.Write == nil && d.Leaving == nil && d.Answer == nil,
+		"%s answers %q waiting for %q and writes %+v; want %q waiting for %q and no write", what, d.Outcome, d.Withheld, d.Write, outcome, withheld))
+}
+
+func wantReleased(what string, d rolelease.ClaimDecision, err error) error {
+	if err != nil || d.Outcome != rolelease.ClaimForbidden || d.Write == nil || d.Answer != nil {
+		return fmt.Errorf("%s answers %q and writes %+v, %v; want a refusal that releases", what, d.Outcome, d.Write, err)
+	}
+	lease, err := rolelease.DecodeLease(leaseKey, d.Write.Ops[0].Value)
+	if err != nil {
+		return err
+	}
+	return errors.Join(wantHolder(what, lease, "", ""), wantPair(what, lease, clPair(5)),
+		s3Expect(slices.Equal(d.Write.Kinds, []rolelease.WriteKind{rolelease.WriteRelease}) && reflect.DeepEqual(*d.Lease, lease), "%s writes %v and names %+v", what, d.Write.Kinds, d.Lease))
+}
+
+func readOnlyContextIsRefused(claim contextImpl) error {
+	var errs []error
+	own, lost, other, vacant, first := blindClaim("proc-a", 1), blindClaim("proc-a", 1), blindClaim("proc-a", 1), blindClaim("proc-a", 1), blindClaim("proc-a", 1)
+	own.req = readOnly(softClaim("ses-a", "proc-a", 1))
+	lost.req = readOnly(lost.req)
+	lost.req.Replaces = clContext("ses-a", 1)
+	other.req = readOnly(hardClaim("ses-b", "proc-b", 2))
+	vacant.req = readOnly(softClaim("ses-b", "proc-b", 2))
+	vacant.read = rewriteRead(vacant.read, func(l *rolelease.Lease) { l.Active.Holder = nil })
+	first.req, first.read = vacant.req, rolelease.LeaseRead{Key: leaseKey, Absent: true}
+	for name, c := range map[string]contextClaim{
+		"the holder's own": own, "the holder's own, replacing the recorded one and without the project": lost,
+		"another session's": other, "one of a vacant role": vacant, "one of a role with no lease": first,
+	} {
+		d, err := claim(c)
+		errs = append(errs, wantRefused(name, d, err, rolelease.ClaimForbidden, ""))
+	}
+	return errors.Join(errs...)
+}
+
+func recordedContextReleases(claim contextImpl) error {
+	c := blindClaim("proc-a", 1)
+	d, err := claim(c)
+	return wantReleased("a repeated claim from the recorded context", d, err)
+}
+
+func replacingContextReleases(claim contextImpl) error {
+	var errs []error
+	for _, instance := range []string{"proc-a", "proc-b"} {
+		c := blindClaim(instance, 2)
+		c.req.Replaces = clContext("ses-a", 1)
+		d, err := claim(c)
+		errs = append(errs, wantReleased("a claim of "+instance+" that replaces the recorded context", d, err))
+	}
+	return errors.Join(errs...)
+}
+
+func narrowerContextChangesNothing(claim contextImpl) error {
+	var errs []error
+	beside, elsewhere, unknown := blindClaim("proc-a", 2), blindClaim("proc-a", 2), blindClaim("proc-a", 2)
+	elsewhere.req.Replaces = clContext("ses-a", 3)
+	unknown.read = rewriteRead(unknown.read, func(l *rolelease.Lease) {
+		l.Active.Holder.LivePushContext, l.Active.Holder.Context = rolelease.UnknownContext, nil
+	})
+	unknown.req.Replaces = clContext("ses-a", 1)
+	for name, c := range map[string]contextClaim{"one beside the recorded one": beside, "one that replaces another": elsewhere, "one beside a context that nobody recorded": unknown} {
+		d, err := claim(c)
+		errs = append(errs, wantRefused(name, d, err, rolelease.ClaimForbidden, ""))
+	}
+	sees := blindClaim("proc-a", 2)
+	sees.req = softClaim("ses-a", "proc-a", 2)
+	d, err := claim(sees)
+	if err != nil || d.Outcome != rolelease.ClaimGranted || !reflect.DeepEqual(*d.Lease.Active.Holder.Context, sees.req.Scope) || d.Lease.Active.Pair != clPair(4) {
+		errs = append(errs, fmt.Errorf("a claim from another context that sees the project answers %q with %+v, %v", d.Outcome, d.Lease, err))
+	}
+	return errors.Join(errs...)
+}
+
+func unreadProjectChangesNothing(claim contextImpl) error {
+	c := blindClaim("proc-a", 1)
+	c.project = rolelease.ProjectUnread
+	d, err := claim(c)
+	return wantRefused("a claim while nobody can say whether the project is private", d, err, rolelease.ClaimUnavailable, rolelease.WithheldRoleProject)
+}
+
+func publicProjectReleasesNothing(claim contextImpl) error {
+	c := blindClaim("proc-a", 1)
+	c.project = rolelease.ProjectPublic
+	d, err := claim(c)
+	return wantRefused("a claim from a context that does not see a public project", d, err, rolelease.ClaimForbidden, "")
+}
+
+func anotherSessionReleasesNothing(claim contextImpl) error {
+	c := blindClaim("proc-a", 1)
+	c.req = hardClaim("ses-b", "proc-b", 2)
+	c.req.Projects, c.req.Replaces = []string{clOther}, clContext("ses-a", 1)
+	d, err := claim(c)
+	return wantRefused("another session's claim that names the holder's context", d, err, rolelease.ClaimForbidden, "")
+}
+
+// TestAClaimFromAContextThatLostTheProject claims a role from contexts of the holder's session that do not
+// see the role's project, and from read-only ones.
+func TestAClaimFromAContextThatLostTheProject(t *testing.T) {
+	real := contextImpl(decideContextClaim)
+	changed := func(change func(*contextClaim)) contextImpl {
+		return func(c contextClaim) (rolelease.ClaimDecision, error) {
+			change(&c)
+			return real(c)
+		}
+	}
+	keep := contextImpl(func(c contextClaim) (rolelease.ClaimDecision, error) {
+		d, err := real(c)
+		if d.Outcome == rolelease.ClaimForbidden {
+			d.Write, d.Leaving = nil, nil
+		}
+		return d, err
+	})
+	asPrivate := changed(func(c *contextClaim) { c.project = rolelease.ProjectPrivate })
+	asRecorded := changed(func(c *contextClaim) {
+		if record, err := c.read.Record(); err == nil && record.Lease.Active != nil && c.req.Session == "ses-a" {
+			c.req.Replaces = record.Lease.Active.Holder.LivePushContext
+		}
+	})
+	recRunRows(t, real, []recRow[contextImpl]{
+		{"read-only", readOnlyContextIsRefused},
+		{"recorded-context", recordedContextReleases},
+		{"replacing-context", replacingContextReleases},
+		{"narrower-context", narrowerContextChangesNothing},
+		{"unread-project", unreadProjectChangesNothing},
+		{"public-project", publicProjectReleasesNothing},
+		{"another-session", anotherSessionReleasesNothing},
+	}, []recFault[contextImpl]{
+		{"take-a-read-only-context", "read-only", changed(func(c *contextClaim) {
+			id, scope, _ := rolelease.NewHolderScope(c.req.Session, "named", false, c.req.Scope.Projects)
+			c.req.Context, c.req.Scope = id, scope
+		})},
+		{"refuse-and-keep-the-role", "recorded-context", keep},
+		{"answer-the-repeat-before-the-project", "recorded-context", func(c contextClaim) (rolelease.ClaimDecision, error) {
+			if record, err := c.read.Record(); err == nil && record.Lease.Active.Holder.LivePushContext == c.req.Context {
+				answer := rolelease.AnswerClaim(record.Lease, c.req.Projects)
+				return rolelease.ClaimDecision{Outcome: rolelease.ClaimGranted, Lease: &record.Lease, Answer: &answer}, nil
+			}
+			return real(c)
+		}},
+		{"release-for-the-recorded-context-alone", "replacing-context", changed(func(c *contextClaim) { c.req.Replaces = "" })},
+		{"release-for-any-context", "narrower-context", asRecorded},
+		{"unread-project-as-private", "unread-project", asPrivate},
+		{"unread-project-as-public", "unread-project", changed(func(c *contextClaim) { c.project = rolelease.ProjectPublic })},
+		{"release-for-a-public-project", "public-project", asPrivate},
+		{"release-for-another-session", "another-session", changed(func(c *contextClaim) {
+			c.req.Session = "ses-a"
+			c.req = claimIn(c.req, 2)
+		})},
+	})
 }

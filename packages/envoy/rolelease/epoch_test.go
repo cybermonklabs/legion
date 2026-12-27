@@ -149,12 +149,18 @@ func realCountRangeOps() countRangeOps {
 		decodeAdmission: rolelease.DecodeAdmissionRecord,
 		decodeWrapper:   rolelease.DecodeStoredRoleCopy,
 		findDeadLetter:  rolelease.FindDeadLetter,
-		decideClaim:     rolelease.DecideClaim,
-		decideRelease:   rolelease.DecideRelease,
-		decideReap:      rolelease.DecideReap,
-		decideCommit:    rolelease.DecideCommit,
-		fencedStart:     rolelease.DecideFencedStart,
-		moveRaise:       rolelease.MoveRaise,
+		decideClaim: func(ctx context.Context, read rolelease.LeaseRead, req rolelease.ClaimRequest, presence rolelease.Presence, mark rolelease.MarkEvidence, now time.Time, firstUseMoves bool) (rolelease.ClaimDecision, error) {
+			return rolelease.DecideClaim(ctx, read, req, presence, mark, noSuspendRecord(read), rolelease.ProjectUnread, now, firstUseMoves)
+		},
+		decideRelease: func(ctx context.Context, read rolelease.LeaseRead, req rolelease.ReleaseRequest, presence rolelease.Presence) (rolelease.ReleaseDecision, error) {
+			return rolelease.DecideRelease(ctx, read, req, presence, noSuspendRecord(read))
+		},
+		decideReap: func(ctx context.Context, read rolelease.LeaseRead, presence rolelease.Presence, mark rolelease.MarkEvidence, now time.Time) (rolelease.ReapDecision, error) {
+			return rolelease.DecideReap(ctx, read, presence, mark, noSuspendRecord(read), now)
+		},
+		decideCommit: rolelease.DecideCommit,
+		fencedStart:  rolelease.DecideFencedStart,
+		moveRaise:    rolelease.MoveRaise,
 	}
 }
 
@@ -585,12 +591,12 @@ func TestCountRangesAndGenerationBounds(t *testing.T) {
 					lease.Active.Pair = leasetest.Pair(lease.Generation, 0)
 					read.Entry.Value, _ = rolelease.EncodeLease(lease)
 				}
-				return rolelease.DecideClaim(ctx, read, req, presence, mark, now, firstUseMoves)
+				return rolelease.DecideClaim(ctx, read, req, presence, mark, noSuspendRecord(read), rolelease.ProjectUnread, now, firstUseMoves)
 			}
 		})},
 		{"full-range-passes-without-increment", "full-range-refuses-write", withCountRangeOps(func(o *countRangeOps) {
 			o.decideRelease = func(ctx context.Context, read rolelease.LeaseRead, req rolelease.ReleaseRequest, presence rolelease.Presence) (rolelease.ReleaseDecision, error) {
-				d, err := rolelease.DecideRelease(ctx, read, req, presence)
+				d, err := rolelease.DecideRelease(ctx, read, req, presence, noSuspendRecord(read))
 				if errors.Is(err, rolelease.ErrCountExhausted) {
 					lease, _ := rolelease.DecodeLease(read.Key, read.Entry.Value)
 					lease.Active.Holder = nil

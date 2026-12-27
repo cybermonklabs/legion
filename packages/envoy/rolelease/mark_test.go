@@ -31,10 +31,10 @@ func mkReal() mkImpl {
 			return rolelease.HolderStateOf(context.Background(), h, p, m, time.Now())
 		},
 		claim: func(read rolelease.LeaseRead, req rolelease.ClaimRequest, p rolelease.Presence, m rolelease.MarkEvidence) (rolelease.ClaimDecision, error) {
-			return rolelease.DecideClaim(context.Background(), read, req, p, m, time.Now(), false)
+			return rolelease.DecideClaim(context.Background(), read, req, p, m, noSuspendRecord(read), rolelease.ProjectPrivate, time.Now(), false)
 		},
 		reap: func(read rolelease.LeaseRead, p rolelease.Presence, m rolelease.MarkEvidence) (rolelease.ReapDecision, error) {
-			return rolelease.DecideReap(context.Background(), read, p, m, time.Now())
+			return rolelease.DecideReap(context.Background(), read, p, m, noSuspendRecord(read), time.Now())
 		},
 	}
 }

@@ -174,14 +174,14 @@ func TestRoleClaimAndReceiptCASPreserveOneRecord(t *testing.T) {
 			if first == nil {
 				first = &read
 			}
-			d, err := rolelease.DecideClaim(context.Background(), *first, req, w.presence, leasetest.NoMarkOf(*first), time.Now(), false)
+			d, err := rolelease.DecideClaim(context.Background(), *first, req, w.presence, leasetest.NoMarkOf(*first), noSuspendRecord(*first), rolelease.ProjectUnread, time.Now(), false)
 			d.Write = blindWrite(w, d.Write)
 			return d, err
 		}
 	})
 	staleWrites := s2Real().with(func(i *s2Impl) {
 		i.claim = func(w *s2World, read rolelease.LeaseRead, req rolelease.ClaimRequest) (rolelease.ClaimDecision, error) {
-			d, err := rolelease.DecideClaim(context.Background(), read, req, w.presence, leasetest.NoMarkOf(read), time.Now(), false)
+			d, err := rolelease.DecideClaim(context.Background(), read, req, w.presence, leasetest.NoMarkOf(read), noSuspendRecord(read), rolelease.ProjectUnread, time.Now(), false)
 			d.Write = blindWrite(w, d.Write)
 			return d, err
 		}
@@ -343,7 +343,7 @@ func s2FullLeaseOrdinary(impl s2Impl) error {
 		if err := ordinary("a claim", w.leases.Apply, &w.waiting, claim.Write); err != nil {
 			return err
 		}
-		release, err := rolelease.DecideRelease(ctx, w.read(), laneRelease(s2Holder, s2Proc, lease.Active.Pair), w.presence)
+		release, err := rolelease.DecideRelease(ctx, w.read(), laneRelease(s2Holder, s2Proc, lease.Active.Pair), w.presence, noSuspendRecord(w.read()))
 		if err != nil {
 			return err
 		}

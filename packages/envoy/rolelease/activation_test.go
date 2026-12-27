@@ -973,7 +973,7 @@ func heldRoleMoves(t *testing.T) func(actDecisions) error {
 			}
 			presence := leasetest.NewPresence()
 			presence.Heartbeat(recSession, "proc-1", time.Now())
-			return rolelease.DecideClaim(context.Background(), read, req, presence, leasetest.NoMarkOf(read), time.Now(), false)
+			return rolelease.DecideClaim(context.Background(), read, req, presence, leasetest.NoMarkOf(read), noSuspendRecord(read), rolelease.ProjectUnread, time.Now(), false)
 		}
 		if d, err := claim(recSession, 0); !errors.Is(err, rolelease.ErrInvalidRequest) {
 			return fmt.Errorf("a claim that names the unknown context answers %q, %v", d.Outcome, err)

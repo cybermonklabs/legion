@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -196,12 +197,14 @@ const (
 // role-delivery path admits through an activated coordinator, so it takes an input claim before
 // each native admission. A claim with IfHolderIsClaimant lands only while the role has no holder
 // or the claimant's session or its predecessor holds it; one with IfPair lands only while the
-// lease holds that pair.
+// lease holds that pair. Replaces is the context of the session that this one replaces, as after a token
+// renewal or a new start, "" for none.
 type ClaimRequest struct {
 	Session            string
 	ClientInstanceID   string
 	Context            string
 	Scope              HolderScope
+	Replaces           string
 	Projects           []string
 	Mode               ClaimMode
 	Predecessor        string
@@ -210,6 +213,16 @@ type ClaimRequest struct {
 	IfHolderIsClaimant bool
 	IfPair             *Pair
 }
+
+// ProjectPrivacy is what the service read of whether a project is private. The zero value is ProjectUnread.
+type ProjectPrivacy string
+
+// The answers.
+const (
+	ProjectUnread  ProjectPrivacy = ""
+	ProjectPublic  ProjectPrivacy = "public"
+	ProjectPrivate ProjectPrivacy = "private"
+)
 
 func (req ClaimRequest) check() error {
 	switch {
@@ -221,6 +234,8 @@ func (req ClaimRequest) check() error {
 		return fmt.Errorf("%w: %q is no context id", ErrInvalidRequest, req.Context)
 	case req.Mode != ClaimSoft && req.Mode != ClaimHard:
 		return fmt.Errorf("%w: %q is no claim mode", ErrInvalidRequest, req.Mode)
+	case req.Replaces != "" && !native.ValidContextID(req.Replaces):
+		return fmt.Errorf("%w: %q, which the claim's context replaces, is no context id", ErrInvalidRequest, req.Replaces)
 	}
 	if err := req.Scope.check(req.Session, req.Context); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidRequest, err)
@@ -256,15 +271,19 @@ const (
 
 // ClaimDecision is a claim decision. A granted decision carries the record that its
 // compare-and-set commits, or the current record when it writes nothing, and the answer built
-// from that record; a refusal carries the current record; a confirmed absence carries only its
-// NoLeaseDecision. Write is the compare-and-set on the revision read, nil when the decision
-// writes nothing.
+// from that record; a refusal carries the current record, or the one that its release commits; a
+// confirmed absence carries only its NoLeaseDecision. Write is the compare-and-set on the revision read,
+// nil when the decision writes nothing. Leaving is the mark in the former holder's suspend record, nil for
+// none: it lies in another bucket, and Write is sent only once it landed. Withheld is what an unavailable
+// claim waits for where that is not the lease's own state, "" otherwise.
 type ClaimDecision struct {
-	Outcome ClaimOutcome
-	Write   *Batch
-	Lease   *Lease
-	Answer  *ClaimAnswer
-	NoLease *NoLeaseDecision
+	Outcome  ClaimOutcome
+	Leaving  *Batch
+	Write    *Batch
+	Lease    *Lease
+	Answer   *ClaimAnswer
+	NoLease  *NoLeaseDecision
+	Withheld Withheld
 }
 
 // ProjectBounds are one project's handled position and expiry floor.
@@ -330,7 +349,19 @@ func instanceMatches(stored, requested string) bool {
 // a standing mark refuses it, whatever predecessor it names, and an unknown one makes it
 // unavailable, with the lease that was read. A hard claim takes the role whatever the holder's
 // state and mark.
-func DecideClaim(ctx context.Context, read LeaseRead, req ClaimRequest, presence Presence, mark MarkEvidence, now time.Time, firstUseMoves bool) (ClaimDecision, error) {
+//
+// A claim from a read-only context is forbidden and changes nothing. So is one whose projects lack the
+// role's, unless the project is private and the holder's session claims from the recorded context or from
+// one that replaces it: then the lease is released, before a repeated claim is answered. While privacy is
+// unread such a claim is unavailable.
+//
+// A claim that takes the role from another session needs suspended, the holder's suspend record. It marks
+// the role there as leaving, since the record would otherwise give the role back to that session after a
+// loss of the leases, and notes in the lease the succession link that it owes. It is unavailable, and
+// writes nothing, where the lease has no room for that note, where the record was not read, and where the
+// record's pair for the role is not the lease's. A new process of the holder's session marks nothing: the
+// next pass makes the record again.
+func DecideClaim(ctx context.Context, read LeaseRead, req ClaimRequest, presence Presence, mark MarkEvidence, suspended SuspendRead, privacy ProjectPrivacy, now time.Time, firstUseMoves bool) (ClaimDecision, error) {
 	if err := req.check(); err != nil {
 		return ClaimDecision{}, err
 	}
@@ -338,31 +369,75 @@ func DecideClaim(ctx context.Context, read LeaseRead, req ClaimRequest, presence
 	if err != nil {
 		return ClaimDecision{}, err
 	}
-	switch gate {
-	case MutationNoLease:
+	switch {
+	case gate == MutationUnavailable:
+		return ClaimDecision{Outcome: ClaimUnavailable}, nil
+	case req.Scope.ReadOnly:
+		d := ClaimDecision{Outcome: ClaimForbidden}
+		if gate == MutationLeased {
+			d.Lease = &r.Lease
+		}
+		return d, nil
+	case gate == MutationNoLease:
 		directive := DecideNoLease(leaseRole(r.Key), NoLeaseCall{NativeSession: req.NativeSession, TakesRole: true, FirstUse: true}, firstUseMoves)
 		return ClaimDecision{Outcome: ClaimNoLease, NoLease: &directive}, nil
-	case MutationUnavailable:
-		return ClaimDecision{Outcome: ClaimUnavailable}, nil
 	}
 	current := r.Lease
 	refuse := func(outcome ClaimOutcome) (ClaimDecision, error) {
 		return ClaimDecision{Outcome: outcome, Lease: &current}, nil
 	}
+	withhold := func(withheld Withheld) (ClaimDecision, error) {
+		return ClaimDecision{Outcome: ClaimUnavailable, Lease: &current, Withheld: withheld}, nil
+	}
 	a := current.Active
+	h := a.Holder
 	if !visible(roleProject(current.Role), req.Projects) {
-		return refuse(ClaimForbidden)
+		switch {
+		case privacy != ProjectPublic && privacy != ProjectPrivate:
+			return withhold(WithheldRoleProject)
+		case privacy == ProjectPublic || h == nil || h.Session != req.Session || h.LivePushContext != req.Context && h.LivePushContext != req.Replaces:
+			return refuse(ClaimForbidden)
+		}
+		released, err := DecideRelease(ctx, read, ReleaseRequest{Session: req.Session, Force: true}, presence, suspended)
+		if err != nil {
+			return ClaimDecision{}, err
+		}
+		if released.Withheld != "" {
+			return withhold(released.Withheld)
+		}
+		return ClaimDecision{Outcome: ClaimForbidden, Leaving: released.Leaving, Write: released.Write, Lease: released.Lease}, nil
 	}
 	if !req.conditionHolds(a) {
 		return refuse(ClaimConditionFailed)
 	}
-	h := a.Holder
 	take := func() (ClaimDecision, error) {
+		takes := h != nil && h.Session != req.Session
+		var leaving *Batch
+		if takes {
+			if a.RoomForOwedLink() != nil {
+				return withhold(WithheldOwedLinks)
+			}
+			taking := suspended.take(h.Session)
+			if withheld := taking.leave(current.Role, a.Pair); withheld != "" {
+				return withhold(withheld)
+			}
+			if leaving, err = taking.batch(); err != nil {
+				return ClaimDecision{}, err
+			}
+		}
 		next, err := r.changedHolder(req.holder(now), req.Coordinator)
 		if err != nil {
 			return ClaimDecision{}, err
 		}
-		return r.grant(next, req.Projects)
+		if takes {
+			next.Active.OwedLinks = append(slices.Clone(next.Active.OwedLinks), OwedLink{Successor: req.Session, Predecessor: h.Session, ClaimedAt: RecordTime(now)})
+		}
+		d, err := r.grant(next, req.Projects)
+		if err != nil {
+			return ClaimDecision{}, err
+		}
+		d.Leaving = leaving
+		return d, nil
 	}
 	switch {
 	case h == nil || req.Mode == ClaimHard && (h.Session != req.Session || h.ClientInstanceID != req.ClientInstanceID):
@@ -455,12 +530,14 @@ const (
 
 // ReleaseDecision is a release decision: its outcome, the compare-and-set on the revision read
 // (nil when it writes nothing), the record that the write commits or the current record, and for
-// a confirmed absence its NoLeaseDecision.
+// a confirmed absence its NoLeaseDecision. Leaving and Withheld are as on a ClaimDecision.
 type ReleaseDecision struct {
-	Outcome ReleaseOutcome
-	Write   *Batch
-	Lease   *Lease
-	NoLease *NoLeaseDecision
+	Outcome  ReleaseOutcome
+	Leaving  *Batch
+	Write    *Batch
+	Lease    *Lease
+	NoLease  *NoLeaseDecision
+	Withheld Withheld
 }
 
 // DecideRelease decides one release on a read of the role's lease. A release that states another
@@ -472,9 +549,12 @@ type ReleaseDecision struct {
 // that names the role's lane topic without force marks the holder handed back, freezing as
 // HandBackAgeBase the last canonical server-stored presence time of the holder's process, or its
 // ClaimedAt where it has none; a repeated mark writes nothing. A deregistration with an empty id
-// that names no topic changes nothing.
-func DecideRelease(ctx context.Context, read LeaseRead, req ReleaseRequest, presence Presence) (ReleaseDecision, error) {
-	return decideRelease(read, req, func(h *Holder) (time.Time, error) {
+// that names no topic changes nothing. A release that makes the lease vacant marks the role as leaving in
+// the session's suspend record first, as a claim by another session does, and is unavailable where that
+// claim is.
+func DecideRelease(ctx context.Context, read LeaseRead, req ReleaseRequest, presence Presence, suspended SuspendRead) (ReleaseDecision, error) {
+	taking := suspended.take(req.Session)
+	d, err := decideRelease(read, req, taking, func(h *Holder) (time.Time, error) {
 		record, err := presence.Read(ctx, h.Session, h.ClientInstanceID)
 		switch {
 		case err == nil:
@@ -485,9 +565,16 @@ func DecideRelease(ctx context.Context, read LeaseRead, req ReleaseRequest, pres
 			return time.Time{}, fmt.Errorf("read the presence of %s/%q: %w", h.Session, h.ClientInstanceID, err)
 		}
 	})
+	if err != nil {
+		return ReleaseDecision{}, err
+	}
+	if d.Leaving, err = taking.batch(); err != nil {
+		return ReleaseDecision{}, err
+	}
+	return d, nil
 }
 
-func decideRelease(read LeaseRead, req ReleaseRequest, handBackBase func(h *Holder) (time.Time, error)) (ReleaseDecision, error) {
+func decideRelease(read LeaseRead, req ReleaseRequest, taking *suspendTake, handBackBase func(h *Holder) (time.Time, error)) (ReleaseDecision, error) {
 	if err := req.check(); err != nil {
 		return ReleaseDecision{}, err
 	}
@@ -528,6 +615,9 @@ func decideRelease(read LeaseRead, req ReleaseRequest, handBackBase func(h *Hold
 		if err != nil {
 			return ReleaseDecision{}, err
 		}
+		if withheld := taking.leave(current.Role, a.Pair); withheld != "" {
+			return ReleaseDecision{Outcome: ReleaseUnavailable, Lease: &current, Withheld: withheld}, nil
+		}
 		return ReleaseDecision{Outcome: ReleaseReleased, Write: write, Lease: &next}, nil
 	case req.ClientInstanceID != "":
 		return unchanged(ReleaseSuperseded)
@@ -561,33 +651,49 @@ type ReleaseAllRequest struct {
 	Pairs            map[string]Pair
 }
 
-// DecideReleaseAll decides a release of all on reads of the roles' leases, one decision for each
-// read in order, each as DecideRelease decides a release that names no topic. A lease that
-// another session holds, and that the caller states no pair for, is not the caller's role and is
-// left unchanged. A read that refuses, as a malformed lease does, refuses the whole call.
-func DecideReleaseAll(reads []LeaseRead, req ReleaseAllRequest) ([]ReleaseDecision, error) {
-	decisions := make([]ReleaseDecision, 0, len(reads))
+// ReleaseAllDecision is a decision on a release of all: one decision for each read in order, and in
+// Leaving, in place of a mark on each of them, the one mark of all in the session's suspend record, which
+// lands before any of their writes.
+type ReleaseAllDecision struct {
+	Leaving  *Batch
+	Releases []ReleaseDecision
+}
+
+// DecideReleaseAll decides a release of all on reads of the roles' leases and one read of the caller's own
+// suspend record, one decision for each read in order, each as DecideRelease decides a release that names
+// no topic. A lease that another session holds, and that the caller states no pair for, is not the
+// caller's role and is left unchanged. A read that refuses, as a malformed lease does, refuses the whole
+// call.
+func DecideReleaseAll(reads []LeaseRead, req ReleaseAllRequest, suspended SuspendRead) (ReleaseAllDecision, error) {
+	taking := suspended.take(req.Session)
+	all := ReleaseAllDecision{Releases: make([]ReleaseDecision, 0, len(reads))}
 	for _, read := range reads {
 		one := ReleaseRequest{Session: req.Session, ClientInstanceID: req.ClientInstanceID, Force: req.Force}
 		if pair, stated := req.Pairs[read.Key]; stated {
 			one.Pair = &pair
 		} else if r, err := read.Record(); err == nil && r.State == RecordActive && (r.Lease.Active.Holder == nil || r.Lease.Active.Holder.Session != req.Session) {
-			decisions = append(decisions, ReleaseDecision{Outcome: ReleaseUnchanged, Lease: &r.Lease})
+			all.Releases = append(all.Releases, ReleaseDecision{Outcome: ReleaseUnchanged, Lease: &r.Lease})
 			continue
 		}
-		d, err := decideRelease(read, one, nil)
+		d, err := decideRelease(read, one, taking, nil)
 		if err != nil {
-			return nil, err
+			return ReleaseAllDecision{}, err
 		}
-		decisions = append(decisions, d)
+		all.Releases = append(all.Releases, d)
 	}
-	return decisions, nil
+	leaving, err := taking.batch()
+	if err != nil {
+		return ReleaseAllDecision{}, err
+	}
+	all.Leaving = leaving
+	return all, nil
 }
 
 // ReapOutcome is the outcome of a reap decision.
 type ReapOutcome string
 
-// The reap outcomes. Withheld keeps a holder that is due, for want of evidence of its suspend mark.
+// The reap outcomes. Withheld keeps a holder that is due, for want of evidence of its suspend mark or
+// because of its suspend record.
 const (
 	ReapReaped   ReapOutcome = "reaped"
 	ReapKept     ReapOutcome = "kept"
@@ -595,20 +701,23 @@ const (
 )
 
 // ReapDecision is a reap decision: its outcome, the compare-and-set on the revision read (nil
-// when it writes nothing), and the record that the write commits or the current record.
+// when it writes nothing), and the record that the write commits or the current record. Leaving and
+// Withheld are as on a ClaimDecision.
 type ReapDecision struct {
-	Outcome ReapOutcome
-	Write   *Batch
-	Lease   *Lease
+	Outcome  ReapOutcome
+	Leaving  *Batch
+	Write    *Batch
+	Lease    *Lease
+	Withheld Withheld
 }
 
 // DecideReap decides the reaper's pass over one role with no claimant. A holder marked handed
 // back is reaped once its HandBackAgeBase is LiveWindow old, whatever its presence; an unmarked
 // holder is kept until it is gone. A holder that is due so is still kept while mark, the evidence
 // of its suspend mark on the basis of this decision's own fence, stands, and withheld while that is
-// unknown. A reap makes the lease vacant as a release does. Anything but a held Active lease is
-// kept.
-func DecideReap(ctx context.Context, read LeaseRead, presence Presence, mark MarkEvidence, now time.Time) (ReapDecision, error) {
+// unknown. A reap makes the lease vacant as a release does, and is withheld where a release is
+// unavailable for the holder's suspend record. Anything but a held Active lease is kept.
+func DecideReap(ctx context.Context, read LeaseRead, presence Presence, mark MarkEvidence, suspended SuspendRead, now time.Time) (ReapDecision, error) {
 	r, gate, err := read.gate()
 	if err != nil {
 		return ReapDecision{}, err
@@ -641,6 +750,14 @@ func DecideReap(ctx context.Context, read LeaseRead, presence Presence, mark Mar
 	case !marked.clear():
 		return ReapDecision{Outcome: ReapWithheld, Lease: &current}, nil
 	}
+	taking := suspended.take(h.Session)
+	if withheld := taking.leave(current.Role, current.Active.Pair); withheld != "" {
+		return ReapDecision{Outcome: ReapWithheld, Lease: &current, Withheld: withheld}, nil
+	}
+	leaving, err := taking.batch()
+	if err != nil {
+		return ReapDecision{}, err
+	}
 	next, err := r.changedHolder(nil, true)
 	if err != nil {
 		return ReapDecision{}, err
@@ -649,5 +766,5 @@ func DecideReap(ctx context.Context, read LeaseRead, presence Presence, mark Mar
 	if err != nil {
 		return ReapDecision{}, err
 	}
-	return ReapDecision{Outcome: ReapReaped, Write: write, Lease: &next}, nil
+	return ReapDecision{Outcome: ReapReaped, Leaving: leaving, Write: write, Lease: &next}, nil
 }

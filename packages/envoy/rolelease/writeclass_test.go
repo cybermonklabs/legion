@@ -162,7 +162,7 @@ func classClaims(ctx context.Context, rec *classRecorder) error {
 		return err
 	}
 	w.presence.Heartbeat(s2Holder, s2Proc, time.Now())
-	handBack, err := rolelease.DecideRelease(ctx, w.read(), rolelease.ReleaseRequest{Session: s2Holder, Pair: &pair, NamesLaneTopic: true}, w.presence)
+	handBack, err := rolelease.DecideRelease(ctx, w.read(), rolelease.ReleaseRequest{Session: s2Holder, Pair: &pair, NamesLaneTopic: true}, w.presence, noSuspendRecord(w.read()))
 	if err := classNeed("the hand-back mark", handBack.Write, err); err != nil {
 		return err
 	}
@@ -170,7 +170,7 @@ func classClaims(ctx context.Context, rec *classRecorder) error {
 		return err
 	}
 	synctest.Sleep(rolelease.LiveWindow)
-	reap, err := rolelease.DecideReap(ctx, w.read(), w.presence, leasetest.NoMark(s2Holder), time.Now())
+	reap, err := rolelease.DecideReap(ctx, w.read(), w.presence, leasetest.NoMark(s2Holder), noSuspendRecord(w.read()), time.Now())
 	if err := classNeed("the reap", reap.Write, err); err != nil {
 		return err
 	}
@@ -178,7 +178,7 @@ func classClaims(ctx context.Context, rec *classRecorder) error {
 		return err
 	}
 	w.presence.Heartbeat(s2Holder, s2Proc, time.Now())
-	claim, err := rolelease.DecideClaim(ctx, w.read(), lifeClaimRequest(s2Holder, s2Proc, rolelease.ClaimSoft), w.presence, rolelease.MarkEvidence{}, time.Now(), false)
+	claim, err := rolelease.DecideClaim(ctx, w.read(), lifeClaimRequest(s2Holder, s2Proc, rolelease.ClaimSoft), w.presence, rolelease.MarkEvidence{}, noSuspendRecord(w.read()), rolelease.ProjectUnread, time.Now(), false)
 	if err := classNeed("the claim", claim.Write, err); err != nil {
 		return err
 	}
@@ -186,7 +186,7 @@ func classClaims(ctx context.Context, rec *classRecorder) error {
 		return err
 	}
 	pair = w.lease().Active.Pair
-	release, err := rolelease.DecideRelease(ctx, w.read(), rolelease.ReleaseRequest{Session: s2Holder, ClientInstanceID: s2Proc, Pair: &pair, NamesLaneTopic: true}, w.presence)
+	release, err := rolelease.DecideRelease(ctx, w.read(), rolelease.ReleaseRequest{Session: s2Holder, ClientInstanceID: s2Proc, Pair: &pair, NamesLaneTopic: true}, w.presence, noSuspendRecord(w.read()))
 	if err := classNeed("the release", release.Write, err); err != nil {
 		return err
 	}
