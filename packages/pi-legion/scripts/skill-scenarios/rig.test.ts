@@ -608,6 +608,7 @@ describe("safe_url", () => {
         [urlWith(encodedPassword)]
       );
       expect(code).toBe(0);
+      expect(stdout).toBe("<a Postgres URL pg-url.sh refuses>\n");
       for (const output of [stdout, stderr]) {
         expect(output).not.toContain(password);
         expect(output).not.toContain(encodedPassword);
