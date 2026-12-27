@@ -462,6 +462,9 @@ func TestRelayJournalSettlementDoesNotReportAnAnsweredRequest(t *testing.T) {
 			if len(relays.failures) != 0 {
 				t.Fatalf("completed journaled answer reported as cut: %v", relays.failures)
 			}
+			if _, attempts := ghBudgetJournalAttempts(t, relays.writes); len(attempts) != 1 || !attempts[0].Answered {
+				t.Fatalf("completed journaled attempts = %+v, want one answered attempt", attempts)
+			}
 		})
 	}
 }
@@ -769,6 +772,74 @@ func TestRelayBudgetReportsRealBodylessRequests(t *testing.T) {
 	}
 }
 
+func TestRelayBudgetReportsRealBackgroundReadTimeoutAtTheDeadline(t *testing.T) {
+	t.Parallel()
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodDelete, http.MethodPost} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			relays, _ := ghBudgetPeer(t, time.Unix(1, 0), func(w http.ResponseWriter, request *http.Request) {
+				<-request.Context().Done()
+			})
+			relay := relays.children[0]
+			ctxErr := make(chan error, 1)
+			observed := make(chan *ghRelayConn, 1)
+			closed := make(chan struct{}, 1)
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+				defer func() {
+					ctxErr <- request.Context().Err()
+					observed <- request.Context().Value(ghRelayConnKey{}).(*ghRelayConn)
+				}()
+				relay.ServeHTTP(w, request)
+			}))
+			server.Listener = ghRelayListener{Listener: server.Listener}
+			server.Config.BaseContext = func(net.Listener) context.Context { return testwait.Context(t) }
+			server.Config.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
+				return context.WithValue(ctx, ghRelayConnKey{}, conn.(*ghRelayConn))
+			}
+			server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+				if state == http.StateClosed {
+					closed <- struct{}{}
+				}
+			}
+			server.Start()
+			t.Cleanup(server.Close)
+			request, err := http.NewRequestWithContext(testwait.Context(t), method, server.URL+"/repos/example/project", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Host = "api.github.com"
+			request.Close = true
+			response, err := server.Client().Do(request)
+			if response != nil {
+				_ = response.Body.Close()
+			}
+			if err == nil {
+				t.Fatal("a read-timeout aborted request returned a response")
+			}
+			gotErr := testwait.Receive(t, "the background read timeout to cancel the request context", ctxErr)
+			conn := testwait.Receive(t, "the relay connection after handler abort", observed)
+			testwait.Receive(t, "the aborted server connection to close", closed)
+			server.Close()
+			if !errors.Is(gotErr, context.Canceled) {
+				t.Fatalf("background read timeout context error = %v, want context.Canceled", gotErr)
+			}
+			conn.mu.Lock()
+			cancelled := conn.cancelled
+			conn.mu.Unlock()
+			if !cancelled.IsZero() {
+				t.Fatalf("read deadline timeout was recorded as client cancellation at %v", cancelled)
+			}
+			if len(relays.failures) != 1 || !strings.Contains(relays.failures[0], ghDeadlineVar) {
+				t.Fatalf("background-read-timeout %s reports = %v, want one budget notice", method, relays.failures)
+			}
+			write := method != http.MethodGet && method != http.MethodHead
+			if strings.Contains(relays.failures[0], "may or may not have taken effect") != write {
+				t.Fatalf("background-read-timeout %s outcome = %q", method, relays.failures[0])
+			}
+		})
+	}
+}
+
 func TestRelayBudgetKeepsEarlierCancellationAndDeliberateCloseProvenance(t *testing.T) {
 	t.Parallel()
 	for _, closeRelay := range []bool{false, true} {
@@ -1021,21 +1092,41 @@ func TestRelayRealContentLengthCompletionIsNotRelabelledAtALaterDeadline(t *test
 	}
 }
 
-func TestRelayKeepsUpstreamJournalEvidenceWhenTheDownstreamFlushFails(t *testing.T) {
+func ghBudgetJournalAttempts(t *testing.T, writes *ghKeyedWrites) (string, []ghKeyedAttempt) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(writes.dir, writes.session+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var journal ghKeyedJournal
+	if err := json.Unmarshal(data, &journal); err != nil {
+		t.Fatal(err)
+	}
+	if len(journal.Writes) != 1 {
+		t.Fatalf("journal keys = %d, want 1", len(journal.Writes))
+	}
+	for key, attempts := range journal.Writes {
+		return key, attempts
+	}
+	return "", nil
+}
+
+func TestRelayLeavesKeyedWriteOpenForReconciliationWhenDownstreamFlushFails(t *testing.T) {
 	t.Parallel()
 	owners, _ := gitCredentialBundle(t)
 	call := ghCallForTest(t, map[string]string{
 		"DISPATCH_HOST":        "omp",
-		"DISPATCH_SESSION_ID":  "budget-delivery",
+		"DISPATCH_SESSION_ID":  "budget-flush-fail",
 		"XDG_STATE_HOME":       t.TempDir(),
 		"LEGION_GH_OWNERS_DIR": owners,
 	})
 	relays := call.relays
 	relays.setBudget(time.Now().Add(time.Hour))
 	upstream, roots := ghRelayUpstream(t, func(w http.ResponseWriter, request *http.Request) {
-		w.Header().Set("Content-Length", "9")
+		const answer = `{"id":42}`
+		w.Header().Set("Content-Length", strconv.Itoa(len(answer)))
 		w.WriteHeader(http.StatusCreated)
-		_, _ = io.WriteString(w, `{"id":42}`)
+		_, _ = io.WriteString(w, answer)
 	})
 	if _, err := relays.child([]string{"SSL_CERT_FILE=" + roots}, ghKindRun); err != nil {
 		t.Fatal(err)
@@ -1053,24 +1144,207 @@ func TestRelayKeepsUpstreamJournalEvidenceWhenTheDownstreamFlushFails(t *testing
 	if cause != http.ErrAbortHandler || !writer.flushed {
 		t.Fatalf("failed downstream delivery = %v, flushed=%t", cause, writer.flushed)
 	}
-	data, err := os.ReadFile(filepath.Join(relays.writes.dir, relays.writes.session+".json"))
+	key, attempts := ghBudgetJournalAttempts(t, relays.writes)
+	if len(attempts) != 1 || attempts[0].Answered {
+		t.Fatalf("failed flush journal attempts = %+v, want one open attempt", attempts)
+	}
+	reused, earlier, sending, err := relays.writes.begin(testwait.Context(t), key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var journal ghKeyedJournal
-	if err := json.Unmarshal(data, &journal); err != nil {
-		t.Fatal(err)
+	defer (&ghKeyedWrite{sending: sending}).done()
+	if !earlier || reused.ID != attempts[0].ID {
+		t.Fatalf("rerun begin = %s (earlier=%t), want earlier attempt %s", reused.ID, earlier, attempts[0].ID)
 	}
-	entries := 0
-	for _, attempts := range journal.Writes {
-		for _, attempt := range attempts {
-			entries++
-			if !attempt.Answered {
-				t.Fatal("losing the downstream answer discarded the upstream publication evidence")
-			}
+}
+
+func TestRelayLeavesBudgetedChunkedOrTrailerKeyedAnswerOpenBeforeFinalFraming(t *testing.T) {
+	t.Parallel()
+	for _, withTrailer := range []bool{false, true} {
+		name := "chunked"
+		if withTrailer {
+			name = "trailer"
 		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			owners, _ := gitCredentialBundle(t)
+			call := ghCallForTest(t, map[string]string{
+				"DISPATCH_HOST":        "omp",
+				"DISPATCH_SESSION_ID":  "budget-framing-" + name,
+				"XDG_STATE_HOME":       t.TempDir(),
+				"LEGION_GH_OWNERS_DIR": owners,
+			})
+			relays := call.relays
+			relays.setBudget(time.Now().Add(time.Hour))
+			upstream, roots := ghRelayUpstream(t, func(w http.ResponseWriter, request *http.Request) {
+				if withTrailer {
+					w.Header().Set("Trailer", "X-Complete")
+				}
+				w.WriteHeader(http.StatusCreated)
+				_, _ = io.WriteString(w, `{"id":42}`)
+				w.(http.Flusher).Flush()
+				if withTrailer {
+					w.Header().Set("X-Complete", "yes")
+				}
+			})
+			if _, err := relays.child([]string{"SSL_CERT_FILE=" + roots}, ghKindRun); err != nil {
+				t.Fatal(err)
+			}
+			relay := relays.children[0]
+			relay.transport.TLSClientConfig.ServerName = "example.com"
+			ghRelayRedirectUpstream(relay, upstream)
+			request := httptest.NewRequest(http.MethodPost, "https://api.github.com/repos/acme/widgets/issues/7/comments", strings.NewReader(`{"body":"a comment"}`))
+			writer := ghBudgetResponse()
+			relay.ServeHTTP(writer, request)
+			if writer.Code != http.StatusCreated || writer.Body.String() != `{"id":42}` {
+				t.Fatalf("keyed %s response = %d %q", name, writer.Code, writer.Body.String())
+			}
+			key, attempts := ghBudgetJournalAttempts(t, relays.writes)
+			if len(attempts) != 1 || attempts[0].Answered {
+				t.Fatalf("budgeted %s keyed answer settled before final framing: %+v", name, attempts)
+			}
+			reused, earlier, sending, err := relays.writes.begin(testwait.Context(t), key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer (&ghKeyedWrite{sending: sending}).done()
+			if !earlier || reused.ID != attempts[0].ID {
+				t.Fatalf("rerun begin after %s answer = %s (earlier=%t), want earlier %s", name, reused.ID, earlier, attempts[0].ID)
+			}
+		})
 	}
-	if entries != 1 {
-		t.Fatalf("journal attempts = %d, want one retained upstream outcome", entries)
-	}
+}
+
+func TestRelayRecoverLeavesKeyedWriteOpenWhenDownstreamFlushFails(t *testing.T) {
+	t.Parallel()
+	t.Run("comment", func(t *testing.T) {
+		t.Parallel()
+		owners, _ := gitCredentialBundle(t)
+		call := ghCallForTest(t, map[string]string{
+			"DISPATCH_HOST":        "omp",
+			"DISPATCH_SESSION_ID":  "budget-recover-comment",
+			"XDG_STATE_HOME":       t.TempDir(),
+			"LEGION_GH_OWNERS_DIR": owners,
+		})
+		relays := call.relays
+		relays.setBudget(time.Now().Add(time.Hour))
+		const target = "https://api.github.com/repos/acme/widgets/issues/7/comments"
+		const body = `{"body":"a comment"}`
+		var marker atomic.Value
+		upstream, roots := ghRelayUpstream(t, func(w http.ResponseWriter, request *http.Request) {
+			shown, _ := marker.Load().(string)
+			answer := fmt.Sprintf(`[{"id":42,"body":%q}]`, "a comment"+shown)
+			w.Header().Set("Content-Length", strconv.Itoa(len(answer)))
+			_, _ = io.WriteString(w, answer)
+		})
+		if _, err := relays.child([]string{"SSL_CERT_FILE=" + roots}, ghKindRun); err != nil {
+			t.Fatal(err)
+		}
+		relay := relays.children[0]
+		relay.transport.TLSClientConfig.ServerName = "example.com"
+		ghRelayRedirectUpstream(relay, upstream)
+		prior := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body))
+		if err := ghRelayReplayable(prior); err != nil {
+			t.Fatal(err)
+		}
+		first := relays.writes.prepare(relay, prior)
+		if first == nil {
+			t.Fatal("the first attempt was not journaled")
+		}
+		marker.Store(first.marker())
+		first.done()
+		later := time.Now().Add(ghKeyedSettle + time.Second)
+		relays.writes.now = func() time.Time { return later }
+		request := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body))
+		writer := &ghBudgetFinalFlushResponse{ghBudgetDeadlineResponse: ghBudgetResponse()}
+		var cause any
+		func() {
+			defer func() { cause = recover() }()
+			relay.ServeHTTP(writer, request)
+		}()
+		if cause != http.ErrAbortHandler || !writer.flushed {
+			t.Fatalf("failed recovered-comment flush = %v, flushed=%t", cause, writer.flushed)
+		}
+		key, attempts := ghBudgetJournalAttempts(t, relays.writes)
+		if len(attempts) != 1 || attempts[0].ID != first.attempt.ID || attempts[0].Answered {
+			t.Fatalf("recovered-comment failed flush journal = %+v, want open attempt %s", attempts, first.attempt.ID)
+		}
+		reused, earlier, sending, err := relays.writes.begin(testwait.Context(t), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer (&ghKeyedWrite{sending: sending}).done()
+		if !earlier || reused.ID != first.attempt.ID {
+			t.Fatalf("rerun begin after recovered-comment flush failure = %s (earlier=%t), want earlier %s", reused.ID, earlier, first.attempt.ID)
+		}
+	})
+	t.Run("unfound-dispatch", func(t *testing.T) {
+		t.Parallel()
+		owners, _ := gitCredentialBundle(t)
+		call := ghCallForTest(t, map[string]string{
+			"DISPATCH_HOST":        "omp",
+			"DISPATCH_SESSION_ID":  "budget-recover-dispatch",
+			"XDG_STATE_HOME":       t.TempDir(),
+			"LEGION_GH_OWNERS_DIR": owners,
+		})
+		relays := call.relays
+		relays.setBudget(time.Now().Add(time.Hour))
+		upstream, roots := ghRelayUpstream(t, func(w http.ResponseWriter, request *http.Request) {
+			const answer = `{"workflow_runs":[]}`
+			w.Header().Set("Content-Length", strconv.Itoa(len(answer)))
+			_, _ = io.WriteString(w, answer)
+		})
+		if _, err := relays.child([]string{"SSL_CERT_FILE=" + roots}, ghKindRun); err != nil {
+			t.Fatal(err)
+		}
+		relay := relays.children[0]
+		relay.transport.TLSClientConfig.ServerName = "example.com"
+		ghRelayRedirectUpstream(relay, upstream)
+		baseNow := time.Now()
+		relays.writes.now = func() time.Time { return baseNow }
+		const key = "dispatch-key"
+		first, _, firstSending, err := relays.writes.begin(testwait.Context(t), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		(&ghKeyedWrite{sending: firstSending}).done()
+		later := baseNow.Add(ghKeyedLag + time.Second)
+		relays.writes.now = func() time.Time { return later }
+		attempt, earlier, sending, err := relays.writes.begin(testwait.Context(t), key)
+		if err != nil || !earlier || attempt.ID != first.ID {
+			t.Fatalf("second begin = %+v, earlier=%t, err=%v; want %s", attempt, earlier, err, first.ID)
+		}
+		write := &ghKeyedWrite{
+			writes:   relays.writes,
+			key:      key,
+			attempt:  attempt,
+			earlier:  true,
+			sending:  sending,
+			dispatch: &ghDispatch{repo: "/repos/acme/widgets", workflow: "deploy.yml", ref: "main"},
+		}
+		request := httptest.NewRequest(http.MethodPost, "https://api.github.com/repos/acme/widgets/actions/workflows/deploy.yml/dispatches", nil)
+		writer := &ghBudgetFinalFlushResponse{ghBudgetDeadlineResponse: ghBudgetResponse()}
+		responseWritten := false
+		var cause any
+		func() {
+			defer write.done()
+			defer func() { cause = recover() }()
+			write.recover(relay, writer, request, &responseWritten)
+		}()
+		if cause != http.ErrAbortHandler || !writer.flushed || responseWritten {
+			t.Fatalf("failed unfound-dispatch flush = %v, flushed=%t, written=%t", cause, writer.flushed, responseWritten)
+		}
+		gotKey, attempts := ghBudgetJournalAttempts(t, relays.writes)
+		if gotKey != key || len(attempts) != 1 || attempts[0].ID != first.ID || attempts[0].Answered {
+			t.Fatalf("unfound-dispatch failed flush journal = %q %+v, want open attempt %s", gotKey, attempts, first.ID)
+		}
+		reused, reusedEarlier, reusedSending, err := relays.writes.begin(testwait.Context(t), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer (&ghKeyedWrite{sending: reusedSending}).done()
+		if !reusedEarlier || reused.ID != first.ID {
+			t.Fatalf("rerun begin after unfound-dispatch flush failure = %s (earlier=%t), want earlier %s", reused.ID, reusedEarlier, first.ID)
+		}
+	})
 }

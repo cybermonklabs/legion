@@ -546,15 +546,10 @@ func (k *ghKeyedWrite) recover(r *ghRelay, w http.ResponseWriter, upstream *http
 	}
 	switch {
 	case status == 0 && k.dispatch != nil:
-		if !r.owner.deadline.IsZero() {
-			k.settle(upstream.Context())
-		}
 		ghKeyedAnswer(w, http.StatusBadGateway, ghUnfoundDispatch(k.attempt.ID))
 		ghRelayFlushed(upstream, true)
 		*responseWritten = true
-		if r.owner.deadline.IsZero() {
-			k.settle(upstream.Context())
-		}
+		k.settle(upstream.Context())
 		return true
 	case status == 0:
 		k.resending(upstream.Context())
@@ -562,15 +557,10 @@ func (k *ghKeyedWrite) recover(r *ghRelay, w http.ResponseWriter, upstream *http
 	}
 	k.seen.Reset()
 	k.observe(answer)
-	if !r.owner.deadline.IsZero() {
-		k.answered(upstream.Context(), status)
-	}
 	ghKeyedAnswer(w, status, answer)
 	ghRelayFlushed(upstream, true)
 	*responseWritten = true
-	if r.owner.deadline.IsZero() {
-		k.answered(upstream.Context(), status)
-	}
+	k.answered(upstream.Context(), status)
 	return true
 }
 
