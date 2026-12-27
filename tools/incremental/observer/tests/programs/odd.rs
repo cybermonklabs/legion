@@ -179,6 +179,13 @@ fn probe(what: &str, pid: i32) -> i64 {
             "sched_getaffinity" => syscall(SYS_sched_getaffinity, pid, 128, out.as_mut_ptr()),
             "capget" => syscall(SYS_capget, head.as_ptr(), out.as_mut_ptr()),
             "tkill" => syscall(SYS_tkill, pid, 0),
+            "tgkill" => syscall(SYS_tgkill, pid, pid, 0),
+            "rt_sigqueueinfo" => syscall(SYS_rt_sigqueueinfo, pid, 0, out.as_mut_ptr()),
+            "rt_tgsigqueueinfo" => syscall(SYS_rt_tgsigqueueinfo, pid, pid, 0, out.as_mut_ptr()),
+            "ioprio_get" => syscall(SYS_ioprio_get, 1, pid),
+            "sched_getattr" => syscall(SYS_sched_getattr, pid, out.as_mut_ptr(), 56, 0),
+            "sched_getscheduler" => syscall(SYS_sched_getscheduler, pid),
+            "sched_rr_get_interval" => syscall(SYS_sched_rr_get_interval, pid, out.as_mut_ptr()),
             "killpg" => syscall(SYS_kill, -pid, 0),
             other => panic!("odd: no question named {other}"),
         }
@@ -421,6 +428,32 @@ fn main() {
                 std::process::exit(1);
             }
             show(s(1));
+        },
+        "timed-lock" => unsafe {
+            if s(1) == "alarm" {
+                syscall(SYS_alarm, 9);
+            } else {
+                let timer = [0i64, 0, 9, 0];
+                must(syscall(SYS_setitimer, ITIMER_REAL, timer.as_ptr(), 0) as _, "setitimer");
+            }
+            println!("{}", flock(must(open(c(s(2)).as_ptr(), O_RDWR) as _, "open"), LOCK_EX));
+        },
+        // Looks at a path again and again while a timer sends signals, until one of them ended a look.
+        "ended" => unsafe {
+            extern "C" fn nothing(_: c_int) {}
+            let mut action: sigaction = std::mem::zeroed();
+            action.sa_sigaction = nothing as extern "C" fn(c_int) as usize;
+            action.sa_flags = if s(1) == "restart" { SA_RESTART } else { 0 };
+            must(sigaction(SIGALRM, &raw const action, std::ptr::null_mut()) as _, "sigaction");
+            let timer = [0i64, 300, 0, 300];
+            must(syscall(SYS_setitimer, ITIMER_REAL, timer.as_ptr(), 0) as _, "setitimer");
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+            let mut was_ended = false;
+            while !was_ended && std::time::Instant::now() < until {
+                was_ended = access(c"/".as_ptr(), F_OK) != 0;
+            }
+            syscall(SYS_setitimer, ITIMER_REAL, [0i64; 4].as_ptr(), 0);
+            println!("{was_ended}");
         },
         "getlk" | "lease" => unsafe {
             let f = must(open(c(s(1)).as_ptr(), O_RDWR) as _, "open");

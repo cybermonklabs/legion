@@ -55,6 +55,8 @@ struct Case {
     input: Input,
     /// It can not run where the recorder traces, since a process has one tracer.
     traces: bool,
+    /// The only way to watch for which it is so.
+    by: Option<&'static str>,
 }
 
 /// `{d}` in the words is the directory of the case.
@@ -75,6 +77,7 @@ fn case(name: &'static str, command: &[&str], want: Want) -> Case {
         lacks: None,
         input: Input::None,
         traces: false,
+        by: None,
     }
 }
 
@@ -105,6 +108,10 @@ impl Case {
     }
     fn change(mut self, step: impl Fn(&Path) + Send + Sync + 'static) -> Self {
         self.change = Some(Box::new(step));
+        self
+    }
+    fn only_by(mut self, way: &'static str) -> Self {
+        self.by = Some(way);
         self
     }
     fn leaves(mut self) -> Self {
@@ -702,7 +709,11 @@ fn run_all(all: &[Case], places: &[usize], way: &str, blind: Option<i64>, first:
 
 /// The places of the cases that can run where the recorder watches like this.
 fn places(all: &[Case], way: &str) -> Vec<usize> {
-    (0..all.len()).filter(|place| !(all[*place].traces && way == "trace")).collect()
+    let runs = |place: &usize| {
+        let case = &all[*place];
+        !(case.traces && way == "trace") && case.by.is_none_or(|by| by == way)
+    };
+    (0..all.len()).filter(runs).collect()
 }
 
 fn ways() -> Vec<&'static str> {
@@ -718,7 +729,7 @@ fn a_record_knows_each_input() {
         let (bad, refused) = run_all(&all, &places, way, None, false);
         let ran = places.len() - refused.len();
         let left_out = all.len() - places.len();
-        println!("{way}: {ran} cases ran, {left_out} can not under a tracer, the kernel refused {refused:?}");
+        println!("{way}: {ran} cases ran, {left_out} are not for this way, the kernel refused {refused:?}");
         let bad: Vec<String> = bad.into_iter().map(|(_, what)| what).collect();
         assert!(bad.is_empty(), "{way}: {} of {ran} cases:\n{}", bad.len(), bad.join("\n"));
     }
@@ -746,34 +757,32 @@ const NOT_TRIED: &[(&str, &str)] = &[
     ("SYS_vfork", "as fork"),
     ("SYS_clone", "as fork"),
     ("SYS_clone3", "as fork"),
+    ("SYS_prctl", "only units have use for it, and it says only who takes in an orphan"),
 ];
 
-/// Calls that no case can rest on under gVisor. It does not know the first three. A new attribute moves no time of the file
+/// Calls that no case can rest on under gVisor. It does not know the first two. A new attribute moves no time of the file
 /// there, so what the record says of the file is the same whether the call was seen or not.
-const NOT_ON_GVISOR: &[&str] = &[
-    "SYS_openat2",
-    "SYS_io_uring_setup",
-    "SYS_fchmodat2",
-    "SYS_setxattr",
-    "SYS_lsetxattr",
-    "SYS_removexattr",
-    "SYS_lremovexattr",
-];
+const NOT_ON_GVISOR: &[&str] =
+    &["SYS_openat2", "SYS_fchmodat2", "SYS_setxattr", "SYS_lsetxattr", "SYS_removexattr", "SYS_lremovexattr"];
 
 macro_rules! numbers {
     ($($name:ident)*) => { &[$((stringify!($name), libc::$name)),*] };
 }
 
 const NUMBERS: &[(&str, i64)] = numbers! {
-    SYS_open SYS_creat SYS_openat SYS_openat2 SYS_stat SYS_access SYS_chdir SYS_lstat SYS_readlink SYS_newfstatat SYS_statx
-    SYS_faccessat2 SYS_faccessat SYS_readlinkat SYS_inotify_add_watch SYS_getdents SYS_getdents64 SYS_statfs SYS_fstatfs
-    SYS_getxattr SYS_lgetxattr SYS_listxattr SYS_llistxattr SYS_fgetxattr SYS_flistxattr SYS_execve SYS_execveat SYS_mkdir
-    SYS_mknod SYS_mkdirat SYS_mknodat SYS_symlink SYS_symlinkat SYS_link SYS_linkat SYS_rename SYS_renameat SYS_renameat2
-    SYS_unlink SYS_rmdir SYS_unlinkat SYS_lchown SYS_lsetxattr SYS_lremovexattr SYS_chmod SYS_chown SYS_truncate SYS_utime
-    SYS_utimes SYS_setxattr SYS_removexattr SYS_utimensat SYS_futimesat SYS_fchmodat SYS_fchmodat2 SYS_fchownat SYS_connect
-    SYS_sendto SYS_sendmsg SYS_sendmmsg SYS_bind SYS_listen SYS_socket SYS_uname SYS_sched_getaffinity SYS_sysinfo
-    SYS_seccomp SYS_io_uring_setup SYS_mount SYS_umount2 SYS_pivot_root SYS_chroot SYS_move_mount SYS_fsmount SYS_flock
-    SYS_fork SYS_vfork SYS_clone SYS_clone3 SYS_fcntl SYS_getcwd SYS_ioctl SYS_kill SYS_pidfd_open SYS_ptrace SYS_process_vm_readv SYS_process_vm_writev
+    SYS_access SYS_alarm SYS_bind SYS_capget SYS_chdir SYS_chmod SYS_chown SYS_chroot SYS_clone SYS_clone3 SYS_connect
+    SYS_creat SYS_execve SYS_execveat SYS_faccessat SYS_faccessat2 SYS_fchmodat SYS_fchmodat2 SYS_fchownat SYS_fcntl
+    SYS_fgetxattr SYS_flistxattr SYS_flock SYS_fork SYS_fsmount SYS_futimesat SYS_getcwd SYS_getdents SYS_getdents64
+    SYS_getpgid SYS_getpriority SYS_getsid SYS_getxattr SYS_inotify_add_watch SYS_ioctl SYS_ioprio_get SYS_kill
+    SYS_lchown SYS_lgetxattr SYS_link SYS_linkat SYS_listen SYS_listxattr SYS_llistxattr SYS_lremovexattr
+    SYS_lsetxattr SYS_lstat SYS_mkdir SYS_mkdirat SYS_mknod SYS_mknodat SYS_mount SYS_move_mount SYS_newfstatat
+    SYS_open SYS_openat SYS_openat2 SYS_pidfd_open SYS_pivot_root SYS_prctl SYS_prlimit64 SYS_process_vm_readv
+    SYS_process_vm_writev SYS_ptrace SYS_readlink SYS_readlinkat SYS_removexattr SYS_rename SYS_renameat SYS_renameat2
+    SYS_rmdir SYS_rt_sigaction SYS_rt_sigqueueinfo SYS_rt_tgsigqueueinfo SYS_sched_getaffinity SYS_sched_getattr
+    SYS_sched_getparam SYS_sched_getscheduler SYS_sched_rr_get_interval SYS_seccomp SYS_sendmmsg SYS_sendmsg
+    SYS_sendto SYS_setitimer SYS_setxattr SYS_socket SYS_stat SYS_statfs SYS_statx SYS_symlink SYS_symlinkat
+    SYS_sysinfo SYS_tgkill SYS_timer_settime SYS_tkill SYS_truncate SYS_umount2 SYS_uname SYS_unlink SYS_unlinkat
+    SYS_utime SYS_utimensat SYS_utimes SYS_vfork
 };
 
 #[test]

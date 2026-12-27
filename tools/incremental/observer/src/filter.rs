@@ -37,7 +37,7 @@ const HARMLESS: &[c_long] = &[
     SYS_pkey_mprotect, SYS_remap_file_pages, SYS_mbind, SYS_set_mempolicy, SYS_get_mempolicy,
     // processes, threads, signals
     SYS_unshare, SYS_exit, SYS_exit_group, SYS_wait4, SYS_waitid,
-    SYS_pidfd_send_signal, SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn,
+    SYS_pidfd_send_signal, SYS_rt_sigprocmask, SYS_rt_sigreturn,
     SYS_rt_sigpending, SYS_rt_sigtimedwait, SYS_rt_sigsuspend,
     SYS_sigaltstack, SYS_pause, SYS_restart_syscall, SYS_futex, SYS_futex_waitv, SYS_set_robust_list,
     SYS_get_robust_list, SYS_set_tid_address, SYS_rseq, SYS_getpid, SYS_getppid, SYS_gettid,
@@ -168,6 +168,18 @@ pub fn build(stop: u32, blind: &[c_long]) -> Filter {
     block(&mut p, SYS_ioctl, &[i(LD, 0, 0, 24), i(JGE, 0, 2, 0x8900), i(JGT, 1, 0, 0x89ff), no, go]);
     // clone stops where it makes a process and no thread. clone3 has its flags in memory, so it always stops.
     block(&mut p, SYS_clone, &[i(LD, 0, 0, 16), i(JSET, 0, 1, CLONE_THREAD as u32), go, no]);
+    // rt_sigaction stops where it sets a handler for a signal that can come at any moment while the work goes on. A traced
+    // call is not ended by one.
+    if stop == RET_USER_NOTIF {
+        let signals = [SIGALRM, SIGCHLD, SIGIO, SIGPROF, SIGUSR1, SIGUSR2, SIGVTALRM].map(|signal| signal as u32);
+        let mut body = vec![i(LD, 0, 0, 16)];
+        body.extend(signals.iter().enumerate().map(|(at, signal)| i(JEQ, (signals.len() - at) as u8, 0, *signal)));
+        // Without a new handler it only asks for the one that is there.
+        body.extend([go, i(LD, 0, 0, 24), i(JEQ, 0, 1, 0), go, i(LD, 0, 0, 28), no]);
+        block(&mut p, SYS_rt_sigaction, &body);
+    } else {
+        block(&mut p, SYS_rt_sigaction, &[go]);
+    }
     // prctl stops where a process says that it takes in the orphans below it.
     block(&mut p, SYS_prctl, &[i(LD, 0, 0, 16), i(JEQ, 1, 0, PR_SET_CHILD_SUBREAPER as u32), go, no]);
     // ptrace stops where it takes hold of a process, which may be a stranger's.

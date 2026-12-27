@@ -550,3 +550,56 @@ fn marks_by_another_program_than_the_worker_leave_no_record_that_may_be_used() {
         worker.end();
     }
 }
+
+#[test]
+fn a_descriptor_that_the_client_left_open_by_accident_does_not_reach_the_work() {
+    let (scratch, settings) = ready("left-open");
+    let at = scratch.write("left.txt", "left");
+    let at = std::ffi::CString::new(at.into_os_string().into_encoded_bytes()).expect("a path");
+    // Without O_CLOEXEC, so every program that this one starts has it.
+    let left = unsafe { libc::open(at.as_ptr(), libc::O_RDONLY) };
+    let mut worker = start(&settings, &scratch.at);
+    for order in ["begin one", "list /proc/self/fd", &format!("read /proc/self/fd/{left}"), "end one"] {
+        worker.ask(order);
+    }
+    unsafe { libc::close(left) };
+    let mut lists = Lists::default();
+    let one = worker.watched.seen("one", &[], &[]);
+    let used = files(&lists.all(&one));
+    assert!(!used.contains(&"left.txt".to_owned()), "{used:?}");
+    assert_eq!(one.gaps, Vec::<String>::new());
+    worker.end();
+}
+
+#[test]
+fn a_program_and_what_it_read_before_its_first_mark_count_for_its_units() {
+    // A dynamic program, unlike the toy worker: the kernel opens its loader before it runs.
+    let unit = "read x < a.txt; test -e $INCREMENTAL_MARK/begin/one; read y < b.txt; test -e $INCREMENTAL_MARK/end/one; \
+                echo ok; read stop";
+    let line = format!("read z < c.txt; /bin/bash -c '{unit}'; true");
+    for accepts in [false, true] {
+        let (_scratch, mut worker) = hand_out(&line, if accepts { "dynamic-family" } else { "dynamic" }, accepts);
+        assert_eq!(worker.hear(), "ok");
+        let mut lists = Lists::default();
+        let one = worker.watched.seen("one", &[], &[]);
+        let used = files(&lists.all(&one));
+        for (file, counts) in [("a.txt", true), ("b.txt", true), ("/bin/bash", true), ("c.txt", !accepts)] {
+            assert_eq!(used.contains(&file.to_owned()), counts, "{file}, accepts {accepts}: {used:?}");
+        }
+        assert!(used.iter().any(|path| path.contains("ld-linux")), "its loader: {used:?}");
+        worker.end();
+    }
+}
+
+#[test]
+fn a_unit_that_is_done_twice_has_what_it_used_both_times() {
+    let (scratch, settings) = ready("twice");
+    let mut worker = start(&settings, &scratch.at);
+    for order in ["begin one", "read a.txt", "end one", "begin one", "read b.txt", "end one"] {
+        worker.ask(order);
+    }
+    let one = worker.watched.seen("one", &[], &[]);
+    assert_eq!(files(&one.asked), ["a.txt", "b.txt"]);
+    assert_eq!(one.gaps, Vec::<String>::new());
+    worker.end();
+}
