@@ -574,6 +574,9 @@ function viewArgs(run: string, binds: readonly string[]): string[] {
       else view.push("--ro-bind", dir, dir);
     } catch {}
   }
+  // No program of a view reads these, and the script walks each name of a view: a hosted runner
+  // holds its toolchains there.
+  view.push("--tmpfs", "/usr/local", "--tmpfs", "/usr/share");
   view.push("--bind", path.join(run, "cwd"), path.join(run, "cwd"));
   for (const bind of binds) view.push("--ro-bind", bind, bind);
   view.push("--proc", "/proc", "--dev", "/dev", "--unshare-pid", "--die-with-parent");
