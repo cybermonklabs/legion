@@ -36,12 +36,10 @@ func (s *server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 		if err != nil {
 			return nil, err
 		}
-		binding, err := runReportUUID("binding_id", input.BindingID)
-		if err != nil {
+		if input.BindingID, err = runReportUUID("binding_id", input.BindingID); err != nil {
 			return nil, err
 		}
-		team, err := runReportUUID("team_run", input.TeamRun)
-		if err != nil {
+		if input.TeamRun, err = runReportUUID("team_run", input.TeamRun); err != nil {
 			return nil, err
 		}
 		if input.ExecutionModel == nil && input.EndedAt == nil ||
@@ -54,32 +52,26 @@ func (s *server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 			input.EndedAt = new(input.EndedAt.UTC().Truncate(time.Microsecond))
 		}
 		ctx := r.Context()
-		stored, err := workflowstore.ReadTaskLaunchExecution(ctx, write.tx, write.issue, write.run, number)
-		if errors.Is(err, pgx.ErrNoRows) {
+		project := write.writer.callerProject
+		if !write.writer.provesProjectDaemon(project) {
+			project = ""
+		}
+		task, changed, err := workflowstore.RecordTaskLaunchExecution(ctx, write.tx, write.issue, write.run, number, project, input)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
 			return nil, errReportMissing
-		}
-		if err != nil {
-			return nil, err
-		}
-		if !write.writer.provesProjectDaemon(stored.TeamProject) {
-			return nil, errorf(apicode.RunReportForbidden, "only the task's executing daemon can record its launch observations")
-		}
-		if stored.TeamRun != team || stored.BindingID != binding {
-			return nil, errReportStale
-		}
-		if input.ExecutionModel != nil && stored.Model != nil && *input.ExecutionModel != *stored.Model ||
-			input.EndedAt != nil && stored.EndedAt != nil && !input.EndedAt.Equal(*stored.EndedAt) {
-			return nil, errorf(apicode.RunReportConflict, "the launch already holds a different execution observation")
-		}
-		if (input.ExecutionModel == nil || stored.Model != nil) && (input.EndedAt == nil || stored.EndedAt != nil) {
+		case errors.Is(err, workflowstore.ErrTaskExecutionAuthority):
+			return nil, errorf(apicode.RunReportForbidden, "%s", err)
+		case errors.Is(err, workflowstore.ErrTaskExecutionConflict):
+			return nil, errorf(apicode.RunReportConflict, "%s", err)
+		case err != nil:
+			return nil, taskWriteError(err)
+		case !changed:
 			return struct{}{}, nil
-		}
-		if err := workflowstore.RecordTaskLaunchExecution(ctx, write.tx, write.issue, write.run, number, input); err != nil {
-			return nil, err
 		}
 		// The issue's readers need a wake. A private executing daemon's identity is not part of it.
 		event, err := s.appendEvent(ctx, write.tx, issueOwner(write.issue).event(
-			report.TaskChangedEvent, model.Actor{Kind: "system", ID: "legion-launch-execution"}, report.TaskChanged{Task: stored.Task}))
+			report.TaskChangedEvent, model.Actor{Kind: "system", ID: "legion-launch-execution"}, report.TaskChanged{Task: task}))
 		if err != nil {
 			return nil, err
 		}

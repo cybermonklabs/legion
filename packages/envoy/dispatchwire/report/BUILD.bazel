@@ -2,7 +2,11 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "report",
-    srcs = ["report.go"],
+    srcs = [
+        "report.go",
+        "task_workflow.go",
+        "workflow_records.go",
+    ],
     importpath = "github.com/sjawhar/envoy/dispatchwire/report",
     visibility = ["//visibility:public"],
     deps = [

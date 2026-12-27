@@ -151,6 +151,27 @@ func TestTaskTesterSettlesWhenOnlyVerificationBasisClears(t *testing.T) {
 	}
 }
 
+func TestTaskTesterSettlesAsStaleAfterReleaseOfItsExactInput(t *testing.T) {
+	f := newTaskSettlementFixture(t, joinedTask(), map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}})
+	joined := f.take(t, "join", f.team)
+	f.reportJoin(t, joined, taskWorkflowHead, taskWorkflowHead)
+	attempt := f.take(t, "test", f.team)
+	tester := f.worker(t, "session-tester")
+	binding := f.confirmAt(t, attempt, tester, taskWorkflowHead)
+	f.publishAt(t, taskWorkflowHead, nil, checkStateAt{check: "functional-proof", state: "no", reason: "no_result", version: 1})
+	receipt := f.reportFor(t, attempt, binding, tester, report.Facts{Summary: "Tested the original input", Commit: taskWorkflowHead, Body: "{}"})
+	f.requireStoredDecision(t, receipt.ID, "waiting")
+	release := closeReportedTask(t, f, "join", joined)
+	wantStatus(t, "release the exact input before the test checks settle", f.call(t, http.MethodPost, "/tasks/join/release/open", f.daemon,
+		report.TaskOpenInput{TeamRun: f.team, ReleaseID: release.ReleaseID, Ended: release.Launches}), http.StatusOK)
+	f.publishAt(t, taskWorkflowHead, nil, checkStateAt{check: "functional-proof", state: "yes", version: 1})
+	f.requireStoredDecision(t, receipt.ID, "stale")
+	got := taskAttemptIn(t, f.workflow(t), attempt)
+	if got.PassStands || got.Report == nil || got.Report.ID != receipt.ID {
+		t.Fatalf("the newly passing check replaced or revived the report at obsolete inputs: %+v", got)
+	}
+}
+
 func TestTaskCIFailureOnFixHeadOpensNewRoundAfterPriorRoundCloses(t *testing.T) {
 	const fixedHead = "abcdef0123456789abcdef0123456789abcdef01"
 	f := newTaskSettlementFixture(t, map[string]any{"id": "join", "role": "joiner", "merges": true})

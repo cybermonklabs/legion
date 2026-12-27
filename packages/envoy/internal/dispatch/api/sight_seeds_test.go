@@ -212,7 +212,7 @@ func (f *sightFixture) witnessRunReportRead(t *testing.T, tour *routeTour, route
 		return true, false
 	}
 	if request.Query != nil {
-		if got := decodeBody[taskLaunchEligibility](t, visible); !got.Eligible {
+		if got := decodeBody[report.TaskLaunchEligibility](t, visible); !got.Eligible {
 			t.Errorf("GET %s returned %s, want the bound launch to be eligible", route.Pattern, visible.Body.String())
 			return true, false
 		}

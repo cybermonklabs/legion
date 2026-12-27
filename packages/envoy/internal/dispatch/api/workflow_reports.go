@@ -313,8 +313,8 @@ func retireReportLaunch(write *runReportWrite) (any, error) {
 				return report.Retirement{Receipt: &receipt}, nil
 			}
 			const reason = "The report's launch was already retired when downgrade preparation read it."
-			if err := workflowstore.SetRunReportDisposition(ctx, write.tx, receipt, report.Returned, reason); err != nil {
-				return nil, err
+			if err := workflowstore.SetRunReportDisposition(ctx, write.tx, receipt, launch, report.Returned, reason); err != nil {
+				return nil, taskWriteError(err)
 			}
 		}
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -348,7 +348,7 @@ func (write *runReportWrite) returnObsoleteReport(launch workflowstore.RunLaunch
 	switch receipt.Status {
 	case report.Accepted:
 		const reason = "The report's original launch no longer runs this step."
-		return workflowstore.SetRunReportDisposition(ctx, write.tx, receipt, report.Returned, reason)
+		return taskWriteError(workflowstore.SetRunReportDisposition(ctx, write.tx, receipt, launch, report.Returned, reason))
 	case report.Returned:
 		return nil
 	default:
@@ -434,7 +434,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
-	var taskReport *taskReportWrite
+	var taskReport workflowstore.TaskReportOutcome
 	var role string
 	var legacyRetro bool
 	if launch.Placement == nil {
@@ -476,25 +476,25 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if taskReport.historical {
-			return s.historicalTaskReport(write, launch, input, taskReport, afterReceipt, author)
-		}
-		role = taskReport.attempt.Definition.Role
+		role = taskReport.Role()
 	}
-	if _, err := workflowstore.StandingRunReportState(ctx, write.tx, write.issue, write.run); err == nil {
-		return nil, errReportHeld
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	if !taskReport.Historical() {
+		if _, err := workflowstore.StandingRunReportState(ctx, write.tx, write.issue, write.run); err == nil {
+			return nil, errReportHeld
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+	}
+	if err := checkReportHandoffText(input.Body); err != nil {
 		return nil, err
 	}
 	receipt = report.Receipt{Issue: write.issue, Run: write.run, Launch: input.Launch, Session: launch.Session, Status: report.Accepted, Facts: input.Facts}
+	if taskReport.Historical() {
+		return s.historicalTaskReport(write, taskReport, receipt, afterReceipt, author)
+	}
 	var eventBuffer [2]model.Event
 	events := eventBuffer[:0]
 	if input.Body != "" {
-		for field, prose := range handoffTexts(input.Body) {
-			if refused := blockBoundError(itemblocks.Check("body"+field, prose)); refused != nil {
-				return nil, refused
-			}
-		}
 		handoff, err := insertHandoff(ctx, write.tx, write.issue, report.HandoffPhase(role), input.Body, author, &launch.Session)
 		if err != nil {
 			return nil, err
@@ -506,12 +506,9 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if taskReport != nil {
-		if err := taskReport.workflow.RecordTaskDecision(ctx, write.tx, taskReport.attempt, receipt, taskReport.decision, taskReport.serial, taskReport.failed); err != nil {
-			return nil, err
-		}
-		if err := taskReport.workflow.SettleProducerCI(ctx, write.tx, taskReport.attempt); err != nil {
-			return nil, err
+	if launch.Placement != nil {
+		if err := taskReport.RecordCurrent(ctx, write.tx, receipt); err != nil {
+			return nil, taskWriteError(err)
 		}
 	}
 	if err := bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID}); err != nil {
@@ -530,6 +527,17 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	}
 	write.events = events
 	return receipt, nil
+}
+
+func checkReportHandoffText(body string) error {
+	if body != "" {
+		for field, prose := range handoffTexts(body) {
+			if refused := blockBoundError(itemblocks.Check("body"+field, prose)); refused != nil {
+				return refused
+			}
+		}
+	}
+	return nil
 }
 
 func (s *server) getRunReport(w http.ResponseWriter, r *http.Request) {
@@ -649,25 +657,17 @@ func (write *runReportWrite) disposition(state, reason string) (report.Receipt, 
 	if err != nil {
 		return report.Receipt{}, err
 	}
-	if launch.Placement != nil {
-		if state != report.Applied || launch.Retired {
-			return report.Receipt{}, errReportStale
-		}
-		if err := workflowstore.SetRunReportDisposition(ctx, write.tx, receipt, state, reason); err != nil {
+	if launch.Placement == nil {
+		run, err := write.projectedRun()
+		if err != nil {
 			return report.Receipt{}, err
 		}
-		receipt.Status = state
-		return receipt, nil
+		if launch.Retired || run.Result == "stopped" {
+			return report.Receipt{}, errReportStale
+		}
 	}
-	run, err := write.projectedRun()
-	if err != nil {
-		return report.Receipt{}, err
-	}
-	if launch.Retired || run.Result == "stopped" {
-		return report.Receipt{}, errReportStale
-	}
-	if err := workflowstore.SetRunReportDisposition(ctx, write.tx, receipt, state, reason); err != nil {
-		return report.Receipt{}, err
+	if err := workflowstore.SetRunReportDisposition(ctx, write.tx, receipt, launch, state, reason); err != nil {
+		return report.Receipt{}, taskWriteError(err)
 	}
 	receipt.Status, receipt.Reason = state, reason
 	return receipt, nil

@@ -54,6 +54,8 @@ type driveWorld struct {
 	untiedReadOnly                                     string
 	values                                             map[string]string
 	entries                                            *clocktest.Fake
+	reportRead                                         stepReportRead
+	taskReportRead                                     report.Receipt
 }
 
 func (w *driveWorld) fill(t *testing.T, target string) string {
@@ -71,6 +73,7 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	t.Helper()
 	world := newDriveRig(t)
 	world.seed(t)
+	world.seedReportReads(t)
 	world.seedWorkflowReads(t)
 	awaitSettledDocuments(t, world.raw)
 	world.as(t, "alice", http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
@@ -285,6 +288,16 @@ func (w *driveWorld) stoppedGoingRun(t *testing.T) string {
 	return run
 }
 
+func (w *driveWorld) seedReportReads(t *testing.T) {
+	t.Helper()
+	issue := decodeBody[tourIssue](t, w.as(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": driveProject, "title": "The drive reads an accepted step report", "force": true,
+	}, http.StatusCreated))
+	w.reportRead = seedStepReportForWorker(t, w.rig, issue.Key, `{"summary":"The step report belongs to the machine login."}`, driveSession,
+		tourCaller{Token: w.writer, Broker: w.caller})
+	w.values["reportIssue"], w.values["reportRun"], w.values["reportReceipt"] = issue.Key, w.reportRead.Run, w.reportRead.ID
+}
+
 const readProbeTask = "read-probe"
 
 func taskReportReadRig(t *testing.T, broker *brokerTokenRig, issue string) taskWorkflowRig {
@@ -300,12 +313,12 @@ func seedTaskReportRead(t *testing.T, rig taskWorkflowRig, worker tourCaller) re
 	team := uuid.NewString()
 	run := rig.take(t, readProbeTask, team)
 	binding := rig.confirm(t, run, team, worker)
-	facts := report.Facts{Summary: "Work for the read audits", Commit: taskWorkflowHead, Body: "{}"}
+	facts := report.Facts{Summary: "Work for the read audits", Commit: taskWorkflowHead, Body: `{"summary":"The task report belongs to the confirmed launch."}`}
 	receipt := decodeBody[report.Receipt](t, wantStatus(t, "seed a report for the confirmed launch",
 		rig.submit(t, run, binding, worker, facts), http.StatusOK))
-	if receipt.ID == "" || receipt.Issue != rig.issue.Key || receipt.Run != run ||
-		receipt.Launch != 1 || receipt.Session != worker.Token || receipt.Status != report.Accepted {
-		t.Fatalf("the seeded report returned %+v, want an accepted receipt for %s/%s/1 from %s",
+	if !receipt.ForLaunch(rig.issue.Key, run, 1, worker.Token) || receipt.Status != report.Accepted ||
+		receipt.HandoffID == "" || !receipt.Facts.SameAs(facts) {
+		t.Fatalf("the seeded report returned %+v, want the accepted report and handoff for %s/%s/1 from %s",
 			receipt, rig.issue.Key, run, worker.Token)
 	}
 	return receipt
@@ -322,8 +335,8 @@ func (w *driveWorld) seedWorkflowReads(t *testing.T) {
 	answer := liveNamedToken(w.caller.jkt)
 	answer.Session, answer.Person, answer.Projects = driveSession, drivePerson, []string{driveProject}
 	rig.brokerSays(worker.Token, answer)
-	receipt := seedTaskReportRead(t, rig, worker)
-	w.values["workflowIssue"], w.values["workflowRun"], w.values["workflowReceipt"] = issue.Key, receipt.Run, receipt.ID
+	w.taskReportRead = seedTaskReportRead(t, rig, worker)
+	w.values["workflowIssue"], w.values["workflowRun"], w.values["workflowReceipt"] = issue.Key, w.taskReportRead.Run, w.taskReportRead.ID
 }
 
 const driveSpec = "# The drive\n\n" +

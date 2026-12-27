@@ -474,7 +474,7 @@ func threeBadRequests(t *testing.T) {
 func checkSignedTaskRead(t *testing.T, name string, answer *httptest.ResponseRecorder, receipt report.Receipt) {
 	t.Helper()
 	if name == taskLaunchReadRow {
-		var got taskLaunchEligibility
+		var got report.TaskLaunchEligibility
 		if err := json.Unmarshal(answer.Body.Bytes(), &got); err != nil || !got.Eligible {
 			t.Errorf("%s answered %s, want the seeded launch to be eligible", name, firstLine(answer.Body.String()))
 		}
