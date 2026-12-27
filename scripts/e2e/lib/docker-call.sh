@@ -182,10 +182,23 @@ docker_call_read_wire() {
 }
 
 docker_call_decode() {
-  local record=$1 expected_id=$2 expected_status=$3 id how output status complete
-  local grammar='^v1 ([a-zA-Z0-9.-]{1,64}) (exit|signal|deadline|interrupt|launch|unknown) (complete|lost:stdout|lost:stderr|lost:stdout,stderr) (0|[1-9][0-9]{0,2}) (yes|no)$'
-  [[ $record =~ $grammar ]] || return 1
-  id=${BASH_REMATCH[1]} how=${BASH_REMATCH[2]} output=${BASH_REMATCH[3]} status=${BASH_REMATCH[4]} complete=${BASH_REMATCH[5]}
+  local record=$1 expected_id=$2 expected_status=$3 id how output status complete joined
+  local -a fields
+  # v1 ID HOW OUTPUT STATUS COMPLETE. No capture group: the source scan reads BASH_REMATCH's values
+  # by index across every file. Each format rule is one check below.
+  IFS=' ' read -r -a fields <<<"$record" || return 1
+  # One line, one space between fields and none outside: the fields joined by one space give back
+  # the record.
+  printf -v joined '%s ' "${fields[@]}"
+  [[ ${joined% } == "$record" ]] || return 1
+  ((${#fields[@]} == 6)) || return 1
+  [[ ${fields[0]} == v1 ]] || return 1
+  id=${fields[1]} how=${fields[2]} output=${fields[3]} status=${fields[4]} complete=${fields[5]}
+  [[ $id =~ ^[a-zA-Z0-9.-]{1,64}$ ]] || return 1
+  case $how in exit | signal | deadline | interrupt | launch | unknown) ;; *) return 1 ;; esac
+  case $output in complete | lost:stdout | lost:stderr | lost:stdout,stderr) ;; *) return 1 ;; esac
+  [[ $status == 0 || $status =~ ^[1-9][0-9]{0,2}$ ]] || return 1
+  case $complete in yes | no) ;; *) return 1 ;; esac
   [[ -z $expected_id || $id == "$expected_id" ]] || return 1
   [[ -z $expected_status || $status == "$expected_status" ]] || return 1
   ((status <= 255)) || return 1
@@ -223,10 +236,10 @@ docker_call_publish() {
 }
 
 docker_call_poll_failure() {
-  local file=$1 registration=$2 scope=$3 journal starts line id record bound call bound_name
+  local file=$1 registration=$2 scope=$3 journal starts line id record bound call bound_name joined
+  local -a fields
   local docker_call_id docker_call_how docker_call_output docker_call_status rig_docker_complete
   local identity_grammar='^[a-zA-Z0-9.-]{1,64}$'
-  local grammar='^(v1 [a-zA-Z0-9.-]{1,64} [a-z]+ [a-z:,]+ [0-9]{1,3} (yes|no)) ([0-9.eE+-]{1,24}) ([a-zA-Z0-9_/.-]{1,64}) ([a-zA-Z0-9_/.-]{1,64})$'
   local -A pending=()
   if read -t 0 -u "$rig_docker_registration_error_fd"; then
     until_true_stop="could not register a Docker call"
@@ -247,11 +260,20 @@ docker_call_poll_failure() {
   fi
   if [ -n "$journal" ]; then
     while IFS= read -r line; do
-      if [[ ! $line =~ $grammar ]]; then
+      # A decoded record's six fields, then BOUND CALL BOUND_NAME. Each format rule is one check: the
+      # fields joined by one space give back the line, there are nine, and each has its alphabet.
+      IFS=' ' read -r -a fields <<<"$line"
+      printf -v joined '%s ' "${fields[@]}"
+      if [[ ${joined% } != "$line" ]] || ((${#fields[@]} != 9)) || [[ ${fields[0]} != v1 ||
+        ! ${fields[1]} =~ ^[a-zA-Z0-9.-]{1,64}$ || ! ${fields[2]} =~ ^[a-z]+$ ||
+        ! ${fields[3]} =~ ^[a-z:,]+$ || ! ${fields[4]} =~ ^[0-9]{1,3}$ ||
+        (${fields[5]} != yes && ${fields[5]} != no) || ! ${fields[6]} =~ ^[0-9.eE+-]{1,24}$ ||
+        ! ${fields[7]} =~ ^[a-zA-Z0-9_/.-]{1,64}$ || ! ${fields[8]} =~ ^[a-zA-Z0-9_/.-]{1,64}$ ]]; then
         until_true_stop="could not read the Docker call result"
         return 0
       fi
-      record=${BASH_REMATCH[1]} bound=${BASH_REMATCH[3]} call=${BASH_REMATCH[4]} bound_name=${BASH_REMATCH[5]}
+      record="${fields[0]} ${fields[1]} ${fields[2]} ${fields[3]} ${fields[4]} ${fields[5]}"
+      bound=${fields[6]} call=${fields[7]} bound_name=${fields[8]}
       if ! docker_call_decode "$record" '' '' || [[ ! ${pending[$docker_call_id]+present} ]]; then
         until_true_stop="invalid or unmatched Docker call result"
         return 0

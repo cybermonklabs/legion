@@ -677,6 +677,77 @@ until_true 20 "result fixture" sample`
   ]);
 });
 
+// Each record breaks one format rule of the runner's record, v1 ID HOW OUTPUT STATUS COMPLETE,
+// and is otherwise one that docker_call_decode accepts beside the well-formed record.
+const wellFormedRecord = "v1 a.b-1 exit complete 0 yes";
+for (const [rule, record] of [
+  ["a version other than v1", "v2 a.b-1 exit complete 0 yes"],
+  ["a doubled space", "v1 a.b-1  exit complete 0 yes"],
+  ["a leading space", " v1 a.b-1 exit complete 0 yes"],
+  ["a trailing space", "v1 a.b-1 exit complete 0 yes "],
+  ["a second line", `${wellFormedRecord}\n${wellFormedRecord}`],
+  ["five fields", "v1 a.b-1 exit complete 0"],
+  ["seven fields", "v1 a.b-1 exit complete 0 yes yes"],
+  ["an identity outside its alphabet", "v1 a_b exit complete 0 yes"],
+  ["an identity of 65 bytes", `v1 ${"x".repeat(65)} exit complete 0 yes`],
+  ["an unknown kind", "v1 a.b-1 exited complete 0 no"],
+  ["an unknown output state", "v1 a.b-1 exit partial 1 no"],
+  ["a status with a leading zero", "v1 a.b-1 exit complete 07 yes"],
+  ["a status with a sign", "v1 a.b-1 exit complete +7 yes"],
+  ["an unknown completeness", "v1 a.b-1 exit complete 0 maybe"],
+] as const) {
+  test(`docker_call_decode refuses a record with ${rule}`, () => {
+    const ran = run(
+      scene(""),
+      `for record in ${shellQuote(wellFormedRecord)} ${shellQuote(record)}; do
+  status=0
+  docker_call_decode "$record" '' '' || status=$?
+  printf 'decode %s\\n' "$status" >>"$LOG"
+done`
+    );
+    expect(ran.lines).toEqual(["decode 0", "decode 1"]);
+  });
+}
+
+// Each line breaks one format rule of a poll journal line, a record's six fields and then
+// BOUND CALL BOUND_NAME, in bytes the journal's reader keeps.
+const wellFormedLine = "v1 p.1 exit complete 0 yes 8 docker/ps -";
+for (const [rule, line] of [
+  ["a version other than v1", "v2 p.1 exit complete 0 yes 8 docker/ps -"],
+  ["a doubled space", "v1 p.1 exit complete 0 yes 8  docker/ps -"],
+  ["a leading space", " v1 p.1 exit complete 0 yes 8 docker/ps -"],
+  ["a trailing space", "v1 p.1 exit complete 0 yes 8 docker/ps - "],
+  ["eight fields", "v1 p.1 exit complete 0 yes 8 docker/ps"],
+  ["ten fields", "v1 p.1 exit complete 0 yes 8 docker/ps - -"],
+  ["an identity outside its alphabet", "v1 p.1_2 exit complete 0 yes 8 docker/ps -"],
+  ["a kind outside its alphabet", "v1 p.1 EXIT complete 0 yes 8 docker/ps -"],
+  ["an output state outside its alphabet", "v1 p.1 exit lost_stdout 1 no 8 docker/ps -"],
+  ["a status of four digits", "v1 p.1 exit complete 1000 yes 8 docker/ps -"],
+  ["an unknown completeness", "v1 p.1 exit complete 0 maybe 8 docker/ps -"],
+  ["a bound that is no number", "v1 p.1 exit complete 0 yes 8s docker/ps -"],
+  ["a bound of 25 bytes", `v1 p.1 exit complete 0 yes ${"9".repeat(25)} docker/ps -`],
+  ["a call outside its alphabet", "v1 p.1 exit complete 0 yes 8 docker+ps -"],
+  ["a bound name outside its alphabet", "v1 p.1 exit complete 0 yes 8 docker/ps a,b"],
+] as const) {
+  test(`a poll journal line with ${rule} stops the wait unread`, () => {
+    const ran = run(
+      scene(""),
+      `exec {rig_docker_registration_error_fd}<> <(:)
+for line in ${shellQuote(wellFormedLine)} ${shellQuote(line)}; do
+  printf 'p.1\\n' >"$STATE/registered"
+  printf '%s\\n' "$line" >"$STATE/results"
+  until_true_stop= status=0
+  docker_call_poll_failure "$STATE/results" "$STATE/registered" p || status=$?
+  printf 'poll %s stop=%s\\n' "$status" "$until_true_stop" >>"$LOG"
+done`
+    );
+    expect(ran.lines).toEqual([
+      "poll 1 stop=",
+      "poll 0 stop=could not read the Docker call result",
+    ]);
+  });
+}
+
 test("a poll journal read or write error cannot hide an incomplete call", () => {
   const outcomes = ["intact", "read error", "write error", "empty"].map((mode) => {
     const ran = run(
