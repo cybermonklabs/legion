@@ -4026,10 +4026,20 @@ Where the projection's step needs its `CLEAR PROJECTION` (a column `SELECT *` na
 The progress query above, before the second statement, answers no row once every mutation has finished.
 
 Three `DEFAULT` columns of the table are parsed from `payload` too: `named_repository`, `repository_id` and `repository_node_id`. No agent stores them: migration `20261227035900_github_deliveries_repository_columns_stored` runs `MATERIALIZE COLUMN` of the three, one mutation, for the parts written before they were added.
-The order above holds for it as well: deploy a release that holds the migration to a store only once `by_kind_time`'s one-time `MATERIALIZE PROJECTION` has finished there, never beside it. The migration does not check this. It has finished once the progress query answers no row and no part lacks the projection, that is, once this answers 0 on every replica: `SELECT count() FROM system.parts WHERE database = 'events' AND table = 'github_deliveries' AND active AND NOT has(projections, 'by_kind_time')`.
+Preferably deploy a release that holds the migration after `by_kind_time`'s `MATERIALIZE PROJECTION`: if both are pending, ClickHouse may rewrite whole parts once, with the same result. The migration does not check this.
+To see whether that step has finished, run both of these on each server, as a login that can see the table: `ts_health`, or `default` through `kubectl -n <namespace> exec <n>-0 -c clickhouse -- clickhouse-client`:
+
+```sql
+SELECT count() AS active_parts, countIf(NOT has(projections, 'by_kind_time')) AS without_projection, sum(rows), formatReadableSize(max(bytes_on_disk)) FROM system.parts WHERE database = 'events' AND table = 'github_deliveries' AND active;
+SELECT mutation_id, command, create_time, parts_to_do, is_done, latest_fail_reason FROM system.mutations WHERE database = 'events' AND table = 'github_deliveries' ORDER BY create_time DESC LIMIT 20;
+```
+
+It has finished where `active_parts` is above 0, `without_projection` is 0 and every mutation listed has `is_done` 1.
+`active_parts` 0 is not a pass: the login is blind. `system.parts` and `system.mutations` leave out a table the login holds no grant on, so for such a login the progress query above answers no row too.
+
 The migration does not wait for its mutation: it sets no `mutations_sync`, so the runner records it once ClickHouse has queued the mutation, and the progress query shows the mutation until every part is done.
-It can run again: ClickHouse leaves a `DEFAULT` column that a part already holds as it is, so a second run writes none of the three again. A `MATERIALIZED` column, as the eleven are, it writes again at each run.
-On one part of 1,000,000 generated deliveries of about 1,050 bytes, 1.95 GiB with its projection, on ClickHouse 26.8 with two replicas on one 8-core host, the mutation took 4.5 and 4.8 s, read 1.01 GiB (`payload`), wrote 0.9 MiB and hard-linked every other file, the projection's among them. A read of `named_repository` over the part fell from 1,083 to 19 bytes a row.
+It can run again, with the same result: ClickHouse leaves a `DEFAULT` column that a Wide part already holds as it is, and writes a Compact part's data file again with the same values. A `MATERIALIZED` column, as the eleven are, it writes again at each run.
+On one Wide part of 1,000,000 generated deliveries of about 1,050 bytes, 1.95 GiB with its projection, on ClickHouse 26.8 with two replicas on one 8-core host, the mutation took 4.5 and 4.8 s, read 1.01 GiB (`payload`), wrote 0.9 MiB and hard-linked every other file, the projection's among them. A Compact part keeps all its columns in one data file, which the mutation rewrites. A read of `named_repository` over the part fell from 1,083 to 19 bytes a row.
 
 ## Dispatch's reads
 

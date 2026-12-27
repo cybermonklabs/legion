@@ -12,12 +12,13 @@
 -- MATERIALIZE COLUMN writes the three into those parts from the same DEFAULT expressions, so no
 -- answer changes. One ALTER is one mutation. The statement sets no mutations_sync, so ClickHouse
 -- answers once the mutation is queued, and each replica runs it in the background: the runner's
--- request does not wait for it. It can run again: ClickHouse leaves a DEFAULT column that a part
--- already holds as it is, so a second run writes no column again.
+-- request does not wait for it. It can run again, with the same result: ClickHouse leaves a DEFAULT
+-- column that a Wide part already holds as it is, and writes a Compact part's data file again with
+-- the same values.
 --
--- Deploy it to a store only once by_kind_time's one-time MATERIALIZE PROJECTION has finished there,
--- never beside it (REFERENCE.md, "GitHub's parsed pull request and review fields"). Nothing here
--- checks that.
+-- Preferably after by_kind_time's MATERIALIZE PROJECTION: if both are pending, ClickHouse may
+-- rewrite whole parts once, with the same result. REFERENCE.md, "GitHub's parsed pull request and
+-- review fields", says how to see whether that step has finished. Nothing here checks it.
 ALTER TABLE events.github_deliveries
     MATERIALIZE COLUMN named_repository,
     MATERIALIZE COLUMN repository_id,

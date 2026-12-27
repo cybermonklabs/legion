@@ -12,7 +12,8 @@ import (
 )
 
 // A part of events.github_deliveries written before the migration that adds the three repository
-// columns stores them once 20261227035900_github_deliveries_repository_columns_stored has run. Its
+// columns, one Compact and one Wide, whose mutations write their files in different ways, stores
+// them once 20261227035900_github_deliveries_repository_columns_stored has run. Its
 // statement answers while the table's mutations are held, so the runner, which sends it the same
 // way, does not wait for the mutation; until the mutation runs the part holds none of the three
 // (the control) and a read computes them. After it, the part holds all three with the values the
@@ -61,8 +62,10 @@ func TestAPartOlderThanTheRepositoryColumnsStoresThem(t *testing.T) {
 	}
 	repository := githubRepository{owner: "acme", name: "widgets", id: 1296269, node: "MDEwOlJlcG9zaXRvcnkxMjk2MjY5"}
 	var rows []string
-	for _, event := range []string{"old-check_run", "old-ci-check_run", "old-ci-check_suite", "old-pull_request", "old-pull_request_review"} {
-		rows = append(rows, fmt.Sprintf("%s\tacme/widgets\t%d\t%s", event, repository.id, repository.node))
+	for _, part := range []string{"compact", "wide"} {
+		for _, event := range []string{"check_run", "ci-check_run", "ci-check_suite", "pull_request", "pull_request_review"} {
+			rows = append(rows, fmt.Sprintf("%s-%s\tacme/widgets\t%d\t%s", part, event, repository.id, repository.node))
+		}
 	}
 	eachRowReads := func(when string) {
 		t.Helper()
@@ -75,9 +78,20 @@ func TestAPartOlderThanTheRepositoryColumnsStoresThem(t *testing.T) {
 
 	apply("20261217065554_events_store")
 	mutations("STOP")
-	if err := admin.Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+
-		busRows(t, append(pullRequestDeliveries(t, repository, "old"), ciCopies(t, repository, "old-ci")...))); err != nil {
-		t.Fatalf("insert the deliveries: %v", err)
+	for _, part := range []string{"compact", "wide"} {
+		if part == "wide" {
+			if err := admin.Exec(ctx, "ALTER TABLE events.github_deliveries MODIFY SETTING min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0"); err != nil {
+				t.Fatalf("make the next part Wide: %v", err)
+			}
+		}
+		if err := admin.Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+
+			busRows(t, append(pullRequestDeliveries(t, repository, part), ciCopies(t, repository, part+"-ci")...))); err != nil {
+			t.Fatalf("insert the %s part's deliveries: %v", part, err)
+		}
+	}
+	if types := store.Query(t, telemetrytest.Admin, "SELECT arraySort(groupUniqArray(toString(part_type))) FROM system.parts "+
+		"WHERE database = 'events' AND table = 'github_deliveries' AND active"); types != "['Compact','Wide']" {
+		t.Fatalf("the old parts are %s, want ['Compact','Wide']", types)
 	}
 	apply("20261222101353_github_repository_ids")
 	apply("20261222150031_github_deliveries_by_kind_time")
