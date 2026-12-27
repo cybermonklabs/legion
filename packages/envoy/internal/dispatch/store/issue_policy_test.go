@@ -130,10 +130,9 @@ func TestIssuePolicyKeepsOwnerLoginSQLWorkingBesideRequestRole(t *testing.T) {
 	}
 }
 
-func TestIssueInheritanceFunctionWalksHiddenAncestorsOnlyForVisibleSubjects(t *testing.T) {
-	t.Parallel()
+func seedHiddenInheritance(t *testing.T, system *Store) {
+	t.Helper()
 	ctx := context.Background()
-	system := openTestStore(t)
 	seedIssuePolicy(t, system)
 	execFixture(t, ctx, system, "seed inheritance chain", `
 		update issues set parent_key = null, priority = 1, repo = 'example/hidden' where key = 'PRIV-1';
@@ -157,6 +156,13 @@ func TestIssueInheritanceFunctionWalksHiddenAncestorsOnlyForVisibleSubjects(t *t
 			('issue', 'PUB-1', 'advances', 'priority', 'own-goal', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0, true),
 			('priority', 'old-goal', 'state', 'value', 'gone', '2026-12-25 12:00:00+00', '{"kind":"user","id":"alice"}', 0, true),
 			('issue', 'PUB-1', 'advances', 'priority', 'own-goal', '2026-12-25 12:00:00+00', '{"kind":"user","id":"alice"}', 0, false)`)
+}
+
+func TestIssueInheritanceFunctionWalksHiddenAncestorsOnlyForVisibleSubjects(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	system := openTestStore(t)
+	seedHiddenInheritance(t, system)
 	request, err := OpenRequestPool(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
@@ -536,6 +542,72 @@ func TestIssueSearchKeysReadTheTextIndexAndAnswerReadableIssuesAlone(t *testing.
 	execFixture(t, ctx, system, "leave the viewer's projects out of the function", strings.Replace(definition, rule, `or true`, 1))
 	if names := differing(true); len(names) == 0 {
 		t.Error("with the viewer's projects left out, the function still finds what a direct search does: the comparison sees no missing rule")
+	}
+}
+
+func TestInheritedValuesReadTheSameInAParallelWorker(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	system := openTestStore(t)
+	seedHiddenInheritance(t, system)
+	request, err := OpenRequestPool(ctx, system.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const read = `select coalesce(string_agg(v::text, ' ' order by v.issue_key), '')
+		from dispatch_issue_inherited_values(array['PUB-1', 'PRIV-1'], $1::timestamptz) v`
+	parallel := func(viewer context.Context, cut *string) (planned bool, rows string) {
+		t.Helper()
+		tx, err := request.Begin(viewer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(viewer, `set local debug_parallel_query = on`); err != nil {
+			t.Fatal(err)
+		}
+		var plan string
+		if err := tx.QueryRow(viewer, `explain (format json) `+read, cut).Scan(&plan); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.QueryRow(viewer, read, cut).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(plan, `"Workers Planned": 1`), rows
+	}
+	outsider := WithViewer(ctx, Viewer{Sees: []string{"PUB"}})
+	member := WithViewer(ctx, Viewer{Sees: []string{"PUB", "PRIV"}})
+	past := new("2026-12-25 11:00:00+00")
+	for _, test := range []struct {
+		name   string
+		viewer context.Context
+		cut    *string
+		issues int
+	}{
+		{"an outsider now", outsider, nil, 1},
+		{"an outsider at a past time", outsider, past, 1},
+		{"a member now", member, nil, 2},
+		{"a member at a past time", member, past, 2},
+		{"a viewer who sees no project", WithViewer(ctx, Viewer{}), nil, 0},
+	} {
+		var serial string
+		if err := request.QueryRow(test.viewer, read, test.cut).Scan(&serial); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(serial, "-1,"); got < test.issues || (test.issues == 0) != (serial == "") {
+			t.Fatalf("%s reads %q, want the values of %d issues", test.name, serial, test.issues)
+		}
+		planned, rows := parallel(test.viewer, test.cut)
+		if !planned {
+			t.Errorf("%s: a read of inherited values takes no parallel plan", test.name)
+		}
+		if rows != serial {
+			t.Errorf("%s reads %q in a parallel worker and %q outside one", test.name, rows, serial)
+		}
+	}
+	execFixture(t, ctx, system, "take the function for unsafe", `alter function public.dispatch_issue_inherited_values(text[], timestamptz) parallel unsafe`)
+	if planned, _ := parallel(member, nil); planned {
+		t.Error("a function that is not parallel safe takes a parallel plan: the test sees no difference")
 	}
 }
 

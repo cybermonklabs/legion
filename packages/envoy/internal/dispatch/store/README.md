@@ -309,6 +309,10 @@ Such a condition uses a leakproof operator, as `=` on text is, and compares the 
 `issues.key = coalesce(a.issue_key, b.issue_key)` and `issues.key = payload->>'issue'` are not such conditions, so they search no index and can read every issue: compute the value first, in a subquery with `offset 0`, and compare the column with that.
 A text match (`search @@ query`) is not leakproof in any form, so a request finds issues by text through `dispatch_issue_search_keys()` (migration `20261225194953_issue_search_function`), which searches as the owner and returns only the keys of issues the viewer can read.
 
+**A function that a request's statement or a policy calls says whether it is `parallel safe`.**
+Postgres takes a function with no parallel word as unsafe, and then runs no part of a statement that calls it in parallel.
+A function is safe where it and each function it calls only read; `stable` does not say so.
+
 Row-level security on `issues` (migration `20261225194950_issue_row_security`) is enabled without `FORCE`, with one policy admitting `dispatch_app` only to projects returned by `dispatch_viewer_projects()` and one compatibility policy (`not (select dispatch_request_role())`) preserving non-request logins.
 `dispatch_request_role()` also reads `session_user`, because a function that runs as its owner sees neither `current_user` nor the `role` setting of a connection that logged in as `dispatch_app`.
 

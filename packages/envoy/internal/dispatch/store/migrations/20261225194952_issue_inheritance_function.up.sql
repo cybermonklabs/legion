@@ -11,7 +11,7 @@ create function public.dispatch_issue_inheritance(
   repo text,
   depth integer
 )
-language plpgsql stable security definer
+language plpgsql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
 as $$
 begin
@@ -130,7 +130,7 @@ create function public.dispatch_issue_inherited_values(
   inherited text[],
   origins text[]
 )
-language plpgsql stable security definer
+language plpgsql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
 as $$
 begin
