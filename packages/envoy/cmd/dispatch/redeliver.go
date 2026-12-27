@@ -85,6 +85,11 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintln(out, "redeliver-webhooks: --since is required, for example --since 72h")
 		return 2
 	}
+	inboxPrefix, err := dispatchInboxPrefix(env)
+	if err != nil {
+		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
+		return 2
+	}
 	hook, err := redeliveryHook(env)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
@@ -118,7 +123,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
 	}
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup))
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithInboxPrefix(inboxPrefix))
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: connect NATS: %v\n", err)
 		return 1

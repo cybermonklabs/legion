@@ -62,6 +62,18 @@ If NATS confirms it is missing, Dispatch exits with an error before binding a po
 If Dispatch cannot connect or cannot read the stream, it logs the problem and starts serving.
 It checks again after connecting and while connected, and the outbox retries unpublished events once the stream is available.
 
+Every app-credential NATS connection, including commands, uses `DISPATCH_INBOX_PREFIX`.
+Unset or empty keeps nats.go's `_INBOX.` replies.
+Set it only after every serving hub grants `_INBOX_envoy.dispatch.<identity>.>`.
+The value must equal `_INBOX_envoy.dispatch.` followed by `ENVOY_MACHINE_ID` in listener spelling, with each dot written `%2E`.
+Startup and `config check` refuse a mismatch or a missing identity and name both settings.
+For example, `ENVOY_MACHINE_ID=host.example` takes `DISPATCH_INBOX_PREFIX=_INBOX_envoy.dispatch.host%2Eexample`.
+The publisher, intakes, expiry reader, private-project writer and their bucket watches use this prefix.
+An existing push durable changes its delivery inbox without resetting its position or giving up its hold.
+Session relay replies still use `_INBOX.*.<session>.>`; setting the prefix does not change that family.
+A command using a separate operator credential keeps that credential's reply root.
+`/healthz` reports the effective prefix as `inbox_prefix` beside the commit.
+
 Dispatch uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
 It creates the bucket or raises its replica count when the sweep opens it.
 Set `ENVOY_STREAM_MAX_BYTES` on the listener alone.

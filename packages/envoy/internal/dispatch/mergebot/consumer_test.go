@@ -762,6 +762,8 @@ func TestRunnerConsumerUsesDispatchGrantWithoutDelete(t *testing.T) {
 	}
 	seed, public := testnats.User(t)
 	grant := natsgrant.Dispatch("runner-consumer-test")
+	const prefix = "_INBOX_envoy.dispatch.runner-consumer-test"
+	grant.Subscribe = append(slices.DeleteFunc(grant.Subscribe, func(subject string) bool { return subject == "_INBOX.>" }), prefix+".>")
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
@@ -773,7 +775,7 @@ func TestRunnerConsumerUsesDispatchGrantWithoutDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, err := testnats.AwaitConnectSeed(t, server.URL(), seed)
+	conn, err := testnats.AwaitConnectSeed(t, server.URL(), seed, natsgo.CustomInboxPrefix(prefix))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -813,7 +815,7 @@ func TestRunnerConsumerUsesDispatchGrantWithoutDelete(t *testing.T) {
 		t.Fatalf("Dispatch connection had an earlier error: %v", err)
 	}
 	subject := "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.merge-bot-runner-events"
-	reply := natsgo.NewInbox()
+	reply := conn.NewInbox()
 	replySub, err := conn.SubscribeSync(reply)
 	if err != nil {
 		t.Fatal(err)
@@ -842,5 +844,15 @@ func TestRunnerConsumerUsesDispatchGrantWithoutDelete(t *testing.T) {
 	}
 	if _, err := adminJS.ConsumerInfo(bus.Stream, "merge-bot-runner-events"); err != nil {
 		t.Fatalf("the refused delete changed the durable: %v", err)
+	}
+	control, err := testnats.AwaitConnectSeed(t, server.URL(), seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	request, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := control.RequestWithContext(request, "$JS.API.CONSUMER.INFO."+bus.Stream+".merge-bot-runner-events", nil); err == nil {
+		t.Fatal("the runner connection without its prefix received a reply")
 	}
 }

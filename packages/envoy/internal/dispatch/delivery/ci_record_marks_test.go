@@ -251,13 +251,13 @@ func (r *recordWatchRig) startKeyedIntake() *bus.Client {
 	return client
 }
 
-func (r *recordWatchRig) startWatchOnly(pool *store.Pool, url string) *bus.Client {
+func (r *recordWatchRig) startWatchOnly(pool *store.Pool, url string, options ...bus.ConnectOption) *bus.Client {
 	r.t.Helper()
 	var client *bus.Client
 	runCtx, cancel := context.WithCancel(r.ctx)
 	stop, err := startIntakes(runCtx, tuningFor(r.t), func(name string) (*bus.Client, error) {
 		var err error
-		client, err = bus.Connect([]string{url}, bus.WithName(name))
+		client, err = bus.Connect([]string{url}, append([]bus.ConnectOption{bus.WithName(name)}, options...)...)
 		return client, err
 	}, pool, deliveryTestIntakeLeases(r.t, pool), nil, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
 	if err != nil {
@@ -384,9 +384,14 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 	})
 	t.Run("with no App key, every write that can change a state marks", func(t *testing.T) {
 		t.Parallel()
-		r := newRecordWatchRig(t, testnats.URL(t))
+		const prefix = "_INBOX_envoy.dispatch.ci-watch"
+		seed, public := testnats.User(t)
+		hub := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+			Publish: testnats.GrantRules{Allow: []string{">"}}, Subscribe: testnats.GrantRules{Allow: []string{prefix + ".>"}},
+		}})
+		r := newRecordWatchRig(t, hub.AdminURL)
 		r.openBucket()
-		r.startWatchOnly(r.pool, r.url)
+		r.startWatchOnly(r.pool, hub.URL(), bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithInboxPrefix(prefix))
 		r.awaitAttaches(1)
 		r.row("the write that makes the record ready", true, func() {
 			r.record(watchedPull, watchH1, "job-a", 901, "completed", "success")
@@ -432,6 +437,16 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		r.row("a completed rerun under the claim of an older generation", true, func() {
 			r.record(watchedPull, watchH4, "job-a", 942, "completed", "success")
 		})
+		control, err := bus.Connect([]string{hub.URL()}, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithConnectInBackground())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer control.Close()
+		request, cancel := context.WithTimeout(r.ctx, 100*time.Millisecond)
+		defer cancel()
+		if _, err := bus.OpenKeyValue(request, control.Connection(), control.JS(), bus.CIStateBucket); err == nil {
+			t.Fatal("the CI record connection without the prefix opened the bucket")
+		}
 	})
 	t.Run("with no App key, a replaced connection attaches the watch again", func(t *testing.T) {
 		t.Parallel()

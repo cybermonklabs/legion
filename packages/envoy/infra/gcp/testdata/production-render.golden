@@ -778,6 +778,10 @@
                             "value": "/var/run/secrets/envoy/nats-seed"
                           },
                           {
+                            "name": "ENVOY_MACHINE_ID",
+                            "value": "example-dispatch"
+                          },
+                          {
                             "name": "ENVOY_URL",
                             "value": "http://example-dispatch-listener.example-dispatch.svc.cluster.local:9020"
                           },
@@ -4379,6 +4383,10 @@
                           {
                             "name": "NATS_NKEY_SEED_FILE",
                             "value": "/var/run/secrets/envoy/nats-seed"
+                          },
+                          {
+                            "name": "ENVOY_MACHINE_ID",
+                            "value": "example-dispatch"
                           },
                           {
                             "name": "ENVOY_URL",
@@ -12609,6 +12617,10 @@
                           {
                             "name": "NATS_NKEY_SEED_FILE",
                             "value": "/var/run/secrets/envoy/nats-seed"
+                          },
+                          {
+                            "name": "ENVOY_MACHINE_ID",
+                            "value": "example-dispatch"
                           },
                           {
                             "name": "ENVOY_URL",

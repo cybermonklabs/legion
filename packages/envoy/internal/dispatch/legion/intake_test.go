@@ -52,6 +52,8 @@ type intakeRig struct {
 	database  *store.Store
 	publisher *bus.Client
 	leases    delivery.DurableLeases
+	url       string
+	options   []bus.ConnectOption
 	// wake is the settings wake of every intake the rig starts (Intake.settingsWake). A test
 	// signals it through wakeUp, which counts the wake so that quiet waits for the intake to have
 	// handled it; a wake sent on the channel itself is one quiet cannot see.
@@ -418,11 +420,16 @@ func (w *withheldHandBack) release() {
 // starts no intake (start).
 func newIntakeRig(t *testing.T) *intakeRig {
 	t.Helper()
+	return newIntakeRigOn(t, testnats.URL(t))
+}
+
+func newIntakeRigOn(t *testing.T, url string) *intakeRig {
+	t.Helper()
 	changes := &rigChanges{}
 	logs := &logtest.Buffer{}
 	logger := slog.New(slog.NewJSONHandler(signalledLog{logs: logs, changes: changes}, nil))
 	database := storetest.Open(t)
-	urls := []string{testnats.URL(t)}
+	urls := []string{url}
 	bustest.ProvisionStream(t, urls, testnatsstream.Settings{})
 	publisher, err := bus.Connect(urls)
 	if err != nil {
@@ -440,7 +447,7 @@ func newIntakeRig(t *testing.T) *intakeRig {
 	return &intakeRig{
 		t: t, database: database, publisher: publisher, leases: leases, wake: make(chan struct{}, 1),
 		clock: newIntakeClock(changes), logs: logs, logger: logger, changes: changes, run: rigRun,
-		backs: map[*parkedHandBack]struct{}{},
+		backs: map[*parkedHandBack]struct{}{}, url: url,
 	}
 }
 
@@ -521,7 +528,7 @@ func (r *intakeRig) startHandingBackOnNATS() (delays func() []time.Duration) {
 // (Intake.handBackAfter), and wraps the take-over hook set leaves.
 func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 	r.t.Helper()
-	client, err := bus.Connect([]string{testnats.URL(r.t)})
+	client, err := bus.Connect([]string{r.url}, r.options...)
 	if err != nil {
 		r.t.Fatalf("connect the intake: %v", err)
 	}
@@ -1558,7 +1565,13 @@ func TestEachAppliedBatchWakesTheProjectsBoard(t *testing.T) {
 // in order and nothing reads the daemon again: the cursor is the starting point.
 func TestAStoppedIntakeReplaysWhatItMissed(t *testing.T) {
 	t.Parallel()
-	rig := newIntakeRig(t)
+	const prefix = "_INBOX_envoy.dispatch.legion-intake"
+	seed, public := testnats.User(t)
+	hub := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+		Publish: testnats.GrantRules{Allow: []string{">"}}, Subscribe: testnats.GrantRules{Allow: []string{prefix + ".>"}},
+	}})
+	rig := newIntakeRigOn(t, hub.AdminURL)
+	rig.url, rig.options = hub.URL(), []bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithInboxPrefix(prefix)}
 	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
 	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
 	rig.start()
@@ -1586,6 +1599,19 @@ func TestAStoppedIntakeReplaysWhatItMissed(t *testing.T) {
 		t.Errorf("the daemon served %d reads, want the starting one alone: the second take-over has the cursor to start from", served)
 	}
 	rig.requireWholeReadLines("INFRA", ReadReasonStart)
+	if !strings.HasPrefix(rig.subject, prefix+".") {
+		t.Fatalf("intake delivery subject %q is outside its configured prefix", rig.subject)
+	}
+	control, err := bus.Connect([]string{hub.URL()}, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithConnectInBackground())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	request, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := control.NotificationStreamInfo(request); err == nil {
+		t.Fatal("the Legion intake connection without the prefix received a reply")
+	}
 }
 
 // TestAGapTheStreamNoLongerHoldsMakesOneWholeRead: a message whose first sequence is past the

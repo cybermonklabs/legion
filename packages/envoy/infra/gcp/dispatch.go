@@ -132,6 +132,7 @@ type DispatchArgs struct {
 	NatsUrl        pulumi.StringInput `pulumi:"natsUrl,optional"`
 	NatsSeedSecret pulumi.StringInput `pulumi:"natsSeedSecret,optional"`
 	NatsAudience   string             `pulumi:"natsAudience,optional"`
+	InboxPrefix    string             `pulumi:"inboxPrefix,optional"`
 
 	SignInClientId            string             `pulumi:"signInClientId,optional"`
 	SignInClientSecret        pulumi.StringInput `pulumi:"signInClientSecret,optional" provider:"secret"`
@@ -267,6 +268,11 @@ type DispatchArgs struct {
 
 // Annotate supplies descriptions for the inline inputs; infer does not read field comments.
 func (a *DispatchArgs) Annotate(an infer.Annotator) {
+	an.Describe(&a.InboxPrefix,
+		"Reply inbox prefix of Dispatch's app-credential NATS connections. "+
+			"Unset or empty keeps _INBOX. Set, it must equal _INBOX_envoy.dispatch.<hostname in listener spelling>. "+
+			"The app receives ENVOY_MACHINE_ID from hostname; the listener retains its own inbox configuration. "+
+			"Configure only after the hub grants Dispatch this reply root. clusterOnly refuses this input.")
 	an.Describe(&a.SharedAgentToken,
 		"Whether to give Dispatch a shared agent token. "+
 			"When true (the default when unset), the component generates the RandomPassword "+
@@ -388,6 +394,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"mergeWindowImage", args.MergeWindowImage},
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount},
 		{"natsAudience", args.NatsAudience},
+		{"inboxPrefix", args.InboxPrefix},
 		{"signInClientId", args.SignInClientId},
 		{"signInDomain", args.SignInDomain},
 		{"publicOrigin", args.PublicOrigin},
@@ -923,6 +930,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"issueCreateScope", args.IssueCreateScope},
 		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
 		{"nativeRemovalStep", args.NativeRemovalStep},
+		{"inboxPrefix", args.InboxPrefix != ""},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
@@ -1751,6 +1759,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	if err := refuseDispatchNATSCredential(args); err != nil {
 		return dispatchSettings{}, err
+	}
+	if args.InboxPrefix != "" && args.InboxPrefix != "_INBOX_envoy.dispatch."+bus.ListenerSpelling(args.Hostname) {
+		return dispatchSettings{}, core.InputErrorf("inboxPrefix", "inboxPrefix must equal _INBOX_envoy.dispatch.<hostname in listener spelling>; hostname supplies ENVOY_MACHINE_ID")
 	}
 	if args.AgentSecretsAudience != "" && args.AgentSecretsUrl == "" {
 		return dispatchSettings{}, core.InputErrorf("agentSecretsUrl", "agentSecretsUrl is required when agentSecretsAudience is set")

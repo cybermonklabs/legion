@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // errIntentCopyWaits is what a copy of an event whose comment has delivery intents answers while
@@ -187,7 +188,7 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 	sessionID := ""
 	if send.dest.forward != nil {
 		sessionID = send.dest.forward.holder
-	} else if id, ok := strings.CutPrefix(send.dest.subject, contracts.AgentTopicPrefix); ok {
+	} else if id, ok := subjectnames.AgentSession(send.dest.subject); ok {
 		sessionID = id
 	}
 	if sessionID == "" {

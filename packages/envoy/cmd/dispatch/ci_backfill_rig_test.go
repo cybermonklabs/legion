@@ -269,10 +269,15 @@ type backfillRig struct {
 
 func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
 	t.Helper()
-	r := &backfillRig{t: t, db: storetest.Open(t), clock: clocktest.New(start)}
+	_, url := testnats.Start(t)
+	return newBackfillRigOn(t, start, url)
+}
+
+func newBackfillRigOn(t *testing.T, start time.Time, url string) *backfillRig {
+	t.Helper()
+	r := &backfillRig{t: t, db: storetest.Open(t), clock: clocktest.New(start), natsURL: url}
 	r.activateLongAgo()
 	r.clock.MoveAtEachArm(t)
-	_, r.natsURL = testnats.Start(t)
 	conn := testnats.Connect(t, r.natsURL)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream()

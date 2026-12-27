@@ -18,9 +18,11 @@ type PrivateProjectsSync struct {
 	Put, Deleted []string
 }
 
-func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool)) (*PrivateProjects, error) {
+// ConnectPrivateProjects opens the private-project writer with the connection's reply inbox prefix.
+// An empty inboxPrefix keeps nats.go's default.
+func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool), inboxPrefix string) (*PrivateProjects, error) {
 	writer, err := bus.ConnectPrivateProjects(urls, bus.WithName(name), bus.WithEnvironment(environment),
-		bus.WithConnectInBackground(), bus.WithSilentCutDetection())
+		bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithInboxPrefix(inboxPrefix))
 	if err != nil {
 		return nil, err
 	}

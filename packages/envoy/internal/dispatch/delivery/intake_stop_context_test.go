@@ -143,6 +143,7 @@ func TestARunArmsItsStopDeadlineBeforeTheFunctionScheduledAtItsCtxsEndRuns(t *te
 	tuning.stopArmed.Store(&armed)
 	client := intakeTestClient(t)
 	wanted := deliveryConsumerConfig(tuning)
+	wanted.DeliverSubject = client.Connection().NewInbox()
 	durable := newHeldDurable(tuning, client, nil, func(*intakeTuning) natsgo.ConsumerConfig { return wanted },
 		intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
 	durable.clock, durable.holdClock = stopClock, fakeIntakeClock()

@@ -80,6 +80,8 @@ const backfillDeployment = `{
             {"name": "DISPATCH_SERVER_URL", "value": "https://example-dispatch.example-tailnet.ts.net"},
             {"name": "DISPATCH_LISTEN_HOST", "value": "0.0.0.0"},
             {"name": "NATS_URLS", "value": "nats://example-hub.example-tailnet.ts.net:4222"},
+            {"name": "ENVOY_MACHINE_ID", "value": "host.example"},
+            {"name": "DISPATCH_INBOX_PREFIX", "value": "_INBOX_envoy.dispatch.host%2Eexample"},
             {"name": "ENVOY_ALLOW_REMOTE_NATS", "value": "1"},
             {"name": "NATS_SERVICE_TOKEN_FILE", "value": "/var/run/secrets/envoy/nats-token"},
             {"name": "ENVOY_NATS_SOCKS5_PROXY", "value": "example-dispatch-tailnet.dispatch.svc.cluster.local:1055"},
@@ -110,7 +112,8 @@ const backfillDeployment = `{
 }`
 
 var backfillJobSettings = []string{
-	"HOME", "DATABASE_URL", "DISPATCH_SERVER_URL", "NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "NATS_SERVICE_TOKEN_FILE",
+	"HOME", "DATABASE_URL", "DISPATCH_SERVER_URL", "NATS_URLS", "ENVOY_MACHINE_ID", "DISPATCH_INBOX_PREFIX",
+	"ENVOY_ALLOW_REMOTE_NATS", "NATS_SERVICE_TOKEN_FILE",
 	"ENVOY_NATS_SOCKS5_PROXY", "DISPATCH_APP_CLIENT_ID", "DISPATCH_APP_ID", "DISPATCH_APP_PEM_B64",
 }
 

@@ -199,6 +199,7 @@ const tables = [
   "subscription_removal_attempts",
   "envoy_transfers_sighting",
   "native_removal_turn_off",
+  "outbox_role_expiry_deliveries",
 ];
 
 const tablesIfPresent = [

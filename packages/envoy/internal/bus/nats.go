@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nuid"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/buildversion"
@@ -408,6 +409,7 @@ type Client struct {
 	js                          nats.JetStreamContext
 	urls                        []string
 	name                        string
+	inboxPrefix                 string
 	logger                      *slog.Logger
 	connectionSettings          nats.Option
 	dialer                      *socks5Dialer
@@ -687,6 +689,7 @@ func checkedStart(urls []string, ownsStream bool, opts connectOpts, settings nat
 func clientOf(opts connectOpts) *Client {
 	return &Client{
 		name:                        connectionName(opts.name),
+		inboxPrefix:                 opts.inboxPrefix,
 		publishAcknowledgementClock: opts.publishAcknowledgementClock,
 		reconnectErrClock:           opts.reconnectErrClock,
 		windowClock:                 opts.windowClock,
@@ -1203,6 +1206,14 @@ func (c *Client) Connection() *nats.Conn {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.Conn
+}
+
+// NewInbox allocates a reply or delivery subject without reading or locking the connection.
+func (c *Client) NewInbox() string {
+	if c.inboxPrefix == "" {
+		return nats.NewInbox()
+	}
+	return c.inboxPrefix + "." + nuid.Next()
 }
 
 func (c *Client) ConnectionChanged() <-chan struct{} {
@@ -2269,6 +2280,14 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 		ack.copiedFileBytes = 34 + len(msg.Subject) + MessageBytes(msg)
 	}
 	return ack, err
+}
+
+// EnvelopeMsgIDOn is the Nats-Msg-Id StoredMsgID gives item when its Topic is topic: the id of a
+// copy stored on item.Topic under another name's id, as Dispatch's outbox stores a copy on a
+// session's agent subject under a project under the id of the subject's old form.
+func EnvelopeMsgIDOn(item contracts.Envelope, topic string) string {
+	item.Topic = topic
+	return StoredMsgID(item)
 }
 
 var ErrUnacknowledged = errors.New("the stream did not acknowledge the publish, so it may hold the message")

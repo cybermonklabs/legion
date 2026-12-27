@@ -88,6 +88,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Deferred index builds run after the server starts serving, without holding the advisory lock another server needs to prepare its schema.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
+  `DISPATCH_INBOX_PREFIX` applies to every app-credential NATS connection and connection-allocated delivery inbox; held push durables change their delivery subject without resetting their position or releasing their hold.
+  Session relays retain their legacy session reply family, and a separate operator credential retains its own reply root.
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
   A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.
@@ -255,6 +257,10 @@ The four share one module, which pins their dependency versions, and one image; 
   Caller-supplied envelope keys do not change; the listener's takeover copy of a Dispatch `publish.` message uses `publish.takeover.<hex>` so a caller's earlier minted key cannot suppress it at the host.
 
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
+  Dispatch reads a recorded name through `subjectnames` instead.
+  It reads a role's topic by its claim key (`contracts.RoleClaimOf`), as the listener's role lanes read it, so the old-form twin of a free-form role under a project is another role.
+  It keeps an issue's old and project names as two names, because Dispatch publishes an issue's event under both and the stream stores both copies.
+  A session's answers bind an exact list of the session's forms (its old form, its `_` form and its form under each project Dispatch holds), because an index on the recorded names matches no wildcard.
 
 - The envelope, the shared constants, the Dispatch tool specs, the block schema, the project token, the words and bounds of native delivery and the catch-up wire's types and field tables are generated from `packages/contracts`.
 

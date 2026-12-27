@@ -13,6 +13,10 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "NATS_URLS", Default: "`envoy.natsUrls` from `envoy.json`", Required: "no",
 			Description: "Comma-separated NATS server URLs; a URL after the first that carries a user name or password names its scheme (`nats://`, `tls://`, `ws://` or `wss://`), and a comma in a credential is written `%2C`. Set, it overrides `envoy.json`; set but empty, it refuses startup." +
 				" Dispatch refuses a malformed list and gives the position of the rejected URL."},
+		{Name: "ENVOY_MACHINE_ID", Required: "when DISPATCH_INBOX_PREFIX is set",
+			Description: "Machine identity of Dispatch's NATS grant, shared with its listener. A configured DISPATCH_INBOX_PREFIX must name this identity in listener spelling, with each dot written `%2E`."},
+		{Name: "DISPATCH_INBOX_PREFIX", Default: "`_INBOX`", Required: "no",
+			Description: "Reply inbox prefix for every app-credential NATS connection, including commands, expiry reads, bucket watches and durable deliveries. Unset or empty keeps nats.go's `_INBOX.` replies. Set, it must equal `_INBOX_envoy.dispatch.` followed by ENVOY_MACHINE_ID in listener spelling; a missing identity or mismatch refuses startup and config check, naming both settings. Session relay replies retain `_INBOX.*.<session>.>`; a separate operator credential retains its own reply root. `/healthz` reports the effective prefix as `inbox_prefix`. Configure this only after the hub grants that reply root."},
 		{Name: "ENVOY_ALLOW_REMOTE_NATS", Required: "no",
 			Description: "Set to `1` to let Dispatch reach a NATS server that is not on this machine; without it Dispatch refuses one." +
 				" If this setting disallows a URL, the refusal gives that URL's position in the list: `NATS server URL <n> of <m> names another machine`."},

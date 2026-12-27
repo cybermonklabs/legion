@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // graphWriter is who the node and tuple store records as the writer of what a batch delivered.
@@ -292,11 +292,11 @@ func partOf(fromKind, fromID, toKind, toID string, at time.Time, event int64) gr
 // subject names, or the role a role topic names. An owner's topic family reaches whoever
 // subscribed to it, whom nothing records, so it reaches no node.
 func nodeOfSubject(subject string) (kind, id string, ok bool) {
-	if session, found := strings.CutPrefix(subject, contracts.AgentTopicPrefix); found {
-		return graphstore.KindSession, session, session != ""
+	if session, found := subjectnames.AgentSession(subject); found {
+		return graphstore.KindSession, session, true
 	}
-	if role, found := strings.CutPrefix(subject, contracts.RoleTopicPrefix); found {
-		return graphstore.KindRole, role, role != ""
+	if role, found := subjectnames.RoleClaim(subject); found {
+		return graphstore.KindRole, role, true
 	}
 	return "", "", false
 }

@@ -101,9 +101,13 @@ func newHarnessWithoutClient(t *testing.T) *harness {
 
 func openState(tb testing.TB) bus.KeyValue {
 	tb.Helper()
-	natsURL := testnats.URL(tb)
-	nc := testnats.Connect(tb, natsURL)
+	nc := testnats.Connect(tb, testnats.URL(tb))
 	tb.Cleanup(nc.Close)
+	return openStateOn(tb, nc)
+}
+
+func openStateOn(tb testing.TB, nc *natsgo.Conn) bus.KeyValue {
+	tb.Helper()
 	js, err := nc.JetStream(testnats.MaxWait(tb))
 	if err != nil {
 		tb.Fatalf("JetStream: %v", err)
@@ -1424,6 +1428,51 @@ func TestASweepReadsOnlyDuePendingEntries(t *testing.T) {
 		if got := outcome(report, guid); got != "" {
 			t.Fatalf("%s is due in an hour and the sweep decided it %q: it read a record it was not owed", guid, got)
 		}
+	}
+}
+
+func TestTheSweepsScansReadUnderTheirConnectionsInbox(t *testing.T) {
+	t.Parallel()
+	const prefix = "_INBOX_envoy.dispatch.host%2Eexample"
+	seed, public := testnats.User(t)
+	hub := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+		Publish: testnats.GrantRules{Allow: []string{">"}}, Subscribe: testnats.GrantRules{Allow: []string{prefix + ".>"}},
+	}})
+	conn, err := testnats.AwaitConnectSeed(t, hub.URL(), seed, natsgo.CustomInboxPrefix(prefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	h := newHarness(t)
+	h.state = openStateOn(t, conn)
+	due := h.fail("guid-due", http.StatusServiceUnavailable, 0)
+	h.webhook.Refuse(due.ID, http.StatusUnprocessableEntity)
+	if got := outcome(h.sweep(redeliver.Options{}), "guid-due"); got != redeliver.RequestRefused {
+		t.Fatalf("the first sweep's outcome is %q, want %q", got, redeliver.RequestRefused)
+	}
+	if got := outcome(h.sweep(redeliver.Options{Since: h.clock.Now().Add(time.Second)}), "guid-due"); got != redeliver.Waiting {
+		t.Fatalf("the scan of open records answered %q for guid-due, want %q", got, redeliver.Waiting)
+	}
+	h.webhook.Refuse(due.ID, 0)
+	h.clock.Advance(8 * time.Minute)
+	report := h.sweep(redeliver.Options{})
+	if got := outcome(report, "guid-due"); report.IndexEntries != 1 || got != redeliver.Redelivered {
+		t.Fatalf("the index scan delivered %d entries and decided guid-due %q, want 1 and %q", report.IndexEntries, got, redeliver.Redelivered)
+	}
+
+	control, err := testnats.AwaitConnectSeed(t, hub.URL(), seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(control.Close)
+	js, err := control.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := redeliver.OpenState(refused, control, js, 1); err == nil {
+		t.Fatal("the same credential opened the sweep's state without the prefix")
 	}
 }
 

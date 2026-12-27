@@ -24,7 +24,7 @@ import (
 func (state *startupState) startDelivery() (waitIntakes func()) {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
 	broker, attributor, boot := state.broker, state.attributor, state.boot
-	natsClient, envoyConfig, env := state.natsClient, state.envoyConfig, state.env
+	natsClient := state.natsClient
 	recordGitHubRead := state.recordGitHubRead
 	leases, wakes := state.leases, state.wakes
 	deliveryReconcileLeases, intakeLeases, legionIntakeLeases, ciIntakeLeases := leases.deliveryReconcile, leases.intake, leases.legionIntake, leases.ciIntake
@@ -64,12 +64,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	go reconcile.Run(ctx, deliveryReconcileLeases)
 	go delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
 	if natsClient != nil {
-		connectIntake := func(name string) (*bus.Client, error) {
-			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
-				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
-		}
 		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels,
+		stopIntakes, err := delivery.StartIntakes(ctx, state.connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels,
 			takeDeadline,
 			delivery.WithShortTestHolds(boot.DeliveryShortHolds),
 			delivery.WithTestStandbyReports(boot.DeliveryStandbyReports))
@@ -80,7 +76,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			state.exitBoot()
 		}
 		readers := legion.StateReaders{TokenDir: boot.LegionStateTokenDir, URLs: boot.LegionStateTokenURLs}
-		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake, readers, takeDeadline)
+		stopLegionIntake, err := legion.StartIntake(ctx, state.connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake, readers, takeDeadline)
 		if err != nil {
 			slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
 			cancel()
@@ -88,11 +84,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			state.stopGitHubRate()
 			state.exitBoot()
 		}
-		connectCIIntake := func(name string) (*bus.Client, error) {
-			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name))...)
-		}
 		window := delivery.CIWindow{Repos: state.mergeWindow, ApprovalCheck: state.approvalCheck, VerdictAppID: boot.VerdictAppID}
-		stopCIIntake, err := delivery.StartDedicatedCIIntake(ctx, connectCIIntake, database.Pool, ciIntakeLeases, state.met, window)
+		stopCIIntake, err := delivery.StartDedicatedCIIntake(ctx, state.connectCIIntake, database.Pool, ciIntakeLeases, state.met, window)
 		if err != nil {
 			slog.Error("dispatch: connect the CI intake to NATS", "error", err)
 			cancel()
