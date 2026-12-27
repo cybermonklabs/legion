@@ -1,5 +1,5 @@
 kind: Fixed
-body: Credential-request checks judge recorded result-carry reasons while keeping commit provenance and previews out of recorded prose, and still refuse unclassified fields.
+body: The controller scenarios' scorer reads the reason that `PUT /api/v2/issues/{key}/state` carries.
 time: 2026-12-26T16:35:00Z
 custom:
   Issue: INFRA-7352
