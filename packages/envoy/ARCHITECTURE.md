@@ -26,6 +26,9 @@ The three share one module, which pins their dependency versions, and one image;
 - `event-jobs git-facts`, in the same binary, also runs apart from the servers: it fetches each listed repository's default branch and pull request heads into a clone that its runs keep, and writes the merge, conflict, review-fix and approval facts that only git answers.
   After a repository's first run, it reads pull request facts from the event store alone.
 
+- `pglex` owns PostgreSQL tokenization, comment masking and statement splitting.
+  The append-only and lock-wait analyzers use it without linking `internal/pgmigrate`, which owns migration execution, schema parsing and database access.
+
 ### The Dispatch server
 
 - `cmd/dispatch` builds `envoy-dispatch`: the API, document rooms, sign-in, the GitHub read proxy and the web app's build (`packages/dispatch/ARCHITECTURE.md`).
@@ -51,6 +54,12 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Only required migrations gate readiness.
   Deferred index builds run after the server starts serving, without holding the advisory lock another server needs to prepare its schema.
+
+- A lock-only wait through the store's lock-wait helpers lifts the session's default statement timeout and keeps any other bound its transaction set; a bound equal to the session's default reads as none and is lifted.
+  The statements the lock-wait analyzer exempts (`lockwaits.Exemptions`) keep the bound they wait under, the session's default or one of their own, each for its stated reason.
+  A batch prepares under that lift unless a closed scalar expression or a complete reviewed query template proves preparation relation-free; spelling a schema alone does not prove which overload PostgreSQL selects.
+  A session-lock wait parses its reviewed lock statement only after executing the lift, in one unprepared extended-protocol batch whose implicit transaction restores the bound when it ends.
+  The store's README defines both the preparation proof boundary and the session helper's reviewed-input boundary.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 

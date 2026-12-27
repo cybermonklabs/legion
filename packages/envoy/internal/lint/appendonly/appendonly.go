@@ -17,7 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/pglex"
 )
 
 var Analyzer = &analysis.Analyzer{
@@ -113,7 +113,7 @@ func removalsIn(value built) map[removal]token.Pos {
 		starts[i] = length
 		length += len(piece.text)
 	}
-	statement := pgmigrate.WithoutComments(text)
+	statement := pglex.WithoutComments(text)
 	removals := map[removal]token.Pos{}
 	for _, match := range storeRowRemoval.FindAllStringSubmatchIndex(statement, -1) {
 		start, end := match[2], match[3]

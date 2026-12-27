@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/pglex"
 )
 
 type Identity struct {
@@ -105,15 +107,15 @@ func readReplaces(name string, version int, sql string) ([]Identity, error) {
 	var replaces []Identity
 	var problems []error
 	replacesCommentStarts := map[int]bool{}
-	_ = scanSQL(sql, func(token sqlToken) error {
-		text := strings.TrimSuffix(sql[token.start:token.end], "\r")
-		if token.kind != sqlComment || !isReplacesComment(text) {
+	_ = pglex.Scan(sql, func(token pglex.Lexeme) error {
+		text := strings.TrimSuffix(sql[token.Start:token.End], "\r")
+		if token.Kind != pglex.Comment || !isReplacesComment(text) {
 			return nil
 		}
-		replacesCommentStarts[token.start] = true
-		line := func() int { return lineOf(sql, token.start) }
+		replacesCommentStarts[token.Start] = true
+		line := func() int { return lineOf(sql, token.Start) }
 		match := replacesForm.FindStringSubmatch(text)
-		if match == nil || token.start > 0 && sql[token.start-1] != '\n' {
+		if match == nil || token.Start > 0 && sql[token.Start-1] != '\n' {
 			problems = append(problems, fmt.Errorf(
 				"migration %s line %d: %q is not a replaces line: write it alone on its line, as -- replaces: <version>_<name>.up.sql sha256:<64 lower-case hex digits>, naming the file and checksum the database records",
 				name, line(), text))

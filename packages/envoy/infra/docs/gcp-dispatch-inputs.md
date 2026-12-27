@@ -469,8 +469,8 @@ its own uid alone.
 SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is
 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags),
 `max_connections`). Every app pod opens up to `ConnectionsPerProcess` connections
-(`packages/envoy/internal/dispatch/store/pool.go`: the sum of its counted pools, its
-`LISTEN` connections and the direct HNSW freeze connection); the listener's and the front door's pods open none. During a roll, every
+(`packages/envoy/internal/dispatch/store/pool.go`: the sum of its counted pools, the health
+retirement allowance, its `LISTEN` connections and the direct HNSW freeze connection); the listener's and the front door's pods open none. During a roll, every
 app pod that holds connections, the replicas, the surge pod and pods still terminating for up to
 their grace period, times `ConnectionsPerProcess` must fit in the instance's `max_connections` less
 PostgreSQL's 3 superuser-reserved slots, so a consumer sets `databaseTier` for its replica count.
@@ -562,7 +562,7 @@ With both unset the app pod renders as it did before they existed.
 
 ### Connection budget
 
-`connectionBudget`, unset by default, renders the server's connection budget, `DISPATCH_CONNECTION_BUDGET` and `DISPATCH_CONNECTION_PROCESSES` on the app's `envoy-dispatch` container ("Connection budget" in `packages/envoy/cmd/dispatch/doc.go`), and checks at preview that every Dispatch process fits the database instance.
+`connectionBudget`, unset by default, renders the server's connection budget, `DISPATCH_CONNECTION_BUDGET` and `DISPATCH_CONNECTION_PROCESSES` on the app's `envoy-dispatch` container alone ("Connection budget" in `packages/envoy/cmd/dispatch/doc.go`), and checks at preview that every Dispatch process fits the database instance.
 Its fields:
 
 - `maxConnections`, at least 1: the instance's `max_connections`.
@@ -575,10 +575,17 @@ Its fields:
 
 - `otherProcesses`, optional: one entry for each other kind of Dispatch process that opens connections to the database, with its `kind`, the `count` that hold connections at one time and the `connections` one of them opens, each at least 1, such as the migration runner's lock watch and a file backfill Job.
 
+- `previousReplicas`, optional, at least 1: the `replicas` that an apply lowering `replicas` lowers from.
+  Set it in such an apply, to the count it lowers from: the old pods in their grace period are counted at the larger of the two counts.
+  Unset, it is `replicas`.
+
 `DISPATCH_CONNECTION_PROCESSES` is the most of the server's processes that hold connections at one time under the update rule the app Deployment renders with ([The pods](gcp-dispatch-operations.md#the-pods)).
-Rolled, above one replica, that is the `replicas` new pods, the `maxSurge` pods above them, and as many old pods as the replicas still in their grace period.
-Recreated, at one replica or under `replaceUnderHold`, it is the `replicas` pods alone.
-With `migrateStep`, the migrate Job counts as one more, at `dispatchConnectionsPerPod` connections, in either rule: it runs beside the earlier build's pods before the roll, and can run beside a roll that an earlier apply left unfinished.
+Rolled, above one replica, that is the `replicas` new pods, the `maxSurge` pods above them, and the old pods still in their grace period, as many as the larger of `replicas` and `previousReplicas`.
+Recreated, at one replica or under `replaceUnderHold`, it is the pods alone, as many as the larger of the two counts.
+With `migrateStep`, two migrate Jobs count as two more, at `dispatchConnectionsPerPod` connections each, in either rule: the Job, and the one that an interrupted apply can leave beside it, whose pod keeps its connections until it ends.
+They run beside the earlier build's pods before the roll, and can run beside a roll that an earlier apply left unfinished.
+The migrate Job renders neither variable: an `envoy-dispatch migrate` older than the two settings refuses a `DISPATCH_` setting it does not know.
+An older image's `envoy-dispatch` server ignores both and starts with no budget check of its own; the component's check at preview still holds.
 The component refuses two accounts, each refusal naming every term, its count and its connections:
 `connectionBudget.roles` when those processes, at `dispatchConnectionsPerPod` connections each (`store.ConnectionsPerProcess`, which `TestDispatchConnectionsPerPodIsTheServers` holds it to), pass `roles.server`, naming the least `roles.server` that fits;
 and `connectionBudget` when every role's budget and every other process's count times its connections pass the instance's budget, `maxConnections` less `otherDatabases` less the 3 connections PostgreSQL reserves for a superuser.
@@ -588,7 +595,7 @@ Unset, neither variable renders and nothing is checked, and `clusterOnly` refuse
 Production's values, from its instance (`max_connections` 800, 3 reserved for a superuser, and each database's backends) and the configuration of each process that connects, each at the most connections it is configured to open:
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.
-This account assumes `migrateStep` off: with it on, the migrate Job is a sixth process, `roles.server` is 6 times `dispatchConnectionsPerPod`, 828 in this build, the account and the `maxConnections` that covers it each grow by one `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=6`.
+This account assumes `migrateStep` off: with it on, the two migrate Jobs are a sixth and a seventh process, `roles.server` is 7 times `dispatchConnectionsPerPod`, the account and the `maxConnections` that covers it each grow by two `dispatchConnectionsPerPod`, and the app pods render `DISPATCH_CONNECTION_PROCESSES=7`.
 The other Dispatch processes in this baseline are the migration runner's lock watch (1), `versions` (1) and the operator's read login (2), which are 4 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
 Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 51 (`store.sharedPoolSize`) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection and one lock watch total at most 61, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
 
@@ -605,7 +612,7 @@ It starts no document service or permanent listener.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 
 The instance's budget is 800 less 165 less 3, 632.
-With no backfill Job or restore/conversion operator declared the account holds 5 × `dispatchConnectionsPerPod` + 4, which this build's constant puts above 632, so at today's `max_connections` the component refuses the account until the deployment makes it fit (below).
+With no backfill Job or restore/conversion operator declared the account holds 5 × `dispatchConnectionsPerPod` + 4, which this build's constant puts above 632, so at today's `max_connections` the component refuses the account until `maxConnections` covers it (below).
 A block of this shape, with `roles.server` at 5 × `dispatchConnectionsPerPod` and a `maxConnections` that covers the account, is accepted:
 
 ```yaml
@@ -622,9 +629,9 @@ connectionBudget:
 
 With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 61 }` or `- { kind: backfill-graph-store, count: 1, connections: 61 }` adds 61 to the account, and with both 122; the preview refuses each account that passes the instance's budget, naming each kind with its count and connections, the total and the budget.
 The other databases' backends also pass 165 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which at today's 800 leaves a budget of 604.
-So the deployment either raises the instance's `max_connections` to cover the account beside the other databases' backends and PostgreSQL's 3, with each declared Job's 61 on top;
-or lowers the app's pools once `DISPATCH_POOL_SIZE_*` makes them settings, to the peaks a measurement under the deployment's own load reads for each pod's `requests` and `leases` pools (the `leases` pool opens at most `store.LeasePoolSize`);
-or keeps the daemons' pools within the 165, or each Job out of a roll and the two Jobs out of one apply.
+So the deployment raises the instance's `max_connections` to cover the account beside the other databases' backends and PostgreSQL's 3, with each declared Job's 61 on top.
+The component accepts only an account that fits the inputs it is given, and at today's `max_connections` no other input makes this 2-replica account fit: the app's pool sizes are constants of this build.
+Keeping the daemons' pools within the 165, each Job out of a roll and the two Jobs out of one apply keeps the live instance within what the inputs declare; it does not change the account.
 
 Once the account fits, the app pods render `roles.server` as `DISPATCH_CONNECTION_BUDGET`, and `DISPATCH_CONNECTION_PROCESSES=5`.
 
@@ -808,8 +815,10 @@ Set it only with an `envoyImage` that contains the migrate command.
 The Job uses the app's database credentials and the Cloud SQL Proxy, not a transaction pooler.
 The Job can use up to one app pod's Postgres connections while the existing pods still serve:
 allow for that demand when sizing the instance. With `connectionBudget`, the server's roll counts
-the Job as one more process, so `roles.server` holds one more `dispatchConnectionsPerPod`, and the
-preview refuses a smaller one, naming the Job's term. With `clusterOnly`, the component refuses
+two migrate Jobs, the Job and the one that an interrupted apply can leave beside it, so
+`roles.server` holds two more `dispatchConnectionsPerPod`, and the preview refuses a smaller one,
+naming the Jobs' term; the Job renders neither budget variable
+([Connection budget](#connection-budget)). With `clusterOnly`, the component refuses
 `migrateStep: true`.
 
 `migrateDeadlineSeconds`, 1800 by default, is the migrate Job's `activeDeadlineSeconds` and the

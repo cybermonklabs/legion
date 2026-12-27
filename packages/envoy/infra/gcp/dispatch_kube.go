@@ -827,10 +827,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.apiV1End != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_API_V1_END", s.apiV1End))
 	}
-	if s.connectionBudget.budget > 0 {
-		appEnv = append(appEnv, valueEnv("DISPATCH_CONNECTION_BUDGET", strconv.Itoa(s.connectionBudget.budget)),
-			valueEnv("DISPATCH_CONNECTION_PROCESSES", strconv.Itoa(s.connectionBudget.processes)))
-	}
 	const dispatchCommand = "/usr/local/bin/envoy-dispatch"
 	appContainer := &corev1.ContainerArgs{
 		Name: pulumi.String("envoy-dispatch"), Image: pulumi.String(s.images.envoy),
@@ -884,10 +880,15 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		}
 		appOpts = append(appOpts, pulumi.DependsOn([]pulumi.Resource{job}))
 	}
-
-	if s.broker.serviceAccount != "" {
-		appContainer.Env = append(appEnv, valueEnv("DISPATCH_BROKER_SERVICE_ACCOUNT", s.broker.serviceAccount))
+	appOnlyEnv := appEnv
+	if s.connectionBudget.budget > 0 {
+		appOnlyEnv = append(appOnlyEnv, valueEnv("DISPATCH_CONNECTION_BUDGET", strconv.Itoa(s.connectionBudget.budget)),
+			valueEnv("DISPATCH_CONNECTION_PROCESSES", strconv.Itoa(s.connectionBudget.processes)))
 	}
+	if s.broker.serviceAccount != "" {
+		appOnlyEnv = append(appOnlyEnv, valueEnv("DISPATCH_BROKER_SERVICE_ACCOUNT", s.broker.serviceAccount))
+	}
+	appContainer.Env = appOnlyEnv
 	appContainer.Lifecycle = sleepPreStop(s.preStopSeconds)
 	appContainer.LivenessProbe = answersProbe(8766, 10, 3)
 	var ready *corev1.ProbeArgs

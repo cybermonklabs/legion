@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/pglex"
 )
 
 type cutInputs struct {
@@ -219,7 +220,7 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	text.WriteString(sections[1])
 	text.WriteString(sections[2])
 	baseline := text.String()
-	if strings.Contains(pgmigrate.WithoutComments(baseline), "CONCURRENTLY") {
+	if strings.Contains(pglex.WithoutComments(baseline), "CONCURRENTLY") {
 		return "", errors.New("the baseline holds CONCURRENTLY, which no statement of its one transaction may run")
 	}
 	if err := os.WriteFile(filepath.Join(sourceDir, "migrations", baselineName(in.version)), []byte(baseline), 0o644); err != nil {

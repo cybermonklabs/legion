@@ -2778,7 +2778,9 @@ func actScopes(credential *model.Credential) []string {
 // rather than silently recording the write as a session the caller merely asked for. The refusal
 // names no session ID: it points the caller at whoami, which names the session the credential
 // proved. Every credential that proves no session — a cookie, a personal token, a Kubernetes
-// service-account token — keeps the rule above exactly.
+// service-account token — keeps the rule above exactly. A delegated token's line names, and its
+// time is charged to, the session that acts for its subject (brokerTokenActor), while the actor it
+// resolves stays that subject.
 func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	// The origin of the body's actor is free text a reader is shown, so it is stored with line
 	// feeds alone (pmdoc.LineFeeds), as every free text a write stores is, on both branches below.
@@ -2826,7 +2828,7 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 				Scopes:        actScopes(authenticated.Credential),
 			}
 		}
-		accesslog.Note(r.Context(), accesslog.KindSession, actor.ID)
+		accesslog.Note(r.Context(), accesslog.KindSession, notedSession(actor.ID, authenticated.Credential))
 		return actor, nil
 	}
 	if supplied == nil || supplied.Kind != "session" || strings.TrimSpace(supplied.ID) == "" {
@@ -3398,11 +3400,12 @@ func queryNames(raw, key string) bool {
 // is, the session a broker-issued token proved — so a write records which credential made it and
 // not only whom it was made for. A browser's cookie names no agent, since the person themselves
 // acted, and carries none. A credential that proved no session takes the one the `session` query
-// parameter names where the caller gives it, the convention messages.go already reads; one that
-// proved a session is refused a parameter naming another, 403 ACTOR_SESSION_MISMATCH, which is
-// what bearerSessionActor answers the same disagreement in a body. On a /api/v2 route the
-// parameter is the one the decoder read (requestSession, R4); on every other route it is read off
-// the raw query, as it always was.
+// parameter names where the caller gives it, the convention messages.go already reads, and the
+// request's access line names, and its database time is charged to, that session
+// (accesslog.NoteActingSession); one that proved a session is refused a parameter naming another,
+// 403 ACTOR_SESSION_MISMATCH, which is what bearerSessionActor answers the same disagreement in a
+// body. On a /api/v2 route the parameter is the one the decoder read (requestSession, R4); on every
+// other route it is read off the raw query, as it always was.
 func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 	actor, ok := s.actingPersonWithCredential(w, r)
 	actor.Credential = nil // Writers record a person, not the credential used to resolve them.
@@ -3436,6 +3439,9 @@ func (s *server) actingResolvedPerson(w http.ResponseWriter, r *http.Request, ac
 				writeError(w, r, apicode.ActorSessionMismatch,
 					"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
 				return model.Actor{}, false
+			}
+			if session == "" {
+				accesslog.NoteActingSession(r.Context(), named)
 			}
 			session = named
 		}
@@ -3517,7 +3523,8 @@ func (s *server) settingsWriter(w http.ResponseWriter, r *http.Request, supplied
 // disagreement bearerSessionActor and actingPerson both refuse, 403 ACTOR_SESSION_MISMATCH, rather
 // than a write recorded as a session the caller merely asked for. The act keeps SessionProven
 // only when the body names the session the credential proved; a session the body alone names is
-// not proven.
+// not proven. Where the act named no session, the request's access line names, and its database
+// time is charged to, the session the body names (accesslog.NoteActingSession).
 //
 // Only those routes read it: decodeJSON ignores a member the route's input struct does not
 // declare (it logs the member at debug and decodes the rest), so a body actor on any other route
@@ -3538,6 +3545,9 @@ func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Acto
 		writeError(w, r, apicode.ActorSessionMismatch,
 			"this request acts for a session of its own, and its actor names another session; GET /api/v1/whoami names the session its credential proved, and otherwise its session parameter names it")
 		return model.Actor{}, false
+	}
+	if actor.Act.Session == "" {
+		accesslog.NoteActingSession(r.Context(), named)
 	}
 	// A copy, so a handler holding the actor actingPerson answered keeps the act it was given.
 	act := *actor.Act

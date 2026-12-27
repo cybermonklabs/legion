@@ -3,12 +3,14 @@ package pgmigrate
 import (
 	"fmt"
 	"strings"
+
+	"github.com/sjawhar/envoy/pglex"
 )
 
 const directivePrefix = "-- pgmigrate:"
 
 type landedToken struct {
-	kind sqlTokenKind
+	kind pglex.Kind
 	text string
 	line int
 }
@@ -16,9 +18,9 @@ type landedToken struct {
 func landedTokens(sql string) []landedToken {
 	var tokens []landedToken
 	lineOf := lineCounter(sql)
-	_ = scanSQL(sql, func(token sqlToken) error {
-		if token.kind != sqlSpace && token.kind != sqlComment {
-			tokens = append(tokens, landedToken{kind: token.kind, text: sql[token.start:token.end], line: lineOf(token.start)})
+	_ = pglex.Scan(sql, func(token pglex.Lexeme) error {
+		if token.Kind != pglex.Space && token.Kind != pglex.Comment {
+			tokens = append(tokens, landedToken{kind: token.Kind, text: sql[token.Start:token.End], line: lineOf(token.Start)})
 		}
 		return nil
 	})
@@ -28,15 +30,15 @@ func landedTokens(sql string) []landedToken {
 func directiveLines(sql string) []landedToken {
 	var directives []landedToken
 	lineOf := lineCounter(sql)
-	_ = scanSQL(sql, func(token sqlToken) error {
-		if token.kind != sqlComment || !strings.HasPrefix(sql[token.start:token.end], directivePrefix) {
+	_ = pglex.Scan(sql, func(token pglex.Lexeme) error {
+		if token.Kind != pglex.Comment || !strings.HasPrefix(sql[token.Start:token.End], directivePrefix) {
 			return nil
 		}
-		start, end := strings.LastIndexByte(sql[:token.start], '\n')+1, len(sql)
-		if n := strings.IndexByte(sql[token.end:], '\n'); n >= 0 {
-			end = token.end + n
+		start, end := strings.LastIndexByte(sql[:token.Start], '\n')+1, len(sql)
+		if n := strings.IndexByte(sql[token.End:], '\n'); n >= 0 {
+			end = token.End + n
 		}
-		directives = append(directives, landedToken{kind: token.kind, text: sql[start:end], line: lineOf(token.start)})
+		directives = append(directives, landedToken{kind: token.Kind, text: sql[start:end], line: lineOf(token.Start)})
 		return nil
 	})
 	return directives

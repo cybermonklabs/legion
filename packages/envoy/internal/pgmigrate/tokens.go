@@ -1,5 +1,7 @@
 package pgmigrate
 
+import "github.com/sjawhar/envoy/pglex"
+
 // TokenKind is the class of a token that WalkTokens visits.
 type TokenKind int
 
@@ -32,9 +34,9 @@ type Token struct {
 func (t Token) Identifier(text string) (string, bool) {
 	switch t.Kind {
 	case TokenWord:
-		return truncateIdentifier(downcaseIdentifier(text[t.Start:t.End])), true
+		return pglex.TruncateIdentifier(downcaseIdentifier(text[t.Start:t.End])), true
 	case TokenQuotedName:
-		return truncateIdentifier(t.Name), true
+		return pglex.TruncateIdentifier(t.Name), true
 	}
 	return "", false
 }
@@ -43,24 +45,24 @@ func (t Token) Identifier(text string) (string, bool) {
 // It returns -1 on success, or the byte offset of the first token that failed lexing.
 // Tokens from a failed walk can be incomplete.
 func WalkTokens(text string, visit func(Token)) int {
-	return lexSQL(text, true, func(token sqlToken) {
+	return pglex.Lex(text, true, func(token pglex.Lexeme) {
 		kind := TokenOther
-		switch token.kind {
-		case sqlSpace:
+		switch token.Kind {
+		case pglex.Space:
 			kind = TokenSpace
-		case sqlComment:
+		case pglex.Comment:
 			kind = TokenComment
-		case sqlString, sqlDollarString:
+		case pglex.String, pglex.DollarString:
 			kind = TokenString
-		case sqlUnicodeEscape:
-			if token.start+2 < len(text) && text[token.start+2] == '\'' {
+		case pglex.UnicodeEscape:
+			if token.Start+2 < len(text) && text[token.Start+2] == '\'' {
 				kind = TokenString
 			}
-		case sqlQuotedIdentifier:
+		case pglex.QuotedIdentifier:
 			kind = TokenQuotedName
-		case sqlWord:
+		case pglex.Word:
 			kind = TokenWord
 		}
-		visit(Token{Kind: kind, Start: token.start, End: token.end, Name: token.identifier})
-	}, nil)
+		visit(Token{Kind: kind, Start: token.Start, End: token.End, Name: token.Identifier})
+	})
 }

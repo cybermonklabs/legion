@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/pglex"
 )
 
 type rowWrite int
@@ -36,7 +38,7 @@ var touchedTablePatterns = []struct {
 	{regexp.MustCompile(`(?is)\breferences\s+(?:only\s+)?([\w."]+)`), 0, nil},
 }
 
-func alterTableTouch(sql string, tokens []sqlToken) touch {
+func alterTableTouch(sql string, tokens []pglex.Lexeme) touch {
 	r := headReader{sql: sql, tokens: tokens}
 	if !r.keyword("alter") || !r.keyword("table") {
 		return touch{}
@@ -62,16 +64,16 @@ func readLockName(r *headReader) string {
 	first := true
 	for r.at < len(r.tokens) {
 		token := r.tokens[r.at]
-		text := r.sql[token.start:token.end]
-		switch token.kind {
-		case sqlWord:
+		text := r.sql[token.Start:token.End]
+		switch token.Kind {
+		case pglex.Word:
 			text = downcaseIdentifier(text)
-		case sqlQuotedIdentifier:
-			if token.identifier == "" || len(text) != len(token.identifier)+strings.Count(token.identifier, `"`)+2 {
+		case pglex.QuotedIdentifier:
+			if token.Identifier == "" || len(text) != len(token.Identifier)+strings.Count(token.Identifier, `"`)+2 {
 				return ""
 			}
-			if plainLockNamePart.MatchString(token.identifier) {
-				text = token.identifier
+			if plainLockNamePart.MatchString(token.Identifier) {
+				text = token.Identifier
 			}
 		default:
 			return ""
@@ -155,8 +157,8 @@ func normalizeMatchedName(raw string) string {
 	if !strings.ContainsRune(raw, '"') {
 		return strings.TrimPrefix(downcaseIdentifier(raw), "public.")
 	}
-	var tokens []sqlToken
-	scanSQL(raw, func(token sqlToken) error {
+	var tokens []pglex.Lexeme
+	pglex.Scan(raw, func(token pglex.Lexeme) error {
 		tokens = append(tokens, token)
 		return nil
 	})
@@ -215,43 +217,43 @@ func foreignKeys(ctx context.Context, q Querier) ([]foreignKey, error) {
 
 func readMigration(sql string, code *strings.Builder, out []touch, inBody bool) []touch {
 	statement := ""
-	var alter []sqlToken
+	var alter []pglex.Lexeme
 	finishAlter := func() {
 		if table := alterTableTouch(sql, alter); table.name != "" {
 			out = append(out, table)
 		}
 		alter = alter[:0]
 	}
-	scanSQL(sql, func(token sqlToken) error {
-		text := sql[token.start:token.end]
+	pglex.Scan(sql, func(token pglex.Lexeme) error {
+		text := sql[token.Start:token.End]
 		switch {
-		case token.kind == sqlSpace || token.kind == sqlComment:
-		case token.kind == sqlOther && text == ";":
+		case token.Kind == pglex.Space || token.Kind == pglex.Comment:
+		case token.Kind == pglex.Other && text == ";":
 			finishAlter()
 		default:
-			if inBody && len(alter) == 1 && !(token.kind == sqlWord && strings.EqualFold(text, "table")) {
+			if inBody && len(alter) == 1 && !(token.Kind == pglex.Word && strings.EqualFold(text, "table")) {
 				alter = alter[:0]
 			}
-			if len(alter) != 0 || (inBody || statement == "") && token.kind == sqlWord && strings.EqualFold(text, "alter") {
+			if len(alter) != 0 || (inBody || statement == "") && token.Kind == pglex.Word && strings.EqualFold(text, "alter") {
 				alter = append(alter, token)
 			}
 		}
 		switch {
-		case token.kind == sqlComment, token.kind == sqlSpace:
+		case token.Kind == pglex.Comment, token.Kind == pglex.Space:
 			code.WriteByte(' ')
-		case token.kind == sqlString, token.kind == sqlUnicodeEscape && text[2] == '\'':
+		case token.Kind == pglex.String, token.Kind == pglex.UnicodeEscape && text[2] == '\'':
 			code.WriteString("''")
-		case token.kind == sqlDollarString && statement == "do":
+		case token.Kind == pglex.DollarString && statement == "do":
 			open := strings.IndexByte(text[1:], '$') + 2
 			body := strings.TrimSuffix(text[open:], text[:open])
 			code.WriteByte(' ')
 			out = readMigration(body, code, out, true)
 			code.WriteByte(' ')
-		case token.kind == sqlDollarString:
+		case token.Kind == pglex.DollarString:
 			code.WriteString("''")
 		default:
 			switch {
-			case token.kind == sqlWord && statement == "":
+			case token.Kind == pglex.Word && statement == "":
 				statement = strings.ToLower(text)
 			case text == ";":
 				statement = ""

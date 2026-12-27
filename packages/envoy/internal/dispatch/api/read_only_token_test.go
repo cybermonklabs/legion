@@ -22,8 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/pglex"
 )
 
 func readOnlyProbePath(pattern string) string {
@@ -596,7 +596,7 @@ func writesOf(statement string) ([]string, bool) {
 }
 
 func readWritesOf(statement string) ([]string, bool) {
-	read := pgmigrate.WithoutComments(statement)
+	read := pglex.WithoutComments(statement)
 	read = upsertUpdate.ReplaceAllString(read, "do upsert")
 	if mergeInto.MatchString(read) {
 		read = mergeAction.ReplaceAllString(read, "then merge_action")

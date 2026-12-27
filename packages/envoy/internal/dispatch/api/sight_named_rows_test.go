@@ -317,7 +317,7 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 				plain.PrimaryArtifactID, asked.login, read.SpecForm, opened.Body.String(), root, asked.sees)
 		}
 	}
-	form, err := f.rig.served.deps.SpecForm.specFormOf(context.Background(), f.rig.database.Pool,
+	form, err := f.rig.served.deps.SpecForm.specFormOf(context.Background(), f.rig.database.Pool, nil,
 		[]model.AskApprovalDocument{{ArtifactID: document, Name: "spec.md", Version: 1}}, specform.ActRequest)
 	if err != nil {
 		t.Fatalf("judge %s: %v", document, err)

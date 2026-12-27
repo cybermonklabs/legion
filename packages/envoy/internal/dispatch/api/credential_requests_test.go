@@ -93,33 +93,32 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 	unconfiguredToken := mintPersonalToken(t, unconfigured, "alice", actingTokenName, nil).Token
 	code := map[string]any{"code": "ABCD-1234"}
 	for _, route := range []struct {
-		method, path     string
-		body             any
-		notesActingAgent bool
-		withoutBroker    string
+		method, path  string
+		body          any
+		withoutBroker string
 	}{
-		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", code, true, ""},
-		{http.MethodPost, "/api/v1/credential-requests/rec1/deny", code, true, ""},
-		{http.MethodPost, "/api/v1/credential-requests/rec1/dismiss", nil, true, ""},
-		{http.MethodPost, "/api/v1/credential-requests/machine-lookup", code, true, ""},
-		{http.MethodGet, "/api/v1/credential-grants?approver=me", nil, false, ""},
-		{http.MethodPost, "/api/v1/credential-grants/grant1/revoke", nil, true, ""},
-		{http.MethodGet, "/api/v1/machine-logins", nil, false, ""},
-		{http.MethodPost, "/api/v1/machine-logins/cred1/revoke", nil, true, ""},
-		{http.MethodGet, "/api/v1/signins", nil, false, ""},
-		{http.MethodPost, "/api/v1/signins/signin1/revoke", nil, true, ""},
-		{http.MethodGet, "/api/v1/credential-requests?approver=me", nil, false, "null"},
-		{http.MethodGet, "/api/v1/credentials/capabilities", nil, false, `{"machine_code_page":false,"dispatch_sign_in":false}`},
-		{http.MethodGet, "/api/v2/credential-requests", nil, false, ""},
-		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "approved"}, true, ""},
-		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "dismissed"}, true, ""},
-		{http.MethodPost, "/api/v2/machine-login-lookups", code, true, ""},
-		{http.MethodGet, "/api/v2/credential-grants", nil, false, ""},
-		{http.MethodDelete, "/api/v2/credential-grants/grant1", nil, true, ""},
-		{http.MethodGet, "/api/v2/machine-logins", nil, false, ""},
-		{http.MethodDelete, "/api/v2/machine-logins/cred1", nil, true, ""},
-		{http.MethodGet, "/api/v2/me/signins", nil, false, ""},
-		{http.MethodDelete, "/api/v2/me/signins/signin1", nil, true, ""},
+		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", code, ""},
+		{http.MethodPost, "/api/v1/credential-requests/rec1/deny", code, ""},
+		{http.MethodPost, "/api/v1/credential-requests/rec1/dismiss", nil, ""},
+		{http.MethodPost, "/api/v1/credential-requests/machine-lookup", code, ""},
+		{http.MethodGet, "/api/v1/credential-grants?approver=me", nil, ""},
+		{http.MethodPost, "/api/v1/credential-grants/grant1/revoke", nil, ""},
+		{http.MethodGet, "/api/v1/machine-logins", nil, ""},
+		{http.MethodPost, "/api/v1/machine-logins/cred1/revoke", nil, ""},
+		{http.MethodGet, "/api/v1/signins", nil, ""},
+		{http.MethodPost, "/api/v1/signins/signin1/revoke", nil, ""},
+		{http.MethodGet, "/api/v1/credential-requests?approver=me", nil, "null"},
+		{http.MethodGet, "/api/v1/credentials/capabilities", nil, `{"machine_code_page":false,"dispatch_sign_in":false}`},
+		{http.MethodGet, "/api/v2/credential-requests", nil, ""},
+		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "approved"}, ""},
+		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "dismissed"}, ""},
+		{http.MethodPost, "/api/v2/machine-login-lookups", code, ""},
+		{http.MethodGet, "/api/v2/credential-grants", nil, ""},
+		{http.MethodDelete, "/api/v2/credential-grants/grant1", nil, ""},
+		{http.MethodGet, "/api/v2/machine-logins", nil, ""},
+		{http.MethodDelete, "/api/v2/machine-logins/cred1", nil, ""},
+		{http.MethodGet, "/api/v2/me/signins", nil, ""},
+		{http.MethodDelete, "/api/v2/me/signins/signin1", nil, ""},
 	} {
 		t.Run(route.method+" "+route.path, func(t *testing.T) {
 			logged := captureLog(t)
@@ -151,10 +150,7 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 			if len(lines) != 2 {
 				t.Fatalf("access log = %q, want one line per request", lines)
 			}
-			want := []string{"caller_kind=token", "caller=alice"}
-			if route.notesActingAgent {
-				want = []string{"caller_kind=session", "caller=" + actingSession, "credential=token:alice"}
-			}
+			want := []string{"caller_kind=session", "caller=" + actingSession, "credential=token:alice"}
 			for i, line := range lines {
 				for _, field := range want {
 					if !strings.Contains(line+" ", " "+field+" ") {

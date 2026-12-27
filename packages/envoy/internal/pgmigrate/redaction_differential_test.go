@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testpg"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/pglex"
 )
 
 const marker = "zqz"
@@ -60,19 +61,19 @@ func readingHides(r reading, at int) bool {
 		return true
 	}
 	for _, tok := range r.tokens {
-		if tok.kind.opaque() && tok.start < end && at < tok.end {
+		if tok.Kind.Opaque() && tok.Start < end && at < tok.End {
 			return true
 		}
 	}
 	return false
 }
 
-func sameOpaqueSpans(a, b []sqlToken) bool {
+func sameOpaqueSpans(a, b []pglex.Lexeme) bool {
 	for {
-		for len(a) > 0 && !a[0].kind.opaque() {
+		for len(a) > 0 && !a[0].Kind.Opaque() {
 			a = a[1:]
 		}
-		for len(b) > 0 && !b[0].kind.opaque() {
+		for len(b) > 0 && !b[0].Kind.Opaque() {
 			b = b[1:]
 		}
 		if len(a) == 0 || len(b) == 0 {

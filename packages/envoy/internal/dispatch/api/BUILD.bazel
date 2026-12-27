@@ -152,6 +152,16 @@ go_library(
 
 NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
 
+_API_ISOLATED_GROUPS = [
+    "restricted_member_names",
+    "search_at_cut_crossing_one_in_twenty_changes",
+    "search_at_cut_crossing_one_in_two_changes",
+    "search_at_cut_no_changes",
+    "search_at_cut_one_in_twenty_changes",
+    "search_at_cut_one_in_two_changes",
+    "text_read_costs",
+]
+
 # Put one empty file named for each top-level Go test in test_membership/<group>/.
 # The shard exclusions and dedicated parts use the same names.
 _TEST_MEMBERSHIP = {
@@ -190,7 +200,7 @@ _TEST_MEMBERSHIP = {
         "pg_stat",
         "snapshot_grants",
         "source_guards",
-    ]
+    ] + _API_ISOLATED_GROUPS
 }
 
 COUNTED_WALK_PACKAGES = [
@@ -229,7 +239,8 @@ go_test(
             _TEST_MEMBERSHIP["issue_list_filters"] +
             _TEST_MEMBERSHIP["issue_list_key_sets"] +
             _TEST_MEMBERSHIP["issue_list_scale"] +
-            _TEST_MEMBERSHIP["issue_list_stream"],
+            _TEST_MEMBERSHIP["issue_list_stream"] +
+            [test for group in _API_ISOLATED_GROUPS for test in _TEST_MEMBERSHIP[group]],
         ),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
@@ -295,7 +306,7 @@ go_test(
     env = _API_ENV,  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    shards = 48,  # keep
+    shards = 41,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "bun",
@@ -452,6 +463,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/aborttest",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
@@ -493,6 +505,7 @@ go_test(
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/pglex",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testgo",
@@ -518,6 +531,39 @@ go_test(
 )
 
 _API_PART_TAGS = ["resources:memory:2500"]
+
+# keep
+[
+    go_test_part(
+        name = "api_" + group + "_test",
+        size = "medium",
+        timeout = "moderate",
+        of = "api_test",
+        args = [
+            "-test.run",
+            anchored(_TEST_MEMBERSHIP[group]),
+        ] + (["-test.parallel=1"] if group in [
+            "restricted_member_names",
+            "text_read_costs",
+        ] else []),
+        check = "//packages/envoy/scripts:database_skips_check",
+        deadline = 300,
+        services = ["postgres"],
+        shared = True,
+        tags = [
+            "exclusive",
+            "resources:memory:9600",
+        ],
+        tools = [
+            "bun",
+            "bun_checkout_lazy",
+            "git",
+            "postgresql",
+            "source_tree",
+        ],
+    )
+    for group in _API_ISOLATED_GROUPS
+]
 
 # keep
 go_test_part(
