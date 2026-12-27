@@ -42,8 +42,6 @@ type Group struct {
 
 const groupVersion = 1
 
-// A time outside these two is a time in another unit: 2026 in seconds, microseconds or nanoseconds, read
-// as milliseconds, is in 1970 or far past 2100.
 var (
 	groupTimesFrom = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	groupTimesTo   = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -85,7 +83,7 @@ func (g Group) check(key string) error {
 		switch {
 		case err != nil:
 			return err
-		case !ValidClaimKey(role) || claim.Key != role:
+		case !Valid(claim.Role) || claim.Key != role:
 			return fmt.Errorf("%q is no claim key of a role", role)
 		case claim.Project == contracts.NoProject:
 			return fmt.Errorf("role %q names no project", role)

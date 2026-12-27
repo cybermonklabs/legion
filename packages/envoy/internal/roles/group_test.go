@@ -75,14 +75,16 @@ func TestAGroupRecordThatIsNotWholeIsRefused(t *testing.T) {
 		{"a time before the first", bus.RoleGroupSmall, small, `"restored_at":null`, `"restored_at":1577836799999`},
 		{"a time after the last", bus.RoleGroupSmall, small, `"restored_at":null`, `"restored_at":4102444800001`},
 		{"a time as text", bus.RoleGroupSmall, small, `"restored_at":null`, `"restored_at":"1798387200123"`},
-		{"an unknown side", bus.RoleGroupSmall, small, `"listener"`, `"dispatch"`},
+		{"an unknown side", bus.RoleGroupRest, rest, `"side":"moving"`, `"side":"dispatch"`},
 		{"a side that leaves one while it does not move", bus.RoleGroupSmall, small, `"from":null`, `"from":"service"`},
 		{"a move that leaves no side", bus.RoleGroupRest, rest, `"from":"listener"`, `"from":null`},
 		{"a move that leaves itself", bus.RoleGroupRest, rest, `"from":"listener"`, `"from":"moving"`},
+		{"a start in seconds", bus.RoleGroupRest, rest, `"started_at":1798387200123`, `"started_at":1798387200`},
 		{"a move with no start", bus.RoleGroupRest, rest, `"started_at":1798387200123`, `"started_at":null`},
 		{"the small group with no roles field", bus.RoleGroupSmall, small, `,"roles":["ACME.reviewer"]`, ``},
 		{"the small group with null roles", bus.RoleGroupSmall, small, `["ACME.reviewer"]`, `null`},
 		{"a role that is no claim key", bus.RoleGroupSmall, small, `"ACME.reviewer"`, `"group.rest"`},
+		{"a role with a space", bus.RoleGroupSmall, small, `"ACME.reviewer"`, `"ACME.re viewer"`},
 		{"a role of no project", bus.RoleGroupSmall, small, `"ACME.reviewer"`, `"reviewer"`},
 		{"a role of no project that says so", bus.RoleGroupSmall, small, `"ACME.reviewer"`, `"_.reviewer"`},
 		{"a role under another project than its name says", bus.RoleGroupSmall, small, `"ACME.reviewer"`, `"OTHER.legion-acme-acme-12-architect"`},
@@ -110,7 +112,7 @@ func TestAGroupRecordThatIsNotWholeIsRefused(t *testing.T) {
 		{"no side", bus.RoleGroupSmall, Group{}},
 		{"a move with no start", bus.RoleGroupSmall, Group{Side: GroupMoving, From: GroupListener}},
 		{"a time in 1970", bus.RoleGroupSmall, Group{Side: GroupListener, LeasesLostAt: time.UnixMilli(1798387200)}},
-		{"a role with a space", bus.RoleGroupSmall, Group{Side: GroupListener, Roles: []string{"a b"}}},
+		{"a role with a space", bus.RoleGroupSmall, Group{Side: GroupListener, Roles: []string{"ACME.re viewer"}}},
 		{"roles in the other group", bus.RoleGroupRest, Group{Side: GroupListener, Roles: []string{"ACME.reviewer"}}},
 	} {
 		if text, err := EncodeGroup(bad.key, bad.group); err == nil {
@@ -119,7 +121,6 @@ func TestAGroupRecordThatIsNotWholeIsRefused(t *testing.T) {
 	}
 }
 
-// Grants and other programs hold these texts.
 func TestTheKeysOfTheGroupsAreNoClaims(t *testing.T) {
 	if got, want := [...]string{bus.RoleGroupSmall, bus.RoleGroupRest, bus.RoleGroupKeys}, [...]string{"group.small", "group.rest", "group.*"}; got != want {
 		t.Errorf("the keys of the groups are %q, want %q", got, want)

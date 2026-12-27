@@ -45,7 +45,7 @@ const (
 	// names no listener and does not route delivery.
 	InterestBucket = "envoy_interests"
 	// RoleClaimBucket holds each role lane's claim, its holder session, keyed by role
-	// (internal/store), and beside the claims the two records under RoleGroupKeys.
+	// (internal/store). The two records under RoleGroupKeys belong beside the claims.
 	RoleClaimBucket = "envoy_roles"
 	// SessionBucket holds each live session's registration, keyed by session id
 	// (internal/session).
@@ -121,9 +121,10 @@ const (
 )
 
 // The keys in RoleClaimBucket of the two records that say who serves a role, the listener or the role
-// service (internal/roles, Group). RoleGroupKeys is the subject filter of both. It matches no claim, so
-// a scan of the claims passes over what it matches. A reader takes a missing record as one that says
-// moving: nobody serves the group's roles then.
+// service (internal/roles, Group). Nothing in this build writes or reads them. RoleGroupKeys is the
+// subject filter of both and matches no claim: once a record exists, a scan of the claims has to pass
+// over what it matches. A missing record counts as one that says moving. Without RoleGroupSmall no role
+// at all is served, since only its list says which group a role is in.
 const (
 	RoleGroupSmall = "group.small"
 	RoleGroupRest  = "group.rest"
