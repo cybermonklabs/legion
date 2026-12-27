@@ -24,14 +24,22 @@ const (
 	segmentsRefresh   = "visit_segment_rows_refresh"
 )
 
+const refreshFailed = 730
+
 func holdTimelineRefreshes(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue, segmentsRefresh} {
 		if count(t, store, "SELECT count() FROM system.tables WHERE database = 'events' AND name = '"+view+"'") == 0 {
 			continue
 		}
-		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+view+" MODIFY REFRESH EVERY 1 YEAR APPEND"); err != nil {
+		admin := store.Client(telemetrytest.Admin)
+		if err := admin.Exec(t.Context(), "ALTER TABLE events."+view+" MODIFY REFRESH EVERY 50 YEAR APPEND"); err != nil {
 			t.Fatalf("hold events.%s's schedule: %v", view, err)
+		}
+		if err := admin.Exec(t.Context(), "SYSTEM WAIT VIEW events."+view); telemetry.IsCode(err, refreshFailed) {
+			runRefreshable(t, store, view)
+		} else if err != nil {
+			t.Fatalf("wait for events.%s's refresh: %v", view, err)
 		}
 	}
 }
@@ -119,6 +127,26 @@ func refreshUntilStored(t *testing.T, store *telemetrytest.Store) int {
 	}
 	t.Fatalf("%d issues still stale after 50 refreshes", staleIssues(t, store))
 	return 0
+}
+
+func backdateTimelineChanges(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	const rows = "SELECT count() FROM events.timeline_changes"
+	before := count(t, store, rows)
+	first := store.Query(t, telemetrytest.Admin, "SELECT min(changed_at) FROM events.timeline_changes")
+	admin := store.Client(telemetrytest.Admin)
+	for _, statement := range []string{
+		"INSERT INTO events.timeline_changes (changed_at, project, issue_key, reconciled) " +
+			"SELECT changed_at - INTERVAL 1 HOUR, project, issue_key, reconciled FROM events.timeline_changes",
+		"DELETE FROM events.timeline_changes WHERE changed_at >= '" + first + "'",
+	} {
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if after := count(t, store, rows); after != before {
+		t.Fatalf("moving the timeline changes one hour back left %d of %d", after, before)
+	}
 }
 
 func settleTimeline(t *testing.T, store *telemetrytest.Store) {
