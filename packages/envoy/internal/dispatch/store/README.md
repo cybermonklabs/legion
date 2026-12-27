@@ -843,6 +843,8 @@ The fill sleeps between batches under `DISPATCH_MEANING_FILL_DUTY` (default `0.2
 WAL is measured for the whole cluster, including other writers.
 A fresh database without existing vectors starts done.
 A database with existing vectors starts paused.
+Migration `20261223070000` empties `meaning_vectors` where the fill has never run (`done` is false and the cursor is empty), so it changes the layout of an empty table, and the fill then writes every vector from the start.
+It locks the fill's row before it reads the cursor, as a batch does, and keeps every row where the fill has begun (`TestTheBitsMigrationEmptiesTheVectorsOnlyWhereTheirFillNeverRan`).
 
 `meaning_vectors_fill.progress_at` is the database's time of the fill's last change.
 The trigger `meaning_vectors_fill_progress` sets it to `clock_timestamp()` before each update that changes the cursor (`kind`, `id`), `done` or `paused`, whatever writes the row: a batch, an operator's update or a command.

@@ -10,8 +10,8 @@ body: |-
   in `envoy_dispatch_meaning_vector_repeat_queue_rows`. `embedding_prefix` is null on document and
   comment windows, which no reader of those windows reads. Migration `20261223070000` rewrites
   `meaning_vectors` and each partition under ACCESS EXCLUSIVE, which every vector write waits for;
-  on a database whose meaning vector fill has not run, it rewrites only the copies the triggers
-  made.
+  on a database whose meaning vector fill has never run, it empties the table first, and the fill
+  then writes every vector from the start.
 time: 2026-12-23T08:00:05Z
 custom:
   Issue: INFRA-7302

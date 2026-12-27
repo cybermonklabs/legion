@@ -67,7 +67,7 @@ func openGiveWayStore(t *testing.T, base *Store, gave *gaveWays) *Store {
 		testwait.Returns(t, "every connection of the give-way store's pool to come back, so the pool closes", s.Pool.Close)
 	})
 	s.locking.Timeout, s.locking.IndexBuildTimeout, s.locking.RetryBudget = time.Second, time.Second, 2*time.Second
-	return s
+	return withTestDeadline(t, s)
 }
 
 // maintenanceHolder is a session of the test's own that holds a statement up as a rebuild does.

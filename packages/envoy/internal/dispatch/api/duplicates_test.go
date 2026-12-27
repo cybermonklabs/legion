@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1015,34 +1014,23 @@ func TestAScopedTokenWhosePersonCannotReadAProjectReachesNoNearCopyGateThere(t *
 	}
 }
 
-// TestTheNearCopyGateLeavesOutANearCopyReservedForAnotherPerson: the gate scores only the issues
-// its creator may see (refs.VisibleKind over the creator). bob copies alice's issue while every
-// reader of the project may read it, and the copy is refused naming it. Once the issue and its
-// primary document are reserved for alice, bob's copy goes in, the gate having answered, and names
-// nothing, while alice's own copy is still refused naming it. Visibility is per node, so the
-// document is reserved too: a document of a reserved issue is otherwise one every reader of the
-// project reads, which the related-item check would offer.
-func TestTheNearCopyGateLeavesOutANearCopyReservedForAnotherPerson(t *testing.T) {
+// TestTheNearCopyGateLeavesOutANearCopyInAProjectItsCreatorMayNotRead: a near copy in a private
+// project neither refuses a create in another project nor is named to its creator. alice's second
+// copy into VAULT is refused naming the issue there, which shows that the gate can find it. bob, who
+// is not on VAULT's list, copies it into OPEN: the gate answers, and the create goes in and names
+// nothing.
+func TestTheNearCopyGateLeavesOutANearCopyInAProjectItsCreatorMayNotRead(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, nearCopyVerdictOptions(t))
-	createDuplicateTestProject(t, handler, "KEPT")
+	createDuplicateTestProject(t, handler, "VAULT")
+	createDuplicateTestProject(t, handler, "OPEN")
 	seedMember(t, database, deps, "bob", "full", "")
-	original := requireCreatedIssue(t, createIssueRequest(t, handler, duplicateCopyBody("KEPT")))
-	copyAsBob := func() *httptest.ResponseRecorder {
-		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", duplicateCopyBody("KEPT"), "bob")
-	}
-	requireNamesCandidate(t, "bob's copy while every reader reads the issue", requireDuplicateRefusal(t, copyAsBob()), original.Key)
-
-	reserveForItsAuthor(t, database, graphstore.KindIssue, original.Key)
-	var spec string
-	if err := database.Pool.QueryRow(context.Background(),
-		`select ref_key from artifacts where issue_key = $1 and is_primary`, original.Key).Scan(&spec); err != nil {
-		t.Fatalf("read %s's primary document: %v", original.Key, err)
-	}
-	reserveForItsAuthor(t, database, graphstore.KindArtifact, spec)
-	requireNoNearCopyNamed(t, "bob's copy once the issue is alice's alone", copyAsBob(), original.Key)
-	requireNamesCandidate(t, "alice's copy of her own reserved issue",
-		requireDuplicateRefusal(t, createIssueRequest(t, handler, duplicateCopyBody("KEPT"))), original.Key)
+	original := requireCreatedIssue(t, createIssueRequest(t, handler, duplicateCopyBody("VAULT")))
+	makeProjectPrivate(t, database, deps, "VAULT")
+	requireNamesCandidate(t, "alice's copy into VAULT",
+		requireDuplicateRefusal(t, createIssueRequest(t, handler, duplicateCopyBody("VAULT"))), original.Key)
+	requireNoNearCopyNamed(t, "bob's copy into OPEN",
+		dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", duplicateCopyBody("OPEN"), "bob"), original.Key)
 }
 
 // primaryDocumentProject is a primary document as the near-copy gate's document lookup reads it:

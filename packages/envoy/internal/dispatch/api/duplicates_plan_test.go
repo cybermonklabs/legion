@@ -152,9 +152,11 @@ func explainedStore(t *testing.T, ctx context.Context, database *store.Store, pl
 // requireSearchItemsReadByWordProbes holds plan, a plan of a statement that reads search_items for
 // a set of terms, to what the plan for the statement's values does on a project of many rows: it
 // reads search_items only by probes of search_items_search, and reads none of its rows any other
-// way. The generic plan, which knows neither how many terms there are nor the project, reads them
-// another way: it drives from the project's rows, or the project's issues, and tests `@@` on each
-// as a join filter, or reads the table whole.
+// way. The one other read it allows is the lookup of a status comment's row by its key
+// (relatedKeywordCoordination), which is the same under both plans. The generic plan, which knows
+// neither how many terms there are nor the project, reads the rows another way: it drives from the
+// project's rows, or the project's issues, and tests `@@` on each as a join filter, or reads the
+// table whole.
 func requireSearchItemsReadByWordProbes(t testing.TB, what string, plan json.RawMessage) {
 	t.Helper()
 	probes := 0
@@ -165,6 +167,9 @@ func requireSearchItemsReadByWordProbes(t testing.TB, what string, plan json.Raw
 		}
 		if read.Node.Type == "Bitmap Index Scan" && read.Node.Index == searchBM25CountIndex {
 			probes++
+			continue
+		}
+		if read.Node.Alias == "status_item" && read.Node.Type == "Index Scan" && read.Node.Index == "search_items_pkey" {
 			continue
 		}
 		others = append(others, read.Node.String())
