@@ -21,7 +21,7 @@ const reviewerVerdictLabel = "Reviewer's verdict"
 
 func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) string {
 	if begun.StartTask != "" {
-		return refreshBranchPreparation(issue, at, begun.StartTask)
+		return refreshMergeScope(issue, at, refreshBranchPreparation(issue, at, begun.StartTask))
 	}
 	if !begun.StartPull.Known {
 		at.own, at.pullNotes = "", ""
@@ -68,11 +68,38 @@ func UpgradeSavedBranchPreparation(issue record.Issue, stored *record.StoredPlan
 		w.RetroBesideMerge = stored.RetroBesideMerge
 		at.offerHeader = taskStepText(w, plan.Words(record.NamedSteps(steps)), place)
 	}
-	return refreshBranchPreparation(issue, at, text), nil
+	at.mergeScope = mergerScopeText(scopeOfTask(issue, stored, row))
+	return refreshMergeScope(issue, at, refreshBranchPreparation(issue, at, text)), nil
 }
 
 const noBranchInputsNote = "This start has no input commits to merge. Use the branch instructions above. Keep the rest of the saved brief."
 const replaceBranchInputsNote = "Use these branch and input instructions in place of the ones in the saved brief below."
+
+// Refresh only the generated heading, never the saved pull request list or owner text.
+func refreshMergeScope(issue record.Issue, at Standing, brief string) string {
+	if at.mergeScope == "" {
+		return brief
+	}
+	body := brief
+	name := keptWorkingCopy(brief, issue.Key)
+	if start, end, ok := workingCopyLine(brief, name); ok && start == 0 {
+		body, _ = pastCopyOffer(brief[end+len(workingCopyEnd):], name)
+	}
+	tail, ok := generatedContinueTail(body, continuePhase(issue.Key, phase.Merging))
+	if !ok {
+		return brief
+	}
+	if view := viewSentence(issue); view != "" {
+		if rest, found := strings.CutPrefix(tail, " "+view); found {
+			tail = rest
+		}
+	}
+	if strings.HasPrefix(tail, at.mergeScope) {
+		return brief
+	}
+	rest := strings.TrimPrefix(strings.TrimPrefix(tail, " Merge scope: issue-wide."), " Merge scope: task-owned.")
+	return brief[:len(brief)-len(tail)] + at.mergeScope + rest
+}
 
 func refreshBranchPreparation(issue record.Issue, at Standing, saved string) string {
 	if at.offerCopy == "" {

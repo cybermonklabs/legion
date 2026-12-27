@@ -93,6 +93,15 @@ func TestMergerBriefDistinguishesIssueAndTaskDelivery(t *testing.T) {
 				initial = startTaskOf(record.WaitedStart{
 					StartPull: record.PullRequestSnapshot{Known: true},
 				}, root, at)
+				label := " Merge scope: " + tc.scope + "."
+				saved := strings.Replace(initial, label, "", 1)
+				queued := startTaskOf(record.WaitedStart{StartTask: saved}, root, at)
+				if strings.Count(queued, "Merge scope:") != 1 || strings.Replace(queued, label, "", 1) != saved {
+					t.Fatalf("refresh changed the saved instructions or failed to assign %s scope: %q", tc.scope, queued)
+				}
+				if again := startTaskOf(record.WaitedStart{StartTask: queued}, root, at); again != queued {
+					t.Fatalf("the saved brief changed a second time: %q", again)
+				}
 				return nil
 			})
 			for _, brief := range []string{initial, resumeOf(t, pool, engine, root.Key)} {
