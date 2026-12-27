@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -758,7 +759,7 @@ func TestAgentSocketEndsClaimWithRevokedGrantAndFreesSlot(t *testing.T) {
 
 func assertAgentClaimEnded(t *testing.T, listener *AgentListener, run, instance, state string) {
 	t.Helper()
-	ctx := t.Context()
+	ctx := store.WithSystemWork(t.Context())
 	var persisted string
 	var finished, released bool
 	var frames int

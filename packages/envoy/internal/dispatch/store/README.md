@@ -280,6 +280,14 @@ On a deployment whose service login is `NOCREATEROLE`, a database administrator 
 Each connection of the request pool starts as `dispatch_app`, and each transaction sets the role again, so a reset of a connection gives no request the owner's rights.
 
 Each transaction carries the viewer in the five `dispatch.viewer_*` settings, which end with it, and a policy reads them through the `dispatch_viewer_*` functions (migration `20261225163001_viewer_functions`).
+`dispatch_viewer_projects()` answers the installed projects, and for an open viewer every project of the statement's snapshot while privacy is not active in it.
+That is the condition under which the server skips its own hidden-row checks (`viewerSeesEveryRow`, `api/seen_target.go`), so a project made after a request read its grants hides nothing from it.
+A policy calls `dispatch_viewer_projects()` in a scalar subquery, `(select dispatch_viewer_projects())`, which Postgres runs once a statement and not once a row.
+
+`dispatch_privacy_active()` answers whether privacy is active: a project is private, or some project's newest row of `project_privacy_preparations` is `preparing` or `committed`.
+The grant read (`access.VisibleProjectsSQL`) calls it too, so from the start of a preparation every new request hides rows and reads a stored event's values as the owner, before any project turns private.
+Both functions read `projects` as their owner: a policy on `projects` can call them, and such a policy cannot hide from `dispatch_app` the private project that `dispatch_privacy_active()` looks for.
+
 `Query`, `QueryRow`, `Exec` and `SendBatch` each run in a transaction of their own, with settings in the statement's round trip; an explicit repeatable-read transaction also resolves its authoritative grants and installs the fresh settings before returning.
 A statement whose arguments name an execution mode or a result format takes two more, since pgx puts neither in a batch.
 A context with no viewer is refused before any SQL (`ErrNoViewer`).

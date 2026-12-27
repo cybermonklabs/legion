@@ -26,9 +26,8 @@ func TestIssueCycleRefusalsUseStoredProjects(t *testing.T) {
 					middle, project = "PRIV-2", "PUB"
 				}
 				seedIssueWriteRow(t, database, "PUB-1", "", "triage", "A", nil)
-				seedIssueWriteRow(t, database, middle, "PUB-1", "triage", "B", nil)
+				seedIssueWriteRowIn(t, database, project, middle, "PUB-1", "triage", "B", nil)
 				seedIssueWriteRow(t, database, "PUB-3", middle, "triage", "C", nil)
-				seedExec(t, database, "store the ancestor's actual project", `update issues set project_key = $2 where key = $1`, middle, project)
 				mounted := newRLSServer(t, database, true, testServerOptions{})
 				takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
 				for _, person := range []string{"bob", "alice"} {
@@ -65,8 +64,7 @@ func TestIssueDerivedEventsUseStoredProjects(t *testing.T) {
 					related, project = "PRIV-10", "PUB"
 				}
 				seedIssueWriteRow(t, database, "PUB-1", "", "triage", "z", new(1))
-				seedIssueWriteRow(t, database, related, "", "triage", "M", nil)
-				seedExec(t, database, "store the related issue's actual project", `update issues set project_key = $2 where key = $1`, related, project)
+				seedIssueWriteRowIn(t, database, project, related, "", "triage", "M", nil)
 				body, eventType := map[string]any{}, "issue.updated"
 				switch operation {
 				case "status", "detach":
@@ -137,9 +135,8 @@ func TestP0ClearRefusalUsesTheSourcesStoredProject(t *testing.T) {
 			if !hidden {
 				parent, project = "PRIV-10", "PUB"
 			}
-			seedIssueWriteRow(t, database, parent, "", "triage", "A", new(0))
+			seedIssueWriteRowIn(t, database, project, parent, "", "triage", "A", new(0))
 			seedIssueWriteRow(t, database, "PUB-1", parent, "triage", "B", new(1))
-			seedExec(t, database, "store the priority source's actual project", `update issues set project_key = $2 where key = $1`, parent, project)
 			mounted := newRLSServer(t, database, true, testServerOptions{})
 			takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
 			token := personalTokenOwnedBy(t, database, "bob", model.ScopePerson)

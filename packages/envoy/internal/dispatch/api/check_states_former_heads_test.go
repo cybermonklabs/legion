@@ -94,7 +94,7 @@ func (r *marksRig) settle(t *testing.T) []checkStatesEvent {
 
 func (r *marksRig) subjects(t *testing.T, issue string) map[string][]int {
 	t.Helper()
-	computed, err := r.settler.compute(poolguard.WithTransactionTracking(t.Context()), issue)
+	computed, err := r.settler.compute(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), issue)
 	if err != nil {
 		t.Fatalf("compute the states of %s: %v", issue, err)
 	}
@@ -548,7 +548,7 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 
 func computedPullRequests(t *testing.T, rig *checkStatesRig, repo, head string) []int {
 	t.Helper()
-	computed, err := rig.settler.compute(poolguard.WithTransactionTracking(t.Context()), rig.issue)
+	computed, err := rig.settler.compute(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), rig.issue)
 	if err != nil {
 		t.Fatalf("compute the states of %s: %v", rig.issue, err)
 	}

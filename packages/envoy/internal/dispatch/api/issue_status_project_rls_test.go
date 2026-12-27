@@ -28,9 +28,8 @@ func TestChildReopenAuthorityUsesStoredAncestorProjects(t *testing.T) {
 				if !governed {
 					parent, project = "PRIV-10", "PUB"
 				}
-				seedIssueWriteRow(t, database, parent, "", "done", "A", nil)
+				seedIssueWriteRowIn(t, database, project, parent, "", "done", "A", nil)
 				seedIssueWriteRow(t, database, "PUB-1", parent, "done", "B", nil)
-				seedExec(t, database, "store the ancestor's rule project", `update issues set project_key = $2 where key = $1`, parent, project)
 				mounted := newRLSServer(t, database, true, testServerOptions{parentStatusRuleProjects: []string{"PRIV"}})
 				takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
 				token := personalTokenOwnedBy(t, database, "bob")
@@ -72,9 +71,8 @@ func TestStatusChangeCommentsUseStoredIssueProjects(t *testing.T) {
 				if operation == "reopen" || operation == "repair" {
 					status = "done"
 				}
-				seedIssueWriteRow(t, database, parent, "", status, "A", nil)
+				seedIssueWriteRowIn(t, database, project, parent, "", status, "A", nil)
 				seedIssueWriteRow(t, database, "PUB-1", parent, status, "B", nil)
-				seedExec(t, database, "store the parent's actual project", `update issues set project_key = $2 where key = $1`, parent, project)
 				mounted := newRLSServer(t, database, true, testServerOptions{parentStatusRuleProjects: []string{"PUB", "PRIV"}})
 				takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
 				switch operation {
@@ -134,9 +132,9 @@ func TestStatusChangeCommentsUseStoredIssueProjects(t *testing.T) {
 func TestUnprovenArchitectRefusalUsesStoredProjectVisibility(t *testing.T) {
 	database := storetest.Open(t)
 	seedIssueWriteProjects(t, database)
-	seedIssueWriteRow(t, database, "PRIV-10", "", "in_progress", "A", nil)
+	seedIssueWriteRowIn(t, database, "PUB", "PRIV-10", "", "in_progress", "A", nil)
 	seedIssueWriteRow(t, database, "PUB-1", "PRIV-10", "triage", "B", nil)
-	seedExec(t, database, "store the visible managing ancestor", `update issues set project_key = 'PUB', labels = array['legion'] where key = 'PRIV-10'`)
+	seedExec(t, database, "label the visible managing ancestor", `update issues set labels = array['legion'] where key = 'PRIV-10'`)
 	seedExec(t, database, "require proven architects", `update projects set proven_sessions = true where key = 'PUB'`)
 	seedExec(t, database, "retain an unproven architect", `insert into issue_role_holders (issue_key, role, session) values ('PRIV-10', 'architect', $1)`, brokerTestSession)
 	rig := newBrokerTokenRigOn(t, testServerOptions{store: database, parentStatusRuleProjects: []string{"PUB"}})
@@ -154,36 +152,38 @@ func TestUnprovenArchitectRefusalUsesStoredProjectVisibility(t *testing.T) {
 }
 
 func TestRecoveredStatusCommentsUseCurrentStoredProjects(t *testing.T) {
-	for _, sameProject := range []bool{false, true} {
-		t.Run(fmt.Sprintf("same-project=%t", sameProject), func(t *testing.T) {
+	for _, test := range []struct {
+		name, child, project string
+		revoked              bool
+	}{
+		{"same project under another prefix", "OTHER-900", ruleProject, false},
+		{"another project under the same prefix", ruleProject + "-900", "OTHER", false},
+		{"another project hidden before recovery", ruleProject + "-900", "OTHER", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			rig := newRepeatRig(t)
 			createTestProject(t, rig.handler, "OTHER")
-			named := rig.file(t, "A recovered status change", "in_progress", "")
-			var child string
-			if sameProject {
-				rig.fileIn(t, "OTHER", "Reserve number 1 in OTHER", "triage", "")
-				child = rig.fileIn(t, "OTHER", "Its recovered child move", "todo", named)
-			} else {
-				child = rig.file(t, "Its recovered child move", "todo", named)
-			}
+			named, child := rig.file(t, "A recovered status change", "in_progress", ""), test.child
+			seedIssueWriteRowIn(t, rig.database, test.project, child, named, "todo", "zz", nil)
 			const key = "recover-stored-project-comment"
 			write := statusChangeOf(named, map[string]any{"status": "done", "unlink_children": true, "expected_sequence": issueLastSeq(t, rig.database, named)})
 			resume := rig.stopAfterStep(t, write, key, 0)
-			destination := "OTHER"
-			if sameProject {
-				destination = ruleProject
+			if test.revoked {
+				makeProjectPrivateTo(t, rig.database, rig.served.deps.Events, "OTHER", "bob")
 			}
-			seedExec(t, rig.database, "move the committed child without changing its recovery entry", `update issues set project_key = $2 where key = $1`, child, destination)
 			rig.lapse(t, key)
 			repeated := rig.keyedStatusChange(t, write, key)
 			requireTaken(t, "finish the recovered status change", repeated, http.StatusOK)
+			if answered := repeated.Body.String(); strings.Contains(answered, child) == test.revoked {
+				t.Fatalf("recovered answer names %s: %t; its caller has lost it: %t: %s", child, !test.revoked, test.revoked, answered)
+			}
 			requireTaken(t, "refuse the superseded attempt", resume(), http.StatusConflict)
 			var body string
 			if err := rig.database.Pool.QueryRow(t.Context(), `select body from comments where issue_key = $1 order by created_at desc limit 1`, named).Scan(&body); err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(body, child) != sameProject {
-				t.Fatalf("recovered comment used the key's prefix or old project: %s", body)
+			if strings.Contains(body, child) != (test.project == ruleProject) {
+				t.Fatalf("recovered comment used the key's prefix: %s", body)
 			}
 		})
 	}

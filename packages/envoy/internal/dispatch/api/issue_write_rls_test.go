@@ -29,6 +29,11 @@ func seedIssueWriteProjects(t *testing.T, database *store.Store) {
 func seedIssueWriteRow(t *testing.T, database *store.Store, key, parent, status, rank string, priority *int) {
 	t.Helper()
 	project, _, _ := strings.Cut(key, "-")
+	seedIssueWriteRowIn(t, database, project, key, parent, status, rank, priority)
+}
+
+func seedIssueWriteRowIn(t *testing.T, database *store.Store, project, key, parent, status, rank string, priority *int) {
+	t.Helper()
 	seedExec(t, database, "seed issue write row", `insert into issues
 		(key, project_key, number, title, parent_key, status, closed_at, priority, rank, created_by)
 		values ($1, $2, substring($1 from '[0-9]+$')::integer, $1, nullif($3, ''), $4,

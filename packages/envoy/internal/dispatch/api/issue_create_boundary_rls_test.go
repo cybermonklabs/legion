@@ -123,11 +123,15 @@ func TestIssueCreateReplayReauthorizesRetainedDuplicateCandidates(t *testing.T) 
 		t.Run(version, func(t *testing.T) {
 			database := storetest.Open(t)
 			seedIssueWriteProjects(t, database)
+			const candidate, title, key = "PRIV-10", "Astrolabe calibration drifts after a reseat", "create-retained-duplicate"
+			seedIssueWriteRowIn(t, database, "PUB", candidate, "", "triage", "A", nil)
+			seedExec(t, database, "title the candidate", `update issues set title = $2 where key = $1`, candidate, title)
+			seedExec(t, database, "give the candidate the same specification", `with spec as (
+				insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+				values ($1, 'PUB', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}') returning id
+			) insert into artifact_versions (artifact_id, number, markdown) select id, 1, $2 from spec`, candidate, storedMarkdown(duplicateSpecAstrolabe))
 			mounted := newRLSServer(t, database, true, nearCopyVerdictOptions(t))
 			path := "/api/" + version + "/issues"
-			const title, key = "Astrolabe calibration drifts after a reseat", "create-retained-duplicate"
-			original := requireCreatedIssue(t, issueWriteRequest(t, mounted, "bob", http.MethodPost, path,
-				map[string]any{"project": "PUB", "title": title, "spec": duplicateSpecAstrolabe, "force": true}))
 			body := map[string]any{"project": "PUB", "title": title, "spec": duplicateSpecAstrolabe}
 			send := func() *httptest.ResponseRecorder {
 				request := withPerson(brokerRequest(t, http.MethodPost, path, body, "", ""), "bob")
@@ -136,28 +140,33 @@ func TestIssueCreateReplayReauthorizesRetainedDuplicateCandidates(t *testing.T) 
 			}
 			first := send()
 			refusal := requireDuplicateRefusal(t, first)
-			if len(refusal.Candidates) != 1 || refusal.Candidates[0].Key != original.Key {
+			if len(refusal.Candidates) != 1 || refusal.Candidates[0].Key != candidate {
 				t.Fatalf("duplicate fixture: %+v", refusal)
 			}
 			mounted.awaitWork(t)
 			counts := readCreateBoundaryCounts(t, database)
-			if counts.Issues != 1 || counts.Creates != 1 || counts.Checks != 2 || counts.NextNumber != 2 {
+			if counts != (createBoundaryCounts{Issues: 1, Checks: 1, NextNumber: 1}) {
 				t.Fatalf("initial duplicate refusal effects: %+v", counts)
 			}
 			markCreateBoundaryHeaders(t, database, key)
-			visible := send()
-			if visible.Code != http.StatusConflict || !replayed(visible) || visible.Body.String() != first.Body.String() {
-				t.Fatalf("visible duplicate replay changed: %d %s", visible.Code, visible.Body)
+			requireVisible := func(when string) {
+				t.Helper()
+				visible := send()
+				if visible.Code != http.StatusConflict || !replayed(visible) || visible.Body.String() != first.Body.String() {
+					t.Fatalf("%s, the duplicate replay changed: %d %s", when, visible.Code, visible.Body)
+				}
+				if visible.Header().Get("X-Create-Replay-Secret") != "private-answer" {
+					t.Fatalf("%s, the duplicate replay did not retain its saved headers: %v", when, visible.Header())
+				}
 			}
-			if visible.Header().Get("X-Create-Replay-Secret") != "private-answer" {
-				t.Fatalf("visible duplicate replay did not retain its saved headers: %v", visible.Header())
-			}
-			seedExec(t, database, "move the candidate without changing its key", `update issues set project_key = 'PRIV' where key = $1`, original.Key)
+			requireVisible("with both projects public")
 			takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
+			requireVisible("with only the project of the candidate's prefix hidden")
+			takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PUB")
 			mounted.awaitWork(t)
 			before := lastEventID(t, database)
 			for range 2 {
-				requireHiddenCreateReplay(t, send(), original.Key, title)
+				requireHiddenCreateReplay(t, send(), candidate, title)
 			}
 			if got := readCreateBoundaryCounts(t, database); got != counts {
 				t.Errorf("duplicate replay repeated the gate or created an issue: before=%+v after=%+v", counts, got)
@@ -352,7 +361,7 @@ func (*createCollisionRollback) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 
 func (hook *createCollisionRollback) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	sql, _ := ctx.Value(createCollisionRollbackKey{}).(string)
-	if strings.Contains(sql, "select 1 from issue_external_links l join issues") && hook.added.CompareAndSwap(false, true) {
+	if strings.Contains(sql, "i.project_key from issue_external_links l join issues") && hook.added.CompareAndSwap(false, true) {
 		hook.addErr = hook.add()
 	}
 	if strings.Contains(sql, "insert into issue_external_links") {
@@ -459,6 +468,54 @@ func TestExternalImportCollisionKeepsItsRedactedDecision(t *testing.T) {
 					t.Errorf("the holder's project answers %s, a missing one %s", projects[0], projects[1])
 				}
 			})
+		}
+	}
+}
+
+func TestExternalImportNamesAVisibleHolderAndAnswersOneThatWinsTheRace(t *testing.T) {
+	for _, version := range []string{"v1", "v2"} {
+		for _, limited := range []bool{false, true} {
+			for _, raced := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/limited=%t/raced=%t", version, limited, raced), func(t *testing.T) {
+					database := storetest.Open(t)
+					seedIssueWriteProjects(t, database)
+					seedExec(t, database, "seed a second visible project", `insert into projects (key, name, default_assignee) values ('OPEN', 'OPEN', 'alice')`)
+					seedIssueWriteRow(t, database, "OPEN-1", "", "triage", "A", nil)
+					link := func() error {
+						_, err := database.Pool.Exec(t.Context(), `insert into issue_external_links(issue_key, url, kind)
+							values ('OPEN-1', 'https://github.com/example/collision/issues/1', 'url')`)
+						return err
+					}
+					options, hook := testServerOptions{}, &createCollisionRollback{add: link}
+					if raced {
+						options.tracer = hook
+					} else if err := link(); err != nil {
+						t.Fatal(err)
+					}
+					mounted := newRLSServer(t, database, true, options)
+					if limited {
+						takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
+						mounted.awaitWork(t)
+					}
+					before := readCreateBoundaryCounts(t, database)
+					response := issueWriteRequest(t, mounted, "bob", http.MethodPost, "/api/"+version+"/issues",
+						map[string]any{"project": "PUB", "external": "example/collision#1"})
+					if raced {
+						if !hook.added.Load() || hook.addErr != nil {
+							t.Fatalf("the holder did not appear during the create: added=%t error=%v", hook.added.Load(), hook.addErr)
+						}
+						if response.Code != http.StatusOK || decodeBody[model.Issue](t, response).Key != "OPEN-1" {
+							t.Errorf("an import that lost the race to a visible holder: %d %s; want 200 with OPEN-1", response.Code, response.Body)
+						}
+					} else if code, text := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "EXTERNAL_PROJECT_MISMATCH" ||
+						text != "example/collision#1 is already linked to OPEN-1 of project OPEN, so it cannot be imported into project PUB" {
+						t.Errorf("an import a visible issue holds: %d %s; want 400 naming OPEN-1", response.Code, response.Body)
+					}
+					if after := readCreateBoundaryCounts(t, database); after != before {
+						t.Errorf("the import wrote rows: before=%+v after=%+v", before, after)
+					}
+				})
+			}
 		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -237,6 +238,16 @@ func hiddenIssueKeys(ctx context.Context, q store.Queryer, keys []string) (map[s
 		}
 	}
 	return hidden, nil
+}
+
+// withheldIssueKeys reports which of keys an answer omits: each one hidden from the caller, or
+// every one where that cannot be read.
+func withheldIssueKeys(ctx context.Context, q store.Queryer, keys []string) func(string) bool {
+	hidden, err := hiddenIssueKeys(ctx, q, keys)
+	if err != nil {
+		slog.WarnContext(ctx, "dispatch: omit unverified issue keys from an answer", "route", routeName(ctx), "error", err)
+	}
+	return func(key string) bool { return err != nil || hidden[key] }
 }
 
 func seenDescendants(ctx context.Context, q store.Queryer, root string, descendants []string) ([]string, error) {

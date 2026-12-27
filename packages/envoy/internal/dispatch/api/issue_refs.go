@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -42,13 +43,13 @@ func (s *server) resolveIssueRef(ctx context.Context, ref string) (string, error
 	case 1:
 		return keys[0], nil
 	default:
-		return "", errorf(
-			apicode.AmbiguousIssueRef,
-			"external issue reference %q is linked to multiple Dispatch issues: %s",
-			strings.TrimSpace(ref),
-			strings.Join(keys, ", "),
-		)
+		return "", ambiguousIssueRef(ref, keys)
 	}
+}
+
+func ambiguousIssueRef(ref string, keys []string) error {
+	return errorf(apicode.AmbiguousIssueRef, "external issue reference %q is linked to multiple Dispatch issues: %s",
+		strings.TrimSpace(ref), strings.Join(keys, ", "))
 }
 
 func (s *server) issueRefKeys(ctx context.Context, ref string) ([]string, error) {
@@ -95,23 +96,50 @@ func issueRefKeysOn(ctx context.Context, q queryer, ref string) ([]string, error
 	return keys, nil
 }
 
-func refuseHiddenExternalImport(ctx context.Context, q store.Queryer, external, repo, number, project string) error {
-	if !viewerHidesRows(ctx) {
-		return nil
-	}
-	var held bool
-	if err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
-		return q.QueryRow(ctx, `select exists (
-			select 1 from issue_external_links l join issues i on i.key = l.issue_key
-			where l.url = any($1) and i.project_key <> $2
-		)`, externalURLs(repo, number), project).Scan(&held)
-	}); err != nil {
+type importHolder struct {
+	key, project string
+	hidden       bool
+}
+
+// resolveImportHolder finds the issue that already holds the GitHub reference repo#number under
+// either address, or nil. An issue the caller cannot read answers as hidden, with no key or project.
+func resolveImportHolder(ctx context.Context, q store.Queryer, external, repo, number string) (*importHolder, error) {
+	var holders []importHolder
+	read := func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `select distinct i.key, i.project_key from issue_external_links l join issues i on i.key = l.issue_key
+			where l.url = any($1) order by i.key`, externalURLs(repo, number))
+		if err != nil {
+			return err
+		}
+		holders, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (importHolder, error) {
+			var holder importHolder
+			err := row.Scan(&holder.key, &holder.project)
+			return holder, err
+		})
 		return err
 	}
-	if held {
-		return externalImportMismatch(external, hiddenIssueHolder, project)
+	var err error
+	if viewerHidesRows(ctx) {
+		err = store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, read)
+	} else {
+		err = read(q)
 	}
-	return nil
+	if err != nil || len(holders) == 0 {
+		return nil, err
+	}
+	seen := projectSeen(ctx)
+	visible := slices.DeleteFunc(holders, func(holder importHolder) bool { return !seen(holder.project) })
+	switch len(visible) {
+	case 0:
+		return &importHolder{hidden: true}, nil
+	case 1:
+		return &visible[0], nil
+	}
+	keys := make([]string, len(visible))
+	for index, holder := range visible {
+		keys[index] = holder.key
+	}
+	return nil, ambiguousIssueRef(external, keys)
 }
 
 func validateExternalURL(raw string) error {

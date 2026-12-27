@@ -192,15 +192,19 @@ func TestEveryRouteResolvesItsViewer(t *testing.T) {
 		for _, snapshot := range snapshots {
 			resolved += snapshot
 		}
+		wantPerson, wantResolved := model.CanonicalLogin(caller), 1
+		if route.Auth == authPublic {
+			wantPerson, wantResolved = "", 0
+		}
 		switch {
 		case !reached:
 			continue
 		case failed != nil:
 			t.Errorf("%s: a statement of its handler failed: %v", name, failed)
-		case role != store.RequestRole || person != model.CanonicalLogin(caller):
-			t.Errorf("%s ran its handler's statements as %q for %q, want %s for its caller %q", name, role, person, store.RequestRole, caller)
-		case resolved != 1:
-			t.Errorf("%s resolved its caller's viewer %d times for one request, want once", name, resolved)
+		case role != store.RequestRole || person != wantPerson:
+			t.Errorf("%s ran its handler's statements as %q for %q, want %s for %q", name, role, person, store.RequestRole, wantPerson)
+		case resolved != wantResolved:
+			t.Errorf("%s resolved its caller's viewer %d times for one request, want %d", name, resolved, wantResolved)
 		}
 		ran++
 	}

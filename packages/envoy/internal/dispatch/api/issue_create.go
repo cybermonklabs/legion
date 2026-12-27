@@ -196,17 +196,17 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 	if input.External != "" {
-		existingKey, err := s.resolveIssueRef(r.Context(), input.External)
-		if err == nil {
-			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, input.External, actor)
-			return
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
+		holder, err := resolveImportHolder(r.Context(), s.deps.Store.Pool, input.External, externalRepo, externalNumber)
+		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if err := refuseHiddenExternalImport(r.Context(), s.deps.Store.Pool, input.External, externalRepo, externalNumber, input.Project); err != nil {
-			s.writeHandlerError(w, r, err)
+		if holder != nil {
+			if holder.hidden || holder.project != input.Project {
+				s.writeHandlerError(w, r, externalImportMismatch(input.External, *holder, input.Project))
+				return
+			}
+			s.respondWithExistingExternalIssue(w, r, holder.key, input.Project, actor)
 			return
 		}
 		if input.Title == "" {
@@ -603,18 +603,18 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			existingKey, err := s.resolveIssueRef(r.Context(), input.External)
-			if errors.Is(err, pgx.ErrNoRows) {
-				if refused := refuseHiddenExternalImport(r.Context(), s.deps.Store.Pool,
-					input.External, externalRepo, externalNumber, input.Project); refused != nil {
-					err = refused
-				}
+			holder, err := resolveImportHolder(r.Context(), s.deps.Store.Pool, input.External, externalRepo, externalNumber)
+			switch {
+			case err == nil && holder == nil:
+				err = pgx.ErrNoRows
+			case err == nil && holder.hidden:
+				err = externalImportMismatch(input.External, *holder, input.Project)
 			}
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, input.External, actor)
+			s.respondWithExistingExternalIssue(w, r, holder.key, input.Project, actor)
 			return
 		}
 	}
@@ -884,22 +884,8 @@ func (s *server) respondWithExistingExternalIssue(
 	r *http.Request,
 	existingKey string,
 	project string,
-	external string,
 	actor model.Actor,
 ) {
-	var existingProject string
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select project_key from issues where key = $1`, existingKey).Scan(&existingProject); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if existingProject != project {
-		linked := fmt.Sprintf("%s of project %s", existingKey, existingProject)
-		if !projectSeen(r.Context())(existingProject) {
-			linked = hiddenIssueHolder
-		}
-		s.writeHandlerError(w, r, externalImportMismatch(external, linked, project))
-		return
-	}
 	adviceReadTx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -946,9 +932,13 @@ func isExternalImportCollision(err error) bool {
 		failure.TableName == "issue_external_links" && failure.ConstraintName == "issue_external_links_url"
 }
 
-func externalImportMismatch(ref, holder, project string) error {
+func externalImportMismatch(ref string, holder importHolder, project string) error {
+	linked := hiddenIssueHolder
+	if !holder.hidden {
+		linked = fmt.Sprintf("%s of project %s", holder.key, holder.project)
+	}
 	return errorf(apicode.ExternalProjectMismatch,
-		"%s is already linked to %s, so it cannot be imported into project %s", ref, holder, project)
+		"%s is already linked to %s, so it cannot be imported into project %s", ref, linked, project)
 }
 
 func isUniqueViolation(err error) bool {

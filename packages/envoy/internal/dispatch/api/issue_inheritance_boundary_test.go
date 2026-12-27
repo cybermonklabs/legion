@@ -151,7 +151,7 @@ func TestIssueInheritanceKeepsValuesAndProjectBoundaries(t *testing.T) {
 func TestIssueInheritanceReadRequiresDeclaredOwnerRule(t *testing.T) {
 	t.Parallel()
 	ctx := store.WithOwnerRules(t.Context(), "GET /no-inheritance-authority", nil)
-	for _, query := range []string{issueRowVisible, issueMapPrioritiesStatement, listIssuesPageQueryAtCut, goingPlanIssueRowVisible} {
+	for _, query := range []string{issueRowVisible, issueMapPrioritiesStatement, listIssuesPageQueryAtCutLimited, goingPlanIssueRowVisible} {
 		if _, err := bindIssueInheritance(ctx, query); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 			t.Fatalf("undeclared inheritance query returned %v", err)
 		}

@@ -47,7 +47,7 @@ func WithRequestViewerObserverForTest(ctx context.Context, observe func(context.
 	return context.WithValue(ctx, requestViewerObserverKey{}, observe)
 }
 
-const requestViewerStateSQL = `select current_user::text, dispatch_viewer_projects(), coalesce(dispatch_viewer_person(), ''), ` +
+const requestViewerStateSQL = `select current_user::text, coalesce(string_to_array(nullif(current_setting('dispatch.viewer_sees', true), ''), ','), '{}'::text[]), coalesce(dispatch_viewer_person(), ''), ` +
 	`coalesce(dispatch_viewer_session(), ''), coalesce(dispatch_viewer_project(), ''), dispatch_viewer_open()`
 
 func requestViewerObserverOf(ctx context.Context) func(context.Context, RequestViewerStateForTest) {

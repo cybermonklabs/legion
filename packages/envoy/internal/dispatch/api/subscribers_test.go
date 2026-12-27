@@ -1033,7 +1033,8 @@ func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval
 	}
 	completed := make(chan completion, 1)
 	go func() {
-		event, err := served.completeSubscriptionRemoval(ctx, own, session, request.ID, actor)
+		call := withRequestViewer(served.requestContext(ctx), model.BrowserActor("alice"))
+		event, err := served.completeSubscriptionRemoval(call, own, session, request.ID, actor)
 		completed <- completion{event: event, err: err}
 	}()
 	if early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the removal's completion", completed); answered {

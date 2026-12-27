@@ -43,6 +43,8 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 		{"public.issue_resolved_recompute(text[],boolean)", true},
 		{"public.dispatch_issue_inheritance(text[],timestamptz)", false},
 		{"public.dispatch_issue_inherited_values(text[],timestamptz)", true},
+		{"public.dispatch_privacy_active()", true},
+		{"public.dispatch_viewer_projects()", true},
 	} {
 		var public, reader, request bool
 		if err := system.Pool.QueryRow(ctx, `select has_function_privilege('public'::name, $1::regprocedure, 'EXECUTE'), has_function_privilege($2::name, $1::regprocedure, 'EXECUTE'), has_function_privilege($3::name, $1::regprocedure, 'EXECUTE')`, function.signature, LimitedReaderRole, RequestRole).Scan(&public, &reader, &request); err != nil {
@@ -57,6 +59,7 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 		`select public.issue_resolved_recompute(array['NONE-1'], false)`,
 		`select * from public.dispatch_issue_inheritance(array['NONE-1'])`,
 		`select * from public.dispatch_issue_inherited_values(array['NONE-1'])`,
+		`select public.dispatch_viewer_projects()`,
 	} {
 		tx, err := system.Pool.Begin(ctx)
 		if err != nil {

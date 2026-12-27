@@ -949,6 +949,7 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key, q
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $11`+scope.candidateProject("coalesce(i.project_key, p.key)")+`
+     and `+searchPlanNeutral("(k.issue_key is null or i.key is not null)")+`
      and `+searchJoinedReadableOrNone("coalesce(i.project_key, p.key)")+label+`
      and `+refs.VisibleKind("ask", "k.id::text", searchParam(seen))+
 		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window),

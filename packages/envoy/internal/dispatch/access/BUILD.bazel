@@ -4,6 +4,7 @@ ISSUE_RULE = [
     "TestAGroupWriteTakesALimitedMember",
     "TestALimitedMemberIsAdmittedThroughAGroup",
     "TestALimitedMembersGroupRevocationRecordsItsSessionsReach",
+    "TestAProjectBeingMadePrivateCountsAsPrivate",
     "TestDirectSignInAdmissionDoesNotIncludeGroupMembership",
     "TestTheRuleOverTheSeededCallers",
 ]

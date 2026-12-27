@@ -47,8 +47,10 @@ var issueStatusOutsidePlace = len(model.IssueStatuses) + 1
 var issueStatusCase = issueStatusOrderSQL("i.status", false)
 
 var (
-	listIssuesQueryAtCut     = issueSummaryQuery(false, false, true, listingAtCut)
-	listIssuesPageQueryAtCut = issueSummaryQuery(false, true, true, listingAtCut)
+	listIssuesQueryAtCut            = issueSummaryQuery(false, false, true, listingAtCut, false)
+	listIssuesPageQueryAtCut        = issueSummaryQuery(false, true, true, listingAtCut, false)
+	listIssuesQueryAtCutLimited     = issueSummaryQuery(false, false, true, listingAtCut, true)
+	listIssuesPageQueryAtCutLimited = issueSummaryQuery(false, true, true, listingAtCut, true)
 )
 
 type listingShapes struct {
@@ -67,13 +69,13 @@ func (shapes listingShapes) pick(pinned, paged bool) string {
 	return shapes.unpaged
 }
 
-func listingShapesV1(source issueListingSource) listingShapes {
-	return listingShapesOf(func(pinned, paged bool) string { return issueSummaryQuery(pinned, paged, true, source) })
+func listingShapesV1(source issueListingSource, limited bool) listingShapes {
+	return listingShapesOf(func(pinned, paged bool) string { return issueSummaryQuery(pinned, paged, true, source, limited) })
 }
 
-func listingShapesV2(source issueListingSource) listingShapes {
+func listingShapesV2(source issueListingSource, limited bool) listingShapes {
 	return listingShapesOf(func(pinned, paged bool) string {
-		return issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, pinned, paged, true, source)
+		return issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsOver(issueListProjectFilterV2, limited), issueListFiltersV2Parameters, pinned, paged, true, source, limited)
 	})
 }
 
@@ -85,18 +87,27 @@ type listingTexts struct {
 	walk, stored, resolved listingShapes
 }
 
+func listingTextsOf(shapes func(source issueListingSource, limited bool) listingShapes, limited bool) listingTexts {
+	return listingTexts{
+		walk:     shapes(listingWalk, limited),
+		stored:   shapes(listingStored, limited),
+		resolved: shapes(listingResolved, limited),
+	}
+}
+
 var (
-	listingTextsV1 = listingTexts{
-		walk:     listingShapesV1(listingWalk),
-		stored:   listingShapesV1(listingStored),
-		resolved: listingShapesV1(listingResolved),
-	}
-	listingTextsV2 = listingTexts{
-		walk:     listingShapesV2(listingWalk),
-		stored:   listingShapesV2(listingStored),
-		resolved: listingShapesV2(listingResolved),
-	}
+	listingTextsV1        = listingTextsOf(listingShapesV1, false)
+	listingTextsV1Limited = listingTextsOf(listingShapesV1, true)
+	listingTextsV2        = listingTextsOf(listingShapesV2, false)
+	listingTextsV2Limited = listingTextsOf(listingShapesV2, true)
 )
+
+func textsForViewer[T any](ctx context.Context, everyRow, limited T) T {
+	if viewer, known := viewerFrom(ctx); known && viewerSeesEveryRow(viewer) {
+		return everyRow
+	}
+	return limited
+}
 
 func (texts listingTexts) selectText(pinned, paged bool, source issueListingSource) string {
 	switch source {
@@ -118,8 +129,8 @@ func (s *server) listingSource(ctx context.Context, namesAdvances bool) issueLis
 	return listingResolved
 }
 
-func issueSummaryQuery(pinned, paged, readAdvances bool, source issueListingSource) string {
-	return issueListingQuery(issueListFilters, issuePriorityFilterTerms, issueListFiltersParameters, pinned, paged, readAdvances, source)
+func issueSummaryQuery(pinned, paged, readAdvances bool, source issueListingSource, limited bool) string {
+	return issueListingQuery(issueListFilters, issuePriorityFilterTermsOver(issueListProjectFilter, limited), issueListFiltersParameters, pinned, paged, readAdvances, source, limited)
 }
 
 type issueListingSource int
@@ -159,11 +170,11 @@ const issueResolvedTerms = `listed_resolved as materialized (
 const issueResolvedJoin = `left join listed_resolved res on res.issue_key = i.key
 	` + refs.IssueRepoDefaultJoin
 
-func issueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource) string {
-	return orderedIssueListingQuery(filters, priorityTerms, parameters, pinned, paged, readAdvances, source, issueListOrder, "")
+func issueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource, limited bool) string {
+	return orderedIssueListingQuery(filters, priorityTerms, parameters, pinned, paged, readAdvances, source, issueListOrder, "", limited)
 }
 
-func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource, order, pageFilters string) string {
+func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource, order, pageFilters string, limited bool) string {
 	parameter := parameters + 1
 	pinnedJoin := ""
 	if pinned {
@@ -174,9 +185,13 @@ func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pin
 	if paged {
 		seed = listingPageSeed
 	}
-	reads := listingReadsOf(source, seed)
-	arm, _, _ := strings.Cut(strings.TrimPrefix(filters, "where "), "\n")
-	reads.filterTerms = strings.Replace(reads.filterTerms, issueListProjectFilter, strings.TrimSpace(arm), 1)
+	reads := listingReadsOf(source, seed, limited)
+	if limited {
+		arm, _, _ := strings.Cut(strings.TrimPrefix(filters, "where "), "\n")
+		reads.filterTerms = strings.Replace(reads.filterTerms, issueListProjectFilter, strings.TrimSpace(arm), 1)
+		filters = strings.Replace(filters, issueListParentFilter, issueListParentFilterLimited, 1)
+		pageFilters = strings.Replace(pageFilters, issueListParentFilter, issueListParentFilterLimited, 1)
+	}
 	values := reads.values
 	advancesColumns := issueAdvancesColumns
 	if !readAdvances {
@@ -230,11 +245,21 @@ func listingProgressJoin(source issueListingSource, paged bool) string {
 	return issueProgressGroupedJoin
 }
 
-func listingReadsOf(source issueListingSource, seed string) listingReads {
+func listingReadsOf(source issueListingSource, seed string, limited bool) listingReads {
 	const chain = "subjects_chain"
 	walked := func(componentsOn func(string) string) (walk, valueTerms string) {
-		return refs.IssueChainTerm(chain, seed) + `, ` + issueInheritedValuesTerm("inherited_values", `select i.key from `+seed) + `, `,
-			componentsOn(chain) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + issuePriorityValuesTerm("inherited_values", "priority_resolved")
+		walk, priorityTerms := refs.IssueChainTerm(chain, seed)+`, `, refs.IssuePriorityTermsOn(chain)
+		if limited {
+			walk += issueInheritedValuesTerm("inherited_values", `select key from subjects`) + `, `
+			priorityTerms = issuePriorityValuesTerm("inherited_values", "priority_resolved")
+		}
+		return walk, componentsOn(chain) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + priorityTerms
+	}
+	advancesWalked := func(live string) string {
+		if limited {
+			return issueAdvancesValuesTerm("inherited_values", true)
+		}
+		return issueAdvancesTermsOn(chain, live)
 	}
 	reads := listingReads{values: listingValuesWalked, filtered: issueListFiltered}
 	switch source {
@@ -245,12 +270,12 @@ func listingReadsOf(source issueListingSource, seed string) listingReads {
 		reads.filterTerms, reads.advancesTerms = issueAdvancesFilterTermsStored, issueAdvancesTermsStored
 		reads.values, reads.valueTerms = listingValuesResolved, issueResolvedTerms+`, `+issueComponentsTermsResolved
 	case listingAtCut:
-		reads.filterTerms = prioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsAtCut
-		reads.advancesTerms = issueAdvancesValuesTerm("inherited_values", true)
+		reads.filterTerms = prioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsJoining(issueAdvancesFilterLiveAtCut, limited)
+		reads.advancesTerms = advancesWalked(issueAdvancesLiveAtCut)
 		reads.filtered = issueListFilteredAtCut
 		reads.walk, reads.valueTerms = walked(issueComponentsTermsAtCutOn)
 	default:
-		reads.filterTerms, reads.advancesTerms = issueAdvancesFilterTerms, issueAdvancesValuesTerm("inherited_values", true)
+		reads.filterTerms, reads.advancesTerms = issueAdvancesFilterTermsJoining(issueAdvancesFilterLive, limited), advancesWalked(prioritystore.AdvancesLiveJoin)
 		reads.walk, reads.valueTerms = walked(issueComponentsTermsOn)
 	}
 	return reads
@@ -328,9 +353,14 @@ const issueListFilters = `where ` + issueListProjectFilter + issueListFilterTerm
 
 const issueListFiltersParameters = 17
 
+const (
+	issueListParentFilter        = `($3 = '' or i.parent_key = $3)`
+	issueListParentFilterLimited = `($3 = '' or (i.parent_key = $3 and exists (select 1 from issues parent_filter where parent_filter.key = $3)))`
+)
+
 const issueListFilterTerms = `
 		  and (cardinality($2::text[]) = 0 or i.status = any($2::text[]))
-		  and ($3 = '' or (i.parent_key = $3 and exists (select 1 from issues parent_filter where parent_filter.key = $3)))
+		  and ` + issueListParentFilter + `
 		  and ($4::timestamptz is null or i.updated_at >= $4)
 		  and ($5::text[] = '{}' or (select array_agg(translate(label, $16::text, $17::text)) from unnest(i.labels) as label) @> $5)
 		  and ` + issueListOpenFilter + `
@@ -419,6 +449,10 @@ var issueAdvancesWalk = `advances_chain as (
 		where p.parent_key is not null and c.depth < ` + parentDepthCapSQL + `
 	)`
 
+func issueAdvancesTermsOn(chain, live string) string {
+	return prioritystore.AdvancesTermsJoining(prioritystore.AdvancesChainOf(chain), live)
+}
+
 var issueAdvancesTermsStored = `advances_held as materialized (
 		select m.issue_key, m.priority_id, m.own, m.inherited
 		from priority_members m
@@ -460,12 +494,34 @@ const issueAdvancesJoin = `left join advances on advances.issue_key = i.key`
 
 const issueListAdvancesJoin = issueAdvancesJoin + ` collate "C"`
 
-var issueAdvancesFilterTerms = issueAdvancesFilterTermsJoining(`priority_nodes n on n.kind = '`+prioritystore.KindPriority+`' and n.id = newest.to_id
-			and n.state = '`+prioritystore.StateLive+`'`, issueListProjectFilter)
+const (
+	issueAdvancesFilterLive = `priority_nodes n on n.kind = '` + prioritystore.KindPriority + `' and n.id = newest.to_id
+			and n.state = '` + prioritystore.StateLive + `'`
+	issueAdvancesFilterLiveAtCut = `priorities_live_at_cut n on n.id = newest.to_id`
+)
 
-var issueAdvancesFilterTermsAtCut = issueAdvancesFilterTermsJoining(`priorities_live_at_cut n on n.id = newest.to_id`, issueListProjectFilter)
-
-func issueAdvancesFilterTermsJoining(live, projectFilter string) string {
+func issueAdvancesFilterTermsJoining(live string, limited bool) string {
+	advancing := `advances_spread as (
+		select s.key, s.named, 0 as depth from advances_stated s where not $15::boolean and (s.named or $12::boolean or $13::boolean)
+		union all
+		select c.key, a.named, a.depth + 1
+		from advances_spread a join issues c on c.parent_key = a.key
+		where a.depth < ` + parentDepthCapSQL + `
+	), advancing as (
+		select key, bool_or(named) as named from advances_spread group by key
+	)`
+	origins := advancesOriginTerms("advances_relations", "advances_origin_keys")
+	if limited {
+		advancing = `advances_candidates as (
+		select i.key from issues i where (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)
+			and not $15::boolean and ` + issueListProjectFilter + ` and ` + issueListOpenFilter + `
+	), advancing as (
+		select c.issue_key as key, (c.ids || c.inherited) && $11::text[] as named
+		from dispatch_issue_inherited_values(array(select key from advances_candidates), ` + issueInheritanceCut + `) c
+		where cardinality(c.ids) > 0 or cardinality(c.inherited) > 0
+	)`
+		origins = inheritedAdvancesOriginTerms("advances_origin_keys")
+	}
 	return `advances_relations as (
 		select newest.from_id as key, newest.to_id as priority
 		from (
@@ -473,19 +529,13 @@ func issueAdvancesFilterTermsJoining(live, projectFilter string) string {
 		) newest
 		join ` + live + `
 		where newest.asserted
-	), advances_candidates as (
-		select i.key from issues i where (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)
-			and not $15::boolean and ` + projectFilter + ` and ` + issueListOpenFilter + `
-	), advancing as (
-		select c.issue_key as key, (c.ids || c.inherited) && $11::text[] as named
-		from dispatch_issue_inherited_values(array(select key from advances_candidates), ` + issueInheritanceCut + `) c
-		where cardinality(c.ids) > 0 or cardinality(c.inherited) > 0
 	), advances_stated as (
 		select key, bool_or(priority = any($11::text[])) as named
-		from advances_relations group by key
-	), advances_origin_keys as (
+		from advances_relations
+		group by key
+	), ` + advancing + `, advances_origin_keys as (
 		select key from advances_stated where $15::boolean and (named or $13::boolean)
-	), ` + advancesOriginTerms("advances_origin_keys") + `, advances_originating as (
+	), ` + origins + `, advances_originating as (
 		select key, bool_or(priority = any($11::text[])) as named
 		from advances_origins
 		group by key
@@ -511,25 +561,46 @@ var issueAdvancesFilterTermsStored = `advances_originating as (
 		where not $15::boolean and ($12::boolean or $13::boolean) and m.priority_id <> all($11::text[])
 	)`
 
-func advancesOriginTerms(keys string) string {
+func advancesOriginTerms(relations, keys string) string {
+	return `advances_above as (
+		select k.key, i.parent_key as above, 1 as depth
+		from ` + keys + ` k join issues i on i.key = k.key
+		where i.parent_key is not null
+		union all
+		select a.key, p.parent_key, a.depth + 1
+		from advances_above a join issues p on p.key = a.above
+		where p.parent_key is not null and a.depth < ` + parentDepthCapSQL + `
+	), advances_origins as (
+		select r.key, r.priority
+		from ` + relations + ` r
+		where r.key in (select key from ` + keys + `)
+			and not exists (
+				select 1
+				from advances_above a
+				join ` + relations + ` up on up.key = a.above and up.priority = r.priority
+				where a.key = r.key
+			)
+	)`
+}
+
+func inheritedAdvancesOriginTerms(keys string) string {
 	return `advances_origins as (
 		select c.issue_key as key, unnest(c.origins) as priority
 		from dispatch_issue_inherited_values(array(select key from ` + keys + `), ` + issueInheritanceCut + `) c
 	)`
 }
 
-func issuePriorityFilterTermsOver(projectFilter string) string {
+func issuePriorityFilterTermsOver(projectFilter string, limited bool) string {
+	resolved := refs.IssuePriorityTermsOver("priority_candidates", "priority_inherited")
+	if limited {
+		resolved = issueInheritedPriorityTerms("priority_candidates", "priority_inherited")
+	}
 	return `priority_candidates as (
 		select i.key from issues i
 		where (cardinality($7::smallint[]) > 0 or $8::boolean) and i.priority is null
 		  and ` + projectFilter + ` and ` + issueListOpenFilter + `
-	), ` + issueInheritedPriorityTerms("priority_candidates", "priority_inherited")
+	), ` + resolved
 }
-
-var (
-	issuePriorityFilterTerms   = issuePriorityFilterTermsOver(issueListProjectFilter)
-	issuePriorityFilterTermsV2 = issuePriorityFilterTermsOver(issueListProjectFilterV2)
-)
 
 func issueSummaryColumns(advances string, values listingValues) string {
 	return issueSummaryColumnsWithMoved(advances, issueMovedColumns, values)
@@ -935,19 +1006,20 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 			scope = rankScopeAll
 		}
 		var ok bool
-		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV1[scope], pinned, page != nil, source, routeStatus, nil); !ok {
+		texts := textsForViewer(r.Context(), rankListingsV1[scope], rankListingsV1Limited[scope])
+		if listQuery, listed, argument, ok = s.rankListing(w, r, texts, pinned, page != nil, source, routeStatus, nil); !ok {
 			return
 		}
 		if listed != nil {
 			inSQL, routeStatus = true, ""
 		}
 	case atCut && inSQL:
-		listQuery = listIssuesPageQueryAtCut
+		listQuery = textsForViewer(r.Context(), listIssuesPageQueryAtCut, listIssuesPageQueryAtCutLimited)
 	case atCut:
-		listQuery = listIssuesQueryAtCut
+		listQuery = textsForViewer(r.Context(), listIssuesQueryAtCut, listIssuesQueryAtCutLimited)
 	default:
 		source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
-		listQuery = listingTextsV1.selectText(pinned, inSQL, source)
+		listQuery = textsForViewer(r.Context(), listingTextsV1, listingTextsV1Limited).selectText(pinned, inSQL, source)
 	}
 	if inSQL {
 		arguments = append(arguments, page.limit, page.offset)

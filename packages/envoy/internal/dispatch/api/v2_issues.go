@@ -572,7 +572,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		}
 	}
 	source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
-	listQuery := listingTextsV2.selectText(filters.Pinned, inSQL, source)
+	listQuery := textsForViewer(r.Context(), listingTextsV2, listingTextsV2Limited).selectText(filters.Pinned, inSQL, source)
 	var listed *routeRoster
 	var argument []byte
 	switch {
@@ -582,14 +582,16 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 			arguments[0] = projects[0]
 		}
 		var ok bool
-		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV2[filters.Sort.Descending][scope], filters.Pinned, true, source, routeStatus, claimRoster); !ok {
+		descending := filters.Sort.Descending
+		texts := textsForViewer(r.Context(), rankListingsV2[descending][scope], rankListingsV2Limited[descending][scope])
+		if listQuery, listed, argument, ok = s.rankListing(w, r, texts, filters.Pinned, true, source, routeStatus, claimRoster); !ok {
 			return
 		}
 		if listed != nil {
 			inSQL, routeStatus = true, ""
 		}
 	case filters.Sort.Descending:
-		listQuery = reverseStatusListingsV2.query(filters.Pinned, inSQL, source)
+		listQuery = textsForViewer(r.Context(), reverseStatusListingsV2, reverseStatusListingsV2Limited).query(filters.Pinned, inSQL, source)
 	}
 	if inSQL {
 		arguments = append(arguments, filters.Limit, filters.Offset)

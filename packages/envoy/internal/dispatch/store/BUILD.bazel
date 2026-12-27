@@ -10,6 +10,7 @@ ISOLATED = {
 # keep
 ISSUE_POLICY = [
     "TestAStatementUnderAViewerCostsOneRoundTrip",
+    "TestAnOpenViewerSeesEveryProjectOnlyWhileNoneIsPrivate",
     "TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack",
     "TestEveryViewReadsAsItsCaller",
     "TestIndependentTransactionViewersAndImportedSnapshots",
@@ -25,6 +26,8 @@ ISSUE_POLICY = [
     "TestRequestPriorityWritesKeepHiddenMemberships",
     "TestRequestViewerObserverReadsActualDatabaseState",
     "TestRequestWritesResolveHiddenAncestorsAndDescendants",
+    "TestTheIssuePolicyReadsTheViewersProjectsOnceAStatement",
+    "TestThePrivacyConditionSeesAPrivateProjectAPolicyHides",
     "TestTheRequestRolesApplyAsALoginThatMakesNoRole",
     "TestTheRolesHoldWhatTheMigrationGives",
     "TestTheServerRefusesARequestRoleThatRowSecurityDoesNotHold",

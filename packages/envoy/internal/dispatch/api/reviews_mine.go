@@ -72,7 +72,7 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
    select id, created_at from events
    where ar.issue_key is null and artifact_id = ar.id and seq = review.event_seq
  ) e on true
- where (
+ where (ar.issue_key is null or child.key is not null) and (
    (review.ask_id is null and review.kind = 'person'
      and review.actor->>'kind' = 'user' and user_threads_login(review.actor->>'id') = $1)
    or (review.kind = 'parent_owner' and user_threads_login(coalesce(child.assignee, p.default_assignee)) = $1)

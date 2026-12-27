@@ -120,16 +120,18 @@ func (s *server) queueDerivedIssueEvent(ctx context.Context, q store.Queryer, le
 		}
 		visible = len(seen) != 0
 	}
-	if visible {
-		return s.queueEvent(ledger, event)
-	}
-	return nil, ledger.Queue(func(b *store.WriteBatch) error {
+	appended := new(model.Event)
+	err := ledger.Queue(func(b *store.WriteBatch) error {
 		var err error
 		store.QueueAsOwner(b, store.OwnerDerivesIssueEvents, func(b *store.WriteBatch) {
-			err = s.deps.Events.QueueAppend(b, event, func(model.Event) {})
+			err = s.deps.Events.QueueAppend(b, event, func(written model.Event) { *appended = written })
 		})
 		return err
 	})
+	if err != nil || !visible {
+		return nil, err
+	}
+	return appended, nil
 }
 
 func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue, retitled bool) (model.ReferenceChanges, error) {

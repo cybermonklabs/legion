@@ -149,10 +149,10 @@ func withJITOff(t *testing.T, database *store.Store) *store.Store {
 	})
 }
 
-func requireReadCorpusJITOff(t *testing.T, database *store.Store, what string) {
+func requireReadCorpusJITOff(t *testing.T, ctx context.Context, pool *store.Pool, what string) {
 	t.Helper()
 	var jit string
-	if err := database.Pool.QueryRow(context.Background(), "show jit").Scan(&jit); err != nil {
+	if err := pool.QueryRow(ctx, "show jit").Scan(&jit); err != nil {
 		t.Fatalf("show jit on the connections of %s: %v", what, err)
 	}
 	t.Logf("jit = %s on the connections of %s (show jit)", jit, what)

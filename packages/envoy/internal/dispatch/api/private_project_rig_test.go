@@ -8,9 +8,11 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -462,7 +464,7 @@ func TestIssueWriteAnswersConcealPrivateParentAndPriority(t *testing.T) {
 
 func TestCommittedIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
 	t.Parallel()
-	lost := &failingStatement{marker: "select k.key from unnest($1::text[]) with ordinality"}
+	lost := &relationshipReadFailure{failingStatement: failingStatement{marker: "select k.key from unnest($1::text[]) with ordinality"}}
 	rig := newPrivateProjectRig(t, testServerOptions{tracer: lost})
 	parent := rig.issue(t, privateTestProject, "Parent with priority", map[string]any{"priority": 1})
 	patched := rig.issue(t, brokerTestProject, "Child to rename", map[string]any{"parent": parent})
@@ -480,7 +482,9 @@ func TestCommittedIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := lost.failed.Load()
+			lost.armed.Store(true)
 			answer := rig.send(t, scopedToken, tc.method, tc.path, tc.body)
+			lost.armed.Store(false)
 			if lost.failed.Load() == before {
 				t.Fatal("the relationship visibility query did not encounter the injected failure")
 			}
@@ -503,6 +507,18 @@ func TestCommittedIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
 			}
 		})
 	}
+}
+
+type relationshipReadFailure struct {
+	failingStatement
+	armed atomic.Bool
+}
+
+func (f *relationshipReadFailure) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !f.armed.Load() || conn.PgConn().TxStatus() != 'I' {
+		return ctx
+	}
+	return f.failingStatement.TraceQueryStart(ctx, conn, data)
 }
 
 func TestKeptIssueWriteAnswersMaskAParentMadePrivate(t *testing.T) {

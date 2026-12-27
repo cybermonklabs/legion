@@ -93,9 +93,13 @@ Each item below names a status and code, then its meaning.
   The stored headers leave out those of the first answer's connection (RFC 9110 section 7.6.1, [`hopheader`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/hopheader/hopheader.go)): `Connection`, each header it names, `Keep-Alive` and the other hop-by-hop headers, so the `Connection: close` of a first answer on a connection past its age (`maxConnAge`) does not close the connection that asks again, and a row that holds them is replayed without them.
   A repeat of an array or bodiless answer that sends the recipients preference gets the object described above instead, its audience read again from the stored event ids (`replayedWriteRecipients`, `deliverWriteAnswer`).
   Before replaying a saved issue create, Dispatch checks that the caller can still read the issue it made, or every issue a `409 POSSIBLE_DUPLICATE` lists, and otherwise answers `404 NOT_FOUND`.
-  A saved refusal of an issue write, a claim or a command plan review can name an issue that Dispatch chose, such as the one that already holds an external link.
-  Where the caller can no longer read that issue, the repeat keeps the status and code and puts there the words a new request would get, such as `an issue of another project`.
-  A name that the request itself sent stays as it was, so a repeat does not tell a hidden issue from a missing one.
+  Once any project is private or is being made private, a saved refusal is replayed unchanged only where every issue key in it is an issue the caller can read now.
+  Otherwise the repeat keeps the status, the headers and the `code`, and says in `error` that the saved refusal cannot be shown.
+  It carries no other member, except that a status change still lists in `changed` each issue it had changed that the caller can read.
+  An empty `changed` there does not say that nothing changed: an issue it leaves out may be hidden or could not be checked.
+  A hidden issue, a missing one and other text shaped like an issue key, such as `SHA-256`, all answer this way, so a repeat does not tell them apart.
+  The same request under a new key is judged again and says why it is refused.
+  The issue lists of `PARENT_STATUS_CONFLICT` and `FOREIGN_CHILD_OPEN` first leave out each hidden issue.
   Before replaying a successful command plan review, Dispatch checks that the signed-in person still owns the run and can see every part of the saved plan, including the issue relationships it shows.
   If any part has become hidden, Dispatch answers `404 GOING_PLAN_NOT_FOUND` instead of sending the saved response.
   The first reversal receipt includes only rows whose issue and changed parent or blocker links the signed-in owner can see.

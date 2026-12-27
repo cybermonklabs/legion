@@ -28,7 +28,7 @@ func TestOpenRequestPoolRefusesEffectiveOwnershipAndUnsafePrivileges(t *testing.
 		{"transitively inherited owner", `alter table public.issues owner to %[1]s; grant %[1]s to %[2]s with inherit true, set false; grant %[2]s to dispatch_app with inherit true, set false`, "inherits ownership of 1 relations of schema public", hidden},
 		{"superuser", `alter role dispatch_app superuser`, "is a superuser", hidden},
 		{"bypass", `alter role dispatch_app bypassrls`, "can bypass row security", hidden},
-		{"inherited policy function owner", `alter function public.dispatch_viewer_projects() owner to %[1]s; grant %[1]s to dispatch_app with inherit true, set false`, "owns or inherits ownership of functions in schema public", nil},
+		{"inherited policy function owner", `grant select on public.projects to %[1]s; grant execute on function public.dispatch_privacy_active() to %[1]s; alter function public.dispatch_viewer_projects() owner to %[1]s; grant %[1]s to dispatch_app with inherit true, set false`, "owns or inherits ownership of functions in schema public", nil},
 		{"role administration", `grant %[1]s to dispatch_app with admin true, inherit false, set false`, "can administer another role", nil},
 		{"role creation", `alter role dispatch_app createrole`, "can create roles", nil},
 		{"replication", `alter role dispatch_app replication`, "can replicate database contents", nil},
@@ -145,7 +145,9 @@ func openStartupProbe(t *testing.T) *startupProbe {
 			return probe.observe(ctx, conn)
 		}
 	})
-	execFixture(t, ctx, probe.system, "make the issues table", `create table public.issues (key text not null, project_key text not null); insert into public.issues values ('PUB-1', 'PUB'), ('PRIV-1', 'PRIV')`)
+	execFixture(t, ctx, probe.system, "make the issues table", `create table public.projects (key text primary key, visibility text not null); insert into public.projects values ('PUB', 'public'), ('PRIV', 'private');
+		create table public.project_privacy_preparations (project_key text not null, revision bigint not null, state text not null);
+		create table public.issues (key text not null, project_key text not null); insert into public.issues values ('PUB-1', 'PUB'), ('PRIV-1', 'PRIV')`)
 	if _, err := probe.system.MigrateVersions(ctx, nil, []int{20261225163000, 20261225163001, 20261225194950}); err != nil {
 		t.Fatal(err)
 	}

@@ -104,11 +104,7 @@ func projectNeedsChange(ctx context.Context, q store.Queryer, change *issueNeeds
 		return
 	}
 	keys := append(slices.Clone(change.Added), change.Removed...)
-	hidden, err := hiddenIssueKeys(ctx, q, keys)
-	if err != nil {
-		slog.WarnContext(ctx, "dispatch: omit unverified needs changes from a write reply", "route", routeName(ctx), "error", err)
-	}
-	drop := func(key string) bool { return err != nil || hidden[key] }
+	drop := withheldIssueKeys(ctx, q, keys)
 	change.Added = slices.DeleteFunc(slices.Clone(change.Added), drop)
 	change.Removed = slices.DeleteFunc(slices.Clone(change.Removed), drop)
 }

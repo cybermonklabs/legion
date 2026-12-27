@@ -742,7 +742,7 @@ func TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder(t *testing.T) {
 // bound.
 func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing(t *testing.T) {
 	t.Parallel()
-	trace := &statementTrace{}
+	trace := &inboxLockStatementTrace{}
 	seed := seedInboxReadOn(t, testServerOptions{tracer: trace})
 	awaitSettledDocuments(t, seed.database)
 	unread := []string{seed.first, seed.second, seed.other, seed.document, seed.agent}
@@ -774,3 +774,20 @@ func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing
 		t.Fatalf("still unread after the cancelled press = %#v, want the seed's five threads %#v", after, unread)
 	}
 }
+
+type inboxLockStatementTrace struct{ statementTrace }
+
+func (*inboxLockStatementTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (s *inboxLockStatementTrace) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if data.SQL != inboxReadLockThreads {
+		return
+	}
+	s.mu.Lock()
+	s.events = append(s.events, statementTraceEvent{ended: true, pid: conn.PgConn().PID(), sql: data.SQL, err: data.Err})
+	s.mu.Unlock()
+}
+
+func (*inboxLockStatementTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
