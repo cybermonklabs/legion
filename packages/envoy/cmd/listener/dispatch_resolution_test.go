@@ -86,7 +86,7 @@ func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
 	}
 	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "ALPHA"), privIntruder, topics...), http.StatusOK, "parent-only subscription")
 	requireStatus(t, rig.subscribe(t, rig.personToken(privOwner, "ALPHA", "PRIV"), privOwner, topics...), http.StatusOK, "subscription with both projects")
-	runOutboxThrough(t, rig.harness, database, broker, rig.harness.client, background.RelayIntent)
+	runOutboxAs(t, rig.harness, database, broker, outboxRun{publisher: outboxPublisher(t, rig.harness), intents: background.RelayIntent})
 
 	for _, row := range []struct {
 		name, write, status string
@@ -206,7 +206,7 @@ func TestAnIssueSubscriptionConcealsPrivateRelationships(t *testing.T) {
 	topics := []string{contracts.DispatchIssueSubject("ALPHA", "*", "issue.created"), markerSubject}
 	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "ALPHA"), privIntruder, topics...), http.StatusOK, "one-project subscription")
 	requireStatus(t, rig.subscribe(t, rig.personToken(privOwner, "ALPHA", "PRIV"), privOwner, topics...), http.StatusOK, "subscription with both projects")
-	runOutboxThrough(t, rig.harness, database, broker, rig.harness.client, background.RelayIntent)
+	runOutboxAs(t, rig.harness, database, broker, outboxRun{publisher: outboxPublisher(t, rig.harness), intents: background.RelayIntent})
 	issue := create("ALPHA", "Visible issue with relationships", map[string]any{
 		"parent": parent, "blocked_by": []string{blocker, public},
 		"spec": fmt.Sprintf("See %s and %s.\n", cited, public),

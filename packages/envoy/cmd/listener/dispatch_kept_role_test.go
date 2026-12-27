@@ -12,6 +12,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
@@ -19,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -73,29 +74,44 @@ func outboxEvent(t *testing.T, database *dispatchstore.Store, broker *events.Bro
 	return appended
 }
 
+func outboxPublisher(t *testing.T, harness listenerDeliveryHarness) *envoybus.Publisher {
+	t.Helper()
+	return publishertest.ConnectEventPublisher(t, harness.client.Conn.ConnectedUrl())
+}
+
+func outboxRoleTopic(role string) string {
+	return contracts.RoleSubject(contracts.RoleProject(role), role)
+}
+
+type outboxRun struct {
+	publisher  *envoybus.Publisher
+	window     func(deadline func() time.Time) outbox.Sender
+	intents    model.RelayFunc
+	noRoleWake bool
+}
+
 func runOutbox(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker) {
 	t.Helper()
-	runOutboxThrough(t, harness, database, broker, harness.client, nil)
+	runOutboxAs(t, harness, database, broker, outboxRun{publisher: outboxPublisher(t, harness)})
 }
 
-func runOutboxThrough(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, publisher outbox.Publisher, intents model.RelayFunc) {
+func runOutboxAs(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, run outboxRun) {
 	t.Helper()
-	runOutboxWithRoleWake(t, harness, database, broker, publisher, intents, true)
-}
-
-func runOutboxWithRoleWake(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, publisher outbox.Publisher, intents model.RelayFunc, watch bool) {
-	t.Helper()
-	holders := roles.NewBuckets(harness.client, roles.Windows{Now: harness.sessionClock.Now})
-	var claims roles.ClaimStore = holders
-	if !watch {
-		claims = struct{ roles.ClaimStore }{holders}
+	window := run.window
+	if window == nil {
+		window = func(deadline func() time.Time) outbox.Sender { return run.publisher.WindowUntil(deadline) }
+	}
+	reads := publishertest.RoleReadsAt(run.publisher, 0, 0, harness.sessionClock.Now)
+	var resolver outbox.RoleResolver = reads
+	if run.noRoleWake {
+		resolver = struct{ outbox.RoleResolver }{reads}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		outbox.New(outbox.Deps{
-			Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
-			RoleClaims: claims, Sessions: holders, KeptLanes: harness.client, Intents: intents,
+			Store: database, Publisher: run.publisher, WindowUntil: window, Broker: broker, Listen: database.Pool.Listener,
+			Roles: resolver, KeptLanes: run.publisher, Intents: run.intents,
 		}).Run(ctx)
 		close(stopped)
 	}()
@@ -133,7 +149,7 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 		return publishedEventAt(t, database, event.ID) != nil
 	})
 	kept := waitForKeptRoleMessage(t, harness.client, role, fmt.Sprintf("dispatch-%d", event.ID))
-	if kept.Topic != contracts.RoleTopicPrefix+role {
+	if kept.Topic != outboxRoleTopic(role) {
 		t.Fatalf("the kept copy's topic is %q, want the role topic Dispatch published it on", kept.Topic)
 	}
 
@@ -173,7 +189,7 @@ func TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed(t *testing.T) {
 			Text:    text,
 		},
 	})
-	runOutboxWithRoleWake(t, harness, database, broker, harness.client, nil, false)
+	runOutboxAs(t, harness, database, broker, outboxRun{publisher: outboxPublisher(t, harness), noRoleWake: true})
 	key := fmt.Sprintf("dispatch-%d", event.ID)
 	testwait.Eventually(t, "Dispatch to schedule another try for the vacant role", func() bool {
 		var pending bool
@@ -206,7 +222,7 @@ func TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed(t *testing.T) {
 	if err := json.Unmarshal([]byte(received.Payload), &body); err != nil {
 		t.Fatalf("decode the controller's feed event: %v", err)
 	}
-	if received.Topic != "notifications.role.legion-tt-controller" || received.DedupeKey != roleForwardDedupePrefix+key ||
+	if received.Topic != "notifications.role.TT.legion-tt-controller" || received.DedupeKey != roleForwardDedupePrefix+key ||
 		received.KeptAt != nil || body.Type != "controller.feed" || body.Payload.Project != "TT" || body.Payload.Text != text {
 		t.Fatalf("received %+v with payload %+v, want the pending feed %s and its text", received, body, key)
 	}
@@ -232,24 +248,20 @@ func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
 	}})
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, server.AdminURL))
-	dispatch, err := bus.Connect([]string{server.URL()}, bus.WithEnvironment(func(key string) (string, bool) {
+	dispatch := publishertest.Connect(t, []string{server.URL()}, func(key string) (string, bool) {
 		if key == bus.NkeySeedEnvVar {
 			return seed, true
 		}
 		return "", false
-	}))
-	if err != nil {
-		t.Fatalf("connect with the Dispatch grant: %v", err)
-	}
-	t.Cleanup(dispatch.Close)
+	}, envoybus.PublisherClocks{})
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
 	if replacing {
 		const previous = "ses_claim_wakes_previous"
 		lane.register(t, previous)
 		lane.claim(t, previous, role)
 		harness.sessionClock.Advance(session.LiveWindow + time.Minute)
-		read := roles.NewBuckets(dispatch, roles.Windows{Now: harness.sessionClock.Now})
-		if resolution, err := roles.ResolveHolder(t.Context(), read, read, role); err != nil || resolution.HolderState != session.Unresponsive {
+		read := publishertest.RoleReadsAt(dispatch, 0, 0, harness.sessionClock.Now)
+		if resolution, err := read.Resolve(t.Context(), role); err != nil || resolution.HolderState != session.Unresponsive {
 			t.Fatalf("before appending the feed: holder state %s, error %v; want unresponsive", resolution.HolderState, err)
 		}
 	}
@@ -268,9 +280,7 @@ func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
 		})
 	}
 	event, other := addFeed("TT"), addFeed("OTHER")
-	dispatchHarness := harness
-	dispatchHarness.client = dispatch
-	runOutbox(t, dispatchHarness, database, broker)
+	runOutboxAs(t, harness, database, broker, outboxRun{publisher: dispatch})
 	testwait.Eventually(t, "both feeds to wait for their project's controller", func() bool {
 		var pending int
 		if err := database.Pool.QueryRow(t.Context(), `
@@ -388,7 +398,7 @@ func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testi
 		holder = "ses_mentioned_by_the_held_comment"
 		key    = "T-1"
 	)
-	roleTopic := contracts.RoleTopicPrefix + role
+	roleTopic := outboxRoleTopic(role)
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
 	database := migratedDispatchDatabase(t)
 	broker := events.NewBroker()
@@ -439,27 +449,16 @@ func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testi
 	}
 }
 
-type keptUnderAClaim struct {
-	*bus.Client
-	nth   int32
-	keeps atomic.Int32
-	claim func()
+type keepWatcher struct {
+	outbox.Sender
+	keeping func()
 }
 
-func (p *keptUnderAClaim) WindowUntil(deadline func() time.Time) bus.Sender {
-	return keptUnderAClaimWindow{Sender: p.Client.WindowUntil(deadline), publisher: p}
-}
-
-type keptUnderAClaimWindow struct {
-	bus.Sender
-	publisher *keptUnderAClaim
-}
-
-func (w keptUnderAClaimWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
-	if w.publisher.keeps.Add(1) == w.publisher.nth {
-		w.publisher.claim()
+func (w keepWatcher) PublishStoredAsync(subject string, item contracts.Envelope, publicationID string) <-chan error {
+	if publishertest.IsKeptRoleSubject(subject) {
+		w.keeping()
 	}
-	return w.Sender.PublishStoredAsync(subject, item, msgID)
+	return w.Sender.PublishStoredAsync(subject, item, publicationID)
 }
 
 func takenForwards(t *testing.T, harness listenerDeliveryHarness, sessionID string) <-chan contracts.Envelope {
@@ -517,15 +516,22 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	broker := events.NewBroker()
 	ctx := context.Background()
 
-	publisher := &keptUnderAClaim{Client: harness.client, nth: 2, claim: func() {
+	publisher := outboxPublisher(t, harness)
+	var keeps atomic.Int32
+	claimUnderTheSecondKeep := func() {
+		if keeps.Add(1) != 2 {
+			return
+		}
 		lane.register(t, holder)
 		if _, _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
 			t.Errorf("claim %s for %s under the keep: %v", role, holder, err)
 		}
-	}}
+	}
 
 	first := outboxRoleEvent(t, database, broker, key, role)
-	runOutboxThrough(t, harness, database, broker, publisher, nil)
+	runOutboxAs(t, harness, database, broker, outboxRun{publisher: publisher, window: func(deadline func() time.Time) outbox.Sender {
+		return keepWatcher{Sender: publisher.WindowUntil(deadline), keeping: claimUnderTheSecondKeep}
+	}})
 	testwait.Eventually(t, "Dispatch's outbox to publish the first event of an unheld role", func() bool {
 		return publishedEventAt(t, database, first.ID) != nil
 	})
