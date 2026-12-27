@@ -785,11 +785,19 @@ func TestCampaignRecordsADryRunCheckIncompleteAtItsLimitWithoutARerun(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
+	type recallLimit struct {
+		Seconds     int  `json:"seconds"`
+		Elapsed     int  `json:"elapsed"`
+		StopSeconds int  `json:"stop_seconds"`
+		StopElapsed int  `json:"stop_elapsed"`
+		Stopped     bool `json:"stopped"`
+		Units       int  `json:"units"`
+	}
 	var outcome string
-	var kept testRecallLimit
+	var kept recallLimit
 	_ = json.Unmarshal(record["outcome"], &outcome)
 	_ = json.Unmarshal(record["limit"], &kept)
-	if want := (testRecallLimit{Seconds: 60, Elapsed: 75, StopSeconds: 600, StopElapsed: 15, Stopped: true, Units: 3}); outcome != "incomplete_at_limit" || kept != want {
+	if want := (recallLimit{Seconds: 60, Elapsed: 75, StopSeconds: 600, StopElapsed: 15, Stopped: true, Units: 3}); outcome != "incomplete_at_limit" || kept != want {
 		t.Errorf("the dry run's recall record holds the outcome %q and limit %+v, want incomplete_at_limit with its limit %+v", outcome, kept, want)
 	}
 	proof, _, err := readStepFile[campaignCheckProof](c.path(campaignDryRunCheckFile), "dry-run check", "a dry run's dry-run-check.json", false)
