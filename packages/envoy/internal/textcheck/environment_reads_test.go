@@ -19,12 +19,16 @@ import (
 )
 
 const (
+	benchtimeImport     = "github.com/sjawhar/envoy/internal/dispatch/benchtime"
+	processestestImport = "github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	storetestImport     = "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	telemetrytestImport = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	xidwindowtestImport = "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
 var testSupport = map[string]string{
+	benchtimeImport:     "dispatch/benchtime/",
+	processestestImport: "processes/processestest/",
 	storetestImport:     "store/storetest/",
 	telemetrytestImport: "telemetry/telemetrytest/",
 	xidwindowtestImport: "dispatch/xidwindowtest/",

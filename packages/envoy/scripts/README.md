@@ -1026,6 +1026,7 @@ An `EXPECTED_SKIPS` line of the package whose test the pattern leaves out is not
 
 It prints `SKIP PACKAGE TEST` for each skip that `EXPECTED_SKIPS` does not name, then `database_skips=N`.
 The tests `EXPECTED_SKIPS` names skip by their own design in every CI run, which sets the database variables and none of what those tests need (a corpus, a seeded database, a built Lean model, the timing lane's `DISPATCH_BENCH_TIMING`), and are not counted; each line gives its reason, and a line without one is refused.
+`TestSearchReadsOnCorpus` is one such measurement: ordinary API runs retain its skip, and `search-reads-compare.sh` runs its buffer-read comparison with `DISPATCH_BENCH_DATABASE_URL` naming a restored corpus.
 `api-no-database-skips.sh`, the `check` of the API's no-database target, reads the same table off this script's text.
 A report that is missing, empty or no test2json stream, one that holds no test of the package that passed or failed (its tests all skipped, or its `TestMain` returned before it ran them), and an `EXPECTED_SKIPS` line the report must hold and does not, print `database_skips=UNKNOWN`, name what could not be read, and exit 1.
 A failed test fails the count.

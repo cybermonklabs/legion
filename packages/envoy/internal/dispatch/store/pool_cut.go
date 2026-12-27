@@ -191,6 +191,7 @@ type cutBatchResults struct {
 	ctx        context.Context
 	tx         pgx.Tx
 	statements []cutStatement
+	wire       *oneTripWire
 	own        bool
 	next       int
 	rows       pgx.Rows
@@ -205,13 +206,9 @@ func (b *cutBatchResults) statement() (cutStatement, error) {
 	if b.closed {
 		return cutStatement{}, errors.New("batch already closed")
 	}
-	if b.rows != nil {
-		b.rows.Close()
-		b.err = b.rows.Err()
-		b.rows = nil
-		if b.err != nil {
-			return cutStatement{}, b.err
-		}
+	b.closeRows()
+	if b.err != nil {
+		return cutStatement{}, b.err
 	}
 	if b.next == len(b.statements) {
 		return cutStatement{}, errors.New("no more results in batch")
@@ -226,7 +223,12 @@ func (b *cutBatchResults) Exec() (pgconn.CommandTag, error) {
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	tag, err := b.tx.Exec(b.ctx, statement.sql, statement.args...)
+	var tag pgconn.CommandTag
+	if b.wire == nil {
+		tag, err = b.tx.Exec(b.ctx, statement.sql, statement.args...)
+	} else {
+		tag, err = b.wire.exec(statement)
+	}
 	if err != nil {
 		b.err = err
 	}
@@ -238,7 +240,12 @@ func (b *cutBatchResults) Query() (pgx.Rows, error) {
 	if err != nil {
 		return failedRows(err), err
 	}
-	rows, err := b.tx.Query(b.ctx, statement.sql, statement.args...)
+	var rows pgx.Rows
+	if b.wire == nil {
+		rows, err = b.tx.Query(b.ctx, statement.sql, statement.args...)
+	} else {
+		rows, err = b.wire.query(statement)
+	}
 	if err != nil {
 		b.err = err
 		return failedRows(err), err
@@ -256,6 +263,7 @@ func (b *cutBatchResults) Close() error {
 	if b.closed {
 		return b.err
 	}
+	b.closeRows()
 	for b.err == nil && b.next < len(b.statements) {
 		if fn := b.statements[b.next].fn; fn != nil {
 			if err := fn(b); err != nil {
@@ -264,19 +272,31 @@ func (b *cutBatchResults) Close() error {
 		} else {
 			_, _ = b.Exec()
 		}
-	}
-	if b.rows != nil {
-		b.rows.Close()
-		if b.err == nil {
-			b.err = b.rows.Err()
-		}
-		b.rows = nil
+		b.closeRows()
 	}
 	b.closed = true
+	if b.wire != nil {
+		b.err = b.wire.close(b.err)
+	}
 	if b.own {
 		endRead(b.ctx, b.tx)
 	}
+	if b.wire != nil && b.wire.pooled != nil {
+		b.wire.pooled.Release()
+		b.wire.release()
+	}
 	return b.err
+}
+
+func (b *cutBatchResults) closeRows() {
+	if b.rows == nil {
+		return
+	}
+	b.rows.Close()
+	if b.err == nil {
+		b.err = b.rows.Err()
+	}
+	b.rows = nil
 }
 
 func (b *cutBatchResults) Tx() pgx.Tx { return nil }

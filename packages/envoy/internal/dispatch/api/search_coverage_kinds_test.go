@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire/search"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -87,7 +87,7 @@ func notIndexedTableCounts(t *testing.T, database *store.Store) map[string]int64
 	return counts
 }
 
-func requireNotIndexedNamesEveryKind(t *testing.T, report model.SearchCoverage) map[string]int64 {
+func requireNotIndexedNamesEveryKind(t *testing.T, report search.SearchCoverage) map[string]int64 {
 	t.Helper()
 	if len(report.NotIndexed) != len(notIndexedKindTables) {
 		t.Fatalf("not_indexed = %+v, want one row for each of the %d kinds the route does not cover",
@@ -103,7 +103,7 @@ func requireNotIndexedNamesEveryKind(t *testing.T, report model.SearchCoverage) 
 	return counts
 }
 
-func requireNotIndexedCountsItsTables(t *testing.T, database *store.Store, report model.SearchCoverage) map[string]int64 {
+func requireNotIndexedCountsItsTables(t *testing.T, database *store.Store, report search.SearchCoverage) map[string]int64 {
 	t.Helper()
 	reported := requireNotIndexedNamesEveryKind(t, report)
 	for kind, count := range notIndexedTableCounts(t, database) {

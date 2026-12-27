@@ -12,18 +12,19 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var askCountFill func(t *testing.T, database *store.Store)
 
 type askCountCapture struct {
-	mu     sync.Mutex
-	armed  bool
-	follow bool
-	bound  int
-	sql    string
-	args   []any
+	mu    sync.Mutex
+	armed bool
+	want  string
+	sql   string
+	args  []any
 }
 
 func (c *askCountCapture) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
@@ -39,19 +40,10 @@ func (c *askCountCapture) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pg
 func (c *askCountCapture) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.armed || c.sql != "" {
+	if !c.armed || c.sql != "" || data.SQL != c.want {
 		return
 	}
-	switch {
-	case c.follow && data.SQL == store.SaveStatementTimeout:
-		c.bound = 1
-	case c.follow && c.bound > 0:
-		c.bound--
-	case c.follow:
-		c.sql, c.args = data.SQL, data.Args
-	default:
-		c.follow = data.SQL == localSettingSQL && len(data.Args) > 0 && data.Args[0] == "plan_cache_mode"
-	}
+	c.sql, c.args = data.SQL, data.Args
 }
 
 func (c *askCountCapture) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
@@ -86,12 +78,19 @@ func TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables(t *te
 			t.Fatalf("post a citing comment: status=%d body=%s", posted.Code, posted.Body.String())
 		}
 	}
-	if askCountFill != nil {
-		askCountFill(t, database)
-	}
+	askCountFill(t, database)
 
+	var probe pgx.Batch
+	if err := refs.QueueAskBacklinkCounts(t.Context(), &probe, model.Actor{Kind: "user", ID: "alice"}, []string{ask}, nil); err != nil {
+		t.Fatal(err)
+	}
 	capture.mu.Lock()
 	capture.armed = true
+	for _, queued := range probe.QueuedQueries {
+		if statementBoundName(queued.SQL) == "" {
+			capture.want = queued.SQL
+		}
+	}
 	capture.mu.Unlock()
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask, nil, "alice")
 	capture.mu.Lock()
@@ -113,7 +112,7 @@ func TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables(t *te
 		t.Fatalf("the ask read answers referenced_by_count %v, want 2: %s", answered.Ask.ReferencedByCount, read.Body.String())
 	}
 	if sql == "" {
-		t.Fatal("the ask read sent no statement after its plan setting")
+		t.Fatal("the ask read sent no count statement")
 	}
 
 	var raw []byte

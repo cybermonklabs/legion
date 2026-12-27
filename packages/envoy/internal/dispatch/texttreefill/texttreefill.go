@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -497,38 +496,46 @@ func scanAsk(rows pgx.Rows) (owner, id string, texts []string, err error) {
 	if err := rows.Scan(&owner, &id, &question, &options, &answer, &resolution); err != nil {
 		return "", "", nil, err
 	}
-	var carried []model.AskOption
-	if _, err := decodeAskPart(options, &carried); err != nil {
+	content := texttrees.AskContent[storedAskOption]{Question: question}
+	if err := decodeAskPart(options, &content.Options); err != nil {
 		slog.Warn("dispatch: display tree fill read an ask's options", "ask", id, "error", err)
-		carried = nil
+		content.Options = nil
 	}
-	var given model.AskAnswer
-	var carriedAnswer *model.AskAnswer
-	if _, err := decodeAskPart(answer, &given); err != nil {
+	var given storedAskAnswer
+	if err := decodeAskPart(answer, &given); err != nil {
 		slog.Warn("dispatch: display tree fill read an ask's answer", "ask", id, "error", err)
-	} else {
-		carriedAnswer = &given
+	} else if given.Text != nil {
+		content.AnswerText = *given.Text
 	}
-	var resolved model.AskResolution
-	var carriedResolution *model.AskResolution
-	if held, err := decodeAskPart(resolution, &resolved); err != nil {
+	var resolved storedAskResolution
+	if err := decodeAskPart(resolution, &resolved); err != nil {
 		slog.Warn("dispatch: display tree fill read an ask's resolution", "ask", id, "error", err)
-	} else if held {
-		carriedResolution = &resolved
+	} else {
+		content.ResolutionReason = resolved.Reason
 	}
-	return owner, id, texttrees.AppendAskTexts(nil, texttrees.AskContent{
-		Question:   question,
-		Options:    carried,
-		Answer:     carriedAnswer,
-		Resolution: carriedResolution,
-	}), nil
+	return owner, id, texttrees.AppendAskTexts(nil, content), nil
 }
 
-func decodeAskPart(encoded []byte, into any) (bool, error) {
+type storedAskOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description"`
+}
+
+func (o storedAskOption) AskOptionTexts() (label, description string) { return o.Label, o.Description }
+
+type storedAskAnswer struct {
+	Text *string `json:"text"`
+}
+
+type storedAskResolution struct {
+	Reason string `json:"reason"`
+}
+
+func decodeAskPart(encoded []byte, into any) error {
 	if len(encoded) == 0 || string(encoded) == "null" {
-		return false, nil
+		return nil
 	}
-	return true, json.Unmarshal(encoded, into)
+	return json.Unmarshal(encoded, into)
 }
 
 func storeTexts(ctx context.Context, table texttrees.Table, texts []texttrees.ModeText) error {

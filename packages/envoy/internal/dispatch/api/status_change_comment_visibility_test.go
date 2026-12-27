@@ -275,6 +275,11 @@ func TestGeneratedStatusReferenceExcerptUsesVisibleSource(t *testing.T) {
 
 func storeLegacyStatusComment(t *testing.T, rig *privateProjectRig, parent, body string) string {
 	t.Helper()
+	return storeLegacyStatusComments(t, rig, parent, []string{body})[0]
+}
+
+func storeLegacyStatusComments(t *testing.T, rig *privateProjectRig, parent string, bodies []string) []string {
+	t.Helper()
 	tx, err := rig.database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -285,18 +290,26 @@ func storeLegacyStatusComment(t *testing.T, rig *privateProjectRig, parent, body
 	if err := lockPatchOwners(t.Context(), tx, parent); err != nil {
 		t.Fatal(err)
 	}
-	event, _, err := rig.served.queueIssueComment(t.Context(), tx, ledger, parent, parentStatusRuleActor, body)
-	if err != nil {
-		t.Fatal(err)
+	events := make([]*model.Event, 0, len(bodies))
+	for _, body := range bodies {
+		event, _, err := rig.served.queueIssueComment(t.Context(), tx, ledger, parent, parentStatusRuleActor, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events = append(events, event)
 	}
 	if err := ledger.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	payload, ok := event.Payload.(model.CommentEventPayload)
-	if !ok || payload.ID == "" {
-		t.Fatalf("earlier comment has no stored ID: %+v", event)
+	ids := make([]string, 0, len(events))
+	for _, event := range events {
+		payload, ok := event.Payload.(model.CommentEventPayload)
+		if !ok || payload.ID == "" {
+			t.Fatalf("status comment has no stored ID: %+v", event)
+		}
+		ids = append(ids, payload.ID)
 	}
-	return payload.ID
+	return ids
 }
 
 func TestCommentEventsProjectTheGeneratedSourceNotTheEventActor(t *testing.T) {
