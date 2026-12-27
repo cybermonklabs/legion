@@ -201,7 +201,8 @@ A contraction of a table or column added after the pinned previous release (unle
 `//packages/envoy:contract_migrations` refuses any contraction still used by operational SQL, views or functions of the pinned previous release or the change base.
 Its build actions generate typed execution summaries and independent coverage from each historical tree with that tree's module dependencies.
 The comparison consumes those declared artifacts without compiling either tree again.
-Both historical-summary actions are test inputs even when the comparison finds no contraction; its early exit does not skip those actions.
+The pinned release's summary changes only with the pin and the reader, so CI's cache holds it.
+The base's summary is built only where the change adds a migration; without one there is no contraction, and nothing reads it.
 The Go reader takes every program of this module that opens the store, finds them itself in each tree, and leaves out one that makes its own test database.
 It follows each statement that they run back to the texts that build it, and refuses where a text can come from outside the build.
 Missing or mismatched source, build, dependency, driver or coverage inputs refuse the contraction.
@@ -211,6 +212,7 @@ Migration aliases are refused rather than silently omitted.
 Every other source of both trees is searched for the name that goes away, in any case, in quotes and inside a longer name: scripts, SQL files, web code, build files, images, workflows, and the code blocks and inline code of documents.
 The search leaves out the schema and its records, history, and a source that only tests reach.
 A test's directory does not prove that alone: a script that a document, a workflow or a deployment starts counts wherever it stands.
+It also leaves out a few sources by their path, each listed in `tables/contractstore/search.go`: the evaluations that work on a copy that they make, and `packages/dispatch/e2e/reset.ts`, which empties its whole database and has to name every table.
 The refusal names the file and the line; remove the use there, release, and then contract.
 A place where a table's name is open, such as `psql -c "vacuum $1"`, and a statement that no source writes, such as `psql -c "$PLAN"`, refuse the contraction of every table that the name can be.
 Write such a name as a constant or a list of constants, or read it from the catalog.
