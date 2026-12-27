@@ -26,12 +26,15 @@ func TestQuarantineAnswersPendingPromptAndNewClients(t *testing.T) {
 	if p.answered() {
 		t.Fatal("control: prompt returned before any turn or quarantine")
 	}
-	poison := mustEvent(t, event.KindInput, event.AuthorGateway, map[string]any{
-		"delivery_id": "poison", "items": "invalid items",
+	// The log now refuses an input it cannot read, so the fault is recorded against a committed
+	// event; what this test checks is the answer a quarantined session gives, not how it got one.
+	faulted := mustEvent(t, event.KindInput, event.AuthorGateway, event.Input{
+		DeliveryID: "poison", Source: event.SourceACP,
+		Items: []event.Item{event.Text(event.RoleUser, "unreadable in the driver")},
 	})
-	poisonSeq, _, err := r.log.AppendInput(r.ctx, sid, event.Person(testOwner), poison, sessionlog.AppendOpts{})
+	poisonSeq, _, err := r.log.AppendInput(r.ctx, sid, event.Person(testOwner), faulted, sessionlog.AppendOpts{})
 	if err != nil || poisonSeq != seq+1 {
-		t.Fatalf("append poison: seq=%d error=%v", poisonSeq, err)
+		t.Fatalf("append the event the driver cannot use: seq=%d error=%v", poisonSeq, err)
 	}
 	const why = "event seq 2: invalid input items"
 	for i := range 3 {
