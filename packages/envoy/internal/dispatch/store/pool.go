@@ -1626,6 +1626,11 @@ func (p *Pool) query(ctx context.Context, owner bool, sql string, args []any) (p
 	if err != nil {
 		return nil, err
 	}
+	if settings != nil {
+		if err := requireStatementRules(ctx, sql); err != nil {
+			return nil, err
+		}
+	}
 	if cut, ok := asof.CutFrom(ctx); ok {
 		return target.queryAtCut(ctx, cut, settings, sql, args)
 	}
@@ -1693,6 +1698,11 @@ func (p *Pool) queryRow(ctx context.Context, owner bool, sql string, args []any)
 	if err != nil {
 		return errRow{err: err}
 	}
+	if settings != nil {
+		if err := requireStatementRules(ctx, sql); err != nil {
+			return errRow{err: err}
+		}
+	}
 	if cut, ok := asof.CutFrom(ctx); ok {
 		return target.queryRowAtCut(ctx, cut, settings, sql, args)
 	}
@@ -1710,6 +1720,11 @@ func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comman
 	target, settings, err := p.route(ctx, false)
 	if err != nil {
 		return pgconn.CommandTag{}, err
+	}
+	if settings != nil {
+		if err := requireStatementRules(ctx, sql); err != nil {
+			return pgconn.CommandTag{}, err
+		}
 	}
 	if cut, ok := asof.CutFrom(ctx); ok {
 		return target.execAtCut(ctx, cut, settings, sql, args)
@@ -1787,6 +1802,11 @@ func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 	target, settings, err := p.route(ctx, false)
 	if err != nil {
 		return errBatchResults{err: err}
+	}
+	if settings != nil {
+		if err := requireBatchRules(ctx, batch); err != nil {
+			return errBatchResults{err: err}
+		}
 	}
 	if cut, ok := asof.CutFrom(ctx); ok {
 		return target.sendBatchAtCut(ctx, cut, settings, batch)

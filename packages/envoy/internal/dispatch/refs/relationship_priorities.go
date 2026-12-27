@@ -1,0 +1,51 @@
+package refs
+
+import "github.com/sjawhar/envoy/internal/dispatch/asof"
+
+// IssuePriorityReadTerms is IssuePriorityTermsOver for a reader who may not see every issue. A
+// climb that ends below a parent the reader cannot see keeps the priority it inherits from above
+// that parent, and names its source only where the reader sees it.
+func IssuePriorityReadTerms(subjects, resolved string) string {
+	walk := resolved + "_read"
+	return IssuePriorityTermsOver(subjects, walk) + `, ` + retainedPriorityTerms(walk, resolved)
+}
+
+// IssueReaderPriorityTerms is IssuePriorityTerms for a reader who may not see every issue.
+var IssueReaderPriorityTerms = IssuePriorityReadTerms("subjects", "priority_resolved")
+
+// IssuePriorityReadTermsOn is IssuePriorityReadTerms over an issue chain the statement already
+// walks.
+func IssuePriorityReadTermsOn(chain, resolved string) string {
+	walk := resolved + "_read"
+	return walk + `_chain as (
+		select c.start, c.key, c.parent_key, c.priority, c.depth
+		from ` + chain + ` c
+		where c.priority_open
+	), ` + issuePriorityAnswer(walk) + `, ` + retainedPriorityTerms(walk, resolved)
+}
+
+func retainedPriorityTerms(walk, resolved string) string {
+	cut := resolved + "_truncated"
+	return cut + ` as materialized (
+		select array_agg(c.start) as starts
+		from ` + walk + `_chain c
+		where c.priority is null and c.parent_key is not null and c.depth < ` + issueDepthCapSQL + `
+		  and not exists (
+			select 1 from ` + walk + `_chain above
+			where above.start = c.start and above.depth = c.depth + 1
+		  )
+	), ` + resolved + ` as (
+		select w.key, w.priority, w.source from ` + walk + ` w
+		union all
+		select ` + InheritedPriority(cut) + `
+	)`
+}
+
+// InheritedPriority selects the key, priority and shown source of each issue that the one row of
+// term lists in starts and that inherits a priority. A row that lists none calls no function.
+func InheritedPriority(term string) string {
+	return `v.issue_key, v.priority, v.priority_source
+		from ` + term + ` cut
+		cross join lateral dispatch_issue_inherited_values(cut.starts, ` + asof.CutArgument + `) v
+		where cut.starts is not null and v.priority is not null`
+}

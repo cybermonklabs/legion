@@ -411,11 +411,6 @@ func (p *priorityPageScanRows) Swap(i, j int) {
 }
 
 func (s *server) scanPriorityPage(ctx context.Context, text string, arguments []any, page *issuePage) ([]displaymodel.IssueSummary, int, bool, error) {
-	var err error
-	text, err = bindIssueInheritance(ctx, text)
-	if err != nil {
-		return nil, 0, false, err
-	}
 	rows, err := s.deps.Store.Pool.Query(ctx, text, arguments...)
 	if err != nil {
 		return nil, 0, false, err

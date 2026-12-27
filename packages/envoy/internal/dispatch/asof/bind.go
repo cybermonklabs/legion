@@ -16,7 +16,12 @@ func (e *RefusedError) Error() string {
 	return fmt.Sprintf("asof: a read at a cut does not run %q: %s", e.Statement, e.Reason)
 }
 
+// CutArgument is the timestamp a statement gives a function that reads history itself. It is null
+// in a read of the present, and Bind writes the cut in its place.
+const CutArgument = "nullif('dispatch_read_cut', 'dispatch_read_cut')::timestamptz"
+
 func Bind(sql string, cut Cut) (string, error) {
+	sql = strings.ReplaceAll(sql, CutArgument, cut.Literal())
 	scan := scanner{sql: sql}
 	first := scan.next()
 	if first.kind == tokenEnd {

@@ -1,18 +1,20 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestIssueInheritanceKeepsValuesAndProjectBoundaries(t *testing.T) {
@@ -140,8 +142,13 @@ func TestIssueInheritanceKeepsValuesAndProjectBoundaries(t *testing.T) {
 					answer := decodeBody[page[displaymodel.IssueSummary]](t, response)
 					count, total = len(answer.Items), answer.Total
 				}
-				if count != 0 || total != 0 {
-					t.Errorf("restatement below ancestor became an origin: %s", response.Body)
+				// The /api/v2 list withholds the hidden ancestor's advance, so the restatement is the origin its reader sees.
+				want := 0
+				if strings.HasPrefix(path, "/api/v2/") {
+					want = 1
+				}
+				if count != want || total != want {
+					t.Errorf("%s lists %d origins of %d, want %d: %s", path, count, total, want, response.Body)
 				}
 			}
 		}
@@ -150,19 +157,35 @@ func TestIssueInheritanceKeepsValuesAndProjectBoundaries(t *testing.T) {
 
 func TestIssueInheritanceReadRequiresDeclaredOwnerRule(t *testing.T) {
 	t.Parallel()
-	ctx := store.WithOwnerRules(t.Context(), "GET /no-inheritance-authority", nil)
-	for _, query := range []string{issueRowVisible, issueMapPrioritiesStatement, listIssuesPageQueryAtCutLimited, goingPlanIssueRowVisible} {
-		if _, err := bindIssueInheritance(ctx, query); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
-			t.Fatalf("undeclared inheritance query returned %v", err)
+	database := storetest.Open(t)
+	request := storetest.Request(t, database)
+	viewer := store.WithViewer(t.Context(), store.Viewer{Person: "reader@example.com", Open: true})
+	undeclared := store.WithOwnerRules(viewer, "GET /no-inheritance-authority", nil)
+	declared := store.WithOwnerRules(viewer, "GET /inherited-values", []store.OwnerRule{store.OwnerReadsIssueInheritance})
+	const inherited, ordinary = `select issue_key from dispatch_issue_inherited_values(array['NONE-1'], null)`, `select key from issues where key = 'NONE-1'`
+	run := func(ctx context.Context, statement, how string) error {
+		var found string
+		switch how {
+		case "alone":
+			return request.Pool.QueryRow(ctx, statement).Scan(&found)
+		case "by Exec":
+			_, err := request.Pool.Exec(ctx, statement)
+			return err
+		case "in a batch":
+			batch := &pgx.Batch{}
+			batch.Queue(statement)
+			return request.Pool.SendBatch(ctx, batch).Close()
 		}
+		return pgx.BeginFunc(ctx, request.Pool, func(tx pgx.Tx) error { return tx.QueryRow(ctx, statement).Scan(&found) })
 	}
-	if query, err := bindIssueInheritance(ctx, issueRowStatement); err != nil || query != issueRowStatement {
-		t.Fatalf("ordinary issue row changed or needs inheritance authority: %v", err)
-	}
-	cut := asof.CutAt(time.Date(2026, 12, 25, 11, 0, 0, 0, time.UTC))
-	ctx = store.WithOwnerRules(asof.WithCut(t.Context(), cut), "GET /inherited-values", []store.OwnerRule{store.OwnerReadsIssueInheritance})
-	query, err := bindIssueInheritance(ctx, issueRowVisibleAtCut)
-	if err != nil || strings.Contains(query, issueInheritanceCut) || !strings.Contains(query, cut.Literal()) {
-		t.Fatalf("declared inheritance did not bind its historical cut: %v", err)
+	for _, how := range []string{"alone", "by Exec", "in a batch", "in a transaction"} {
+		if err := run(undeclared, inherited, how); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+			t.Errorf("an undeclared inheritance read sent %s returned %v", how, err)
+		}
+		for what, err := range map[string]error{"a declared inheritance read": run(declared, inherited, how), "an ordinary read": run(undeclared, ordinary, how)} {
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				t.Errorf("%s sent %s returned %v", what, how, err)
+			}
+		}
 	}
 }

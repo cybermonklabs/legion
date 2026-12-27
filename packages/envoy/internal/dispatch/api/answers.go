@@ -92,7 +92,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		       `+myAnswerScopeColumns+`
 		from mine m
 		join asks a on a.id = m.ask_id::uuid`+inboxsql.AskedOfPersonJoins+`
-		where true `+where+`
+		where (a.issue_key is null or i.key is not null) `+where+`
 		order by m.at desc, m.event_id desc nulls last, m.reply_id desc nulls last
 		limit $2 offset $3
 	`, args...)

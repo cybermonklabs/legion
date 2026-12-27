@@ -93,7 +93,9 @@ func (filters historyFilters) where(args *[]any, project, issue, act, at string)
 
 func historyRoot(issue string) string {
 	return `(with recursive ancestors as (
-  select named.key, named.parent_key from (select ` + issue + ` as key offset 0) asked join issues named on named.key = asked.key
-  union select parent.key, parent.parent_key from issues parent join ancestors child on parent.key = child.parent_key
- ) select key from ancestors where parent_key is null)`
+  select named.key, named.parent_key from (select ` + issue + ` as key offset 0) asked
+   cross join lateral (select i.key, i.parent_key from issues i where i.key = asked.key limit 1) named
+  union select parent.key, parent.parent_key from ancestors child
+   cross join lateral (select i.key, i.parent_key from issues i where i.key = child.parent_key limit 1) parent
+ ) select top.key from ancestors top where not exists (select 1 from ancestors above where above.key = top.parent_key))`
 }

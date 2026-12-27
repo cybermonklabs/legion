@@ -858,7 +858,7 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 			-- whole answer.
 			select distinct a.issue_key as key from mine a
 			where `+inboxsql.AskOpenOf("a")+` and a.issue_key is not null
-		), `+refs.IssuePriorityTerms+`, active as (
+		), `+refs.IssueReaderPriorityTerms+`, active as (
 			select
 				a.id::text,
 				`+inboxsql.AskItemRefExpression+` as ref,

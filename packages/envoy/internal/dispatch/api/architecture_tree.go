@@ -166,7 +166,7 @@ type treeIssue struct {
 var treeIssuesQuery = `
 		with recursive subjects as (select i.key from issues i where i.project_key = $1),
 		` + issueComponentsTerms + `,
-		` + refs.IssuePriorityTerms + `
+		` + refs.IssueReaderPriorityTerms + `
 		select i.key, i.title, i.status, i.priority, ` + refs.IssuePriorityColumns + `, i.parent_key, i.updated_at,
 		       ` + issueRowLinksColumn + `,
 		       ` + issueComponentsColumns + `

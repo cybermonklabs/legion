@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -487,11 +486,6 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 	keys, err := issueRefKeysOn(ctx, b.q, ref)
 	if err != nil {
 		return model.Issue{}, goingPlanPermission(err)
-	}
-	if b.inherits {
-		if err := store.RequireOwnerRule(ctx, store.OwnerReadsIssueInheritance); err != nil {
-			return model.Issue{}, err
-		}
 	}
 	var issue model.Issue
 	for _, key := range keys {

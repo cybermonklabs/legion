@@ -465,7 +465,7 @@ func TestIssueAdvancesKeepHiddenInheritanceUnderRLS(t *testing.T) {
 					if row.ResolvedPriority == nil || *row.ResolvedPriority != 1 || row.PriorityFrom != nil || row.Parent != nil {
 						t.Errorf("%s disclosed source or lost priority: %+v", path, row)
 					}
-					if row.Key == child && !slices.Equal(row.Advances, []model.IssueAdvance{{ID: "kept-goal", Inherited: true}}) {
+					if inherits := slices.Equal(row.Advances, []model.IssueAdvance{{ID: "kept-goal", Inherited: true}}); row.Key == child && inherits == strings.HasPrefix(path, "/api/v2/") {
 						t.Errorf("%s child advances = %+v", path, row.Advances)
 					}
 				}
@@ -474,25 +474,39 @@ func TestIssueAdvancesKeepHiddenInheritanceUnderRLS(t *testing.T) {
 				}
 				return keys, total, after
 			}
+			// The /api/v2 list withholds an advance that a hidden issue states, and filters by what it shows.
+			listed := func(path string) []string {
+				v2 := strings.HasPrefix(path, "/api/v2/")
+				switch {
+				case strings.Contains(path, "advances=none") && v2:
+					return []string{child}
+				case strings.Contains(path, "advances=none"):
+					return nil
+				case strings.Contains(path, "advances=") && v2:
+					return []string{owner}
+				}
+				return want
+			}
 			paths := []string{
 				"/api/v1/issues?advances=kept-goal", "/api/v1/issues?advances=kept-goal&limit=20",
 				"/api/v1/issues?" + project + "&order=rank&limit=20", "/api/v2/issues?" + project + "&sort=rank&limit=20",
 				"/api/v2/issues?" + project + "&sort=-rank&limit=20", "/api/v2/issues?" + project + "&sort=-status&limit=20",
 			}
-			for _, filter := range []string{"advances=kept-goal", "advances=any", "priority=1", "pinned=true"} {
+			for _, filter := range []string{"advances=kept-goal", "advances=any", "advances=none", "priority=1", "pinned=true", "key=" + child + "&key=" + owner, "changed_after=0"} {
 				paths = append(paths, "/api/v1/issues?"+project+"&"+filter, "/api/v2/issues?"+project+"&"+filter)
 			}
 			for _, path := range paths {
 				keys, total, _ := read(path)
 				slices.Sort(keys)
-				if !slices.Equal(keys, want) || total != len(want) {
+				if want := listed(path); !slices.Equal(keys, want) || total != len(want) && !strings.Contains(path, "changed_after=") {
 					t.Errorf("%s keys/total = %v/%d, want %v/%d", path, keys, total, want, len(want))
 				}
 			}
 			for _, path := range []string{"/api/v1/issues?advances=kept-goal&limit=1", "/api/v2/issues?advances=kept-goal&limit=1"} {
-				for offset, count := range []int{1, 1, 0} {
-					if keys, total, _ := read(fmt.Sprintf("%s&offset=%d", path, offset)); len(keys) != count || total != len(want) {
-						t.Errorf("%s offset %d = %v of %d, want %d of %d", path, offset, keys, total, count, len(want))
+				want := listed(path)
+				for offset := range 3 {
+					if keys, total, _ := read(fmt.Sprintf("%s&offset=%d", path, offset)); len(keys) != min(1, max(0, len(want)-offset)) || total != len(want) {
+						t.Errorf("%s offset %d = %v of %d, want one of the %d from there", path, offset, keys, total, len(want))
 					}
 				}
 			}

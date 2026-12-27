@@ -83,10 +83,6 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 	if err != nil {
 		return issueMapRows{}, err
 	}
-	priorities, err := bindIssueInheritance(ctx, issueMapPrioritiesStatement)
-	if err != nil {
-		return issueMapRows{}, err
-	}
 	nodes := []issueMapNode{}
 	indexes := map[string]int{}
 	var walked, drawn []string
@@ -132,7 +128,7 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 	var links []issueMapLink
 	outsideKeys := map[string]bool{}
 	second := &pgx.Batch{}
-	second.Queue(priorities, drawn).Query(func(rows pgx.Rows) error {
+	second.Queue(issueMapPrioritiesStatement, drawn).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var cardKey string
 			var priority, resolved *int

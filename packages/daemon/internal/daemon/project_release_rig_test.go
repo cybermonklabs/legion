@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -490,13 +491,61 @@ func TestProjectReleaseLeavesAPodWhoseStopTheStoreDidNotTake(t *testing.T) {
 	rig.assertLeftStoppedByDaemon(release, refused)
 }
 
-func heldPodInUpdateRound(t *testing.T) (rig *idleWakeRig, held idleRigIssue, implementer, planner claim.Token) {
+type countedReleaseClock struct {
+	*clocktest.Fake
+	reads atomic.Int64
+}
+
+func countedReleaseStopTiming() (*countedReleaseClock, projectReleaseTiming) {
+	bound, timing := releaseStopTiming()
+	counted := &countedReleaseClock{Fake: bound}
+	timing.boundClock = clocktest.WithNow(bound, func() time.Time {
+		counted.reads.Add(1)
+		return bound.Now()
+	})
+	return counted, timing
+}
+
+func (r *idleWakeRig) requireReleaseWaitsUntil(bound *countedReleaseClock, want time.Time, pod string, outcome api.ReleaseOutcome) {
+	r.t.Helper()
+	bound.Set(want.Add(-time.Nanosecond))
+	before := bound.reads.Load()
+	idleRigEventually(r.t, "the release's loop to read its clock just before the deadline and to come back to it", func() bool {
+		return bound.reads.Load() >= before+2
+	})
+	if armed := bound.Armed(); len(armed) != 1 || !armed[0].Equal(want) {
+		r.t.Fatalf("just before its deadline the release waits for %v, want only %s: it ended its wait too early", armed, want)
+	}
+	if release, _ := r.readRelease(); release.FinishedAt != nil || releaseLine(r.t, release, pod).Outcome != outcome {
+		r.t.Fatalf("the release passed its deadline %s before it came: %+v", want, release)
+	}
+	if r.kube.sandbox(pod) == nil {
+		r.t.Fatalf("the Sandbox %s was deleted before the release's deadline %s", pod, want)
+	}
+}
+
+func (r *idleWakeRig) awaitReleaseFinishedFrom(want time.Time) api.ProjectReleaseResponse {
+	r.t.Helper()
+	release, _ := r.awaitReleaseFinished()
+	if release.FinishedAt.Before(want) {
+		r.t.Fatalf("the release finished at %s, before its deadline %s", release.FinishedAt, want)
+	}
+	return release
+}
+
+func heldPodInUpdateRound(t *testing.T) (rig *idleWakeRig, held idleRigIssue, implementer, planner claim.Token, bound *countedReleaseClock) {
 	t.Helper()
-	rig = newIdleRigWith(t, idleRigOptions{orphanSweep: 2 * time.Second, podLoadSettle: idleRigFastPodLoadSettle},
+	bound, timing := countedReleaseStopTiming()
+	rig = newIdleRigWith(t, idleRigOptions{orphanSweep: 2 * time.Second, podLoadSettle: idleRigFastPodLoadSettle, releaseTiming: timing,
+		configure: func(cfg *config.Config) { cfg.PodUpdateGrace = 30 * time.Minute }},
 		idleRigSeed{name: "held", roles: []claim.Role{claim.RoleImplementer, claim.RolePlanner}})
 	held = rig.issue("held")
 	rig.launchAll()
 	implementer, planner = rig.roleToken(held, claim.RoleImplementer), rig.roleToken(held, claim.RolePlanner)
+	idleRigEventually(t, "the implementer's first turn over, with neither role in a turn", func() bool {
+		claims := rig.claimsByToken()
+		return claims[implementer].LastTurnEnd != nil && !claims[implementer].InTurn && !claims[planner].InTurn
+	})
 	if !rig.kube.madeByAnOlderDaemon(held.pod, moveOlderImage) {
 		t.Fatalf("the pod of %s is not in the cluster to stand for an older daemon's", held.key)
 	}
@@ -505,15 +554,46 @@ func heldPodInUpdateRound(t *testing.T) (rig *idleWakeRig, held idleRigIssue, im
 		return claims[implementer].UpdateRound != "" && claims[planner].UpdateRound != ""
 	})
 	rig.refuseReleaseStops(planner)
-	return rig, held, implementer, planner
+	return rig, held, implementer, planner, bound
+}
+
+func (r *idleWakeRig) storedReleaseClaim(token claim.Token) (state, round, head string, marked bool) {
+	r.t.Helper()
+	if err := r.pool.QueryRow(context.Background(),
+		`select state, update_round, update_head, release_stopped from claims where token = $1`,
+		string(token)).Scan(&state, &round, &head, &marked); err != nil {
+		r.t.Fatalf("read the stored release state of %s: %v", token, err)
+	}
+	return state, round, head, marked
+}
+
+func (r *idleWakeRig) expireRefusedReleaseStop(bound *countedReleaseClock, started api.ProjectReleaseResponse, held idleRigIssue, implementer, planner claim.Token) (deadline time.Time) {
+	r.t.Helper()
+	idleRigEventually(r.t, "the implementer durably stopped by the release and the planner's refused stop standing only in memory", func() bool {
+		impState, impRound, impHead, impMarked := r.storedReleaseClaim(implementer)
+		planState, planRound, _, planMarked := r.storedReleaseClaim(planner)
+		return r.api.claim(implementer).State == string(api.ClaimQueued) &&
+			impState == string(supervise.StateQueued) && impRound == "" && impHead == "" && impMarked &&
+			r.api.claim(planner).State == string(api.ClaimQueued) &&
+			planState != string(supervise.StateQueued) && planRound != "" && !planMarked
+	})
+	pending := bound.AwaitArmed(r.t, "the left pod's refused stop settlement deadline", 1)
+	want := started.BoundAt.Add(r.cfg.WorkerStopTimeout)
+	if len(pending) != 1 || !pending[0].Equal(want) {
+		r.t.Fatalf("refused stop settlement timers: %v, want only %s", pending, want)
+	}
+	r.requireReleaseWaitsUntil(bound, want, held.pod, api.ReleaseWaiting)
+	bound.Set(want)
+	return want
 }
 
 func TestProjectReleaseTakesALeftPodsClaimsOutOfTheirUpdateRound(t *testing.T) {
 	t.Parallel()
-	rig, held, implementer, planner := heldPodInUpdateRound(t)
+	rig, held, implementer, planner, bound := heldPodInUpdateRound(t)
 
-	rig.startRelease("10s")
-	release, _ := rig.awaitReleaseFinished()
+	started := rig.startRelease("10s")
+	deadline := rig.expireRefusedReleaseStop(bound, started, held, implementer, planner)
+	release := rig.awaitReleaseFinishedFrom(deadline)
 	if line := releaseLine(t, release, held.pod); line.Outcome != api.ReleaseLeft || !strings.Contains(line.Reason, "the store holds it") {
 		t.Fatalf("the pod's line is %+v, want it left for the planner's stop the store did not take", line)
 	}
@@ -534,13 +614,31 @@ func TestProjectReleaseTakesALeftPodsClaimsOutOfTheirUpdateRound(t *testing.T) {
 
 func TestProjectReleaseNamesARoundItCouldNotEnd(t *testing.T) {
 	t.Parallel()
-	rig, held, implementer, planner := heldPodInUpdateRound(t)
+	rig, held, implementer, planner, bound := heldPodInUpdateRound(t)
 	rig.refuseWrites("idle_rig_refuse_round_end", "before update on claims",
 		`new.token = '`+string(planner)+`' and old.update_round <> '' and new.update_round = ''`,
 		"the store refused the write", "serialization_failure")
 
-	rig.startRelease("10s")
-	release, _ := rig.awaitReleaseFinished()
+	started := rig.startRelease("10s")
+	firstDeadline := rig.expireRefusedReleaseStop(bound, started, held, implementer, planner)
+	pending := bound.AwaitArmed(t, "the left pod's refused round-clear settlement deadline", 1)
+	want := firstDeadline.Add(2 * rig.cfg.WorkerStopTimeout)
+	if len(pending) != 1 || !pending[0].Equal(want) {
+		t.Fatalf("refused round-clear settlement timers: %v, want only %s", pending, want)
+	}
+	rig.requireReleaseWaitsUntil(bound, want, held.pod, api.ReleaseLeft)
+	planState, planRound, _, planMarked := rig.storedReleaseClaim(planner)
+	if planRound == "" || planState == string(supervise.StateQueued) || planMarked {
+		t.Fatalf("the planner's refused round clear is stored state=%q round=%q marked=%t, want non-queued with its round retained and no release mark",
+			planState, planRound, planMarked)
+	}
+	impState, impRound, impHead, impMarked := rig.storedReleaseClaim(implementer)
+	if impState != string(supervise.StateQueued) || impRound != "" || impHead != "" || impMarked {
+		t.Fatalf("the implementer's cleared round is stored state=%q round=%q head=%q marked=%t, want queued with no round, head or release mark",
+			impState, impRound, impHead, impMarked)
+	}
+	bound.Set(want)
+	release := rig.awaitReleaseFinishedFrom(want)
 	line := releaseLine(t, release, held.pod)
 	if line.Outcome != api.ReleaseLeft || !strings.Contains(line.Reason, string(planner)+" is still in pod update round") {
 		t.Fatalf("the pod's line is %+v, want it left, naming the planner's round the release could not end", line)
