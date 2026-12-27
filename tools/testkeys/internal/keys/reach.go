@@ -690,9 +690,10 @@ func subtestNumber(s string) (string, int) {
 // #01, or from #00 where the name is the empty one, and it passes over a number that a
 // registration before took by its own text, as "a#01" does. A registration with such a text takes
 // a further number itself where the numbering has already used its own. So a number that stands in
-// a name counts only where the name before it has as many registrations: "before #4557" keeps its
-// name beside fewer than 4557 others of "before ". A name "a/" and an empty name below "a" make one
-// full name as well, and the first of the two decides whether the numbers start at #00.
+// a name counts only where more registrations than that make the name before it: the first has no
+// number, so "before #4557" keeps its name beside up to 4557 of "before ". A name "a/" and an empty
+// name below "a" make one full name as well, and the first of the two decides whether the numbers
+// start at #00.
 func numberedByOrder(parent string, heads []string, here map[string][]registration) map[string]bool {
 	type numbered struct {
 		head string

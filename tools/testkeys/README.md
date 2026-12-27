@@ -32,7 +32,7 @@ A subtest without a key runs again with its parent, whose key holds its code, an
 **A number in a name.**
 `testing` numbers the registrations that make one name, so a name such as `same#01` can be taken by the second `same`.
 Then the order in which the code registers them decides which one has the name, and neither has a key.
-A number that `testing` cannot reach costs nothing: `before #4557` would need 4,557 others named `before `.
+A number that `testing` cannot reach costs nothing: only the 4,558th subtest named `before ` could take the name `before #4557`.
 `names_test.go` asks `testing` itself, over every order of many sets of names.
 
 **Code that keeps the test.**
