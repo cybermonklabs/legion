@@ -212,25 +212,6 @@ const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
 };
 
 const SCRIPT_READ_TOKENS: readonly TokenRow[] = [
-  ["chart-axis", "#cbd5e1", "#334155"],
-  ["chart-label", "#64748b", "#94a3b8"],
-  ["chart-split", "#e2e8f0", "#1e293b"],
-  ["chart-outline", "#ffffff", "#0f172a"],
-  ["chart-deploy", "#22c55e"],
-  ["chart-failure", "#ef4444"],
-  ["chart-waiting", "#f59e0b"],
-  ["series-1", "#38bdf8"],
-  ["series-2", "#f472b6"],
-  ["series-3", "#a3e635"],
-  ["series-4", "#fb923c"],
-  ["series-5", "#c084fc"],
-  ["series-6", "#facc15"],
-  ["series-7", "#2dd4bf"],
-  ["series-8", "#f87171"],
-  ["series-9", "#818cf8"],
-  ["series-10", "#4ade80"],
-  ["series-placeholder", "#64748b"],
-  ["series-other", "#a8a29e"],
   ["presence-1", "#0284c7"],
   ["presence-2", "#7c3aed"],
   ["presence-3", "#c2410c"],
@@ -521,7 +502,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › badgePrimary.text": ["text=sky-800/sky-300"],
   "classes.ts › bgTransparent": ["bg=transparent/transparent"],
   "classes.ts › borderStrongHover": ["hover:border=slate-300/slate-700"],
-  "classes.ts › brushBand": ["bg=sky-400/sky-400@15", "border=sky-400/sky-400@70"],
   "classes.ts › calloutInfoBg": ["bg=sky-50/sky-950"],
   "classes.ts › calloutInfoBorder": ["border=sky-200/sky-900"],
   "classes.ts › calloutInfoTitleText": ["text=sky-950/sky-300"],
@@ -1199,7 +1179,7 @@ describe("the colour tokens of the web app's classes", () => {
   test("every script-read, tint, prose, and CSS-rule token matches styles.css light and dark declarations", () => {
     expect(
       [SCRIPT_READ_TOKENS, TINT_TOKENS, PROSE_TOKENS, RULE_TOKENS].map(({ length }) => length)
-    ).toEqual([25, 9, 12, 18]);
+    ).toEqual([6, 9, 12, 18]);
     const problems = [
       ...SCRIPT_READ_TOKENS.flatMap(([token, light, dark]) =>
         tokenProblems(token, "@theme static", light, dark)

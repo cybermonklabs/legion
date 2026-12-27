@@ -111,7 +111,7 @@ def count_mix(webhook, settlements, start, end, filters, queries):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--to', help='run start in UTC; defaults to the current time')
-    parser.add_argument('--project', default='theorem-agent-infra')
+    parser.add_argument('--project', required=True, help='Google Cloud project to read listener logs from')
     parser.add_argument('--subject-filter', action='append', dest='filters')
     args = parser.parse_args()
     end = parse_time(args.to) if args.to else time.time_ns()

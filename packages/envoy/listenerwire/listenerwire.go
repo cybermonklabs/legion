@@ -37,6 +37,12 @@
 // LegionAgentEntry is both: the daemon's registry writes send it and the registry's reads answer
 // it, so its fields the daemon leaves out are omitempty, and the listener writes each of them on
 // every answer it gives (recorded_at).
+//
+// It also judges NATS header blocks, as maps and raw bytes so it takes no NATS client:
+// CheckMoveBackSender a move-back request's decoded header against its raw length, and
+// ParseStoredHeaderBlock, CheckStoredHeaderBlock, CheckOwnerEndKey and CheckOperatorEndKey a block
+// as a stream stores it (bus.Client.StoredHeaderBlock reads one whole), since nats.go's decoder
+// stops at a block's first empty line, past which nats-server appends a direct get's headers.
 package listenerwire
 
 import (
