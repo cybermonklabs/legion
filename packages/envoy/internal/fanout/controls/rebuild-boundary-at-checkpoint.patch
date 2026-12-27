@@ -2,8 +2,9 @@ Control rebuild-boundary-at-checkpoint: a rebuild's restore boundary is the sour
 checkpoint names, not ENVOY_NOTIFICATIONS' last sequence, so a restarted owner's rebuild ends at its
 checkpoint and writes rebuild_complete before the copies of the sources past it.
 It must fail TestARestartedOwnerRebuildsThroughTheStreamsTailBeforeRebuildComplete at its check of
-the rebuild's end:
-  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARestartedOwnerRebuildsThroughTheStreamsTailBeforeRebuildComplete$' ./internal/fanout/store/
+the rebuild's end, and TestAForcedRestartRecopiesEveryEligibleSourceAboveTheCheckpoint at its check
+of N's mailbox, which then lacks the registration the rebuild copies again:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^(TestARestartedOwnerRebuildsThroughTheStreamsTailBeforeRebuildComplete|TestAForcedRestartRecopiesEveryEligibleSourceAboveTheCheckpoint)$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go

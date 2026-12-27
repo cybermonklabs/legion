@@ -1814,9 +1814,11 @@ func acknowledgedSource(subject, consumer string) (uint64, bool) {
 // The checkpoint does not include N's registration or the source after it. Restoring mailboxes
 // removes N's uncheckpointed marker and copy, and puts a former holder's fence back. A forced
 // restart recovers only the checkpoint's state; its rebuild, which runs through the stream's tail,
-// then recopies N's registration and the retained eligible source before rebuild_complete. N
-// activates at that registration marker, not at a marker manufactured from state the checkpoint
-// never held.
+// stores the first context's kept registration marker again at its own place, under the rebuild's
+// id, then recopies N's registration and the retained eligible source. Both contexts are
+// registered at the boundary, so each mailbox then gets the end-phase registration marker and
+// rebuild_complete. N's cut is its recopied registration, and both its own-place and end-phase
+// markers name that registration.
 // It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestAForcedRestartRecopiesEveryEligibleSourceAboveTheCheckpoint(t *testing.T) {
 	r := startRestoreRig(t)
@@ -1838,7 +1840,8 @@ func TestAForcedRestartRecopiesEveryEligibleSourceAboveTheCheckpoint(t *testing.
 		t.Fatalf("checkpoint %+v, present %t; want the source before N at %d", checkpoint, ok, first)
 	}
 	r.acquire(t, 1, config(1, holderB))
-	r.restore(t, native.MailboxStream, snap, "mailboxes-restored", "restore-forced-restart")
+	const recovery = "restore-forced-restart"
+	r.restore(t, native.MailboxStream, snap, "mailboxes-restored", recovery)
 	r.holdRenewedWriter(t, o.conn, o.proxy, 1, holderA, o.owner.Term())
 	if _, err := o.owner.RecoverAfterHold(ctx); !errors.Is(err, store.ErrRestored) {
 		t.Fatalf("the former holder whose copy fence was replaced: %v; want its restore stop", err)
@@ -1854,10 +1857,26 @@ func TestAForcedRestartRecopiesEveryEligibleSourceAboveTheCheckpoint(t *testing.
 		t.Fatal(err)
 	}
 	identity := r.streamID(t, bus.Stream)
-	r.requireLog(t, mailboxOf(t, n.SID, n.Ctx), native.MarkerRegistration, copyAt(identity, later))
+	r.requireLog(t, mailboxOf(t, n.SID, n.Ctx),
+		native.MarkerRegistration, copyAt(identity, later), native.MarkerRegistration, native.MarkerRebuildComplete)
 	r.requireLog(t, mailboxOf(t, o.c.SID, o.c.Ctx),
 		native.MarkerRegistration, copyAt(identity, first),
-		"gap "+native.GapKindStreamReplaced, copyAt(identity, later), native.MarkerRegistration, native.MarkerRebuildComplete)
+		"gap "+native.GapKindStreamReplaced, native.MarkerRegistration,
+		copyAt(identity, later), native.MarkerRegistration, native.MarkerRebuildComplete)
+	for _, key := range []protocol.ContextKey{{Session: o.c.SID, Context: o.c.Ctx}, {Session: n.SID, Context: n.Ctx}} {
+		st, ok := restarted.State().Contexts[key]
+		if !ok || st.CutStreamID == "" {
+			t.Fatalf("the restarted owner holds no resolved registration of %+v: %+v (present %t)", key, st, ok)
+		}
+		for _, place := range []string{native.RebuildPlaceRebuilt, native.RebuildPlaceEnd} {
+			r.requireMarkerID(t, mailboxOf(t, key.Session, key.Context), native.FanoutMarker{
+				Kind: native.MarkerRegistration, SourceStreamID: st.CutStreamID, SourceSeq: st.Cut,
+				RegistrationOrigin: st.RegistrationOrigin, RegistrationRevision: st.RegistrationRevision,
+				NotificationsStreamID: identity,
+				RebuildPlace:          place, RebuildRecoveryIDs: []string{recovery},
+			})
+		}
+	}
 	if state := restarted.State().Contexts[protocol.ContextKey{Session: n.SID, Context: n.Ctx}]; state.Cut != registration {
 		t.Fatalf("N activates at %d, want its re-copied registration at %d", state.Cut, registration)
 	}
