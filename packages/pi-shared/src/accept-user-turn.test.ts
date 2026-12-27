@@ -12,11 +12,13 @@ import {
   DispatchServiceError,
   DispatchWriteLandedError,
 } from "@legion/envoy-client/dispatch-http";
+import { settled } from "@legion/test-fixtures/wait";
 import { commentFrame } from "../test/comment-frames";
 import {
   ACCEPT_WITHDRAWN,
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
+  type RetainedUserTurnRequest,
   USER_TURN_ACCEPT_TIMEOUT_MS,
   type UserTurnAcceptFrame,
   type UserTurnRefusal,
@@ -224,7 +226,7 @@ test("does not ask Dispatch to accept when the recipient moves during configurat
     },
   });
 
-  await configuring.promise;
+  await settled("acceptUserTurn to reach its Dispatch configuration", configuring.promise);
   open = false;
   configured.resolve();
 
@@ -565,5 +567,98 @@ describe("a person's direct post", () => {
         },
       ]);
     }
+  });
+
+  test("retained recovery of a direct comment without a first-handling proof sends the retained key", async () => {
+    const storedAt = "2026-12-03T04:05:06.123456789Z";
+    const acceptedAt = "2026-12-03T04:05:07.000Z";
+    const sent: { path: string; key: string | null; body: unknown }[] = [];
+    let kept: RetainedUserTurnRequest | undefined;
+    let forgotten = 0;
+    const retained = {
+      request: async (_delivery: DispatchDelivery, create?: () => RetainedUserTurnRequest) => {
+        kept ??= create?.();
+        return kept;
+      },
+      forget: async () => {
+        forgotten += 1;
+        kept = undefined;
+      },
+    };
+    let failFirst = true;
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      sent.push({
+        path: `${init?.method} ${new URL(String(input)).pathname}`,
+        key: new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER),
+        body: JSON.parse(String(init?.body)),
+      });
+      if (failFirst) {
+        failFirst = false;
+        throw new Error("connection lost after commit");
+      }
+      return Response.json({
+        accepted_as: "user_turn",
+        accepted_at: acceptedAt,
+        attempt: 1,
+        body: "Ship it.",
+        comment_id: MESSAGE,
+        delivery: "steer",
+        session_id: SESSION,
+      });
+    }) as typeof fetch;
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl,
+      { sleep: async () => undefined }
+    );
+    const frame = { storedAt, receivedAtMonotonicMs: performance.now() };
+    const first = host({ dispatch: async () => client });
+
+    await expect(
+      acceptUserTurn({
+        ...first,
+        frame,
+        rendered: renderInbound(personPosts("Ship it?"), SESSION, DIRECT),
+        retained,
+      })
+    ).rejects.toThrow("connection lost after commit");
+    expect(kept?.key).toEqual(expect.any(String));
+    expect(kept?.proof).toBeUndefined();
+    expect(forgotten).toBe(0);
+
+    const recovered = host({
+      dispatch: async () => client,
+      handledAlready: [`${MESSAGE}#1`],
+    });
+    const accepted = await acceptUserTurn({
+      ...recovered,
+      frame: { storedAt, receivedAtMonotonicMs: performance.now() + 500 },
+      rendered: renderInbound(personPosts("Ship it?"), SESSION, DIRECT),
+      retained,
+    });
+
+    expect(taken(accepted)?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "steer" });
+    expect(forgotten).toBe(0);
+    expect(sent).toEqual([
+      {
+        path: `PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`,
+        key: kept?.key ?? null,
+        body: {
+          state: "accepted",
+          actor: { id: SESSION, kind: "session" },
+          ...kept?.timing,
+        },
+      },
+      {
+        path: `PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`,
+        key: kept?.key ?? null,
+        body: {
+          state: "accepted",
+          actor: { id: SESSION, kind: "session" },
+          ...kept?.timing,
+        },
+      },
+    ]);
   });
 });

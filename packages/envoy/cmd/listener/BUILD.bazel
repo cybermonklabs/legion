@@ -17,6 +17,35 @@ EVENT_STORE = ["TestOneRecordThroughTheListenerPart%d" % (part + 1) for part in 
 # keep
 _GROUP4_RECONNECT = ["TestFirstRegistrationsAfterAHeldHubReconnectAnswer200"]
 
+# keep
+_NATSLIVE_PROJECT_LOSS = ["TestAnOpenSocketClosesWhenItsPersonLosesTheProject"]
+
+# keep
+_DISPATCH_STORE = [
+    "TestAControllerRoleClaimWakesItsPendingFeedBeforeRetry",
+    "TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey",
+    "TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey",
+    "TestAParentSubscriptionRespectsTheChildsProject",
+    "TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange",
+    "TestAReplacementControllerClaimWakesAFeedWaitingOnAnUnresponsiveHolder",
+    "TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder",
+    "TestAnIssueSubscriptionConcealsPrivateRelationships",
+    "TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled",
+    "TestDispatchMentionResolvesASessionTheCacheHasNotRefilled",
+    "TestDispatchQueuesATargetedMessageForASessionNoStoreHolds",
+    "TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer",
+    "TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills",
+    "TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff",
+    "TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed",
+    "TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote",
+]
+
+# keep
+_DISPATCH_ROLE_ROUTE = [
+    "TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole",
+    "TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers",
+]
+
 go_library(
     name = "listener_lib",
     srcs = [
@@ -200,6 +229,7 @@ go_binary(
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/daemon/internal/testenvoy:__pkg__",
+        "//packages/envoy/cmd/envoy-probe:__pkg__",
         "//scripts:__pkg__",
     ],
 )
@@ -215,7 +245,7 @@ _PROMPT_DEFS = [
 _IDENTITY_ARMED_DEFS = [("main.identityGiveUpBuild", "none")]
 
 _LISTENER_DEFS = {
-    "default": [],
+    "plain": [],
     "prompt": _PROMPT_DEFS,
     "silent_cut": _PROMPT_DEFS + [("main.silentCutPingIntervalBuild", "250ms")],
     "held_interest_scan": _PROMPT_DEFS + [("main.interestScanIdleBuild", "1000h")],
@@ -248,7 +278,7 @@ _LISTENER_DEFS = {
 }
 
 _NATSLIVE_DEFS = {
-    "default": [],
+    "plain": [],
     "absence_census": [("main.absenceCensusTickBuild", "500ms")],
     "relay_check": [("main.relaySocketCheckBuild", "1s")],
 }
@@ -267,14 +297,6 @@ go_binary(
     embed = [":listener_lib"],
     race = "off",
     x_defs = dict(_NATSLIVE_DEFS["relay_check"]),
-)
-
-# keep
-go_binary(
-    name = "listener_test_default",
-    embed = [":listener_lib"],
-    race = "off",
-    visibility = ["//packages/envoy/cmd/envoy-probe:__pkg__"],
 )
 
 # keep
@@ -435,6 +457,11 @@ _OBSERVATION_DEFS = {
         ("main.sessionAckWaitBuild", "12s"),
         ("main.sessionPullExpiresBuild", "6s"),
     ],
+    "observation_paced_pulls": [
+        ("main.storeRequestWaitBuild", "150s"),
+        ("main.sessionAckWaitBuild", "1h"),
+        ("main.sessionPullExpiresBuild", "6s"),
+    ],
 }
 
 # keep
@@ -463,6 +490,15 @@ go_binary(
     gotags = ["envoy_observation_test"],
     race = "off",
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_paced_moves"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_observation_paced_pulls",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_paced_pulls"]},
 )
 
 # keep
@@ -506,7 +542,6 @@ _LISTENER_TEST_DATA = glob(
     ["testdata/**"],
     exclude = ["testdata/README.md"],
 ) + [
-    ":listener_test_default",
     ":listener_test_alone",
     ":listener_test_armed",
     ":listener_test_fast_health_held_windows",
@@ -517,7 +552,9 @@ _LISTENER_TEST_DATA = glob(
     ":listener_test_observation",
     ":listener_test_observation_fast_health",
     ":listener_test_observation_paced_moves",
+    ":listener_test_observation_paced_pulls",
     ":listener_test_observation_role_keep",
+    ":listener_test_plain",
     ":listener_test_prompt",
     ":listener_test_short_budget",
     ":listener_test_short_grant",
@@ -528,6 +565,7 @@ _LISTENER_TEST_DATA = glob(
     "//packages/contracts:fixtures/envoy-session-no-interests.json",
     "//packages/contracts:fixtures/relay-too-large-notice.json",
     "//packages/contracts:fixtures/takeover-host-frames.json",
+    "//packages/daemon/internal/intake:testdata/dispatch/server-started.json",
     "//packages/daemon/internal/notify:testdata/publish/403-reserved-key.json",
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/scripts:dispatch_build_prepare",
@@ -742,6 +780,7 @@ go_test(
         "missing_buckets_process_test.go",
         "missing_buckets_reads_test.go",
         "missing_buckets_split_test.go",
+        "missing_buckets_tick_order_test.go",
         "missing_ci_state_test.go",
         "missing_known_lost_test.go",
         "missing_known_sessions_test.go",
@@ -1052,7 +1091,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1061,7 +1100,7 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    shards = 24,  # keep
+    shards = 22,  # keep
     tags = ["resources:memory:5000"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
@@ -1175,6 +1214,10 @@ _NATSLIVE_BINARIES = json.encode({
 go_tagged_test(
     name = "listener_natslive_test",
     of = "listener_test",
+    args = [
+        "-test.skip",
+        anchored(_NATSLIVE_PROJECT_LOSS),
+    ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_natslive_test.tsv",
     data = [":listener_test_" + name for name in _NATSLIVE_DEFS],
     deadline = 120,
@@ -1182,6 +1225,20 @@ go_tagged_test(
     services = ["postgres"],
     tag = "natslive",
     tags = [],
+    tools = ["nats_servers"],
+)
+
+# keep
+go_test_part(
+    name = "listener_natslive_project_loss_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_natslive_test",
+    args = [
+        "-test.run",
+        anchored(_NATSLIVE_PROJECT_LOSS),
+    ],
+    deadline = 60,
     tools = ["nats_servers"],
 )
 
@@ -1266,6 +1323,28 @@ go_test_part(
         anchored(_GROUP4_RECONNECT),
     ],
     services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_dispatch_store_test",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_DISPATCH_STORE),
+    ],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_dispatch_role_route_test",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_DISPATCH_ROLE_ROUTE),
+    ],
     shared = True,
 )
 

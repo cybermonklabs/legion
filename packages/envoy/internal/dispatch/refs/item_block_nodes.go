@@ -47,6 +47,7 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 	if err != nil {
 		return nil, err
 	}
+	kind = tables.kind
 	maker := "t.author"
 	if tables.makers {
 		maker = "coalesce(b.made_by, t.author)"

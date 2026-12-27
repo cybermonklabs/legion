@@ -37,6 +37,7 @@ const (
 // maker (made_by): an ask's answer part was made by whoever answered, where every block of a
 // comment was made by its author.
 type itemTables struct {
+	kind                                    ItemKind
 	items, blocks, item, state, refs, texts string
 	makers                                  bool
 }
@@ -44,9 +45,9 @@ type itemTables struct {
 func (kind ItemKind) tables() (itemTables, error) {
 	switch kind {
 	case ItemComment:
-		return itemTables{items: "comments", blocks: "comment_blocks", item: "comment_id", state: "comment_block_state", refs: "comment_block_refs", texts: "comment_block_texts"}, nil
+		return itemTables{kind: ItemComment, items: "comments", blocks: "comment_blocks", item: "comment_id", state: "comment_block_state", refs: "comment_block_refs", texts: "comment_block_texts"}, nil
 	case ItemAsk:
-		return itemTables{items: "asks", blocks: "ask_blocks", item: "ask_id", state: "ask_block_state", refs: "ask_block_refs", texts: "ask_block_texts", makers: true}, nil
+		return itemTables{kind: ItemAsk, items: "asks", blocks: "ask_blocks", item: "ask_id", state: "ask_block_state", refs: "ask_block_refs", texts: "ask_block_texts", makers: true}, nil
 	}
 	return itemTables{}, fmt.Errorf("index the blocks of a %q: not an item kind", string(kind))
 }
@@ -1152,7 +1153,7 @@ type itemBlockRow struct {
 // kind whose blocks record a maker writes each written block's; a kept block keeps the maker it
 // was written with, as it keeps its text.
 func (i ItemIndexing) queueBlocks(b *store.WriteBatch) {
-	kind, tables, itemID, revision := i.kind, i.tables, i.itemID, i.revision
+	kind, tables, itemID, revision := i.tables.kind, i.tables, i.itemID, i.revision
 	if len(i.removed) > 0 {
 		b.Queue(fmt.Sprintf("remove the blocks %s %s no longer holds", kind, itemID), `
 			update `+tables.blocks+` set position = null, removed_at = $2

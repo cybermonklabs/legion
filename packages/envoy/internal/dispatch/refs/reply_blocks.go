@@ -260,6 +260,7 @@ func ReplyBlocksStatement(kind ItemKind) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read reply blocks of %s: not an item kind", kind)
 	}
+	kind = tables.kind
 	owner, joins := `coalesce(a.project_key, ''), coalesce(a.slug, '')`, `
 			left join lateral (
 				select a.project_key, a.slug from artifacts a

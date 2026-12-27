@@ -302,7 +302,9 @@ func TestADirectPostCreateAnswersTheOutcomeTheRelaySettled(t *testing.T) {
 			bound := rig.fake.Now().Add(time.Second)
 			body := map[string]any{"body": text, "delivery": "steer"}
 			maps.Copy(body, row.extra)
-			answered := rig.inBackgroundOn(t, context.Background(), http.MethodPost, "/api/v1/agents/"+row.session+"/comments", body)
+			answered := rig.inBackgroundOn(t, context.Background(), &answersRequest{
+				method: http.MethodPost, path: "/api/v1/agents/" + row.session + "/comments", input: body,
+			})
 			post := testwait.Until(t, "the direct post to commit its delivery intent", func() (string, bool) {
 				select {
 				case answer := <-answered:

@@ -86,3 +86,22 @@ func scriptHead(args []string) string {
 func killedBySignal(cmd *exec.Cmd) bool {
 	return cmd.ProcessState != nil && !cmd.ProcessState.Exited()
 }
+
+// A shell this package starts stops testwait's margin before the test binary's deadline, which
+// falls with -test.timeout, not a fixed 30 s, which takes the second half of a 60 s target's
+// budget. A binary with no deadline bounds no shell.
+func TestAShellIsBoundByTestwaitsMargin(t *testing.T) {
+	t.Parallel()
+	bound, bounded := untilTheTestDeadline(t).Deadline()
+	at, set := t.Deadline()
+	if !set {
+		if bounded {
+			t.Errorf("a test binary with no deadline bounded its shells at %s", bound.Format(time.RFC3339Nano))
+		}
+		return
+	}
+	if want := at.Add(-testwait.Margin()); !bounded || !bound.Equal(want) {
+		t.Errorf("a shell stops at %s (bounded: %t), want %s, testwait's margin of %s before the test binary's deadline",
+			bound.Format(time.RFC3339Nano), bounded, want.Format(time.RFC3339Nano), testwait.Margin())
+	}
+}

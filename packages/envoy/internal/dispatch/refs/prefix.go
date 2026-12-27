@@ -123,6 +123,7 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	if !ok || scope.Version != 0 || scope.IssueKey != "" && scope.Document != "" {
 		return nil, nil
 	}
+	kind = registeredKind(kind)
 	table, column := "asks", "question"
 	if kind == "comment" {
 		table, column = "comments", "body"
