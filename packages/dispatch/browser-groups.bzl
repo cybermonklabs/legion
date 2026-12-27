@@ -860,6 +860,8 @@ BROWSER_SPLIT_SPECS = {
             2205,
             2206,
             2207,
+            2220,
+            2221,
         ],
     },
     "e2e/inbox-open-completion.e2e.ts": {
@@ -869,6 +871,8 @@ BROWSER_SPLIT_SPECS = {
             2208,
             2209,
             2210,
+            2222,
+            2223,
         ],
     },
     "e2e/inbox-phone.e2e.ts": {
@@ -891,6 +895,10 @@ BROWSER_SPLIT_SPECS = {
             2217,
             2218,
             2219,
+            2224,
+            2225,
+            2226,
+            2227,
         ],
     },
     "e2e/inbox.e2e.ts": {
