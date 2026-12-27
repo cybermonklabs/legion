@@ -1,5 +1,10 @@
 /** @stack real its claim is the number of embeddings the server asks the fake embedder for, counted
  *  on the server's own calls */
+import { LIVE_SOCKET_SILENT_MS } from "../web/src/api/live-socket";
+import {
+  KEYSTROKE_DEBOUNCE_MS,
+  MEANING_PAUSE_MS,
+} from "../web/src/features/search/useTieredSearch";
 import { createIssue, createProject, search as searchByApi } from "./api";
 import { embeddedQueries, forgetEmbedCalls, setEmbedMarkers } from "./fake-embedder-helpers";
 import { holdRequests } from "./held-press";
@@ -11,11 +16,8 @@ import { asUser } from "./users";
 
 const query = "quasar";
 const meaningGroup = [query, "octant"];
-// Under KEYSTROKE_DEBOUNCE_MS, so that no letter searches, and long enough that a query outlasts
-// MEANING_PAUSE_MS: a page that does not start its pause again at each letter then embeds too early.
-const LETTER_MS = 100;
-// Under LIVE_SOCKET_SILENT_MS, past which the page replaces its live socket.
-const CLOCK_LEAD_MS = 20_000;
+const LETTER_MS = Math.floor((KEYSTROKE_DEBOUNCE_MS - 1) / 2);
+const CLOCK_LEAD_MS = LIVE_SOCKET_SILENT_MS / 2;
 
 interface TiersFixture {
   readonly sightings: string;
@@ -133,6 +135,7 @@ test("a query typed faster than the pause embeds once however many letters it ha
     const box = page.getByRole("combobox", { name: "Search" });
 
     const typed = `${query} sightings`;
+    expect((typed.length - 2) * LETTER_MS).toBeGreaterThan(MEANING_PAUSE_MS);
     const meaning = await holdRequests(page, "GET", /\/api\/v1\/search(?:\?|$)/, (request) => {
       const asked = new URL(request.url());
       return (
