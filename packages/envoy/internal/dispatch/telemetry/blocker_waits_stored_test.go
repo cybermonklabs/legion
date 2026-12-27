@@ -140,7 +140,7 @@ func TestTheStoredBlockerWaitsEqualTheLiveViews(t *testing.T) {
 	}
 	if got := store.Query(t, telemetrytest.Admin, "SELECT count() FROM control.issue_blocker_waits(issues = 'TL-%') WHERE open = 1"); got == "0" {
 		t.Error("control: the fixture holds no open wait, so the open waits' hours go untested")
-	}
+	}; forceClocksApart(t, store)
 	const openHours = "SELECT max(abs(o.hours - n.hours)) < 0.0001 FROM (SELECT * FROM control.issue_blocker_waits(issues = 'TL-%') WHERE open = 1) AS o " +
 		"INNER JOIN (SELECT * FROM events.issue_blocker_waits(issues = 'TL-%') WHERE open = 1) AS n USING (issue_key, blocker_key, from_at)"
 	if got := store.Query(t, telemetrytest.Admin, openHours); got != "1" {
@@ -191,4 +191,25 @@ func TestTheStoredBlockedByEdgesEqualTheLiveView(t *testing.T) {
 	if got := differences("control.issue_blocked_by_edges", "events.issue_blocked_by_edges", storedEdgeColumns); !strings.HasPrefix(got, "0\t0\t") {
 		t.Errorf("issue_blocked_by_edges after the next refresh: %q, want no difference", got)
 	}
+}
+
+func forceClocksApart(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	statement := strings.Replace(migrationStatement(t, versionsBlockersMigration, "CREATE OR REPLACE VIEW events.issue_blocker_waits\n"),
+		"VIEW events.issue_blocker_waits\n", "VIEW control.issue_blocker_waits\n", 1)
+	for _, edit := range [][2]string{
+		{"    now64(3, 'UTC') AS as_of,\n", "    (SELECT sleep(0.6)) AS before_clock,\n    now64(3, 'UTC') AS as_of,\n    (SELECT sleep(0.7)) AS after_clock,\n"},
+		{"AND refused = 0\n        ) AS w", "AND refused = 0 AND before_clock = 0 AND after_clock = 0\n        ) AS w"},
+	} {
+		if strings.Count(statement, edit[0]) != 1 {
+			t.Fatalf("FORCED: the live view holds %d of %q, want 1", strings.Count(statement, edit[0]), edit[0])
+		}
+		statement = strings.Replace(statement, edit[0], edit[1], 1)
+	}
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), statement); err != nil {
+		t.Fatalf("FORCED: make the live view slow: %v", err)
+	}
+	apart := store.Query(t, telemetrytest.Admin, "SELECT round(max(abs(o.hours - n.hours)) * 3600000) FROM (SELECT * FROM control.issue_blocker_waits(issues = 'TL-%') WHERE open = 1) AS o "+
+		"INNER JOIN (SELECT * FROM events.issue_blocker_waits(issues = 'TL-%') WHERE open = 1) AS n USING (issue_key, blocker_key, from_at)")
+	t.Logf("FORCED: in one query the two views read clocks %s ms apart", apart)
 }
