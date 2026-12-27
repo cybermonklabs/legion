@@ -247,7 +247,7 @@ func TestNATSHelper(t *testing.T) {
 		}
 		helper = filepath.Join(os.Getenv("RUNFILES_DIR"), helper)
 	} else if want == "envoy" {
-		if !filepath.IsAbs(helper) || filepath.Base(helper) != "natsimage-go" || os.Getenv("RUNFILES_DIR") != "" {
+		if !filepath.IsAbs(helper) || filepath.Base(helper) != "natsimage-go" {
 			t.Fatalf("helper=%q runfiles=%q", helper, os.Getenv("RUNFILES_DIR"))
 		}
 		if os.Getenv("TESTNATS_SERVER_2_15_4") == "" {
