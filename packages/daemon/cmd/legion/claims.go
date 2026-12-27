@@ -431,7 +431,6 @@ func (c *claimsCall) failedClaimTokens(ctx context.Context, op clicmd.Operator) 
 		var list struct {
 			Claims []struct {
 				api.OperatorClaim
-				// Older daemons may list suspended claims or claims with a pending suspension.
 				SuspendedBy      string `json:"suspendedBy"`
 				SuspensionHeld   bool   `json:"suspensionHeld"`
 				SuspensionHeldBy string `json:"suspensionHeldBy"`
