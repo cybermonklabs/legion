@@ -1,6 +1,7 @@
 package record
 
 import (
+	"fmt"
 	"math"
 	"regexp"
 	"strconv"
@@ -51,31 +52,86 @@ func OutboxPublishKey(id int64, createdAt time.Time) string {
 	return outboxKeyPrefix + rowAt(id, createdAt)
 }
 
-func ParseOutboxKey(key string) (id int64, createdAt time.Time, ok bool) {
+// LegacyNoticeCopySource records physical notice-copy rows whose copied key has no timestamp.
+const LegacyNoticeCopySource = "outbox-notice-legacy-copy"
+
+// SendKey names an attempt, preserving an id-only copied key until its first recorded refusal.
+func SendKey(row OutboxRow, payload OutboxPayload, project string, legacyCopy bool) (string, error) {
+	key := OutboxPublishKey(row.ID, row.CreatedAt)
+	switch payload := payload.(type) {
+	case Notice:
+		if legacyCopy && payload.ResendOf != 0 && row.Refusals == 0 {
+			return OutboxKey(payload.ResendOf), nil
+		}
+		key = payload.PublishKey(row)
+	case UpdateAsk:
+		token, err := payload.ClaimOf(project, row.Issue)
+		if err != nil {
+			return "", fmt.Errorf("the key of outbox row %d: the %s of %s: %w", row.ID, payload.Role, row.Issue, err)
+		}
+		key = UpdateAskKey(token, row.ID, row.CreatedAt)
+	}
+	return AfterRefusals(key, row.Refusals), nil
+}
+
+func ParseOutboxKey(key string) (id int64, createdAt time.Time, refusals int, ok bool) {
 	rest, found := strings.CutPrefix(key, outboxKeyPrefix)
 	if !found {
-		return 0, time.Time{}, false
+		return 0, time.Time{}, 0, false
 	}
 	return parseRowAt(rest)
+}
+
+const refusalsMark = ":r"
+
+// AfterRefusals is the dedupe key an attempt to send a message goes out under once the listener
+// has refused refusals earlier attempts of it: key itself before any refusal, and key, then :r and
+// the count, from the first on. The role service a listener hands the daemon's sends to answers a
+// publication id with the outcome it recorded for that id for 72 hours, a refusal included, so an
+// attempt under a key it refused would meet that refusal however soon a session that takes the
+// message holds the role. Each refusal raises the count, so no attempt after a refusal goes out
+// under a key an earlier attempt sent. Every other retry sends the key its last attempt sent, so a
+// message the listener may have taken is recognised as the same message.
+func AfterRefusals(key string, refusals int) string {
+	if refusals <= 0 {
+		return key
+	}
+	return key + refusalsMark + strconv.Itoa(refusals)
+}
+
+func cutRefusals(key string) (string, int) {
+	at := strings.LastIndex(key, refusalsMark)
+	if at < 0 {
+		return key, 0
+	}
+	count, ok := keyNumber(key[at+len(refusalsMark):])
+	if !ok {
+		return key, 0
+	}
+	return key[:at], int(count)
 }
 
 func rowAt(row int64, createdAt time.Time) string {
 	return strconv.FormatInt(row, 10) + ":" + strconv.FormatInt(createdAt.UnixMicro(), 10)
 }
 
-func parseRowAt(part string) (row int64, createdAt time.Time, ok bool) {
+func parseRowAt(part string) (row int64, createdAt time.Time, refusals int, ok bool) {
+	part, refusals = cutRefusals(part)
 	digits, micros, timed := strings.Cut(part, ":")
 	if row, ok = keyNumber(digits); !ok {
-		return 0, time.Time{}, false
+		return 0, time.Time{}, 0, false
+	}
+	if !timed && refusals > 0 {
+		return 0, time.Time{}, 0, false
 	}
 	if !timed {
-		return row, time.Time{}, true
+		return row, time.Time{}, 0, true
 	}
 	at, ok := keyNumber(micros)
 	if !ok {
-		return 0, time.Time{}, false
+		return 0, time.Time{}, 0, false
 	}
-	return row, time.UnixMicro(at).UTC(), true
+	return row, time.UnixMicro(at).UTC(), refusals, true
 }
 
 func keyNumber(digits string) (int64, bool) {

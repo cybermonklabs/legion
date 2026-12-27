@@ -38,7 +38,8 @@ import {
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
-import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
+import { hostGate } from "@legion/test-fixtures/host-gate";
+import { hostTool } from "@legion/test-fixtures/host-tools";
 import {
   temporaryDirectories,
   temporaryDirectory,
@@ -331,15 +332,15 @@ const nodes = (node: ShellNode | undefined, key: string): ShellNode[] =>
 const child = (node: ShellNode | undefined, key: string): ShellNode | undefined =>
   node?.[key] as ShellNode | undefined;
 const value = (node: ShellNode | undefined): string => (node?.Value as string | undefined) ?? "";
-/** What `read` answers for a syntax node, kept with the node: no reader changes a tree, and
- *  readWrites asks for the same readings of every word again in each of its rounds. */
-function once<T>(read: (node: ShellNode) => T): (node: ShellNode) => T {
-  const known = new WeakMap<ShellNode, { answer: T }>();
-  return (node) => {
-    let kept = known.get(node);
+/** What `read` answers for a syntax node or a unit, kept with it: no reader changes a tree, and the
+ *  guard asks for the same readings of every word and every unit many times. */
+function once<T, K extends object = ShellNode>(read: (of: K) => T): (of: K) => T {
+  const known = new WeakMap<K, { answer: T }>();
+  return (of) => {
+    let kept = known.get(of);
     if (kept === undefined) {
-      kept = { answer: read(node) };
-      known.set(node, kept);
+      kept = { answer: read(of) };
+      known.set(of, kept);
     }
     return kept.answer;
   };
@@ -838,20 +839,13 @@ function commandsOf(
   unit: Unit,
   visit: (node: ShellNode, scope: string, input: readonly Input[]) => void
 ): void {
-  let visits = visitsOf.get(unit);
-  if (visits === undefined) {
-    visits = [];
-    visitsOf.set(unit, visits);
-    listVisits(unit, visits);
-  }
-  for (const { node, scope, input } of visits) visit(node, scope, input);
+  for (const { node, scope, input } of visitsOf(unit)) visit(node, scope, input);
 }
 
-/** Each unit's visits, listed once: the guard goes over every unit many times. */
-const visitsOf = new WeakMap<Unit, Visit[]>();
 type Visit = { node: ShellNode; scope: string; input: readonly Input[] };
 
-function listVisits(unit: Unit, visits: Visit[]): void {
+const visitsOf = once((unit: Unit): readonly Visit[] => {
+  const visits: Visit[] = [];
   const walk = (node: unknown, scope: string, input: readonly Input[]): void => {
     if (Array.isArray(node)) {
       for (const each of node) walk(each, scope, input);
@@ -877,7 +871,8 @@ function listVisits(unit: Unit, visits: Visit[]): void {
     for (const key in shell) if (typeof shell[key] === "object") walk(shell[key], scope, inner);
   };
   walk(unit.tree, unit.scope, []);
-}
+  return visits;
+});
 
 /** What the reader knows of every variable, array and argument list of a scan, read over all
  *  its files together, as one namespace: bash has one, and a library's function writes its
@@ -2529,9 +2524,9 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ),
       },
       {
-        why: "process-tree.sh's procs_naming assigns local batch fixed single-quoted shell text. Its xargs sh -c command takes procs_naming as argv[0], then -e patterns and environment-file paths as positional inputs, not shell source. NAMING_SNAP holds walk_snap, either the fixed local snap awk program or the literal BEGIN { exit }. NAMING_MOVED holds the fixed local moved awk program. No caller text is interpolated into shell or awk source. These settings hold programs, not credentials.",
+        why: "process-tree.sh's procs_naming assigns local batch fixed single-quoted shell text. Its xargs bash -pc command takes procs_naming as argv[0], then -e patterns and environment-file paths as positional inputs, not shell source. NAMING_MOVED holds the fixed local moved awk program or nothing. No caller text is interpolated into shell or awk source. These settings hold programs, not credentials.",
         refused: [
-          'scripts/e2e/lib/process-tree.sh:908: sh "$batch": a command string that is not literal text, which this reader does not read',
+          'scripts/e2e/lib/process-tree.sh:908: bash "$batch": a command string that is not literal text, which this reader does not read',
         ],
       },
       {
