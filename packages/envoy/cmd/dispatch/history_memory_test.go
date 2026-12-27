@@ -6,8 +6,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -41,15 +44,13 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 			name: "five hundred 400-byte replies to one anchored comment",
 			write: func(t *testing.T, server *memoryServer) createdIssue {
 				issue := server.createIssue(t, "History of replies", spec)
-				var root struct{ ID string }
-				created := server.comment(t, issue.Key, map[string]any{"body": "root", "anchor": map[string]any{"artifact": "spec", "quote": words[0]}})
-				if err := json.Unmarshal(created.body, &root); err != nil || root.ID == "" {
-					t.Fatalf("decode the root comment: %v %.300s", err, created.body)
-				}
-				for index := range 500 {
-					server.comment(t, issue.Key, map[string]any{"body": strings.Repeat("r", 396) + fmt.Sprintf("%04d", index), "reply_to": root.ID})
-				}
+				server.comment(t, issue.Key, map[string]any{"body": "root", "anchor": map[string]any{"artifact": "spec", "quote": words[0]}})
+				server.replyToRoot(t, issue, 0)
 				return issue
+			},
+			rest: func(t *testing.T, memory *memoryHarness, issue createdIssue) {
+				memory.appendReplies(t, issue, 1, 499)
+				memory.writeLast(t, issue, 500, 57_000_000, func(writer *memoryServer) { writer.replyToRoot(t, issue, 499) })
 			},
 			holds: func(t *testing.T, marks map[string]any) {
 				for _, value := range marks {
@@ -69,16 +70,10 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 				return issue
 			},
 			rest: func(t *testing.T, memory *memoryHarness, issue createdIssue) {
-				artifactID := issue.PrimaryArtifactID
-				memory.appendHistoryVersions(t, artifactID, 1, historyVersions-1)
-				writer := memory.startWriter(t, "GOGC=200")
-				writer.uploadHistoryVersion(t, issue, historyVersions-1)
-				memory.waitForSettled(t, artifactID)
-				writer.kill(t)
-				updates, stored := memory.storedLog(t, artifactID)
-				if updates < historyVersions || stored < historyVersions*historyVersionBytes {
-					t.Fatalf("the log holds %d updates of %d bytes, want at least the %d versions of %d bytes each", updates, stored, historyVersions, historyVersionBytes)
-				}
+				memory.appendHistoryVersions(t, issue.PrimaryArtifactID, 1, historyVersions-1)
+				memory.writeLast(t, issue, historyVersions, historyVersions*historyVersionBytes, func(writer *memoryServer) {
+					writer.uploadHistoryVersion(t, issue, historyVersions-1)
+				})
 			},
 			holds: func(*testing.T, map[string]any) {},
 		},
@@ -196,6 +191,57 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 			recordRead(textRead.name, textRead.peak)
 		})
 	}
+}
+
+func (h *memoryHarness) writeLast(t *testing.T, issue createdIssue, updates, bytes int, write func(writer *memoryServer)) {
+	t.Helper()
+	writer := h.startWriter(t, "GOGC=200")
+	write(writer)
+	h.waitForSettled(t, issue.PrimaryArtifactID)
+	writer.kill(t)
+	if held, stored := h.storedLog(t, issue.PrimaryArtifactID); held < updates || stored < bytes {
+		t.Fatalf("the log holds %d updates of %d bytes, want at least %d of %d bytes", held, stored, updates, bytes)
+	}
+}
+
+func replyBody(index int) string { return strings.Repeat("r", 396) + fmt.Sprintf("%04d", index) }
+
+func (p *memoryServer) replyToRoot(t *testing.T, issue createdIssue, index int) {
+	t.Helper()
+	var root string
+	if err := p.database.Pool.QueryRow(t.Context(), `select id::text from comments where issue_key = $1 and reply_to is null`, issue.Key).Scan(&root); err != nil {
+		t.Fatalf("read the root comment: %v", err)
+	}
+	p.comment(t, issue.Key, map[string]any{"body": replyBody(index), "reply_to": root})
+}
+
+func (h *memoryHarness) appendReplies(t *testing.T, issue createdIssue, first, end int) {
+	t.Helper()
+	h.appendUpdates(t, issue.PrimaryArtifactID, end-first, func(document *crdt.Doc, index int) error {
+		body := replyBody(first + index)
+		if _, err := h.database.Pool.Exec(t.Context(), `
+			insert into comments (issue_key, author, body, reply_to)
+			select issue_key, author, $2, reply_to from comments
+			where issue_key = $1 and reply_to is not null limit 1
+		`, issue.Key, body); err != nil {
+			return err
+		}
+		marks := document.GetMap("marks")
+		for id, value := range marks.Entries() {
+			record, _ := value.(map[string]any)
+			replies, _ := record["replies"].([]any)
+			if len(replies) == 0 {
+				continue
+			}
+			reply := maps.Clone(replies[0].(map[string]any))
+			reply["text"] = body
+			record = maps.Clone(record)
+			record["replies"] = append(slices.Clone(replies), reply)
+			document.Transact(func(txn *crdt.Transaction) { marks.Set(txn, id, record) })
+			return nil
+		}
+		return errors.New("no margin record holds a reply")
+	})
 }
 
 func historyVersion(index int) string {
