@@ -1,23 +1,26 @@
 // Package modelpace paces this process's calls to each model deployment it calls: one
-// token limiter per deployment, which every caller of that deployment shares, so the process
-// never spends more of a deployment's quota a minute than the deployment has, however many of its
-// parts call it. Each caller's own tokens-per-minute setting is a ceiling on its share inside
+// token limiter per deployment, which every caller of that deployment shares, so the process's
+// parts together are held to the deployment's one rate, however many of them call it. That rate
+// holds over time, not within each minute: a full limiter and its refill can release about two
+// minutes' tokens within one minute, and a call that used more than its charge has spent tokens
+// the limiter did not give, a debt the calls after it wait out (Reservation.Settle). Each caller's
+// own tokens-per-minute setting is a ceiling on its share inside
 // that limiter: a caller whose ceiling is under the deployment's rate leaves the rest of the rate
 // to the others, and a caller whose ceiling is the rate can take all of it.
 //
 // A deployment's rate is its quota from DISPATCH_MODEL_DEPLOYMENT_QUOTAS (Config.Quotas), else the
 // largest ceiling any caller sets for it. So where no quota is set, the caller with the largest
 // ceiling can hold back every other caller of its deployment; a quota above each caller's ceiling
-// leaves each of them a part. Each limiter, the
-// deployment's and each caller's, holds a minute's tokens as its burst, as
-// embed.RateLimitedEmbedder's quota does, and is charged with a call's estimated tokens before
-// the call is made (Charge).
+// leaves each of them a part. Each limiter, the deployment's and each caller's, holds a minute's
+// tokens as its burst, as embedqueue's background token budget does (reserveTokens), and is
+// charged with a call's estimated tokens before the call is made (Charge).
 //
-// A call's charge holds its whole reply bound, since the reply's length is not known until the
-// reply ends; the provider itself counts only the tokens a call used. So once a call ends, its
-// caller settles the charge to the tokens the provider reported the call used
-// (Reservation.Settle): the unused rest goes back to the limiters at once, and the calls waiting on
-// them go as soon as it serves them, rather than when the limiters refill.
+// A call's charge holds the whole reply bound its caller reserves, since the reply's length is
+// not known until the reply ends; the provider itself counts only the tokens a call used. So once
+// a call ends and its provider reported the tokens it used, its caller settles the charge to that
+// count (Reservation.Settle): the unused rest goes back to the limiters at once, and the calls
+// waiting on them go as soon as it serves them, rather than when the limiters refill. A call whose
+// provider reported no use keeps its whole charge.
 //
 // A call waits in the line of each of its limiters. Each limiter gives the call its tokens as soon
 // as it serves the call and every call before it in its line, and keeps them for the call while it
@@ -48,11 +51,11 @@ var ErrPastDeadline = fmt.Errorf("modelpace: the quota cannot pace this call ins
 const CharsPerToken = 4
 
 // Charge is what a call is charged before it is made: its prompt's estimated tokens, promptRunes
-// characters at CharsPerToken, and replyBound, the most tokens its reply may hold, whole, since
+// characters at CharsPerToken, and replyBound, the reply bound its caller reserves, whole, since
 // the reply's length is not known before it comes. Every caller reserves its calls so
-// (Caller.Reserve), the answerer (package going) with a reply bound of 0, since its request names
-// none, and the boot (cmd/dispatch) refuses with it a quota that no call of a model group, or of
-// the answerer, could fit.
+// (Caller.Reserve). The answerer (package going) reserves a reply bound of 0, though its request
+// bounds each reply, so a call of its is charged its request alone. The boot (cmd/dispatch)
+// refuses with Charge a quota that no call of a model group, or of the answerer, could fit.
 func Charge(promptRunes, replyBound int) int {
 	return promptRunes/CharsPerToken + replyBound
 }

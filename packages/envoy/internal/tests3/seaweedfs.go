@@ -1,14 +1,3 @@
-// Package tests3 runs an S3-compatible server for the tests that need a real one: the file store's
-// own tests, which drive the AWS SDK's real client against it so what the store sends and how it
-// reads the answers are exercised end to end, and the e2e harness when a run asks for one.
-// SeaweedFS stands in for S3: MinIO's image left Docker Hub, and SeaweedFS answers the calls the
-// store makes (HeadBucket, HeadObject, PutObject with a SHA-256 checksum, GetObject with checksum
-// validation, and S3's own 404 and NoSuchKey shapes). A test that needs the fake's failure shapes
-// uses files/filestest instead.
-//
-// The default server is the existing SeaweedFS container. A target can opt into its own service
-// with TESTS3_ENDPOINT, or into a process started from the pinned weed in runfiles with
-// TESTS3_WEED. Neither opt-in changes a caller that supplies neither variable.
 package tests3
 
 import (
@@ -24,27 +13,18 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testservicetiming"
-	"github.com/testcontainers/testcontainers-go"
-	tcexec "github.com/testcontainers/testcontainers-go/exec"
-	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-// Image is the SeaweedFS image every S3-compatible test container runs: ghcr.io/cybermonklabs/legion/ci,
-// the copy of seaweedfs:3.97 (.github/ci-images.yaml). The test-arm64 legs of ci.yaml read this
-// declaration (the pull-test-images step) and pull the image before Bazel runs a test, so no test
-// reaches the registry mid-run; keep it a single-line string constant.
-const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e"
+const Image = "docker.io/chrislusf/seaweedfs:3.97@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e"
 
 const (
 	weedEnv            = "TESTS3_WEED"
@@ -61,10 +41,8 @@ const collection = "tests3"
 //go:embed one-collection.sh
 var oneCollection string
 
-const (
-	scriptPath = "/one-collection.sh"
-	serverLog  = "/tmp/weed.log"
-)
+const noServer = "neither " + endpointEnv + " nor " + weedEnv + " is set, so there is no S3-compatible server to run the test against: " +
+	"run bazel test <the test's target>, whose seaweedfs service (services = [\"seaweedfs\"] in its BUILD.bazel) starts one and sets both."
 
 const scriptDeadline = 6 * time.Minute
 
@@ -80,24 +58,14 @@ type server struct {
 	masterGet                    string
 	collection                   string
 	ports                        []int
-	container                    testcontainers.Container
 }
 
-// Start runs an S3-compatible server holding the empty bucket, removed when t ends, points this
-// process's AWS SDK at it for the rest of t (filestest.PointSDKAt), so files.NewS3(ctx, bucket)
-// reaches it exactly as a deployment's reaches its bucket, and returns the endpoint for a caller
-// that hands it to another process. The default is the container; TESTS3_ENDPOINT or TESTS3_WEED
-// explicitly opts into a runfiles route (serverFor). t.Setenv makes it unusable in a parallel test.
-// A bucket named as the server's own collection fails prepare by name.
 func Start(t testing.TB, bucket string) string {
 	t.Helper()
 	ctx := context.Background()
 	s := serverFor(t)
 	endpoint := s.endpoint
-	path := scriptPath
-	if s.container == nil {
-		path = s.script(t, "one-collection.sh", oneCollection)
-	}
+	path := s.script(t, "one-collection.sh", oneCollection)
 	collections := s.collection + "," + bucket
 	t.Log("tests3: the S3 port answers")
 	if code, output := runServerScript(ctx, t, s, path, "prepare", collections); code != 0 {
@@ -136,8 +104,7 @@ func serverFor(t testing.TB) server {
 		if _, configured := os.LookupEnv(weedEnv); configured {
 			return startWeedServer(t)
 		}
-		container, endpoint := startServer(context.Background(), t)
-		return server{endpoint: endpoint, collection: collection, container: container}
+		t.Fatal(noServer)
 	}
 	if endpoint == "" {
 		t.Fatalf("%s is set but names no S3-compatible server", endpointEnv)
@@ -203,7 +170,7 @@ func startWeedServer(t testing.TB) server {
 	}
 	sockets := testtmp.Dir(t, "seaweedfs-filer.sock")
 	args := []string{"server", "-dir=" + data, "-ip=127.0.0.1", "-s3",
-		"-volume.max=0", "-master.volumePreallocate", "-master.volumeSizeLimitMB=1024",
+		"-volume.max=0", "-master.volumeSizeLimitMB=128",
 		"-master.raftHashicorp", "-master.raftBootstrap", "-filer.collection=" + s.collection,
 		"-filer.localSocket=" + filepath.Join(sockets, "seaweedfs-filer.sock"), "-s3.localSocket=" + filepath.Join(sockets, "seaweedfs-s3.sock"),
 	}
@@ -279,9 +246,6 @@ func (s server) script(t testing.TB, name, text string) string {
 
 func runServerScript(ctx context.Context, t testing.TB, s server, path, step, collections string) (int, string) {
 	t.Helper()
-	if s.container != nil {
-		return runScript(ctx, t, s.container, step, collections)
-	}
 	code, output, err := runWeedScriptWithin(ctx, s, path, step, collections, scriptDeadline)
 	if err != nil {
 		t.Fatal(err)
@@ -313,70 +277,6 @@ func runWeedScriptWithin(ctx context.Context, s server, path, step, collections 
 		return 0, "", fmt.Errorf("run one-collection.sh %s beside the S3-compatible server: %w", step, err)
 	}
 	return 0, output.String(), nil
-}
-
-func startServer(ctx context.Context, t testing.TB) (testcontainers.Container, string) {
-	t.Helper()
-	container, err := testcontainers.Run(ctx, Image,
-		testcontainers.WithEntrypoint("sh", "-c", `exec /entrypoint.sh "$@" > `+serverLog+` 2>&1`, "sh"),
-		testcontainers.WithCmd("server", "-s3", "-dir=/data", "-ip=0.0.0.0", "-s3.port=8333",
-			"-master.raftHashicorp", "-master.raftBootstrap",
-			"-filer.collection="+collection,
-		),
-		testcontainers.WithFiles(testcontainers.ContainerFile{
-			Reader:            strings.NewReader(oneCollection),
-			ContainerFilePath: scriptPath,
-			FileMode:          0o755,
-		}),
-		testcontainers.WithExposedPorts("8333/tcp"),
-		testcontainers.WithWaitStrategy(wait.ForHTTP("/").WithPort("8333/tcp").WithStartupTimeout(portDeadline)),
-		testcontainers.WithHostConfigModifier(func(hostConfig *container.HostConfig) {
-			hostConfig.NanoCPUs = 1_000_000_000
-			hostConfig.Memory = 1 << 30
-		}),
-	)
-	testcontainers.CleanupContainer(t, container, testcontainers.StopTimeout(0))
-	if err != nil {
-		t.Fatalf("start the S3-compatible server: %v", err)
-	}
-	endpoint, err := container.PortEndpoint(ctx, "8333/tcp", "http")
-	if err != nil {
-		t.Fatalf("S3-compatible server endpoint: %v", err)
-	}
-	return container, endpoint
-}
-
-func runScript(ctx context.Context, t testing.TB, c testcontainers.Container, step, collections string) (int, string) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, scriptDeadline)
-	defer cancel()
-	type result struct {
-		code   int
-		output []byte
-		err    error
-	}
-	done := make(chan result, 1)
-	go func() {
-		code, reader, err := c.Exec(ctx, []string{scriptPath, step, collections, serverLog}, tcexec.Multiplexed())
-		if err != nil {
-			done <- result{err: err}
-			return
-		}
-		output, err := io.ReadAll(reader)
-		done <- result{code: code, output: output, err: err}
-	}()
-	select {
-	case r := <-done:
-		switch {
-		case r.err == nil:
-			return r.code, string(r.output)
-		case ctx.Err() == nil:
-			t.Fatalf("run one-collection.sh %s in the S3-compatible server's container: %v", step, r.err)
-		}
-	case <-ctx.Done():
-	}
-	t.Fatalf("one-collection.sh %s did not end within %s", step, scriptDeadline)
-	return 0, ""
 }
 
 func call(ctx context.Context, t testing.TB, method, url, body string) (int, string) {

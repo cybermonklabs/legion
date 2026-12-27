@@ -23,8 +23,8 @@ func checkGateCensus(t *testing.T) {
 		if err != nil {
 			t.Fatalf("UNKNOWN: read the gate validation receipt %q: %v", receipt, err)
 		}
-		if string(data) != "pg gate census validated\n" {
-			t.Fatalf("UNKNOWN: invalid gate validation receipt %q", receipt)
+		if got, want := string(data), gatewalk.Receipt(); got != want {
+			t.Fatalf("UNKNOWN: the gate validation receipt %q reads %q, want %q", receipt, got, want)
 		}
 		return
 	}

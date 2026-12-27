@@ -207,7 +207,7 @@ interface LoadActivity extends QueryActivity {
 
 const SETTLED: LoadActivity = { fetching: 0, inFlight: 0, mutating: 0, owed: 0, scheduled: 0 };
 
-function activityAfterFrames(page: Page): Promise<QueryActivity | null> {
+export function activityAfterFrames(page: Page): Promise<QueryActivity | null> {
   return page.evaluate(() => {
     const read = Promise.withResolvers<QueryActivity | null>();
     requestAnimationFrame(() =>

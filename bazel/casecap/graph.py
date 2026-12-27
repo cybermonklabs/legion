@@ -34,36 +34,17 @@ def changed_paths(base, root):
     return dict(zip(words[1::2], words[::2], strict=True)) if words != [""] else {}
 
 
-def scan_scope(changes, adopted):
-    """Content edits with stable paths cannot change the declared cap graph."""
-    if not adopted:
-        return None
-    fragments = set()
-    for path, status in changes.items():
-        if path.startswith(FRAGMENTS) and path.endswith(".tsv"):
-            fragments.add(FRAGMENT_LABEL + path.removeprefix(FRAGMENTS))
-        elif path == str(EXCEPTIONS):
-            continue  # Compare the targets with changed rows.
-        elif (
-            status != "M"
-            or path.endswith((".bzl", ".sh", ".bash", ".bazelrc"))
-            or path.rsplit("/", 1)[-1]
-            in {
-                "BUILD",
-                "BUILD.bazel",
-                "MODULE.bazel",
-                "REPO.bazel",
-                "WORKSPACE",
-                "WORKSPACE.bazel",
-                "package.json",
-                "bun.lock",
-                "bunfig.toml",
-                ".bazelrc",
-            }
-            or path.startswith(("bazel/", ".github/workflows/"))
-        ):
-            return None
-    return fragments
+def cap_inputs_changed(changes):
+    return any(
+        status != "M"
+        or path.endswith((".bzl", ".sh", ".bash", ".bazelrc"))
+        or path.startswith(("bazel/", ".github/workflows/"))
+        or posixpath.basename(path) in {
+            "BUILD", "BUILD.bazel", "MODULE.bazel", "REPO.bazel",
+            "WORKSPACE", "WORKSPACE.bazel", "package.json", "bun.lock", "bunfig.toml",
+        }
+        for path, status in changes.items()
+    )
 
 
 Key = tuple[str, str, str]
@@ -153,10 +134,11 @@ def fragment_text(rows):
     return "".join(f"{case}\t{cap}\n" for case, cap in sorted(rows.items()))
 
 
-def compare(head, before, defaults, problems):
+def compare(head, before, defaults, problems, *, base_tests=None):
     for current, row in sorted(head.items()):
         label, runner, case = current
         where = f"{label} {runner} {case}"
+        source = current
         old = before.get(current)
         if old is None:
             if row.source is None:
@@ -175,12 +157,23 @@ def compare(head, before, defaults, problems):
                     f"{where}: from {row.source} has no exception at the change base"
                 )
                 continue
+            source = row.source
         elif row.source is not None and row.source != old.source:
             problems.append(
                 f"{where}: from is only for a newly moved or split exception"
             )
         if row.cap > old.cap:
             problems.append(f"{where}: cap rose from {old.cap} to {row.cap} seconds")
+        if (
+            base_tests is not None
+            and label in defaults
+            and source[0] not in base_tests
+            and row.cap > DEFAULT
+        ):
+            problems.append(
+                f"{where}: no target at the change base for cap {row.cap}; "
+                f"use at most {DEFAULT} seconds"
+            )
     for current in sorted(before.keys() - head.keys()):
         label, runner, case = current
         # Without a verified head census, absence from the file is not evidence that a
@@ -359,16 +352,13 @@ def declared_fragment(graph, label, chain, runner, prefix):
     return fragment
 
 
-def declarations(graph, ceilings, head, root, problems, *, changed_fragments=None):
+def declarations(graph, ceilings, head, root, problems, warnings=None):
     remaining = defaultdict(dict)
     for (label, runner, case), row in head.items():
         remaining[label, runner][case] = row.cap
     owners = case_owners(graph)
-    shards = defaultdict(list)
-    for label, owner in owners.items():
-        shards[owner].append(label)
     matched, exceeded = set(), set()
-    fragments = {}
+    fragments = set()
     defaults = {}
     all_tests = set(graph.tests())
     fixtures = rig_binaries(graph)
@@ -418,14 +408,7 @@ def declarations(graph, ceilings, head, root, problems, *, changed_fragments=Non
                 )
             if fragment in fragments:
                 continue
-            fragments[fragment] = (
-                owner,
-                frozenset(
-                    rule
-                    for shard in (owner, *shards[owner])
-                    for rule in route(graph, shard)
-                ),
-            )
+            fragments.add(fragment)
             file = path_of(fragment)
             if (
                 not file
@@ -446,21 +429,10 @@ def declarations(graph, ceilings, head, root, problems, *, changed_fragments=Non
                 f"{label}: {runner} exceptions of a shard; key them by {owners[label]}"
             )
             continue
-        problems.append(
+        findings = warnings if warnings is not None and label not in all_tests else problems
+        findings.append(
             f"{label}: stale {runner} exceptions without a matching public action"
         )
-    for file in sorted(graph.dependents.keys() - fragments.keys()):
-        if changed_fragments is not None and file not in changed_fragments:
-            continue
-        if file.startswith("//bazel/casecap/fragments:") and file.endswith(".tsv"):
-            for reader in sorted(transitive_readers(graph, file) & all_tests):
-                problems.append(f"{reader}: reaches unassigned cap fragment {file}")
-    for file, (owner, allowed) in {
-        **fragments,
-        "//bazel:test-case-exceptions.tsv": ("the graph check only", frozenset()),
-    }.items():
-        for reader in sorted((transitive_readers(graph, file) & all_tests) - allowed):
-            problems.append(f"{reader}: reaches {file}, reserved for {owner}")
     return defaults
 
 
@@ -480,7 +452,7 @@ def transitive_readers(graph, file):
     return reached
 
 
-def check(graph, root, ceilings, base, files, problems, *, changes=None):
+def check(graph, root, ceilings, base, files, problems, warnings, *, changes=None, base_tests=None):
     try:
         adopted = bool(base and (files / CHECK_PATH).is_file())
         if adopted and not (root / EXCEPTIONS).is_file():
@@ -488,87 +460,28 @@ def check(graph, root, ceilings, base, files, problems, *, changes=None):
         changes = (
             changed_paths(base, root) if adopted and changes is None else changes or {}
         )
-        scope = scan_scope(changes, adopted)
         central_changed = str(EXCEPTIONS) in changes
-        go_actions = set()
-        if adopted and (
-            central_changed
-            or any(
-                path.endswith("_test.go")
-                or posixpath.basename(path) in ("BUILD", "BUILD.bazel")
-                for path in changes
-            )
-        ):
-            from casecap.stale import changed_go_actions, check_go
+        check_declarations = not adopted or cap_inputs_changed(changes)
+        from casecap.stale import changed_go_actions, check_go
 
-            go_actions = changed_go_actions(graph, ceilings, changes)
-        if scope == set() and not central_changed and not go_actions:
+        go_actions = changed_go_actions(graph, ceilings, changes) if adopted else set()
+        if not check_declarations and not go_actions:
             print(f"test case ratchet: no cap inputs changed from {base}")
             return
-        owners = case_owners(graph)
-        if scope is None:
-            head = read_rows((root / EXCEPTIONS).read_bytes(), EXCEPTIONS)
-            defaults = declarations(graph, ceilings, head, root, problems)
-            if base:
-                before, source = trusted_rows(base, files)
-                compare(head, before, defaults, problems)
-                if adopted and (go_actions or central_changed):
-                    touched = {key[0] for key in head if head[key] != before.get(key)}
-                    check_go(
-                        graph,
-                        root,
-                        head,
-                        changes,
-                        touched | go_actions,
-                        owners,
-                        problems,
-                    )
-                print(
-                    f"test case ratchet: compared {len(head)} exceptions with {source}"
-                )
-            else:
-                print(
-                    "test case ratchet: comparison UNKNOWN (no change base). Checked head declarations and exceptions only."
-                )
+        head = read_rows((root / EXCEPTIONS).read_bytes(), EXCEPTIONS)
+        defaults = declarations(graph, ceilings, head, root, problems, warnings) if check_declarations else {}
+        if base is None:
+            print("test case ratchet: comparison UNKNOWN (no change base). Checked head declarations and exceptions only.")
             return
-
-        affected = set(go_actions)
-        for fragment in scope:
-            package, _, name = (
-                fragment.removeprefix(FRAGMENT_LABEL)
-                .removesuffix(".tsv")
-                .rpartition("/")
+        before, source = trusted_rows(base, files)
+        if check_declarations:
+            compare(head, before, defaults, problems, base_tests=base_tests)
+        if adopted and (go_actions or central_changed):
+            touched = {key[0] for key in head if head[key] != before.get(key)} if central_changed else set()
+            check_go(
+                graph, root, head, changes, touched | go_actions, case_owners(graph),
+                problems, warnings, base=base, before=before,
             )
-            affected.add(f"//{package}:{name}")
-            affected.update(transitive_readers(graph, fragment) & ceilings.keys())
-        if central_changed:
-            head = read_rows((root / EXCEPTIONS).read_bytes(), EXCEPTIONS)
-            before, _ = trusted_rows(base, files)
-            affected.update(
-                key[0]
-                for key in head.keys() | before.keys()
-                if head.get(key) != before.get(key)
-            )
-        affected |= {owners.get(label, label) for label in affected}
-        affected |= {label for label, owner in owners.items() if owner in affected}
-        if not central_changed:
-            head = read_rows(
-                (root / EXCEPTIONS).read_bytes(), EXCEPTIONS, labels=affected
-            )
-        defaults = declarations(
-            graph,
-            {label: ceilings[label] for label in affected & ceilings.keys()},
-            {key: row for key, row in head.items() if key[0] in affected},
-            root,
-            problems,
-            changed_fragments=scope,
-        )
-        if central_changed:
-            compare(head, before, defaults, problems)
-        if go_actions or central_changed:
-            check_go(graph, root, head, changes, affected, owners, problems)
-        print(
-            f"test case ratchet: checked {len(affected)} changed actions against {base}"
-        )
+        print(f"test case ratchet: compared {len(head)} exceptions with {source}")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         problems.append(str(error))

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,7 +107,7 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	if state != "" {
 		if _, _, err := createPinnedForTest(t, sup, base.ctx, supervise.Claim{Token: architect, Project: "legion", Tree: root.Key, Issue: key, Role: claim.RoleArchitect,
-			Generation: 1, State: state, Session: "ses-owner"}, ""); err != nil {
+			Generation: 1, State: state, Session: "ses-owner"}); err != nil {
 			t.Fatalf("supervise %s's architect: %v", key, err)
 		}
 	}
@@ -298,11 +299,11 @@ func TestAStaleOwnerStepDoesNotBorrowItsSiblingsAcceptance(t *testing.T) {
 
 func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 	t.Parallel()
-	c := newEndCase(t, endAtChild, supervise.StateSuspended, 1)
+	c := newEndCase(t, endAtChild, supervise.StateQueued, 1)
 	rootArchitect := mustClaimToken(t, "LEGION-208", claim.RoleArchitect)
 	superviseRoot := func(sup *supervisor) {
 		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: rootArchitect, Project: "legion", Tree: "LEGION-208",
-			Issue: "LEGION-208", Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle, Session: "ses-root"}, ""); err != nil {
+			Issue: "LEGION-208", Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle, Session: "ses-root"}); err != nil {
 			t.Fatalf("supervise the root's architect: %v", err)
 		}
 	}
@@ -321,7 +322,7 @@ func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	superviseRoot(sup)
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: c.architect, Project: "legion", Tree: "LEGION-208", Issue: c.key,
-		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle, Session: "ses-owner"}, ""); err != nil {
+		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle, Session: "ses-owner"}); err != nil {
 		t.Fatalf("supervise the child's own architect: %v", err)
 	}
 	c.sup = sup
@@ -334,34 +335,14 @@ func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 	if len(published) != 2 || published[1].topic != own || published[1].message != "owner-step on "+c.key {
 		t.Fatalf("once the child's own architect runs the outbox published %+v, want the owner-step on %s to %s", published, c.key, own)
 	}
-	if rows := outboxRows(t, c.pool); rows != 0 {
-		t.Fatalf("%d rows are left after the publish, want none", rows)
-	}
-}
-
-func TestAReleasedOwnersBackstopWaitsOutTheSilenceBound(t *testing.T) {
-	t.Parallel()
-	base := time.Now().UTC().Truncate(time.Second)
-	since := base.Add(-5 * time.Minute)
-	r := newOwnerRig(t, ownerAt{state: supervise.StateSuspended, by: supervise.SuspendedByReleased, stepped: since, started: since})
-	r.releaseWith(10 * time.Minute)
-	r.fire(base.Add(10 * time.Minute))
-	if told, wakes := r.told(); told != 0 || wakes != 0 {
-		t.Fatalf("the fire before the silence bound queued %d owner-steps and %d wakes, want none", told, wakes)
-	}
-	again := r.backstops()
-	if len(again) != 1 {
-		t.Fatalf("after the fire the owner has the open backstops %v, want the one armed again", again)
-	}
-	bound := since.Add(ownerBound)
-	for _, due := range again {
-		if !due.Equal(bound) {
-			t.Fatalf("the backstop is armed again for %s, want the end of the silence bound %s", due, bound)
+	for _, sent := range published {
+		got := sent.payload.(record.Notice).Reason
+		if !strings.HasPrefix(got, "Accept the widget.") || strings.Count(got, "`request_backward_move`") != 1 {
+			t.Fatalf("the saved owner-step lost its task or did not get one current acceptance instruction: %q", got)
 		}
 	}
-	r.fire(bound.Add(time.Minute))
-	if told, wakes := r.told(); told != 1 || wakes != 1 {
-		t.Fatalf("the fire past the silence bound queued %d owner-steps and %d wakes, want one of each", told, wakes)
+	if rows := outboxRows(t, c.pool); rows != 0 {
+		t.Fatalf("%d rows are left after the publish, want none", rows)
 	}
 }
 
@@ -396,7 +377,7 @@ func newUpgradeRig(t *testing.T, state supervise.ClaimState, agentIsAbove bool) 
 		t.Fatalf("upgrade the earlier writer's acceptance: %v", err)
 	}
 	r.st = outboxTreeStore(t, r.pool, root.Key)
-	putOwnerClaim(t, r.st, r.own, root.Key, upgradeChild, state, "", "ses-child")
+	putOwnerClaim(t, r.st, r.own, root.Key, upgradeChild, state, "ses-child")
 	return r
 }
 

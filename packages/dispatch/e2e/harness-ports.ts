@@ -118,6 +118,10 @@ export function harnessPort(
   return { port, variable };
 }
 
+export function baseUrlOf(env: NodeJS.ProcessEnv = process.env): string {
+  return env.PLAYWRIGHT_BASE_URL || `http://127.0.0.1:${harnessPorts(env).dispatch.port}`;
+}
+
 export function harnessPorts(
   env: NodeJS.ProcessEnv = process.env
 ): Record<HarnessListenerKey, HarnessPort> {

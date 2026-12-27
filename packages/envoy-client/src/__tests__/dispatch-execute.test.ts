@@ -29,8 +29,10 @@ import {
   DISPATCH_EVENT_BODY_MAX,
   DISPATCH_ITEM_BLOCKS,
 } from "@legion/contracts/dispatch-tools";
+import { PATH_KEEPS_BYTES } from "@legion/contracts/dispatch-tools-constants";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 import { type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { UPLOAD_MATRIX_NAMES, UPLOAD_MATRIX_PATHS } from "../../test/upload-type-matrix";
@@ -3595,6 +3597,56 @@ describe("executeDispatchTool", () => {
     });
   });
 
+  test("dispatch read --view plan follows Plan cursors and keeps each task's owning issue", async () => {
+    const requests: string[] = [];
+    const fetchImpl = async (input: RequestInfo | URL): Promise<Response> => {
+      const url = new URL(String(input));
+      if (
+        url.pathname !== "/api/v2/issues/DSP-42/tree" ||
+        url.searchParams.get("view") !== "plan"
+      ) {
+        throw new Error(`unexpected Plan request: ${url.pathname}${url.search}`);
+      }
+      const cursor = url.searchParams.get("cursor");
+      requests.push(cursor ?? "first");
+      if (cursor !== null && cursor !== "second-page") throw new Error("wrong Plan cursor");
+      const child = cursor === null;
+      return response({
+        issue: "DSP-42",
+        view: "plan",
+        cursor: child ? "second-page" : null,
+        nodes: [
+          {
+            id: child ? "DSP-43/plan-md#same" : "DSP-42/plan-md#same",
+            issue: child ? "DSP-43" : "DSP-42",
+            kind: "block",
+            plan_position: child ? 2 : 4,
+            supertag: "plan_task",
+            block_id: "same",
+            text: child ? "Child task first." : "Root task follows.",
+          },
+        ],
+        tuples: [],
+      });
+    };
+    const result = await executeDispatchTool({
+      tool: "dispatch_read",
+      args: { issue: "DSP-42", view: "plan" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+    expect(requests).toEqual(["first", "second-page"]);
+    expect(result.text.indexOf("DSP-43")).toBeGreaterThanOrEqual(0);
+    expect(result.text).toContain("DSP-42");
+    expect(result.text).toMatch(
+      /DSP-43.*same[\s\S]+Child task first\.[\s\S]+DSP-42.*same[\s\S]+Root task follows\./
+    );
+  });
+
   // If this test fails because it is brittle, delete it.
   test("dispatch_read says whether the issue's route reaches anyone", async () => {
     const read = async (reach: Record<string, unknown>) => {
@@ -5911,7 +5963,7 @@ describe("executeDispatchTool", () => {
           fetchImpl,
         })
       ).rejects.toThrow(
-        /status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note/
+        /status done requires a nonblank reason\. Dispatch posts it as a message before closing/
       );
     }
   });
@@ -8853,7 +8905,7 @@ describe("executeDispatchTool", () => {
     });
 
     try {
-      await documentRequested.promise;
+      await settled("dispatch_doc_read to request the document", documentRequested.promise);
       expect(started).toEqual(["document", "asks", "comments"]);
     } finally {
       document.resolve(response({ markdown: "# Notes", version: 1, token: "sha256:notes" }));
@@ -13925,7 +13977,7 @@ describe("executeDispatchTool", () => {
         args: { project: "CORE" },
         ...shared,
       })
-    ).rejects.toThrow("with project, artifact names the document");
+    ).rejects.toThrow("For a document not attached to an issue, use project and artifact");
     await expect(
       executeDispatchTool({
         tool: "dispatch_doc_read",
@@ -14515,7 +14567,7 @@ describe("executeDispatchTool", () => {
     [
       "both path and content",
       { issue: "DSP-42", name: "spec.md", path: "spec.md", content: "# Spec\n" },
-      "Give at most one of path and content.",
+      "Use at most one of path and content.",
     ],
     [
       "neither path nor content under a name that is not a Markdown name",
@@ -14565,7 +14617,7 @@ describe("executeDispatchTool", () => {
         }) as unknown as typeof fetch,
       })
     ).rejects.toThrow(
-      `${JSON.stringify(name)} is not a Markdown name. Upload the file under the same name with path (--path <file>), which stores the file as its bytes, unchanged, under a name whose extension is not .md or .markdown, whatever the path, and under a name with no extension when the path, as the command resolves it, does not end in .md or .markdown (a name whose extension is .md or .markdown makes the upload Markdown whatever its path; a name's trailing extensions of the digits 0 to 9 alone do not count, so rows.jsonl.1 reads as .jsonl and Plan v1.2 as no extension); a document takes a name whose extension is .md or .markdown, or one with no extension.`
+      `${JSON.stringify(name)} is not a Markdown name. Upload the file under the same name with --path <file>`
     );
     expect(requests).toEqual([]);
   });
@@ -14905,13 +14957,7 @@ describe("executeDispatchTool", () => {
     expect(failure.problems).toEqual([
       'Dispatch stores this text under another spelling: line 1 reads the word "*" at character 1, where Dispatch stores the word "-".' +
         " Send the text Dispatch stores, which is between the two marker lines below." +
-        " To keep the text as you wrote it, send it as a file with path (--path <file>), which" +
-        " stores the file as its bytes, unchanged, under a name whose extension is not .md or" +
-        " .markdown, whatever the path, and under a name with no extension when the path, as the" +
-        " command resolves it, does not end in .md or .markdown (a name whose extension is .md or" +
-        " .markdown makes the upload Markdown whatever its path; a name's trailing extensions of" +
-        " the digits 0 to 9 alone do not count, so rows.jsonl.1 reads as .jsonl and Plan v1.2 as" +
-        " no extension)." +
+        ` To keep the text as you wrote it, send it as a file with ${PATH_KEEPS_BYTES}.` +
         "\n--- the text Dispatch stores ---\n- one\n" +
         "--- end of the text Dispatch stores ---",
     ]);
@@ -17178,6 +17224,71 @@ describe("executeDispatchTool", () => {
       { body: "Yes", reply_to: parent, actor: expect.anything() },
     ]);
     expect(toBlock.text).toBe("Posted comment comment-2");
+  });
+
+  test.each([
+    ["dispatch_comment", { issue: "DSP-1", body: "Yes" }],
+    ["dispatch_suggest", { issue: "DSP-1", artifact: "spec", quote: "old", replace_with: "new" }],
+  ] as const)(
+    "%s names how to leave the thread only when its write made the session follow it",
+    async (tool, args) => {
+      const thread = "11111111-1111-4111-8111-111111111111";
+      let joined: string | undefined = thread;
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const { pathname } = new URL(String(url));
+        if (pathname === "/api/v1/issues/DSP-1/comments") {
+          return response({
+            id: "comment-2",
+            issue_key: "DSP-1",
+            ask_id: null,
+            reply_to: null,
+            joined_thread: joined,
+          });
+        }
+        if (pathname === "/api/v1/issues/DSP-1") {
+          return response({
+            key: "DSP-1",
+            artifacts: [{ id: "spec", slug: "spec", name: "spec", kind: "doc", primary: true }],
+          });
+        }
+        throw new Error(`unexpected request: ${pathname}`);
+      };
+      const write = () =>
+        executeDispatchTool({
+          tool,
+          args,
+          cwd: "/workspace",
+          host: "omp",
+          config,
+          env: {},
+          exec: repoExec("owner/repo"),
+          fetchImpl: fetchImpl as typeof fetch,
+        });
+
+      expect((await write()).text).toContain(`dispatch unfollow --comment ${thread}`);
+      joined = undefined;
+      expect((await write()).text).not.toContain("unfollow");
+    }
+  );
+
+  test("a reply to a comment in an ask's thread records that the session follows the ask", async () => {
+    const askID = "01234567-0000-4000-8000-000000000042";
+    const parent = "11111111-1111-4111-8111-111111111111";
+    const fetchImpl = async (_url: RequestInfo | URL): Promise<Response> =>
+      response({ id: "comment-2", issue_key: "DSP-1", ask_id: askID, reply_to: null });
+
+    const written = await executeDispatchTool({
+      tool: "dispatch_comment",
+      args: { issue: "DSP-1", body: "Monday works", reply_to: parent },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+
+    expect(written.details).toMatchObject({ follows: { ask: askID } });
   });
 
   test("a comment reply to an ask's part names the part", async () => {
@@ -19737,9 +19848,12 @@ describe("executeDispatchTool", () => {
     );
 
     try {
-      await issueRequested.promise;
+      await settled("dispatch_read to request the issue", issueRequested.promise);
       expect(referencesRequested).toBe(true);
-      await referenceResponseRead.promise;
+      await settled(
+        "dispatch_read to read the 404 reference response",
+        referenceResponseRead.promise
+      );
       issue.resolve(issueResponse);
 
       const { error } = await outcome;
@@ -21685,7 +21799,7 @@ test("a post nobody edited lists no earlier body, and --history is refused off o
     });
 
   await expect(refused({ message: correctedMessage, history: true })).rejects.toThrow(
-    "message stands alone and names a whole conversation, which keeps no history of its own"
+    "For history, use ref to name one comment or issue message."
   );
   await expect(refused({ ref: "dispatch://DSP-42", history: true })).rejects.toThrow(
     "--history lists the bodies an edit of one comment or issue message replaced"

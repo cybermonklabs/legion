@@ -91,14 +91,14 @@ func installTool(ctx context.Context, dir string, tool liveTool) (string, error)
 	root := filepath.Join(pkg, "..", "..", "..", "..")
 	path := filepath.Join(dir, tool.binary)
 	if tool.fetch != "" {
-		cmd := exec.CommandContext(ctx, "bash", filepath.Join(root, ".github", "scripts", "fetch-ci-tool.sh"), tool.fetch, path)
+		cmd := exec.CommandContext(ctx, "bash", filepath.Join(root, "scripts", "fetch-ci-tool.sh"), tool.fetch, path)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			return "", fmt.Errorf(".github/scripts/fetch-ci-tool.sh %s: %v\n%s", tool.fetch, err, out)
+			return "", fmt.Errorf("scripts/fetch-ci-tool.sh %s: %v\n%s", tool.fetch, err, out)
 		}
 		m := fetchedVersion.FindSubmatch(out)
 		if m == nil || "v"+string(m[1]) != tool.version {
-			return "", fmt.Errorf(".github/scripts/fetch-ci-tool.sh %s fetched another version than %s:\n%s", tool.fetch, tool.version, out)
+			return "", fmt.Errorf("scripts/fetch-ci-tool.sh %s fetched another version than %s:\n%s", tool.fetch, tool.version, out)
 		}
 		return path, nil
 	}
@@ -142,7 +142,7 @@ func liveHubArgs(keys liveHubKeys) *gcp.ClusteredNatsHubArgs {
 	args.PriorityClassName = pulumi.StringRef("envoy-critical")
 	args.Users = []gcp.NATSUserArgs{
 		{Name: "live-operator", NKey: keys.operatorKey, Permissions: &gcp.PermissionsArgs{
-			Publish:   nats.RulesArgs{Allow: []string{">"}},
+			Publish:   nats.RulesArgs{Allow: []string{">"}, Deny: core.RequiredDenySubjects()},
 			Subscribe: nats.RulesArgs{Allow: []string{">"}, Deny: []string{"$SYS.>"}},
 		}},
 		{Name: "live-host", NKey: keys.hostKey, MachineID: pulumi.StringRef("live-host")},
@@ -361,10 +361,13 @@ func TestClusteredNatsHubChart(t *testing.T) {
 
 	annotations := dig(t, pod, "metadata", "annotations").(map[string]any)
 	require.NotContains(t, annotations, "checksum/config")
+	denyRender, err := core.DenyRenderDigestOf([]byte(s.AuthConf))
+	require.NoError(t, err)
 	require.Equal(t, map[string]any{
 		"envoy-infra.sjawhar.dev/no-auth-user":   r.keys.sessionKey,
 		"envoy-infra.sjawhar.dev/max-file-store": fmt.Sprintf("%dGi", s.MaxFileStoreGb),
-	}, annotations, "the two values nats-server cannot reload roll the pods")
+		"envoy-infra.sjawhar.dev/deny-render":    denyRender,
+	}, annotations, "the values nats-server cannot reload, and the render's denies, roll the pods")
 	require.Equal(t, s.PriorityClassName, dig(t, pod, "spec", "priorityClassName"))
 
 	require.Equal(t, s.AuthConf, r.authConf, "the ConfigMap's auth.conf is the hub's rendering")
@@ -377,6 +380,16 @@ func TestClusteredNatsHubChart(t *testing.T) {
 	require.Contains(t, compact, fmt.Sprintf(`"cluster":{"name":%q,"no_advertise":true,"port":6222,"routes":[%s]}`, s.Name, strings.Join(routes, ",")))
 	require.Contains(t, compact, fmt.Sprintf(`"jetstream":{"max_file_store":%dGi,"max_memory_store":0,"store_dir":"/data"}`, s.MaxFileStoreGb))
 	t.Logf("nats.conf:\n%s", r.natsConf)
+
+	values := chartValues(t, runClusteredHub(t, liveHubArgs(r.keys)))
+	values["config"].(map[string]any)["jetstream"].(map[string]any)["merge"] = map[string]any{"domain": "hub"}
+	var domainConf string
+	for _, manifest := range helmTemplate(t, r.archive, r.release, r.namespace, values) {
+		if manifest["kind"] == "ConfigMap" && dig(t, manifest, "metadata", "name") == r.release+"-config" {
+			domainConf = dig(t, manifest, "data", "nats.conf").(string)
+		}
+	}
+	require.Contains(t, strings.Join(strings.Fields(domainConf), ""), `"domain":"hub"`, "the fixture's domain reaches nats.conf:\n%s", domainConf)
 
 	budget := r.one(t, "PodDisruptionBudget", s.Name)
 	require.EqualValues(t, 1, dig(t, budget, "spec", "maxUnavailable"))
@@ -782,11 +795,28 @@ func seedOption(t *testing.T, seed string) natsgo.Option {
 	return natsgo.Nkey(public, user.Sign)
 }
 
+// One attempt gives a server a second to answer (nats.go's Timeout, which bounds each reconnect
+// attempt too, so a stopped server holds a reconnect no longer than that); the first connect tries
+// again after an attempt that ran out of time, its own second or the server's authentication
+// timeout (an -ERR the server sends a client whose CONNECT it took too late), until the test
+// binary's deadline, so a server a loaded machine answers late costs an attempt, not the test. Any
+// other refusal fails at once, and so does an attempt on several URLs of which one ran out of time
+// and a later one refused the dial: nats.go then reports ErrNoServers (nats.go v1.55.0, connect),
+// which says nothing of time. Every caller passes servers that have agreed their mesh, or one URL.
 func connectHub(t *testing.T, urls []string, seed string, opts ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
-	conn, err := natsgo.Connect(strings.Join(urls, ","), append([]natsgo.Option{
+	servers := strings.Join(urls, ",")
+	options := append([]natsgo.Option{
 		seedOption(t, seed), natsgo.Timeout(time.Second), natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100 * time.Millisecond),
-	}, opts...)...)
+	}, opts...)
+	var conn *natsgo.Conn
+	err := testwait.Until(t, "a connection to "+servers, func() (error, bool) {
+		var err error
+		conn, err = natsgo.Connect(servers, options...)
+		var netErr net.Error
+		late := (errors.As(err, &netErr) && netErr.Timeout()) || (err != nil && strings.Contains(strings.ToLower(err.Error()), "authentication timeout"))
+		return err, !late
+	})
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	return conn
