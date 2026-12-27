@@ -169,7 +169,8 @@ func checkLateHarnessRecovery(t *testing.T, recoveryFault error) {
 	h.m.deps.Runtime = &harnessPreflightRuntime{Runtime: h.rt}
 	failure := &runtime.HarnessStartRecovery{
 		Cause: runtime.ErrSessionFileMissing, Claim: h.token, PodUID: "pod", LauncherID: "launcher",
-		FailedGeneration: gen + 1, Receipt: shimwire.LauncherHarnessRecovery{ID: "held", StoppedGeneration: gen},
+		FailedGeneration: gen + 1, Receipt: shimwire.LauncherHarnessRecovery{ID: "held", StoppedGeneration: gen,
+			Harness: shimwire.HarnessIdentity{Tool: "omp", Version: "1.2.3", SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
 	}
 	attempts := 0
 	h.rt.OnResume = func(ctx context.Context) error {

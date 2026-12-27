@@ -2095,11 +2095,6 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if publicationRefused != nil {
 			return errors.Join(publicationRefused, err)
 		}
-		if l.serving != nil && errors.Is(err, runtime.ErrHarnessUnconfirmed) {
-			// No stop receipt. Keep the last recorded owner and watch its
-			// locator again; the transport loss proves neither life nor exit.
-			return m.keepHarnessServing(ctx, &l, err)
-		}
 		var preserved *runtime.HarnessStartPreserved
 		if l.serving != nil && errors.As(err, &preserved) && preserved.Previous.Claim == l.serving.Token &&
 			preserved.Previous.Sandbox != nil && l.serving.Locator != nil && l.serving.Locator.Sandbox != nil &&
@@ -2108,9 +2103,10 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return m.keepHarnessServing(ctx, &l, err)
 		}
 		var recovery *runtime.HarnessStartRecovery
-		if starting.Err() == nil && previous != nil && errors.As(err, &recovery) && recovery.Claim == previous.Token &&
+		if starting.Err() == nil && previous != nil && !errors.Is(err, runtime.ErrHarnessUnconfirmed) && errors.As(err, &recovery) && recovery.Claim == previous.Token &&
 			recovery.PodUID != "" && recovery.PodUID == locatorPod(previous.Locator) && recovery.FailedGeneration == m.claim.Generation &&
-			recovery.Receipt.StoppedGeneration == previous.Generation {
+			recovery.Receipt.StoppedGeneration == previous.Generation && recovery.LauncherID != "" &&
+			recovery.Receipt.ID != "" && recovery.Receipt.Harness.Validate() == nil {
 			m.retireHarnessServing(ctx, &l)
 			m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 			m.logFarSideError(ctx, slog.LevelWarn, "supervise: the replacement failed after stop, resuming the session with its previous executable", err,
@@ -2119,7 +2115,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			l.charged, l.stopFirst = false, false
 			continue
 		}
-		if errors.Is(err, runtime.ErrHarnessUnconfirmed) || l.serving == nil && (errors.As(err, new(*runtime.HarnessStartRecovery)) || errors.As(err, new(*runtime.HarnessStartPreserved))) {
+		if l.serving != nil {
+			// Before a stop receipt, even a session lookup error says nothing
+			// about the incumbent. Retain its credentials and observe it again.
+			return m.keepHarnessServing(ctx, &l, errors.Join(runtime.ErrHarnessUnconfirmed, err))
+		}
+		if previous != nil || errors.Is(err, runtime.ErrHarnessUnconfirmed) || errors.As(err, new(*runtime.HarnessStartRecovery)) || errors.As(err, new(*runtime.HarnessStartPreserved)) {
 			m.claim.BootTokenHash, m.claim.CapabilityHash = nil, nil
 			m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 			writing, cancel := m.bounded(context.WithoutCancel(ctx))
@@ -2617,7 +2618,7 @@ const (
 )
 
 func keepRecordedSession(ctx context.Context, err error) bool {
-	return runtime.HarnessRecoveryFrom(ctx) != nil || errors.Is(err, runtime.ErrHarnessUnconfirmed) ||
+	return runtime.HarnessCredentialFrom(ctx) != nil || runtime.HarnessRecoveryFrom(ctx) != nil || errors.Is(err, runtime.ErrHarnessUnconfirmed) ||
 		errors.As(err, new(*runtime.HarnessStartPreserved)) || errors.As(err, new(*runtime.HarnessStartRecovery))
 }
 
