@@ -745,6 +745,9 @@ func TestTheJoinedPullFakeRecordsEveryRequestACaseDoesNotExpect(t *testing.T) {
 	}
 }
 
+// JSON renders a SQL NULL and a JSONB null alike; a retry replaces only SQL NULL.
+const v34OutboxSnapshot = `jsonb_build_object('row', to_jsonb(o), 'first_publish_is_sql_null', o.first_publish is null)::text`
+
 func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key string, queuedBeforeBoot map[string]string) {
 	t.Helper()
 	pool := st.Pool()
@@ -759,9 +762,11 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 		t.Fatalf("after the boot the kept branch rows, the kept writer rows and the queued ones of %s = %q, want \"1 1 0\"", key, got)
 	}
 	for id, whole := range queuedBeforeBoot {
-		if got := textRows(t, pool, `select to_jsonb(o)::text from daemon_task_writes_removed o where id = $1::bigint
+		if got := textRows(t, pool, `select `+v34OutboxSnapshot+` from daemon_task_writes_removed o
+			where id = $1::bigint and ($2::jsonb #>> '{row,kind}') = 'issue_branch'
 			union all
-			select to_jsonb(o)::text from task_branch_rows_removed o where id = $1::bigint`, id); !slices.Equal(got, []string{whole}) {
+			select `+v34OutboxSnapshot+` from task_branch_rows_removed o
+			where id = $1::bigint and ($2::jsonb #>> '{row,kind}') = 'task_branch'`, id, whole); !slices.Equal(got, []string{whole}) {
 			t.Fatalf("the migrations archived queued row %s as %q, want %q", id, got, whole)
 		}
 	}
@@ -796,8 +801,8 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 		t.Fatal("the ways back must leave migration 20261225235303 applied and outbox.write_mark absent")
 	}
 	for id, whole := range queuedBeforeBoot {
-		want := textRows(t, pool, `select ($1::jsonb - 'write_mark')::text`, whole)
-		if got := textRows(t, pool, `select to_jsonb(o)::text from outbox o where id = $1::bigint`, id); !slices.Equal(got, want) {
+		want := textRows(t, pool, `select ($1::jsonb #- '{row,write_mark}')::text`, whole)
+		if got := textRows(t, pool, `select `+v34OutboxSnapshot+` from outbox o where id = $1::bigint`, id); !slices.Equal(got, want) {
 			t.Fatalf("the way back restored queued row %s as %q, want %q", id, got, want)
 		}
 	}
@@ -997,7 +1002,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	recordOutboxWrites(t, pool)
 	queuedBeforeBoot := map[string]string{}
 	if c.rollback {
-		for _, row := range textRows(t, pool, `select concat_ws(' ', o.id::text, to_jsonb(o)::text) from outbox o where issue = $1 order by id`, key) {
+		for _, row := range textRows(t, pool, `select concat_ws(' ', o.id::text, `+v34OutboxSnapshot+`) from outbox o where issue = $1 order by id`, key) {
 			id, whole, _ := strings.Cut(row, " ")
 			queuedBeforeBoot[id] = whole
 		}
