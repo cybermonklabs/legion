@@ -36,12 +36,15 @@ body: >-
   the pull request identity if the launch names a pull request. Dispatch can accept a task report
   before attribution if it can confirm both original IDs. A launch that recorded no IDs, because
   an earlier release launched it or GitHub did not answer at launch, has them confirmed at its
-  report: from Dispatch's attributed observation of the pull request the launch named, or from
-  GitHub, following a renamed repository's redirect. Dispatch then records them on the launch,
-  and the two sources must agree where both answer. A submission whose IDs Dispatch cannot read
-  stays pending for retry with HTTP 503 `RUN_REPORT_PULL_IDENTITY_UNAVAILABLE`, which names why.
-  IDs that differ from the launch's, or an observation that GitHub contradicts, are refused with
-  HTTP 409 `RUN_REPORT_CONFLICT`. A report of a launch that recorded no repository sends both IDs.
+  report: the IDs the report sends, once Dispatch's observation or GitHub confirms them; otherwise
+  GitHub's answer, following a renamed repository's redirect, or, where GitHub does not answer,
+  Dispatch's attributed observation of the pull request the launch named. Every observation
+  Dispatch holds of the reported pull request, and the repository of the pull request the launch
+  named, must agree. Dispatch then records the IDs on the launch. A submission whose
+  IDs Dispatch cannot read stays pending for retry with HTTP 503
+  `RUN_REPORT_PULL_IDENTITY_UNAVAILABLE`, which names why. IDs that differ from the launch's or
+  from Dispatch's observation, and a GitHub answer that names other IDs, are refused with HTTP 409
+  `RUN_REPORT_CONFLICT`. A report of a launch that recorded no repository sends both IDs.
   Observations with the same IDs count as one pull request, whether the report was accepted
   before or after attribution. A closed observation from before the merge is compatible with
   reopening and merging. Dispatch uses the recorded merge time when available. A later closure,

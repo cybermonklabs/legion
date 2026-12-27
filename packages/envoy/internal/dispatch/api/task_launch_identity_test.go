@@ -17,7 +17,7 @@ import (
 // GitHub, and the IDs are then recorded on the launch. A conflicting identity is refused with its
 // reason, and only an identity nobody can read is left pending for retry.
 func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
-	const renamedRepo = "acme/widgets-renamed"
+	const renamedRepo, otherPullNumber = "acme/widgets-renamed", settlementPull + 1
 	repositoryID, pullID := testPullIDs(settlementRepo, settlementPull)
 	otherRepositoryID := repositoryID + 1
 	otherPullID := testPullID(otherRepositoryID, settlementPull)
@@ -37,6 +37,10 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 		renamed    bool
 		// githubOther makes GitHub name a different repository and pull at the launch's name.
 		githubOther bool
+		// unattributed keeps the head row's IDs but marks its attribution incomplete.
+		unattributed bool
+		// pullIDOnly leaves the launch a pull ID without its repository ID.
+		pullIDOnly bool
 		// concurrent records this identity on the launch while the report reads GitHub.
 		concurrent *identity
 		supplied   *report.ResultPullRequest
@@ -63,11 +67,24 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 		{name: "another writer records the same identity during the read", olderRelease: true, concurrent: &identity{repositoryID, pullID},
 			wantLaunch: identity{repositoryID, pullID}, wantChecked: true},
 		{name: "another writer records a different identity during the read", olderRelease: true, concurrent: &identity{otherRepositoryID, otherPullID},
-			wantStatus: http.StatusServiceUnavailable, wantCode: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", wantLaunch: identity{otherRepositoryID, otherPullID}},
+			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "GitHub names IDs that differ", wantLaunch: identity{otherRepositoryID, otherPullID}},
 		{name: "supplied IDs that differ from the launch's", supplied: &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull, RepositoryID: otherRepositoryID, PullID: otherPullID},
 			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "differ from the IDs its launch recorded", wantLaunch: identity{repositoryID, pullID}},
 		{name: "a partial supplied identity", olderRelease: true, supplied: &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull, RepositoryID: repositoryID},
 			wantStatus: http.StatusBadRequest, wantCode: "RUN_REPORT_INPUT", wantReason: "supplied together"},
+		{name: "an unattributed observation that GitHub contradicts", olderRelease: true, unattributed: true, githubOther: true,
+			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "name different pull requests"},
+		{name: "supplied IDs of a new repository at the name, against Dispatch's observation", olderRelease: true, githubOther: true,
+			supplied:   &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull, RepositoryID: otherRepositoryID, PullID: otherPullID},
+			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "differ from Dispatch's observation of the pull request"},
+		{name: "another pull of a new repository at the name, against the launch's own pull", olderRelease: true, githubOther: true,
+			supplied:   &report.ResultPullRequest{Repository: settlementRepo, Number: otherPullNumber},
+			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "different repository from Dispatch's observation of the pull request the launch named"},
+		{name: "supplied IDs of a launch that recorded none are recorded on it", olderRelease: true,
+			supplied:   &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull, RepositoryID: repositoryID, PullID: pullID},
+			wantLaunch: identity{repositoryID, pullID}, wantChecked: true},
+		{name: "a launch with a pull ID and no repository ID", olderRelease: true, pullIDOnly: true,
+			wantStatus: http.StatusConflict, wantCode: "RUN_REPORT_CONFLICT", wantReason: "pull ID without its repository ID", wantLaunch: identity{0, pullID}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newTaskSettlementFixture(t, map[string]any{"id": "source", "role": "implementer", "merges": true},
@@ -126,6 +143,14 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 				WriteJSON(w, http.StatusOK, map[string]any{"id": pullID, "number": settlementPull,
 					"base": map[string]any{"repo": map[string]any{"id": repositoryID, "full_name": renamedRepo}}})
 			})
+			f.github.answer(http.MethodGet, fmt.Sprintf("%s/pulls/%d", repoPath, otherPullNumber), func(w http.ResponseWriter, _ *http.Request) {
+				repository := repositoryID
+				if tc.githubOther {
+					repository = otherRepositoryID
+				}
+				WriteJSON(w, http.StatusOK, map[string]any{"id": testPullID(repository, otherPullNumber), "number": otherPullNumber,
+					"base": map[string]any{"repo": map[string]any{"id": repository, "full_name": settlementRepo}}})
+			})
 
 			launched := f.take(t, "source", f.team)
 			worker := f.worker(t, "session-0123456789abcdef")
@@ -149,6 +174,15 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 			if tc.unobserved {
 				seedExec(t, f.database, "an earlier release observed the pull without IDs", `update pull_request_heads
 					set pull_repository_id = null, pull_request_id = null where repo = $1 and number = $2`, settlementRepo, settlementPull)
+			}
+			if tc.unattributed {
+				seedExec(t, f.database, "Dispatch holds the pull's IDs without a complete attribution", `update pull_request_heads
+					set attribution_complete = false where repo = $1 and number = $2`, settlementRepo, settlementPull)
+			}
+			if tc.pullIDOnly {
+				seedExec(t, f.database, "a placement holds a pull ID without its repository ID", `update workflow_run_launches
+					set placement = placement || jsonb_build_object('pull_id', $3::bigint) where issue_key = $1 and run_id = $2 and launch = 1`,
+					f.issue.Key, launched, pullID)
 			}
 			if tc.renamed {
 				seedExec(t, f.database, "GitHub moved the pull and kept its identity",

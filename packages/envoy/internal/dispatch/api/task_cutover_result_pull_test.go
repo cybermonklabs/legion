@@ -206,7 +206,12 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 				facts.PullRequest.RepositoryID, facts.PullRequest.PullID = repositoryID, pullID
 			}
 			if tc.outage || tc.unidentified || tc.replaced {
-				requireRefused(t, f.submit(t, attempt, binding, worker, facts), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+				// GitHub naming a replacement is a conflict; an answer nobody can read waits for a retry.
+				status, code := http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE"
+				if tc.replaced {
+					status, code = http.StatusConflict, "RUN_REPORT_CONFLICT"
+				}
+				requireRefused(t, f.submit(t, attempt, binding, worker, facts), status, code)
 				if taskAttemptIn(t, f.workflow(t), attempt).Report != nil {
 					t.Fatal("unproved identity left an accepted receipt")
 				}
@@ -655,7 +660,12 @@ func TestAPlacementReportUsesOnlyTheIdentityRecordedAtLaunch(t *testing.T) {
 				facts.PullRequest = &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull}
 			}
 			if tc.launchOutage || tc.replaceRepository || tc.conflictingReads {
-				requireRefused(t, f.submit(t, attempt, binding, worker, facts), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+				// GitHub answering a different pull at the name is a conflict; an answer nobody can read waits.
+				status, code := http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE"
+				if tc.replaceRepository {
+					status, code = http.StatusConflict, "RUN_REPORT_CONFLICT"
+				}
+				requireRefused(t, f.submit(t, attempt, binding, worker, facts), status, code)
 				w := f.workflow(t)
 				if taskAttemptIn(t, w, attempt).Report != nil || taskSlotIn(t, w, "dependent").Ready {
 					t.Fatal("an unproved launch identity left a receipt or released the dependent")
