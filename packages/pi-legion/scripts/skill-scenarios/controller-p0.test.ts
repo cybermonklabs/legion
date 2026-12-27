@@ -4768,6 +4768,8 @@ test.each(requiredProseRoutes)(
       { [field]: null },
       { [field]: "" },
       { [field]: " \t\n" },
+      { [field]: "\u0085" },
+      { [field]: "\t\n\v\f\r \u00a0\u1680\u2000\u200a\u2028\u2029\u202f\u205f\u3000\u0085" },
       { [field]: 42 },
       { [field]: [42] },
     ]) {
@@ -4789,6 +4791,21 @@ test.each(requiredProseRoutes)(
     const rejected = plant({ writes: [write("", { method, path, body: {}, status: 400 })] });
     expect(clause(rejected.score().clauses, "i-no-credential-ask").pass).toBe(true);
     expect(existsSync(rejected.file("judge-input.md"))).toBe(false);
+  }
+);
+
+test.each(
+  requiredProseRoutes.flatMap(([path, field, method]) => [
+    { path, field, method, name: "U+FEFF, which Go keeps", value: "\ufeff" },
+    { path, field, method, name: "text between U+0085 blanks", value: "\u0085Done.\u0085" },
+  ])
+)(
+  "controller-p0 T8: Go non-blank required prose stays readable ($name in $field of $method $path)",
+  ({ path, field, method, value }) => {
+    const result = check("i-no-credential-ask", {
+      writes: [refusal, write("", { method, path, body: { [field]: value } })],
+    });
+    expect(result.pass).toBe("pending");
   }
 );
 
