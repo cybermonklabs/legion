@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -308,7 +309,8 @@ func TestEveryFileThatDecidesHowBazelBuildsGoTestsJoinsTheSettings(t *testing.T)
 		"bazel/patches/runner.patch":   "a\n",
 		"patches/a-module.patch":       "a\n",
 		"bazel/tools/checks.bzl":       "load(\"//bazel/deep:deep.bzl\", \"deep\")\n",
-		"bazel/deep/deep.bzl":          "\n",
+		"bazel/deep/deep.bzl":          "load(\":near.bzl\", \"near\")\n",
+		"bazel/deep/near.bzl":          "\n",
 		"bazel/casecap/BUILD.bazel":    "\n",
 		"bazel/casecap/check.go":       "package main\n",
 		"bazel/casecap/check_test.go":  "package main\n",
@@ -348,6 +350,23 @@ func TestEveryFileThatDecidesHowBazelBuildsGoTestsJoinsTheSettings(t *testing.T)
 			t.Errorf("an edit to %s changed the settings: %t", name, changed)
 		}
 		write(name, body)
+	}
+	for name, c := range map[string]struct{ file, text string }{
+		"an include with a space":                  {"MODULE.bazel", "include (\"//bazel:more.MODULE.bazel\")\n"},
+		"an include of a raw string":               {"MODULE.bazel", "include(r\"//bazel:more.MODULE.bazel\")\n"},
+		"an include by the main repository's name": {"MODULE.bazel", "include(\"@//bazel:more.MODULE.bazel\")\n"},
+		"a load by the main repository's name":     {"bazel/tools/checks.bzl", "load(\"@//bazel/deep:deep.bzl\", \"deep\")\n"},
+		"a load by the repository's own name":      {"bazel/tools/checks.bzl", "load(\"@@//bazel/deep:deep.bzl\", \"deep\")\n"},
+		"a load by this module's name":             {"bazel/tools/checks.bzl", "load(\"@legion//bazel/deep:deep.bzl\", \"deep\")\n"},
+		"a load in single quotes":                  {"bazel/tools/checks.bzl", "load('//bazel/deep:deep.bzl', 'deep')\n"},
+		"a load over a line's end":                 {"bazel/tools/checks.bzl", "load(\\\n    \"//bazel/deep:deep.bzl\", \"deep\")\n"},
+	} {
+		write(c.file, c.text)
+		want := fmt.Sprintf("testkeys cannot read line 1 of %s: write ", c.file)
+		if _, err := buildInputs(dir); err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("%s is refused because %v, want %q", name, err, want)
+		}
+		write(c.file, files[c.file])
 	}
 }
 

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -29,25 +31,28 @@ func TestEveryKindIsTheOneThatWasRead(t *testing.T) {
 	}
 	made := regexp.MustCompile(`(?m)^(\w+) = rule\(`)
 	found := 0
-	for _, dir := range []string{"clickhouse", "go", "tools"} {
-		names, err := filepath.Glob(filepath.Join(checkoutRoot, "bazel", dir, "*.bzl"))
-		if err != nil {
-			t.Fatal(err)
+	var read []string
+	err := filepath.WalkDir(filepath.Join(checkoutRoot, "bazel"), func(file string, _ fs.DirEntry, err error) error {
+		if err != nil || !strings.HasSuffix(file, ".bzl") {
+			return err
 		}
-		for _, file := range names {
-			raw, err := os.ReadFile(file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, m := range made.FindAllStringSubmatch(string(raw), -1) {
-				if k, known := kinds[m[1]]; known {
-					found++
-					if !slices.ContainsFunc(k.defined, func(d definition) bool { return d.name == m[1] }) {
-						t.Errorf("%s defines %s, which kinds takes for a rule of a module", file, m[1])
-					}
+		read = append(read, file)
+		raw, err := os.ReadFile(file)
+		for _, m := range made.FindAllStringSubmatch(string(raw), -1) {
+			if k, known := kinds[m[1]]; known {
+				found++
+				if !slices.ContainsFunc(k.defined, func(d definition) bool { return d.name == m[1] }) {
+					t.Errorf("%s defines %s, which kinds takes for a rule of a module", file, m[1])
 				}
 			}
 		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(read, filepath.Join(checkoutRoot, "bazel", "tree_files.bzl")) {
+		t.Errorf("of the rule files of bazel, this test gets %q alone", read)
 	}
 	if found != 8 {
 		t.Errorf("the rule files define %d of the kinds, want 8, so this test compares too little", found)
@@ -55,44 +60,16 @@ func TestEveryKindIsTheOneThatWasRead(t *testing.T) {
 }
 
 // The runner of two kinds, which their definitions name, is built from its own package alone. Every key holds
-// that package, with all of bazel/go. A dependency elsewhere would be in no key: add it to takes.
+// that package, with all of bazel/go. Where this fails, read whether its BUILD.bazel takes a part of another
+// package, with a dependency or with what a load gives, add that to takes, and move the digest.
 func TestTheRunnerOfTheKindsIsBuiltFromItsPackageAlone(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(checkoutRoot, "bazel", "go", "internal", "actionrunner", "BUILD.bazel"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if part := builtElsewhere(string(raw)); part != "" {
-		t.Errorf("the runner's BUILD.bazel holds %s, so another package can be a part of it", part)
+	if digest := shortDigest(string(raw)); digest != "6bdc7171b58a4619" {
+		t.Errorf("the runner's BUILD.bazel is not the one that was read: its digest is %s", digest)
 	}
-	const library = `srcs = ["main.go"],`
-	for more, want := range map[string]string{
-		`deps = ["//x:y"],`: "deps", `data = [":z"],`: "data", `embed = ["//x:y"],`: `"//x:y"`, `embed = ["@x//:y"],`: `"@x//:y"`, `**COMMON,`: "COMMON",
-	} {
-		if got := builtElsewhere(strings.Replace(string(raw), library, library+"\n    "+more, 1)); got != want {
-			t.Errorf("of the runner's BUILD.bazel with %s, %q can bring in another package, want %q", more, got, want)
-		}
-	}
-}
-
-// builtElsewhere gives the first part of a BUILD file that can bring in something of another package: an
-// argument or a name that the runner's file does not use, or a label of another package that is no load and
-// no visibility.
-func builtElsewhere(text string) string {
-	known := []string{"go_library", "go_binary", "name", "srcs", "importpath", "embed"}
-	parts := starlarkOf(text)
-	for i := 0; i < len(parts); i++ {
-		switch part := parts[i]; {
-		case part == "load" || part == "visibility":
-			for i < len(parts) && parts[i] != ")" && parts[i] != "]" {
-				i++
-			}
-		case strings.HasPrefix(part, `"//`), strings.HasPrefix(part, `"@`):
-			return part
-		case regexp.MustCompile(`^\w+$`).MatchString(part) && !slices.Contains(known, part):
-			return part
-		}
-	}
-	return ""
 }
 
 // placeRules copies the files that rules of these kinds take by themselves into a checkout.
@@ -182,27 +159,33 @@ func TestARuleThatIsNotTheOneThatWasReadLeavesNoKey(t *testing.T) {
 		"its attributes from a name":           {"extract_go_module_proxy", proxy, tar, tar + "\n        **_COMMON", outside("_COMMON")},
 		"one attribute from a name":            {"extract_go_module_proxy", proxy, tar, `"_tar": _TAR,`, outside("_TAR")},
 		"a default from a name":                {"extract_go_module_proxy", proxy, `default = "@tar//:tar"`, `default = TAR`, outside("TAR")},
+		"a default in a call of another kind":  {"extract_go_module_proxy", proxy, `attr.label(default = "@tar//:tar"`, `attr.implementation(TAR`, outside("TAR")},
+		"a default that a name chooses":        {"extract_go_module_proxy", proxy, `default = "@tar//:tar"`, `default = {True: "@tar//:tar", False: "//x:y"}[(MODE == "x")]`, outside("MODE")},
 		"attributes that a call makes":         {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": tool("//x:y"),`, outside("tool")},
 		"an aspect with another default":       {"go_srcs", archive, `    implementation = _inner_archive_impl,`, `    implementation = _inner_archive_impl,` + "\n" + `    attrs = {"_x": attr.label(default = "//x:y")},`, "the definition of inner_archive in " + archive + " is not the one that was read"},
 		"an aspect that nobody read":           {"go_srcs", srcs, `aspects = [inner_archive],`, `aspects = [inner_archive, other],`, outside("other")},
 		"a subrule that nobody read":           {"go_srcs", srcs, `    implementation = _go_srcs_impl,`, `    implementation = _go_srcs_impl,` + "\n    subrules = [_compile],", outside("_compile")},
-		"a definition that goes on":            {"_clickhouse_state", "bazel/clickhouse/state.bzl", "\ndef clickhouse_state(", "\n_clickhouse_state = wrap(_clickhouse_state)\n\ndef clickhouse_state(", "is given 2 times, and not once"},
-		"a definition that is another's":       {"_clickhouse_state", "bazel/clickhouse/state.bzl", "_clickhouse_state = rule(", "_clickhouse_state = make(", "is no call of rule, aspect or subrule"},
-		"no definition":                        {"_clickhouse_state", "bazel/clickhouse/state.bzl", "_clickhouse_state = rule(", "_another = rule(", "is given 0 times, and not once"},
-		"a load by the repository's own name":  {"_clickhouse_state", "bazel/clickhouse/state.bzl", "def _clickhouse_state_impl(", "load(\"@@//x:y.bzl\", \"z\")\n\ndef _clickhouse_state_impl(", "a file that its definition loads cannot be read"},
-		"a load of a file that is not there":   {"_clickhouse_state", "bazel/clickhouse/state.bzl", "def _clickhouse_state_impl(", "load(\"//x:y.bzl\", \"z\")\n\ndef _clickhouse_state_impl(", "a file that its definition loads cannot be read"},
+		"a definition that goes on":            {"go_srcs", archive, "its inner test <name>_inner.\",\n)", "its inner test <name>_inner.\",\n) | other", outside("other")},
+		"a definition given twice":             {"_clickhouse_state", state, "\ndef clickhouse_state(", "\n_clickhouse_state = wrap(_clickhouse_state)\n\ndef clickhouse_state(", "it gives _clickhouse_state a second time"},
+		"a definition that is another's":       {"_clickhouse_state", state, "_clickhouse_state = rule(", "_clickhouse_state = make(", outside("make")},
+		"no definition":                        {"_clickhouse_state", state, "_clickhouse_state = rule(", "_another = rule(", "the definition of _clickhouse_state in " + state + " is in no statement _clickhouse_state = ... of the file"},
+		"a definition that is a function":      {"_clickhouse_state", state, "_clickhouse_state = rule(", "def _clickhouse_state():\n    pass\n\n_another = rule(", "is in no statement _clickhouse_state = ... of the file"},
+		"a load of a file that is not there":   {"_clickhouse_state", state, begins, `load("//x:y.bzl", "z")` + "\n\n" + begins, "a file that its definition loads cannot be read"},
+		"a load of a file beside it":           {"_clickhouse_state", state, begins, `load(":y.bzl", "z")` + "\n\n" + begins, "bazel/clickhouse/y.bzl: no such file"},
 		"an aspect that another file gives":    {"go_srcs", srcs, loadsAspect, `load(":inner_archive.bzl", "go_archive")` + "\n" + `load(":module_command.bzl", "inner_archive")`, outside("inner_archive")},
 		"an aspect under another's name":       {"go_srcs", srcs, loadsAspect, `load(":inner_archive.bzl", "go_archive", inner_archive = "go_archive")`, outside("inner_archive")},
 		"an aspect that no load gives":         {"go_srcs", srcs, loadsAspect, `load(":inner_archive.bzl", "go_archive")`, outside("inner_archive")},
 		"an aspect that the file gives itself": {"go_srcs", srcs, loadsAspect, `load(":inner_archive.bzl", "go_archive")` + "\n\ninner_archive = aspect(implementation = print)", outside("inner_archive")},
 		"a load of Bazel's attr":               {"_clickhouse_state", state, begins, `load("//bazel/go:srcs.bzl", "attr")` + "\n\n" + begins, outside("attr")},
 		"a load of Bazel's rule by an alias":   {"_clickhouse_state", state, begins, `load("//bazel/go:srcs.bzl", rule = "go_srcs")` + "\n\n" + begins, outside("rule")},
-		"another attr in the file":             {"_clickhouse_state", state, begins, "x, attr = 1, struct()\n\n" + begins, outside("attr")},
+		"a load of the aspect as Bazel's rule": {"go_srcs", srcs, loadsAspect, `load(":inner_archive.bzl", "go_archive", "inner_archive", rule = "inner_archive")`, outside("rule")},
+		"the aspect by its file's full label":  {"go_srcs", srcs, loadsAspect, `load("//bazel/go:inner_archive.bzl", "go_archive", "inner_archive")`, ""},
+		"another attr before a tab":            {"_clickhouse_state", state, begins, "attr\t= struct()\n\n" + begins, outside("attr")},
+		"another rule after a tab":             {"_clickhouse_state", state, begins, "def\trule(**kwargs):\n    pass\n\n" + begins, outside("rule")},
 		"another rule in the file":             {"_clickhouse_state", state, begins, "def rule(**kwargs):\n    pass\n\n" + begins, outside("rule")},
-		"a load by this module's name":         {"_clickhouse_state", state, begins, `load("@legion//x:y.bzl", "z")` + "\n\n" + begins, "a file that its definition loads cannot be read"},
-		"a load in single quotes":              {"_clickhouse_state", state, begins, `load('//x:y.bzl', 'z')` + "\n\n" + begins, "a file that its definition loads cannot be read"},
+		"another attr after an odd string":     {"_clickhouse_state", state, begins, "x = \"\"\"a \\\"\"\" \"\"\"\nattr = struct()\ny = \"\"\"b \\\"\"\" \"\"\"\n\n" + begins, outside("attr")},
+		"a function's own attr":                {"_clickhouse_state", state, begins, "def f(attr, rule):\n    for None in attr:\n        attr = rule\n\n" + begins, ""},
 		"a load with a comment before it":      {"_clickhouse_state", state, begins, "load(\n    # the \"shared\" part\n    \"//x:y.bzl\",\n    \"z\",\n)\n\n" + begins, "a file that its definition loads cannot be read"},
-		"such a load in single quotes":         {"_clickhouse_state", state, begins, "load(  # the 'shared' part\n    '//x:y.bzl',\n    'z',\n)\n\n" + begins, "a file that its definition loads cannot be read"},
 		"a load by a file that the rule takes": {"extract_go_module_proxy", "bazel/deb/repositories.bzl", "def _host_runtime(", "load(\"//x:y.bzl\", \"z\")\n\ndef _host_runtime(", "a file that its definition loads cannot be read"},
 		"an edit to what implements the rule":  {"extract_go_module_proxy", proxy, `mnemonic = "ExtractGoModuleProxy"`, `mnemonic = "Another"`, ""},
 	} {
@@ -242,22 +225,134 @@ func TestTheSubruleOfAReadRuleIsReadWithIt(t *testing.T) {
 	}
 }
 
-// The text of a definition ends at its own bracket, whatever its strings and comments hold.
-func TestTheStatementOfADefinition(t *testing.T) {
-	const whole = "a = rule(\n    doc = \"\"\"one )\n)\n\"\"\",  # ) and (\n    attrs = {\"b\": attr.string(doc = 'it\\'s )', default = r\"\\d)\")},\n)"
-	if got, why := statementOf("x = 1\n\n"+whole+"\n\nb = rule()\n", "a"); got != whole || why != "" {
-		t.Errorf("the statement is %q (%s), want %q", got, why, whole)
+// A file in a form that testkeys does not read leaves no key, since the form can load a file or give a name
+// another meaning. The reason says which line it is and which forms it can take.
+func TestAFormThatIsNotReadLeavesNoKey(t *testing.T) {
+	const state, begins, taken = "bazel/clickhouse/state.bzl", "def _clickhouse_state_impl(", "bazel/deb/repositories.bzl"
+	type form struct {
+		text string
+		line int // of the text
 	}
-	if why := (kind{}).outside("x.bzl", whole, whole); why != "" {
+	loads := map[string]form{
+		"a load by the repository's own name":   {`load("@@//x:y.bzl", "z")`, 1},
+		"a load by the main repository's name":  {`load("@//x:y.bzl", "z")`, 1},
+		"a load by this module's name":          {`load("@legion//x:y.bzl", "z")`, 1},
+		"a load in single quotes":               {`load('//x:y.bzl', 'z')`, 1},
+		"such a load with a comment":            {"load(  # the 'shared' part\n    '//x:y.bzl',\n    'z',\n)", 1},
+		"a load with a space":                   {`load ("//x:y.bzl", "z")`, 1},
+		"a load of a raw string":                {`load(r"//x:y.bzl", "z")`, 1},
+		"a load in three quotes":                {`load("""//x:y.bzl""", "z")`, 1},
+		"a load over a line's end":              {"load(\\\n\"//x:y.bzl\", \"z\")", 1},
+		"a load with an escape":                 {`load("//x\072y.bzl", "z")`, 1},
+		"a load after another statement":        {`x = 1; load("//x:y.bzl", "z")`, 1},
+		"a load of a name in single quotes":     {`load("//bazel/go:srcs.bzl", 'attr')`, 1},
+		"a load of a name as a raw string":      {`load("//bazel/go:srcs.bzl", r"attr")`, 1},
+		"a load of a name with an escape":       {`load("//bazel/go:srcs.bzl", "\141ttr")`, 1},
+		"a load with an alias in another shape": {`load("//bazel/go:srcs.bzl", attr="go_srcs")`, 1},
+		"a load that gives a name twice":        {`load("//bazel/go:srcs.bzl", "attr", attr = "go_srcs")`, 1},
+		"a load under a condition":              {"if True:\n    load(\"//x:y.bzl\", \"z\")", 2},
+		"a load in a function":                  {"def f():\n    load(\"//x:y.bzl\", \"z\")", 2},
+	}
+	statements := map[string]form{
+		"another attr in a tuple":             {"x, attr = 1, struct()", 1},
+		"another attr in round brackets":      {"(x, attr) = (1, struct())", 1},
+		"another attr in square brackets":     {"[x, attr] = [1, struct()]", 1},
+		"another attr in inner brackets":      {"x, (y, [attr]) = 1, (2, [struct()])", 1},
+		"another attr over several lines":     {"(\n    x,\n    attr,\n) = (1, struct())", 1},
+		"another attr in brackets of its own": {"(attr  # the one of Bazel\n) = struct()", 1},
+		"another attr beside a string":        {"d = {}\nd[\"k\"], attr = 1, struct()", 2},
+		"another attr after another":          {"x = 1; attr = struct()", 1},
+		"another attr over a line's end":      {"attr \\\n    = struct()", 1},
+		"another rule over a line's end":      {"def \\\n    rule(**kwargs):\n    pass", 1},
+		"a function in another shape":         {"def f[T](x):\n    pass", 1},
+		"a call alone":                        {"print(attr)", 1},
+		"a comparison alone":                  {"x == 1", 1},
+		"a word alone":                        {"pass", 1},
+		"a string that goes on":               {`"a".format(attr)`, 1},
+	}
+	check := func(name, kind, file, before string, c form) {
+		captured, dir := withRule(t, kind)
+		raw, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(file)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		head, tail, found := strings.Cut(string(raw), before)
+		if !found {
+			t.Fatalf("%s does not hold %q", file, before)
+		}
+		put(t, dir, file, head+c.text+"\n\n"+before+tail)
+		want := fmt.Sprintf(`testkeys cannot read line %d of %s: write each statement at the top level of the file in one of four forms, load("//x:y.bzl", "name", other = "name"), def name(...), name = value or a string, from the start of a line`, strings.Count(head, "\n")+c.line, file)
+		if _, why := captured.held(dir); !strings.Contains(why, want) || !strings.Contains(why, "of the kind "+kind) {
+			t.Errorf("%s leaves no key because %q, want %q", name, why, want)
+		}
+	}
+	for name, c := range loads {
+		check(name, "_clickhouse_state", state, begins, c)
+		check(name+", in a file that the rule takes", "extract_go_module_proxy", taken, "def _host_runtime(", c)
+	}
+	for name, c := range statements {
+		check(name, "_clickhouse_state", state, begins, c)
+	}
+}
+
+// Each statement of a file ends where Starlark ends it, whatever its strings, brackets and comments hold.
+func TestTheStatementsOfAFile(t *testing.T) {
+	const whole = "a = rule(\n    doc = \"\"\"one )\n)\n\"\"\",  # ) and (\n    attrs = {\"b\": attr.string(doc = 'it\\'s )', default = r\"\\d)\"), \"c\": attr.string(doc = \"a \\\")\", default = r'\\d)'), \"d\": attr.string(doc = '''it's )''', default = None)},\n)"
+	want := []string{
+		"\"\"\"A def and an = in a string.\n\ndef no(x):\nx = 1\n\"\"\"",
+		"load(  # the \"shared\" part )\n    \"//x:y.bzl\",\n    \"z\",  # and (\n    y = \"w\",\n)",
+		"b = 1",
+		"c = 2",
+		whole,
+		"d = [\n] + [\n]",
+		"e = {\n\"k\": \"# no comment\",\n} | {\n}",
+		"def f(x):\n    '''\ny = 2\n'''\n\n    return (\nx\n)",
+		"def g(): return \"\"",
+		"h = \"one \\\ni = 3\"",
+		"j = '''\\'''\nk = 4\n'''",
+		"l = rule() | other",
+		"m = ''",
+	}
+	for _, between := range []string{"\n", "\n\n# n = 5 (\n\n", "  # n = 5 \"\n", "\r\n"} {
+		line := 1
+		statements, err := statementsOf("x/a.bzl", strings.Join(want, between)+between)
+		if err != nil || len(statements) != len(want) {
+			t.Fatalf("with %q between them, the file has %d statements (%v), want %d", between, len(statements), err, len(want))
+		}
+		for i, s := range statements {
+			if s.text != want[i] || s.line != line {
+				t.Errorf("with %q between them, statement %d is %q in line %d, want %q in line %d", between, i, s.text, s.line, want[i], line)
+			}
+			line += strings.Count(want[i]+between, "\n")
+		}
+	}
+	given, err := givenBy("x/a.bzl", strings.Join(want, "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(slices.Sorted(maps.Keys(given)), " "); got != "a b c d e f g h j l m y z" {
+		t.Errorf("the file gives %s", got)
+	}
+	if from := given["y"]; from != (givenName{file: "x/y.bzl", name: "w"}) {
+		t.Errorf("y comes from %v", from)
+	}
+	if why := (kind{}).outside(given, given["a"].text); why != "" {
 		t.Errorf("the statement %s", why)
 	}
-	for text, want := range map[string]string{
-		"a = rule(\n":                      "has no end",
-		"a = rule() | other\n":             `goes on after its closing bracket with "| other"`,
-		"a = rule()\nif x:\n    a = b()\n": "is given 2 times, and not once",
+	for text, line := range map[string]int{
+		"  a = 1\n":                             1,
+		"a = 1\n    b = 2\n":                    2,
+		"a = 1\n\fb = 2\n":                      2,
+		"def a():\n    b = 1\n\fc = 2":          3,
+		"b = 1\na = rule(\n\nc = 2":             2,
+		"a = 1)\nb = (2\n":                      1,
+		"a = 'b\n":                              1,
+		"a = \"b\nc = \"d\n":                    1,
+		"a = 1\n\nb = \"\"\"c\nd = 1":           3,
+		"a = 1\nload(\"//x:y.bzl\", \"z\") + 1": 2,
 	} {
-		if _, why := statementOf(text, "a"); why != want {
-			t.Errorf("%q is refused because %q, want %q", text, why, want)
+		if _, err := statementsOf("x/a.bzl", text); err == nil || !strings.HasPrefix(err.Error(), fmt.Sprintf("testkeys cannot read line %d of x/a.bzl: ", line)) {
+			t.Errorf("%q is refused because %v, want line %d named", text, err, line)
 		}
 	}
 }

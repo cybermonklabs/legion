@@ -9,7 +9,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -28,11 +27,6 @@ const caseChecker = "bazel/casecap"
 var buildDirs = []string{"patches", "bazel/patches", "bazel/go", "bazel/sh"}
 
 var buildRoots = []string{"MODULE.bazel", "bazel/go/defs.bzl"}
-
-// loadBegins matches a load up to its label, with the comments that can stand before that.
-const loadBegins = `(?:load|include)\((?:\s|#[^\n]*\n)*`
-
-var loadPattern = regexp.MustCompile(loadBegins + `"(//[^"]*|:[^"]*)"`)
 
 func buildInputs(dir string) ([]string, error) {
 	hashes := map[string]string{}
@@ -101,9 +95,13 @@ func eachLoaded(files []string, follow func(file string) bool, read func(file st
 		if err != nil {
 			return err
 		}
-		for _, m := range loadPattern.FindAllStringSubmatch(body, -1) {
-			if file := fileOf(m[1], queue[0]); follow(file) {
-				queue = append(queue, file)
+		statements, err := statementsOf(queue[0], body)
+		if err != nil {
+			return err
+		}
+		for _, s := range statements {
+			if s.file != "" && s.file[0] != '@' && follow(s.file) {
+				queue = append(queue, s.file)
 			}
 		}
 	}
