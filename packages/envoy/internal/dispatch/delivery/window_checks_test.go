@@ -270,6 +270,9 @@ func TestWindowSnapshotIgnoresIrrelevantCheckPayloads(t *testing.T) {
 			if err != nil {
 				t.Fatalf("load current heads with a malformed %s settlement: %v", row.name, err)
 			}
+			if snapshot.EventCIEvidence == row.legacyMode {
+				t.Errorf("the snapshot reads event evidence: %t, want %t", snapshot.EventCIEvidence, !row.legacyMode)
+			}
 			want := []struct {
 				number     int
 				head       string
@@ -292,9 +295,8 @@ func TestWindowSnapshotIgnoresIrrelevantCheckPayloads(t *testing.T) {
 				got := snapshot.PullRequests[i]
 				if got.Number != expected.number || got.Head != expected.head || got.ChecksHead != expected.checksHead ||
 					!slices.Equal(got.PassedChecks, expected.passed) || !slices.Equal(got.FailedChecks, expected.failed) ||
-					len(got.RunningChecks) != 0 || slices.Contains(got.Unread, mergewindow.UnreadChecks) != expected.unread ||
-					got.EventCIEvidence == row.legacyMode {
-					t.Errorf("snapshot head[%d] = %+v, want %+v with event evidence %t", i, got, expected, !row.legacyMode)
+					len(got.RunningChecks) != 0 || slices.Contains(got.Unread, mergewindow.UnreadChecks) != expected.unread {
+					t.Errorf("snapshot head[%d] = %+v, want %+v", i, got, expected)
 				}
 			}
 		})
