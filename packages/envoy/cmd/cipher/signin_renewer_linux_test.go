@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,7 +17,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -138,7 +141,14 @@ func TestAPendingRequestWaitsAcrossTheSignInsLease(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newRenewalRig(t, renewalLease)
+			var polls testwait.Stream[string]
+			rig := newRenewalRig(t, renewalLease, ciphertest.WithObserver(func(call *http.Request) {
+				if call.Method == http.MethodGet && call.URL.Query().Has("wait") {
+					if id, ok := strings.CutPrefix(call.URL.Path, "/v1/requests/"); ok {
+						polls.Add(id)
+					}
+				}
+			}))
 			setup := rig.leaseExpiry()
 			initialRenewer := 0
 			if row.killed {
@@ -184,7 +194,7 @@ func TestAPendingRequestWaitsAcrossTheSignInsLease(t *testing.T) {
 			}
 			killed := 0
 			if row.killed {
-				killed = rig.killRenewerOncePending(pending.ID, cmd.Process.Pid, initialRenewer)
+				killed = rig.killRenewerOncePending(pending.ID, cmd.Process, initialRenewer, &polls)
 			}
 
 			rig.waitLeases(4)
@@ -403,5 +413,82 @@ func TestCommandsAtOnceKeepOneRenewer(t *testing.T) {
 			t.Fatalf("after a round of eight commands: renewers %v, enrollment live %v; want the one renewer %d and a live enrollment (renewer log %q)",
 				pids, rig.enrollmentLive(), renewer, rig.renewerLog())
 		}
+	}
+}
+
+func TestAStoppedProcessIsReleasedByItsHandle(t *testing.T) {
+	t.Parallel()
+	for _, when := range []string{"continued", "reaped before release", "reaped before cleanup"} {
+		t.Run(when, func(t *testing.T) {
+			t.Parallel()
+			rig := &renewalRig{t: t}
+			start := func() *exec.Cmd {
+				t.Helper()
+				cmd := exec.Command("sleep", "30")
+				cmd.Env = []string{"PATH=/usr/bin:/bin"}
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+				})
+				return cmd
+			}
+			held, named := start(), start()
+			report := func(cmd *exec.Cmd, events int) unix.Siginfo {
+				t.Helper()
+				var info unix.Siginfo
+				var waitErr error
+				err := cmd.Process.WithHandle(func(handle uintptr) {
+					waitErr = unix.Waitid(unix.P_PIDFD, int(handle), &info, events|unix.WNOWAIT|unix.WNOHANG, nil)
+				})
+				if err := errors.Join(err, waitErr); err != nil {
+					t.Fatalf("read child process %d's state: %v", cmd.Process.Pid, err)
+				}
+				return info
+			}
+			if err := named.Process.Signal(unix.SIGSTOP); err != nil {
+				t.Fatal(err)
+			}
+			rig.waitFor("the process named by the numeric pid to stop", func() bool {
+				return report(named, unix.WSTOPPED).Code == cldStopped
+			})
+			assertNamedStopped := func() {
+				t.Helper()
+				if info := report(named, unix.WCONTINUED); info.Signo != 0 {
+					t.Fatalf("process %d, which only the numeric pid names, reported si_code %d after the rig signalled the process its handle holds; want it still stopped and never continued", named.Process.Pid, info.Code)
+				}
+				if info := report(named, unix.WSTOPPED); info.Code != cldStopped {
+					t.Fatalf("process %d, which only the numeric pid names, reports si_signo %d si_code %d; want it still stopped (si_code %d)", named.Process.Pid, info.Signo, info.Code, cldStopped)
+				}
+			}
+			t.Cleanup(assertNamedStopped)
+			release := rig.stopProcess(named.Process.Pid, rig.childPIDFD(held.Process))
+			rig.waitFor("the process held by its handle to stop", func() bool {
+				assertNamedStopped()
+				return report(held, unix.WSTOPPED).Code == cldStopped
+			})
+			if when == "continued" {
+				release()
+				rig.waitFor("the process held by its handle to continue", func() bool {
+					assertNamedStopped()
+					return report(held, unix.WCONTINUED).Code == cldContinued
+				})
+				release()
+				return
+			}
+			if err := held.Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			var exited *exec.ExitError
+			if err := held.Wait(); !errors.As(err, &exited) || exited.ExitCode() != -1 {
+				t.Fatalf("the held process after SIGKILL: %v; want a signal exit", err)
+			}
+			if when == "reaped before release" {
+				release()
+				release()
+			}
+		})
 	}
 }

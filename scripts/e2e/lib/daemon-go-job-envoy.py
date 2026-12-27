@@ -46,7 +46,6 @@ def target_selection(directory, names, allowances, whole):
     excluded = set(opted_in)
     absent = allowances - names - excluded
     if whole and absent and builds:
-
         declared = set().union(*go_name_lists.built_tests(builds).values())
         excluded.update(absent & declared)
     return opted_in, excluded
@@ -84,8 +83,6 @@ def judge(log, module, tests, whole):
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp)
         report = directory / "checked.jsonl"
-
-
         policy = re.search(r"(?m)^EXPECTED_SKIPS='([^']*)'", CHECKER.read_text())
         if policy is None:
             raise ValueError(f"{CHECKER} has no EXPECTED_SKIPS table")

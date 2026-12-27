@@ -133,8 +133,11 @@ fi
 grep -qxF 'wrapper.sh: //fixture:go_test: no tests matched filter ^TestDoesNotExist$' "$work/filter.err"
 
 if [ "$(uname -s)" = Linux ]; then
-  runtime_wrapper=$(readlink -f "$work/_main/bazel/sh/runtime/bin/bash")
-  export EXPECTED_BASH_ELF="${runtime_wrapper%/bin/bash}/root/usr/bin/bash"
+  declared_bash=("$TEST_SRCDIR"/*dispatch_script_shells/root/usr/bin/bash)
+  [ "${#declared_bash[@]}" = 1 ]
+  export EXPECTED_BASH_ELF=${declared_bash[0]}
+  [ -x "$EXPECTED_BASH_ELF" ]
+  [ "$work/_main/bazel/sh/runtime/bin/bash" -ef "$EXPECTED_BASH_ELF" ]
   cat >"$work/bash-env" <<'SH'
 if [ ! /proc/$$/exe -ef "$EXPECTED_BASH_ELF" ]; then
   printf 'check used the host Bash\n' >&2

@@ -52,5 +52,6 @@ harness_test(
     data = [
         "compare.sh",
         "//bazel/sh:deadline.sh",
+        "//bazel/sh:runtime",
     ],
 )

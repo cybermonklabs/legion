@@ -16,7 +16,7 @@ exports_files(
 bash_runtime(
     name = "runtime",
     bash = select({
-        "@platforms//os:linux": "@dispatch_script_shells//:bash",
+        "@platforms//os:linux": "@dispatch_script_shells//:bash_elf",
         "//conditions:default": None,
     }),
     visibility = ["//visibility:public"],

@@ -28,8 +28,10 @@ def go_test_by_hand(name, of, tests, visibility = None):
     if inner and "ci-inner" in (inner.get("tags") or []):
         build = inner
     binary = name + "_binary"
+    args = ["-test.paniconexit0", "-test.v", "-test.run", anchored(tests)]
     go_test_binary(
         name = binary,
+        args = args,
         srcs = build["srcs"],
         embed = build.get("embed", []),
         embedsrcs = build.get("embedsrcs", []),
@@ -45,7 +47,7 @@ def go_test_by_hand(name, of, tests, visibility = None):
         name = name,
         srcs = ["//bazel/go:by-hand.sh"],
         data = [":" + binary],
-        args = ["$(rootpath :%s)" % binary, "-test.paniconexit0", "-test.v", "-test.run", anchored(tests)],
+        args = ["$(rootpath :%s)" % binary] + args,
         testonly = True,
         visibility = visibility,
     )

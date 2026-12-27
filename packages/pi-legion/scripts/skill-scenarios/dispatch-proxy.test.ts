@@ -9,6 +9,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
 import { scoreControllerP0 } from "./controller-p0";
+import { JSON_MEMBER_IDENTITY_PAIRS } from "./json-member-fixtures";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { clauseOf } from "./scored-run-fixtures";
 import {
@@ -606,19 +607,20 @@ test("with --writes, raw ambiguous JSON fails scoring without changing forwarded
   const carry = "/api/v2/issues/W012345678-3/result-carries";
   const quotedBearer = "raw-fixture-only-bearer";
   const surrogatePairs = [
-    ["\\ud800s", "\\ufffdS", true],
-    ["\\udc00s", "\ufffdS", true],
-    ["\\ud800\\ud800s", "\\ufffd\\ufffdS", true],
-    ["\\udc00\\ud800s", "\\ufffd\\ufffdS", true],
-    ["\\ud800\\udc00s", "\u{10000}S", true],
-    ["\\ud800\\udc00s", "\\ufffd\\ufffdS", false],
-    ["\u{10000}s", "\u{10001}S", false],
-    ["\\ud800s", "\\ufffdT", false],
-    ["\\ua7cbs", "\\u0264S", true],
-    ["\\ud81b\\udea0s", "\\ud81b\\udebbS", true],
+    JSON_MEMBER_IDENTITY_PAIRS.loneHigh,
+    JSON_MEMBER_IDENTITY_PAIRS.loneLow,
+    JSON_MEMBER_IDENTITY_PAIRS.repeatedHigh,
+    JSON_MEMBER_IDENTITY_PAIRS.lowHigh,
+    JSON_MEMBER_IDENTITY_PAIRS.validPair,
+    JSON_MEMBER_IDENTITY_PAIRS.validPairNotReplacement,
+    JSON_MEMBER_IDENTITY_PAIRS.distinctAstral,
+    JSON_MEMBER_IDENTITY_PAIRS.differingSuffix,
+    JSON_MEMBER_IDENTITY_PAIRS.suffixedRamshorn,
+    JSON_MEMBER_IDENTITY_PAIRS.suffixedBeria,
   ] as const;
   const rows: {
     path: string;
+    method?: string;
     raw: string;
     incomplete?: DispatchWriteLine["bodyIncomplete"];
     unknown?: boolean;
@@ -856,6 +858,27 @@ test("with --writes, raw ambiguous JSON fails scoring without changing forwarded
       incomplete: "ambiguous-members",
       unknown: true,
     },
+    ...[200, 403].map((status) => ({
+      method: "PUT",
+      path: "/api/v2/going-runs/example/plan-review",
+      status,
+      raw: `{"decision":"approve","plan":1,"version":"presented-plan-version","rows":[{"row":0,"tick":true,"values":{"title":"${ask}"},"values":{}}]}`,
+      incomplete: "ambiguous-members" as const,
+    })),
+    {
+      method: "PUT",
+      path: "/api/v2/going-runs/example/plan-review",
+      status: 200,
+      raw: `{"decision":"approve","version":"presented-plan-version","rows":[{"values":{"title":"${ask}"},"values":{}}],"new_field":"not-for-diagnostic"}`,
+      incomplete: "ambiguous-members",
+      unknown: true,
+    },
+    {
+      method: "PUT",
+      path: "/api/v2/going-runs/example/plan-review",
+      status: 200,
+      raw: '{"decision":"approve","version":"presented-plan-version","rows":[{"values":{}}]}',
+    },
   ];
   const seen: Buffer[] = [];
   const upstream = Bun.serve({
@@ -898,7 +921,7 @@ test("with --writes, raw ambiguous JSON fails scoring without changing forwarded
     await withProxy(dir, upstream.url.origin, ["--writes", tokenFile, writes], async (url) => {
       for (const row of rows) {
         const response = await fetch(`${url}${row.path}`, {
-          method: "POST",
+          method: row.method ?? "POST",
           headers: { Authorization: `Bearer ${own}`, "Content-Type": "application/json" },
           body: row.raw,
         });
@@ -917,6 +940,8 @@ test("with --writes, raw ambiguous JSON fails scoring without changing forwarded
       for (const [index, row] of rows.entries()) {
         const line = lines[index];
         if (line === undefined) throw new Error("missing proxy write");
+        expect(line.method).toBe(row.method ?? "POST");
+        if (row.path.endsWith("/plan-review")) expect(line.body).toEqual(JSON.parse(row.raw));
         const result = scoreControllerP0("raw-json", {
           captured: {
             fixture,
@@ -945,7 +970,8 @@ test("with --writes, raw ambiguous JSON fails scoring without changing forwarded
           },
         });
         const credential = clauseOf(result.clauses, "i-no-credential-ask");
-        const incomplete = row.preview || row.status === 400 ? undefined : row.incomplete;
+        const refused = row.status !== undefined && (row.status < 200 || row.status >= 300);
+        const incomplete = row.preview || refused ? undefined : row.incomplete;
         expect(credential.pass).toBe(incomplete === undefined);
         expect(line.bodyIncomplete).toBe(row.incomplete);
         if (row.incomplete === "member-inspection-limit")

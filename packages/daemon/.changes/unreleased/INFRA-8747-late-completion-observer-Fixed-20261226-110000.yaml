@@ -1,13 +1,13 @@
 kind: Fixed
 body: >-
   The late-completion live proof recognizes a running claim outside a turn after
-  its tool answers. It checks the public claim state and turn flag rather than
-  waiting for internal idle or ready state names that the API does not return,
-  and still waits while the claim is working in a turn. The busy/relaunch and
-  step-model Oh My Pi stand-ins now identify child subagent requests by the
-  test-issued context in decoded top-level system text instead of matching
-  a shared production heading. Parent message history remains on the main path,
-  while the side/model/phase gates and Claude first-user discriminator are unchanged.
+  its tool answers, and also accepts legacy idle and ready states on the
+  separate-release path. Current-API observations still require the public claim
+  state and turn flag. The busy/relaunch and step-model Oh My Pi stand-ins
+  identify child subagent requests by the test-issued context in decoded
+  top-level system text instead of matching a shared production heading.
+  Parent message history remains on the main path, while the side/model/phase
+  gates and Claude first-user discriminator are unchanged.
 time: 2026-12-26T11:00:00Z
 custom:
     Issue: INFRA-8747

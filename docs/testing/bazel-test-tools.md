@@ -20,11 +20,6 @@ When `data` is omitted, a part takes the data of its base Go test.
 Explicit `data` replaces it and adds the package's `test_files`, unless `package_test_files = False`.
 Only a non-shared part can replace runfiles from the inner binary.
 Tool activation is per target; each part runs only the tools it names.
-A `bun_test` that repeatedly starts Bash can opt into `reuse_bash = True`.
-On Linux, its runner resolves the declared Bash interpreter once during setup and puts a short POSIX exec entry in its private `bin`.
-Nested shells keep the interpreter's `$BASH`, default `-c` `$0`, diagnostic prefixes, arguments and environment without repeating the declared launcher's path discovery.
-Missing declared runtime inputs fail setup; an unrelated Bash wrapper first on `PATH` stays unchanged.
-Other targets and non-Linux Bash selection keep their existing behavior.
 
 A browser or shell suite can call `with_tools_test` itself.
 `tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does, under the tools wrapper.
@@ -172,16 +167,19 @@ With `--config=ci`, cacheable tests start with a fixed system path.
 An `external` test can inherit the caller's path because Bazel does not reuse its result.
 
 The shared `//bazel/sh:test_path` and `test_path_ci` launchers start with a POSIX bootstrap.
-On Linux, `//bazel/sh:runtime` resolves the existing checksum-pinned `@dispatch_script_shells//:bash` from declared runfiles, puts its launcher first on `PATH`, and runs each Bash entry under that interpreter.
+On Linux, `//bazel/sh:runtime` takes the checksum-pinned Bash ELF that `@dispatch_script_shells//:bash_elf` declares, puts a link to it named `bash` first on `PATH`, and runs each Bash entry under that interpreter.
+That `PATH` entry is the interpreter itself: it runs with no other program on `PATH`, and a link to it or a copy of it runs under the link's or the copy's own name, the process name that `.github/scripts/gh-read.sh` reads for `Runner.Worker`.
+A nested `bash` starts the pinned Bash with no launcher between: its `$BASH` is the `PATH` entry, its default `-c` `$0` and diagnostic prefix are `bash`, and its arguments and environment are the caller's.
+A Bash wrapper that a test puts first on `PATH` stays in front of it.
 The shared deadline, tools, harness, checkout, Python-test, Go-service and PostgreSQL startup/readiness entries carry the same runtime for independent launches, including an alternate `--run_under`.
 The POSIX Go public wrapper keeps its interpreter and activates that `PATH` before it runs its binary or checks.
 The CI path sentinel still selects the undeclared-tool refusals; the declared Bash directory stays ahead of them, and service and backend checks inherit it.
-The Debian Bash launcher starts with `/bin/sh` and execs its pinned Bash directly, preserving the caller's `LD_LIBRARY_PATH` state and value, so it does not look itself up through `env bash`.
+The Debian Bash launcher, `@dispatch_script_shells//:bash`, starts with `/bin/sh` and execs its pinned Bash directly, preserving the caller's `LD_LIBRARY_PATH` state and value, so it does not look itself up through `env bash`.
 The other Debian tools retain their existing library-path assignment and `argv[0]` handling.
 The `DISPATCH_TEST_BASH` and `DISPATCH_TEST_BUSYBOX` tool variables still name their original pinned runfiles.
 Only Linux selects that runtime: Darwin retains its existing Bash from `PATH` and resolves no Linux ELF.
 Source-script invocations outside a Bazel or runfiles environment retain the caller's Bash from `PATH`.
-A test or runfiles environment with no declared bootstrap or launcher fails instead of falling back to host Bash.
+A test or runfiles environment with no declared bootstrap or interpreter fails instead of falling back to host Bash.
 Bazel's own test setup precedes this `--run_under` boundary and is unchanged.
 The initial POSIX shell and the pinned Bash's compatible host loader and libraries are still host prerequisites.
 `host-runtime.json` records the resolved host-library byte digests; it does not copy those libraries or provide a self-contained runtime or a new glibc compatibility guarantee.

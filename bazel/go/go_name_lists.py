@@ -524,8 +524,6 @@ def built_tests(builds: set) -> dict:
     return tests
 
 
-
-
 TEST_GROUPS = "**/test_groups.bzl"
 GROUP_NAME = re.compile(r"(?:Test|Fuzz|Example)\w*")
 GROUP_LINE = re.compile(r'^\s*"((?:Test|Fuzz|Example)\w*)",\s*$')

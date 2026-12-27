@@ -99,6 +99,34 @@ type lateAnswer struct {
 	lines  []loggedRecord
 }
 
+func TestLateCompletionObserverWaitsForTurnEndAcrossAPIVersions(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		held    api.OperatorClaim
+		current bool
+		old     bool
+	}{
+		{name: "running outside turn", held: api.OperatorClaim{State: "running"}, current: true, old: true},
+		{name: "running in turn", held: api.OperatorClaim{State: "running", InTurn: true}},
+		{name: "legacy idle", held: api.OperatorClaim{State: "idle"}, old: true},
+		{name: "legacy ready", held: api.OperatorClaim{State: "ready"}, old: true},
+		{name: "legacy working", held: api.OperatorClaim{State: "working"}},
+		{name: "queued", held: api.OperatorClaim{State: "queued"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := &lateCompletionLive{}
+			if got := r.turnEnded(row.held); got != row.current {
+				t.Fatalf("current API claim %+v: turn ended %t, want %t", row.held, got, row.current)
+			}
+			r.twoTree = &twoTreeHarness{}
+			if got := r.turnEnded(row.held); got != row.old {
+				t.Fatalf("separate-release claim %+v: turn ended %t, want %t", row.held, got, row.old)
+			}
+		})
+	}
+}
+
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestLateCompletionsThroughTheRealLegionToolLive(t *testing.T) {
 	fixtureenv.Live(t)
@@ -686,7 +714,7 @@ func (r *lateCompletionLive) repeatCompletion(role claim.Role, marker string, in
 	token := r.token(role)
 	r.await(fmt.Sprintf("the %s's last turn to end", role), time.Minute, func() bool {
 		held := r.claim(token)
-		return twoTreeClaimHeldIn(held, supervise.StateIdle) || twoTreeClaimHeldIn(held, supervise.StateReady)
+		return r.turnEnded(held)
 	})
 	call := r.panes[token].arm(marker, input, false)
 	task := lateRepeatTask(marker)
@@ -731,9 +759,16 @@ func (r *lateCompletionLive) answersSince(mark time.Time, token claim.Token) []l
 func (r *lateCompletionLive) answersAfterTurn(mark time.Time, token claim.Token) []loggedRecord {
 	r.await(fmt.Sprintf("the turn of %s to end after the tool answered", token), time.Minute, func() bool {
 		held := r.claim(token)
-		return claimHeldIn(held, supervise.StateIdle, nil) || claimHeldIn(held, supervise.StateReady, nil)
+		return r.turnEnded(held)
 	})
 	return r.answersSince(mark, token)
+}
+
+func (r *lateCompletionLive) turnEnded(held api.OperatorClaim) bool {
+	if r.twoTree != nil {
+		return twoTreeClaimHeldIn(held, supervise.StateIdle) || twoTreeClaimHeldIn(held, supervise.StateReady)
+	}
+	return claimHeldIn(held, supervise.StateIdle, nil) || claimHeldIn(held, supervise.StateReady, nil)
 }
 
 func (r *lateCompletionLive) settledAnswer(what string, mark time.Time, token claim.Token) loggedRecord {

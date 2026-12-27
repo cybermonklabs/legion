@@ -56,29 +56,29 @@ if (skip)
 
 const workRoot = temporaryDirectory("rig-controller-p0");
 
-const prebuilt = Object.fromEntries(
-  [
-    "SKILL_SCENARIOS_PREBUILT_TEXTS",
-    "SKILL_SCENARIOS_PREBUILT_LISTENER",
-    "SKILL_SCENARIOS_PREBUILT_DISPATCH",
-    "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS",
-    "SKILL_SCENARIOS_PREBUILT_CONNECTIONS",
-    "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST",
-    "SKILL_SCENARIOS_PREBUILT_PLUGINS",
-  ].map((name) => {
-    const value = process.env[name];
-    return [
-      name,
-      value && !path.isAbsolute(value) && process.env.TEST_SRCDIR
-        ? path.join(process.env.TEST_SRCDIR, value)
-        : value,
-    ];
-  })
-);
+const PREBUILT_PROGRAMS = [
+  "SKILL_SCENARIOS_PREBUILT_TEXTS",
+  "SKILL_SCENARIOS_PREBUILT_LISTENER",
+  "SKILL_SCENARIOS_PREBUILT_DISPATCH",
+  "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS",
+  "SKILL_SCENARIOS_PREBUILT_CONNECTIONS",
+  "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST",
+  "SKILL_SCENARIOS_PREBUILT_PLUGINS",
+] as const;
 
-function treeKey(): string {
-  const result = Bun.spawnSync(["bash", path.join(here, "label-texts.sh"), "key", root], {
-    cwd: root,
+interface PrebuiltRig {
+  readonly programs: Readonly<Record<string, string | undefined>>;
+  readonly key: string | undefined;
+  readonly require: string | undefined;
+}
+
+function treeKey(checkout = root): string {
+  const labelTexts = path.join(
+    checkout,
+    "packages/pi-legion/scripts/skill-scenarios/label-texts.sh"
+  );
+  const result = Bun.spawnSync(["bash", labelTexts, "key", checkout], {
+    cwd: checkout,
     env: process.env,
     stdout: "pipe",
     stderr: "pipe",
@@ -88,8 +88,35 @@ function treeKey(): string {
   return result.stdout.toString().trim();
 }
 
-const givenPrebuilt = Boolean(process.env.TEST_SRCDIR) || Object.values(prebuilt).some(Boolean);
-let prebuiltTree = givenPrebuilt ? treeKey() : undefined;
+function suppliedRig(env: NodeJS.ProcessEnv, currentKey: () => string): PrebuiltRig | undefined {
+  const runfiles = env.TEST_SRCDIR;
+  const programs = Object.fromEntries(
+    PREBUILT_PROGRAMS.map((name) => {
+      const value = env[name];
+      return [
+        name,
+        value && !path.isAbsolute(value) && runfiles ? path.join(runfiles, value) : value,
+      ];
+    })
+  );
+  if (runfiles) return { programs, key: currentKey(), require: "1" };
+  if (!Object.values(programs).some(Boolean)) return undefined;
+  return {
+    programs,
+    key: env.SKILL_SCENARIOS_PREBUILT_KEY,
+    require: env.SKILL_SCENARIOS_REQUIRE_PREBUILT,
+  };
+}
+
+function rigEnvironment(rig: PrebuiltRig | undefined) {
+  return {
+    ...rig?.programs,
+    SKILL_SCENARIOS_PREBUILT_KEY: rig?.key,
+    SKILL_SCENARIOS_REQUIRE_PREBUILT: rig?.require,
+  };
+}
+
+let prebuilt = suppliedRig(process.env, treeKey);
 
 const COLD_BUILD_ROOM = 12;
 
@@ -164,16 +191,17 @@ const rigBuilds: readonly RigBuild[] = [
 ];
 
 beforeAll(async () => {
-  if (missing.length > 0 || givenPrebuilt) return;
+  if (missing.length > 0 || prebuilt !== undefined) return;
   const key = treeKey();
   const programs = path.join(workRoot, "programs");
   mkdirSync(programs);
+  const built: Record<string, string> = {};
   for (const { name, wait, cwd, argv, program } of rigBuilds) {
     const { exitCode, stderr } = await spawnWithinAsync(wait, argv(programs), { cwd });
     if (exitCode !== 0) throw new Error(`${wait.part} exited ${exitCode}: ${stderr}`);
-    prebuilt[name] = program(programs);
+    built[name] = program(programs);
   }
-  prebuiltTree = key;
+  prebuilt = { programs: built, key, require: undefined };
 }, 4_913_000);
 
 function runShell(
@@ -216,9 +244,7 @@ exit "$status"
     stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
     env: {
       ...process.env,
-      ...prebuilt,
-      SKILL_SCENARIOS_PREBUILT_KEY: prebuiltTree,
-      SKILL_SCENARIOS_REQUIRE_PREBUILT: process.env.TEST_SRCDIR ? "1" : undefined,
+      ...rigEnvironment(prebuilt),
       PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
       CONTROLLER_P0_DOCKER_PATH: process.env.PATH ?? "",
       CONTROLLER_P0_DOCKER_ERRORS: errors,
@@ -299,7 +325,7 @@ test.skipIf(skip)(
   "controller-p0 T36: the label's controller receives its kept tick, runs one turn and exits idle",
   () => {
     if (process.env.TEST_SRCDIR) {
-      for (const [name, value] of Object.entries(prebuilt)) {
+      for (const [name, value] of Object.entries(prebuilt?.programs ?? {})) {
         expect(value).toBeTruthy();
         expect(existsSync(value as string)).toBe(true);
         const relative = process.env[name];
@@ -406,6 +432,111 @@ test.skipIf(skip)(
   },
   1_800_000
 );
+
+test("controller-p0 prebuilt inputs: the rig runs a caller's own program only under the key it was built from", () => {
+  const dir = path.join(workRoot, "prebuilt-consumer");
+  const checkout = path.join(dir, "checkout");
+  const tools = path.join(dir, "tools");
+  const listener = path.join(dir, "listener");
+  const scenarios = path.join(checkout, "packages/pi-legion/scripts/skill-scenarios");
+  mkdirSync(scenarios, { recursive: true });
+  mkdirSync(path.join(checkout, "packages/envoy"));
+  mkdirSync(tools);
+  writeFileSync(path.join(scenarios, "label-texts.sh"), "#!/bin/sh\necho fixture-tree\n");
+  writeFileSync(listener, "#!/bin/sh\necho supplied listener\n", { mode: 0o755 });
+  writeFileSync(
+    path.join(tools, "go"),
+    "#!/bin/sh\nprintf '#!/bin/sh\\necho source build\\n' >\"$3\"\nchmod +x \"$3\"\n",
+    { mode: 0o755 }
+  );
+  const fn = scriptFunctions(rig);
+  const script = [
+    "set -euo pipefail",
+    fn("current_prebuilt"),
+    fn("rig_program"),
+    'root=$(cd "$1" && pwd -P)',
+    'program=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$root" "$2" ./cmd/listener)',
+    '"$program"',
+  ].join("\n");
+  const consume = (supplied: PrebuiltRig | undefined, output: string) => {
+    const env = Object.entries({
+      PATH: `${tools}${path.delimiter}${process.env.PATH ?? ""}`,
+      ...rigEnvironment(supplied),
+    }).filter((entry): entry is [string, string] => entry[1] !== undefined);
+    const result = Bun.spawnSync(["bash", "-c", script, "prebuilt-consumer", checkout, output], {
+      cwd: dir,
+      env: Object.fromEntries(env),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    return {
+      code: result.exitCode,
+      stdout: result.stdout.toString(),
+      stderr: result.stderr.toString(),
+      built: existsSync(output),
+    };
+  };
+  const fixtureKey = () => treeKey(checkout);
+  const cases = [
+    {
+      name: "matching required key",
+      env: {
+        SKILL_SCENARIOS_PREBUILT_LISTENER: listener,
+        SKILL_SCENARIOS_PREBUILT_KEY: "fixture-tree",
+        SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
+      },
+      want: { code: 0, stdout: "supplied listener\n", stderr: "", built: false },
+    },
+    {
+      name: "earlier required key",
+      env: {
+        SKILL_SCENARIOS_PREBUILT_LISTENER: listener,
+        SKILL_SCENARIOS_PREBUILT_KEY: "earlier-tree",
+        SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
+      },
+      want: {
+        code: 1,
+        stdout: "",
+        stderr: expect.stringContaining("current tree differs"),
+        built: false,
+      },
+    },
+    {
+      name: "missing required key",
+      env: { SKILL_SCENARIOS_PREBUILT_LISTENER: listener, SKILL_SCENARIOS_REQUIRE_PREBUILT: "1" },
+      want: {
+        code: 1,
+        stdout: "",
+        stderr: expect.stringContaining("SKILL_SCENARIOS_PREBUILT_KEY is missing"),
+        built: false,
+      },
+    },
+    {
+      name: "earlier optional key",
+      env: {
+        SKILL_SCENARIOS_PREBUILT_LISTENER: listener,
+        SKILL_SCENARIOS_PREBUILT_KEY: "earlier-tree",
+      },
+      want: { code: 0, stdout: "source build\n", stderr: "", built: true },
+    },
+    {
+      name: "declared runfiles",
+      env: {
+        TEST_SRCDIR: dir,
+        SKILL_SCENARIOS_PREBUILT_LISTENER: "listener",
+        SKILL_SCENARIOS_PREBUILT_KEY: "earlier-tree",
+      },
+      want: { code: 0, stdout: "supplied listener\n", stderr: "", built: false },
+    },
+  ];
+  expect(
+    cases.map(({ name, env }, index) => ({
+      name,
+      ...consume(suppliedRig(env, fixtureKey), path.join(dir, `built-${index}`)),
+    }))
+  ).toEqual(cases.map(({ name, want }) => ({ name, ...want })));
+  expect(suppliedRig({ SKILL_SCENARIOS_PREBUILT_KEY: "fixture-tree" }, fixtureKey)).toBeUndefined();
+});
 
 const captureInline = "Inline notes from the capture.\n";
 const captureMultipart = "Consolidation notes from the capture.\n";

@@ -122,6 +122,7 @@ The marker contains no submitted member name, value, count or exception.
 
 The scorer classifies unknown fields before applying either incompleteness marker.
 Successful writes on judged-text routes with ambiguous or inspection-limited bodies fail as incomplete evidence, even with other text and an archived passing credential judgment.
+Successful plan reviews with such bodies fail the same way, because Go decodes repeated `rows[].values` objects into one map while the parsed body keeps only the last.
 When unreadable request text displaces the only browser evidence on X after the scope refusal, both ii clauses fail with incomplete-evidence reasons, not no-text reasons.
 An archived browser judgment for that displaced evidence is ignored; unrelated, duplicate and wrong-run judgments remain errors.
 Unreadable request text never enters judge input or earns browser credit.

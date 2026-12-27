@@ -45,7 +45,6 @@ func runRenewalReaper() int {
 		return failed("to start %s: %v", os.Args[1], err)
 	}
 	fmt.Fprintf(reports, "started %d\n", cmd.Process.Pid)
-	// The rig reads the command's output to its end, which a copy the reaper kept would hold off.
 	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	if err != nil {
 		return failed("to open %s: %v", os.DevNull, err)
@@ -66,7 +65,6 @@ func runRenewalReaper() int {
 		switch {
 		case errors.Is(err, syscall.EINTR):
 		case errors.Is(err, syscall.ECHILD):
-			// With no child it has no descendant either, so no process can become its child.
 			_ = reports.Close()
 			select {}
 		case err != nil:

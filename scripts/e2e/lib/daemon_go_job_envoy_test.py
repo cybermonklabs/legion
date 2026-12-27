@@ -106,6 +106,16 @@ class EnvoySkipPolicyTests(unittest.TestCase):
             ({MEASUREMENT: f"{LABEL}:measurements"}, {MEASUREMENT}),
         )
 
+    def test_whole_package_allowances_keep_measurements_out_of_the_ordinary_selection(self):
+        self.assertEqual(
+            self.selection(names={ORDINARY}, allowances={MEASUREMENT}),
+            ({MEASUREMENT: f"{LABEL}:measurements"}, {MEASUREMENT}),
+        )
+        self.assertEqual(
+            self.selection(names={ORDINARY}, allowances={MEASUREMENT}, whole=False),
+            ({}, set()),
+        )
+
     def test_legacy_excluded_wrappers_keep_their_public_ownership(self):
         inventory = RuleGraph([
             rule("fixture_test", "go_test", args=["-test.skip", "^TestLegacy$"]),
@@ -163,6 +173,44 @@ class EnvoySkipPolicyTests(unittest.TestCase):
             "package": IMPORT, "test": MEASUREMENT, "target": f"{LABEL}:measurements",
             "reason": "", "disposition": "opt-in",
         }]})
+
+    def test_measurement_subtest_skip_does_not_reject_a_passing_top_level_test(self):
+        skipped = f"{MEASUREMENT}/needs_rows"
+        passed = f"{MEASUREMENT}/empty_rows"
+        for whole in (False, True):
+            with self.subTest(whole=whole):
+                self.assertEqual(self.judge([
+                    {"Action": "run", "Test": MEASUREMENT},
+                    {"Action": "run", "Test": skipped},
+                    {"Action": "output", "Test": skipped, "Output": "        fixture_test.go:20: needs seeded rows\n"},
+                    {"Action": "skip", "Test": skipped},
+                    {"Action": "run", "Test": passed},
+                    {"Action": "pass", "Test": passed},
+                    {"Action": "pass", "Test": MEASUREMENT},
+                    {"Action": "pass"},
+                ], selected={MEASUREMENT}, whole=whole), {"status": 0, "tests": [
+                    {"package": IMPORT, "test": skipped, "target": f"{LABEL}:measurements",
+                     "reason": "needs seeded rows", "disposition": "opt-in-skip"},
+                    {"package": IMPORT, "test": MEASUREMENT, "target": f"{LABEL}:measurements",
+                     "reason": "", "disposition": "opt-in"},
+                ]})
+
+    def test_top_level_measurement_skip_beside_a_subtest_skip_fails_only_an_explicit_selection(self):
+        skipped = f"{MEASUREMENT}/needs_rows"
+        for whole, status in ((False, 1), (True, 0)):
+            with self.subTest(whole=whole):
+                self.assertEqual(self.judge([
+                    {"Action": "run", "Test": MEASUREMENT},
+                    {"Action": "run", "Test": skipped},
+                    {"Action": "skip", "Test": skipped},
+                    {"Action": "skip", "Test": MEASUREMENT},
+                    {"Action": "pass"},
+                ], selected={MEASUREMENT}, whole=whole), {"status": status, "tests": [
+                    {"package": IMPORT, "test": skipped, "target": f"{LABEL}:measurements",
+                     "reason": "Go did not report a skip reason", "disposition": "opt-in-skip"},
+                    {"package": IMPORT, "test": MEASUREMENT, "target": f"{LABEL}:measurements",
+                     "reason": "Go did not report a skip reason", "disposition": "opt-in-skip"},
+                ]})
 
     def test_ordinary_missing_allowance_still_fails_the_policy(self):
         envoy.CHECKER.write_text(f"EXPECTED_SKIPS='{IMPORT} TestAllowed fixture allowance'\n")

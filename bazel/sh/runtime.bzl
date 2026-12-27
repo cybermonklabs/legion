@@ -23,10 +23,9 @@ def _bash_runtime_impl(ctx):
         ctx.actions.symlink(output = link, target_file = bash)
         files.append(link)
         ctx.actions.write(bootstrap, """legion_bash="$legion_runfiles/{bash}"
-legion_bash_elf="${{legion_bash%/bin/bash}}/root/usr/bin/bash"
 legion_bash_path="$legion_runfiles/{bin}"
-if [ ! -x "$legion_bash" ] || [ ! -x "$legion_runfiles/{bin}/bash" ]; then
-  printf '%s\\n' "Bash runtime: missing declared launcher $legion_bash" >&2
+if [ ! -x "$legion_bash" ] || [ ! -x "$legion_bash_path/bash" ]; then
+  printf '%s\\n' "Bash runtime: missing declared interpreter $legion_bash" >&2
   exit 2
 fi
 case ${{PATH:-}} in
@@ -35,7 +34,7 @@ case ${{PATH:-}} in
 esac
 export PATH
 legion_bash_bootstrap() {{
-  if [ -z "${{BASH_VERSION:-}}" ] || [ ! "${{BASH:-}}" -ef "$legion_bash_elf" ]; then
+  if [ -z "${{BASH_VERSION:-}}" ] || [ ! "${{BASH:-}}" -ef "$legion_bash" ]; then
     exec "$legion_bash" "$0" "$@"
   fi
 }}

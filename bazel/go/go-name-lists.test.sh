@@ -1849,6 +1849,9 @@ defaults
 skip='^(TestPackOne|TestPackTwo)$$'
 run_check skip_dropped
 check "exits 1" "$(is "$status" 1)"
+check "names the wrapper whose skip lost coverage" "$(contains "$out" "^$pkg:daemon_test:")"
+check "names the offending test" "$(contains "$out" '\<TestA\>')"
+check "names the public part that also runs it" "$(contains "$out" "$pkg:daemon_group1_test\>")"
 check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
 
 echo "case: rule 5 fails naming a test two race parts both run"
@@ -1857,6 +1860,9 @@ extra="$(part daemon_group2_test on '^(TestA)$$')
 "
 run_check two_parts
 check "exits 1" "$(is "$status" 1)"
+check "names the offending test" "$(contains "$out" '\<TestA\>')"
+check "names the first public owner" "$(contains "$out" "$pkg:daemon_group1_test\>")"
+check "names the second public owner" "$(contains "$out" "$pkg:daemon_group2_test\>")"
 check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
 skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
 extra="$(part daemon_group2_test on '^(TestB)$$')

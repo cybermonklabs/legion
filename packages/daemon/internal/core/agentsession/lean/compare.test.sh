@@ -8,6 +8,13 @@ tree=$work/bin/target.runfiles
 mkdir -p "$tree/_main/bazel/tools" "$tree/_main/bazel/sh" "$work/bin" "$work/tmp"
 cp "$script" "$work/bin/target"
 cp bazel/sh/deadline.sh "$tree/_main/bazel/sh/deadline.sh"
+ln -s "${TEST_SRCDIR:?}/_main/bazel/sh/runtime.sh" "$tree/_main/bazel/sh/runtime.sh"
+if [ -d "$TEST_SRCDIR/_main/bazel/sh/runtime" ]; then
+  ln -s "$TEST_SRCDIR/_main/bazel/sh/runtime" "$tree/_main/bazel/sh/runtime"
+fi
+for entry in "$TEST_SRCDIR"/*; do
+  [ "${entry##*/}" = _main ] || ln -s "$entry" "$tree/${entry##*/}"
+done
 cat > "$tree/_main/bazel/tools/with-tools.sh" <<'EOF'
 #!/usr/bin/env bash
 printf 'TEST_SRCDIR=%s\nTEST_TIMEOUT=%s\nTEST_UNDECLARED_OUTPUTS_DIR=%s\nTEST_TMPDIR=%s\nARGS=%s\n' \

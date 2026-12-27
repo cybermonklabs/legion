@@ -88,6 +88,7 @@ def _deb_package_impl(rctx):
             path = path,
         ), executable = True)
         build.append("filegroup(name = %s, srcs = [%s], data = [\":files\"])" % (json.encode(name), json.encode("bin/" + name)))
+        build.append("filegroup(name = %s, srcs = [%s], data = [\":files\"])" % (json.encode(name + "_elf"), json.encode("root/" + path)))
     rctx.file("BUILD.bazel", "\n".join(build) + "\n")
 
 deb_package = repository_rule(
@@ -97,5 +98,5 @@ deb_package = repository_rule(
         "lock": attr.label(mandatory = True, allow_single_file = True),
         "static_executables": attr.string_list(),
     },
-    doc = "A Debian package with its own lockfile and a wrapper for each executable.",
+    doc = "A Debian package with its own lockfile, a wrapper for each executable, and each executable unwrapped as `<name>_elf`.",
 )

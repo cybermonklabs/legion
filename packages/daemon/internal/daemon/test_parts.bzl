@@ -3,6 +3,7 @@
 load("//bazel/bun:defs.bzl", "bun_output")
 load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_tagged_inner", "go_test_part")
 load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//scripts/e2e/lib:plugin_pack.bzl", "PLUGIN_PACK_SCRIPT", "plugin_sources")
 
 def _merged_directories_impl(ctx):
     output = ctx.actions.declare_directory(ctx.label.name)
@@ -42,6 +43,7 @@ _KEPT_PROPERTY = [
 
 _STEP_MODELS_CHAIN = [
     "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
+    "TestLateCompletionObserverWaitsForTurnEndAcrossAPIVersions",
     "TestScriptedStandinIdentifiesOnlyIssuedSystemContexts",
     "TestScriptedStandinRetainsEachIssuedSubagentContext",
     "TestStepModelsLive",
@@ -124,23 +126,7 @@ def daemon_test_parts(daemon_test_env):
         ],
     )
 
-    plugin_sources = [
-        "//:bun.lock",
-        "//:package.json",
-        "//packages/cipher-client:tree",
-        "//packages/contracts:files_all",
-        "//packages/envoy-client:tree",
-        "//packages/pi-envoy:tree",
-        "//packages/pi-legion:tree",
-        "//packages/pi-shared:tree",
-        "//patches:tree",
-        "//scripts:bundled-dependencies.ts",
-        "//scripts:daemon-contract.sh",
-        "//scripts/e2e/lib:pack-plugin.sh",
-        "//scripts:pi-plugin-prepack.sh",
-        "//scripts:third-party-notices.ts",
-        "//skills:tree",
-    ]
+    plugin_inputs = plugin_sources("//packages/contracts:files_all")
 
     go_test_part(
         name = "daemon_plugin_pack_test",
@@ -174,17 +160,11 @@ def daemon_test_parts(daemon_test_env):
 
     bun_output(
         name = "daemon_plugin_releases",
-        srcs = plugin_sources,
+        srcs = plugin_inputs,
         command = [
             "bash",
             "-ec",
-            """
-for package in pi-envoy pi-legion; do
-    tarball=$(bash scripts/e2e/lib/pack-plugin.sh "$package" "$1/$package")
-    mv "$tarball" "$1/$package.tgz"
-    rmdir "$1/$package"
-done
-""",
+            PLUGIN_PACK_SCRIPT,
             "pack-plugin-releases",
         ],
         tools = ["//bazel/tools:jq"],
@@ -192,7 +172,7 @@ done
 
     bun_output(
         name = "daemon_claude_envoy_build",
-        srcs = plugin_sources + [
+        srcs = plugin_inputs + [
             "//:bazel_pins",
             "//packages/claude-envoy:tree",
         ],
@@ -227,7 +207,7 @@ done
             anchored(_STEP_MODELS_CHAIN),
             "-test.v",
         ],
-        data = caps.data + native.glob(["testdata/**"]) + plugin_sources + [
+        data = caps.data + native.glob(["testdata/**"]) + plugin_inputs + [
             ":daemon_step_models_chain_test_inner",
             ":daemon_step_models_chain_plugins",
             ":test_files",

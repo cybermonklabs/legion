@@ -183,11 +183,8 @@ _case_script = rule(
     },
 )
 
-def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = None, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, case_caps = None, reuse_bash = False, **kwargs):
+def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = None, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, case_caps = None, **kwargs):
     options = []
-    if reuse_bash:
-        options.append("--reuse-bash")
-        data = merge_data(data, ["//bazel/sh:runtime"])
     run_directory = (directory if directory != None else native.package_name()) or "."
     case_script = None
     if junit and command[1] == "run":
@@ -386,7 +383,6 @@ def bun_test(
         tools = [],
         images = [],
         overlay = None,
-        reuse_bash = False,
         **kwargs):
     """One `bun test` run: the test files srcs.
 
@@ -434,12 +430,10 @@ def bun_test(
       overlay: the label of a directory whose files are each at their path from the root (a test
         group's import closure, packages/dispatch/e2e/import-closure.bzl), copied onto the copy's
         root in place of the directory itself; it joins data.
-      reuse_bash: reuse the declared Bash interpreter through a private POSIX exec entry, without
-        repeated launcher discovery; other Bash wrappers on PATH stay unchanged.
       **kwargs: passed to sh_test.
     """
     command = ["bun", "run", script] if script else ["bun", "test"]
-    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, services = services, tools = tools, images = images, overlay = overlay, case_caps = case_caps, reuse_bash = reuse_bash, **kwargs)
+    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, services = services, tools = tools, images = images, overlay = overlay, case_caps = case_caps, **kwargs)
 
 def bun_script_test(
         name,

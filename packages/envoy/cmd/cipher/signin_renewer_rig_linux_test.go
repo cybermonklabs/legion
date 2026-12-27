@@ -202,11 +202,19 @@ func (r *renewalRig) assertSessionLeader(pid int) {
 	}
 }
 
-// A tracer can stop a child before delivering SIGSTOP; its real parent's wait confirms delivery.
 func (r *renewalRig) holdReaped(pid int) (release func()) {
 	r.t.Helper()
-	before, _, _, _ := r.reaped.of(pid)
-	release = r.stopProcess(pid)
+	before, exited, code, failure := r.reaped.of(pid)
+	if failure != "" {
+		r.t.Fatalf("the rig's reaper %s", failure)
+	} else if exited {
+		r.t.Fatalf("renewer %d ended (code %d) before it stopped", pid, code)
+	}
+	fd, err := renewalPIDFD(pid, r.isRenewer)
+	if err != nil {
+		r.t.Fatalf("hold renewer %d before stopping it: %v", pid, err)
+	}
+	release = r.stopProcess(pid, fd)
 	r.waitFor(fmt.Sprintf("the reaper's report that renewer %d stopped (a renewer that runReaped's command started)", pid), func() bool {
 		stops, exited, code, failure := r.reaped.of(pid)
 		switch {
@@ -220,13 +228,13 @@ func (r *renewalRig) holdReaped(pid int) (release func()) {
 	return release
 }
 
-// WNOWAIT leaves the child's status to the goroutine that waits for its end.
-func (r *renewalRig) holdChild(pid int) (release func()) {
+func (r *renewalRig) holdChild(process *os.Process) (release func()) {
 	r.t.Helper()
-	release = r.stopProcess(pid)
+	pid, fd := process.Pid, r.childPIDFD(process)
+	release = r.stopProcess(pid, fd)
 	r.waitFor(fmt.Sprintf("process %d to stop", pid), func() bool {
 		var info unix.Siginfo
-		if err := unix.Waitid(unix.P_PID, pid, &info, unix.WSTOPPED|unix.WEXITED|unix.WNOWAIT|unix.WNOHANG, nil); err != nil {
+		if err := unix.Waitid(unix.P_PIDFD, fd, &info, unix.WSTOPPED|unix.WEXITED|unix.WNOWAIT|unix.WNOHANG, nil); err != nil {
 			r.t.Fatalf("wait for process %d to stop: %v", pid, err)
 		}
 		switch {
@@ -241,22 +249,52 @@ func (r *renewalRig) holdChild(pid int) (release func()) {
 	return release
 }
 
-// cldStopped is CLD_STOPPED, the si_code of a child's stop in <asm-generic/siginfo.h>, which
-// golang.org/x/sys/unix does not export.
 const cldStopped = 5
 
-func (r *renewalRig) stopProcess(pid int) (release func()) {
+const cldContinued = 6
+
+func (r *renewalRig) childPIDFD(process *os.Process) int {
+	r.t.Helper()
+	fd := -1
+	var duplicateErr error
+	err := process.WithHandle(func(handle uintptr) {
+		fd, duplicateErr = unix.FcntlInt(handle, unix.F_DUPFD_CLOEXEC, 0)
+	})
+	if err := errors.Join(err, duplicateErr); err != nil {
+		r.t.Fatalf("hold child process %d by its handle: %v", process.Pid, err)
+	}
+	return fd
+}
+
+func (r *renewalRig) stopProcess(pid, fd int) (release func()) {
 	r.t.Helper()
 	release = sync.OnceFunc(func() {
-		if err := syscall.Kill(pid, syscall.SIGCONT); err != nil && !errors.Is(err, syscall.ESRCH) {
+		defer unix.Close(fd)
+		if err := unix.PidfdSendSignal(fd, unix.SIGCONT, nil, 0); err != nil && !errors.Is(err, unix.ESRCH) {
 			r.t.Errorf("continue process %d: %v", pid, err)
 		}
 	})
-	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
-		r.t.Fatal(err)
-	}
 	r.t.Cleanup(release)
+	if err := unix.PidfdSendSignal(fd, unix.SIGSTOP, nil, 0); err != nil {
+		r.t.Fatalf("stop process %d: %v", pid, err)
+	}
 	return release
+}
+
+func renewalPIDFD(pid int, matches func(int) bool) (int, error) {
+	fd, err := unix.PidfdOpen(pid, 0)
+	if err != nil {
+		return -1, err
+	}
+	if !matches(pid) {
+		_ = unix.Close(fd)
+		return -1, unix.ESRCH
+	}
+	if err := unix.PidfdSendSignal(fd, 0, nil, 0); err != nil {
+		_ = unix.Close(fd)
+		return -1, err
+	}
+	return fd, nil
 }
 
 func (r *renewalRig) waitRenewed(from time.Time) {
@@ -302,7 +340,11 @@ func (r *renewalRig) isRenewer(pid int) bool {
 	if len(args) != 3 || args[0] != r.executable || args[1] != "renew" || args[2] != "--sign-in" {
 		return false
 	}
-	environ, err := os.ReadFile(filepath.Join(proc, "environ"))
+	return r.ownsProcess(pid)
+}
+
+func (r *renewalRig) ownsProcess(pid int) bool {
+	environ, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "environ"))
 	if err != nil {
 		return false
 	}
@@ -315,12 +357,10 @@ func (r *renewalRig) stopRenewers() {
 	if !testwait.Holds(testwait.CleanupShare(), testwait.Poll, func() bool {
 		pids := r.renewerProcesses()
 		for _, pid := range pids {
-			_ = syscall.Kill(pid, syscall.SIGTERM)
-			_ = syscall.Kill(pid, syscall.SIGCONT)
+			r.terminateProcess(pid, r.isRenewer)
 		}
 		for _, pid := range r.reaped.live() {
-			_ = syscall.Kill(pid, syscall.SIGTERM)
-			_ = syscall.Kill(pid, syscall.SIGCONT)
+			r.terminateProcess(pid, r.ownsProcess)
 		}
 		ended := len(pids) == 0
 		for _, reaper := range r.reapers {
@@ -334,6 +374,16 @@ func (r *renewalRig) stopRenewers() {
 	}) {
 		r.t.Errorf("the rig's renewers and their reaper reports did not end within %s of cleanup", testwait.CleanupShare())
 	}
+}
+
+func (r *renewalRig) terminateProcess(pid int, matches func(int) bool) {
+	fd, err := renewalPIDFD(pid, matches)
+	if err != nil {
+		return
+	}
+	defer unix.Close(fd)
+	_ = unix.PidfdSendSignal(fd, unix.SIGTERM, nil, 0)
+	_ = unix.PidfdSendSignal(fd, unix.SIGCONT, nil, 0)
 }
 
 func (r *renewalRig) waitFor(what string, condition func() bool) {
@@ -389,7 +439,12 @@ func (r *renewalRig) killRenewer() (killed int, setup time.Time) {
 		r.t.Fatalf("renewer %d before the kill: /proc stat fields after the name %q; want 20 or more", pid, fields)
 	}
 	started := fields[19]
-	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+	fd, err := renewalPIDFD(pid, r.isRenewer)
+	if err != nil {
+		r.t.Fatalf("hold renewer %d before killing it: %v", pid, err)
+	}
+	defer unix.Close(fd)
+	if err := unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0); err != nil {
 		r.t.Fatal(err)
 	}
 	r.waitFor("the killed renewer to exit", func() bool { return r.exited(pid, started) })
@@ -425,12 +480,13 @@ func (r *renewalRig) exited(pid int, start string) bool {
 	return len(tasks) == 1
 }
 
-func (r *renewalRig) killRenewerOncePending(requestID string, waiting, initialRenewer int) int {
+func (r *renewalRig) killRenewerOncePending(requestID string, waiting *os.Process, initialRenewer int, polls *testwait.Stream[string]) int {
 	r.t.Helper()
 	r.waitFor("the use command to record request "+requestID+" as pending", func() bool {
 		_, err := os.Stat(filepath.Join(r.renewalDir(), "pending", requestID))
 		return err == nil
 	})
+	testwait.Next(r.t, "the waiting use command's first long poll for request "+requestID, polls, func(id string) bool { return id == requestID })
 	release := r.holdChild(waiting)
 	r.waitFor(fmt.Sprintf("only the renewer %d established before the waiting command started", initialRenewer), func() bool {
 		return slices.Equal(r.renewerProcesses(), []int{initialRenewer})

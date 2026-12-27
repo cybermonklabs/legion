@@ -661,8 +661,6 @@ dispatch_release_build(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
-# The pinned jq at a fixed path of the checks' runfiles, which database-skips-check.sh and
-# backend-count-check.sh put first on PATH, so the scripts they run take it and not the runner's.
 genrule(
     name = "pinned_jq",
     srcs = ["//bazel/tools:jq"],
@@ -702,6 +700,17 @@ sh_binary(
         "//packages/envoy/internal/dispatch/inbox:__pkg__",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",
         "//packages/envoy/internal/holdrecord:__pkg__",
+    ],
+)
+
+harness_test(
+    name = "go_test_checks_test",
+    size = "small",
+    src = "go-test-checks.test.sh",
+    data = [
+        ":backend_count_check",
+        ":database_skips_check",
+        "//bazel/sh:test-lib.sh",
     ],
 )
 

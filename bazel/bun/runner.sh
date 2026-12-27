@@ -17,7 +17,6 @@ git_index=
 git_index_ids=false
 runfile_kinds=
 store_in_copy=false
-reuse_bash=false
 output_files=()
 overlays=()
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
@@ -58,7 +57,6 @@ while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
       runfile_kinds=$TEST_SRCDIR/$1
       ;;
     --store-in-copy) store_in_copy=true ;;
-    --reuse-bash) reuse_bash=true ;;
     --overlay)
       [ "$#" -gt 1 ] || { echo "runner.sh: --overlay needs a runfiles path" >&2; exit 2; }
       shift
@@ -218,32 +216,6 @@ export NO_COLOR=1
 mkdir -p "$TEST_TMPDIR/bin"
 ln -s "$bun" "$TEST_TMPDIR/bin/bun"
 ln -s "$bun" "$TEST_TMPDIR/bin/bunx"
-if [ "$reuse_bash" = true ]; then
-  prepare_bash() {
-    local caller_bash saved_path=$PATH legion_runfiles=$TEST_SRCDIR
-    local legion_bash= legion_bash_elf= legion_bash_path= interpreter
-    caller_bash=$(type -P bash) || caller_bash=
-    if [ ! -r "$legion_runfiles/_main/bazel/sh/runtime.sh" ]; then
-      echo "runner.sh: --reuse-bash needs the declared Bash runtime" >&2
-      return 2
-    fi
-    # shellcheck source=/dev/null
-    source "$legion_runfiles/_main/bazel/sh/runtime.sh" || return 2
-    PATH=$saved_path
-    unset -f legion_bash_bootstrap
-    [ -n "$legion_bash_elf" ] || return 0
-    if [ ! -f "$legion_bash_elf" ] || [ ! -x "$legion_bash_elf" ]; then
-      echo "runner.sh: missing declared Bash interpreter $legion_bash_elf" >&2
-      return 2
-    fi
-    [ -n "$caller_bash" ] && [ "$caller_bash" -ef "$legion_bash" ] || return 0
-    interpreter=$(readlink -f -- "$legion_bash_elf") || return 2
-    printf '#!/bin/sh\nexec \047%s\047 "$@"\n' "${interpreter//\'/\'\\\'\'}" >"$TEST_TMPDIR/bin/bash" || return 2
-    chmod +x "$TEST_TMPDIR/bin/bash"
-  }
-  prepare_bash || exit $?
-  unset -f prepare_bash
-fi
 absolute=$TEST_TMPDIR/bin
 IFS=: read -ra entries <<<"$PATH"
 for entry in "${entries[@]}"; do
