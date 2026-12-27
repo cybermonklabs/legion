@@ -2121,12 +2121,13 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	}
 	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
 		StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: frame.delivered, SessionAcker: frame.acker}
+	held := m.messageHeld(run, frame.streamID, msg.StreamSeq)
 	verdict, taken := m.judgeFrame(callCtx, run.sessionID, msg, func() bool {
 		return m.reserveProbeTakeover(run, frame)
 	})
 	if taken.handled {
 		if taken.ended {
-			m.acknowledgedOf(run, frame.streamID, msg.StreamSeq)
+			m.acknowledged(held)
 			m.endRefusal(run.sessionID, frame.streamID, msg.StreamSeq, relayRefusalEndKeptLane)
 		}
 		m.framesMu.Lock()
@@ -2294,10 +2295,11 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			endedByPull = true
 			return m.pullEnded(run, err)
 		}
+		held := m.messageHeld(run, streamID, msg.StreamSeq)
 		verdict, taken := m.judgeFrame(ctx, sessionID, msg, nil)
 		if taken.handled {
 			if taken.ended {
-				m.acknowledgedOf(run, streamID, msg.StreamSeq)
+				m.acknowledged(held)
 				m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndKeptLane)
 			}
 			continue
@@ -2321,11 +2323,11 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				gapReason = bus.RelayGapRepositoryWithheld
 			}
 			gap, owed = true, mark
-			m.refuse(run, streamID, msg, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
+			m.refuse(run, streamID, msg, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason), held)
 			continue
 		case frameDrop:
 			m.endGiveBacks(sessionID, verdict)
-			m.refuse(run, streamID, msg, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
+			m.refuse(run, streamID, msg, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason), held)
 			continue
 		}
 		msg, found, err := m.resolveCICopy(ctx, sessionID, msg)
@@ -2340,7 +2342,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		}
 		if !found {
 			if m.acknowledgeWithheld(sessionID, streamID, msg, "ci_copy_absent") {
-				m.acknowledgedOf(run, streamID, msg.StreamSeq)
+				m.acknowledged(held)
 			}
 			continue
 		}

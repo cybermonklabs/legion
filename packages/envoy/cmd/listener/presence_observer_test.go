@@ -386,7 +386,7 @@ func TestAcknowledgedOwedMessagesTakeNoPresenceRead(t *testing.T) {
 		identity := record.identities[relayIdentityKey{streamID: presenceStream, seq: seq}]
 		rig.relays.replyCountedLocked(&relayToken{state: relayTokenPublished}, record, identity, bus.RelayReplyReceived, true, false, false, "")
 		rig.relays.framesMu.Unlock()
-		rig.relays.acknowledgedOf(run, presenceStream, seq)
+		rig.relays.acknowledged(rig.relays.messageHeld(run, presenceStream, seq))
 	}
 	rig.stream.remove(removed, true)
 	rig.cycle(t)

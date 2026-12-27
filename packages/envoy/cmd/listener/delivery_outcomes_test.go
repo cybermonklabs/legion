@@ -199,6 +199,8 @@ type relayView struct {
 	generation               time.Time
 }
 
+func (v relayView) empty() bool { return len(v.identities) == 0 && len(v.kept) == 0 }
+
 func viewOf(record *relayRecord) relayView {
 	view := relayView{id: record.id, started: record.started, reading: record.endFloorRead != nil,
 		open: record.open, pending: record.pending, generation: record.generation}
@@ -2276,7 +2278,8 @@ func TestAnAcknowledgementOfAWithheldCopyEndsTheAfterNakException(t *testing.T) 
 	rig.relays.replyCountedLocked(held.whole, held.relay, held.identity, bus.RelayReplyDone, true, true, true, withheldProjectNotHeld)
 	rig.relays.framesMu.Unlock()
 	rig.reply(held, bus.RelayReplyNak)
-	rig.relays.refuse(rig.run, floorStream, bus.SessionMessage{StreamSeq: 5, StoredAt: presenceStoredAt(5)}, withheldProjectNotHeld, true)
+	rig.relays.refuse(rig.run, floorStream, bus.SessionMessage{StreamSeq: 5, StoredAt: presenceStoredAt(5)}, withheldProjectNotHeld, true,
+		rig.relays.messageHeld(rig.run, floorStream, 5))
 	rig.frame(floorStream, 5)
 	requireCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeSent): 2, outcomeSeries(outcomeRedelivered): 1, outcomeSeries(outcomeNak): 1,

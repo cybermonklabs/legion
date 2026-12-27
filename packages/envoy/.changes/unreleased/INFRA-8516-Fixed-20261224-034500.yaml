@@ -20,8 +20,11 @@ body: |-
   no acknowledgement, where the relay already acknowledged the message, and gives up a failure of
   that publish at once. The relay claims one role receipt at a time, and a `done` while its publish
   runs is acknowledged at once and sends no second receipt. The publish's result reads the message
-  as it stands then, so a message another path acknowledged meanwhile is not naked for a retryable
-  failure. The counter records terminal outcomes only: acknowledged storage, permanent refusal,
+  as it stands then, so a message another path acknowledged meanwhile is neither acknowledged again
+  nor naked for a retryable failure, even where a floor, a removal or the relay's end dropped it
+  before the result. A message that a floor or a removal dropped with no acknowledgement gives up a
+  retryable failure too, since no copy of it comes again; the relay's end alone still naks it for
+  the next relay. The counter records terminal outcomes only: acknowledged storage, permanent refusal,
   or unconfirmed storage when the relay gives up. A retry uses the same receipt id; JetStream
   suppresses a second stored copy within its duplicate window even when the first publish's
   acknowledgement was lost. A `too_large` refusal now counts when the notice settles the
@@ -73,8 +76,8 @@ body: |-
   completion.
   The record keeps at most 1024 messages that the relay acknowledged without a completion; when
   one more comes, the one with the lowest stream sequence leaves it, and the new counter
-  `envoy_session_delivery_history_evicted_total` counts it, so a client that leaves messages
-  unfinished cannot grow the listener's memory with them. A later answer to a message that left
+  `envoy_session_delivery_history_evicted_total` counts it. The limit covers those messages alone,
+  not the ranges of completed sequences or the record's bytes. A later answer to a message that left
   counts nothing, while its open receipt stays counted until the relay ends. No message is held
   back, dropped or sent again for that limit.
   A registration refused because it changes its principal without the recorded key or proof counts

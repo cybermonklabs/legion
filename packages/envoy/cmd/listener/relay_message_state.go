@@ -247,7 +247,11 @@ func (m *sessionRelays) dropFinishedLocked(record *relayRecord, identity *relayI
 }
 
 func (m *sessionRelays) acknowledgedLocked(record *relayRecord, identity *relayIdentity) {
-	if record == nil || record.ended || !m.heldLocked(record, identity) {
+	if !m.heldLocked(record, identity) {
+		if identity != nil && identity.phase == relayPhaseCompleted {
+			identity.phase = relayPhaseFinished
+			m.receiptAfterAckLocked(record, identity)
+		}
 		return
 	}
 	added := false
@@ -287,12 +291,24 @@ func (m *sessionRelays) boundAcknowledgedLocked(record *relayRecord) {
 	}
 }
 
-func (m *sessionRelays) acknowledgedOf(run *relayRun, streamID string, seq uint64) {
+type relayHeldMessage struct {
+	record   *relayRecord
+	identity *relayIdentity
+}
+
+func (m *sessionRelays) messageHeld(run *relayRun, streamID string, seq uint64) relayHeldMessage {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
-	if record := run.relay; record != nil {
-		m.acknowledgedLocked(record, record.identities[relayIdentityKey{streamID: streamID, seq: seq}])
+	if run.relay == nil {
+		return relayHeldMessage{}
 	}
+	return relayHeldMessage{record: run.relay, identity: run.relay.identities[relayIdentityKey{streamID: streamID, seq: seq}]}
+}
+
+func (m *sessionRelays) acknowledged(held relayHeldMessage) {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	m.acknowledgedLocked(held.record, held.identity)
 }
 
 func (m *sessionRelays) receiverSeenLocked(record *relayRecord, receiver string) {
@@ -330,7 +346,8 @@ func (m *sessionRelays) entryClosedLocked(record *relayRecord, identity *relayId
 }
 
 func (m *sessionRelays) receiptClaimLocked(record *relayRecord, identity *relayIdentity) *relayRoleReceipt {
-	if record == nil || record.ended || !m.heldLocked(record, identity) || !identity.phase.completed() || identity.role != relayRoleOwed {
+	if record == nil || identity == nil || !identity.phase.completed() || identity.role != relayRoleOwed ||
+		!identity.phase.acknowledged() && !m.heldLocked(record, identity) {
 		return nil
 	}
 	identity.role = relayRoleInFlight
@@ -350,6 +367,7 @@ func (m *sessionRelays) receiptAfterAckLocked(record *relayRecord, identity *rel
 }
 
 func (m *sessionRelays) dropAfterReceiptCheckLocked(record *relayRecord, identity *relayIdentity) {
+	identity.lastCopySent = true
 	m.receiptAfterAckLocked(record, identity)
 	m.dropIdentityLocked(record, identity)
 }
@@ -387,27 +405,21 @@ func (m *sessionRelays) receiptInFrameLocked(frame *relayFrame) *relayRoleReceip
 }
 
 func (m *sessionRelays) receiptResultLocked(record *relayRecord, identity *relayIdentity, frame *relayFrame, result roleReceiptResult) (roleReceiptResult, string) {
-	retry := result == roleReceiptNotStored && frame != nil && frame.delivered < relayReceiptDeliveries
+	answer := bus.RelayReplyDone
 	switch {
-	case record == nil || record.ended || !m.heldLocked(record, identity):
-		switch {
-		case frame == nil:
-			return result, ""
-		case retry:
-			return roleReceiptAgain, bus.RelayReplyNak
-		}
-		return result, bus.RelayReplyDone
-	case identity.phase == relayPhaseCompleted && frame != nil:
-		if retry {
+	case frame == nil || identity != nil && identity.phase.acknowledged():
+		answer = ""
+	case result == roleReceiptNotStored && frame.delivered < relayReceiptDeliveries && (identity == nil || !identity.lastCopySent):
+		if identity != nil {
 			identity.role = relayRoleOwed
-			return roleReceiptAgain, bus.RelayReplyNak
 		}
-		identity.role = relayRoleSent
-		return result, bus.RelayReplyDone
+		return roleReceiptAgain, bus.RelayReplyNak
 	}
-	identity.role = relayRoleSent
-	m.dropFinishedLocked(record, identity)
-	return result, ""
+	if identity != nil {
+		identity.role = relayRoleSent
+		m.dropFinishedLocked(record, identity)
+	}
+	return result, answer
 }
 
 func (m *sessionRelays) refusedLocked(identity *relayIdentity, reason string) {
@@ -418,17 +430,18 @@ func (m *sessionRelays) refusedLocked(identity *relayIdentity, reason string) {
 	m.outcomes().refused(reason)
 }
 
-func (m *sessionRelays) refuse(run *relayRun, streamID string, msg bus.SessionMessage, reason string, acked bool) {
+func (m *sessionRelays) refuse(run *relayRun, streamID string, msg bus.SessionMessage, reason string, acked bool, held relayHeldMessage) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	record, identity := m.messageIdentityLocked(run, streamID, msg)
-	if identity == nil {
-		return
-	}
-	if !identity.phase.settled() {
+	if identity != nil && !identity.phase.settled() {
 		m.refusedLocked(identity, reason)
 	}
-	if acked {
-		m.acknowledgedLocked(record, identity)
+	if !acked {
+		return
+	}
+	m.acknowledgedLocked(record, identity)
+	if held.identity != identity {
+		m.acknowledgedLocked(held.record, held.identity)
 	}
 }

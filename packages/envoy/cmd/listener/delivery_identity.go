@@ -98,6 +98,7 @@ type relayIdentity struct {
 	noticeEvicted  bool
 	entry, entries uint32
 	forgotten      []*relayToken
+	lastCopySent   bool
 }
 
 type seqRanges []seqRange

@@ -939,6 +939,12 @@ func (o *orderOracle) inFrameAnswer(frame int) {
 
 func (o *orderOracle) ack() {
 	if !o.held() {
+		if o.completed && !o.acked {
+			o.acked = true
+			if o.role == orderRoleOwed {
+				o.claim(-1)
+			}
+		}
 		return
 	}
 	o.acked, o.nakPending = true, false
@@ -985,33 +991,20 @@ func (o *orderOracle) receiptResult(result orderReceiptOutcome) {
 		}
 	}
 	switch {
-	case !o.held():
+	case !inFrame || o.acked:
 		o.role = orderRoleSent
-		switch {
-		case !inFrame:
-			counted()
-		case retry:
-			o.counts.consumerNaks++
-		default:
-			counted()
-			o.counts.acks++
+		counted()
+		if o.held() && o.finished() {
+			o.drop()
 		}
-	case o.completed && !o.acked && inFrame:
-		if retry {
-			o.role = orderRoleOwed
-			o.counts.consumerNaks++
-			return
-		}
+	case retry && !o.removed && !o.dropped:
+		o.role = orderRoleOwed
+		o.counts.consumerNaks++
+	default:
 		o.role = orderRoleSent
 		counted()
 		o.counts.acks++
 		o.ack()
-	default:
-		o.role = orderRoleSent
-		counted()
-		if o.finished() {
-			o.drop()
-		}
 	}
 }
 

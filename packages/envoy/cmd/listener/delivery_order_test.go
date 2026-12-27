@@ -408,13 +408,15 @@ func (r *orderRelay) step(e orderEvent) {
 	case orderClientReconnected:
 		r.registered()
 	case orderRefused:
+		held := m.messageHeld(r.run, orderStream, orderSeq)
 		if e.acked {
 			_ = orderAcker{relay: r}.Ack()
 		}
-		m.refuse(r.run, orderStream, r.storedMessage(2), e.reason, e.acked)
+		m.refuse(r.run, orderStream, r.storedMessage(2), e.reason, e.acked, held)
 	case orderAckedOutOfBand:
+		held := m.messageHeld(r.run, orderStream, orderSeq)
 		_ = orderAcker{relay: r}.Ack()
-		m.acknowledgedOf(r.run, orderStream, orderSeq)
+		m.acknowledged(held)
 	case orderPendingFloor:
 		m.floorOffered(r.run, relayConsumerFloor{streamID: orderStream, created: r.created, ackFloor: orderSeq, delivered: orderSeq})
 		m.framesMu.Lock()
@@ -690,6 +692,7 @@ type orderScope struct {
 	receiptFails   int
 	receiptSteps   bool
 	deliveredFrom  uint64
+	onlyEvicted    bool
 }
 
 type orderWalk struct {
@@ -730,9 +733,11 @@ func (w *orderWalk) relay(e orderEvent) bool {
 }
 
 func (w *orderWalk) branch(visit func([]orderEvent), move func(*orderWalk) bool) {
-	if next := w.clone(); move(next) {
-		next.explore(visit)
+	next := w.clone()
+	if !move(next) || w.scope.onlyEvicted && next.oracle.counts.evicted == 0 && next.extras == w.scope.extras {
+		return
 	}
+	next.explore(visit)
 }
 
 func (w *orderWalk) spare(feature orderFeature) bool {
@@ -868,7 +873,7 @@ func (w *orderWalk) acknowledge(visit func([]orderEvent)) {
 
 func (w *orderWalk) end(visit func([]orderEvent)) {
 	end := w.clone()
-	if !end.relay(orderEvent{kind: orderRelayEnd}) {
+	if w.scope.onlyEvicted && w.oracle.counts.evicted == 0 || !end.relay(orderEvent{kind: orderRelayEnd}) {
 		return
 	}
 	if !end.message.receiptSteps || end.oracle.role != orderRoleInFlight {
@@ -1489,15 +1494,19 @@ func TestTheRelayCountsEveryOrderOfTheRelaysOwnAcknowledgementsAsTheOracleDoes(t
 		forgets: []orderEventKind{orderRestartAtFloor, orderRestartPastFloor, orderHandOver}}
 	late := scope
 	late.deliveredFrom, late.roles, late.firstHandling = relayReceiptDeliveries-1, []bool{true}, false
-	floor, lateFloor := 108_700, 64_700
+	evicting := orderScope{copies: 2, chosen: [][]orderCopy{{{frame: 0}, {frame: 1}}}, plain: true, extras: 3, breaks: 1,
+		features: orderAckingOutOfBand | orderBounding, withholdings: orderWithheldAnswers[:1], roles: []bool{true}, receiptSteps: true,
+		forgets: []orderEventKind{orderRestartAtFloor}}
+	floor, lateFloor, evictingFloor := 108_700, 64_700, 152_000
 	if raceEnabled || testing.Short() {
-		scope.extras, late.extras, floor, lateFloor = 2, 1, 13_000, 635
+		evicted := evicting
+		evicted.onlyEvicted = true
+		checkOrderScope(t, evicted, 2_500)
+		scope.extras, late.extras, evicting.extras, floor, lateFloor, evictingFloor = 2, 1, 2, 13_000, 635, 43_000
 	}
 	checkOrderScope(t, scope, floor)
 	checkOrderScope(t, late, lateFloor)
-	checkOrderScope(t, orderScope{copies: 2, chosen: [][]orderCopy{{{frame: 0}, {frame: 1}}}, plain: true, extras: 3, breaks: 1,
-		features: orderAckingOutOfBand | orderBounding, withholdings: orderWithheldAnswers[:1], roles: []bool{true}, receiptSteps: true,
-		forgets: []orderEventKind{orderRestartAtFloor}}, 1)
+	checkOrderScope(t, evicting, evictingFloor)
 }
 
 // Two whole copies must match the oracle through client replacement, reconnect, sweep and close.
