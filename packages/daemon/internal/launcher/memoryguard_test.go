@@ -792,6 +792,34 @@ func TestMemoryGuardSparesAnOhMyPiHelperThatAnotherHelperStarted(t *testing.T) {
 	}
 }
 
+func TestTheClassifiersBuiltWithNoSelfProtectTheTestProcessAsTheLauncher(t *testing.T) {
+	t.Parallel()
+	exe := launcherExe(t)
+	launcher, command := os.Getpid(), guardSelf+1
+	pod := newGuardPod(t)
+	pod.add(
+		guardProcess{pid: launcher, exe: exe, args: []string{"legion", "launcher"}},
+		guardProcess{pid: command, ppid: launcher, exe: "/usr/bin/bash", args: []string{"bash", "-c", "make"}},
+	)
+	table := scanTable(t, pod)
+	m, _ := controllerManager()
+	for _, tc := range []struct {
+		name     string
+		classify func(*memoryguard.Table) map[int]memoryguard.Class
+	}{
+		{"the pod classifier", newPodClassifier(t.TempDir(), nil, &pidGuard{}, 0).classify},
+		{"the controller classifier", newControllerClassifier(m, &pidGuard{}, 0).classify},
+	} {
+		classes := tc.classify(table)
+		if !classes[launcher].Protected {
+			t.Errorf("%s, built with no self: the launcher, the test process %d, is not protected", tc.name, launcher)
+		}
+		if classes[command].Protected {
+			t.Errorf("%s, built with no self: the launcher's command %d is protected", tc.name, command)
+		}
+	}
+}
+
 func TestMemoryGuardMayEndTheCodeGraphWarmUp(t *testing.T) {
 	t.Parallel()
 	exe := launcherExe(t)

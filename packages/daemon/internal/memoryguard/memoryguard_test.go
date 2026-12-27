@@ -561,9 +561,15 @@ func newHarness(t *testing.T, pod *fakePod, classify Classifier) *harness {
 
 func newHarnessWith(t *testing.T, pod *fakePod, classify Classifier, cfg Config) *harness {
 	t.Helper()
+	cfg.Self = fakeSelf
+	return newHarnessKeepingSelf(t, pod, classify, cfg)
+}
+
+func newHarnessKeepingSelf(t *testing.T, pod *fakePod, classify Classifier, cfg Config) *harness {
+	t.Helper()
 	h := &harness{t: t, pod: pod, clock: newFakeClock(), signal: &fakeSignal{}, log: &lineLog{}}
 	cfg.Proc, cfg.Cgroup, cfg.Classify, cfg.Logf = pod.proc, pod.cgroup, classify, h.log.logf
-	cfg.Clock, cfg.Signal, cfg.Self = h.clock, h.signal, fakeSelf
+	cfg.Clock, cfg.Signal = h.clock, h.signal
 	cfg.Sink = func(k Kill) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -5636,6 +5642,22 @@ func TestMemoryGuardNamesInItsStoppedLineEachProcessItCouldNotReadAndEndsNone(t 
 		3500*mib, endable, 3*gib, unread, int64(3500*mib)-int64(endable+3*gib+unread), podLimit, unread)
 	if got := h.log.with("stopped"); !slices.Equal(got, []string{want}) {
 		t.Fatalf("the stopped lines are %q, want %q", got, want)
+	}
+}
+
+func TestMemoryGuardNeverEndsItsOwnProcessWhereNothingSetsItsSelf(t *testing.T) {
+	self := os.Getpid()
+	pod := newFakePod(t)
+	pod.add(fakeProcess{pid: self, ppid: 1, args: []string{"legion", "launcher"}, anon: 3 * gib})
+	pod.setAnon(3500 * mib)
+	h := newHarnessKeepingSelf(t, pod, protect("tester"), Config{Start: harnessStart})
+	h.run()
+	h.tick()
+	if tried := h.signal.attempts(); len(tried) != 0 {
+		t.Fatalf("with its own process %d unprotected by the classifier and no Self set, the guard tried to kill %v, want none", self, tried)
+	}
+	if got := h.log.with("stopped for this rise reason=nothing to end"); len(got) != 1 {
+		t.Fatalf("the guard's lines of a rise it stopped with nothing to end are %q, want one", got)
 	}
 }
 

@@ -3,6 +3,7 @@ package memoryguard
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -156,6 +157,37 @@ func TestCensusRootsACommandTreeAtEachProcessUnderAProtectedOneOrAnUnlistedOne(t
 	}
 	takeCensus(c)
 	line := censusAt(testStart, "implementer", 15, 3, "-", "-", gopls, "gopls")
+	if got := log.with("census "); !slices.Equal(got, []string{line}) {
+		t.Fatalf("the census lines are %q, want %q", got, line)
+	}
+}
+
+func TestCensusProtectsItsOwnProcessWhereNothingSetsItsSelf(t *testing.T) {
+	self := os.Getpid()
+	command, commandChild := fakeSelf+1, fakeSelf+2
+	pod := newFakePod(t)
+	pod.add(
+		fakeProcess{pid: self, ppid: 1, exe: "/usr/local/bin/legion", args: []string{"legion", "launcher"}},
+		fakeProcess{pid: command, ppid: self, args: []string{"bash", "-c", "make"}},
+		fakeProcess{pid: commandChild, ppid: command, args: []string{"make"}},
+	)
+	classify := protect("tester")
+	clock, log := newFakeClock(), &lineLog{}
+	c := NewCensus(CensusConfig{Proc: pod.proc, Classify: classify, Clock: clock, Logf: log.logf})
+	table, err := Scan(pod.proc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var trees []string
+	for _, tree := range c.commandTrees(table, classify(table)) {
+		trees = append(trees, fmt.Sprintf("root=%d role=%s size=%d", tree.root.PID, tree.role, tree.size))
+	}
+	want := []string{fmt.Sprintf("root=%d role=tester size=2", command)}
+	if !slices.Equal(trees, want) {
+		t.Fatalf("with its own process %d unprotected by the classifier and no Self set, the census's command trees are\n%q\nwant\n%q", self, trees, want)
+	}
+	takeCensus(c)
+	line := censusAt(testStart, "tester", 3, 2, "-", "-", command, "bash")
 	if got := log.with("census "); !slices.Equal(got, []string{line}) {
 		t.Fatalf("the census lines are %q, want %q", got, line)
 	}
