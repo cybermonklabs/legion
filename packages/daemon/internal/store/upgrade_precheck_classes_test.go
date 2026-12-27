@@ -1062,7 +1062,17 @@ func conversionRecordsOfRefusingClasses() map[string][]convertedRecord {
 		}},
 		"claim.suspended.operator":   heldClaim("operator", "''"),
 		"claim.suspended.controller": heldClaim("controller", "''"),
-		"claim.retired.stop_marked":  heldClaim("operator", "'an operator''s stop retired this claim before the upgrade'"),
+		"claim.retired.stop_marked": {{
+			named: "the holds of the stopped claim",
+			rows: `select class || ' ' || token from claim_holds where ` + ofThisConversion + ` and issue = '` + classIssue + `'
+				order by token`,
+			want: nil,
+		}, {
+			named: "the stop mark of the stopped claim",
+			rows: `select token || ' ' || state || ' ' || (stopped_start_row > 0)::text from claims
+				where issue = '` + classIssue + `' order by token`,
+			want: []string{claimOf(classIssue) + " queued true"},
+		}},
 		"claim.retired.start_outlived": {{
 			named: "the start the stop outlived, archived",
 			rows: `select relation || ' ' || reason || ' ' || (row_image->'payload'->>'op')
