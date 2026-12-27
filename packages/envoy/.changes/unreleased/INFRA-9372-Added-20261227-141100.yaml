@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The `envoy-infra` components set up delivery reports. `gcp:Dispatch` with `oidcAudience` gives its own listener the address of Dispatch and a token for it, and takes the accounts of other listeners as `listenerAccounts`. The listener of `gcp:ClusteredNatsHub` takes `dispatchUrl` and `dispatchAudience`. A deployment that already sets `oidcAudience` restarts its Dispatch pod and its listener pod at the next update.
+time: 2026-12-27T14:11:00Z
+custom:
+  Issue: INFRA-9372
