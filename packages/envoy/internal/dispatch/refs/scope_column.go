@@ -54,26 +54,6 @@ func messageScopeFrom(id string) string {
 	return `from messages m ` + messageScopeJoin + ` where m.id = ` + id
 }
 
-func storedCommentScopeWalk(start string) string {
-	step := commentOwnScope + `, c.reply_to, cs.id, c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id`
-	return `walk (depth, id, own_doc, reply_to, spec_doc, issue_key, artifact_id,
-			ask_present, ask_issue_key, ask_artifact_id, path) as (
-			select 1, c.id, ` + step + `, array[c.id]
-			from comments c ` + commentOwnScopeJoin + ` ` + commentSpecJoin + `
-			where c.id = ` + start + `
-			union all
-			select w.depth + 1, c.id, ` + step + `, w.path || c.id
-			from walk w join comments c on c.id = w.reply_to ` + commentOwnScopeJoin + ` ` + commentSpecJoin + `
-			where w.own_doc is null and w.reply_to is not null and not (w.reply_to = any(w.path))
-		),
-		ending as (select * from walk order by depth desc limit 1),
-		resolved as (
-			select case when own_doc is not null then own_doc
-			            when reply_to is null then spec_doc end as doc_id
-			from ending
-		)`
-}
-
 var scopedKinds = []string{"artifact", "ask", "comment", "message"}
 
 func sourceByKind(kind, id, name string, arm func(scoped string) string) string {

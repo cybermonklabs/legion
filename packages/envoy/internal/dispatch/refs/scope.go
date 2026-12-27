@@ -114,10 +114,7 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 		reader, scope = scopeReaderSQL(args.param(argument))
 		with = `with ` + reader
 	}
-	askDocument, messageDocument := askScope, `s.id`
-	if who != nil {
-		askDocument, messageDocument = scope.document(askDocument), scope.document(messageDocument)
-	}
+	askDocument, messageDocument := scope.document(askScope), scope.document(`s.id`)
 	var row pgx.Row
 	if kind == "ask" {
 		row = q.QueryRow(ctx, with+`
@@ -176,10 +173,7 @@ func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id str
 		reader, scope = scopeReaderSQL(args.param(argument))
 		reader += `, `
 	}
-	walk := storedCommentScopeWalk(key)
-	if who != nil {
-		walk = scope.commentWalk(key)
-	}
+	walk := scope.commentWalk(key)
 	var (
 		doc, ownerIssue, ownerArtifact *string
 		ownerRev                       int64
