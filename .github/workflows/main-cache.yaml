@@ -657,6 +657,54 @@ jobs:
         timeout-minutes: 3
         run: bash .github/scripts/report-test-keys.sh //packages/envoy/internal/cistore:cistore_test
 
+      - name: 'Planted: crash'
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        run: bash .github/scripts/plant.sh crash
+
+      - name: 'Planted: hang'
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        run: bash .github/scripts/plant.sh hang
+
+      - name: 'Planted: last-minute'
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        run: bash .github/scripts/plant.sh last-minute
+
+      - name: 'Planted: disk-low'
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        run: bash .github/scripts/plant.sh disk-low
+
+      - name: 'Planted: disk-full'
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        run: bash .github/scripts/plant.sh disk-full
+
+      - name: 'Planted: store-refuses'
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        run: bash .github/scripts/plant.sh store-refuses
+
+      - name: 'Planted: store-silent'
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        run: bash .github/scripts/plant.sh store-silent
+
+      - name: 'Planted: none'
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        run: bash .github/scripts/plant.sh none
+
       - name: Save Bazel repository cache on main
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
