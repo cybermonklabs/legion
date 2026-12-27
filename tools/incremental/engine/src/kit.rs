@@ -10,7 +10,7 @@ use crate::drive::{End, Rerun, drive, rerun, status};
 use crate::engine::Engine;
 use crate::message::{Answer, Question};
 use crate::plugin::Program;
-use crate::store::{Maker, Store, remove};
+use crate::store::{Maker, Store, remove, write_whole};
 use crate::today::{Answers, Difference};
 use crate::world::{Moment, World};
 use crate::{Error, On, Result};
@@ -97,13 +97,14 @@ pub struct Report {
     pub stopped: Vec<(String, Change, String)>,
 }
 
-/// Puts a file back when it goes away. The last is where the store has the file, for an engine that is killed before that.
-struct Put(PathBuf, Vec<u8>, fs::Metadata, PathBuf);
+/// Puts a file back when it goes away: its path, its content, how it was, where the store has the content for an engine that
+/// is killed before that, and the directory of the store's notes of halves.
+struct Put(PathBuf, Vec<u8>, fs::Metadata, PathBuf, PathBuf);
 
 impl Drop for Put {
     fn drop(&mut self) {
         // The same bytes under the old time: nothing of the project is another one afterwards.
-        if fs::write(&self.0, &self.1).is_ok() {
+        if write_whole(&self.4, &self.0, &self.1).is_ok() {
             let _ = remove(&self.3);
         }
         if let (Ok(time), Ok(file)) = (self.2.modified(), fs::File::options().write(true).open(&self.0)) {
@@ -122,8 +123,8 @@ fn put(world: &World, store: &Store, file: &str, change: Change) -> Result<Optio
     let content = fs::read(&at).on(at.display())?;
     let Some(changed) = change.of(&content) else { return Ok(None) };
     let original = store.keep_original(&at, &content, &changed)?;
-    let put = Put(at, content, there, original);
-    fs::write(&put.0, changed).on(put.0.display())?;
+    let put = Put(at, content, there, original, store.halves());
+    store.write_whole(&put.0, &changed)?;
     Ok(Some(put))
 }
 

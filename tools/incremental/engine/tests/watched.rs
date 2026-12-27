@@ -516,12 +516,13 @@ fn a_file_that_the_kit_changed_is_put_back_although_the_kit_was_killed() {
 fn what_a_killed_check_changed_and_a_person_edited_since_is_left_alone() {
     let scratch = Scratch::new();
     let (path, root) = (scratch.path("plan.txt"), scratch.path(""));
+    // The check writes each content whole, so a file that holds the start of one of them is a person's.
     for (left, is_ours) in [
         ("level 2", true),
-        ("lev", true),
-        ("", true),
         ("level 1\nmore", true),
-        ("level 1\nmo", true),
+        ("lev", false),
+        ("", false),
+        ("level 1\nmo", false),
         ("level 2, by hand", false),
         ("mine", false),
     ] {
@@ -541,4 +542,16 @@ fn what_a_killed_check_changed_and_a_person_edited_since_is_left_alone() {
     assert_eq!(scratch.store().put_back(&root).unwrap().len(), 1, "a person removed it");
     assert!(!path.exists());
     assert!(scratch.store().put_back("/elsewhere".as_ref()).unwrap().is_empty());
+}
+
+#[test]
+fn a_file_that_a_killed_check_changed_is_put_back_with_its_permissions() {
+    let scratch = Scratch::new();
+    let (path, root) = (scratch.path("run.sh"), scratch.path(""));
+    scratch.write("run.sh", "made");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o751)).unwrap();
+    scratch.store().keep_original(&path, b"was", b"made").unwrap();
+    assert!(scratch.store().put_back(&root).unwrap().is_empty());
+    assert_eq!(scratch.read("run.sh"), "was");
+    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o751);
 }
