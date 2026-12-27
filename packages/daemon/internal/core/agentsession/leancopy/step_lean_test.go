@@ -169,30 +169,36 @@ func TestStepAgreesWithLean(t *testing.T) {
 		return
 	}
 	all := runs()
-	seen := map[string]int{}
+	generated := map[string]int{}
 	for i, r := range all {
-		if at, diff := firstDifference(t, agentsession.Step, r, seen); at >= 0 {
+		if at, diff := firstDifference(t, agentsession.Step, r, generated); at >= 0 {
 			t.Fatalf("run %d: the Go step and its Lean copy differ first at %s\n%s", i,
 				diff, leancopy.FormatSchedule(r.start, r.events[:at+1]))
 		}
 	}
 	saved := schedules(t)
+	pinned := map[string]int{}
 	for name, r := range saved {
-		if at, diff := firstDifference(t, agentsession.Step, r, seen); at >= 0 {
+		if at, diff := firstDifference(t, agentsession.Step, r, pinned); at >= 0 {
 			t.Fatalf("schedule %s: the Go step and its Lean copy differ first at %s", name, diff)
 		}
+	}
+	seen := maps.Clone(generated)
+	for name, n := range pinned {
+		seen[name] += n
 	}
 	for _, typ := range stepTypes {
 		if name := fmt.Sprintf("%T", typ); seen[name] == 0 {
 			t.Errorf("no run or schedule reached %s, so the comparison says nothing of it", name)
 		}
 	}
-	for _, reached := range []string{stoppedByRefusedRepair, clearedByInterruption} {
-		if seen[reached] == 0 {
-			t.Errorf("no run or schedule reached %s, so the comparison says nothing of its code", reached)
+	for _, outcome := range []string{stoppedByRefusedRepair, clearedByInterruption} {
+		if pinned[outcome] == 0 {
+			t.Errorf("no saved schedule reached %s, so its comparison rests on random runs", outcome)
 		}
 	}
-	t.Logf("compared %d runs and %d saved schedules; events and effects answered alike: %v", len(all), len(saved), seen)
+	t.Logf("compared %d runs and %d saved schedules; the runs reached %v; the schedules reached %v",
+		len(all), len(saved), generated, pinned)
 	for _, f := range plantedFaults() {
 		t.Run(f.name, func(t *testing.T) {
 			r, want := firstChange(t, all, f.step)
