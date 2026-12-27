@@ -96,6 +96,31 @@ func TestTheUpgradeRepairRunsOnTheOldReleasesStoreBeforeItsLossyVersionsAndAgain
 	}
 }
 
+func TestTheUpgradeRepairRunsAheadOnAStoreBeforeTheTreeFenceAndFencesItsTablesAtItsPlace(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := emptyStore(t)
+	migrateThrough(t, st, 20261222035058-1)
+	repairTriggers := `select tg.tgname::text from pg_trigger tg join pg_class c on c.oid = tg.tgrelid
+		where not tg.tgisinternal and (c.relname in ('claim_holds', 'person_holds', 'release_obligations', 'effect_reconciliations')
+			or tg.tgname = 'leader_admission') order by 1`
+	if _, err := st.Pool().Exec(ctx, upgradeRepairMigration(t).SQL); err != nil {
+		t.Fatalf("run the repair migration ahead on a store before the tree fence: %v", err)
+	}
+	if got := rowsAsText(t, st, repairTriggers); len(got) != 0 {
+		t.Fatalf("triggers after running ahead with no fence function and no leader table = %q, want none", got)
+	}
+	if _, err := st.migrate(ctx, everyMigrationBut(t, 0)); err != nil {
+		t.Fatalf("migrate the rest with the repair at its place: %v", err)
+	}
+	want := []string{"claim_holds_tree_fence", "claim_holds_truncate_fence", "effect_reconciliations_tree_fence",
+		"effect_reconciliations_truncate_fence", "leader_admission", "person_holds_tree_fence", "person_holds_truncate_fence",
+		"release_obligations_tree_fence", "release_obligations_truncate_fence"}
+	if got := rowsAsText(t, st, repairTriggers); !slices.Equal(got, want) {
+		t.Fatalf("triggers after the repair ran at its place = %q, want %q", got, want)
+	}
+}
+
 func TestEachPauseKeepsTheControllerScopeItBeganWith(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)

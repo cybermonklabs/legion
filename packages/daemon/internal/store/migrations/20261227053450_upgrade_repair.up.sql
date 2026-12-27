@@ -21,9 +21,11 @@
 -- each lossy statement ran, the rows a migration inserted, and the rows it archived with the
 -- reason; no daemon writes them.
 --
--- Every statement can run again, and runs on a store of any version since the leader table, so a
+-- Every statement can run again, and runs on a store of any version since 20261115194357, so a
 -- conversion runs this file before the pending files whose losses it captures and again at its
--- sorted place.
+-- sorted place. The fence triggers wait for legion_tree_fence (20261222035058) and the admission
+-- trigger for the leader table (20261222050643): on a store without them, the run at the sorted
+-- place creates them.
 --
 -- leader_admission refuses each insert of a leader row and each update of its epoch or project
 -- unless the transaction set legion.leader_admission to the standing cutover row's admission
@@ -225,30 +227,36 @@ create table if not exists upgrade_join_wait_tasks (
     primary key (conversion_id, issue, generation, task)
 );
 
-drop trigger if exists claim_holds_tree_fence on claim_holds;
-create trigger claim_holds_tree_fence after insert or update or delete on claim_holds
-    for each row execute function legion_tree_fence('claim', 'token');
-drop trigger if exists claim_holds_truncate_fence on claim_holds;
-create trigger claim_holds_truncate_fence before truncate on claim_holds
-    for each statement execute function legion_tree_fence();
-drop trigger if exists person_holds_tree_fence on person_holds;
-create trigger person_holds_tree_fence after insert or update or delete on person_holds
-    for each row execute function legion_tree_fence('issue', 'issue');
-drop trigger if exists person_holds_truncate_fence on person_holds;
-create trigger person_holds_truncate_fence before truncate on person_holds
-    for each statement execute function legion_tree_fence();
-drop trigger if exists release_obligations_tree_fence on release_obligations;
-create trigger release_obligations_tree_fence after insert or update or delete on release_obligations
-    for each row execute function legion_tree_fence('exclusive');
-drop trigger if exists release_obligations_truncate_fence on release_obligations;
-create trigger release_obligations_truncate_fence before truncate on release_obligations
-    for each statement execute function legion_tree_fence();
-drop trigger if exists effect_reconciliations_tree_fence on effect_reconciliations;
-create trigger effect_reconciliations_tree_fence after insert or update or delete on effect_reconciliations
-    for each row execute function legion_tree_fence('exclusive');
-drop trigger if exists effect_reconciliations_truncate_fence on effect_reconciliations;
-create trigger effect_reconciliations_truncate_fence before truncate on effect_reconciliations
-    for each statement execute function legion_tree_fence();
+do $fences$
+begin
+    if to_regprocedure('legion_tree_fence()') is null then
+        return;
+    end if;
+    drop trigger if exists claim_holds_tree_fence on claim_holds;
+    create trigger claim_holds_tree_fence after insert or update or delete on claim_holds
+        for each row execute function legion_tree_fence('claim', 'token');
+    drop trigger if exists claim_holds_truncate_fence on claim_holds;
+    create trigger claim_holds_truncate_fence before truncate on claim_holds
+        for each statement execute function legion_tree_fence();
+    drop trigger if exists person_holds_tree_fence on person_holds;
+    create trigger person_holds_tree_fence after insert or update or delete on person_holds
+        for each row execute function legion_tree_fence('issue', 'issue');
+    drop trigger if exists person_holds_truncate_fence on person_holds;
+    create trigger person_holds_truncate_fence before truncate on person_holds
+        for each statement execute function legion_tree_fence();
+    drop trigger if exists release_obligations_tree_fence on release_obligations;
+    create trigger release_obligations_tree_fence after insert or update or delete on release_obligations
+        for each row execute function legion_tree_fence('exclusive');
+    drop trigger if exists release_obligations_truncate_fence on release_obligations;
+    create trigger release_obligations_truncate_fence before truncate on release_obligations
+        for each statement execute function legion_tree_fence();
+    drop trigger if exists effect_reconciliations_tree_fence on effect_reconciliations;
+    create trigger effect_reconciliations_tree_fence after insert or update or delete on effect_reconciliations
+        for each row execute function legion_tree_fence('exclusive');
+    drop trigger if exists effect_reconciliations_truncate_fence on effect_reconciliations;
+    create trigger effect_reconciliations_truncate_fence before truncate on effect_reconciliations
+        for each statement execute function legion_tree_fence();
+end $fences$;
 
 with lossy (version) as (
     select unnest(array[20261223231252, 20261224031636, 20261224031758, 20261225235258, 20261225235259,
@@ -279,6 +287,12 @@ begin
     end if;
     return new;
 end $admission$;
-drop trigger if exists leader_admission on leader;
-create trigger leader_admission before insert or update of epoch, project on leader
-    for each row execute function legion_leader_admission();
+do $leader$
+begin
+    if to_regclass('leader') is null then
+        return;
+    end if;
+    drop trigger if exists leader_admission on leader;
+    create trigger leader_admission before insert or update of epoch, project on leader
+        for each row execute function legion_leader_admission();
+end $leader$;
