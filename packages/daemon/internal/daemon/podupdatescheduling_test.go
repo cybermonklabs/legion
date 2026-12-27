@@ -357,9 +357,12 @@ func TestPodUpdateAskWaitsForTheStoredJoin(t *testing.T) {
 			testwait.Eventually(t, "the store to hold the tester's join", func() bool { return next.storedRound(tester) == podUpdateRound })
 			next.s.settlePodUpdateAsks(next.ctx, next.snapshot())
 			next.runLane()
+			if c := next.claimOf(tester); c.UpdateTaskedAt == nil || next.deliveredTo(tester) != 1 {
+				t.Fatalf("the tester's ask is marked at %v after %d deliveries, want its one delivery marked", c.UpdateTaskedAt, next.deliveredTo(tester))
+			}
 			next.signal(tester, "a1b2c3d")
-			if c := next.claimOf(tester); c.UpdateTaskedAt == nil || c.UpdateSignalledAt == nil {
-				t.Fatalf("the tester's ask and answer are marked at %v and %v, want both", c.UpdateTaskedAt, c.UpdateSignalledAt)
+			if c := next.claimOf(tester); c.UpdateSignalledAt == nil {
+				t.Fatal("the tester's answer is not recorded")
 			}
 			next.s.settlePodUpdateAsks(next.ctx, next.snapshot())
 			next.tick()
@@ -686,6 +689,112 @@ func TestPodUpdateAnAskDeliveredSinceTheClaimsWereReadIsNotWrittenAgain(t *testi
 	rig.s.askRound(rig.ctx, podUpdateIssue, stored, read, podUpdateRound, podUpdatePod, rig.s.roundClockNow())
 	if asked, delivered := rig.askedOf(tester), rig.deliveredTo(tester); asked != 1 || delivered != 1 {
 		t.Fatalf("the tester has %d asks, delivered %d times, want the one that reached it after the claims were read", asked, delivered)
+	}
+}
+
+func TestPodUpdateAnAskIsWrittenFromTheClaimAsItIsOnceTheQueuedRowsAreRead(t *testing.T) {
+	t.Parallel()
+	const tester = claim.RoleTester
+	open := func(t *testing.T) *podUpdateRig {
+		rig := newPodUpdateRig(t, readyWorker(tester))
+		rig.drifts(podUpdateDrift)
+		rig.tick()
+		rig.awaitRound(tester, podUpdateRound)
+		rig.settleAll()
+		return rig
+	}
+	t.Run("a role the ask reached, whose machine left memory during that read", func(t *testing.T) {
+		t.Parallel()
+		rig := open(t)
+		rig.tick()
+		rig.awaitAskQueued(tester, podUpdateRound)
+		rig.settleAll()
+		stored := rig.snapshot()
+		read := rig.s.noticeGroup(stored)
+		rig.runLane()
+
+		lock := holdLock(t, rig.pool.Config(), "the table outbox", outboxLock)
+		asked := make(chan struct{})
+		go func() {
+			defer close(asked)
+			rig.s.askRound(rig.ctx, podUpdateIssue, stored, read, podUpdateRound, podUpdatePod, rig.s.roundClockNow())
+		}()
+		testwait.Eventually(t, "the read of the queued asks to wait on the held outbox", func() bool {
+			_, waits, err := waiterOn(testwait.Context(t), rig.pool, "%from outbox where issue = $1 and kind = 'update_ask'%", lock)
+			if err != nil {
+				t.Fatalf("read who waits on the outbox: %v", err)
+			}
+			return waits
+		})
+		gone, held := rig.sup.members.LoadAndDelete(rig.tokens[tester])
+		if !held {
+			t.Fatal("the tester's machine was not in memory")
+		}
+		t.Cleanup(func() { rig.sup.members.Store(rig.tokens[tester], gone) })
+		lock.rollback(t)
+		testwait.Receive(t, "the ask to end", asked)
+		if n := rig.askedOf(tester); n != 1 {
+			t.Fatalf("the tester has %d asks, want the one that reached it before its machine left memory", n)
+		}
+	})
+	t.Run("a role that readied again since the claims were read", func(t *testing.T) {
+		t.Parallel()
+		rig := open(t)
+		stored := rig.snapshot()
+		read := rig.s.noticeGroup(stored)
+		read[0].LastReady = read[0].LastReady.Add(-time.Hour)
+		rig.s.askRound(rig.ctx, podUpdateIssue, stored, read, podUpdateRound, podUpdatePod, rig.s.roundClockNow())
+		lines := loggedLines(t, rig.logs.String(), `"msg":"supervise: pod update ask enqueued"`)
+		want := rig.claimOf(tester).LastReady.UTC().Format(time.RFC3339Nano)
+		if len(lines) != 1 || lines[0]["lastReady"] != want {
+			t.Fatalf("the enqueued ask's lines are %v, want one that names the claim's last ready, %s", lines, want)
+		}
+	})
+}
+
+func TestPodUpdateAnEndTheStoreTookBeforeItsMachineShowsItReopensNoRound(t *testing.T) {
+	t.Parallel()
+	const worker = claim.RoleImplementer
+	wrapped := &seamStore{}
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{claimStore: func(st supervise.Store) supervise.Store {
+		wrapped.Store = st
+		return wrapped
+	}}, readyWorker(worker))
+	newPodUpdateRoute(t, rig.s, rig.sup, quietLogger()).answered(podUpdateIssue, requestedRound)
+	rig.awaitRound(worker, podUpdateRound)
+	rig.settleAll()
+
+	landed, release := make(chan struct{}), make(chan struct{})
+	entered, free := sync.OnceFunc(func() { close(landed) }), sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	wrapped.set(func(s *seamStore) {
+		s.token = rig.tokens[worker]
+		s.landed = func(c supervise.Claim) {
+			if c.UpdateRound == "" {
+				entered()
+				<-release
+			}
+		}
+	})
+	rig.s.endPodUpdates(podUpdateIssue, podUpdateRound)
+	testwait.Receive(t, "the store to take the round's end", landed)
+	machine, ok := rig.sup.Machine(rig.tokens[worker])
+	if !ok {
+		t.Fatal("the worker is not supervised")
+	}
+	if stored, shown := rig.storedRound(worker), machine.View().UpdateRound; stored != "" || shown != podUpdateRound {
+		t.Fatalf("the store holds the round %q and the machine shows %q, want the end stored and not yet shown", stored, shown)
+	}
+	rig.tick()
+	rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
+	free()
+	rig.settleAll()
+	if c := rig.claimOf(worker); c.UpdateRound != "" || rig.askedOf(worker) != 0 {
+		t.Fatalf("after its end the worker is in the round %q with %d asks, want no round: nothing opened one again", c.UpdateRound, rig.askedOf(worker))
+	}
+	rig.tick()
+	if rig.s.sweepEnded(podUpdateIssue, podUpdateRound) {
+		t.Error("the round's ended mark stands after its last member let the round go, want the walk to drop it")
 	}
 }
 
@@ -1125,13 +1234,15 @@ type seamStore struct {
 	putOnce      bool
 	otherProcess bool
 	reads        int
+	landed       func(supervise.Claim)
 }
 
 func (s *seamStore) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
 	s.mu.Lock()
 	var err error
+	var landed func(supervise.Claim)
 	if c.Token == s.token {
-		err = s.putErr
+		err, landed = s.putErr, s.landed
 		if s.putOnce {
 			s.putErr = nil
 		}
@@ -1140,7 +1251,11 @@ func (s *seamStore) PutClaim(ctx context.Context, c supervise.Claim) (bool, erro
 	if err != nil {
 		return false, err
 	}
-	return s.Store.PutClaim(ctx, c)
+	took, err := s.Store.PutClaim(ctx, c)
+	if err == nil && landed != nil {
+		landed(c)
+	}
+	return took, err
 }
 
 func (s *seamStore) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {

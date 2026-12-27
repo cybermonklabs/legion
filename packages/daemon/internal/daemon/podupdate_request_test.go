@@ -1034,6 +1034,54 @@ func TestPodUpdateARepostReadBeforeTheRoundsEndOpensNothingAfterIt(t *testing.T)
 	}
 }
 
+func TestPodUpdateAnOpeningIsRecordedBeforeAnyRoleHearsOfIt(t *testing.T) {
+	t.Parallel()
+	const worker = claim.RoleImplementer
+	rig := newPodUpdateRig(t, readyWorker(worker))
+	rig.settleAll()
+	group := rig.snapshot()
+	sweep := rig.s.readPodUpdateSweep(rig.clock.Now(), map[string][]supervise.Claim{podUpdateIssue: group})
+	recorded := func() bool {
+		rig.s.podUpdateMu.Lock()
+		defer rig.s.podUpdateMu.Unlock()
+		return rig.s.podUpdateOpened[podUpdateIssue].round == podUpdateRound
+	}
+
+	rig.sup.mu.Lock()
+	tell := sync.OnceFunc(rig.sup.mu.Unlock)
+	t.Cleanup(tell)
+	opened := make(chan struct{})
+	go func() {
+		defer close(opened)
+		rig.s.openPodUpdateUnderLimits(rig.ctx, &sweep, podUpdateIssue, group, group, podUpdatePod, requestedPodUpdateReasons, ghrepo.MustParse(podUpdateRepo), rig.s.roundClockNow())
+	}()
+	var held time.Time
+	testwait.Eventually(t, "the opening to stand at its first post", func() bool {
+		if rig.s.podUpdateEndedMu.TryLock() {
+			rig.s.podUpdateEndedMu.Unlock()
+			held = time.Time{}
+			return false
+		}
+		if held.IsZero() {
+			held = time.Now()
+		}
+		return time.Since(held) > 200*time.Millisecond
+	})
+	if !recorded() {
+		t.Error("the opening has no record while its opens are being posted, so an end that follows them at once would leave one behind")
+	}
+	tell()
+	testwait.Receive(t, "the opening to be posted", opened)
+	rig.awaitRound(worker, podUpdateRound)
+	rig.s.endPodUpdates(podUpdateIssue, podUpdateRound)
+	rig.awaitClaim(worker, "the end of the round", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	rig.settleAll()
+	if recorded() {
+		t.Error("the ended round left the record of its opening behind")
+	}
+	newPodUpdateRoute(t, rig.s, rig.sup, quietLogger()).answered(podUpdateIssue, requestedRound)
+}
+
 type expiredCensusCommit struct {
 	pgx.QueryTracer
 	read      context.Context

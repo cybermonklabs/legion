@@ -1691,28 +1691,32 @@ func (s *supervision) machinesGroup(issue string) []supervise.Claim {
 	return s.noticeGroup(group)
 }
 
+func viewedClaim(m *supervise.Machine, c supervise.Claim) supervise.Claim {
+	view := m.View()
+	viewed := view.Claim
+	if view.AskUnmarked {
+		viewed.UpdateTaskedAt = viewed.UpdateOpenedAt
+	}
+	if viewed.Generation == c.Generation {
+		viewed.ActivityAt, viewed.ActivityBackground = c.ActivityAt, c.ActivityBackground
+		viewed.ActivityBackgroundSince, viewed.ActivityKinds = c.ActivityBackgroundSince, c.ActivityKinds
+		viewed.ActivityNextReminderAt = c.ActivityNextReminderAt
+	} else {
+		viewed.ActivityAt, viewed.ActivityBackground = time.Time{}, false
+		viewed.ActivityBackgroundSince, viewed.ActivityKinds = time.Time{}, nil
+		viewed.ActivityNextReminderAt = time.Time{}
+	}
+	return viewed
+}
+
 func (s *supervision) roundGroup(group []supervise.Claim) (read []supervise.Claim, deciding []int) {
 	read = make([]supervise.Claim, 0, len(group))
 	for _, c := range group {
 		viewed, busy := c, false
 		if m, ok := s.supervisor.Machine(c.Token); ok {
-			view := m.View()
-			viewed = view.Claim
-			if view.AskUnmarked {
-				viewed.UpdateTaskedAt = viewed.UpdateOpenedAt
-			}
-			if viewed.Generation == c.Generation {
-				viewed.ActivityAt, viewed.ActivityBackground = c.ActivityAt, c.ActivityBackground
-				viewed.ActivityBackgroundSince, viewed.ActivityKinds = c.ActivityBackgroundSince, c.ActivityKinds
-				viewed.ActivityNextReminderAt = c.ActivityNextReminderAt
-			} else {
-				viewed.ActivityAt, viewed.ActivityBackground = time.Time{}, false
-				viewed.ActivityBackgroundSince, viewed.ActivityKinds = time.Time{}, nil
-				viewed.ActivityNextReminderAt = time.Time{}
-			}
+			viewed = viewedClaim(m, c)
 			busy = m.Deciding() != nil
 		} else if answered(c, c.UpdateRound) && !c.AskReached() {
-			// askRound asks only a claim this daemon supervises, so this answer counts with no ask.
 			viewed.UpdateTaskedAt = c.UpdateSignalledAt
 		}
 		if busy {
@@ -1959,7 +1963,6 @@ func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUp
 	s.forgetEndedRound(issue, round)
 	opened := len(noticeClaims(told, round)) > 0
 	if opened {
-		// A launch can end the round as soon as its opens are posted, and that end takes this record back.
 		delete(s.podOpeningHolds, issue)
 		s.recordPodUpdateOpening(sweep, issue, round, reasons, clock.now)
 	}
@@ -2153,8 +2156,7 @@ func (s *supervision) askRound(ctx context.Context, issue string, stored, group 
 		}
 		return
 	}
-	// The outbox can mark an ask and end its row between the read of the claims and that of the rows.
-	asking = slices.DeleteFunc(asking, func(c supervise.Claim) bool { return queued.Of(c) || !s.stillUnasked(c, round, clock) })
+	asking = s.stillUnasked(slices.DeleteFunc(asking, queued.Of), round, clock)
 	if len(asking) == 0 {
 		return
 	}
@@ -2193,9 +2195,19 @@ func (s *supervision) askRound(ctx context.Context, issue string, stored, group 
 	}
 }
 
-func (s *supervision) stillUnasked(c supervise.Claim, round string, clock roundClock) bool {
-	unasked := unaskedClaims(s.noticeGroup([]supervise.Claim{c}), round, clock)
-	return len(unasked) == 1 && supervise.SaidReady(unasked[0].State) && unasked[0].SameRoundOpening(c)
+func (s *supervision) stillUnasked(asking []supervise.Claim, round string, clock roundClock) []supervise.Claim {
+	var still []supervise.Claim
+	for _, c := range asking {
+		m, ok := s.supervisor.Machine(c.Token)
+		if !ok {
+			continue
+		}
+		now := viewedClaim(m, c)
+		if supervise.SaidReady(now.State) && now.SameRoundOpening(c) {
+			still = append(still, now)
+		}
+	}
+	return unaskedClaims(still, round, clock)
 }
 
 func unaskedClaims(group []supervise.Claim, round string, clock roundClock) []supervise.Claim {
@@ -2247,7 +2259,7 @@ func (s *supervision) endedRounds(byIssue map[string][]supervise.Claim, prune bo
 	defer s.podUpdateEndedMu.Unlock()
 	ended := make(map[string]string, len(s.podUpdateEnded))
 	for issue, round := range s.podUpdateEnded {
-		if recordsRound(byIssue[issue], round) {
+		if recordsRound(byIssue[issue], round) || recordsRound(s.noticeGroup(byIssue[issue]), round) {
 			ended[issue] = round
 		} else if prune {
 			delete(s.podUpdateEnded, issue)

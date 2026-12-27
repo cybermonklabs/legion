@@ -401,6 +401,24 @@ func TestPodUpdatePublishUpdateAskMarksOnlyAnAskThatReachedASession(t *testing.T
 		}
 	})
 
+	t.Run("a claim that failed in the round is published nothing", func(t *testing.T) {
+		h := updateHarness(t, PodUpdateContract)
+		h.reach(StateReady)
+		h.openUpdate(testRound, testReasons)
+		h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
+		for death := 1; death < testLimits().LaunchFailures; death++ {
+			h.observe(runtime.Gone)
+			h.relaunched()
+		}
+		h.observe(runtime.Gone)
+		h.wantState(StateFailed)
+		h.wantRound(testRound)
+		reached := &askPublisher{delivered: true}
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); err != nil || outcome != UpdateAskClaimFailed || reached.calls != 0 {
+			t.Fatalf("the ask to a failed claim = %v, %v after %d publishes; want it ended unpublished", outcome, err, reached.calls)
+		}
+	})
+
 	t.Run("an ask written before the round's opening is published nothing", func(t *testing.T) {
 		h := updateHarness(t, PodUpdateContract)
 		h.reach(StateReady)

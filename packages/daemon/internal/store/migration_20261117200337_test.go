@@ -54,9 +54,7 @@ func TestAQueuedUpdateAskOfTheEarlierReleaseLosesItsMarkWith20261117200337(t *te
 	}
 	t.Logf("before the migration the implementer is marked asked with its ask still queued")
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the cutover of the update ask's mark: %v", err)
-	}
+	migrateThrough(t, store, updateAskMarksAtDeliveryVersion)
 
 	if at := tasked("implementer"); at != nil {
 		t.Fatalf("the implementer keeps ask mark %v after the migration, want it cleared: its ask is still queued", at)
@@ -66,6 +64,16 @@ func TestAQueuedUpdateAskOfTheEarlierReleaseLosesItsMarkWith20261117200337(t *te
 			t.Errorf("the %s holds ask mark %v after the migration, want %s kept: no ask of its own round waits for it", role, at, marked)
 		}
 	}
+	var queued int
+	if err := store.Pool().QueryRow(ctx, `select count(*) from outbox where kind = 'update_ask'`).Scan(&queued); err != nil {
+		t.Fatalf("count the queued asks after the migration: %v", err)
+	}
+	if queued != 3 {
+		t.Errorf("the outbox holds %d asks after the migration, want the three queued: the migration touches no row of it", queued)
+	}
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate to the newest version, whose claim read follows: %v", err)
+	}
 	claims, err := everyStoredClaim(ctx, store)
 	if err != nil {
 		t.Fatalf("read the claims with this release's claim read after the migration: %v", err)
@@ -74,12 +82,5 @@ func TestAQueuedUpdateAskOfTheEarlierReleaseLosesItsMarkWith20261117200337(t *te
 		if c.UpdateRound != "pod:a-pod-uid" || c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(marked) {
 			t.Errorf("the %s after the migration is in round %q opened at %v, want its round and its opening as written", c.Role, c.UpdateRound, c.UpdateOpenedAt)
 		}
-	}
-	var queued int
-	if err := store.Pool().QueryRow(ctx, `select count(*) from outbox where kind = 'update_ask'`).Scan(&queued); err != nil {
-		t.Fatalf("count the queued asks after the migration: %v", err)
-	}
-	if queued != 3 {
-		t.Errorf("the outbox holds %d asks after the migration, want the three queued: the migration touches no row of it", queued)
 	}
 }

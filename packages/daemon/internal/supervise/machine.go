@@ -1146,6 +1146,7 @@ const (
 	UpdateAskAnswered
 	UpdateAskOfEarlierOpening
 	UpdateAskLeftPod
+	UpdateAskClaimFailed
 )
 
 func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, written time.Time, publish func(context.Context) (bool, error)) (UpdateAskOutcome, error) {
@@ -1180,6 +1181,8 @@ func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, written ti
 		return UpdateAskAnswered, nil
 	case m.claim.PassedOverByRound():
 		return UpdateAskSessionEnded, nil
+	case m.claim.State == StateFailed:
+		return UpdateAskClaimFailed, nil
 	}
 	delivered, err := publish(ctx)
 	if err != nil {
@@ -1188,12 +1191,8 @@ func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, written ti
 	if !delivered {
 		return UpdateAskUndelivered, nil
 	}
-	opening := m.claim.roundOpening()
-	err = m.markAsked(ctx)
-	if m.refusal != nil {
-		m.askDelivered = opening
-	}
-	return UpdateAskDelivered, err
+	m.askDelivered = m.claim.roundOpening()
+	return UpdateAskDelivered, m.markAsked(ctx)
 }
 
 func (m *Machine) markAsked(ctx context.Context) error {

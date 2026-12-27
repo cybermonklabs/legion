@@ -2380,6 +2380,9 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 	case err != nil:
 		return fmt.Errorf("publish the ask of round %s for %s to its %s: %w", payload.Round, row.Issue, payload.Role, err)
 	}
+	if row.FirstPublish != nil && (outcome == supervise.UpdateAskSessionEnded || outcome == supervise.UpdateAskClaimFailed) {
+		return wait.New("the claim runs no session, and an earlier attempt of this ask may have reached it, so its row keeps its key")
+	}
 	switch outcome {
 	case supervise.UpdateAskDelivered:
 		r.log.Info("outbox update ask published to the role topic", fields...)
@@ -2393,6 +2396,8 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 		r.log.Info("outbox update ask finished without a publish: the daemon started the claim in another pod than its round's", fields...)
 	case supervise.UpdateAskSessionEnded:
 		r.log.Info("outbox update ask finished without a publish: the claim's session has ended", fields...)
+	case supervise.UpdateAskClaimFailed:
+		r.log.Info("outbox update ask finished without a publish: the claim failed", fields...)
 	case supervise.UpdateAskAnswered:
 		r.log.Info("outbox update ask finished without a publish: the role has answered its round", fields...)
 	}

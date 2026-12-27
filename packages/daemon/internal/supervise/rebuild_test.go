@@ -375,7 +375,7 @@ var rebuildFields = map[string]string{
 	"enrollmentSent":        "kept: where the row records its process",
 	"helloKey":              "kept: where the row records its process",
 	"podLoad":               "kept: where the row records its process, since a load has a bound once started",
-	"askDelivered":          "kept: a publish of an update round's ask that happened and whose mark the store refused (D9)",
+	"askDelivered":          "kept: a publish of an update round's ask that happened, whose mark the store can refuse at once or once it is owed (D9)",
 	"bootRelaunchOwed":      "kept: whether the boot's relaunch of a launch it released is still to be decided, which the row does not hold; that relaunch's decision clears it",
 	"bootReleaseRefused":    "kept: whether the boot's release of the claim's unfinished launch met a refused write, so the boot, not the rebuild, launches the claim; the release that stands clears it",
 	"refusal":               "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
@@ -1394,6 +1394,27 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 		}
 		if reached.calls != 1 {
 			t.Fatalf("the ask was published %d times, want once", reached.calls)
+		}
+		wantStoredMark(t, h, true)
+	})
+
+	t.Run("a delivered ask whose mark is owed, and then refused, is marked by its row's next run and published once", func(t *testing.T) {
+		h, s := inRound(t)
+		reached := &askPublisher{delivered: true}
+		h.store.fail("PutClaim", brokenConnection())
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); err == nil || outcome != UpdateAskDelivered {
+			t.Fatalf("the delivered ask over a broken connection = %v, %v; want it delivered with its mark owed", outcome, err)
+		}
+		h.store.fail("PutClaim", nil)
+		s.refuseCalls("PutClaim")
+		wantBusy(t, h, reached, 1, h.clock.Now().Add(testProbe))
+		h.wantMemoryIsTheRow()
+		wantStoredMark(t, h, false)
+
+		s.refuseWhere(nil)
+		h.advance(testProbe)
+		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, h.clock.Now(), reached.publish); err != nil || outcome != UpdateAskAlreadyDelivered || reached.calls != 1 {
+			t.Fatalf("the row's next run = %v, %v after %d publishes; want it already delivered and one publish", outcome, err, reached.calls)
 		}
 		wantStoredMark(t, h, true)
 	})
