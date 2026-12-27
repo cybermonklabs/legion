@@ -11,7 +11,9 @@ body: |-
   `gcp:Dispatch` sets `ENVOY_MACHINE_ID` to its `hostname` for `envoy-dispatch` and the migrate Job,
   and `aws:Dispatch` sets it to the component's name: the machine id of Dispatch's NATS grant. No
   Dispatch build reads it yet, and a later release refuses to start without it, so this version of
-  the component reaches each stack before that image.
+  the component reaches each stack before that image. Taking this version changes the pod and task
+  templates, so it rolls Dispatch once, with a short outage on a `gcp:Dispatch` at one replica and
+  on an `aws:Dispatch` on a tailnet.
 time: 2026-12-24T06:45:00Z
 custom:
     Issue: INFRA-9586
