@@ -8,11 +8,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -92,10 +94,29 @@ func (rig *inclusionCloseRig) setupReport(t *testing.T, repo, reported, head, me
 		seedExec(t, rig.database, "accept the exact earlier report before the pull request finalizes",
 			`update workflow_run_reports set commit_id = $2 where id = $1`, receipt, reported)
 	}
-	writeKnownMergeOnBase(t, rig.database, repo, number, head, rig.issue, "main", merge)
+	rig.finalizeMerge(t, repo, number, head, merge)
 	rig.finalizedHead.Store(head)
 	rig.setRepositoryID(t, repo, map[string]int64{closeRepo: inclusionRepoID, inclusionRepo: inclusionRepoID + 1}[repo])
 	return attempt
+}
+
+// finalizeMerge records the pull request's merge as the webhook path records it
+// (delivery.pullRequestWriter.recordPullRequestHead): the event names the head repository, so the
+// pull's protection rests on that proof, and it carries the repository and pull IDs.
+func (rig *inclusionCloseRig) finalizeMerge(t *testing.T, repo string, number int, head, merge string) {
+	t.Helper()
+	at := time.Now()
+	mergedAt := time.Date(2026, time.November, 20, 12, 0, 0, 0, time.UTC)
+	repositoryID, pullID := testPullIDs(repo, number)
+	issue := rig.issue
+	if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
+		Repo: repo, Number: number, HeadSHA: head, HeadRef: "legion/work", VerifiedHeadRepository: repo,
+		PullRepositoryID: repositoryID, PullRequestID: pullID,
+		BaseRef: "main", State: "merged", IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
+		EventAt: &at, CheckedAt: &at, MergeCommitSHA: merge, MergedAt: &mergedAt,
+	}); err != nil {
+		t.Fatalf("record the merge of %s#%d: %v", repo, number, err)
+	}
 }
 
 func (rig *inclusionCloseRig) setRepositoryID(t *testing.T, repo string, id int64) {

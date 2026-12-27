@@ -32,6 +32,9 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 			source := newDependencyPlanIssue(t, tour, "deliver")
 			waiter := newDependencyPlanIssue(t, tour, "wait")
 			setDefaultRepository(t, tour.handler, legionProjectOf(source.issue.Key), repo)
+			// The deliverable's first launch anchors its pull identity from GitHub
+			// (anchorTaskPlacement), and its report reads it (readRunReportPull).
+			source.serveTaskPullIdentity(repo, 42)
 			ctx := t.Context()
 			if _, err := tour.database.Pool.Exec(ctx, `
 				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
@@ -52,10 +55,14 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 			writePull := func(head, merged string) {
 				t.Helper()
 				now := time.Now().UTC()
+				// The webhook's envelope carries the repository and pull IDs of the same
+				// observation, and the writer stores them (recordPullRequestHead).
+				repositoryID, pullID := testPullIDs(repo, 42)
 				pull := delivery.PullRequestHead{
 					Repo: repo, Number: 42, HeadSHA: head, HeadRef: "work/delivery", BaseRef: "main",
 					State: "open", IssueKey: &source.issue.Key, AttributionComplete: true, AttributionSource: "title",
 					VerifiedHeadRepository: repo, EventAt: &now, CheckedAt: &now,
+					PullRepositoryID: repositoryID, PullRequestID: pullID,
 				}
 				if merged != "" {
 					pull.State, pull.MergeCommitSHA, pull.MergedAt = "merged", merged, &now

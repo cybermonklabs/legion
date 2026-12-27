@@ -162,11 +162,14 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 				if state == "merged" {
 					merge, mergedAt = strings.Repeat("c", 40), &now
 				}
+				// The webhook's envelope carries the repository and pull IDs of the same
+				// observation, and the writer stores them (recordPullRequestHead).
+				repositoryID, pullID := testPullIDs(settlementRepo, number)
 				if err := delivery.UpsertPullRequestHead(ctx, f.database.Pool, f.served.deps.Events, delivery.PullRequestHead{
 					Repo: settlementRepo, Number: number, HeadSHA: head, HeadRef: "legion/" + f.issue.Key,
 					BaseRef: base, IssueKey: &f.issue.Key, AttributionSource: "branch", AttributionComplete: true,
 					State: state, MergeCommitSHA: merge, MergedAt: mergedAt, EventAt: &now, CheckedAt: &now,
-					VerifiedHeadRepository: settlementRepo,
+					VerifiedHeadRepository: settlementRepo, PullRepositoryID: repositoryID, PullRequestID: pullID,
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -929,11 +932,14 @@ func TestTaskTesterRejectsReusedSourceSlugAfterProtectedPrune(t *testing.T) {
 	}
 	assertOriginalStanding("reporting the pass on live checks", f.workflow(t))
 	now := time.Now()
+	// The webhook's envelope carries the repository and pull IDs of the same observation, and the
+	// writer stores them (recordPullRequestHead).
+	repositoryID, pullID := testPullIDs(settlementRepo, settlementPull)
 	if err := delivery.UpsertPullRequestHead(ctx, f.database.Pool, f.served.deps.Events, delivery.PullRequestHead{
 		Repo: settlementRepo, Number: settlementPull, HeadSHA: taskWorkflowHead, HeadRef: "legion/" + f.issue.Key,
 		BaseRef: "main", IssueKey: &f.issue.Key, AttributionSource: "branch", AttributionComplete: true,
 		State: "merged", MergeCommitSHA: strings.Repeat("c", 40), MergedAt: &now, EventAt: &now, CheckedAt: &now,
-		VerifiedHeadRepository: settlementRepo,
+		VerifiedHeadRepository: settlementRepo, PullRepositoryID: repositoryID, PullRequestID: pullID,
 	}); err != nil {
 		t.Fatal(err)
 	}

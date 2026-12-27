@@ -395,6 +395,9 @@ func TestTaskWorkflowReadsTheReportedPullInItsOwnRepository(t *testing.T) {
 	const originalRepo = "acme/widgets"
 	const reportRepo = "acme/build"
 	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), originalRepo)
+	// The task's first launch anchors the second repository's identity, and its report reads the
+	// reported pull's identity, both from GitHub (anchorTaskPlacement, readRunReportPull).
+	rig.serveTaskPullIdentity(reportRepo, 73)
 	wantStatus(t, "link both pull requests to the issue", rig.call(t, http.MethodPatch, "", tourPerson("alice"), map[string]any{
 		"external_links": []map[string]string{
 			{"url": "https://github.com/acme/widgets/pull/73"},

@@ -119,6 +119,8 @@ func TestHistoricalAttestedFailureRecordsTheDeliveredTargetDefect(t *testing.T) 
 
 func TestHistoricalGeneratedProductionFailureUsesItsProtectedMerge(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
+	// The source's first launch anchors its pull identity from GitHub (anchorTaskPlacement).
+	rig.serveTaskPullIdentity(settlementRepo, settlementPull)
 	f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
 	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
 	wantStatus(t, "select a generated production check", f.call(t, http.MethodPut,

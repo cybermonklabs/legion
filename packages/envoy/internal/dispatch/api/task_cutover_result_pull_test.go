@@ -261,9 +261,11 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 			recordMerge := func(repository string, id int64) {
 				t.Helper()
 				now := time.Now().UTC()
+				// Recorded as the webhook path records it (recordPullRequestHead): the event names
+				// the head repository, so the pull's protection rests on that proof.
 				if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, f.served.deps.Events, delivery.PullRequestHead{
 					Repo: repository, Number: number, PullRepositoryID: id, PullRequestID: testPullID(id, number),
-					HeadSHA: taskWorkflowHead, HeadRef: "legion/work", BaseRef: "main", State: "merged",
+					HeadSHA: taskWorkflowHead, HeadRef: "legion/work", VerifiedHeadRepository: repository, BaseRef: "main", State: "merged",
 					IssueKey: &f.issue.Key, AttributionSource: "title", AttributionComplete: true, URL: url,
 					MergedAt: &now, EventAt: &now, CheckedAt: &now, MergeCommitSHA: strings.Repeat("c", 40),
 				}); err != nil {
@@ -622,7 +624,18 @@ func TestAPlacementReportUsesOnlyTheIdentityRecordedAtLaunch(t *testing.T) {
 				t.Fatalf("stored launch identity = (%d, %d), want (%d, %d)",
 					placement.RepositoryID, placement.PullID, wantRepoID, wantPullID)
 			}
-			writeKnownMergeOnBase(t, f.database, settlementRepo, settlementPull, taskWorkflowHead, f.issue.Key, "main", strings.Repeat("c", 40))
+			// The merge is recorded as the webhook path records it (recordPullRequestHead): the event
+			// names the head repository, so the pull's protection rests on that proof, and it carries
+			// the repository and pull IDs.
+			mergedAt := time.Now()
+			if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, delivery.PullRequestHead{
+				Repo: settlementRepo, Number: settlementPull, HeadSHA: taskWorkflowHead, HeadRef: "legion/work",
+				VerifiedHeadRepository: settlementRepo, PullRepositoryID: repositoryID, PullRequestID: pullID,
+				BaseRef: "main", State: "merged", IssueKey: &f.issue.Key, AttributionSource: "title", AttributionComplete: true,
+				EventAt: &mergedAt, CheckedAt: &mergedAt, MergeCommitSHA: strings.Repeat("c", 40), MergedAt: &mergedAt,
+			}); err != nil {
+				t.Fatalf("record the merge of %s#%d: %v", settlementRepo, settlementPull, err)
+			}
 			if !tc.staleAtLaunch && !tc.conflictingReads {
 				servePullAs(repositoryID)
 			}

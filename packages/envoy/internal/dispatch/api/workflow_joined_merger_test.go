@@ -163,6 +163,8 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 				push(branch, head)
 				h.Open(number, f.issue.Key, head, branch, "main")
 				verifyFixturePullRepository(t, f.database, repo, number)
+				// The first launch at this pull anchors its identity from GitHub (anchorTaskPlacement).
+				f.serveTaskPullIdentity(repo, number)
 			}
 			openPull(apiPull, "joined-gate-api", apiHead)
 			openPull(runnerPull, runnerBranch, runnerHead)

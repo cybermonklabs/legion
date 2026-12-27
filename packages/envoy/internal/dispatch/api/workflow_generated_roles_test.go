@@ -20,6 +20,10 @@ import (
 
 func TestGeneratedMergerAndRetroUseOrdinaryTaskCustody(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
+	// Production anchors a work-producing task's pull identity at its first launch, which reads
+	// GitHub for the repository and pull IDs (anchorTaskPlacement, readRunReportPull). Serve that
+	// read, as newTaskSettlementFixture does.
+	rig.serveTaskPullIdentity(settlementRepo, settlementPull)
 	f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
 	doc := createIssueDocument(t, rig.handler, rig.issue.Key, "plan.md", ":::plan_task{#work}\nImplement the change.\n:::\n\n:::plan_task{#review}\nReview the change.\n:::\n")
 	planID := uuid.NewString()
@@ -150,6 +154,8 @@ func TestGeneratedRolesKeepTwoMergingTasksIndependent(t *testing.T) {
 		number int
 		head   string
 	}{{settlementPull, taskWorkflowHead}, {secondPull, lifecycleNextHead}} {
+		// Each pull's first launch anchors its identity from GitHub (anchorTaskPlacement).
+		f.serveTaskPullIdentity(settlementRepo, item.number)
 		writeHead(t, f.database, settlementRepo, item.number, item.head, "open", f.issue.Key)
 	}
 	if _, err := f.database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
@@ -275,11 +281,14 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 					f.call(t, http.MethodPut, path, worker, exact), http.StatusConflict)
 			}
 			now := time.Now()
+			// The webhook's envelope carries the repository and pull IDs of the same observation,
+			// and the writer stores them (recordPullRequestHead).
+			repositoryID, pullID := testPullIDs(settlementRepo, settlementPull)
 			if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, f.served.deps.Events, delivery.PullRequestHead{
 				Repo: settlementRepo, Number: settlementPull, HeadSHA: taskWorkflowHead, HeadRef: "legion/" + f.issue.Key,
 				BaseRef: tc.base, IssueKey: &f.issue.Key, AttributionSource: "branch", AttributionComplete: true,
 				State: "merged", MergeCommitSHA: merge, MergedAt: &now, EventAt: &now, CheckedAt: &now,
-				VerifiedHeadRepository: settlementRepo,
+				VerifiedHeadRepository: settlementRepo, PullRepositoryID: repositoryID, PullRequestID: pullID,
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -777,6 +786,8 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 	f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
 	h := mergewindowtest.NewHarness(t, f.database)
 	repo := mergewindowtest.Repo
+	// The joiner's first launch anchors the pull's identity from GitHub (anchorTaskPlacement).
+	f.serveTaskPullIdentity(repo, settlementPull)
 	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
 	forward := h.Origin.SHA("m_apart")
 	worktree := h.Origin.Clone(t)
