@@ -1512,7 +1512,7 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 				ExpectsReply:   "optional",
 			})
 			want := map[string]any{
-				"topic": "notifications.role." + role, "source": "dispatch", "message": "Who planned this?",
+				"topic": "notifications.role.INFRA." + role, "source": "dispatch", "message": "Who planned this?",
 				"payload":         `{"event":{"type":"message.created"},"delivery":{"attempt":1,"mode":"aside"}}`,
 				"idempotency_key": "message-1:aside", "urgency": "high", "expects_reply": "optional", "keep": true,
 				"dispatch_post": map[string]any{"kind": testPublishedPost.Kind, "id": testPublishedPost.ID},

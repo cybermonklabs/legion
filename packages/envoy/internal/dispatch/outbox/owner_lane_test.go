@@ -80,7 +80,7 @@ func TestAnOwnersSecondEventDoesNotOvertakeItsFirstWhileItsForwardIsUnacknowledg
 	rig.claim(t, stalledRole, stalledHolder, session.SessionEntry{SelfSubscribed: true})
 	rig.narrowAgentCapture(t)
 	silent := rig.receiver(t, stalledHolder)
-	topic := subscribe(t, rig.conn, "notifications.dispatch.issue.*.message.created")
+	topic := subscribe(t, rig.conn, "notifications.dispatch.issue.TT.*.message.created")
 
 	deps := rig.deps()
 	deps.Listen = rig.database.Pool.Listener
@@ -132,7 +132,7 @@ func TestAnEventCommittedWhileItsOwnerIsInFlightIsReadWhenThatOwnerIsBack(t *tes
 	const (
 		stalledRole, stalledHolder = "stalled-reviewer", "ses_never_acknowledged"
 		attempts                   = 6
-		issueTopic                 = "notifications.dispatch.issue.T-1.message.created"
+		issueTopic                 = "notifications.dispatch.issue.TT.T-1.message.created"
 	)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	ack, timers := clocktest.New(time.Time{}), clocktest.New(time.Time{})
@@ -151,7 +151,7 @@ func TestAnEventCommittedWhileItsOwnerIsInFlightIsReadWhenThatOwnerIsBack(t *tes
 	deps.Listen = rig.database.Pool.Listener
 	topicAck := make(chan topicAnswer, 1)
 	deps.Publisher = reportTopicAck{Publisher: rig.client, result: topicAck}
-	outbox := New(deps)
+	outbox := New(windowed(deps))
 	stop, atRest := runResting(t, outbox, timers)
 	defer stop()
 	atRest("the holder resting with the first issue backed off")
@@ -241,14 +241,14 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 	deps := Deps{Store: database, Publisher: publisher}
 	holder := holding(t, deps).instance
 	before := eventUpdates(t, database)
-	if _, err := scanBatch(context.Background(), deps, unfenced{}, holder); err != nil {
+	if _, err := scanBatch(context.Background(), windowed(deps), unfenced{}, holder); err != nil {
 		t.Fatalf("scan the batch: %v", err)
 	}
 
 	if written := eventUpdates(t, database) - before; written != 3 {
 		t.Fatalf("the batch updated events %d times for its 3 events, want one write each; the outbox logged:\n%s", written, logged.String())
 	}
-	reached := []string{contracts.LegacyDispatchIssueSubject("T-2", denied.Type), contracts.DispatchIssueSubject("TT", "T-2", denied.Type)}
+	reached := []string{contracts.DispatchIssueSubject("TT", "T-2", denied.Type)}
 	attempts, failure, destinations := eventState(t, database, denied.ID)
 	if attempts != 1 || failure == nil || !strings.Contains(*failure, bus.ErrPublishDenied.Error()) || !slices.Equal(destinations, reached) {
 		t.Fatalf("event %d has attempt_count %d, publish_error %s and published_destinations %v, want the one attempt its denial counts, naming the denial, with %v reached",

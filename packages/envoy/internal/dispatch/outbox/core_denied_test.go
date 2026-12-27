@@ -30,7 +30,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-const roleTopic = "notifications.role.reviewer"
+const roleTopic = "notifications.role._.reviewer"
 
 func grantedNATS(t *testing.T, allow ...string) (*bus.Client, *natsgo.Conn, *testnats.NkeyGrant) {
 	t.Helper()
@@ -112,7 +112,7 @@ func TestRunRetriesARoleForwardNATSDenies(t *testing.T) {
 	if slices.Contains(destinations, roleTopic) {
 		t.Fatalf("published_destinations = %v records the denied role route", destinations)
 	}
-	issueTopic := "notifications.dispatch.issue.T-1.message.created"
+	issueTopic := "notifications.dispatch.issue.TT.T-1.message.created"
 	if !slices.Contains(destinations, issueTopic) {
 		t.Fatalf("published_destinations = %v, want the granted issue topic %s", destinations, issueTopic)
 	}
@@ -206,8 +206,8 @@ func TestTheRetryAfterAGrantDeliversOnlyTheDeniedRoute(t *testing.T) {
 	})
 
 	destinations, _ := publishedDestinations(t, database, event.ID)
-	issueTopic := "notifications.dispatch.issue.T-1.comment.created"
-	want := []string{issueTopic, contracts.DispatchIssueSubject("TT", "T-1", event.Type), authorTopic, roleTopic}
+	issueTopic := "notifications.dispatch.issue.TT.T-1.comment.created"
+	want := []string{issueTopic, authorTopic, roleTopic}
 	if !slices.Equal(destinations, want) {
 		t.Fatalf("published_destinations = %v, want %v", destinations, want)
 	}
@@ -265,7 +265,7 @@ func TestRunRetriesAnIssueTopicNATSDenies(t *testing.T) {
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	client, subscriber, _ := grantedNATS(t, "notifications.role.>", "_INBOX.>", "$JS.API.>")
-	issueTopic := "notifications.dispatch.issue.T-1.message.created"
+	issueTopic := "notifications.dispatch.issue.TT.T-1.message.created"
 	received := subscribe(t, subscriber, issueTopic)
 	database := storetest.Open(t)
 	broker := events.NewBroker()
@@ -275,11 +275,11 @@ func TestRunRetriesAnIssueTopicNATSDenies(t *testing.T) {
 		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Only the issue topic"},
 	})
 	registry := metrics.New()
-	stop := runRetriesHeld(t, New(Deps{
+	stop := runRetriesHeld(t, New(windowed(Deps{
 		Store: database, Publisher: client, Broker: broker, Listen: database.Pool.Listener,
 		PublishFailures: registry.NewCounter("envoy_dispatch_outbox_publish_failures_total",
 			"Destinations of an outbox publish attempt that did not reach NATS"),
-	}))
+	})))
 	defer stop()
 
 	waitFor(t, "the outbox's first attempt at the event settled", func() bool {
@@ -448,11 +448,11 @@ func TestRunCountsADeniedSubjectOncePerRefusedMessage(t *testing.T) {
 		Payload: map[string]any{"id": "comment-2", "body": "The second, a moment later."},
 	})
 	registry := metrics.New()
-	stop := runRetriesHeld(t, New(Deps{
+	stop := runRetriesHeld(t, New(windowed(Deps{
 		Store: database, Publisher: client, Broker: broker, Listen: database.Pool.Listener,
 		PublishFailures: registry.NewCounter("envoy_dispatch_outbox_publish_failures_total",
 			"Destinations of an outbox publish attempt that did not reach NATS"),
-	}))
+	})))
 	defer stop()
 
 	waitFor(t, "the outbox's first attempt at both events settled", func() bool {
@@ -507,7 +507,7 @@ func TestAPublishFailureThatEndsTheAttemptIsCountedOnce(t *testing.T) {
 		PublishFailures: registry.NewCounter("envoy_dispatch_outbox_publish_failures_total",
 			"Destinations of an outbox publish attempt that did not reach NATS")}
 
-	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
+	if _, err := scanBatch(context.Background(), windowed(deps), unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan batch: %v", err)
 	}
 	if topics := publisher.attempted(); len(topics) != 1 {

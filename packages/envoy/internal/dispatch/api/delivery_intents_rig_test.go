@@ -217,10 +217,10 @@ func runRelayBesideThrough(t *testing.T, served *server, publisher outbox.Publis
 
 func runRelayBesideUntil(served *server, publisher outbox.Publisher, atEnd func(func())) {
 	deps := outbox.Deps{
-		Store: served.deps.Store, Publisher: publisher,
-		Broker:     served.deps.Events,
-		Listen:     served.deps.Store.Pool.Listener,
-		RoleClaims: claimedRole{}, Sessions: claimedRole{},
+		Store: served.deps.Store, Publisher: publisher, WindowUntil: windowOf(publisher),
+		Broker:  served.deps.Events,
+		Listen:  served.deps.Store.Pool.Listener,
+		Roles:   claimedRole{},
 		Intents: served.background().RelayIntent,
 	}
 	ctx, cancel := context.WithCancel(context.Background())

@@ -19,8 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/legionclaim"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -49,7 +49,7 @@ func newKeepingListener(t *testing.T, client *bus.Client) *keepingListener {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			role := strings.TrimPrefix(input.Topic, contracts.RoleTopicPrefix)
+			role, _ := subjectnames.RoleClaim(input.Topic)
 			item := contracts.MessageEnvelope(contracts.Message{Source: input.Source, Text: input.Message},
 				input.Topic, bus.PublishDedupePrefix+input.IdempotencyKey)
 			item.SourceEventID = bus.DispatchPostEventID(*input.DispatchPost)
@@ -123,12 +123,19 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 	testcleanup.Add(t, notices.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
-	holders := roles.NewBuckets(client, roles.Windows{})
+	publisher, err := envoybus.ConnectPublisher("first-message-mention-outbox", []string{url}, func(string) (string, bool) { return "", false }, "", envoybus.PublisherClocks{})
+	if err != nil {
+		t.Fatalf("connect the outbox publisher: %v", err)
+	}
+	testcleanup.Add(t, publisher.Close)
+	testwait.Eventually(t, "the outbox publisher connection", publisher.Connected)
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener,
-			RoleClaims: holders, Sessions: holders, KeptLanes: client, KeptExpiryNotices: notices,
+			Store: database, Publisher: publisher,
+			WindowUntil: func(deadline func() time.Time) outbox.Sender { return publisher.WindowUntil(deadline) },
+			Broker:      events.NewBroker(), Listen: database.Pool.Listener,
+			Roles: publisher.RoleReads(0, 0), KeptLanes: publisher, KeptExpiryNotices: notices,
 			Intents: served.background().RelayIntent,
 		}).Run(ctx)
 	}()
@@ -152,7 +159,7 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 		t.Fatalf("decode the kept copy: %v", err)
 	}
 	post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID}
-	if item.Topic != contracts.RoleTopicPrefix+role || item.Source != "dispatch" || item.SourceEventID != bus.DispatchPostEventID(post) {
+	if item.Topic != contracts.RoleSubject(contracts.RoleProject(role), role) || item.Source != "dispatch" || item.SourceEventID != bus.DispatchPostEventID(post) {
 		t.Fatalf("the kept copy = topic %q, source %q, source event %q; want Dispatch's delivery of comment %s on %s's topic",
 			item.Topic, item.Source, item.SourceEventID, comment.ID, role)
 	}

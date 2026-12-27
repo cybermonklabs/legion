@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -143,7 +144,7 @@ func (rig *relayRig) deps(t *testing.T) Deps {
 	holders := standInRoles{Windows: roles.Windows{Now: roleRigNow}, listener: rig.listener}
 	return Deps{
 		Store: rig.database, Publisher: rig.published, Broker: rig.broker, Listen: rig.database.Pool.Listener,
-		RoleClaims: holders, Sessions: holders, Intents: rig.relay,
+		Roles: resolving(holders, holders), Intents: rig.relay,
 	}
 }
 
@@ -159,7 +160,7 @@ func (rig *relayRig) runRelay(t *testing.T, timers *clocktest.Fake) (*Outbox, fu
 // publish-failure counter it reads (countingRefusals).
 func (rig *relayRig) runRelayOn(t *testing.T, deps Deps, timers *clocktest.Fake) (*Outbox, func(what string)) {
 	t.Helper()
-	outbox := New(deps)
+	outbox := New(windowed(deps))
 	if timers != nil {
 		outbox.clock = timers
 	}
@@ -845,8 +846,12 @@ func (l *standInListener) writePublish(t *testing.T, w http.ResponseWriter, r *h
 	l.envelopes++
 	envelope := fmt.Sprintf("kept-%d", l.envelopes)
 	l.mu.Unlock()
+	role, ok := subjectnames.RoleClaim(publish.Topic)
+	if !ok {
+		t.Fatalf("publish topic %q names no role", publish.Topic)
+	}
 	l.record(standInSend{
-		role: strings.TrimPrefix(publish.Topic, contracts.RoleTopicPrefix), key: publish.IdempotencyKey,
+		role: role, key: publish.IdempotencyKey,
 		answered: sendKeptPrefix + publish.Topic,
 	})
 	w.WriteHeader(http.StatusAccepted)

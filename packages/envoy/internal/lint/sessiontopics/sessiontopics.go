@@ -20,11 +20,12 @@ const (
 
 var Analyzer = &analysis.Analyzer{
 	Name: "sessiontopics",
-	Doc:  "reports direct agent subject construction outside the outbox's guarded builder",
+	Doc:  "reports obsolete issue and role publications and agent builders outside exact retained sites",
 	Run:  run,
 }
 
 func run(pass *analysis.Pass) (any, error) {
+	projectForms(pass)
 	if pass.Pkg.Path() != outbox {
 		return nil, nil
 	}

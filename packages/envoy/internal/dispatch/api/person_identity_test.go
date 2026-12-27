@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -18,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -405,10 +404,10 @@ func (r *identityRig) publish(t *testing.T, issue string) {
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: r.database, Publisher: acceptingPublisher{}, Broker: r.deps.Events,
-			Listen:     r.database.Pool.Listener,
-			Intents:    relayOf(r.deps),
-			RoleClaims: holder, Sessions: holder,
+			Store: r.database, Publisher: acceptingPublisher{}, WindowUntil: acceptingPublisher{}.WindowUntil, Broker: r.deps.Events,
+			Listen:  r.database.Pool.Listener,
+			Intents: relayOf(r.deps),
+			Roles:   holder,
 		}).Run(ctx)
 	}()
 	defer func() {
@@ -423,19 +422,9 @@ func (r *identityRig) publish(t *testing.T, issue string) {
 
 type provedSessionHoldsTheRole struct{}
 
-func (provedSessionHoldsTheRole) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
-	return envoystore.RoleClaim{HolderSessionID: brokerTestSession}, nil
+func (provedSessionHoldsTheRole) Resolve(context.Context, string) (envoybus.RoleResolution, error) {
+	return envoybus.RoleResolution{State: envoybus.RoleLive, Holder: brokerTestSession}, nil
 }
-
-func (provedSessionHoldsTheRole) Holder(context.Context, string) (session.SessionEntry, error) {
-	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
-}
-
-func (provedSessionHoldsTheRole) EntryState(entry session.SessionEntry) session.State {
-	return session.StateOf(entry, time.Now(), session.LiveWindow, session.GoneHorizon)
-}
-
-func (provedSessionHoldsTheRole) LastSeen(string) int64 { return time.Now().UnixMilli() }
 
 func bearerTokenRequest(t *testing.T, handler http.Handler, method, target, credential string, body any) *httptest.ResponseRecorder {
 	t.Helper()

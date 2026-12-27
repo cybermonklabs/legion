@@ -51,7 +51,7 @@ func TestTheOutboxForwardsToARoleHolderInsideTheLiveWindow(t *testing.T) {
 	rig := newRoleRig(t)
 	const role, holder = "window-holder", "ses_window_outbox_holder"
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	roleTopic, holderSubject := contracts.RoleTopicPrefix+role, contracts.LegacyAgentSubject(holder)
+	roleTopic, holderSubject := contracts.RoleSubject(contracts.RoleProject(role), role), contracts.LegacyAgentSubject(holder)
 
 	relay := testnats.Connect(t, rig.url)
 	if _, err := relay.Subscribe(bus.DeliverSubject(holder), func(msg *natsgo.Msg) {

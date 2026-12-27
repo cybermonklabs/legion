@@ -55,8 +55,8 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 	row.held = startProcessWith(t, name, rig.database, row.proxy.URL(), counter, func(client *bus.Client, deps *Deps) {
 		row.client = client
 		holders := roles.NewBuckets(client, roles.Windows{Now: roleRigNow})
-		deps.RoleClaims, deps.Sessions = holders, holders
-		deps.KeptLanes = gatedLanes{KeptLaneReader: client, subject: bus.KeptRoleSubject(keepHandoverRole), gate: row.gate}
+		deps.Roles = resolving(holders, holders)
+		deps.KeptLanes = gatedLanes{KeptLaneReader: busKeptLanes{client}, subject: bus.KeptRoleSubject(keepHandoverRole), gate: row.gate}
 		row.keeps = claimedUnderTheKeep(deps.Publisher, func() {
 			claimed <- rig.claimUnder(keepHandoverRole, keepHandoverHolder, session.SessionEntry{SelfSubscribed: true})
 		})

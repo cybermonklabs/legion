@@ -191,9 +191,9 @@ func recordResolution(t *testing.T, deps Deps, role string, event int64, holder 
 }
 
 func resolvedRoleWrite(role string, event int64, holder string, resolvedAt time.Time) graphWrite {
-	resolution := roles.Resolution{State: roles.Unclaimed}
+	resolution := busResolution{State: roles.Unclaimed}
 	if holder != "" {
-		resolution = roles.Resolution{State: roles.Live, Holder: holder}
+		resolution = busResolution{State: roles.Live, Holder: holder}
 	}
 	routed := &batchEvent{
 		pendingEvent: pendingEvent{event: model.Event{ID: event}},

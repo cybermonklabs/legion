@@ -1124,8 +1124,8 @@ func runTheOutbox(t *testing.T, database *store.Store, what, settled string) {
 	go func() {
 		defer close(done)
 		outbox.New(outbox.Deps{
-			Store: database, Publisher: censusStream{}, Broker: events.NewBroker(),
-			Listen: database.Pool.Listener, RoleClaims: holders, Sessions: holders,
+			Store: database, Publisher: censusStream{}, WindowUntil: censusStream{}.WindowUntil, Broker: events.NewBroker(),
+			Listen: database.Pool.Listener, Roles: holders,
 		}).Run(ctx)
 	}()
 	defer func() {

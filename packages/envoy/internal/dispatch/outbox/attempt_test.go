@@ -91,7 +91,7 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 		t.Fatalf("the released batch armed %v while NATS was unreachable, want only a wake to scan again", armed)
 	}
 	topics := publisher.attempted()
-	firstHeads := []string{"notifications.dispatch.issue.T-1.comment.created", roleTopic, "notifications.agent.writer"}
+	firstHeads := []string{"notifications.dispatch.issue.TT.T-1.comment.created", roleTopic, "notifications.agent.writer"}
 	for index, topic := range topics {
 		if topic != firstHeads[index%len(firstHeads)] {
 			t.Fatalf("sent %v while NATS was unreachable, want only the first event's three chain heads at each scan", topics)
@@ -122,8 +122,9 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	}
 	publisher := &countingPublisher{}
 	var logs lockedBuffer
-	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker,
-		Listen: database.Pool.Listener, Logger: slog.New(slog.NewTextHandler(&logs, nil))}))
+	outbox := New(windowed(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker,
+		Listen: database.Pool.Listener, Logger: slog.New(slog.NewTextHandler(&logs, nil))})))
+
 	stop, atRest := runResting(t, outbox, clocktest.New(time.Time{}))
 	defer stop()
 

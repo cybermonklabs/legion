@@ -108,7 +108,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 
 	t.Run("a fallback copy of a role topic forwards to the role's claim", func(t *testing.T) {
 		t.Parallel()
-		deps := Deps{RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
+		deps := Deps{Roles: resolving(unclaimedRoles, unclaimedRoles)}
 		for _, form := range []string{contracts.RoleTopicPrefix + namedLegion, contracts.RoleSubject("TEST", namedLegion)} {
 			forward := fallbackRoleForward(context.Background(), deps, contracts.Envelope{Topic: form}, form)
 			if forward == nil || forward.keptFor != namedLegion {
@@ -227,7 +227,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	t.Run("the delivery intents' copy rule reads the session either form of a lane's key names", func(t *testing.T) {
 		t.Parallel()
 		held := liveClaim(namedSession)
-		deps := Deps{RoleClaims: held, Sessions: held}
+		deps := Deps{Roles: resolving(held, held)}
 		for _, form := range sessionForms {
 			holds := sessionHoldsRole(deps, form)
 			if holds == nil || !holds(context.Background(), namedLegion) {
@@ -290,15 +290,6 @@ func newStoredCopyRig(t *testing.T) storedCopyRig {
 	return storedCopyRig{client: client, reader: testnats.Connect(t, url)}
 }
 
-// TestAStoredCopyKeepsTheOldFormsIdAndOrder holds each copy the outbox stores on a session's agent
-// subject to the publication id and the order key of the subject's old form, whichever form the
-// copy names: the fallback pass stores the copy to the old form under the old form's id and settles
-// a copy to the session's form under a project or under NoProject unsent, as the stack refuses
-// that address; a batch's send to either form is stored under the old form's id; both forms of one
-// session's destination go on one chain; and what an event owes names the old form. An issue event
-// keeps one copy under each form of the issue's name, each under its own name's id, so a
-// subscriber of the project's issues receives it; and an event whose project-form copy was not
-// recorded reached sends that copy again.
 func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -374,7 +365,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 		if owed := owedKeys(batch[1], nil, nil); !slices.Equal(owed, sessionForms[:1]) {
 			t.Errorf("an event bound for %s owes %q, want the old form %q", sessionForms[1], owed, sessionForms[0])
 		}
-		sendChains(testwait.Context(t), Deps{}, unfenced{}, uuid.Nil, rig.client.WindowUntil(nil), chains, func(string) {})
+		sendChains(testwait.Context(t), Deps{}, unfenced{}, uuid.Nil, busWindow{rig.client.WindowUntil(nil)}, chains, func(string) {})
 		for index, form := range sessionForms {
 			if send := batch[index].sends[0]; send.state != reached {
 				t.Fatalf("the send to %s came to %v (%v), want it reached", form, send.state, send.err)
@@ -386,7 +377,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 		}
 	})
 
-	t.Run("an issue event keeps a copy under each form of the issue's name", func(t *testing.T) {
+	t.Run("an issue event keeps only the project form under its own id", func(t *testing.T) {
 		t.Parallel()
 		rig := newStoredCopyRig(t)
 		database := storetest.Open(t)
@@ -415,12 +406,13 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 		defer stop()
 		waitFor(t, "the issue's event published", func() bool { return publishedAt(t, database, event.ID) != nil })
 		key := fmt.Sprintf("dispatch-%d", event.ID)
-		for _, subject := range []string{
-			contracts.LegacyDispatchIssueSubject("TT-1", event.Type), contracts.DispatchIssueSubject("TT", "TT-1", event.Type),
-		} {
+		for _, subject := range []string{contracts.DispatchIssueSubject("TT", "TT-1", event.Type)} {
 			if got, want := storedMsgIDs(t, rig.reader, subject), []string{bus.ForwardMsgID(key, subject)}; !slices.Equal(got, want) {
 				t.Errorf("the stream holds the issue's copy on %s under %q, want %q", subject, got, want)
 			}
+		}
+		if old := contracts.LegacyDispatchIssueSubject("TT-1", event.Type); len(storedMsgIDs(t, rig.reader, old)) != 0 {
+			t.Errorf("the stream holds an obsolete issue copy on %s", old)
 		}
 		received, err := follower.NextMsgWithContext(testwait.Context(t))
 		if err != nil || received.Subject != contracts.DispatchIssueSubject("TT", "TT-1", event.Type) {

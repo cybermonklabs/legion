@@ -109,7 +109,7 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 	t.Cleanup(func() { bustest.Close(t, publisher) })
 	deps := rig.deps(t)
 	deps.Publisher = publisher
-	newOutbox := New(deps)
+	newOutbox := New(windowed(deps))
 	newOutbox.clock = clocktest.New(time.Time{})
 	waits := standbyWaits(newOutbox)
 	standbyListening := newOutbox.afterListening

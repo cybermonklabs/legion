@@ -42,7 +42,7 @@ func TestDeliveredToIsAPointFactTheFenceDoesNotDrop(t *testing.T) {
 	claim := liveClaim(roleHolder)
 	publisher := &recordingPublisher{failSummary: payloadSummary(earlier, "")}
 	outbox := holding(t, Deps{Store: database, Publisher: publisher, Broker: broker,
-		RoleClaims: claim, Sessions: claim})
+		Roles: resolving(claim, claim)})
 
 	outbox.scan(ctx, unfenced{})
 	requirePublished(t, database, later, true)

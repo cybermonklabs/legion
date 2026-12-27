@@ -39,7 +39,7 @@ func TestADirectMessageBehindABackedOffOneWaitsForItsRetry(t *testing.T) {
 	// (nextIntentPass), which is how the test reads that a pass has ended. The outbox is built
 	// here rather than through the rig, so the seam is set before Run starts.
 	var arms atomic.Int64
-	outbox := New(rig.deps(t))
+	outbox := New(windowed(rig.deps(t)))
 	outbox.clock = timers
 	outbox.afterIntentPassArmed = func(time.Duration) { arms.Add(1) }
 	t.Cleanup(runOn(t, outbox))

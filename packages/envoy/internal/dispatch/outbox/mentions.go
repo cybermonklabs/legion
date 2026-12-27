@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package outbox
 
 import (
@@ -12,7 +11,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -984,7 +982,7 @@ func routeTopic(route string) string {
 	}
 	switch parsed.Kind {
 	case "role":
-		return contracts.RoleTopicPrefix + parsed.ID
+		return contracts.RoleSubject(contracts.RoleProject(parsed.ID), parsed.ID)
 	case "session":
 		return contracts.LegacyAgentSubject(parsed.ID)
 	}
@@ -1413,7 +1411,7 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 	// changed is taken before the window's first send, as a batch takes it (publishBatch), so a
 	// keep's failed probe on a connection the client has replaced since is told from NATS lost.
 	changed := deps.Publisher.ConnectionChanged()
-	sender := deps.Publisher.WindowUntil(hold.Deadline)
+	sender := deps.WindowUntil(hold.Deadline)
 	handed := newKeptHandovers()
 	var sent []sentCopy
 	probeFailed := false
@@ -1536,7 +1534,7 @@ type fallbackSend struct {
 // forward's prefixed key, standing for the role's copy rather than that session's mention. A keep
 // stores the copy under the row's own key and every settled mention's key beside it, for the
 // role's next holder, where whoever forwards it on applies the same rule.
-func (s fallbackSend) send(ctx context.Context, deps Deps, sender bus.Sender, handed *keptHandovers) <-chan error {
+func (s fallbackSend) send(ctx context.Context, deps Deps, sender Sender, handed *keptHandovers) <-chan error {
 	switch {
 	case s.forward == nil:
 		return publishCopy(sender, s.item)

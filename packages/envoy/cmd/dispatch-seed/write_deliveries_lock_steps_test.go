@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
@@ -75,6 +77,27 @@ func TestTheSeedsDeliveryWriteTakesTheStoreLockOrder(t *testing.T) {
 		}
 		if written != 1 {
 			t.Errorf("%s wrote %d %s events of ask %s on %s, want 1", run, written, planned.eventType, id, seedLockIssue)
+		}
+		var destinations []string
+		if err := f.database.Pool.QueryRow(ctx, `
+			select published_destinations from events
+			where issue_key = $1 and type = $2 and payload->>'id' = $3
+		`, seedLockIssue, planned.eventType, id).Scan(&destinations); err != nil {
+			t.Fatalf("read seeded destinations: %v", err)
+		}
+		want := []string{
+			"notifications.dispatch.issue.SEEDLOCK.SEEDLOCK-1." + planned.eventType,
+			"notifications.agent.seed-lock-session",
+		}
+		if !slices.Equal(destinations, want) {
+			t.Errorf("seeded destinations = %v, want %v", destinations, want)
+		}
+		_, subjects, err := outbox.Envelope(model.Event{
+			IssueKey: new(seedLockIssue), Project: seedLockProject, Type: planned.eventType,
+			Actor: seedAuthor, Payload: map[string]any{},
+		}, "")
+		if err != nil || !slices.Equal(subjects, want[:1]) {
+			t.Errorf("outbox owner destinations = %v (%v), want seeded owner %v", subjects, err, want[:1])
 		}
 	}
 }

@@ -208,10 +208,11 @@ func relayUntilKilled(t *testing.T, encoded string) {
 			return model.IntentOutcome{}, nil
 		}
 	}
-	outbox := New(Deps{
+	outbox := New(windowed(Deps{
 		Store: database, Publisher: &lanePublisher{lanes: newAgentLanes()}, Broker: broker, Listen: database.Pool.Listener,
 		Intents: relay,
-	})
+	}))
+
 	switch marker.Point {
 	case killAfterSend:
 		outbox.afterIntentSend = kill

@@ -37,7 +37,7 @@ const stagedAhead = 24 * time.Hour
 
 // bareOutbox runs a synchronous fallback pass with the supplied dependencies and real hold clock.
 func bareOutbox(deps Deps, instance uuid.UUID) *Outbox {
-	return &Outbox{deps: deps, instance: instance}
+	return &Outbox{deps: windowed(deps), instance: instance}
 }
 
 // stagePublisherHold keeps the database row live while the holder's clock stands still.
@@ -282,7 +282,7 @@ func startProcessWith(t *testing.T, name string, database *store.Store, url stri
 	if with != nil {
 		with(client, &deps)
 	}
-	p.outbox = New(deps)
+	p.outbox = New(windowed(deps))
 	if set != nil {
 		set(p.outbox)
 	}
@@ -409,7 +409,7 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
-	outbox := New(Deps{Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener})
+	outbox := New(windowed(Deps{Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener}))
 	timers := clocktest.New(time.Time{})
 	outbox.holdClock, outbox.clock = holdClock, timers
 	type armedWait struct {
@@ -942,9 +942,10 @@ func TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses(t *tes
 	`, publisherHold, killed, frozen.Add(stagedAhead)); err != nil {
 		t.Fatalf("write the killed holder's last renewal: %v", err)
 	}
-	outbox := New(Deps{
+	outbox := New(windowed(Deps{
 		Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker(), Listen: database.Pool.Listener,
-	})
+	}))
+
 	timers := clocktest.New(time.Time{})
 	outbox.clock = timers
 	waits := standbyWaits(outbox)
@@ -1001,12 +1002,13 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
 	tracer := &statementTracer{}
-	standby := New(Deps{
+	standby := New(windowed(Deps{
 		Store:     tracedStore(t, storetest.SecondProcess(t, database), tracer),
 		Publisher: client,
 		Broker:    events.NewBroker(),
 		Listen:    database.Pool.Listener,
-	})
+	}))
+
 	standby.clock = clocktest.New(time.Time{})
 	waits := standbyWaits(standby)
 	t.Cleanup(runOn(t, standby))
@@ -1067,7 +1069,7 @@ func TestABatchPastThePublisherHoldsDeadlineSendsAndRecordsNothingMore(t *testin
 		})
 	}
 	publisher := &fenceAfterFirstSend{}
-	batch, err := scanBatch(context.Background(), Deps{Store: database, Publisher: publisher}, publisher, uuid.New())
+	batch, err := scanBatch(context.Background(), windowed(Deps{Store: database, Publisher: publisher}), publisher, uuid.New())
 	if err != nil {
 		t.Fatalf("scan the batch: %v", err)
 	}
@@ -1086,7 +1088,7 @@ func TestABatchPastThePublisherHoldsDeadlineSendsAndRecordsNothingMore(t *testin
 	if published != 0 || attempted != 0 {
 		t.Fatalf("%d events marked published and %d backed off past the deadline, want none written", published, attempted)
 	}
-	end := New(Deps{Store: database, Publisher: &recordingPublisher{}}).scan(context.Background(), publisher)
+	end := New(windowed(Deps{Store: database, Publisher: &recordingPublisher{}})).scan(context.Background(), publisher)
 	if !end.fenced {
 		t.Fatalf("a scan under a hold past its deadline ended %+v, want fenced before any claim", end)
 	}
@@ -1113,7 +1115,7 @@ func TestAHolderConnectedAgainWhenTheGraceEndsKeepsTheHold(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	publisher := &reconnectedQuietly{}
-	outbox := New(Deps{Store: database, Publisher: publisher})
+	outbox := New(windowed(Deps{Store: database, Publisher: publisher}))
 	epoch := time.Time{}
 	timers := clocktest.New(epoch)
 	outbox.clock = timers
@@ -1192,7 +1194,7 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
-	outbox := New(Deps{Store: tracedStore(t, database, tracer), Publisher: client})
+	outbox := New(windowed(Deps{Store: tracedStore(t, database, tracer), Publisher: client}))
 	outbox.holdClock = renewals
 	hold, _ := outbox.tryHold(ctx)
 	if hold == nil {
@@ -1365,7 +1367,7 @@ func TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop(t *testing.T) {
 	database := storetest.Open(t)
 	held := newHeldRelease()
 	defer held.let()
-	outbox := New(Deps{Store: tracedStore(t, database, held), Publisher: &recordingPublisher{}})
+	outbox := New(windowed(Deps{Store: tracedStore(t, database, held), Publisher: &recordingPublisher{}}))
 	fake := clocktest.New(time.Time{})
 	outbox.holdClock = fake
 	firstTick := fake.Now().Add(publisherHoldOptions.Renew)
@@ -1459,7 +1461,7 @@ func TestAFallbackPassThatFilledItsClaimLeavesTheHolderDueAgain(t *testing.T) {
 	const copies = batchSize + 1
 	commentID := seedFallbackBacklog(t, database, deps.Broker, copies)
 
-	outbox := New(deps)
+	outbox := New(windowed(deps))
 	hold, _ := outbox.tryHold(ctx)
 	if hold == nil {
 		t.Fatal("the outbox did not take the free publisher hold")
@@ -1537,7 +1539,7 @@ func TestAFallbackPassWhoseClaimFailedHasTheHolderPassAgain(t *testing.T) {
 	seedFallbackBacklog(t, database, deps.Broker, 1)
 	failEveryFallbackClaim(t, database)
 
-	outbox := New(deps)
+	outbox := New(windowed(deps))
 	hold, _ := outbox.tryHold(ctx)
 	if hold == nil {
 		t.Fatal("the outbox did not take the free publisher hold")

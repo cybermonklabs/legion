@@ -22,7 +22,7 @@ func TestAForwardKeyedByADeliveredMentionSkipsTheWaitForAnUnnamedMention(t *test
 	firstTarget, secondTarget := "role:"+first, "role:"+second
 	holderTarget := "session:" + holder
 	route := "role:" + routed
-	roleTopic := contracts.RoleTopicPrefix + routed
+	roleTopic := contracts.RoleSubject(contracts.RoleProject(routed), routed)
 
 	rig := newRoleRig(t)
 	rig.database, _ = frozenDatabaseClock(t, rig.database)
@@ -99,7 +99,7 @@ func TestAForwardKeyedByAFailedMentionStillWaitsForAnUnnamedMention(t *testing.T
 	firstTarget, secondTarget := "role:"+first, "role:"+second
 	holderTarget := "session:" + holder
 	route := "role:" + routed
-	roleTopic := contracts.RoleTopicPrefix + routed
+	roleTopic := contracts.RoleSubject(contracts.RoleProject(routed), routed)
 
 	rig := newRoleRig(t)
 	database, frozen := frozenDatabaseClock(t, rig.database)

@@ -587,7 +587,7 @@ func (o *Outbox) resolveIntentPassRoles(ctx context.Context, intents []model.Del
 			names = append(names, role)
 		}
 	}
-	if len(names) == 0 || o.deps.RoleClaims == nil || o.deps.Sessions == nil {
+	if len(names) == 0 || o.deps.Roles == nil {
 		return nil
 	}
 	resolved := resolveRoles(ctx, o.deps, names)

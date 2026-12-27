@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
+func TestIssueSubjectsPublishOnlyTheProjectCopy(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
@@ -64,8 +64,8 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 	}
 
 	holding(t, Deps{Store: database, Publisher: client, Broker: broker}).scan(ctx, unfenced{})
-	if got := storedCopies(t, client, "notifications.dispatch.issue.>"); got != 7 {
-		t.Fatalf("the stream holds %d issue copies, want two each for the three issue events and one for the orphan", got)
+	if got := storedCopies(t, client, "notifications.dispatch.issue.>"); got != 4 {
+		t.Fatalf("the stream holds %d issue copies, want one each for the three issue events and the orphan", got)
 	}
 
 	type delivery struct {
@@ -76,19 +76,17 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 		name, filter string
 		want         []delivery
 	}{
-		{"legacy", "notifications.dispatch.issue.T-1.>", []delivery{
-			{"notifications.dispatch.issue.T-1.issue.updated", issue.ID},
-			{"notifications.dispatch.issue.T-1.artifact.version", document.ID},
-		}},
+		{"legacy", "notifications.dispatch.issue.T-1.>", nil},
 		{"project-keyed", "notifications.dispatch.issue.TT.>", []delivery{
 			{"notifications.dispatch.issue.TT.T-1.issue.updated", issue.ID},
 			{"notifications.dispatch.issue.TT.T-1.artifact.version", document.ID},
 		}},
 		{"other-project", "notifications.dispatch.issue.QQ.>", []delivery{{"notifications.dispatch.issue.QQ.Q-1.issue.updated", other.ID}}},
-		{"other-legacy", "notifications.dispatch.issue.Q-1.>", []delivery{{"notifications.dispatch.issue.Q-1.issue.updated", other.ID}}},
+		{"other-legacy", "notifications.dispatch.issue.Q-1.>", nil},
 		{"project", "notifications.dispatch.project.TT.>", []delivery{{"notifications.dispatch.project.TT.project.updated", project.ID}}},
 		{"unlinked-document", "notifications.dispatch.document.TT.>", []delivery{{"notifications.dispatch.document.TT.notes.artifact.version", projectDoc.ID}}},
-		{"orphan-legacy", "notifications.dispatch.issue.ORPH-1.>", []delivery{{"notifications.dispatch.issue.ORPH-1.issue.updated", orphanID}}},
+		{"orphan-legacy", "notifications.dispatch.issue.ORPH-1.>", nil},
+		{"orphan-project", "notifications.dispatch.issue.ORPH.ORPH-1.>", []delivery{{"notifications.dispatch.issue.ORPH.ORPH-1.issue.updated", orphanID}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			js := client.JS()
@@ -100,6 +98,9 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 			}
 			if consumer.NumPending != uint64(len(tc.want)) {
 				t.Fatalf("%s has %d pending messages, want exactly %d", tc.filter, consumer.NumPending, len(tc.want))
+			}
+			if len(tc.want) == 0 {
+				return
 			}
 			sub, err := js.PullSubscribe(tc.filter, tc.name, natsgo.Bind(bus.Stream, tc.name))
 			if err != nil {
@@ -154,8 +155,8 @@ func TestIssueSubjectsRetryOnlyTheDeniedProjectSubject(t *testing.T) {
 	first, second := write(), write()
 	outbox := holding(t, Deps{Store: database, Publisher: client, Broker: broker})
 	outbox.scan(ctx, unfenced{})
-	if row := readEventRow(t, database, first.ID); !slices.Equal(row.destinations, []string{legacy}) || row.publishedAt != nil || row.attempts != 1 {
-		t.Fatalf("first attempt = %+v, want the legacy subject recorded and the project subject owed", row)
+	if row := readEventRow(t, database, first.ID); len(row.destinations) != 0 || row.publishedAt != nil || row.attempts != 1 {
+		t.Fatalf("first attempt = %+v, want no stored copy and the project subject owed", row)
 	}
 	if row := readEventRow(t, database, second.ID); len(row.destinations) != 0 || row.publishedAt != nil || row.attempts != 0 {
 		t.Fatalf("second event = %+v, want it held behind the first", row)
@@ -165,15 +166,18 @@ func TestIssueSubjectsRetryOnlyTheDeniedProjectSubject(t *testing.T) {
 	dueNow(t, database, second.ID)
 	outbox.scan(ctx, unfenced{})
 	for _, event := range []model.Event{first, second} {
-		if row := readEventRow(t, database, event.ID); row.publishedAt == nil || !slices.Equal(row.destinations, []string{legacy, canonical}) {
-			t.Fatalf("event %d after retry = %+v, want published once to both subjects", event.ID, row)
+		if row := readEventRow(t, database, event.ID); row.publishedAt == nil || !slices.Equal(row.destinations, []string{canonical}) {
+			t.Fatalf("event %d after retry = %+v, want published once to the project subject", event.ID, row)
 		}
 	}
 	flushSubscriber(t, subscriber)
+	if len(oldReceived) != 0 {
+		t.Fatalf("the legacy subject received %d copies, want none", len(oldReceived))
+	}
 	for _, received := range []struct {
 		subject string
 		frames  <-chan *natsgo.Msg
-	}{{legacy, oldReceived}, {canonical, newReceived}} {
+	}{{canonical, newReceived}} {
 		if len(received.frames) != 2 {
 			t.Fatalf("%s received %d publishes, want one per event, including across the retry", received.subject, len(received.frames))
 		}

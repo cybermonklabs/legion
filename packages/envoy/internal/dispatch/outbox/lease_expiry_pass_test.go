@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/roles"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -89,14 +88,14 @@ type gatedLanes struct {
 	gate    *passGate
 }
 
-func (g gatedLanes) NextStoredMessage(ctx context.Context, subject string, seq uint64) (_ bus.StoredMessage, err error) {
-	if subject == g.subject && g.gate.takes() {
+func (g gatedLanes) NextStoredKeptRole(ctx context.Context, role string, seq uint64) (_ envoybus.StoredMessage, err error) {
+	if bus.KeptRoleSubject(role) == g.subject && g.gate.takes() {
 		defer func() { g.gate.ended <- err }()
 		if err := g.gate.wait(ctx); err != nil {
-			return bus.StoredMessage{}, err
+			return envoybus.StoredMessage{}, err
 		}
 	}
-	return g.KeptLaneReader.NextStoredMessage(ctx, subject, seq)
+	return g.KeptLaneReader.NextStoredKeptRole(ctx, role, seq)
 }
 
 type gatedNotices struct {
@@ -125,19 +124,19 @@ func (n storedNotices) Next(ctx context.Context, sequence uint64) (envoybus.Kept
 }
 
 type gatedClaims struct {
-	roles.ClaimStore
+	RoleResolver
 	role string
 	gate *passGate
 }
 
-func (c gatedClaims) RoleClaim(ctx context.Context, role string) (_ envoystore.RoleClaim, err error) {
+func (c gatedClaims) Resolve(ctx context.Context, role string) (_ envoybus.RoleResolution, err error) {
 	if role == c.role && c.gate.takes() {
 		defer func() { c.gate.ended <- err }()
 		if err := c.gate.wait(ctx); err != nil {
-			return envoystore.RoleClaim{}, err
+			return envoybus.RoleResolution{}, err
 		}
 	}
-	return c.ClaimStore.RoleClaim(ctx, role)
+	return c.RoleResolver.Resolve(ctx, role)
 }
 
 type gatedKeeps struct {
@@ -147,7 +146,7 @@ type gatedKeeps struct {
 }
 
 func (p gatedKeeps) WindowUntil(deadline func() time.Time) bus.Sender {
-	return gatedKeepWindow{Sender: p.Publisher.WindowUntil(deadline), keeps: p}
+	return gatedKeepWindow{Sender: p.Publisher.(busWindows).WindowUntil(deadline), keeps: p}
 }
 
 type gatedKeepWindow struct {
@@ -198,7 +197,7 @@ var expiryPassCalls = []expiryPassCall{
 	{
 		name: "the read of a role's holder",
 		gateOn: func(deps *Deps, gate *passGate) {
-			deps.RoleClaims = gatedClaims{ClaimStore: deps.RoleClaims, role: expiryPassRole, gate: gate}
+			deps.Roles = gatedClaims{RoleResolver: deps.Roles, role: expiryPassRole, gate: gate}
 		},
 		recorded: true,
 	},
@@ -251,7 +250,7 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 	row.held = startProcessWith(t, name, row.database, row.proxy.URL(), row.counter, func(client *bus.Client, deps *Deps) {
 		row.client = client
 		holders := roles.NewBuckets(client, roles.Windows{})
-		deps.RoleClaims, deps.Sessions, deps.KeptLanes = holders, holders, client
+		deps.Roles, deps.KeptLanes = resolving(holders, holders), busKeptLanes{client}
 		notices, err := bus.ConnectKeptExpiryReader([]string{row.proxy.URL()}, bus.WithName(name+"-notices"),
 			bus.WithWindowClock(row.noticeWindow), bus.WithStartCheck(func(client *bus.Client) error {
 				row.notices = client
@@ -412,7 +411,7 @@ func TestAnExpiryPassThatReturnsAfterAnAnsweredProbeIsProbedAgain(t *testing.T) 
 			t.Parallel()
 			testwait.Bubble(t, func(t testing.TB) {
 				publisher := &answeredOnce{answered: make(chan struct{})}
-				outbox := New(Deps{Publisher: publisher})
+				outbox := New(windowed(Deps{Publisher: publisher}))
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				pass, endPass := context.WithCancel(ctx)

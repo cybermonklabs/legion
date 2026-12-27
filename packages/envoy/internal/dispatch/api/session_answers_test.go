@@ -18,11 +18,9 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -30,9 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -189,18 +184,11 @@ func (f *answersFixture) credit(t *testing.T, actor map[string]any) {
 	}
 }
 
-type unclaimedRoles struct{ roles.Windows }
+type unclaimedRoles struct{}
 
-func (unclaimedRoles) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
-	return envoystore.RoleClaim{}, nil
+func (unclaimedRoles) Resolve(context.Context, string) (envoybus.RoleResolution, error) {
+	return envoybus.RoleResolution{State: envoybus.RoleUnclaimed}, nil
 }
-
-// Holder is read only for a claimed role, so here it answers that no record stands.
-func (unclaimedRoles) Holder(context.Context, string) (session.SessionEntry, error) {
-	return session.SessionEntry{}, natsgo.ErrKeyNotFound
-}
-
-func (unclaimedRoles) LastSeen(string) int64 { return 0 }
 
 func (f *answersFixture) publishOutbox(t *testing.T) {
 	t.Helper()
@@ -225,9 +213,9 @@ func (f *answersFixture) publishOutboxItself(t *testing.T) {
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: f.database, Publisher: acceptingPublisher{}, Broker: f.deps.Events,
-			Listen:     f.database.Pool.Listener,
-			RoleClaims: unclaimedRoles{}, Sessions: unclaimedRoles{},
+			Store: f.database, Publisher: acceptingPublisher{}, WindowUntil: acceptingPublisher{}.WindowUntil, Broker: f.deps.Events,
+			Listen:  f.database.Pool.Listener,
+			Roles:   unclaimedRoles{},
 			Intents: f.served.background().RelayIntent,
 		}).Run(ctx)
 	}()
@@ -1052,7 +1040,7 @@ func TestSessionAnswersLeavesOutADeliveryToARoleRoute(t *testing.T) {
 	comment := f.comment(t, map[string]any{"body": "Reviewers, please look."}, "alice")
 	f.publishOutbox(t)
 	topics := f.destinations(t, "comment.created", comment)
-	if !slices.Contains(topics, contracts.RoleTopicPrefix+"reviewer") {
+	if !slices.Contains(topics, contracts.RoleSubject(contracts.NoProject, "reviewer")) {
 		t.Fatalf("the comment reached %v, want the role's topic", topics)
 	}
 	for _, topic := range topics {
@@ -1486,18 +1474,18 @@ type refusingOutboxPublisher struct {
 	refusedPast int
 }
 
-func (p *refusingOutboxPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
+func (p *refusingOutboxPublisher) WindowUntil(func() time.Time) outbox.Sender { return p }
 
 func (p *refusingOutboxPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	if len(item.Payload) <= p.refusedPast {
 		return p.recordingOutboxPublisher.PublishAsync(item)
 	}
 	refused := make(chan error, 1)
-	refused <- fmt.Errorf("%w: a payload of %d bytes against a maximum of %d", bus.ErrTooLarge, len(item.Payload), p.refusedPast)
+	refused <- fmt.Errorf("%w: a payload of %d bytes against a maximum of %d", envoybus.ErrTooLarge, len(item.Payload), p.refusedPast)
 	return refused
 }
 
-func (p *refusingOutboxPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *refusingOutboxPublisher) ForwardToSession(_ string, item contracts.Envelope, _ envoybus.ForwardOptions) <-chan error {
 	return p.PublishAsync(item)
 }
 
@@ -1654,7 +1642,8 @@ func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 	f.follow(t, http.MethodPut, askID, askSessionC)
 	owners := []string{askSessionA, askSessionC}
 	topicOf := contracts.LegacyAgentSubject
-	issueTopic := contracts.LegacyDispatchIssueSubject(f.issue, "comment.created")
+	project, _ := contracts.IssueProject(f.issue)
+	issueTopic := contracts.DispatchIssueSubject(project, f.issue, "comment.created")
 
 	first := f.comment(t, map[string]any{"body": "Which pool size do you need?", "ask_id": askID}, "alice")
 	f.publishOutbox(t)

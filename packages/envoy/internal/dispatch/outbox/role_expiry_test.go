@@ -232,8 +232,7 @@ func TestARoleNeverHeldEndsRecordedUndeliveredOnTheIssueAfterTheBound(t *testing
 	if at := publishedAt(t, rig.database, records[0].ID); at == nil {
 		t.Fatal("the outbox did not publish the role.undelivered event to the issue's topic")
 	}
-	want := []string{contracts.LegacyDispatchIssueSubject("T-1", model.RoleUndeliveredEventType),
-		contracts.DispatchIssueSubject("TT", "T-1", model.RoleUndeliveredEventType)}
+	want := []string{contracts.DispatchIssueSubject("TT", "T-1", model.RoleUndeliveredEventType)}
 	if _, _, destinations := eventState(t, rig.database, records[0].ID); !slices.Equal(destinations, want) {
 		t.Fatalf("the record reached %v, want only %v", destinations, want)
 	}

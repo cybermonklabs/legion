@@ -103,11 +103,10 @@ func TestAnAnswerGoesToEachAgentAndRoleItsTextNames(t *testing.T) {
 	defer stop()
 
 	want := []string{
-		"notifications.dispatch.issue.T-1.ask.answered",
+		"notifications.dispatch.issue.TT.T-1.ask.answered",
 		"notifications.agent.session-asker",
 		"notifications.agent.session-named",
-		"notifications.role.answer-reviewer",
-		"notifications.dispatch.issue.TT.T-1.ask.answered",
+		"notifications.role._.answer-reviewer",
 	}
 	waitFor(t, "the answer's publication", func() bool { return publishedAt(t, database, event) != nil })
 	var copies []contracts.Envelope
@@ -139,21 +138,19 @@ func TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent(
 				"session:session-asker", "session:session-follower", "session:session-named", "role:answer-reviewer",
 			},
 			want: []string{
-				"notifications.dispatch.issue.T-1.ask.answered",
+				"notifications.dispatch.issue.TT.T-1.ask.answered",
 				"notifications.agent.session-asker",
 				"notifications.agent.session-follower",
 				"notifications.agent.session-named",
-				"notifications.role.answer-reviewer",
-				"notifications.dispatch.issue.TT.T-1.ask.answered",
+				"notifications.role._.answer-reviewer",
 			},
 		},
 		{
 			name: "no named party",
 			want: []string{
-				"notifications.dispatch.issue.T-1.ask.answered",
+				"notifications.dispatch.issue.TT.T-1.ask.answered",
 				"notifications.agent.session-asker",
 				"notifications.agent.session-follower",
-				"notifications.dispatch.issue.TT.T-1.ask.answered",
 			},
 		},
 	} {
@@ -186,7 +183,7 @@ func TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent(
 			}
 			recorded, _ := publishedDestinations(t, database, event.ID)
 			for _, topic := range tc.want {
-				if count := countOf(recorded, topic); topic != "notifications.role.answer-reviewer" && count != 1 {
+				if count := countOf(recorded, topic); topic != "notifications.role._.answer-reviewer" && count != 1 {
 					t.Fatalf("the record holds %s %d times (%#v), want once", topic, count, recorded)
 				}
 			}

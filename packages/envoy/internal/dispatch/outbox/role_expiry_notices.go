@@ -1,5 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
 package outbox
 
 import (
@@ -18,12 +16,10 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -140,16 +136,16 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, notice envoybus.KeptExpiryEvent, streamID string) error {
 	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
 	defer cancel()
-	var body bus.KeptCopyExpiry
+	var body envoybus.KeptCopyExpiry
 	decodeErr := json.Unmarshal(notice.Data, &body)
 	kind := body.CopyKind()
 	var post listenerwire.DispatchPost
 	var eventID int64
 	var kindErr error
 	switch kind {
-	case bus.KeptCopyDispatchDelivery:
-		post, _ = bus.ParseDispatchPostEventID(body.SourceEventID)
-	case bus.KeptCopyOutbox:
+	case envoybus.KeptCopyDispatchDelivery:
+		post, _ = envoybus.ParseDispatchPostEventID(body.SourceEventID)
+	case envoybus.KeptCopyOutbox:
 		eventID, kindErr = strconv.ParseInt(body.SourceEventID, 10, 64)
 	default:
 		kindErr = fmt.Errorf("its dedupe key %q, its source event id %q and its keep_for %q name neither an outbox event's copy nor a delivery's", body.DedupeKey, body.SourceEventID, body.KeepFor)
@@ -157,9 +153,9 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, notice
 	refusal := errors.Join(decodeErr, kindErr)
 	switch {
 	case refusal != nil:
-	case !roles.Valid(body.Role):
+	case !envoybus.ValidRole(body.Role):
 		refusal = fmt.Errorf("its role %q is no role name", body.Role)
-	case notice.Subject != bus.KeptExpiredSubject(body.Role):
+	case notice.Subject != envoybus.KeptExpiredSubject(body.Role):
 		refusal = fmt.Errorf("it was stored on %s, not on role %s's expiry subject", notice.Subject, body.Role)
 	default:
 		reason, err := noticedCopy(ctx, deps.KeptLanes, notice, body)
@@ -174,7 +170,7 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, notice
 		var appended []model.Event
 		if refusal == nil {
 			switch kind {
-			case bus.KeptCopyDispatchDelivery:
+			case envoybus.KeptCopyDispatchDelivery:
 				receipts, held, err := settleKeptDelivery(ctx, deps, tx, post, body)
 				if err != nil {
 					return nil, err
@@ -185,7 +181,7 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, notice
 					return nil, err
 				}
 				appended = receipts
-			case bus.KeptCopyOutbox:
+			case envoybus.KeptCopyOutbox:
 				eventType, routed, err := routedEventToRole(ctx, tx, eventID, body.Role)
 				if err != nil {
 					return nil, err
@@ -322,7 +318,7 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 	}, true, nil
 }
 
-func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listenerwire.DispatchPost, notice bus.KeptCopyExpiry) ([]model.Event, bool, error) {
+func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listenerwire.DispatchPost, notice envoybus.KeptCopyExpiry) ([]model.Event, bool, error) {
 	attempts, held, err := keptDeliveryAttemptsOf(ctx, tx, post, "role:"+notice.Role)
 	if err != nil || !held {
 		return nil, false, err
@@ -354,7 +350,7 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	return receipts, true, nil
 }
 
-func noticedCopy(ctx context.Context, reader KeptLaneReader, stored envoybus.KeptExpiryEvent, notice bus.KeptCopyExpiry) (string, error) {
+func noticedCopy(ctx context.Context, reader KeptLaneReader, stored envoybus.KeptExpiryEvent, notice envoybus.KeptCopyExpiry) (string, error) {
 	if notice.Sequence == 0 || notice.Sequence >= stored.Sequence {
 		return fmt.Sprintf("it names the copy at sequence %d, which is not below its own %d", notice.Sequence, stored.Sequence), nil
 	}
@@ -376,17 +372,17 @@ func noticedCopy(ctx context.Context, reader KeptLaneReader, stored envoybus.Kep
 		return fmt.Sprintf("role %s's kept lane holds at sequence %d another copy than event %s's under dedupe key %s (event %q, source %q, dedupe key %q)",
 			notice.Role, notice.Sequence, notice.SourceEventID, notice.DedupeKey, held.item.SourceEventID, held.item.Source, held.item.DedupeKey), nil
 	}
-	first, err := reader.NextStoredMessage(ctx, ">", 1)
+	first, err := reader.FirstStoredSequence(ctx)
 	switch {
 	case errors.Is(err, natsgo.ErrMsgNotFound):
 		return "", nil
 	case err != nil:
 		return "", fmt.Errorf("read the first message the stream holds: %w", err)
-	case notice.Sequence < first.Sequence:
+	case notice.Sequence < first:
 		return "", nil
 	}
 	return fmt.Sprintf("role %s's kept lane holds nothing at sequence %d, which is at or past the first message the stream holds (%d), so no copy of the lane's was dropped there",
-		notice.Role, notice.Sequence, first.Sequence), nil
+		notice.Role, notice.Sequence, first), nil
 }
 
 type laneCopyState int
@@ -404,8 +400,8 @@ type laneCopy struct {
 	decodeErr error
 }
 
-func laneCopyAt(ctx context.Context, reader KeptLaneReader, role string, seq uint64, want bus.KeptCopyKind, sourceEventID, dedupeKey string) (laneCopy, error) {
-	stored, err := reader.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
+func laneCopyAt(ctx context.Context, reader KeptLaneReader, role string, seq uint64, want envoybus.KeptCopyKind, sourceEventID, dedupeKey string) (laneCopy, error) {
+	stored, err := reader.NextStoredKeptRole(ctx, role, seq)
 	if errors.Is(err, natsgo.ErrMsgNotFound) || err == nil && stored.Sequence != seq {
 		return laneCopy{state: laneCopyNone}, nil
 	}
@@ -422,8 +418,8 @@ func laneCopyAt(ctx context.Context, reader KeptLaneReader, role string, seq uin
 	return laneCopy{state: laneCopyOfEvent, item: item}, nil
 }
 
-func copyOfEvent(item contracts.Envelope, want bus.KeptCopyKind, sourceEventID, dedupeKey string) bool {
-	return bus.ClassifyKeptCopy(item) == want && item.SourceEventID == sourceEventID && item.DedupeKey == dedupeKey
+func copyOfEvent(item contracts.Envelope, want envoybus.KeptCopyKind, sourceEventID, dedupeKey string) bool {
+	return envoybus.ClassifyKeptCopy(item) == want && item.SourceEventID == sourceEventID && item.DedupeKey == dedupeKey
 }
 
 func routedEventToRole(ctx context.Context, tx pgx.Tx, eventID int64, role string) (eventType string, routed bool, err error) {
@@ -440,7 +436,7 @@ func routedEventToRole(ctx context.Context, tx pgx.Tx, eventID int64, role strin
 	return
 }
 
-func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, notice bus.KeptCopyExpiry, controllerFeed bool) (*model.Event, error) {
+func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, notice envoybus.KeptCopyExpiry, controllerFeed bool) (*model.Event, error) {
 	keptAt, droppedAt := time.UnixMilli(notice.KeptAt).UTC(), time.UnixMilli(notice.DroppedAt).UTC()
 	attempts := slog.Group("expiry", "event_id", eventID, "role", notice.Role, "notice_attempt", notice.Attempt,
 		"copy_sequence", notice.Sequence, "dedupe_key", notice.DedupeKey)

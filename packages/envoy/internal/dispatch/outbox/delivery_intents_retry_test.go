@@ -51,7 +51,7 @@ func TestARelayGivesUpAnIntentAfterADay(t *testing.T) {
 		Payload: model.Message{ID: uuid.NewString(), IssueKey: new(relayIssue), Body: "A later word for s-day."},
 	})
 	waitFor(t, "the later message on the issue's topic family", func() bool {
-		return rig.published.tookOn(contracts.LegacyDispatchIssueSubject(relayIssue, "message.created"), later.ID)
+		return rig.published.tookOn(contracts.DispatchIssueSubject("TT", relayIssue, "message.created"), later.ID)
 	})
 	atRest("the holder resting after reading the later message behind the mention")
 	if lane := listener.lanes.of(session); indexOf(lane, envelopeKey(later.ID)) >= 0 {

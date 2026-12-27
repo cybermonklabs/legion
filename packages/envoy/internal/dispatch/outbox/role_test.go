@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -61,7 +62,7 @@ func (heldRoles) LastSeen(string) int64 { return 0 }
 // withHeldRoles is deps whose role routes resolve to roleHolder (heldRoles).
 func withHeldRoles(deps Deps) Deps {
 	held := heldRoles{Windows: roles.Windows{Now: roleRigNow}}
-	deps.RoleClaims, deps.Sessions = held, held
+	deps.Roles = resolving(held, held)
 	return deps
 }
 
@@ -176,8 +177,8 @@ func (r *roleRig) depsJudgedBy(windows roles.Windows) Deps {
 		windows.Now = roleRigNow
 	}
 	holders := roles.NewBuckets(r.client, windows)
-	deps := Deps{Store: r.database, Publisher: r.client, Broker: r.broker, RoleClaims: holders, Sessions: holders,
-		KeptLanes: r.client}
+	deps := Deps{Store: r.database, Publisher: r.client, Broker: r.broker, Roles: resolving(holders, holders),
+		KeptLanes: busKeptLanes{r.client}}
 	if r.notices != nil {
 		deps.KeptExpiryNotices = r.notices
 	}
@@ -302,18 +303,23 @@ func routedEvents(t *testing.T, database *store.Store, broker *events.Broker, ke
 	return appendEvents(t, database, broker, written...)
 }
 
-// silent fails t when anything arrives on subject before the test ends.
 func (r *roleRig) silent(t *testing.T, subject string) {
 	t.Helper()
-	arrived := subscribe(t, r.conn, subject)
-	t.Cleanup(func() {
-		flushSubscriber(t, r.conn)
-		select {
-		case message := <-arrived:
-			t.Errorf("%s carried %s, want nothing", subject, message.Data)
-		default:
-		}
-	})
+	subjects := []string{subject}
+	if role, ok := subjectnames.RoleClaim(subject); ok {
+		subjects = subjectnames.RoleForms(role)
+	}
+	for _, subject := range subjects {
+		arrived := subscribe(t, r.conn, subject)
+		t.Cleanup(func() {
+			flushSubscriber(t, r.conn)
+			select {
+			case message := <-arrived:
+				t.Errorf("%s carried %s, want nothing", subject, message.Data)
+			default:
+			}
+		})
+	}
 }
 
 // receiver is a role holder's own subscription to its agent subject: it records every forward it
@@ -528,7 +534,7 @@ func TestARoleRouteIsForwardedToASelfSubscribedHolderAndPublishedOnTheStreamsAck
 	holding(t, rig.deps()).scan(context.Background(), unfenced{})
 
 	forward := testwait.Receive(t, "the holder's forward", recv.arrived)
-	if forward.Topic != contracts.RoleTopicPrefix+role || forward.DedupeKey != contracts.RoleForwardDedupePrefix+fmt.Sprintf("dispatch-%d", event.ID) ||
+	if forward.Topic != contracts.RoleSubject(contracts.RoleProject(role), role) || forward.DedupeKey != contracts.RoleForwardDedupePrefix+fmt.Sprintf("dispatch-%d", event.ID) ||
 		forward.EventID != fmt.Sprintf("dispatch-%d", event.ID) {
 		t.Fatalf("the holder received topic %q dedupe key %q event id %q, want the role forward of event %d",
 			forward.Topic, forward.DedupeKey, forward.EventID, event.ID)
@@ -537,7 +543,7 @@ func TestARoleRouteIsForwardedToASelfSubscribedHolderAndPublishedOnTheStreamsAck
 		t.Fatal("the event was not published though the stream stored its forward")
 	}
 	attempts, failure, destinations := eventState(t, rig.database, event.ID)
-	if attempts != 0 || failure != nil || !strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix+role) {
+	if attempts != 0 || failure != nil || !strings.Contains(strings.Join(destinations, ","), contracts.RoleSubject(contracts.RoleProject(role), role)) {
 		t.Fatalf("attempt_count %d, publish_error %v, published_destinations %v: want no attempt, no error and the role route recorded",
 			attempts, failure, destinations)
 	}
@@ -594,7 +600,7 @@ func TestARoleRouteToAHolderWithNoServingPortIsPublishedOnTheStreamsAcknowledgem
 		if publishedAt(t, rig.database, event.ID) == nil {
 			t.Fatalf("event %d was not published: attempt_count %d, publish_error %v", event.ID, attempts, failure)
 		}
-		if attempts != 0 || failure != nil || !strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix+role) {
+		if attempts != 0 || failure != nil || !strings.Contains(strings.Join(destinations, ","), contracts.RoleSubject(contracts.RoleProject(role), role)) {
 			t.Fatalf("event %d: attempt_count %d, publish_error %v, published_destinations %v: want no attempt, no error and the role route recorded",
 				event.ID, attempts, failure, destinations)
 		}
@@ -619,12 +625,11 @@ func TestABatchWhoseOnlyRouteLeftIsAnUnclaimedRoleKeepsItForTheNextHolder(t *tes
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 	holder := holding(t, rig.deps()).instance
 
-	first, err := scanBatch(ctx, Deps{Store: rig.database, Publisher: rig.client, Broker: rig.broker}, unfenced{}, holder)
+	first, err := scanBatch(ctx, windowed(Deps{Store: rig.database, Publisher: rig.client, Broker: rig.broker}), unfenced{}, holder)
 	if err != nil {
 		t.Fatalf("scan the first batch: %v", err)
 	}
 	want := []string{
-		contracts.LegacyDispatchIssueSubject("T-1", "message.created"),
 		contracts.DispatchIssueSubject("TT", "T-1", "message.created"),
 	}
 	if _, _, destinations := eventState(t, rig.database, event.ID); first.sent != 1 ||
@@ -633,7 +638,7 @@ func TestABatchWhoseOnlyRouteLeftIsAnUnclaimedRoleKeepsItForTheNextHolder(t *tes
 	}
 	dueNow(t, rig.database, event.ID)
 
-	second, err := scanBatch(ctx, rig.deps(), unfenced{}, holder)
+	second, err := scanBatch(ctx, windowed(rig.deps()), unfenced{}, holder)
 	if err != nil {
 		t.Fatalf("scan the second batch: %v", err)
 	}
@@ -677,7 +682,7 @@ func TestARoleRouteWhoseHolderIsGoneKeepsTheClaimAndIsPublished(t *testing.T) {
 		t.Fatalf("role %s's kept lane holds %d copies, want the one the outbox kept for its next holder", role, len(kept))
 	}
 	key := fmt.Sprintf("dispatch-%d", event.ID)
-	if kept[0].Topic != contracts.RoleTopicPrefix+role || kept[0].DedupeKey != key || kept[0].EventID != key {
+	if kept[0].Topic != contracts.RoleSubject(contracts.RoleProject(role), role) || kept[0].DedupeKey != key || kept[0].EventID != key {
 		t.Fatalf("the kept copy is topic %q dedupe key %q event id %q, want the envelope as its sender sent it under %q",
 			kept[0].Topic, kept[0].DedupeKey, kept[0].EventID, key)
 	}
@@ -848,7 +853,7 @@ func TestARoleRouteWhoseHolderIsTheActorIsPublishedWithoutAForward(t *testing.T)
 	if publishedAt(t, rig.database, event.ID) == nil {
 		t.Fatal("the holder's own event was not published")
 	}
-	if _, _, destinations := eventState(t, rig.database, event.ID); !strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix+role) {
+	if _, _, destinations := eventState(t, rig.database, event.ID); !strings.Contains(strings.Join(destinations, ","), contracts.RoleSubject(contracts.RoleProject(role), role)) {
 		t.Fatalf("published_destinations %v, want the role route counted as reached", destinations)
 	}
 	if copies := storedCopies(t, rig.client, contracts.LegacyAgentSubject(holder)); copies != 0 {
@@ -917,7 +922,8 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 		attempts, failure, _ := eventState(t, rig.database, event.ID)
 		if index == denied {
 			// A slow scan may retry; every denied forward must count exactly one attempt.
-			denials := counter.forSubject(event.ID, contracts.RoleTopicPrefix+fmt.Sprintf("lane-%02d", index))
+			role := fmt.Sprintf("lane-%02d", index)
+			denials := counter.forSubject(event.ID, contracts.RoleSubject(contracts.RoleProject(role), role))
 			if publishedAt(t, rig.database, event.ID) != nil || denials == 0 || attempts != denials || failure == nil ||
 				!strings.Contains(*failure, bus.ErrPublishDenied.Error()) {
 				t.Fatalf("the denied holder's event: published %v, attempt_count %d, publish_error %q; want one attempt per denied send (%d)",
@@ -1033,7 +1039,7 @@ type topicAnswer struct {
 }
 
 func (p reportTopicAck) WindowUntil(deadline func() time.Time) bus.Sender {
-	return reportedTopicWindow{Sender: p.Publisher.WindowUntil(deadline), result: p.result}
+	return reportedTopicWindow{Sender: p.Publisher.(busWindows).WindowUntil(deadline), result: p.result}
 }
 
 type reportedTopicWindow struct {
@@ -1143,7 +1149,7 @@ func TestARoleForwardAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	const role, holder = "reviewer", "ses_wrong_stream"
 	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	const topic = "notifications.dispatch.issue.T-1.message.created"
+	const topic = "notifications.dispatch.issue.TT.T-1.message.created"
 	if _, err := rig.database.Pool.Exec(ctx,
 		`update events set published_destinations = array[$2::text] where id = $1`, event.ID, topic,
 	); err != nil {
@@ -1160,7 +1166,7 @@ func TestARoleForwardAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	instance := holding(t, deps).instance
 	scan := func() batchResult {
 		t.Helper()
-		result, err := scanBatch(ctx, deps, unfenced{}, instance)
+		result, err := scanBatch(ctx, windowed(deps), unfenced{}, instance)
 		if err != nil {
 			t.Fatalf("scan the outbox: %v", err)
 		}
@@ -1223,7 +1229,7 @@ func seedHeldRoleFallbackCopy(ctx context.Context, t *testing.T, deps Deps, role
 	})
 	seedMentionDelivery(t, deps.Store, commentID, "s1", "resumed")
 	holding(t, deps).scan(ctx, unfenced{})
-	if held := readHeldCopy(t, deps.Store, commentID, contracts.RoleTopicPrefix+role); held.settled {
+	if held := readHeldCopy(t, deps.Store, commentID, contracts.RoleSubject(contracts.RoleProject(role), role)); held.settled {
 		t.Fatalf("the scan left the role route's held copy %+v, want it unsettled for the pass", held)
 	}
 	if _, err := deps.Store.Pool.Exec(ctx, `
@@ -1264,7 +1270,7 @@ func seedHeldRoleFallbackCopyMentioningTwo(
 	seedMentionDelivery(t, deps.Store, commentID, first, "resumed")
 	seedMentionDelivery(t, deps.Store, commentID, second, secondOutcome)
 	holding(t, deps).scan(ctx, unfenced{})
-	if held := readHeldCopy(t, deps.Store, commentID, contracts.RoleTopicPrefix+role); held.settled {
+	if held := readHeldCopy(t, deps.Store, commentID, contracts.RoleSubject(contracts.RoleProject(role), role)); held.settled {
 		t.Fatalf("the scan left the role route's held copy %+v, want it unsettled for the pass", held)
 	}
 	if _, err := deps.Store.Pool.Exec(ctx, `
@@ -1286,7 +1292,7 @@ func seedHeldRoleFallbackCopyMentioningTwo(
 func TestAHeldCopyOfARoleRouteReachesTheRolesHolder(t *testing.T) {
 	t.Parallel()
 	const role = "reviewer"
-	roleTopic := contracts.RoleTopicPrefix + role
+	roleTopic := contracts.RoleSubject(contracts.RoleProject(role), role)
 
 	t.Run("the holder is forwarded the copy", func(t *testing.T) {
 		ctx := poolguard.WithTransactionTracking(context.Background())
@@ -1324,7 +1330,7 @@ func TestAHeldCopyOfARoleRouteReachesTheRolesHolder(t *testing.T) {
 		database := storetest.Open(t)
 		publisher := &keepRecorder{}
 		deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(),
-			RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
+			Roles: resolving(unclaimedRoles, unclaimedRoles)}
 		commentID := seedHeldRoleFallbackCopy(ctx, t, deps, role)
 
 		bareOutbox(deps, holdingProcess(t, deps.Store)).publishFallbackCopies(ctx, unfenced{})
@@ -1376,7 +1382,7 @@ func TestAFallbackPassForwardsARoleCopyToItsOwnMentionedHolderUnderTheMentionsKe
 
 	bareOutbox(deps, holdingProcess(t, deps.Store)).publishFallbackCopies(ctx, unfenced{})
 
-	held := readHeldCopy(t, rig.database, commentID, contracts.RoleTopicPrefix+role)
+	held := readHeldCopy(t, rig.database, commentID, contracts.RoleSubject(contracts.RoleProject(role), role))
 	if !held.published || !held.settled || held.attempts != 0 {
 		t.Fatalf("the role route's held copy is attempts=%d settled=%v published=%v, want it forwarded to %s by the one pass",
 			held.attempts, held.settled, held.published, holder)
@@ -1431,7 +1437,7 @@ func TestAKeptFallbackCopyHandedToItsOwnMentionedHolderCarriesTheMentionsKey(t *
 	if err := testwait.Receive(t, "the claim made under the keep", claimed); err != nil {
 		t.Fatalf("the claim made under the keep: %v", err)
 	}
-	held := readHeldCopy(t, rig.database, commentID, contracts.RoleTopicPrefix+role)
+	held := readHeldCopy(t, rig.database, commentID, contracts.RoleSubject(contracts.RoleProject(role), role))
 	if !held.published || !held.settled || held.attempts != 0 {
 		t.Fatalf("the role route's held copy is attempts=%d settled=%v published=%v, want it kept and settled by the one pass",
 			held.attempts, held.settled, held.published)
@@ -1517,7 +1523,7 @@ func TestARoleCopyKeptForARoleNobodyHoldsCarriesTheFailedMentionsKey(t *testing.
 	broker := events.NewBroker()
 	publisher := &keepRecorder{}
 	deps := Deps{Store: database, Publisher: publisher, Broker: broker,
-		RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
+		Roles: resolving(unclaimedRoles, unclaimedRoles)}
 	route := "role:" + role
 	seedIssue(t, database, "T-1", &route)
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -1783,7 +1789,7 @@ func TestACopyKeptForARoleWaitsForTheCommentsLiveMentions(t *testing.T) {
 		broker := events.NewBroker()
 		publisher := &keepRecorder{}
 		deps := Deps{Store: database, Publisher: publisher, Broker: broker,
-			RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
+			Roles: resolving(unclaimedRoles, unclaimedRoles)}
 		commentID, event := roleRoutedMentioningComment(t, database, broker, "unheld-"+outcome, outcome, first, second)
 		return database, publisher, commentID, event, deps
 	}
@@ -1883,7 +1889,7 @@ func TestALaterEventIsNotKeptBeforeACopyWaitingOnACommentsMentions(t *testing.T)
 	broker := events.NewBroker()
 	publisher := &keepRecorder{}
 	deps := Deps{Store: database, Publisher: publisher, Broker: broker,
-		RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
+		Roles: resolving(unclaimedRoles, unclaimedRoles)}
 	_, comment := roleRoutedMentioningComment(t, database, broker, "unheld-ordered", "pending", mentioned)
 	update := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
@@ -1968,7 +1974,7 @@ func TestAForwardToALiveHolderWaitsForThatHoldersOwnMention(t *testing.T) {
 	t.Parallel()
 	const role = "forwarded-to-a-live-mentioned-holder"
 	const holder = "ses_holds_the_role_and_is_mentioned"
-	roleTopic := contracts.RoleTopicPrefix + role
+	roleTopic := contracts.RoleSubject(contracts.RoleProject(role), role)
 	mentionKey := func(commentID string) string {
 		return contracts.AgentSendDedupeKey(holder,
 			model.CommentMentionIdempotencyKey(commentID, "session:"+holder, "steer"))
@@ -2098,7 +2104,7 @@ func TestAWaitingRoleForwardHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 	const holder = "ses_claims_the_issue_and_holds_the_role"
 	const bystander = "ses_mentioned_by_name"
 	const unanswered = "role:unanswered-when-the-comment-was-written"
-	roleTopic := contracts.RoleTopicPrefix + role
+	roleTopic := contracts.RoleSubject(contracts.RoleProject(role), role)
 	holderSubject := contracts.LegacyAgentSubject(holder)
 
 	rig := newRoleRig(t)
@@ -2290,7 +2296,7 @@ func TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce(t *testing.
 	const bystander = "ses_claims_the_other_issue"
 	const elsewhere = "ses_mentioned_on_the_other_issue"
 	target := "role:" + role
-	roleTopic := contracts.RoleTopicPrefix + role
+	roleTopic := contracts.RoleSubject(contracts.RoleProject(role), role)
 	holderSubject := contracts.LegacyAgentSubject(holder)
 	mentionKey := func(commentID string) string {
 		return contracts.AgentSendDedupeKey(holder,
@@ -2450,7 +2456,7 @@ func TestAFallbackRoleCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey
 	const role = "held-for-two-mentioned-sessions"
 	const first, second = "ses_a_mentioned_first", "ses_b_mentioned_second"
 	const target = "session:" + second
-	roleTopic := contracts.RoleTopicPrefix + role
+	roleTopic := contracts.RoleSubject(contracts.RoleProject(role), role)
 
 	t.Run("the holder the pass resolves", func(t *testing.T) {
 		ctx := poolguard.WithTransactionTracking(context.Background())
@@ -2555,7 +2561,7 @@ func TestAFallbackCopyKeptForARoleWaitsForTheCommentsLiveMentions(t *testing.T) 
 	t.Parallel()
 	const role = "kept-while-a-mention-is-live"
 	const first, second = "ses_a_mentioned_first", "ses_b_mentioned_second"
-	roleTopic := contracts.RoleTopicPrefix + role
+	roleTopic := contracts.RoleSubject(contracts.RoleProject(role), role)
 	mentionKey := func(commentID, sessionID string) string {
 		return contracts.AgentSendDedupeKey(sessionID,
 			model.CommentMentionIdempotencyKey(commentID, "session:"+sessionID, "steer"))
@@ -2567,7 +2573,7 @@ func TestAFallbackCopyKeptForARoleWaitsForTheCommentsLiveMentions(t *testing.T) 
 		database := storetest.Open(t)
 		publisher := &keepRecorder{}
 		deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(),
-			RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
+			Roles: resolving(unclaimedRoles, unclaimedRoles)}
 		return database, publisher, deps,
 			seedHeldRoleFallbackCopyMentioningTwo(ctx, t, deps, role, first, second, outcome)
 	}
@@ -2672,7 +2678,7 @@ func TestAFallbackCopyForwardedToALiveHolderWaitsForThatHoldersOwnMention(t *tes
 	t.Parallel()
 	const role = "held-for-a-live-mentioned-holder"
 	const first, second = "ses_a_mentioned_first", "ses_b_holds_the_role"
-	roleTopic := contracts.RoleTopicPrefix + role
+	roleTopic := contracts.RoleSubject(contracts.RoleProject(role), role)
 	mentionKey := func(commentID, sessionID string) string {
 		return contracts.AgentSendDedupeKey(sessionID,
 			model.CommentMentionIdempotencyKey(commentID, "session:"+sessionID, "steer"))
@@ -2818,7 +2824,7 @@ func heldPendingCopy(t *testing.T, rig *roleRig, registry *metrics.Registry, log
 // the stream does not capture, which would refuse it and back the row off for ever.
 func TestAFallbackCopyWhoseRoleHolderIsNotReachedStaysPendingUnderItsHolder(t *testing.T) {
 	const role = "reviewer"
-	roleTopic := contracts.RoleTopicPrefix + role
+	roleTopic := contracts.RoleSubject(contracts.RoleProject(role), role)
 
 	t.Run("the holder has not heartbeated", func(t *testing.T) {
 		ctx := poolguard.WithTransactionTracking(context.Background())
@@ -2858,7 +2864,7 @@ func TestAFallbackCopyWhoseRoleHolderIsNotReachedStaysPendingUnderItsHolder(t *t
 		// and not what the bucket says.
 		commentID := seedHeldRoleFallbackCopy(ctx, t, deps, role)
 		unreadable := deps
-		unreadable.RoleClaims = unreadableRoleClaims{}
+		unreadable.Roles = resolving(unreadableRoleClaims{}, nil)
 
 		before := databaseNow(t, rig.database)
 		bareOutbox(unreadable, holdingProcess(t, rig.database)).publishFallbackCopies(ctx, unfenced{})
@@ -2885,7 +2891,7 @@ func TestAFallbackCopyTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T
 	ack := clocktest.New(time.Time{})
 	rig := newRoleRigWithAckClock(t, ack)
 	const role, holder = "reviewer", "ses_fallback_unacknowledged"
-	roleTopic := contracts.RoleTopicPrefix + role
+	roleTopic := contracts.RoleSubject(contracts.RoleProject(role), role)
 	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, roleTopic)
 	deps, registry := rig.countingDeps(t)
@@ -2946,7 +2952,7 @@ func TestAFallbackForwardWhosePublishWasNotConfirmedIsCountedFailed(t *testing.T
 	ctx := poolguard.WithTransactionTracking(context.Background())
 	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_fallback_unconfirmed"
-	roleTopic := contracts.RoleTopicPrefix + role
+	roleTopic := contracts.RoleSubject(contracts.RoleProject(role), role)
 	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, roleTopic)
 	deps, registry := rig.countingDeps(t)

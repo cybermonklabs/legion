@@ -75,7 +75,7 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 	// window the publisher hold fences (holding, unfenced), and the issue's role route resolves to
 	// heldRoles' holder, which recordingPublisher's Request answers.
 	deps := withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}})
-	if _, err := scanBatch(ctx, deps, unfenced{}, holding(t, deps).instance); err != nil {
+	if _, err := scanBatch(ctx, windowed(deps), unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan batch: %v", err)
 	}
 	destinations := func(event model.Event) []string {
@@ -92,7 +92,7 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 			t.Fatalf("%s reached %v, want the asker's own topic", name, topics)
 		}
 	}
-	if topics := destinations(roleComment); !slices.Contains(topics, contracts.RoleTopicPrefix+"reviewer") || slices.Contains(topics, askerTopic) {
+	if topics := destinations(roleComment); !slices.Contains(topics, contracts.RoleSubject(contracts.NoProject, "reviewer")) || slices.Contains(topics, askerTopic) {
 		t.Fatalf("the routed comment reached %v, want the role's topic and not the asker's", topics)
 	}
 
