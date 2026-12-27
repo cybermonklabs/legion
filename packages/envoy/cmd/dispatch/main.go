@@ -31,6 +31,7 @@ func runDispatch(startup *startupState) {
 	startup.startStoreLoops()
 	closePrivateProjects := startup.startPrivateProjects()
 	defer closePrivateProjects()
+	startup.startFloorProbe()
 	stopGitHubLoops := startup.startGitHubLoops()
 	defer func() {
 		startup.cancel()

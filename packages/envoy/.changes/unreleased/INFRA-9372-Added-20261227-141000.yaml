@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A Dispatch process that signs in to NATS with a service token checks every five minutes that the hub refuses a connection below the listener floor, once a later build has armed the database. `envoy_dispatch_listener_floor_probes_admitted_total` counts each check that the hub admitted.
+time: 2026-12-27T14:10:00Z
+custom:
+  Issue: INFRA-9372

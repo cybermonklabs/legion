@@ -365,6 +365,12 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "0s"}, "expected a positive Go duration")
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "61s"}, "expected at most 1m0s")
 	},
+	"DISPATCH_TEST_FLOOR_PROBE_INTERVAL": func(t *testing.T) {
+		const name = "DISPATCH_TEST_FLOOR_PROBE_INTERVAL"
+		resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1s"})
+		refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "0s"}, "expected a positive Go duration")
+	},
 	"DISPATCH_TEST_CREDENTIAL_CHECK": func(t *testing.T) {
 		refusedWith(t, map[string]string{"DISPATCH_TEST_CREDENTIAL_CHECK": "15s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
