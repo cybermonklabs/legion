@@ -1198,6 +1198,7 @@ Join each `relay_start` to its `bind` by `bind_id`, and a relay's records by `re
 ### Losing the binding
 
 The initial bind and the self-health monitor's loss, rebind and confirmed recovery call `sessionRelays.setOwned(bool)`.
+A health probe disables the relays when a read answers that the durable does not exist, or when two reads `durableProbeConfirm` apart both find it without a push-bound subscription on this listener's subject; a read that gets no answer disables nothing.
 After a loss, a read that confirms a push-bound durable on this listener's subscription subject enables its relays again, whether the rebuild made the binding or a later tick found it already back.
 A read that gives no answer or names a different delivery subject enables nothing.
 
