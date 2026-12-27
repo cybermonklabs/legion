@@ -79,9 +79,9 @@ type RefusalFacts struct {
 }
 
 // OriginalCopy returns the send's own copy as it was first stored, not the marker that a recovery
-// moved Copy to, or nil for a send that stored none.
+// moved Copy to, or nil for a send that stored none and for one whose own copy no record names.
 func (r SendRecord) OriginalCopy() *StoredCopy {
-	if r.Original != nil {
+	if r.Original != nil || r.MarkerOnly {
 		return r.Original
 	}
 	return r.Copy
@@ -362,6 +362,9 @@ func checkRetained(c *recordCheck, r SendRecord) {
 		c.fail("member \"original\" is set on a %s record whose copy is still its own", r.State)
 	}
 	d := r.Decision
+	if r.MarkerOnly && (r.Copy == nil || r.Original != nil || d == nil || d.Reason == NoticeRefused && d.Owed) {
+		c.fail("member \"marker_only\" is set on a %s record that is no decided send with its marker alone, or on a refusal that still owes a dead letter naming its copy", r.State)
+	}
 	switch {
 	case d == nil:
 		if r.State == SendEnded {

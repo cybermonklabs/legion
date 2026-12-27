@@ -236,6 +236,23 @@ func SenderNotice(slot PendingSlot, subject string, headers native.Headers, body
 	return p, nil
 }
 
+// NoticeOriginal returns the position of the decided send's own copy that the notice of slot states,
+// or nil where neither the slot nor send, the record of its admission key or nil, holds it. A
+// recovery takes a notice for a decision by this position, so a marker's is never given for it.
+func NoticeOriginal(slot PendingSlot, send *SendRecord) *StreamPosition {
+	if f := slot.Refusal; f != nil {
+		return &StreamPosition{StreamID: f.StreamID, Sequence: f.Sequence}
+	}
+	if send == nil || !slotNames(&slot, *send) {
+		return nil
+	}
+	original := send.OriginalCopy()
+	if original == nil {
+		return nil
+	}
+	return &StreamPosition{StreamID: original.StreamID, Sequence: original.Sequence}
+}
+
 // StoredAs reports whether stored, the stream leader's read of the sequence that a publication's
 // answer named, a duplicate answer's included, is that publication: its subject, its message id
 // and, where it carries one, its publication digest. Only then is the answer evidence of a store.
@@ -390,7 +407,7 @@ func ClearPendingNotice(read LeaseRead, project string, notice PendingNotice, p 
 		return nil, fmt.Errorf("%w: the marker of %s is not stored", ErrRecordState, notice.PublicationID)
 	}
 	gap, ok := gapOf(*p.Marker, notice.Digest)
-	if !ok || gap.id != notice.Reason || gap.covers != 0 && gap.covers != notice.Sequence {
+	if !ok || gap.id != notice.Reason || gap.covers != 0 && gap.covers != notice.Sequence && gap.copy.Sequence != notice.Sequence {
 		return nil, fmt.Errorf("%w: the message at %d is not the marker of %s", ErrRecordState, p.Marker.Sequence, notice.PublicationID)
 	}
 	decision := state.Pending.decision()
@@ -439,7 +456,7 @@ func (r RoleRecord) clearSlot(kind WriteKind, project string, decision SendDecis
 		}
 		if held := send.Decision; held != nil {
 			decision.Origin = held.Origin
-			if held.Evidence != nil {
+			if decision.Evidence == nil {
 				decision.Evidence = held.Evidence
 			}
 		}

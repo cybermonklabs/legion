@@ -18,16 +18,17 @@ import (
 )
 
 const (
-	s2Bravo        = "BRAVO"
-	s2Holder       = "ses-a"
-	s2Proc         = "proc-a"
-	s2Page         = 2
-	s2ReasonHeader = "Test-Reason"
-	s2NoticeTopic  = "notifications.envoy.kept.session.INFRA.ses_02sender"
-	s2DaemonTopic  = "notifications.envoy.kept.daemon.INFRA.reviewer"
-	s2RefusalKind  = "unsupported_input"
-	s2NotesStream  = "99999999999999999999999999999999"
-	s2SessionInbox = "notifications.envoy.mailbox.session.ses_02sender"
+	s2Bravo          = "BRAVO"
+	s2Holder         = "ses-a"
+	s2Proc           = "proc-a"
+	s2Page           = 2
+	s2ReasonHeader   = "Test-Reason"
+	s2OriginalHeader = "Test-Original"
+	s2NoticeTopic    = "notifications.envoy.kept.session.INFRA.ses_02sender"
+	s2DaemonTopic    = "notifications.envoy.kept.daemon.INFRA.reviewer"
+	s2RefusalKind    = "unsupported_input"
+	s2NotesStream    = "99999999999999999999999999999999"
+	s2SessionInbox   = "notifications.envoy.mailbox.session.ses_02sender"
 )
 
 var errS2Preempted = errors.New("another message holds the publication's id")
@@ -81,12 +82,14 @@ type s2Impl struct {
 	passStart    func(w *s2World, ctx context.Context, project string) error
 	endOld       func(key string, read rolelease.Entry, now time.Time) (*rolelease.Batch, error)
 	forward      func(w *s2World, ctx context.Context, m s2Msg) error
+	find         func(record rolelease.SendRecord, found []rolelease.MailboxCopy) (rolelease.StoredCopy, bool, error)
 	owed         func(read rolelease.LeaseRead, key string, entry rolelease.Entry, scan rolelease.PrefixScan, streamID string) (rolelease.OwedDecision, error)
 	loseOld      func(w *s2World, ctx context.Context, key string, end func(read rolelease.Entry) (*rolelease.Batch, error)) error
 }
 
 func s2Real() s2Impl {
 	return s2Impl{
+		find: rolelease.FindRoleCopy,
 		receipt: func(_ *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
 			return rolelease.DecideReceipt(read, req, e, scan)
 		},
@@ -463,7 +466,7 @@ func (w *s2World) completeAccepting(ctx context.Context, pub string) error {
 	if err != nil || record.State != rolelease.SendAccepting {
 		return err
 	}
-	copy, found, err := rolelease.FindRoleCopy(record, w.subjectCopies(ctx, w.mailbox, s2Subject(record.Project)))
+	copy, found, err := w.impl.find(record, w.subjectCopies(ctx, w.mailbox, s2Subject(record.Project)))
 	if err != nil || !found {
 		return err
 	}
@@ -741,7 +744,15 @@ func (w *s2World) noticePublish(slot rolelease.PendingSlot) (rolelease.Publish, 
 	if err != nil {
 		return rolelease.Publish{}, err
 	}
-	return w.impl.notice(slot, subject, native.Headers{{Name: s2ReasonHeader, Value: string(reason)}}, w.impl.noticeBody(form, probe.MsgID, original, readState))
+	headers := native.Headers{{Name: s2ReasonHeader, Value: string(reason)}}
+	var send *rolelease.SendRecord
+	if record, err := w.admissionOf(pub); err == nil {
+		send = &record
+	}
+	if at := rolelease.NoticeOriginal(slot, send); at != nil {
+		headers = append(headers, native.HeaderField{Name: s2OriginalHeader, Value: fmt.Sprintf("%s %d", at.StreamID, at.Sequence)})
+	}
+	return w.impl.notice(slot, subject, headers, w.impl.noticeBody(form, probe.MsgID, original, readState))
 }
 
 func (w *s2World) findNotice(slot rolelease.PendingSlot) *rolelease.MailboxCopy {

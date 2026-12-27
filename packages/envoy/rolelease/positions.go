@@ -29,6 +29,10 @@ func CopyDecided(state ProjectState, seq uint64) bool {
 	return seq <= state.SettledThrough() || state.Retention.Covers(seq) || state.Pending.names(seq)
 }
 
+func copyUndecided(state ProjectState, seq uint64, record *SendRecord) bool {
+	return !CopyDecided(state, seq) && !record.owed(seq)
+}
+
 func (p *PendingSlot) needs(c MailboxCopy) bool {
 	digest := ""
 	switch {
@@ -83,7 +87,7 @@ func DeliverCopy(lease Lease, c MailboxCopy, record *SendRecord) (CopyDelivery, 
 		return CopyDelivery{}, nil
 	}
 	state := lease.Active.Projects[project]
-	if CopyDecided(state, c.Sequence) || record.owed(c.Sequence) {
+	if !copyUndecided(state, c.Sequence, record) {
 		return CopyDelivery{}, nil
 	}
 	delivery := CopyDelivery{Data: true}

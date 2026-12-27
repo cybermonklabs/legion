@@ -234,8 +234,10 @@ type LegacyAction struct {
 // transport retired to, after which its old transport and notice stop. Source is what the send's
 // notice prints of the message, kept once a canonical record drops the message; a legacy action
 // keeps the whole envelope. Original is the send's own copy once a recovery moved Copy to the
-// marker that stands in for it, or ended the record lost. Decision is the expiry, loss or refusal
-// that ended the send's wait, absent for a handled one.
+// marker that stands in for it, or ended the record lost. MarkerOnly is a decided send whose record
+// never held its own copy's place, because a recovery found the decision on an accepting record and
+// that copy gone: Copy is then the marker, and Original is nil. Decision is the expiry, loss or
+// refusal that ended the send's wait, absent for a handled one.
 // AnsweredAt is the timestamp of the first committed conditional decision to return this outcome
 // to an authorized caller, not completion or physical reply time. Missing evidence prevents purge.
 type SendRecord struct {
@@ -264,6 +266,7 @@ type SendRecord struct {
 	Converted     bool
 	Source        *NoticeSource
 	Original      *StoredCopy
+	MarkerOnly    bool
 	Decision      *SendDecision
 }
 
@@ -341,9 +344,10 @@ type sendWire struct {
 	Retired       *copyWire   `json:"retired_to,omitzero"`
 	Converted     *bool       `json:"converted,omitzero"`
 
-	Source   *noticeSourceWire `json:"notice_source,omitzero"`
-	Original *copyWire         `json:"original,omitzero"`
-	Decision *decisionWire     `json:"decision,omitzero"`
+	Source     *noticeSourceWire `json:"notice_source,omitzero"`
+	Original   *copyWire         `json:"original,omitzero"`
+	MarkerOnly *bool             `json:"marker_only,omitzero"`
+	Decision   *decisionWire     `json:"decision,omitzero"`
 }
 
 type senderWire struct {
@@ -609,6 +613,9 @@ func sendToWire(r SendRecord) *sendWire {
 		Original:      copyToWire(r.Original),
 		Decision:      decisionToWire(r.Decision),
 	}
+	if r.MarkerOnly {
+		wire.MarkerOnly = new(true)
+	}
 	if r.Converted || positiveAction(r) {
 		wire.Converted = new(r.Converted)
 	}
@@ -709,6 +716,11 @@ func sendFromWire(c *recordCheck, w sendWire) SendRecord {
 	r.Source, r.Decision = noticeSourceFromWire(c, w.Source), decisionFromWire(c, w.Decision)
 	if w.Original != nil {
 		r.Original = copyFromWire(c, "original", *w.Original, keepOptional)
+	}
+	if w.MarkerOnly != nil {
+		if r.MarkerOnly = *w.MarkerOnly; !r.MarkerOnly {
+			c.fail("member \"marker_only\" is false; a record whose copy is its own omits it")
+		}
 	}
 	r.Converted = positiveAction(r)
 	if w.Converted != nil {

@@ -312,7 +312,11 @@ func FindRoleCopy(record SendRecord, found []MailboxCopy) (StoredCopy, bool, err
 			return StoredCopy{}, false, err
 		}
 		if c.Subject == subject && c.MsgID == headerValue(headers, native.HeaderNatsMsgID) && c.Digest.String() == headerValue(headers, native.HeaderPublicationDigest) {
-			return StoredCopy{StreamID: c.StreamID, Sequence: c.Sequence, StoredAt: c.StoredAt}, true, nil
+			stored := StoredCopy{StreamID: storedStreamID(c), Sequence: c.Sequence, StoredAt: c.StoredAt}
+			if !isStreamID(stored.StreamID) {
+				return StoredCopy{}, false, fmt.Errorf("%w: the copy at %d names no stream identity", ErrCopyUnverified, c.Sequence)
+			}
+			return stored, true, nil
 		}
 	}
 	return StoredCopy{}, false, nil

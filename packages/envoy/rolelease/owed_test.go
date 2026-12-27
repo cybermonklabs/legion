@@ -680,13 +680,17 @@ func rcEvidenceBeforeReceipt(impl rcImpl) error {
 			foreign := later.copy
 			foreign.Sequence, foreign.StreamID, foreign.Subject = m.seq, w.basis.StreamID, "notifications.envoy.mailbox.role.other.reviewer"
 			in.Copies = append(in.Copies, foreign)
+			in.Sequences = []rolelease.SequenceRead{{StreamID: w.basis.StreamID, Sequence: m.seq}}
 			for i, e := range in.Keys.Entries {
 				if e.Key == w.byPub[m.pub] {
 					in.Keys.Entries[i].Value = undecided.Value
 				}
 			}
 			occupied, err := w.rc.decide(in)
-			return errors.Join(err,
+			in.Sequences = nil
+			unread, unreadErr := w.rc.decide(in)
+			return errors.Join(err, unreadErr,
+				s2Expect(c.want != "" || unread.Action == rolelease.RecoverSequence && unread.Sequence == m.seq, "with no read of the sequence the recovery's step is %q of %d, want the read of %d", unread.Action, unread.Sequence, m.seq),
 				s2Expect(record.State == rolelease.SendSettled && got == c.want && losses == 0 && w.noticeCount(m.pub) == notices, "the record is %s with the decision %q, %d losses and %d notices; want %q and %d", record.State, got, losses, w.noticeCount(m.pub), c.want, notices),
 				s2Expect(c.want != "" || occupied.Action == rolelease.RecoverLossMarker, "with another message at the sequence the recovery's step is %q, want the copy lost", occupied.Action))
 		}); err != nil {

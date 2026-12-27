@@ -1,7 +1,6 @@
 package rolelease
 
 import (
-	"slices"
 	"strconv"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -53,14 +52,7 @@ func boundTo(s SendRecord, c MailboxCopy) bool {
 		return false
 	}
 	g, ok := gapOf(c, digest.String())
-	return ok && g.covers == 0 && g.stored().same(*s.Copy)
-}
-
-func undecidedCopy(copies []MailboxCopy, basis RecoveryBasis, role, project string, state ProjectState) bool {
-	return slices.ContainsFunc(copies, func(c MailboxCopy) bool {
-		p, ok := copyProjectOf(role, c)
-		return ok && p == project && c.StreamID == basis.StreamID && c.Sequence <= basis.Tail && !CopyDecided(state, c.Sequence)
-	})
+	return ok && (g.covers == 0 || s.MarkerOnly) && g.stored().same(*s.Copy)
 }
 
 func slotNames(slot *PendingSlot, s SendRecord) bool {

@@ -181,10 +181,20 @@ func reconcileForward(key string, value []byte, basis RecoveryBasis) ([]byte, er
 }
 
 // SentNotice is a leader-stored sender notice with the reason that its body states, as the service's
-// notice decoder reads it: expired, lost or recipient_refused.
+// notice decoder reads it: expired, lost or recipient_refused, and Original, the position of the
+// send's own copy that the body states, nil where it states none.
 type SentNotice struct {
 	MailboxCopy
-	Reason NoticeReason
+	Reason   NoticeReason
+	Original *StreamPosition
+}
+
+// SequenceRead is the stream leader's complete read of one sequence of the mailbox stream StreamID,
+// whatever the subject: Empty is a sequence that holds no message at all.
+type SequenceRead struct {
+	StreamID string
+	Sequence uint64
+	Empty    bool
 }
 
 // RecoveryInput is what the recovery decisions read of one role after its move's copy: the basis,
@@ -193,6 +203,7 @@ type SentNotice struct {
 // records, the leader-stored records of the role's mailbox subjects in sequence order, the
 // leader-stored role dead letters of its projects, and the leader-stored sender notices of the
 // role's sends. Each list is complete: an absent marker, dead letter or notice is stored again.
+// Sequences holds the reads that RecoverSequence steps asked for, and starts empty.
 type RecoveryInput struct {
 	Basis       RecoveryBasis
 	Role        string
@@ -201,6 +212,7 @@ type RecoveryInput struct {
 	Copies      []MailboxCopy
 	DeadLetters []MailboxCopy
 	Notices     []SentNotice
+	Sequences   []SequenceRead
 }
 
 // RecoveryAction is what one step of a recovery does.
@@ -233,18 +245,20 @@ const (
 	RecoverLoss         RecoveryAction = "loss"
 	RecoverIndex        RecoveryAction = "index"
 	RecoverRebuild      RecoveryAction = "rebuild"
+	RecoverSequence     RecoveryAction = "read_sequence"
 	RecoverReady        RecoveryAction = "ready"
 )
 
 // RecoveryStep is one step of a recovery: its action and the project it concerns, with the batch to
 // apply or the marker to publish in the mailbox stream. Lost holds, as diagnostics only, the old
-// coordinates of a lost copy.
+// coordinates of a lost copy. Sequence is the one that a RecoverSequence step asks for.
 type RecoveryStep struct {
-	Action  RecoveryAction
-	Project string
-	Write   *Batch
-	Publish *Publish
-	Lost    *StoredCopy
+	Action   RecoveryAction
+	Project  string
+	Write    *Batch
+	Publish  *Publish
+	Lost     *StoredCopy
+	Sequence uint64
 }
 
 type recoveredRecord struct {
@@ -312,7 +326,7 @@ func DecideRecovery(in RecoveryInput) (RecoveryStep, error) {
 	case RecordPrepared, RecordQuiesced:
 		return RecoveryStep{}, fmt.Errorf("%w: the role's lease in the recovery generation is Activating", ErrRecordState)
 	}
-	for _, decide := range []func() (*RecoveryStep, error){r.growProjects, r.rebaseDescriptors, r.createForward, r.evidencePending, r.decideRecords, r.rebuildOrphans} {
+	for _, decide := range []func() (*RecoveryStep, error){r.growProjects, r.rebaseDescriptors, r.createForward, r.rebuildOrphans, r.decideRetained, r.evidencePending, r.decideRefusals, r.decideRest} {
 		step, err := decide()
 		if err != nil || step != nil {
 			return derefStep(step), err
@@ -557,10 +571,11 @@ func (r *recovery) evidencePending() (*RecoveryStep, error) {
 			continue
 		}
 		var since time.Time
+		var send *SendRecord
 		if record != nil {
-			since = begun(record.send, record.send.OriginalCopy())
+			send, since = &record.send, begun(record.send, record.send.OriginalCopy())
 		}
-		publish, bound, err := r.place(project, state, n, since)
+		publish, bound, err := r.place(project, state, n, send, since)
 		switch {
 		case err != nil:
 			return nil, err
@@ -620,7 +635,7 @@ func (r *recovery) slotOriginal(project string, slot *PendingSlot) *MailboxCopy 
 // or the lost marker that is the decision's coordinate, or neither where it keeps its own. A marker
 // that an earlier send of the publication left inside the mailbox's duplicate window serves it too,
 // since the stream would answer another one under the same id as its duplicate.
-func (r *recovery) place(project string, state ProjectState, n PendingNotice, since time.Time) (*Publish, *StoredCopy, error) {
+func (r *recovery) place(project string, state ProjectState, n PendingNotice, s *SendRecord, since time.Time) (*Publish, *StoredCopy, error) {
 	id := n.Reason
 	if id == NoticeRefused {
 		id = NoticeLost
@@ -632,9 +647,9 @@ func (r *recovery) place(project string, state ProjectState, n PendingNotice, si
 	if err != nil {
 		return nil, nil, err
 	}
-	keep := n.Reason != NoticeLost && n.Sequence <= r.in.Basis.Tail && undecidedCopy(r.copies, r.in.Basis, r.in.Role, project, state)
+	keep := n.Reason != NoticeLost && n.Sequence > 0 && n.Sequence <= r.in.Basis.Tail && r.undecided(project, state)
 	switch {
-	case marker != nil && marker.covers == 0 && (!keep || marker.copy.Sequence == n.Sequence):
+	case marker != nil && (n.Sequence == 0 || s != nil && boundTo(*s, marker.copy) || marker.covers == 0 && (!keep || marker.copy.Sequence == n.Sequence)):
 		return nil, marker.stored(), nil
 	case marker != nil && marker.covers != 0 && marker.covers != n.Sequence:
 		return nil, nil, &RecoveryRefusal{Sequence: marker.copy.Sequence, Err: fmt.Errorf("the expiry marker of %s names the copy at %d, not the one at %d", n.PublicationID, marker.covers, n.Sequence)}
@@ -766,9 +781,23 @@ func passed(state ProjectState, seq uint64) bool {
 	return seq <= state.Handled || state.Retention.Covers(seq)
 }
 
-func (r *recovery) decideRecords() (*RecoveryStep, error) {
+type recordTurn int
+
+const (
+	turnRetained recordTurn = iota
+	turnRefusal
+	turnRest
+)
+
+func (r *recovery) decideRetained() (*RecoveryStep, error) { return r.decideRecords(turnRetained) }
+
+func (r *recovery) decideRefusals() (*RecoveryStep, error) { return r.decideRecords(turnRefusal) }
+
+func (r *recovery) decideRest() (*RecoveryStep, error) { return r.decideRecords(turnRest) }
+
+func (r *recovery) decideRecords(turn recordTurn) (*RecoveryStep, error) {
 	for _, record := range r.latest() {
-		if step, err := r.decideRecord(record); err != nil || step != nil {
+		if step, err := r.decideRecord(record, turn); err != nil || step != nil {
 			return step, err
 		}
 	}
@@ -792,7 +821,7 @@ func (r *recovery) latest() []recoveredRecord {
 	return latest
 }
 
-func (r *recovery) decideRecord(record recoveredRecord) (*RecoveryStep, error) {
+func (r *recovery) decideRecord(record recoveredRecord, turn recordTurn) (*RecoveryStep, error) {
 	s := record.send
 	state := r.active().Projects[s.Project]
 	switch {
@@ -805,14 +834,28 @@ func (r *recovery) decideRecord(record recoveredRecord) (*RecoveryStep, error) {
 	}
 	retained := original != nil && r.holds(s, *original)
 	d, err := r.identify(s, original, retained)
+	due := turnRest
 	switch {
 	case err != nil:
 		return nil, err
-	case d == nil && (retained || s.State == SendAccepting || s.State == SendSettled):
+	case d != nil && retained:
+		due = turnRetained
+	case d != nil && d.Reason == NoticeRefused:
+		due = turnRefusal
+	}
+	if due != turn {
 		return nil, nil
-	case d == nil && r.received(state, *original):
-		return r.keepIndex(&record)
-	case d == nil:
+	}
+	if d == nil {
+		if retained || s.State == SendAccepting || s.State == SendSettled {
+			return nil, nil
+		}
+		switch received, known := r.received(state, *original); {
+		case !known:
+			return &RecoveryStep{Action: RecoverSequence, Project: s.Project, Sequence: original.Sequence}, nil
+		case received:
+			return r.keepIndex(&record)
+		}
 		d = &SendDecision{Reason: NoticeLost, Origin: LossRecovery, Nonce: newNonce(), ReadState: ReadUnknown}
 	}
 	digest, idHash, err := sendIdentity(s)
@@ -828,23 +871,28 @@ func (r *recovery) decideRecord(record recoveredRecord) (*RecoveryStep, error) {
 		if err := want.dropMessage(); err != nil {
 			return nil, err
 		}
-		want.State, want.Copy = SendStored, original
+		want.State, want.Copy, want.MarkerOnly = SendStored, original, original == nil
 	}
-	n.Sequence = want.Copy.Sequence
-	if !retained && !passed(state, n.Sequence) {
-		publish, bound, err := r.place(s.Project, state, n, begun(s, original))
+	if original != nil {
+		n.Sequence = want.Copy.Sequence
+	}
+	if !retained && (want.Copy == nil || !passed(state, want.Copy.Sequence)) {
+		publish, bound, err := r.place(s.Project, state, n, &want, begun(s, original))
 		if err != nil {
 			return nil, err
 		}
 		if publish != nil {
 			return &RecoveryStep{Action: RecoverRepairMarker, Project: s.Project, Publish: publish}, nil
 		}
-		if bound != nil && !bound.same(*want.Copy) {
+		if bound != nil && (want.Copy == nil || !bound.same(*want.Copy)) {
 			want.Original, want.Copy = original, bound
 		}
 	}
 	if d.Owed, err = r.owes(want, *d, n, retained); err != nil {
 		return nil, err
+	}
+	if !d.Owed {
+		want.State = SendSettled
 	}
 	want.Decision = d
 	return r.write(RecoverDecision, record, want)
@@ -857,7 +905,7 @@ func (r *recovery) endLost(record recoveredRecord, state ProjectState, original 
 	}
 	since := begun(want, original)
 	if d.Evidence == nil || !passed(state, d.Evidence.Sequence) {
-		publish, bound, err := r.place(want.Project, state, n, since)
+		publish, bound, err := r.place(want.Project, state, n, &want, since)
 		if err != nil {
 			return nil, err
 		}
@@ -866,7 +914,7 @@ func (r *recovery) endLost(record recoveredRecord, state ProjectState, original 
 		}
 		d.Evidence = bound
 	}
-	d.Owed = r.sentNotice(n, since, func(sent SentNotice) bool { return sent.MsgID == NoticeMsgID(n.PublicationID, d.Nonce) }) == nil
+	d.Owed = r.told(n, original, since, NoticeLost, d.Nonce) == nil
 	action := RecoverDecision
 	if want.State != SendEnded {
 		action = RecoverLoss
@@ -886,7 +934,6 @@ func (r *recovery) endLost(record recoveredRecord, state ProjectState, original 
 	return step, err
 }
 
-// identify returns the decision that a surviving write names for the send s, or nil where none does.
 func (r *recovery) identify(s SendRecord, original *StoredCopy, retained bool) (*SendDecision, error) {
 	digest, _, err := sendIdentity(s)
 	if err != nil {
@@ -905,8 +952,14 @@ func (r *recovery) identify(s SendRecord, original *StoredCopy, retained bool) (
 	if err != nil {
 		return nil, err
 	}
+	var nonces []string
+	for _, marker := range []*scalarGap{expired, lost} {
+		if marker != nil {
+			nonces = append(nonces, marker.nonce)
+		}
+	}
 	n := PendingNotice{PublicationID: s.PublicationID, Digest: digest}
-	sent := r.sentNotice(n, since, func(SentNotice) bool { return true })
+	sent := r.told(n, original, since, "", nonces...)
 	state := r.active().Projects[s.Project]
 	d := SendDecision{ReadState: ReadUnknown}
 	switch {
@@ -914,19 +967,15 @@ func (r *recovery) identify(s SendRecord, original *StoredCopy, retained bool) (
 		d = *s.Decision
 	case s.State == SendSettled:
 		return nil, nil
-	case expired != nil && original != nil && (expired.covers == 0 || expired.covers == original.Sequence):
+	case expired != nil && (original == nil || expired.covers == 0 || expired.covers == original.Sequence):
 		d.Reason = NoticeExpired
 	case letter != nil:
-		d = SendDecision{Reason: NoticeRefused}
-	case sent != nil && original == nil, sent != nil && sent.Reason == NoticeLost && !retained:
-		d.Reason, d.Nonce = NoticeLost, noticeNonce(*sent)
-	case sent != nil && sent.Reason == NoticeExpired:
-		d.Reason = NoticeExpired
-	case sent != nil && sent.Reason == NoticeRefused:
-		d = SendDecision{Reason: NoticeRefused}
+		d.Reason = NoticeRefused
+	case sent != nil && (sent.Reason != NoticeLost || !retained):
+		d.Reason, d.Nonce = sent.Reason, noticeNonce(*sent)
 	case lost != nil && !retained:
 		d.Reason = NoticeLost
-	case retained && original.Sequence <= state.Floor && !passed(state, original.Sequence):
+	case original != nil && state.Retention.Covers(original.Sequence), retained && original.Sequence <= state.Floor && !passed(state, original.Sequence):
 		d.Reason = NoticeExpired
 	default:
 		return nil, nil
@@ -938,6 +987,11 @@ func (r *recovery) identify(s SendRecord, original *StoredCopy, retained bool) (
 		}
 	}
 	if d.Reason == NoticeRefused {
+		if letter == nil && original == nil && sent != nil && sent.Original != nil {
+			if letter, err = r.deadLetter(s, &StoredCopy{StreamID: sent.Original.StreamID, Sequence: sent.Original.Sequence}); err != nil {
+				return nil, err
+			}
+		}
 		facts := RefusalFacts{}
 		if d.Refusal != nil {
 			facts = *d.Refusal
@@ -945,15 +999,14 @@ func (r *recovery) identify(s SendRecord, original *StoredCopy, retained bool) (
 		if facts.Holder == "" && letter != nil {
 			facts = refusalOf(*letter)
 		}
-		d.Refusal = &facts
+		d.Refusal, d.ReadState = &facts, ""
 	}
-	if d.Nonce == "" || r.sentNotice(n, since, func(sent SentNotice) bool { return sent.MsgID == NoticeMsgID(s.PublicationID, d.Nonce) }) == nil {
-		marker := lost
-		if d.Reason == NoticeExpired {
-			marker = expired
-		}
-		same := r.sentNotice(n, since, func(sent SentNotice) bool { return sent.Reason == d.Reason })
-		switch {
+	marker := lost
+	if d.Reason == NoticeExpired {
+		marker = expired
+	}
+	if d.Nonce == "" || r.told(n, original, since, d.Reason, d.Nonce) == nil {
+		switch same := r.told(n, original, since, d.Reason, nonces...); {
 		case same != nil:
 			d.Nonce = noticeNonce(*same)
 		case d.Nonce == "" && marker != nil:
@@ -965,31 +1018,45 @@ func (r *recovery) identify(s SendRecord, original *StoredCopy, retained bool) (
 	return &d, nil
 }
 
-// owes reports whether the decision d of s, a stored or settled record, still owes a write.
 func (r *recovery) owes(s SendRecord, d SendDecision, n PendingNotice, retained bool) (bool, error) {
-	state, since := r.active().Projects[s.Project], begun(s, s.OriginalCopy())
+	original := s.OriginalCopy()
+	state, told := r.active().Projects[s.Project], r.told(n, original, begun(s, original), d.Reason, d.Nonce) != nil
 	switch {
-	case d.Owed, s.State == SendStored, !CopyDecided(state, s.Copy.Sequence):
-		return true, nil
-	case r.sentNotice(n, since, func(sent SentNotice) bool { return sent.MsgID == NoticeMsgID(s.PublicationID, d.Nonce) }) == nil:
+	case state.Retention.Covers(s.Copy.Sequence), s.MarkerOnly && (told || d.Reason == NoticeRefused):
+		return false, nil
+	case d.Owed, s.State == SendStored, !CopyDecided(state, s.Copy.Sequence), !told:
 		return true, nil
 	case d.Reason == NoticeRefused:
-		letter, err := r.deadLetter(s, s.OriginalCopy())
+		letter, err := r.deadLetter(s, original)
 		return d.Refusal.Holder != "" && letter == nil, err
 	case !retained || passed(state, s.Copy.Sequence):
 		return false, nil
 	}
-	marker, err := r.marker(s.Project, n.Digest, NoticeExpired, since)
+	marker, err := r.marker(s.Project, n.Digest, NoticeExpired, begun(s, original))
 	return marker == nil, err
 }
 
-func (r *recovery) sentNotice(n PendingNotice, since time.Time, keep func(SentNotice) bool) *SentNotice {
+// told returns the stored notice of the decision n: one whose id holds one of the nonces that the
+// record, the slot or a marker names, or one that states the send's own copy. A record that names no
+// copy takes any copy that a notice stored since the send began states. Another notice under the
+// publication, its digest the same, proves nothing.
+func (r *recovery) told(n PendingNotice, original *StoredCopy, since time.Time, reason NoticeReason, nonces ...string) *SentNotice {
+	var placed *SentNotice
 	for _, sent := range r.in.Notices {
-		if !sent.StoredAt.Before(since) && headerValue(sent.Headers, native.HeaderPublicationDigest) == n.Digest && sent.MsgID == NoticeMsgID(n.PublicationID, noticeNonce(sent)) && isNonce(noticeNonce(sent)) && keep(sent) {
+		nonce := noticeNonce(sent)
+		if !isNonce(nonce) || sent.MsgID != NoticeMsgID(n.PublicationID, nonce) || headerValue(sent.Headers, native.HeaderPublicationDigest) != n.Digest ||
+			reason != "" && sent.Reason != reason {
+			continue
+		}
+		if slices.Contains(nonces, nonce) {
 			return &sent
 		}
+		if at := sent.Original; placed == nil && at != nil &&
+			(original == nil && !sent.StoredAt.Before(since) || original != nil && at.StreamID == original.StreamID && at.Sequence == original.Sequence) {
+			placed = &sent
+		}
 	}
-	return nil
+	return placed
 }
 
 func noticeNonce(sent SentNotice) string {
@@ -1028,12 +1095,32 @@ func (r *recovery) holds(s SendRecord, original StoredCopy) bool {
 	return exactCopy(r.copies, r.in.Basis, s, original)
 }
 
-// received reports whether a receipt handled the vanished copy at: the handled position passes it
-// and no message of any subject stands at its sequence. Its caller has found no decision of the
-// send, and a decision is never cleared from the slot without being written into the record.
-func (r *recovery) received(state ProjectState, at StoredCopy) bool {
-	return at.Sequence <= state.Handled &&
-		!slices.ContainsFunc(r.in.Copies, func(c MailboxCopy) bool { return c.StreamID == r.in.Basis.StreamID && c.Sequence == at.Sequence })
+func (r *recovery) received(state ProjectState, at StoredCopy) (received, known bool) {
+	if at.Sequence > state.Handled {
+		return false, true
+	}
+	for _, read := range r.in.Sequences {
+		if read.StreamID == r.in.Basis.StreamID && read.Sequence == at.Sequence {
+			return read.Empty, true
+		}
+	}
+	return false, false
+}
+
+func (r *recovery) undecided(project string, state ProjectState) bool {
+	return slices.ContainsFunc(r.copies, func(c MailboxCopy) bool {
+		p, ok := copyProjectOf(r.in.Role, c)
+		return ok && p == project && c.Sequence <= r.in.Basis.Tail && copyUndecided(state, c.Sequence, r.recordAt(c))
+	})
+}
+
+func (r *recovery) recordAt(c MailboxCopy) *SendRecord {
+	for i, held := range r.records {
+		if s := held.send; !held.deleted && held.generation == r.in.Basis.Generation && s.Copy != nil && s.Copy.Sequence == c.Sequence && s.PublicationID == c.PublicationID {
+			return &r.records[i].send
+		}
+	}
+	return nil
 }
 
 func storedStreamID(c MailboxCopy) string {
@@ -1055,9 +1142,6 @@ func (r *recovery) rebuildOrphans() (*RecoveryStep, error) {
 		state := r.active().Projects[project]
 		pending := r.slotOriginal(project, state.Pending)
 		slotted := pending != nil && pending.Sequence == c.Sequence
-		if passed(state, c.Sequence) && !slotted {
-			continue
-		}
 		open := slotted || !CopyDecided(state, c.Sequence)
 		if r.named(c, open) {
 			continue
