@@ -81,7 +81,7 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 		return readWith(windowed, older.Output), windowed
 	})
 	testwait.Eventually(t, "the earlier build to finish its boot count pass", func() bool {
-		return older.logged(coverageFilledLine) || older.logged(coverageRecountedLine)
+		return older.logged(`msg="dispatch embedqueue: coverage counts filled"`) || older.logged(coverageRecountedLine)
 	})
 	requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
 	windows := upkeepWindows(t, db, releaseBeforeShape)
@@ -134,7 +134,7 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
 	head := b.startCurrent(t, upkeepBlockIndexWake())
-	waitForKeptCounts(t, db)
+	settleKeptCounts(t, db, head)
 	prepareUpkeepProject(t, db, head)
 	issue := createUpkeepIssue(t, head, "The head queues this issue")
 	upkeepVersion(t, head, issue.Key, "The head already applied this version.")
@@ -269,7 +269,7 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 	env, calls := upkeepModel(t, rejectedUpkeepText)
 	env[blockIndexWakeSetting] = "1"
 	head := b.startCurrent(t, env)
-	waitForKeptCounts(t, db)
+	settleKeptCounts(t, db, head)
 	prepareUpkeepProject(t, db, head)
 	issue := createUpkeepIssue(t, head, rejectedUpkeepText)
 	waitForUpkeepDeath(t, db, "embedding_queue", issue.Key)
@@ -659,7 +659,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	}()
 	p.waitHealthy(t)
 	if !dropped {
-		testwait.Eventually(t, "the first fill of the kept counts", func() bool { return filled(t, db) })
+		p.awaitLog(t, coverageRecountedLine)
 	}
 	upkeepTitle(t, p, first, "A cold edit before marking begins")
 	if dropped {
@@ -1396,9 +1396,12 @@ func readUpkeepState(t *testing.T, db *store.Store) (marking, activated bool) {
 	return marking, activated
 }
 
-func waitForKeptCounts(t *testing.T, db *store.Store) {
+// The release before answers coverage from the kept counts only beside its fill's mark, which each
+// database that it filled holds and the head never writes.
+func settleKeptCounts(t *testing.T, db *store.Store, head *dispatchProcess) {
 	t.Helper()
-	testwait.Eventually(t, "the head to fill the counts the kept triggers hold", func() bool { return filled(t, db) })
+	head.awaitLog(t, coverageRecountedLine)
+	upkeepExec(t, db, `insert into search_coverage_filled (done_at) values (now()) on conflict do nothing`)
 }
 
 const keptCountsDifferences = `

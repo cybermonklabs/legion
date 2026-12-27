@@ -21,10 +21,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func fillCounts(t *testing.T, database *store.Store) {
+func recountCounts(t *testing.T, database *store.Store) {
 	t.Helper()
-	if err := FillCoverage(context.Background(), database); err != nil {
-		t.Fatalf("fill the coverage counts: %v", err)
+	if err := (CountsDeps{Store: database}).recount(context.Background()); err != nil {
+		t.Fatalf("recount the coverage counts: %v", err)
 	}
 }
 
@@ -33,15 +33,6 @@ func foldCounts(t *testing.T, database *store.Store) {
 	if err := (CountsDeps{Store: database}).fold(context.Background()); err != nil {
 		t.Fatalf("fold the coverage counts: %v", err)
 	}
-}
-
-func failFill(t *testing.T, database *store.Store) {
-	t.Helper()
-	mustExec(t, database.Pool, `alter table search_coverage_filled add constraint fill_refused check (false)`)
-	if err := FillCoverage(context.Background(), database); err == nil {
-		t.Fatal("a fill whose record of its end is refused succeeded")
-	}
-	mustExec(t, database.Pool, `alter table search_coverage_filled drop constraint fill_refused`)
 }
 
 func topUpDeltas(t *testing.T, database *store.Store, total int) {
@@ -133,11 +124,10 @@ type coverageRouteState struct {
 }
 
 var coverageRouteStates = []coverageRouteState{
-	{"filled", func(t *testing.T, database *store.Store) { fillCounts(t, database); foldCounts(t, database) }, coverageDeltaBound, nil, false},
-	{"not filled", func(*testing.T, *store.Store) {}, coverageDeltaBound, ErrCoverageNotFilled, false},
-	{"after a failed fill", failFill, coverageDeltaBound, ErrCoverageNotFilled, false},
-	{"at the delta bound", fillCounts, coverageDeltaBound, nil, false},
-	{"above the delta bound", fillCounts, coverageDeltaBound + 1, ErrCoverageFoldBehind, false},
+	{"recounted and folded", func(t *testing.T, database *store.Store) { recountCounts(t, database); foldCounts(t, database) }, coverageDeltaBound, nil, false},
+	{"not recounted", func(*testing.T, *store.Store) {}, coverageDeltaBound, nil, false},
+	{"at the delta bound", recountCounts, coverageDeltaBound, nil, false},
+	{"above the delta bound", recountCounts, coverageDeltaBound + 1, ErrCoverageFoldBehind, false},
 	{name: "head at the mark bound with shadowed foreign windows", deltas: coverageDeltaBound, head: true},
 	{name: "head above the mark bound", deltas: coverageDeltaBound + 1, head: true, answers: ErrCoverageFoldBehind},
 }
@@ -269,7 +259,7 @@ func TestCoverageReadsTheSameRowsAtTwiceTheCorpus(t *testing.T) {
 	}
 }
 
-var coverageReadUnkeyedTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled", "search_upkeep_counts", "route_roster"}
+var coverageReadUnkeyedTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_upkeep_counts", "route_roster"}
 
 func indexTables(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
@@ -407,7 +397,7 @@ func TestCoverageReadsAtMostTheDeltaBound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedEveryCoverageState(t, database)
-	fillCounts(t, database)
+	recountCounts(t, database)
 	topUpDeltas(t, database, coverageDeltaBound)
 
 	requireMainsAnswer(t, database, "100,000 delta rows unfolded")

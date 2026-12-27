@@ -68,7 +68,7 @@ type CountsDeps struct {
 	Serving                                  <-chan struct{}
 	Clock                                    clock.Clock
 	Logger                                   *slog.Logger
-	fillBound, recountBound                  time.Duration
+	recountBound                             time.Duration
 	foldRandom, recountRandom, backoffRandom func() float64
 	waiting                                  func(until time.Time)
 	measuring                                func()

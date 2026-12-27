@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -32,7 +31,6 @@ func TestBesideTheKeptTriggersEachWriteIsAppliedOnce(t *testing.T) {
 	reimport := serveArchitecture(t, f)
 	w, _ := f.worker(t)
 	must(t, w.Activate(t.Context()))
-	must(t, embedqueue.FillCoverage(t.Context(), f.Store))
 	issue := f.countedWrites(t, reimport)
 	comment := f.createComment(t, issue.Key)
 	tx := begin(t, f, pgx.ReadCommitted)

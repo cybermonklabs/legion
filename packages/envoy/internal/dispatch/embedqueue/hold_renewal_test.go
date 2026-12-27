@@ -380,7 +380,7 @@ func TestAQueueWriteLeavesAnIssueWhoseCoverageRowIsHeld(t *testing.T) {
 	activateTestQueue(t, database)
 	seedIssue(t, database, "CVRH", "CVRH-1", "An issue whose coverage row the refresh holds")
 	seedIssue(t, database, "CVRH", "CVRH-2", "An issue written beside it")
-	fillCounts(t, database)
+	recountCounts(t, database)
 	enqueueLegacyFixtures(t, database)
 	deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
 	rows, _, err := scanPending(ctx, deps, nil, scanStart)

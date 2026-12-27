@@ -29,9 +29,8 @@ var _ = declareRoute(routeDecl{
 		"applied coverage counts with committed marks the upkeep worker has not applied. With the gate off "+
 		"and the kept triggers installed, it instead reads the kept base counts and unfolded deltas. Oldest "+
 		"lacking ages use index probes. The read inspects at most one row beyond its %[1]d-row backlog bound, "+
-		"not the corpus. SEARCH_COVERAGE_NOT_FILLED means the kept counts need their first fill, or the new "+
-		"counts have not activated and no kept schema is available. SEARCH_COVERAGE_FOLD_BEHIND returns no "+
-		"counts until the relevant unapplied marks or unfolded deltas are within the bound.",
+		"not the corpus. SEARCH_COVERAGE_NOT_FILLED means the new counts have not activated and "+
+		"no kept schema is available. SEARCH_COVERAGE_FOLD_BEHIND returns no counts until the relevant unapplied marks or unfolded deltas are within the bound.",
 		embedqueue.CoverageDeltaBound()),
 	Handler:   (*server).searchCoverage,
 	Successor: successorIs(http.MethodGet, "/search-coverage"),

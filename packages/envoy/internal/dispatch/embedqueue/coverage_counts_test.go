@@ -199,7 +199,7 @@ func TestTwoWritesToOneIssuesInputsLeaveItsStateRowCurrent(t *testing.T) {
 		`embedding = $3::vector, model = $4, embedded_at = now(),
 		 embedded_hash = encode(sha256(convert_to(issue_embedding_text($5, $6), 'UTF8')), 'hex')`,
 		embed.Literal(oneVector()), configuredIdentity, title, spec)
-	fillCounts(t, database)
+	recountCounts(t, database)
 	requireMainsAnswer(t, database, "before the writes")
 
 	a, err := database.Pool.Begin(ctx)
@@ -353,7 +353,6 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 	})
 	mustExec(t, q, `insert into embeddings (kind,id,text_snapshot,content_hash)
 		values ('comment','every-write-comment','A whole-text row the block index retires','legacy')`)
-	mustExec(t, q, `update embeddings set project_key = null where kind = 'issue' and id like 'ORCL-%'`)
 	wake := make(chan struct{}, 1)
 	start := headCoverageWorker(t, database, wake)
 	stop := start()
@@ -538,19 +537,6 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 			and (q.kind,q.id) in (('document_block','document_block/oracle#pending'),('message_block','message_block/oracle#pending'))`)
 		return 0
 	})
-	var labelled int64
-	if marks := checkWrite("the project_key fill (store.FillEmbeddingProjectKeys)", func(tx pgx.Tx) int64 {
-		tag, err := tx.Exec(ctx, `
-			update embeddings e set project_key = embeddings_owner_project_key(e.kind, e.id)
-			where e.project_key is null and embeddings_owner_project_key(e.kind, e.id) is not null`)
-		if err != nil {
-			t.Fatalf("fill project_key: %v", err)
-		}
-		labelled = tag.RowsAffected()
-		return 0
-	}); marks != 0 || labelled == 0 {
-		t.Errorf("the project_key fill labelled %d rows and inserted %d marks, want rows labelled and no marks: it moves no count", labelled, marks)
-	}
 
 	checkWrite("a source's re-import, delete then insert (architecture/importer.go)", func(tx pgx.Tx) int64 {
 		mustExec(t, tx, `delete from components where project_key = $1 and source_id = 1`, project)
@@ -671,7 +657,7 @@ func TestTheNextRecountFollowsEveryRowWrittenWithTriggersOff(t *testing.T) {
 				returning id::text`, project).Scan(&document); err != nil {
 				t.Fatalf("seed the project document: %v", err)
 			}
-			fillCounts(t, database)
+			recountCounts(t, database)
 			if configured.identity != "" {
 				drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(configured.identity)})
 			}
@@ -783,9 +769,9 @@ func TestTheRefreshAndTheRecountRenderAnIssuesInputsAlike(t *testing.T) {
 	}
 
 	recordOnce(t, database)
-	fillCounts(t, database)
+	recountCounts(t, database)
 	if keys, differences := stale(); len(keys) > 0 {
-		t.Fatalf("after the fill staleIssueKeys answers %d issues, want none: search_coverage_issue_refresh and issueSourceFrom with issueSource render their inputs apart:\n%s",
+		t.Fatalf("after the recount staleIssueKeys answers %d issues, want none: search_coverage_issue_refresh and issueSourceFrom with issueSource render their inputs apart:\n%s",
 			len(keys), strings.Join(differences, "\n"))
 	}
 
@@ -856,7 +842,6 @@ const (
 	recountStartedLine = "dispatch embedqueue: coverage counts recount started"
 	recountedLine      = "dispatch embedqueue: coverage counts recounted"
 	recountFailedLine  = "dispatch embedqueue: coverage counts recount failed; it runs again later"
-	fillFailedLine     = "dispatch embedqueue: coverage counts fill failed; it runs again later"
 	foldFailedLine     = "dispatch embedqueue: coverage counts fold failed; it runs again at the next period"
 )
 
@@ -1047,7 +1032,6 @@ func TestTheCountsLoopRecountsAtLeastEveryElevenMinutes(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
 		seedIssue(t, database, "GAPS", "GAPS-1", "An issue the recounts count")
-		fillCounts(t, database)
 		interval, jitter := recountSchedule(coverageRecountTimeout)
 		drawn := []float64{0, 0.999, 0.5}
 		fake := clocktest.New(time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC))
@@ -1080,7 +1064,6 @@ func TestTheCountsLoopRecountsAtLeastEveryElevenMinutes(t *testing.T) {
 			seedIssue(t, database, "ORCL", "ORCL-2", "An issue waiting for its first vector")
 			enqueueWindow(t, database.Pool, "document_block", "document_block/loop", "b1", "A window waiting for its first vector", "b1")
 			seedComponentsArchitecture(t, database.Pool, "ORCL", 902)
-			fillCounts(t, database)
 			records := &logtest.Recorder{}
 			if withEmbedder {
 				runQueue(t, Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity)})
@@ -1142,17 +1125,17 @@ var countsHolds = []struct{ group, kind string }{
 	{"a not-indexed group", "component"},
 }
 
-func requireCountsBesideLiveWrites(t *testing.T, fill bool, run func(CountsDeps, context.Context) error) {
+func requireCountsBesideLiveWrites(t *testing.T, empty bool, run func(CountsDeps, context.Context) error) {
 	t.Helper()
 	for _, held := range countsHolds {
 		t.Run("held in "+held.group, func(t *testing.T) {
 			t.Parallel()
-			requireCountsBesideLiveWritesHeld(t, fill, run, held.kind)
+			requireCountsBesideLiveWritesHeld(t, empty, run, held.kind)
 		})
 	}
 }
 
-func requireCountsBesideLiveWritesHeld(t *testing.T, fill bool, run func(CountsDeps, context.Context) error, kind string) {
+func requireCountsBesideLiveWritesHeld(t *testing.T, empty bool, run func(CountsDeps, context.Context) error, kind string) {
 	t.Helper()
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -1163,8 +1146,8 @@ func requireCountsBesideLiveWritesHeld(t *testing.T, fill bool, run func(CountsD
 			values ('LIVE-' || $1, 'LIVE', length($1), 'An issue a live writer deletes', '{"kind":"user","id":"alice"}', 'A')`, suffix)
 		insertComponent(t, database.Pool, "LIVE", "live-"+suffix, 903)
 	}
-	if !fill {
-		fillCounts(t, database)
+	if !empty {
+		recountCounts(t, database)
 	}
 	first := liveWrites{suffix: "1", embedWindow: [2]string{"document_block", "document_block/oracle#pending"},
 		deleteWindow: [2]string{"comment_block", "comment_block/oracle#current"},
@@ -1190,7 +1173,7 @@ func requireCountsBesideLiveWritesHeld(t *testing.T, fill bool, run func(CountsD
 	open := begin("the second writer")
 	second.write(t, open)
 	hold := begin("the hold on a base row")
-	if fill {
+	if empty {
 		mustExec(t, hold, `insert into search_coverage_counts (kind, model, matched, dead, items) values ($1, '', false, false, 0)`, kind)
 	} else {
 		tag, err := hold.Exec(ctx, `select 1 from search_coverage_counts where kind = $1 and model = '' and not matched and not dead for update`, kind)
@@ -1230,9 +1213,9 @@ func TestARecountBesideLiveWritesLosesAndDoublesNothing(t *testing.T) {
 	requireCountsBesideLiveWrites(t, false, CountsDeps.recount)
 }
 
-func TestAFillBesideLiveWritesLosesAndDoublesNothing(t *testing.T) {
+func TestAFirstRecountBesideLiveWritesLosesAndDoublesNothing(t *testing.T) {
 	t.Parallel()
-	requireCountsBesideLiveWrites(t, true, CountsDeps.fill)
+	requireCountsBesideLiveWrites(t, true, CountsDeps.recount)
 }
 
 func TestAFoldBesideLiveWritesLosesAndDoublesNothing(t *testing.T) {
@@ -1259,7 +1242,7 @@ func TestAFoldAndARecountTakeTurnsOnOneTransactionLock(t *testing.T) {
 			database := storetest.Open(t)
 			seedEveryCoverageState(t, database)
 			seedComponentsArchitecture(t, database.Pool, "TURN", 904)
-			fillCounts(t, database)
+			recountCounts(t, database)
 			insertComponent(t, database.Pool, "TURN", "turns", 904)
 			hold, err := database.Pool.Begin(ctx)
 			if err != nil {
@@ -1313,7 +1296,6 @@ func TestTheFoldRunsEveryTenSecondsPlusItsJitter(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "FOLD", "FOLD-1", "An issue the folds count")
-	fillCounts(t, database)
 	drawn := []float64{0, 0.25, 0.5, 0.75, 0.999}
 	start := time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)
 	fake := clocktest.New(start)
@@ -1344,7 +1326,6 @@ func TestAFailedFoldLogsAndTheNextOneCatchesUp(t *testing.T) {
 	database := storetest.Open(t)
 	seedEveryCoverageState(t, database)
 	seedComponentsArchitecture(t, database.Pool, "FAIL", 905)
-	fillCounts(t, database)
 	fake := clocktest.New(time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC))
 	statements := &clockedStatements{clock: fake}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, statements, nil)}
@@ -1395,44 +1376,11 @@ func requireBackoffWaits(t *testing.T, waits []time.Duration, drawn []float64) {
 	}
 }
 
-//nolint:paralleltest // it makes every fill fail (FailCoverageFillsForTest, a count the whole process reads) and swaps the default logger (logtest.SetDefault).
-func TestTheFillBacksOffExponentiallyWithFullJitter(t *testing.T) {
-	database := storetest.Open(t)
-	FailCoverageFillsForTest(1000)
-	t.Cleanup(func() { FailCoverageFillsForTest(0) })
-	drawn := []float64{0.5, 0.1, 0.999999, 0.75, 1e-9, 0.3}
-	fake := clocktest.New(time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC))
-	statements := &clockedStatements{clock: fake}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, statements, nil)}
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
-	waits := runCountsUntilStopped(t, CountsDeps{Store: traced, backoffRandom: fractions(drawn...)}, fake,
-		func(index int) bool { return index == 12 })
-
-	if len(waits) != 13 {
-		t.Fatalf("the loop waited %d times, want 13", len(waits))
-	}
-	requireBackoffWaits(t, waits, drawn)
-	failed := passRecords(records, slog.LevelError, fillFailedLine)
-	if len(failed) != len(waits) {
-		t.Errorf("the loop logged %d failed fills, want one before each of its %d waits", len(failed), len(waits))
-	}
-	for _, record := range failed {
-		if logged, _ := attrsOf(record)["error"].Any().(error); !errors.Is(logged, errFillMadeToFail) {
-			t.Errorf("a failed fill's line logs %v, want the fill made to fail", logged)
-		}
-	}
-	if folds := statements.of(foldDeltas); len(folds) != 0 {
-		t.Errorf("the loop folded %d times while no fill had ended", len(folds))
-	}
-}
-
-func TestAFailedRecountBacksOffAsTheFillDoes(t *testing.T) {
+func TestAFailedRecountBacksOffExponentiallyWithFullJitter(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedIssue(t, database, "BACK", "BACK-1", "An issue the recounts count")
-	fillCounts(t, database)
 	drawn := []float64{0.5, 0.25, 0.75}
 	const failures = backoffWaitsThroughTheCapTwice
 	fake := clocktest.New(time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC))

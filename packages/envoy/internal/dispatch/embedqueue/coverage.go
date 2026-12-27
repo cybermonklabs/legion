@@ -379,7 +379,7 @@ func makeCoverageRead(useUpkeep bool) string {
 			select kind, model, matched, dead, items from search_coverage_counts
 			union all select kind, model, matched, dead, items from deltas
 		)`
-	status := `(select count(*) from deltas), exists (select 1 from search_coverage_filled where id)`
+	status := `(select count(*) from deltas)`
 	if useUpkeep {
 		queries = upkeepBoundedMarks + `,
 		` + markedIssues + `,
@@ -389,7 +389,7 @@ func makeCoverageRead(useUpkeep bool) string {
 			select kind, model, matched, dead, items from search_upkeep_counts
 			union all select kind, model, matched, dead, items from mark_classes
 		)`
-		status = `(select n from mark_count), true`
+		status = `(select n from mark_count)`
 	}
 	return `with ` + queries + `,
 		classes as materialized (
@@ -552,12 +552,11 @@ func queryCoverage(ctx context.Context, tx pgx.Tx, statement, identity string, e
 	}
 	defer rows.Close()
 	var deltaRows int64
-	var filled bool
 	for rows.Next() {
 		var kind string
 		var indexed bool
 		var counts model.SearchCoverageCounts
-		if err := rows.Scan(&deltaRows, &filled, &kind, &indexed, &counts.Items, &counts.Current, &counts.Failed, &counts.OldestLackingSeconds); err != nil {
+		if err := rows.Scan(&deltaRows, &kind, &indexed, &counts.Items, &counts.Current, &counts.Failed, &counts.OldestLackingSeconds); err != nil {
 			return model.SearchCoverage{}, coverageFailed(ctx, err)
 		}
 		if !indexed {
@@ -581,10 +580,7 @@ func queryCoverage(ctx context.Context, tx pgx.Tx, statement, identity string, e
 	if err := rows.Err(); err != nil {
 		return model.SearchCoverage{}, coverageFailed(ctx, err)
 	}
-	switch {
-	case !filled:
-		return model.SearchCoverage{}, ErrCoverageNotFilled
-	case deltaRows > coverageDeltaBound:
+	if deltaRows > coverageDeltaBound {
 		return model.SearchCoverage{}, ErrCoverageFoldBehind
 	}
 	for _, counts := range kinds {

@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -385,9 +384,6 @@ func TestMarksDoNotPileUpWhileTheGateIsOff(t *testing.T) {
 			requireItemState(t, f, nil)
 			requireHeadCounts(t, f)
 			requireCoverageRoutes(t, f, "")
-			if !dropped {
-				must(t, embedqueue.FillCoverage(t.Context(), f.Store))
-			}
 			must(t, hold.Release(t.Context()))
 			const held = "Title whose write was in flight at registration"
 			barrier := holdTitle(t, f, held, false)

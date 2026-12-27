@@ -388,10 +388,6 @@ func TestNoWriteOfTheQueueWritesAVectorRow(t *testing.T) {
 				}
 				assertUnchanged("the coverage pass's repair of a " + spoiled.state + " queue row")
 			}
-			if _, err := db.FillEmbeddingProjectKeys(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			assertUnchanged("project-key fill")
 			mustExec(t, db.Pool, `create table vector_row_updates(kind text, id text);
 				create function witness_vector_row_update() returns trigger language plpgsql as $$
 				begin insert into vector_row_updates values (new.kind, new.id); return new; end $$;

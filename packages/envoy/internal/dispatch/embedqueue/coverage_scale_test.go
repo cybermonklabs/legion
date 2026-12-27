@@ -31,7 +31,6 @@ const (
 	coverageScaleURLEnv   = "DISPATCH_COVERAGE_SCALE_URL"
 	coverageScalesEnv     = "DISPATCH_COVERAGE_SCALES"
 	coverageScalesDefault = "1 2"
-	coverageScaleServeEnv = "COVERAGE_SCALE_SERVE"
 )
 
 const scaleMeasurementBound = 3 * time.Hour
@@ -147,11 +146,11 @@ type statePoint struct {
 }
 
 type coverageScalePoint struct {
-	scale  coverageScale
-	items  int64
-	builds []windowIndexBuild
-	fill   countsRun
-	states []statePoint
+	scale   coverageScale
+	items   int64
+	builds  []windowIndexBuild
+	initial countsRun
+	states  []statePoint
 }
 
 //nolint:paralleltest // it times statements, and its verdict rests on those times.
@@ -161,10 +160,7 @@ func TestCoverageStatementScale(t *testing.T) {
 		t.Skip(coverageScaleURLEnv + " is unset: it must name a Postgres server this test may create and drop " +
 			"databases on, which packages/envoy/scripts/coverage-scale.sh starts and names; CI never sets it")
 	}
-	fillBound, recountBound := coverageFillTimeout, coverageRecountTimeout
 	scales := coverageScales(t)
-	serve := os.Getenv(coverageScaleServeEnv) == "1"
-	largest := slices.MaxFunc(scales, func(a, b coverageScale) int { return cmp.Compare(a.value, b.value) })
 	prose := repositoryProse(t)
 	script, err := os.ReadFile(filepath.Join("testdata", "coverage_corpus.sql"))
 	if err != nil {
@@ -180,10 +176,10 @@ func TestCoverageStatementScale(t *testing.T) {
 	var points []coverageScalePoint
 	for _, scale := range scales {
 		t.Run("scale="+scale.text, func(t *testing.T) {
-			points = append(points, measureCoverageAtScale(t, admin, server, scale, prose, string(script), serve && scale == largest))
+			points = append(points, measureCoverageAtScale(t, admin, server, scale, prose, string(script)))
 		})
 	}
-	judgeCoverageScale(t, scales, points, fillBound, recountBound)
+	judgeCoverageScale(t, scales, points, coverageRecountTimeout)
 }
 
 func coverageScales(t *testing.T) []coverageScale {
@@ -259,7 +255,7 @@ func serverDatabaseURL(t *testing.T, raw, database string) string {
 	return server.String()
 }
 
-func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale coverageScale, prose [][]any, script string, serve bool) coverageScalePoint {
+func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale coverageScale, prose [][]any, script string) coverageScalePoint {
 	ctx := context.Background()
 	var suffix [4]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
@@ -298,21 +294,13 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 	t.Logf("scale %s: corpus loaded in %v, %d issue sources recorded in %v",
 		scale.text, loaded.Round(time.Millisecond), recorded, recording.Round(time.Millisecond))
 	checkCoverageCorpus(t, database, scale, recorded)
-	if serve {
-		testwait.Returns(t, "every connection of "+name+"'s pool to come back, so the pool closes before the copy", database.Pool.Close)
-		copyForServerStart(t, admin, server, name)
-		if database, err = store.Open(ctx, databaseURL); err != nil {
-			t.Fatalf("open %s again once it is copied: %v", name, err)
-		}
-		t.Cleanup(database.Pool.Close)
-	}
 
 	point := coverageScalePoint{scale: scale, builds: rebuildWindowIndexes(t, database, "scale "+scale.text)}
 	timer := &statementTimer{}
 	timed := &store.Store{Pool: storetest.Traced(t, database.Pool, timer, nil)}
-	counts := CountsDeps{Store: timed, fillBound: scaleMeasurementBound, recountBound: scaleMeasurementBound}
-	point.fill = timeCountsRun(t, timer, "scale "+scale.text+": the fill", func() error { return counts.fill(ctx) })
-	t.Logf("scale %s: the fill took %s", scale.text, point.fill)
+	counts := CountsDeps{Store: timed, recountBound: scaleMeasurementBound}
+	point.initial = timeRecount(t, timer, "scale "+scale.text+": the initial recount", counts)
+	t.Logf("scale %s: the initial recount took %s", scale.text, point.initial)
 	for i, state := range scaleStates {
 		stage := "scale " + scale.text + ", state " + state.name
 		var measured statePoint
@@ -352,7 +340,7 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 				stage, measured.share, laggingVisibleShare)
 		}
 
-		measured.recount = timeCountsRun(t, timer, stage+": the recount", func() error { return counts.recount(ctx) })
+		measured.recount = timeRecount(t, timer, stage+": the recount", counts)
 		t.Logf("%s: the whole recount took %s", stage, measured.recount)
 		_, heads := requireMainsAnswerFor(t, database, stage+", after the recount", state.identity)
 		if i == 0 {
@@ -372,7 +360,7 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 	for i, state := range scaleStates {
 		recounts[i] = "state " + state.name + " recount " + point.states[i].recount.String()
 	}
-	fmt.Printf("coverage-scale: scale %s, %d items: fill %s; %s\n", scale.text, point.items, point.fill, strings.Join(recounts, "; "))
+	fmt.Printf("coverage-scale: scale %s, %d items: initial recount %s; %s\n", scale.text, point.items, point.initial, strings.Join(recounts, "; "))
 	return point
 }
 
@@ -574,11 +562,11 @@ func countsGroupName(group countsGroup) string {
 	return group.kinds[0]
 }
 
-func timeCountsRun(t *testing.T, timer *statementTimer, what string, run func() error) countsRun {
+func timeRecount(t *testing.T, timer *statementTimer, what string, counts CountsDeps) countsRun {
 	t.Helper()
 	timer.take()
 	started := time.Now()
-	if err := run(); err != nil {
+	if err := counts.recount(context.Background()); err != nil {
 		t.Fatalf("%s: %v", what, err)
 	}
 	measured := countsRun{whole: time.Since(started)}
@@ -609,15 +597,7 @@ func inMilliseconds(d time.Duration) string {
 }
 
 func dropScaleDatabase(t *testing.T, admin *pgx.Conn, name string) {
-	awaitNoSessionOn(t, admin, name, "so Postgres drops it")
-	if _, err := admin.Exec(context.Background(), "drop database "+name); err != nil {
-		t.Errorf("drop %s: %v", name, err)
-	}
-}
-
-func awaitNoSessionOn(t *testing.T, admin *pgx.Conn, name, why string) {
-	t.Helper()
-	testwait.Until(t, "no session connected to "+name+", "+why+" (the sessions pg_stat_activity counted last)", func() (int, bool) {
+	testwait.Until(t, "no session connected to "+name+", so Postgres drops it (the sessions pg_stat_activity counted last)", func() (int, bool) {
 		var sessions int
 		if err := admin.QueryRow(context.Background(), `select count(*) from pg_stat_activity
 			where datname = $1 and backend_type <> 'autovacuum worker'`, name).Scan(&sessions); err != nil {
@@ -625,37 +605,12 @@ func awaitNoSessionOn(t *testing.T, admin *pgx.Conn, name, why string) {
 		}
 		return sessions, sessions == 0
 	})
+	if _, err := admin.Exec(context.Background(), "drop database "+name); err != nil {
+		t.Errorf("drop %s: %v", name, err)
+	}
 }
 
-func copyForServerStart(t *testing.T, admin *pgx.Conn, server, name string) {
-	t.Helper()
-	ctx := context.Background()
-	copied := name + "_serve"
-	awaitNoSessionOn(t, admin, name, "so Postgres copies it to "+copied)
-	if _, err := admin.Exec(ctx, "create database "+copied+" template "+name+" strategy file_copy"); err != nil {
-		t.Fatalf("copy %s to %s for the server's start: %v", name, copied, err)
-	}
-	fmt.Printf("coverage-scale-database: %s\n", copied)
-	if _, err := admin.Exec(ctx, "alter database "+copied+" set synchronous_commit = on"); err != nil {
-		t.Fatalf("make %s commit synchronously: %v", copied, err)
-	}
-	if _, err := admin.Exec(ctx, testdb.WithoutJIT(copied)); err != nil {
-		t.Fatalf("turn JIT off on %s: %v", copied, err)
-	}
-	conn, err := pgx.Connect(ctx, serverDatabaseURL(t, server, copied))
-	if err != nil {
-		t.Fatalf("connect to %s: %v", copied, err)
-	}
-	defer func() { _ = conn.Close(context.Background()) }()
-	started := time.Now()
-	mustExec(t, conn, `set statement_timeout = 0`)
-	mustExec(t, conn, `alter table embeddings reset (autovacuum_enabled)`)
-	mustExec(t, conn, `update document_search_backfill set done = true`)
-	mustExec(t, conn, "vacuum (analyze) "+coverageScaleTables)
-	t.Logf("%s copied to %s, which is vacuumed and analyzed in %v and left for the server's start", name, copied, time.Since(started).Round(time.Millisecond))
-}
-
-func judgeCoverageScale(t *testing.T, scales []coverageScale, points []coverageScalePoint, fillBound, recountBound time.Duration) {
+func judgeCoverageScale(t *testing.T, scales []coverageScale, points []coverageScalePoint, recountBound time.Duration) {
 	t.Helper()
 	if len(points) < 2 {
 		fmt.Printf("coverage-scale: FAIL: %d of the %d scales were measured; the fit needs two\n", len(points), len(scales))
@@ -675,11 +630,7 @@ func judgeCoverageScale(t *testing.T, scales []coverageScale, points []coverageS
 	}
 
 	var failures []string
-	fill := largest.fill.whole
-	if 4*fill > fillBound {
-		failures = append(failures, fmt.Sprintf("four times the fill at scale %s, %s, passes coverageFillTimeout, %v", largest.scale.text, inMilliseconds(4*fill), fillBound))
-	}
-	longest, longestState := time.Duration(0), ""
+	longest, longestState := largest.initial.whole, "initial"
 	for i, state := range scaleStates {
 		if recount := largest.states[i].recount.whole; recount > longest {
 			longest, longestState = recount, state.name
@@ -746,9 +697,9 @@ func judgeCoverageScale(t *testing.T, scales []coverageScale, points []coverageS
 	if len(failures) > 0 {
 		verdict = "FAIL"
 	}
-	fmt.Printf("coverage-scale: %s: scales %s, S %s with %d items; fill at S %s, 4 x %s against coverageFillTimeout %v; "+
+	fmt.Printf("coverage-scale: %s: scales %s, S %s with %d items; "+
 		"longest whole recount at S %s in state %s, 4 x %s against coverageRecountTimeout %v; %s; %s; %s\n",
-		verdict, strings.Join(scaleTexts(points), " and "), largest.scale.text, largest.items, inMilliseconds(fill), inMilliseconds(4*fill), fillBound,
+		verdict, strings.Join(scaleTexts(points), " and "), largest.scale.text, largest.items,
 		inMilliseconds(longest), longestState, inMilliseconds(4*longest), recountBound, strings.Join(builds, "; "), strings.Join(states, "; "), fitted)
 	for _, failure := range failures {
 		t.Error(failure)

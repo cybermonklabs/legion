@@ -23,8 +23,8 @@ import (
 // A binary that takes fewer slots than it asks lowers its -test.parallel and no process count,
 // since FewestProcesses is this number.
 //
-// A server needs 8 x 143 test process connections + 20 suite connections + 3 reserved
-// superuser connections = 1167 to run all eight processes without shrinking their pools.
+// A server needs 8 x 142 test process connections + 20 suite connections + 3 reserved
+// superuser connections = 1159 to run all eight processes without shrinking their pools.
 // Every CI Postgres service allows 1255 (.github/scripts/postgres-service-settings.sh).
 //
 // A test that comes to need more than MaxProcessesAtOnce is refused by name, and
@@ -37,7 +37,7 @@ const MaxProcessesAtOnce = 8
 // TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget
 // (cmd/dispatch/connection_budget_test.go, untagged, so in every build of cmd/dispatch) starts
 // MaxProcessesAtOnce processes at once in a serial test, so the floor is MaxProcessesAtOnce and no
-// take lowers the processes: twobuild's priority-members row needs 4 and multiprocess's rows 3, and
+// take lowers the processes: twobuild's priority-members row needs 2 and multiprocess's rows 3, and
 // no test holds a process across t.Parallel. PoolBudget gives each process its share of a smaller
 // server, as little as store.MinBudget() on the smallest a suite runs on, so all MaxProcessesAtOnce
 // processes still fit. A reservation above MaxProcessesAtOnce names that ceiling
@@ -64,7 +64,7 @@ const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 const SuiteHeadroom = 20
 
 // ServerConnections gives the ceiling check a sizing reference for older builds that do not read
-// a pool budget: it leaves out the test hooks' listeners. The pod's legion-testpg allows
+// a pool budget: it leaves out the test hooks' listeners. The pod's legion-testpg allows at least
 // FullSizeServerConnections plus the superuser reserve, so PoolBudget does not scale down its pools.
 const ServerConnections = RequiredConnections + SuiteHeadroom
 

@@ -3,11 +3,9 @@ package embedqueue
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -27,16 +25,9 @@ const (
 
 const coverageBackoffCeiling = 10 * time.Minute
 
-const CoverageFirstBackoff = 10 * time.Second
+const coverageFirstBackoff = 10 * time.Second
 
 const coverageRecountTimeout = 80 * time.Second
-
-var (
-	coverageFillTimeout  = 160 * time.Second
-	coverageFillFailures atomic.Int64
-)
-
-var coverageFirstBackoff = CoverageFirstBackoff
 
 func recountSchedule(timeout time.Duration) (interval, jitter time.Duration) {
 	if timeout < time.Minute {
@@ -121,14 +112,6 @@ const goneIssueKeys = `
 
 const refreshIssues = `select count(*) from (select search_coverage_issue_refresh(k) from unnest($1::text[]) as k order by k) refreshed`
 
-const markFilled = `insert into search_coverage_filled (done_at) values (now()) on conflict (id) do nothing`
-
-const countsFilled = `select exists (select 1 from search_coverage_filled where id)`
-
-var errFillTimedOut = errors.New("the search coverage counts fill ran past its timeout")
-
-var errFillMadeToFail = errors.New("the search coverage counts fill was made to fail (DISPATCH_TEST_COVERAGE_FILL_FAILURES)")
-
 func (d CountsDeps) fold(ctx context.Context) error {
 	c := d.clock()
 	deadline := c.Now().Add(coverageFoldTimeout)
@@ -174,27 +157,19 @@ func refreshIssueStates(ctx context.Context, c clock.Clock, deadline time.Time, 
 	return nil
 }
 
-func recountGroups(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store, fill bool) error {
+func recountGroups(ctx context.Context, c clock.Clock, deadline time.Time, database *store.Store) error {
 	if err := refreshIssueStates(ctx, c, deadline, database); err != nil {
 		return err
 	}
-	for position, group := range countsGroups {
-		last := fill && position == len(countsGroups)-1
+	for _, group := range countsGroups {
 		if err := countsTransaction(ctx, c, deadline, database, true, func(tx pgx.Tx) error {
 			if group.planned {
 				if err := planCoverage(ctx, tx); err != nil {
 					return err
 				}
 			}
-			if _, err := tx.Exec(ctx, group.statement, group.kinds); err != nil {
-				return err
-			}
-			if last {
-				if _, err := tx.Exec(ctx, markFilled); err != nil {
-					return fmt.Errorf("record the fill: %w", err)
-				}
-			}
-			return nil
+			_, err := tx.Exec(ctx, group.statement, group.kinds)
+			return err
 		}); err != nil {
 			return fmt.Errorf("recount %s: %w", strings.Join(group.kinds, ", "), err)
 		}
@@ -209,39 +184,11 @@ func (d CountsDeps) recount(ctx context.Context) error {
 	ctx, cancel := c.WithDeadline(ctx, deadline)
 	defer cancel()
 	d.log().Info("dispatch embedqueue: coverage counts recount started", "timeout", bound)
-	if err := recountGroups(ctx, c, deadline, d.Store, false); err != nil {
+	if err := recountGroups(ctx, c, deadline, d.Store); err != nil {
 		return err
 	}
 	d.log().Info("dispatch embedqueue: coverage counts recounted", "elapsed_ms", c.Now().Sub(started).Milliseconds())
 	return nil
-}
-
-func FillCoverage(ctx context.Context, database *store.Store) error {
-	return CountsDeps{Store: database}.fill(ctx)
-}
-
-func (d CountsDeps) fill(ctx context.Context) error {
-	c, bound := d.clock(), cmp.Or(d.fillBound, coverageFillTimeout)
-	started := c.Now()
-	deadline := started.Add(bound)
-	fillCtx, cancel := c.WithDeadline(ctx, deadline)
-	defer cancel()
-	d.log().Info("dispatch embedqueue: coverage counts fill started", "timeout", bound)
-	if coverageFillFailures.Load() > 0 && coverageFillFailures.Add(-1) >= 0 {
-		return errFillMadeToFail
-	}
-	if err := recountGroups(fillCtx, c, deadline, d.Store, true); err != nil {
-		return fillFailed(ctx, fillCtx, bound, err)
-	}
-	d.log().Info("dispatch embedqueue: coverage counts filled", "elapsed_ms", c.Now().Sub(started).Milliseconds())
-	return nil
-}
-
-func fillFailed(ctx, fillCtx context.Context, bound time.Duration, err error) error {
-	if ctx.Err() == nil && (errors.Is(fillCtx.Err(), context.DeadlineExceeded) || store.ReadCancellation(ctx, err) == store.TimedOut) {
-		return fmt.Errorf("%w (%s): %w", errFillTimedOut, bound, err)
-	}
-	return err
 }
 
 func (d CountsDeps) backoff() retry.Backoff {
@@ -261,15 +208,8 @@ func RunCounts(ctx context.Context, deps CountsDeps) {
 	ctx = poolguard.ForConcurrentWorker(ctx)
 	c := deps.clock()
 	foldRandom, recountRandom, backoff := orFloat64(deps.foldRandom), orFloat64(deps.recountRandom), deps.backoff()
-	filledAt, ok := deps.fillUnlessFilled(ctx)
-	if !ok {
-		return
-	}
 	nextFold := c.Now().Add(foldGap(foldRandom))
 	nextRecount := c.Now()
-	if !filledAt.IsZero() {
-		nextRecount = filledAt.Add(recountGap(recountRandom, coverageRecountTimeout))
-	}
 	recountFailures := 0
 	for {
 		recount := !nextRecount.After(nextFold)
@@ -307,43 +247,6 @@ func RunCounts(ctx context.Context, deps CountsDeps) {
 		}
 		recountFailures = 0
 		nextRecount = started.Add(recountGap(recountRandom, coverageRecountTimeout))
-	}
-}
-
-func (d CountsDeps) fillUnlessFilled(ctx context.Context) (filledAt time.Time, ok bool) {
-	c, backoff := d.clock(), d.backoff()
-	for failures := 0; ; {
-		gate, gateErr := upkeep.ReadGate(ctx, d.Store.Pool)
-		if gateErr == nil && !gate.KeptTriggers {
-			return time.Time{}, false
-		}
-		started := c.Now()
-		var filled bool
-		err := gateErr
-		if err == nil {
-			err = d.Store.Pool.QueryRow(ctx, countsFilled).Scan(&filled)
-		}
-		switch {
-		case err == nil && filled:
-			return time.Time{}, true
-		case err == nil:
-			err = d.fill(ctx)
-		default:
-			err = fmt.Errorf("read whether the coverage counts are filled: %w", err)
-		}
-		if ctx.Err() != nil {
-			return time.Time{}, false
-		}
-		if err == nil {
-			return started, true
-		}
-		failures++
-		wait := backoff.Wait(failures)
-		d.log().Error("dispatch embedqueue: coverage counts fill failed; it runs again later",
-			"error", err, "elapsed_ms", c.Now().Sub(started).Milliseconds(), "timed_out", errors.Is(err, errFillTimedOut), "retryIn", wait)
-		if !d.wait(ctx, c.Now().Add(wait)) {
-			return time.Time{}, false
-		}
 	}
 }
 
