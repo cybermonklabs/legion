@@ -280,6 +280,10 @@ EOF
       [ "$status" = 2 ]
       grep -qF 'runtime.sh' "$runner_work/bad-$damage.err"
       [ ! -e "$runner_work/payload-$damage" ]
+    elif [ "$damage" = path-entry ]; then
+      [ "$status" = 2 ]
+      grep -qF "Bash runtime: missing declared interpreter $bad_rf/_main/bazel/sh/runtime/bin/bash" "$runner_work/bad-$damage.err"
+      [ ! -e "$runner_work/payload-$damage" ]
     else
       [ "$status" = 2 ]
       grep -qF "Bash runtime: missing declared interpreter $bad_rf/$declared_bash_relative" "$runner_work/bad-$damage.err"

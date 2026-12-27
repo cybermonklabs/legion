@@ -24,8 +24,12 @@ def _bash_runtime_impl(ctx):
         files.append(link)
         ctx.actions.write(bootstrap, """legion_bash="$legion_runfiles/{bash}"
 legion_bash_path="$legion_runfiles/{bin}"
-if [ ! -x "$legion_bash" ] || [ ! -x "$legion_bash_path/bash" ]; then
+if [ ! -x "$legion_bash" ]; then
   printf '%s\\n' "Bash runtime: missing declared interpreter $legion_bash" >&2
+  exit 2
+fi
+if [ ! -x "$legion_bash_path/bash" ]; then
+  printf '%s\\n' "Bash runtime: missing declared interpreter $legion_bash_path/bash" >&2
   exit 2
 fi
 case ${{PATH:-}} in
