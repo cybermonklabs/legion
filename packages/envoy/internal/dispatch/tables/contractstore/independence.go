@@ -56,8 +56,6 @@ func newSourceGraph(files map[string]*sourceFile) *sourceGraph {
 	return graph
 }
 
-// independent lists the sources that only tests reach. A supported build, document or deployment that
-// starts one makes it operational, wherever it stands.
 func (graph *sourceGraph) independent() map[string]bool {
 	names := slices.Sorted(maps.Keys(graph.files))
 	return graph.isolate(graph.reach(names), names)

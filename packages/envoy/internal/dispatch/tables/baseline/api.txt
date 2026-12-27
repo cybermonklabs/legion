@@ -242,6 +242,7 @@ dynamic func server.writeHandoff sites=1 writes=
 dynamic func server.writeIssueAttempt sites=2 writes=
 dynamic func server.writeMarksIn sites=1 writes=
 dynamic func server.writeUserAgentStateIn sites=1 writes=
+dynamic func socketEventDelivery.workflowRecordVisible sites=1 writes=
 dynamic func socketProjectCredential.canReadRoom sites=1 writes=
 dynamic func specFormHeldFrom sites=1 writes=
 dynamic func specFormStrings sites=1 writes=
@@ -252,7 +253,7 @@ dynamic func widenAfterRollback sites=1 writes=
 dynamic func writeDesignGates sites=1 writes=
 dynamic func writeInboxThreadMarks sites=1 writes=
 dynamic func writeIssueClaim sites=1 writes=
-import package . sites=218 writes=
+import package . sites=219 writes=
 owner decl advanceSuggestionCursor sites=1 writes=suggestion_outcome_cursor,write_suggestions
 owner decl clearMarkHookStatement sites=1 writes=artifact_deletions
 owner decl deleteMarkHookStatement sites=1 writes=artifact_deletions
@@ -611,6 +612,7 @@ place decl unlinkedArtifactRead sites=1 writes=
 place decl userAgentStatesQuery sites=1 writes=
 place decl verificationDocumentOfReadQuery sites=1 writes=
 place decl versionOfTextStatement sites=1 writes=
+place decl workflowRecordVisibleSQL sites=1 writes=
 place func AgentListener.call sites=1 writes=
 place func AgentListener.goingRunStopped sites=1 writes=
 place func AgentListener.savedGoingWrite sites=1 writes=
@@ -1313,6 +1315,7 @@ place func server.writeUserIssueStateIn sites=3 writes=user_issue_state
 place func setStatementBudget sites=1 writes=
 place func setThreadFollow sites=2 writes=comment_thread_follows
 place func socketEventDelivery.rereadDiscarded sites=1 writes=
+place func socketEventDelivery.workflowRecordVisible sites=2 writes=
 place func socketProjectCredential.canReadRoom sites=1 writes=
 place func specCredits sites=1 writes=
 place func specFormHeldFrom sites=1 writes=

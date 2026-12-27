@@ -240,7 +240,6 @@ func (t *textFlow) node(value ssa.Value) *textNode {
 		if fn, ok := value.(*ssa.Function); ok {
 			node.home, node.mixed = nil, true
 			node.types = append(node.types, value.Type())
-			t.values[value] = node
 			t.define(fn, node)
 			return node.find()
 		}
@@ -708,11 +707,9 @@ func (t *textFlow) call(instruction ssa.CallInstruction) {
 		t.library(target, common, call)
 		return
 	}
-	if origin := target.Origin(); origin != nil {
-		t.generic[origin] = true
-	}
 	t.pass(target, common.Args)
 	if origin := target.Origin(); origin != nil {
+		t.generic[origin] = true
 		t.pass(origin, common.Args)
 	}
 	if call == nil {
