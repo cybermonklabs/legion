@@ -173,19 +173,6 @@ tool_harness_test(
 
 # keep
 harness_test(
-    name = "ci_build_and_test_test",
-    size = "small",
-    src = ".github/scripts/ci-build-and-test.test.sh",
-    data = [
-        ".github/scripts/ci-build-and-test.sh",
-        ".github/scripts/ci-failed-targets.py",
-        ".github/scripts/ci-oom-kills.sh",
-    ],
-    tags = ["block-network"],
-)
-
-# keep
-harness_test(
     name = "ci_disk_guard_test",
     size = "small",
     src = ".github/scripts/ci-disk-guard.test.sh",

@@ -14,23 +14,14 @@ ci_bazel_prepare() {
 }
 
 ci_bazel_run() {
-  local command=$1 status=0 deadline=false remaining=$((ci_bazel_deadline - SECONDS))
-  local signals=$state/deadline-signals
+  local command=$1 status=0 remaining=$((ci_bazel_deadline - SECONDS))
   if (( remaining > 0 )); then
     printf '%s\n' "$command" > "$state/command" || return
-    # shellcheck disable=SC2016 # the child shell expands its own arguments
-    timeout --verbose --kill-after=5s "${remaining}s" \
-      bash -c 'exec "$0" "$@" 2>&3 3>&-' "$ci_bazel_binary" "$@" 3>&2 2> "$signals" || status=$?
-    cat -- "$signals" >&2
-    case $status in
-      124) if (( SECONDS >= ci_bazel_deadline )) && grep -q 'sending signal TERM' "$signals"; then deadline=true; fi ;;
-      137) if (( SECONDS >= ci_bazel_deadline + 5 )) && grep -q 'sending signal KILL' "$signals"; then deadline=true; fi ;;
-    esac
+    timeout --kill-after=5s "${remaining}s" "$ci_bazel_binary" "$@" || status=$?
   else
     status=124
-    deadline=true
   fi
-  if [[ $deadline == true ]]; then
+  if [[ $status == 124 ]]; then
     printf '%s\n' "$status" > "$state/deadline-exit" || return
   else
     printf '%s\n' "$status" > "$state/$command.exit" || return
