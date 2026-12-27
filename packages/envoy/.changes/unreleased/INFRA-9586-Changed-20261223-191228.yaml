@@ -74,9 +74,11 @@ body: |-
   where the deny covers all of it, so a deny of part of the inbox lets `<inbox>.>` through, and
   Dispatch serves while that deny can still refuse a reply subscription or drop the stream's
   answers to its sends. The image and the `gcp:Dispatch` or `aws:Dispatch` version that renders
-  `ENVOY_MACHINE_ID` can arrive in either order. Before a rollback of the image on a stream that allows
-  fast batches, clear `ENVOY_MACHINE_ID` on the running deployment and wait until every process runs
-  without it, so no fast batch goes while the two builds take turns at the outbox.
+  `ENVOY_MACHINE_ID` can arrive in either order. Compose passes it from a line of its own,
+  `DISPATCH_MACHINE_ID`, which may be missing or empty. Before a rollback of the image on a stream that
+  allows fast batches, set `DISPATCH_OUTBOX_LANE_WINDOW=1` on the running deployment and wait until no
+  process with another value is left, so no fast batch goes while the two builds take turns at the
+  outbox.
 
   When the outbox's pass stops, a send that went to NATS and had no answer before the stop settles
   lost and goes again in the next scan, with no attempt counted: an answer that reaches it after

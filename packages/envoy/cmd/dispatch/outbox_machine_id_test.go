@@ -67,14 +67,14 @@ func requireNoBatchUnderASharedInbox(t *testing.T, path *bus.ReplyPath) {
 }
 
 // ENVOY_MACHINE_ID may be unset, and set and cleared between two starts on one database and one
-// stream that allows fast batches. A process without it takes NATS's answers under _INBOX. and sends
-// each publish alone; one with it takes them under the outbox's own inbox and sends a lane of 20
-// events as one fast batch. Each process ends with one event sent and not marked, and the next one
-// stores it once.
+// stream that allows fast batches. A process without it runs under a grant that lacks the outbox's
+// own inbox: it takes NATS's answers under _INBOX. and sends each publish alone. The grant gets that
+// inbox before the process with the id starts, which sends a lane of 20 events as one fast batch.
+// Each process ends with one event sent and not marked, and the next one stores it once.
 func TestDispatchSendsInOrderWithAndWithoutItsMachineID(t *testing.T) {
 	t.Parallel()
 	const machine = "outbox-machine-id"
-	server, seed, _ := outboxInboxServer(t, machine, true)
+	server, seed, regrant := outboxInboxServer(t, machine, false)
 	database, broker := storetest.Open(t), events.NewBroker()
 	seedIssues(t, database,
 		`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
@@ -97,6 +97,9 @@ func TestDispatchSendsInOrderWithAndWithoutItsMachineID(t *testing.T) {
 		{"without the machine id again", ""},
 	} {
 		if !t.Run(row.name, func(t *testing.T) {
+			if row.machine != "" {
+				regrant(true)
+			}
 			proxy := testnats.StartProxy(t, server.URL())
 			inbox, window := outboxReplies(row.machine, 200)
 			path, err := dialOutbox([]string{proxy.URL()}, testnats.SeedOnly(seed), inbox, nil)

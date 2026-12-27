@@ -30,6 +30,7 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 		name     string
 		target   string
 		takeover time.Duration
+		spoil    string
 		relay    func(relay model.RelayFunc, intent model.DeliveryIntent) (model.IntentOutcome, error)
 		answered func(model.IntentOutcome, error) bool
 		wants    string
@@ -65,6 +66,20 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 			noSend:   true,
 		},
 		{
+			name:   "its attempt cannot be read past its bound and it ends with no receipt",
+			target: "s2",
+			spoil:  `update message_deliveries set requested_by = '5' where message_id = $1`,
+			relay: func(relay model.RelayFunc, intent model.DeliveryIntent) (model.IntentOutcome, error) {
+				intent.PastBound = true
+				return relayed(relay, intent)
+			},
+			answered: func(outcome model.IntentOutcome, err error) bool {
+				return err == nil && outcome.Settled && outcome.State == model.IntentFailed
+			},
+			wants:  "the intent settled failed",
+			noSend: true,
+		},
+		{
 			name:     "its write fails once a live session's listener answered its send",
 			target:   "s2",
 			relay:    cancelledOnceAnswered,
@@ -91,6 +106,11 @@ func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
 			intents, err := readDeliveryIntents(context.Background(), database.Pool, `post_id = $1::uuid and state = 'pending'`, message.ID)
 			if err != nil || len(intents) != 1 {
 				t.Fatalf("message %s's pending delivery intents = %+v (%v), want one", message.ID, intents, err)
+			}
+			if row.spoil != "" {
+				if _, err := database.Pool.Exec(context.Background(), row.spoil, message.ID); err != nil {
+					t.Fatalf("leave a value that no build decodes: %v", err)
+				}
 			}
 			outcome, err := row.relay(served.background().RelayIntent, intents[0])
 			if !row.answered(outcome, err) {

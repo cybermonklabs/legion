@@ -59,10 +59,10 @@ component's name, which the task gets as `ENVOY_MACHINE_ID`. An image that reads
 without it too: its outbox then takes the replies to its sends under `_INBOX.` and sends one publish at
 a time, with no fast batch, and `/healthz` reports `outbox_inbox_shared` true.
 
-One step comes before a rollback of the image, on a stream that allows fast batches
-(`allow_batched`): clear `ENVOY_MACHINE_ID` on the running service, and wait until every task runs
-without it (`outbox_inbox_shared` true on each). Dispatch then sends no fast batch while the two builds
-take turns at the outbox. An apply of the component sets the variable again.
+Behind a load balancer, one step comes before a rollback of the image, on a stream that allows fast batches
+(`allow_batched`): set `DISPATCH_OUTBOX_LANE_WINDOW=1` on the running service, and wait until no task
+with another value is left. Dispatch then sends one publish at a time while the two builds take turns
+at the outbox.
 
 The component refuses, naming
 `name`, every name Dispatch refuses as its machine id at startup (`natsgrant.DispatchMachineID`):
@@ -74,7 +74,8 @@ name, `listener-<N>`, is over NATS's 255-byte limit. Dispatch's outbox takes the
 as `%` and two hex digits). A NATS server that grants Dispatch's connection by hand, such as an
 `aws:NatsService` `authorization` whose `noAuthUser` Dispatch becomes, must let it subscribe
 `_INBOX_envoy.dispatch.<N>.>` (`natsgrant.ReplyRoot + ".dispatch." + <N> + ".>"`, the row of
-Dispatch's own grant) as that one `.>` entry. Under `noAuthUser`, every client connecting without
+Dispatch's own grant) as that one `.>` entry. While `ENVOY_MACHINE_ID` is unset, the inbox is one
+under `_INBOX.`, so the grant must hold `_INBOX.>` as one entry instead. Under `noAuthUser`, every client connecting without
 a credential shares Dispatch's grant, its inbox included. Dispatch confirms its inbox with a subscription to
 all of it, `<inbox>.>`, and under a grant that refuses that subscription, Dispatch's `/healthz`
 and `/readyz` answer `503` naming the refusal (`outbox_inbox_refused`, `outbox_inbox`) and
