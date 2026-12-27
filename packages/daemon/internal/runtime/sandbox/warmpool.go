@@ -469,6 +469,9 @@ func (r *Runtime) readyGuests(repo ghrepo.Repository) []*sandbox {
 		if !ownedBy(pod, s.UID) || pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning {
 			continue
 		}
+		if pod.Labels[r.sandboxConfig.Virtual.MetadataDenialLabel] != metadataDenied {
+			continue
+		}
 		if r.pool.session(s.Name, string(pod.UID)) == nil {
 			continue
 		}

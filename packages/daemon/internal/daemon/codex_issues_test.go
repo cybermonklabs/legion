@@ -1287,6 +1287,7 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 	if err != nil {
 		t.Fatal(err)
 	}
+	opts.Sandbox.Virtual.MetadataDenialLabel = "example.org/metadata"
 	pods, err := sandbox.New(ctx, sandboxRESTConfig(url), opts)
 	if err != nil {
 		t.Fatal(err)

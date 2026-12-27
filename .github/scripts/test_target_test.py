@@ -94,6 +94,11 @@ class TestTargetProof(TestTargetFixture):
             self.command_line("run", "--tested-checkout", self.tested, "--output", self.output)
         arguments = record.read_text().splitlines()
         self.assertIn("--nocache_test_results", arguments)
+        patterns = [argument.partition("=")[2] for argument in arguments if argument.startswith("--remote_download_regex=")]
+        self.assertEqual(len(patterns), 1, arguments)
+        for report in ("test.log", "test.xml", "shard_1_of_2/test.log", "shard_1_of_2/test.xml"):
+            with self.subTest(report=report):
+                self.assertRegex(f"bazel-out/k8-fastbuild/testlogs/example/proof_test/{report}", f"^{patterns[0]}")
         self.assertEqual(arguments[-1], LABEL)
 
     def test_evidence_mode_is_retained_and_invalid_mode_keeps_raw_inputs(self):
