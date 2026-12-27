@@ -895,7 +895,12 @@ func TestGoVAccessChangeCase4AReturnAfterASentRetirementOnRealNATS(t *testing.T)
 	r.moveTo(s, "INFRA")
 	r.settled()
 	r.clock.Advance(sessionPeriods.CatchupAnswer)
-	r.until("the retirement sent again", func() bool { return len(accessSent(t, tap, listenerwire.CatchupVerbRetire, r.ctx)) >= 2 })
+	r.until("the retirement sent again", func() bool {
+		if got := len(accessSent(t, tap, listenerwire.CatchupVerbRegister, r.ctx)); got != 0 {
+			t.Fatalf("the returned context sent %d registrations before its retirement's final answer", got)
+		}
+		return len(accessSent(t, tap, listenerwire.CatchupVerbRetire, r.ctx)) >= 2
+	})
 	r.flushed(s)
 	var sent []listenerwire.CatchupRetireRequest
 	for _, m := range accessSent(t, tap, listenerwire.CatchupVerbRetire, r.ctx) {
