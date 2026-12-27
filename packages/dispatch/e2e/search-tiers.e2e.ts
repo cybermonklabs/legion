@@ -61,6 +61,10 @@ async function typeOnHeldClock(
   words: string,
   meaningSearches: () => number
 ): Promise<void> {
+  expect(
+    MEANING_PAUSE_MS,
+    "the pause must be longer than the time between two letters"
+  ).toBeGreaterThan(LETTER_MS);
   await pauseClock(page, CLOCK_LEAD_MS);
   for (const letter of words) {
     await box.pressSequentially(letter);
