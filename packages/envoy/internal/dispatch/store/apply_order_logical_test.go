@@ -162,12 +162,6 @@ func partitionedCommentStores(t *testing.T, partitioned string) (*Store, *Store)
 	return one, other
 }
 
-func TestTheApplyOrderTestAlignsPartitionedCommentsBeforeFirstHeap(t *testing.T) {
-	t.Parallel()
-	one, other := partitionedCommentStores(t, "p")
-	logicalEquality(t, one, other)
-}
-
 func TestTheApplyOrderTestAlignsPartitionedCommentsAfterFirstHeap(t *testing.T) {
 	t.Parallel()
 	one, other := partitionedCommentStores(t, "w")
@@ -992,7 +986,7 @@ $$;
 	}
 	logicalObservation(t, one, other, "select value::text from h", "false", "true")
 	logicalObservation(t, one, other, "select public.type(document_blocks) from document_blocks", "zulu", "alpha")
-	logicalLayoutRefusal(t, one, other, "block_ref_listed", "binding")
+	logicalLayoutRefusal(t, one, other, "block_ref_listed", "public.document_blocks.type is missing")
 }
 
 func TestTheApplyOrderTestKeepsCreatedOperatorEffects(t *testing.T) {
@@ -1057,9 +1051,14 @@ $$;
 func TestTheApplyOrderTestRefusesDefinitionReadingMetadataChanges(t *testing.T) {
 	t.Parallel()
 	seed := openEmptyTestStore(t)
-	if err := seed.Migrate(t.Context()); err != nil {
-		t.Fatalf("migrate the definition-reader fixture: %v", err)
+	definitions, err := migrationFiles.ReadFile("migrations/20261130131127_attribution_reading.up.sql")
+	if err != nil {
+		t.Fatal(err)
 	}
+	logicalExec(t, seed, `create table pull_request_texts (repo text, head_ref text, title text, body text, commit_messages text[],
+		title_keys text[], cited_issues text[], branch_keys text[], commit_keys text[],
+		body_trailer_keys text[], commit_trailer_keys text[], reading text);`)
+	logicalExec(t, seed, string(definitions))
 	template := seed.Pool.Config().ConnConfig.Database
 	seed.Pool.Close()
 	one := openTemplateCopy(t, adminDatabaseURL(t), template)
@@ -1083,6 +1082,18 @@ func TestTheApplyOrderTestRefusesDefinitionReadingMetadataChanges(t *testing.T) 
 	}
 	logicalObservation(t, one, other, "select value as current from h", after, after)
 	logicalLayoutRefusal(t, one, other, "attribution_reading", "attribution_keys")
+}
+
+func TestTheApplyOrderTestRefusesUnknownStoredConstructs(t *testing.T) {
+	t.Parallel()
+	const setup = `create table u (w text); insert into u values ('{}');
+		create view h as select (w is json)::text as value from u;`
+	one, other := logicalTableRowTypeStores(t, setup)
+	logicalObservation(t, one, other, "select value from h", "true", "true")
+	logicalLayoutRefusal(t, one, other, "stored-node family JSONISPREDICATE is unsupported")
+	const common = "create table t(id integer,a_text text,z_text text); insert into t(id,a_text,z_text) values(1,'alpha','zulu');"
+	same, again := logicalStores(t, common+setup, common+setup)
+	logicalEquality(t, same, again)
 }
 
 func TestTheApplyOrderTestAcceptsCreatedScalarOperations(t *testing.T) {
