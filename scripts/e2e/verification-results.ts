@@ -16,6 +16,7 @@ import {
   type Json,
   note,
   psql,
+  psqlTarget,
   publishPullRequestEnvelope,
   publishRoleHolders,
   reportCase,
@@ -1089,7 +1090,9 @@ async function awaitSQL(statement: string, holds: (value: string) => boolean): P
 }
 
 async function withoutDeliveryReconcile(body: () => Promise<void>): Promise<void> {
-  const child = Bun.spawn(["psql", databaseUrl, "-X", "-qAt", "-v", "ON_ERROR_STOP=1"], {
+  const { url, env } = psqlTarget(databaseUrl);
+  const child = Bun.spawn(["psql", url, "-X", "-qAt", "-v", "ON_ERROR_STOP=1"], {
+    env,
     stderr: "pipe",
     stdin: "pipe",
     stdout: "pipe",
