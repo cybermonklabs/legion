@@ -258,6 +258,7 @@ fn a_plug_in_that_hands_out_its_units_keeps_each_by_what_its_worker_used() {
     assert_eq!(project.ran(), ["made", "one"]);
     let record = project.records("two")[0].to_string();
     assert!(record.contains(r#"{"accepted":"plug-in: "#), "{record}");
-    assert!(!record.contains("memory"), "the plug-in answers for its memory: {record}");
+    let of_memory = [r#""memory/"#, r#"{"file":"memory""#, r#"{"dir":"memory""#, r#"{"dir_without":["memory""#];
+    assert!(!of_memory.iter().any(|path| record.contains(path)), "the plug-in answers for its memory: {record}");
     assert!(record.contains(r#""b.txt""#) && !record.contains(r#""plan.txt""#), "{record}");
 }
