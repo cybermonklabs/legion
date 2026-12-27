@@ -419,6 +419,7 @@ var rebuildFields = map[string]string{
 	"asked":                 built,
 	"askConfirmed":          built,
 	"askRetired":            built,
+	"updateOutdated":        built,
 	"staleRelaunch":         built,
 	"floorHeld":             built + ", but for the row's own pending delivery, whose hold the gate logged and does not log again",
 	"turnRepoint":           built,

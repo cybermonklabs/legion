@@ -26,7 +26,7 @@ func promptRetryDelay(attempt int) time.Duration {
 func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) error {
 	beforeClean := r.TurnSequence != 0 && m.cleanTurnAfter(TurnOutcome{Generation: m.claim.Generation, Sequence: r.TurnSequence})
 	cause, failed, err := m.providerErrorTurnEnded(ctx, providerErrorTurn{
-		status: r.HTTPStatus, code: r.Code, model: r.Model, beforeCleanTurn: beforeClean,
+		status: r.HTTPStatus, code: r.Code, model: r.Model, beforeCleanTurn: beforeClean, sequence: r.TurnSequence,
 		line:   "supervise: the turn this task's prompt ran ended in a provider error; the task is kept and sent again",
 		attrs:  []any{"delivery", r.DeliveryID, "retryable", r.Retryable, "provider", r.Provider, "code", r.Code},
 		turn:   "this claim's turn",
@@ -41,7 +41,7 @@ func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) err
 
 func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome, beforeClean bool, back askBack) error {
 	turn := providerErrorTurn{
-		status: r.HTTPStatus, code: r.Code, beforeCleanTurn: beforeClean,
+		status: r.HTTPStatus, code: r.Code, beforeCleanTurn: beforeClean, sequence: r.Sequence,
 		line:  "supervise: a turn that ran no prompt of the daemon's ended in a provider error",
 		attrs: []any{"generation", r.Generation, "sequence", r.Sequence, "code", r.Code},
 		turn:  "a turn this claim's agent ran with no prompt of the daemon's",
@@ -67,6 +67,7 @@ func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome,
 
 type providerErrorTurn struct {
 	status          int
+	sequence        uint64
 	code            string
 	model           string
 	line            string
@@ -88,6 +89,7 @@ func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTur
 		if err := t.before(ctx); err != nil {
 			return class.cause, false, err
 		}
+		m.markUpdateRetry(m.claim.Pending, t.sequence)
 	}
 	if err := m.chargePrompt(ctx, runtime.OutcomeProviderError); err != nil {
 		return class.cause, false, err
