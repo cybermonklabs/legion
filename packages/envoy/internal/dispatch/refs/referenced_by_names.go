@@ -54,7 +54,7 @@ func withholdUnreadNames(ctx context.Context, q store.Queryer, who model.Actor, 
 	reader := readerArgument(binder(&args), viewer)
 	readable := nodeReadable("n.kind", "n.id", "$3", reader)
 	placedReadable := `(case when ` + documentBlockAddress(`'`+BlockNodeKind+`'`, `p.id`) + ` then ` +
-		unhiddenKind(BlockNodeKind, `p.id`, `$3`) + ` and ` + placedBlockReadable(`p.id`, `$3`, reader) + `
+		placedBlockReadable(`p.id`, `$3`, reader) + `
 		else true end)`
 	rows, err := q.Query(ctx, `select n.kind, n.id from unnest($1::text[], $2::text[]) as n (kind, id)
 		where not coalesce(`+readable+`, false)
