@@ -8,8 +8,9 @@ Every script that installs a branch-built plugin packs through it:
 The worker image packs on its own, as the release does:
 `packages/daemon/docker/worker.Dockerfile`'s two plugin `RUN`s each rewrite `omp.extensions` with `jq` and run `bun pm pack`, and the prepack (`scripts/pi-plugin-prepack.sh`) refuses to pack any other `omp.extensions`, which holds all of them to the same manifest.
 
-`scripts/e2e/lib/plugin_pack.bzl` declares the shared Bazel packing action for the daemon's plugin releases and the skill-scenario rig.
-Its output holds `pi-envoy.tgz` and `pi-legion.tgz`, each made by this script.
+`scripts/e2e/lib/plugin_pack.bzl` declares the Bazel action that packs both plugins for the skill-scenario rig.
+The daemon's `daemon_plugin_releases` target makes the same two packs from a source list of its own, in `packages/daemon/internal/daemon/test_parts.bzl`.
+The rig's output holds `pi-envoy.tgz` and `pi-legion.tgz`, each made by this script.
 The rig installs the current checkout's archives with `install-plugin-profile.sh --tarball`; historical checkouts still pack their own plugins.
 
 ```sh
