@@ -101,7 +101,7 @@ func TestACreationOfPgTextsearchWaitsForAnotherSessions(t *testing.T) {
 		{name: "the other session commits while the creation waits", timeout: time.Minute, ranker: RankerBM25,
 			meet: func(t *testing.T, store *Store, fake *clocktest.Fake, migrated <-chan error, commit func()) {
 				pause := fake.Now().Add(retryPause(1))
-				lockWaitBegan(t, store, "transactionid", func() bool { return len(migrated) > 0 || slices.ContainsFunc(fake.Armed(), pause.Equal) })
+				lockWaitBegan(t, store, "object", func() bool { return len(migrated) > 0 || slices.ContainsFunc(fake.Armed(), pause.Equal) })
 				commit()
 			}},
 		{name: "the other session commits before the next attempt", timeout: shortLockTimeout, ranker: RankerBM25,
