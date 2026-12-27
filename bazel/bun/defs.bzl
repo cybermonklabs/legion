@@ -40,7 +40,7 @@ service_test (or a timed_service_test around `<name>_service`, with a deadline) 
 the runner's sh_test, which carries the runner's args and env, each server's URL among them, and
 runs in the sandbox under block-network. A Bun target's Postgres is postgres_bun
 (//bazel/postgres:server_bun), whose verifier is stored at the 4,096 SCRAM iterations Bun's SQL
-client requires; the postgres, postgres_pg_stat and postgres_commit_ts services, at one iteration,
+client requires; the postgres, postgres17, postgres_pg_stat and postgres_commit_ts services, at one iteration,
 are refused.
 
 A test with `git_index` makes its copy a git repository whose index holds the declared source
@@ -275,7 +275,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             fail("%s: no service %s: choose from %s" % (name, service, ", ".join(sorted(SERVICES.keys()))))
     if checkout and (tools or services):
         fail("%s: a run in the checkout runs outside the sandbox with the job's own programs, so it takes no tools and no services" % name)
-    for service in ["postgres", "postgres_pg_stat", "postgres_commit_ts"]:
+    for service in ["postgres", "postgres17", "postgres_pg_stat", "postgres_commit_ts"]:
         if service in services:
             fail("%s: Bun's SQL client refuses the %s service's one-iteration SCRAM verifier: name postgres_bun, its server at 4,096 iterations" % (name, service))
     if git_index != None:
@@ -450,6 +450,7 @@ def bun_script_test(
         overlay = None,
         tools = [],
         images = [],
+        git_index = None,
         **kwargs):
     """One step of a package that is no test run: `bun run <script>`, or command.
 
@@ -471,15 +472,16 @@ def bun_script_test(
         browser spec group's inputs, packages/dispatch/e2e/import-closure.bzl), copied onto the
         copy's root in place of the directory itself; it joins data.
       tools: names of bazel/tools/defs.bzl's TOOLS the step runs, as bun_test's.
-      images: the oci_load targets (bazel/images) of the containers the step starts, with the tag
-        requires-docker, as bun_test's.
+      images: the registered Docker image loaders of the containers the step starts, with the
+        tag requires-docker, as in bun_test.
+      git_index: index the declared source files in the copy for a script that runs git ls-files.
       **kwargs: passed to sh_test.
     """
     if command == None:
         command = ["bun", "run", script or name] + bun_args
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
-    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, **kwargs)
+    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, git_index = git_index, **kwargs)
 
 def _bun_build_memory_2300(_os, _inputs_size):
     return {"cpu": 1, "memory": 2300}

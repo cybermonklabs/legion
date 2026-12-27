@@ -9,10 +9,12 @@ package main
 //
 // The token's projects are read from the session's replicated entry (session.SessionEntry.Projects,
 // BrokerToken and CredentialAt), which every registration and every role claim that lands with a
-// broker token writes, never from memory of this replica: one task relays every session consumer of
-// a machine id, and the registration may have reached another replica, or this one before a
-// restart. The replica reads that entry from its session cache, so a credential another replica
-// writes takes effect here once the cache's watcher delivers it.
+// broker token writes, and which a registration refused for a private project's topic over a
+// missing interest row narrows to the projects its token names (dropRefusedStored), never from
+// memory of this replica: one task relays every session consumer of a machine id, and the
+// registration may have reached another replica, or this one before a restart. The replica reads
+// that entry from its session cache, so a credential another replica writes takes effect here once
+// the cache's watcher delivers it.
 
 import (
 	"encoding/json"
@@ -185,13 +187,35 @@ func dispatchAnnouncement(subject, topic string, data []byte) bool {
 		return false
 	}
 	fields, err := exactJSONObject(json.RawMessage(raw))
-	if err != nil || len(fields) != 2 {
+	if err != nil || !jsonKeysAmong(fields, "commit", "started_at", "emits", "emits_fields") {
 		return false
 	}
 	for _, key := range []string{"commit", "started_at"} {
 		var text string
-		if json.Unmarshal(fields[key], &text) != nil {
+		if value := fields[key]; len(value) == 0 || value[0] != '"' || json.Unmarshal(value, &text) != nil {
 			return false
+		}
+	}
+	for _, key := range []string{"emits", "emits_fields"} {
+		value, present := fields[key]
+		if !present {
+			continue
+		}
+		var entries []string
+		if json.Unmarshal(value, &entries) != nil {
+			return false
+		}
+		for _, entry := range entries {
+			if entry == "" {
+				return false
+			}
+			if key == "emits_fields" {
+				event, field, found := strings.Cut(entry, ":")
+				if !found || event == "" || field == "" || strings.Contains(field, ":") ||
+					strings.ContainsAny(entry, "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff") {
+					return false
+				}
+			}
 		}
 	}
 	return true

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Oh My Pi warns at each turn end when it skips the activity report because the claim is registered to a different session.
+time: 2026-12-24T06:49:24Z
+custom:
+  Issue: INFRA-3570
