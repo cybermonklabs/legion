@@ -138,7 +138,14 @@ const (
 	relayRefusedReplyLogEvery = time.Minute
 )
 
-var relayReceiptWaitBuild string
+var (
+	relayReceiptWaitBuild string
+	relayPauseFirstBuild  string
+)
+
+var (
+	listenerRelayPauseFirst = listenerBuildDuration("relayPauseFirstBuild", relayPauseFirstBuild, relayPauseFirst)
+)
 
 type relayEvent uint8
 
@@ -827,7 +834,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		logger:            cfg.logger,
 		inbox:             inbox,
 		replyPrefix:       inbox + ".",
-		pauseFirst:        relayPauseFirst,
+		pauseFirst:        listenerRelayPauseFirst,
 		nakDelay:          relayNakDelay,
 		pauseMax:          relayPauseMax,
 		receiptWait:       listenerBuildDuration("relayReceiptWaitBuild", relayReceiptWaitBuild, relayReceiptWait),
