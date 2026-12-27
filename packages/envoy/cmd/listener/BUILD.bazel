@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//packages/envoy/internal/storeaudit:generated.bzl", "generated_library")  # keep
+load("//packages/envoy/internal/storeaudit:native.bzl", "observed_test_library")  # keep
 load(":test_groups.bzl", "GROUPS", "listener_test_parts")  # keep
 
 # keep
@@ -218,9 +219,24 @@ go_binary(
 )
 
 # keep
+observed_test_library(
+    name = "listener_audited_observed",
+    library = ":listener_lib",
+    tags = ["manual"],
+)
+
+go_binary(
+    name = "listener_audited_original",
+    embed = [":listener_lib"],
+    pure = "on",
+    race = "off",
+    tags = ["manual"],
+    visibility = ["//packages/envoy/internal/storeaudit:__pkg__"],
+)
+
 go_binary(
     name = "listener_audited",
-    embed = [":listener_lib"],
+    embed = [":listener_audited_observed"],
     pure = "on",
     race = "off",
     visibility = [
