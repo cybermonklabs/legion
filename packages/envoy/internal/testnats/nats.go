@@ -816,7 +816,9 @@ func (s *Server) launch(t testing.TB) startTimes {
 		t.Fatalf("create the NATS server: %v", err)
 	}
 	failed := s.log.newRun()
-	srv.SetLoggerV2(s.log, opts.Debug, opts.Trace, false)
+	debug := opts.Debug || (streamDir != "" && streamsRaft[natsserver.VERSION])
+	s.log.setStream(cmp.Or(opts.ServerName, s.url), debug && !opts.Debug)
+	srv.SetLoggerV2(s.log, debug, opts.Trace, false)
 	starting := observeBegin()
 	returned := make(chan struct{})
 	started := time.Now()
@@ -984,6 +986,8 @@ type logCapture struct {
 	fatal                      bool
 	failed                     chan struct{}
 	jetStreamFrom, jetStreamTo time.Time
+	name                       string
+	raftOnly                   bool
 }
 
 const (
@@ -991,10 +995,98 @@ const (
 	clientsListening  = "Listening for client connections"
 )
 
+// streamDir names a directory, in memory and outside the test's sandbox, to which each in-process
+// server's log lines go, each with its time, as they happen, so that a test cut off at its timeout
+// keeps them. Unset, nothing is streamed.
+var streamDir = os.Getenv("TESTNATS_STREAM_DIR")
+
+// streamsRaft names the server versions whose Raft debug lines the stream keeps.
+var streamsRaft = map[string]bool{"2.10.29": true}
+
+const (
+	// No server waits on the stream: a line that finds the queue full is dropped and counted.
+	streamQueue = 8192
+	// A process's file holds at most this many bytes of lines, so that the files cannot take the
+	// room that stores in the same memory filesystem need.
+	streamFileBytes = 16 << 20
+)
+
+type lineStream struct {
+	lines   chan string
+	dropped atomic.Int64
+}
+
+var stream = sync.OnceValue(func() *lineStream {
+	if streamDir == "" {
+		return nil
+	}
+	name := strings.NewReplacer("/", "_", ":", "_").Replace(os.Getenv("TEST_TARGET"))
+	file, err := os.OpenFile(filepath.Join(streamDir, fmt.Sprintf("%s-shard%s-%d.log", name, os.Getenv("TEST_SHARD_INDEX"), os.Getpid())),
+		os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	if err != nil {
+		return nil
+	}
+	s := &lineStream{lines: make(chan string, streamQueue)}
+	go s.drain(file)
+	return s
+})
+
+// drain writes each queued line with one write, and once a second, when it grew, the count of
+// lines dropped so far, so that the last count outlives the process.
+func (s *lineStream) drain(file *os.File) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	written, reported := 0, int64(0)
+	for {
+		select {
+		case line := <-s.lines:
+			if written+len(line) > streamFileBytes {
+				s.dropped.Add(1)
+				continue
+			}
+			n, _ := file.WriteString(line)
+			written += n
+		case <-tick.C:
+			if dropped := s.dropped.Load(); dropped != reported {
+				_, _ = fmt.Fprintf(file, "%s stream DROPPED %d lines so far\n", time.Now().UTC().Format(time.RFC3339Nano), dropped)
+				reported = dropped
+			}
+		}
+	}
+}
+
+func streamLine(who, level, line string) {
+	s := stream()
+	if s == nil {
+		return
+	}
+	text := time.Now().UTC().Format(time.RFC3339Nano) + " " + who + " " + level + " " + strings.ReplaceAll(line, "\n", `\n`) + "\n"
+	select {
+	case s.lines <- text:
+	default:
+		s.dropped.Add(1)
+	}
+}
+
+func (c *logCapture) setStream(name string, raftOnly bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.name, c.raftOnly = name, raftOnly
+}
+
 func (c *logCapture) write(level, format string, args ...any) {
 	line := fmt.Sprintf(format, args...)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if level == "DBG" && c.raftOnly {
+		if strings.HasPrefix(line, "RAFT [") {
+			streamLine(c.name, level, line)
+		}
+		return
+	}
+	if level != "TRC" {
+		streamLine(c.name, level, line)
+	}
 	fmt.Fprintf(&c.text, "[%s] %s\n", level, line)
 	switch {
 	case c.jetStreamFrom.IsZero() && strings.HasPrefix(line, jetStreamStarting):
