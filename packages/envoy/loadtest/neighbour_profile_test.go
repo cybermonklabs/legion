@@ -399,8 +399,17 @@ func TestTheNeighbourProfileScalesEachMixToItsDatabasesWork(t *testing.T) {
 
 // Query Insights holds the first 4,500 bytes of a statement, and a server runs only the whole.
 func TestTheNeighbourProfileTakesTheWholeOfAStatementHeldInPart(t *testing.T) {
-	dir := writeNeighbourTestSeries(t, nil)
-	whole := neighbourTestStatements["s1"] + " limit 5"
+	const held = "select id,  coalesce(state, $2) from claims where project = $1 and n = $"
+	const whole = "select id, coalesce(state, 'it''s') from claims where project = $1 and n = 12 order by id"
+	dir := writeNeighbourTestSeries(t, func(f *storedTestFixture) {
+		for _, file := range f.files {
+			for _, series := range file {
+				if labels, ok := series["metric"].(map[string]any)["labels"].(map[string]string); ok && labels["query_hash"] == "s1" {
+					labels["querystring"] = held
+				}
+			}
+		}
+	})
 	texts := func(text string) string {
 		b, err := json.Marshal(map[string]string{"s1": text})
 		if err != nil {
@@ -417,7 +426,7 @@ func TestTheNeighbourProfileTakesTheWholeOfAStatementHeldInPart(t *testing.T) {
 			t.Errorf("%s's s1 is %q, want the whole text", db, s.Text)
 		}
 	}
-	if _, _, err := runNeighbourTestProfile(t, dir, storedTestHour, "-statement-texts", texts("select 1")); err == nil || !strings.Contains(err.Error(), "s1") {
+	if _, _, err := runNeighbourTestProfile(t, dir, storedTestHour, "-statement-texts", texts("select id, state from claims")); err == nil || !strings.Contains(err.Error(), "s1") {
 		t.Errorf("a text that is not the stored one's whole ended with %v, want it refused naming s1", err)
 	}
 }
