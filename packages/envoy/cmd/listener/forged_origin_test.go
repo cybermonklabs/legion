@@ -80,11 +80,6 @@ func handOverAfterCrash(t *testing.T, rig *copiesRig, old *sessionStandIn, role,
 	rig.watch(t, taker, successor, role, eventID)
 }
 
-// TestAnOriginFromAPublisherThatIsNoListenerIsKeptOnlyWhereKeepOfTrustsIt holds the store call's
-// origin to bus.KeepOf's rule: a forged Envoy-Origin-Subject that Dispatch's grant stores on the
-// three-token agent subject stays on the successor's hand-over, and the forward retry and the
-// hand-over of a role-lane message replace a forged value with the subject the message was first
-// published on.
 func TestAnOriginFromAPublisherThatIsNoListenerIsKeptOnlyWhereKeepOfTrustsIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

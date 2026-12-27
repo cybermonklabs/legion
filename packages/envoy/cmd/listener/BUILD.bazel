@@ -108,6 +108,7 @@ go_library(
         "shutdown_wait.go",
         "starting_gate.go",
         "stored_copy.go",
+        "taken_subjects.go",
         "task_subagent_send.go",
         "unplaceable_delivery.go",
         "wake.go",

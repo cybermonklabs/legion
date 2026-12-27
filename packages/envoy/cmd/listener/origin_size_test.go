@@ -125,10 +125,6 @@ func routeSend(rig *senderLimitRig, path, on, origin string, fields map[string]a
 	}
 }
 
-// TestTheOriginHeaderAloneStopsNoCopy sends each path of the listener that stores a copy one message
-// just inside the size where its copy keeps its origin header and one just past it, with an
-// ordinary message behind them. The second is stored once and whole without the header, a WARN line
-// and a count name its path and source, no copy ends, and the message behind it keeps its header.
 func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 	t.Parallel()
 	long := func(name string) string { return name + "-" + strings.Repeat("r", 180) }
@@ -334,11 +330,6 @@ func sizedRetry(t *testing.T) (listenerDeliveryHarness, sizedSend) {
 	}
 }
 
-// TestARoleMessageWhoseHeaderAloneNamesItsProjectEndsAndTellsItsSender publishes on a project's role
-// subject a message whose own topic names the role in no project, sized so that only the header takes
-// its copy past the limit. No copy is stored, and the message behind it follows. A session the
-// message names as its sender gets one dead letter, also where a second listener reads the message;
-// the letter names the event and the role and quotes nothing. Any other end is an ERROR line.
 func TestARoleMessageWhoseHeaderAloneNamesItsProjectEndsAndTellsItsSender(t *testing.T) {
 	t.Parallel()
 	const role, text = "sized-named", "the private text"
@@ -416,9 +407,6 @@ func TestARoleMessageWhoseHeaderAloneNamesItsProjectEndsAndTellsItsSender(t *tes
 	}
 }
 
-// TestAHandOverLogsEachPublishersCopyFirstPublishedOnAnAgentSubject hands over a message under
-// Dispatch's source and one under a session's, both first published on the replaced session's agent
-// subject: one line names the first, and a second pass over it adds none.
 func TestAHandOverLogsEachPublishersCopyFirstPublishedOnAnAgentSubject(t *testing.T) {
 	t.Parallel()
 	const role, previous = "sized-publishers", "ses_sized_publishers_old"

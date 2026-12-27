@@ -32,32 +32,12 @@ func laneRefusal(reason string) bool {
 	return slices.Contains(bus.LaneRefusals(), reason)
 }
 
-type laneRead struct {
-	stored bus.StoredMessage
-	err    error
-	read   bool
-	judged bool
-}
-
-func laneReadAt(ctx context.Context, reader storedReader, subject string, seq uint64) laneRead {
+func laneMessageAt(ctx context.Context, reader storedReader, subject string, seq uint64) (bus.StoredMessage, error) {
 	stored, err := readStoredAt(ctx, reader, subject, seq)
 	if err == nil && stored.Subject != subject {
 		err = fmt.Errorf("the stream holds sequence %d on %s, not %s", seq, stored.Subject, subject)
 	}
-	return laneRead{stored: stored, err: err, read: true}
-}
-
-func (read laneRead) verdict() frameVerdict {
-	if read.judged {
-		return framePasses()
-	}
-	if !read.read || read.err != nil {
-		return frameGivesBack()
-	}
-	if reason := bus.LaneMessageRefusal(read.stored); reason != "" {
-		return frameDrops(reason)
-	}
-	return framePasses()
+	return stored, err
 }
 
 func laneSession(subject string) (string, bool) {
@@ -75,18 +55,22 @@ func (cfg listenerDeliveryHandlerConfig) laneReader() storedReader {
 	return cfg.client
 }
 
-func (m *sessionRelays) relayLaneRead(ctx context.Context, sessionID string, msg bus.SessionMessage) laneRead {
+func (m *sessionRelays) laneVerdict(ctx context.Context, sessionID string, msg bus.SessionMessage) frameVerdict {
 	if session, onLane := laneSession(msg.Subject); !onLane || session != sessionID {
-		return laneRead{}
+		return framePasses()
 	}
 	readCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayLaneReReadWait)
 	defer cancel()
-	read := laneReadAt(readCtx, m.cfg.laneReader(), msg.Subject, msg.StreamSeq)
-	if read.err != nil {
+	stored, err := laneMessageAt(readCtx, m.cfg.laneReader(), msg.Subject, msg.StreamSeq)
+	if err != nil {
 		m.logger.Warn("listener could not read a lane frame again by its sequence; it gives the frame back, to be judged at its redelivery",
-			slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.Uint64("stream_seq", msg.StreamSeq), slog.String("error", read.err.Error()))
+			slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.Uint64("stream_seq", msg.StreamSeq), slog.String("error", err.Error()))
+		return frameGivesBack()
 	}
-	return read
+	if reason := bus.LaneMessageRefusal(stored); reason != "" {
+		return frameDrops(reason)
+	}
+	return framePasses()
 }
 
 func durableLaneRefused(cfg listenerDeliveryHandlerConfig, message deliveryMessage) bool {
@@ -96,15 +80,15 @@ func durableLaneRefused(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 	}
 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), deliverySessionReadBound())
 	defer cancel()
-	read := laneReadAt(ctx, cfg.laneReader(), message.subject, message.storedSeq())
-	if read.err != nil {
+	stored, err := laneMessageAt(ctx, cfg.laneReader(), message.subject, message.storedSeq())
+	if err != nil {
 		cfg.logger.Warn("listener could not read a lane message again by its sequence; the stream delivers it again",
-			slog.String("session_id", session), slog.String("subject", message.subject), slog.String("error", read.err.Error()))
+			slog.String("session_id", session), slog.String("subject", message.subject), slog.String("error", err.Error()))
 		cfg.messagesNAKed.Inc()
 		message.finalize(true)
 		return true
 	}
-	reason := bus.LaneMessageRefusal(read.stored)
+	reason := bus.LaneMessageRefusal(stored)
 	if reason == "" {
 		return false
 	}

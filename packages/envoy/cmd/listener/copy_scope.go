@@ -66,15 +66,11 @@ func messageScope(reader string, msg bus.SessionMessage) copyScope {
 }
 
 func (s copyScope) ownDirectMessage() (bool, error) {
-	direct, err := dispatchDirectMessage(s.event, s.delivery, s.reader)
-	if direct || err != nil || s.subject != contracts.LegacyAgentSubject(s.reader) {
-		return direct, err
+	named, err := directMessageSession(s.event, s.delivery)
+	if err != nil || named == "" {
+		return false, err
 	}
-	first := sessionNamedBy(s.origin)
-	if first == "" || first == s.reader {
-		return false, nil
-	}
-	return dispatchDirectMessage(s.event, s.delivery, first)
+	return named == s.reader || s.subject == contracts.LegacyAgentSubject(s.reader) && named == sessionNamedBy(s.origin), nil
 }
 
 func sessionNamedBy(subject string) string {

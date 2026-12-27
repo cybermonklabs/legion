@@ -193,11 +193,6 @@ func firstFrameOf(t *testing.T, rig *crashRig, a, message string) storedEnvelope
 	return storedEnvelope{}
 }
 
-// TestASendWhoseWithdrawalMeetsAnUnreadCopyStoresNoSecondForward holds a send's forward until the
-// stream stores it past its fence and the role has moved, with the withdrawal's id already held by a
-// takeover's copy that the new holder has read, or by an earlier withdrawal. While that id cannot be
-// read, the send answers 503 maybe_stored and stores nothing more. Once it can, the same send
-// stores no second forward past the copy, and one past the withdrawal.
 func TestASendWhoseWithdrawalMeetsAnUnreadCopyStoresNoSecondForward(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

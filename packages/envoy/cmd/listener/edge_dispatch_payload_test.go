@@ -429,12 +429,12 @@ func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
 		}
 		for _, key := range keys {
 			if _, named := excluded[key]; !named && !slices.Contains(c.allowed, key) {
-				t.Errorf("%s: %s writes the key %q, which dispatchDirectMessage's list leaves out and this test names no reason for", c.name, c.of, key)
+				t.Errorf("%s: %s writes the key %q, which directMessageSession's list leaves out and this test names no reason for", c.name, c.of, key)
 			}
 		}
 		for _, key := range c.allowed {
 			if !slices.Contains(keys, key) {
-				t.Errorf("%s: dispatchDirectMessage's list holds %q, which %s does not write", c.name, key, c.of)
+				t.Errorf("%s: directMessageSession's list holds %q, which %s does not write", c.name, key, c.of)
 			}
 		}
 	}

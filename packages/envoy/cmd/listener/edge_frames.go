@@ -383,23 +383,25 @@ var (
 		"created_at", "edited_at", "deleted_at", "deleted_by", "deliveries", "reply_block", "body_truncated", "reply_body", "thread_target"}
 )
 
-func dispatchDirectMessage(event map[string]json.RawMessage, delivery json.RawMessage, sessionID string) (bool, error) {
-	target := "session:" + sessionID
+func directMessageSession(event map[string]json.RawMessage, delivery json.RawMessage) (string, error) {
 	if !jsonKeysAmong(event, directMessageEventKeys...) || jsonText(event["type"]) != "message.created" ||
 		jsonText(event["artifact_id"]) != "" {
-		return false, nil
+		return "", nil
 	}
 	steps, err := exactJSONObject(delivery)
 	if err != nil || steps == nil || !jsonKeysAmong(steps, "attempt", "mode") {
-		return false, err
+		return "", err
 	}
 	message, err := exactJSONObject(event["payload"])
 	if err != nil || message == nil {
-		return false, err
+		return "", err
 	}
-	thread := jsonText(message["thread_target"])
-	return jsonKeysAmong(message, directMessageKeys...) && jsonText(message["issue_key"]) == "" &&
-		jsonText(message["target"]) == target && (thread == "" || thread == target), nil
+	target, thread := jsonText(message["target"]), jsonText(message["thread_target"])
+	session, named := strings.CutPrefix(target, "session:")
+	if !named || !jsonKeysAmong(message, directMessageKeys...) || jsonText(message["issue_key"]) != "" || (thread != "" && thread != target) {
+		return "", nil
+	}
+	return session, nil
 }
 
 func exactJSONObject(doc []byte) (map[string]json.RawMessage, error) {

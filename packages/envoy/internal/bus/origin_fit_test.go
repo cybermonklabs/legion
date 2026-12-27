@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge holds the size rule of a forward and a
-// keep at each boundary: the largest copy that keeps its origin, the ones past it that lose it, and
-// the first that no header helps.
 func TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge(t *testing.T) {
 	t.Parallel()
 	const maxPayload = 4096

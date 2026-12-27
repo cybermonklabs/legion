@@ -119,7 +119,7 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 			met := metrics.New()
 			m := &sessionRelays{cfg: listenerDeliveryHandlerConfig{storedReader: reader, laneRefused: newLaneRefusedCounter(met)}, logger: logging.New("test")}
 			ctx := testwait.Context(t)
-			verdict, taken := m.judgeFrame(ctx, session, frame, m.relayLaneRead(ctx, session, frame), nil)
+			verdict, taken := m.judgeFrame(ctx, session, frame, m.laneVerdict(ctx, session, frame), nil)
 			if taken.handled || verdict.action != frameGiveBack {
 				t.Fatalf("the relay's verdict on a frame whose re-read failed = {action %d, reason %q}, handled %t; want it given back (frameGivesBack)", verdict.action, verdict.reason, taken.handled)
 			}
@@ -157,20 +157,8 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 		reader := &laneReReadStandIn{answer: writers}
 		m := &sessionRelays{cfg: listenerDeliveryHandlerConfig{storedReader: reader}, logger: logging.New("test")}
 		ctx := testwait.Context(t)
-		if verdict, taken := m.judgeFrame(ctx, session, frame, m.relayLaneRead(ctx, session, frame), nil); taken.handled || verdict.action != framePass {
+		if verdict, taken := m.judgeFrame(ctx, session, frame, m.laneVerdict(ctx, session, frame), nil); taken.handled || verdict.action != framePass {
 			t.Fatalf("the relay's verdict on the writer's message = {action %d, reason %q}, handled %t; want it passed", verdict.action, verdict.reason, taken.handled)
-		}
-	})
-
-	t.Run("the probe passes a frame of the session's own lane on the loop's verdict, which the loop gives back unread", func(t *testing.T) {
-		t.Parallel()
-		m := &sessionRelays{logger: logging.New("test")}
-		ctx := testwait.Context(t)
-		if verdict, taken := m.judgeFrame(ctx, session, frame, laneRead{judged: true}, func() bool { return true }); taken.handled || verdict.action != framePass {
-			t.Fatalf("the probe's verdict on the session's own lane frame = {action %d, reason %q}, handled %t; want it passed on the loop's verdict", verdict.action, verdict.reason, taken.handled)
-		}
-		if verdict, taken := m.judgeFrame(ctx, session, frame, laneRead{}, nil); taken.handled || verdict.action != frameGiveBack {
-			t.Fatalf("the loop's verdict on the session's own lane frame with no read = {action %d, reason %q}, handled %t; want it given back", verdict.action, verdict.reason, taken.handled)
 		}
 	})
 
@@ -179,12 +167,12 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 		reader := &laneReReadStandIn{answer: writers}
 		m := &sessionRelays{cfg: listenerDeliveryHandlerConfig{storedReader: reader}, logger: logging.New("test")}
 		ctx := testwait.Context(t)
-		m.relayLaneRead(ctx, session, frame)
+		m.laneVerdict(ctx, session, frame)
 		if reads := reader.reads.Load(); reads != 1 {
 			t.Fatalf("the relay re-read its own session's lane frame %d times, want once", reads)
 		}
 		for _, subject := range []string{brokerWakeOf(t, other), noticeLaneOf(t, "INFRA", other), contracts.LegacyAgentSubject(session), formSubject(t, "INFRA", session)} {
-			m.relayLaneRead(ctx, session, bus.SessionMessage{Subject: subject, StreamSeq: 8, Data: data})
+			m.laneVerdict(ctx, session, bus.SessionMessage{Subject: subject, StreamSeq: 8, Data: data})
 		}
 		if reads := reader.reads.Load(); reads != 1 {
 			t.Fatalf("the relay made %d re-reads after its own lane frame's, of frames on another session's lanes and off the lanes; want none", reads-1)
