@@ -113,6 +113,12 @@ pub fn cases() -> Vec<Case> {
             gap("it leads through /proc/self by another way"),
         )
         .setup(both(file("s/a", "old"), link("l", "/proc/self/cwd"))),
+        sh(
+            "the same after the directory was looked at as a simple one",
+            "mkdir t; echo x > t/a; cat t/a; rm -r t; ln -s /proc/self/cwd/s t; cat t/a",
+            gap("it leads through /proc/self by another way"),
+        )
+        .setup(file("s/a", "old")),
         sh("a file of the kernel through a link", "cat up", gap("moved: up")).setup(link("up", "/proc/uptime")),
         // What a path says by its form.
         sh("a link with a slash after it", "stat -c %F l/", changed("file l"))

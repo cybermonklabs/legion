@@ -117,6 +117,8 @@ pub struct World {
     /// The files that were read, until the client takes them.
     read: Mutex<Vec<Digest>>,
     mark: Option<Mark>,
+    /// The directories that lead through no link of `/proc`, until the work makes or moves a link.
+    simple: Mutex<HashSet<Vec<u8>>>,
     /// How many calls stopped.
     pub calls: AtomicU64,
     /// How many of them asked something that was not asked before.
@@ -148,6 +150,7 @@ impl World {
         };
         Self {
             mark: settings.mark.as_deref().map(Mark::new),
+            simple: Mutex::default(),
             st: Mutex::new(state),
             cache: Mutex::new(Cache::open(settings.cache.as_deref(), settings.known.clone())),
             read: Mutex::default(),
@@ -292,6 +295,10 @@ impl World {
                 return false;
             }
             Owner::Via(to) => {
+                // The recorder followed the link from its own process, and there `/proc/self` is another one.
+                if answer::is_through_proc(path) {
+                    state.spans.gap(target, "process", path, "it leads through /proc/self by another way".to_owned());
+                }
                 drop(state);
                 return self.ask(tid, &to, kind, look);
             }
@@ -335,7 +342,10 @@ impl World {
             if had.file.is_some() || had.stamp.is_some() {
                 return None;
             }
-            let there = there.map_or_else(|| answer::stat(&had.path, true), Ok);
+            // Few paths end in a link, so one look mostly says all.
+            let at = there.map_or_else(|| answer::stat(&had.path, false), Ok);
+            let is_link = at.as_ref().is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK);
+            let there = if is_link { answer::stat(&had.path, true) } else { at };
             match &there {
                 // What the kernel makes up has no stamp that says anything, so it is read at once.
                 Ok(found) if found.st_mode & S_IFMT == S_IFREG && !answer::is_on_made_up(&had.path, found) => {
@@ -350,11 +360,28 @@ impl World {
                 _ => had.file = Some(answer::file(&had.path, &there)),
             }
             // The recorder looks from its own process, so there it sees its own files and not those of the work.
-            if !had.path.starts_with(b"/proc/") && is_by_way_of_proc(&had.path, &there) {
+            let is_simple = !is_link
+                && world.is_simple(split(&had.path).0)
+                && !there.as_ref().is_ok_and(|found| answer::is_on_made_up(&had.path, found));
+            if !is_simple && !had.path.starts_with(b"/proc/") && is_by_way_of_proc(&had.path, &there) {
                 return Some(("process", "it leads through /proc/self by another way".to_owned()));
             }
             None
         });
+    }
+
+    /// A link or a directory comes to another place, so any directory can lead elsewhere.
+    fn forget_simple(&self) {
+        self.simple.lock().unwrap_or_else(|held| held.into_inner()).clear();
+    }
+
+    /// Whether a directory leads through no link of `/proc`.
+    fn is_simple(&self, dir: &[u8]) -> bool {
+        let mut simple = self.simple.lock().unwrap_or_else(|held| held.into_inner());
+        if !simple.contains(dir) && !answer::is_through_proc(dir) {
+            simple.insert(dir.to_vec());
+        }
+        simple.contains(dir)
     }
 
     /// Asks what is at a path itself, not following a link at its end.
@@ -564,6 +591,7 @@ impl World {
         self.close_listing(&mut state, path);
         if is_link {
             self.close_below(&mut state, path);
+            self.forget_simple();
         }
         state.owned.make(path, target, true, is_link);
     }
@@ -706,6 +734,9 @@ impl World {
         } {
             let to = real(&mut state, to);
             state.bound.insert(to, by);
+        }
+        if is_link || is_dir {
+            self.forget_simple();
         }
         state.owned.rename(from, to, target, is_new, is_link, is_dir);
     }
