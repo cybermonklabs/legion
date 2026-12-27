@@ -110,6 +110,43 @@ func TestMissingPullRequestDoesNotMovePreparationToTheReviewer(t *testing.T) {
 	}
 }
 
+// R12 gives preparation to the agent that produced or joined the work, never to a check-only
+// consumer because it launches first. The second and third cases are the negative controls: a rule
+// that simply named step 1 would prepare in both (INFRA-3570 R12, verification-md's merge check).
+func TestPreparationGoesToTheAgentThatProducedOrJoinedTheWork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		task  PlanTask
+		steps []PlanStep
+		want  int
+	}{
+		{name: "the joining first step prepares, since it joins the work",
+			task:  PlanTask{Task: "join", Needs: []string{"a", "b"}},
+			steps: []PlanStep{{Position: 1, Role: "tester", Type: plan.TypeTesting}, {Position: 2, Role: "reviewer", Type: plan.TypeReview}},
+			want:  1},
+		{name: "a later producer prepares, not the check-only step that launches first",
+			task:  PlanTask{Task: "join", Needs: []string{"a", "b"}},
+			steps: []PlanStep{{Position: 1, Role: "tester", Type: plan.TypeTesting}, {Position: 2, Role: "porter", Type: plan.TypeImplementation}},
+			want:  2},
+		{name: "a check-only consumer of one input prepares nothing: its work is unchanged",
+			task:  PlanTask{Task: "join", Needs: []string{"a"}},
+			steps: []PlanStep{{Position: 1, Role: "tester", Type: plan.TypeTesting}, {Position: 2, Role: "reviewer", Type: plan.TypeReview}},
+			want:  0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stored := &StoredPlan{
+				Tasks: []PlanTask{{Task: "a"}, {Task: "b"}, tc.task},
+				Steps: map[string][]PlanStep{"join": tc.steps},
+			}
+			place := TaskPlace{Kind: PlaceStep, Position: 1}
+			if got := stored.PreparesAt("join", place, PullRequestSnapshot{Known: true}); got != tc.want {
+				t.Fatalf("the plan prepares the branch of join at step %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestATaskStandsAtItsPlaceOrHeldFromIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

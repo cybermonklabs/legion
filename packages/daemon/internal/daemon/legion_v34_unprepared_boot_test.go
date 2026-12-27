@@ -37,7 +37,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *testing.T) {
+func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtItsFirstStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	all, err := migrations.All()
@@ -198,10 +198,10 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		t.Fatalf("task e stands %q after its reviewer's approval, want done: the approval of its pull request passes its last step", got)
 	}
 
-	want := []string{"1 implementer implementer-6", "2 tester tester", "3 reviewer reviewer-6", "4 acceptance "}
+	want := []string{"1 tester tester", "2 reviewer reviewer-6", "3 acceptance "}
 	if got := textRows(t, pool, `select position || ' ' || role || ' ' || agent from plan_steps
 		where issue = $1 and generation = 1 and task = 'cutover' order by position`, key); !slices.Equal(got, want) {
-		t.Fatalf("cutover's steps once e passed = %q, want %q: an implementer named for no agent of the issue before its tester", got, want)
+		t.Fatalf("cutover's steps once e passed = %q, want %q: the steps its plan declares, with no implementer Legion added", got, want)
 	}
 	if got := stepsOf(inputs...); !slices.Equal(got, inputSteps) {
 		t.Fatalf("the inputs' steps once e passed = %q, want them as seeded, %q", got, inputSteps)
@@ -211,18 +211,16 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		t.Fatalf("cutover stands %q once e passed, want running at step 1", got)
 	}
 	if got := textRows(t, pool, `select payload->>'role' from outbox_written where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'start' and payload->>'planTask' = 'cutover' order by id`, key); !slices.Equal(got, []string{"implementer"}) {
-		t.Fatalf("the starts written for cutover = %q, want the one of its implementer and none of its tester", got)
+		and payload->>'op' = 'start' and payload->>'planTask' = 'cutover' order by id`, key); !slices.Equal(got, []string{"tester"}) {
+		t.Fatalf("the starts written for cutover = %q, want the one of its tester, the step that prepares its branch", got)
 	}
-	told := "Legion added the implementer implementer-6 as step 1 of task cutover of " + key + " "
-	if added := writtenNotices(t, pool, key, "plan-not-taken"); len(added) != 1 || added[0].Role != claim.RoleArchitect ||
-		!strings.HasPrefix(added[0].Reason, told) {
-		t.Fatalf("the plan-not-taken notices once e passed = %+v, want one to the architect starting %q", added, told)
+	if added := writtenNotices(t, pool, key, "plan-not-taken"); len(added) != 0 {
+		t.Fatalf("the plan-not-taken notices once e passed = %+v, want none: Legion changes no step of the plan", added)
 	}
 
-	implementer, tester := agent("implementer-6"), agent("tester")
-	if launched := launchesOf(rt, implementer); len(launched) != 0 {
-		t.Fatalf("%s was launched %d times before the third boot, want none: no daemon ran since cutover started", implementer, len(launched))
+	tester := agent("tester")
+	if launched := launchesOf(rt, tester); len(launched) != 0 {
+		t.Fatalf("%s was launched %d times before the third boot, want none: no daemon ran since cutover started", tester, len(launched))
 	}
 	booted := func(boot int) {
 		t.Helper()
@@ -238,7 +236,7 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		t.Helper()
 		n := 0
 		for _, published := range listener.acceptedOn(notify.RoleTopicPrefix + string(architect)) {
-			if kind, reason := decodeNotice(t, published.Payload); kind == "plan-not-taken" && strings.HasPrefix(reason, told) {
+			if kind, _ := decodeNotice(t, published.Payload); kind == "plan-not-taken" {
 				n++
 			}
 		}
@@ -247,33 +245,30 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	thirdLogs, thirdAt := &syncBuffer{}, time.Now()
 	third := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(thirdLogs, nil)))
 	booted(3)
-	testwait.Eventually(t, "the architect to receive the notice of the added implementer", func() bool { return received() == 1 })
+	testwait.Eventually(t, "the third boot to launch cutover's tester", func() bool { return len(launchesOf(rt, tester)) == 1 })
 	startsSettled(t, pool, key, thirdLogs, thirdAt, "third")
 	third.stop()
 	rebindHeldPorts(t, &cfg)
-	if launched := launchesOf(rt, implementer); len(launched) != 1 || launched[0].Spec.Role != claim.RoleImplementer || launched[0].Spec.Issue != key {
-		t.Fatalf("the third boot launched %s %d times (%+v), want once, as the implementer of %s", implementer, len(launched), launched, key)
+	if launched := launchesOf(rt, tester); len(launched) != 1 || launched[0].Spec.Role != claim.RoleTester || launched[0].Spec.Issue != key {
+		t.Fatalf("the third boot launched %s %d times (%+v), want once, as the tester of %s that prepares its branch", tester, len(launched), launched, key)
 	}
 	fourthLogs, fourthAt := &syncBuffer{}, time.Now()
 	fourth := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(fourthLogs, nil)))
 	booted(4)
 	startsSettled(t, pool, key, fourthLogs, fourthAt, "fourth")
 	fourth.stop()
-	if n := received(); n != 1 {
-		t.Fatalf("the architect received the notice of the added implementer %d times after the fourth boot, want once", n)
+	if n := received(); n != 0 {
+		t.Fatalf("the architect received %d plan-not-taken notices after the fourth boot, want none: Legion added no step to tell it about", n)
 	}
-	if launched := launchesOf(rt, implementer); len(launched) != 1 {
-		t.Fatalf("after a fourth boot %s was launched %d times, want still once: the boot starts no second implementer", implementer, len(launched))
+	if launched := launchesOf(rt, tester); len(launched) != 1 {
+		t.Fatalf("after a fourth boot %s was launched %d times, want still once: the boot starts no second step", tester, len(launched))
 	}
 	if got := textRows(t, pool, `select payload->>'role' from outbox_written where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'start' and payload->>'planTask' = 'cutover' order by id`, key); !slices.Equal(got, []string{"implementer"}) {
-		t.Fatalf("the starts written for cutover after the fourth boot = %q, want still the one of its implementer", got)
+		and payload->>'op' = 'start' and payload->>'planTask' = 'cutover' order by id`, key); !slices.Equal(got, []string{"tester"}) {
+		t.Fatalf("the starts written for cutover after the fourth boot = %q, want still the one of its tester", got)
 	}
-	if added := writtenNotices(t, pool, key, "plan-not-taken"); len(added) != 1 {
-		t.Fatalf("the plan-not-taken notices queued after the fourth boot = %d, want still one: no boot queues it again", len(added))
-	}
-	if launched := launchesOf(rt, tester); len(launched) != 0 {
-		t.Fatalf("the boots launched cutover's tester %s %d times, want none before its implementer prepares the branch", tester, len(launched))
+	if added := writtenNotices(t, pool, key, "plan-not-taken"); len(added) != 0 {
+		t.Fatalf("the plan-not-taken notices queued after the fourth boot = %d, want none", len(added))
 	}
 }
 
