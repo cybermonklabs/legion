@@ -4,6 +4,8 @@ import type { SurfaceDependencies } from "../../surface-modules";
 import { experimentListSchema, experimentSchema } from "./contract";
 import { readExperiment, readExperimentList } from "./read";
 
+export { migrations, refresh } from "./storage";
+
 export function routes({ model }: SurfaceDependencies) {
   return [
     defineRoute({

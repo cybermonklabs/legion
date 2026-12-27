@@ -29,8 +29,22 @@ const parts: readonly { key: keyof TimeParts; label: string; fill: string }[] = 
 ];
 const count = new Intl.NumberFormat();
 const day = new Intl.DateTimeFormat("en-GB", { month: "short", day: "numeric", timeZone: "UTC" });
-const panel = `rounded-lg border ${card} p-4`;
+const clock = new Intl.DateTimeFormat("en-GB", {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "UTC",
+});
+const dollars = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  maximumFractionDigits: 0,
+});
+const panel = `min-w-0 rounded-lg border ${card} p-4`;
 const heading = "mb-3 text-sm font-semibold";
+/** The tool table lists this many classes and sums the rest. */
+const tableClasses = 12;
 
 function timeOf(value: TimeParts | null, key: keyof TimeParts) {
   return value === null ? null : value[key];
@@ -72,6 +86,61 @@ function timelineHref(issueKey: string, window: Selection["window"]) {
   return `/timeline?${selectionParams({ scope: { kind: "roots", roots: [issueKey] }, window })}`;
 }
 
+function ToolTable({
+  tools,
+  roles,
+}: {
+  tools: NonNullable<Experiment["tools"]>;
+  roles: readonly string[];
+}) {
+  const shown = tools.classes.slice(0, tableClasses);
+  const rest = tools.classes.slice(tableClasses);
+  const restRow =
+    rest.length === 0
+      ? null
+      : {
+          class: `${rest.length} other kinds`,
+          ms: rest.reduce((sum, row) => sum + row.ms, 0),
+          calls: rest.reduce((sum, row) => sum + row.calls, 0),
+          byRole: Object.fromEntries(
+            roles.map((role) => [role, rest.reduce((sum, row) => sum + (row.byRole[role] ?? 0), 0)])
+          ),
+        };
+  const cell = "px-2 py-1 text-end tabular-nums";
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[40rem] text-sm">
+        <thead>
+          <tr className={`text-xs ${textMutedOnSurface}`}>
+            <th className="px-2 py-1 text-start font-medium">Kind of call</th>
+            <th className={`${cell} font-medium`}>Hours</th>
+            <th className={`${cell} font-medium`}>Calls</th>
+            {roles.map((role) => (
+              <th key={role} className={`${cell} font-medium capitalize`}>
+                {role}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {[...shown, ...(restRow ? [restRow] : [])].map((row) => (
+            <tr key={row.class} className="border-t border-line">
+              <td className="px-2 py-1">{row.class}</td>
+              <td className={`${cell} font-medium`}>{hours(row.ms)}</td>
+              <td className={`${cell} ${textSecondaryOnSurface}`}>{count.format(row.calls)}</td>
+              {roles.map((role) => (
+                <td key={role} className={`${cell} ${textSecondaryOnSurface}`}>
+                  {row.byRole[role] ? hours(row.byRole[role]) : ""}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function ExperimentPage({ experiment }: { experiment: Experiment }) {
   const { delivered, total, roles, receipt } = experiment;
   const waiting = timeOf(total.parts, "waiting");
@@ -97,7 +166,17 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
             value={experiment.workPerProofMs === null ? "None" : hours(experiment.workPerProofMs)}
             detail="Agent work divided by delivered proofs"
           />
-          <Stat label="Model cost" value="Unknown" detail="Not in the read model yet" />
+          <Stat
+            label="Model cost"
+            value={experiment.cost === null ? "Unknown" : dollars.format(experiment.cost.usd)}
+            detail={
+              experiment.cost === null
+                ? "Not read yet"
+                : experiment.cost.perProofUsd === null
+                  ? "Cost per proof not shown; see the notes below"
+                  : `${dollars.format(experiment.cost.perProofUsd)} per delivered proof`
+            }
+          />
         </dl>
       </section>
 
@@ -117,7 +196,7 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
           {roles.map((role) => (
             <li key={role.role}>
               <details className="group rounded-md open:bg-surface-muted">
-                <summary className="grid cursor-pointer grid-cols-[minmax(6rem,9rem)_minmax(0,1fr)] items-center gap-x-3 gap-y-1 rounded-md px-2 py-2 hover:bg-surface-muted @min-[40rem]:grid-cols-[9rem_7rem_7rem_8rem_minmax(0,1fr)]">
+                <summary className="grid cursor-pointer grid-cols-[minmax(6rem,9rem)_minmax(0,1fr)] items-center gap-x-3 gap-y-1 rounded-md px-2 py-2 hover:bg-surface-muted @min-[40rem]:grid-cols-[9rem_7rem_7rem_8rem_5rem_minmax(0,1fr)]">
                   <span className="font-medium capitalize">{role.role}</span>
                   <span
                     className={`text-xs tabular-nums ${textSecondaryOnSurface} @min-[40rem]:text-sm`}
@@ -129,6 +208,9 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
                   </span>
                   <span className={`tabular-nums ${textSecondaryOnSurface}`}>
                     {role.parts ? hours(role.parts.waiting) : "Unknown"} waiting
+                  </span>
+                  <span className="tabular-nums">
+                    {role.usd === null ? "" : dollars.format(role.usd)}
                   </span>
                   <span className="col-span-2 @min-[40rem]:col-span-1">
                     <TimeBar value={role.parts} />
@@ -163,6 +245,16 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
                             <span className="font-mono text-xs">{session.sessionId}</span>
                           )}
                         </span>
+                        <span
+                          className={`col-span-2 text-xs tabular-nums @min-[40rem]:col-span-3 ${textMutedOnSurface}`}
+                        >
+                          {[
+                            session.usd === null ? null : dollars.format(session.usd),
+                            ...session.tools.map((tool) => `${tool.class} ${hours(tool.ms)}`),
+                          ]
+                            .filter((part) => part !== null)
+                            .join(" · ")}
+                        </span>
                       </li>
                     ))}
                   </ol>
@@ -172,6 +264,38 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
           ))}
         </ul>
       </section>
+
+      {experiment.tools && (
+        <section className={panel} aria-labelledby="experiment-tools">
+          <h3 id="experiment-tools" className={heading}>
+            Tool time by kind of call
+          </h3>
+          <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
+            The hours that tool calls ran, by the telemetry pipeline's kind of call, from{" "}
+            {clock.format(new Date(experiment.tools.from))} to{" "}
+            {clock.format(new Date(experiment.tools.through))} UTC, in whole hours.
+          </p>
+          <ToolTable tools={experiment.tools} roles={roles.map((role) => role.role)} />
+          {experiment.others && experiment.others.sessions > 0 && (
+            <div className={`mt-4 rounded-md bg-surface-muted p-3 text-sm`}>
+              <p className="font-medium">
+                {count.format(experiment.others.sessions)} other sessions on{" "}
+                {experiment.others.hosts.join(" and ")} cost {dollars.format(experiment.others.usd)}{" "}
+                in the same hours
+              </p>
+              <p className={`mt-1 text-xs ${textSecondaryOnSurface}`}>
+                They belong to no experiment, for example a controller and its helpers, which work
+                outside an experiment's workspace. Every experiment on these hosts shares them.
+                Their most tool time:{" "}
+                {experiment.others.tools
+                  .map((tool) => `${tool.class} ${hours(tool.ms)}`)
+                  .join(", ")}
+                .
+              </p>
+            </div>
+          )}
+        </section>
+      )}
 
       {delivered.repositories.length > 0 && (
         <section className={panel} aria-labelledby="experiment-delivered">

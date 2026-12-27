@@ -1,12 +1,16 @@
 import type { Database } from "bun:sqlite";
 import { type TimeParts, workTimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
+import { surfacePreparation } from "../../model";
 import { readWork } from "../../model/work-sums";
 import { type Bindings, experimentScopeSql, iso, type SelectionRead } from "../../selection";
 import type { DeliveredKind, Experiment, ExperimentList } from "./contract";
+import { experimentSurface, hourMs } from "./storage";
 
 /** The sessions of each role that the page lists, most agent work first. */
 const topSessions = 8;
+/** The classes of tool call each listed session shows. */
+const topClasses = 3;
 const dayMs = 86_400_000;
 /** A Linux experiment's repository is named for it: `<owner>/linux-exp-…`. */
 const repositoryExperiment = /^linux-exp-[a-z0-9-]+$/;
@@ -102,15 +106,70 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
       });
     }
   }
-  const roles = new Map<string, { rows: typeof work; top: Experiment["roles"][number]["top"] }>();
+  // Tool time and model cost count whole UTC hours inside the window, as far as the step read them.
+  const preparation = surfacePreparation(db, experimentSurface);
+  const firstHour = Math.ceil(read.from / hourMs) * hourMs;
+  const toolFrom =
+    preparation?.completeFrom == null
+      ? firstHour
+      : Math.max(firstHour, Math.ceil(preparation.completeFrom / hourMs) * hourMs);
+  const observed = preparation?.generation == null ? null : preparation.observedAt;
+  // Whole hours inside the window. A window that ends after the last read keeps its last hour,
+  // which holds only the time read so far.
+  const toolTo =
+    observed !== null && observed < read.to ? read.to : Math.floor(read.to / hourMs) * hourMs;
+  const toolThrough = observed === null ? null : Math.min(toolTo, observed);
+  const toolsRead = toolThrough !== null && toolFrom < toolThrough;
+  const ids = `${sessions}, ids AS (
+      SELECT host, session_id, min(role) AS role FROM sessions GROUP BY host, session_id
+    )`;
+  const hourBindings = { ...bindings, toolFrom, toolTo };
+  const classRows = toolsRead
+    ? db
+        .query<{ role: string; class: string; ms: number; calls: number }, Bindings>(
+          `${ids} SELECT i.role, t.class, sum(t.ms) AS ms, sum(t.calls) AS calls
+           FROM ids i JOIN experiment_tool_hours t ON t.host = i.host AND t.session_id = i.session_id
+           WHERE t.hour >= $toolFrom AND t.hour < $toolTo GROUP BY i.role, t.class`
+        )
+        .all(hourBindings)
+    : [];
+  const costs = new Map<string, number>();
+  let unpriced = 0;
+  if (toolsRead)
+    for (const row of db
+      .query<{ host: string; sessionId: string; usd: number; unpriced: number }, Bindings>(
+        `${ids} SELECT i.host, i.session_id AS sessionId, sum(c.usd) AS usd, sum(c.unpriced) AS unpriced
+         FROM ids i JOIN experiment_cost_hours c ON c.host = i.host AND c.session_id = i.session_id
+         WHERE c.hour >= $toolFrom AND c.hour < $toolTo GROUP BY i.host, i.session_id`
+      )
+      .all(hourBindings)) {
+      costs.set(`${row.host}\u0000${row.sessionId}`, row.usd);
+      unpriced += row.unpriced;
+    }
+  const sessionUsd = (host: string, sessionId: string) =>
+    toolsRead ? (costs.get(`${host}\u0000${sessionId}`) ?? 0) : null;
+
+  const roles = new Map<
+    string,
+    { rows: typeof work; top: Experiment["roles"][number]["top"]; usd: number }
+  >();
   for (const { row, rows } of bySession.values()) {
-    const role = roles.get(row.role) ?? { rows: [], top: [] };
+    const role = roles.get(row.role) ?? { rows: [], top: [], usd: 0 };
     role.rows.push(...rows);
     const parts = workTimeParts(rows);
-    role.top.push({ ...row, workMs: Math.round(parts?.work ?? 0), parts: rounded(parts) });
+    const usd = sessionUsd(row.host, row.sessionId);
+    role.usd += usd ?? 0;
+    role.top.push({
+      ...row,
+      workMs: Math.round(parts?.work ?? 0),
+      parts: rounded(parts),
+      usd,
+      tools: [],
+    });
     roles.set(row.role, role);
   }
-  for (const role of counts.keys()) if (!roles.has(role)) roles.set(role, { rows: [], top: [] });
+  for (const role of counts.keys())
+    if (!roles.has(role)) roles.set(role, { rows: [], top: [], usd: 0 });
 
   const repositories = scope.ids.filter((id) => repositoryExperiment.test(id));
   const pulls = db
@@ -133,11 +192,115 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
   }
 
   const totalParts = workTimeParts(work);
-  const notes = [
-    "Model cost is not in the read model yet, so the cost of each role and of each proof is unknown.",
-    "Pull requests count only when Legion credits them to an issue.",
-    "The time split shows the session states of the pipeline's rule. A split by kind of tool call (builds, Git, GitHub, waits) is not built yet; open a session in the Timeline to see its tool calls.",
-  ];
+  const roleList = [...roles]
+    .map(([role, { rows, top, usd }]) => {
+      const states: Record<string, number> = {};
+      for (const { state, ms } of rows) states[state] = Math.round((states[state] ?? 0) + ms);
+      return {
+        role,
+        sessions: counts.get(role) ?? 0,
+        parts: rounded(workTimeParts(rows)),
+        states,
+        top: top.sort((a, b) => b.workMs - a.workMs).slice(0, topSessions),
+        usd: toolsRead ? usd : null,
+      };
+    })
+    .sort((a, b) => (b.parts?.work ?? 0) - (a.parts?.work ?? 0) || a.role.localeCompare(b.role));
+
+  // The listed sessions' own classes of tool call, in one read.
+  const listed = roleList.flatMap((role) => role.top);
+  if (toolsRead && listed.length > 0) {
+    const byListed = new Map<string, { class: string; ms: number }[]>();
+    for (const row of db
+      .query<{ host: string; sessionId: string; class: string; ms: number }, Bindings>(
+        `SELECT host, session_id AS sessionId, class, sum(ms) AS ms FROM experiment_tool_hours
+         WHERE (host, session_id) IN (
+             SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each($listed)
+           ) AND hour >= $toolFrom AND hour < $toolTo
+         GROUP BY host, session_id, class`
+      )
+      .all({
+        listed: JSON.stringify(listed.map((session) => [session.host, session.sessionId])),
+        toolFrom,
+        toolTo,
+      })) {
+      const key = `${row.host}\u0000${row.sessionId}`;
+      const list = byListed.get(key) ?? [];
+      list.push({ class: row.class, ms: row.ms });
+      byListed.set(key, list);
+    }
+    for (const session of listed)
+      session.tools = (byListed.get(`${session.host}\u0000${session.sessionId}`) ?? [])
+        .sort((a, b) => b.ms - a.ms)
+        .slice(0, topClasses);
+  }
+
+  const classes = new Map<string, { ms: number; calls: number; byRole: Record<string, number> }>();
+  for (const row of classRows) {
+    const entry = classes.get(row.class) ?? { ms: 0, calls: 0, byRole: {} };
+    entry.ms += row.ms;
+    entry.calls += row.calls;
+    entry.byRole[row.role] = (entry.byRole[row.role] ?? 0) + row.ms;
+    classes.set(row.class, entry);
+  }
+  const usd = [...costs.values()].reduce((sum, value) => sum + value, 0);
+  // A cost per proof needs cost read over the same window as the proofs.
+  const wholeWindow = toolsRead && toolFrom === firstHour;
+
+  // Sessions on the same hosts that belong to no experiment, over the same hours.
+  let others: Experiment["others"] = null;
+  if (toolsRead) {
+    const hosts = db
+      .query<{ host: string }, Bindings>(`${ids} SELECT DISTINCT host FROM ids ORDER BY host`)
+      .all(bindings)
+      .map(({ host }) => host);
+    // A join against the members, which SQLite indexes on its own, not a row-value NOT IN.
+    const outside = (table: string, select: string, rest = "") =>
+      `WITH members AS (SELECT DISTINCT host, session_id FROM experiment_memberships)
+       SELECT ${select} FROM ${table} t
+       LEFT JOIN members m ON m.host = t.host AND m.session_id = t.session_id
+       WHERE m.host IS NULL AND t.host IN (SELECT value FROM json_each($hosts))
+         AND t.hour >= $toolFrom AND t.hour < $toolTo ${rest}`;
+    const outsideBindings = { hosts: JSON.stringify(hosts), toolFrom, toolTo };
+    const spent = db
+      .query<{ sessions: number; usd: number | null }, Bindings>(
+        outside(
+          "experiment_cost_hours",
+          "count(DISTINCT t.host || char(0) || t.session_id) AS sessions, sum(t.usd) AS usd"
+        )
+      )
+      .get(outsideBindings);
+    others = {
+      hosts,
+      sessions: spent?.sessions ?? 0,
+      usd: spent?.usd ?? 0,
+      tools: db
+        .query<{ class: string; ms: number }, Bindings>(
+          outside(
+            "experiment_tool_hours",
+            "t.class AS class, sum(t.ms) AS ms",
+            "GROUP BY t.class ORDER BY ms DESC, t.class LIMIT 5"
+          )
+        )
+        .all(outsideBindings),
+    };
+  }
+
+  const notes = ["Pull requests count only when Legion credits them to an issue."];
+  if (!toolsRead) notes.push("Tool time and model cost have not been read for this window yet.");
+  else {
+    if (!wholeWindow)
+      notes.push(
+        `Tool time and model cost are read only from ${iso(toolFrom)} so far; the earlier days are still loading, so the cost per proof is not shown.`
+      );
+    notes.push(
+      "A nested agent run lasts as long as its subagent's session, and that session is counted too, so tool time can be more than agent work."
+    );
+    if (unpriced > 0)
+      notes.push(
+        `${unpriced.toLocaleString("en-US")} model calls had no price, and the cost leaves them out.`
+      );
+  }
   const withoutRepository = scope.ids.filter((id) => !repositoryExperiment.test(id));
   if (withoutRepository.length > 0)
     notes.push(
@@ -152,23 +315,24 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
       days: [...days].sort(([a], [b]) => a - b).map(([day, n]) => ({ day: iso(day), ...n })),
       pulls,
     },
-    roles: [...roles]
-      .map(([role, { rows, top }]) => {
-        const states: Record<string, number> = {};
-        for (const { state, ms } of rows) states[state] = Math.round((states[state] ?? 0) + ms);
-        return {
-          role,
-          sessions: counts.get(role) ?? 0,
-          parts: rounded(workTimeParts(rows)),
-          states,
-          top: top.sort((a, b) => b.workMs - a.workMs).slice(0, topSessions),
-        };
-      })
-      .sort((a, b) => (b.parts?.work ?? 0) - (a.parts?.work ?? 0) || a.role.localeCompare(b.role)),
+    roles: roleList,
     total: { sessions: totalSessions, parts: rounded(totalParts) },
     workPerProofMs:
       kinds.proof > 0 && totalParts !== null ? Math.round(totalParts.work / kinds.proof) : null,
-    cost: null,
+    tools:
+      toolsRead && toolThrough !== null
+        ? {
+            from: iso(toolFrom),
+            through: iso(toolThrough),
+            classes: [...classes]
+              .map(([name, entry]) => ({ class: name, ...entry }))
+              .sort((a, b) => b.ms - a.ms || a.class.localeCompare(b.class)),
+          }
+        : null,
+    cost: toolsRead
+      ? { usd, unpriced, perProofUsd: wholeWindow && kinds.proof > 0 ? usd / kinds.proof : null }
+      : null,
+    others,
     notes,
   };
 }

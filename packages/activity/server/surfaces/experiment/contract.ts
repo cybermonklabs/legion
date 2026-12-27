@@ -4,6 +4,10 @@ import { timePartsSchema } from "../../../shared/timeline";
 
 const count = z.int().nonnegative();
 const milliseconds = z.number().nonnegative();
+const dollars = z.number().nonnegative();
+
+/** A class of tool call as the pipeline names it, and its time. */
+const classTime = z.strictObject({ class: z.string().min(1), ms: milliseconds });
 
 export const deliveredKinds = ["proof", "link", "other"] as const;
 export type DeliveredKind = (typeof deliveredKinds)[number];
@@ -19,6 +23,10 @@ const sessionSchema = z.strictObject({
   title: z.string().nullable(),
   workMs: milliseconds,
   parts: timePartsSchema.nullable(),
+  /** Null when the session's model cost was not read. */
+  usd: dollars.nullable(),
+  /** The session's three classes of tool call with the most time. */
+  tools: z.array(classTime),
 });
 
 export const experimentSchema = z.strictObject({
@@ -49,13 +57,47 @@ export const experimentSchema = z.strictObject({
       states: z.record(z.string().min(1), milliseconds),
       /** The sessions of the role with the most agent work, most first. */
       top: z.array(sessionSchema),
+      /** Null when model cost was not read. */
+      usd: dollars.nullable(),
     })
   ),
   total: z.strictObject({ sessions: count, parts: timePartsSchema.nullable() }),
   /** Agent work per delivered proof; null when no proof was delivered or the work is unknown. */
   workPerProofMs: milliseconds.nullable(),
-  /** Model cost is not in the read model yet. */
-  cost: z.null(),
+  /**
+   * Tool time by the pipeline's class of tool call, and model cost, over whole UTC hours from
+   * `from` to `through`. Null when they were not read yet.
+   */
+  tools: z
+    .strictObject({
+      from: timestampSchema,
+      through: timestampSchema,
+      classes: z.array(
+        classTime.safeExtend({ calls: count, byRole: z.record(z.string().min(1), milliseconds) })
+      ),
+    })
+    .nullable(),
+  cost: z
+    .strictObject({
+      usd: dollars,
+      /** Model calls with no price, which the cost leaves out. */
+      unpriced: count,
+      perProofUsd: dollars.nullable(),
+    })
+    .nullable(),
+  /**
+   * Sessions on the selected experiments' hosts that belong to no experiment, such as a
+   * controller and its helpers, over the same hours as `tools`. Every experiment on those hosts
+   * shares them. Null when tool time and cost were not read.
+   */
+  others: z
+    .strictObject({
+      hosts: z.array(z.string().min(1)),
+      sessions: count,
+      usd: dollars,
+      tools: z.array(classTime),
+    })
+    .nullable(),
   notes: z.array(z.string().min(1)),
 });
 
