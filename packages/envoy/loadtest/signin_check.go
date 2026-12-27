@@ -155,6 +155,7 @@ func signInCheck(args []string, stdout, stderr io.Writer, readPeople readPeopleC
 	agents := identityCondition{name: "scenario clients"}
 	signIns := identityCondition{name: "sign-in lines"}
 	scenarioIdentity := identityCondition{name: "scenario identity"}
+	mapIdentity := identityCondition{name: "question-map identity"}
 	memberships := identityCondition{name: "memberships"}
 
 	logPath := filepath.Join(*stepDir, "dispatch.log")
@@ -186,6 +187,9 @@ func signInCheck(args []string, stdout, stderr io.Writer, readPeople readPeopleC
 		seenAgent[r.userAgent]++
 		if login, ok := expectedScenario[r.userAgent]; ok && (r.callerKind != "user" || r.caller != login) {
 			scenarioIdentity.add(fmt.Sprintf("%s: want caller_kind=user caller=%s for this scenario client", identityLineText(n, r), login))
+		}
+		if r.routeKey == questionMapPollRoute && (r.callerKind != "user" || r.caller == "") {
+			mapIdentity.add(fmt.Sprintf("%s: want caller_kind=user and a listed login for %s", identityLineText(n, r), questionMapPollRoute))
 		}
 		if r.callerKind == "user" && !listed[r.caller] {
 			unsigned.add(identityLineText(n, r))
@@ -256,6 +260,7 @@ func signInCheck(args []string, stdout, stderr io.Writer, readPeople readPeopleC
 		{&anonymous, "request lines in the window of caller_kind=anonymous on another route than /healthz"},
 		{&agents, "User-Agents of the scenario's 10 that the --scenario file does not list or that have no request line in the window"},
 		{&scenarioIdentity, "scenario clients whose request identity is not their own caller_kind=user login or whose own sign-in record is absent"},
+		{&mapIdentity, "request lines in the window on " + questionMapPollRoute.String() + " without caller_kind=user and a non-empty login"},
 		{&signIns, "request lines in the window on /auth/start or /auth/callback"},
 		{&memberships, "addresses of signins.json with no people row whose confirmed_at is set and before the window's start " + from.Format(time.RFC3339Nano)},
 	} {
@@ -274,8 +279,8 @@ func signInCheck(args []string, stdout, stderr io.Writer, readPeople readPeopleC
 	if len(failures) > 0 {
 		return fmt.Errorf("FAIL: %s", strings.Join(failures, "; "))
 	}
-	_, err = fmt.Fprintf(stdout, "verdict: pass: every person request line in the window names an address signins.json lists, none answered 401, none is anonymous but /healthz and none is a sign-in; each of the scenario's 10 User-Agents names its own signed-in caller_kind=user login and has request lines in the window; and each of the %s signins.json lists was confirmed before the window's start and not since.\n",
-		addresses(len(logins)))
+	_, err = fmt.Fprintf(stdout, "verdict: pass: every person request line and every %s line in the window has caller_kind=user naming an address signins.json lists, none answered 401, none is anonymous but /healthz and none is a sign-in; each of the scenario's 10 User-Agents names its own signed-in caller_kind=user login and has request lines in the window; and each of the %s signins.json lists was confirmed before the window's start and not since.\n",
+		questionMapPollRoute, addresses(len(logins)))
 	return err
 }
 

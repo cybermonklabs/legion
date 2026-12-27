@@ -21,7 +21,7 @@ same step before and after its change, and compares the two rows.
 | `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `seed-polls`, `page-scenario-build`, `polls-maps-check`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `server-latency`, `signin-check`, `codepaths`, `backlog`, `restart-report`, `route-cost`, `series-sessions`, `open-docs-day`, `open-docs`, `open-docs-series`, `open-docs-judge`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
 | `api.go` | The Dispatch HTTP client, with the request trace that gives the arrival time; the refusal code of a failed answer, whether an answer is an attachment (a stored file's bytes, `isAttachment`), and the class of a connection-level failure; `callRaw` sends a body of any type (a multipart upload), and `callKeyed` and `callRetryKeyed` send a write under an idempotency key |
 | `signin.go` | Cookie sign-in: `stack.json`'s `signin`, the sign-in of each name at the stack's `dev-oidc-issuer`, the cookie each request, socket and stream of a signed-in name carries in place of the identity header (`personAuth`), the names `loadgen run` signs in and `signins.json` (Cookie sign-in, below) |
-| `signin_check.go` | `loadgen signin-check`: a scenario step's proof that its people were signed in by cookie before its window, from its `dispatch.log`, `signins.json` and `scenario-summary.json` and the people rows of the stack's Postgres (The identity check, below) |
+| `signin_check.go` | `loadgen signin-check`: a scenario step's recorded sign-ins, request identities and current database membership confirmations (The identity check, below) |
 | `seed.go` | The seed: 4 projects, 1,000 issues and 8,000 comments through Dispatch's API, and `seed.json` |
 | `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
 | `refs.go` | The reference seed: the plan of 1,000 cited documents and their citations, the writes, the shape check (`refs-shape`) and the answer fetch (`refs-fetch`) |
@@ -133,7 +133,7 @@ same step before and after its change, and compares the two rows.
 | `run-step.sh` | The one command for a named step |
 | `run-series.sh` | The series of six steps, 0.25x to 10x |
 | `polls-limits.sh` | The polls' limits at a base and a head commit on one seed, the negative control, and with `--page-scenario` each commit's scenario step and the control's, the question page's replay beside the polls under cookie sign-in, and the identity check's negative control on `head-polls` (The polls run, below) |
-| `polls-limits.test.sh` | Set-aside reports and preserved attempts before a retry, using fake stack and step runners. |
+| `polls-limits.test.sh` | Set-aside reports, preserved attempts before a retry, exact report window starts, and judge exit/verdict agreement, using fake stack and step runners. |
 | `capture-pages.sh` | The paired browser capture of the question-map page at two pinned builds, and the frozen scenario `loadgen page-scenario-build` makes of it (The paired page capture, below) |
 | `polls-check.sh` | The polls steps' `--before-window` check: the poll fixtures' counts in the database that takes the load, and under cookie sign-in `loadgen polls-maps-check` (The polls run, below) |
 | `restart-step.sh` | One step whose listener is killed in the middle of the window, and its report (The listener restart, below) |
@@ -934,8 +934,9 @@ the head's, and it holds the run lock for its whole run (One run at a time, abov
   `scenario GET /api/v1/references/questions` alone, recorded as `<step>`; and by
   `loadgen signin-check --step <step dir> --scenario <step>/scenario-summary.json`, the proof that
   its people were admitted as their own signed-in identities, recorded as `<step>-identity`.
+  A polls or scenario step passes only where the latency judge exits 0 and prints `verdict: pass`.
   A control step is judged by the same `loadgen server-latency` with `--control`, and passes as a
-  control where that exits 0: `control-polls` where its bare `GET /api/v1/references/questions`
+  control only where that exits 0 and prints `verdict: control passes: ...`: `control-polls` where its bare `GET /api/v1/references/questions`
   row fails p95, and `control-scenario` where both its bare question-map row and its
   `scenario GET /api/v1/references/questions` row fail p95. In both controls the answers poll must
   pass, and the only permitted failures are p95 and p99 breaches on those question-map rows.
@@ -964,6 +965,9 @@ the head's, and it holds the run lock for its whole run (One run at a time, abov
 | `head-cache-stats.set-aside.txt` | The first set-aside `head-polls` attempt's cache report and readings, kept separately from a retry's `head-cache-stats.txt` |
 | `revision-tables-stat.txt` | `pg_stat_user_tables`' `relname`, `n_live_tup`, `n_dead_tup`, `last_autovacuum` and `autovacuum_count` of `question_document_revisions`, `question_owner_revisions`, `question_project_revisions` and `question_version_revisions` in database `dispatch` after `head-writes` |
 | `verdicts.txt` | One line a step, `<step>: <verdict>`, naming its report: `base-polls`, `head-polls`, `base-writes` and `head-writes` (or `control-polls`), and with `--page-scenario` `base-scenario`, `base-scenario-identity`, `head-scenario`, `head-scenario-identity` and `head-polls-identity-control` (or `control-scenario` and `control-scenario-identity`); besides, `head-cache-stats` and `revision-tables-stat`. Each attempt set aside adds `<step> attempt <n>: set aside, no verdict: <why>`, naming its retained directory and reports before any retry. A scenario step's `<step>` line is `pass` or its report's `verdict:` line, which names each failed row, integrity or attribution failure, and client-accounting failure. A control step's line is its report's last line, `control passes: ...` or `no control pass: ...`, which names the rows it read and why. A `<step>-identity` line is `pass` or `signin-check`'s last line, `loadgen signin-check: FAIL: ...`, which names each failed condition and its first line or address; the `head-polls-identity-control` line is `signin-check --header-control`'s last line, `control passes: ...` naming the first request line of a caller `signins.json` does not list, or why it is no control pass |
+
+A latency judge's exit and printed verdict must agree.
+Otherwise the step's line names the exit and unexpected verdict, or states that no verdict was printed, and the script fails.
 
 This tree's Dispatch serves `/metrics` on its HTTP port (`cmd/dispatch` `dispatchHandler`) and
 reads no `DISPATCH_METRICS_ADDR`, so the stack's metrics port (`LOADTEST_METRICS_PORT`) refuses
@@ -1030,8 +1034,8 @@ p95 at most 300 ms, p99 at most 1,000 ms, and 1,000 × 5xx at most the count.
   credited to none. Beside each listed route the table gives the generator's `scheduled`,
   `dropped`, `sent` and `answered` counts and the server's `200s` and `304s`, and the route fails
   where nothing was scheduled for it (no mix line is credited to it, or those credited scheduled no
-  arrival), where its 200s are more than 5% below its schedule, where it answered any 304 (the mix
-  sends no `If-None-Match`, so a 304 read no row), or where a sent request has no request line.
+  arrival), where either its server 200s or its client-answered requests are more than 5% below its schedule,
+  where it answered any 304 (the mix sends no `If-None-Match`, so a 304 read no row), or where a sent request has no request line.
 - The page scenario's requests (The question page's replay, below) are told by their clients'
   fixed User-Agents, `dispatch-map-scenario/client-00` to `client-09`, never by a path or a query.
   Each such request line is reported in a row of its own, `scenario <METHOD> <route pattern>`, and
@@ -1066,6 +1070,7 @@ p95 at most 300 ms, p99 at most 1,000 ms, and 1,000 × 5xx at most the count.
   server's `200s` and `304s`. The judged question-map row takes the polls' latency and 5xx limits,
   and requires exactly 600 scheduled map requests: two per client in each opening. Every one
   must be sent, answered to the replay client and accounted for by a server 2xx request line.
+  Each client's opening must have exactly two successful map request lines; balanced totals cannot hide a missing map read in one opening and an extra in another.
   Server successes cannot substitute for missing client receipts. A refusal (4xx other than
   499, or 5xx), a 304, a missing or extra request line, or a difference between scheduled, sent,
   client-answered and server-2xx counts fails the row. A 499 is a request its client closed,
@@ -1108,9 +1113,10 @@ p95 at most 300 ms, p99 at most 1,000 ms, and 1,000 × 5xx at most the count.
 "$LOADTEST_ROOT/bin/loadgen" signin-check --step <step dir> --scenario <scenario-summary.json> [--stack <stack.json>] [--header-control]
 ```
 
-`signin-check` is a scenario step's proof that its people were admitted by the session cookie of a
-sign-in made before its window, with a membership confirmed before the window and not refreshed
-in it. `polls-limits.sh` runs it after each scenario step, into `<out>/<step>-identity.txt`, and
+`signin-check` checks that a scenario step's person requests name recorded sign-ins, their current
+membership confirmations precede the window, and no sign-in request appears in the window.
+It does not compare the recorded sign-in timestamps.
+`polls-limits.sh` runs it after each scenario step, into `<out>/<step>-identity.txt`, and
 records it in `verdicts.txt` as `<step>-identity`. It reads the step's `meta.json`
 (`window_start`), `dispatch.log` and `signins.json` (an absent `signins.json` reads as an empty
 list: a header step writes none), the `--scenario` file's clients, and, for each address
@@ -1121,6 +1127,7 @@ when:
 
 - each request line parses with its `caller_kind`, `caller` and `user_agent`;
 - each `caller_kind=user` line names an address `signins.json` lists;
+- every `GET /api/v1/references/questions` line has `caller_kind=user` and a non-empty listed login, including bare polls without a scenario User-Agent;
 - no line answered 401, and no `caller_kind=anonymous` line is on another route than `/healthz`, so
   no person request or socket went unsigned;
 - each of the scenario's ten User-Agents is one the `--scenario` file lists, and has request lines;

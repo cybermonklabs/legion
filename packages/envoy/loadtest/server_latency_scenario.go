@@ -25,8 +25,10 @@ func pageScenarioAgents() map[string]bool {
 var scenarioJudgedRoute = questionMapPollRoute
 
 type scenarioLine struct {
-	at    time.Time
-	agent string
+	at     time.Time
+	agent  string
+	key    routeKey
+	status int
 }
 
 type scenarioCredit struct {
@@ -129,6 +131,7 @@ type scenarioClient struct {
 	lines            int
 	early            int
 	byOpening        map[int]int
+	mapsByOpening    map[int]int
 	reasons          []string
 }
 
@@ -194,6 +197,12 @@ func (c *scenarioClient) judge(openings []pageScenarioOpening) {
 	case d < 0:
 		c.reasons = append(c.reasons, plural(-d, "request line")+" more than it sent")
 	}
+	for _, o := range openings {
+		if c.byOpening[o.K] > 0 && c.mapsByOpening[o.K] != scenarioMapsPerOpening {
+			c.reasons = append(c.reasons, fmt.Sprintf("opening k=%d has %s, want %d",
+				o.K, plural(c.mapsByOpening[o.K], "successful question-map request line"), scenarioMapsPerOpening))
+		}
+	}
 }
 
 func (c *scenarioClient) failedText() string {
@@ -240,7 +249,8 @@ func accountScenarioClients(sum *pageScenarioSummary, lines []scenarioLine) ([]*
 	clients := make([]*scenarioClient, len(fixed))
 	byAgent := map[string]*scenarioClient{}
 	for i, f := range fixed {
-		clients[i] = &scenarioClient{id: f.ID, agent: f.UserAgent, login: signInLogin(f.Name), rec: recs[f.ID], byOpening: map[int]int{}}
+		clients[i] = &scenarioClient{id: f.ID, agent: f.UserAgent, login: signInLogin(f.Name), rec: recs[f.ID],
+			byOpening: map[int]int{}, mapsByOpening: map[int]int{}}
 		byAgent[f.UserAgent] = clients[i]
 	}
 	for _, l := range lines {
@@ -254,6 +264,9 @@ func accountScenarioClients(sum *pageScenarioSummary, lines []scenarioLine) ([]*
 		}
 		if in {
 			c.byOpening[k]++
+			if l.key == scenarioJudgedRoute && l.status/100 == 2 {
+				c.mapsByOpening[k]++
+			}
 		} else {
 			c.early++
 		}

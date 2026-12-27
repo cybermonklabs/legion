@@ -1349,7 +1349,7 @@ test("a resumed live socket keeps document bounds with older source answers", as
   try {
     const window = await resumeWindow(world, "older-case2", "c2", false);
     const sourceReads: Record<string, number> = {};
-    for (const { id, kind } of world.load) {
+    for (const { id, kind } of world.requests) {
       if (kind === "artifact") continue;
       const source = `${kind}:${id}`;
       sourceReads[source] = (sourceReads[source] ?? 0) + 1;
@@ -1378,6 +1378,9 @@ test("a resumed live socket keeps document bounds with older source answers", as
       expect
         .soft(line.load.kinds[kind], `older answers load the ${kind} source fallback`)
         .toBeGreaterThan(0);
+      expect
+        .soft(window.kinds[kind], `older answers reuse the ${kind} source binding after resume`)
+        .toBe(0);
     }
     expect
       .soft(

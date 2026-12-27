@@ -31,37 +31,6 @@ type scopedReader struct {
 
 var scopedReaders = []scopedReader{{login: "alice", actor: privateNodeAuthor()}, {login: "bob", actor: privateNodeReader()}}
 
-// TestEachTextReadNamesItsDocument: every read of the inventory (text_read_inventory_test.go), with
-// and without `Dispatch-Trees: 1`, answers each comment, ask and message it holds, and each
-// document a short document id's 409 lists, with `question_document`, the document refs.ScopeOf
-// answers for the request's reader, under the field placement contract written at the top of that
-// file: a text on the second document names it, a text on a document reserved for its author names
-// it to the author and null to bob, a direct message names null, and a document names itself. Each
-// subtest first proves the answer holds the texts the read is for, by kind and id, and only then
-// judges the member, which must be present (null where there is no document, never left out). A
-// read at the seed's cut is judged against ScopeOf at that cut.
-//
-// Before it reads, its first subtest walks the schema of every answer each read declares with a
-// body in the committed OpenAPI documents, its 409 ID_AMBIGUOUS among them, and holds each stored
-// text with a display tree there to a case of the inventory at that status, to a holder in the
-// same answer that has one, or to a reason the page reads no question map for it, and each case to
-// an object of the answer it names (requireScopedTreeCoverage).
-//
-// Then the answers a server keeps and the validators it gives (the comment lists, the event feeds,
-// the issue references and the reference names) are read by both readers in both orders, plain and
-// gzipped, and with the other reader's validator; the visibility of the reserved documents is
-// changed and changed back, once between two reads and once inside a read, and no answer or 304
-// may then name a document its reader may no longer see. Then the live feed's frame of a new
-// comment names no document at all.
-//
-// The last groups read texts whose document is reserved for its author, as both readers: both
-// answers hold the text, and its document is named to its author and null to bob. They are
-// the short id candidates (requireReservedShortIDCandidates), the comments, asks and events of a
-// project document (requireReservedProjectDocument), the questions of an issue's decisions, where
-// a question on the issue's second document names it to both readers (requireReservedSpecDecisions),
-// and the Inbox's thread rows (requireReservedSpecThreads). An answer that holds one text at two
-// places is judged one place at a time (requireAuthorOnlyPlaces). A broadcast has no such text:
-// its copies and the replies to them are on no issue, so no reader's answer names a document.
 func TestEachTextReadNamesItsDocument(t *testing.T) {
 	t.Parallel()
 	reads := scopedReadInventory()
@@ -162,6 +131,12 @@ func TestEachTextReadNamesItsDocument(t *testing.T) {
 	})
 	t.Run("thread subjects and newest writes name reserved documents to their author alone", func(t *testing.T) {
 		requireReservedSpecThreads(t, rig, f, reads)
+	})
+	t.Run("answers and replies on a reserved document name it to its author alone", func(t *testing.T) {
+		requireReservedDocumentAnswers(t, rig, f, reads)
+	})
+	t.Run("ask threads on a second document name it to both readers", func(t *testing.T) {
+		requireSecondDocumentAskThreads(t, rig, f, reads)
 	})
 }
 
@@ -431,6 +406,145 @@ func requireReservedSpecThreads(t *testing.T, rig *liveSocketRig, f *scopedReadF
 			"/api/v1/me/replies": {"rows[]": subjects, "rows[].reply": newest},
 			"/api/v2/me/threads": {"items[]": subjects, "items[].reply": newest},
 		})
+}
+
+func requireReservedDocumentAnswers(t *testing.T, rig *liveSocketRig, f *scopedReadFixture, reads []scopedRead) {
+	t.Helper()
+	key := createProjectIssue(t, rig.handler, scopedReadProject, "Answers on a document its author keeps", "# Spec\n\nThe open plan.\n")
+	kept := uploadDocument(t, rig.handler, "/api/v1/issues/"+key, "kept-answers.md",
+		"# Kept answers\n\nThe kept passage.\n\n"+questionBlockText("hk1", "Which kept choice?")).Artifact
+	scopedBlockAsk(t, rig.handler, kept.ID, "hk1")
+	ask := func(name, question string) {
+		t.Helper()
+		f.add(name, "ask", openAnchoredAsk(t, rig.handler, key, kept.Slug, "The kept passage.", question))
+	}
+	ask("hQ", "Who replies on #hk1?")
+	for _, reader := range scopedReaders {
+		answered := "hA-" + reader.login
+		ask(answered, "Does #hk1 hold for "+reader.login+"?")
+		answerScopedReferenceAsk(t, rig.handler, f.id(answered), reader.login, "It holds, per #hk1.")
+		f.add("hR-"+reader.login, "comment", createThreadComment(t, rig.handler, key,
+			map[string]any{"body": "A reply on #hk1 by " + reader.login + ".", "ask_id": f.id("hQ")}, reader.login).ID)
+	}
+	awaitSettled(t, rig.database, kept.ID)
+	reserveScopedDocument(t, rig.database, kept.RefKey)
+
+	scopes := &scopedExpectations{database: rig.database, f: f, cache: map[string]string{}}
+	for _, name := range []string{"hQ", "hA-alice", "hA-bob", "hR-alice", "hR-bob"} {
+		for _, reader := range scopedReaders {
+			want := ""
+			if reader.login == scopedReaders[0].login {
+				want = kept.ID
+			}
+			if got := scopes.scope(t, reader.actor, f.kinds[name], f.id(name), false); got != want {
+				t.Fatalf("the fixture decides nothing: %s's scope of %s is %q, want %q", reader.login, name, got, want)
+			}
+		}
+	}
+	asks := map[string][]string{"alice": {"hQ", "hA-alice"}, "bob": {"hQ", "hA-bob"}}
+	replies := map[string][]string{"alice": {"hR-alice"}, "bob": {"hR-bob"}}
+	requireReaderPlaces(t, rig, scopes, reads, map[string]map[string]map[string][]string{
+		"/api/v1/me/answers": {"rows[]": asks, "rows[].reply": replies},
+		"/api/v2/me/answers": {"items[]": asks, "items[].reply": replies},
+	})
+}
+
+func requireReaderPlaces(t *testing.T, rig *liveSocketRig, scopes *scopedExpectations, reads []scopedRead, routes map[string]map[string]map[string][]string) {
+	t.Helper()
+	measured := map[string]bool{}
+	for _, read := range reads {
+		places, listed := routes[read.route]
+		if !listed {
+			continue
+		}
+		measured[read.route] = true
+		t.Run(read.name(), func(t *testing.T) {
+			judged := 0
+			for _, at := range read.texts {
+				names, judges := places[at.place()]
+				if !judges {
+					continue
+				}
+				judged++
+				t.Run(at.place(), func(t *testing.T) {
+					for _, trees := range []bool{false, true} {
+						t.Run(fmt.Sprintf("trees=%t", trees), func(t *testing.T) {
+							for _, reader := range scopedReaders {
+								t.Run(reader.login, func(t *testing.T) {
+									placed := read
+									placed.texts, placed.expect, placed.authorOnly = []scopedTextAt{at}, names[reader.login], false
+									if len(placed.expect) == 0 {
+										t.Fatalf("%s at %s has no expected text for %s", read.name(), at.place(), reader.login)
+									}
+									target := placed.target(scopes.f)
+									response := scopedGet(t, rig.handler, target, reader.login, trees, nil)
+									if response.Code != placed.wantStatus() {
+										t.Fatalf("%s reads %s: status=%d body=%s, want %d", reader.login, target,
+											response.Code, response.Body.String(), placed.wantStatus())
+									}
+									answer := decodeScopedAnswer(t, reader.login+" reads "+target, scopedBody(t, response))
+									for _, kind := range placed.kinds {
+										scopes.require(t, placed, reader, kind, answer)
+									}
+								})
+							}
+						})
+					}
+				})
+			}
+			if judged != len(places) {
+				t.Errorf("%s lists %d of the %d places to judge: %v", read.name(), judged, len(places), places)
+			}
+		})
+	}
+	for route := range routes {
+		if !measured[route] {
+			t.Errorf("the inventory has no read of %s to judge by reader", route)
+		}
+	}
+}
+
+func requireSecondDocumentAskThreads(t *testing.T, rig *liveSocketRig, f *scopedReadFixture, reads []scopedRead) {
+	t.Helper()
+	key := createProjectIssue(t, rig.handler, scopedReadProject, "Ask threads on a second document", "# Spec\n\nThe open plan.\n")
+	spec, _ := scopedIssueSpec(t, rig.database, key)
+	second := uploadDocument(t, rig.handler, "/api/v1/issues/"+key, "thread-notes.md",
+		"# Thread notes\n\nThe thread passage.\n\n"+questionBlockText("nt1", "Which thread choice?")).Artifact
+	scopedBlockAsk(t, rig.handler, second.ID, "nt1")
+	reply := func(login, ask, body string) string {
+		t.Helper()
+		return createThreadComment(t, rig.handler, key, map[string]any{"body": body, "ask_id": f.id(ask)}, login).ID
+	}
+	for _, name := range []string{"nA", "nR"} {
+		f.add(name, "ask", openAnchoredAsk(t, rig.handler, key, second.Slug, "The thread passage.", "Does #nt1 hold for "+name+"?"))
+		reply("bob", name, "Bob joins the question on #nt1.")
+		answerScopedReferenceAsk(t, rig.handler, f.id(name), "carol", "It holds, per #nt1.")
+	}
+	f.add("nRn", "comment", reply("carol", "nR", "The question's newest reply on #nt1."))
+	awaitSettled(t, rig.database, second.ID)
+
+	scopes := &scopedExpectations{database: rig.database, f: f, cache: map[string]string{}}
+	for _, name := range []string{"nA", "nR", "nRn"} {
+		for _, reader := range scopedReaders {
+			if got := scopes.scope(t, reader.actor, f.kinds[name], f.id(name), false); got != second.ID || got == spec {
+				t.Fatalf("the fixture decides nothing: %s's scope of %s is %q, want the second document %q and not the spec %q",
+					reader.login, name, got, second.ID, spec)
+			}
+		}
+	}
+	subjects, newest := scopedNames("nA", "nR"), scopedNames("nA", "nRn")
+	requireAuthorOnlyPlaces(t, rig, scopes, reads, nil, map[string]map[string][]string{
+		"/api/v1/me/replies": {"rows[]": subjects, "rows[].reply": newest},
+		"/api/v2/me/threads": {"items[]": subjects, "items[].reply": newest},
+	})
+}
+
+func answerScopedReferenceAsk(t *testing.T, handler http.Handler, id, login, text string) {
+	t.Helper()
+	if answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+id+"/answer",
+		map[string]any{"text": text}, login); answered.Code != http.StatusOK {
+		t.Fatalf("%s answers %s: status=%d body=%s", login, id, answered.Code, answered.Body.String())
+	}
 }
 
 func answerScopedAsk(t *testing.T, handler http.Handler, id, login string) {

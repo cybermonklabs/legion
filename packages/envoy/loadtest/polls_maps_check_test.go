@@ -19,13 +19,6 @@ type mapStandInAnswer struct {
 	questions int
 }
 
-// TestPollsMapsCheckRefusesAMapTheReaderCannotSee: against a stand-in cookie Dispatch that answers
-// each question map as the polls seed recorded it, polls-maps-check passes, signs person-seed in
-// (recorded in signins.json) and reads every map as that person by cookie. Each of these refuses
-// the step, naming the id: /auth/whoami answering 200 to the identity header alone, a map read
-// answered 404, a qmap_doc_blocks or qmap_doc_copies document answered with no question, a
-// qmap_doc_plain document answered with one, and a page source answered with another document
-// than map-page-seed.json binds it to.
 func TestPollsMapsCheckRefusesAMapTheReaderCannotSee(t *testing.T) {
 	t.Parallel()
 

@@ -310,9 +310,6 @@ func replyChain(t testing.TB, database *store.Store, issueKey, anchor string, de
 	return chain
 }
 
-// The negative control of c-map-cost runs a copy of this test against an older question map, so it
-// reads only the statements the server ran and the route's answers.
-// If this test fails because it is brittle, delete it.
 func TestAQuestionMapReadForACommentSendsTheSameStatementsAtEveryDepth(t *testing.T) {
 	t.Parallel()
 	server := newSentQuestionMapServer(t)

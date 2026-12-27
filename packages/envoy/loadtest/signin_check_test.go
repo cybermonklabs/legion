@@ -1,16 +1,27 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func headerRequestLines(at time.Time) string {
@@ -219,6 +230,30 @@ func TestSignInCheckReadsCapturedCookieRequestLines(t *testing.T) {
 		r.wantFail(t, map[string][]string{"unsigned callers": {"caller=person-7@loadtest.test"}})
 	})
 
+	t.Run("bare question-map polls require a listed person, not an agent", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, kind, caller string
+		}{
+			{"shared token", "shared-token", `""`},
+			{"session", "session", "loadtest-session"},
+			{"service", "service", "service:loadtest"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				wrong := withFields(mapRead, "caller_kind", tc.kind, "caller", tc.caller, "user_agent", "Go-http-client/1.1")
+				run(t, fx.log+wrong+"\n", fx.signins, fx.people).wantFail(t, map[string][]string{
+					"question-map identity": {"/api/v1/references/questions", "caller_kind=" + tc.kind, "user_agent=Go-http-client/1.1"},
+				})
+			})
+		}
+		emptyCaller := withFields(mapRead, "caller_kind", "user", "caller", `""`, "user_agent", "Go-http-client/1.1")
+		run(t, fx.log+emptyCaller+"\n", fx.signins, fx.people).wantFail(t, map[string][]string{
+			"unsigned callers":      {"/api/v1/references/questions", `caller=""`},
+			"question-map identity": {"/api/v1/references/questions", `caller=""`},
+		})
+		answers := cookieLogLine(t, fx.log, holding(" route=/api/v1/agents/{session_id}/answers ", " caller_kind=shared-token "))
+		run(t, fx.log+inWindow(answers, time.Second)+"\n", fx.signins, fx.people).wantPass(t)
+	})
+
 	t.Run("a step with no signins.json reads it as an empty list and fails on its first person line", func(t *testing.T) {
 		r := run(t, fx.log, nil, fx.people)
 		r.wantFail(t, map[string][]string{"unsigned callers": {"caller=person-3@loadtest.test"},
@@ -241,7 +276,10 @@ func TestSignInCheckReadsCapturedCookieRequestLines(t *testing.T) {
 		r := run(t, fx.log+withFields(socket, "caller_kind", "anonymous", "caller", `""`)+"\n", fx.signins, fx.people)
 		r.wantFail(t, map[string][]string{"anonymous requests": {"/ws/live", "caller_kind=anonymous"}})
 		r = run(t, fx.log+withFields(mapRead, "caller_kind", "anonymous", "caller", `""`)+"\n", fx.signins, fx.people)
-		r.wantFail(t, map[string][]string{"anonymous requests": {"/api/v1/references/questions", "caller_kind=anonymous"}})
+		r.wantFail(t, map[string][]string{
+			"anonymous requests":    {"/api/v1/references/questions", "caller_kind=anonymous"},
+			"question-map identity": {"/api/v1/references/questions", "caller_kind=anonymous"},
+		})
 		healthz := withFields(mapRead, "route", "/healthz", "path", "/healthz", "caller_kind", "anonymous", "caller", `""`)
 		run(t, fx.log+healthz+"\n", fx.signins, fx.people).wantPass(t)
 	})
@@ -349,4 +387,137 @@ func TestSignInCheckReadsCapturedCookieRequestLines(t *testing.T) {
 			"scenario clients": {"dispatch-map-scenario/client-00, which has no request line in the window"},
 		})
 	})
+}
+
+func TestSignInCheckCLIReadsConfirmedMembershipFromPostgres(t *testing.T) {
+	bin := os.Getenv("PGBIN")
+	binary := os.Getenv("LOADTEST_TEST_BINARY")
+	root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
+	if bin == "" || binary == "" || root == "" {
+		const why = "run //packages/envoy/loadtest:loadtest_signin_postgres_test with its pinned PostgreSQL and loadgen runfiles"
+		if os.Getenv("TEST_SRCDIR") != "" || os.Getenv("RUNFILES_DIR") != "" || os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Fatal(why)
+		}
+		t.Skip(why)
+	}
+	if !filepath.IsAbs(bin) || !filepath.IsLocal(filepath.FromSlash(binary)) || binary == "." {
+		t.Fatalf("invalid runfile tool paths PGBIN=%q LOADTEST_TEST_BINARY=%q", bin, binary)
+	}
+	for _, pair := range os.Environ() {
+		name, _, _ := strings.Cut(pair, "=")
+		if strings.HasPrefix(name, "PG") {
+			t.Setenv(name, "")
+		}
+	}
+	ctx := testwait.Context(t)
+	data := filepath.Join(t.TempDir(), "data")
+	initdb := exec.CommandContext(ctx, filepath.Join(bin, "initdb"), "-D", data, "-U", "postgres",
+		"--auth=trust", "--encoding=UTF8", "--locale=C", "--no-sync", "--no-instructions")
+	initdb.Env = []string{"TZ=UTC"}
+	if out, err := initdb.CombinedOutput(); err != nil {
+		t.Fatalf("initialize the owned PostgreSQL cluster: %v\n%s", err, out)
+	}
+	fd, port, err := testport.Reserve(&syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Close(fd) })
+	cmd := exec.Command(filepath.Join(bin, "postgres"), "-D", data, "-p", fmt.Sprint(port),
+		"-c", "listen_addresses=127.0.0.1", "-c", "unix_socket_directories=",
+		"-c", "shared_preload_libraries=", "-c", "dynamic_shared_memory_type=mmap", "-c", "fsync=off")
+	cmd.Env = []string{"TZ=UTC"}
+	server := cmdtest.Start(t, "signin-check's owned PostgreSQL", cmd)
+	t.Cleanup(func() {
+		select {
+		case <-server.Exited:
+		default:
+			server.Terminate(t)
+			server.WaitExit(t, "SIGTERM")
+		}
+		if !server.Cmd.ProcessState.Success() {
+			t.Errorf("owned PostgreSQL exited with %v:\n%s", server.Cmd.ProcessState, server.Output)
+		}
+	})
+	adminURL := fmt.Sprintf("postgres://postgres@127.0.0.1:%d/postgres?sslmode=disable", port)
+	var admin *pgx.Conn
+	testwait.Until(t, "the owned PostgreSQL cluster to accept a connection", func() (error, bool) {
+		select {
+		case <-server.Exited:
+			t.Fatalf("owned PostgreSQL exited before readiness:\n%s", server.Output)
+		default:
+		}
+		var connErr error
+		admin, connErr = pgx.Connect(ctx, adminURL)
+		return connErr, connErr == nil
+	})
+	defer func() { _ = admin.Close(context.Background()) }()
+	if _, err := admin.Exec(ctx, `create database dispatch`); err != nil {
+		t.Fatal(err)
+	}
+	db, err := pgx.Connect(ctx, fmt.Sprintf("postgres://postgres@127.0.0.1:%d/dispatch?sslmode=disable", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close(context.Background()) }()
+	if _, err := db.Exec(ctx, `create table public.people (
+		email text primary key check (email <> '' and email = lower(email)),
+		signed_in_at timestamptz not null default now(),
+		refresh_token text,
+		confirmed_at timestamptz,
+		check ((refresh_token is null) = (confirmed_at is null))
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	fx := readSignInCheckFixtures(t)
+	scenarioAbs, err := filepath.Abs(fx.scenarioAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := fx.windowStart.Add(-time.Second).UTC().Truncate(time.Microsecond)
+	for _, s := range fx.signins {
+		if _, err := db.Exec(ctx, `insert into public.people (email, refresh_token, confirmed_at) values ($1, 'tok', $2)`, s.Login, before); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := signInCheckStep(t, fx.log, fx.signins, fx.windowStart)
+	stack := stackFile{Name: "signin-check-owned", Root: data, DispatchToken: "unused", ListenerToken: "unused",
+		Ports: stackPorts{Postgres: port, NATS: 1, NATSMonitor: 1, Listener: 1, Dispatch: 1, Pprof: 1, Metrics: 1}}
+	body, err := json.Marshal(stack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stackPath := filepath.Join(dir, "stack.json")
+	if err := os.WriteFile(stackPath, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(root, filepath.FromSlash(binary))
+	run := func(stackArg string) (string, error) {
+		t.Helper()
+		cli := exec.CommandContext(ctx, exe, "signin-check", "--step", dir, "--scenario", scenarioAbs, "--stack", stackArg)
+		cli.Env = []string{"HOME=" + dir, "TZ=UTC"}
+		out, err := cli.CombinedOutput()
+		return string(out), err
+	}
+	if out, err := run(stackPath); err != nil || !strings.Contains(out, "verdict: pass") {
+		t.Fatalf("the CLI rejected memberships confirmed before the window (%v):\n%s", err, out)
+	}
+	const login = "person-3@loadtest.test"
+	during := fx.windowStart.Add(time.Second).UTC().Truncate(time.Microsecond)
+	tag, err := db.Exec(ctx, `update public.people set confirmed_at = $1 where email = $2`, during, login)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("set the in-window confirmation: rows=%d, err=%v", tag.RowsAffected(), err)
+	}
+	out, err := run(stackPath)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Errorf("CLI exit = %v, want exit 1 for the in-window membership:\n%s", err, out)
+	}
+	want := login + ": its confirmed_at " + during.Format(time.RFC3339Nano) + " is not before the window's start"
+	if !strings.Contains(out, "FAIL: memberships:") || !strings.Contains(out, want) || strings.Contains(out, "verdict: pass") {
+		t.Errorf("CLI did not reject the stored in-window confirmation %q:\n%s", want, out)
+	}
+	badOut, badErr := run(filepath.Join(dir, "absent-stack.json"))
+	if !errors.As(badErr, &exit) || exit.ExitCode() != 1 || !strings.Contains(badOut, "read stack") {
+		t.Errorf("CLI did not refuse an absent stack.json (err=%v):\n%s", badErr, badOut)
+	}
 }

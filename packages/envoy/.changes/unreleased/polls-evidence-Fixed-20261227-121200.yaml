@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The polls load check requires a listed cookie user on every question-map poll, two successful question-map reads per scenario client and opening, and client receipts for at least 95% of scheduled bare polls.
+  The driver refuses an empty page-scenario path and fails when the latency judge's exit status and printed verdict disagree.
+time: 2026-12-27T12:12:00Z
+custom:
+  Issue: polls-evidence

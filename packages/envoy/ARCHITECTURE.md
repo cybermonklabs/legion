@@ -40,7 +40,8 @@ The three share one module, which pins their dependency versions, and one image;
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
 - A source's question-map scope, revisions, body and copy sources share one read-only repeatable-read snapshot, so a concurrent edit cannot pair a new validator with an older answer.
-  Opening statements share the transaction's begin round trip, and copy-source reads share its commit round trip; without pending copies, the transaction commits separately.
+  For `GET /api/v1/references/questions`, opening statements share the transaction's begin round trip, and copy-source reads share its commit round trip; without pending copies, the transaction commits separately.
+  `GET /api/v2/asks?source=` uses an ordinary read-only repeatable-read transaction.
   A direct document map without pending copies uses one statement and no explicit map transaction.
   Historical reads and contexts with commit hooks use the pool's transaction wrapper instead, so statement binding and hooks remain in force.
   Current caller grants are checked separately from revision equality, and the parsed-block cache holds no authorization result.

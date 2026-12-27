@@ -109,6 +109,33 @@ func TestARequestsLineCountsEveryStatementItRanAndTheirTime(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestARequestChargesATimedSpanOnceWithinItsMeasuredDuration(t *testing.T) {
+	logged := captureRequestLines(t)
+	var earliest, latest time.Duration
+	serveLogged(func(_ http.ResponseWriter, r *http.Request) {
+		started := time.Now().Add(-time.Hour)
+		ctx := &timedSpan{
+			Context:    r.Context(),
+			timing:     accesslog.TimingOf(r.Context()),
+			started:    started,
+			statements: 3,
+		}
+		earliest = time.Since(started)
+		timer := requestTimer{}
+		timer.TraceBatchEnd(ctx, nil, pgx.TraceBatchEndData{})
+		timer.TraceBatchEnd(ctx, nil, pgx.TraceBatchEndData{})
+		latest = time.Since(started)
+	})
+	read := requestTimingsOf(t, logged)
+	if read[0] < earliest.Milliseconds() || read[0] > latest.Milliseconds() {
+		t.Errorf("db_ms = %d, want one measured span between %d and %d ms", read[0], earliest.Milliseconds(), latest.Milliseconds())
+	}
+	if read[1] != 3 {
+		t.Errorf("db_calls = %d, want the span's 3 statements once", read[1])
+	}
+}
+
 type requestAcquires chan<- struct{}
 
 func (requestAcquires) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {

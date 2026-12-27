@@ -488,6 +488,10 @@ go_test(
         "signin_check_test.go",
         "stepcheck_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(["TestSignInCheckCLIReadsConfirmedMembershipFromPostgres"]),
+    ],  # keep
     data = glob(["testdata/signin-check-*"]) + [
         "routes-spec-loop-2026-11-03.txt",
         "testdata/page-scenario/scenario.json",
@@ -496,10 +500,27 @@ go_test(
     embed = [":loadtest_lib"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_signin_postgres_test",
+    of = "loadtest_run_evidence_test",
+    args = [
+        "-test.run",
+        anchored(["TestSignInCheckCLIReadsConfirmedMembershipFromPostgres"]),
+    ],
+    data = glob(["testdata/signin-check-*"]) + [":loadtest"],
+    env = {"LOADTEST_TEST_BINARY": "$(rlocationpath :loadtest)"},
+    tools = ["postgresql_server"],
 )
 
 # keep

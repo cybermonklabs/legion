@@ -290,7 +290,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 			{"listed route has no lines", 100, 100, 0, 0, 0, 1},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				row := latencyRow{key: answers, judged: true, sched: &scheduledCounts{lines: 1, scheduled: tc.scheduled, sent: tc.sent},
+				row := latencyRow{key: answers, judged: true, sched: &scheduledCounts{lines: 1, scheduled: tc.scheduled, sent: tc.sent, answered: tc.sent},
 					rl: &routeLatency{elapsed: slices.Repeat([]int64{9}, tc.ok+tc.notModified+tc.rejected),
 						status: map[int]int{200: tc.ok, 304: tc.notModified, 401: tc.rejected}}}
 				row.judge()
@@ -454,6 +454,40 @@ func TestServerLatencyJudgesTheRecordedSchedule(t *testing.T) {
 			}
 		})
 	}
+	t.Run("client receipts threshold", func(t *testing.T) {
+		var log strings.Builder
+		for range 100 {
+			writeLatencyRequestLine(t, &log, route, 200, 9, 1)
+		}
+		for _, tc := range []struct {
+			name     string
+			answered int
+			failure  string
+		}{
+			{"95 percent passes", 95, ""},
+			{"94 percent fails despite all server 200s", 94, "94 client-answered of 100 scheduled"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var sum latencySummary
+				sum.Requests.Routes = map[string]routeSummary{
+					"host GET /api/v1/agents/{full}/answers?max_chars=8000": {
+						Scheduled: 100, Count: 100, Status: map[string]int{"200": tc.answered, "0": 100 - tc.answered},
+					},
+				}
+				out, err := runLatencyFixture(t, log.String(), []string{route}, &sum)
+				if tc.failure == "" {
+					if err != nil {
+						t.Errorf("command refused 95%% client receipts: %v", err)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), tc.failure) {
+					t.Errorf("command verdict = %v, want a failure for %q", err, tc.failure)
+				}
+				wantLatencyCells(t, out, route, map[string]string{
+					"count": "100", "scheduled": "100", "sent": "100", "answered": fmt.Sprint(tc.answered), "200s": "100",
+				})
+			})
+		}
+	})
 }
 
 func TestServerLatencyCreditsTheRecordedMixLines(t *testing.T) {
@@ -750,6 +784,28 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		return out
 	}
 	withMapReads := func(n int, pairs ...string) []pageLogLine { return withReads(page, mapKey, n, pairs...) }
+	balancedMapLines := func(t *testing.T, otherClient string) []pageLogLine {
+		t.Helper()
+		lines := slices.Clone(page)
+		first := slices.IndexFunc(lines, func(l pageLogLine) bool { return l.client == "client-00" && l.k == 0 && l.key == mapKey })
+		second := slices.IndexFunc(lines, func(l pageLogLine) bool {
+			return l.client == otherClient && l.k == 1 && l.key == (routeKey{method: "GET", route: "/api/v1/issues/{key}/events"})
+		})
+		if first < 0 || second < 0 {
+			t.Fatal("the captured page lacks the map and event reads to exchange")
+		}
+		a, err := parseRequestLine(lines[first].text, identityFields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := parseRequestLine(lines[second].text, identityFields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines[first].text = withFields(lines[first].text, "time", b.at.UTC().Format(time.RFC3339Nano), "caller", b.caller, "user_agent", b.userAgent)
+		lines[second].text = withFields(lines[second].text, "time", a.at.UTC().Format(time.RFC3339Nano), "caller", a.caller, "user_agent", a.userAgent)
+		return lines
+	}
 	verdictLine := func(r latencyResult) string {
 		for _, line := range strings.Split(r.out, "\n") {
 			if strings.HasPrefix(line, "verdict: ") {
@@ -920,6 +976,22 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		}
 		r := over(t, logOf(page), broken)
 		r.wantFail(t, "scheduled 39", "scheduled 41")
+	})
+
+	t.Run("balanced map counts cannot move between clients or openings", func(t *testing.T) {
+		for _, tc := range []struct {
+			other string
+			wants []string
+		}{
+			{"client-00", []string{"client-00: opening k=0 has 1 successful question-map request line, want 2; opening k=1 has 3 successful question-map request lines, want 2"}},
+			{"client-01", []string{"client-00: opening k=0 has 1 successful question-map request line, want 2", "client-01: opening k=1 has 3 successful question-map request lines, want 2"}},
+		} {
+			t.Run(tc.other, func(t *testing.T) {
+				r := over(t, logOf(balancedMapLines(t, tc.other)), sum)
+				r.wantFail(t, tc.wants...)
+				r.wantCells(t, scenarioMap, map[string]string{"count": "600", "200s": "600", "answered": "600", "verdict": "pass"})
+			})
+		}
 	})
 
 	t.Run("the scenario's requests are reported in their own rows and the polls' in theirs", func(t *testing.T) {
@@ -1204,6 +1276,9 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		wantControl(t, r, v, false, "malformed request line")
 		r, v = control(t, logWith(pollsOf(400, 4), withMapReads(600, "elapsed_ms", "400")), nil, nil)
 		wantControl(t, r, v, false, "no --scenario names the scenario-summary.json")
+		r, v = control(t, logWith(pollsOf(400, 4), withReads(balancedMapLines(t, "client-01"), mapKey, 600, "elapsed_ms", "400")), nil, &sum)
+		wantControl(t, r, v, false, "opening k=0 has 1 successful question-map request line, want 2",
+			"opening k=1 has 3 successful question-map request lines, want 2")
 	})
 
 	t.Run("a scenario step passes as the control only where both question-map rows fail p95", func(t *testing.T) {
@@ -1242,6 +1317,17 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		wantControl(t, r, v, false, answersRoute+" does not pass (its verdict: FAIL: p95 412 ms > 300 ms)")
 		r, v = control(t, pollsOf(412, 4), &setAsideSummary{Why: "the request generator broke its schedule"}, nil)
 		wantControl(t, r, v, false, "the step is set aside, so it is no control: the request generator broke its schedule")
+		shortMix := maps.Clone(mix)
+		shortMix[qmapBlocksLine] = routeSummary{Count: polls, Scheduled: polls, Status: map[string]int{"200": 474, "0": 26}}
+		r = serverLatencyOver(t, pollsOf(412, 4), "--from", from, "--routes", routesFile(t, both...),
+			"--scheduled", summaryFile(t, shortMix, nil), "--control")
+		var shortVerdicts []string
+		for _, line := range strings.Split(r.out, "\n") {
+			if strings.HasPrefix(line, "verdict: ") {
+				shortVerdicts = append(shortVerdicts, line)
+			}
+		}
+		wantControl(t, r, shortVerdicts, false, "474 client-answered of 500 scheduled")
 	})
 
 	t.Run("signin-check's header control passes only on a caller signins.json does not list", func(t *testing.T) {
@@ -1273,6 +1359,13 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		out, err = headerControl(t, signInCheckStep(t, fx.log, fx.signins, fx.windowStart), fx.scenarioAt, fx.people)
 		if err == nil || !strings.Contains(out, "\nverdict: no control pass: ") {
 			t.Errorf("the captured cookie step passes as the header control (%v):\n%s", err, out)
+		}
+		agentMap := withFields(cookieLogLine(t, fx.log, holding(`msg="dispatch: request" `, " caller=person-3@loadtest.test ")),
+			"caller_kind", "shared-token", "caller", `""`, "user_agent", "Go-http-client/1.1")
+		out, err = headerControl(t, signInCheckStep(t, fx.log+agentMap+"\n", fx.signins, fx.windowStart), fx.scenarioAt, fx.people)
+		if err == nil || !strings.Contains(out, "\nFAIL: question-map identity: ") || strings.Contains(out, "FAIL: unsigned callers: ") ||
+			!strings.Contains(out, "\nverdict: no control pass: ") {
+			t.Errorf("an agent-token map poll passed as the header control (%v):\n%s", err, out)
 		}
 
 		out, err = headerControl(t, header, filepath.Join(t.TempDir(), "scenario-summary.json"), nil)

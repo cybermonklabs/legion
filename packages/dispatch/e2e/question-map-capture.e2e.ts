@@ -1,27 +1,4 @@
-/** The page the question-map scenario of the load test replays, captured in a real browser: issue
- *  A's Conversation over the page graph of e2e/question-map-fixture.ts, opened by a person who
- *  signed in through the production cookie sign-in, with every request the page sends from its
- *  navigation on, written as `trace.json` for `loadgen page-scenario-build`
- *  (packages/envoy/loadtest/capture-pages.sh runs it once for each build it compares).
- *
- *  It runs only where DISPATCH_E2E_PAGE_CAPTURE=1 selects it, under DISPATCH_E2E_SIGNIN=oidc and
- *  DISPATCH_E2E_PROCESSES=2 (e2e/harness-signin.ts), and reads, when its row starts:
- *  DISPATCH_E2E_PAGE_GRAPH, the path of `map-page-seed.json`, whose graph the seeded one must
- *  equal; DISPATCH_E2E_CAPTURE_ARM, `main` or `candidate`; DISPATCH_E2E_CAPTURE_COMMIT, the
- *  40-hex commit the server and its web app were built from; and DISPATCH_E2E_CAPTURE_OUT, the
- *  directory the trace is copied into. DISPATCH_E2E_QUESTION_MAP_SHAPE is `ci` or unset: the
- *  graph is written in the CI shape alone.
- *
- *  Request and socket times use Chromium's monotonic clock. The browser clock and HTTP cache
- *  must stay unchanged so the trace preserves the page's request timing and cached responses.
- *
- *  Beside the graph's ids, the trace's `ids` names the two actors a request may name: the
- *  signed-in login as `me`, and the session the seed writes as (`WRITER_SESSION`) as `writer`.
- *
- *  The trace holds no cookie, header, token or callback code: the recorder reads none of them,
- *  and the row fails, writing nothing, if a request of the page load carries the sign-in's `code`
- *  or `state`, which would mean the load signed in again.
- *
+/**
  *  @stack real The production cookie sign-in through the dev OIDC issuer on two processes, the
  *  server's settlement of the four block asks and its question-map answers to each text the page
  *  draws, which only the server gives.

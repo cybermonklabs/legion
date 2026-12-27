@@ -149,6 +149,17 @@ func TestSeedFinishReadinessIgnoresKindsThatAreNotIndexed(t *testing.T) {
 	if got := *progress.Polls[0].Total; got.Items != 8 || got.Current != 8 || got.Lacking != 0 || got.Failed != 0 || got.OldestLackingSeconds != nil {
 		t.Errorf("progress totals %+v include kinds that are not indexed", got)
 	}
+	report.Total.Current--
+	report.Total.Failed = 1
+	report.Kinds.AskPart.Current = 0
+	report.Kinds.AskPart.Failed = 1
+	body, err = json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fin.waitEmbedded(t.Context()); err == nil || !strings.Contains(err.Error(), "ask_part 1") {
+		t.Fatalf("one failed indexed ask: %v, want the failed kind and count", err)
+	}
 }
 
 func seedFinishResolve(t *testing.T, args ...string) (seedFinishFlags, error) {

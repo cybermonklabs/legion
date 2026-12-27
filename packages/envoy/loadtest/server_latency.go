@@ -311,7 +311,7 @@ func readLatencyLog(r io.Reader, from, to time.Time) (latencyLog, error) {
 		routes := out.routes
 		if agents[req.userAgent] {
 			routes = out.scenario
-			out.scenarioLines = append(out.scenarioLines, scenarioLine{at: req.at, agent: req.userAgent})
+			out.scenarioLines = append(out.scenarioLines, scenarioLine{at: req.at, agent: req.userAgent, key: req.routeKey, status: req.status})
 		}
 		rl := routes[req.routeKey]
 		if rl == nil {
@@ -486,6 +486,10 @@ func (row *latencyRow) judge() {
 	if ok := row.rl.status[200]; 100*ok < 95*row.sched.scheduled {
 		row.reasons = append(row.reasons, fmt.Sprintf("%s answered 200 of %s scheduled, more than 5%% below the schedule",
 			num(float64(ok), 0), num(float64(row.sched.scheduled), 0)))
+	}
+	if 100*row.sched.answered < 95*row.sched.scheduled {
+		row.reasons = append(row.reasons, fmt.Sprintf("%s client-answered of %s scheduled, more than 5%% below the schedule",
+			num(float64(row.sched.answered), 0), num(float64(row.sched.scheduled), 0)))
 	}
 	if n := row.rl.status[304]; n > 0 {
 		row.reasons = append(row.reasons, plural(n, "unexpected 304")+" (the run sends no If-None-Match)")

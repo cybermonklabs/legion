@@ -50,11 +50,13 @@
 #   6. <out>/revision-tables-stat.txt: pg_stat_user_tables' relname, n_live_tup, n_dead_tup,
 #      last_autovacuum and autovacuum_count of the four question-map revision tables in the
 #      database the head writes step loaded (`dispatch`), read after that step.
-#   7. <out>/verdicts.txt: one line a step, and one for each attempt set aside (3). A control step is
-#      judged by loadgen server-latency --control, and passes as a control where that exits 0: its
-#      question map fails on p95 (for control-scenario, its scenario
-#      GET /api/v1/references/questions row too), its answers poll passes, and nothing else fails but
-#      those map rows' p99.
+#   7. <out>/verdicts.txt: one line a step, and one for each attempt set aside (3). A polls or
+#      scenario step passes only where loadgen server-latency exits 0 and prints `verdict: pass`. A
+#      control step is judged by loadgen server-latency --control, and passes as a control only where
+#      that exits 0 and prints `verdict: control passes: ...`: its question map fails on p95 (for
+#      control-scenario, its scenario GET /api/v1/references/questions row too), its answers poll
+#      passes, and nothing else fails but those map rows' p99. An exit status and a printed verdict
+#      that disagree, or no printed verdict, fail the step.
 #   8. With --page-scenario, a scenario step after the other steps of each commit it runs:
 #      base-scenario and head-scenario (--step all runs both after the four above; --step base and
 #      --step head each its commit's one after its two), and with --step control, control-scenario
@@ -102,7 +104,7 @@ while [ $# -gt 0 ]; do
   case $1 in
     --step) which_steps=$2 ;;
     --control-src) control_src=$2 ;;
-    --page-scenario) page_scenario=$2 ;;
+    --page-scenario) page_scenario=$(abs_file --page-scenario "$2") ;;
     --scenario-check-version) check_version=$2 ;;
     *) die "unknown flag '$1'" ;;
   esac
@@ -117,9 +119,6 @@ case $which_steps in
 esac
 [ -z "$check_version" ] || [ -n "$page_scenario" ] ||
   die "--scenario-check-version is the check a scenario step's scenario-summary.json records, and needs --page-scenario"
-if [ -n "$page_scenario" ]; then
-  page_scenario=$(abs_file --page-scenario "$page_scenario")
-fi
 polls_duration=${LOADTEST_POLLS_DURATION:-30m}
 writes_duration=${LOADTEST_WRITES_DURATION:-10m}
 reuse_seed=${LOADTEST_REUSE_SEED:-0}
@@ -333,13 +332,15 @@ polls_step() {
 }
 
 latency_verdict() {
-  local name=$1 at=$2 report=$3 rc=$4 last
+  local name=$1 at=$2 report=$3 rc=$4 last passes='^pass$'
+  [ "$at" != control ] || passes='^control passes: '
   last=$(sed -n 's/^verdict: //p' "$report")
-  last=${last:-server-latency exited $rc and wrote no verdict line}
-  if ((rc == 0)) && [ "$at" != control ]; then
-    verdict "$name" "pass ($report)"
-  elif ((rc == 0)); then
+  if [ -z "$last" ]; then
+    verdict "$name" "server-latency exited $rc and wrote no verdict line ($report)" failed
+  elif ((rc == 0)) && [[ $last =~ $passes ]]; then
     verdict "$name" "$last ($report)"
+  elif ((rc == 0)) || [[ $last =~ ^(pass|control\ passes:) ]]; then
+    verdict "$name" "FAIL: server-latency exited $rc and printed 'verdict: $last' ($report)" failed
   else
     verdict "$name" "$last ($report)" failed
   fi

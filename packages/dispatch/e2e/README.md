@@ -208,7 +208,8 @@ Its two resume rows close the real live socket with code 1012, retain a previous
 The first also checks two incomplete resumes more than five seconds apart on the browser's clock and the retained document's link after remounting.
 Its positive rotation phase records the server's 4001 close and the outgoing `resume.since` cursor, then checks the resumed socket's changed link and map bounds without restart-only gap assertions.
 The second removes both `question_document` and `ask_question_document` recursively from source-bearing answers and requires each source fallback to load at most once per text while keeping the same incomplete-replay bounds and changed link.
-The observers count direct map requests and each question-map member of `/api/v1/reference-reads` separately, after matching the member's path, successful status and document body.
+The observers count direct map requests and each question-map member of `/api/v1/reference-reads` separately when sent.
+They attribute a carried read to a document only after matching its path, successful status and document body; a successful direct artifact read uses the requested document id.
 Their output retains the transport and member status; the paired capture stays physical-request-only.
 
 Run the load/event rows and both resume rows, respectively, from this package:
