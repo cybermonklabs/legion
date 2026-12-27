@@ -3141,12 +3141,13 @@ kind_write() {
 
 
 kinds_corpus() {
-  jq -se --arg project "\\A$project_key\\z" --arg key "\\A$issue_key\\z" 'length == 1 and (.[0] | type == "object"
+  local found
+  found=$(jq -ser --arg project "\\A$project_key\\z" --arg key "\\A$issue_key\\z" 'select(length == 1 and (.[0] | type == "object"
       and (.largest_project | type == "string" and test($project))
-      and (.keys | type == "array" and length > 0 and all(.[]; type == "string" and test($key))))' "$1" >/dev/null 2>&1 ||
+      and (.keys | type == "array" and length > 0 and all(.[]; type == "string" and test($key)))))
+      | .[0] | .largest_project, (.keys | join(","))' "$1" 2>/dev/null) ||
     { note "$1 names no largest project that is a project key, or lists no issue keys, or a value that is no issue key"; return 1; }
-  kinds_project=$(jq -r .largest_project "$1")
-  kinds_keys=$(jq -r '.keys | join(",")' "$1")
+  { read -r kinds_project && read -r kinds_keys; } <<<"$found"
 }
 
 kinds_pick() {
