@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -67,6 +68,20 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	`).Scan(&comment); err != nil {
 		t.Fatalf("write an attempt of a mention: %v", err)
 	}
+	var deployID int64
+	if err := database.Pool.QueryRow(ctx, `
+		insert into deploys (repo, program, commit_sha, deployed_at, source, recorded_by)
+		values ('example/wait', 'renderer', '0123456789abcdef0123456789abcdef01234567', now(), 'route', '{"kind":"user","id":"alice"}')
+		returning id`).Scan(&deployID); err != nil {
+		t.Fatalf("write the deployment whose row the closing transaction pins: %v", err)
+	}
+	deployRow := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `select id from deploys where id = $1 for no key update`, deployID)
+		return err
+	}
+	closeDeploy := &closeCheckRead{deploys: map[string]closeDeployRead{
+		"example/wait": {before: []displaymodel.Deploy{{ID: deployID}}, programs: []string{"renderer"}},
+	}}
 	marks := func(mode personMarksLock) func(context.Context, pgx.Tx) error {
 		return func(ctx context.Context, tx pgx.Tx) error { return lockPersonMarks(ctx, tx, login, mode) }
 	}
@@ -96,6 +111,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a conversation's artifacts (lockAgentArtifacts)", Hold: agentArtifacts, Wait: agentArtifacts},
 		{Name: "a project's issue dependencies (lockProjectIssueDependencies)", Hold: projectDependencies, Wait: projectDependencies},
 		{Name: "the deployment's issue dependencies (lockDeploymentIssueDependencies)", Hold: lockDeploymentIssueDependencies, Wait: lockDeploymentIssueDependencies},
+		{Name: "an issue close waiting for its observed deployment row (lockDeployInputs)", Hold: deployRow, Wait: closeDeploy.lockDeployInputs},
 		{Name: "a root's spec terms (lockSpecTerms)", Hold: specTerms, Wait: specTerms},
 		{Name: "a person's marks, exclusive (lockPersonMarks)", Hold: marks(marksAlone), Wait: marks(marksAlone)},
 		{Name: "a person's marks, shared beside the Inbox (lockPersonMarks)", Hold: marks(marksAlone), Wait: marks(marksBesideTheInbox)},

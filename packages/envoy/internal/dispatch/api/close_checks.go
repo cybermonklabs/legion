@@ -372,14 +372,7 @@ func (read *closeCheckRead) lockDeployInputs(ctx context.Context, tx pgx.Tx) err
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := tx.Query(ctx, `select id from deploys where id = any($1) order by id for share`, ids)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-	}
-	return rows.Err()
+	return store.ExecLockWait(ctx, tx, `select id from deploys where id = any($1) order by id for share`, ids)
 }
 
 func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key string, read *closeCheckRead) (recheck bool, err error) {

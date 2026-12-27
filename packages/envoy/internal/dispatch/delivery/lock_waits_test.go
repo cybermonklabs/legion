@@ -29,6 +29,12 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	deploys := func(ctx context.Context, tx pgx.Tx) error {
 		return lockDeployProgram(ctx, tx, "example/wait", "renderer")
 	}
+	checkedRepository := func(ctx context.Context, tx pgx.Tx) error {
+		return LockCheckedDeploys(ctx, tx, "example/wait", nil)
+	}
+	checkedProgram := func(ctx context.Context, tx pgx.Tx) error {
+		return LockCheckedDeploys(ctx, tx, "example/wait", []string{"renderer"})
+	}
 	changes := func(ctx context.Context, tx pgx.Tx) error {
 		batch := &pgx.Batch{}
 		queueLockChanges(batch)
@@ -61,6 +67,9 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a program's deploys (lockDeployProgram)", Hold: deploys, Wait: deploys},
+		{Name: "an unnamed deployment check behind a writer (LockCheckedDeploys)", Hold: deploys, Wait: checkedRepository},
+		{Name: "a writer behind an unnamed deployment check (lockDeployProgram)", Hold: checkedRepository, Wait: deploys},
+		{Name: "a named deployment check behind its writer (LockCheckedDeploys)", Hold: deploys, Wait: checkedProgram},
 		{Name: "the session groups (lockSessionGroups)", Hold: lockSessionGroups, Wait: lockSessionGroups},
 		{Name: "the change log (queueLockChanges)", Hold: changes, Wait: changes},
 		{Name: "a pull request's link read (lockHeadLinkReadOf)", Hold: headLinkRead, Wait: headLinkRead},
