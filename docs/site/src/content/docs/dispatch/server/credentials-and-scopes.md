@@ -556,7 +556,7 @@ A deployment that holds no private project and no restricted member answers ever
   A route whose caller rule refuses a person at a browser (a bearer's, a Legion daemon's, the project repositories' reader's, the covered repositories' service caller's) refuses one at its caller gate, before the sight gate, whatever row its path names.
   A project's membership answer and a run's report routes, whose rules admit no browser and refuse one in their late part, get no sight from the gate for a person at a browser, so that refusal too comes whatever row its path names.
 
-- `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage and the answerer; or each member of a batch read runs its own route's gate.
+- `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage, the answerer and `GET /api/v2/issues`; or each member of a batch read runs its own route's gate.
 
 - `sightUntilPrivate`: no statement holds the route's rows to the viewer yet.
   The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`, so the class refuses no caller this deployment serves today and the route answers a full member as it did before the gate;

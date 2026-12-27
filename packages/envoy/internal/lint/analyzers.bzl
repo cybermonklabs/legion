@@ -24,6 +24,7 @@ CODE_RULES = [
     "eventtypes",
     "expectsreply",
     "fixtureimports",
+    "flusherror",
     "formgate",
     "goingauthorrule",
     "headcuts",
