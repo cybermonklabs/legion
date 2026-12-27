@@ -687,12 +687,23 @@ impl World {
 
     /// A program starts: its file, and the files that the kernel opens for it with no call of the process to see, which are
     /// the interpreter of a script and the loader of a dynamic program.
-    fn exec(&self, tid: i32, path: &[u8], depth: u32) {
+    fn exec(&self, tid: i32, path: &[u8]) {
+        self.program(tid, path, 0);
+        if !answer::stat(path, true).is_ok_and(|there| answer::runs(there.st_mode)) {
+            return;
+        }
+        // They are inputs of whoever asks for the program, and of the program itself, which can be of another family.
+        let new = self.state().spans.exec(tid);
+        if new.is_some() {
+            self.state().spans.starts(tid, new);
+            self.program(tid, path, 0);
+            self.state().spans.starts(tid, None);
+        }
+    }
+
+    fn program(&self, tid: i32, path: &[u8], depth: u32) {
         self.content(tid, path);
         let Some(head) = mem::head(path) else { return }; // not there, or refused: the look says so
-        if depth == 0 && answer::stat(path, true).is_ok_and(|there| answer::runs(there.st_mode)) {
-            self.state().spans.exec(tid);
-        }
         let has_rights = |there: stat64| there.st_mode & (S_ISUID | S_ISGID) != 0 || answer::has_capabilities(path);
         if answer::stat(path, true).is_ok_and(has_rights) {
             // The filter needs no_new_privs, and that takes these rights away, so the work may go another way than it goes
@@ -703,7 +714,7 @@ impl World {
             let line = line.split(|byte| *byte == b'\n').next().unwrap_or(b"");
             let mut words = line.split(|byte| *byte == b' ' || *byte == b'\t').filter(|word| !word.is_empty());
             match words.next() {
-                Some(word) if word.starts_with(b"/") && depth < 5 => self.exec(tid, word, depth + 1),
+                Some(word) if word.starts_with(b"/") && depth < 5 => self.program(tid, word, depth + 1),
                 _ => {
                     self.gap_at(tid, "program", path, "its #! line names no whole path");
                 }
@@ -1016,24 +1027,31 @@ impl World {
                 }
             }
             SYS_prctl => self.state().spans.reaps(tid),
+            SYS_rt_sigaction => match mem::words::<2>(tid, args[1]) {
+                Ok([handler, flags]) if handler > SIG_IGN as u64 && flags & SA_RESTART as u64 == 0 => {
+                    self.state().spans.can_be_ended(tid);
+                }
+                Ok(_) => {}
+                Err(error) => self.unread(call, error),
+            },
             SYS_fork | SYS_vfork => self.state().spans.fork(tid),
             SYS_clone => self.fork(tid, args[0]),
             SYS_clone3 => match mem::words::<1>(tid, args[0]) {
                 Ok([flags]) => self.fork(tid, flags),
                 Err(error) => self.unread(call, error),
             },
-            SYS_execve => with(cwd, args[0], &|path| self.exec(tid, path, 0)),
+            SYS_execve => with(cwd, args[0], &|path| self.exec(tid, path)),
             SYS_execveat => {
                 if args[4] & EMPTY != 0 && mem::is_empty(tid, args[1]) {
                     match mem::fd_path(tid, args[0] as i32) {
                         Ok(path) if path.starts_with(b"/memfd:") => {
                             self.gap(tid, "program", "a program that was run from memory".to_owned());
                         }
-                        Ok(path) => self.exec(tid, &path, 0),
+                        Ok(path) => self.exec(tid, &path),
                         Err(error) => self.unread(call, error),
                     }
                 } else {
-                    with(args[0], args[1], &|path| self.exec(tid, path, 0));
+                    with(args[0], args[1], &|path| self.exec(tid, path));
                 }
             }
             SYS_mkdir | SYS_mknod => with(cwd, args[0], &|path| self.make(tid, path, false)),
@@ -1260,6 +1278,18 @@ impl World {
         }
     }
 
+    /// A call left the queue before the recorder took it. Its caller died, or a signal came, and that ends also a call which
+    /// never fails for a signal when nobody watches, such as a look. With SA_RESTART the kernel makes the call again. A process
+    /// with a handler that has not got that can have gone another way than it goes else.
+    pub fn lost(&self) {
+        let mut state = self.state();
+        for target in state.spans.where_a_signal_ends_calls() {
+            let what =
+                "one ended a call before the recorder took it, in a process whose handler has no SA_RESTART".to_owned();
+            state.spans.gap(target, "signal", b"", what);
+        }
+    }
+
     /// A process or a thread is made.
     fn fork(&self, tid: i32, flags: u64) {
         if flags & CLONE_THREAD as u64 != 0 {
@@ -1353,11 +1383,12 @@ impl World {
     }
 
     /// Descriptors that the work is born with. Nothing opens them under the recorder's eye. With `piped` its input and
-    /// its output are pipes to the recorder's own client, which says itself what it puts there.
+    /// its output are pipes to the recorder's own client, which says itself what it puts there, and it has only standard
+    /// error beside them.
     pub fn inherited(&self, piped: bool) {
         let open = std::fs::read_dir("/proc/self/fd").into_iter().flatten();
         let mut open: Vec<i32> = open.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok()).collect();
-        open.retain(|fd| !piped || *fd >= 2);
+        open.retain(|fd| !piped || *fd == 2);
         open.sort_unstable();
         for fd in open {
             let mut there: stat64 = unsafe { std::mem::zeroed() };

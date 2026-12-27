@@ -101,6 +101,10 @@ pub fn cases() -> Vec<Case> {
                 fs::remove_dir_all(d.join("s")).unwrap();
                 fs::write(d.join("s"), "").unwrap();
             }),
+        // A signal that ends a call.
+        odd("a signal that ended a call", &["ended", "0"], gap("signal: one ended a call")).only_by("notify"),
+        odd("a signal after which the call was made again", &["ended", "restart"], Want::Same).only_by("notify"),
+        odd("a signal while a tracer watches", &["ended", "0"], Want::Same).only_by("trace"),
         // What a program is born with.
         sh("a pipe that nobody reads any more", "yes 2> said | head -n 1 > first; cat said", Want::Same)
             .change(both(remove("said"), remove("first")))
@@ -110,6 +114,22 @@ pub fn cases() -> Vec<Case> {
             .setup(file("s/a", "old"))
             .change(file("s/b", "")),
     ];
+    let probes = [
+        "ioprio_get",
+        "sched_getattr",
+        "sched_getscheduler",
+        "sched_rr_get_interval",
+        "tgkill",
+        "rt_sigqueueinfo",
+        "rt_tgsigqueueinfo",
+    ];
+    for call in probes {
+        all.push(odd("another process by one more call", &["probe", call, &me], gap("process: it asks for a process")));
+    }
+    for call in ["alarm", "setitimer"] {
+        let wait = odd("a wait for a lock with a timer", &["timed-lock", call, "{d}/l"], gap("lock: l"));
+        all.push(wait.setup(file("l", "")));
+    }
     for fact in ["hostname", "identity", "limits", "terminal"] {
         let what: &'static str = match fact {
             "hostname" => r#"{"host":"hostname"}"#,

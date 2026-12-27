@@ -20,6 +20,7 @@ const NEW_LISTENER: c_ulong = 1 << 3;
 const WAIT_KILLABLE: c_ulong = 1 << 5;
 
 const CLOSE_RANGE_UNSHARE: c_uint = 2;
+const CLOSE_RANGE_CLOEXEC: c_uint = 4;
 
 /// The child looks for this just before its program starts. A recorder that does not see that look sees nothing.
 pub const CANARY: &CStr = c"/incremental-observer-canary";
@@ -51,7 +52,7 @@ fn pointers(texts: &[CString]) -> Vec<*const c_char> {
 }
 
 /// Starts `command` in `dir` with exactly this environment. It waits until [`Child::go`]. `piped` gives it an input and an
-/// output of its own; else it has those of this process.
+/// output of its own, and beside them only the standard error of this process; else it has all that this process has open.
 ///
 /// It ends with the thread that calls this.
 pub fn start(
@@ -97,7 +98,7 @@ pub fn start(
             let has_table = syscall(SYS_close_range, c_uint::MAX, c_uint::MAX, CLOSE_RANGE_UNSHARE) == 0
                 || unshare(CLONE_FILES) == 0;
             let has_ends = |(input, output)| dup2(input, 0) >= 0 && dup2(output, 1) >= 0;
-            if !has_table || !own_ends.is_none_or(has_ends) {
+            if !has_table || !own_ends.is_none_or(has_ends) || (own_ends.is_some() && !close_the_rest()) {
                 answer = -errno();
             }
             write(say_to, (&raw const answer).cast(), 4);
@@ -130,6 +131,21 @@ pub fn start(
         (File::from(to), File::from(from))
     });
     Ok(Child { pid, listener, pipes, go, said, ends })
+}
+
+/// Lets no descriptor but the first three outlive the start of the program. Whoever started this process can have left one open
+/// by accident, and then the work would have it in one run and not in the next.
+unsafe fn close_the_rest() -> bool {
+    unsafe {
+        if syscall(SYS_close_range, 3, c_uint::MAX, CLOSE_RANGE_CLOEXEC) == 0 {
+            return true;
+        }
+        // Linux before 5.11.
+        for fd in 3..sysconf(_SC_OPEN_MAX).clamp(256, 1 << 16) as c_int {
+            fcntl(fd, F_SETFD, FD_CLOEXEC);
+        }
+        true
+    }
 }
 
 /// Waits for the next number that the child says: an error, if it is below zero. The pipe does not end with the child, since

@@ -87,7 +87,10 @@ fn serve(listener: i32, world: &World, done: &AtomicBool) {
     while !done.load(Relaxed) {
         let mut call: Notif = unsafe { std::mem::zeroed() };
         if unsafe { ioctl(listener, RECV as _, &raw mut call) } != 0 {
-            // EINTR: the end, or nothing. ENOENT: the caller died before its call was read.
+            // EINTR: the end, or nothing.
+            if std::io::Error::last_os_error().raw_os_error() == Some(ENOENT) {
+                world.lost();
+            }
             continue;
         }
         world.take(&Call { tid: call.pid.cast_signed(), nr: call.nr, arch: call.arch, args: call.args });
