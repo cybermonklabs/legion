@@ -673,7 +673,7 @@ func TestAUserGrantedExactlyTheCommandsGrantRunsEveryStep(t *testing.T) {
 			if err := operatorJS.DeleteStream(stream); err != nil {
 				t.Fatalf("delete %s before its restore: %v", stream, err)
 			}
-			if err := restoreAs(user, stream, config, state, data); err != nil {
+			if err := restoreAs(testwait.Context(t), user, stream, config, state, data); err != nil {
 				t.Fatalf("the restore of %s as a user granted exactly Grant(): %v", stream, err)
 			}
 		}

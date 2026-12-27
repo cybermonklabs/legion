@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -29,10 +28,10 @@ import (
 )
 
 func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
-	t.Setenv(bus.ReplicasEnvVar, "")
+	t.Parallel()
 	stream := "KV_" + bus.SessionBucket
 	normalURI, normalJS := server(t)
-	if code, stdout, stderr := runCommand(t, &world{}, nil, "create", "--nats", normalURI, "--bucket", bus.SessionBucket); code != 0 {
+	if code, stdout, stderr := runCommandOn(t, clock.Real(), testEnv(), &world{}, nil, "create", "--nats", normalURI, "--bucket", bus.SessionBucket); code != 0 {
 		t.Fatalf("the normal path's create = %d\n%s%s", code, stdout, stderr)
 	}
 	normal, err := normalJS.StreamInfo(stream)
@@ -41,11 +40,11 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	}
 
 	server, uri, seed := listenerUserServer(t)
-	t.Setenv("NATS_NKEY_SEED", seed)
+	env := testEnv("NATS_NKEY_SEED", seed)
 	watcher, js := jetStream(t, uri)
 	requests := watchStreamRequests(t, server, watcher)
 
-	code, stdout, stderr := runCreateWithRefusedInbox(t, "create", "--nats", uri, "--bucket", bus.SessionBucket)
+	code, stdout, stderr := runCreateWithRefusedInbox(t, env, "create", "--nats", uri, "--bucket", bus.SessionBucket)
 	const unanswered = "envoy-infra buckets: read " + bus.SessionBucket + ": context deadline exceeded"
 	if code != 1 || !strings.Contains(stderr, unanswered) {
 		t.Fatalf("control: create as a listener's user without --break-glass = %d, want 1 and %q\n%s%s", code, unanswered, stdout, stderr)
@@ -56,8 +55,7 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 	requests.take(t)
 
 	w := &world{}
-	resends := recordResends(t)
-	code, stdout, stderr = runCommand(t, w, nil, "create", "--break-glass", "--operator", "operator@example.com", "--bucket", bus.SessionBucket, "--nats", uri)
+	code, stdout, stderr, resends := runCommandRecordingResends(t, env, w, "create", "--break-glass", "--operator", "operator@example.com", "--bucket", bus.SessionBucket, "--nats", uri)
 	if code != 0 || stdout != "created "+bus.SessionBucket+" (1 copies)"+uncertainCreateSuffix {
 		t.Fatalf("create --break-glass as a listener's user = %d\n%s%s", code, stdout, stderr)
 	}
@@ -87,7 +85,7 @@ func TestBreakGlassCreatesAMissingBucketAsAListenersUser(t *testing.T) {
 		var stderr bytes.Buffer
 		buckets := []string{bus.RoleClaimBucket, bus.KnownSessionBucket}
 		args := append([]string{"create", "--break-glass", "--operator", "operator@example.com", "--nats", uri}, bucketFlags(buckets...)...)
-		code := command(context.Background(), clock.Real(), operatorEnvironment, args, &brokenStdout{}, &stderr, w.run, http.DefaultClient)
+		code := command(context.Background(), clock.Real(), env, args, &brokenStdout{}, &stderr, w.run, http.DefaultClient)
 		if code != 1 || !strings.Contains(stderr.String(), io.ErrClosedPipe.Error()) {
 			t.Fatalf("break-glass create with stdout refusing its report = %d, want 1 naming the write failure:\n%s", code, stderr.String())
 		}
@@ -356,11 +354,12 @@ const resentRequest = "envoy nats stream request unanswered; sending it again"
 
 var resentAs = map[string]string{"STREAM.INFO": "INFO", "handle open": "INFO", "create": "CREATE", "STREAM.CREATE": "CREATE"}
 
-func recordResends(t *testing.T) *logtest.Recorder {
+func runCommandRecordingResends(t *testing.T, env func(string) (string, bool), w *world, args ...string) (int, string, string, *logtest.Recorder) {
 	t.Helper()
-	recorder := &logtest.Recorder{}
-	logtest.SetDefault(t, recorder)
-	return recorder
+	var stdout, stderr bytes.Buffer
+	resends := &logtest.Recorder{}
+	code := command(t.Context(), clock.Real(), env, args, &stdout, &stderr, w.run, http.DefaultClient, bus.WithLogger(slog.New(resends)))
+	return code, stdout.String(), stderr.String(), resends
 }
 
 func distinctSends(t *testing.T, requests []string, logs *logtest.Recorder) []string {
@@ -406,11 +405,10 @@ func distinctSends(t *testing.T, requests []string, logs *logtest.Recorder) []st
 }
 
 func TestCreateLeavesABucketMadeAfterItsReadAsItIs(t *testing.T) {
+	t.Parallel()
 	config, seed := listenerUsers(t)
 	cluster := testnats.StartClusterConfig(t, 3, config)
 	uri := cluster.Servers[0].URL()
-	t.Setenv("NATS_NKEY_SEED", seed)
-	t.Setenv(bus.ReplicasEnvVar, "3")
 	watcher, js := jetStream(t, uri)
 	requests := watchStreamRequests(t, cluster.Servers[0], watcher)
 	for _, c := range []struct {
@@ -477,12 +475,10 @@ func TestCreateLeavesABucketMadeAfterItsReadAsItIs(t *testing.T) {
 		for _, path := range []string{"break-glass", "normal"} {
 			t.Run(c.name+", "+path, func(t *testing.T) {
 				args := []string{"create", "--break-glass", "--operator", "op", "--bucket", c.bucket}
+				env := testEnv(bus.ReplicasEnvVar, "3", "NATS_NKEY_SEED", seed)
 				if path == "normal" {
 					args = []string{"create", "--bucket", c.bucket}
-					t.Setenv("NATS_NKEY_SEED", "")
-					if err := os.Unsetenv("NATS_NKEY_SEED"); err != nil {
-						t.Fatalf("unset NATS_NKEY_SEED: %v", err)
-					}
+					env = testEnv(bus.ReplicasEnvVar, "3")
 				}
 				stream := "KV_" + c.bucket
 				t.Cleanup(func() {
@@ -491,10 +487,9 @@ func TestCreateLeavesABucketMadeAfterItsReadAsItIs(t *testing.T) {
 					}
 				})
 				requests.take(t)
-				resends := recordResends(t)
 				relay := startHoldingRelay(t, uri, c.trigger)
 				r := race(t, uri, relay, stream, c.makeBucket)
-				code, stdout, stderr := runCommand(t, &world{}, nil, append(args, "--nats", relay.url)...)
+				code, stdout, stderr, resends := runCommandRecordingResends(t, env, &world{}, append(args, "--nats", relay.url)...)
 				<-r.done
 				if r.err != nil || !strings.Contains(r.answer, c.answered) {
 					t.Fatalf("the racer: %v; the hub answered the run's request %q, want %q", r.err, r.answer, c.answered)

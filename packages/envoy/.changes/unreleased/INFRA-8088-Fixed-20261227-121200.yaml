@@ -1,12 +1,14 @@
 kind: Fixed
 body: |-
-  Eight `envoy-infra buckets` tests (`infra/buckets`) now run beside each other, the
+  Twelve `envoy-infra buckets` tests (`infra/buckets`) now run beside each other, the
   concurrent-create and lost-create tests on a three-server cluster among them, so a test shard no
   longer runs them one after another within its 60-second deadline. Each gives the command an
-  environment of its own in place of the process's. The tests' own JetStream handles, the
-  concurrent-create racer's among them, wait until the test gives up in place of nats.go's 5 seconds,
-  and the racer's and the held create's waits do so in place of fixed 10- and 30-second spans. The
-  command itself is unchanged.
+  environment of its own, and those that read the bus client's log a logger of its own, in place of
+  the process's. The tests' own JetStream handles, the concurrent-create racer's among them, wait
+  until the test gives up in place of nats.go's 5 seconds, and the racer's and the held create's
+  waits do so in place of fixed 10- and 30-second spans. The restore refused by the server ends on
+  that refusal, which the test now names, in place of a 5-second timeout. The command itself is
+  unchanged.
 time: 2026-12-27T12:12:00Z
 custom:
     Issue: INFRA-8088

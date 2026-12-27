@@ -481,6 +481,11 @@ type syncBuffer = logtest.Buffer
 
 func startCreate(t *testing.T, ctx context.Context, clk clock.Clock, env func(string) (string, bool), stdout, stderr *syncBuffer, args ...string) <-chan int {
 	t.Helper()
+	return startCreateWith(t, ctx, clk, env, nil, stdout, stderr, args...)
+}
+
+func startCreateWith(t *testing.T, ctx context.Context, clk clock.Clock, env func(string) (string, bool), options []bus.ConnectOption, stdout, stderr *syncBuffer, args ...string) <-chan int {
+	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
 	run, client := noProof(t)
 	done := make(chan int, 1)
@@ -491,19 +496,18 @@ func startCreate(t *testing.T, ctx context.Context, clk clock.Clock, env func(st
 	})
 	go func() {
 		defer close(exited)
-		done <- command(ctx, clk, env, args, stdout, stderr, run, client)
+		done <- command(ctx, clk, env, args, stdout, stderr, run, client, options...)
 	}()
 	return done
 }
 
-func runCreateWithRefusedInbox(t *testing.T, args ...string) (int, string, string) {
+func runCreateWithRefusedInbox(t *testing.T, env func(string) (string, bool), args ...string) (int, string, string) {
 	t.Helper()
 	logs := &logtest.Buffer{}
-	restore := logtest.Swap(t, slog.NewTextHandler(logs, nil))
-	defer restore()
+	logged := []bus.ConnectOption{bus.WithLogger(slog.New(slog.NewTextHandler(logs, nil)))}
 	fake := clocktest.New(time.Time{})
 	stdout, stderr := &syncBuffer{}, &syncBuffer{}
-	done := startCreate(t, t.Context(), fake, operatorEnvironment, stdout, stderr, args...)
+	done := startCreateWith(t, t.Context(), fake, env, logged, stdout, stderr, args...)
 	testwait.Next(t, "the broker to refuse the command's reply subscription", logs.Stream(), func(line string) bool {
 		return strings.Contains(line, `Permissions Violation for Subscription to \"`+InboxPrefix+`.`)
 	})
@@ -618,13 +622,13 @@ func TestARefusedSendStopsWhenTheNextWouldNotFitTheWait(t *testing.T) {
 }
 
 func TestAListenersUserRunsCreateOnTheInboxPrefixItNames(t *testing.T) {
-	t.Setenv(bus.ReplicasEnvVar, "")
+	t.Parallel()
 	_, uri, seed := listenerUserServer(t)
 	_, js := jetStream(t, uri)
-	t.Setenv("NATS_NKEY_SEED", seed)
+	env := testEnv("NATS_NKEY_SEED", seed)
 	stream := "KV_" + bus.KnownSessionBucket
 
-	code, stdout, stderr := runCreateWithRefusedInbox(t, "create", "--bucket", bus.KnownSessionBucket, "--nats", uri)
+	code, stdout, stderr := runCreateWithRefusedInbox(t, env, "create", "--bucket", bus.KnownSessionBucket, "--nats", uri)
 	if code != 1 || !strings.Contains(stderr, "read "+bus.KnownSessionBucket+": ") || stdout != "" {
 		t.Fatalf("control: create as gke on the default prefix = %d, want 1 failing its read\nstdout: %s\nstderr: %s", code, stdout, stderr)
 	}
@@ -633,11 +637,11 @@ func TestAListenersUserRunsCreateOnTheInboxPrefixItNames(t *testing.T) {
 	}
 	t.Logf("control: create as gke on the default prefix = %d: %s", code, strings.TrimSpace(stderr))
 
-	code, stdout, stderr = runCreate(t, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--nats", uri)
+	code, stdout, stderr = runCreateWithEnv(t, env, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--nats", uri)
 	if want := "created " + bus.KnownSessionBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || stdout != want {
 		t.Fatalf("create as gke with --inbox-prefix _INBOX. = %d, want 0 and %q\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
 	}
-	code, stdout, stderr = runCreate(t, "create", "--inbox-prefix", "_INBOX", "--bucket", bus.KnownSessionBucket, "--nats", uri)
+	code, stdout, stderr = runCreateWithEnv(t, env, "create", "--inbox-prefix", "_INBOX", "--bucket", bus.KnownSessionBucket, "--nats", uri)
 	if want := bus.KnownSessionBucket + " present at 1 copies with its own configuration: left as it is\n"; code != 0 || stdout != want {
 		t.Fatalf("create again as gke with --inbox-prefix _INBOX = %d, want 0 and %q\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
 	}
@@ -690,7 +694,7 @@ func TestTheInboxPrefixReachesNatsGo(t *testing.T) {
 }
 
 func TestTheJobsCreateRunsAsAUserSubscribingOnlyInboxes(t *testing.T) {
-	t.Setenv(bus.ReplicasEnvVar, "")
+	t.Parallel()
 	seed, public := testnats.User(t)
 	_, watcher := testnats.User(t)
 	grant := core.ListenerHostPermissions("gke")
@@ -706,20 +710,20 @@ func TestTheJobsCreateRunsAsAUserSubscribingOnlyInboxes(t *testing.T) {
 	cluster := testnats.StartClusterConfig(t, 3, config)
 	uri := cluster.Servers[0].URL()
 	_, js := jetStream(t, uri)
-	t.Setenv("NATS_NKEY_SEED", seed)
+	env := testEnv("NATS_NKEY_SEED", seed)
 	job := []string{"create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--replicas", "3", "--nats", uri}
 
-	if code, stdout, stderr := runCreateWithRefusedInbox(t, slices.Delete(slices.Clone(job), 1, 3)...); code != 1 || stdout != "" {
+	if code, stdout, stderr := runCreateWithRefusedInbox(t, env, slices.Delete(slices.Clone(job), 1, 3)...); code != 1 || stdout != "" {
 		t.Fatalf("control: the command without --inbox-prefix = %d, want 1 with nothing made\nstdout: %s\nstderr: %s", code, stdout, stderr)
 	}
-	code, stdout, stderr := runCreate(t, job...)
+	code, stdout, stderr := runCreateWithEnv(t, env, job...)
 	if want := "created " + bus.KnownSessionBucket + " (3 copies)\n"; code != 0 || stdout != want {
 		t.Fatalf("the Job's command = %d, want 0 and %q\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
 	}
 	if info := streamOf(t, js, bus.KnownSessionBucket); info.Config.Replicas != 3 || info.Config.MaxAge != bus.KnownSessionBucketMaxAge {
 		t.Fatalf("KV_%s after the Job's command: %+v; want three copies and max age %s", bus.KnownSessionBucket, info.Config, bus.KnownSessionBucketMaxAge)
 	}
-	code, stdout, stderr = runCreate(t, job...)
+	code, stdout, stderr = runCreateWithEnv(t, env, job...)
 	if want := bus.KnownSessionBucket + " present at 3 copies with its own configuration: left as it is\n"; code != 0 || stdout != want {
 		t.Fatalf("the Job's command again = %d, want 0 and %q\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
 	}

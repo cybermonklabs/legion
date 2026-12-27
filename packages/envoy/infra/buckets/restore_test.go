@@ -1,7 +1,9 @@
 package buckets
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func snapshotOf(t *testing.T, conn *natsgo.Conn, stream string) (json.RawMessage, json.RawMessage, []byte) {
@@ -58,9 +61,9 @@ func snapshotOf(t *testing.T, conn *natsgo.Conn, stream string) (json.RawMessage
 	}
 }
 
-func restoreAs(conn *natsgo.Conn, stream string, config, state json.RawMessage, data []byte) error {
+func restoreAs(ctx context.Context, conn *natsgo.Conn, stream string, config, state json.RawMessage, data []byte) error {
 	request, _ := json.Marshal(map[string]json.RawMessage{"config": config, "state": state})
-	reply, err := conn.Request("$JS.API.STREAM.RESTORE."+stream, request, 5*time.Second)
+	reply, err := conn.RequestWithContext(ctx, "$JS.API.STREAM.RESTORE."+stream, request)
 	if err != nil {
 		return fmt.Errorf("restore request: %w", err)
 	}
@@ -75,11 +78,11 @@ func restoreAs(conn *natsgo.Conn, stream string, config, state json.RawMessage, 
 	}
 	for start := 0; start < len(data); start += 64 * 1024 {
 		chunk := data[start:min(start+64*1024, len(data))]
-		if _, err := conn.Request(answer.DeliverSubject, chunk, 5*time.Second); err != nil {
+		if _, err := conn.RequestWithContext(ctx, answer.DeliverSubject, chunk); err != nil {
 			return fmt.Errorf("send a chunk to %s: %w", answer.DeliverSubject, err)
 		}
 	}
-	done, err := conn.Request(answer.DeliverSubject, nil, 30*time.Second)
+	done, err := conn.RequestWithContext(ctx, answer.DeliverSubject, nil)
 	if err != nil {
 		return fmt.Errorf("end the restore: %w", err)
 	}
@@ -129,20 +132,25 @@ func TestTheRestoreRunsUnderExactlyTheCommandsGrant(t *testing.T) {
 				t.Fatalf("delete the bucket before its restore: %v", err)
 			}
 
-			user, err := testnats.ConnectSeed(t, uri, bucketsSeed, natsgo.CustomInboxPrefix(InboxPrefix))
+			ctx, refused := context.WithCancelCause(testwait.Context(t))
+			defer refused(nil)
+			user, err := testnats.ConnectSeed(t, uri, bucketsSeed, natsgo.CustomInboxPrefix(InboxPrefix),
+				natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { refused(err) }))
 			if err != nil {
 				t.Fatalf("connect as the buckets user: %v", err)
 			}
 			defer user.Close()
-			err = restoreAs(user, stream, streamConfig, state, data)
+			err = restoreAs(ctx, user, stream, streamConfig, state, data)
+			cause := context.Cause(ctx)
 			if c.refused {
-				if err == nil {
-					t.Fatalf("the restore as a user granted Grant() without %s succeeded, want it refused", chunks)
+				if !errors.Is(err, context.Canceled) || !errors.Is(cause, natsgo.ErrPermissionViolation) ||
+					!strings.Contains(cause.Error(), `Permissions Violation for Publish to "`+strings.TrimSuffix(chunks, "*")) {
+					t.Fatalf("the restore as a user granted Grant() without %s returned %v, want the server's refusal of a publish there; cause: %v", chunks, err, cause)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("the restore as a user granted exactly Grant(): %v", err)
+				t.Fatalf("the restore as a user granted exactly Grant(): %v; cause: %v", err, cause)
 			}
 			restored, err := js.KeyValue(bus.SessionBucket)
 			if err != nil {
