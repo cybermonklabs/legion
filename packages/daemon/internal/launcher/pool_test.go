@@ -335,12 +335,18 @@ func TestPoolLauncherIsReadyOnlyOnceItsAnswerIsRead(t *testing.T) {
 	t.Parallel()
 	dir := poolRolesDir(t)
 	link := newTestPoolLink(t, dir)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
 	daemon, launcher := net.Pipe()
-	ended := make(chan error, 1)
+	context.AfterFunc(ctx, func() { _, _ = daemon.Close(), launcher.Close() })
+	ended := make(chan struct{})
 	go func() {
-		_, err := link.converse(testwait.Context(t), launcher, "pipe")
-		ended <- err
+		defer close(ended)
+		_, _ = link.converse(ctx, launcher, "pipe")
 	}()
+	t.Cleanup(func() {
+		cancel()
+		<-ended
+	})
 	writer := shimwire.NewWriter(daemon)
 	if frame, err := readFrame(shimwire.NewReader(daemon)); err != nil {
 		t.Fatalf("the pool hello: %v", err)
@@ -368,9 +374,11 @@ func TestPoolLauncherIsReadyOnlyOnceItsAnswerIsRead(t *testing.T) {
 	if answer, ok := frame.(shimwire.LauncherAdoptResult); !ok || !answer.OK {
 		t.Fatalf("the adoption's answer is %+v, want OK", frame)
 	}
-	<-link.ready
-	_ = daemon.Close()
-	<-ended
+	select {
+	case <-link.ready:
+	case <-ctx.Done():
+		t.Fatal("the pool launcher is not ready though the daemon has read its answer")
+	}
 }
 
 // A warm pod's launcher run as `legion launcher --pool` says hello with the pod's pool token and
