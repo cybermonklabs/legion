@@ -10,10 +10,8 @@ body: |-
   The Inbox keeps its list mounted when the last row is dismissed, so focus follows the list's
   visibility. Phone composer tests await the loaded dialog, and Agents round-trip tests await
   the committed Inbox before returning.
-  Search reach tests bind the query's full argument list.
   Browser tests use the current issue tabs. Agent delivery
-  checks follow the same attempt from the pending send response to its queued record. The skip
-  reader recognizes the restored-corpus search measurement without exempting behavior tests.
+  checks follow the same attempt from the pending send response to its queued record.
   Test tracing records actual batch completions.
   The Inbox columns retain the checkbox label's full gutter without moving its input or row content.
   The new issue page's header and Dashboard share the outline's coverage read, while today's tabs
