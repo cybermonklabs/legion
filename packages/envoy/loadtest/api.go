@@ -24,6 +24,7 @@ type api struct {
 	token       string
 	client      *http.Client
 	people      *personAuth
+	forms       *http.Client
 	conditional conditionalReads
 }
 
@@ -34,11 +35,15 @@ func newAPI(base, token string, maxIdle int) *api {
 		MaxIdleConnsPerHost: maxIdle,
 		IdleConnTimeout:     90 * time.Second,
 	}
-	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: 30 * time.Second}}
+	forms := tr.Clone()
+	forms.DisableCompression = true
+	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: 30 * time.Second},
+		forms: &http.Client{Transport: forms, Timeout: issueListTimeout}}
 }
 
 type who struct {
 	person    string
+	token     string
 	userAgent string
 }
 
@@ -54,6 +59,8 @@ type callResult struct {
 	conn              connInfo
 	err               error
 	connFailure       string
+	cut               bool
+	bytes             int64
 }
 
 type connInfo struct {
@@ -211,10 +218,15 @@ func (a *api) callRaw(ctx context.Context, method, path string, w who, contentTy
 	return a.callRawWithHeaders(ctx, method, path, w, contentType, payload, callHeaders{})
 }
 
+func (a *api) callForm(ctx context.Context, path string, w who, form *routeForm) callResult {
+	return a.callRawWithHeaders(ctx, http.MethodGet, path, w, "", nil, callHeaders{form: form})
+}
+
 type callHeaders struct {
 	key         string
 	ifNoneMatch string
 	userAgent   string
+	form        *routeForm
 }
 
 func (a *api) callRawWithHeaders(ctx context.Context, method, path string, w who, contentType string, payload []byte, headers callHeaders) callResult {
@@ -251,33 +263,46 @@ func (a *api) callRawWithHeaders(ctx context.Context, method, path string, w who
 	if headers.ifNoneMatch != "" {
 		req.Header.Set("If-None-Match", headers.ifNoneMatch)
 	}
-	if headers.userAgent != "" {
-		req.Header.Set("User-Agent", headers.userAgent)
-	} else if w.userAgent != "" {
-		req.Header.Set("User-Agent", w.userAgent)
-	}
 	if payload != nil && contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	if w.person != "" {
+	switch {
+	case w.person != "":
 		if err := a.people.apply(req.Header, w.person, method); err != nil {
 			now := time.Now().UnixNano()
 			return callResult{start: now, end: now, err: err}
 		}
-	} else {
+	case w.token != "":
+		req.Header.Set("Authorization", "Bearer "+w.token)
+	default:
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}
 	if headers.key != "" {
 		req.Header.Set(contracts.IdempotencyKeyHeader, headers.key)
 	}
+	client := a.client
+	if headers.form != nil {
+		client = a.forms
+		headers.form.setHeaders(req.Header)
+	}
+	if headers.userAgent != "" {
+		req.Header.Set("User-Agent", headers.userAgent)
+	} else if w.userAgent != "" {
+		req.Header.Set("User-Agent", w.userAgent)
+	}
 	res := callResult{start: time.Now().UnixNano()}
-	resp, err := a.client.Do(req)
+	resp, err := client.Do(req)
 	if err == nil {
 		res.status = resp.StatusCode
 		res.etag = resp.Header.Get("ETag")
 		res.replayed = resp.Header.Get(contracts.IdempotencyReplayedHeader) == "?1"
 		res.attachment = isAttachment(resp.Header.Get("Content-Disposition"))
-		res.body, err = io.ReadAll(resp.Body)
+		if headers.form != nil {
+			res.body, res.bytes, err = headers.form.read(resp)
+			res.cut = err != nil
+		} else {
+			res.body, err = io.ReadAll(resp.Body)
+		}
 		_ = resp.Body.Close()
 	}
 	res.end = time.Now().UnixNano()

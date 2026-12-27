@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -36,10 +35,6 @@ const (
 	signInRetry    = 30 * time.Second
 	signInPause    = 200 * time.Millisecond
 )
-
-const personCount = 7
-
-func personName(i int) string { return "person-" + strconv.Itoa(i) }
 
 const probeViewer = "viewer-probe"
 
@@ -130,14 +125,30 @@ type signInRecord struct {
 }
 
 func runSignInNames(cfg runConfig) []string {
-	reads := cfg.requests > 0 && slices.ContainsFunc(slices.Concat(cfg.routes.Routes, cfg.baselineRoutes.Routes), func(r route) bool { return r.Person })
 	people := cfg.editors.editors
-	if reads || (cfg.events > 0 && cfg.human > 0) {
-		people = max(people, personCount)
+	if cfg.events > 0 && cfg.human > 0 {
+		people = max(people, routePeople)
 	}
-	names := make([]string, 0, people+cfg.live+1+len(cfg.signInExtra))
+	var fixed []string
+	if cfg.requests > 0 {
+		for _, rt := range slices.Concat(cfg.routes.Routes, cfg.baselineRoutes.Routes) {
+			switch {
+			case rt.Identity != identityPerson:
+			case rt.person == "":
+				people = max(people, routePeople)
+			default:
+				fixed = append(fixed, rt.person)
+			}
+		}
+	}
+	names := make([]string, 0, people+len(fixed)+cfg.live+1+len(cfg.signInExtra))
 	for i := range people {
-		names = append(names, personName(i))
+		names = append(names, routePerson(i))
+	}
+	for _, name := range fixed {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
 	}
 	for i := range cfg.live {
 		names = append(names, viewerName(i))

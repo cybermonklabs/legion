@@ -1019,7 +1019,7 @@ describe("the parser", () => {
       const standIn = join(dir, "bin", "shelltree");
       writeFileSync(
         standIn,
-        `#!/bin/sh\nprintf 'called:%s\\n' "$#" >>"$0.calls"\n/bin/cat >/dev/null\nprintf '%s\\n' '{"Type":"File","StandIn":true}'\n`,
+        `#!/bin/sh\nprintf 'called:%s\\n' "$#" >>"$0.calls"\n/bin/cat >/dev/null\nprintf '%s\\n' '{"tree":{"Type":"File","StandIn":true}}'\n`,
         { mode: 0o755 }
       );
       return relative(dir, standIn);
@@ -1037,7 +1037,7 @@ describe("the parser", () => {
     const standIn = (at: string, from: string) =>
       writeFileSync(
         at,
-        `#!/bin/sh\n/bin/cat >/dev/null\nprintf '%s\\n' '{"Type":"File","From":"${from}"}'\n`,
+        `#!/bin/sh\n/bin/cat >/dev/null\nprintf '%s\\n' '{"tree":{"Type":"File","From":"${from}"}}'\n`,
         { mode: 0o755 }
       );
     const { run } = scanWith(

@@ -532,8 +532,8 @@ func TestAPageScenarioRunLeavesTheMixSummaryShapeUnchanged(t *testing.T) {
 		t.Fatalf("readPageReplaySetup: %v", err)
 	}
 	var names []string
-	for i := range personCount {
-		names = append(names, personName(i))
+	for i := range routePeople {
+		names = append(names, routePerson(i))
 	}
 	people := standInPeople(srv.URL, slices.Concat(names, setup.clientNames())...)
 

@@ -168,7 +168,7 @@ func fixtureRequestLine(t *testing.T, fixture, route string) string {
 	return ""
 }
 
-func withFields(line string, pairs ...string) string {
+func setFields(line string, pairs ...string) string {
 	for i := 0; i+1 < len(pairs); i += 2 {
 		name, value := pairs[i], pairs[i+1]
 		at := strings.Index(line, " "+name+"=") + 1
@@ -186,7 +186,7 @@ func withFields(line string, pairs ...string) string {
 
 func logLines(b *strings.Builder, at *time.Time, base string, n, status int, elapsedMs int64) {
 	for range n {
-		b.WriteString(withFields(base, "time", at.Format(time.RFC3339Nano), "status", strconv.Itoa(status),
+		b.WriteString(setFields(base, "time", at.Format(time.RFC3339Nano), "status", strconv.Itoa(status),
 			"elapsed_ms", strconv.FormatInt(elapsedMs, 10)))
 		b.WriteByte('\n')
 		*at = at.Add(time.Millisecond)
@@ -675,7 +675,7 @@ func scenarioPageLines(t *testing.T, sum pageScenarioSummary) []pageLogLine {
 		for _, o := range c.Openings {
 			shift := time.Duration((o.ScheduledOffsetS - first) * float64(time.Second))
 			for i, r := range page {
-				text := withFields(texts[i], "time", r.at.Add(shift).UTC().Format(time.RFC3339Nano), "user_agent", c.UserAgent,
+				text := setFields(texts[i], "time", r.at.Add(shift).UTC().Format(time.RFC3339Nano), "user_agent", c.UserAgent,
 					"caller", c.Login, "elapsed_ms", "20")
 				out = append(out, pageLogLine{client: c.ID, k: o.K, key: r.routeKey, text: text})
 			}
@@ -777,7 +777,7 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		out := slices.Clone(lines)
 		for i := range out {
 			if n > 0 && out[i].key == key {
-				out[i].text = withFields(out[i].text, pairs...)
+				out[i].text = setFields(out[i].text, pairs...)
 				n--
 			}
 		}
@@ -802,8 +802,8 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		lines[first].text = withFields(lines[first].text, "time", b.at.UTC().Format(time.RFC3339Nano), "caller", b.caller, "user_agent", b.userAgent)
-		lines[second].text = withFields(lines[second].text, "time", a.at.UTC().Format(time.RFC3339Nano), "caller", a.caller, "user_agent", a.userAgent)
+		lines[first].text = setFields(lines[first].text, "time", b.at.UTC().Format(time.RFC3339Nano), "caller", b.caller, "user_agent", b.userAgent)
+		lines[second].text = setFields(lines[second].text, "time", a.at.UTC().Format(time.RFC3339Nano), "caller", a.caller, "user_agent", a.userAgent)
 		return lines
 	}
 	verdictLine := func(r latencyResult) string {
@@ -994,15 +994,24 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		}
 	})
 
-	t.Run("a failed map line does not count as one of an opening's two successful reads", func(t *testing.T) {
-		lines := slices.Clone(page)
-		first := slices.IndexFunc(lines, func(l pageLogLine) bool { return l.client == "client-00" && l.k == 0 && l.key == mapKey })
+	t.Run("a failed or cut map line does not count as one of an opening's two successful reads", func(t *testing.T) {
+		first := slices.IndexFunc(page, func(l pageLogLine) bool { return l.client == "client-00" && l.k == 0 && l.key == mapKey })
 		if first < 0 {
 			t.Fatal("the fixture has no question-map line for client-00 opening k=0")
 		}
-		lines[first].text = withFields(lines[first].text, "status", "500")
-		r := over(t, logOf(lines), sum)
-		r.wantFail(t, "client-00: opening k=0 has 1 successful question-map request line, want 2")
+		for name, text := range map[string]string{
+			"status 500":              setFields(page[first].text, "status", "500"),
+			"status 200 aborted=true": page[first].text + " aborted=true",
+		} {
+			t.Run(name, func(t *testing.T) {
+				lines := slices.Clone(page)
+				lines[first].text = text
+				r := over(t, logOf(lines), sum)
+				r.wantFail(t, "client-00: opening k=0 has 1 successful question-map request line, want 2",
+					"599 answered 2xx of 600 scheduled")
+				r.wantCells(t, scenarioMap, map[string]string{"200s": "599", "5xx": "1"})
+			})
+		}
 	})
 
 	t.Run("the scenario's requests are reported in their own rows and the polls' in theirs", func(t *testing.T) {
@@ -1177,7 +1186,7 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 	})
 
 	t.Run("a scenario request of a route the scenario never sends fails", func(t *testing.T) {
-		stray := withFields(fixtureRequestLine(t, "signin-check-cookie.log", "/api/v1/agents/{session_id}/answers"),
+		stray := setFields(fixtureRequestLine(t, "signin-check-cookie.log", "/api/v1/agents/{session_id}/answers"),
 			"time", sum.WindowStart.Add(40*time.Second).UTC().Format(time.RFC3339Nano), "user_agent", "dispatch-map-scenario/client-00")
 		r := over(t, logOf(page, stray), sum)
 		r.wantVerdict(t, "scenario "+answersRoute, "not judged")
@@ -1371,7 +1380,7 @@ func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
 		if err == nil || !strings.Contains(out, "\nverdict: no control pass: ") {
 			t.Errorf("the captured cookie step passes as the header control (%v):\n%s", err, out)
 		}
-		agentMap := withFields(cookieLogLine(t, fx.log, holding(`msg="dispatch: request" `, " caller=person-3@loadtest.test ")),
+		agentMap := setFields(cookieLogLine(t, fx.log, holding(`msg="dispatch: request" `, " caller=person-3@loadtest.test ")),
 			"caller_kind", "shared-token", "caller", `""`, "user_agent", "Go-http-client/1.1")
 		out, err = headerControl(t, signInCheckStep(t, fx.log+agentMap+"\n", fx.signins, fx.windowStart), fx.scenarioAt, fx.people)
 		if err == nil || !strings.Contains(out, "\nFAIL: question-map identity: ") || strings.Contains(out, "FAIL: unsigned callers: ") ||

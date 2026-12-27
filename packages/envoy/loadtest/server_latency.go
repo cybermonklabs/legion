@@ -38,7 +38,10 @@ type requestLine struct {
 	callerKind string
 	caller     string
 	userAgent  string
+	aborted    bool
 }
+
+func (r requestLine) answered2xx() bool { return r.status/100 == 2 && !r.aborted }
 
 func isRequestLine(line string) bool {
 	for rest := line; ; {
@@ -93,7 +96,7 @@ func clipField(s string) string {
 }
 
 var requestLineFields = [...]string{"time", "method", "route", "status", "elapsed_ms", "db_ms", "db_wait_ms",
-	"caller_kind", "caller", "user_agent"}
+	"caller_kind", "caller", "user_agent", "aborted"}
 
 type requestFields uint16
 
@@ -151,6 +154,8 @@ func parseRequestLine(line string, need requestFields) (requestLine, error) {
 			r.caller = value
 		case "user_agent":
 			r.userAgent = value
+		case "aborted":
+			r.aborted, err = parseAborted(value)
 		}
 		if err != nil {
 			if key == "time" {
@@ -204,13 +209,16 @@ func (rl *routeLatency) add(r requestLine) {
 	if rl.status == nil {
 		rl.status = map[int]int{}
 	}
-	rl.status[r.status]++
-	switch r.status / 100 {
-	case 2:
+	if !r.aborted {
+		rl.status[r.status]++
+	}
+	switch {
+	case r.answered2xx():
 		rl.twoXX++
-	case 4:
+	case r.status/100 == 4:
 		rl.fourXX++
-	case 5:
+	}
+	if r.status/100 == 5 || r.aborted {
 		rl.fiveXX++
 	}
 	if r.status == 499 {
@@ -311,7 +319,7 @@ func readLatencyLog(r io.Reader, from, to time.Time) (latencyLog, error) {
 		routes := out.routes
 		if agents[req.userAgent] {
 			routes = out.scenario
-			out.scenarioLines = append(out.scenarioLines, scenarioLine{at: req.at, agent: req.userAgent, key: req.routeKey, status: req.status})
+			out.scenarioLines = append(out.scenarioLines, scenarioLine{at: req.at, agent: req.userAgent, key: req.routeKey, answered: req.answered2xx()})
 		}
 		rl := routes[req.routeKey]
 		if rl == nil {

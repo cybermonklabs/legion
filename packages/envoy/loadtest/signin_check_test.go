@@ -195,7 +195,7 @@ func TestSignInCheckReadsCapturedCookieRequestLines(t *testing.T) {
 	fx := readSignInCheckFixtures(t)
 	ws := fx.windowStart
 	inWindow := func(line string, after time.Duration) string {
-		return withFields(line, "time", ws.Add(after).UTC().Format(time.RFC3339Nano))
+		return setFields(line, "time", ws.Add(after).UTC().Format(time.RFC3339Nano))
 	}
 	run := func(t *testing.T, log string, signins []signInRecord, people map[string]*time.Time) signInCheckResult {
 		t.Helper()
@@ -225,7 +225,7 @@ func TestSignInCheckReadsCapturedCookieRequestLines(t *testing.T) {
 	t.Run("a person signins.json does not list fails", func(t *testing.T) {
 		r := run(t, fx.log, without("person-3"), fx.people)
 		r.wantFail(t, map[string][]string{"unsigned callers": {"caller=person-3@loadtest.test", "/api/v1/references/questions"}})
-		stranger := withFields(mapRead, "caller", "person-7@loadtest.test")
+		stranger := setFields(mapRead, "caller", "person-7@loadtest.test")
 		r = run(t, fx.log+stranger+"\n", fx.signins, fx.people)
 		r.wantFail(t, map[string][]string{"unsigned callers": {"caller=person-7@loadtest.test"}})
 	})
@@ -239,13 +239,13 @@ func TestSignInCheckReadsCapturedCookieRequestLines(t *testing.T) {
 			{"service", "service", "service:loadtest"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				wrong := withFields(mapRead, "caller_kind", tc.kind, "caller", tc.caller, "user_agent", "Go-http-client/1.1")
+				wrong := setFields(mapRead, "caller_kind", tc.kind, "caller", tc.caller, "user_agent", "Go-http-client/1.1")
 				run(t, fx.log+wrong+"\n", fx.signins, fx.people).wantFail(t, map[string][]string{
 					"question-map identity": {"/api/v1/references/questions", "caller_kind=" + tc.kind, "user_agent=Go-http-client/1.1"},
 				})
 			})
 		}
-		emptyCaller := withFields(mapRead, "caller_kind", "user", "caller", `""`, "user_agent", "Go-http-client/1.1")
+		emptyCaller := setFields(mapRead, "caller_kind", "user", "caller", `""`, "user_agent", "Go-http-client/1.1")
 		run(t, fx.log+emptyCaller+"\n", fx.signins, fx.people).wantFail(t, map[string][]string{
 			"unsigned callers":      {"/api/v1/references/questions", `caller=""`},
 			"question-map identity": {"/api/v1/references/questions", `caller=""`},
@@ -267,20 +267,20 @@ func TestSignInCheckReadsCapturedCookieRequestLines(t *testing.T) {
 		refused := cookieLogLine(t, fx.log, holding(" route=/auth/whoami ", " status=401 "))
 		r := run(t, fx.log+inWindow(refused, time.Minute)+"\n", fx.signins, fx.people)
 		r.wantFail(t, map[string][]string{"401 answers": {"/auth/whoami", "status 401"}, "anonymous requests": {"/auth/whoami"}})
-		r = run(t, fx.log+withFields(mapRead, "status", "401")+"\n", fx.signins, fx.people)
+		r = run(t, fx.log+setFields(mapRead, "status", "401")+"\n", fx.signins, fx.people)
 		r.wantFail(t, map[string][]string{"401 answers": {"caller=person-3@loadtest.test", "status 401"}})
 	})
 
 	t.Run("an anonymous request on /ws/live or a map route fails, and one on /healthz does not", func(t *testing.T) {
 		socket := cookieLogLine(t, fx.log, holding(" route=/ws/live ", " caller=viewer-0@loadtest.test "))
-		r := run(t, fx.log+withFields(socket, "caller_kind", "anonymous", "caller", `""`)+"\n", fx.signins, fx.people)
+		r := run(t, fx.log+setFields(socket, "caller_kind", "anonymous", "caller", `""`)+"\n", fx.signins, fx.people)
 		r.wantFail(t, map[string][]string{"anonymous requests": {"/ws/live", "caller_kind=anonymous"}})
-		r = run(t, fx.log+withFields(mapRead, "caller_kind", "anonymous", "caller", `""`)+"\n", fx.signins, fx.people)
+		r = run(t, fx.log+setFields(mapRead, "caller_kind", "anonymous", "caller", `""`)+"\n", fx.signins, fx.people)
 		r.wantFail(t, map[string][]string{
 			"anonymous requests":    {"/api/v1/references/questions", "caller_kind=anonymous"},
 			"question-map identity": {"/api/v1/references/questions", "caller_kind=anonymous"},
 		})
-		healthz := withFields(mapRead, "route", "/healthz", "path", "/healthz", "caller_kind", "anonymous", "caller", `""`)
+		healthz := setFields(mapRead, "route", "/healthz", "path", "/healthz", "caller_kind", "anonymous", "caller", `""`)
 		run(t, fx.log+healthz+"\n", fx.signins, fx.people).wantPass(t)
 	})
 
@@ -304,7 +304,7 @@ func TestSignInCheckReadsCapturedCookieRequestLines(t *testing.T) {
 			{"the shared session token", "session", "loadtest-session"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				wrong := withFields(line, "caller_kind", tc.kind, "caller", tc.caller)
+				wrong := setFields(line, "caller_kind", tc.kind, "caller", tc.caller)
 				r := run(t, fx.log+wrong+"\n", fx.signins, fx.people)
 				r.wantFail(t, map[string][]string{"scenario identity": {client.UserAgent, "caller_kind=" + tc.kind,
 					"caller=" + tc.caller, signInLogin(client.Name)}})
@@ -389,6 +389,7 @@ func TestSignInCheckReadsCapturedCookieRequestLines(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // it clears the PG* variables that pgx reads (t.Setenv).
 func TestSignInCheckCLIReadsConfirmedMembershipFromPostgres(t *testing.T) {
 	bin := os.Getenv("PGBIN")
 	binary := os.Getenv("LOADTEST_TEST_BINARY")
@@ -440,7 +441,7 @@ func TestSignInCheckCLIReadsConfirmedMembershipFromPostgres(t *testing.T) {
 	})
 	adminURL := fmt.Sprintf("postgres://postgres@127.0.0.1:%d/postgres?sslmode=disable", port)
 	var admin *pgx.Conn
-	testwait.Until(t, "the owned PostgreSQL cluster to accept a connection", func() (error, bool) {
+	if err := testwait.Until(t, "the owned PostgreSQL cluster to accept a connection", func() (error, bool) {
 		select {
 		case <-server.Exited:
 			t.Fatalf("owned PostgreSQL exited before readiness:\n%s", server.Output)
@@ -449,7 +450,9 @@ func TestSignInCheckCLIReadsConfirmedMembershipFromPostgres(t *testing.T) {
 		var connErr error
 		admin, connErr = pgx.Connect(ctx, adminURL)
 		return connErr, connErr == nil
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	defer func() { _ = admin.Close(context.Background()) }()
 	if _, err := admin.Exec(ctx, `create database dispatch`); err != nil {
 		t.Fatal(err)

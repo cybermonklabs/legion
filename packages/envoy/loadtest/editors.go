@@ -494,7 +494,7 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 	for i := range cfg.editors {
 		d := w.docs[i%cfg.docs]
 		url := base + "/ws/doc/" + d.artifactID + "?schema_version=" + schema
-		login := personName(i)
+		login := routePerson(i)
 		current := new(atomic.Pointer[editorConn])
 		w.current = append(w.current, current)
 		w.all.Go(func() {

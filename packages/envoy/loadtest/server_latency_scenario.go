@@ -25,10 +25,10 @@ func pageScenarioAgents() map[string]bool {
 var scenarioJudgedRoute = questionMapPollRoute
 
 type scenarioLine struct {
-	at     time.Time
-	agent  string
-	key    routeKey
-	status int
+	at       time.Time
+	agent    string
+	key      routeKey
+	answered bool
 }
 
 type scenarioCredit struct {
@@ -264,7 +264,7 @@ func accountScenarioClients(sum *pageScenarioSummary, lines []scenarioLine) ([]*
 		}
 		if in {
 			c.byOpening[k]++
-			if l.key == scenarioJudgedRoute && l.status/100 == 2 {
+			if l.key == scenarioJudgedRoute && l.answered {
 				c.mapsByOpening[k]++
 			}
 		} else {

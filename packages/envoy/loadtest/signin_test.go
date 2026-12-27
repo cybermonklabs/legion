@@ -657,16 +657,28 @@ func TestARunSignsInEveryNameItsConfigurationSends(t *testing.T) {
 		_, _ = io.WriteString(w, `{}`)
 	})
 
+	fixed, err := parseRouteMix("fixed-people", strings.Join([]string{
+		"1 browser person GET /api/v1/issues/{key}",
+		"1 browser person:person-3 GET /api/v1/issues/{key}/comments",
+		"1 browser person:person-9 GET /api/v1/issues/{key}/asks",
+	}, "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	for _, tc := range []struct {
-		name  string
-		extra []string
-		want  []string
+		name   string
+		routes routeMix
+		extra  []string
+		want   []string
 	}{
-		{"a polls step", nil, want},
-		{"a polls step with the seam's extra names", clients, slices.Concat(want, clients)},
+		{"a polls step", routes, nil, want},
+		{"a polls step with the seam's extra names", routes, clients, slices.Concat(want, clients)},
+		{"a mix whose rows name their own person", fixed, nil, slices.Insert(slices.Clone(want), 7, "person-9")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := pollsStep
+			cfg.routes, cfg.baselineRoutes = tc.routes, tc.routes
 			cfg.signInExtra = tc.extra
 			cfg.out = t.TempDir()
 			s.mu.Lock()
