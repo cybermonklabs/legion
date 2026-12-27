@@ -101,7 +101,7 @@ func commentScopes(rows, askIDs, param string, bound bool) string {
 		),
 		listed as materialized (
 			select c.id, c.issue_key, listed_step.reply_to, c.replies_to_block,
-			       ` + commentOwnScopeOf(`case when listed_ask.hidden then null::uuid else listed_ask.doc end`) + ` as own_doc,
+			       ` + commentOwnScopeOf(`case when listed_ask.hidden and `+scope.visible("ask", `listed_ask.id::text`)+` then null::uuid else listed_ask.doc end`) + ` as own_doc,
 			       ` + quotedKind + ` as quoted_kind, ` + quotedID + ` as quoted_id,
 			       ` + blocked + ` as blocked, ` + commentReadable + ` as readable, ` + commentDependent + ` as dependent
 			from (` + rows + `) c

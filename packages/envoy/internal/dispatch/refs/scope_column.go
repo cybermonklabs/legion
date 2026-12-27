@@ -149,7 +149,7 @@ func documentAddressOf(id string) string {
 func (scope loaderScopeAccess) commentStepJoins() string {
 	return commentOwnScopeJoin + `
 		cross join lateral (select ` + scope.askHidden() + ` as ask_hidden offset 0) scope_ask
-		cross join lateral (select ` + commentOwnScopeOf(`case when scope_ask.ask_hidden then null::uuid else `+askScope+` end`) + ` as own_doc,
+		cross join lateral (select ` + commentOwnScopeOf(`case when scope_ask.ask_hidden and `+scope.visible("ask", `k.id::text`)+` then null::uuid else `+askScope+` end`) + ` as own_doc,
 			case when ` + scope.replyHidden() + ` then null::uuid else c.reply_to end as reply_to offset 0) scope_step`
 }
 
