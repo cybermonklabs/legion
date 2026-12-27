@@ -1,7 +1,8 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, jest, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
+import { settledInRealTime } from "@legion/test-fixtures/fake-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import type { WorkerReply, WorkerRequest, WorkerTask } from "../test/envoy-session-worker";
@@ -189,34 +190,32 @@ async function onWorkerThread(task: WorkerTask, target: Worker = worker): Promis
   const { promise, resolve, reject } = Promise.withResolvers<string>();
   const answered = (message: WorkerReply): void => {
     if (message.id !== request.id) return;
-    stop();
     if ("error" in message) reject(new Error(message.error));
     else resolve(message.address);
   };
-  const failed = (error: Error): void => {
-    stop();
-    reject(error);
-  };
-  const stop = (): void => {
-    target.off("message", answered);
-    target.off("error", failed);
-  };
   try {
     target.on("message", answered);
-    target.on("error", failed);
+    target.on("error", reject);
     target.postMessage(request);
-    return await settled(`the worker thread's reply to ${task.kind}`, promise);
+    return await settledInRealTime(`the worker thread's reply to ${task.kind}`, promise);
   } finally {
-    stop();
+    target.off("message", answered);
+    target.off("error", reject);
   }
 }
+
+const MAIN_THREAD_ANSWER_MS = 2_000;
 
 async function expireWorkerClock(
   target: Worker,
   request: Extract<WorkerTask, { readonly kind: "resolve" }>
 ): Promise<string> {
   const barrier = new BroadcastChannel(`envoy-session-clock-${crypto.randomUUID()}`);
-  barrier.addEventListener("message", (event) => barrier.postMessage(event.data));
+  barrier.addEventListener("message", (event) => {
+    jest.advanceTimersByTime(MAIN_THREAD_ANSWER_MS);
+    barrier.postMessage(event.data);
+  });
+  jest.useFakeTimers();
   try {
     return await onWorkerThread(
       {
@@ -227,6 +226,7 @@ async function expireWorkerClock(
       target
     );
   } finally {
+    jest.useRealTimers();
     barrier.close();
   }
 }

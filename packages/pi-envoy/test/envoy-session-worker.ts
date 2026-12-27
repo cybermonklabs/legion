@@ -38,12 +38,6 @@ const instance = {};
 let directLink: WorkerDirectReplyLink | undefined;
 let received = Promise.withResolvers<string>();
 let written = Promise.withResolvers<void>();
-let clock:
-  | {
-      readonly ready: PromiseWithResolvers<void>;
-      readonly done: PromiseWithResolvers<void>;
-    }
-  | undefined;
 
 async function answer(request: WorkerRequest): Promise<string> {
   switch (request.kind) {
@@ -109,11 +103,7 @@ async function answer(request: WorkerRequest): Promise<string> {
       return "";
     case "clock-expire": {
       const barrier = new BroadcastChannel(request.barrier);
-      const advancing = {
-        ready: Promise.withResolvers<void>(),
-        done: Promise.withResolvers<void>(),
-      };
-      clock = advancing;
+      const answered = Promise.withResolvers<void>();
       let complete = false;
       const finish = (): void => {
         complete = true;
@@ -122,9 +112,9 @@ async function answer(request: WorkerRequest): Promise<string> {
         jest.useFakeTimers();
         const resolution = resolveEnvoySession(request.transcript, request.sessionID);
         void resolution.then(finish, finish);
-        barrier.addEventListener("message", () => advancing.ready.resolve(), { once: true });
+        barrier.addEventListener("message", () => answered.resolve(), { once: true });
         barrier.postMessage("");
-        await advancing.ready.promise;
+        await answered.promise;
         await turn();
         for (let elapsed = 0; !complete && elapsed < 2_000; elapsed++) {
           jest.advanceTimersByTime(1);
@@ -136,20 +126,12 @@ async function answer(request: WorkerRequest): Promise<string> {
         return await resolution;
       } finally {
         barrier.close();
-        clock = undefined;
         jest.useRealTimers();
-        advancing.done.resolve();
       }
     }
     case "reset":
-      try {
-        clock?.ready.resolve();
-        await clock?.done.promise;
-        resetEnvoySessionsForTests();
-        return "";
-      } finally {
-        jest.useRealTimers();
-      }
+      resetEnvoySessionsForTests();
+      return "";
   }
 }
 
