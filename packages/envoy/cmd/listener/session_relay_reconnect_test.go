@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -358,17 +359,103 @@ func TestRelayRestartsKeepTheConsumerOfASessionWithAnUnconfirmedMessage(t *testi
 	awaitAcked(t, rig.consumers, sessionID, heldSeq)
 }
 
-func TestARelayRestartsAgainWhenTheServerPutNoUnconfirmedMessageBack(t *testing.T) {
+func pullAsAnEndedListener(t *testing.T, rig *relayRig, sessionID string, seq uint64) {
+	t.Helper()
+	if err := pulledByAnEndedListener(testwait.Context(t), rig, sessionID, seq); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func pulledByAnEndedListener(ctx context.Context, rig *relayRig, sessionID string, seq uint64) error {
+	info, err := rig.consumers.Info(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("read the consumer of %s: %w", sessionID, err)
+	}
+	ended, err := rig.consumers.Pull(ctx, sessionID, info.Name)
+	if err != nil {
+		return fmt.Errorf("pull as the listener that ends: %w", err)
+	}
+	defer ended.Stop()
+	if msg, err := ended.Next(ctx); err != nil || msg.StreamSeq != seq {
+		return fmt.Errorf("the ending listener pulled %d, %w; want %d", msg.StreamSeq, err, seq)
+	}
+	return nil
+}
+
+func TestAMessageAnEndedListenerPulledDuringTheRestartComesAsAFirstDelivery(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
-	sessionID := "ses_relay_put_back_late_" + id.New()
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	sessionID := "ses_relay_pulled_during_" + id.New()
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	topic := contracts.LegacyAgentSubject(sessionID)
+	held, heldSeq := rig.storeEvent(t, topic)
+	pullAsAnEndedListener(t, rig, sessionID, heldSeq)
+	late := listenerTestEnvelope(topic, "relay-test-late")
+	lateData := marshalListenerEnvelope(t, late)
+	var pulled sync.Once
+	rig.deps.consumers.consumers.SetRequeueFault(func() bool {
+		pulled.Do(func() {
+			ack, err := rig.harness.client.JS().Publish(topic, lateData)
+			if err == nil {
+				err = pulledByAnEndedListener(testwait.Context(t), rig, sessionID, ack.Sequence)
+			}
+			if err != nil {
+				t.Error(err)
+			}
+		})
+		return false
+	})
+	rig.relays.setOwned(true)
+	frames := standIn.receive(t, 2)
+	requireFrames(t, frames, held, late)
+	for _, frame := range frames {
+		if delivered := frame.msg.Header.Get(bus.RelayHeaderDelivered); delivered != "1" {
+			t.Errorf("the message at %d, which no session was shown, came with %s %q, want 1", frame.seq, bus.RelayHeaderDelivered, delivered)
+		}
+	}
+}
+
+func TestACopyFromAConsumerMadeAgainUnderARunningPullCountsFromOne(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	rig := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, url, nil, []bus.ConnectOption{bus.WithPullExpires(time.Second)}), url, relayPauseFirst, relayPauseMax, nil)
+	sessionID := "ses_relay_made_again_" + id.New()
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerReceived)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-	held, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-	requireFrames(t, standIn.receive(t, 1), held)
+	topic := contracts.LegacyAgentSubject(sessionID)
+	held, heldSeq := rig.storeEvent(t, topic)
+	pullAsAnEndedListener(t, rig, sessionID, heldSeq)
+	var restarted sync.Once
+	rig.deps.consumers.consumers.SetBeforeNextPull(func(string) {
+		restarted.Do(func() {
+			start, err := rig.consumers.RestartAtFloor(testwait.Context(t), sessionID, []string{topic, "notifications.github.example.repository.pr.1"})
+			if err != nil || !start.Created {
+				t.Errorf("another listener's restart with a changed filter = %+v, %v; want the consumer made again", start, err)
+			}
+		})
+	})
+	rig.relays.setOwned(true)
+	for copies := range 2 {
+		frames := standIn.receive(t, 1)
+		requireFrames(t, frames, held)
+		if delivered := frames[0].msg.Header.Get(bus.RelayHeaderDelivered); delivered != "1" {
+			t.Fatalf("copy %d of the message, the first of its consumer, came with %s %q, want 1", copies+1, bus.RelayHeaderDelivered, delivered)
+		}
+	}
+}
+
+func TestARelayRestartsAgainWhenTheServerPutNoUnconfirmedMessageBack(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	sessionID := "ses_relay_put_back_late_" + id.New()
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	held, heldSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	pullAsAnEndedListener(t, rig, sessionID, heldSeq)
 	var asked atomic.Int32
 	rig.deps.consumers.consumers.SetRequeueFault(func() bool { return asked.Add(1) == 1 })
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+	rig.relays.setOwned(true)
 	requireFrames(t, standIn.receive(t, 1), held)
 	if times := asked.Load(); times != 2 {
 		t.Fatalf("the relay asked the server %d times to put the message back, want 2: the first put nothing back, so only a second brings the message before the ack wait of %s has passed", times, bus.SessionConsumerAckWait)
@@ -382,19 +469,7 @@ func TestAMessageAnEndedListenerPulledAndNeverSentComesAsAFirstDelivery(t *testi
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	held, heldSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-	ctx := testwait.Context(t)
-	info, err := rig.consumers.Info(ctx, sessionID)
-	if err != nil {
-		t.Fatalf("read the consumer of %s: %v", sessionID, err)
-	}
-	ended, err := rig.consumers.Pull(ctx, sessionID, info.Name)
-	if err != nil {
-		t.Fatalf("pull as the listener that ends: %v", err)
-	}
-	if msg, err := ended.Next(ctx); err != nil || msg.StreamSeq != heldSeq {
-		t.Fatalf("the ending listener pulled %d, %v; want %d", msg.StreamSeq, err, heldSeq)
-	}
-	ended.Stop()
+	pullAsAnEndedListener(t, rig, sessionID, heldSeq)
 	rig.relays.setOwned(true)
 	frames := standIn.receive(t, 1)
 	requireFrames(t, frames, held)

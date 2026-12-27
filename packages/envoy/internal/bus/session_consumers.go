@@ -391,8 +391,9 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // sequence, and a CONSUMER.RESET, make nats-server count the messages pending from there: the count
 // can read each later block of the stream while writes to the stream wait for its lock. It deletes
 // the consumer and creates it at the sequence after its ack floor where the consumer has delivered
-// past the stream's end, and where a message awaits an acknowledgement while a pull request waits,
-// which would take what is put back, or while the filter changes.
+// past the stream's end, where the server answers an update that the consumer is gone, and where a
+// message awaits an acknowledgement while a pull request waits, which would take what is put back,
+// or while the filter changes.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	return s.restartAtFloor(ctx, sessionID, subjects, false)
 }
@@ -409,6 +410,7 @@ const (
 	recreateWaitingRequest recreateCause = "waiting_request"
 	recreateFilterChanged  recreateCause = "filter_changed"
 	recreatePastStreamEnd  recreateCause = "past_stream_end"
+	recreateConsumerGone   recreateCause = "consumer_gone"
 )
 
 func (s *SessionConsumers) recreateBeforeKeep(info *jetstream.ConsumerInfo, filters []string, dropRequests bool) recreateCause {
@@ -439,7 +441,14 @@ const (
 	requeueRestoreWait = 2 * time.Second
 )
 
-func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, config jetstream.ConsumerConfig) (taken bool, err error) {
+func keepFailed(err error) (SessionConsumerStart, recreateCause, *judgedEnd, error) {
+	if errors.Is(err, jetstream.ErrConsumerDoesNotExist) {
+		return SessionConsumerStart{}, recreateConsumerGone, nil, nil
+	}
+	return SessionConsumerStart{}, "", nil, err
+}
+
+func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
 	s.pendingMu.Lock()
 	fault, hold := s.requeueFault, s.requeueHold
 	s.pendingMu.Unlock()
@@ -459,9 +468,10 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, conf
 	defer cancel()
 	restored, restoreErr := s.upsert(restore, name, config, "update")
 	if err := errors.Join(namedOn(ctx, s.client.Connection(), err), restoreErr); err != nil {
-		return false, err
+		return nil, err
 	}
-	return info.NumWaiting > 0 || restored.NumWaiting > 0, nil
+	restored.NumWaiting = max(info.NumWaiting, restored.NumWaiting)
+	return restored, nil
 }
 
 func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string, subjects []string, dropRequests bool) (SessionConsumerStart, error) {
@@ -544,20 +554,22 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 		return SessionConsumerStart{}, recreatePastStreamEnd, &judgedEnd{seq: startSeq, read: state}, nil
 	}
 	if _, err := s.update(ctx, sessionID, name, info, filters); err != nil {
-		return SessionConsumerStart{}, "", nil, err
+		return keepFailed(err)
 	}
-	if info.NumAckPending > 0 {
+	redeliver := info.NumAckPending > 0
+	if redeliver {
 		config, _ := s.updated(info.Config, filters)
-		taken, err := s.requeueUnacked(ctx, name, config)
+		requeued, err := s.requeueUnacked(ctx, name, config)
 		if err != nil {
-			return SessionConsumerStart{}, "", nil, err
+			return keepFailed(err)
 		}
-		if taken {
+		info.Delivered, info.NumAckPending, info.NumWaiting = requeued.Delivered, requeued.NumAckPending, requeued.NumWaiting
+		if info.NumWaiting > 0 {
 			return SessionConsumerStart{}, recreateWaitingRequest, nil, nil
 		}
 	}
 	s.setPendingStart(name, 0)
-	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq, Requeued: info.NumAckPending}.withPrior(info), "", nil, nil
+	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq, Redeliver: redeliver, Requeued: info.NumAckPending}.withPrior(info), "", nil, nil
 }
 
 type judgedEnd struct {

@@ -1818,7 +1818,7 @@ func (c *sessionConsumerCounts) started(sessionID string, start bus.SessionConsu
 	}
 	c.clear(sessionID)
 	switch {
-	case start.Redeliver:
+	case start.Created && start.Redeliver:
 		c.restarts.Inc(consumerRestartRedeliver)
 	case start.Created:
 		c.restarts.Inc(metrics.Other)
@@ -2097,7 +2097,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	if err != nil {
 		return relayPaused, relayCancelUnknown
 	}
-	if !slices.Equal(filter, run.filter) || !slices.ContainsFunc(filter, matches) {
+	if !slices.Equal(filter, run.filter) || !slices.ContainsFunc(bus.SessionConsumerFilters(filter), matches) {
 		return rewind(filterChanged)
 	}
 	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
@@ -2231,14 +2231,14 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	streamID, gap, gapReason, owed, carried := start.StreamID, start.Gap, bus.RelayGapRetention, "", ""
 	earlier := map[uint64]uint64{}
 	if start.Requeued > 0 {
-		if pull.AwaitRequeued(ctx, start) == 0 && ctx.Err() == nil && run.requeueRepeats < relayRequeueRepeats {
+		if came, err := pull.AwaitRequeued(ctx, start); err == nil && came == 0 && run.requeueRepeats < relayRequeueRepeats {
 			run.requeueRepeats++
 			m.logger.Info("session relay restarts again: none of the unconfirmed messages its restart had the server put back came",
 				slog.String("session_id", sessionID), slog.Int("unconfirmed", start.Requeued), slog.Int("repeat", run.requeueRepeats))
 			return relayRewind
 		}
-		run.requeueRepeats = 0
 	}
+	run.requeueRepeats = 0
 	m.pruneRefusals(run, start)
 	m.pruneProofs(run, start)
 	for {
@@ -2267,11 +2267,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			return m.pullEnded(run, err)
 		}
 		if start.Requeued > 0 && msg.StreamSeq <= start.PriorDelivered {
-			if !slices.ContainsFunc(run.filter, func(filter string) bool { return routing.MatchTokens(filter, msg.Subject) }) {
-				m.confirmUnfollowed(sessionID, msg)
-				continue
-			}
-			if _, seen := earlier[msg.StreamSeq]; !seen {
+			if before, seen := earlier[msg.StreamSeq]; !seen || msg.Delivered <= before {
 				earlier[msg.StreamSeq] = msg.Delivered - 1
 			}
 			msg.Delivered -= earlier[msg.StreamSeq]
@@ -2479,16 +2475,6 @@ func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.
 	m.logger.Info(who+" withheld a frame from a session",
 		slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("reason", reason))
 	return true
-}
-
-func (m *sessionRelays) confirmUnfollowed(sessionID string, msg bus.SessionMessage) {
-	if err := msg.Ack(); err != nil {
-		m.logger.Warn("listener could not acknowledge an unconfirmed message on a topic the session no longer follows; the consumer delivers it again once its ack wait has passed",
-			slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.Uint64("stream_seq", msg.StreamSeq), slog.String("error", err.Error()))
-		return
-	}
-	m.logger.Info("listener acknowledged an unconfirmed message on a topic the session no longer follows, and did not send it",
-		slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.Uint64("stream_seq", msg.StreamSeq))
 }
 
 func (m *sessionRelays) giveBackWithheld(sessionID string, msg bus.SessionMessage, err error) {

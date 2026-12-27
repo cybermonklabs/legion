@@ -663,7 +663,7 @@ func TestSessionConsumerHeldFrameDoesNotDelayLaterReceiptsAndSurvivesARestart(t 
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	second := startSessionStandIn(t, rig.url, sessionID, show)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
-	requireFrames(t, second.receive(t, 3), e1, e2, e3)
+	requireFrames(t, second.receive(t, 1), e1)
 
 	ledgerMu.Lock()
 	got := slices.Clone(shown)
@@ -1938,6 +1938,12 @@ func testPausedRelayProbeRevalidates(t *testing.T, change string) {
 		if got := replayed.msg.Header.Get(bus.RelayHeaderStreamID); got != "probe-replacement" {
 			t.Fatalf("the probe sent the remembered stream identity %q after replacement", got)
 		}
+		standIn.noneBefore(t, marker)
+	case "unfollowed":
+		replayed := standIn.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{replayed}, old)
+		requireRewinds(t, rig, sessionID, relayRewindFilterChanged.String())
+		standIn.reply(replayed, bus.RelayReplyDone)
 		standIn.noneBefore(t, marker)
 	case "consumer replaced":
 		replayed := standIn.receive(t, 1)[0]

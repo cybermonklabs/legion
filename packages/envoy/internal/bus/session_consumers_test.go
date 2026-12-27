@@ -678,7 +678,7 @@ func TestRestartAtFloorWithAMessageAwaitingAnAckKeepsTheConsumerAndDeliversItAga
 	}); err != nil {
 		t.Fatalf("info after the restart: %v", err)
 	}
-	kept := SessionConsumerStart{Name: fixedName(t, session), StartSeq: held, StreamID: streamIDOf(t, consumers), AckFloor: held - 1, Requeued: 1, LastSeq: held,
+	kept := SessionConsumerStart{Name: fixedName(t, session), StartSeq: held, StreamID: streamIDOf(t, consumers), AckFloor: held - 1, Redeliver: true, Requeued: 1, LastSeq: held,
 		PriorDelivered: before.Delivered.Stream, PriorCreated: before.Created, PriorSent: before.Delivered.Consumer, CreatedAt: before.Created}
 	if start != kept {
 		t.Fatalf("RestartAtFloor with a message awaiting an ack = %+v, want %+v, the consumer kept at %d with the message put back", start, kept, held)
@@ -784,8 +784,8 @@ func TestAPullHandsOnReturnedMessagesInStreamOrderWhateverOrderTheyReachedTheQue
 	}
 	stored = append(stored, publishStored(t, owner, filters[0], "later"))
 	again := pullSession(t, consumers, session)
-	if came := again.AwaitRequeued(ctx, start); came != start.Requeued {
-		t.Fatalf("AwaitRequeued = %d, want the %d that the restart had put back", came, start.Requeued)
+	if came, err := again.AwaitRequeued(ctx, start); err != nil || came != start.Requeued {
+		t.Fatalf("AwaitRequeued = %d, %v; want the %d that the restart had put back", came, err, start.Requeued)
 	}
 	for _, want := range stored {
 		requireNext(t, again, want, "in stream order, although two reached the server's queue before the others")
@@ -813,10 +813,60 @@ func TestAPullWaitsForNoReturnedMessageBehindANewerOne(t *testing.T) {
 	}
 	later := publishStored(t, owner, filters[0], "later")
 	again := pullSession(t, consumers, session)
-	if came := again.AwaitRequeued(ctx, start); came != 0 {
-		t.Fatalf("AwaitRequeued = %d, want 0: the server put nothing back", came)
+	if came, err := again.AwaitRequeued(ctx, start); err != nil || came != 0 {
+		t.Fatalf("AwaitRequeued = %d, %v; want 0: the server put nothing back", came, err)
 	}
 	requireNext(t, again, later, "the newer message, kept for the first Next")
+}
+
+func TestARestartWhoseConsumerIsRemovedUnderItLosesNoMessage(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		plant func(*SessionConsumers, func())
+	}{
+		{"before its first update", func(s *SessionConsumers, remove func()) {
+			s.SetRequeueFault(func() bool { remove(); return false })
+		}},
+		{"between its two updates", func(s *SessionConsumers, remove func()) {
+			s.SetRequeueHold(func(context.Context) error { remove(); return nil })
+		}},
+	} {
+		for _, mode := range []string{"fixed", "fresh"} {
+			t.Run(row.name+"/"+mode, func(t *testing.T) {
+				t.Parallel()
+				var owner *Client
+				var consumers *SessionConsumers
+				if mode == "fresh" {
+					owner, consumers, _ = freshSessionConsumersOnStream(t)
+				} else {
+					owner, consumers = sessionConsumersOnStream(t)
+				}
+				ctx := testwait.Context(t)
+				const session = "ses_removed_under_restart"
+				filters := []string{contracts.LegacyAgentSubject(session)}
+				created, err := consumers.Ensure(ctx, session, filters, 0)
+				if err != nil {
+					t.Fatalf("ensure: %v", err)
+				}
+				held := publishStored(t, owner, filters[0], "held")
+				pull := pullSessionNamed(t, consumers, session, created.Name)
+				requireNext(t, pull, held, "the message stored for the session")
+				pull.Stop()
+				waitForAckPending(t, consumers, session, 1)
+				row.plant(consumers, func() {
+					if err := owner.JS().DeleteConsumer(Stream, created.Name); err != nil {
+						t.Errorf("remove the consumer under the restart: %v", err)
+					}
+				})
+				start, err := consumers.RestartAtFloor(ctx, session, filters)
+				if err != nil || !start.Created || start.StartSeq != held {
+					t.Fatalf("RestartAtFloor = %+v, %v; want the consumer created again at the unconfirmed message %d", start, err, held)
+				}
+				requireNext(t, pullSessionNamed(t, consumers, session, start.Name), held, "the unconfirmed message, which the removed consumer still owed")
+			})
+		}
+	}
 }
 
 func TestARestartLeavesNoShortAckWaitUnderAnotherRelaysPull(t *testing.T) {

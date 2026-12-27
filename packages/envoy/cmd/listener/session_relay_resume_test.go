@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -195,4 +196,23 @@ func TestAPausedProbeWhoseConsumerReadFailsKeepsTheConsumerAndBacksOff(t *testin
 	requireFrames(t, silent.receive(t, 1), e1)
 	requireSameConsumer(t, "the probe after the failed read", before, rig.sessionConsumer(t, sessionID))
 	requireRewinds(t, rig, sessionID)
+}
+
+func TestAnEventOnTheOtherFormOfAFollowedTopicComesAgainInAProbeAndAfterARestart(t *testing.T) {
+	t.Parallel()
+	rig, fake := newRelayRigOnFakeClock(t)
+	sessionID := "ses_other_topic_form_" + id.New()
+	const followed, stored = "notifications.dispatch.issue.PROBE.PROBE-1.>", "notifications.dispatch.issue.PROBE-1.comment.created"
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", followed))
+	event, _ := rig.storeEvent(t, stored)
+	requireFrames(t, standIn.receive(t, 1), event)
+	expireReceiptWait(t, fake)
+	backoff := fake.Now().Add(relayPauseFirst)
+	fake.AwaitArmedAt(t, "the first pause backoff", backoff)
+	fake.Set(backoff)
+	requireFrames(t, standIn.receive(t, 1), event)
+	requireRewinds(t, rig, sessionID)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2", followed))
+	requireFrames(t, standIn.receive(t, 1), event)
 }
