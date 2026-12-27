@@ -144,9 +144,6 @@ type storeauditCell = atomic.Pointer[net.Conn]
 type storeauditObserver = func(*Conn, string) *atomic.Pointer[net.Conn]
 
 func storeauditObserverOf(dialer CustomDialer) storeauditObserver {
-	if observed, ok := dialer.(interface{ ObservePublications() storeauditObserver }); ok {
-		return observed.ObservePublications()
-	}
 	return nil
 }
 
