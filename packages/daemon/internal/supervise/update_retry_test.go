@@ -823,7 +823,8 @@ func TestAPromptedTurnRefusedAfterAnotherInvalidationKeepsItsOwnRevision(t *test
 		release string
 	}{
 		{"an invalidation that is no update answer", runtime.BackendCodex, "", "project-release:fixture"},
-		{"an update answer of an Oh My Pi session", runtime.BackendClaude, testRound, ""},
+		{"an update answer of a Claude Code session", runtime.BackendClaude, testRound, ""},
+		{"an update answer of an Oh My Pi session", runtime.BackendOmp, testRound, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := promptedAssignmentRefused(t, tc.backend, tc.round, tc.release)
@@ -913,24 +914,23 @@ func TestACodexCarriedRetryIsNotMarkedWhenAnotherInvalidationCameFirst(t *testin
 	}
 }
 
-// TestACodexCarriedRetryStandsThroughConsecutiveUpdateAnswers keeps a carry eligible while every
-// invalidation of its work is an update answer of its own turn: two rounds answered in one turn
-// leave the retry standing at the second answer's revision.
-func TestACodexCarriedRetryStandsThroughConsecutiveUpdateAnswers(t *testing.T) {
+// TestACodexCarriedRetryStandsThroughARepeatedAnswerOfItsRound keeps the retry of a carry whose
+// round is answered again while it is open. A round is its pod's, so a second answer of the same
+// worker names the same round and the same work invalidation, which the claim has already taken.
+func TestACodexCarriedRetryStandsThroughARepeatedAnswerOfItsRound(t *testing.T) {
 	for _, beforeEnd := range []bool{true, false} {
 		name := "the refusal after the turn's end"
 		if beforeEnd {
 			name = "the refusal before the turn's end"
 		}
 		t.Run(name, func(t *testing.T) {
-			h, delivery, assigned, _ := carriedAssignmentAnswered(t)
-			h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
-			second := PodRound(testOtherPod)
-			h.openUpdate(second, testReasons)
+			h, delivery, assigned, answered := carriedAssignmentAnswered(t)
 			h.signalUpdate("deadbee")
-			answered := h.store.load(h.token)
-			if answered.WorkRevision != assigned.WorkRevision+2 {
-				t.Fatalf("control: two answers left revision %d; want %d", answered.WorkRevision, assigned.WorkRevision+2)
+			again := h.store.load(h.token)
+			if again.WorkRevision != answered.WorkRevision || again.UpdateRound != answered.UpdateRound ||
+				again.Pending == nil || again.Pending.PhaseAssignmentRevision != assigned.WorkRevision {
+				t.Fatalf("the repeated answer of round %s left revision %d and delivery %+v; want the one invalidation the first answer made",
+					again.UpdateRound, again.WorkRevision, again.Pending)
 			}
 			refusal := RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 2,
 				Unprompted: true, Carried: delivery.ID, Refused: true, HTTPStatus: 429}
@@ -942,11 +942,13 @@ func TestACodexCarriedRetryStandsThroughConsecutiveUpdateAnswers(t *testing.T) {
 				h.must(refusal)
 			}
 			p := h.store.load(h.token).Pending
-			if p == nil || p.UpdateRetryRevision == nil || *p.UpdateRetryRevision != answered.WorkRevision {
-				t.Fatalf("after two answers the carried 429 left %+v; want its retry marked at revision %d", p, answered.WorkRevision)
+			if p == nil || p.UpdateRetryRevision == nil || *p.UpdateRetryRevision != answered.WorkRevision ||
+				p.UpdateRetryAfter != (RetryAfterTurn{Generation: h.generation(), Sequence: refusal.Sequence}) {
+				t.Fatalf("after the repeated answer the carried 429 left %+v; want its retry marked at revision %d, standing after turn %d",
+					p, answered.WorkRevision, refusal.Sequence)
 			}
 			h.advance(30 * time.Second)
-			h.must(PodUpdateEnded{Claim: h.token, Round: second})
+			h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
 			h.observe(runtime.Alive)
 			h.m.Wait()
 			sent := h.prompts()
