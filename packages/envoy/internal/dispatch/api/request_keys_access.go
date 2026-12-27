@@ -42,8 +42,6 @@ func keyedSourceColumn(relation string) string {
 	return ""
 }
 
-// The id takes the type of its column: PostgreSQL keeps a cast of the column out of the primary
-// key's index.
 func keyedSourceExists(ctx context.Context, q store.Queryer, relation, id string) (bool, error) {
 	column, argument := keyedSourceColumn(relation), "$1"
 	switch {
@@ -299,8 +297,6 @@ func keyedRecoverySource(held heldRequestKey) (string, string) {
 	return held.sourceRelation, held.sourceID
 }
 
-// Only a status change's recovery point records events. Every answer made from one leaves out the
-// issues its caller cannot see, so the issue that the change names decides who gets one.
 func (held heldRequestKey) changesStatus() bool {
 	var point struct {
 		Events *[]int64 `json:"events"`
@@ -430,8 +426,6 @@ func (s *server) keyedAnswerVisible(r *http.Request, held heldRequestKey, viewer
 		return true, nil
 	}
 	ctx := r.Context()
-	// The gate admitted this caller to the message of this path. The answer kept for the same request holds what
-	// the session itself wrote, or the words that it was sent.
 	if receivedOnly(ctx) && held.method == r.Method && held.path == r.URL.Path {
 		return true, nil
 	}
@@ -440,8 +434,6 @@ func (s *server) keyedAnswerVisible(r *http.Request, held heldRequestKey, viewer
 	if legacy {
 		relation, id = s.legacyKeyedSource(ctx, held)
 	}
-	// A person's browser and their agents share a key's login, and a search belongs to the one of
-	// them that made it.
 	if relation == "search_records" {
 		return s.keyedSearchRecordVisible(ctx, id)
 	}
@@ -560,8 +552,6 @@ func (s *server) legacyKeyedContent(held heldRequestKey) bool {
 		route.Sight != sightOwn && route.Resource != "" && !route.storesNothing
 }
 
-// answersOwnMarks reports whether held answers this same write of the caller's marks. The answer holds their own state
-// alone, and keyedPathVisible has read whether they still see the object that the path names.
 func answersOwnMarks(r *http.Request, held heldRequestKey) bool {
 	route, mounted := mountedRoute(r.Context())
 	return mounted && route.Resource == "marks" && held.method == r.Method && held.path == r.URL.Path

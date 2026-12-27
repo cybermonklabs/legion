@@ -435,8 +435,6 @@ func (f SpecForm) refuseSpecForm(ctx context.Context, tx pgx.Tx, documents []mod
 	return result, nil
 }
 
-// noteSources notes each document whose terms the refusal quotes, beside the documents of its
-// request. heldTo has taken out those that the caller may not read.
 func (r *specFormRefusal) noteSources(ctx context.Context) {
 	for _, finding := range r.findings {
 		if finding.Source != "" {

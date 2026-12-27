@@ -38,7 +38,6 @@ const (
 	readHiddenToken = "a-token-of-the-hidden-session"
 )
 
-// newHiddenReadsRig serves two live sessions, one of each project, to every reader of followerReaders.
 func newHiddenReadsRig(t *testing.T, intercepts ...func(http.ResponseWriter, *http.Request) bool) (*privateProjectRig, *answersFixture) {
 	t.Helper()
 	listener, _ := newBroadcastListener(t, `[
@@ -71,7 +70,6 @@ func (rig *privateProjectRig) makePublic(t *testing.T) {
 	})
 }
 
-// sessionPosts are the ids of what one session wrote on a public issue, and of the message that it was sent there.
 type sessionPosts struct{ session, open, answered, comment, written, received string }
 
 func (f *answersFixture) postsOf(t *testing.T, session string) sessionPosts {
@@ -88,11 +86,9 @@ func (f *answersFixture) postsOf(t *testing.T, session string) sessionPosts {
 type hiddenSessionRead struct {
 	route, target string
 	atCut         bool
-	// holds is what the answer about a session that the reader may see holds.
-	holds func(sessionPosts) string
+	holds         func(sessionPosts) string
 }
 
-// hiddenSessionReads are the reads that name a session.
 var hiddenSessionReads = []hiddenSessionRead{
 	{"GET /api/v1/agents/{session_id}/answers", "/api/v1/agents/{session}/answers?since={since}", true, func(p sessionPosts) string { return p.answered }},
 	{"GET /api/v1/agents/{session_id}/answers", "/api/v1/agents/{session}/answers?since={since}&max_chars=1&command_outcomes=true", false, func(p sessionPosts) string { return p.received }},
@@ -144,7 +140,6 @@ func TestAReadThatNamesAHiddenSessionAnswersAsForAnUnknownOne(t *testing.T) {
 				requireTaken(t, "GET "+target+" as "+login, response, http.StatusOK)
 				response.Body = bytes.NewBuffer(searchRunField.ReplaceAll(response.Body.Bytes(), nil))
 				if strings.Contains(target, "/comments?") {
-					// This list's tag covers the author that the request names.
 					response.Header().Del("Etag")
 				}
 				return response
@@ -386,7 +381,11 @@ func TestADirectThreadRefusesAHiddenParticipantAsAnUnknownOne(t *testing.T) {
 		send := func(session string) string {
 			return f.direct(t, session, map[string]any{"body": "From " + reader.login + ".", "delivery": "btw"}, reader.login)
 		}
-		outsiders = append(outsiders, outsider{reader, mintPersonalToken(t, rig.handler, reader.login, "threads", []string{}).Token, send(readHidden), send(readShown)})
+		var lists []string
+		if reader.kind == "restricted" {
+			lists = []string{reader.project}
+		}
+		outsiders = append(outsiders, outsider{reader, mintPersonalToken(t, rig.handler, reader.login, "threads", []string{}, lists...).Token, send(readHidden), send(readShown)})
 	}
 	alike := strings.NewReplacer(readUnknown, readHidden)
 	for _, reader := range outsiders {
@@ -441,6 +440,7 @@ func TestAnIDWithoutARowIsReadAsItWasSent(t *testing.T) {
 	const ended, addressed = "session-that-ended-before-its-row", "session-that-only-a-message-names"
 	question := f.ask(t, ended, "Did the old session write this?")
 	forgetStoredSession(t, rig.database, ended)
+	seedEndedSession(t, rig.database, ended)
 	message := f.message(t, map[string]any{"body": "To a session of the past.", "target": "session:" + addressed, "delivery": "btw"}, brokerTestPerson)
 	reopenSessionFill(t, rig.database)
 	rig.makePrivate(t)
@@ -550,7 +550,6 @@ func TestOneReadOfKnownSessionsNamesOnlyTheVisibleOne(t *testing.T) {
 	}
 	for _, login := range logins {
 		for _, path := range []string{knownSessionsPath(readHidden, readUnknown, readShown), "/api/v2/known-sessions?" + url.Values{"id": {readHidden, readUnknown, readShown}}.Encode()} {
-			// The stored copy of the live list names both sessions once somebody has read it.
 			requireTaken(t, "list the agents", dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/agents", nil, login), http.StatusOK)
 			response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
 			requireTaken(t, "GET "+path+" as "+login, response, http.StatusOK)
@@ -597,12 +596,15 @@ func TestARoleOfAHiddenSessionAnswersAsARoleThatNobodyHolds(t *testing.T) {
 	}
 }
 
-// TestTheAgentsListCountsWhatItsReaderReads: a visible session has one open question on a visible issue and a later one
-// on a hidden issue. Its count of open questions and the time of its last activity follow what the reader may read.
+// TestTheAgentsListCountsWhatItsReaderReads: a visible session has one open question on a visible issue, and later ones
+// on a hidden document and a hidden issue. Its count of open questions and the time of its last activity follow what the
+// reader may read. The count also reads the issue of a question, so only the one on the document shows its own policy.
 func TestTheAgentsListCountsWhatItsReaderReads(t *testing.T) {
 	t.Parallel()
 	rig, f := newHiddenReadsRig(t)
 	f.ask(t, readShown, "Which day do we ship?")
+	notes := createProjectDocument(t, rig.handler, privateTestProject, "hidden-notes", "# Notes\n")
+	f.write(t, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/asks", map[string]any{"question": "Who reads these notes?"}, readShown)
 	hidden := rig.issue(t, privateTestProject, "The hidden issue", nil)
 	f.write(t, http.MethodPost, "/api/v1/issues/"+hidden+"/asks", map[string]any{"question": "Who signs?"}, readShown)
 	rig.makePrivate(t)
@@ -634,7 +636,7 @@ func TestTheAgentsListCountsWhatItsReaderReads(t *testing.T) {
 			}
 		}
 	}
-	require(brokerTestPerson, 2, lastOf(f.issue, hidden))
+	require(brokerTestPerson, 3, lastOf(f.issue, hidden))
 	for _, reader := range followerReaders {
 		require(reader.login, 1, lastOf(f.issue))
 	}
@@ -702,8 +704,6 @@ func TestAPlanOnAQuestionNamesNoHiddenFollower(t *testing.T) {
 	}
 }
 
-// sessionRoutesElsewhere are the routes that name a session and have no row in hiddenSessionReads, on each version that
-// serves them, with what holds the rule there.
 var sessionRoutesElsewhere = []struct{ route, holds string }{
 	{"GET /agents", "it names each session that it lists: TestAgentReadsHoldAPrivateProjectsSessionToItsViewers, TestTheAgentsListCountsWhatItsReaderReads"},
 	{"GET /agents/pods", "TestAgentReadsHoldAPrivateProjectsSessionToItsViewers, TestAgentPodsReadsServerMetricsOnlyForVisibleSessions"},
@@ -733,8 +733,6 @@ var sessionRoutesElsewhere = []struct{ route, holds string }{
 
 var pathPlaceholder = regexp.MustCompile(`\{([^{}.]+)`)
 
-// sessionNamesOf are the parts of a route that name a session: a placeholder of its path, a declared query parameter,
-// and the key of what it lists.
 func sessionNamesOf(route apiRoute) []string {
 	var parameters []string
 	for _, match := range pathPlaceholder.FindAllStringSubmatch(route.Pattern, -1) {
@@ -769,7 +767,6 @@ func unheldSessionRoutes(routes []apiRoute) (unheld, unused []string) {
 			continue
 		}
 		held := false
-		// A read has a row for each version, and a line in sessionRoutesElsewhere serves both.
 		for _, name := range []string{route.Pattern, strings.TrimPrefix(strings.TrimPrefix(route.Pattern, "/api/v1"), "/api/v2")} {
 			if _, listed := rows[route.Method+" "+name]; listed {
 				rows[route.Method+" "+name], held = true, true

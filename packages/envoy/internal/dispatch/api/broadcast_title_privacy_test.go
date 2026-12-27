@@ -167,8 +167,6 @@ func seedBroadcastSession(t *testing.T, rig *privateProjectRig, session, project
 		values ($1, $2, true, 'alice')`, session, project)
 }
 
-// A title takes its writing credential's project only where that credential is held to one, as a session's broker token
-// is; a full member's personal token is held to none, whatever it lists.
 func writeBroadcastSessionTitles(t *testing.T, rig *privateProjectRig, project string, titles map[string]string) {
 	t.Helper()
 	issue := rig.issue(t, project, "Broadcast title writer", nil)

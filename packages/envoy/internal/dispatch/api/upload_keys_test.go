@@ -14,10 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestEveryRowOfAnUploadHoldsTheKeysThatItsSourcesGive uploads a file of a conversation, a file of a project and a
-// document of a project through both API versions, each by one person and then by another, and makes the rows that the
-// server makes from their text. A conversation refuses a document, and no table holds the text of its file but
-// artifact_versions. The control takes the step away that gives the file its newest writer's keys.
+// TestEveryRowOfAnUploadHoldsTheKeysThatItsSourcesGive uploads each kind of file through both API versions, by one person
+// and then by another, and makes the rows that the server makes from its text. The control takes away the step that gives
+// a file its newest writer's keys.
 func TestEveryRowOfAnUploadHoldsTheKeysThatItsSourcesGive(t *testing.T) {
 	t.Parallel()
 	const conversation = "a file of a conversation"

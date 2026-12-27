@@ -325,15 +325,15 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 				if generic {
 					plan = "the generic plan"
 				}
-				today := countSpeedStatement(t, connection, shape.name+" under "+plan, listing.sql, listing.arguments, generic)
-				then := countSpeedStatement(t, connection, shape.name+" in main's text under "+plan, main.sql, main.arguments, generic)
+				today := countSpeedStatement(t, corpus.database, connection, shape.name+" under "+plan, listing.sql, listing.arguments, generic)
+				then := countSpeedStatement(t, corpus.database, connection, shape.name+" in main's text under "+plan, main.sql, main.arguments, generic)
 				t.Logf("%s (%s) under %s answers main's bytes and its scans read %.0f shared buffers against %.0f in main's text, %.2fx, at most 1.00x",
 					shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
 				if today.buffers > then.buffers {
 					t.Errorf("%s (%s) under %s its scans read %.0f shared buffers against %.0f in main's text (%.2fx), want no more",
 						shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
 				}
-				previous := countSpeedStatement(t, connection, shape.name+" with per-row shared-resolution joins under "+plan, perRow.sql, perRow.arguments, generic)
+				previous := countSpeedStatement(t, corpus.database, connection, shape.name+" with per-row shared-resolution joins under "+plan, perRow.sql, perRow.arguments, generic)
 				t.Logf("%s (%s) under %s reads %.0f shared buffers against %.0f with per-row shared-resolution joins, %.2fx",
 					shape.name, shape.target, plan, today.buffers, previous.buffers, today.buffers/previous.buffers)
 				if today.buffers > previous.buffers || (shape.cheaper && today.buffers == previous.buffers) {

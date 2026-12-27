@@ -132,7 +132,7 @@ func tourSteps() []tourStep {
 //     second time (the same JSON value, for a route whose Replay or Reread answers the resource
 //     afresh, but the members its step names as answered as they stand, ReplayMoves), marked a
 //     replay, with no second event; a route whose answer holds a secret answers the repeat 409
-//     KEY_COMMITTED (R8).
+//     KEY_COMMITTED (R8). No write leaves a row without a complete protection key.
 //   - conditional-reads: each GET step that answers 200 is read plain, under gzip, and then again
 //     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
@@ -312,6 +312,7 @@ func TestV2RouteTour(t *testing.T) {
 	t.Run("replays", func(t *testing.T) {
 		t.Parallel()
 		tour := newRouteTour(t)
+		refuseIncompleteKeys(t, tour.database)
 		steps := tourSteps()
 		for _, step := range steps {
 			route := tour.stepRoute(t, step)
@@ -320,6 +321,9 @@ func TestV2RouteTour(t *testing.T) {
 			}
 			t.Run(step.name(), func(t *testing.T) {
 				tour, request := step.setup(t, tour)
+				if step.SetupIsolated != nil {
+					refuseIncompleteKeys(t, tour.database)
+				}
 				key := uuid.NewString()
 				first := tour.send(t, route, request, key)
 				if first.Code != step.Status {

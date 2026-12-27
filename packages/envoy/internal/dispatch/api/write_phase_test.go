@@ -458,7 +458,6 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 			t.Fatalf("take the issue's next sequence number: %v", err)
 		}
 	}
-	// A session's first use is recorded in a transaction of its own before its write begins, so a write that fails keeps it.
 	useSession := func(t *testing.T, handler http.Handler, issueKey string) {
 		t.Helper()
 		if response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/comments", map[string]any{

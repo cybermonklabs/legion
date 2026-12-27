@@ -117,6 +117,15 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 			return false
 		}
 	}
+	hid, err := reader.hideHolders(r.Context(), plan.Rows)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if hid {
+		writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+		return false
+	}
 	return true
 }
 
@@ -179,7 +188,7 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 	if err != nil {
 		return nil, err
 	}
-	if err := reader.release(ctx, plan); err != nil {
+	if err := reader.admit(ctx, plan); err != nil {
 		return nil, err
 	}
 	next, refreshed := *plan, false

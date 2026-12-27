@@ -249,8 +249,8 @@ func OwnerAllowed(ctx context.Context, q store.Queryer, owner string) (string, e
 // SetOwner gives project key to owner, a full member who has signed in, at any time, whoever owned
 // it before. It appends project.access_changed in tx, whose principal is the person the project was
 // taken from, when that is another: a reader that held the project's rows through its ownership
-// alone learns from it that it no longer reads them. A project its owner already owns is answered
-// as it is, and nothing is written.
+// alone learns from it that it no longer reads them. A
+// project its owner already owns is answered as it is, and nothing is written: no event, no record.
 func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	// The project's owner lock comes before the new owner's people row, the order SetMemberKind
 	// takes them in, and the previous owner is read under it, the lock updateProject takes before
@@ -747,9 +747,9 @@ func ListGroups(ctx context.Context, q store.Queryer, after string, limit int) (
 	return page, nil
 }
 
-// PutGroup makes group name, or writes it again: its owner, a full member, and exactly members.
-// It appends access_group.changed in tx. Who may write the group is the caller's to decide first.
-// A write that makes the group, or gives it to another owner, is refused with ErrGroupsPerOwnerFull
+// PutGroup makes group name, or writes it again: its owner, a full member, and exactly members. It
+// appends access_group.changed in tx. Who may write the group is the caller's to decide first. A
+// write that makes the group, or gives it to another owner, is refused with ErrGroupsPerOwnerFull
 // when that owner holds model.MaxGroupsPerOwner groups already (roomForAGroup); a write that keeps
 // the owner is not.
 func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner string, members []string, by model.Actor) (model.AccessGroup, model.Event, error) {

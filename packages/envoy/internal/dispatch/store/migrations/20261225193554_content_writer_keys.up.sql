@@ -37,7 +37,7 @@ declare
     writer_session text;
     conversation text;
     from_conversation boolean := false;
-    mark text := substring(stored_origin from '^(?:unseen-session|absent-session)');
+    mark text := case when stored_origin in ('unseen-session', 'absent-session') then stored_origin end;
     recipient_person text;
     writer_person text;
     missing_project boolean := false;
@@ -49,9 +49,9 @@ begin
     writer_project_known := recorded or coalesce(jsonb_typeof(actor) = 'object', false);
     writer_origin := case when recorded then 'credential' when writer_project_known then 'legacy-actor' else 'unknown' end;
     if writer_project is not null then
-        if stored_origin in ('missing-project', 'conversation') or stored_origin = mark then
+        if stored_origin in ('missing-project', 'conversation') or mark is not null then
             missing_project := true;
-        elsif stored_origin in ('credential', 'legacy-actor') or mark is not null then
+        elsif stored_origin in ('credential', 'legacy-actor') then
             project_key := writer_project;
         else
             select p.key into project_key from public.projects p where p.key = writer_project;
@@ -63,7 +63,7 @@ begin
         where held.id = writer_session and held.placed_by_broker;
         if project_key is not null then writer_origin := 'broker-session'; end if;
     end if;
-    if conversation is not null and stored_origin is null and recorded and conversation is distinct from public.dispatch_viewer_session() then
+    if (writer_project is null or missing_project) and conversation is not null and stored_origin is null and recorded and conversation is distinct from public.dispatch_viewer_session() then
         select case when not coalesce(("held"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("held"."project_key" is null and (((select public.dispatch_viewer_open())) or ("held"."owner" is not null and "held"."parties" && ((select public.dispatch_viewer_parties()))::text[])))), false) then 'unseen-session' end into mark from public.agent_sessions held where held.id = conversation;
         if not found and conversation is distinct from writer_session then mark := 'absent-session'; end if;
     end if;
@@ -88,7 +88,7 @@ begin
         parties := array(select 'person:' || person from unnest(parties) person);
     end if;
     if mark is not null then
-        writer_origin := mark || case when writer_project is null or missing_project then '' else '-credential' end;
+        writer_origin := mark;
     elsif from_conversation then
         writer_origin := 'conversation';
     elsif missing_project then

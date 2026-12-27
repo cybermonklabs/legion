@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// openGuardFixture makes a source that two tables join by different columns. Without its guards, as a
-// control, the source's propagation stamps both tables at every change that reaches either.
 func openGuardFixture(t *testing.T, guarded bool) *Store {
 	t.Helper()
 	database := openTestStore(t)
@@ -60,6 +58,8 @@ func openGuardFixture(t *testing.T, guarded bool) *Store {
 	return database
 }
 
+// TestAChangeOfASourceStampsOnlyTheTablesThatItsColumnsReach: two tables join one source by different columns. Without
+// the guards, as the control, each change that reaches one table stamps both.
 func TestAChangeOfASourceStampsOnlyTheTablesThatItsColumnsReach(t *testing.T) {
 	t.Parallel()
 	for _, guarded := range []bool{true, false} {

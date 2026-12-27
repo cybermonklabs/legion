@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -84,6 +85,8 @@ func TestAHiddenExternalLinkCollisionKeepsThePatchedIssuesPreviousLinks(t *testi
 	}
 }
 
+// TestIncrementalDependencyWritesKeepHiddenLinksAndWalkTheirCycles: a write of an issue's blockers changes only those that
+// its writer sees. A hidden blocker still closes a cycle, and only a member of its project removes it.
 func TestIncrementalDependencyWritesKeepHiddenLinksAndWalkTheirCycles(t *testing.T) {
 	t.Parallel()
 	const reader = "bob@example.com"
@@ -108,11 +111,25 @@ func TestIncrementalDependencyWritesKeepHiddenLinksAndWalkTheirCycles(t *testing
 	if responseCode(t, cycle) != "DEPENDENCY_CYCLE" {
 		t.Fatalf("cycle body=%s, want DEPENDENCY_CYCLE", cycle.Body.String())
 	}
-	unlink := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+subject, map[string]any{"needs_remove": []string{hidden}}, reader)
-	requireTaken(t, "owner unlink of hidden blocker", unlink, http.StatusOK)
-	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from issue_links where issue_key = $1 and target_key = $2`, subject, hidden).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("unlink retained %d hidden links (%v), want none", count, err)
+	unlink := map[string]any{"needs_remove": []string{hidden}}
+	requireTaken(t, "remove a blocker that the writer cannot see", dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+subject, unlink, reader), http.StatusOK)
+	linked := func() (count int) {
+		t.Helper()
+		if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from issue_links where issue_key = $1 and target_key = $2`, subject, hidden).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
 	}
-	allowed := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+visible, map[string]any{"needs_add": []string{subject}}, reader)
-	requireTaken(t, "same dependency after removing the cycle", allowed, http.StatusOK)
+	if linked() != 1 {
+		t.Error("a writer removed a blocker that they cannot see")
+	}
+	link := func() *httptest.ResponseRecorder {
+		return dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+visible, map[string]any{"needs_add": []string{subject}}, reader)
+	}
+	requireTaken(t, "the same cycle, which still stands", link(), http.StatusConflict)
+	requireTaken(t, "remove it as a member of its project", rig.asPerson(t, http.MethodPatch, "/api/v2/issues/"+subject, unlink), http.StatusOK)
+	if linked() != 0 {
+		t.Fatal("a member of the blocker's project removed it, and it stands")
+	}
+	requireTaken(t, "the same dependency without the cycle", link(), http.StatusOK)
 }

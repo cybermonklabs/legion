@@ -115,7 +115,7 @@ func (a *AgentListener) authorizeCallWith(ctx context.Context, q queryer, reques
 	}
 	var seen bool
 	if err := q.QueryRow(ctx, `select exists (select from going_runs r where r.id=$1::uuid and `+
-		goingStoredSourceSeen("going_runs", "r", "$2")+`)`, request.Run, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
+		access.StoredRowReadable("going_runs", "r", "$2")+`)`, request.Run, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
 		return resolvedCaller{}, goingAgentFailed(agentwire.CallCall, err)
 	}
 	if !seen {
@@ -282,6 +282,10 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCalle
 
 func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, run, path string) (agentwire.CallAnswer, error) {
 	ctx, protection := withContentProtection(ctx)
+	roster := path == "/api/v1/agents"
+	if roster {
+		protection.listed = map[string]*goingCopyProtection{}
+	}
 	ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.s.deps.Origins.Canonical()+path, nil)
 	if err != nil {
@@ -289,10 +293,10 @@ func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, ru
 	}
 	out := &goingAgentResponse{header: make(http.Header)}
 	a.s.agentReads.ServeHTTP(out, req)
-	answer := agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut,
-		ContentType: out.header.Get("Content-Type"), ETag: out.header.Get("ETag")}
-	if path == "/api/v1/agents" {
-		unknown, err := protection.fill(ctx, a.s)
+	answer := out.answer()
+	answer.ETag = out.header.Get("ETag")
+	if roster {
+		unknown, err := protection.fillListed(ctx, a.s)
 		if err != nil {
 			return agentwire.CallAnswer{}, err
 		}
@@ -305,6 +309,9 @@ func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, ru
 	}
 	if answer.Status == http.StatusOK {
 		copied := protection.take()
+		if err := copied.addAgents(out.body.Bytes()); err != nil {
+			return agentwire.CallAnswer{}, err
+		}
 		if err := a.s.fillGoingSources(ctx, &copied); err != nil {
 			return agentwire.CallAnswer{}, err
 		}
@@ -337,7 +344,6 @@ type goingAgentResponse struct {
 	header http.Header
 	body   bytes.Buffer
 	status int
-	cut    bool
 }
 
 func (w *goingAgentResponse) Header() http.Header { return w.header }
@@ -348,10 +354,10 @@ func (w *goingAgentResponse) WriteHeader(status int) {
 }
 func (w *goingAgentResponse) Write(p []byte) (int, error) {
 	w.WriteHeader(http.StatusOK)
-	room := agentwire.CallBodyLimit - w.body.Len()
-	if len(p) > room {
-		w.cut = true
-	}
-	_, _ = w.body.Write(p[:min(len(p), room)])
-	return len(p), nil
+	return w.body.Write(p)
+}
+func (w *goingAgentResponse) answer() agentwire.CallAnswer {
+	whole := w.body.Bytes()
+	return agentwire.CallAnswer{Status: w.status, Body: whole[:min(len(whole), agentwire.CallBodyLimit)],
+		Cut: len(whole) > agentwire.CallBodyLimit, ContentType: w.header.Get("Content-Type")}
 }

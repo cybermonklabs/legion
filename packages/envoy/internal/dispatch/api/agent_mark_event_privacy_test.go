@@ -343,20 +343,8 @@ func TestAgentMarkEventsKeepHiddenAndMissingEqualForTheirMaker(t *testing.T) {
 		}
 	}
 	noCredentialCtx := store.WithViewerSource(withHeldViewer(t.Context(), model.Viewer{Person: "bob", Open: true, Sees: []string{brokerTestProject}, AnyPrivate: true}), rig.served.storeViewer)
-	noCredentialEvents, err := rig.served.readEventsAfterID(noCredentialCtx, model.Actor{Kind: "user", ID: "bob"}, after, eventHead(t, rig.database), maxEventReplay)
-	if err != nil {
-		t.Fatalf("read events with a person and no credential: %v", err)
-	}
-	var noCredentialRaw []json.RawMessage
-	for _, event := range noCredentialEvents {
-		encoded, err := json.Marshal(event)
-		if err != nil {
-			t.Fatal(err)
-		}
-		noCredentialRaw = append(noCredentialRaw, encoded)
-	}
-	if got := agentMarkSessions(t, noCredentialRaw, "bob"); !slices.Equal(got, seen) {
-		t.Errorf("reader with a person and no credential gets %v, want %v", got, seen)
+	if events, err := rig.served.readEventsAfterID(noCredentialCtx, model.Actor{Kind: "user", ID: "bob"}, after, eventHead(t, rig.database), maxEventReplay); !errors.Is(err, access.ErrUnresolvedActor) {
+		t.Errorf("a person with no credential reads %d events (%v), want the read refused", len(events), err)
 	}
 	requireAgentMarkEventsReadBy(t, rig.served, store.Viewer{Person: "bob", Open: true, Sees: []string{brokerTestProject}}, hidden, 1)
 	requireAgentMarkEventsReadBy(t, rig.served, store.Viewer{Person: "dave", Open: true, Sees: []string{brokerTestProject}}, hidden, 0)

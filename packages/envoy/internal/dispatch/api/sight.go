@@ -222,7 +222,7 @@ func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *s
 		return root, findings, list, nil
 	}
 	viewer, _ := viewerFrom(ctx)
-	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id = `+canonicalIDs("$1")+` and $2::jsonb is not null`,
+	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id = `+canonicalIDs("$1")+` and `+access.ProjectClause("a.project_key", "$2"),
 		ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, nil, specFormList{}, fmt.Errorf("read which documents of the spec form's findings the caller sees: %w", err)
@@ -439,6 +439,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 		return s.holdOpenViewer(name+" is served to no restricted member", next)
 	case sightPath, sightProjectSettings:
 		if s.heldByTheHiddenTargetCheck(route) {
+			// The hidden-target check outside (withinSeenTarget) holds the row this path names to
 			return s.carryViewer(next)
 		}
 		read, addressed := s.sightOf(route.ProjectOf)

@@ -26,6 +26,7 @@ type analyzedNode struct {
 	ScanDirection    string         `json:"Scan Direction,omitempty"`
 	IndexCond        string         `json:"Index Cond,omitempty"`
 	Filter           string         `json:"Filter,omitempty"`
+	OneTimeFilter    string         `json:"One-Time Filter,omitempty"`
 	SortKey          []string       `json:"Sort Key,omitempty"`
 	Rows             float64        `json:"Actual Rows"`
 	Loops            float64        `json:"Actual Loops"`

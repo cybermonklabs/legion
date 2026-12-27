@@ -70,8 +70,6 @@ func NodeAnswerColumnIn(table, ask string) string {
 		where f.asserted) end`
 }
 
-// nodeAddress is the id of the ask's node, as address.id. The offset makes the text before the
-// tuples are searched by it: row security keeps a condition that casts out of an index search.
 func nodeAddress(ask string) string {
 	return `(select ` + ask + `.id::text as id offset 0) address`
 }

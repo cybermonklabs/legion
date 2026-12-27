@@ -108,11 +108,9 @@ type CIRecords = delivery.CIRecords
 
 // Deps are the API's application dependencies.
 type Deps struct {
-	// Store is the store a request's statements run on: in a deployment, the request pool, on which
-	// each statement runs as store.RequestRole under its request's viewer.
+	// Store executes caller SQL under row security.
 	Store *store.Store
-	// System is the store the server's own work runs on, as the tables' owner. It resolves each
-	// request's caller too, before that request has a viewer. Nil means Store.
+	// System resolves grants and runs owner-authorized server work. Nil defaults to Store.
 	System   *store.Store
 	Identity identity.Identity
 	// IdentityCache is the process's identity cache: the personal tokens this server resolves are
@@ -567,7 +565,6 @@ const defaultSocketCheckBound = 3 * time.Second
 
 // DepsInput contains raw boot values used to construct API dependencies.
 type DepsInput struct {
-	// Store and System are Deps.Store and Deps.System.
 	Store, System *store.Store
 	Identity      identity.Identity
 	// IdentityCache is the process's one identity cache, which the caller also gives each
@@ -1776,8 +1773,13 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// person claims no idempotency key and costs no body (withinProjectScope,
 		// withinSessionScope, writeNeedsASignedInPerson).
 		handler = s.withinProjectScope(route, handler)
-		// A scoped credential's missing-target answer belongs to the project check; other
-		// callers must be refused before the decoder reads a hidden path's body.
+		// The sight gate, just outside the project check: for a caller that does not see every
+		// row, a write to a row it does not see and a write to a row nobody holds get the gate's
+		// one answer before the project check reads either, since that check answers a row of
+		// another project and a missing row differently. The session, login and sign-in checks
+		// outside answer first, as they do for a missing row (sight.go). A row the hidden-target
+		// check outside holds is that check's alone (withinSeenTarget): the gate carries its viewer,
+		// and both writes get the route's own answer of a missing row.
 		handler = s.holdToSight(route, handler)
 		handler = s.withinConversationUpload(route, handler)
 		handler = s.withinSessionScope(route, handler)
@@ -1798,8 +1800,10 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// whole id the handler reads (sight.go).
 		handler = s.holdToSight(route, handler)
 	}
-	// Target checks must precede decoding and keyed recovery because either can expose
-	// whether the named row exists.
+	// Just inside the prefix layer and outside every other, so a request for an ask, or for a
+	// comment's create an issue, of a project its caller does not read is marked before any layer
+	// or the handler reads it, and each read of it by its name answers as for a name no row has
+	// (withinSeenTarget).
 	handler = s.withinSeenTarget(route, handler)
 	// Outside the two scope checks and outside the GET test, so it runs before them and
 	// before every handler, on a read as on a write: the whole id it resolves a path

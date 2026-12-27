@@ -199,6 +199,9 @@ func TestRequestSnapshotBoundaryAbortsOnGrantAndSettingsFailures(t *testing.T) {
 				return readCtx, viewer, nil
 			})
 			tx, err := requests.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+			if tx != nil {
+				defer tx.Rollback(context.WithoutCancel(ctx))
+			}
 			if err == nil || tx != nil || opened == nil {
 				t.Fatalf("failed boundary returned tx=%v err=%v, callback tx=%v", tx, err, opened)
 			}

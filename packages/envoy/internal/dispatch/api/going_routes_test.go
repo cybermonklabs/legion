@@ -355,6 +355,7 @@ func (s *goingStreamSink) text() string {
 	return s.body.String()
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	t.Parallel()
 	polls := clocktest.New(time.Now())

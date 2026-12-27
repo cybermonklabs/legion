@@ -3,6 +3,7 @@
 -- own only where dispatch_session_reader_person says so. The person is compared first, so that a list of many sessions
 -- reads the history only for those of the caller. A session that the caller's credential proves sees its own identity
 -- whatever the history says; its transcript can hold another person's words, so that proof does not open it.
+-- A transcript counts a project's name only while the project exists, so deleting a project would open what it had closed.
 -- A metadata change announces access before commit, while an unchanged heartbeat sends no notification.
 create or replace function public.session_clause_visible(session_id text, viewer jsonb, filled boolean) returns boolean
 language sql stable security definer cost 0.0001 set search_path = pg_catalog, public, pg_temp
@@ -27,7 +28,8 @@ select coalesce((
             and (held.project_key is null or ($2->'sees') ? held.project_key)
             and not exists (
                 select from unnest(held.target_project_keys) project(key)
-                where not coalesce(($2->'sees') ? project.key, false))
+                where not coalesce(($2->'sees') ? project.key, false)
+                    and exists (select from public.projects known where known.key = project.key offset 0))
         from public.agent_sessions held where held.id = $1
     ), false);
 end;

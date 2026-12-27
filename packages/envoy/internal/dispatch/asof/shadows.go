@@ -186,23 +186,23 @@ func historyEventsCount(post string, own postStates, cut string) string {
 // of the log a test of the events at the cut, and near its end a test of the events after it. An
 // order by id with a limit can read as a walk of the primary key that expects to stop early, and the
 // edit and delete types alone imply the predicate of events_post_text_changes, which holds every
-// post's text changes in id order.
+// post's text changes in id order. The types are tested outside for the same reason: beside the ids
+// they imply the predicate of the item's own partial index, which has no id first, so PostgreSQL
+// would read the whole of it for the ids while it is small.
 //
 // A shadow names one item for each row it answers, since its definition does not know which rows the
 // statement around it asks for, so it calls the function once for each such row. A statement that is
 // given its ids names them all in one call (AskEventsAtCut, stateAroundTheCut).
 func ownEvents(keys, ids, types string) string {
-	return `select e.id, e.type, e.created_at, e.payload, e.actor from public.events e
-			where e.id = any(array(select found.id from public.` + keys + `(` + ids + `) found)) and e.type in ` + types + `
-			offset 0`
+	return `select e.* from (
+				select e.id, e.type, e.created_at, e.payload, e.actor from public.events e
+				where e.id = any(array(select found.id from public.` + keys + `(` + ids + `) found))
+				offset 0) e
+			where e.type in ` + types
 }
 
-// itemID is the SQL array of the one id that the expression id gives.
 func itemID(id string) string { return "array[" + id + "::text]" }
 
-// postStates is where a comment's or a message's own events are found: keys is the function that finds
-// them, states the types whose payload is the whole post, and rewrites its edit and delete types
-// (SQL lists).
 type postStates struct{ keys, states, rewrites string }
 
 func (own postStates) events(ids string) string { return ownEvents(own.keys, ids, own.states) }

@@ -16,8 +16,6 @@ const chainDocument = "9c000000-0000-4000-8000-000000000001"
 
 func chainRow(n int) string { return fmt.Sprintf("md5('chain-%d')::uuid", n) }
 
-// storeOldChain stores rows of table as the release before keys left them, each after the first copying the words of
-// the one before it. The first belongs to SEEDB and the rest to SEEDA, so each later row must hold SEEDB as a target.
 func storeOldChain(t *testing.T, database *Store, table string, length int, newestFirst bool) {
 	t.Helper()
 	order := "n"
@@ -68,32 +66,36 @@ func fillClock(t *testing.T, database *Store) {
 }
 
 // TestTheKeyFillFinishesAChainOfAnswersInWhateverOrderItIsStored: a fill's transaction ends after half the server's
-// deadlock_timeout, so no row may need its whole chain in one. Rows stored newest first need a pass for each answer.
+// deadlock_timeout, so no row may need its whole chain in one, and no answer may need a pass over the table of its own.
 func TestTheKeyFillFinishesAChainOfAnswersInWhateverOrderItIsStored(t *testing.T) {
 	t.Parallel()
+	const chainLength = 500
 	for _, table := range []string{"messages", "check_results"} {
-		for _, stored := range []struct {
-			name        string
-			length      int
-			newestFirst bool
-		}{
-			{"oldest first", 100, false},
-			{"newest first", 25, true},
-		} {
-			t.Run(table+" "+stored.name, func(t *testing.T) {
+		for _, newestFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/newest first=%t", table, newestFirst), func(t *testing.T) {
 				t.Parallel()
 				database := openTestStore(t)
 				fillClock(t, database)
 				seedContentProjects(t, database)
-				storeOldChain(t, database, table, stored.length, stored.newestFirst)
+				storeOldChain(t, database, table, chainLength, newestFirst)
+				changeRow(t, database, `create table fill_passes (ended_at timestamptz default clock_timestamp());
+					create function fill_pass() returns trigger language plpgsql as $$ begin insert into fill_passes default values; return null; end $$;
+					create trigger fill_pass after update of next_block on key_fills for each row when (new.next_block = 0 and new.stale = 0) execute function fill_pass()`)
 				if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, []keyFill{{table: table}}); err != nil {
 					t.Fatalf("fill the chain: %v", err)
 				}
-				if filled, copying := chainKeys(t, database, table); filled != stored.length || copying != stored.length-1 {
-					t.Errorf("%d rows have keys and %d hold the project of the first, want %d and %d", filled, copying, stored.length, stored.length-1)
+				if filled, copying := chainKeys(t, database, table); filled != chainLength || copying != chainLength-1 {
+					t.Errorf("%d rows have keys and %d hold the project of the first, want %d and %d", filled, copying, chainLength, chainLength-1)
 				}
 				if record := readKeyFill(t, database, table); !record.done {
 					t.Errorf("the fill reads %+v, want done", record)
+				}
+				var passes int
+				if err := database.Pool.QueryRow(t.Context(), `select count(*) from fill_passes`).Scan(&passes); err != nil {
+					t.Fatal(err)
+				}
+				if passes >= 10 {
+					t.Errorf("the fill walked %s %d times for a chain of %d, want a number that does not grow with the chain", table, passes, chainLength)
 				}
 			})
 		}

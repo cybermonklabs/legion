@@ -114,6 +114,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 								name, path, login, runs, response.Code, response.Body.String())
 						}
 					case refused && route.Sight == sightPath && fixture.rig.served.heldByTheHiddenTargetCheck(route):
+						// The hidden-target check outside the gate (withinSeenTarget) is the one check
 						if runs != 0 && !marked || refusedByTheGate(route, response) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times (marked hidden %t), answered %d %s; want the hidden-target check's answer of a missing row",
 								name, route.Sight, path, login, runs, marked, response.Code, response.Body.String())
@@ -250,7 +251,6 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	if after := files(); after != before {
 		t.Errorf("%s's refused upload wrote into HIDDEN's session's conversation: %s files, %s before", sightRestricted, after, before)
 	}
-	// A limited member's unplaced session is theirs alone only where its history is complete.
 	storetest.CompleteSessionHistory(t, fixture.rig.database)
 	seedExec(t, fixture.rig.database, "place an unplaced session for control", `insert into agent_sessions (id, person) values ($1, $2)`, "session-unplaced-control", sightControl)
 	seedExec(t, fixture.rig.database, "place an unplaced session for restricted", `insert into agent_sessions (id, person) values ($1, $2)`, "session-unplaced-restricted", sightRestricted)

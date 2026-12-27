@@ -102,8 +102,8 @@ func TestGoingWorkerWritesCheckARevokedGrantWhereARowCanBeHidden(t *testing.T) {
 }
 
 // TestGoingWorkerWritesPastTheHourOfASignIn lapses the sign-in's confirmation before each write of the worker. While
-// every project is public no write asks the issuer. Beside a private project each write confirms the sign-in again and
-// is taken, and one that the issuer cannot confirm stores nothing.
+// every project is public no write asks the issuer. Beside a private project the check holds the run's row, so the
+// sign-in is confirmed once the refused write has ended, and one that the issuer cannot confirm stores nothing.
 func TestGoingWorkerWritesPastTheHourOfASignIn(t *testing.T) {
 	t.Parallel()
 	for _, private := range []bool{false, true} {

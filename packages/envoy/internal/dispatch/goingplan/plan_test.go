@@ -193,3 +193,27 @@ func TestBuildPlanRejectsInvalidBackendStatusStep(t *testing.T) {
 		t.Fatalf("want a backend error, no observations and no plan; got plan %+v, observed %v, error %v", plan, fixture.targets, err)
 	}
 }
+
+// TestAHolderIsTheSameWithoutItsProject: a plan row that an older build stored names no project of the holder, so an
+// approval of it must not read as a change of the claim.
+func TestAHolderIsTheSameWithoutItsProject(t *testing.T) {
+	t.Parallel()
+	held := func(holder *Holder) Observation { return Observation{Item: "DSP-1", Issue: "DSP-1", Claim: holder} }
+	stored := held(&Holder{Kind: "session", ID: "a-session"})
+	for name, test := range map[string]struct {
+		now  *Holder
+		same bool
+	}{
+		"the same session with its project": {&Holder{Kind: "session", ID: "a-session", Project: "DSP"}, true},
+		"another session":                   {&Holder{Kind: "session", ID: "another-session"}, false},
+		"a person of that name":             {&Holder{Kind: "user", ID: "a-session"}, false},
+		"nobody":                            {nil, false},
+	} {
+		if got := SameBefore(stored, held(test.now)); got != test.same {
+			t.Errorf("%s: SameBefore = %t, want %t", name, got, test.same)
+		}
+	}
+	if !SameBefore(held(nil), held(nil)) {
+		t.Error("two observations without a claim differ")
+	}
+}

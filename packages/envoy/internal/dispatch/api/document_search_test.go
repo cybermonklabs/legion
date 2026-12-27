@@ -241,6 +241,14 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 	}
 }
 
+// A1. Each statement of R1 reaches its document arm through document_search's GIN index, and no
+// read of artifact_versions in its plan tests a tsquery: that test is what the new table exists
+// to move off a table no index can serve. An owner-run function holds that index scan, so its scan
+// counters show it and the plan does not (requireSearchedInside).
+// Sequential scans are off for the plan: a fixture this small is read
+// faster whole than through any index, so this says the statement's shape permits the index scan,
+// which is the claim under test.
+//
 // A search of the present matches no document through document_search:
 // its bm25 read ranks search_items, every kind's item in one table, and its statement joins the
 // read's answer to artifacts. So search's three statements are held to that instead

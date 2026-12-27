@@ -308,8 +308,6 @@ var attributionRowColumns = attributionColumns{
 	TitleOnlyKeys: "src.attribution_title_only_keys",
 	Repo:          "src.repo", Number: "src.number", From: "batch src cross join lateral",
 	CitedKeys: "h.keys", CitedNs: "h.ns", HeldKeys: "k.keys",
-	// Only the server's own work reads a batch: no policy keeps it out of the index on lower(url), and one search
-	// for each row costs less there than one call of the key function.
 	Links: "issue_external_links",
 }
 

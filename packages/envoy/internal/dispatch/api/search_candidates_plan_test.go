@@ -115,8 +115,6 @@ const (
 	searchOneID   = "(cardinality($10) <> 1 or s.id = ($10)[1])"
 )
 
-// The function is planned with its arguments' values, which settle both tests before an index is chosen. An expansion
-// names its caller's columns there, so it settles them by the argument's form.
 func settleSearchIDs(inner, ids string) string {
 	if strings.HasPrefix(ids, "array[") && !strings.Contains(ids, ",") {
 		return strings.NewReplacer(searchManyIDs, "true", searchOneID, "s.id = ($10)[1]").Replace(inner)
@@ -153,7 +151,6 @@ func expandSearchCandidateStatements(t testing.TB, ctx context.Context, q search
 			if labels := strings.Count(inner, searchProjectLabel); labels != 1 {
 				t.Fatalf("the %s candidate statement tests the project label %d times, want once:\n%s", mode, labels, inner)
 			}
-			// PostgreSQL gives a parameter that nothing names no type, so the replacement names the searched projects too.
 			inner = strings.Replace(inner, searchProjectLabel, "(("+label+") and $3 is not null)", 1)
 		}
 		bindings := []string{args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[11], args[12], args[13], args[10]}

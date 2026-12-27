@@ -36,7 +36,6 @@ const (
 	readByTheAsker   = "the test of the short answers reads it, as the person who asked"
 )
 
-// unreadRoutes are the reads that the comparison leaves out, by their path below /api/v1 or /api/v2, each with why.
 var unreadRoutes = func() map[string]string {
 	reasons := map[string]string{}
 	for reason, paths := range map[string][]string{
@@ -76,7 +75,6 @@ var unreadRoutes = func() map[string]string {
 	return reasons
 }()
 
-// pastRoutes are the routes that the comparison also reads as of a past time.
 var pastRoutes = []string{
 	"/api/v1/artifacts/{id}", "/api/v1/artifacts/{id}/asks", "/api/v1/artifacts/{id}/comments", "/api/v1/artifacts/{id}/events",
 	"/api/v1/artifacts/{id}/text", "/api/v1/asks/open", "/api/v1/asks/{id}", "/api/v1/comments/{id}", "/api/v1/comments/{id}/history",
@@ -86,7 +84,6 @@ var pastRoutes = []string{
 	"/api/v1/projects/{key}/artifacts", "/api/v1/search/results", "/api/v2/me/inbox",
 }
 
-// clockMembers are the members that each read takes from its own clock.
 var clockMembers = []string{"as_of", "read_at", "age_seconds", "oldest_lacking_seconds"}
 
 type mountedRoute struct {
@@ -133,7 +130,6 @@ func servedRoutes(t *testing.T, p *dispatchProcess) map[mountedRoute]bool {
 	}
 }
 
-// readsOfBothBuilds are the GET routes of this source that the previous build serves as well.
 func readsOfBothBuilds(t *testing.T, previous *dispatchProcess) []string {
 	t.Helper()
 	served := servedRoutes(t, previous)
@@ -167,7 +163,6 @@ func awaitStoredID(t *testing.T, builds *twoBuilds, what, query string, args ...
 	})
 }
 
-// awaitSearch searches for the word that the rows hold and returns the id of the search's stored record.
 func awaitSearch(t *testing.T, builds *twoBuilds, p *dispatchProcess, project string) string {
 	t.Helper()
 	var searched struct {
@@ -178,7 +173,6 @@ func awaitSearch(t *testing.T, builds *twoBuilds, p *dispatchProcess, project st
 		`select id::text from search_records where id = $1::uuid and cardinality(result_ids) > 0`, searched.SearchID)
 }
 
-// keylessWorld is what the previous build stored: rows of every kind on one issue, one project and one session.
 type keylessWorld struct {
 	project, elsewhere, priority string
 	issue, spec, handoff, ask    string
@@ -294,7 +288,6 @@ func writeRowsOfEveryKind(t *testing.T, builds *twoBuilds) *keylessWorld {
 	return w
 }
 
-// queries are the queries that each route is read with. A route without an entry is read with none.
 func (w *keylessWorld) queries() map[string][]url.Values {
 	queries := map[string][]url.Values{}
 	v1 := func(path string, asked ...url.Values) { queries["/api/v1"+path] = asked }
@@ -442,7 +435,6 @@ func skipBesideThisSourcesOwnBuild(t *testing.T) {
 	}
 }
 
-// requireRowsWithoutKeys takes each key as its table and its column, with a dot between them.
 func requireRowsWithoutKeys(t *testing.T, builds *twoBuilds, keys ...string) {
 	t.Helper()
 	if paused := queryRows(t, builds, "read whether the key fill is paused", `select paused::text from key_fill_control`); !slices.Equal(paused, []string{"true"}) {
@@ -466,9 +458,6 @@ func finishKeyFill(t *testing.T, builds *twoBuilds) {
 	}
 }
 
-// requireEachReadAnswersAsThePreviousBuild has the previous build write rows of every kind and answer each read, at its
-// own schema. Then it migrates the database, fills the keys if filled says so, and compares the current build's answers.
-// The previous build's versions of a document have a test of their own.
 func requireEachReadAnswersAsThePreviousBuild(t *testing.T, filled bool) {
 	t.Helper()
 	skipBesideThisSourcesOwnBuild(t)
@@ -486,7 +475,7 @@ func requireEachReadAnswersAsThePreviousBuild(t *testing.T, filled bool) {
 	if answer := manifest.answers[openAsks.key()]; !strings.Contains(string(answer.body), world.ask) {
 		t.Fatalf("the previous build does not list the project's open question: %d %s", answer.status, abbreviatedBody(answer.body))
 	}
-	stopProcess(t, previous)
+	stop(t, previous)
 
 	builds.migrateLane(t, builds.executable)
 	if filled {
@@ -540,8 +529,6 @@ func TestEachReadAnswersAsThePreviousBuildOnceTheKeyFillHasEnded(t *testing.T) {
 	requireEachReadAnswersAsThePreviousBuild(t, true)
 }
 
-// storeShortAnswer stores what a server stores of a short answer whose model was given the comment: the run, its source,
-// the post whose words it used, and its frames.
 func storeShortAnswer(t *testing.T, builds *twoBuilds, project, comment string, ended bool) string {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -592,7 +579,6 @@ func shortAnswer(t *testing.T, p *dispatchProcess, run string) string {
 	return string(answer.body)
 }
 
-// firstFrame is the first frame of a short answer that may still be running, whose stream does not end.
 func firstFrame(t *testing.T, p *dispatchProcess, run string) string {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -636,7 +622,7 @@ func TestAShortAnswerAndAnOpenedHitFromBeforeTheReleaseStandWhileTheKeyFillIsPau
 	}
 	awaitNothingOwed(t, builds.database)
 	search := awaitSearch(t, builds, previous, project)
-	stopProcess(t, previous)
+	stop(t, previous)
 
 	builds.migrateLane(t, builds.executable)
 	current := builds.startCurrent(t, env)

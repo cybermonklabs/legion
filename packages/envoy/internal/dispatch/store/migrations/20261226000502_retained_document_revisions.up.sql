@@ -37,6 +37,12 @@ create constraint trigger artifacts_question_document_removal_proof after delete
   deferrable initially immediate for each row execute function public.question_document_removal_proof();
 create trigger artifacts_question_document_removal_finish after delete on public.artifacts
   for each statement execute function public.question_document_removal_proof();
+-- A document that was removed before this table existed has left its event alone.
+insert into public.question_document_removals (artifact_id)
+  select distinct removed.id
+    from (select (case when (payload -> 'artifact' ->> 'id') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (payload -> 'artifact' ->> 'id')::uuid end) as id from public.events where type = 'artifact.removed') removed
+   where removed.id is not null
+  on conflict (artifact_id) do nothing;
 
 create or replace function public.question_document_revisions_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -237,7 +243,7 @@ begin
   if bump_issue_key is not null then
     perform 1 from public.issues source where source.key = $1 for key share;
     if not found then
-      raise exception 'the named parent of question_owner_revisions is missing' using errcode = 'foreign_key_violation';
+      return;
     end if;
     -- bump:issue-probe
     perform 1 from question_owner_revisions r where r.issue_key = $1 and r.xid = pg_current_xact_id();
@@ -300,10 +306,7 @@ begin
   perform question_document_bump(old.id);
   if tg_op = 'DELETE' then
     if old.is_primary then
-      perform 1 from public.issues source where source.key = old.issue_key for key share;
-      if found then
-        perform question_owner_bump(old.issue_key, null);
-      end if;
+      perform question_owner_bump(old.issue_key, null);
     end if;
     return null;
   end if;

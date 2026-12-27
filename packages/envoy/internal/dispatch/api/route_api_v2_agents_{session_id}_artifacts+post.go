@@ -31,7 +31,7 @@ var _ = declareRow(func(s *server) routeRow {
 			Refusals: uploadPreconditionRefusalAnswers(),
 		},
 		Scope: scopeSession, SessionPath: "session_id",
-		Replay:   replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV2)),
+		Replay: replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV2)),
 		Refusals: uploadBodyRefusals(sessionIDMalformedRefusal, documentPreconditionRefusal,
 			apicode.Refusal{Condition: apicode.ConversationOutOfReach, Code: apicode.NotFound}),
 	}

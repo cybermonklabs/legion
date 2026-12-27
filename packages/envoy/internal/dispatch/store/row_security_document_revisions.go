@@ -12,8 +12,6 @@ var retainedDocumentRevisionTables = []string{
 	"question_owner_revisions",
 }
 
-// documentRevisionMaintenanceFunctions bump the revision of an owner whose ask, comment or message changed. A fresh
-// database no longer has the last one.
 var documentRevisionMaintenanceFunctions = []string{"asks_question_revisions", "comments_question_revisions", "messages_question_revisions"}
 
 func documentRevisionRemovalSource() string {
@@ -51,7 +49,7 @@ func documentRevisionSourceComplete(name string) string {
 
 const retainedDocumentRevisionsHeader = "-- Actual artifact deletion records the source of deployment-owned document revisions.\n"
 
-const retainedDocumentRevisionsProofSQL = `set local lock_timeout = '500ms';
+var retainedDocumentRevisionsProofSQL = `set local lock_timeout = '500ms';
 
 create table public.question_document_removals (
   artifact_id uuid primary key,
@@ -89,6 +87,12 @@ create constraint trigger artifacts_question_document_removal_proof after delete
   deferrable initially immediate for each row execute function public.question_document_removal_proof();
 create trigger artifacts_question_document_removal_finish after delete on public.artifacts
   for each statement execute function public.question_document_removal_proof();
+-- A document that was removed before this table existed has left its event alone.
+insert into public.question_document_removals (artifact_id)
+  select distinct removed.id
+    from (select ` + uuidOf("payload -> 'artifact' ->> 'id'") + ` as id from public.events where type = 'artifact.removed') removed
+   where removed.id is not null
+  on conflict (artifact_id) do nothing;
 
 `
 
@@ -108,10 +112,7 @@ begin
   perform question_document_bump(old.id);
   if tg_op = 'DELETE' then
     if old.is_primary then
-      perform 1 from public.issues source where source.key = old.issue_key for key share;
-      if found then
-        perform question_owner_bump(old.issue_key, null);
-      end if;
+      perform question_owner_bump(old.issue_key, null);
     end if;
     return null;
   end if;
@@ -164,7 +165,7 @@ func documentRevisionBumpSQL(name string, locking bool) (string, error) {
 	case "question_document_bump", "question_version_bump":
 		source = strings.Replace(source, "  -- bump:probe", "  perform 1 from public.artifacts source where source.id = $1 for key share;\n  if not found then\n    set constraints public.artifacts_question_document_removal_proof immediate;\n  end if;\n  -- bump:probe", 1)
 	case "question_owner_bump":
-		source = strings.Replace(source, "    -- bump:issue-probe", "    perform 1 from public.issues source where source.key = $1 for key share;\n    if not found then\n      raise exception 'the named parent of question_owner_revisions is missing' using errcode = 'foreign_key_violation';\n    end if;\n    -- bump:issue-probe", 1)
+		source = strings.Replace(source, "    -- bump:issue-probe", "    perform 1 from public.issues source where source.key = $1 for key share;\n    if not found then\n      return;\n    end if;\n    -- bump:issue-probe", 1)
 		source = strings.Replace(source, "    -- bump:artifact-probe", "    perform 1 from public.artifacts source where source.id = $2 for key share;\n    if not found then\n      set constraints public.artifacts_question_document_removal_proof immediate;\n    end if;\n    -- bump:artifact-probe", 1)
 	}
 	return source, nil
