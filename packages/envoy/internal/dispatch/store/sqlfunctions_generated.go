@@ -33,6 +33,8 @@ var writingSQLFunctions = map[string]struct{}{
 	"block_grammar_owe":                                    {},
 	"check_states_owe":                                     {},
 	"check_states_owe_check_block":                         {},
+	"check_states_owe_ci_attesters":                        {},
+	"check_states_owe_ci_role_holders":                     {},
 	"check_states_owe_commit":                              {},
 	"check_states_owe_external_link":                       {},
 	"check_states_owe_former_head":                         {},
@@ -186,7 +188,6 @@ var writingSQLFunctions = map[string]struct{}{
 
 var lockingSQLFunctions = map[string]struct{}{
 	"owner_lock":                    {},
-	"owner_lock_fleet":              {},
 	"priority_members_lock":         {},
 	"priority_members_lock_shared":  {},
 	"priority_members_trigger_lock": {},

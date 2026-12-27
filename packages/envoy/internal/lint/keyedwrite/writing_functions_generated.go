@@ -37,6 +37,8 @@ var WritingSQLFunctions = []string{
 	"block_grammar_owe",
 	"check_states_owe",
 	"check_states_owe_check_block",
+	"check_states_owe_ci_attesters",
+	"check_states_owe_ci_role_holders",
 	"check_states_owe_commit",
 	"check_states_owe_external_link",
 	"check_states_owe_former_head",
