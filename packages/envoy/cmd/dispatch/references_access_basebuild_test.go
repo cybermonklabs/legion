@@ -37,7 +37,10 @@ const (
 // reader may not read. Each read is paired with the read of the same name of the other world, and
 // each answer is normalized by the world that seeded its database. Each answer the first reader
 // gets from this build must be the merge base's on the seed, and each answer the second reader
-// gets from it must be the merge base's on the seed without those rows. Before it compares, it
+// gets from it must be the merge base's on the seed without those rows, apart from the
+// question_document of the anchored comment (apitest.TakeOwnAnchorDocuments): this build answers it
+// null, and the merge base answers the spec of the comment's own issue without the rows and, on the
+// seed, null or the document the reader may not read, never that spec. Before it compares, it
 // logs each read whose answer at the merge base without the second reader's rows lists Y, and the
 // merge base's backlinks answers of X and Y to the second reader on the seed, with each value in
 // them that names the private project.
@@ -57,6 +60,14 @@ func TestTheReferencesReadsAnswerAsTheMergeBaseWithoutTheRowsTheReaderMayNotRead
 	second := readReferencesAccessPair(t, apitest.ReferencesAccessSecondReader, headWorld, head, withoutWorld, without)
 	logTheReadsThatListY(t, second)
 	logTheBaseBacklinksOfXAndY(t, baseWorld, base)
+
+	second.takeOwnAnchorDocuments(t)
+	for _, read := range baseWorld.Reads() {
+		if read.Login == apitest.ReferencesAccessSecondReader {
+			answer := base.answer(t, baseWorld, read)
+			apitest.TakeOwnAnchorDocuments(t, base.name, read, answer.normalized, apitest.OwnAnchorUnreadable, apitest.OwnAnchorNamed)
+		}
+	}
 
 	first.compare(t)
 	second.compare(t)
@@ -161,6 +172,15 @@ func readReferencesAccessPair(
 		t.Errorf("%s: the world of %s sends a read this build's world does not", name, other.name)
 	}
 	return pair
+}
+
+func (p referencesAccessPair) takeOwnAnchorDocuments(t *testing.T) {
+	t.Helper()
+	for index := range p.head {
+		head, other := &p.head[index], &p.other[index]
+		head.normalized = apitest.TakeOwnAnchorDocuments(t, "this build on the seed", head.read, head.normalized, apitest.OwnAnchorUnreadable)
+		other.normalized = apitest.TakeOwnAnchorDocuments(t, p.against, other.read, other.normalized, apitest.OwnAnchorLeftOut)
+	}
 }
 
 func (p referencesAccessPair) compare(t *testing.T) {

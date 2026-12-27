@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "multipart.go",
         "references_access_inventory.go",
+        "references_access_own_anchor.go",
         "references_access_scalars.go",
         "references_access_world.go",
         "role_file.go",
