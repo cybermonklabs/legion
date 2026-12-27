@@ -91,6 +91,6 @@ def openTool (root cache : FilePath) : IO (Tool × String × IO Unit) := do
   let store ← Store.ofDir (cache / "usage" / "v1") "."
   let index ← ToolchainIndex.load store.root root (.ok man) store.memo
   let tool ← Tool.new store.memo root man.exact?
-  return (tool, man.githash, discard <| ToolchainIndex.save store.root index store.memo)
+  return (tool, man.githash, saveIndex store.root index store.memo)
 
 end LeanPlug

@@ -6,6 +6,7 @@ of the same Lean, and by `lake build` from nothing.
 
 For each edit it says which modules each of the first two compiled, and whether what they end with is what the build from
 nothing gives: every file that Lean writes for a module, and every message. A comparison of nothing counts as unknown.
+What the builds from nothing gave stays in DIR/nothing.json, for `faulty_edits.py`.
 """
 
 import argparse
@@ -30,10 +31,11 @@ MESSAGE = re.compile(r"\S*\.lean:\d+:\d+: ")
 
 
 class Builds:
-    def __init__(self, options):
-        self.work = pathlib.Path(options.work).resolve()
+    def __init__(self, options, work=None, plugin=None):
+        self.work = pathlib.Path(work or options.work).resolve()
         self.toolchain = pathlib.Path(options.toolchain).resolve()
-        self.engine, self.plugin = options.engine, options.plugin
+        self.engine, self.plugin = options.engine, plugin or options.plugin
+        self.cache = self.work / "engine-cache"
         self.wrap = options.wrap.split() if options.wrap else []
         self.jobs = str(options.jobs)
         keep = ("TMPDIR", "LANG", "USER")
@@ -51,8 +53,8 @@ class Builds:
 
     def with_engine(self, tree):
         """The units that ran, with why, and the whole output."""
-        store, cache = self.work / "engine-store", self.work / "engine-cache"
-        command = [self.engine, "run", "--store", str(store), "--root", str(tree), "--jobs", self.jobs, "--", *self.plugin.split(), str(cache)]
+        store = self.work / "engine-store"
+        command = [self.engine, "run", "--store", str(store), "--root", str(tree), "--jobs", self.jobs, "--", *self.plugin.split(), str(self.cache)]
         done, took = self.run(command, tree, {"LEANPLUG_COUNTS": str(self.work / "counts.jsonl")})
         ran = {}
         for line in done.stdout.splitlines():
@@ -103,17 +105,29 @@ def messages(tree):
             log = json.loads(lakes.read_text())["log"]
         else:
             continue
-        found[str(name)] = sorted((e["level"], e["message"]) for e in log if MESSAGE.match(e["message"]) and e["level"] != "trace")
+        found[str(name)] = sorted([e["level"], e["message"]] for e in log if MESSAGE.match(e["message"]) and e["level"] != "trace")
     return found
 
 
-def compare(tree, fresh):
-    """What differs between a tree and the one from nothing, or `unknown`."""
-    ours, theirs = files(tree) | {f"messages of {k}": v for k, v in messages(tree).items()}, files(fresh) | {f"messages of {k}": v for k, v in messages(fresh).items()}
+def built(tree):
+    """All that a build left for the modules of a tree: the digest of each file, and the messages of each module."""
+    return files(tree) | {f"messages of {name}": log for name, log in messages(tree).items()}
+
+
+def compare(ours, theirs):
+    """What differs from the build from nothing, or `unknown`."""
     if not theirs:
-        return "unknown: nothing was built from nothing", 0
-    differ = sorted(name for name in ours.keys() | theirs.keys() if ours.get(name) != theirs.get(name))
-    return differ, len(theirs)
+        return "unknown: nothing was built from nothing"
+    return sorted(name for name in ours.keys() | theirs.keys() if ours.get(name) != theirs.get(name))
+
+
+def verdict(ours, our_errors, theirs, their_errors):
+    """What a build came to, beside the one from nothing. What failed has no outputs, and the trees keep older ones, so
+    there the error is what must be the same."""
+    if their_errors or our_errors:
+        return "fails the same" if our_errors == their_errors else {"errors": our_errors, "from nothing": their_errors}
+    differ = compare(ours, theirs)
+    return "equal" if differ == [] else differ
 
 
 INDEX = pathlib.Path("usage/v1/tci")
@@ -178,7 +192,7 @@ def main():
         replace_tree(HERE / "garden", trees["nothing"])
         builds.with_lake(trees["nothing"], work / "nothing-cache")
         ready.write_text(made_with)
-    rows = []
+    rows, nothing = [], {}
     for name in options.edits or ["none", *edits.EDITS, *edits.THERE_AND_BACK]:
         for part in ("engine", "lake", "engine-store", "engine-cache", "lake-cache"):
             replace_tree(base / part, work / part)
@@ -213,19 +227,15 @@ def main():
             "exits": [engine_done.returncode, lake_done.returncode, fresh_done.returncode],
             "seconds": [round(t, 1) for t in (engine_took, lake_took, fresh_took)],
         }
+        fresh_built, fresh_errors = built(trees["nothing"]), errors(fresh_done)
+        row |= {"compared": len(fresh_built), "nothing_errors": fresh_errors}
+        nothing[name] = {"built": fresh_built, "errors": fresh_errors}
+        same = {}
         for who, done in (("engine", engine_done), ("lake", lake_done)):
-            row[f"{who}_differs"], row["compared"] = compare(trees[who], trees["nothing"])
-            row[f"{who}_errors"] = errors(done)
-        row["nothing_errors"] = errors(fresh_done)
+            same[who] = row[f"{who}_is"] = verdict(built(trees[who]), errors(done), fresh_built, fresh_errors)
         rows.append(row)
         (work / "rows.json").write_text(json.dumps(rows, indent=1, ensure_ascii=False))
-        same = {}
-        for who in ("engine", "lake"):
-            if fresh_done.returncode:
-                # what failed has no outputs, and the trees keep older ones: the error is what must be the same
-                same[who] = "fails the same" if row[f"{who}_errors"] == row["nothing_errors"] != [] else row[f"{who}_errors"]
-            else:
-                same[who] = "equal" if row[f"{who}_differs"] == [] else row[f"{who}_differs"]
+        (work / "nothing.json").write_text(json.dumps(nothing))
         print(f"{name}: engine {len(engine)} and {row['restored']} put back, lake {len(lake)}, from nothing {len(fresh)}; exits {row['exits']}; "
               f"{row['compared']} compared, engine {same['engine']}, lake {same['lake']}; {row['seconds']} s", flush=True)
         for only, other, who in ((engine, lake, "engine"), (lake, engine, "lake")):

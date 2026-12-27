@@ -6,6 +6,7 @@ import Garden.Box.A
 import Garden.Box.All
 import Garden.Box.B
 import Garden.Box.Meta
+import Garden.Box.Use
 import Garden.Count
 import Garden.Doc
 import Garden.DocRead

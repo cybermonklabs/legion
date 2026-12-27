@@ -4,30 +4,40 @@ import LeanPlug
 The plug-in with one thing left out on purpose, to show that the tests can fail: `planted FAULT CACHE`.
 
 - `order`: what a module sees forgets the order of the imports.
+- `flags`: what a module sees forgets how each module is imported.
 - `empty`: what a module sees forgets the modules that declare nothing.
 - `deaf`: the answer for all to a name is always the same, whatever the project gives under it.
+- `deaf=KIND`: the same for the questions of one of Lake's kinds.
+- `stale`: `records`, on which the answers for all rest, never changes.
 - `still`: the graph below a module, on which what it sees rests, never changes.
 - `shared`: every module gets the answers of the module that asked first.
 -/
 
-open Lean Lean.ModuleUsage Lake.Usage
+open Lean Lean.ModuleUsage Lake.Usage LeanPlug
 
 def main (args : List String) : IO UInt32 := do
   let [fault, cache] := args | IO.eprintln "usage: planted FAULT CACHE"; return 2
-  let backend := (← LeanPlug.Project.load cache).backend
+  let backend := (← Project.load cache).backend
+  let deafTo (kinds : List String) : IO UInt32 :=
+    let answer (q : Question) : BaseIO Digest :=
+      if kinds.contains q.kind.label then return .absent else backend.records.free backend.githash q
+    serve backend (forAll := return answer)
   match fault with
-  | "order" => LeanPlug.serve backend fun c =>
-      LeanPlug.standpoint {c with modules := c.modules.qsort (Name.quickLt ·.name ·.name)}
-  | "empty" => LeanPlug.serve backend fun c =>
-      LeanPlug.standpoint {c with modules := c.modules.filter fun m => !m.loaded.contrib.consts.isEmpty}
-  | "deaf" => LeanPlug.serve backend (forAll := return fun q =>
-      if q.kind == .resolve || q.kind == .const then return .absent else backend.records.free backend.githash q)
-  | "still" => LeanPlug.serve {backend with graph := fun m => return (← backend.graph m).map fun _ => .absent}
+  | "order" => serve backend fun c => standpoint {c with modules := c.modules.qsort (Name.quickLt ·.name ·.name)}
+  | "flags" => serve backend fun c => standpoint {c with modules := c.modules.map fun m =>
+      {m with importAll := true, isExported := true, isMeta := true, irPhases := .all, hasData := true, hasIR := true}}
+  | "empty" => serve backend fun c => standpoint {c with modules := c.modules.filter fun m => !m.loaded.contrib.consts.isEmpty}
+  | "deaf" => deafTo ["resolve", "const"]
+  | "stale" => serve backend (digest := return .absent)
+  | "still" => serve {backend with graph := fun m => return (← backend.graph m).map fun _ => .absent}
   | "shared" =>
     let first ← IO.mkRef none
-    LeanPlug.serve {backend with answerer := fun m => do
+    serve {backend with answerer := fun m => do
       if let some a ← first.get then return .ok a
       let a? ← backend.answerer m
       if let .ok a := a? then first.set (some a)
       return a?}
-  | _ => IO.eprintln s!"no fault is named {fault}"; return 2
+  | _ =>
+    let some kind := fault.dropPrefix? "deaf=" | IO.eprintln s!"no fault is named {fault}"; return 2
+    unless kinds.contains kind.toString do IO.eprintln s!"Lake has no kind {kind}"; return 2
+    deafTo [kind.toString]

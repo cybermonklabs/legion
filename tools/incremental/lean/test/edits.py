@@ -82,6 +82,10 @@ EDITS = {
         "the body of a definition that the module system hides",
         [replace("Garden/Box/A.lean", "def screws : Nat := 4", "def screws : Nat := 2 + 2")],
     ),
+    "import-flag": (
+        "a module passes an import on no longer, which another one imports by itself too",
+        [replace("Garden/Box/B.lean", "public import Garden.Box.A", "import Garden.Box.A")],
+    ),
     "third-declarer": (
         "a third module that makes the same lemma as two others do",
         [

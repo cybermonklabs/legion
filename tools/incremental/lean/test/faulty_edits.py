@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Shows that `run_edits.py` can fail: each fault of `programs/planted.lean` that makes the plug-in keep what it should
+not must leave something else than a build from nothing does, after some edit of the garden.
+
+    faulty_edits.py --work DIR --toolchain DIR --engine PROGRAM --planted PROGRAM [--wrap COMMAND] [--lanes N] [FAULT...]
+
+DIR is the one in which `run_edits.py` ran before, for what the builds from nothing gave. The garden is built once with
+each fault, and then again after each edit. A fault that no edit finds makes this fail.
+"""
+
+import argparse
+import concurrent.futures
+import json
+import pathlib
+import shutil
+import sys
+
+import edits
+from run_edits import HERE, Builds, built, errors, replace_tree, verdict
+
+FAULTS = ["order", "flags", "empty", "still", "stale", "shared"]
+# the kinds that the garden's modules ask, of which the answer for all can change
+KINDS = ["const", "resolve", "ns", "entry", "scope", "modEntries", "inst", "spec", "whole", "tables", "inits", "extra", "closureLoads"]
+
+
+def one(options, nothing, fault):
+    """What each edit left with this fault, where that is not what the build from nothing gives."""
+    work = pathlib.Path(options.work) / "faults" / fault
+    shutil.rmtree(work, ignore_errors=True)
+    (work / "base").mkdir(parents=True)
+    builds = Builds(options, work, f"{options.planted} {fault}")
+    builds.cache = pathlib.Path(options.work).resolve() / "faults-cache"
+    tree, store = work / "tree", work / "engine-store"
+    replace_tree(HERE / "garden", tree)
+    _, done, _ = builds.with_engine(tree)
+    if done.returncode:
+        return {"the base": done.stdout[-1000:] + done.stderr[-1000:]}
+    for part in (tree, store):
+        replace_tree(part, work / "base" / part.name)
+    found = {}
+    for name, fresh in nothing.items():
+        if name in edits.THERE_AND_BACK:
+            continue
+        for part in (tree, store):
+            replace_tree(work / "base" / part.name, part)
+        if name != "none":
+            edits.apply(name, tree)
+        ran, done, _ = builds.with_engine(tree)
+        came_to = verdict(built(tree), errors(done), fresh["built"], fresh["errors"])
+        if came_to not in ("equal", "fails the same"):
+            found[name] = {"ran": sorted(ran), "is": came_to}
+    shutil.rmtree(work)
+    return found
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    for name in ("work", "toolchain", "engine", "planted"):
+        parser.add_argument(f"--{name}", required=True)
+    parser.add_argument("--wrap", default="")
+    parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--lanes", type=int, default=2)
+    parser.add_argument("faults", nargs="*")
+    options = parser.parse_args()
+    options.plugin = options.planted
+    work = pathlib.Path(options.work)
+    # as JSON gives them back
+    nothing = {name: {"built": one["built"], "errors": one["errors"]} for name, one in json.loads((work / "nothing.json").read_text()).items()}
+    faults = options.faults or FAULTS + [f"deaf={kind}" for kind in KINDS]
+    results, missed = {}, []
+    with concurrent.futures.ThreadPoolExecutor(options.lanes) as pool:
+        running = {pool.submit(one, options, nothing, fault): fault for fault in faults}
+        for done in concurrent.futures.as_completed(running):
+            fault, found = running[done], done.result()
+            results[fault] = found
+            if not found:
+                missed.append(fault)
+            print(f"fault {fault}: {'found by ' + ', '.join(found) if found else 'NOT FOUND'}", flush=True)
+            (work / "faults.json").write_text(json.dumps(results, indent=1, ensure_ascii=False))
+    print(f"{len(faults)} faults, {len(nothing)} edits, not found: {sorted(missed)}")
+    return 1 if missed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

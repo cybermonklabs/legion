@@ -15,6 +15,8 @@ by Lake's `Answerer`. Every question is answered by `Answerer` besides, so that 
 
 A `plant` leaves something out on purpose, to show that the checks can fail: `order` (the standpoint forgets the order
 of the imports), `flags` (it forgets how each is imported), `free=KIND` (the asker-free answer of a kind never changes).
+Without one, it says at its end for each of these what the rule would have kept wrongly with it, which is what a run with
+it finds. A fault that is not named there cannot show on this pair.
 -/
 
 open Lean Lean.ModuleUsage Lake Lake.Usage System
@@ -72,6 +74,10 @@ structure Outcome where
   /-- Questions that changed, by `Answerer`, with the first of them. -/
   changed : Std.HashMap String Nat := {}
   first? : Option String := none
+  /-- For each fault that would hide an answer that changed: how many of them. -/
+  hidden : Std.HashMap String Nat := {}
+  /-- `order` or `flags`, where what the module sees changed in that alone. -/
+  alone : List String := []
   /-- What it took to find what the module sees now, to find the answers for all that nobody had found yet, and to
   answer each question for the module. -/
   seeNs : Nat := 0
@@ -144,6 +150,9 @@ def main (args : List String) : IO UInt32 := do
     -- the standpoint from before is the one that the record would hold
     let was ← old.answerer m t.githash
     let same := ps.standpoint was == ps.standpoint now
+    let alone := if same then [] else [("order", {order := true}), ("flags", {flags := true})].filterMap fun (name, ps) =>
+      if (ps : Plants).standpoint was == ps.standpoint now then some name else none
+    let mut hidden : Std.HashMap String Nat := {}
     let start ← nanos
     let others ← freeMoved (t.questions.map (·.1))
     let forAll := (← nanos) - start
@@ -158,6 +167,8 @@ def main (args : List String) : IO UInt32 := do
       if now? == some d then continue
       changed := changed.insert q.kind.label (changed.getD q.kind.label 0 + 1)
       if first?.isNone then first? := some s!"{q.render}: now {(← now.answer q).text}"
+      for fault in if same && other then [s!"free={q.kind.label}"] else if other then [] else alone do
+        hidden := hidden.insert fault (hidden.getD fault 0 + 1)
       if ask then hold := false
       else
         -- an answer that the trace itself had otherwise than its own imports' records gave is no fault of the rule
@@ -175,7 +186,7 @@ def main (args : List String) : IO UInt32 := do
           | some (b, differs, n) => some (b, differs || a != b, n + 1)
       return said
     return {
-      module := m, asked := t.questions.size, again, sameSees := same, wrong, changed, first?
+      module := m, asked := t.questions.size, again, sameSees := same, wrong, changed, first?, hidden, alone
       seeNs := seen - began, answerNs := answered - seen, forAllNs := forAll }
   let stdin ← IO.getStdin
   let results ← Std.Mutex.new (#[] : Array Outcome)
@@ -213,6 +224,15 @@ def main (args : List String) : IO UInt32 := do
     if ofText? q.kind.label (keyText q) != some q then lost := lost + 1
   IO.eprintln s!"{results.size} modules decided in {((← nanos) - t1) / 1000000} ms; {said.size} different questions, {distinct} of them had their asker-free answer looked at; {lost} do not come back from their text"
   IO.eprintln s!"{differ.1} questions have more than one answer among these modules; {differ.2.1} of the {differ.2.2} asks are of such a question"
+  let mut hidden : Std.HashMap String (Nat × Nat) := {}
+  for o in results do
+    for (fault, n) in o.hidden do
+      let (asks, modules) := hidden.getD fault (0, 0)
+      hidden := hidden.insert fault (asks + n, modules + 1)
+  for (fault, asks, modules) in hidden.toArray.qsort (·.1 < ·.1) do
+    IO.eprintln s!"  with the fault {fault} the rule would keep {asks} asks of {modules} modules wrongly"
+  for fault in ["order", "flags"] do
+    IO.eprintln s!"  {(results.filter (·.alone.contains fault)).size} modules see something else in their {fault} alone"
   let cost ← cost.atomically (m := BaseIO) get
   for (kind, n, ns) in cost.toArray.qsort (·.2.2 > ·.2.2) do
     IO.eprintln s!"  answer for all, {kind}: {n} questions, {ns / 1000000} ms, {ns / (max n 1) / 1000} µs each"

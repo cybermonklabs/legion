@@ -36,6 +36,22 @@ def ofExcept (what : String) : Except String α → IO α
   | .ok a => return a
   | .error e => throw <| IO.userError s!"{what}: {e}"
 
+/-- Keeps the toolchain's index below `root` for the next run, if this one read more of the toolchain than was in it, and
+removes every other one there. Lake names an index after the program that made it and removes none that still has a name,
+so each new build of the plug-in would leave one of up to 720 MB. A run that uses another one goes on with it: the file
+stays until that run ends. -/
+def saveIndex (root : FilePath) (state : ToolchainIndexState) (memo : Memo) : IO Unit := do
+  discard <| ToolchainIndex.save root state memo
+  let some pointer := state.pointer? | return
+  let some mine ← (private% Lake.Build.Usage.ToolchainIndex Lake.Usage.readHashRecord?) pointer | return
+  let blob := (private% Lake.Build.Usage.ToolchainIndex Lake.Usage.HashRecord.sha256) mine
+  let remove (e : IO.FS.DirEntry) : IO Unit := discard <| (IO.FS.removeFile e.path).toBaseIO
+  for e in ← (root / "tci").readDir do
+    if e.path.extension == some "json" && e.path != pointer then remove e
+  for e in ← (root / "tci" / "blobs").readDir do
+    -- another name is a file that a run still writes
+    if e.fileName.length == 64 && e.fileName != blob then remove e
+
 /-- The record of a toolchain module. -/
 def Tool.record (t : Tool) (arts : NameMap ImportArtifacts) (m : Name) : IO LoadedContrib := do
   let some path := (arts.find? m).bind (·.contrib?) | throw <| IO.userError s!"the toolchain has no record of {m}"

@@ -15,6 +15,9 @@ two parts that are cheaper than its answer.
 
 Where both are what they were, the answer is what it was. The toolchain's modules are in the closure and not in `free`:
 their records are bound by the compiler that each module's record names.
+
+`Records.digest` stands for all that `free` reads. A build changes the records of few modules, so while it is the same
+nobody has to ask for an answer of `free` again.
 -/
 
 open Lean Lean.ModuleUsage Lake.Usage
@@ -40,6 +43,8 @@ structure Records where
   held : IO.Ref (Std.HashMap Name Held)
   /-- Another number after each change of `held`. -/
   state : IO.Ref Nat
+  /-- `Records.digest` with the `state` and the size of `toolchain` that it was made from. -/
+  known : IO.Ref (Option (Nat × Nat × Digest))
   /-- The names that a project module declares for the kernel and another module does too, the toolchain's included. -/
   twice : IO.Ref (Std.HashSet Name)
   /-- The project modules that run code at start-up. -/
@@ -54,8 +59,8 @@ structure Records where
 
 def Records.new (memo : Memo) (toolchain : IO.Ref (Std.HashSet String)) : BaseIO Records :=
   return {
-    memo, toolchain, held := ← IO.mkRef {}, state := ← IO.mkRef 0, twice := ← IO.mkRef {}, starts := ← IO.mkRef {}
-    waiting := ← IO.mkRef #[], lock := ← Std.Mutex.new () }
+    memo, toolchain, held := ← IO.mkRef {}, state := ← IO.mkRef 0, known := ← IO.mkRef none, twice := ← IO.mkRef {}
+    starts := ← IO.mkRef {}, waiting := ← IO.mkRef #[], lock := ← Std.Mutex.new () }
 
 /-- The slot under which the index holds view `v` of a project record for `free`: the one that Lake takes for a module
 whose importer is no `module` file, so that such a project is put into the index once. The flag in it changes no item but
@@ -175,6 +180,17 @@ def ofRows (tag : String) (rows : Array (Name × String × Digest × UInt8)) : D
 
 def rowsOf (cs : Array Contributor) : Array (Name × String × Digest × UInt8) :=
   cs.map fun c => (c.module, c.view, c.digest, c.kinds)
+
+/-- One digest of all that `Records.free` reads: which records the project and the toolchain have, and the githash. -/
+def Records.digest (r : Records) (githash : String) : BaseIO Digest := do
+  let now := (← r.state.get, (← r.toolchain.get).size)
+  if let some (state, size, d) := ← r.known.get then
+    if (state, size) == now then return d
+  let ours := (← r.held.get).toArray.map fun (m, h) => (m, h.hex, Digest.absent, (0 : UInt8))
+  let theirs := (← r.toolchain.get).toArray.map fun hex => (Name.anonymous, hex, Digest.absent, (1 : UInt8))
+  let d := ofRows githash (ours ++ theirs)
+  r.known.set (some (now.1, now.2, d))
+  return d
 
 /-- What the whole project gives under `q`: `Digest.absent` where nothing does. The kinds that Lake answers from the
 closure alone have one answer always, since the standpoint holds all of theirs. -/

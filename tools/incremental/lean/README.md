@@ -18,6 +18,7 @@ PATH=TOOLCHAIN/bin:$PATH LEAN_SYSROOT=TOOLCHAIN \
 
 `PROJECT` is a Lake project.
 `CACHE` is a directory for an index of the toolchain, which takes about a minute to make and is then read from there.
+Each build of the plug-in makes its own, of up to 720 MB, and removes the one before it.
 
 ## How a question is answered
 
@@ -34,6 +35,9 @@ To list what a module sees takes time for each module below it, and there are th
 So `sees M` rests on a third question, `graph M`, which the plug-in finds from the direct imports of `M` and from what it found for each of them (`LeanPlug/Below.lean`).
 It makes the whole list only for a module that it compiles, or that the engine has to ask itself.
 
+The answers for all rest on one more question, `records`: which records the project's modules have.
+A build changes few records, so the engine asks for all these answers again only then, and not after each module.
+
 After each compile the plug-in works out every answer again from the records of the imports, and compares it with what the compile saw.
 Where they differ, the record is called incomplete and is never used.
 
@@ -47,9 +51,13 @@ A `lean` that still runs then writes into its own directory only, and the next p
 ## What makes it slow
 
 `LEANPLUG_COUNTS=FILE` appends one line of JSON for each run: how many questions the engine asked, and the time in each step.
+Where threads work side by side, that is the sum of their times.
 
 Lean never changes a value in place once another thread can reach it.
 A table that the server holds is therefore copied whole at each insertion: add to it once for a whole batch, not once for each question.
+
+The engine asks a module in the order of its record, and no further than an answer that differs.
+So a record begins with the lists of modules, which a changed import nearly always changes.
 
 ## What it does not do
 
@@ -62,6 +70,7 @@ A table that the server holds is therefore copied whole at each insertion: add t
   It compares every file and every message.
 - `test/by_hand.py` asks the plug-in without an engine, as the engine's own tests ask of every language.
 - `test/controls.py` shows that `test/by_hand.py` can fail: each fault of `test/programs/planted.lean` must fail the check that is there for it.
+- `test/faulty_edits.py` shows that `test/run_edits.py` can fail: with each of these faults, some edit must leave something else than a build from nothing does.
 - `programs/replay.lean` decides captured builds of another project from their records, and holds each answer against Lake's.
 - `programs/captured.lean` serves the same captured builds as a plug-in, so that the engine decides them itself.
 - `programs/viewcost.lean` measures what it takes to find what each module of a captured build sees.

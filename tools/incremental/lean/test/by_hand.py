@@ -152,14 +152,29 @@ def main():
     check("so what the module sees must show their order", before[0] != after[0])
     check("and so must the graph, on which that rests", before[2] != after[2])
 
+    # How a module is imported: `Garden.Box.All` imports all of `Garden.Box.A`, what others may not see included
+    lean.run("Garden.Box.A")
+    whole = project / "Garden/Box/All.lean"
+    text = whole.read_text()
+    shown = own("module", "Garden.Box.A")
+    questions = own("sees", "Garden.Box.All"), own("graph", "Garden.Box.All")
+    before = lean.one(questions[0]), lean.one(shown, "Garden.Box.All"), lean.one(questions[1])
+    whole.write_text(text.replace("import all Garden.Box.A", "import Garden.Box.A"))
+    after = lean.one(questions[0]), lean.one(shown, "Garden.Box.All"), lean.one(questions[1])
+    whole.write_text(text)
+    check("an import that shows less changes how the module sees it", None not in before + after and before[1] != after[1])
+    check("so what the module sees must show how each is imported", before[0] != after[0])
+    check("and so must the graph beside it", before[2] != after[2])
+
     # Test 11: `Garden.Near` looks for `rake` in `Garden.Shed` first and does not find it there
     nearer = own("resolve", "Garden.Shed.rake @privateConst")
     check("the compile asked for the nearer name, and it was absent", asked["Garden.Near"].get(json.dumps(nearer)) is False)
-    before = lean.one(nearer), lean.one(own("sees", "Garden.Near")), lean.one(nearer, "Garden.Near")
+    records = own("records", "")
+    before = lean.one(nearer), lean.one(own("sees", "Garden.Near")), lean.one(nearer, "Garden.Near"), lean.one(records)
     shed = project / "Garden/Shed.lean"
     shed.write_text(shed.read_text().replace("end Garden.Shed", "def rake (n : Nat) : Nat := n + 100\n\nend Garden.Shed"))
     meanwhile = lean.run_asking("Garden.Shed", nearer)
-    after = lean.one(nearer), lean.one(own("sees", "Garden.Near")), lean.one(nearer, "Garden.Near")
+    after = lean.one(nearer), lean.one(own("sees", "Garden.Near")), lean.one(nearer, "Garden.Near"), lean.one(records)
     early = [answer for answer, ended in meanwhile if not ended]
     late = [answer for answer, ended in meanwhile if ended]
     check("an answer changes only after the line that says that the unit ended", early and set(early) == {before[0]}, f"{len(early)} answers before it")
@@ -167,6 +182,9 @@ def main():
     check("the module sees the same", before[1] == after[1])
     check("its answer is another one", before[2] is False and after[2] not in (False, None))
     check("so an answer for all from before the import was compiled must not be used after it (test 11)", before[0] != after[0])
+    check("nor must one that is kept as long as the records are the same", before[3] != after[3])
+    lean.run("Garden.Shed")
+    check("a module that compiles to the same leaves the records as they are", lean.one(records) == after[3])
 
     # Test 1: an empty module before the others
     check("the compile asked for the list of its imports", json.dumps(listed) in asked["Garden.Count"])
@@ -207,10 +225,18 @@ def main():
     check("the plug-in ends at once when its input does", took < 4, f"{took:.1f} s")
     time.sleep(max(0, 12 - took))
     check("and puts nothing in place afterwards", not olean.exists())
+    # what another build of the plug-in left in the cache
+    index = pathlib.Path(options.cache) / "usage/v1/tci"
+    (index / "blobs").mkdir(parents=True, exist_ok=True)
+    (index / f"{'0' * 64}.json").write_text("{}")
+    (index / "blobs" / ("0" * 64)).write_text("")
     lean = PlugIn(options, project)
     check("the next one removes what was left", not stages.exists())
+    lean.answer({"units": None})
     lean.process.stdin.close()
     lean.process.wait()
+    left = [p.name for p in (*index.glob("*.json"), *(index / "blobs").iterdir())]
+    check("one index of the toolchain stays in the cache", len(left) == 2 and not any(name.startswith("0" * 64) for name in left), left)
     print(f"{len(failures)} failed")
     return 1 if failures else 0
 

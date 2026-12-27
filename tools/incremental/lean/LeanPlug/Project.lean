@@ -183,9 +183,8 @@ def Project.readSources (p : Project) : IO (Std.HashMap Name Source) := do
   p.tool.addTo p.records outside.toArray p.checkToolchain
   return out
 
-/-- Keeps the toolchain's index for the next run, if this one read more of the toolchain than was in it. -/
-def Project.save (p : Project) : IO Unit :=
-  discard <| ToolchainIndex.save p.store.root p.index p.store.memo
+/-- Keeps the toolchain's index for the next run. -/
+def Project.save (p : Project) : IO Unit := saveIndex p.store.root p.index p.store.memo
 
 def Project.nodes (p : Project) : Nodes :=
   {inProject := fun m => return (← p.sources.get).contains m, node? := p.node?}

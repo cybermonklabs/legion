@@ -15,8 +15,10 @@ HERE = pathlib.Path(__file__).resolve().parent
 # the fault: the check that has to find it
 FAULTS = {
     "order": "so what the module sees must show their order",
+    "flags": "so what the module sees must show how each is imported",
     "empty": "so what the module sees must show it (test 1)",
     "deaf": "so an answer for all from before the import was compiled must not be used after it (test 11)",
+    "stale": "nor must one that is kept as long as the records are the same",
     "still": "and so must the graph, on which that rests",
     "shared": "an answer for one module is not given to another (test 5)",
 }

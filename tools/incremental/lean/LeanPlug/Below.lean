@@ -97,8 +97,8 @@ partial def Graph.below (g : Graph) (nodes : Nodes) (m : Name) : IO Below := do
 
 end
 
-/-- How many closures are kept. The engine asks all questions of one module after another, so few are enough. -/
-def closuresKept : Nat := 32
+/-- How many closures are kept. The engine asks about all modules that are ready at once, and then runs them. -/
+def closuresKept : Nat := 256
 
 /-- The closures that were made last, each with the module that asked and what it was made from. -/
 abbrev Recent (α : Type) := IO.Ref (Array (Name × Digest × α))
