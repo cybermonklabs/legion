@@ -152,7 +152,7 @@ func TestStopKinds(t *testing.T) {
 	for _, kind := range []Kind{
 		KindStopRequested, KindStopChildren, KindStopComplete, KindChildStopped,
 		KindHoldSet, KindHoldReleased, KindProcessesEnded, KindProcessesLost,
-		KindEvidenceAsked, KindCallsFenced, KindCgroupRetired, KindMigrated,
+		KindEvidenceAsked, KindCallsFenced, KindCgroupRetired, KindMigrated, KindEvidenceSettled,
 	} {
 		if !kind.Valid() {
 			t.Errorf("new kind %q is not valid", kind)
@@ -165,6 +165,37 @@ func TestStopKinds(t *testing.T) {
 	}
 	if TurnCode("closed").Valid() {
 		t.Error("closed is not a valid turn code")
+	}
+}
+
+func TestEvidenceSettledRoundTrip(t *testing.T) {
+	t.Parallel()
+	inc := Incarnation{ExecutorID: "executor-1", Incarnation: uuid.MustParse("ad9c02f8-a43b-498d-a35c-7099065e3cad")}
+	for _, basis := range []EvidenceBasis{BasisGenerations, BasisSessionCgroup} {
+		want := EvidenceSettled{Incarnation: inc, CoveredThrough: 20, Basis: basis}
+		body, err := Encode(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(body, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if len(fields) != 4 || string(fields["executor_id"]) != `"executor-1"` || string(fields["covered_through"]) != "20" || string(fields["basis"]) != `"`+string(basis)+`"` {
+			t.Fatalf("evidence_settled = %s", body)
+		}
+		got, err := Decode[EvidenceSettled](body)
+		if err != nil || got != want {
+			t.Fatalf("evidence_settled = %+v, %v; want %+v", got, err, want)
+		}
+	}
+	if !BasisGenerations.Valid() || !BasisSessionCgroup.Valid() {
+		t.Fatal("a basis the log writes is not valid")
+	}
+	for _, basis := range []EvidenceBasis{"", "no_fork", "reports", "fence"} {
+		if basis.Valid() {
+			t.Errorf("basis %q is valid; only the two aggregate scopes are", basis)
+		}
 	}
 }
 
