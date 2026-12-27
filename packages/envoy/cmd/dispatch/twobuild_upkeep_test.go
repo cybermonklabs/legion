@@ -40,15 +40,24 @@ const upkeepIssueTextHash = `encode(sha256(convert_to(issue_embedding_text(i.tit
 const releaseBeforeProcesses = `server_processes
 	where not exists (select from server_process_search_upkeep s where s.instance = server_processes.instance)`
 
+func openReleaseBeforeBuild(t *testing.T) previousBuild {
+	t.Helper()
+	build := openPreviousBuild(t)
+	if _, current := twoBuildCurrentSource(t); build.commit == current {
+		t.Skip("this lane uses the head as both builds; the case needs the release before")
+	}
+	return build
+}
+
 func newUpkeepCoverageBuilds(t *testing.T) *twoBuilds {
 	t.Helper()
-	b := newTwoBuilds(t)
+	b := newTwoBuildsOf(t, openReleaseBeforeBuild(t))
 	b.database = storetest.WithCoverageClock(t, b.database)
 	return b
 }
 
 func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *testing.T) {
-	previous := openPreviousBuild(t)
+	previous := openReleaseBeforeBuild(t)
 	db := storetest.OpenFrom(t, "upkeep previous schema "+previous.dir, func(url string) error {
 		migrateInOrder(t, url, laneStep{previous.executable(), "boot"})
 		return nil
@@ -122,9 +131,6 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 
 func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	b := newUpkeepCoverageBuilds(t)
-	if _, current := twoBuildCurrentSource(t); b.build.commit == current {
-		t.Skip("this lane uses the head as both builds; the case needs the release before's queue protocol")
-	}
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
 	head := b.startCurrent(t, upkeepBlockIndexWake())
@@ -251,9 +257,6 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 
 func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 	b := newUpkeepCoverageBuilds(t)
-	if _, current := twoBuildCurrentSource(t); b.build.commit == current {
-		t.Skip("this lane uses the head as both builds; the case needs the release before's queue protocol")
-	}
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
 	const seededOwner = "dead-mark-seed"
@@ -580,7 +583,7 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 }
 
 func TestTheRegistrationTriggerReadsBothBuildsRegistrations(t *testing.T) {
-	b := newTwoBuilds(t)
+	b := newTwoBuildsOf(t, openReleaseBeforeBuild(t))
 	db := b.database
 	head := b.startCurrent(t, nil)
 	waitForUpkeepGate(t, db, true)
@@ -603,10 +606,14 @@ func TestTheRegistrationTriggerReadsBothBuildsRegistrations(t *testing.T) {
 }
 
 func TestAColdStartWithTheKeptTriggersKeepsEverySeededItem(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 1)
 	testSeededColdStart(t, false)
 }
 
 func TestAColdStartOnTheDroppedSchemaEmbedsASeededQueueOnlyItem(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 1)
 	testSeededColdStart(t, true)
 }
 
