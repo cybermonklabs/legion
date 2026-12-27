@@ -315,13 +315,13 @@ func (r *subArchitectLive) failureStep() {
 	r.waitClaim(architect, fmt.Sprintf("its relaunches refused up to the launch-failure limit %d", r.cfg.LaunchFailureLimit), func(held api.OperatorClaim) bool {
 		return held.Budgets.LaunchFailures >= r.cfg.LaunchFailureLimit
 	})
-	held := r.d.claim(architect)
-	if !claimHeldIn(held, supervise.StateLaunching, nil) {
+	launching := r.d.claim(architect)
+	if !claimHeldIn(launching, supervise.StateLaunching, nil) {
 		t.Fatalf("%s is %s with %d launch failures, the limit %d a worker fails at; want it still launching: architects do not exhaust while the issue runs (R49)",
-			architect, held.State, held.Budgets.LaunchFailures, r.cfg.LaunchFailureLimit)
+			architect, launching.State, launching.Budgets.LaunchFailures, r.cfg.LaunchFailureLimit)
 	}
 	r.note("read back: %s is still %s after %d refused relaunches, %d launch failures, the limit %d a worker fails at (R49)",
-		architect, held.State, r.rt.refused(architect), held.Budgets.LaunchFailures, r.cfg.LaunchFailureLimit)
+		architect, launching.State, r.rt.refused(architect), launching.Budgets.LaunchFailures, r.cfg.LaunchFailureLimit)
 	reason := fmt.Sprintf("session name not its own: session %s", booted.Session)
 	m, supervised := r.sup.Machine(architect)
 	if !supervised {
@@ -333,9 +333,9 @@ func (r *subArchitectLive) failureStep() {
 	r.note("drove on %s the failure the daemon's boot drives on a claim recording a session name it does not hold (%q)", architect, reason)
 	r.waitClaim(architect, "failed", func(held api.OperatorClaim) bool { return claimHeldIn(held, supervise.StateFailed, nil) })
 	failed := r.d.claim(architect)
-	if failed.Session != booted.Session || failed.SessionFile != booted.SessionFile || failed.Budgets.LaunchFailures != held.Budgets.LaunchFailures {
+	if failed.Session != booted.Session || failed.SessionFile != booted.SessionFile || failed.Budgets.LaunchFailures != launching.Budgets.LaunchFailures {
 		t.Fatalf("%s failed as %+v, want its session %s kept and no launch failure charged beyond the %d its refused relaunches charged",
-			architect, failed, booted.Session, held.Budgets.LaunchFailures)
+			architect, failed, booted.Session, launching.Budgets.LaunchFailures)
 	}
 	r.rt.allowResumes(architect)
 	r.note("read back: %s is failed over its session conflict, its launch failures still %d, session %s kept",
