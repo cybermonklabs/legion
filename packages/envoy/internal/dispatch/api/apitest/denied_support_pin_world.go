@@ -236,6 +236,7 @@ type DeniedSupportPinFacts struct {
 	NamedDocCurrentBlockRows           int     `json:"named_doc_current_block_rows"`
 	ReasoningItemsPlaced               int     `json:"reasoning_items_placed"`
 	ReasoningItemsMentioningTarget     int     `json:"reasoning_items_mentioning_target"`
+	LiveObjectNodes                    int     `json:"live_object_nodes"`
 	AliceMemberKind                    string  `json:"alice_member_kind"`
 	BobMemberKind                      string  `json:"bob_member_kind"`
 	PrivateProjectOwner                *string `json:"private_project_owner"`
@@ -471,6 +472,23 @@ func SeedDeniedSupportPinWorld(t testing.TB, pool *store.Pool, origins text.Orig
 		values ($1, $2, 'issue', $3, 'mentions', $4)
 	`, graphstore.KindLensBlock, world.FindingID(), world.TargetIssue(), world.at(32))
 
+	// A route writes the node of each issue and live document it creates; graphcensus's projects
+	// backfill writes any that are missing on a running server, which would race this fixture.
+	objectNodes := []graphstore.Node{
+		graphstore.IssueNode(world.TargetIssue(), DeniedSupportPinPublicProject, aliceActor, world.at(0)),
+		graphstore.IssueNode(world.HomeIssue(), DeniedSupportPinPublicProject, aliceActor, world.at(1)),
+		graphstore.IssueNode(world.AwayIssue(), world.AwayProject(), aliceActor, world.at(2)),
+	}
+	if !visible {
+		objectNodes = append(objectNodes, graphstore.ArtifactNode(world.AwayRefKey(), world.AwayProject(), "", aliceActor, world.at(10)))
+	}
+	if world.Shape == DeniedSupportPinShapeAddedPin {
+		objectNodes = append(objectNodes, graphstore.ArtifactNode(world.NamedDocRefKey(), DeniedSupportPinPublicProject, "", aliceActor, world.at(20)))
+	}
+	if err := graphstore.Write(ctx, tx, objectNodes, nil); err != nil {
+		t.Fatalf("write the issue and document nodes of %s (visible=%t): %v", world.Name(), visible, err)
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit seed for %s (visible=%t): %v", world.Name(), visible, err)
 	}
@@ -704,6 +722,28 @@ func VerifyDeniedSupportPinSeedFacts(t testing.TB, pool *store.Pool, world Denie
 	if facts.ReasoningItemsPlaced != 3 || facts.ReasoningItemsMentioningTarget != 3 {
 		t.Fatalf("%s (visible=%t): reasoning items placed=%d mentioning=%d, want 3 and 3",
 			world.Name(), visible, facts.ReasoningItemsPlaced, facts.ReasoningItemsMentioningTarget)
+	}
+
+	if err := pool.QueryRow(ctx, `
+		select count(*) from graph_nodes n
+		where n.state <> $1
+		  and ((n.kind = $2 and n.id = any($3::text[]))
+		    or (n.kind = $4 and n.id in (select a.ref_key from artifacts a
+		                                 where a.id = any($5::uuid[])
+		                                   and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id))))
+	`, graphstore.StateGone, graphstore.KindIssue, []string{world.TargetIssue(), world.HomeIssue(), world.AwayIssue()},
+		graphstore.KindArtifact, []string{world.SupportDocID(), world.NamedDocID()}).Scan(&facts.LiveObjectNodes); err != nil {
+		t.Fatalf("verify issue and document nodes (%s, visible=%t): %v", world.Name(), visible, err)
+	}
+	wantObjectNodes := 3
+	if !visible {
+		wantObjectNodes++
+	}
+	if !facts.NamedDocRetired {
+		wantObjectNodes++
+	}
+	if facts.LiveObjectNodes != wantObjectNodes {
+		t.Fatalf("%s (visible=%t): %d live issue and document nodes, want %d", world.Name(), visible, facts.LiveObjectNodes, wantObjectNodes)
 	}
 	return facts
 }
