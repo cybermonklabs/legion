@@ -2046,8 +2046,7 @@ test.each(PAGED_LISTS)(
 // If this test fails because it is brittle, delete it.
 test("Referenced by's control is in the page's ink, opens the list and reads the count", async () => {
   const user = userEvent.setup();
-  const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
+  const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
     edges: [],
@@ -2087,8 +2086,7 @@ test("Referenced by's control is in the page's ink, opens the list and reads the
 
 test("in Details, Referenced by's Retry keeps the focus while the read it sent is out, and a second press sends none", async () => {
   const user = userEvent.setup();
-  const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
+  const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockImplementation((_to, options) =>
     options === undefined ? Promise.reject(readFailure()) : Promise.resolve(NOTHING_REFERENCES)
@@ -2187,8 +2185,7 @@ test("in Details, Referenced by's Retry, pressed after the list's first read fai
 
 function referencedByDetails() {
   const user = userEvent.setup();
-  const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
+  const { restore } = stubIssueApi();
   const listKey = ["references", "to", buildDispatchReference({ key: "CORE-1", kind: "issue" })];
   let listAnswer = (): Promise<GraphReferences> => Promise.reject(readFailure());
   const getReferences = spyOn(api, "getReferences").mockImplementation((_to, options) =>
@@ -2427,8 +2424,7 @@ test("outside Details, Referenced by draws its line over the list it holds, and 
 // If this test fails because it is brittle, delete it.
 test("closing References or Details takes an open Referenced by list, and its read, off the page", async () => {
   const user = userEvent.setup();
-  const { getIssue, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
+  const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue({
     edges: [],
@@ -2484,7 +2480,7 @@ test("closing References or Details takes an open Referenced by list, and its re
 test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blocks' titles, Referenced by or project again", async () => {
   const user = userEvent.setup();
   const { getIssue, getMyState, restore } = stubIssueApi();
-  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"], referenced_by_count: 3 });
+  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"] });
   const blocker = buildDispatchReference({ key: "CORE-3", kind: "issue" });
   const waiter = buildDispatchReference({ key: "CORE-12", kind: "issue" });
   const titles = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] });

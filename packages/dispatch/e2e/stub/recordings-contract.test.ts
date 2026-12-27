@@ -426,12 +426,21 @@ function holdsContent(tree: unknown): boolean {
   return Array.isArray(tree.content) && tree.content.length > 0;
 }
 
+const treesAsked = { name: "dispatch-trees", value: "1" };
+
+function asksForTrees({ request }: HarEntry): boolean {
+  return request.headers.some(
+    ({ name, value }) => name.toLowerCase() === treesAsked.name && value === treesAsked.value
+  );
+}
+
 function checkTrees(file: string, checks: TreeChecks = treeChecks): number {
   const { storedTextFields, withTrees } = checks;
   let events = 0;
   const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
   for (const entry of har.log.entries) {
-    if (entry.response.status !== 200) continue;
+    // The page asks for no trees only where it draws none of the answer's texts.
+    if (entry.response.status !== 200 || !asksForTrees(entry)) continue;
     const path = new URL(entry.request.url).pathname;
     const contract = contractFor(path);
     if (contract === undefined) continue;
@@ -576,14 +585,12 @@ function checkTreeAnswer(
   directory: string,
   path: string,
   body: unknown,
-  checks: TreeChecks = treeChecks
+  checks: TreeChecks = treeChecks,
+  headers = [treesAsked]
 ): number {
   const file = join(directory, "answer.har");
-  const har: Har = {
-    log: {
-      entries: [answered("GET", `${recordedOrigin}${path}`, 200, body)],
-    },
-  };
+  const entry = answered("GET", `${recordedOrigin}${path}`, 200, body);
+  const har: Har = { log: { entries: [{ ...entry, request: { ...entry.request, headers } }] } };
   writeFileSync(file, JSON.stringify(har));
   return checkTrees(relative(recordings, file), checks);
 }
@@ -921,6 +928,15 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
         "a stored text is answered without a display tree"
       );
     }
+  });
+
+  test("a read that asked for no trees may answer a stored text without one", () => {
+    const path = "/api/v2/messages/message-1";
+    const plain = { ...message, body_tree: undefined };
+    expect(checkTreeAnswer(directories(), path, plain, treeChecks, [])).toBe(0);
+    expect(() => checkTreeAnswer(directories(), path, plain)).toThrow(
+      "a stored text is answered without a display tree"
+    );
   });
 
   test("a field declared only by an active v2 schema reaches recorded event validation", () => {

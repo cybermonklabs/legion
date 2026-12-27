@@ -7721,7 +7721,7 @@ for (const address of ["collaborators", "activity"] as const) {
         const readPath = `/api/v1/issues/${issue.key}`;
         const { held: outlineIssueRead } = await holdFirstRequest(
           page,
-          new RegExp(`${readPath}$`),
+          new RegExp(`${readPath}(?:\\?.*)?$`),
           { method: "GET" }
         );
         await page.goto(`/issues/${issue.key}/${address}`);
