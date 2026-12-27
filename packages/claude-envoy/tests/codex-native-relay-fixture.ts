@@ -636,10 +636,34 @@ async function checkManagedLifecycle(
   async function startEnvoy(preload?: string) {
     const since = registrations
     const priorConnects = hub.connects.length
+    const heldRead = join(root, "held-read.ts")
+    await writeFile(heldRead, `
+import { spyOn } from "bun:test"
+import * as files from "node:fs/promises"
+import * as timers from "node:timers/promises"
+const fourth = Promise.withResolvers()
+const wait = timers.setTimeout
+let waits = 0
+spyOn(timers, "setTimeout").mockImplementation((ms, value, options) => {
+  if (ms === 1_000 && options?.signal !== undefined && ++waits === 4) fourth.resolve()
+  return wait(ms, value, options)
+})
+const open = files.open
+spyOn(files, "open").mockImplementation(async (path, ...rest) => {
+  const file = await open(path, ...rest)
+  if (String(path) !== ${JSON.stringify(transcript)}) return file
+  const read = file.read.bind(file)
+  Object.defineProperty(file, "read", { value: async (...args) => {
+    await fourth.promise
+    return read(...args)
+  } })
+  return file
+})
+`)
     const parent = Bun.spawn([
       "/bin/sh", "-c",
       'exec 3<&0; "$@" <&3 >/dev/null & child=$!; printf "%s\n" "$child"; wait "$child"',
-      "codex-exec-fixture", process.execPath, ...(preload ? ["--preload", preload] : []),
+      "codex-exec-fixture", process.execPath, "--preload", heldRead, ...(preload ? ["--preload", preload] : []),
       channelEntry, "--host", "codex",
     ], { cwd: state, env: environment, stdin: "pipe", stdout: "pipe", stderr: "pipe" })
     const stdout = collected(parent.stdout)
