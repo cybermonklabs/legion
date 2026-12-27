@@ -114,7 +114,7 @@
       "!packages/envoy/infra/aws/testdata/oracle/**",
       "!packages/envoy/infra/aws/testdata/legacy/**",
       "!packages/envoy/internal/explaintest/testdata/**",
-      "!packages/activity/server/sources/testdata/recorded-sql.json"
+      "!packages/activity/server/**/recorded-sql.json"
     ]
   },
   "linter": {
