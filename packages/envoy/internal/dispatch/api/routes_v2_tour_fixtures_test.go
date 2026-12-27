@@ -54,7 +54,7 @@ func (tour *routeTour) withoutProjectScope(as tourCaller) tourCaller {
 	if !held || answer.ProjectScope != ciphertoken.ProjectScopeNamed {
 		return as
 	}
-	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopeNone, nil
+	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
 	as.Token += "-without-project-scope"
 	tour.brokerSays(as.Token, answer)
 	return as
