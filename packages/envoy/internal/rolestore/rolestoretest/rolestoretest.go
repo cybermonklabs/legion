@@ -20,22 +20,13 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-const (
-	// MarkOwner is the owner of every mark that Mark writes, and MarkLane is where it reads.
-	MarkOwner = "owner-1"
-	MarkLane  = native.OwnerWakePrefix + MarkOwner
+const projectsStream = "KV_" + bus.PrivateProjectsBucket
 
-	marksStream    = "KV_" + native.MarksBucket
-	projectsStream = "KV_" + bus.PrivateProjectsBucket
-	otherStream    = "source-1"
-)
-
-// Buckets are the buckets that rolestore.Open wants, and fan-out's own, of which the service reads one
-// key. The stream of each has KV_ before its name.
+// Buckets are the buckets that rolestore.Open wants. The stream of each has KV_ before its name.
 func Buckets() []string {
 	return []string{
 		bus.RoleLeasesBucket, bus.RoleSuccessionBucket, rolestore.OutcomesBucket, bus.RoleClaimBucket,
-		native.PresenceBucket, native.MarksBucket, native.FanoutBucket, bus.PrivateProjectsBucket,
+		native.PresenceBucket, bus.PrivateProjectsBucket,
 	}
 }
 
@@ -46,7 +37,7 @@ func Configs() map[string]nats.StreamConfig {
 		bus.Stream: {
 			Subjects: []string{
 				"notifications.agent.>", "notifications.legion.>", "notifications.envoy.notice.>",
-				bus.KeptExpiredSubjectPrefix + ">", bus.KeptDaemonPrefix + ">", native.OwnerWakePrefix + ">", bus.PrivateLegionWakeSubjects(),
+				bus.KeptExpiredSubjectPrefix + ">", bus.KeptDaemonPrefix + ">", bus.PrivateLegionWakeSubjects(),
 			},
 			MaxAge: 72 * time.Hour, Duplicates: 72 * time.Hour,
 		},
@@ -77,19 +68,16 @@ func Make(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn, config nats.
 	testnats.AwaitStreamCopies(t, jetStream(t, conn), config.Name, config.Replicas)
 }
 
-// Provision makes every store that rolestore.Open wants, and the stream of the notices. No suspend mark is
-// missing in them. The groups have no record and the private projects no list yet: Serve and Private write
-// them.
+// Provision makes every store that rolestore.Open wants, and the stream of the notices. The groups have no
+// record and the private projects no list yet: Serve and Private write them.
 func Provision(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn) {
 	t.Helper()
 	for _, config := range Configs() {
 		Make(t, cluster, conn, config)
 	}
-	Reconcile(t, conn, MarksID(t, conn), 0)
 }
 
-// Lose deletes a stream and makes it again, empty. After a loss of the marks or of fan-out's own bucket a
-// mark can be missing until Reconcile.
+// Lose deletes a stream and makes it again, empty.
 func Lose(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn, stream string) {
 	t.Helper()
 	Delete(t, conn, stream)
@@ -161,68 +149,6 @@ func Serve(t testing.TB, conn *nats.Conn, small, rest roles.Group) {
 		}
 		Put(t, conn, bus.RoleClaimBucket, key, value)
 	}
-}
-
-// MarksID is the identity of the store of the suspend marks as it is now.
-func MarksID(t testing.TB, conn *nats.Conn) string {
-	t.Helper()
-	info, err := jetStream(t, conn).StreamInfo(marksStream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return info.Config.Metadata[bus.StreamIDMetadataKey]
-}
-
-// Reconcile writes fan-out's word that no mark of the store with this identity is missing, in the
-// generation that it reconciled. The first generation is 0.
-func Reconcile(t testing.TB, conn *nats.Conn, marksID string, generation uint64) {
-	t.Helper()
-	value, err := native.EncodeMarksReconciled(native.MarksReconciled{MarksStreamID: marksID, FanoutStreamID: "fanout-1", Generation: generation})
-	if err != nil {
-		t.Fatal(err)
-	}
-	Put(t, conn, native.FanoutBucket, native.MarksReconciledKey, value)
-}
-
-// Mark suspends a session with mark n of this actor and binding generation. Projects are those that the
-// mark sees, nil if nobody knows them.
-func Mark(t testing.TB, conn *nats.Conn, session, actor string, binding, n uint64, projects []string) {
-	t.Helper()
-	record := native.MarkRecord{
-		Owner: MarkOwner, Actor: actor, BindingGeneration: binding, N: n, PublicationID: "0123456789abcdef0123456789abcdef",
-		Lane: MarkLane, Source: native.MarkPosition{StreamID: otherStream, Seq: 1}, MarkedAt: time.Now().UTC(), Version: 1,
-		Term: native.MarkTerm{Counter: 1, StreamID: "fanout-1"},
-	}
-	if projects != nil {
-		record.StoredVisibility = &native.Visibility{Known: true, Projects: slices.Sorted(slices.Values(projects))}
-	}
-	putMark(t, conn, session, record)
-}
-
-// Resume ends the mark of a session at this time.
-func Resume(t testing.TB, conn *nats.Conn, session string, at time.Time) {
-	t.Helper()
-	stored, err := jetStream(t, conn).GetLastMsg(marksStream, "$KV."+native.MarksBucket+"."+native.MarkRecordKeyPrefix+session)
-	if err != nil {
-		t.Fatalf("read the mark of %s: %v", session, err)
-	}
-	record, err := native.DecodeMarkRecord(stored.Data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	position := native.MarkPosition{StreamID: otherStream, Seq: 2}
-	record.Version++
-	record.Ended = &native.MarkEnded{Case: native.MarkEndCaseA, N: record.N, Applied: position, At: at.UTC(), Snapshot: position}
-	putMark(t, conn, session, record)
-}
-
-func putMark(t testing.TB, conn *nats.Conn, session string, record native.MarkRecord) {
-	t.Helper()
-	value, err := native.EncodeMarkRecord(record)
-	if err != nil {
-		t.Fatal(err)
-	}
-	Put(t, conn, native.MarksBucket, native.MarkRecordKeyPrefix+session, value)
 }
 
 // Private writes the whole list of the private projects with its marker, as Dispatch does: a project that

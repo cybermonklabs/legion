@@ -16,6 +16,7 @@
     "probe": false,
     "proof-frontier": false,
     "role-service": false,
+    "role-storage": true,
     "stepdown": false,
     "topology": false,
     "webhook-listener": true

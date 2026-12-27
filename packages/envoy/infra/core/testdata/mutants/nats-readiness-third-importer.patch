@@ -2,8 +2,8 @@
 # package: ./natslayout/verify/
 # must fail: TestTheDeclaredStepsPass
 # package: ./infra/core/
-# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/first-hold/clickhouse/no-import
-# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/containment/clickhouse/no-import
+# must fail: TestTheReadinessGetAnswersOnceInClientsAlone/first-hold/clickhouse/no-import
+# must fail: TestTheReadinessGetAnswersOnceInClientsAlone/containment/clickhouse/no-import
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -265,6 +265,7 @@

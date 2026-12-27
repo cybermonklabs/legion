@@ -21,8 +21,9 @@ const (
 // HoldCensus is the grant of the hold's census user, which the auth service admits into the
 // system account only while the hold row reads held: publish of the two PING requests and the
 // KICK, and subscribe of its own inbox alone. It is the one grant of this package that names a
-// system subject (NamesSystemSubject); it names no other, so the census reads every server's
-// connections and accounts and kicks a connection, and reads no other system request or event.
+// system subject (NamesSystemSubject) other than LoginSubject; it names no other than these three, so
+// the census reads every server's connections and accounts and kicks a connection, and reads no
+// other system request or event.
 func HoldCensus() Permissions {
 	return built(Permissions{
 		Publish:   []string{HoldCensusConnz, HoldCensusAccountz, HoldCensusKick},

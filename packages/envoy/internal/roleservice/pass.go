@@ -82,6 +82,8 @@ type mailSight struct {
 	unreadable int
 	first      time.Time
 	suspended  bool
+	// seen is when the first message was stored that a live holder may see, zero for none.
+	seen time.Time
 }
 
 func (e *Engine) passMail(ctx context.Context) error {
@@ -103,9 +105,12 @@ func (e *Engine) passMail(ctx context.Context) error {
 		})
 	})
 	unreadable, now := 0, e.now()
-	var oldest, suspended time.Duration
+	var oldest, suspended, live time.Duration
 	for _, sight := range sights {
 		unreadable += sight.unreadable
+		if !sight.seen.IsZero() {
+			live = max(live, now.Sub(sight.seen))
+		}
 		if sight.first.IsZero() {
 			continue
 		}
@@ -117,6 +122,7 @@ func (e *Engine) passMail(ctx context.Context) error {
 	e.signals.unreadable.Set(float64(unreadable))
 	e.signals.oldest.Set(oldest.Seconds())
 	e.signals.suspended.Set(suspended.Seconds())
+	e.signals.live.Set(live.Seconds())
 	return err
 }
 
@@ -150,7 +156,13 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 	if err != nil {
 		return sight, errors.Join(expired, err)
 	}
-	sight.suspended = f.Held().Suspended == rolelease.Yes
+	held, public := f.Held(), e.public(ctx)
+	sight.suspended = held.Suspended == rolelease.Yes
+	for i, c := range box.Copies {
+		if (sight.seen.IsZero() || c.First.Before(sight.seen)) && held.LiveSees(mail[i].Mentions, public) == rolelease.Yes {
+			sight.seen = c.First
+		}
+	}
 	return sight, errors.Join(expired, e.nudge(ctx, f.Facts, mail))
 }
 

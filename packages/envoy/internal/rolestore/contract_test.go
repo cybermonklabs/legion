@@ -50,11 +50,12 @@ func TestStoreContract(t *testing.T) {
 		})
 	})
 	t.Run("marks", func(t *testing.T) {
-		storetest.TestMarks(t, func(t *testing.T) (roleservice.Marks, func(string, rolelease.Mark)) {
-			stores := open(t, marksStream, fanoutStream)
-			r.reconciled(t, 0)
-			return stores.Marks, func(session string, mark rolelease.Mark) { r.mark(t, session, mark) }
-		})
+		marks := open(t).Marks
+		mark, readErr := marks.Read(t.Context(), "ses_1")
+		standing, listErr := marks.Standing(t.Context())
+		if readErr != nil || listErr != nil || mark != (rolelease.Mark{Stands: rolelease.No}) || len(standing) > 0 {
+			t.Errorf("the mark is read as %+v (%v), and %v stand (%v), want none", mark, readErr, standing, listErr)
+		}
 	})
 	t.Run("projects", func(t *testing.T) {
 		storetest.TestProjects(t, func(t *testing.T) (roleservice.Projects, func(string, rolelease.Answer)) {
@@ -133,17 +134,4 @@ func (r *rig) serve(t *testing.T, groups roleservice.Groups) {
 	small := record(groups.Small)
 	small.Roles = slices.Sorted(maps.Keys(groups.InSmall))
 	rolestoretest.Serve(t, r.conn, small, record(groups.Rest))
-}
-
-// mark writes what fan-out writes for this mark. One that is Unknown is that of a held session.
-func (r *rig) mark(t *testing.T, session string, mark rolelease.Mark) {
-	t.Helper()
-	switch mark.Stands {
-	case rolelease.Yes:
-		rolestoretest.Mark(t, r.conn, session, mark.Actor, mark.Binding, mark.Number, mark.Sees.Projects)
-	case rolelease.No:
-		rolestoretest.Resume(t, r.conn, session, mark.EndedAt)
-	default:
-		r.put(t, native.MarksBucket, native.HeldKeyPrefix+session, nil)
-	}
 }

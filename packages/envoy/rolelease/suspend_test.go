@@ -26,7 +26,7 @@ func TestKeysOfSuspendedRolesFollowTheLeases(t *testing.T) {
 		}
 	}
 	tidies := map[string]rolelease.Tidy{"keep": rolelease.Keep, "write": rolelease.Write, "delete": rolelease.Delete}
-	want := rolelease.SuspendedRole{Role: architect, Session: "s1", Process: "p1", Principal: "ann", Owner: "watch-1", Sees: seeing("ACME"), Epoch: oldEpoch}
+	want := rolelease.SuspendedRole{Role: architect, Session: "s1", Process: "p1", Principal: "ann", Owner: "watch-1", Sees: seeing("ACME"), Epoch: oldEpoch, Mark: "mark-5"}
 	table(t, []string{"key"}, lines, func(t *testing.T, f rolelease.Facts, _, word string) {
 		key, tidy := rolelease.TidyKey(f)
 		if tidy != tidies[word] || tidy == rolelease.Write && !reflect.DeepEqual(key, want) {
@@ -38,6 +38,10 @@ func TestKeysOfSuspendedRolesFollowTheLeases(t *testing.T) {
 		f.Key = &key
 		if again, tidy := rolelease.TidyKey(f); tidy != rolelease.Keep {
 			t.Errorf("a second pass: %v with %+v", tidy, again)
+		}
+		f.Mark.ID = "mark-6"
+		if again, tidy := rolelease.TidyKey(f); tidy != rolelease.Write || again.Mark != "mark-6" {
+			t.Errorf("the session is suspended again: %v with %+v", tidy, again)
 		}
 	})
 	ofS2 := func(l *rolelease.Lease) { l.Holder.Session = "s2" }
@@ -59,7 +63,7 @@ func TestKeysOfSuspendedRolesFollowTheLeases(t *testing.T) {
 }
 
 func TestSuspendedRolesAreReadWholeOrNotAtAll(t *testing.T) {
-	good := rolelease.SuspendedRole{Role: architect, Session: "s1", Process: "p1", Principal: "ann", Owner: "watch-1", Sees: seeing("ACME"), Epoch: oldEpoch}
+	good := rolelease.SuspendedRole{Role: architect, Session: "s1", Process: "p1", Principal: "ann", Owner: "watch-1", Sees: seeing("ACME"), Epoch: oldEpoch, Mark: "mark-5"}
 	changed := func(change func(*rolelease.SuspendedRole)) rolelease.SuspendedRole {
 		s := good
 		change(&s)
@@ -74,6 +78,7 @@ func TestSuspendedRolesAreReadWholeOrNotAtAll(t *testing.T) {
 			"no session":            changed(func(s *rolelease.SuspendedRole) { s.Session = "" }),
 			"no epoch":              changed(func(s *rolelease.SuspendedRole) { s.Epoch = 0 }),
 			"an owner that is none": changed(func(s *rolelease.SuspendedRole) { s.Owner = "watch.1" }),
+			"no mark":               changed(func(s *rolelease.SuspendedRole) { s.Mark = "" }),
 			"projects out of order": changed(func(s *rolelease.SuspendedRole) { s.Sees = seeing("CORE", "ACME") }),
 		})
 	if key := rolelease.SuspendedKey(rolelease.Role{Project: "ACME", Name: "reviewer"}); key != "suspended.ACME.reviewer" {

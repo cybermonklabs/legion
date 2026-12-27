@@ -25,12 +25,6 @@ func TestStoreContract(t *testing.T) {
 			return PresenceRig{Store: w.Stores().Presence, Seen: w.Seen, Gone: w.Gone, Lose: w.LosePresence}
 		})
 	})
-	t.Run("marks", func(t *testing.T) {
-		TestMarks(t, func(*testing.T) (roleservice.Marks, func(string, rolelease.Mark)) {
-			w := world()
-			return w.Stores().Marks, w.Mark
-		})
-	})
 	t.Run("projects", func(t *testing.T) {
 		TestProjects(t, func(*testing.T) (roleservice.Projects, func(string, rolelease.Answer)) {
 			w := world()

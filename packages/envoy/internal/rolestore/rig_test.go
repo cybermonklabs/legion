@@ -25,20 +25,14 @@ const (
 	outcomesStream = "KV_" + rolestore.OutcomesBucket
 	claimsStream   = "KV_" + bus.RoleClaimBucket
 	presenceStream = "KV_" + native.PresenceBucket
-	marksStream    = "KV_" + native.MarksBucket
-	fanoutStream   = "KV_" + native.FanoutBucket
 	projectsStream = "KV_" + bus.PrivateProjectsBucket
-
-	markKey = native.MarkRecordKeyPrefix + "ses_1"
 )
 
-// rights is all that the service may send, so a case fails at a request that no grant names: a direct get
-// of anything but fan-out's word, since a server that is behind answers it too, or a consumer on another
-// stream than the leases'.
+// rights is all that the service may send, so a case fails at a request that no grant names: a direct get,
+// since a server that is behind answers it too, or a consumer on another stream than the leases'.
 func rights() []string {
 	allow := []string{
 		"$JS.API.INFO", // bustest.Client alone asks it
-		"$JS.API.DIRECT.GET." + fanoutStream + ".$KV." + native.FanoutBucket + "." + native.MarksReconciledKey,
 		"$JS.API.STREAM.INFO." + rolestore.MailStream,
 		"$JS.API.STREAM.INFO." + bus.Stream,
 		"$JS.API.CONSUMER.CREATE." + leasesStream + ".>",
@@ -51,9 +45,6 @@ func rights() []string {
 		storetest.PushSubject,
 	}
 	for _, bucket := range rolestoretest.Buckets() {
-		if bucket == native.FanoutBucket {
-			continue
-		}
 		allow = append(allow, "$JS.API.STREAM.INFO.KV_"+bucket, "$JS.API.STREAM.MSG.GET.KV_"+bucket)
 	}
 	return allow
@@ -110,12 +101,6 @@ func (r *rig) put(t *testing.T, bucket, key string, value []byte) {
 func (r *rig) drop(t *testing.T, bucket, key string) {
 	t.Helper()
 	rolestoretest.Drop(t, r.conn, bucket, key)
-}
-
-// reconciled says that no mark of the present store is missing.
-func (r *rig) reconciled(t *testing.T, generation uint64) {
-	t.Helper()
-	rolestoretest.Reconcile(t, r.conn, rolestoretest.MarksID(t, r.conn), generation)
 }
 
 // client keeps the limit that a deployed client has for the read of a bucket. With a limit as long as the

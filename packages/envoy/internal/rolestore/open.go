@@ -26,7 +26,7 @@ const (
 // revision could then land in a store that was made again.
 //
 // It makes no store. It is an error if one is missing, or if one would drop a message or an outcome before
-// its time. Fan-out's own bucket is none of them: without it the marks cannot be read.
+// its time.
 func Open(ctx context.Context, client *bus.Client, budget roleservice.Budget, logger *slog.Logger) (roleservice.Stores, func(), error) {
 	stores, end, err := open(ctx, client, budget, logger)
 	if err != nil {
@@ -44,7 +44,7 @@ func open(ctx context.Context, client *bus.Client, budget roleservice.Budget, lo
 	buckets := map[string]*Bucket{}
 	for _, name := range []string{
 		bus.RoleLeasesBucket, bus.RoleSuccessionBucket, OutcomesBucket, bus.RoleClaimBucket,
-		native.PresenceBucket, native.MarksBucket, bus.PrivateProjectsBucket,
+		native.PresenceBucket, bus.PrivateProjectsBucket,
 	} {
 		if buckets[name], err = openBucket(ctx, conn, name); err != nil {
 			return roleservice.Stores{}, nil, err
@@ -83,9 +83,20 @@ func open(ctx context.Context, client *bus.Client, budget roleservice.Budget, lo
 		MaxAnswer: int(conn.MaxPayload()),
 		Groups:    groups{buckets[bus.RoleClaimBucket]},
 		Presence:  presences{buckets[native.PresenceBucket], js},
-		Marks:     marks{buckets[native.MarksBucket]},
+		Marks:     noMarks{},
 		Projects:  &projects{list: buckets[bus.PrivateProjectsBucket], logger: logger, kept: map[string]judged{}},
 		Notices:   notices{js},
 		Budget:    budget,
 	}, held.end, nil
+}
+
+// noMarks says that nobody is suspended, since no program sets a suspend mark that the service could read.
+type noMarks struct{}
+
+func (noMarks) Read(context.Context, string) (rolelease.Mark, error) {
+	return rolelease.Mark{Stands: rolelease.No}, nil
+}
+
+func (noMarks) Standing(context.Context) (map[string]rolelease.Mark, error) {
+	return map[string]rolelease.Mark{}, nil
 }

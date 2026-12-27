@@ -12,11 +12,10 @@ import (
 )
 
 // ErrNoMessage is wrapped by the error of a read the stream answered with no message:
-// StoredHeaderBlock at a sequence that holds none, or LastBySubject on a subject that holds none. It
-// never proves the message absent: nats-server v2.15.4 gives the same answer for a load error and from
-// a leader that lost its quorum (server/jetstream_api.go). A caller proves absence only by a bound it
-// reads after the miss that a stale answer can only weaken, such as the stream's first sequence above
-// the place searched.
+// StoredHeaderBlock at a sequence that holds none. It never proves the message absent: nats-server
+// v2.15.4 gives the same answer for a load error and from a leader that lost its quorum
+// (server/jetstream_api.go). A caller proves absence only by a bound it reads after the miss that a
+// stale answer can only weaken, such as the stream's first sequence above the place searched.
 var ErrNoMessage = errors.New("bus: the stream's leader holds no such message")
 
 // StoredHeaderBlock reads the header block stream stores for its message at sequence seq from the

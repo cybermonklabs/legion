@@ -19,9 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -228,7 +228,7 @@ func relayTopics(t *testing.T, sub *natsgo.Subscription) []string {
 		if _, probe := msg.Header[bus.ConnectionProbeHeader]; probe || !strings.HasPrefix(msg.Reply, bus.RelayReplyPrefix) {
 			continue
 		}
-		topic, named, _ := frameprojects.Field(msg.Data, "topic")
+		topic, named, _ := roleframe.Field(msg.Data, "topic")
 		if !named {
 			topic = string(msg.Data)
 		}

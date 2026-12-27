@@ -41,3 +41,15 @@ func TestNothingIsDecidedOnARecordThatCannotBeDecoded(t *testing.T) {
 		}
 	}
 }
+
+func TestAClaimNotesTheOwnerOfItsSession(t *testing.T) {
+	s := plainScene(t)
+	for _, owner := range []string{"owner-1", "owner-2"} {
+		by := agent(sessionA)
+		by.Owner = owner
+		s.holds(by)
+		if got := holderOf(t, s.world).Owner; got != owner {
+			t.Errorf("after a claim from %s the lease names %q", owner, got)
+		}
+	}
+}

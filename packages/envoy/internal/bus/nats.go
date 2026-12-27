@@ -30,11 +30,13 @@ import (
 
 type ConnectOption interface{ apply(*connectOpts) }
 
+var errBackgroundWithoutReconnect = errors.New("bus: WithoutReconnect cannot be combined with WithConnectInBackground")
+
 // DialOption is a ConnectOption Dial honours too: WithCredential, WithConnectInBackground,
 // WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline,
-// WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait
-// and WithRedialWait. Dial's name and environment are its parameters, so WithName and
-// WithEnvironment are not DialOptions, and neither are WithoutReconnect or the options of a
+// WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait,
+// WithRedialWait, WithoutReconnect and WithOneConnectTry. Dial's name and environment are its
+// parameters, so WithName and WithEnvironment are not DialOptions, and neither are the options of a
 // client's JetStream (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
@@ -497,6 +499,9 @@ type Client struct {
 // this codebase owns, ConnectOwningStream.
 func Dial(name string, urls []string, environment func(string) (string, bool), options ...DialOption) (*nats.Conn, error) {
 	opts := parseConnectOptions(options)
+	if opts.withoutReconnect && opts.background {
+		return nil, errBackgroundWithoutReconnect
+	}
 	name = connectionName(name)
 	dialled, err := checkedNATSURLs(urls)
 	if err != nil {
@@ -517,8 +522,12 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	}
 	settings := opts.connectionSettings(credential)
 	lines := newCallbackLines(opts.logger, name)
+	tries := connectTries
+	if opts.oneConnectTry {
+		tries = 1
+	}
 	dial := func(first nats.Option) (*nats.Conn, error) {
-		return connectWithContext(context.Background(), lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, connectCallbacks{}, opts.reconnectErrClock)
+		return connectTrying(context.Background(), tries, connectRetryWait, opts.dialClock, lines, name, dialled, allOf(settings, first), dialer, connectCallbacks{}, opts.reconnectErrClock)
 	}
 	if opts.background {
 		return connectFirstInBackground(lines, name, dialled, opts.reconnectErrClock, dial, nil, nil)
@@ -536,7 +545,7 @@ func ConnectOwningStream(urls []string, options ...ConnectOption) (*Client, erro
 
 func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client, error) {
 	if opts.withoutReconnect && opts.background {
-		return nil, errors.New("bus: WithoutReconnect cannot be combined with WithConnectInBackground")
+		return nil, errBackgroundWithoutReconnect
 	}
 	urls, err := checkedNATSURLs(configured)
 	if err != nil {
@@ -2080,6 +2089,13 @@ func validSubject(subject string) bool {
 		!strings.Contains(subject, "..") && !strings.ContainsAny(subject, " \t\r\n")
 }
 
+// ConcreteSubject reports whether subject is well formed and holds no wildcard. KeepOf takes no other
+// subject as an origin. nats-server lets a client publish on a literal * or >, so the subject that a
+// message arrived on can fail it.
+func ConcreteSubject(subject string) bool {
+	return validSubject(subject) && !strings.ContainsAny(subject, "*>")
+}
+
 // PublishBound is how long a publish waits for the server's acknowledgement before it answers that
 // none came.
 const PublishBound = 5 * time.Second
@@ -2114,11 +2130,11 @@ type StoredAck struct {
 }
 
 func (c *Client) PublishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string) (StoredAck, error) {
-	return c.publishStoredAck(ctx, subject, item, msgID, nil)
+	return c.publishStoredAck(ctx, subject, item, msgID, nil, nil)
 }
 
 func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (StoredAck, error) {
-	return c.publishStoredAck(ctx, subject, item, msgID, keep.header())
+	return c.publishStoredAck(ctx, subject, item, msgID, keep.header(), keep.OriginDropped)
 }
 
 func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
@@ -2133,23 +2149,23 @@ func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Env
 	return ack.Sequence, nil
 }
 
-func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
+func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishStoredEnvelope(ctx, subject, item, msgID, header)
+	return c.publishStoredEnvelope(ctx, subject, item, msgID, header, originDropped)
 }
 
-func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
+func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return StoredAck{}, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: withMsgID(header, msgID)}
-	if err := c.checkSend(msg); err != nil {
+	if err := c.fitForward(msg, item, originDropped); err != nil {
 		return StoredAck{}, err
 	}
 	return c.sendStoredWithin(ctx, msg)
@@ -2494,7 +2510,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		return nil, err
 	}
 	forward := &nats.Msg{Subject: subject, Data: data, Header: forwardHeader(msgID, keep)}
-	if err := c.checkSend(forward); err != nil {
+	if err := c.fitForward(forward, item, keep.OriginDropped); err != nil {
 		return nil, err
 	}
 	if err := c.connForRequest(ctx); err != nil {

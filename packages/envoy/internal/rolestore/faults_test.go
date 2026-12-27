@@ -39,19 +39,16 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 	}
 	const broken = 2
 	r := start(t)
-	streams := []string{leasesStream, claimsStream, presenceStream, marksStream, projectsStream}
+	streams := []string{leasesStream, claimsStream, presenceStream, projectsStream}
 	for _, stream := range streams {
 		small := rolestoretest.Configs()[stream]
 		small.MaxBytes = 100_000
 		rolestoretest.Delete(t, r.conn, stream)
 		rolestoretest.Make(t, r.cluster, r.conn, small)
 	}
-	r.reconciled(t, 0)
 	r.put(t, bus.RoleLeasesBucket, "ACME.reviewer", []byte("held"))
 	r.serve(t, roleservice.Groups{Small: roleservice.Group{Side: roleservice.SideService}, Rest: roleservice.Group{Side: roleservice.SideService}})
 	r.seen(t, "ses_1", "p1")
-	rolestoretest.Mark(t, r.conn, "ses_1", "actor-1", 1, 1, nil)
-	rolestoretest.Resume(t, r.conn, "ses_1", moved)
 	r.put(t, bus.PrivateProjectsBucket, "ACME", []byte("private"))
 
 	var blocks []string
@@ -109,9 +106,7 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 			}
 			return err
 		},
-		"the mark":           func(ctx context.Context) error { _, err := stores.Marks.Read(ctx, "ses_1"); return err },
-		"the standing marks": func(ctx context.Context) error { _, err := stores.Marks.Standing(ctx); return err },
-		"the project":        func(ctx context.Context) error { return public(ctx, stores, "ACME") },
+		"the project": func(ctx context.Context) error { return public(ctx, stores, "ACME") },
 	}
 	for name, read := range reads {
 		if err := read(testwait.Context(t)); !errors.Is(err, bus.ErrUnreadableSubject) && !errors.Is(err, errNobodyKnows) {
@@ -168,12 +163,10 @@ func TestAStreamWithoutALeader(t *testing.T) {
 	}
 	// The server that is left can still lead another stream than the leases' for some seconds, and answers.
 	others := map[string]func(ctx context.Context) error{
-		"read the groups":         func(ctx context.Context) error { _, err := stores.Groups.Read(ctx); return err },
-		"read a presence":         func(ctx context.Context) error { _, err := stores.Presence.Read(ctx, "ses_1", "p1"); return err },
-		"list the presences":      func(ctx context.Context) error { _, err := stores.Presence.Known(ctx); return err },
-		"read a mark":             func(ctx context.Context) error { _, err := stores.Marks.Read(ctx, "ses_1"); return err },
-		"list the standing marks": func(ctx context.Context) error { _, err := stores.Marks.Standing(ctx); return err },
-		"judge a project":         func(ctx context.Context) error { return public(ctx, stores, "ACME") },
+		"read the groups":    func(ctx context.Context) error { _, err := stores.Groups.Read(ctx); return err },
+		"read a presence":    func(ctx context.Context) error { _, err := stores.Presence.Read(ctx, "ses_1", "p1"); return err },
+		"list the presences": func(ctx context.Context) error { _, err := stores.Presence.Known(ctx); return err },
+		"judge a project":    func(ctx context.Context) error { return public(ctx, stores, "ACME") },
 	}
 	started, ended := time.Now(), make(chan string, len(calls)+len(others))
 	for name, call := range calls {

@@ -22,26 +22,6 @@ const (
 
 const MaxSenderMessagesPerMinute = 60000
 
-// MaxSenderRefillTime is the longest refill time (SenderRefillTime) of a sender's budget. Each write
-// of a budget's record carries its refill time as the message's TTL, which nats-server adds to the
-// store time in int64 nanoseconds; this bound keeps the sum in range.
-const MaxSenderRefillTime = 1_000_000_000 * time.Second
-
-// SenderRefillTime is how long an empty budget of burst messages takes to refill at perMinute messages
-// a minute, rounded up to whole seconds, and 0 for a rate of 0, which limits nothing. It answers false
-// for a refill time above MaxSenderRefillTime.
-func SenderRefillTime(perMinute, burst int) (time.Duration, bool) {
-	if perMinute == 0 {
-		return 0, true
-	}
-	const longest = int64(MaxSenderRefillTime / time.Second)
-	rate, messages := int64(perMinute), int64(burst)
-	if messages > longest*rate/60 {
-		return 0, false
-	}
-	return time.Duration((60*messages+rate-1)/rate) * time.Second, true
-}
-
 const (
 	ListenerRoleEnvVar = "ENVOY_LISTENER_ROLE"
 	ListenerRoleHost   = "host"

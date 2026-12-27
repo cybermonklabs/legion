@@ -2,6 +2,7 @@ package roleservice_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -21,7 +22,6 @@ const (
 	writeKey    = "write the key"
 	recordEnded = "record the outcome ended"
 	noteGap     = "note the gap in the lease"
-	answerOwner = "look into the mailbox and answer the owner"
 
 	mailbox = "mailbox"
 )
@@ -170,7 +170,7 @@ func (w world) facts(silent, over bool) rolelease.Facts {
 	}
 	if s := w.Key.Session; s != nobody {
 		f.Key = &rolelease.SuspendedRole{
-			Role: architect, Session: s, Process: s, Principal: caller(s).Principal, Epoch: micros(w.Key.Epoch), Mark: w.Key.Mark,
+			Role: architect, Session: s, Process: s, Principal: caller(s).Principal, Epoch: micros(w.Key.Epoch), Sees: sight, Mark: markID(w.Key.Mark),
 		}
 	}
 	if named := f.Named(); named != nil && w.Suspended[named.Session].Mark != 0 {
@@ -182,8 +182,10 @@ func (w world) facts(silent, over bool) rolelease.Facts {
 var sight = native.Visibility{Known: true, Projects: []string{architect.Project}}
 
 func standing(mark uint64) rolelease.Mark {
-	return rolelease.Mark{Stands: rolelease.Yes, Number: mark, Sees: sight}
+	return rolelease.Mark{Stands: rolelease.Yes, ID: markID(mark)}
 }
+
+func markID(mark uint64) string { return fmt.Sprintf("mark-%d", mark) }
 
 func private(string) rolelease.Answer { return rolelease.No }
 
