@@ -154,7 +154,7 @@ diff -r a/go/private/actions/compilepkg.bzl b/go/private/actions/compilepkg.bzl
 diff -r a/go/private/actions/link.bzl b/go/private/actions/link.bzl
 --- a/go/private/actions/link.bzl
 +++ b/go/private/actions/link.bzl
-@@ -48,6 +48,20 @@
+@@ -48,6 +48,30 @@
          return None
      return "{}={}".format(d.importmap, d._imports.path)
  
@@ -162,8 +162,9 @@ diff -r a/go/private/actions/link.bzl b/go/private/actions/link.bzl
 +# 250 MB for an action that names none. The count is of packages, not of the action's inputs: those
 +# hold every file of the C toolchain, more than the packages of most binaries here.
 +# Peak resident memory of a link and its children under CI's configuration: at most 0.7 GB for up
-+# to 476 packages, and 1.4 to 3.5 GB for 942 to 1,652. Pulumi's GCP program takes 5.1 GB for 1,274
-+# and still reserves 3.5: all but 1.2 GB of it is pages of mapped files.
++# to 476 packages, and 1.4 to 3.5 GB for 942 to 1,652. A link that takes a generated Pulumi SDK
++# maps far more: Pulumi's GCP program takes 5.1 GB for 1,274 packages. So no two of those fit
++# Bazel's 7,992 MB on a hosted runner, whose 16 GB also hold Bazel's own heap.
 +_LARGE_LINK_PACKAGES = 600
 +
 +def _small_link_resources(_os, _inputs_size):
@@ -172,14 +173,23 @@ diff -r a/go/private/actions/link.bzl b/go/private/actions/link.bzl
 +def _large_link_resources(_os, _inputs_size):
 +    return {"cpu": 1, "memory": 3500}
 +
++def _pulumi_sdk_link_resources(_os, _inputs_size):
++    return {"cpu": 1, "memory": 5000}
++
++def _link_resource_set(packages):
++    for d in packages:
++        if d.importpath.startswith("github.com/pulumi/pulumi-") and "/sdk/" in d.importpath:
++            return _pulumi_sdk_link_resources
++    return _large_link_resources if len(packages) >= _LARGE_LINK_PACKAGES else _small_link_resources
++
  def emit_link(
          go,
          archive = None,
-@@ -235,6 +249,7 @@
+@@ -235,6 +259,7 @@
          env = go.env,
          toolchain = GO_TOOLCHAIN_LABEL,
          exec_group = exec_group,
-+        resource_set = _large_link_resources if len(arcs.to_list()) >= _LARGE_LINK_PACKAGES else _small_link_resources,
++        resource_set = _link_resource_set(arcs.to_list()),
      )
  
  def _extract_extldflags(gc_linkopts, extldflags):
