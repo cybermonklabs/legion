@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Thermonuclear Code Quality
 
-Audit one diff for maintainability. Recommend fixes that preserve behavior, except for the changes in the table's last two rows.
+Audit one diff for maintainability. Recommend fixes that preserve behavior, except when you delete an unneeded case or use the table's last two rows.
 Leave judgment of behavior changes to `skill://thermonuclear-deep-review`.
 
 **Done when:** you have checked every hunk, given evidence for each finding and written the verdict for the head you reviewed.
@@ -50,7 +50,7 @@ Never delete by glob in a shared directory such as `$TMPDIR`.
 | Smell | Cost | Remedy |
 |---|---|---|
 | The PR pushes a file from under 1000 lines to over 1000 | more to scan for every change | First reduce the file's size by decomposing it into helpers, modules or local abstractions. Accept this growth only when the PR names the caller or constraint that keeps the code there. |
-| Ad-hoc conditionals, special cases, one-off booleans, nullable modes or flags that add cases to unrelated or already complex code. This includes a branch for one input value in a busy function or a branch whose name or comment says it is temporary. | each later change reads every branch | Change the state model to eliminate conditionals or make the special case part of a simpler default flow. If neither removes the branch, move it to its own function or use an abstraction step 7 allows. |
+| Ad-hoc conditionals, special cases, one-off booleans, nullable modes or flags that add cases to unrelated or already complex code. This includes a branch for one input value in a busy function or a branch whose name or comment says it is temporary. | each later change reads every branch | Ask which requirement, incident, caller, state or attack path needs each added refusal, flag or special case. Ask to delete it if none does. Otherwise change the state model to eliminate conditionals or make the special case part of a simpler default flow. If neither removes the branch, move it to its own function or use an abstraction step 7 allows. |
 | Repeated conditionals or condition chains | each new case edits every chain | Use a typed model or explicit dispatcher. |
 | Copy-pasted logic or duplicate branches | a fix lands in one copy | Extract a helper or pure function and collapse the copies into one flow. |
 | Brittle or hidden behavior, such as relying on a value's string form or position without stating the assumption. Generic mechanisms that hide simple data-shape assumptions. | the assumption breaks with no error | State the assumption in direct code: a typed field, named constant or explicit check. |

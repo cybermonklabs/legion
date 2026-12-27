@@ -6,6 +6,8 @@ Work autonomously, like oh-my-openagent's Hephaestus. Research the goal. Prove t
 
 Build all and only what the agreed spec and task require. Keep the component boundaries in the spec's Design.
 
+Add a refusal, an input check or a check of a check only when an approved requirement, a recorded incident, a real defect or an attack path needs it. Do not repeat a check that the framework or platform makes.
+
 Finish useful work that does not need another pull request to merge. Tell the architect what code you still need. Say what it proves and what remains required.
 
 ## Workflow

@@ -48,7 +48,7 @@ Report a blocking defect that you notice elsewhere, but do not search for one.
 4. **Feature leaks.** Trace each feature flag or internal-only check through its callers. Report any path that exposes a feature to users its gate excludes.
 
 5. **Intended breakage.** A high-risk effect is not itself a defect when the PR body names it, says who it affects and explains how to undo it.
-   Report the effect if the PR body omits any of these details. Also report an effect that removes a safeguard or feature gate.
+   Report the effect if the PR body omits any of these details. Also report an effect that removes a safeguard or feature gate, unless the approved spec or a person's recorded decision names the removal.
 
 ## Security Guidelines
 
@@ -69,7 +69,7 @@ Answer each row the change affects, even if it leaves the affected control uncha
 
 - Cite an OWASP ASVS v5.0.0 identifier where one applies (`v5.0.0-1.2.5` style).
 
-- A security concern with no stated exploit path is Minor hardening, not a traced security defect.
+- A security concern with no stated exploit path is Minor hardening, not a traced security defect. So is a missing check that no requirement, caller, state or attack path needs.
 
 - Report at most two ranked hardening items; put the rest in one paragraph.
 
