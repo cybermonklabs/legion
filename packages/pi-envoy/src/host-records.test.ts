@@ -459,6 +459,55 @@ describe("a handled message stays handled while its conversation lasts", () => {
   );
 
   test(
+    "what a session handled on an Oh My Pi that confirms nothing stays handled once it starts on one that does",
+    inRow(async () => {
+      const cwd = workDirectory();
+      const runs = join(cwd, "runs");
+      const topic = "notifications.team.alpha";
+      const mail = [
+        sessionMail("before-the-upgrade"),
+        personMail({
+          message: "66666666-6666-4666-8666-666666666666",
+          event: "dispatch-words",
+          body: "Where is the log?",
+        }),
+        personMail({ event: "dispatch-command", body: "!echo run >> runs" }),
+      ];
+      const journal = new ConfirmedJournal();
+      const older = await bootRecordedHost("unconfirmed-before", journal, { confirms: false, cwd });
+      await older.follow(topic);
+      for (const [index, raw] of mail.entries()) {
+        const inbox = older.relay(index + 1, raw);
+        await settlement(older, inbox);
+        expect(older.settled(inbox)).toEqual(["done"]);
+      }
+      const kept = journal.reopened("all");
+      const dispatch = new RecordedDispatch(older.dispatch);
+      const answers = dispatch.replies.length;
+      await older.kill();
+
+      setSystemTime(new Date(Date.now() + 73 * HOUR));
+      const confirming = await bootRecordedHost("confirming-after", kept, { cwd, dispatch });
+      expect(confirming.registrations.at(-1)?.topics).toContain(topic);
+      for (const [index, raw] of mail.entries()) {
+        const inbox = confirming.relay(index + 11, raw);
+        await settlement(confirming, inbox);
+        expect(confirming.settled(inbox)).toEqual(["done"]);
+      }
+      expect(confirming.shown("words before-the-upgrade")).toEqual([]);
+      expect(confirming.shown("Where is the log?")).toEqual([]);
+      expect(typedRows(kept)).toHaveLength(1);
+      expect(readFileSync(runs, "utf8")).toBe("run\n");
+      expect(dispatch.replies).toHaveLength(answers);
+
+      const next = confirming.relay(21, sessionMail("after-the-upgrade"));
+      await settlement(confirming, next);
+      expect(confirming.settled(next)).toEqual(["done"]);
+      expect(kept.cards("words after-the-upgrade")).toHaveLength(1);
+    })
+  );
+
+  test(
     "an Oh My Pi that confirms nothing is logged once, and no agent is told",
     inRow(async () => {
       const lines: string[] = [];

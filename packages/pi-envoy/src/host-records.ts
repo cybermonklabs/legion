@@ -206,6 +206,30 @@ function isForeign(binding: Binding, record: unknown): boolean {
   );
 }
 
+/**
+ * An Oh My Pi that confirms nothing gives a journal no id, so its records name the session in that place. They stay the
+ * session's own once a later Oh My Pi has given the journal an id.
+ */
+function rebound(binding: Binding, record: unknown): unknown {
+  const { sessionId, journalId } = binding;
+  if (typeof record !== "object" || record === null) return record;
+  if (stringField(record, "sessionId") !== sessionId) return record;
+  if (stringField(record, "journalId") !== sessionId) return record;
+  const payload = field(record, "payload");
+  const outcome = field(payload, "outcome");
+  const row = field(outcome, "row");
+  if (row === undefined) return { ...record, journalId };
+  const journal = { journalId, incarnation: journalId };
+  return {
+    ...record,
+    journalId,
+    payload: {
+      ...(payload as object),
+      outcome: { ...(outcome as object), row: { ...(row as object), binding, journal } },
+    },
+  };
+}
+
 function identityIn(records: readonly HostRecord[]): HandledIdentity | undefined {
   for (const { payload } of records) if ("identity" in payload) return payload.identity;
   return undefined;
@@ -315,7 +339,9 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       into.failure = unavailable("an entry of host records holds no list of records");
       return;
     }
-    const own = records.filter((record) => !isForeign(binding, record));
+    const own = records
+      .map((record) => rebound(binding, record))
+      .filter((record) => !isForeign(binding, record));
     if (own.length === 0) return;
     const row = entryRow(binding, entry, ordinal);
     into.lastRecord = row;
