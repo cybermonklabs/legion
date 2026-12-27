@@ -3,7 +3,7 @@
 
 use crate::facts::{Facts, Map, NoteNo, Notes};
 use crate::file;
-use crate::message::{Answer, Complete, Ended, Kept, Observer, Question};
+use crate::message::{Answer, Complete, Ended, Kept, Observer, Question, Unit};
 use crate::today::{Key, Layer};
 use crate::world::{self, Kind, Object, Stamps};
 use crate::{Error, On, Result};
@@ -17,8 +17,17 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
+
+/// A name of this process that no other has, also none on another machine that uses the same store.
+static ENGINE: LazyLock<String> = LazyLock::new(|| {
+    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+    format!("{}-{}", std::process::id(), since.as_nanos())
+});
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// How many records of one unit are looked at, the newest first.
 const LOOKED_AT: usize = 16;
@@ -104,6 +113,7 @@ pub struct Withdrawn {
     /// The number. It only goes up. A result is given out only under the number under which it was decided.
     pub number: u64,
     off: Option<String>,
+    lost: Option<u64>,
     records: HashMap<String, String>,
 }
 
@@ -111,7 +121,10 @@ impl Withdrawn {
     /// Why this record may not be used.
     pub fn forbids(&self, record: &str) -> Option<String> {
         let one = self.records.get(record).map(|why| format!("it was withdrawn: {why}"));
-        one.or_else(|| self.off.as_ref().map(|why| format!("reuse is switched off: {why}")))
+        let off = || self.off.as_ref().map(|why| format!("reuse is switched off: {why}"));
+        let lost =
+            || self.lost.map(|lost| format!("the store lost withdrawal {lost}, and nobody knows what it forbade"));
+        one.or_else(off).or_else(lost)
     }
 }
 
@@ -119,7 +132,11 @@ impl Withdrawn {
 pub struct Store {
     dir: PathBuf,
     records: HashMap<String, Vec<Rc<Record>>>,
+    newest: u64,
     withdrawn: RefCell<Rc<Withdrawn>>,
+    files: HashSet<String>,
+    checked: RefCell<HashSet<String>>,
+    used: RefCell<BTreeSet<String>>,
     /// The questions and notes of all that was read.
     pub facts: Facts,
     /// The files of records that were refused when the store was opened, with the reason.
@@ -132,20 +149,36 @@ impl Store {
         for part in ["records", "objects", "withdrawals", "scratch"] {
             fs::create_dir_all(dir.join(part)).on(dir.join(part).display())?;
         }
+        let layers = dir.join("layers");
+        if layers.is_file() {
+            remove(&layers)?;
+        }
+        fs::create_dir_all(&layers).on(layers.display())?;
         let dir = dir.canonicalize().on(dir.display())?;
         let mut store = Self {
             dir,
             records: HashMap::new(),
+            newest: 0,
             withdrawn: RefCell::default(),
+            files: HashSet::new(),
+            checked: RefCell::default(),
+            used: RefCell::default(),
             facts: Facts::default(),
             refused: Vec::new(),
         };
         for entry in fs::read_dir(store.dir.join("records")).on(store.dir.display())? {
             let path = entry.on(store.dir.display())?.path();
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let bytes = fs::read(&path).on(path.display())?;
-            match file::read_records(&mut store.facts, &name, &bytes).on(path.display()) {
-                Ok(records) => records.into_iter().for_each(|record| store.add(record)),
+            // Another engine can collect at this moment.
+            let bytes = match fs::read(&path) {
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                bytes => bytes.on(path.display()),
+            };
+            match bytes.and_then(|bytes| file::read_records(&mut store.facts, &name, &bytes).on(path.display())) {
+                Ok(records) => {
+                    store.files.insert(name);
+                    records.into_iter().for_each(|record| store.add(record));
+                }
                 Err(error) => store.refused.push(error),
             }
         }
@@ -153,6 +186,7 @@ impl Store {
     }
 
     fn add(&mut self, record: Record) {
+        self.newest = self.newest.max(record.at_ms);
         let of_unit = self.records.entry(record.unit.clone()).or_default();
         if let Some(place) = of_unit.iter().position(|other| other.first() == record.first()) {
             if (of_unit[place].at_ms, &of_unit[place].id) > (record.at_ms, &record.id) {
@@ -168,6 +202,40 @@ impl Store {
     pub fn records(&self, unit: &str) -> &[Rc<Record>] {
         let all = self.all(unit);
         &all[..all.len().min(LOOKED_AT)]
+    }
+
+    /// The units that make something that each of these units asked about by its path when it ran: its needs that a plug-in
+    /// may not know. `made` has the unit that makes each path.
+    pub fn reads(
+        &self,
+        units: &[Unit],
+        made: &BTreeMap<PathBuf, String>,
+        place: impl Fn(&str) -> PathBuf,
+    ) -> BTreeMap<String, BTreeSet<String>> {
+        let mut makers: Map<NoteNo, Vec<&String>> = Map::default();
+        for (note, one) in (0..).zip(self.facts.notes.all()).filter(|_| !made.is_empty()) {
+            let (path, below) = match self.facts.questions.get(one.question) {
+                Question::File(path) | Question::Link(path) => (place(path), false),
+                Question::Dir(path) | Question::DirWithout(path, _) | Question::Tree(path) => (place(path), true),
+                _ => continue,
+            };
+            let above = path.ancestors().filter_map(|path| made.get(path));
+            let in_it = made.range(path.clone()..).take_while(|(one, _)| below && one.starts_with(&path));
+            let all: Vec<&String> = above.chain(in_it.map(|(_, unit)| unit)).collect();
+            if !all.is_empty() {
+                makers.insert(note, all);
+            }
+        }
+        let mut reads = BTreeMap::new();
+        for unit in units.iter().map(|unit| &unit.unit).filter(|_| !makers.is_empty()) {
+            let notes = self.records(unit).iter().flat_map(|record| &record.notes).flat_map(|list| list.iter());
+            let of_unit = notes.filter_map(|note| makers.get(note)).flatten().filter(|maker| **maker != unit);
+            let of_unit: BTreeSet<String> = of_unit.map(|maker| (*maker).clone()).collect();
+            if !of_unit.is_empty() {
+                reads.insert(unit.clone(), of_unit);
+            }
+        }
+        reads
     }
 
     /// The questions of the one record that the other does not have.
@@ -193,8 +261,7 @@ impl Store {
             return Ok(());
         }
         let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-        let newest = self.records.values().flatten().map(|record| record.at_ms).max();
-        let at_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX).max(newest.map_or(0, |newest| newest + 1));
+        let at_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX).max(self.newest + 1);
         let (name, bytes) = file::write_records(&self.facts, maker, at_ms, &records);
         self.replace(&self.dir.join("records").join(&name), &bytes)?;
         for (place, record) in records.into_iter().enumerate() {
@@ -223,9 +290,9 @@ impl Store {
         }))
     }
 
-    /// The layers that were kept last.
+    /// The layers that were kept last for this version of this plug-in.
     pub fn layers(&mut self, maker: &Maker, asker_no: impl FnMut(String) -> u32) -> Result<Map<Key, Layer>> {
-        self.read("layers", |facts, bytes| file::read_layers(facts, maker, asker_no, bytes))
+        self.read(&layers_of(maker), |facts, bytes| file::read_layers(facts, maker, asker_no, bytes))
     }
 
     /// The stamps of files that were kept last.
@@ -240,26 +307,28 @@ impl Store {
 
     /// Keeps these layers in place of those before.
     pub fn keep_layers(&self, maker: &Maker, askers: &[Rc<String>], layers: &Map<Key, Layer>) -> Result<()> {
-        self.replace(&self.dir.join("layers"), &file::write_layers(&self.facts, maker, askers, layers))
+        self.replace(&self.dir.join(layers_of(maker)), &file::write_layers(&self.facts, maker, askers, layers))
     }
 
     fn scratch(&self) -> Result<PathBuf> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = self.dir.join("scratch").join(format!("{}-{number}", std::process::id()));
+        let path = self.dir.join("scratch").join(format!("{}-{number}", *ENGINE));
         remove(&path)?;
         Ok(path)
     }
 
     /// Waits until the file system gives another time than now, and gives that. What changed before has an earlier time.
     pub fn tick(&self) -> Result<SystemTime> {
-        let now = self.moment()?;
+        let mut now = self.moment()?;
         loop {
             std::thread::sleep(Duration::from_micros(500));
             let next = self.moment()?;
             if next > now {
                 return Ok(next);
             }
+            // The clock can go back.
+            now = next;
         }
     }
 
@@ -275,24 +344,29 @@ impl Store {
     /// The withdrawals as they are now. Only those that came since the last look are read, because none ever changes.
     pub fn withdrawn(&self) -> Result<Rc<Withdrawn>> {
         let mut seen = self.withdrawn.borrow_mut();
-        loop {
+        let dir = self.dir.join("withdrawals");
+        let names = fs::read_dir(&dir).on(dir.display())?.map(|entry| entry.map(|entry| entry.file_name()));
+        let names = names.collect::<io::Result<Vec<_>>>().on(dir.display())?;
+        let last = names.iter().filter_map(|name| name.to_str()?.parse::<u64>().ok()).max().unwrap_or(0);
+        while seen.number < last {
             let path = self.withdrawal(seen.number + 1);
-            let bytes = match fs::read(&path) {
-                Ok(bytes) => bytes,
-                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(seen.clone()),
+            let withdrawal = match fs::read(&path) {
+                Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+                Err(error) if error.kind() == ErrorKind::NotFound => None,
                 Err(error) => return Err(error).on(path.display()),
             };
-            let withdrawal = serde_json::from_slice(&bytes).on(path.display())?;
             let withdrawn = Rc::make_mut(&mut seen);
+            withdrawn.number += 1;
             match withdrawal {
-                Withdrawal::Record { id, why } => {
+                Some(Withdrawal::Record { id, why }) => {
                     withdrawn.records.insert(id, why);
                 }
-                Withdrawal::Off { why } => withdrawn.off = Some(why),
-                Withdrawal::On => withdrawn.off = None,
+                Some(Withdrawal::Off { why }) => withdrawn.off = Some(why),
+                Some(Withdrawal::On) => withdrawn.off = None,
+                None => withdrawn.lost = Some(withdrawn.number),
             }
-            withdrawn.number += 1;
         }
+        Ok(seen.clone())
     }
 
     fn withdrawal(&self, number: u64) -> PathBuf {
@@ -320,10 +394,45 @@ impl Store {
         self.dir.join("objects").join(digest)
     }
 
-    /// Where the store has a file with this content, if it has one.
+    /// Where the store has a file with this content, if it has one that is as it was.
     pub fn file(&self, content: &str) -> Option<PathBuf> {
         let (kind, digest) = world::kind_of(content);
-        Some(self.object(digest)).filter(|object| kind != Kind::Tree && object.exists())
+        let object = self.object(digest);
+        if kind == Kind::Tree || !object.exists() {
+            return None;
+        }
+        if !self.checked.borrow().contains(digest) {
+            world::copy(&object, None).ok().filter(|now| now == digest)?;
+            self.checked.borrow_mut().insert(digest.to_owned());
+        }
+        Some(object)
+    }
+
+    /// The record with this name, or one that states it anew.
+    pub fn record(&self, id: &str) -> Option<&Record> {
+        self.records.values().flatten().find(|record| record.id == id || record.first() == id).map(|record| &**record)
+    }
+
+    /// Notes that the result of this record was used. A file of records goes only a while after its last use.
+    pub fn uses(&self, record: &Record) {
+        self.used.borrow_mut().insert(file_of(record).to_owned());
+    }
+
+    /// Writes when records were used last, to a day.
+    pub fn keep_uses(&self) -> Result<()> {
+        for name in std::mem::take(&mut *self.used.borrow_mut()) {
+            let path = self.dir.join("records").join(name);
+            let now = SystemTime::now();
+            let written = match fs::metadata(&path).and_then(|there| there.modified()) {
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                written => written.on(path.display())?,
+            };
+            if now.duration_since(written).is_ok_and(|age| age > DAY) {
+                let file = fs::File::options().append(true).open(&path);
+                file.and_then(|file| file.set_modified(now)).on(path.display())?;
+            }
+        }
+        Ok(())
     }
 
     /// Copies what is at this path into the store. Gives its content as the engine answers it, or `None` where nothing is
@@ -355,7 +464,7 @@ impl Store {
         let parent = path.parent().ok_or_else(|| Error::new(format!("{} has no directory", path.display())))?;
         fs::create_dir_all(parent).on(parent.display())?;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let beside = parent.join(format!(".{name}.incremental-{}", std::process::id()));
+        let beside = parent.join(format!(".{name}.incremental-{}", *ENGINE));
         remove(&beside)?;
         match self.build(content, &beside).on(path.display())? {
             true => {
@@ -411,19 +520,38 @@ pub struct Collected {
 }
 
 impl Store {
-    /// Removes each file of records in which no record is both among the newest of its unit and younger than `age`, and
-    /// each object that nothing names any more. An object that was written within the last day stays, because its record
-    /// may not be written yet. Where a file was refused, nothing is removed, because nobody knows what it names.
+    /// Removes the files of records that were refused when the store was opened. Another version may have written them.
+    pub fn drop_refused(&mut self) -> Result<()> {
+        let dir = self.dir.join("records");
+        for entry in fs::read_dir(&dir).on(dir.display())? {
+            let path = entry.on(dir.display())?.path();
+            if !self.files.contains(&*path.file_name().unwrap_or_default().to_string_lossy()) {
+                remove(&path)?;
+            }
+        }
+        self.refused.clear();
+        Ok(())
+    }
+
+    /// Removes each file of records in which no record is among the newest of its unit, or that nobody wrote or used for
+    /// `age`, and each object that nothing names any more. An object that was written within the last day stays, because
+    /// its record may not be written yet. Where a file was refused, nothing is removed, because nobody knows what it names.
     pub fn collect(&mut self, age: Duration) -> Result<Collected> {
         if let Some(refused) = self.refused.first() {
-            return Err(Error::new(format!("nothing is removed, because a file cannot be read: {refused}")));
+            let what = "nothing is removed, because a file cannot be read and may name what is in use";
+            return Err(Error::new(format!("{what}; --drop-refused removes that file: {refused}")));
         }
         let since = |age| SystemTime::now().checked_sub(age).unwrap_or(SystemTime::UNIX_EPOCH);
-        let oldest = since(age).duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis();
-        let of = |record: &Record| record.id.split(':').next().unwrap_or_default().to_owned();
+        let of = |record: &Record| file_of(record).to_owned();
         let newest = self.records.values().flat_map(|all| all.iter().take(LOOKED_AT));
-        let live: HashSet<String> =
-            newest.filter(|record| u128::from(record.at_ms) >= oldest).map(|record| of(record)).collect();
+        let mut live: HashSet<String> = newest.map(|record| of(record)).collect();
+        let oldest = since(age);
+        self.sweep("records", |name, used| {
+            if used < oldest {
+                live.remove(name);
+            }
+            false
+        })?;
         let mut named = HashSet::new();
         for record in self.records.values().flatten().filter(|record| live.contains(&of(record))) {
             for kept in record.outputs.values() {
@@ -432,14 +560,15 @@ impl Store {
                 }
             }
         }
-        let values = self.read("layers", file::values_of_layers)?;
-        for content in &values {
-            self.name(content, &mut named)?;
+        self.sweep("layers", |_, written| written < oldest)?;
+        let dir = self.dir.join("layers");
+        for entry in fs::read_dir(&dir).on(dir.display())? {
+            let name = Path::new("layers").join(entry.on(dir.display())?.file_name());
+            for content in self.read(&name.to_string_lossy(), file::values_of_layers)? {
+                self.name(&content, &mut named)?;
+            }
         }
-        if let Some(refused) = self.refused.first() {
-            return Err(Error::new(format!("nothing is removed, because a file cannot be read: {refused}")));
-        }
-        let day = since(Duration::from_secs(24 * 60 * 60));
+        let day = since(DAY);
         let records = self.sweep("records", |name, _| !live.contains(name))?;
         self.records.values_mut().for_each(|all| all.retain(|record| live.contains(&of(record))));
         let objects = self.sweep("objects", |name, written| !named.contains(name) && written < day)?;
@@ -465,7 +594,7 @@ impl Store {
         Ok(())
     }
 
-    fn sweep(&self, part: &str, goes: impl Fn(&str, SystemTime) -> bool) -> Result<usize> {
+    fn sweep(&self, part: &str, mut goes: impl FnMut(&str, SystemTime) -> bool) -> Result<usize> {
         let dir = self.dir.join(part);
         let mut count = 0;
         for entry in fs::read_dir(&dir).on(dir.display())? {
@@ -483,7 +612,18 @@ impl Store {
     }
 }
 
-fn remove(path: &Path) -> Result<()> {
+/// The name of the file that has a record.
+fn file_of(record: &Record) -> &str {
+    record.id.split(':').next().unwrap_or_default()
+}
+
+/// Where the layers of a version of a plug-in are.
+fn layers_of(maker: &Maker) -> String {
+    format!("layers/{}", world::digest(format!("{}\0{}", maker.plugin, maker.version).as_bytes()))
+}
+
+/// Removes what is at a path, if something is there.
+pub fn remove(path: &Path) -> Result<()> {
     let removed = match fs::symlink_metadata(path) {
         Ok(there) if there.is_dir() => fs::remove_dir_all(path),
         Ok(_) => fs::remove_file(path),

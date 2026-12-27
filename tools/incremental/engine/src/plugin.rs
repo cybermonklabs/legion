@@ -259,6 +259,12 @@ impl Plugin for Program {
         if !new.is_empty() {
             self.ask(&Request::Names(new))?;
         }
+        while let Ok(said) = self.from.try_recv() {
+            let said = said.map_err(|error| self.wrong(&error.to_string()))?;
+            if self.take(said)?.is_some() {
+                return Err(self.wrong("it said something that nobody asked"));
+            }
+        }
         self.ask(&Request::Answer { asker: asker.map(str::to_owned), questions, values })?;
         loop {
             let Some(reply) = self.next(None)? else { continue };

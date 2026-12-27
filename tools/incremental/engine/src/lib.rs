@@ -10,6 +10,7 @@ pub mod facts;
 pub mod file;
 pub mod host;
 pub mod message;
+pub mod plan;
 pub mod plugin;
 pub mod store;
 pub mod today;

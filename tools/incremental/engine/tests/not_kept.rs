@@ -506,9 +506,8 @@ fn an_answer_whose_file_changed_right_after_the_plugin_read_it() {
     let mut plugin = Closures::new(vec![unit("u")], answer, run);
     scratch.drive(&mut plugin);
     edit.set(true);
-    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "the edit came after the answer");
     let ends = scratch.drive(&mut plugin);
-    assert!(ran_for(&ends["u"], &question), "{ends:?}");
+    assert!(ran_for(&ends["u"], &question), "all is looked at again, because the file changed: {ends:?}");
 }
 
 #[test]
@@ -545,5 +544,85 @@ fn a_record_or_a_layer_of_another_version_of_the_plugin() {
     plugin.version = "2";
     let ends = scratch.drive(&mut plugin);
     assert!(ran_without(&ends["u"], "closures 1 made it, and this is closures 2"), "{ends:?}");
+    assert_eq!(plugin.times(&question), 1, "a new version is not asked what an old one asked");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
     assert_eq!(plugin.times(&question), 2);
+}
+
+#[test]
+fn a_file_that_the_kernel_makes_up_is_compared_by_its_content_alone() {
+    let steady = file("/proc/sys/net/core/somaxconn");
+    let moving = file("/proc/uptime");
+    let known = Cell::new(false);
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Asks(unit) if known.get() => {
+            let asks = [if unit == "steady" { &steady } else { &moving }];
+            value(serde_json::json!({"asks": asks, "complete": true}))
+        }
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let asked = if name == "steady" { &steady } else { &moving };
+        done(name, if known.get() { Vec::new() } else { vec![Asked::Alone(asked.clone())] })
+    };
+    for first in [false, true] {
+        let scratch = Scratch::new();
+        known.set(first);
+        let mut plugin = Closures::new(vec![unit("moving"), unit("steady")], answer, run);
+        // A file that nobody looked at before the run counts only from the second run on.
+        for _ in 0..if first { 1 } else { 2 } {
+            scratch.drive(&mut plugin);
+        }
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(ends["steady"], KEPT, "{ends:?}");
+        assert!(ran_for(&ends["moving"], &moving) || ran_without(&ends["moving"], "changed while"), "{ends:?}");
+    }
+}
+
+#[test]
+fn a_unit_that_reads_what_another_makes_and_whose_plugin_does_not_say_so() {
+    for (asks, output) in [
+        (file("made/text"), "made/text"),
+        (file("made/text"), "made"),
+        (Question::Dir("made".to_owned()), "made/text"),
+        (Question::Tree("made".to_owned()), "made/text"),
+    ] {
+        let scratch = Scratch::new();
+        scratch.write("in", "1");
+        scratch.write("made/other", "");
+        let run = |name: &str| match name {
+            "z" => {
+                scratch.write("made/text", &scratch.read("in"));
+                scratch.write(&format!("made/{}", scratch.read("in")), "");
+                with_path(done(name, vec![Asked::Alone(file("in"))]), "text", output)
+            }
+            _ => done(name, vec![Asked::Alone(asks.clone())]),
+        };
+        let mut plugin = Closures::new(vec![unit("a"), unit("z")], |_, asked| yes(asked), run);
+        scratch.drive(&mut plugin);
+        scratch.drive(&mut plugin);
+        assert_eq!(scratch.drive(&mut plugin)["a"], KEPT, "{asks:?}");
+        scratch.write("in", "2");
+        let ends = scratch.drive(&mut plugin);
+        assert!(ran_for(&ends["z"], &file("in")) && ran_for(&ends["a"], &asks), "{asks:?}: {ends:?}");
+        assert_eq!(scratch.drive(&mut plugin)["a"], KEPT, "{asks:?}");
+    }
+}
+
+#[test]
+fn two_units_that_read_what_the_other_makes_are_still_decided() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        let other = if name == "a" { "b" } else { "a" };
+        scratch.write(name, "the same");
+        with_path(done(name, vec![Asked::Alone(file(other))]), "text", name)
+    };
+    let mut plugin = Closures::new(vec![unit("a"), unit("b")], |_, asked| yes(asked), run);
+    for _ in 0..3 {
+        scratch.drive(&mut plugin);
+    }
+    let ends = scratch.drive(&mut plugin);
+    assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
 }

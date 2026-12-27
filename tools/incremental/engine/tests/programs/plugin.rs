@@ -83,6 +83,16 @@ fn slow(unit: &str) {
     ran(unit, json!({}));
 }
 
+/// `long` ends only when the store has a record of `quick`, or after a long time.
+fn long(unit: &str) {
+    let records = || fs::read_dir("../store/records").is_ok_and(|mut records| records.next().is_some());
+    let until = Instant::now() + Duration::from_secs(20);
+    while unit == "long" && !records() && Instant::now() < until {
+        sleep(Duration::from_millis(1));
+    }
+    ran(unit, json!({"ended": if unit == "quick" || records() { "done" } else { "failed" }}));
+}
+
 /// Says how many units ran at the same time.
 fn beside(unit: &str) {
     static RUNNING: AtomicUsize = AtomicUsize::new(0);
@@ -104,11 +114,16 @@ fn main() {
             let units = json!([{"unit": "a"}, {"unit": "b"}, {"unit": "c"}, {"unit": "d", "needs": ["a"]}]);
             serve(&units, side_by_side);
         }
+        "late" => {
+            let one = |name: &str| json!({"unit": name, "asker": "P", "time_ms": 300});
+            serve(&json!([one("slow"), one("quick"), {"unit": "free", "asker": "P"}]), slow);
+        }
         "slow" => serve(&json!([{"unit": "slow", "time_ms": 300}, {"unit": "quick"}, {"unit": "beside"}]), slow),
         "beside" => {
             let units = json!([{"unit": "a"}, {"unit": "alone", "beside": 1}, {"unit": "b"}, {"unit": "c"}]);
             serve(&units, beside);
         }
+        "long" => serve(&json!([{"unit": "long"}, {"unit": "quick"}]), long),
         "ends" => drop(stdin().lock().lines().next()),
         reply => {
             let reply: Value = serde_json::from_str(reply).unwrap();

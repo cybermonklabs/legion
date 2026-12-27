@@ -89,6 +89,7 @@ impl Writer {
             Question::Asks(unit) => (8, [unit, ""]),
             Question::MayKeep(unit) => (9, [unit, ""]),
             Question::Own(kind, of) => (10, [kind, of]),
+            Question::Made(()) => (13, ["", ""]),
         };
         self.0.push(kind);
         texts.into_iter().for_each(|text| self.text(text));
@@ -261,6 +262,7 @@ impl<'a> Reader<'a> {
             9 => Question::MayKeep(first),
             10 => Question::Own(first, second),
             11 => Question::Link(first),
+            13 if first.is_empty() => Question::Made(()),
             _ => return None,
         })
     }
@@ -371,16 +373,13 @@ pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record
         rest.maybe(record.standpoint, |to, note| to.count(table.note(note)));
         rest.number(record.under);
         rest.number(record.took_ms);
-        rest.0.push(match record.ended {
-            Ended::Done => 0,
-            Ended::Failed => 1,
-            Ended::NotRun => 2,
-        });
+        rest.0.push(u8::from(record.ended != Ended::Done));
         rest.maybe(record.word.as_deref(), Writer::text);
         rest.maybe(
             match &record.complete {
                 Complete::Yes => None,
-                Complete::No(why) => Some(why),
+                Complete::No(why) => Some(why.as_str()),
+                Complete::Unsaid => Some("nobody said that it is complete"),
             },
             |to, why| to.text(why),
         );
@@ -541,7 +540,12 @@ pub fn read_layers(
 /// The contents of all files that a file of layers names as values, whatever plug-in made it.
 pub fn values_of_layers(facts: &mut Facts, bytes: &[u8]) -> Result<Vec<String>> {
     let mut from = Reader::open(LAYERS, None, bytes)?;
-    let layers = from.maker().and_then(|_| layers(&mut from, facts, |_| 0)).filter(|_| from.0.is_empty());
+    let mut askers = 0;
+    let asker_no = |_| {
+        askers += 1;
+        askers
+    };
+    let layers = from.maker().and_then(|_| layers(&mut from, facts, asker_no)).filter(|_| from.0.is_empty());
     let layers = layers.ok_or_else(|| Error::new("it is not written as this version says"))?;
     let files = layers.into_values().filter_map(|layer| match layer.found.back {
         Some(Back::File(content)) => Some(content),
@@ -572,7 +576,8 @@ fn layers(from: &mut Reader, facts: &mut Facts, mut asker_no: impl FnMut(String)
             })
         })?;
         let notes = from.all(|from| from.one_of(&notes))?;
-        Some(((asker, question), Layer { found: Found { answer, by_asker, back }, notes }))
+        let under = Some(notes.iter().map(|note| facts.notes.get(*note).question).collect());
+        Some(((asker, question), Layer { found: Found { answer, by_asker, back, under }, notes }))
     })?;
     Some(layers.into_iter().collect())
 }

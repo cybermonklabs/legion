@@ -9,7 +9,7 @@ use incremental::engine::Engine;
 use incremental::message::{
     Answer, Asked, Before, Complete, Ended, Full, Given, Observer, Question, Unit, Verdict, Why,
 };
-use incremental::plugin::{Plugin, Program};
+use incremental::plugin::{Event, Plugin, Program};
 use incremental::store::{Maker, Withdrawal};
 use incremental::world::World;
 use serde_json::{Value, json};
@@ -140,54 +140,63 @@ fn a_value_comes_back_while_its_layer_holds() {
     assert_eq!(asked.get(), 2);
 }
 
+/// A plug-in with one asker, which sees `view` of `all`. `says` is whether it says that only the ends of units change them.
+fn sees<'a>(all: &'a Cell<&'a str>, view: &'a Cell<&'a str>, says: bool) -> Closures<'a> {
+    let made = move |text: &str, by_asker| {
+        let answer = Some(Answer::Found(text.to_owned()));
+        let full = Full { answer, by_asker, ..full() };
+        let rests_on = vec![Question::Made(())];
+        Given::Full(if says { Full { rests_on, complete: Complete::Yes, ..full } } else { full })
+    };
+    let answer = move |asker: Option<&str>, question: &Question| match (question, asker) {
+        (Question::Own(kind, _), _) if kind == "view" => found(view.get()),
+        (Question::Own(..), None) => made(all.get(), true),
+        (Question::Own(..), Some(_)) => made(view.get(), false),
+        _ => yes(question),
+    };
+    let run = |name: &str| done(name, vec![got(own("who gives", "C"), view.get())]);
+    let units = vec![Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") }];
+    Closures::new(units, answer, run)
+}
+
+fn asked_for_an_asker(plugin: &Closures) -> usize {
+    plugin.asked.borrow().iter().filter(|(asker, _)| asker.is_some()).count()
+}
+
 #[test]
 fn a_standpoint_spares_the_questions_of_an_asker() {
     let scratch = Scratch::new();
-    scratch.write("a", "1");
     let (all, view) = (Cell::new("x y"), Cell::new("x"));
-    let answer = |asker: Option<&str>, question: &Question| match (question, asker) {
-        (Question::Own(kind, _), _) if kind == "view" => found(view.get()),
-        (Question::Own(..), None) => {
-            Given::Full(Full { answer: Some(Answer::Found(all.get().to_owned())), by_asker: true, ..full() })
-        }
-        (Question::Own(..), Some(_)) => found(view.get()),
-        _ => yes(question),
-    };
-    let question = own("who gives", "C");
-    let run = |name: &str| done(name, vec![got(question.clone(), view.get()), Asked::Alone(file("a"))]);
-    let units = vec![Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") }];
-    let mut plugin = Closures::new(units, answer, run);
-    let of_asker = |plugin: &Closures| plugin.asked.borrow().iter().filter(|(asker, _)| asker.is_some()).count();
+    let mut plugin = sees(&all, &view, true);
     runs_then_keeps(&scratch, &mut plugin);
-    assert_eq!(of_asker(&plugin), 0, "the standpoint and the answer for all are the same");
+    assert_eq!(asked_for_an_asker(&plugin), 0, "the standpoint and the answer for all are the same");
     all.set("x y z");
     assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
-    assert_eq!(of_asker(&plugin), 1, "the answer for all changed, and the one for the asker did not");
+    assert_eq!(asked_for_an_asker(&plugin), 1, "the answer for all changed, and the one for the asker did not");
     assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
-    assert_eq!(of_asker(&plugin), 1, "the record has today's answer for all since it was kept");
+    assert_eq!(asked_for_an_asker(&plugin), 1, "the record has today's answer for all since it was kept");
     let count = || names(&scratch.store_dir().join("records")).len();
     assert_eq!((count(), scratch.store().records("u").len()), (2, 1));
     view.set("x z");
-    assert!(ran_for(&scratch.drive(&mut plugin)["u"], &question));
-    assert_eq!(of_asker(&plugin), 2);
+    assert!(ran_for(&scratch.drive(&mut plugin)["u"], &own("who gives", "C")));
+    assert_eq!(asked_for_an_asker(&plugin), 2);
+}
+
+#[test]
+fn an_answer_for_all_that_does_not_say_what_changes_it_spares_nothing() {
+    let scratch = Scratch::new();
+    let (all, view) = (Cell::new("x y"), Cell::new("x"));
+    let mut plugin = sees(&all, &view, false);
+    runs_then_keeps(&scratch, &mut plugin);
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+    assert_eq!(asked_for_an_asker(&plugin), 2, "once for each time that it is kept");
 }
 
 #[test]
 fn a_record_that_was_stated_anew_goes_with_the_record_of_its_run() {
     let scratch = Scratch::new();
-    let all = Cell::new("1");
-    let question = own("who gives", "C");
-    let answer = |asker: Option<&str>, asked: &Question| match (asked, asker) {
-        (Question::Own(kind, _), _) if kind == "view" => found("the same"),
-        (Question::Own(..), None) => {
-            Given::Full(Full { answer: Some(Answer::Found(all.get().to_owned())), by_asker: true, ..full() })
-        }
-        (Question::Own(..), Some(_)) => found("x"),
-        _ => yes(asked),
-    };
-    let run = |name: &str| done(name, vec![got(question.clone(), "x")]);
-    let units = vec![Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") }];
-    let mut plugin = Closures::new(units, answer, run);
+    let (all, view) = (Cell::new("1"), Cell::new("x"));
+    let mut plugin = sees(&all, &view, true);
     scratch.drive(&mut plugin);
     let first = scratch.store().records("u")[0].id.clone();
     all.set("2");
@@ -326,7 +335,8 @@ fn a_flipped_bit_or_a_missing_end_refuses_the_whole_file() {
     std::thread::sleep(Duration::from_millis(60));
     scratch.drive(&mut plugin);
     let dir = scratch.store_dir();
-    let paths = [records.join(&names(&records)[0]), dir.join("layers"), dir.join("stamps")];
+    let layers = dir.join("layers");
+    let paths = [records.join(&names(&records)[0]), layers.join(&names(&layers)[0]), dir.join("stamps")];
     for (kind, path) in paths.iter().enumerate() {
         let whole = fs::read(path).unwrap();
         let flips = (0..whole.len() * 8).map(|bit| {
@@ -404,7 +414,7 @@ fn the_oldest_record_is_found_by_the_known_answers_where_they_are_all() {
     scratch.write("in", "0");
     let ends = scratch.drive(&mut plugin);
     assert_eq!(ends["known"], KEPT);
-    assert!(ran_for(&ends["seen"], &file("in")), "only the 16 newest are looked at: {ends:?}");
+    assert_eq!(ends["seen"], KEPT, "the known questions find it, also where they are not all");
 }
 
 #[test]
@@ -536,9 +546,9 @@ fn collecting_leaves_the_file_that_holds_a_value() {
     assert_eq!(names(&objects).len(), 1);
     let object = fs::File::options().write(true).open(objects.join(&names(&objects)[0])).unwrap();
     object.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
-    scratch.store().collect(Duration::ZERO).unwrap();
+    scratch.store().collect(Duration::from_secs(60)).unwrap();
     assert_eq!(names(&objects).len(), 1, "the layer names it");
-    fs::remove_file(scratch.store_dir().join("layers")).unwrap();
+    fs::remove_dir_all(scratch.store_dir().join("layers")).unwrap();
     scratch.store().collect(Duration::ZERO).unwrap();
     assert_eq!(names(&objects).len(), 0);
 }
@@ -603,6 +613,24 @@ fn the_check_finds_an_answer_that_rests_on_too_little() {
     let (kept, now) = (Answer::Found("1".to_owned()), Answer::Found("2".to_owned()));
     assert_eq!((&differences[0].question, &differences[0].kept, &differences[0].now), (&part, &kept, &now));
     assert!(ran_for(&scratch.drive(&mut plugin)["u"], &part), "the layer is dropped");
+}
+
+#[test]
+fn an_older_record_that_somebody_vouches_for_is_kept_behind_a_newer_one_that_nobody_does() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let seen = Cell::new(true);
+    let run = |name: &str| {
+        let mut ran = done(name, vec![Asked::Alone(file("in"))]);
+        ran.observed_by = seen.get().then_some(Observer::PlugIn);
+        ran
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    scratch.drive(&mut plugin);
+    seen.set(false);
+    assert_eq!(rerun(&mut scratch.engine(&mut plugin), &[], 1, 1).unwrap(), (1, Vec::new()));
+    assert_eq!(scratch.store().records("u")[0].observed_by, None, "the newest record has nobody who vouches");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "the older record holds");
 }
 
 #[test]
@@ -696,4 +724,113 @@ fn what_the_engine_answers_about_paths() {
     let notes = store.records("u")[0].notes[0].clone();
     let read: Vec<Question> = notes[2..].iter().map(|note| store.facts.question(*note).clone()).collect();
     assert_eq!(read, all, "each kind is read from the file as it was written");
+}
+
+#[test]
+fn a_result_is_written_while_another_unit_still_runs() {
+    let scratch = Scratch::new();
+    let ends = run(&scratch, program("long", 2), 2).unwrap();
+    assert!(ends.iter().all(|(_, end)| end.is_good()), "{ends:?}");
+}
+
+#[test]
+fn a_run_that_changes_which_units_there_are_and_what_they_need() {
+    let scratch = Scratch::new();
+    scratch.write("list", "a>;b>");
+    scratch.write("next", "a>;b>c;c>a;d>b");
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(None) => {
+            let units = scratch.read("list");
+            let units = units.split(';').map(|unit| unit.split_once('>').unwrap());
+            let units: Vec<Unit> = units
+                .map(|(unit, need)| if need.is_empty() { needs(unit, &[]) } else { needs(unit, &[need]) })
+                .collect();
+            value(json!(units))
+        }
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        if name == "a" {
+            scratch.write("list", &scratch.read("next"));
+        }
+        scratch.write(name, name);
+        let asked = match name {
+            "a" => vec![Asked::Alone(file("next"))],
+            "b" => vec![Asked::Alone(file("c"))],
+            _ => Vec::new(),
+        };
+        with_path(done(name, asked), "text", name)
+    };
+    let mut plugin = Closures::new(Vec::new(), answer, run);
+    let ends = scratch.drive(&mut plugin);
+    let ran: Vec<String> = plugin.started.borrow().iter().flatten().map(|unit| unit.unit.clone()).collect();
+    assert_eq!(ran, ["a", "b", "c", "b", "d"], "b ran before c, which it turned out to need");
+    assert!(ends.len() == 4 && ends.values().all(|end| matches!(end, End::Ran(..))), "{ends:?}");
+    let ends = scratch.drive(&mut plugin);
+    assert!(ends.len() == 4 && ends.values().all(|end| *end == KEPT), "{ends:?}");
+}
+
+#[test]
+fn a_unit_can_need_the_one_that_made_it() {
+    let scratch = Scratch::new();
+    let made = |asked: &Question| matches!(asked, Question::Units(Some(_)));
+    let answer = |_: Option<&str>, asked: &Question| {
+        if made(asked) { value(json!([needs("made", &["maker"]), needs("last", &["made"])])) } else { yes(asked) }
+    };
+    let units = vec![Unit { makes: true, ..unit("maker") }, needs("after", &["maker"])];
+    let mut plugin = Closures::new(units, answer, |name| done(name, Vec::new()));
+    runs_then_keeps(&scratch, &mut plugin);
+    let ran: Vec<String> = plugin.started.borrow().iter().flatten().map(|unit| unit.unit.clone()).collect();
+    assert_eq!(ran, ["maker", "made", "last", "after"]);
+}
+
+#[test]
+fn units_that_need_each_other_are_an_error() {
+    let scratch = Scratch::new();
+    let units = vec![needs("a", &["b"]), needs("b", &["a"]), unit("c")];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), |name| done(name, Vec::new()));
+    let error = drive(&mut scratch.engine(&mut plugin), &[], 1).unwrap_err().to_string();
+    assert!(error.contains("a waits for b"), "{error}");
+}
+
+#[test]
+fn a_unit_that_takes_too_long_beside_others_of_its_asker() {
+    let scratch = Scratch::new();
+    let ends = run(&scratch, program("late", 1), 1).unwrap();
+    let good: Vec<&str> = ends.iter().filter(|(_, end)| end.is_good()).map(|(unit, _)| unit.as_str()).collect();
+    assert_eq!(good, ["free", "quick"], "{ends:?}");
+}
+
+#[test]
+fn a_host_hears_that_what_it_was_given_is_withdrawn() {
+    let scratch = Scratch::new();
+    let mut engine = scratch.engine_of_host();
+    let units = [unit("u")];
+    let yes = || vec![(Question::MayKeep("u".to_owned()), found("yes"))];
+    engine.found(None, yes());
+    engine.hold(&units).unwrap();
+    engine.hear(Event::Ran(done("u", Vec::new()))).unwrap();
+    assert!(engine.finish_all().unwrap().is_empty());
+    engine.found(None, yes());
+    assert!(matches!(engine.hold(&units).unwrap()[..], [Verdict::Keep { .. }]));
+    engine.give("u").unwrap();
+    assert!(engine.finish_all().unwrap().is_empty());
+    scratch.store().withdraw(&Withdrawal::Off { why: "a doubt".to_owned() }).unwrap();
+    assert_eq!(engine.finish_all().unwrap(), ["u"]);
+    assert!(engine.finish_all().unwrap().is_empty(), "it is told once");
+}
+
+#[test]
+fn a_host_can_give_the_answer_for_an_asker_before_the_one_for_all() {
+    let scratch = Scratch::new();
+    let question = own("who gives", "C");
+    let for_all = Given::Full(Full { answer: Some(Answer::Found("x".to_owned())), by_asker: true, ..full() });
+    let facts = [(Some("A".to_owned()), found("x")), (None, for_all)];
+    for order in [[0, 1], [1, 0]] {
+        let mut engine = scratch.engine_of_host();
+        for (asker, given) in order.map(|place| facts[place].clone()) {
+            engine.found(asker, vec![(question.clone(), given)]);
+        }
+        engine.hold(&[asker("u", "A")]).unwrap();
+    }
 }

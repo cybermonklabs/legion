@@ -66,18 +66,15 @@ impl<'de> Deserialize<'de> for Answer {
 
 /// Whether nothing is missing: `true`, or a text that says what is or may be missing. A message that leaves it out says
 /// that something may be missing.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Complete {
     /// Nothing is missing.
     Yes,
     /// Why something may be missing.
     No(String),
-}
-
-impl Default for Complete {
-    fn default() -> Self {
-        Self::No("nobody said that it is complete".to_owned())
-    }
+    /// Nobody said it, so something may be missing.
+    #[default]
+    Unsaid,
 }
 
 impl Serialize for Complete {
@@ -85,6 +82,7 @@ impl Serialize for Complete {
         match self {
             Self::Yes => to.serialize_bool(true),
             Self::No(why) => to.serialize_str(why),
+            Self::Unsaid => to.serialize_unit(),
         }
     }
 }
@@ -96,11 +94,13 @@ impl<'de> Deserialize<'de> for Complete {
         enum Read {
             Said(bool),
             Why(String),
+            Unsaid(()),
         }
         Ok(match Read::deserialize(from)? {
             Read::Said(true) => Self::Yes,
-            Read::Said(false) => Self::default(),
+            Read::Said(false) => Self::No("the plug-in says so".to_owned()),
             Read::Why(why) => Self::No(why),
+            Read::Unsaid(()) => Self::Unsaid,
         })
     }
 }
@@ -130,6 +130,9 @@ pub enum Question {
     Program(String),
     /// `{"output": ["unit", "name"]}`: an output of a unit. The engine answers it.
     Output(String, String),
+    /// `{"made": null}`: all that the units of this build made. A plug-in names it among what an answer rests on, where the
+    /// answer can change by the end of a unit and by nothing else. It has no answer, so no such answer is kept as a layer.
+    Made(()),
     /// `{"units": null}`: the units of the project. `{"units": "unit"}`: the units that this unit makes, once it is
     /// settled. The plug-in answers it with a value that is a list of [`Unit`].
     Units(Option<String>),
@@ -181,7 +184,8 @@ pub struct Unit {
     /// How many requests to run units may be open while this one runs, its own included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beside: Option<usize>,
-    /// How long it may take. The engine then ends the plug-in, and the unit failed.
+    /// How long it may take. A request may take as long as its units together. Then the engine ends the plug-in, and starts
+    /// it again. A unit that was alone in its request failed, and others are asked for again, each alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_ms: Option<u64>,
 }
@@ -428,8 +432,8 @@ pub struct Ran<Q = Question> {
     /// The names of the [`Reply::Shared`] lines that count for it, before or after this line.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared: Vec<String>,
-    /// Whether everything that this run used is noted, here or in the shared lines or in [`Asks::asks`]. A record is used
-    /// only where this or [`Asks::complete`] is so.
+    /// Whether everything that this run used is noted, here or in the shared lines or in [`Asks::asks`]. Where this is left
+    /// out, [`Asks::complete`] counts in its place. A record is never used where this says no.
     #[serde(default)]
     pub complete: Complete,
     /// Who saw everything that the process did, and vouches that no use is missing. A plug-in can say only
@@ -487,7 +491,8 @@ pub enum Host {
     },
     /// As [`Reply::Ran`], for a unit about which the host asked with `hold` before it ran.
     Ran(Ran<Named>),
-    /// The host has said all that it ran. The engine keeps the records and answers [`Told::Done`].
+    /// The host has said all that it ran. The engine keeps the records. The reply is a [`Told::Verdict`] with `run` for each
+    /// unit whose result it gave out before something was withdrawn, and then [`Told::Done`]. Such a unit is to be held again.
     Done,
 }
 
@@ -528,8 +533,6 @@ pub enum Verdict {
     },
     /// It has to run.
     Run(Why),
-    /// It cannot run.
-    CannotRun(String),
 }
 
 /// An output as a record holds it.

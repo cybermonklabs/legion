@@ -22,8 +22,10 @@ Your program first says which plug-in it is:
 {"plugin": {"speaks": 3, "name": "toy", "version": "1"}}
 ```
 
-Change `version` when an old record can no longer be compared with a new one.
+Change `version` when your program does the work in another way or names its questions in another way.
+Nothing that another version made is used, so a repaired bug in your program also needs a new version.
 Then your program answers two requests until its input ends.
+The engine waits for each answer as long as it takes.
 
 ### `answer`: what is so today?
 
@@ -36,17 +38,20 @@ An answer is a text, `false` where nothing is there, or `null` where you do not 
 The engine only compares it, so a digest will do.
 `null` never equals anything, so it makes the unit run.
 If the answer is a list or a set, its text must change when an item comes, goes or moves.
+Files can change between two `answer` requests, so look again each time and keep nothing that you read before.
 
 Four questions exist for every language:
 
 - `{"units": null}`: the units of work, and what each needs from other units.
   Give them as a value: `{"value": [{"unit": "upper"}, {"unit": "count", "needs": ["upper"]}]}`.
   For a unit with `"makes": true` the engine asks `{"units": "<its name>"}` once it is settled.
+  Use this if running a unit decides which units there are or what they need.
+  The engine asks for all units when it starts and again when everything ran, and not in between.
 
 - `{"asks": "upper"}`: which questions are known to matter before this unit runs, and whether they are all: `{"value": {"asks": [{"file": "lines.txt"}], "complete": true}}`.
 
 - `{"may_keep": "upper"}`: may this unit be kept at all?
-  Give any text if it may, and `null` if not.
+  Give a text that stays the same, such as `"yes"`, if it may, and `null` if not.
   The engine asks this on every attempt.
 
 - `{"own": ["<kind>", "<of what>"]}`: your own questions.
@@ -72,12 +77,16 @@ You can say more than the answer:
 - `{"by_asker": true}`: the answer depends on who asks.
   The engine then asks once for each `asker` that your units name.
 
+An answer that rests on another of your questions is kept only if that one says what it rests on, down to files.
+
 To share a long list, make it a question of its own.
 If 9,700 declarations rest on 63 packages, let "declaration F of package P" rest on "package P", and only "package P" on its files.
 
 If most answers depend on the asker, give each unit a `standpoint`: one question that covers all that makes the view of its asker another one, such as the ordered list of the modules that it can see.
 Beside `"by_asker": true` give the answer for all: what every module of the project says of this question, in order.
 While the standpoint and the answer for all are the same, the engine asks nothing for this asker.
+Say for both answers what they rest on, or the engine has to ask the asker each time.
+If they change only when a unit ends, that is `"rests_on": [{"made": null}], "complete": true`.
 
 ### `run`: do this work
 
@@ -96,11 +105,17 @@ Your program lives until the engine ends, so it can keep workers warm between re
   A unit that skipped itself is `done`, and not complete.
 
 - `asked` holds each question that the run asked, with the answer that the run got: `[question, answer]`.
-  A question that the engine answers can stand alone, and the engine then looks after the run.
+  Give the answer that the run got wherever you can.
+  A question that the engine answers can also stand alone, and the engine then looks after the run.
+  Do that only if the process read it after you were asked to run the unit, and not if a warm process had read it before.
+  If the engine cannot tell that it stayed the same during the run, it says so and the unit runs once more.
+
+- For an output of another unit, name that unit in `needs`.
+  Without that, the two can run at the same time, and the record is not used.
 
 - `complete` says that nothing is missing from `asked`.
-  Without it, the result is never used again.
-  Give a text instead of `true` to say what is missing.
+  Give a text instead of `true` to say what is missing, and the result is never used again.
+  If you leave it out, the result counts as complete only if the known questions are all.
 
 - `observed_by` says who saw everything that the process did.
   Say `"plug-in"` only if this unit cannot use anything that you do not see: a file that a started program reads, a raw system call, a connection.
@@ -115,6 +130,16 @@ Your program lives until the engine ends, so it can keep workers warm between re
 - If a unit can use what an earlier one in its process left behind, such as a server, the questions behind that are this unit's too.
 
 A unit in the request has the outputs of its newest result, for work that can go on from there.
+Use them only if the new result is the same as one from nothing.
+
+An output that is a symbolic link is kept as what it points to.
+
+Stop all work at once when your input ends.
+The engine is gone then, and the next one works in the same directory.
+
+`time_ms` on a unit limits its time.
+A request may take as long as its units together.
+Then the engine ends your program and starts it again, and asks for each unit that had no end alone.
 
 ### When there is much to say
 
@@ -137,7 +162,9 @@ A unit in the request has the outputs of its newest result, for work that can go
 
 - `incremental-engine check … -- <plug-in>` asks your program every question that a kept answer spares it, and prints each answer that is another one now.
   Run it after an edit, while you write a plug-in: it finds an answer that rests on too little.
-  With `--rerun 20` it also runs 20 units again that hold, and prints each that gives something else, with what the new run asked and the record does not have.
+  It can only compare answers that are kept, and an answer is kept once the engine has asked for it, so on a new store run your project twice first.
+  With `--rerun 20` it also runs 20 units again that hold.
+  It prints each that gives something else, with what the new run asked and the record does not have, and withdraws the record.
 
 - `incremental-engine show --store <dir> <unit>` prints the records of a unit with all that it asked.
 
@@ -146,6 +173,7 @@ A unit in the request has the outputs of its newest result, for work that can go
 A build tool that decides the order itself calls `incremental-engine host` and writes the `Host` lines of `src/message.rs`.
 It asks which units hold, runs the others, and says what they did in the same `ran` lines.
 A plug-in can answer the questions, or the host gives the answers itself with `found`.
+Without a plug-in, the host has to see to it that its own known questions have the same answers after a run as before it.
 
 ## What is in the store
 
@@ -156,4 +184,7 @@ The store is a directory.
 `incremental-engine withdraw` writes them.
 `stamps` keeps the digest of each file for as long as its time, size and inode stay the same.
 `layers` and `stamps` only save time, and can be deleted at any moment.
-`incremental-engine collect` removes old records, and the objects that nothing names any more.
+`incremental-engine collect` removes the records that nobody used for 30 days, and the objects that nothing names any more.
+One engine at most works in a project directory at a time; another one ends with an error.
+Several can share a store.
+The engine compares file times, so the store and the project have to be on file systems with the same clock.

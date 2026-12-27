@@ -1,7 +1,7 @@
 //! A host drives: it holds the order, asks the engine which units hold, and says what it ran.
 
 use crate::engine::Engine;
-use crate::message::{Host, Told, Verdict};
+use crate::message::{Host, Told, Verdict, Why};
 use crate::plugin::{Event, Names};
 use crate::{On, Result};
 use std::io::{BufRead, Write};
@@ -39,8 +39,9 @@ fn answer(engine: &mut Engine, said: Host, names: &mut Names, to: &mut impl Writ
             return verdicts_of(units.into_iter().zip(verdicts), to);
         }
         Host::Done => {
-            engine.finish_all()?;
-            return tell(to, &Told::Done);
+            let why = || Why::Excluded("something was withdrawn since it was given out".to_owned());
+            let old = engine.finish_all()?.into_iter();
+            return verdicts_of(old.map(|unit| (unit, Verdict::Run(why()))), to);
         }
         Host::Facts(facts) => Event::Facts(names.asked(facts)?),
         Host::Shared { name, asked } => Event::Shared(name, names.asked(asked)?),
