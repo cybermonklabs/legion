@@ -656,6 +656,7 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 	if moveErr == nil {
 		t.Fatalf("the registry bucket moved to a closed connection")
 	}
+	moveCause := moveErr.Error()
 	testwait.Bubble(t, func(t testing.TB) {
 		var registry *legionAgentRegistry
 		started := make(chan struct{})
@@ -724,8 +725,8 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 			t.Fatalf("the 503's body %s does not decode: %v", body, err)
 		}
 		_, cause, named := strings.Cut(answer.Error, "it opened the legion_agents bucket, then could not move it to the new NATS connection: ")
-		if !named || cause != moveErr.Error() || !strings.HasPrefix(cause, "open legion agent ") || strings.Contains(answer.Error, "could not open the") {
-			t.Fatalf("the 503 = %s, want it to name the failed move and its cause %q", body, moveErr)
+		if !named || cause != moveCause || !strings.HasPrefix(cause, "open legion agent ") || strings.Contains(answer.Error, "could not open the") {
+			t.Fatalf("the 503 = %s, want it to name the failed move and its cause %q", body, moveCause)
 		}
 		release()
 

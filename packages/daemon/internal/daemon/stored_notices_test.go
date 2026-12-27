@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -520,11 +521,11 @@ func TestTheDaemonReadStateDoesNotChangeNoticeOutcome(t *testing.T) {
 	}
 }
 
-type loseTheAcknowledgement struct{ conn *nats.Conn }
+type loseTheAcknowledgement struct{ afterCommit func() }
 
 func (h loseTheAcknowledgement) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	if _, ok := fact.(intake.KeptNotice); ok {
-		pg.OnCommit(ctx, h.conn.Close)
+		pg.OnCommit(ctx, h.afterCommit)
 	}
 	return intake.Result{}, nil
 }
@@ -587,7 +588,16 @@ func TestTheDaemonAppliesAStoredExpiryNoticeOnce(t *testing.T) {
 		seq := r.publish(c)
 
 		conn := r.connect()
-		done, _ := r.run(conn, r.handler(), loseTheAcknowledgement{conn: conn})
+		committed, closed := make(chan struct{}), make(chan struct{})
+		go func() {
+			<-committed
+			conn.Close()
+			close(closed)
+		}()
+		done, _ := r.run(conn, r.handler(), loseTheAcknowledgement{afterCommit: sync.OnceFunc(func() {
+			close(committed)
+			<-closed
+		})})
 		if err := testwait.Receive(t, "the daemon's consumers ending as its connection closes after "+name+"'s commit", done); err == nil {
 			t.Fatalf("the consumers whose connection closed ended with no error")
 		}

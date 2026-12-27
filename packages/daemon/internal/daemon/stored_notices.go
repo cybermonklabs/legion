@@ -24,7 +24,7 @@ func (r *outbox) settleStoredNotice(ctx context.Context, stored intake.KeptNotic
 	stored.Exception.ReadState = stored.ReadState()
 	reported, ok, err := r.exceptionNotice(ctx, stored.Exception)
 	if err != nil {
-		return fmt.Errorf("read whether this daemon published the notice of stored notice %s: %w", stored.ID, err)
+		return err
 	}
 	switch reason := stored.Exception.Reason; {
 	case reason != storedLost && reason != storedExpired && reason != storedRecipientRefused:

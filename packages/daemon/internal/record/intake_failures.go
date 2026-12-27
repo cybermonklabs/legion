@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -163,6 +164,17 @@ func IntakeHeaders(headers map[string][]string) []byte {
 		}
 	}
 	return append(block, end...)
+}
+
+// IntakeHeader is the first value of a header in a block IntakeHeaders wrote, or empty where the
+// block does not hold the header.
+func IntakeHeader(block []byte, key string) string {
+	for line := range strings.SplitSeq(string(block), "\r\n") {
+		if value, ok := strings.CutPrefix(line, key+": "); ok {
+			return value
+		}
+	}
+	return ""
 }
 
 const (

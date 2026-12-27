@@ -282,12 +282,11 @@ func keptNoticeFilter(project string) string {
 // event id the notice's complete id.
 const KeptNoticeSource = "envoy-kept-notice"
 
-func decodeDelivery(message jetstream.Msg, project string, repositories []ghrepo.Repository, links *linkIndex, rankWatch func(string, []string) bool) (decodedMessage, error) {
-	subject := message.Subject()
+func decodeDelivery(subject string, headers, data []byte, project string, repositories []ghrepo.Repository, links *linkIndex, rankWatch func(string, []string) bool) (decodedMessage, error) {
 	if strings.HasPrefix(subject, keptNoticePrefix) {
-		return decodeKeptNotice(subject, project, message.Headers().Get(jetstream.MsgIDHeader), message.Data())
+		return decodeKeptNotice(subject, project, record.IntakeHeader(headers, jetstream.MsgIDHeader), data)
 	}
-	return decodeMessage(subject, project, repositories, links, message.Data(), rankWatch)
+	return decodeMessage(subject, project, repositories, links, data, rankWatch)
 }
 
 func decodeKeptNotice(subject, project, id string, data []byte) (decodedMessage, error) {

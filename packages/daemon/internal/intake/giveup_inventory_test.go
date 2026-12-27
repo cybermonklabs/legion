@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -160,7 +161,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			seq := uint64(1000 + i)
 			delivery := newDelivery(t, row.consumer, row.subject, row.data, seq, time.Now().Add(-time.Minute))
 			delivery.headers = row.headers
-			decoded, decodeErr := decodeDelivery(delivery, spec.Project, spec.Repositories, nil, nil)
+			decoded, decodeErr := decodeDelivery(delivery.Subject(), record.IntakeHeaders(delivery.headers), delivery.Data(), spec.Project, spec.Repositories, nil, nil)
 			switch {
 			case row.fact == "" && decodeErr == nil:
 				t.Fatalf("decoded %#v, want a message that does not decode", decoded.Fact)

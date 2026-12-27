@@ -11,6 +11,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 func TestDecodeMessageReadsAnEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *testing.T) {
@@ -55,7 +57,7 @@ func TestDecodeMessageReadsAnEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *testi
 				t.Helper()
 				delivery := newDelivery(t, keptConsumerName(project), c.Subject, body, 1, time.Now())
 				delivery.headers = nats.Header{jetstream.MsgIDHeader: []string{c.NatsMsgID}}
-				decoded, err := decodeDelivery(delivery, project, nil, nil, nil)
+				decoded, err := decodeDelivery(delivery.Subject(), record.IntakeHeaders(delivery.headers), delivery.Data(), project, nil, nil, nil)
 				if err != nil {
 					t.Fatalf("decode the stored notice: %v", err)
 				}

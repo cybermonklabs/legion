@@ -65,6 +65,8 @@ type ConsumerSpec struct {
 
 	AckWait time.Duration
 
+	tryLimit time.Duration
+
 	NakDelay    time.Duration
 	NakDelayCap time.Duration
 
@@ -354,36 +356,50 @@ func (c *Consumers) Records() Records {
 
 const jetStreamTry = 5 * time.Second
 
-func tryOnce[T any](ctx context.Context, clk Clock, call func(context.Context) (T, error)) (T, bool, error) {
+func (spec ConsumerSpec) requestTry() time.Duration {
+	if spec.tryLimit > 0 {
+		return spec.tryLimit
+	}
+	return jetStreamTry
+}
+
+func tryOnce[T any](ctx context.Context, limit time.Duration, call func(context.Context) (T, error)) (T, bool, error) {
 	_, ends := ctx.Deadline()
-	try, cancel := clk.WithTimeout(ctx, jetStreamTry)
+	try, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	value, err := call(try)
 	return value, ends && err != nil && try.Err() != nil && ctx.Err() == nil, err
 }
 
-func readEachTry[T any](ctx context.Context, clk Clock, call func(context.Context) (T, error)) (T, error) {
+func readEachTry[T any](ctx context.Context, limit time.Duration, call func(context.Context) (T, error)) (T, error) {
 	for {
-		value, unanswered, err := tryOnce(ctx, clk, call)
+		value, unanswered, err := tryOnce(ctx, limit, call)
 		if !unanswered {
 			return value, err
 		}
 	}
 }
 
-func writeEachTry(ctx context.Context, clk Clock, stream jetstream.Stream, config jetstream.ConsumerConfig, call func(context.Context) (jetstream.Consumer, error)) (jetstream.Consumer, error) {
+type storedConsumer struct {
+	consumer jetstream.Consumer
+	info     *jetstream.ConsumerInfo
+}
+
+type readConsumer func(context.Context) (storedConsumer, error)
+
+func writeEachTry(ctx context.Context, limit time.Duration, read readConsumer, config jetstream.ConsumerConfig, write func(context.Context) (jetstream.Consumer, error)) (jetstream.Consumer, error) {
 	for {
-		consumer, unanswered, err := tryOnce(ctx, clk, call)
+		consumer, unanswered, err := tryOnce(ctx, limit, write)
 		if !unanswered {
 			return consumer, err
 		}
-		stored, err := readEachTry(ctx, clk, func(ctx context.Context) (jetstream.Consumer, error) { return stream.Consumer(ctx, config.Durable) })
+		stored, err := readEachTry(ctx, limit, read)
 		switch {
 		case fault.NATS(fault.NATSConsumerGet, err).Class == fault.Gone:
 		case err != nil:
 			return nil, err
-		case consumerHolds(stored.CachedInfo().Config, config):
-			return stored, nil
+		case consumerHolds(stored.info.Config, config):
+			return stored.consumer, nil
 		}
 	}
 }
@@ -409,29 +425,37 @@ func sameTime(a, b *time.Time) bool {
 }
 
 func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error) {
-	existing, err := readEachTry(ctx, spec.Clock, func(ctx context.Context) (jetstream.Consumer, error) { return stream.Consumer(ctx, config.Durable) })
+	limit := spec.requestTry()
+	read := func(ctx context.Context) (storedConsumer, error) {
+		consumer, err := stream.Consumer(ctx, config.Durable)
+		if err != nil {
+			return storedConsumer{}, err
+		}
+		return storedConsumer{consumer: consumer, info: consumer.CachedInfo()}, nil
+	}
+	existing, err := readEachTry(ctx, limit, read)
 	if fault.NATS(fault.NATSConsumerGet, err).Class == fault.Gone {
-		return createConsumer(ctx, js, stream, pool, spec, remade, config)
+		return createConsumer(ctx, js, stream, pool, spec, remade, read, config)
 	}
 	if err != nil {
 		return nil, err
 	}
 	if checkExistingGap && spec.GitHubGap != nil && config.Durable == githubConsumerName(spec.Project) {
-		if err := recoverExistingGitHubGap(ctx, spec.Clock, js, pool, config.Durable, existing.CachedInfo(), spec.GitHubGap); err != nil {
+		if err := recoverExistingGitHubGap(ctx, js, pool, config.Durable, existing.info, spec.GitHubGap); err != nil {
 			return nil, err
 		}
 	}
-	created := existing.CachedInfo().Config
+	created := existing.info.Config
 	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
-	return writeEachTry(ctx, spec.Clock, stream, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.UpdateConsumer(ctx, config) })
+	return writeEachTry(ctx, limit, read, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.UpdateConsumer(ctx, config) })
 }
 
-func recoverExistingGitHubGap(ctx context.Context, clk Clock, js jetstream.JetStream, pool store.TxPool, durable string, info *jetstream.ConsumerInfo, recoverReads func(context.Context) error) error {
+func recoverExistingGitHubGap(ctx context.Context, js jetstream.JetStream, pool store.TxPool, durable string, info *jetstream.ConsumerInfo, recoverReads func(context.Context) error) error {
 	position, stored, err := storedStreamTime(ctx, pool, durable)
 	if err != nil {
 		return err
 	}
-	fresh, err := readEachTry(ctx, clk, func(ctx context.Context) (jetstream.Stream, error) { return js.Stream(ctx, notificationStream) })
+	fresh, err := readEachTry(ctx, jetStreamTry, func(ctx context.Context) (jetstream.Stream, error) { return js.Stream(ctx, notificationStream) })
 	if err != nil {
 		return fmt.Errorf("read %s retention before opening %s: %w", notificationStream, durable, err)
 	}
@@ -451,7 +475,7 @@ func recoverExistingGitHubGap(ctx context.Context, clk Clock, js jetstream.JetSt
 	return nil
 }
 
-func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, read readConsumer, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	logger := spec.Logger
 	start, stored, err := storedStreamTime(ctx, pool, config.Durable)
 	if err != nil {
@@ -462,7 +486,7 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 			return nil, err
 		}
 		config.DeliverPolicy = jetstream.DeliverNewPolicy
-		consumer, err := writeEachTry(ctx, spec.Clock, stream, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.CreateConsumer(ctx, config) })
+		consumer, err := writeEachTry(ctx, spec.requestTry(), read, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.CreateConsumer(ctx, config) })
 		if err == nil {
 			spec.toldOfGap(config.Durable)
 		}
@@ -471,7 +495,7 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 	if err := readRemadeFailures(ctx, pool, spec.Project, config.Durable, remade); err != nil {
 		return nil, err
 	}
-	fresh, err := readEachTry(ctx, spec.Clock, func(ctx context.Context) (jetstream.Stream, error) { return js.Stream(ctx, notificationStream) })
+	fresh, err := readEachTry(ctx, jetStreamTry, func(ctx context.Context) (jetstream.Stream, error) { return js.Stream(ctx, notificationStream) })
 	if err != nil {
 		return nil, fmt.Errorf("read %s info: %w", notificationStream, err)
 	}
@@ -484,7 +508,7 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 		}
 	}
 	config.DeliverPolicy, config.OptStartTime = jetstream.DeliverByStartTimePolicy, &start
-	consumer, err := writeEachTry(ctx, spec.Clock, stream, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.CreateConsumer(ctx, config) })
+	consumer, err := writeEachTry(ctx, spec.requestTry(), read, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.CreateConsumer(ctx, config) })
 	if err != nil {
 		return nil, err
 	}
@@ -897,7 +921,12 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
 	spec := run.spec
-	decoded, err := decodeDelivery(message, spec.Project, run.repositories, run.links, spec.RankWatch)
+	subject := message.Subject()
+	var headers []byte
+	if metadata != nil && strings.HasPrefix(subject, keptNoticePrefix) {
+		headers = run.intakeMessage(message, metadata, "", "").Headers
+	}
+	decoded, err := decodeDelivery(subject, headers, message.Data(), spec.Project, run.repositories, run.links, spec.RankWatch)
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
 	}
