@@ -3007,6 +3007,17 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	switch payload.Op {
 	case "start":
+		stop, err := store.ReadOnly(ctx, r.pool, "read the start's stop fence", func(ctx context.Context, tx pgx.Tx) (int64, error) {
+			return store.ClaimStartStop(ctx, tx, token, row.ID)
+		})
+		if err != nil {
+			return err
+		}
+		if stop != 0 {
+			r.log.Info("outbox start at or before its claim's stop; finished without acting",
+				"row", row.ID, "stop-row", stop, "issue", issue.Key, "claim", token)
+			return r.owedRowDropped(ctx, issue.Key, payload)
+		}
 		if checkerStart(payload) && (issue.StoppedBy != "" || record.VerificationParked(issue)) {
 			r.log.Info("outbox checker start of a stopped or parked issue; finished without acting", "row", row.ID,
 				"issue", issue.Key, "status", issue.Status, "stopped_by", issue.StoppedBy, "role", payload.Role, "look", payload.CheckLook)

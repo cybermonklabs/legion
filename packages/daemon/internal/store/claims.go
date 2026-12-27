@@ -454,7 +454,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		terminal_capability_hash = excluded.terminal_capability_hash,
 		terminal_capability_generation = excluded.terminal_capability_generation,
 		last_start_row = excluded.last_start_row,
-		stopped_start_row = excluded.stopped_start_row,
+		-- The workflow can record a stop while the machine still holds an older snapshot.
+		stopped_start_row = greatest(claims.stopped_start_row, excluded.stopped_start_row),
 		-- When the claim's start began, for a claim in a state of a start that has not reached its
 		-- agent's ready (record.HolderClaim.StartingSince): this write's own time on the move into
 		-- one of them from a state that is none of them, the moment already held on a move between
@@ -1012,6 +1013,27 @@ func (s *Store) ClaimByBootTokenHash(ctx context.Context, hash []byte) (supervis
 		return supervise.Claim{}, false, err
 	}
 	return s.claimWhere(ctx, "c.boot_token_hash = $1", hash)
+}
+
+func RecordClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, stop int64) error {
+	if _, err := tx.Exec(ctx, `update claims set stopped_start_row = $2
+		where token = $1 and stopped_start_row < $2`, string(token), stop); err != nil {
+		return fmt.Errorf("record start stop row %d for claim %s: %w", stop, token, err)
+	}
+	return nil
+}
+
+func ClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, start int64) (int64, error) {
+	var stop int64
+	err := tx.QueryRow(ctx, `select stopped_start_row from claims
+		where token = $1 and stopped_start_row > 0 and stopped_start_row >= $2`, string(token), start).Scan(&stop)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read stop of claim %s for start row %d: %w", token, start, err)
+	}
+	return stop, nil
 }
 
 func (s *Store) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {

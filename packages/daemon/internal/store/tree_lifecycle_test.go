@@ -76,6 +76,43 @@ func TestCloseFencesADelayedRootClaimUntilAFreshAdmission(t *testing.T) {
 	}
 }
 
+func TestLaunchCheckRefusesAnAlreadyHandedStartAtOrBeforeItsStop(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	if _, err := st.OpenTreeLifecycle(ctx, "legion", rootIssue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	const stoppedAt = 58
+	c, err := st.AdmitClaim(ctx, supervise.Claim{Token: "legion-legion-legion-209-implementer",
+		Project: "legion", Tree: rootIssue, Issue: childIssue, Role: claim.RoleImplementer,
+		State: supervise.StateQueued, Generation: 2, ServingGeneration: 2, LastStartRow: stoppedAt - 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.pool.Exec(ctx, `update claims set stopped_start_row = $2 where token = $1`, c.Token, stoppedAt); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []int64{stoppedAt - 1, stoppedAt} {
+		c.LastStartRow = row
+		if err := st.CheckLaunch(ctx, c); !errors.Is(err, supervise.ErrStartStopped) {
+			t.Errorf("launch check for handed start row %d after stop row %d = %v, want a stopped start", row, stoppedAt, err)
+		}
+	}
+	c.LastStartRow = stoppedAt + 1
+	if _, err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CheckLaunch(ctx, c); err != nil {
+		t.Fatalf("launch check for newer start row %d: %v", c.LastStartRow, err)
+	}
+	got, found, err := st.ReadClaim(ctx, c.Token)
+	if err != nil || !found || got.StoppedStartRow != stoppedAt {
+		t.Fatalf("save from a machine loaded before the stop left stop row %d (found %t, err %v), want %d",
+			got.StoppedStartRow, found, err, stoppedAt)
+	}
+}
+
 func TestACloseOfAGenerationTheRootNeverLingeredAtReservesNothing(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)

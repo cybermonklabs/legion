@@ -213,8 +213,8 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		}
 	}
 	spared := spareClaim(slices.Clone(retro), checking)
-	if err := e.everyClaimReleasing(ctx, tx, issue, op, cutsTurn && status != record.DoneStatus,
-		stopsWork(status) && op == "end_session", leftReason(issue.Key, status), spared...); err != nil {
+	if err := e.endClaims(ctx, tx, issue, op, cutsTurn && status != record.DoneStatus,
+		claimEndFor(stopsWork(status) && op == "end_session", stopBy != ""), leftReason(issue.Key, status), spared...); err != nil {
 		return err
 	}
 	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), checking); err != nil {
@@ -885,7 +885,10 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 				spared[member.Key] = spareClaim(spared[member.Key], worker)
 			}
 		}
-		if err := e.everyClaimReleasing(ctx, tx, member, "end_session", cutsTurn, stops,
+		// ApplyStop has already released the reached members. Linger can still release
+		// claims outside that set, but only the root's own release here records the stop.
+		mode := claimEndFor(stops, stopBy != "" && member.Key == root.Key)
+		if err := e.endClaims(ctx, tx, member, "end_session", cutsTurn, mode,
 			fmt.Sprintf("the tree of %s lingers", root.Key), spared[member.Key]...); err != nil {
 			return err
 		}
@@ -949,7 +952,7 @@ func (e *Engine) stopMembers(ctx context.Context, tx pgx.Tx, root record.Issue, 
 				return err
 			}
 		}
-		if err := e.everyClaimReleasing(ctx, tx, member, "end_session", true, true,
+		if err := e.endClaims(ctx, tx, member, "end_session", true, stopClaimStarts,
 			leftReason(stopBy, status), spared[member.Key]...); err != nil {
 			return err
 		}
@@ -1087,7 +1090,7 @@ func (e *Engine) ApplyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 		return err
 	}
 	if in.LeaveStatus == "" && issue.StoppedBy == "" {
-		if err := e.everyClaimReleasing(ctx, tx, issue, "end_session", true, true, leftReason(in.By, status)); err != nil {
+		if err := e.endClaims(ctx, tx, issue, "end_session", true, stopClaimStarts, leftReason(in.By, status)); err != nil {
 			return err
 		}
 	}
