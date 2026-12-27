@@ -144,12 +144,12 @@ func TestStorePrecheckAFileItCannotUseReportsDSNFile(t *testing.T) {
 		{"a fifo no writer opens", fifo},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			wantFailure(t, storePrecheck(t, precheckTestSettings(refused), "--postgres-dsn-file", tc.path, "--project", "PROOF"), store.PrecheckErrorDSNFile)
+			wantFailure(t, storePrecheck(t, precheckTestSettings(refused), "--postgres-dsn-file", tc.path, "--project", "PROOF"), "dsn_file")
 		})
 	}
 	t.Run("control: a file at the bound", func(t *testing.T) {
 		path := dsnFile(t, usable+strings.Repeat(" ", precheckDSNFileLimit-len(usable)))
-		if got := precheckCode(t, storePrecheck(t, precheckTestSettings(refused), "--postgres-dsn-file", path, "--project", "PROOF")); got == store.PrecheckErrorDSNFile {
+		if got := precheckCode(t, storePrecheck(t, precheckTestSettings(refused), "--postgres-dsn-file", path, "--project", "PROOF")); got == "dsn_file" {
 			t.Fatalf("a file of exactly the bound, holding a usable DSN, reported %s", got)
 		}
 	})
@@ -188,7 +188,7 @@ func TestStorePrecheckADSNItCannotReadReportsDSNInvalidAndNoPartOfIt(t *testing.
 		t.Run(tc[0], func(t *testing.T) {
 			args := append([]string{"--postgres-dsn-file", dsnFile(t, tc[1]), "--project", "PROOF"}, tc[2:]...)
 			r := storePrecheck(t, precheckTestSettings(host), args...)
-			wantFailure(t, r, store.PrecheckErrorDSNInvalid)
+			wantFailure(t, r, "dsn_invalid")
 			for _, part := range []string{secret, login, database, host, "fixture-host"} {
 				if strings.Contains(r.stdout+r.stderr, part) {
 					t.Fatalf("the command printed part of the DSN (%q)", part)
@@ -204,8 +204,8 @@ func TestStorePrecheckADSNItCannotReadReportsDSNInvalidAndNoPartOfIt(t *testing.
 	} {
 		t.Run(tc[0], func(t *testing.T) {
 			args := append([]string{"--postgres-dsn-file", dsnFile(t, tc[1]), "--project", "PROOF"}, tc[2:]...)
-			if got := precheckCode(t, storePrecheck(t, precheckTestSettings(host), args...)); got != store.PrecheckErrorConnect {
-				t.Fatalf("a readable DSN naming a refused port reported %s, want %s", got, store.PrecheckErrorConnect)
+			if got := precheckCode(t, storePrecheck(t, precheckTestSettings(host), args...)); got != "connect" {
+				t.Fatalf("a readable DSN naming a refused port reported %s, want connect", got)
 			}
 		})
 	}
@@ -560,7 +560,7 @@ func generatedDSNs() []string {
 func TestStorePrecheckAClosedPortReportsConnect(t *testing.T) {
 	t.Parallel()
 	server := precheckDatabase(t)
-	wantFailure(t, storePrecheck(t, precheckTestSettings(""), "--postgres-dsn-file", dsnFile(t, server.dsn(testport.Refused(t))), "--project", "PROOF"), store.PrecheckErrorConnect)
+	wantFailure(t, storePrecheck(t, precheckTestSettings(""), "--postgres-dsn-file", dsnFile(t, server.dsn(testport.Refused(t))), "--project", "PROOF"), "connect")
 	if reached(t, storePrecheck(t, precheckTestSettings(""), "--postgres-dsn-file", dsnFile(t, server.dsn(server.addr)), "--project", "PROOF")) != "" {
 		t.Fatal("control: the live server's own address did not reach it")
 	}
@@ -574,7 +574,7 @@ func TestStorePrecheckAServerThatNeverAnswersReportsTimeoutWithinTheConnectBound
 	began := time.Now()
 	r := storePrecheck(t, settings, "--postgres-dsn-file", dsnFile(t, server.dsn(tlstimeouttest.Silent(t))), "--project", "PROOF")
 	took := time.Since(began)
-	wantFailure(t, r, store.PrecheckErrorTimeout)
+	wantFailure(t, r, "timeout")
 	if took < settings.connect || took >= settings.run {
 		t.Fatalf("the command gave up after %s, want at least the connect bound %s and less than the run bound %s", took, settings.connect, settings.run)
 	}
@@ -614,14 +614,14 @@ func TestStorePrecheckARefusedLoginReportsPermission(t *testing.T) {
 	}
 	wrong := precheckAs("fixture-wrong-password")
 	if enforced {
-		wantFailure(t, wrong, store.PrecheckErrorPermission)
+		wantFailure(t, wrong, "permission")
 	} else if reached(t, wrong) != "" {
 		t.Fatal("this server takes a wrong password from a direct client, yet the command did not reach it")
 	}
 	if _, err := admin.Exec(ctx, "alter role "+role+" nologin"); err != nil {
 		t.Fatal(err)
 	}
-	wantFailure(t, precheckAs("fixture-right-password"), store.PrecheckErrorPermission)
+	wantFailure(t, precheckAs("fixture-right-password"), "permission")
 }
 
 func TestStorePrecheckThroughTheLocalProxyConnectsOnlyToTheProxy(t *testing.T) {
@@ -652,8 +652,8 @@ func TestStorePrecheckThroughTheLocalProxyConnectsOnlyToTheProxy(t *testing.T) {
 		}
 	})
 	t.Run("control: without the flag the file's TLS settings are read", func(t *testing.T) {
-		if got := precheckCode(t, storePrecheck(t, settings, "--postgres-dsn-file", tls, "--project", "PROOF")); got != store.PrecheckErrorDSNInvalid {
-			t.Fatalf("a root certificate file that does not exist reported %s, want %s", got, store.PrecheckErrorDSNInvalid)
+		if got := precheckCode(t, storePrecheck(t, settings, "--postgres-dsn-file", tls, "--project", "PROOF")); got != "dsn_invalid" {
+			t.Fatalf("a root certificate file that does not exist reported %s, want dsn_invalid", got)
 		}
 	})
 }
@@ -739,7 +739,7 @@ func TestStorePrecheckTheEnvironmentMovesNoConnection(t *testing.T) {
 		before := decoyAccepts.Load()
 		directBefore := directAccepts.Load()
 		t.Setenv("PGSERVICEFILE", filepath.Join(t.TempDir(), "missing"))
-		wantFailure(t, storePrecheck(t, precheckTestSettings(proxy), "--postgres-dsn-file", directFile, "--project", "PROOF"), store.PrecheckErrorDSNInvalid)
+		wantFailure(t, storePrecheck(t, precheckTestSettings(proxy), "--postgres-dsn-file", directFile, "--project", "PROOF"), "dsn_invalid")
 		if decoyAccepts.Load() != before || directAccepts.Load() != directBefore {
 			t.Fatal("the command connected though it could not read the configuration the environment names")
 		}
@@ -841,24 +841,28 @@ func TestStorePrecheckAMigratedStoreOfTheProjectIsCleanAndAnotherProjectsHoldRef
 		t.Fatal(err)
 	}
 	file := dsnFile(t, dsn)
-	r := storePrecheck(t, precheckTestSettings(""), "--postgres-dsn-file", file, "--project", "PROOF")
-	if want := precheckOf(t, st, "PROOF"); r.code != 0 || r.stderr != "" || r.stdout != want {
-		t.Fatalf("a migrated store with a boot of its project = exit %d, stdout %q, stderr %q; want exit 0 and %q", r.code, r.stdout, r.stderr, want)
+	clean := wantPrecheck(t, "a migrated store with a boot of its project", storePrecheck(t, precheckTestSettings(""), "--postgres-dsn-file", file, "--project", "PROOF"),
+		0, "clean", "writer_census clean", "legacy_agent_waits already_applied", "obsolete_holds already_applied", "suspension_preservation already_applied")
+	if clean.Findings == nil || len(clean.Findings) != 0 {
+		t.Fatalf("a clean store printed findings %v, want []", clean.Findings)
 	}
-	if status := decodePrecheck(t, r.stdout).Status; status != store.UpgradeClean {
-		t.Fatalf("a migrated store with a boot of its project reads %s, want %s", status, store.UpgradeClean)
+	if len(clean.SuspensionVersions) == 0 {
+		t.Fatal("a store that records every migration listed no suspension version")
+	}
+	for _, version := range clean.SuspensionVersions {
+		if !version.Applied || version.History != "unavailable_history" {
+			t.Fatalf("a store that records every migration lists version %d applied %t with history %q, want applied with unavailable_history", version.Migration, version.Applied, version.History)
+		}
 	}
 	hold, err := st.TakeProject(ctx, "OTHER", store.ProjectLockOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
-	r = storePrecheck(t, precheckTestSettings(""), "--postgres-dsn-file", file, "--project", "PROOF")
-	if want := precheckOf(t, st, "PROOF"); r.code != 2 || r.stderr != "" || r.stdout != want {
-		t.Fatalf("a store another project's daemon holds = exit %d, stdout %q, stderr %q; want exit 2 and %q", r.code, r.stdout, r.stderr, want)
-	}
-	if status := decodePrecheck(t, r.stdout).Status; status != store.UpgradeRefused {
-		t.Fatalf("a store another project's daemon holds reads %s, want %s", status, store.UpgradeRefused)
+	held := wantPrecheck(t, "a store another project's daemon holds", storePrecheck(t, precheckTestSettings(""), "--postgres-dsn-file", file, "--project", "PROOF"),
+		2, "refused", "writer_census refused", "legacy_agent_waits already_applied", "obsolete_holds already_applied", "suspension_preservation already_applied")
+	if len(held.Findings) != 1 || held.Findings[0].Migration != 0 || !slices.Equal(held.Findings[0].Projects, []string{"OTHER"}) {
+		t.Fatalf("a store OTHER's daemon holds printed findings %+v, want one writer census finding of migration 0 whose projects are [OTHER]", held.Findings)
 	}
 }
 
@@ -891,9 +895,27 @@ func dsnFile(t *testing.T, content string) string {
 	return path
 }
 
-func decodePrecheck(t *testing.T, stdout string) store.UpgradePrecheck {
+type printedPrecheck struct {
+	Status string `json:"status"`
+	Checks []struct {
+		Name   string `json:"name"`
+		Status string `json:"status"`
+	} `json:"checks"`
+	Findings []struct {
+		Migration int64    `json:"migration"`
+		Projects  []string `json:"projects"`
+	} `json:"findings"`
+	Error              *string `json:"error"`
+	SuspensionVersions []struct {
+		Migration int64  `json:"migration"`
+		Applied   bool   `json:"applied"`
+		History   string `json:"history"`
+	} `json:"suspension_versions"`
+}
+
+func decodePrecheck(t *testing.T, stdout string) printedPrecheck {
 	t.Helper()
-	var result store.UpgradePrecheck
+	var result printedPrecheck
 	if err := json.Unmarshal([]byte(stdout), &result); err != nil || strings.Count(stdout, "\n") != 1 || !strings.HasSuffix(stdout, "\n") {
 		t.Fatalf("stdout is not one JSON object and one LF (%v): %q", err, stdout)
 	}
@@ -906,7 +928,7 @@ func precheckCode(t *testing.T, r precheckRun) string {
 		t.Fatalf("a valid invocation wrote %q on stderr, want nothing", r.stderr)
 	}
 	result := decodePrecheck(t, r.stdout)
-	want := map[string]int{store.UpgradeClean: 0, store.UpgradeRefused: 2, store.UpgradeUnknown: 3}
+	want := map[string]int{"clean": 0, "refused": 2, "unknown": 3}
 	if exit, known := want[result.Status]; !known || exit != r.code {
 		t.Fatalf("status %q exited %d", result.Status, r.code)
 	}
@@ -916,17 +938,29 @@ func precheckCode(t *testing.T, r precheckRun) string {
 	return *result.Error
 }
 
+func wantPrecheck(t *testing.T, what string, r precheckRun, exit int, status string, checks ...string) printedPrecheck {
+	t.Helper()
+	if r.code != exit || r.stderr != "" {
+		t.Fatalf("%s = exit %d, stdout %q, stderr %q; want exit %d and nothing on stderr", what, r.code, r.stdout, r.stderr, exit)
+	}
+	result := decodePrecheck(t, r.stdout)
+	printed := make([]string, 0, len(result.Checks))
+	for _, check := range result.Checks {
+		printed = append(printed, check.Name+" "+check.Status)
+	}
+	if result.Status != status || result.Error != nil || !slices.Equal(printed, checks) {
+		t.Fatalf("%s printed status %q, error %v and checks %q; want %q, null and %q", what, result.Status, result.Error, printed, status, checks)
+	}
+	return result
+}
+
 func wantFailure(t *testing.T, r precheckRun, failure string) {
 	t.Helper()
-	if got := precheckCode(t, r); got != failure {
-		t.Fatalf("the command reported %q, want %q", got, failure)
-	}
-	want, err := json.Marshal(store.UpgradePrecheckFailure(failure))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r.stdout != string(want)+"\n" {
-		t.Fatalf("stdout %q, want the failure before any check %q", r.stdout, want)
+	want := `{"status":"unknown","checks":[{"name":"writer_census","status":"unknown"},{"name":"legacy_agent_waits","status":"unknown"},` +
+		`{"name":"obsolete_holds","status":"unknown"},{"name":"suspension_preservation","status":"unknown"}],"findings":[],"error":"` + failure +
+		`","suspension_versions":[],"reported":[]}` + "\n"
+	if r.code != 3 || r.stderr != "" || r.stdout != want {
+		t.Fatalf("exit %d, stdout %q, stderr %q; want exit 3, the failure before any check %q and nothing on stderr", r.code, r.stdout, r.stderr, want)
 	}
 }
 
@@ -934,7 +968,7 @@ func reached(t *testing.T, r precheckRun) string {
 	t.Helper()
 	got := precheckCode(t, r)
 	switch got {
-	case store.PrecheckErrorDSNFile, store.PrecheckErrorDSNInvalid, store.PrecheckErrorConnect, store.PrecheckErrorPermission, store.PrecheckErrorTimeout:
+	case "dsn_file", "dsn_invalid", "connect", "permission", "timeout":
 		return got
 	}
 	return ""
@@ -1002,21 +1036,6 @@ func sqlState(err error) string {
 		return pgErr.Code
 	}
 	return ""
-}
-
-func precheckOf(t *testing.T, st *store.Store, project string) string {
-	t.Helper()
-	ctx := testwait.Context(t)
-	tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	out, err := json.Marshal(store.PrecheckUpgrade(ctx, tx, project))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(out) + "\n"
 }
 
 func randomHex(t *testing.T) string {

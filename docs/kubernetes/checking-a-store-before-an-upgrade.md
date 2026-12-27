@@ -57,11 +57,27 @@ The object's keys, in this order:
   The list is empty where the command could not read which migrations the store records.
 
 - `reported`: one `{migration, condition, rows, issues, out_of_workflow}` for each class the upgrade rewrites or deletes without losing stored work, and one for the rows of a refusing class that belong to an issue the workflow has left (`triage`, `icebox`, `backlog`, `done`), which never refuse.
-  Each class of a migration the store does not record is listed even at 0 rows, ordered by migration and then by the order of the cold upgrade path's class table; a non-refusing class is listed twice, first its rows in the workflow and then its rows out of it.
-  `condition` is the class name the cold upgrade path's check file prints, such as `claim.suspended.operator`, so a run of that file and a run of this command can be read row by row.
+  Each class of a migration the store does not record is listed even at 0 rows, ordered by migration and, within a migration, in a fixed class order; a non-refusing class is listed twice, first its rows in the workflow and then its rows out of it.
+  `condition` is the class's name, such as `claim.suspended.operator`, and the six classes that refuse are:
 
-The first check that refuses makes the status `refused`; otherwise the first that is `unknown` or `uninitialized` makes it `unknown`, with that check's error.
-Every check runs whatever another answers, so a refusal lists every finding the command could read.
+  - `claim.suspended.operator` — a claim an operator suspended, which the upgrade queues to start again with no record of who stopped it
+
+  - `claim.suspended.controller` — the same, where the controller suspended the claim
+
+  - `claim.suspended.kept_phase_task` — a claim suspended by an operator, the controller or a release, whose pending task delivery keeps the phase it stopped in, which the upgrade loses
+
+  - `claim.retired.stop_marked` — a retired claim that carries the write mark of its stop, which the upgrade drops
+
+  - `claim.retired.start_outlived` — a queued start of a claim that was retired at or after that start was written
+
+  - `hold.person` — an issue or a plan task held with no hold reason or with `escalated`, that is, held for a person
+
+  Every other class the upgrade touches appears under `reported` with its rows and issues, and never refuses.
+
+The checks run in order, and the first one that refuses or that is `unknown` or `uninitialized` decides the status: `refused`, or `unknown` with that check's error.
+A proven refusal outranks only a check after it that could not be read.
+A check before it that could not be read, such as a writer the census cannot rule out or a legacy-wait guard it could not read, decides first, so the command prints `unknown` and exits 3: what it could not read may stop more than the refusal names, and must be resolved first.
+Every check still runs whatever another answers, so the refusal's findings are printed in both orders, and both exits stop the upgrade.
 
 The checks:
 
@@ -71,7 +87,8 @@ The checks:
 
 - `obsolete_holds` runs `packages/daemon/internal/store/obsolete_holds_precheck.sql` and refuses on each of its rows whose `rows` is not 0; [the rollback page of that migration](../rollbacks/20261223231252_obsolete_holds.md#when-the-upgrade-stops-at-this-migration) says how to end each hold.
 
-- `suspension_preservation` reads each class of every guarded migration the store does not record, and refuses on the six whose rows carry a stop or a hold that the upgrade would lose: `claim.suspended.operator`, `claim.suspended.controller`, `claim.suspended.kept_phase_task`, `claim.retired.stop_marked`, `claim.retired.start_outlived` and `hold.person`, counting only the rows of issues still in the workflow. Every other class, and the out-of-workflow rows of those six, go to `reported`.
+- `suspension_preservation` reads each class of every guarded migration the store does not record, and refuses on the six whose rows carry a stop or a hold that the upgrade would lose: `claim.suspended.operator`, `claim.suspended.controller`, `claim.suspended.kept_phase_task`, `claim.retired.stop_marked`, `claim.retired.start_outlived` and `hold.person`, counting only the rows of issues still in the workflow.
+  Every other class, and the out-of-workflow rows of those six, go to `reported`.
 
 ## What to do with the answer
 
