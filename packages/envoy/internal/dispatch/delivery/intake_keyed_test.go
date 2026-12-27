@@ -797,6 +797,9 @@ func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *test
 			t.Errorf("the stop logged %q (%v)", message, record["error"])
 		}
 	}
+	waitFor(t, func() bool { return !holdLive(t, pool, intake.holder) }, func() string {
+		return "the stopped intake still holds the durable's hold"
+	})
 
 	replacement := newIntake(tuningFor(t), intakeTestClient(t, bus.WithLogger(logger)), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	replacement.holdClock = fakeIntakeClock()

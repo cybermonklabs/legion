@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  Keep the replacement-intake shutdown test on its held clock and wait for the stopped intake's durable hold to be released before starting its replacement.
+custom:
+  Issue: intake-replacement-hold
