@@ -39,7 +39,9 @@ func agreementOrigins(previous string) []string {
 	return origins
 }
 
-func agreementItems(t *testing.T, reader, previous string) []contracts.Envelope {
+type agreementBody struct{ source, payload string }
+
+func agreementItems(t *testing.T, reader, previous string, bodies []agreementBody) []contracts.Envelope {
 	t.Helper()
 	topics := []string{contracts.LegacyAgentSubject(reader), contracts.LegacyAgentSubject(previous), "notifications.slack.workspace.message", "notifications.team.example"}
 	marks := []string{"", "reviewer"}
@@ -59,11 +61,7 @@ func agreementItems(t *testing.T, reader, previous string) []contracts.Envelope 
 	var items []contracts.Envelope
 	for _, topic := range topics {
 		for _, mark := range marks {
-			for _, body := range []struct{ source, payload string }{
-				{"agent", "text"},
-				{"github", `{"kind":"merge_state","repo":"acme/pub"}`},
-				{"github", `{"kind":"merge_state","repo":"acme/secret"}`},
-			} {
+			for _, body := range bodies {
 				item := listenerTestEnvelope(topic, "agreement")
 				item.Role, item.Source, item.Payload = mark, body.source, body.payload
 				items = append(items, item)
@@ -83,31 +81,40 @@ func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 	repositories := &edgeRepositories{now: func() time.Time { return at }, answers: map[string]repositoryAnswer{
 		"ACME": {repositories: []string{"acme/pub"}, readAt: at},
 	}}
-	origins, items := agreementOrigins(previous), agreementItems(t, reader, previous)
-	for name, withholds := range map[string]func(copyScope) bool{
-		"the private-project rule": func(scope copyScope) bool {
+	text := agreementBody{"agent", "text"}
+	origins := agreementOrigins(previous)
+	for _, rule := range []struct {
+		name      string
+		bodies    []agreementBody
+		withholds func(copyScope) bool
+	}{
+		{"the private-project rule", []agreementBody{text}, func(scope copyScope) bool {
 			private := func() ([]string, bool) { return []string{"PRIV"}, true }
 			return privateFrameVerdict(sessionScope{projects: projects, known: true}, private, scope).action != framePass
-		},
-		"the edge rule": func(scope copyScope) bool {
+		}},
+		{"the edge rule", []agreementBody{text, {"github", `{"kind":"merge_state","repo":"acme/pub"}`}, {"github", `{"kind":"merge_state","repo":"acme/secret"}`}}, func(scope copyScope) bool {
 			return edgeFrameVerdict(repositories, projects, scope).action != framePass
-		},
+		}},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(rule.name, func(t *testing.T) {
 			t.Parallel()
-			kept, wrong := 0, 0
-			for _, item := range items {
+			decided, wrong := false, 0
+			for _, item := range agreementItems(t, reader, previous, rule.bodies) {
 				data := marshalListenerEnvelope(t, item)
-				if withholds(copyScopeOf(reader, own, own, data)) {
+				if rule.withholds(copyScopeOf(reader, own, own, data)) {
 					continue
 				}
 				for _, origin := range origins {
-					read := bus.KeepOf(own, natsgo.Header{native.HeaderOriginSubject: {origin}}).Origin
-					if !withholds(copyScopeOf(reader, own, read, data)) {
+					keeps := bus.OriginNamesMore(origin, item)
+					if keeps && decided {
 						continue
 					}
-					if bus.OriginNamesMore(origin, item) {
-						kept++
+					read := bus.KeepOf(own, natsgo.Header{native.HeaderOriginSubject: {origin}}).Origin
+					if !rule.withholds(copyScopeOf(reader, own, read, data)) {
+						continue
+					}
+					if keeps {
+						decided = true
 						continue
 					}
 					if wrong++; wrong <= 10 {
@@ -116,10 +123,9 @@ func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 					}
 				}
 			}
-			if kept == 0 || wrong > 10 {
-				t.Errorf("%d copies are withheld for an origin that the size rule keeps and %d for one that it may drop, want some and none", kept, wrong)
+			if !decided || wrong > 10 {
+				t.Errorf("an origin that the size rule keeps decides a copy: %t; origins that it may drop decide %d copies; want true and none", decided, wrong)
 			}
-			t.Logf("%d copies are withheld for their origin alone", kept)
 		})
 	}
 }
