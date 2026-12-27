@@ -1,0 +1,67 @@
+name: Row 113 part A, a listener that exits at once
+
+on:
+  push:
+    branches: ['scratch/infra-8094-part-a-at-once']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    cache-mode: none
+    timeout-minutes: 30
+    env:
+      NEW: 66da82878fd5bf3cd61e0cbf9cfd642aa25d0983
+      NEW_TREE: 04e3f9a8e2f9c977cf0a2383d3cd26fd36a68d45
+      PREVIOUS: 38ddb549337884f4add9cf8fe9e2d524614cb19e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.NEW }}
+          persist-credentials: false
+      - name: Bind both sources, the kit and the runner
+        run: |
+          set -Eeuo pipefail
+          out="$RUNNER_TEMP/proof"; mkdir -p "$out" "$RUNNER_TEMP/kit"
+          git fetch --no-tags --depth=1 origin "$PREVIOUS" "$GITHUB_SHA"
+          git worktree add --detach "$RUNNER_TEMP/previous" "$PREVIOUS"
+          test "$(git rev-parse HEAD 'HEAD^{tree}' | paste -sd' ')" = "$NEW $NEW_TREE"
+          for file in at-once.sh; do
+            git show "$GITHUB_SHA:kit/$file" > "$RUNNER_TEMP/kit/$file"
+            chmod 0755 "$RUNNER_TEMP/kit/$file"
+          done
+          (cd "$RUNNER_TEMP/kit" && sha256sum -- *) | tee "$out/kit.sha256"
+          printf 'new %s\nprevious %s\nworkflow %s\n' "$NEW" "$PREVIOUS" "$GITHUB_SHA" > "$out/source.txt"
+          docker version > "$out/docker-version.txt"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: A listener that exits at once
+        env:
+          BUSYBOX: ghcr.io/cybermonklabs/legion/ci@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+        run: |
+          set -Eeuo pipefail
+          go -C packages/envoy test -c -tags smoke -o "$RUNNER_TEMP/smoke-new" ./internal/smoke
+          go -C "$RUNNER_TEMP/previous/packages/envoy" test -c -tags smoke -o "$RUNNER_TEMP/smoke-previous" ./internal/smoke
+          docker pull -q "$BUSYBOX"
+          printf 'FROM %s\nSTOPSIGNAL SIGKILL\nENTRYPOINT ["sh","-c","echo the listener stopped at once >&2; exit 9"]\n' "$BUSYBOX" | docker build -q --load -t broken-listener:at-once -
+          "$RUNNER_TEMP/kit/at-once.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/smoke-new" "$RUNNER_TEMP/previous" "$RUNNER_TEMP/smoke-previous" broken-listener:at-once "$RUNNER_TEMP/proof/at-once" 40
+      - name: Hash the evidence
+        if: always()
+        run: cd "$RUNNER_TEMP/proof" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: row113-part-a-at-once-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/proof
+          if-no-files-found: error
+          retention-days: 30
