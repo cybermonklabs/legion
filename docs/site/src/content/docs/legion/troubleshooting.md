@@ -1161,6 +1161,8 @@ The daemon's own controller is its keeper's to retry.
 prints each one it retried, and exits 1 naming each it refused: run it once the cause of a run of
 failed launches is gone (a host moved onto tmux, a broken key replaced). It passes over a stopped
 claim, which is queued rather than failed, so name that one with `--claim`.
+If it prints nothing while `legion claims list` shows a claim `failed`, this `legion` and the daemon are
+of different releases: run the daemon's own release, or name each claim with `--claim`.
 
 `legion claims compact --claim <token>` is the first recovery for a claim whose session a
 provider keeps refusing: the daemon has Oh My Pi write a handoff document of that session, with
@@ -2939,7 +2941,9 @@ tells nothing: that completion decides the issue.
   publish line and the drop lines also name the snapshot, so a drop line matches the publish line
   of the same settlement. Each line is written once for each record state or settlement while the
   listener or the daemon runs, and again after a restart of it, or once the daemon has kept 4,096
-  dropped settlements since: each remembers in memory what it logged.
+  dropped settlements since: each remembers in memory what it logged. The listener's lines are
+  also written again whenever a pod takes the delivery lease, since each receive term runs a
+  summary loop of its own.
   - The listener writes `checks held a head` for a head's record that it has
     not settled after 10 minutes with no event. The line names what holds the record: `running`
     names each check run that has not finished, `suites` names each check suite that holds it,

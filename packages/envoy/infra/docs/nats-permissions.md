@@ -167,9 +167,10 @@ It publishes to:
   webhook listener takes it through its listener set. A listener whose grant lacks the bucket's
   calls keeps every webhook route open and accepts each delivery, retries the merge-state open in
   the background (1 s doubling to 1 min, with the WARN
-  `merge-state store unavailable; existing webhooks remain open`), and once the store opens owes a
-  fresh read of every retained record with a live subscriber, which covers the deliveries it
-  accepted meanwhile, then logs `listener merge state ready`. A listener that lacks only the purge
+  `merge-state store unavailable; existing webhooks remain open`), and, if it accepted a delivery
+  meanwhile, owes a fresh read of every retained record with a live subscriber once its store
+  opens, whether active or standby. Its merge-state loop logs `listener merge state ready` when
+  it starts. A listener that lacks only the purge
   keeps each record it cannot retire and tries again at its next scan; no sent identity is lost.
   Merge-state delivery needs that listener and the reader in `envoy-dispatch` both. A rollback
   keeps the bucket and these grants while any upgraded listener remains, so a later upgrade

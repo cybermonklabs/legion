@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -130,6 +131,8 @@ type rig struct {
 	relay model.RelayFunc
 }
 
+const leaseNoRunOutlasts = "1 hour"
+
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	const mentioned = `{"session_id":"s-mention","title":"mentioned","capabilities":["btw","steer"]}`
@@ -161,7 +164,9 @@ func newRig(t *testing.T) *rig {
 	}))
 	t.Cleanup(listener.Close)
 
-	database := storetest.Open(t)
+	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams[model.DeliveryClaimLapseSetting] = leaseNoRunOutlasts
+	})
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
 	t.Cleanup(func() {
