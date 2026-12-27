@@ -234,7 +234,7 @@ func (m *Machine) moveScopes(now time.Time) {
 		if o.storageExpired {
 			m.abandonStorage(o)
 		}
-		m.pumpRoles(o, now)
+		m.pump(o, now)
 		n, owes := m.latest(o), o.owesSessionWork()
 		retired := o.retiring != nil && o.retiring.done
 		switch {

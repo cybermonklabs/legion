@@ -757,3 +757,29 @@ func TestALeavingContextRepeatsARolesLossReport(t *testing.T) {
 		t.Fatalf("role read %+v, want the new context's", read)
 	}
 }
+
+// The old context's connection is gone, so its last write is given up in the step that makes it.
+// The report of the replaced stream, which it owes behind that write, waits for nothing more.
+func TestAccessChangeGivesAnOwedReportOnceTheLastWriteIsGivenUp(t *testing.T) {
+	t.Parallel()
+	for _, online := range []bool{false, true} {
+		t.Run(map[bool]string{false: "with no connection", true: "on a new connection"}[online], func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, activatedAt(3))
+			r.settle()
+			open := one[nativeclient.Deliver](t, r.live(r.liveCopy(4, 3)))
+			r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+			r.tailOK(r.subscribe(), streamB, 5)
+			accessChange(r, r.ctx, accessPerson(r.sibling))
+			r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+			if online {
+				r.tailOK(r.subscribe(), streamB, 5)
+			}
+			effects := r.host(open.Ticket, nativeclient.HostApplied)
+			one[nativeclient.StopPositionWrites](t, effects)
+			if g := one[nativeclient.ReportGap](t, effects).Gap; g.Kind != native.GapKindStreamReplaced || g.MailboxStreamID != streamB {
+				t.Fatalf("report %+v, want the replaced stream's", g)
+			}
+		})
+	}
+}
