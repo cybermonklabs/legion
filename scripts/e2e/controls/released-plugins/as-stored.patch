@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/session_hand_on.go
++++ b/packages/envoy/cmd/listener/session_hand_on.go
+@@ -21,7 +21,7 @@
+ 
+ func handOn(data []byte, hostRules []string) (handedOn, error) {
+ 	stored := handedOn{data: data}
+-	if slices.Contains(hostRules, listenerwire.HostRuleCommentOnce) {
++	if slices.Contains(hostRules, listenerwire.HostRuleCommentOnce) || len(data) > 0 {
+ 		return stored, nil
+ 	}
+ 	if source, _, err := exactFrameField(data, "source"); err != nil || source != "dispatch" {

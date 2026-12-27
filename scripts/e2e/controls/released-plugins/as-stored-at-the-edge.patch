@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/listener/session_hand_on.go
++++ b/packages/envoy/cmd/listener/session_hand_on.go
+@@ -55,6 +55,9 @@
+ 
+ func (m *sessionRelays) handOnFrame(sessionID string, msg bus.SessionMessage, frame *relayFrame) []byte {
+ 	entry, _ := m.sessions.Get(sessionID)
++	if m.repositories != nil {
++		entry.HostRules = []string{listenerwire.HostRuleCommentOnce}
++	}
+ 	handed, err := handOn(msg.Data, entry.HostRules)
+ 	if err != nil {
+ 		m.logger.Warn("session relay hands a comment send on as it is stored: its marks cannot be read",
