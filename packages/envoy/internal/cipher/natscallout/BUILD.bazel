@@ -668,13 +668,9 @@ go_tagged_test(
     deadline = 60,
     env = {
         "LEGION_TEST_NATS_IMAGE_2_15_4": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
-        "TESTCONTAINERS_RYUK_DISABLED": "true",
     },
     images = ["//bazel/images:ci_nats_2_15_4_alpine"],
     services = [],
     tag = "natslive",
-    tags = [
-        "requires-docker",
-        "requires-network",
-    ],
+    tags = ["requires-docker"],
 )
