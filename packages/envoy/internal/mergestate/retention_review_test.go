@@ -21,7 +21,7 @@ type mergeConnection struct {
 func (c mergeConnection) Connection() *nats.Conn    { return c.conn }
 func (c mergeConnection) JS() nats.JetStreamContext { return c.js }
 
-func TestReviewMergeIdentityRetentionAndScanRefresh(t *testing.T) {
+func TestReviewMergeIdentityRetentionAndQuietScan(t *testing.T) {
 	conn := testnats.Connect(t, testnats.URL(t))
 	defer conn.Close()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -59,10 +59,10 @@ func TestReviewMergeIdentityRetentionAndScanRefresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second.Revision() <= first.Revision() || !second.Created().After(first.Created()) {
-		t.Fatalf("subscriber scan did not refresh expiry: %s -> %s", first.Created(), second.Created())
+	if second.Revision() != first.Revision() {
+		t.Fatalf("a second scan of a quiet subscribed record wrote it again: revision %d -> %d", first.Revision(), second.Revision())
 	}
-	t.Logf("bucket=%s max-age=%s; scan refreshed revision %d -> %d", bus.MergeStateBucket, info.Config.MaxAge, first.Revision(), second.Revision())
+	t.Logf("bucket=%s max-age=%s; a second scan left revision %d", bus.MergeStateBucket, info.Config.MaxAge, second.Revision())
 }
 
 func TestReviewCanonicalAndTopicRepositoryHaveSeparateIdentity(t *testing.T) {

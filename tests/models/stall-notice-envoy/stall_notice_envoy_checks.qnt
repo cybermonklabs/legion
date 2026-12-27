@@ -51,7 +51,7 @@ module stall_notice_envoy_deep {
   import stall_notice_envoy(
     PRS=Set("A","B"),READS=Set(false,true),MAX_HEAD=2,MAX_BASE=3,
     MAX_LOST=1,MAX_REPEAT=2,MAX_CLOSE=2,MAX_OFFLINE=2,
-    MAX_LEAVE=2,MAX_SUBSCRIBE=2,MAX_CRASH=2,
+    MAX_LEAVE=2,MAX_SUBSCRIBE=2,MAX_CRASH=2,LEASE_TICKS=3,RENEW_TICKS=3,
   ) as M from "./stall_notice_envoy"
   action init = {
     nondet scenario = S::deep.oneOf()
@@ -110,7 +110,7 @@ module stall_notice_envoy_sim {
     MAX_OFFLINE = 2,
     MAX_LEAVE = 1,
     MAX_SUBSCRIBE = 1,
-    MAX_CRASH = 1,
+    MAX_CRASH = 1, LEASE_TICKS = 3, RENEW_TICKS = 3,
   ) as M from "./stall_notice_envoy"
 
   action init = M::init
@@ -164,7 +164,7 @@ module stall_notice_envoy_conformance {
     MAX_OFFLINE = 1,
     MAX_LEAVE = 1,
     MAX_SUBSCRIBE = 1,
-    MAX_CRASH = 1,
+    MAX_CRASH = 1, LEASE_TICKS = 20, RENEW_TICKS = 10,
   ) as M from "./stall_notice_envoy"
   action init = M::init
   action step = any {
@@ -180,7 +180,7 @@ module stall_notice_envoy_conformance {
 module stall_notice_envoy_delivery_replay {
   import stall_notice_envoy(
     PRS=Set("A"),READS=Set(true),MAX_HEAD=1,MAX_BASE=0,MAX_LOST=0,MAX_REPEAT=0,
-    MAX_CLOSE=0,MAX_OFFLINE=0,MAX_LEAVE=1,MAX_SUBSCRIBE=1,MAX_CRASH=1,
+    MAX_CLOSE=0,MAX_OFFLINE=0,MAX_LEAVE=1,MAX_SUBSCRIBE=1,MAX_CRASH=1,LEASE_TICKS=20,RENEW_TICKS=10,
   ) as M from "./stall_notice_envoy"
   var phase: int
   action init = all { phase'=0, M::initWith(Map("A"->true),Map("A"->true),Map("A"->true),true) }
@@ -208,7 +208,7 @@ module stall_notice_envoy_delivery_replay {
 module stall_notice_envoy_lifetime_replay {
   import stall_notice_envoy(
     PRS=Set("A"),READS=Set(true),MAX_HEAD=0,MAX_BASE=0,MAX_LOST=0,MAX_REPEAT=0,
-    MAX_CLOSE=2,MAX_OFFLINE=0,MAX_LEAVE=0,MAX_SUBSCRIBE=0,MAX_CRASH=0,
+    MAX_CLOSE=2,MAX_OFFLINE=0,MAX_LEAVE=0,MAX_SUBSCRIBE=0,MAX_CRASH=0,LEASE_TICKS=20,RENEW_TICKS=10,
   ) as M from "./stall_notice_envoy"
   var phase: int
   action init = all { phase'=0, M::initWith(Map("A"->true),Map("A"->true),Map("A"->true),true) }
@@ -236,7 +236,7 @@ module stall_notice_envoy_lifetime_replay {
 module stall_notice_envoy_compacted_confirmation_replay {
   import stall_notice_envoy(
     PRS=Set("A"),READS=Set(true),MAX_HEAD=0,MAX_BASE=0,MAX_LOST=0,MAX_REPEAT=0,
-    MAX_CLOSE=1,MAX_OFFLINE=0,MAX_LEAVE=0,MAX_SUBSCRIBE=0,MAX_CRASH=0,
+    MAX_CLOSE=1,MAX_OFFLINE=0,MAX_LEAVE=0,MAX_SUBSCRIBE=0,MAX_CRASH=0,LEASE_TICKS=20,RENEW_TICKS=10,
   ) as M from "./stall_notice_envoy"
   var phase: int
   action init = all {phase'=0,M::initWith(Map("A"->true),Map("A"->true),Map("A"->true),true)}
@@ -251,7 +251,8 @@ module stall_notice_envoy_compacted_confirmation_replay {
       all {phase==6,M::reopen(i)},
       all {phase==8,M::closedRetentionPasses(i)},
       all {phase==9,M::prune(i)},
-      all {Set(11,16).contains(phase),M::scan(i)},
+      all {phase==11,M::scan(i)},
+      all {phase==16,M::stutter},
       all {Set(12,13,17,18).contains(phase),M::tick},
       all {phase==21,M::publish(i)},
       all {phase==22,M::deliver(i)},
@@ -262,7 +263,7 @@ module stall_notice_envoy_compacted_confirmation_replay {
 module stall_notice_envoy_unread_expiry_replay {
   import stall_notice_envoy(
     PRS=Set("A"),READS=Set(true),MAX_HEAD=0,MAX_BASE=0,MAX_LOST=0,MAX_REPEAT=0,
-    MAX_CLOSE=1,MAX_OFFLINE=0,MAX_LEAVE=1,MAX_SUBSCRIBE=1,MAX_CRASH=0,
+    MAX_CLOSE=1,MAX_OFFLINE=0,MAX_LEAVE=1,MAX_SUBSCRIBE=1,MAX_CRASH=0,LEASE_TICKS=20,RENEW_TICKS=10,
   ) as M from "./stall_notice_envoy"
   var phase: int
   action init = all {phase'=0,M::initWith(Map("A"->true),Map("A"->true),Map("A"->true),true)}
@@ -290,7 +291,7 @@ module stall_notice_envoy_fast {
   import stall_notice_envoy_scenarios as S
   import stall_notice_envoy(
     PRS=Set("A","B"),READS=Set(false,true),MAX_HEAD=2,MAX_BASE=2,MAX_LOST=1,MAX_REPEAT=1,
-    MAX_CLOSE=1,MAX_OFFLINE=1,MAX_LEAVE=1,MAX_SUBSCRIBE=1,MAX_CRASH=1,
+    MAX_CLOSE=1,MAX_OFFLINE=1,MAX_LEAVE=1,MAX_SUBSCRIBE=1,MAX_CRASH=1,LEASE_TICKS=3,RENEW_TICKS=3,
   ) as M from "./stall_notice_envoy"
   var mode: int
   var phase: int
@@ -468,7 +469,7 @@ module stall_notice_envoy_fast {
 module stall_notice_envoy_claim_clock_replay {
   import stall_notice_envoy(
     PRS=Set("A","B"),READS=Set(true),MAX_HEAD=0,MAX_BASE=0,MAX_LOST=0,MAX_REPEAT=0,
-    MAX_CLOSE=0,MAX_OFFLINE=0,MAX_LEAVE=0,MAX_SUBSCRIBE=0,MAX_CRASH=0,
+    MAX_CLOSE=0,MAX_OFFLINE=0,MAX_LEAVE=0,MAX_SUBSCRIBE=0,MAX_CRASH=0,LEASE_TICKS=20,RENEW_TICKS=10,
   ) as M from "./stall_notice_envoy"
   action init = M::initClaimClock
   action step = M::claimClockStep
@@ -478,7 +479,7 @@ module stall_notice_envoy_fast_liveness {
   import stall_notice_envoy_scenarios as S
   import stall_notice_envoy(
     PRS=Set("A"),READS=Set(false,true),MAX_HEAD=1,MAX_BASE=1,MAX_LOST=1,MAX_REPEAT=0,
-    MAX_CLOSE=1,MAX_OFFLINE=0,MAX_LEAVE=1,MAX_SUBSCRIBE=1,MAX_CRASH=0,
+    MAX_CLOSE=1,MAX_OFFLINE=0,MAX_LEAVE=1,MAX_SUBSCRIBE=1,MAX_CRASH=0,LEASE_TICKS=3,RENEW_TICKS=3,
   ) as M from "./stall_notice_envoy"
   var phase: int
   action init = {

@@ -1,7 +1,7 @@
 module namespace_test {
   import stall_notice_envoy(
     PRS=Set("A","B"),READS=Set(true),MAX_HEAD=1,MAX_BASE=1,MAX_LOST=0,MAX_REPEAT=0,
-    MAX_CLOSE=0,MAX_OFFLINE=0,MAX_LEAVE=0,MAX_SUBSCRIBE=0,MAX_CRASH=0,
+    MAX_CLOSE=0,MAX_OFFLINE=0,MAX_LEAVE=0,MAX_SUBSCRIBE=0,MAX_CRASH=0,LEASE_TICKS=3,RENEW_TICKS=3,
   ).* from "./stall_notice_envoy"
 
   action readNow = readPass.then(applyPass)

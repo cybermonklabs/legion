@@ -11,7 +11,7 @@ module stall_notice_envoy_test {
     MAX_OFFLINE = 1,
     MAX_LEAVE = 1,
     MAX_SUBSCRIBE = 1,
-    MAX_CRASH = 1,
+    MAX_CRASH = 1, LEASE_TICKS = 3, RENEW_TICKS = 3,
   ).* from "./stall_notice_envoy"
 
   action start(opened: Set[str], conflicts: Set[str], reads: bool): bool =

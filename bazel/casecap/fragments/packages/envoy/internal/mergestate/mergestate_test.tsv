@@ -25,7 +25,7 @@
 ["TestReviewLaterChunksHaveFreshClaims"]	300
 ["TestReviewLaterSessionRefreshesCanonicalDiscovery"]	300
 ["TestReviewLaterSubscriberRefreshesCleanRecord"]	300
-["TestReviewMergeIdentityRetentionAndScanRefresh"]	300
+["TestReviewMergeIdentityRetentionAndQuietScan"]	300
 ["TestReviewMergedIdentityIsDeletedAndNotRescannedWhileSubscribed"]	300
 ["TestReviewNewGenerationDuringTopicResolution"]	300
 ["TestReviewObservedReopenWinsAgainstClosedCompaction"]	300
