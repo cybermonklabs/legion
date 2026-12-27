@@ -1044,7 +1044,7 @@ func TestAnArchitectOutlastsTheBudgetsAWorkerFailsAt(t *testing.T) {
 		}
 
 		h.wantBudgets(Budgets{PromptRetires: limits.PromptRetires})
-		h.wantCalls("Suspend", limits.PromptRetires)
+		h.wantCalls("Stop", limits.PromptRetires)
 		h.wantCalls("Resume", limits.PromptRetires)
 		if h.pending().Task != "the task" {
 			t.Errorf("pending %+v, want the task kept for the relaunched architect", h.pending())
