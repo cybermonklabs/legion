@@ -115,8 +115,8 @@ func TestTheGenerationBoundsWayBackRestoresTheReleaseBeforeAndRunsTwice(t *testi
 	}
 	execAll(t, store, `delete from issue_plans where issue = 'LEGION-2'`)
 
-	if applied, err := store.Migrate(ctx); err != nil || applied != 2 {
-		t.Fatalf("the roll forward applied %d migrations, %v; want the generation bounds and retained task history, over the rows the release before wrote", applied, err)
+	if applied, err := store.Migrate(ctx); err != nil || applied != 3 {
+		t.Fatalf("the roll forward applied %d migrations, %v; want the generation bounds, retained task history and the named view columns, over the rows the release before wrote", applied, err)
 	}
 	if got := schemaShape(t, store); !reflect.DeepEqual(got, shape) {
 		extra, missing := shapeDiff(got, shape)

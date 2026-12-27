@@ -1,0 +1,14 @@
+kind: Fixed
+body: >-
+  The `retained_tasks`, `retained_phases` and `retained_runs` views now name their columns, so each
+  store has the same views whatever order it took its migrations in. Before, each view kept the
+  columns its table had when the task cutover made it, so a store that took a later column of
+  `plan_tasks` first showed it there, and a way back could not drop an older column of `plan_tasks`
+  or `phases` (SQLSTATE 2BP01). The views read `plan_tasks.ended_unmerged`, `verifying_over`,
+  `does_not_merge` and `legacy_join_evidence` and `phases.reviewed_head` from the whole row and give
+  the column's default when the table has no such column, so a way back can drop each of them, and
+  `retained_tasks` always shows `legacy_join_evidence`. Migration `20261227132906` makes the views;
+  its way back gives back the views of the task cutover.
+time: 2026-12-27T13:52:49Z
+custom:
+    Issue: INFRA-3570

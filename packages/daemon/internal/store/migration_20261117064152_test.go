@@ -26,14 +26,20 @@ func wayBackOf(t *testing.T, version int, what string) string {
 	return block
 }
 
+func taskCutoverWayBack(t *testing.T) string {
+	t.Helper()
+	return wayBackOf(t, migrations.RetainedViewColumns, "the named columns of the retained views") + "\n" +
+		wayBackOf(t, positionalTaskStorageVersion, "the task cutover")
+}
+
 func restorePositionalStorage(t *testing.T, store *Store) {
 	t.Helper()
-	execAll(t, store, wayBackOf(t, positionalTaskStorageVersion, "the task cutover"))
+	execAll(t, store, taskCutoverWayBack(t))
 }
 
 func taskRetrosWayBack(t *testing.T) string {
 	t.Helper()
-	return wayBackOf(t, positionalTaskStorageVersion, "the task cutover") + "\n" +
+	return taskCutoverWayBack(t) + "\n" +
 		wayBackOf(t, migrations.TaskRetros, "the release that keeps each task's retro")
 }
 
@@ -205,8 +211,8 @@ func (s rollBackStore) wayBack() {
 
 func (s rollBackStore) rollForward() {
 	s.t.Helper()
-	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 8 {
-		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the eight the ways back re-armed", applied, err)
+	if applied, err := s.store.Migrate(s.t.Context()); err != nil || applied != 9 {
+		s.t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the nine the ways back re-armed", applied, err)
 	}
 }
 

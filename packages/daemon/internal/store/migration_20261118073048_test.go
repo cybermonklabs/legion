@@ -134,8 +134,8 @@ func TestThePhaseEntryAwaitingMigrationKeepsAResumesEntryAndItsWayBackPutsTheMar
 	if err != nil {
 		t.Fatalf("roll forward after the way back: %v", err)
 	}
-	if applied != 2 {
-		t.Fatalf("the roll-forward applied %d migrations, want the entry and retained task history migrations", applied)
+	if applied != 3 {
+		t.Fatalf("the roll-forward applied %d migrations, want the entry, retained task history and named view columns migrations", applied)
 	}
 	for _, issue := range []string{"LEGION-208", "LEGION-209"} {
 		if row := phaseRowOf(t, store, issue, claim.RoleArchitect); row.EntryAwaiting == nil || *row.EntryAwaiting != (record.Awaiting{}) {

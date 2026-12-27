@@ -44,6 +44,8 @@ const RetainedTaskHistory = 20261225051501
 
 const MergeHeadConfirmation = 20261225095322
 
+const RetainedViewColumns = 20261227132906
+
 var ErrNoWayBack = errors.New("the migration carries no way back")
 
 const noWayBack = "carries no way back"

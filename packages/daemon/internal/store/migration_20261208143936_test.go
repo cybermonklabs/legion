@@ -127,8 +127,8 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 			[]byte(kept[0]), "startCommit")
 	}
 
-	if applied, err := store.Migrate(ctx); err != nil || applied != 2 {
-		t.Fatalf("the roll forward applied %d migrations, %v; want step commits and retained task history", applied, err)
+	if applied, err := store.Migrate(ctx); err != nil || applied != 3 {
+		t.Fatalf("the roll forward applied %d migrations, %v; want step commits, retained task history and the named view columns", applied, err)
 	}
 	if got, want := storedStart(t, store, testing3), startWords(1, tester, started, record.RunEnded, false); got != want {
 		t.Fatalf("after the roll forward the start reads as %s, want %s", got, want)

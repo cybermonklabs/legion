@@ -583,6 +583,9 @@
 ["TestTheRepositoryARoundsPodWasBuiltFromRoundTrips"]	300
 ["TestTheRepositoryCorrectionAppliesAfterEveryHigherVersion"]	300
 ["TestTheResultFloorComesAtZeroAndItsWayBackLetsItComeAgain"]	300
+["TestTheRetainedViewColumnsWayBackGivesBackTheCutoversViewsAndRunsTwice"]	300
+["TestTheRetainedViewsAreTheSameWhicheverOrderTheLaterMigrationsRan"]	300
+["TestTheRetainedViewsDependOnNoColumnAWayBackTakesAway"]	300
 ["TestTheRetroEndCausesAdmitTheRestartAndTheMoveOfTheMergeAndGoBackToAReturn"]	300
 ["TestTheReviewAssignmentsWayBackLeavesNoCauseTheReleaseBeforeRefuses"]	300
 ["TestTheRollForwardEndsTheMergeALingersCloseRetired"]	300
