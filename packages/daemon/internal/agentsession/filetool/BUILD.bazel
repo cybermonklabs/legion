@@ -5,7 +5,10 @@ go_library(
     srcs = [
         "filetool.go",
         "matcher.go",
+        "mutate.go",
         "patch.go",
+        "publish.go",
+        "read.go",
         "revision.go",
         "staging.go",
         "workspace.go",
@@ -26,6 +29,7 @@ go_test(
     srcs = [
         "filetool_test.go",
         "helpers_test.go",
+        "read_test.go",
         "safety_test.go",
     ],
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
