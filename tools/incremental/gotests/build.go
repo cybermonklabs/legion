@@ -65,27 +65,32 @@ func build(ctx context.Context, b *analysis.Binary, rewriter, root, work string,
 	}
 	binary := filepath.Join(work, "recorded.test")
 	args := append([]string{"test", "-c", "-vet=off", "-o", binary, "-overlay", overlay}, f.args()...)
-	if out, err := command(ctx, root, "go", append(args, b.Path)...); err != nil {
-		return "", fmt.Errorf("the recorded test binary of %s does not build: %w\n%s", b.Path, err, out)
+	if _, err := command(ctx, root, "go", append(args, b.Path)...); err != nil {
+		return "", fmt.Errorf("the recorded test binary of %s does not build: %w", b.Path, err)
 	}
 	return binary, nil
 }
 
+// command gives what a program printed on its standard output. The go command says on its standard error
+// what it downloads, so that stands in the error alone.
 func command(ctx context.Context, dir, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	err := cmd.Run()
-	return strings.TrimSpace(out.String()), err
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("%s %s: %w\n%s%s", name, args[0], err, out, stderr.String())
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 func installHook(ctx context.Context, work string, replace map[string]string) error {
-	goroot, err := exec.CommandContext(ctx, "go", "env", "GOROOT").Output()
+	goroot, err := command(ctx, work, "go", "env", "GOROOT")
 	if err != nil {
 		return err
 	}
-	place := filepath.Join(strings.TrimSpace(string(goroot)), "src", hook)
+	place := filepath.Join(goroot, "src", hook)
 	put := func(name, source string) error {
 		file := filepath.Join(work, "hook", filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
@@ -176,8 +181,8 @@ func rewrite(ctx context.Context, r rewriting, rewriter, work string) (map[strin
 	if r.external {
 		args = append(args, "-external")
 	}
-	if out, err := command(ctx, work, rewriter, append(args, r.files...)...); err != nil {
-		return nil, fmt.Errorf("%s: %w\n%s", r.path, err, out)
+	if _, err := command(ctx, work, rewriter, append(args, r.files...)...); err != nil {
+		return nil, fmt.Errorf("%s: %w", r.path, err)
 	}
 	dir := filepath.Dir(r.files[0])
 	sources := map[string]bool{}

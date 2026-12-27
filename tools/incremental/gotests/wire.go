@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 )
 
 // question is something that can be looked up today, as tools/incremental/engine/src/message.rs has it.
@@ -83,7 +84,7 @@ type asks struct {
 // fact is a question with the answer that a run got.
 type fact struct {
 	question question
-	answer   any
+	answer   string
 }
 
 // MarshalJSON writes the form [question, answer].
@@ -111,26 +112,33 @@ type request struct {
 		Values    [][2]json.RawMessage `json:"values"`
 	} `json:"answer"`
 	Run *struct {
-		Units []string `json:"units"`
-		Jobs  int      `json:"jobs"`
+		ID    uint64 `json:"id"`
+		Units []struct {
+			Unit string `json:"unit"`
+		} `json:"units"`
 	} `json:"run"`
 }
 
-// speaker writes one line of JSON for each message.
-type speaker struct{ to *bufio.Writer }
+// speaker writes one line of JSON for each message, from any goroutine.
+type speaker struct {
+	mu sync.Mutex
+	to *bufio.Writer
+}
 
-func (s speaker) say(what any) error {
+func (s *speaker) say(what any) error {
 	data, err := json.Marshal(what)
 	if err != nil {
 		return err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if _, err := s.to.Write(append(data, '\n')); err != nil {
 		return err
 	}
 	return s.to.Flush()
 }
 
-func (s speaker) tell(kind string, what any) error { return s.say(map[string]any{kind: what}) }
+func (s *speaker) tell(kind string, what any) error { return s.say(map[string]any{kind: what}) }
 
 // requests calls each for every line of from, until there is none.
 func requests(from io.Reader, each func(request) error) error {

@@ -181,7 +181,11 @@ func (h *host) settle() map[string]string {
 	if len(stale) == 0 {
 		return out
 	}
-	c.say(map[string]any{"run": map[string]any{"units": stale, "jobs": 4}})
+	var todo []map[string]string
+	for _, u := range stale {
+		todo = append(todo, map[string]string{"unit": u})
+	}
+	c.say(map[string]any{"run": map[string]any{"id": 7, "units": todo}})
 	h.record(c, out)
 	return out
 }
@@ -218,7 +222,10 @@ func (h *host) record(c *talk, out map[string]string) {
 	var lines []ran
 	for {
 		m := c.next()
-		if m["done"] != nil {
+		if done := m["done"]; done != nil {
+			if string(done) != "7" {
+				h.t.Fatalf("the plug-in is done with %s", done)
+			}
 			break
 		}
 		switch {
@@ -387,7 +394,7 @@ func TestAnEditRunsTheTestsThatUsedWhatItChanged(t *testing.T) {
 	h.write("shape/aaa.go", "package shape\n\nfunc init() {}\n")
 	expect("a new first file with an empty init", all...)
 	h.write("shape/special.go", "//go:build special\n\npackage shape\n\nvar Loaded = make([]int, len(\"x\"))\n")
-	expect("a new file that the build tags leave out")
+	expect("a new file that the build tags leave out", "TestHookIsRead")
 	h.args = append(h.args, "-tags", "special")
 	expect("the tag that brings the file in", all...)
 	expect("no edit, where a test read what another one set", "TestHookIsRead")

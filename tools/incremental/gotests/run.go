@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/tools/incremental/gotests/marks"
@@ -172,36 +173,34 @@ func (p *process) ends() map[string]ran {
 	return out
 }
 
-// facts numbers each question once for a run.
+// facts numbers each fact once, from the start of the plug-in on. New ones are said before the first line
+// that names them, so one process is reported at a time.
 type facts struct {
-	at    map[question]int
-	lines []any
+	mu    sync.Mutex
+	at    map[fact]int
+	fresh []any
 }
 
-func (f *facts) number(q question, answer any) int {
-	if i, ok := f.at[q]; ok {
-		return i
-	}
-	i := len(f.lines)
-	f.at[q] = i
-	f.lines = append(f.lines, fact{q, answer})
-	return i
-}
+func (f *facts) number(q question, answer string) any { return f.add(fact{q, answer}, fact{q, answer}) }
 
-func (f *facts) alone(q question) int {
-	if i, ok := f.at[q]; ok {
-		return i
+// alone is a question that the engine answers, after the run.
+func (f *facts) alone(q question) any { return f.add(fact{question: q}, q) }
+
+func (f *facts) add(key fact, line any) any {
+	i, ok := f.at[key]
+	if !ok {
+		i = len(f.at)
+		f.at[key] = i
+		f.fresh = append(f.fresh, line)
 	}
-	i := len(f.lines)
-	f.at[q] = i
-	f.lines = append(f.lines, q)
 	return i
 }
 
 // say reports one process: its shared questions, and each of its tests.
-func (p *process) say(to speaker, f *facts, b *analysis.Binary, root, name string, isolated bool, unitOf func(test string) string) error {
-	from := len(f.lines)
+func (p *process) say(to *speaker, f *facts, b *analysis.Binary, root, name string, isolated bool, unitOf func(test string) string) error {
 	run := uses.Of(p.marks, b)
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	shared := sharedLine{Name: name, Asked: []any{f.number(own("build", b.Path), b.Build), f.number(own("order", b.Path), b.Order)}}
 	decl := func(i int32) any { return f.number(own("code", b.Uses[i].ID), b.Uses[i].Code) }
 	for _, i := range run.Shared {
@@ -247,8 +246,11 @@ func (p *process) say(to speaker, f *facts, b *analysis.Binary, root, name strin
 		}
 		lines = append(lines, r)
 	}
-	if err := to.tell("facts", f.lines[from:]); err != nil {
-		return err
+	if len(f.fresh) > 0 {
+		if err := to.tell("facts", f.fresh); err != nil {
+			return err
+		}
+		f.fresh = nil
 	}
 	if err := to.tell("shared", shared); err != nil {
 		return err

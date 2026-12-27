@@ -22,14 +22,14 @@ def say(what):
     plug.stdin.write(json.dumps(what) + "\n"); plug.stdin.flush()
 def hear():
     line = json.loads(plug.stdout.readline())
-    if isinstance(line, dict) and "failed" in line: sys.exit(line["failed"])
+    if "failed" in line: sys.exit(line["failed"])
     return line
 hear()
 say({"answer": {"asker": None, "questions": [{"units": None}], "values": []}})
 units = [u["unit"] for u in hear()["answers"][0]["value"] if " Example" not in u["unit"]]
-say({"run": {"units": units, "jobs": 1}})
+say({"run": {"id": 0, "units": [{"unit": u} for u in units]}})
 ends, complete = {}, {}
-while (line := hear()) != "done":
+while "done" not in (line := hear()):
     if "ran" in line:
         r = line["ran"]
         ends[r["ended"]] = ends.get(r["ended"], 0) + 1

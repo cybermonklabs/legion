@@ -13,14 +13,15 @@ package main
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/tools/testkeys/analysis"
@@ -36,12 +37,18 @@ type plugin struct {
 	limit    time.Duration
 	isolated bool
 	marks    string
-	say      speaker
+	say      *speaker
+	facts    facts
 
-	// today is what is known of each test binary since the last run.
+	mu sync.Mutex
+	// today is what is known of each test binary. No test needs another unit, so what is so as the
+	// plug-in starts is what every test ran with.
 	today map[string]*analysis.Binary
 	runs  int
 }
+
+// takes is how many packages the plug-in builds and runs at the same time.
+const takes = 4
 
 func main() {
 	if err := run(); err != nil {
@@ -51,7 +58,7 @@ func main() {
 }
 
 func run() error {
-	p := &plugin{today: map[string]*analysis.Binary{}, say: speaker{bufio.NewWriter(os.Stdout)}}
+	p := &plugin{today: map[string]*analysis.Binary{}, say: &speaker{to: bufio.NewWriter(os.Stdout)}, facts: facts{at: map[fact]int{}}}
 	flag.StringVar(&p.rewriter, "rewrite", "", "the program of tools/reusego/rewrite")
 	flag.StringVar(&p.flags.tags, "tags", "", "comma-separated build tags")
 	flag.BoolVar(&p.flags.race, "race", false, "build with the race detector")
@@ -80,19 +87,33 @@ func run() error {
 		return err
 	}
 	defer os.RemoveAll(p.work)
-	if err := p.say.tell("plugin", map[string]any{"speaks": 1, "name": "gotests", "version": version()}); err != nil {
+	if err := p.say.tell("plugin", map[string]any{"speaks": 2, "name": "gotests", "version": version(), "takes": takes}); err != nil {
 		return err
 	}
+	var running sync.WaitGroup
+	defer running.Wait()
 	return requests(os.Stdin, func(r request) error {
-		var err error
 		switch {
 		case r.Answer != nil:
-			err = p.answer(context.Background(), r.Answer.Questions, r.Answer.Asker)
+			if err := p.answer(context.Background(), r.Answer.Questions, r.Answer.Asker); err != nil {
+				return p.say.tell("failed", err.Error())
+			}
 		case r.Run != nil:
-			err = p.run(context.Background(), r.Run.Units, r.Run.Jobs)
-		}
-		if err != nil {
-			return p.say.tell("failed", err.Error())
+			units := make([]string, len(r.Run.Units))
+			for i, u := range r.Run.Units {
+				units[i] = u.Unit
+			}
+			running.Go(func() {
+				err := p.run(context.Background(), units)
+				if err != nil {
+					err = p.say.tell("failed", err.Error())
+				} else {
+					err = p.say.tell("done", r.Run.ID)
+				}
+				if err != nil {
+					fmt.Fprintln(os.Stderr, "gotests:", err)
+				}
+			})
 		}
 		return nil
 	})
@@ -111,6 +132,8 @@ func version() string {
 }
 
 func (p *plugin) binary(ctx context.Context, path string) (*analysis.Binary, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if b := p.today[path]; b != nil {
 		return b, nil
 	}
@@ -132,7 +155,7 @@ func (p *plugin) paths(ctx context.Context) ([]string, error) {
 	args := append([]string{"list", "-f", "{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}"}, p.flags.args()...)
 	out, err := command(ctx, p.root, "go", append(args, p.patterns...)...)
 	if err != nil {
-		return nil, fmt.Errorf("go list: %w\n%s", err, out)
+		return nil, err
 	}
 	return strings.Fields(out), nil
 }
@@ -217,48 +240,45 @@ func (p *plugin) units(ctx context.Context) ([]unit, error) {
 	return units, nil
 }
 
-func (p *plugin) run(ctx context.Context, units []string, jobs int) error {
-	tests := map[string][]string{}
-	for _, u := range units {
-		path, test, _ := strings.Cut(u, " ")
-		tests[path] = append(tests[path], test)
+// run does the work of these units, which are tests of one package.
+func (p *plugin) run(ctx context.Context, units []string) error {
+	path, _, _ := strings.Cut(units[0], " ")
+	names := make([]string, len(units))
+	for i, u := range units {
+		names[i] = strings.TrimPrefix(u, path+" ")
 	}
-	f := &facts{at: map[question]int{}}
-	for path, names := range tests {
-		b, err := p.binary(ctx, path)
-		if err != nil {
-			return err
-		}
-		p.runs++
-		work := filepath.Join(p.work, fmt.Sprint(p.runs))
-		if err := os.MkdirAll(work, 0o755); err != nil {
-			return err
-		}
-		binary, err := build(ctx, b, p.rewriter, p.root, work, p.flags)
-		if err != nil {
-			return err
-		}
-		dir, err := command(ctx, p.root, "go", append(append([]string{"list", "-f", "{{.Dir}}"}, p.flags.args()...), path)...)
-		if err != nil {
-			return err
-		}
-		if err := p.each(ctx, b, binary, dir, work, names, jobs, f); err != nil {
-			return err
-		}
-		if p.marks != "" {
-			if err := os.CopyFS(filepath.Join(p.marks, fmt.Sprint(p.runs)), os.DirFS(work)); err != nil {
-				return err
-			}
-		}
-		if err := os.RemoveAll(work); err != nil {
+	b, err := p.binary(ctx, path)
+	if err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.runs++
+	number := fmt.Sprint(p.runs)
+	p.mu.Unlock()
+	work := filepath.Join(p.work, number)
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		return err
+	}
+	binary, err := build(ctx, b, p.rewriter, p.root, work, p.flags)
+	if err != nil {
+		return err
+	}
+	dir, err := command(ctx, p.root, "go", append(append([]string{"list", "-f", "{{.Dir}}"}, p.flags.args()...), path)...)
+	if err != nil {
+		return err
+	}
+	if err := p.each(ctx, b, binary, dir, work, path+" "+number, names); err != nil {
+		return err
+	}
+	if p.marks != "" {
+		if err := os.CopyFS(filepath.Join(p.marks, number), os.DirFS(work)); err != nil {
 			return err
 		}
 	}
-	p.today = map[string]*analysis.Binary{}
-	return p.say.say("done")
+	return os.RemoveAll(work)
 }
 
-func (p *plugin) each(ctx context.Context, b *analysis.Binary, binary, dir, work string, names []string, jobs int, f *facts) error {
+func (p *plugin) each(ctx context.Context, b *analysis.Binary, binary, dir, work, run string, names []string) error {
 	type ended struct {
 		at      int
 		process process
@@ -266,7 +286,7 @@ func (p *plugin) each(ctx context.Context, b *analysis.Binary, binary, dir, work
 	}
 	all := batches(names)
 	done := make(chan ended, len(all))
-	slots := make(chan struct{}, max(1, jobs))
+	slots := make(chan struct{}, max(1, runtime.GOMAXPROCS(0)/2))
 	for i, batch := range all {
 		go func() {
 			slots <- struct{}{}
@@ -280,12 +300,10 @@ func (p *plugin) each(ctx context.Context, b *analysis.Binary, binary, dir, work
 		if e.err != nil {
 			return e.err
 		}
-		name := fmt.Sprintf("%s process %d", b.Path, e.at)
-		if err := e.process.say(p.say, f, b, p.root, name, p.isolated, func(test string) string { return unitName(b.Path, test) }); err != nil {
+		name := fmt.Sprintf("%s process %d", run, e.at)
+		if err := e.process.say(p.say, &p.facts, b, p.root, name, p.isolated, func(test string) string { return unitName(b.Path, test) }); err != nil {
 			return err
 		}
 	}
 	return nil
 }
-
-var _ json.Marshaler = question{}
