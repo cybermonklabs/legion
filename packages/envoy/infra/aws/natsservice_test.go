@@ -761,7 +761,7 @@ func TestConstructTakesUnknownInputFieldsUnderPreview(t *testing.T) {
 }
 
 func TestConstructOutputsAreKnownInAPreviewWithKnownInputs(t *testing.T) {
-	_, resp, err := construct(t, natsServiceType, "example-nats", inputs(t, exampleArgs(), fromUpstream), true)
+	m, resp, err := construct(t, natsServiceType, "example-nats", inputs(t, exampleArgs(), fromUpstream), true)
 	require.NoError(t, err)
 
 	got := map[string]any{}
@@ -774,6 +774,17 @@ func TestConstructOutputsAreKnownInAPreviewWithKnownInputs(t *testing.T) {
 	for k, v := range exampleOutputs {
 		want[k] = v
 	}
+	want["serviceRevision"] = exampleOutputs["serviceArn"] + "/" + exampleOutputs["taskDefinitionArn"]
+	config, _ := got["authConfig"].(string)
+	require.NotEmpty(t, config)
+	var launched []string
+	for _, c := range containerDefinitions(t, childrenOf(t, m), "example-nats-task") {
+		if strings.Contains(strings.Join(toStrings(c["command"]), "\n"), config) {
+			launched = append(launched, c["name"].(string))
+		}
+	}
+	require.Equal(t, []string{"nats"}, launched, "the containers whose command writes the exported configuration")
+	delete(got, "authConfig")
 	require.Equal(t, want, got)
 }
 
