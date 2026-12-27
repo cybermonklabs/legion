@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -46,6 +48,91 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 		return fmt.Errorf("apply the pull request event of %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)
 	}
 	return nil
+}
+
+// DispatchPullRequests writes the pull requests Dispatch's workflow snapshot records for issue and gives
+// each changed one to the workflow core for each task of the issue. The core binds a pull request to a
+// task by its head alone, so a task takes only a pull request at its own head.
+func (e Events) DispatchPullRequests(ctx context.Context, tx pgx.Tx, issue string, pulls []record.DispatchPull, at time.Time) error {
+	stood, err := e.core.store.Issue(ctx, tx, issue)
+	if err != nil || stood == nil {
+		return err
+	}
+	changed, err := record.PutDispatchPullRequests(ctx, tx, issue, pulls, at)
+	if err != nil || len(changed) == 0 {
+		return err
+	}
+	stored, err := e.core.store.Plan(ctx, tx, issue, stood.Generation)
+	if err != nil {
+		return err
+	}
+	tasks := []string{""}
+	if stored != nil {
+		tasks = tasks[:0]
+		for _, task := range stored.Tasks {
+			tasks = append(tasks, task.Task)
+		}
+	}
+	for _, pr := range changed {
+		for _, task := range tasks {
+			read := e.core.pullRequestOf(*stood, pr)
+			if standsAtMerge(*stood, stored, task) {
+				read.State = coreState(pr)
+			}
+			key := fmt.Sprintf("dispatch-pull:%d:%s:%s#%d:%s:%s:%t", stood.Generation, task, strings.ToLower(pr.Repo), pr.Number,
+				pr.State, strings.ToLower(pr.HeadSHA), pr.DispatchProtected != nil && *pr.DispatchProtected)
+			event := workflow.NewPullRequest(TimeOf(at), workflow.PullRequestEvent{Task: task, PullRequest: read})
+			if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, event)); err != nil {
+				return fmt.Errorf("apply Dispatch's pull request %s#%d to task %q of %s: %w", pr.Repo, pr.Number, task, issue, err)
+			}
+		}
+	}
+	for _, pr := range changed {
+		if pr.State != record.PullRequestMerged || pr.DispatchProtected == nil || *pr.DispatchProtected {
+			continue
+		}
+		for _, held := range heldAtMerge(*stood, stored, pr) {
+			if err := e.core.flow.Enqueue(ctx, tx, issue, record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect,
+				Reason: unprotectedMergeWords(issue, held, pr)}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func standsAtMerge(issue record.Issue, stored *record.StoredPlan, task string) bool {
+	if stored == nil {
+		return issue.Phase == phase.Merging
+	}
+	t, ok := stored.TaskOf(task)
+	return ok && t.Place.Kind == record.PlaceMerge
+}
+
+func heldAtMerge(issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) []string {
+	if stored == nil {
+		if issue.Phase == phase.Merging {
+			return []string{""}
+		}
+		return nil
+	}
+	var held []string
+	for _, task := range stored.Tasks {
+		if task.State == record.TaskRunning && task.Place.Kind == record.PlaceMerge && holdsHead([]string{task.PassedHead, task.JoinedHead}, pr.HeadSHA) {
+			held = append(held, task.Task)
+		}
+	}
+	return held
+}
+
+func unprotectedMergeWords(issue, task string, pr record.PullRequest) string {
+	of := "task " + task + " of " + issue
+	if task == "" {
+		of = issue
+	}
+	return fmt.Sprintf("%s holds at its merge: Dispatch records pull request %s#%d at head %s as merged, not protected "+
+		"(not merged into its repository's default branch with a merge commit at a valid head), so Legion takes no merge from it. "+
+		"It takes its merge once, when Dispatch records a protected merge of %s.", of, pr.Repo, pr.Number, pr.HeadSHA, pr.HeadSHA)
 }
 
 func (e Events) ShareReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, failed record.Attestation, report record.PhaseRow, text string) error {

@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A verified close of a positional plan refuses a task whose work no protected merge delivers at the exact commit it passed, or at the commit a task that needs it passed. Work with no change needs no merge only when each of the task''s runs observed a start commit equal to its end commit, no pull its runs name or at their commits is unmerged, and the work of each task it needs is delivered. A report never waives delivery. A positional plan task takes the daemon''s merge decision as merges_separately, which leaves the plan positional.'
+time: 2026-12-27T07:09:50Z
+custom:
+    Issue: INFRA-3570

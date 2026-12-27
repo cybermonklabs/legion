@@ -23,7 +23,7 @@ func TestAnExplicitNonMergingTaskDoesNotGetADefaultMerge(t *testing.T) {
 	follow := taskNeeding("follow", "first")
 	follow.Attributes["merges"] = "false"
 	p := planOf(t, 1, first, second, follow)
-	got := Merging(p.Tasks)
+	got := Merging(p.Tasks, everyTaskProduces)
 	if len(got) != 2 || got[0] != "first" || got[1] != "second" {
 		t.Fatalf("the plan's separate merges = %v; want first and second", got)
 	}

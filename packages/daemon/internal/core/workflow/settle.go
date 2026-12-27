@@ -22,6 +22,7 @@ func settle(s State, at core.Time) (State, []Effect) {
 	st.settleAttestations()
 	st.endOverRuns(nil)
 	st.resumeLegacyStarts()
+	st.finishUnchangedMerges()
 	if !allTasksSettledExcept(s.Tasks, -1) {
 		st.finishIssueAfterMerge()
 	}

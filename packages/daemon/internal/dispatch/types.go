@@ -136,11 +136,12 @@ type PlanDocument struct {
 }
 
 type PlanTask struct {
-	ID        string          `json:"id"`
-	BlockID   string          `json:"block_id,omitempty"`
-	Steps     []string        `json:"steps"`
-	Needs     *[]string       `json:"needs,omitempty"`
-	Attesters *[]PlanAttester `json:"attesters,omitempty"`
+	ID               string          `json:"id"`
+	BlockID          string          `json:"block_id,omitempty"`
+	Steps            []string        `json:"steps"`
+	Needs            *[]string       `json:"needs,omitempty"`
+	Attesters        *[]PlanAttester `json:"attesters,omitempty"`
+	MergesSeparately *bool           `json:"merges_separately,omitempty"`
 }
 
 type PlanAttester struct {

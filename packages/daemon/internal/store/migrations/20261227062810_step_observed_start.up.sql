@@ -1,0 +1,29 @@
+-- 20261227062810_step_observed_start.up.sql — the commit a run's worker observed it started at.
+--
+-- step_starts.observed_start_commit is record.Run.ObservedStartCommit: the HEAD of the issue's
+-- workspace that the run's worker read before its first task action and sent with its session's
+-- registration (POST /legion/v1/claims/register, workspaceHead). It is '' where no worker sent one:
+-- every run before this release, a run on a task's own branch, whose working copy is not the
+-- issue's workspace, and a run whose worker's plugin sends none. The first registration that
+-- names a commit for the one open run of its claim sets it, and nothing sets it again, so a retry or
+-- a later session of the same claim never changes it. step_starts.start_commit stays the head of the
+-- task's pull request that the daemon handed the run, and is never sent as the observation.
+--
+-- The release before names each column of step_starts it reads and writes, so it neither reads nor
+-- writes this one, and every row it inserts takes the default.
+--
+-- There is no down file. This directory keeps none, so the way back is the transaction that ends
+-- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
+-- database stopped, in a rollback to a release that does not hold this migration, through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, in its place among the
+-- ways back of the rollback ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md).
+-- The observation travels to Dispatch on a step record's existing startCommit key, which the release
+-- before decodes, so no queued row needs a key taken off. What the way back costs is each observed
+-- start that had not reached Dispatch's commits route yet: that run's start reads as unknown there.
+-- An observation that reached Dispatch stays there. Each statement runs again with no error.
+--
+-- begin;
+-- alter table step_starts drop column if exists observed_start_commit;
+-- delete from schema_version where version = 20261227062810;
+-- commit;
+alter table step_starts add column observed_start_commit text not null default '';

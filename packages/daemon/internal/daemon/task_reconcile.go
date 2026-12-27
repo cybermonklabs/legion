@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/engine"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
@@ -1263,6 +1264,9 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if snapshot.Project != w.dispatchProject {
 		return outsideErr
 	}
+	if err := w.feedPositionalPullRequests(ctx, snapshot); err != nil {
+		return err
+	}
 	if err := w.closeDelivered(ctx, snapshot); err != nil {
 		return err
 	}
@@ -1312,6 +1316,22 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		}
 	}
 	return errors.Join(outsideErr, errors.Join(failures...))
+}
+
+func (w *workflowRuntime) feedPositionalPullRequests(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	if w.runner == nil || w.engine == nil || len(snapshot.PullRequests) == 0 || snapshot.Plan != nil && !snapshot.PositionalPlan() {
+		return nil
+	}
+	pulls := make([]record.DispatchPull, 0, len(snapshot.PullRequests))
+	for _, pull := range snapshot.PullRequests {
+		pulls = append(pulls, record.DispatchPull{Repo: pull.Repository, Number: pull.Number, Head: pull.Head, Merge: pull.Merge,
+			State: record.PullRequestState(pull.State), Base: pull.Base, Protected: pull.Protected})
+	}
+	events := workflowcore.NewEvents(w.runner, workflowcore.New(w.records, w.engine))
+	return store.TransactScoped(ctx, w.pool, "write the pull requests Dispatch records for "+snapshot.Issue, treelock.ForIssues(snapshot.Issue),
+		func(ctx context.Context, tx pgx.Tx) error {
+			return events.DispatchPullRequests(ctx, tx, snapshot.Issue, pulls, w.clockNow())
+		})
 }
 
 func (w *workflowRuntime) readLocalTaskIssueFacts(ctx context.Context, issue string) (taskIssueFacts, error) {

@@ -257,6 +257,18 @@ const (
 	msLinkedUndecided = "role_message to=v body=A review of o/r#13 at head l1 requested changes in task c's step, and task c's own pull request holds no review decision of this round, so the request names no task that step fails. Nothing was recorded. Review task c's own pull request: approve it, or request changes there and name the tasks that fail."
 )
 
+func msReportKept(task string, place int64, role, commit, record string) func(t *testing.T, start, got State, effects []Effect) {
+	return func(t *testing.T, _, got State, effects []Effect) {
+		t.Helper()
+		if row := rowAt(got.Rows, task, place, role); row.Commit != commit || row.Record != record {
+			t.Errorf("the kept row of task %s is %+v, want the report's commit %s and record %s", task, row, commit, record)
+		}
+		if last := effects[len(effects)-1]; last.Kind != EffectRefuse || !strings.Contains(last.Refuse.Words, commit) {
+			t.Errorf("the last effect is %+v, want a refusal naming the completion's commit %s", last, commit)
+		}
+	}
+}
+
 func TestMergedStandsTable(t *testing.T) {
 	t.Parallel()
 	implTest := []LineStep{msImplStep("i"), msTestStep}
@@ -442,9 +454,11 @@ func TestMergedStandsTable(t *testing.T) {
 				"effect refuse 409 HANDOFF_NO_PULL_REQUEST"},
 			also: msRefusedUnchanged("pull request o/r#12 of task m is closed without merging, so this completion cannot move the task; nothing was recorded. " +
 				"Your architect was told of the close and decides this issue's phase. Open a pull request of the task's branch to its base and complete again.")},
-		{name: "site_i_go_only_missing_pull_request_held", start: msImplementer(PullRequest{}, ""),
+		{name: "site_i_go_only_missing_pull_request_kept_and_refused", start: msImplementer(PullRequest{}, ""),
 			event: NewReport(200, msImplementerReport()),
-			want:  []string{"task m: at=1 state=running wait= pass=0 pull= joinAttempt=0"}},
+			want: []string{"task m: at=1 state=running wait= pass=0 pull= joinAttempt=0",
+				"effect refuse 409 HANDOFF_NO_PULL_REQUEST"},
+			also: msReportKept("m", 1, Implementer, "m1", "rec-impl")},
 		{name: "site_i_go_only_control_open", start: msImplementer(msOwnPull(PullRequestOpen, "m", "m1"), PullRequestOpen),
 			event: NewReport(200, msImplementerReport()),
 			want: []string{"task m: at=2 state=running wait= pass=0 pull=open joinAttempt=0",

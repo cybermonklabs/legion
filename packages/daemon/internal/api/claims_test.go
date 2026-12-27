@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -560,5 +562,140 @@ func TestRegisterBeforeTheHelloRegisters(t *testing.T) {
 	h.registered(boot, "ses_architect")
 	if loc := h.stored(token).Locator; loc == nil || loc.Runtime != runtime.RuntimeTmux {
 		t.Fatalf("stored locator %+v, want the launch's", loc)
+	}
+}
+
+func TestARegistrationKeepsTheFirstWorkspaceHeadItsWorkerObserved(t *testing.T) {
+	t.Parallel()
+	const (
+		key      = "LEGION-418"
+		handed   = "1111111111111111111111111111111111111111"
+		diverged = "4444444444444444444444444444444444444444"
+		later    = "5555555555555555555555555555555555555555"
+	)
+	for _, tc := range []struct{ name, observed string }{
+		{name: "a reused workspace that diverged from the handed-over commit", observed: diverged},
+		{name: "a fresh workspace at the handed-over commit", observed: handed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: key, Project: testProject, Title: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+			token, boot := h.launch(key, claim.RoleImplementer)
+			if _, err := h.store.Pool().Exec(h.ctx, `update step_starts set start_commit = $1 where claim = $2 and run = 'open'`, handed, string(token)); err != nil {
+				t.Fatalf("hand the open run of %s the commit %s: %v", token, handed, err)
+			}
+			register := func(boot, session, head string) {
+				t.Helper()
+				recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+					BootToken: boot, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
+					AgentID: "agent-" + session, PluginContract: DaemonAPIVersion(), WorkspaceHead: head,
+				}, nil)
+				if recorder.Code != http.StatusOK {
+					t.Fatalf("register %s with head %s = %d, want 200; body %s", session, head, recorder.Code, recorder.Body)
+				}
+			}
+			observedRun := func() record.Run {
+				t.Helper()
+				var open []record.Run
+				if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
+					open, err = record.NewStore().OpenRuns(ctx, tx, []string{key})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if len(open) != 1 || open[0].Claim != token {
+					t.Fatalf("the open runs of %s = %+v, want the one run of %s", key, open, token)
+				}
+				return open[0]
+			}
+			queued := func() []string {
+				t.Helper()
+				rows, err := h.store.Pool().Query(h.ctx, `select payload->>'startCommit' from outbox
+					where issue = $1 and kind = 'step_record' and payload ? 'startCommit' order by id`, key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				commits, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatal(err)
+				}
+				return commits
+			}
+
+			register(boot, "ses_first", tc.observed)
+			run := observedRun()
+			if run.ObservedStartCommit != tc.observed || run.StartCommit != handed {
+				t.Fatalf("after the registration the run holds observed start %q and start %q, want %s observed beside the handed-over %s",
+					run.ObservedStartCommit, run.StartCommit, tc.observed, handed)
+			}
+			if commits := queued(); !reflect.DeepEqual(commits, []string{tc.observed}) {
+				t.Fatalf("the queued step records name the start commits %v, want the one observation %s", commits, tc.observed)
+			}
+
+			register(boot, "ses_first", later)
+			register(h.relaunch(token), "ses_first", later)
+			if run := observedRun(); run.ObservedStartCommit != tc.observed {
+				t.Fatalf("after a retry and a relaunch the run holds observed start %q, want the first observation %s", run.ObservedStartCommit, tc.observed)
+			}
+			if commits := queued(); !reflect.DeepEqual(commits, []string{tc.observed}) {
+				t.Fatalf("after a retry and a relaunch the queued step records name %v, want the one observation %s", commits, tc.observed)
+			}
+		})
+	}
+}
+
+func TestACompletionKeepsTheFirstStartItsOwnRunObservedOnItsBranch(t *testing.T) {
+	t.Parallel()
+	const (
+		key     = "LEGION-419"
+		branch  = "legion/LEGION-419/a"
+		earlier = "1111111111111111111111111111111111111111"
+		other   = "2222222222222222222222222222222222222222"
+		own     = "4444444444444444444444444444444444444444"
+		later   = "5555555555555555555555555555555555555555"
+	)
+	h := newHarness(t)
+	h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: key, Project: testProject, Title: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+	worker := newLiveClaim(t, h, key, claim.RoleImplementer)
+	started := time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)
+	if _, err := h.store.Pool().Exec(h.ctx, `update step_starts set branch = $1, started_at = $2 where claim = $3 and run = 'open'`,
+		branch, started, string(worker.token)); err != nil {
+		t.Fatalf("put the open run of %s on %s: %v", worker.token, branch, err)
+	}
+	observation := func(on, head string, at time.Time) map[string]any {
+		return map[string]any{"branch": on, "head": head, "observedAt": at.Format(time.RFC3339Nano)}
+	}
+	complete := func(observations ...map[string]any) {
+		t.Helper()
+		h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
+			"grantId": worker.grant(t), "summary": "implemented", "startObservations": observations,
+		}, nil)
+	}
+	observedStart := func() string {
+		t.Helper()
+		var open []record.Run
+		if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
+			open, err = record.NewStore().OpenRuns(ctx, tx, []string{key})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(open) != 1 || open[0].Claim != worker.token {
+			t.Fatalf("the open runs of %s = %+v, want the one run of %s", key, open, worker.token)
+		}
+		return open[0].ObservedStartCommit
+	}
+
+	complete(observation(branch, earlier, started.Add(-time.Hour)), observation("legion/LEGION-419/b", other, started.Add(30*time.Second)),
+		observation(branch, later, started.Add(2*time.Minute)), observation(branch, own, started.Add(time.Minute)))
+	if got := observedStart(); got != own {
+		t.Fatalf("after a completion naming an earlier run's start, another branch's and two of its own, the run holds observed start %q, want %s, its own first", got, own)
+	}
+	complete(observation(branch, later, started.Add(3*time.Minute)))
+	if got := observedStart(); got != own {
+		t.Fatalf("after a second completion the run holds observed start %q, want the first, %s", got, own)
 	}
 }
