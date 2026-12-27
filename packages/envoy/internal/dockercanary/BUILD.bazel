@@ -4,7 +4,10 @@ load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 go_test(
     name = "dockercanary_test",
     size = "medium",
-    srcs = ["canary_test.go"],
+    srcs = [
+        "canary_test.go",
+        "exec_test.go",
+    ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dockercanary/dockercanary_test.tsv",
     env = {
         "LEGION_TEST_CANARY_IMAGE": IMAGE_TAGS["//bazel/images:ci_busybox"],
@@ -16,8 +19,11 @@ go_test(
         "requires-docker",
     ],  # keep
     deps = [
+        "//packages/envoy/internal/testwait",
         "@com_github_docker_docker//api/types/container",
+        "@com_github_docker_docker//client",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//exec",
         "@com_github_testcontainers_testcontainers_go//wait",
     ],
 )

@@ -15,6 +15,7 @@ import (
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/testcontainers/testcontainers-go"
+	tcexec "github.com/testcontainers/testcontainers-go/exec"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
@@ -270,7 +271,7 @@ func shell(t *testing.T, started testcontainers.Container) func(string) (int, st
 	t.Helper()
 	return func(script string) (int, string) {
 		t.Helper()
-		code, reader, err := started.Exec(t.Context(), []string{"sh", "-c", script})
+		code, reader, err := started.Exec(t.Context(), []string{"sh", "-c", script}, tcexec.Multiplexed())
 		if err != nil {
 			t.Fatalf("run %q in the container: %v", script, err)
 		}
