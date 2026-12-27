@@ -35,9 +35,9 @@ func TestQueuedIssueWideMergerReceivesItsScope(t *testing.T) {
 		}
 		// A pre-upgrade merger's queued entry lives in step_starts, not phases.
 		_, err := tx.Exec(ctx, `insert into step_starts
-			(issue, generation, task, kind, place, starts, claim, role, run, entry, record)
-			values ($1, $2, 'default', 'merge', 0, 1, $3, 'merger', 'open', $4, '{}')`,
-			issue.Key, issue.Generation, token, entry)
+			(issue, generation, task, kind, place, starts, claim, role, run, entry, record, branch, started_at)
+			values ($1, $2, 'default', 'merge', 0, 1, $3, 'merger', 'open', $4, '{}', $5, now())`,
+			issue.Key, issue.Generation, token, entry, claim.IssueBranch(issue.Key))
 		return err
 	}); err != nil {
 		t.Fatal(err)
