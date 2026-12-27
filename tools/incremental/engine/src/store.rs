@@ -397,7 +397,7 @@ impl Store {
                 }
             }
         }
-        let values = self.read("layers", |facts, bytes| file::values_of_layers(facts, bytes))?;
+        let values = self.read("layers", file::values_of_layers)?;
         for content in &values {
             self.name(content, &mut named)?;
         }

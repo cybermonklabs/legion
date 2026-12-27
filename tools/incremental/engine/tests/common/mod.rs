@@ -70,6 +70,7 @@ type RunWith<'a> = Box<dyn FnMut(&str) -> Ran + 'a>;
 
 /// Each unit may be kept and nothing is known of it before, except where `answer` says something else than `null`.
 pub struct Closures<'a> {
+    pub version: &'a str,
     pub units: Vec<Unit>,
     pub answer: AnswerWith<'a>,
     pub run: RunWith<'a>,
@@ -91,6 +92,7 @@ impl<'a> Closures<'a> {
         run: impl FnMut(&str) -> Ran + 'a,
     ) -> Self {
         Self {
+            version: "1",
             units,
             answer: Box::new(answer),
             run: Box::new(run),
@@ -113,7 +115,7 @@ impl Plugin for Closures<'_> {
     }
 
     fn version(&self) -> &str {
-        "1"
+        self.version
     }
 
     fn takes(&self) -> usize {

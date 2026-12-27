@@ -92,12 +92,42 @@ pub enum Heard {
     Done(u64),
 }
 
+/// What a note comes to today, as far as that is the same for every asker.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    /// No unit has it.
+    NotAsked,
+    /// The answer is the same.
+    Holds,
+    /// It is another one, or not known.
+    Fails,
+    /// It depends on the asker, and the answer for all is the same.
+    SameForAll,
+    /// It depends on the asker, and the answer for all is another one.
+    Depends,
+}
+
 /// What one list of notes comes to today, for every asker.
 struct Look {
     /// The place of the first note that does not hold, of those that do not depend on the asker.
     fails: Option<usize>,
     /// The places of the notes before that which do, and whether the answer for all is the same as then.
     depends: Vec<(usize, bool)>,
+}
+
+impl Look {
+    fn at(list: &Notes, states: &[State]) -> Self {
+        let mut depends = Vec::new();
+        for (place, note) in list.iter().enumerate() {
+            match states[*note as usize] {
+                State::Holds => {}
+                State::SameForAll => depends.push((place, true)),
+                State::Depends => depends.push((place, false)),
+                State::Fails | State::NotAsked => return Self { fails: Some(place), depends },
+            }
+        }
+        Self { fails: None, depends }
+    }
 }
 
 impl<'a> Engine<'a> {
@@ -310,13 +340,22 @@ impl<'a> Engine<'a> {
         let records = || candidates.iter().flat_map(|candidate| &candidate.records);
         let lists = records().flat_map(|record| &record.notes).map(|list| (list.as_ptr(), list));
         let lists: HashMap<*const NoteNo, &Notes> = lists.collect();
-        let facts = &self.store.facts;
-        let questions = lists.values().flat_map(|list| list.iter()).map(|note| facts.notes.get(*note).question);
-        let mut questions: Vec<QuestionNo> = questions.collect::<HashSet<_>>().into_iter().collect();
+        let mut states = vec![State::NotAsked; self.store.facts.notes.len()];
+        for note in lists.values().flat_map(|list| list.iter()) {
+            states[*note as usize] = State::Fails;
+        }
+        let of_notes = states.iter().zip(self.store.facts.notes.all()).filter(|(state, _)| **state == State::Fails);
+        let mut questions: Vec<QuestionNo> = of_notes.map(|(_, note)| note.question).collect();
         questions.sort_unstable();
+        questions.dedup();
         self.find(None, &questions)?;
+        for (state, note) in states.iter_mut().zip(self.store.facts.notes.all()) {
+            if *state == State::Fails {
+                *state = self.state(note);
+            }
+        }
         let looks: HashMap<*const NoteNo, Look> =
-            lists.iter().map(|(place, list)| (*place, self.look_at(list))).collect();
+            lists.iter().map(|(place, list)| (*place, Look::at(list, &states))).collect();
         let mut of_asker: BTreeMap<AskerNo, HashSet<QuestionNo>> = BTreeMap::new();
         for candidate in candidates {
             let Some(asker) = candidate.asker else { continue };
@@ -337,19 +376,16 @@ impl<'a> Engine<'a> {
         Ok(looks)
     }
 
-    fn look_at(&self, list: &Notes) -> Look {
-        let mut depends = Vec::new();
-        for (place, note) in list.iter().enumerate() {
-            let note = self.store.facts.notes.get(*note);
-            match self.today.for_all(note.question) {
-                Some(now) if now.by_asker => {
-                    depends.push((place, note.for_all.as_ref().is_some_and(|then| holds(then, &now.answer))));
-                }
-                Some(now) if holds(&note.answer, &now.answer) => {}
-                _ => return Look { fails: Some(place), depends },
-            }
+    /// What a note comes to today, for every asker.
+    fn state(&self, note: &Note) -> State {
+        match self.today.for_all(note.question) {
+            Some(now) if now.by_asker => match &note.for_all {
+                Some(then) if holds(then, &now.answer) => State::SameForAll,
+                _ => State::Depends,
+            },
+            Some(now) if holds(&note.answer, &now.answer) => State::Holds,
+            _ => State::Fails,
         }
-        Look { fails: None, depends }
     }
 
     fn decide(

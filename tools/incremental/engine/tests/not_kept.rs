@@ -455,3 +455,92 @@ fn units_that_a_unit_made() {
     assert_eq!(ends.keys().collect::<Vec<_>>(), ["all", "maker", "y", "z"]);
     assert_eq!((&ends["y"], &ends["z"]), (&End::Kept, &End::Ran(Why::NoRecord, None)));
 }
+
+#[test]
+fn an_answer_for_all_that_rests_on_one_that_depends_on_the_asker_since_today() {
+    let scratch = Scratch::new();
+    let (above, below) = (own("above", "q"), own("below", "q"));
+    let since = Cell::new(false);
+    let answer = |asker: Option<&str>, asked: &Question| {
+        if *asked == below {
+            match asker {
+                None => {
+                    Given::Full(Full { answer: Some(Answer::Found("1".to_owned())), by_asker: since.get(), ..full() })
+                }
+                Some(_) => found("2"),
+            }
+        } else if *asked == above {
+            layer(if asker.is_some() { "sees 2" } else { "sees 1" }, std::slice::from_ref(&below))
+        } else {
+            yes(asked)
+        }
+    };
+    let run = |name: &str| done(name, vec![got(above.clone(), "sees 1")]);
+    let mut plugin = Closures::new(vec![asker("u", "A")], answer, run);
+    runs_then_keeps(&scratch, &mut plugin);
+    since.set(true);
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_for(&ends["u"], &above), "{ends:?}");
+}
+
+#[test]
+fn an_answer_whose_file_changed_right_after_the_plugin_read_it() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let question = own("text", "in");
+    let edit = Cell::new(false);
+    let answer = |_: Option<&str>, asked: &Question| {
+        if *asked != question {
+            return yes(asked);
+        }
+        let given = layer(&scratch.read("in"), &[file("in")]);
+        if edit.replace(false) {
+            scratch.write("in", "2");
+        }
+        given
+    };
+    let run = |name: &str| done(name, vec![got(question.clone(), "1")]);
+    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    scratch.drive(&mut plugin);
+    edit.set(true);
+    assert_eq!(scratch.drive(&mut plugin)["u"], End::Kept, "the edit came after the answer");
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_for(&ends["u"], &question), "{ends:?}");
+}
+
+#[test]
+fn a_record_that_was_withdrawn_while_the_decision_was_made() {
+    let scratch = Scratch::new();
+    let withdraw = Cell::new(false);
+    let answer = |_: Option<&str>, asked: &Question| {
+        if withdraw.replace(false) {
+            let store = scratch.store();
+            let id = store.records("u")[0].id.clone();
+            store.withdraw(&Withdrawal::Record { id, why: "a doubt".to_owned() }).unwrap();
+        }
+        yes(asked)
+    };
+    let mut plugin = Closures::new(vec![unit("u")], answer, |name| done(name, Vec::new()));
+    runs_then_keeps(&scratch, &mut plugin);
+    withdraw.set(true);
+    let mut engine = scratch.engine(&mut plugin);
+    let verdicts = engine.hold(&[unit("u")]).unwrap();
+    assert!(matches!(&verdicts[..], [Verdict::Run(Why::Excluded(why))] if why.contains("a doubt")), "{verdicts:?}");
+}
+
+#[test]
+fn a_record_or_a_layer_of_another_version_of_the_plugin() {
+    let scratch = Scratch::new();
+    let question = own("text", "in");
+    let answer = |_: Option<&str>, asked: &Question| {
+        if *asked == question { layer("1", &[]) } else { yes(asked) }
+    };
+    let run = |name: &str| done(name, vec![got(question.clone(), "1")]);
+    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    runs_then_keeps(&scratch, &mut plugin);
+    assert_eq!(plugin.times(&question), 1);
+    plugin.version = "2";
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_without(&ends["u"], "closures 1 made it, and this is closures 2"), "{ends:?}");
+    assert_eq!(plugin.times(&question), 2);
+}

@@ -36,6 +36,11 @@ impl Writer {
         self.number(count as u64);
     }
 
+    /// How far it is from one number to the next, which is small in a list that is nearly in order.
+    fn step(&mut self, step: i64) {
+        self.number((step << 1 ^ step >> 63).cast_unsigned());
+    }
+
     fn bytes(&mut self, bytes: &[u8]) {
         self.count(bytes.len());
         self.0.extend_from_slice(bytes);
@@ -136,6 +141,12 @@ impl<'a> Reader<'a> {
         None
     }
 
+    fn step(&mut self) -> Option<i64> {
+        let step = self.number()?;
+        let step = (step >> 1).cast_signed() ^ -(step & 1).cast_signed();
+        (step.unsigned_abs() <= u64::from(u32::MAX)).then_some(step)
+    }
+
     fn bytes(&mut self) -> Option<&'a [u8]> {
         let size = usize::try_from(self.number()?).ok()?;
         let (bytes, rest) = self.0.split_at_checked(size)?;
@@ -167,6 +178,30 @@ impl<'a> Reader<'a> {
             all.push(read(self)?);
         }
         Some(all)
+    }
+
+    /// A list of notes. Most steps have one byte.
+    fn list(&mut self, notes: &[NoteNo]) -> Option<Notes> {
+        let count = usize::try_from(self.number()?).ok().filter(|count| *count <= self.0.len())?;
+        let mut place = 0;
+        let mut whole = true;
+        let mut next = || {
+            place += match self.0.split_first() {
+                Some((byte, rest)) if *byte < 0x80 => {
+                    self.0 = rest;
+                    i64::from(byte >> 1) ^ -i64::from(byte & 1)
+                }
+                _ => self.step()?,
+            };
+            notes.get(usize::try_from(place).ok()?).copied()
+        };
+        let list = (0..count).map(|_| {
+            let note = if whole { next() } else { None };
+            whole = note.is_some();
+            note.unwrap_or_default()
+        });
+        let list = list.collect();
+        whole.then_some(list)
     }
 
     fn one_of<T: Clone>(&mut self, all: &[T]) -> Option<T> {
@@ -217,32 +252,36 @@ impl<'a> Reader<'a> {
 struct Table<'a> {
     facts: &'a Facts,
     questions: Vec<QuestionNo>,
-    question_at: HashMap<QuestionNo, usize>,
+    question_at: Vec<u32>,
     notes: Vec<NoteNo>,
-    note_at: HashMap<NoteNo, usize>,
+    note_at: Vec<u32>,
 }
+
+/// The place of what has no place yet.
+const NONE: u32 = u32::MAX;
 
 impl<'a> Table<'a> {
     fn new(facts: &'a Facts) -> Self {
-        let (question_at, note_at) = (HashMap::new(), HashMap::new());
+        let (question_at, note_at) = (vec![NONE; facts.questions.len()], vec![NONE; facts.notes.len()]);
         Self { facts, questions: Vec::new(), question_at, notes: Vec::new(), note_at }
     }
 
     fn question(&mut self, question: QuestionNo) -> usize {
-        *self.question_at.entry(question).or_insert_with(|| {
+        let place = &mut self.question_at[question as usize];
+        if *place == NONE {
+            *place = self.questions.len() as u32;
             self.questions.push(question);
-            self.questions.len() - 1
-        })
+        }
+        *place as usize
     }
 
     fn note(&mut self, note: NoteNo) -> usize {
-        if let Some(place) = self.note_at.get(&note) {
-            return *place;
+        if self.note_at[note as usize] == NONE {
+            self.question(self.facts.notes.get(note).question);
+            self.note_at[note as usize] = self.notes.len() as u32;
+            self.notes.push(note);
         }
-        self.question(self.facts.notes.get(note).question);
-        self.notes.push(note);
-        self.note_at.insert(note, self.notes.len() - 1);
-        self.notes.len() - 1
+        self.note_at[note as usize] as usize
     }
 
     fn write(&mut self, to: &mut Writer) {
@@ -254,7 +293,7 @@ impl<'a> Table<'a> {
         let mut texts = Vec::new();
         for (place, note) in self.notes.iter().enumerate() {
             let note = self.facts.notes.get(*note);
-            to.count(self.question_at[&note.question]);
+            to.count(self.question_at[note.question as usize] as usize);
             to.answer(&note.answer);
             to.maybe(note.for_all.as_ref(), Writer::answer);
             texts.extend(self.facts.text(note.question, &note.answer).map(|text| (place, text)));
@@ -329,7 +368,12 @@ pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record
     all_lists.count(lists.len());
     for list in lists {
         all_lists.count(list.len());
-        list.iter().for_each(|note| all_lists.count(table.note(*note)));
+        let mut before = 0;
+        for note in list.iter() {
+            let place = table.note(*note) as i64;
+            all_lists.step(place - before);
+            before = place;
+        }
     }
     let mut to = Writer::default();
     to.maker(maker);
@@ -350,7 +394,7 @@ pub fn read_records(facts: &mut Facts, name: &str, bytes: &[u8]) -> Result<Vec<R
 fn records(from: &mut Reader, facts: &mut Facts, name: &str) -> Option<Vec<Record>> {
     let (maker, at_ms) = (Rc::new(from.maker()?), from.number()?);
     let (_, notes) = Table::read(from, facts)?;
-    let lists = from.all(|from| Some(Notes::from(from.all(|from| from.one_of(&notes))?)))?;
+    let lists = from.all(|from| from.list(&notes))?;
     let mut place = 0;
     from.all(|from| {
         let id = format!("{name}:{place}");
