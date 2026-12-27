@@ -23,7 +23,7 @@ func TestThePreviousReleaseServesTheSchemaOfThisTree(t *testing.T) {
 	for _, page := range []string{
 		"/",
 		"/api/v1/inbox",
-		"/api/v1/agents",
+		"/api/v1/broadcasts",
 		"/api/v1/priorities",
 		"/api/v1/projects",
 		"/api/v1/projects/" + project + "/artifacts",
@@ -36,7 +36,9 @@ func TestThePreviousReleaseServesTheSchemaOfThisTree(t *testing.T) {
 		"/api/v1/search?q=release",
 		"/api/v2/issues?project=" + project,
 	} {
-		previous.call(t, http.MethodGet, page, "", http.StatusOK)
+		if _, err := previous.tryCall(http.MethodGet, page, "", http.StatusOK); err != nil {
+			t.Error(err)
+		}
 	}
 	previous.documentText(t, document)
 }
