@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -208,6 +209,45 @@ func TestAConfigurationThatTheRuleDoesNotExplainLeavesNoKey(t *testing.T) {
 			reason := captured.view().builds[ownPackage]
 			if c.reason == "" && reason != "" || !strings.Contains(reason, c.reason) {
 				t.Fatalf("the test's own package has no key because %q, want a reason that holds %q", reason, c.reason)
+			}
+		})
+	}
+}
+
+// Bazel builds a library of another module without this repository's own tags, so in a configuration of its
+// own where the test has one. A tag that such a library has and the test does not is still named, and so is
+// a library of this repository without the test's tag.
+func TestALibraryOfAnotherModuleMayLackTheTagsOfTheTest(t *testing.T) {
+	const tags, apart = "@@rules_go+//go/config:tags", 9000.0
+	for name, c := range map[string]struct {
+		foreign string
+		moves   func(label string) bool
+		reason  string
+	}{
+		"without the test's tag": {"", func(label string) bool { return strings.HasPrefix(label, "@") }, ""},
+		"with another tag": {`["special"]`, func(label string) bool { return strings.HasPrefix(label, "@") },
+			` with ` + tags + ` = "[\"special\"]", and the command and the test's rule give "[\"memory\"]"`},
+		"beside one of this repository": {"", func(label string) bool { return strings.HasPrefix(label, "@") || label == redact },
+			redact + ` with ` + tags + ` = "", and the command and the test's rule give "[\"memory\"]"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			captured := capture(t, oidcTest)
+			moved := captured.apart(captured.result(oidc)["configurationId"], apart, c.moves)
+			if moved == 0 {
+				t.Fatal("the capture holds no such library")
+			}
+			captured.set(oidcInner, "gotags", []string{"memory"})
+			captured.option(oidcInner, tags, `["memory"]`)
+			captured.option(oidc, tags, `["memory"]`)
+			if c.foreign != "" {
+				captured.optionOf(apart, tags, c.foreign)
+			}
+			builds := captured.view().builds
+			if c.reason == "" && len(builds) != 0 {
+				t.Fatalf("with %d libraries in the other configuration, packages have no key: %v", moved, builds)
+			}
+			if c.reason != "" && !slices.ContainsFunc(slices.Collect(maps.Values(builds)), func(why string) bool { return strings.Contains(why, c.reason) }) {
+				t.Fatalf("no package has a reason that holds %q: %v", c.reason, builds)
 			}
 		})
 	}

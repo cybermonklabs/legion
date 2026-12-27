@@ -305,11 +305,44 @@ func (c *captured) labels(label, name string) []string {
 	return out
 }
 
+// apart puts the rules of a configuration whose labels move says into a copy of it with another id, with each
+// edge that leads to one, and gives their count.
+func (c *captured) apart(from any, to float64, move func(label string) bool) int {
+	c.t.Helper()
+	for _, conf := range c.Configurations {
+		if conf["id"] == from {
+			other := clone(c, conf)
+			other["id"] = to
+			c.Configurations = append(c.Configurations, other)
+			break
+		}
+	}
+	moved := 0
+	for _, r := range c.Results {
+		rule := in(r, "target", "rule")
+		if label, _ := rule["name"].(string); r["configurationId"] == from && move(label) {
+			r["configurationId"] = to
+			moved++
+		}
+		for _, e := range list(rule["configuredRuleInput"]) {
+			if label, _ := e["label"].(string); e["configurationId"] == from && move(label) {
+				e["configurationId"] = to
+			}
+		}
+	}
+	return moved
+}
+
 // option sets a build option in the configuration that a rule stands in.
 func (c *captured) option(label, name, value string) {
 	c.t.Helper()
+	c.optionOf(c.result(label)["configurationId"], name, value)
+}
+
+func (c *captured) optionOf(id any, name, value string) {
+	c.t.Helper()
 	for _, conf := range c.Configurations {
-		if conf["id"] != c.result(label)["configurationId"] {
+		if conf["id"] != id {
 			continue
 		}
 		for _, fragment := range list(conf["fragmentOptions"]) {
@@ -321,7 +354,7 @@ func (c *captured) option(label, name, value string) {
 			}
 		}
 	}
-	c.t.Fatalf("the capture of %s holds no Starlark option of the configuration of %s", c.target, label)
+	c.t.Fatalf("the capture of %s holds no Starlark option of the configuration %v", c.target, id)
 }
 
 // gives adds a file to what the test gets: the file of a source tree with this label, or one that the rule

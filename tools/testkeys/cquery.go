@@ -122,8 +122,10 @@ var bookkeeping = regexp.MustCompile(`^(@@rules_go\+//go/private/rules:original_
 // unexplained names an option of a configuration that the test's rule is built in, or a library of it,
 // where neither the public test's configuration nor the race and gotags attributes of the rule explain
 // it, or where it is a Starlark flag that testkeys does not know. A transition of another rule can set
-// either, and no event of the command shows it.
-func (g *graph) unexplained(root, test *configuredRule, config int) string {
+// either, and no event of the command shows it. A library of another module (foreign) may lack tags of
+// the test: rules_go builds it without this repository's own (bazel/go/tags.bzl), which none of its files
+// names in a constraint (//bazel/go:own_tags_test).
+func (g *graph) unexplained(root, test *configuredRule, config int, foreign bool) string {
 	want, have := maps.Clone(g.options[root.config]), g.options[config]
 	if len(want) == 0 || len(have) == 0 {
 		return "options that cquery does not show"
@@ -143,6 +145,7 @@ func (g *graph) unexplained(root, test *configuredRule, config int) string {
 		_, modelled := set[name]
 		switch {
 		case bookkeeping.MatchString(name):
+		case foreign && name == goConfig+"tags" && within(have[name], want[name]):
 		case want[name] != have[name]:
 			return fmt.Sprintf("%s = %q, and the command and the test's rule give %q", name, have[name], want[name])
 		case strings.Contains(name, "//") && !modelled && !harmlessFlags.MatchString(flag) && !linkFlags.MatchString(flag):
@@ -150,6 +153,17 @@ func (g *graph) unexplained(root, test *configuredRule, config int) string {
 		}
 	}
 	return ""
+}
+
+// within says that each of the tags have is one of want, both as cquery writes a list of strings.
+func within(have, want string) bool {
+	var held, given []string
+	for text, tags := range map[string]*[]string{have: &held, want: &given} {
+		if text != "" && json.Unmarshal([]byte(text), tags) != nil {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(held, func(tag string) bool { return !slices.Contains(given, tag) })
 }
 
 // runners are the rules that can stand between a public Go test and its binary, each with the attribute
@@ -323,14 +337,19 @@ func (g *graph) viewOf(target, ran string) (*bazelView, error) {
 // view reads each rule that the binary is built from into the files its groups hold and, in unread,
 // why testkeys cannot tell what Bazel makes of it.
 func (g *graph) view(root *configuredRule, run *launch) *bazelView {
-	unexplained := map[int]string{}
+	type standing struct {
+		config  int
+		foreign bool
+	}
+	unexplained := map[standing]string{}
 	read := func(r *configuredRule) *queryRule {
-		if _, known := unexplained[r.config]; !known {
-			unexplained[r.config] = g.unexplained(root, run.test, r.config)
+		at := standing{r.config, strings.HasPrefix(r.label(), "@")}
+		if _, known := unexplained[at]; !known {
+			unexplained[at] = g.unexplained(root, run.test, at.config, at.foreign)
 		}
 		out := r.queryRule
 		out.Attribute = slices.Clone(r.Attribute)
-		if option := unexplained[r.config]; option != "" {
+		if option := unexplained[at]; option != "" {
 			out.unread = "Bazel builds " + r.label() + " with " + option
 		}
 		for _, name := range []string{"embed", "deps"} {
