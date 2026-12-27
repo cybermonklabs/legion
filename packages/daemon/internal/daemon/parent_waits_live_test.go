@@ -26,8 +26,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-//nolint:paralleltest // The template must outlive all child processes that borrow it.
 func TestParentWaitsTemplate(t *testing.T) {
+	t.Parallel()
 	script := os.Getenv("LEGION_E2E_PARENT_WAITS_SCRIPT")
 	if script == "" {
 		t.Skip("parent-waits.sh owns this fixture")

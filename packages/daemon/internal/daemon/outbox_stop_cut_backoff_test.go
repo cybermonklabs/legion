@@ -73,6 +73,10 @@ func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *t
 		t.Fatal("the start row's first try never reached the runtime")
 	}
 	testwait.Receive(t, "the backoff between the start row's first try and its second", clock.begun)
+	if testwait.Holds(2*time.Second, testwait.Poll, func() bool { return spawns.Load() > 1 }) {
+		t.Fatalf("the runtime was asked for %d launches in the backoff's first two seconds, want the first alone: the second try comes %s after it",
+			spawns.Load(), sup.deps.Timeouts.LaunchBackoff)
+	}
 	m, ok := sup.Machine(token)
 	if !ok {
 		t.Fatal("no machine for the tester")

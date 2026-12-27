@@ -119,6 +119,7 @@ func operatorReaders() []operatorReader {
 		{name: "below", contract: strconv.Itoa(entry - 1)},
 		{name: "at", contract: strconv.Itoa(entry), modern: true},
 		{name: "current", contract: strconv.Itoa(DaemonAPIVersion()), modern: true},
+		{name: "above the daemon's own", contract: strconv.Itoa(DaemonAPIVersion() + 1), modern: true},
 	}
 }
 
@@ -286,6 +287,28 @@ func TestOperatorClaimRoutesServeTheReadersRepresentation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAPodsRecordedContractNeverDecidesTheFormOfAnOperatorClaim(t *testing.T) {
+	t.Parallel()
+	h := podPlacedHarness(t, []supervise.Claim{claimInPod(architectToken, statePodUID, DaemonAPIVersion())})
+	headerless := operatorReader{name: "headerless in a current pod"}
+	const route = "/legion/v1/operator/claims"
+	spawn := headerless.ask(h, http.MethodPost, route, spawnBody())
+	if spawn.Code != http.StatusCreated {
+		t.Fatalf("spawn = %d; body %s", spawn.Code, spawn.Body)
+	}
+	wantOperatorClaimWire(t, spawn.Body.Bytes(), headerless, supervise.StateLaunching, "starting", false)
+	listed := headerless.ask(h, http.MethodGet, route+"?token="+string(architectToken), nil)
+	var page struct {
+		Claims          []json.RawMessage `json:"claims"`
+		PodUpdateRounds json.RawMessage   `json:"pod_update_rounds"`
+	}
+	decodeInto(t, listed, &page)
+	if listed.Code != http.StatusOK || len(page.Claims) != 1 {
+		t.Fatalf("the list = %d with %d claims, want 200 with the architect's; body %s", listed.Code, len(page.Claims), listed.Body)
+	}
+	wantOperatorClaimWire(t, page.Claims[0], headerless, supervise.StateLaunching, "starting", false)
 }
 
 func TestOperatorRetryProjectionKeepsThePhaseWait(t *testing.T) {

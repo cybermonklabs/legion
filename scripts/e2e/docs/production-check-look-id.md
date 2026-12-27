@@ -9,14 +9,14 @@
   a look's task ends with its look however the look ends, and a todo on an issue whose work merged starts its next change, which closes the open check as not run (D17 and D6 of the done-by-checks plan), so a report of that check's look is refused `409 CHECK_NOT_OPEN`;
   the boot on a store the release before left gives a new look id and a new task to each open look that `workflow.Engine.RepairOpenChecks` names, among them a look of a root out of the workflow whose look id the way back kept ("Rolling back the release whose look report gives its look id" in `docs/rollbacks/20261127171352_production_check_look_id.md`) and whose tester holds that id in a delivery that holds none, while a root that runs again keeps its look's id, and no text that release left reaches a connection;
   and no look id is in a route a role reads or in the daemon's log.
-  `--base-commit <rev>` makes the same run over a `git archive` of that commit, which is the negative control: each step but `id hidden` fails there, at the assertion its check's negative control names.
+  `--base-commit <rev>`, from a checkout of `1cc898294ab3`, makes the same run over a `git archive` of that commit, which is the negative control (today's driver does not build over it): each step but `id hidden` fails there, at the assertion its check's negative control names.
   Needs `go`, `git`, `jj` 0.38 or later, `awk`, `tar` and `python3`; no cluster, agent, Bun or tmux.
 
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/production-check-look-id.sh     # → "production check look id e2e: PASS in <n>s", exit 0
 LEGION_TEST_PG_DSN=… \
-  bash scripts/e2e/production-check-look-id.sh --base-commit <rev>     # → "production check look id negative control: PASS in <n>s", exit 0
+  bash scripts/e2e/production-check-look-id.sh --base-commit <rev>     # from a checkout of 1cc898294ab3 → "production check look id negative control: PASS in <n>s", exit 0
 ```
 
 dispatch://INFRA-3518's live proof that the report of a production check's look gives the look's secret id, which only that look's own task carries, and that the daemon takes the look a report is of from that id, never from the turn the report came in.
@@ -57,7 +57,8 @@ A look's bound and a look's wake are brought forward by SQL on `outbox.next_at`,
 
 `--base-commit <rev>` takes the tree of that commit with `git archive` into a directory of the run's own under `TMPDIR`, lays this checkout's driver file over it, and makes the same four checks there in a subshell whose root is that tree, with `PRODUCTION_CHECK_LOOK_ID_BASE=1`, so the daemon the driver builds is the base's.
 Today's driver no longer builds over the commit before the look id, since it uses helpers that tree lacks, such as `claimHeldIn`: run the control from a checkout of `1cc898294ab3`, the commit that added the driver.
-The driver reads the routes as raw JSON and each column the change adds by SQL, and under that variable it sends no `lookId`, which the base daemon's strict decoder refuses, reads no look id, reads and writes no column the change adds, and runs only the parts each check's negative control names.
+The driver searches the routes' answers as the text they came in, decodes the record route into a type of its own, and reads claims and checks through its checkout's own types and by SQL.
+Under that variable it sends no `lookId`, which the base daemon's strict decoder refuses, reads no look id, reads and writes no column the change adds, and runs only the parts each check's negative control names.
 That run must fail, and the script's `negative-control` check reads its `proof.log` for each step failing at the assertion its check's negative control names, with the refusal that control names:
 `late turn` at part 1's `report` (`409 HANDOFF_ALREADY_RECORDED`) and part 3's (`409 CHECK_LOOK_NOT_SERVED`), `testing turn behind the close` at `no-id-refusal` and `ended look` at part 1's `report` (each `409 CHECK_LOOK_NOT_SERVED`), `task ends with its look` at the `next-look` of parts 2 and 4, and `upgrade` at the `seeded-text` of parts 1, 2 and 8 and of each half of part 6, where the text the release before left reaches the tester's connection once its claim is ready.
 Parts 7 to 10 of `task ends with its look` hold D17 and D6, and part 11 holds that a refusal the agent answers charges no prompt failure: these came after the base, so the parts do not run there.

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -34,7 +35,7 @@ func TestOperatorCompatibilityProjectionKeepsTheStoredSnapshotAndCurrentSchema(t
 						request.Header.Set(pluginContractHeader, reader.contract)
 					}
 					recorder := httptest.NewRecorder()
-					(&server{}).writeOperatorClaim(recorder, request, http.StatusOK, view)
+					(&server{log: slog.New(slog.DiscardHandler)}).writeOperatorClaim(recorder, request, http.StatusOK, view)
 					served := recorder.Body.Bytes()
 					got := wantOperatorClaimWire(t, served, reader, stored, word, inTurn)
 					if got.PhaseNotRestarted != "Keep the phase's wait." || got.PluginContract != target ||
@@ -83,7 +84,7 @@ func TestOperatorCompatibilityLeavesUnstatedStateAndAgentActionsCurrent(t *testi
 			wantClaimView(t, "the unstated state's "+role, view, supervise.StateWorking, DaemonAPIVersion())
 		}
 	}
-	s := &server{}
+	s := &server{log: slog.New(slog.DiscardHandler)}
 	for _, reader := range operatorReaders() {
 		request := httptest.NewRequest(http.MethodPost, "/legion/v1/agents/retry", nil)
 		if reader.contract != "" {
