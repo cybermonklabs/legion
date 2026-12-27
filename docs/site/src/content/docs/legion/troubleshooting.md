@@ -1433,7 +1433,7 @@ The lines name a claim, and each says less than the whole:
   idle writes none, and the line says the claim is stale rather than that it is stuck.
   Its `claims/ready` and `claims/activity` are served and write no such line, and so is its
   re-registration while its relaunch is held.
-  A native Codex launch's secret-authenticated `claims/turn-outcome` is also served after exact live-launch identity checks, without a previously marked hold.
+  A native Codex launch's secret-authenticated `claims/turn-outcome` is also served after exact recorded-process identity checks, without a previously marked hold.
   Its ordinary 200 outcome response is not evidence that background work ended; missing activity still holds replacement as `unreported`.
 
 - **`supervise: an event failed`** at Error, with `claim=`, `event=supervise.StalePlugin` and the

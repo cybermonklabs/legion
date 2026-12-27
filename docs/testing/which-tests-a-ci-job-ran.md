@@ -65,11 +65,9 @@ Missing, unreadable, oversized or time-limited observations are incomplete evide
 The fetch emits no diagnostic dump on success.
 
 The Bun output wrapper records install publication and payload boundaries on stderr.
-The OMP cache preparer separately records native-cache preparation, direct models-process exit observation, stderr-drain completion and complete parse retention.
+The OMP cache preparer separately records native-cache preparation, the models command phase and complete parse retention.
 Native-cache preparation includes locking, validation and publication, not only extraction.
 Complete parse retention includes its existence check, normalization and size marker.
-The models exit record retains Bun's raw exit and signal fields without identifying a signal sender.
-An absent marker, exit 143 or null signal field does not identify a timeout cause.
 These fixed-count observations change no command, child timeout or cache assertion and are not written into cache artifacts.
 
 ## Cache and reruns

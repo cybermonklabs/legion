@@ -194,7 +194,9 @@ judge_arm() {
       arm_why="$checks holds a line that is no check's: $line"
       return
     }
-    name=${BASH_REMATCH[1]} verdict=${BASH_REMATCH[2]} detail=${BASH_REMATCH[4]}
+    verdict=${BASH_REMATCH[2]} detail=${BASH_REMATCH[4]}
+    name=${line#check }
+    name=${name%%:*}
     if [ "$name" != "${order[$at]:-}" ]; then
       arm_why="its line $((at + 1)) names $name, where the driver's check $((at + 1)) is ${order[$at]:-none}"
       return

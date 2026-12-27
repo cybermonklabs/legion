@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  The plugin cache preparer reports native-cache preparation, the models process exit, stderr-drain completion and parse retention separately. These diagnostic records leave its commands, child timeout, assertions and generated cache unchanged.
+  The plugin cache preparer reports native-cache preparation, the models command phase and parse retention separately. These diagnostic records leave its commands, child timeout, assertions and generated cache unchanged.
 time: 2026-12-26T19:05:00Z
 custom:
   Issue: BET-2550

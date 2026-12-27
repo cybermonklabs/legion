@@ -1,11 +1,11 @@
 diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
-index 51408e9..9e7d254 100644
+index 7eb134d910..067dbc6bd3 100644
 --- a/packages/daemon/internal/supervise/plugin.go
 +++ b/packages/daemon/internal/supervise/plugin.go
-@@ -556,9 +556,7 @@ func (m *Machine) staleRegistration(ctx context.Context, got int, reregistration
+@@ -131,9 +131,7 @@ func (m *Machine) staleRegistration(ctx context.Context, got int, reregistration
  		return nil
  	}
- 	if reregistration {
+ 	if reregistration && !m.initialRelaunchWaits() {
 -		if m.holdsReplacement(ctx, "registration") {
 -			return nil
 -		}

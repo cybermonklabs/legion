@@ -213,12 +213,14 @@ func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 	return m.runWake(ctx, waiting, true)
 }
 
+func (w *wake) rereadsHold() bool { return w.kind == WakePluginRefresh || w.readsHold }
+
 func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error {
 	var let wakepace.Let
 	if !paced {
 		let = m.spendKeptPlace()
 	}
-	if (waiting.kind == WakePluginRefresh || waiting.readsHold) && m.staleReplacementOverturned(ctx) {
+	if waiting.rereadsHold() && m.staleReplacementOverturned(ctx) {
 		m.watchAgain()
 		if m.spendStart() {
 			return m.persistSpentStart(ctx)

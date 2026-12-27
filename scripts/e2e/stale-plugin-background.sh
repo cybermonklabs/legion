@@ -172,7 +172,7 @@ fetch_release() {
   pair=$("$built" version | sed -n 2p)
   [[ "$pair" =~ ^plugins\ @sjawhar/pi-legion\ ([^ ]+)\ @sjawhar/pi-envoy\ ([^ ]+)$ ]] ||
     refuse "$tag's legion version names no plugin pair on its second line: '$pair'"
-  legion_version=${BASH_REMATCH[1]} envoy_version=${BASH_REMATCH[2]}
+  IFS=' ' read -r _ _ legion_version _ envoy_version <<<"$pair"
   for pkg in pi-envoy pi-legion; do
     version=$legion_version
     [ "$pkg" = pi-legion ] || version=$envoy_version

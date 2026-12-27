@@ -230,6 +230,53 @@ func TestAStalePluginReplacementThePauseHoldsStopsItsProcessOnce(t *testing.T) {
 	}
 }
 
+func TestAStalePluginReplacementWhosePauseStopFailedAsksToStopAgain(t *testing.T) {
+	t.Parallel()
+	var armed atomic.Bool
+	h, flag := pauseHarness(t, queuedClaim())
+	pacer, _ := countedPacer(h.deps.Clock, wakepace.New(0, 1, nil), func() {
+		if armed.CompareAndSwap(true, false) {
+			flag.set(7)
+		}
+	})
+	h.deps.WakePace = WakePace{Pacer: pacer, Rate: wakeRate, Burst: 1, Interval: time.Minute / wakeRate}
+	h.start(queuedClaim())
+	h.reach(StateIdle)
+	h.m.deps.PluginContract = refreshContract
+	h.reportActivity()
+	live, _ := h.liveUntilStopped()
+	h.rt.FailStop(errors.New("the runtime refused the stop"))
+	armed.Store(true)
+
+	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
+
+	h.wantStarts(h.token, 1)
+	if n := suspendsOf(h.rt.Calls(), live); n != 1 {
+		t.Fatalf("under pause: suspended %d times, want 1 refused attempt", n)
+	}
+	h.rt.FailStop(nil)
+	flag.set(0)
+	h.advance(0)
+
+	h.wantStarts(h.token, 2)
+	h.wantState(StateLaunching)
+	h.wantBudgets(Budgets{})
+	calls := h.rt.Calls()
+	at := -1
+	for i, call := range calls {
+		if call.Method == "Resume" && call.Spec.Claim == h.token {
+			at = i
+		}
+	}
+	if at < 0 {
+		t.Fatalf("the let-out resumed nothing (calls: %v)", h.rt.Methods())
+	}
+	if before, after := suspendsOf(calls[:at], live), suspendsOf(calls[at+1:], live); before != 2 || after != 0 {
+		t.Errorf("suspended %d times before Resume and %d after, want 2 before (refused pause stop + retry) and 0 after",
+			before, after)
+	}
+}
+
 type podGateAtStop struct {
 	*fake.Runtime
 	holder func() claim.Token

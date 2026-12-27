@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const holdLine = "supervise: the process speaks another plugin contract; its relaunch waits for the work its process reported"
@@ -38,6 +39,10 @@ func TestReplacementHoldOfEachReading(t *testing.T) {
 	ready := fixture(StateReady)
 	noProcess := worker
 	noProcess.Locator = nil
+	ended := worker
+	ended.ProcessEnded = EndedProcess{At: lastTurn.Add(time.Second), Generation: ended.Generation, Incarnation: ended.Locator.Incarnation}
+	endedInTurn := working
+	endedInTurn.ProcessEnded = EndedProcess{At: lastTurn.Add(time.Second), Generation: endedInTurn.Generation, Incarnation: endedInTurn.Locator.Incarnation}
 	controller := controllerClaim()
 	controller.State, controller.LastTurnStart, controller.Locator = StateIdle, lastTurn, worker.Locator
 	controllerWorking := controller
@@ -66,6 +71,8 @@ func TestReplacementHoldOfEachReading(t *testing.T) {
 		{name: "read-failed", claim: worker, report: settled(lastTurn.Add(time.Second)), readErr: errActivityRead, want: HoldReadFailed},
 		{name: "turn", claim: working, report: running(lastTurn), readErr: errActivityRead, want: HoldTurn},
 		{name: "no-process", claim: noProcess, report: running(lastTurn), readErr: errActivityRead, want: HoldNone},
+		{name: "process-ended", claim: ended, report: running(lastTurn), readErr: errActivityRead, want: HoldNone},
+		{name: "process-ended-in-turn", claim: endedInTurn, report: running(lastTurn), readErr: errActivityRead, want: HoldTurn},
 		{name: "controller-idle", claim: controller, readErr: errActivityRead, want: HoldNone},
 		{name: "controller-turn", claim: controllerWorking, report: running(lastTurn), readErr: errActivityRead, want: HoldNone},
 		{name: "controller-running", claim: controller, report: running(lastTurn), want: HoldNone},
@@ -576,4 +583,178 @@ func TestAStoreThatRefusesAReportsWriteAnswersAFailureAndWritesNothing(t *testin
 		t.Errorf("the report the store refused to write = %v, want the store's failure and no claim.InvalidSecret", err)
 	}
 	h.wantStoredReport(ActivityReport{At: kept, Background: true, Kinds: []string{"async-job"}})
+}
+
+func TestARepeatedInitialStaleRegistrationKeepsItsParkedRelaunch(t *testing.T) {
+	t.Parallel()
+	staleReq := func(h *harness) RequestRegister {
+		return RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
+			SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: staleContract}
+	}
+	for _, tc := range []struct {
+		name    string
+		charged bool
+		repeat  bool
+	}{
+		{name: "uncharged-repeated", repeat: true},
+		{name: "charged-repeated", charged: true, repeat: true},
+		{name: "silent-after-first-refusal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := pacedHarness(t, wakeRate)
+			h.m.deps.PluginContract, h.m.deps.PluginRelaunchable = refreshContract, true
+			h.launch()
+			h.connect()
+			if tc.charged {
+				h.m.mu.Lock()
+				h.m.claim.PluginRelaunchFor = refreshContract
+				h.m.mu.Unlock()
+			}
+			want := claim.StalePluginContract(staleContract, refreshContract)
+			var refusal claim.Refusal
+			if err := h.handle(staleReq(h)); !errors.As(err, &refusal) || refusal != want {
+				t.Fatalf("first registration = %v, want %v", err, want)
+			}
+			waiting, budgets := h.wantWaitingWake(WakeLaunch), h.claim().Budgets
+			if tc.repeat {
+				if err := h.handle(staleReq(h)); !errors.As(err, &refusal) || refusal != want {
+					t.Fatalf("repeated initial registration = %v, want %v", err, want)
+				}
+				h.wantBudgets(budgets)
+				h.wantWakeDueAt(waiting)
+			}
+			h.advance(waiting.At.Sub(h.clock.Now()))
+			h.wantStarts(h.token, 2)
+			h.wantBudgets(budgets)
+		})
+	}
+}
+
+func TestAHeldStaleReregistrationKeepsUnrelatedRestartsAndHoldsRefreshWakes(t *testing.T) {
+	t.Parallel()
+	restartContinues := func(t *testing.T, r *holdRig) {
+		t.Helper()
+		waiting := r.wantWaitingWake(WakeLaunch)
+		if err := r.reregister(); err != nil {
+			t.Fatalf("re-registration while unrelated restart waits = %v, want accepted", err)
+		}
+		r.advance(waiting.At.Sub(r.clock.Now()))
+		if got := r.starts(r.token) - r.started; got != 1 {
+			t.Fatalf("waiting restart ran %d times, want 1", got)
+		}
+	}
+
+	t.Run("changed-address-restart-continues", func(t *testing.T) {
+		r := newHoldRig(t, StateIdle)
+		r.mark()
+		r.reportActivity("async-job")
+		r.observe(runtime.StaleAddress)
+		restartContinues(t, r)
+	})
+
+	t.Run("stalled-turn-restart-continues", func(t *testing.T) {
+		h := pacedHarness(t, wakeRate)
+		h.deps.PluginRelaunchable = true
+		stepped := h.clock.Now().Add(-backstopBound - time.Minute)
+		working := stalePluginClaim(wakeClaim(secondToken, StateWorking), h.deps.PluginContract)
+		working.State = StateWorking
+		working.Step = StepRecord{At: stepped, TurnStartedAt: stepped, Tool: "bash", CallID: "toolu_turn1_0", StartedAt: stepped}
+		working.Pending = &Delivery{ID: "outbox:7", Task: "implement the plan", QueuedAt: stepped, DeliveredAt: stepped, ConfirmedAt: stepped}
+		stalled := h.machineFor(working)
+		h.must(RequestSpawn{Claim: h.token})
+		h.mustPostTo(stalled, StallBackstop{Claim: secondToken, Bound: backstopBound, Deadline: stepped.Add(backstopBound), Step: working.Step})
+		if w := stalled.View().WakeWaiting; w == nil || w.Kind != WakeLaunch {
+			t.Fatalf("backstop restart is not waiting: %+v", w)
+		}
+		c := stalled.Claim()
+		err := stalled.Handle(h.ctx, RequestRegister{Claim: secondToken, Generation: c.Generation, Session: c.Session,
+			SessionFile: c.SessionFile, CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract - 1})
+		if err != nil {
+			t.Fatalf("held stale re-registration over stalled-turn restart = %v, want accepted", err)
+		}
+		h.clock.Advance(wakeInterval + wakePart)
+		testwait.Returns(t, "the stalled claim's decisions to end", stalled.Wait)
+		if n := h.starts(secondToken); n != 1 {
+			t.Fatalf("stalled-turn restart made %d starts, want 1", n)
+		}
+	})
+
+	t.Run("reviewer-moved-head-restart-continues", func(t *testing.T) {
+		h := newBareHarness(t)
+		h.pace = pacedDeps(wakeRate)
+		h.pace(&h.deps)
+		recorded := &recordedHead{head: "head-1"}
+		h.deps.ReviewHead = recorded.answer
+		h.specs.setReviewHead("head-1")
+		c := queuedClaim()
+		c.Token, c.Role = "legion-LEGION-209-reviewer", claim.RoleReviewer
+		h.token = c.Token
+		if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		h.start(c)
+		h.reach(StateIdle)
+		h.m.deps.PluginContract, h.m.deps.PluginRelaunchable = refreshContract, true
+		r := &holdRig{harness: h, gate: newFakeAdmitter()}
+		r.mark()
+		r.reportActivity("async-job")
+		recorded.set("head-2")
+		h.specs.setReviewHead("head-2")
+		h.must(ReviewHeadMoved{Claim: h.token, Generation: h.generation(), Head: "head-2"})
+		restartContinues(t, r)
+	})
+
+	t.Run("waiting-sweep-refresh-still-held", func(t *testing.T) {
+		r := newHoldRig(t, StateIdle)
+		r.reportActivity()
+		r.mark()
+		r.pass("sweep")
+		waiting := r.wantWaitingWake(WakePluginRefresh)
+		r.reportActivity("async-job")
+		if err := r.reregister(); err != nil {
+			t.Fatalf("re-registration with running work = %v, want accepted", err)
+		}
+		r.advance(waiting.At.Sub(r.clock.Now()))
+		if got := r.starts(r.token) - r.started; got != 0 {
+			t.Fatalf("waiting refresh ran %d times over running work, want 0", got)
+		}
+	})
+
+	t.Run("settled-reregistration-wake-still-held-after-work-starts", func(t *testing.T) {
+		r := newHoldRig(t, StateIdle)
+		r.mark()
+		r.reportActivity()
+		var refusal claim.Refusal
+		if err := r.reregister(); !errors.As(err, &refusal) {
+			t.Fatalf("settled stale re-registration = %v, want refusal", err)
+		}
+		waiting := r.wantWaitingWake(WakeLaunch)
+		r.reportActivity("async-job")
+		if err := r.reregister(); err != nil {
+			t.Fatalf("re-registration after reporting running work = %v, want accepted", err)
+		}
+		r.advance(waiting.At.Sub(r.clock.Now()))
+		if got := r.starts(r.token) - r.started; got != 0 {
+			t.Fatalf("settled re-registration wake ran %d times over running work, want 0", got)
+		}
+	})
+}
+
+func TestAProcessSeenToHaveDiedDoesNotHoldItsOwnReplacement(t *testing.T) {
+	t.Parallel()
+	r := newHoldRig(t, StateIdle)
+	r.mark()
+	r.reportActivity()
+	r.pass("sweep")
+	waiting := r.wantWaitingWake(WakePluginRefresh)
+	r.reportActivity("async-job")
+	r.observe(runtime.Gone)
+	r.advance(waiting.At.Sub(r.clock.Now()))
+
+	if got := r.starts(r.token) - r.started; got != 1 {
+		t.Fatalf("dead worker replacement ran %d times, want 1 (state %s, process ended %t)",
+			got, r.claim().State, !r.claim().ProcessEndedAt().IsZero())
+	}
+	r.wantState(StateLaunching)
+	r.wantBudgets(Budgets{})
 }

@@ -5,9 +5,9 @@ package api
 // another contract than the daemon's, whether or not its automatic refresh is held. No request,
 // answer or state shape changes.
 //
-// The native Codex plugin stops its process on a refused turn outcome, so the stale `409` that
-// entry 20261224000500 (stale-plugin-drain) kept on this route ended the background work that
-// entry preserves.
+// A native Codex plugin built before #14550 stops its process on a refused turn outcome, so the
+// stale `409` that entry 20261224000500 (stale-plugin-drain) kept on this route ended the
+// background work that entry preserves.
 //
 // The claim's machine compares the report with the claim before it records the outcome: it
 // refuses another secret, another session, a backend that is no longer Codex or a launch that

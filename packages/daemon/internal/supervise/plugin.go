@@ -130,7 +130,7 @@ func (m *Machine) staleRegistration(ctx context.Context, got int, reregistration
 			"incarnation", m.claim.Locator.Incarnation, "pluginContract", got, "daemonApiVersion", m.deps.PluginContract)
 		return nil
 	}
-	if reregistration {
+	if reregistration && !m.initialRelaunchWaits() {
 		if m.holdsReplacement(ctx, "registration") {
 			return nil
 		}
@@ -158,6 +158,10 @@ func (m *Machine) staleRegistration(ctx context.Context, got int, reregistration
 		return err
 	}
 	return refusal
+}
+
+func (m *Machine) initialRelaunchWaits() bool {
+	return m.claim.State == StateRegistered && m.launchWaits() && !m.wake.rereadsHold()
 }
 
 const staleRelaunchHeldLine = "supervise: a registration on another plugin contract reached a claim whose relaunch the project release holds; nothing is relaunched or charged here"
@@ -324,7 +328,8 @@ const (
 // another launch and for a row whose report has no time, and claim.ReadSessionWork reads a zero
 // time as unreported. It reads, in this order, and the first that matches decides: the steps that
 // read the claim alone (claimHold), where a claim that records no process and the project
-// controller are never held and a claim in a turn is held for that turn; a read that failed holds;
+// controller are never held, a claim in a turn is held for that turn, and a claim whose process is
+// already recorded as ended is not held; a read that failed holds;
 // and the report is read against the claim's last turn's start (claim.ReadSessionWork): no report,
 // or one read before that start, holds as unreported, one that names running work holds as
 // background, and one that names none lets the replacement through.
@@ -345,6 +350,8 @@ func claimHold(c Claim) (hold RefreshHold, decided bool) {
 		return HoldNone, true
 	case c.State == StateWorking:
 		return HoldTurn, true
+	case !c.ProcessEndedAt().IsZero():
+		return HoldNone, true
 	}
 	return HoldNone, false
 }

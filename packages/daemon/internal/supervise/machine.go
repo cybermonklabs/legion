@@ -2096,7 +2096,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 }
 
 func (m *Machine) heldTryWake(l launchTry, token string) *wake {
-	l.stopFirst = false
+	l.stopFirst = l.stopFirst && m.stopUnconfirmed
 	held := &wake{kind: l.intent.waitsUnder(), state: m.claim.State, paid: true, ran: true, again: m.launchFromTop(l)}
 	held.run = func(ctx context.Context) error {
 		if held.park == nil {
