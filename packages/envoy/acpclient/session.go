@@ -18,8 +18,9 @@ type ReopenRequest struct {
 	// changes nothing, and takes the new one only after Close (codex-acp 2.18.0, measured by
 	// INFRA-8609's Codex lead on 2026-12-27).
 	Cwd string
-	// McpServers are the servers to connect for the session. Nil is sent as an empty list,
-	// because ACP's request has no default for it.
+	// McpServers are the servers to connect for the session, and nil is none. The SDK writes an
+	// empty list where session/load states one and nothing where session/resume does not, so this
+	// package passes the caller's list on unchanged.
 	McpServers []acp.McpServer
 	// Meta goes in the request's _meta.
 	Meta map[string]any
@@ -66,11 +67,11 @@ func (c *Conn) Resume(ctx context.Context, id acp.SessionId, r ReopenRequest) (*
 	resp, err := c.csc.ResumeSession(ctx, acp.ResumeSessionRequest{
 		SessionId:  id,
 		Cwd:        r.Cwd,
-		McpServers: servers(r.McpServers),
+		McpServers: r.McpServers,
 		Meta:       meta,
 	})
 	if err != nil {
-		return nil, reopenError(err)
+		return nil, reopenError(asked(ctx, err))
 	}
 	return &Session{c: c, id: id, meta: metaMap(resp.Meta)}, c.settle(ctx)
 }
@@ -89,11 +90,11 @@ func (c *Conn) Load(ctx context.Context, id acp.SessionId, r ReopenRequest) (*Se
 	resp, err := c.csc.LoadSession(ctx, acp.LoadSessionRequest{
 		SessionId:  id,
 		Cwd:        r.Cwd,
-		McpServers: servers(r.McpServers),
+		McpServers: r.McpServers,
 		Meta:       meta,
 	})
 	if err != nil {
-		return nil, reopenError(err)
+		return nil, reopenError(asked(ctx, err))
 	}
 	return &Session{c: c, id: id, meta: metaMap(resp.Meta)}, c.settle(ctx)
 }
@@ -106,9 +107,9 @@ func (c *Conn) Load(ctx context.Context, id acp.SessionId, r ReopenRequest) (*Se
 // context, so no $/cancel_request follows the caller's ctx to the agent. Cancel stops the turn.
 //
 // The answer is the agent's whenever the turn ended, also beside an error: a ctx that ends during
-// the wait for the handler gives a usable acp.PromptResponse and a non-nil error. A caller tells
-// that apart from a failed turn by the answer's StopReason, which is empty only where no turn
-// ended.
+// the wait for the handler gives the agent's acp.PromptResponse and a non-nil error, where a
+// failed turn gives the zero value. This package reads nothing out of that answer, so a caller
+// that tells the two apart by its StopReason is trusting the agent to have sent one.
 func (s *Session) Prompt(ctx context.Context, r acp.PromptRequest) (acp.PromptResponse, error) {
 	r.SessionId = s.id
 
@@ -153,6 +154,10 @@ func (s *Session) Close(ctx context.Context) error {
 // where no turn runs, and with ErrNoSteering where the agent does not offer it. A Steer that
 // answers ErrIdle put nothing into the conversation, so the caller can send the same blocks with
 // Prompt: this package always asks for that behaviour, and meta cannot change it.
+//
+// Only an answer that says the agent took the message is a success. codex-acp answers "failed"
+// for a steer it could not take (src/AcpExtensions.ts), and an answer this package does not know
+// is an error too, because a caller that read it as a success would lose the message.
 func (s *Session) Steer(ctx context.Context, blocks []acp.ContentBlock, meta map[string]any) error {
 	if !s.c.steering {
 		return ErrNoSteering
@@ -175,19 +180,28 @@ func (s *Session) Steer(ctx context.Context, blocks []acp.ContentBlock, meta map
 	})
 	if err != nil {
 		if isMethodNotFound(err) {
-			return named(ErrNoSteering, err)
+			return named(ErrNoSteering, asked(ctx, err))
 		}
-		return err
+		return asked(ctx, err)
 	}
 
 	var result legionacp.SteeringResult
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return fmt.Errorf("acpclient: the agent's steering answer: %w", err)
 	}
-	if result.Outcome == legionacp.OutcomePromptRequired {
+	switch result.Outcome {
+	case legionacp.OutcomeInjected:
+		return nil
+	case legionacp.OutcomeStartedNewTurn:
+		// The message is in the conversation, in a turn of its own. This package always asks for
+		// promptRequired, so an agent that answers this ignored that: say so rather than let a
+		// caller believe the running turn has the message.
+		return fmt.Errorf("acpclient: the agent started a turn of its own for the steered message, having been asked for %s", legionacp.IdlePromptRequired)
+	case legionacp.OutcomePromptRequired:
 		return ErrIdle
+	default:
+		return fmt.Errorf("acpclient: the agent answered the steer %q, which is no outcome this package knows, so the message may be lost: %s", result.Outcome, raw)
 	}
-	return nil
 }
 
 // Cancel stops the running turn and keeps the session.
@@ -222,15 +236,6 @@ func reopenError(err error) error {
 		}
 		return err
 	}
-}
-
-// servers is the list to send, never nil, because ACP's resume and load requests state no default
-// for it.
-func servers(list []acp.McpServer) []acp.McpServer {
-	if list == nil {
-		return []acp.McpServer{}
-	}
-	return list
 }
 
 // metaOf encodes a caller's _meta, and is nil for none.

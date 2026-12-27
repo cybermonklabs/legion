@@ -36,7 +36,7 @@ func sentLines(a *agent) []string {
 func ask(t *testing.T, a *agent, id, method, params string) rpcReply {
 	t.Helper()
 	a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"method":%q,"params":%s}`, id, method, params))
-	deadline := time.Now().Add(wait)
+	deadline := time.After(wait)
 	for {
 		for _, line := range sentLines(a) {
 			var r rpcReply
@@ -48,10 +48,13 @@ func ask(t *testing.T, a *agent, id, method, params string) rpcReply {
 			}
 			return r
 		}
-		if time.Now().After(deadline) {
+		// Every line the client sends is in a.lines before the rig passes it on, so a line
+		// arriving is the fact this waits on, and nothing here sleeps.
+		select {
+		case <-a.got:
+		case <-deadline:
 			t.Fatalf("the client sent no answer to %s within %s; it sent %v", method, wait, sentLines(a))
 		}
-		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -231,8 +234,10 @@ func TestUnservedClientMethodsAnswerMethodNotFound(t *testing.T) {
 		{acp.ClientMethodTerminalWaitForExit, `{"sessionId":"ses-1","terminalId":"t1"}`},
 	} {
 		got := ask(t, a, fmt.Sprint(9200+i), tc.method, tc.params)
-		if got.Error == nil || got.Error.Code != codeMethodNotFound {
-			t.Errorf("%s answered %+v, want method not found (%d)", tc.method, got, codeMethodNotFound)
+		// The code is written out: a test that scripts the agent, or reads its answer, with the
+		// package's own constant cannot fail when that constant moves.
+		if got.Error == nil || got.Error.Code != -32601 {
+			t.Errorf("%s answered %+v, want method not found (-32601)", tc.method, got)
 		}
 	}
 }
@@ -301,11 +306,10 @@ func TestSteerIgnoresACallersIdleBehavior(t *testing.T) {
 	}
 }
 
-// Resume and Load send the caller's directory and _meta, and a list of servers that is never
-// null. The two requests differ in this SDK: load states mcpServers (LoadSessionRequest,
-// `json:"mcpServers"`), so an empty list goes on the wire as [], while resume leaves it out
-// (ResumeSessionRequest, `json:"mcpServers,omitempty"`), so an empty list is sent as no field at
-// all. Neither ever sends null, which is what a nil list would give for load.
+// Resume and Load send the caller's directory and _meta, and never a null list of servers. The SDK
+// itself sees to that: LoadSessionRequest's MarshalJSON writes a nil list as [], and
+// ResumeSessionRequest leaves an empty or nil list out (`json:"mcpServers,omitempty"`). So this
+// holds the wire, and not the package's own servers function, which changes nothing on it.
 func TestReopenSendsTheCallersFieldsAndNoNullServerList(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -664,7 +668,7 @@ func TestNamedErrorsKeepTheAgentsAnswer(t *testing.T) {
 			done <- err
 		}()
 		m := a.next(acp.AgentMethodSessionLoad)
-		a.replyError(m.ID, codeMethodNotFound, "Method not found", `{"vendor.example/why":{"tries":2}}`)
+		a.replyError(m.ID, -32601, "Method not found", `{"vendor.example/why":{"tries":2}}`)
 		err := <-done
 		if !errors.Is(err, ErrNotOffered) {
 			t.Fatalf("Load = %v, want ErrNotOffered", err)
@@ -682,7 +686,7 @@ func TestNamedErrorsKeepTheAgentsAnswer(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- s.Steer(t.Context(), []acp.ContentBlock{acp.TextBlock("x")}, nil) }()
 		m := a.next(legionacp.MethodSteering)
-		a.replyError(m.ID, codeMethodNotFound, "Method not found", `{"vendor.example/why":{"tries":2}}`)
+		a.replyError(m.ID, -32601, "Method not found", `{"vendor.example/why":{"tries":2}}`)
 		err := <-done
 		if !errors.Is(err, ErrNoSteering) {
 			t.Fatalf("Steer = %v, want ErrNoSteering", err)
@@ -724,12 +728,12 @@ func TestTheKindsTheAgentsSendReachTheHandler(t *testing.T) {
 		// Oh My Pi 18.18.6, in the order of how often the captures hold them.
 		{"agent_message_chunk", `,"content":{"type":"text","text":"x"}`},
 		{"session_info_update", `,"title":"a session"`},
-		{"usage_update", `,"usage":{"inputTokens":1,"outputTokens":2}`},
+		{"usage_update", `,"size":200000,"used":12`},
 		{"tool_call_update", `,"toolCallId":"call-1","status":"completed"`},
 		{"user_message_chunk", `,"content":{"type":"text","text":"x"}`},
 		{"available_commands_update", `,"availableCommands":[]`},
 		{"tool_call", `,"toolCallId":"call-2","title":"ls","status":"pending"`},
-		{"config_option_update", `,"configId":"model","value":"stub"`},
+		{"config_option_update", `,"configOptions":[]`},
 		{"current_mode_update", `,"currentModeId":"default"`},
 		// codex-acp 2.18.0 on ACP version 1.
 		{"async_task_spawned", `,"asyncTaskId":"t1","name":"npm test","taskType":"shell"`},
@@ -760,6 +764,9 @@ func TestTheKindsTheAgentsSendReachTheHandler(t *testing.T) {
 			t.Errorf("%s lost the agent's own _meta: %s", k.kind, u.Raw)
 		}
 		if listsKind(k.kind) {
+			if u.Typed == nil || u.Fault != FaultNone {
+				t.Errorf("%s is a kind this SDK lists, and came through with fault %s: %v", k.kind, u.Fault, u.Err)
+			}
 			continue
 		}
 		unlisted++
@@ -772,4 +779,141 @@ func TestTheKindsTheAgentsSendReachTheHandler(t *testing.T) {
 		t.Fatal("this SDK lists every kind in the table, so nothing here holds rule 7; add a kind it does not list")
 	}
 	t.Logf("%d of the %d kinds the agents send are not listed by this SDK", unlisted, len(kinds))
+}
+
+// outcome waits for a call that must end without another request to the agent. A request that the
+// agent gets instead fails the test by name, where a bare receive would wait on it for ever,
+// because nothing answers that request.
+func outcome(t *testing.T, a *agent, what string, done <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		a.quiet(100 * time.Millisecond)
+		return err
+	case m := <-a.got:
+		t.Fatalf("%s sent %s, and must send nothing", what, m.Method)
+	case <-time.After(wait):
+		t.Fatalf("%s did not return within %s", what, wait)
+	}
+	return nil
+}
+
+// Rule 1, for both calls and each refusal an agent is seen to send: a refused Resume or Load is an
+// error that sends nothing else, and a refusal this package has no name for stays the agent's own.
+func TestARefusedReopenSendsNothingElse(t *testing.T) {
+	t.Parallel()
+	calls := []struct {
+		name, method string
+		call         func(context.Context, *Conn) (*Session, error)
+	}{
+		{"Resume", "session/resume", func(ctx context.Context, c *Conn) (*Session, error) {
+			return c.Resume(ctx, "gone", ReopenRequest{Cwd: "/w"})
+		}},
+		{"Load", "session/load", func(ctx context.Context, c *Conn) (*Session, error) {
+			return c.Load(ctx, "gone", ReopenRequest{Cwd: "/w"})
+		}},
+	}
+	refusals := []struct {
+		code int
+		want error
+	}{{-32002, ErrNoSession}, {-32601, ErrNotOffered}, {-32603, nil}}
+	for _, tc := range calls {
+		for _, refusal := range refusals {
+			t.Run(fmt.Sprintf("%s %d", tc.name, refusal.code), func(t *testing.T) {
+				t.Parallel()
+				c, a := connect(t, resumeAndLoad, nil, newRecorder())
+				done := make(chan error, 1)
+				go func() {
+					_, err := tc.call(t.Context(), c)
+					done <- err
+				}()
+				a.replyError(a.next(tc.method).ID, refusal.code, "refused", `{"sessionId":"gone"}`)
+
+				err := outcome(t, a, "a refused "+tc.name, done)
+				var re *acp.RequestError
+				if !errors.As(err, &re) || re.Code != refusal.code {
+					t.Fatalf("%s = %v, want the agent's own answer %d", tc.name, err, refusal.code)
+				}
+				for _, name := range []error{ErrNoSession, ErrNotOffered} {
+					if got, want := errors.Is(err, name), name == refusal.want; got != want {
+						t.Errorf("errors.Is(%v, %v) = %t, want %t", err, name, got, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A method that initialize did not offer is refused here, and the agent gets no request at all.
+func TestAMethodNotOfferedSendsNothing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		want error
+		call func(context.Context, *Conn) error
+	}{
+		{"Resume", ErrNotOffered, func(ctx context.Context, c *Conn) error {
+			_, err := c.Resume(ctx, "ses-1", ReopenRequest{Cwd: "/w"})
+			return err
+		}},
+		{"Load", ErrNotOffered, func(ctx context.Context, c *Conn) error {
+			_, err := c.Load(ctx, "ses-1", ReopenRequest{Cwd: "/w"})
+			return err
+		}},
+		{"Session.Close", ErrNotOffered, func(ctx context.Context, c *Conn) error {
+			return (&Session{c: c, id: "ses-1"}).Close(ctx)
+		}},
+		{"Steer", ErrNoSteering, func(ctx context.Context, c *Conn) error {
+			return (&Session{c: c, id: "ses-1"}).Steer(ctx, []acp.ContentBlock{acp.TextBlock("x")}, nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c, a := connect(t, acp.AgentCapabilities{}, nil, newRecorder())
+			done := make(chan error, 1)
+			go func() { done <- tc.call(t.Context(), c) }()
+			if err := outcome(t, a, tc.name, done); !errors.Is(err, tc.want) {
+				t.Fatalf("%s = %v, want %v", tc.name, err, tc.want)
+			}
+		})
+	}
+}
+
+// A connection lost during a turn ends Prompt with an error, and the handler still gets each
+// update that came before the loss.
+func TestALostConnectionEndsTheTurnAndDropsNoUpdate(t *testing.T) {
+	t.Parallel()
+	h := newRecorder()
+	h.holdAt(1)
+	c, a := connect(t, resumeAndLoad, nil, h)
+	s := newSession(t, c, a, "ses-1", "")
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Prompt(t.Context(), acp.PromptRequest{Prompt: []acp.ContentBlock{acp.TextBlock("go")}})
+		done <- err
+	}()
+	a.next("session/prompt")
+	for i := range 3 {
+		a.update(fmt.Sprintf(chunk, fmt.Sprint(i)))
+	}
+	_ = a.conn.Close()
+	select {
+	case <-c.Done():
+	case <-time.After(wait):
+		h.release()
+		t.Fatalf("the connection did not end within %s of the agent's exit", wait)
+	}
+	h.release()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("Prompt = nil after the connection was lost during its turn")
+		}
+	case <-time.After(wait):
+		t.Fatalf("Prompt did not return within %s of the connection's end", wait)
+	}
+	awaitDrained(t, c, h)
+	if n := h.count(); n != 3 {
+		t.Errorf("the handler had %d updates after the loss, want the 3 the agent sent before it", n)
+	}
 }

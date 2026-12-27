@@ -320,3 +320,22 @@ func newSession(t *testing.T, c *Conn, a *agent, id string, meta string) *Sessio
 	}
 	return got.session
 }
+
+// awaitDrained waits until the handler has had every update the reader took. After the
+// connection has ended the reader takes no more, so the two counts meeting is the end of the
+// queue, and no clock is needed to see it.
+func awaitDrained(t *testing.T, c *Conn, h *recorder) {
+	t.Helper()
+	deadline := time.After(wait)
+	for {
+		taken := c.arrivedCount()
+		if uint64(h.count()) >= taken {
+			return
+		}
+		select {
+		case <-h.came:
+		case <-deadline:
+			t.Fatalf("the handler had %d of the %d updates the reader took, after %s", h.count(), taken, wait)
+		}
+	}
+}

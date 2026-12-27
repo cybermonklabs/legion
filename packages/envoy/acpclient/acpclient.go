@@ -227,9 +227,9 @@ func (c *Conn) Err() error {
 	return c.err
 }
 
-// Close ends the connection. The handler can still get the updates the queue holds after it
-// returns, and after Done closes, because no update is dropped: a caller that frees what its
-// handler touches waits for its own last Update, not for Close.
+// Close ends the connection. The handler can still get the updates the queue holds after Close
+// returns, and after Done closes, because no update is dropped. A caller that frees what its
+// handler touches frees it from the handler, never from the goroutine that closed the connection.
 func (c *Conn) Close() error {
 	c.setErr(errClosedByCaller)
 	return c.rw.Close()
