@@ -1192,8 +1192,8 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       const card = scope.locator(CARD).filter({ hasText: data.decisions.second.heading });
       await expectNothingLater(page, traffic, () => expect(card).toBeVisible());
       expectReads(traffic, data, where);
+      const allAsks = `/api/v1/issues/${data.key}/asks?state=all`;
       if (where === "spec") {
-        const allAsks = `/api/v1/issues/${data.key}/asks?state=all`;
         const cold = new Set(getPaths(traffic));
         const before = traffic.requests.length;
         await scope.getByRole("tab", { exact: true, name: "Comments" }).click();
@@ -1209,6 +1209,7 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       const reads = getPaths(traffic);
       const text = `/api/v1/artifacts/${data.decisionsDocumentId}/text`;
       if (where !== "spec") expect(reads).not.toContain(text);
+      const beforeChange = traffic.requests.length;
       await button(card, "Change").click();
       await page.mouse.move(0, 0);
       await card.getByRole("textbox", { name: "Your change" }).fill(CHANGE);
@@ -1216,11 +1217,23 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
         expect(card.getByRole("textbox", { name: "Your change" })).toHaveValue(CHANGE)
       );
       expect(getPaths(traffic)).toEqual(reads);
+      expect(
+        traffic.requests
+          .slice(beforeChange)
+          .filter(({ method, path }) => method === "GET" && path === allAsks),
+        `${where}: editing Change sends no all-asks GETs`
+      ).toHaveLength(0);
       traffic.reset();
       const sent = changePost(page, data.key);
       await button(card, "Send change").click();
-      await sent;
-      expect(getPaths(traffic)).toContain(text);
+      await expectNothingLater(page, traffic, async () => {
+        await sent;
+        expect(getPaths(traffic)).toContain(text);
+      });
+      expect(
+        traffic.requests.filter(({ method, path }) => method === "GET" && path === allAsks),
+        `${where}: sending Change sends no all-asks GETs`
+      ).toHaveLength(0);
     } finally {
       await page.close();
     }
