@@ -458,7 +458,7 @@ func classControl(ctx context.Context, rec *classRecorder) error {
 	if err != nil {
 		return err
 	}
-	drained, err := rolelease.DecideDrain(s3Gen, recRole, recActivation, revision, rolelease.DrainAnswer{Replies: 1, Listing: listing}, w.ended)
+	drained, err := rolelease.DecideDrain(s3Gen, recRole, recActivation, revision, ctlAnswer(listing), w.ended)
 	if err != nil {
 		return err
 	}
