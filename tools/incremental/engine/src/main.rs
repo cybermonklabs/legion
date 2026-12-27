@@ -1,12 +1,13 @@
 //! `incremental`: runs a piece of work again only when something it used changed.
 
-use incremental::drive::{End, drive};
+use incremental::drive::{End, Now, drive, status};
 use incremental::engine::Engine;
 use incremental::message::{Answer, Why};
 use incremental::plugin::{Plugin, Program};
 use incremental::store::{Maker, Store, Withdrawal};
 use incremental::world::World;
 use incremental::{Error, Result, host};
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -15,11 +16,15 @@ use std::time::Duration;
 
 const USAGE: &str = "\
 usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--by <name>=<text>]... [<unit>...] -- <plug-in>...
+       incremental-engine status --store <dir> [--root <dir>] [<unit>...] -- <plug-in>...
+       incremental-engine show --store <dir> <unit>...
        incremental-engine host --store <dir> [--root <dir>] [--by <name>=<text>]... [--maker <name>=<version>] [-- <plug-in>...]
        incremental-engine withdraw --store <dir> (--record <id> | --off | --on) [--why <text>]
        incremental-engine collect --store <dir> [--days <n>]
 
 run       settles the units, or all where none is given, and what they need
+status    says of each unit whether it holds now, and why not, and runs nothing
+show      prints the records of these units, the newest first, one line of JSON for each
 host      answers the lines of a host that holds the order itself
 withdraw  forbids one record, or switches all reuse off or on
 collect   removes records that are older than 30 days or were replaced 16 times, and outputs that no record names
@@ -102,6 +107,40 @@ fn run(options: &Options) -> Result<bool> {
     Ok(ends.values().all(End::is_good))
 }
 
+fn say_status(options: &Options) -> Result<()> {
+    let (world, store) = open(options)?;
+    let mut plugin = Program::start(options.plugin.clone(), world.place(""))?;
+    let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
+    for (unit, now) in status(&mut engine, &options.units)? {
+        match now {
+            Now::Holds => println!("holds     {unit}"),
+            Now::Restores => println!("restores  {unit}"),
+            Now::Runs(why) => println!("runs      {unit}: {}", because(&why)),
+            Now::Waits(need) => println!("waits     {unit}: it needs {need}"),
+        }
+    }
+    drop(engine);
+    plugin.end()
+}
+
+fn show(options: &Options) -> Result<()> {
+    let (_, store) = open(options)?;
+    for record in options.units.iter().flat_map(|unit| store.records(unit)) {
+        let notes = record.notes.iter().flat_map(|list| list.iter()).map(|note| {
+            let note = store.facts.notes.get(*note);
+            (store.facts.questions.get(note.question), &note.answer)
+        });
+        let record = json!({
+            "id": record.first(), "unit": record.unit, "at_ms": record.at_ms, "took_ms": record.took_ms,
+            "by": record.maker.by, "plugin": [record.maker.plugin, record.maker.version], "ended": record.ended,
+            "word": record.word, "complete": record.complete, "outputs": record.outputs,
+            "asked": notes.collect::<Vec<_>>(),
+        });
+        println!("{record}");
+    }
+    Ok(())
+}
+
 fn report(ends: &BTreeMap<String, End>) {
     for (unit, end) in ends {
         match end {
@@ -167,6 +206,8 @@ fn main() -> ExitCode {
     let command = given.next();
     let done = options(given).and_then(|options| match command.as_deref().and_then(|command| command.to_str()) {
         Some("run") => run(&options),
+        Some("status") => say_status(&options).map(|()| true),
+        Some("show") => show(&options).map(|()| true),
         Some("host") => serve(&options).map(|()| true),
         Some("withdraw") => withdraw(&options).map(|()| true),
         Some("collect") => collect(&options).map(|()| true),

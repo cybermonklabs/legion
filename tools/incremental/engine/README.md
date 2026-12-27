@@ -123,6 +123,14 @@ A unit in the request has the outputs of its newest result, for work that can go
 - `{"facts": [[question, answer], …]}` gives numbers to facts, from 0 on.
   `asked` can then hold those numbers.
 
+## See what the engine sees
+
+- `incremental-engine status … -- <plug-in>` says of each unit whether it holds now, and why not.
+  It runs nothing.
+  A unit behind one that has to run only waits, because nobody knows yet if that one's outputs come out equal.
+
+- `incremental-engine show --store <dir> <unit>` prints the records of a unit with all that it asked.
+
 ## If something else holds the order
 
 A build tool that decides the order itself calls `incremental-engine host` and writes the `Host` lines of `src/message.rs`.

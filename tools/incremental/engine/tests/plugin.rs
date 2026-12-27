@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use incremental::drive::{End, drive};
+use incremental::drive::{End, drive, status};
 use incremental::engine::Engine;
 use incremental::message::{Answer, Asked, Before, Complete, Ended, Full, Given, Question, Unit, Verdict, Why};
 use incremental::plugin::{Plugin, Program};
@@ -539,4 +539,32 @@ fn collecting_leaves_the_file_that_holds_a_value() {
     fs::remove_file(scratch.store_dir().join("layers")).unwrap();
     scratch.store().collect(Duration::ZERO).unwrap();
     assert_eq!(names(&objects).len(), 0);
+}
+
+#[test]
+fn the_status_says_what_holds_and_changes_nothing() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let run = |name: &str| {
+        scratch.write(name, "made");
+        with_path(done(name, if name == "a" { vec![Asked::Alone(file("in"))] } else { Vec::new() }), "text", name)
+    };
+    let units = vec![unit("a"), needs("b", &["a"]), unit("c"), needs("d", &["b", "c"])];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    let now = |plugin: &mut Closures, wanted: &[&str]| {
+        let wanted: Vec<String> = wanted.iter().map(|unit| (*unit).to_owned()).collect();
+        let now = status(&mut scratch.engine(plugin), &wanted).unwrap();
+        now.into_iter().map(|(unit, now)| format!("{unit}: {now:?}")).collect::<Vec<_>>().join(", ")
+    };
+    let first = r#"a: Runs(NoRecord), b: Waits("a"), c: Runs(NoRecord), d: Waits("b")"#;
+    assert_eq!(now(&mut plugin, &[]), first);
+    scratch.drive(&mut plugin);
+    assert_eq!(now(&mut plugin, &[]), "a: Holds, b: Holds, c: Holds, d: Holds");
+    fs::remove_file(scratch.path("c")).unwrap();
+    assert_eq!(now(&mut plugin, &[]), r#"a: Holds, b: Holds, c: Restores, d: Waits("c")"#);
+    assert!(!scratch.path("c").exists());
+    scratch.write("in", "2");
+    let changed = now(&mut plugin, &["b"]);
+    assert!(changed.starts_with("a: Runs(Changed") && changed.ends_with(r#"b: Waits("a")"#), "{changed}");
+    assert_eq!(plugin.started.borrow().len(), 4);
 }

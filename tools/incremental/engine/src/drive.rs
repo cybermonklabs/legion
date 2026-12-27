@@ -51,6 +51,62 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
     Ok(ends)
 }
 
+/// What is so of a unit now, before anything runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Now {
+    /// Its result is still good and in its place.
+    Holds,
+    /// Its result is still good, and an output would be put back.
+    Restores,
+    /// It would run.
+    Runs(Why),
+    /// Nobody can say before this unit, which it needs, is settled.
+    Waits(String),
+}
+
+/// What is so of these units now, or of all where `wanted` is empty. Nothing is run and nothing is put back, so a unit
+/// behind one that has to run only waits: whether that one's outputs come out equal is not known.
+pub fn status(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, Now>> {
+    let mut now: BTreeMap<String, Now> = BTreeMap::new();
+    let mut ends: BTreeMap<String, End> = BTreeMap::new();
+    loop {
+        let plan = Plan::new(engine, &ends)?;
+        let undecided = plan.undecided(wanted, |unit| now.contains_key(unit))?;
+        if undecided.is_empty() {
+            return Ok(now);
+        }
+        let mut ready = Vec::new();
+        let mut waits = Vec::new();
+        for unit in undecided {
+            let open = |need: &&String| !plan.is_settled(need, &ends);
+            match unit.needs.iter().find(open) {
+                None => ready.push(unit.clone()),
+                Some(need) if now.contains_key(need) => waits.push((unit.unit.clone(), Now::Waits(need.clone()))),
+                Some(_) => {}
+            }
+        }
+        if ready.is_empty() && waits.is_empty() {
+            return Err(Error::new("some units need each other"));
+        }
+        now.extend(waits);
+        for (unit, verdict) in ready.iter().zip(engine.hold(&ready)?) {
+            let is = match verdict {
+                Verdict::Keep { .. } => match engine.give(&unit.unit)? {
+                    Verdict::Run(why) => Now::Runs(why),
+                    _ => {
+                        ends.insert(unit.unit.clone(), End::Kept);
+                        Now::Holds
+                    }
+                },
+                Verdict::Restore { .. } => Now::Restores,
+                Verdict::Run(why) => Now::Runs(why),
+                Verdict::CannotRun(why) => Now::Waits(why),
+            };
+            now.insert(unit.unit.clone(), is);
+        }
+    }
+}
+
 /// The units as they are known now, with those that each unit made.
 struct Plan {
     units: BTreeMap<String, Unit>,
@@ -93,6 +149,13 @@ impl Plan {
             }
         }
         Ok(all)
+    }
+
+    /// The needed units that are not left out by this.
+    fn undecided(&self, wanted: &[String], leaves_out: impl Fn(&str) -> bool) -> Result<Vec<&Unit>> {
+        let all: Vec<String> = self.units.keys().filter(|_| wanted.is_empty()).cloned().collect();
+        let needed = self.needed(if wanted.is_empty() { &all } else { wanted })?;
+        Ok(self.units.values().filter(|unit| needed.contains(&unit.unit) && !leaves_out(&unit.unit)).collect())
     }
 
     fn is_settled(&self, unit: &str, ends: &BTreeMap<String, End>) -> bool {
@@ -141,19 +204,10 @@ impl Drive<'_, '_> {
     /// Decides about each unit that is ready. False where that settled one, so that others may be ready now.
     fn decide(&mut self, wanted: &[String]) -> Result<bool> {
         let plan = Plan::new(self.engine, &self.ends)?;
-        let all: Vec<String>;
-        let wanted = if wanted.is_empty() {
-            all = plan.units.keys().cloned().collect();
-            &all
-        } else {
-            wanted
-        };
         let runs =
             self.open.values().flat_map(|open| &open.units).chain(&self.queue).map(|(unit, _)| unit.unit.as_str());
         let runs: BTreeSet<&str> = runs.collect();
-        let needed = plan.needed(wanted)?;
-        let undecided = needed.iter().filter(|unit| !self.ends.contains_key(*unit) && !runs.contains(unit.as_str()));
-        let undecided: Vec<&Unit> = undecided.map(|unit| &plan.units[unit]).collect();
+        let undecided = plan.undecided(wanted, |unit| self.ends.contains_key(unit) || runs.contains(unit))?;
         let ready = undecided.iter().filter(|unit| unit.needs.iter().all(|need| plan.is_settled(need, &self.ends)));
         let ready: Vec<&Unit> = ready.copied().collect();
         if ready.is_empty() {
