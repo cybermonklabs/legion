@@ -2410,6 +2410,9 @@ The test logs the candidate binary's VCS revision and modified flag, and the cli
 
 The second test starts the released broker on another isolated database and captures four of its
 actual scalar answers: live, inactive (a revoked token), held, and a future not-held deadline.
+It uses `projectaccesstest.NewReleasedServer` for every release, so both `/api/v1/projects/{key}/membership` and the old `/api/v1/access/projects/{key}` read the same mutable rows and people through one authenticated fixture handler.
+The first test keeps the strict `NewServer` fixture, which refuses the old route.
+This opt-in changes neither production routing nor the released broker's requests or scalar answers.
 Both starts wait for the released broker's listening and token-exchange lines, without requiring the current tree's policy-head log.
 The restarted broker completes an authenticated inactive-token issuer read before the six-second future-hold window starts.
 It logs, for each, whether `valid_for` is present, and holds the released verifier to its own

@@ -6,6 +6,10 @@ body: |-
   window. Both scalar compatibility tests clear `BROKER_TEST_SECOND` in their
   broker environments. The released-verifier test accepts a lapsed verification or
   a `broker_unreachable` refusal for a zero-validity passed deadline.
+  The released-producer test explicitly opts into a shared authenticated fixture
+  handler for current and old project-access routes, so released brokers can read
+  the same mutable project and person state. The candidate-broker verifier test
+  keeps the strict current-only fixture, and production routing is unchanged.
 time: 2026-12-27T07:50:00Z
 custom:
   Issue: INFRA-8088

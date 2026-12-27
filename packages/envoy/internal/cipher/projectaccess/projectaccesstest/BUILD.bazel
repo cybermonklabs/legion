@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "projectaccesstest",
@@ -11,4 +11,11 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/cipher/projectaccess"],
+)
+
+go_test(
+    name = "projectaccesstest_test",
+    size = "small",
+    srcs = ["projectaccesstest_test.go"],
+    embed = [":projectaccesstest"],
 )

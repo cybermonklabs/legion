@@ -396,7 +396,7 @@ func TestThePreviousScalarProducerResponse(t *testing.T) {
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
 	_, revision := candidateBroker(t)
 	captures := openScalarCaptures(t, "previous", client.version, client.commit, revision)
-	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+	dispatch := projectaccesstest.NewReleasedServer(t, map[string]projectaccesstest.Row{
 		project: {Visibility: "private", Owner: person},
 	}, map[string]string{
 		person: projectaccess.MemberFull, heldPerson: projectaccess.MemberFull, deadlinePerson: projectaccess.MemberFull,

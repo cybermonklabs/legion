@@ -21,6 +21,8 @@ const (
 	personPath         = "/api/v1/access/person"
 )
 
+const releasedProjectPrefix = "/api/v1/access/projects/"
+
 type Row struct {
 	Visibility        string
 	Owner             string
@@ -36,6 +38,7 @@ type Server struct {
 	Token   string
 	Account StaticAccount
 
+	released     bool
 	mu           sync.Mutex
 	rows         map[string]Row
 	people       map[string]string
@@ -61,11 +64,26 @@ func (a StaticAccount) Read() (string, error) { return string(a), nil }
 
 func NewServer(t testing.TB, rows map[string]Row, people map[string]string) *Server {
 	t.Helper()
+	return newServer(t, rows, people, false)
+}
+
+// NewReleasedServer supports released brokers that still use the old project-access
+// route; current-tree tests must use NewServer to catch obsolete requests.
+func NewReleasedServer(t testing.TB, rows map[string]Row, people map[string]string) *Server {
+	t.Helper()
+	return newServer(t, rows, people, true)
+}
+
+func newServer(t testing.TB, rows map[string]Row, people map[string]string, released bool) *Server {
+	t.Helper()
 	var bearer [16]byte
 	if _, err := rand.Read(bearer[:]); err != nil {
 		t.Fatalf("mint the stand-in's bearer: %v", err)
 	}
-	s := &Server{Token: "dispatch-access-" + hex.EncodeToString(bearer[:]), rows: map[string]Row{}, people: map[string]string{}, held: map[string]bool{}, until: map[string]time.Time{}}
+	s := &Server{
+		Token: "dispatch-access-" + hex.EncodeToString(bearer[:]), released: released,
+		rows: map[string]Row{}, people: map[string]string{}, held: map[string]bool{}, until: map[string]time.Time{},
+	}
 	for key, row := range rows {
 		row.Listed, row.Repositories, row.Resolved = slices.Clone(row.Listed), slices.Clone(row.Repositories), slices.Clone(row.Resolved)
 		row.SlackChannels = slices.Clone(row.SlackChannels)
@@ -172,7 +190,8 @@ func (s *Server) SetRow(key string, row Row) {
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.calls++
-	projectRoute := strings.HasPrefix(r.URL.Path, membershipPrefix) || strings.HasPrefix(r.URL.Path, repositoriesPath)
+	projectRoute := strings.HasPrefix(r.URL.Path, membershipPrefix) || strings.HasPrefix(r.URL.Path, repositoriesPath) ||
+		s.released && strings.HasPrefix(r.URL.Path, releasedProjectPrefix)
 	if projectRoute {
 		s.projectCalls++
 	}
@@ -207,6 +226,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	key, project := strings.CutPrefix(r.URL.Path, membershipPrefix)
 	if project {
 		key, project = strings.CutSuffix(key, membershipSuffix)
+	}
+	if !project && s.released {
+		key, project = strings.CutPrefix(r.URL.Path, releasedProjectPrefix)
 	}
 	repositoriesKey, repositories := strings.CutPrefix(r.URL.Path, repositoriesPath)
 	if repositories {
