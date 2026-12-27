@@ -44,6 +44,15 @@ func keyCollisions(t *testing.T, ctx context.Context, conn *pgx.Conn, keys []Key
 		if key.name == "leader" && key.namespace != strconv.FormatInt(int64(NamespaceLeader), 10) {
 			problems = append(problems, "leader namespace differs from NamespaceLeader")
 		}
+		named := key.namespace
+		if key.form == oneText {
+			named = "'" + key.namespace + "'"
+		}
+		for _, statement := range key.also {
+			if !strings.Contains(statement, named) {
+				problems = append(problems, fmt.Sprintf("%s statement %q does not name its key %s", key.name, statement, named))
+			}
+		}
 		switch key.form {
 		case oneFixed:
 			prefix := "select pg_advisory_xact_lock("
@@ -120,6 +129,7 @@ func TestEveryAdvisoryLockKeyIsDistinct(t *testing.T) {
 		func(k *keyData) { k.id = 0 },
 		func(k *keyData) { k.scope = keyScope(255) },
 		func(k *keyData) { k.mode = keyMode(255) },
+		func(k *keyData) { k.also = []string{tryLeader} },
 	} {
 		invalid := Keys()
 		data := *invalid[0].keyData

@@ -44,7 +44,8 @@ var (
 
 const (
 	readEpoch      = `select epoch, coalesce(boot, 0) from leader where project = $1`
-	nextEpoch      = `insert into leader (project, epoch) values ($1, 1) on conflict (project) do update set epoch = leader.epoch + 1, boot = null returning epoch`
+	epochMove      = `epoch = leader.epoch + 1, boot = null`
+	nextEpoch      = `insert into leader (project, epoch) values ($1, 1) on conflict (project) do update set ` + epochMove + ` returning epoch`
 	admitEpochTake = `select set_config('legion.leader_admission', $1, true)`
 )
 
@@ -142,11 +143,8 @@ func (p *Pool) TakeEpoch(ctx context.Context) (Epoch, error) {
 // and takes the project's leader key exclusively, which waits out every open gated write of the
 // project. The caller publishes the epoch with PublishEpoch only after its commit succeeded.
 func TakeEpochTx(ctx context.Context, tx Querier, project string) (int64, error) {
-	if err := takeLock(ctx, tx, KeyMigrate); err != nil {
-		return 0, fmt.Errorf("take the migration lock for the leader epoch of %s: %w", project, err)
-	}
-	if _, err := tx.Exec(ctx, admitEpochTake, LeaderAdmissionContract); err != nil {
-		return 0, fmt.Errorf("set the leader admission of %s: %w", project, err)
+	if err := AdmitLeaderWrites(ctx, tx); err != nil {
+		return 0, fmt.Errorf("admit the leader epoch of %s: %w", project, err)
 	}
 	if err := takeLock(ctx, tx, KeyLeader, project); err != nil {
 		return 0, fmt.Errorf("take the leader gate of %s: %w", project, err)
@@ -161,4 +159,16 @@ func TakeEpochTx(ctx context.Context, tx Querier, project string) (int64, error)
 // PublishEpoch makes epoch the one this pool's writes read their project's leader row against.
 func (p *Pool) PublishEpoch(epoch int64) {
 	p.epoch.Store(epoch)
+}
+
+// ReadEpoch reads project's stored leader epoch on q, and 0 when project has no leader row.
+func ReadEpoch(ctx context.Context, q Querier, project string) (int64, error) {
+	var epoch, boot int64
+	switch err := q.QueryRow(ctx, readEpoch, project).Scan(&epoch, &boot); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return 0, nil
+	case err != nil:
+		return 0, fmt.Errorf("read the leader epoch of %s: %w", project, err)
+	}
+	return epoch, nil
 }

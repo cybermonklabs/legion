@@ -34,26 +34,35 @@ type keyData struct {
 	scope       keyScope
 	mode        keyMode
 	sql         string
+	also        []string
 }
 
 const NamespaceLeader int32 = 1208002
 
 const engineNamespace = "1208006"
 
+const (
+	leaderNamespace = "1208002"
+	leaderKeyOf     = `hashtext($1::text)`
+	daemonKeyOf     = `hashtextextended('legion.daemon:' || $1::text, 0)`
+)
+
 var keyTable = []Key{
 	{&keyData{id: 2, name: "intake_give_up_notice", label: "give_up_notice", form: oneText, namespace: "legion.intake_give_up_notice:", scope: transaction, mode: exclusive, sql: takeGiveUp}},
-	{&keyData{id: 3, name: "outbox.lifecycle", label: "outbox_lifecycle", form: oneText, namespace: "legion.outbox.lifecycle:", scope: transaction, mode: exclusive, sql: takeLifecycle}},
-	{&keyData{id: 4, name: "outbox.catch-up", label: "catch_up", form: oneText, namespace: "legion.outbox.catch-up:", scope: transaction, mode: exclusive, sql: takeCatchUp}},
+	{&keyData{id: 3, name: "outbox.lifecycle", label: "outbox_lifecycle", form: oneText, namespace: "legion.outbox.lifecycle:", scope: transaction, mode: exclusive, sql: takeLifecycle, also: []string{takeEachLifecycle}}},
+	{&keyData{id: 4, name: "outbox.catch-up", label: "catch_up", form: oneText, namespace: "legion.outbox.catch-up:", scope: transaction, mode: exclusive, sql: takeCatchUp, also: []string{takeEachCatchUp}}},
 	{&keyData{id: 5, name: "hook-prompts-message", label: "hook_prompts", form: oneText, namespace: "hook-prompts-message:", scope: transaction, mode: exclusive, sql: takeHookPrompts}},
-	{&keyData{id: 6, name: "merge_read", label: "merge_read", form: oneFixed, namespace: `hashtext('legion.merge_read')`, scope: session, mode: exclusive, sql: tryMergeRead}},
+	{&keyData{id: 6, name: "merge_read", label: "merge_read", form: oneFixed, namespace: `hashtext('legion.merge_read')`, scope: session, mode: exclusive, sql: tryMergeRead, also: []string{unlockMergeRead}}},
 	{&keyData{id: 7, name: "pause.issue", label: "pause_issue", form: twoKey, namespace: `hashtext('legion.pause.issue')`, scope: transaction, mode: exclusive, sql: takePause}},
-	{&keyData{id: 8, name: "daemon", label: "project", form: oneText, namespace: "legion.daemon:", scope: session, mode: exclusive, sql: tryDaemon}},
+	{&keyData{id: 8, name: "daemon", label: "project", form: oneText, namespace: "legion.daemon:", scope: session, mode: exclusive, sql: tryDaemon,
+		also: []string{unlockDaemon, tryDaemonKey, projectKeysHeld, projectKeysOf}}},
 	{&keyData{id: 9, name: "migrate", label: "migrate", form: oneFixed, namespace: "1208001", scope: transaction, mode: exclusive, sql: takeMigrate}},
-	{&keyData{id: 10, name: "leader", label: "leader", form: twoKey, namespace: "1208002", scope: transaction, mode: sharedAndExclusive, sql: takeLeader}},
-	{&keyData{id: 11, name: "claim_index_build", label: "claim_index_build", form: oneFixed, namespace: "4849322681856246872", scope: session, mode: exclusive, sql: tryClaimIndexBuild}},
+	{&keyData{id: 10, name: "leader", label: "leader", form: twoKey, namespace: leaderNamespace, scope: transaction, mode: sharedAndExclusive, sql: takeLeader,
+		also: []string{takeLeaderShared, tryLeader, projectKeysHeld, projectKeysOf}}},
+	{&keyData{id: 11, name: "claim_index_build", label: "claim_index_build", form: oneFixed, namespace: "4849322681856246872", scope: session, mode: exclusive, sql: tryClaimIndexBuild, also: []string{unlockClaimIndexBuild}}},
 	{&keyData{id: 12, name: "tree", label: "tree", form: twoKey, namespace: "1208003", scope: transaction, mode: exclusive, sql: takeTree}},
 	{&keyData{id: 13, name: "barrier", label: "barrier", form: twoKey, namespace: "1208004", scope: transaction, mode: sharedAndExclusive, sql: takeBarrier}},
-	{&keyData{id: 15, name: "engine", label: "engine", form: twoKey, namespace: engineNamespace, scope: transaction, mode: exclusive, sql: takeEngine}},
+	{&keyData{id: 15, name: "engine", label: "engine", form: twoKey, namespace: engineNamespace, scope: transaction, mode: exclusive, sql: takeEngine, also: []string{takeEngineKeys}}},
 	{&keyData{id: 14, name: "session_evidence_table", label: "session_evidence_table", form: oneFixed, namespace: `hashtext('public.legion_session_evidence')`, scope: transaction, mode: exclusive, sql: takeEvidenceTable}},
 	{&keyData{id: 16, name: "agentsession.workspace", label: "agentsession_workspace", form: twoKey, namespace: `hashtext('legion.agentsession.workspace')`, scope: transaction, mode: exclusive, sql: takeAgentSessionWorkspace}},
 }

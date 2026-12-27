@@ -22,7 +22,7 @@ const (
 	takeHookPrompts       = `select pg_advisory_xact_lock(hashtextextended('hook-prompts-message:' || $1::text || ':' || $2::text, 0))`
 	takePause             = `select pg_advisory_xact_lock(hashtext('legion.pause.issue'), hashtext($1::text))`
 	takeMigrate           = `select pg_advisory_xact_lock(1208001)`
-	takeLeader            = `select pg_advisory_xact_lock(1208002, hashtext($1::text))`
+	takeLeader            = `select pg_advisory_xact_lock(` + leaderNamespace + `, ` + leaderKeyOf + `)`
 	takeEngine            = `select pg_advisory_xact_lock(` + engineNamespace + `, hashtext($1::text))`
 	takeEngineKeys        = `select pg_advisory_xact_lock(` + engineNamespace + `, h) from (select distinct hashtext(k) h from unnest($1::text[]) k) s order by h`
 	takeEvidenceTable     = `select pg_advisory_xact_lock(hashtext('public.legion_session_evidence'))`
@@ -30,13 +30,13 @@ const (
 	takeEachCatchUp       = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || issue)) from outbox where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'`
 	tryMergeRead          = `select pg_try_advisory_lock(hashtext('legion.merge_read'))`
 	unlockMergeRead       = `select pg_advisory_unlock(hashtext('legion.merge_read'))`
-	tryDaemon             = `select key, pg_try_advisory_lock(key), pg_backend_pid() from hashtextextended('legion.daemon:' || $1::text, 0) as key`
-	unlockDaemon          = `select pg_advisory_unlock(hashtextextended('legion.daemon:' || $1::text, 0))`
+	tryDaemon             = `select key, pg_try_advisory_lock(key), pg_backend_pid() from ` + daemonKeyOf + ` as key`
+	unlockDaemon          = `select pg_advisory_unlock(` + daemonKeyOf + `)`
 	tryClaimIndexBuild    = `select pg_try_advisory_lock(4849322681856246872)`
 	unlockClaimIndexBuild = `select pg_advisory_unlock(4849322681856246872)`
 )
 
-const takeLeaderShared = `select pg_advisory_xact_lock_shared(1208002, hashtext($1::text))`
+const takeLeaderShared = `select pg_advisory_xact_lock_shared(` + leaderNamespace + `, ` + leaderKeyOf + `)`
 
 const takeAgentSessionWorkspace = `select pg_advisory_xact_lock(hashtext('legion.agentsession.workspace'), hashtext($1::text))`
 
