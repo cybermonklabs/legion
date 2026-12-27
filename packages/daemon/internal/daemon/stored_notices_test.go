@@ -301,78 +301,239 @@ func rowOf(t *testing.T, c storedNoticeCase) int64 {
 
 // A stored notice of a message to an architect that expired, or that the session it reached refused,
 // ends that notice as the last copy of a re-hold ends (endNotice): no copy, and one warning that
-// names the issue and the reason. A catch-up that ends so hands over the decision it named: the
-// decision stays kept, and one new catch-up of the tree names it. Each notice is acknowledged once
-// its effect commits, none is given up, and each id is marked processed under the stored notices'
-// source.
+// names the issue and the reason. Each notice is acknowledged once its effect commits, none is given
+// up, and each id is marked processed under the stored notices' source.
+//
+// A catch-up that ends so was read by nobody, so the decisions and the approval that it named are
+// owed again, whichever of three moments its notice is applied at: after the daemon deleted what the
+// publish told, between the told mark and that delete, or before the mark. After expired one new
+// catch-up names them. After recipient_refused nothing is queued, since a new catch-up at once could
+// be refused again without end, and the architect's next start names them. A request for changes and
+// an approval that a person's newer approval has replaced do not come back, and a newer answer to
+// the same ask stays.
 func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 	t.Parallel()
-	r := newStoredNoticeRig(t)
-	putOutboxIssue(t, r.pool, r.runner.records, record.Issue{Key: "INFRA-12", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: storedNoticeProject, Tree: "INFRA-12", Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
-	r.runner.engine = workflow.New(r.runner.records, workflow.Config{Project: "infra", Repositories: testRepositories, Clock: func() time.Time { return r.clock }},
-		quietLogger(), workflowtest.Core)
-	const ask = "dispatch://INFRA-12/ask/ask-1"
-	kept := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
-	keepDecision(t, r.pool, r.runner.records, "INFRA-12", ask, kept)
-	catchUp, err := json.Marshal(record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "the tree of INFRA-12", CatchUp: &record.CatchUp{
-		Generation: 1, Launch: 1, Decided: "a person decided on the tree", Kept: &record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: ask, At: kept}}}}})
-	if err != nil {
-		t.Fatalf("encode the catch-up: %v", err)
-	}
-	expired, refused := expiredNotice(), refusedNotice()
-	named := expired.with(t, "an expired catch-up that names a kept decision", "a-stored-notice-of-row-50", func(body *listenerwire.RoleLaneException) {
-		body.PayloadSummary, body.Payload, body.DedupeKey = "catch-up on INFRA-12", string(catchUp), "legion-outbox:50"
-	})
-	cases := []storedNoticeCase{expired, refused, named}
-	var last uint64
-	var ids []string
-	for _, c := range cases {
-		last = r.publish(c)
-		ids = append(ids, c.id)
-	}
-	r.run(r.connect(), r.handler())
-	r.acknowledged(last)
+	t.Run("a notice that names no decision", func(t *testing.T) {
+		t.Parallel()
+		r := newStoredNoticeRig(t)
+		r.root(phase.Implementing, "in_progress")
+		cases := []storedNoticeCase{expiredNotice(), refusedNotice()}
+		var last uint64
+		var ids []string
+		for _, c := range cases {
+			last = r.publish(c)
+			ids = append(ids, c.id)
+		}
+		r.run(r.connect(), r.handler())
+		r.acknowledged(last)
 
-	for _, c := range cases {
-		row, body := rowOf(t, c), c.body(t)
-		if copies := r.copiesOf(row); copies != 0 {
-			t.Errorf("%s queued %d copies, want none", c.name, copies)
+		for _, c := range cases {
+			r.endedOnce(c)
 		}
-		if warnings := r.keyed("WARN", body.DedupeKey); len(warnings) != 1 || warnings[0]["reason"] != body.Reason ||
-			warnings[0]["issue"] != "INFRA-12" || warnings[0]["notice"] != c.id {
-			t.Errorf("%s wrote the warnings %v, want one naming the issue INFRA-12, the reason %s and the notice %s", c.name, warnings, body.Reason, c.id)
+		if queued := r.queued(); queued != 0 {
+			t.Errorf("the outbox holds %d rows, want none", queued)
+		}
+		if got := r.processed(); !slices.Equal(got, slices.Sorted(slices.Values(ids))) {
+			t.Errorf("the stored notices marked processed are %q, want each id, %q", got, ids)
+		}
+		if n := r.givenUp(); n != 0 {
+			t.Errorf("the intake kept %d failure records of the stored notices, want none", n)
+		}
+	})
+	for _, reason := range []string{listenerwire.ReasonExpired, listenerwire.ReasonRecipientRefused} {
+		for _, order := range []string{"after the delete", "between the told mark and the delete", "before the told mark"} {
+			t.Run("a catch-up, "+reason+" "+order, func(t *testing.T) {
+				t.Parallel()
+				c := newPublishedCatchUp(t)
+				ends := func() { c.ends(reason) }
+				for _, step := range map[string][]func(){
+					"after the delete":                     {c.told, c.settled, ends},
+					"between the told mark and the delete": {c.told, ends, c.settled},
+					"before the told mark":                 {ends, c.told, c.settled},
+				}[order] {
+					step()
+				}
+				c.owes(reason, c.approval, c.answer, c.changes)
+			})
+		}
+		t.Run("a catch-up, "+reason+" once newer records replaced what it named", func(t *testing.T) {
+			t.Parallel()
+			c := newPublishedCatchUp(t)
+			c.told()
+			c.settled()
+			c.approve(9)
+			newer := c.answer
+			newer.Actor, newer.At = "user:bob", c.answer.At.Add(time.Hour)
+			c.write("keep the same ask's newer answer", func(ctx context.Context, tx pgx.Tx) error {
+				return c.runner.records.AddParkedDecision(ctx, tx, newer)
+			})
+			c.ends(reason)
+			c.owes(reason, record.KeptApproval{}, newer)
+		})
+	}
+}
+
+func (r *storedNoticeRig) root(at phase.Phase, status string) {
+	r.t.Helper()
+	putOutboxIssue(r.t, r.pool, r.runner.records, record.Issue{Key: "INFRA-12", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: storedNoticeProject, Tree: "INFRA-12", Title: "Root", Phase: at, Generation: 1, Status: status})
+}
+
+func (r *storedNoticeRig) write(what string, write func(context.Context, pgx.Tx) error) {
+	r.t.Helper()
+	if err := store.Transact(r.t.Context(), r.pool, write); err != nil {
+		r.t.Fatalf("%s: %v", what, err)
+	}
+}
+
+func (r *storedNoticeRig) endedOnce(c storedNoticeCase) {
+	r.t.Helper()
+	row, body := rowOf(r.t, c), c.body(r.t)
+	if copies := r.copiesOf(row); copies != 0 {
+		r.t.Errorf("%s queued %d copies, want none", c.name, copies)
+	}
+	if warnings := r.keyed("WARN", body.DedupeKey); len(warnings) != 1 || warnings[0]["reason"] != body.Reason ||
+		warnings[0]["issue"] != "INFRA-12" || warnings[0]["notice"] != c.id {
+		r.t.Errorf("%s wrote the warnings %v, want one naming the issue INFRA-12, the reason %s and the notice %s", c.name, warnings, body.Reason, c.id)
+	}
+}
+
+type publishedCatchUp struct {
+	*storedNoticeRig
+	answer, changes record.ParkedDecision
+	approval        record.KeptApproval
+	row             record.OutboxRow
+	notice          record.Notice
+}
+
+func newPublishedCatchUp(t *testing.T) *publishedCatchUp {
+	t.Helper()
+	kept := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	c := &publishedCatchUp{storedNoticeRig: newStoredNoticeRig(t),
+		answer: record.ParkedDecision{Issue: "INFRA-12", Ref: "dispatch://INFRA-12/ask/ask-1", Decision: record.DecisionAskAnswered, Actor: "user:alice", At: kept},
+		changes: record.ParkedDecision{Issue: "INFRA-12", Ref: "dispatch://INFRA-12/spec", Decision: record.DecisionDesignChangesRequested, Actor: "user:alice", At: kept,
+			Seq: 8, Artifact: "artifact-spec", Version: 8},
+		approval: record.KeptApproval{Step: record.DesignStepSpec, Artifact: "artifact-spec", Approved: 7, Latest: 8}}
+	c.root(phase.Implementing, "in_progress")
+	c.runner.engine = workflow.New(c.runner.records, workflow.Config{Project: "infra", Repositories: testRepositories,
+		Steps: []record.DesignStep{record.DesignStepSpec}, Clock: func() time.Time { return c.clock }}, quietLogger(), workflowtest.Core)
+	c.approve(c.approval.Approved)
+	c.write("keep the decisions and the approval, and queue the catch-up that names them", func(ctx context.Context, tx pgx.Tx) error {
+		for _, decision := range []record.ParkedDecision{c.answer, c.changes} {
+			if err := c.runner.records.AddParkedDecision(ctx, tx, decision); err != nil {
+				return err
+			}
+		}
+		if err := c.runner.records.KeepReadmittedApproval(ctx, tx, "INFRA-12", c.approval); err != nil {
+			return err
+		}
+		return c.runner.engine.CatchUpTheTreesOwed(ctx, tx, []string{"INFRA-12"}, c.clock)
+	})
+	rows := catchUpRows(t, c.pool, "INFRA-12")
+	if len(rows) != 1 {
+		t.Fatalf("the engine queued %d catch-ups, want one", len(rows))
+	}
+	c.row = rows[0]
+	payload, err := record.DecodeOutboxPayload(c.row)
+	if err != nil {
+		t.Fatalf("decode the queued catch-up: %v", err)
+	}
+	c.notice = payload.(record.Notice)
+	if named := c.notice.CatchUp.Kept; named == nil || len(named.Decisions) != 2 || named.KeptApproval != c.approval {
+		t.Fatalf("the queued catch-up names %+v, want the decisions %+v and %+v and the approval %+v", named, c.answer, c.changes, c.approval)
+	}
+	c.run(c.connect(), c.handler())
+	return c
+}
+
+func (c *publishedCatchUp) approve(version int) {
+	c.t.Helper()
+	c.write("record the spec's approval", func(ctx context.Context, tx pgx.Tx) error {
+		return c.runner.records.PutGate(ctx, tx, record.DesignGate{Issue: "INFRA-12", Step: record.DesignStepSpec, ArtifactID: c.approval.Artifact,
+			LatestVersion: version + 1, ApprovedVersion: &version, ApprovedMark: record.EventMark{Seq: int64(version)}})
+	})
+}
+
+func (c *publishedCatchUp) told() {
+	c.t.Helper()
+	if err := c.runner.toldKept(c.t.Context(), "INFRA-12", record.OutboxKey(c.row.ID)); err != nil {
+		c.t.Fatalf("mark the published catch-up told: %v", err)
+	}
+}
+
+func (c *publishedCatchUp) settled() {
+	c.t.Helper()
+	if err := c.runner.settleTold(c.t.Context(), c.row, c.notice); err != nil {
+		c.t.Fatalf("settle the published catch-up: %v", err)
+	}
+	if _, err := c.pool.Exec(c.t.Context(), "delete from outbox where id = $1", c.row.ID); err != nil {
+		c.t.Fatalf("remove the delivered row: %v", err)
+	}
+}
+
+func (c *publishedCatchUp) ends(reason string) {
+	c.t.Helper()
+	payload, err := json.Marshal(c.notice)
+	if err != nil {
+		c.t.Fatalf("encode the catch-up: %v", err)
+	}
+	ended := expiredNotice().with(c.t, "a catch-up that ended as "+reason, "a-stored-notice-of-a-catch-up", func(body *listenerwire.RoleLaneException) {
+		body.Reason, body.PayloadSummary, body.Payload, body.DedupeKey = reason, "catch-up on INFRA-12", string(payload), record.OutboxKey(c.row.ID)
+	})
+	c.acknowledged(c.publish(ended))
+	c.endedOnce(ended)
+	if n := c.givenUp(); n != 0 {
+		c.t.Errorf("the intake kept %d failure records of the stored notice, want none", n)
+	}
+}
+
+func (c *publishedCatchUp) owes(reason string, approval record.KeptApproval, decisions ...record.ParkedDecision) {
+	c.t.Helper()
+	var claimed int64
+	naming := catchUpsNaming(c.t, c.pool, "INFRA-12", c.row.ID, c.answer.Ref)
+	switch reason {
+	case listenerwire.ReasonExpired:
+		if len(naming) != 1 || namingRef(naming) != 1 {
+			c.t.Fatalf("the catch-ups queued once it expired are %v, want one new catch-up that names %s", naming, c.answer.Ref)
+		}
+		for id := range naming {
+			claimed = id
+		}
+	default:
+		if queued := c.queued(); queued != 0 {
+			c.t.Errorf("the outbox holds %d rows once it was refused, want none", queued)
 		}
 	}
-	if owed := keptDecisions(t, r.pool, r.runner.records, "INFRA-12"); len(owed) != 1 || owed[0].Ref != ask {
-		t.Errorf("the decisions still kept once the catch-up that named %s expired are %+v, want that one", ask, owed)
+	for i := range decisions {
+		decisions[i].ClaimedBy = claimed
 	}
-	if naming := catchUpsNaming(t, r.pool, "INFRA-12", rowOf(t, named), ask); len(naming) != 1 || namingRef(naming) != 1 {
-		t.Errorf("the catch-ups queued once the one that named %s expired name it: %v, want one new catch-up that does", ask, naming)
+	owed := keptDecisions(c.t, c.pool, c.runner.records, "INFRA-12")
+	if !slices.EqualFunc(owed, decisions, func(got, want record.ParkedDecision) bool {
+		same := got.At.Equal(want.At)
+		got.At = want.At
+		return same && got == want
+	}) {
+		c.t.Errorf("the decisions owed are %+v, want %+v", owed, decisions)
 	}
-	if queued := r.queued(); queued != 1 {
-		t.Errorf("the outbox holds %d rows, want the new catch-up alone", queued)
-	}
-	if got := r.processed(); !slices.Equal(got, slices.Sorted(slices.Values(ids))) {
-		t.Errorf("the stored notices marked processed are %q, want each id, %q", got, ids)
-	}
-	if n := r.givenUp(); n != 0 {
-		t.Errorf("the intake kept %d failure records of the stored notices, want none", n)
+	want := keptApprovalRow{approved: approval.Approved, latest: approval.Latest, claimedBy: claimed}
+	if row, kept := readKeptApproval(c.t, c.pool, "INFRA-12"); kept != (approval.Approved > 0) || kept && row != want {
+		c.t.Errorf("the approval owed is %+v (kept %t), want %+v", row, kept, approval)
 	}
 }
 
 // A stored notice of a reason this daemon does not know, a later writer's, is logged once with its
 // reason and its original message's dedupe key, and does nothing else: no copy, no end, no give-up.
-// Its fact commits, so its message is acknowledged, and the known notice stored after it on the
+// Its message is a workspace no-reader notice, whose end the daemon would record, and that record
+// stays open. Its fact commits, so it is acknowledged, and the known notice stored after it on the
 // same durable proceeds and ends as an expired notice does.
 func TestTheDaemonLogsAndAcksAnUnknownReasonOnTheStoredSubject(t *testing.T) {
 	t.Parallel()
 	r := newStoredNoticeRig(t)
+	read := r.noReaderRead()
+	key := record.OutboxKey(read.row)
 	expired := expiredNotice()
-	later := expired.with(t, "a later writer's reason", "a-stored-notice-of-row-71",
-		func(body *listenerwire.RoleLaneException) {
-			body.Reason, body.DedupeKey = "a_later_reason", "legion-outbox:71"
-		})
+	later := read.ends(t, "a_later_reason", key)
+	queuedBefore := r.queued()
 	r.publish(later)
 	last := r.publish(expired)
 	r.run(r.connect(), r.handler())
@@ -382,11 +543,14 @@ func TestTheDaemonLogsAndAcksAnUnknownReasonOnTheStoredSubject(t *testing.T) {
 		t.Errorf("%s made %d deliveries of the 2 notices, want each acknowledged at its first delivery", r.keptConsumer(), info.Delivered.Consumer)
 	}
 	logged := slices.DeleteFunc(r.lines(), func(line map[string]any) bool { return line["reason"] != "a_later_reason" })
-	if len(logged) != 1 || logged[0]["key"] != "legion-outbox:71" || logged[0]["notice"] != later.id {
+	if len(logged) != 1 || logged[0]["key"] != key || logged[0]["notice"] != later.id {
 		t.Errorf("the notice of a later reason wrote %v, want one line naming its reason, its dedupe key and its id", logged)
 	}
-	if queued := r.queued(); queued != 0 {
-		t.Errorf("the outbox holds %d rows, want none", queued)
+	if outcome := read.outcome(); outcome != "" {
+		t.Errorf("the record's end for the architect is %q, want none: the daemon does not know the reason", outcome)
+	}
+	if queued := r.queued(); queued != queuedBefore {
+		t.Errorf("the outbox holds %d rows, want the %d it held", queued, queuedBefore)
 	}
 	if warnings := r.keyed("WARN", "legion-outbox:41"); len(warnings) != 1 || warnings[0]["reason"] != "expired" {
 		t.Errorf("the expired notice stored after it wrote the warnings %v, want its one end", warnings)
@@ -397,6 +561,67 @@ func TestTheDaemonLogsAndAcksAnUnknownReasonOnTheStoredSubject(t *testing.T) {
 	if n := r.givenUp(); n != 0 {
 		t.Errorf("the intake kept %d failure records of the stored notices, want none", n)
 	}
+}
+
+// The handlers that openWorkflow gives the daemon apply a stored notice, and each of them takes the
+// fact: a workspace no-reader notice that expired ends the daemon's record of that read. Without
+// the stored notices' handler in that list the daemon would acknowledge each notice and do nothing.
+func TestTheDaemonsOwnHandlersApplyAStoredNotice(t *testing.T) {
+	t.Parallel()
+	r := newStoredNoticeRig(t)
+	read := r.noReaderRead()
+	w := bootedTickWorkflow(t, r.pool)
+	w.outbox = r.runner
+	c := read.ends(t, listenerwire.ReasonExpired, record.OutboxKey(read.row))
+	if _, err := intake.ApplyFact(pg.Worker(t.Context(), pg.ClassFacts), r.pool, intake.KeptNoticeSource, c.id,
+		intake.KeptNotice{ID: c.id, Exception: c.body(t)}, w.consumerHandlers()...); err != nil {
+		t.Fatalf("apply the stored notice: %v", err)
+	}
+	if got, want := read.outcome(), "not delivered: its stored notice ended it (expired)"; got != want {
+		t.Errorf("the record's end for the architect is %q, want %q", got, want)
+	}
+}
+
+type storedNoReaderRead struct {
+	*storedNoticeRig
+	row     int64
+	payload string
+}
+
+func (r *storedNoticeRig) noReaderRead() storedNoReaderRead {
+	r.t.Helper()
+	r.root(phase.Done, "done")
+	const reason = "The daemon keeps the pod pod-a of INFRA-12. No path of the pod can read its workspace."
+	architect := mustOutboxRow(r.t, "INFRA-12", record.Notice{Kind: record.WorkspaceNoReaderNotice, Role: claim.RoleArchitect, Reason: reason}, r.clock)
+	controller := mustOutboxRow(r.t, "INFRA-12", record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: reason}, r.clock)
+	if told, err := r.claims.DeclineLeftPodClose(r.t.Context(), "infra", "INFRA-12", store.IdleReleaseDecline{At: r.clock, Role: claim.RoleArchitect,
+		Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a", NoReader: &store.WorkspaceNoReader{Operation: store.PodReleaseLeftPodClose,
+			Evidence:   []string{"architect: the shim refused workspace-work in a response frame"},
+			Architect:  store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
+			Controller: store.IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}}); err != nil || !told {
+		r.t.Fatalf("record the read of pod-a = %t, %v; want its two notices queued", told, err)
+	}
+	read := storedNoReaderRead{storedNoticeRig: r, payload: string(architect.Payload)}
+	if err := r.pool.QueryRow(r.t.Context(), "select architect_outbox_id from workspace_no_reader_observations").Scan(&read.row); err != nil {
+		r.t.Fatalf("read the architect's row of the record: %v", err)
+	}
+	return read
+}
+
+func (r storedNoReaderRead) ends(t *testing.T, reason, key string) storedNoticeCase {
+	t.Helper()
+	return expiredNotice().with(t, "a no-reader notice that ended as "+reason, "a-stored-notice-of-a-no-reader-row", func(body *listenerwire.RoleLaneException) {
+		body.Reason, body.PayloadSummary, body.Payload, body.DedupeKey = reason, string(record.WorkspaceNoReaderNotice)+" on INFRA-12", r.payload, key
+	})
+}
+
+func (r storedNoReaderRead) outcome() string {
+	r.t.Helper()
+	var outcome string
+	if err := r.pool.QueryRow(r.t.Context(), "select coalesce(architect_outcome, '') from workspace_no_reader_observations where architect_outbox_id = $1", r.row).Scan(&outcome); err != nil {
+		r.t.Fatalf("read the architect's end of the record: %v", err)
+	}
+	return outcome
 }
 
 type loseTheAcknowledgement struct{ afterCommit func() }
@@ -539,47 +764,32 @@ func (r *storedNoticeRig) keptBack(key, interval string) {
 // that counts the refusal, ends the record in the same way.
 func TestTheDaemonEndsANoticeWhoseKeyWasKept100HoursAgo(t *testing.T) {
 	t.Parallel()
-	for _, kept := range []struct{ hours, refusals int }{{hours: 100}, {hours: 167}, {hours: 1, refusals: 1}} {
-		t.Run(fmt.Sprintf("kept %d hours ago after %d refusals", kept.hours, kept.refusals), func(t *testing.T) {
+	for _, kept := range []struct {
+		hours, refusals int
+		reason          string
+	}{
+		{hours: 100, reason: listenerwire.ReasonExpired},
+		{hours: 167, reason: listenerwire.ReasonExpired},
+		{hours: 1, refusals: 1, reason: listenerwire.ReasonExpired},
+		{hours: 100, reason: listenerwire.ReasonRecipientRefused},
+	} {
+		t.Run(fmt.Sprintf("%s, kept %d hours ago after %d refusals", kept.reason, kept.hours, kept.refusals), func(t *testing.T) {
 			t.Parallel()
 			r := newStoredNoticeRig(t)
-			putOutboxIssue(t, r.pool, r.runner.records, record.Issue{Key: "INFRA-12", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Project: storedNoticeProject, Tree: "INFRA-12", Title: "Root", Phase: phase.Done, Generation: 1, Status: "done"})
-			const reason = "The daemon keeps the pod pod-a of INFRA-12. No path of the pod can read its workspace."
-			architect := mustOutboxRow(t, "INFRA-12", record.Notice{Kind: record.WorkspaceNoReaderNotice, Role: claim.RoleArchitect, Reason: reason}, r.clock)
-			controller := mustOutboxRow(t, "INFRA-12", record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: reason}, r.clock)
-			if told, err := r.claims.DeclineLeftPodClose(t.Context(), "infra", "INFRA-12", store.IdleReleaseDecline{At: r.clock, Role: claim.RoleArchitect,
-				Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a", NoReader: &store.WorkspaceNoReader{Operation: store.PodReleaseLeftPodClose,
-					Evidence:   []string{"architect: the shim refused workspace-work in a response frame"},
-					Architect:  store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
-					Controller: store.IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}}); err != nil || !told {
-				t.Fatalf("record the read of pod-a = %t, %v; want its two notices queued", told, err)
-			}
-			var row int64
-			if err := r.pool.QueryRow(t.Context(), "select architect_outbox_id from workspace_no_reader_observations").Scan(&row); err != nil {
-				t.Fatalf("read the architect's row of the record: %v", err)
-			}
-			key := record.AfterRefusals(record.OutboxPublishKey(row, r.clock.Add(-time.Duration(kept.hours+1)*time.Hour)), kept.refusals)
+			read := r.noReaderRead()
+			key := record.AfterRefusals(record.OutboxPublishKey(read.row, r.clock.Add(-time.Duration(kept.hours+1)*time.Hour)), kept.refusals)
 			r.keptBack(key, fmt.Sprintf("%d hours", kept.hours))
-			if err := store.KeepPublishedNoticeKey(t.Context(), r.pool, record.OutboxPublishKey(row+100, r.clock)); err != nil {
+			if err := store.KeepPublishedNoticeKey(t.Context(), r.pool, record.OutboxPublishKey(read.row+100, r.clock)); err != nil {
 				t.Fatalf("keep the next notice's key: %v", err)
 			}
-			last := r.publish(expiredNotice().with(t, "an expired no-reader notice", "a-stored-notice-of-a-no-reader-row", func(body *listenerwire.RoleLaneException) {
-				body.PayloadSummary, body.Payload, body.DedupeKey = string(record.WorkspaceNoReaderNotice)+" on INFRA-12", string(architect.Payload), key
-			}))
+			last := r.publish(read.ends(t, kept.reason, key))
 			r.run(r.connect(), r.handler())
 			r.acknowledged(last)
 
-			var outcome *string
-			if err := r.pool.QueryRow(t.Context(), "select architect_outcome from workspace_no_reader_observations where architect_outbox_id = $1", row).Scan(&outcome); err != nil {
-				t.Fatalf("read the architect's end of the record: %v", err)
+			if got, want := read.outcome(), "not delivered: its stored notice ended it ("+kept.reason+")"; got != want {
+				t.Errorf("the record's end for the architect is %q, want %q", got, want)
 			}
-			if want := "not delivered: its stored notice ended it (expired)"; outcome == nil {
-				t.Errorf("the record has no end for the architect, want %q", want)
-			} else if *outcome != want {
-				t.Errorf("the record's end for the architect is %q, want %q", *outcome, want)
-			}
-			if copies := r.copiesOf(row); copies != 0 {
+			if copies := r.copiesOf(read.row); copies != 0 {
 				t.Errorf("the notice queued %d copies, want none", copies)
 			}
 		})
@@ -625,7 +835,7 @@ func TestAStoredNoticeOfTheDaemonsOwnSendThatItDoesNotSettleWarnsOnce(t *testing
 			}), true, true},
 		{expired.with(t, "refused, an outbox notice to the controller", "a-stored-notice-of-row-83",
 			func(body *listenerwire.RoleLaneException) {
-				body.OriginalTopic, body.DedupeKey, body.Reason = controller, record.OutboxPublishKey(83, r.clock), storedRecipientRefused
+				body.OriginalTopic, body.DedupeKey, body.Reason = controller, record.OutboxPublishKey(83, r.clock), listenerwire.ReasonRecipientRefused
 			}), true, true},
 		{expired.with(t, "expired, a key of no send of this daemon's", "a-stored-notice-of-row-95",
 			func(body *listenerwire.RoleLaneException) { body.DedupeKey = "dispatch-comment:01a26a0e-0095" }), false, false},

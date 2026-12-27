@@ -222,7 +222,7 @@ func openConsumerNaming(ctx context.Context, js jetstream.JetStream, pool store.
 			return nil, nil, err
 		}
 	}
-	stream, err := js.Stream(ctx, notificationStream)
+	stream, err := readEachTry(ctx, spec.Clock, func(ctx context.Context) (jetstream.Stream, error) { return js.Stream(ctx, notificationStream) })
 	if err != nil {
 		return nil, nil, fmt.Errorf("open %s: %w", notificationStream, err)
 	}

@@ -7,14 +7,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/listenerwire"
+
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-)
-
-const (
-	storedExpired          = "expired"
-	storedRecipientRefused = "recipient_refused"
 )
 
 func (r *outbox) settleStoredNotice(ctx context.Context, stored intake.KeptNotice) error {
@@ -23,7 +20,7 @@ func (r *outbox) settleStoredNotice(ctx context.Context, stored intake.KeptNotic
 	if err != nil {
 		return fmt.Errorf("read whether this daemon published the notice of stored notice %s: %w", stored.ID, err)
 	}
-	if exception.Reason != storedExpired && exception.Reason != storedRecipientRefused {
+	if exception.Reason != listenerwire.ReasonExpired && exception.Reason != listenerwire.ReasonRecipientRefused {
 		if ok {
 			pg.OnCommit(ctx, func() {
 				r.log.Warn("stored notice of a reason this daemon does not know: nothing is queued again and nothing ends",
@@ -40,6 +37,9 @@ func (r *outbox) settleStoredNotice(ctx context.Context, stored intake.KeptNotic
 		r.log.Warn("outbox notice ended undelivered: Envoy reported it "+exception.Reason, "issue", reported.issue, "kind", reported.notice.Kind,
 			"topic", exception.OriginalTopic, "key", exception.DedupeKey, "reason", exception.Reason, "resends", reported.notice.Resends, "notice", stored.ID)
 	})
+	if catchUp := reported.notice.CatchUp; catchUp != nil && catchUp.Kept != nil {
+		return r.unreadKept(ctx, reported, exception.Reason)
+	}
 	return r.endNotice(ctx, reported, fmt.Sprintf("not delivered: its stored notice ended it (%s)", exception.Reason))
 }
 
