@@ -6,8 +6,8 @@ body: |-
   `priority_members_fields_fill` and `priority_members_order_fill`. Their tables stay for one more
   release, because the release before reads them while a release rolls out. Before you upgrade an
   existing database, check that its fills finished ("Migrations" in Running Dispatch has the query).
-  If not, keep the database on `legion-envoy-v45.3.0`, or a later release that still runs the fills,
-  until they finish. Upgrade an older database to `legion-envoy-v45.3.0` first and wait for completion
+  If not, keep the database on `legion-envoy-v51.1.1`, or a later release that still runs the fills,
+  until they finish. Upgrade an older database to `legion-envoy-v51.1.1` first and wait for completion
   before upgrading further. A failed completion query does not confirm that the fills finished.
   Seed reuse refuses a seed that lacks a retired fill's creating migration held by the build under
   test. For a build holding any of those migrations, replay preparation and reset also refuse

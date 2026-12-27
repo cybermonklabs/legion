@@ -1427,8 +1427,8 @@ Before rolling back to a release that builds them at startup, wait until all the
 
 This version reads what ten one-time fills of earlier releases wrote as complete, and runs none of them.
 Before you upgrade an existing database, run this query on it.
-If it does not answer `0`, keep the database on `legion-envoy-v45.3.0`, or a later release that still runs the fills, until it does.
-A database running an older release must first upgrade to `legion-envoy-v45.3.0` and wait for `0` before upgrading further.
+If it does not answer `0`, keep the database on `legion-envoy-v51.1.1`, or a later release that still runs the fills, until it does.
+A database running an older release must first upgrade to `legion-envoy-v51.1.1` and wait for `0` before upgrading further.
 A failed query, including one whose fill tables do not exist yet, does not confirm completion.
 If this version already runs on a database that an earlier release created, and the query answers above `0`, run a release that still runs the fills until it answers `0`, then return to this version.
 Restoring a backup taken before the fills finished leaves the same gap under this release, and the auto-deployer starts the newest image without asking.
