@@ -249,8 +249,8 @@ const managedCases = {
     "definitely unsent receipt failure retries the same native ID",
   ],
   admissionRestart: [
-    "pinned native pre-admission refusal retries the same native ID",
     "pinned native queue capacity refusal retries the same managed ID",
+    "pinned native pre-admission refusal retries the same native ID",
     "restart lifecycle before Envoy",
     "restart Envoy before lifecycle",
   ],
@@ -1761,7 +1761,34 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
         releaseCapacityTurn.resolve()
         await completed(capacityTurn)
       }
-      envoy = await startEnvoy(await queueProbe())
+      const forced = await queueProbe()
+      const attempted = join(root, "attempted")
+      await writeFile(forced, `${await readFile(forced, "utf8")}
+const { Database } = require("bun:sqlite")
+const files = require("node:fs/promises")
+const { run, transaction } = Database.prototype
+const { rename } = files
+const asked = Promise.withResolvers()
+let armed = false
+Database.prototype.run = function (sql, ...args) {
+  const result = run.call(this, sql, ...args)
+  if (!armed && sql.includes("SET admission = 'attempted'")) {
+    armed = true
+    require("node:fs").writeFileSync(${JSON.stringify(attempted)}, "attempted")
+  }
+  return result
+}
+Database.prototype.transaction = function (...args) {
+  if (armed) asked.resolve()
+  return transaction.apply(this, args)
+}
+files.rename = async (from, to) => {
+  if (armed && /[0-9a-f-]{36}[.]json$/.test(String(to))) await asked.promise
+  return rename(from, to)
+}
+`)
+      envoy = await startEnvoy(forced)
+      await until("the startup sweep to begin its queue attempt", () => Bun.file(attempted).exists())
       sendOrdinary()
     }
     const consumed = await until("the accepted item to be consumed by the actual pinned native thread", () => {
