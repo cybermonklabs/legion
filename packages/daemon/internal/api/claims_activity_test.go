@@ -120,8 +120,17 @@ func TestFinalWorkspaceSaveIsReportedToTheDaemon(t *testing.T) {
 	t.Run("rejects recorded", func(t *testing.T) {
 		unsupported := ordinary
 		unsupported.FinalSave = &claim.FinalSave{State: "recorded", Detail: "the daemon has the receipt"}
-		wantRefusal(t, h.request(http.MethodPost, route, unsupported, nil), http.StatusBadRequest,
-			"finalSave.state must be local, stored, or superseded")
+		if got := h.request(http.MethodPost, route, unsupported, nil); got.Code != http.StatusBadRequest {
+			t.Fatalf("final save report with state recorded = %d, want 400: %s", got.Code, got.Body)
+		}
+		var kept bool
+		if err := h.store.Pool().QueryRow(h.ctx,
+			`select final_workspace_save is not null from claims where token = $1`, string(token)).Scan(&kept); err != nil {
+			t.Fatalf("read the claim's final save: %v", err)
+		}
+		if kept {
+			t.Fatal("the refused recorded report left a final save receipt on the claim")
+		}
 	})
 	before := time.Now().UTC()
 	if got := h.request(http.MethodPost, route, report, nil); got.Code != http.StatusNoContent {

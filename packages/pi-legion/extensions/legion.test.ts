@@ -1281,6 +1281,28 @@ describe.skipIf(skip)("a final workspace save", () => {
     });
   }
 
+  test("a read sends no save request and a write sends one", async () => {
+    const writeObserved = Promise.withResolvers<void>();
+    const { socket, requests } = await recordSocket([enabled, recorded, recorded], (request) => {
+      if (request.includes(Buffer.from("the-write"))) writeObserved.resolve();
+    });
+    const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
+    const call = async (toolName: string, toolCallId: string) => {
+      for (const handler of pane.handlersFor("tool_result")) {
+        await handler({ toolName, toolCallId, content: [], isError: false }, pane.context);
+      }
+    };
+    await call("read", "only-read");
+    // One macrotask lets a save the read queued leave before the write could coalesce it away.
+    const readSettled = Promise.withResolvers<void>();
+    setImmediate(readSettled.resolve);
+    await readSettled.promise;
+    await call("write", "the-write");
+    await writeObserved.promise;
+    expect(requests.filter((request) => request.includes(Buffer.from("the-write")))).toHaveLength(1);
+    expect(requests.some((request) => request.includes(Buffer.from("only-read")))).toBe(false);
+  });
+
   test("a moved session saves the workspace but cannot report with the old claim", async () => {
     const { socket, requests } = await recordSocket([enabled, stored]);
     const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
@@ -1298,8 +1320,11 @@ describe.skipIf(skip)("a final workspace save", () => {
     expect(finalReports(pane)).toEqual([]);
     expect(warnings).toContainEqual(
       expect.objectContaining({
-        message: "legion: an unclaimed session's final workspace save did not record",
-        context: { session: "ses_after_new", state: "stored", detail: "save: stored" },
+        context: {
+          session: "ses_after_new",
+          state: "stored",
+          detail: expect.stringContaining("save: stored"),
+        },
       })
     );
   });

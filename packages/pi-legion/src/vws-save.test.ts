@@ -4,7 +4,6 @@ import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
-  canWrite,
   decodeSaveAnswer,
   encodeSaveRequest,
   requestSave,
@@ -70,13 +69,7 @@ describe("the tool result's line", () => {
   });
 });
 
-describe("which calls save", () => {
-  test("a call that can write saves, and a read does not", () => {
-    for (const tool of ["bash", "edit", "write", "eval", "ast_edit"])
-      expect(canWrite(tool)).toBe(true);
-    for (const tool of ["read", "grep", "glob", "find", "ls", "web_search"])
-      expect(canWrite(tool)).toBe(false);
-  });
+describe("which workspace saves", () => {
   test("only a virtual workspace saves", () => {
     expect(virtualWorkspace({ LEGION_WORKSPACE: WORKSPACE })).toBe(WORKSPACE);
     expect(
