@@ -3168,6 +3168,7 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
   ! grep -q 'cloud.google.com/compute-class' <(render_manifest "$MANIFESTS/postgres.yaml" PG_COMPUTE_CLASS= "${values[@]}") ||
     fail "postgres.yaml selects a ComputeClass for a run that names none"
   pg=$(render_manifest "$MANIFESTS/postgres.yaml" "${values[@]}") || fail "postgres.yaml did not render"
+  # shellcheck disable=SC2016
   for want in "          image: mirror.gcr.io/library/postgres@$digest" "          image: ghcr.io/cybermonklabs/legion/ci@$digest" \
     '            - dynamic_library_path=/ext/lib:$libdir' '            - extension_control_path=/ext/share:$system' \
     '            - shared_preload_libraries=pg_stat_statements,pg_textsearch'; do
@@ -4734,7 +4735,9 @@ FAKE_PG_LOG_FOLLOW_DIES=1 run_cluster replay-mix --namespace "$ns" poddies --mix
     "$fake/runner/work/steps/poddies/postgres-window.json" >/dev/null 2>&1; } ||
   fail "replay-mix on the pod kept a postgres.log whose follower ended before the window's end, or did not give the early end as its window span's reason: $(cat "$fake/runner/work/steps/poddies/postgres-window.json" 2>&1)"
 mapfile -t follow_pids < <(awk '$1 == "start" { print $2 }' "$fake/pg-log-follows")
-((${#follow_pids[@]} == 2)) && all_gone "${follow_pids[@]}" || fail "a follower of postgres-0's log outlived its replay-mix: $(cat "$fake/pg-log-follows")"
+if ((${#follow_pids[@]} != 2)) || ! all_gone "${follow_pids[@]}"; then
+  fail "a follower of postgres-0's log outlived its replay-mix: $(cat "$fake/pg-log-follows")"
+fi
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix on the pod exited $RC: $(cat "$tmp/out")"
 pass "replay-mix on the copy's Postgres pod writes db-cpu.json from the run's cgroup samples over the step's window and ships it with job-files, and follows postgres-0's log from before the replay's run to after its window into postgres.log, putting it and its span postgres-window.json into the runner's step before judge-input where the runner's /work has room for it, keeping it in the step where it has none, and keeping none where the follower ended before the window's end, with the reason in the span either way; no follower outlives the run"
@@ -6494,6 +6497,7 @@ done
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
   source "$cluster"
+  # shellcheck disable=SC2034
   NS=$ns RUN=lt-20261220t100000-abcd STATE=$tmp/restart-state.json
   printf '{"database": "incluster"}\n' >"$STATE"
   write_pods
