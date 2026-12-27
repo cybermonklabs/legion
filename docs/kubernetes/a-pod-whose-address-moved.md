@@ -6,7 +6,6 @@ The worker stream listener, `tcp://<advertise_host, or bind with none set>:<work
 a launcher dials it and never redials elsewhere.
 The other five reach a generation's Oh My Pi in the start command its launcher receives, never in the pod spec, so they are fixed for that generation's life:
 `LEGION_DAEMON_URL` (`daemon_url`), `ENVOY_NATS_URL` (`nats_urls`), `ENVOY_URL` (`envoy_url`), `DISPATCH_URL` (`dispatch_url`) and, when the runtime enrolls pods, `AGENT_SECRETS_URL` (`runtime.kubernetes.agent_secrets.url`);
-the daemon-launched controller's generation also carries `LEGION_SLACK_CHANNELS` (the project's `slack_channels`), recorded and compared like these.
 Each moves when the daemon restarts with its key changed, and with no `advertise_host` set the stream also moves when the daemon restarts on another host.
 A daemon that restarts re-adopts each live claim by its recorded locator (the boot orphan sweep), and re-adoption alone would leave the role holding the old addresses:
 a launcher dialling a stale stream never reaches the new daemon, and a stale `LEGION_DAEMON_URL` fails every call the agent makes to the daemon's API (its phase completion, its record read) while its stream still works.
@@ -56,7 +55,7 @@ The overlays' mount and other changes to the exchange identity also drain: the p
 An update round replaces the pod after all requested roles answer, no turn runs and the latest reports name no running background work, or when the round reaches its bound.
 The controller's pod holds every one of those facets as a moved address, since no round covers it (`roundCovers`):
 it is replaced at its relaunch when its one launcher dials a stale stream, when it lacks the broker enrollment under `runtime.kubernetes.agent_secrets`, and when it lacks the mount of one of its own `role_config_files`.
-A role whose environment alone moved, the broker's URL, `LEGION_SLACK_CHANNELS` for the controller and the other addresses its agent is told among them, starts its next generation in the same pod, handed the current values, and the pod and its other roles are left as they are.
+A role whose environment alone moved, the broker's URL and the other addresses its agent is told among them, starts its next generation in the same pod, handed the current values, and the pod and its other roles are left as they are.
 The stale observation is never charged, since the process did nothing wrong; a relaunch the runtime refuses is charged as any launch failure is.
 A turn the stale process was in used the addresses it holds and ends with the relaunch, so the turn is lost:
 its task goes back to waiting and is sent again once the relaunched agent is ready, the recovery a death in a turn gets.
