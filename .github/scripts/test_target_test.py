@@ -1,3 +1,6 @@
+from contextlib import redirect_stderr, redirect_stdout
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -6,11 +9,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import traceback
 import unittest
 from unittest.mock import patch
 
 
 HELPER = Path(__file__).with_name("test-target.py")
+HELPER_SPEC = importlib.util.spec_from_file_location("test_target", HELPER)
+TEST_TARGET = importlib.util.module_from_spec(HELPER_SPEC)
+HELPER_SPEC.loader.exec_module(TEST_TARGET)
 LABEL = "//example:proof_test"
 XML = '<testsuite tests="2" failures="0" errors="0"><testcase name="first"/><testcase name="second"/></testsuite>'
 SKIPPED_UNITTEST_LOG = (
@@ -64,11 +71,11 @@ class TestTargetProof(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.workflow = self.root / "workflow"
-        self.tested = self.root / "tested"
+        # The methods share the seed repositories, so a method that writes into a checkout copies
+        # it first, as test_dirty_tested_source_is_refused does.
+        self.workflow = self.seeds / "workflow"
+        self.tested = self.seeds / "tested"
         self.output = self.root / "evidence"
-        shutil.copytree(self.seeds / "workflow", self.workflow, copy_function=shutil.copyfile)
-        shutil.copytree(self.seeds / "tested", self.tested, copy_function=shutil.copyfile)
 
     @classmethod
     def repository(cls, path, content):
@@ -85,13 +92,29 @@ class TestTargetProof(unittest.TestCase):
         env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
         return subprocess.check_output(["git", "-C", str(path), *args], text=True, env=env)
 
-    def command(self, *args, succeeds=True, memory_limit=None, timeout=None):
+    def command(self, *args, succeeds=True):
+        argv = [str(HELPER), *map(str, args)]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(sys, "argv", argv), redirect_stdout(stdout), redirect_stderr(stderr):
+            try:
+                returncode = TEST_TARGET.main()
+            except SystemExit as error:
+                returncode = error.code if isinstance(error.code, int) else 0 if error.code is None else 1
+            except Exception:
+                traceback.print_exc()
+                returncode = 1
+        return self.exited(subprocess.CompletedProcess(argv, returncode, stdout.getvalue(), stderr.getvalue()), succeeds)
+
+    def command_line(self, *args, succeeds=True, memory_limit=None, timeout=None):
         result = subprocess.run(
             [sys.executable, "-S", "-B", str(HELPER), *map(str, args)], text=True, capture_output=True,
             preexec_fn=(lambda: resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit)))
             if memory_limit is not None else None,
             timeout=timeout,
         )
+        return self.exited(result, succeeds)
+
+    def exited(self, result, succeeds):
         if succeeds:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         else:
@@ -106,8 +129,8 @@ class TestTargetProof(unittest.TestCase):
         executable.chmod(0o755)
         return str(tools) + os.pathsep + os.environ["PATH"]
 
-    def prepare(self, labels=LABEL, tested_sha=None, request_id="fixture-request", succeeds=True):
-        return self.command(
+    def prepare(self, labels=LABEL, tested_sha=None, request_id="fixture-request", succeeds=True, command=None):
+        return (command or self.command)(
             "prepare", "--workflow-checkout", self.workflow,
             "--workflow-sha", self.workflow_sha,
             f"--tested-sha={tested_sha or self.tested_sha}",
@@ -141,11 +164,11 @@ class TestTargetProof(unittest.TestCase):
     def save_events(self, events):
         (self.output / "bep.json").write_text("".join(json.dumps(event) + "\n" for event in events))
 
-    def collect(self, succeeds=True, memory_limit=None, timeout=None):
+    def collect(self, succeeds=True, command=None, **limits):
         (self.output / "proof.json").unlink(missing_ok=True)
-        return self.command(
+        return (command or self.command)(
             "collect", "--tested-checkout", self.tested, "--output", self.output,
-            succeeds=succeeds, memory_limit=memory_limit, timeout=timeout,
+            succeeds=succeeds, **limits,
         )
 
     def go_fixture(self):
@@ -304,7 +327,7 @@ class TestTargetProof(unittest.TestCase):
         def branch(**changed):
             return {"name": "topic", "commit": {"sha": self.tested_sha}, "protected": False} | changed
 
-        for name, heads, comparison, given in (
+        for number, (name, heads, comparison, given) in enumerate((
             ("the head of a branch", [branch()], {"status": "diverged"}, True),
             ("an earlier commit of main", [], {"status": "behind"}, True),
             ("the tip of main", [], {"status": "identical"}, True),
@@ -327,7 +350,7 @@ class TestTargetProof(unittest.TestCase):
             ("a list in place of the comparison", [], [], None),
             ("a comparison with no status", [], {}, None),
             ("an unknown standing against main", [], {"status": "merged"}, None),
-        ):
+        )):
             with self.subTest(name):
                 answer, decision = self.root / "github-output", self.output / "cache.json"
                 answer.write_text("")
@@ -337,7 +360,7 @@ class TestTargetProof(unittest.TestCase):
                     os.environ, PATH=path, HEADS=heads, COMPARISON=comparison,
                     TESTED=self.tested_sha, GITHUB_REPOSITORY="owner/repo", GITHUB_OUTPUT=str(answer),
                 ):
-                    self.command("cache", "--output", self.output, succeeds=given is not None)
+                    (self.command if number else self.command_line)("cache", "--output", self.output, succeeds=given is not None)
                 if given is None:
                     self.assertEqual(answer.read_text(), "")
                     self.assertFalse(decision.exists())
@@ -358,7 +381,7 @@ class TestTargetProof(unittest.TestCase):
         )
         record = self.root / "bazel-test-arguments"
         with patch.dict(os.environ, PATH=path, ASKED=LABEL, RECORD=str(record)):
-            self.command("run", "--tested-checkout", self.tested, "--output", self.output)
+            self.command_line("run", "--tested-checkout", self.tested, "--output", self.output)
         arguments = record.read_text().splitlines()
         self.assertIn("--nocache_test_results", arguments)
         self.assertEqual(arguments[-1], LABEL)
@@ -367,7 +390,7 @@ class TestTargetProof(unittest.TestCase):
         self.prepare()
         self.assertEqual(json.loads((self.output / "request.json").read_text()).get("evidence"), "target-exit")
         for mode, succeeds in (("go-cases", True), ("--bad-mode", False)):
-            result = self.command(
+            result = self.command_line(
                 "prepare", "--workflow-checkout", self.workflow, "--workflow-sha", self.workflow_sha,
                 f"--tested-sha={self.tested_sha}", f"--labels={LABEL}", f"--evidence={mode}",
                 "--output", self.output, succeeds=succeeds,
@@ -853,7 +876,7 @@ class TestTargetProof(unittest.TestCase):
                 changed = json.loads(json.dumps(events))
                 next(event["testSummary"] for event in changed if "testSummary" in event).update(declaration)
                 self.save_events(changed)
-                self.collect(succeeds=False, memory_limit=256 * 1024 * 1024, timeout=10)
+                self.collect(succeeds=False, command=self.command_line, memory_limit=256 * 1024 * 1024, timeout=10)
                 proof = self.assert_refusal(files)
                 self.assertEqual(len(proof["report_evidence"][LABEL]), 1)
                 self.assertTrue(any("missing run or shard" in error for error in proof["errors"]))
@@ -1117,8 +1140,8 @@ class TestTargetProof(unittest.TestCase):
 
     def test_independent_commits_and_complete_reports_are_retained(self):
         self.fixture()
-        self.command("check", "--tested-checkout", self.tested, "--output", self.output)
-        self.collect()
+        self.command_line("check", "--tested-checkout", self.tested, "--output", self.output)
+        self.collect(command=self.command_line)
         proof = json.loads((self.output / "proof.json").read_text())
         self.assertEqual(proof["errors"], [])
         self.assertEqual(proof["cases"], {LABEL: 2})
@@ -1191,7 +1214,7 @@ class TestTargetProof(unittest.TestCase):
                 self.prepare(tested_sha=sha, succeeds=False)
 
     def test_dashed_commit_input_reaches_validation_and_retains_raw_inputs(self):
-        result = self.prepare(tested_sha="-not-a-sha", request_id="-raw-request", succeeds=False)
+        result = self.prepare(tested_sha="-not-a-sha", request_id="-raw-request", succeeds=False, command=self.command_line)
         self.assertIn("tested_sha must be a full 40-character lowercase commit SHA", result.stderr)
         inputs = json.loads((self.output / "inputs.json").read_text())
         self.assertEqual(inputs["tested_sha"], "-not-a-sha")
@@ -1199,7 +1222,7 @@ class TestTargetProof(unittest.TestCase):
         self.assertFalse((self.output / "request.json").exists())
 
     def test_dashed_request_id_is_preserved_for_a_valid_request(self):
-        self.prepare(request_id="-raw-request")
+        self.prepare(request_id="-raw-request", command=self.command_line)
         request = json.loads((self.output / "request.json").read_text())
         self.assertEqual(request["request_id"], "-raw-request")
 
@@ -1217,6 +1240,8 @@ class TestTargetProof(unittest.TestCase):
         self.assertEqual(commits["tested_sha"], self.tested_sha)
 
     def test_dirty_tested_source_is_refused(self):
+        self.tested = self.root / "tested"
+        shutil.copytree(self.seeds / "tested", self.tested, copy_function=shutil.copyfile)
         self.prepare()
         (self.tested / "input").write_text("modified source")
         self.command("check", "--tested-checkout", self.tested, "--output", self.output, succeeds=False)
