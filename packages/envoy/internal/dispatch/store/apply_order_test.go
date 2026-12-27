@@ -613,6 +613,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"issue_links.kind":        {meets: "issue_links_kind_check", literal: "'blocked_by'"},
 	"issue_role_holders.role": {meets: "issue_role_holders_role_check", literal: "'implementer'"},
+	"issues": {
+		meets: "issues_key_has_project_prefix, a key that begins with the key of the project the seed's key gives its row",
+		rows:  []map[string]string{{"key": "'SEEDA-1'"}, {"key": "'SEEDB-2'"}},
+	},
 	"item_person_mentions": {
 		meets: "item_person_mentions_check, a comment's mention and a message's",
 		rows: []map[string]string{
