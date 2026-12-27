@@ -55,7 +55,9 @@
 // leave no key and are named. The attributes are those of every rule from the public test to the
 // binary, since the rule of a binary that several public tests run says nothing of what each passes,
 // and a test with services has its deadline, its servers and its tools in a rule each. The content of
-// each file that these rules run or name, such as the test's own case caps, is in every key too.
+// each file that these rules run or name, such as the test's own case caps, is in every key too, and so is
+// all that Bazel builds a program from that they name: the analysis ends where a test starts one. A program
+// that the output does not wholly show leaves no key.
 package main
 
 import (

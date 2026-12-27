@@ -21,8 +21,25 @@ const (
 	cistoreTest = "//packages/envoy/internal/cistore:cistore_test"
 	steTest     = "//packages/envoy/internal/dispatch/specform/ste:ste_test"
 	tokenTest   = "//packages/envoy/internal/ciphertoken:ciphertoken_test"
+	coldTest    = "//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test"
+	qualityTest = "//tools/quality/cmd/quality:quality_test"
+	jwsTest     = "//packages/envoy/internal/cipher/jws:jws_test"
 	marginTest  = "//packages/envoy/cmd/dispatch:dispatch_full_margin_memory_other_test"
 )
+
+// checkerSettings are what every public Go test puts into its keys of the program that checks its cases.
+var checkerSettings = []string{
+	`built //bazel/casecap:check embed ["//bazel/casecap:check_lib"]`,
+	`built //bazel/casecap:check is a go_binary`,
+	`built //bazel/casecap:check_lib embedsrcs`,
+	`built //bazel/casecap:check_lib importpath "github.com/sjawhar/legion/bazel/casecap"`,
+	`built //bazel/casecap:check_lib is a go_library`,
+	`built //bazel/casecap:check_lib srcs ["//bazel/casecap:check.go"]`,
+	`built //bazel/casecap:check_lib_control_enabled flag_values ["//bazel/control:library=//bazel/casecap:check_lib"]`,
+	`built //bazel/casecap:check_lib_control_enabled is a config_setting`,
+	`built //bazel/control:library build_setting_default`,
+	`built //bazel/control:library is a string_flag`,
+}
 
 type node = map[string]any
 
@@ -302,13 +319,18 @@ func (c *captured) option(label, name, value string) {
 func (c *captured) place(dir string) {
 	c.t.Helper()
 	for _, name := range c.view().named {
-		file := filepath.Join(dir, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-			c.t.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte(name), 0o600); err != nil {
-			c.t.Fatal(err)
-		}
+		put(c.t, dir, name, name)
+	}
+}
+
+func put(t *testing.T, dir, name, body string) {
+	t.Helper()
+	file := filepath.Join(dir, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -435,11 +457,12 @@ func TestTheBuildOfThisRepositorysOwnTargetsIsRead(t *testing.T) {
 					t.Errorf("%s is read to be compiled from %v, want %s among them", pkg, slices.Sorted(maps.Keys(view.files[pkg])), file)
 				}
 			}
-			for i := range c.settings {
-				c.settings[i] = "rule " + c.target + c.settings[i]
+			want := slices.Clone(checkerSettings)
+			for _, line := range c.settings {
+				want = append(want, "rule "+c.target+line)
 			}
-			if !slices.Equal(view.settings, c.settings) {
-				t.Errorf("the settings are\n%s\nwant\n%s", strings.Join(view.settings, "\n"), strings.Join(c.settings, "\n"))
+			if !slices.Equal(view.settings, want) {
+				t.Errorf("the settings are\n%s\nwant\n%s", strings.Join(view.settings, "\n"), strings.Join(want, "\n"))
 			}
 		})
 	}

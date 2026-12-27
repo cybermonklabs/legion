@@ -44,7 +44,7 @@ events='
 
 # shellcheck disable=SC2016 # jq's variables
 graph='
-  ([.results[] | select(.target.rule.name | startswith($held)) | del(.target.rule.configuredRuleInput[]?.configurationChecksum)
+  ([.results[] | select(.target.rule.name | test($held)) | del(.target.rule.configuredRuleInput[]?.configurationChecksum)
       | (.target.rule.configuredRuleInput // empty) |= sort_by(.label, .configurationId)]
     | sort_by(.target.rule.name, .configurationId)) as $results
   | ($results | map(.configurationId)) as $used
@@ -57,7 +57,7 @@ graph='
     "{\"results\":[", ($results | lines), "],\"configurations\":[", ($configurations | lines), "]}"'
 
 options=(--config=ci)
-# capture <the prefix of the rules to keep> <target> [<shard>...]
+# capture <a pattern of the rules to keep> <target> [<shard>...]
 capture() {
   local held=$1 target=$2 name=${2##*:}
   shift
@@ -74,15 +74,27 @@ capture '' //packages/envoy/clock:clock_test
 capture '' //packages/envoy/internal/oidc:oidc_test
 # No size and no timeout, case caps of its own, and a library that embeds a file.
 capture '' //packages/envoy/internal/dispatch/specform/ste:ste_test
-# The graphs of the rest hold hundreds of libraries, so these keep the rules of the target's own package.
+# A program of this repository that the test starts.
+capture '' //tools/quality/cmd/quality:quality_test
+# A shell program that checks the test's output, and calls a script of its own.
+capture '' //packages/envoy/internal/cipher/jws:jws_test
+# The graphs of the rest hold hundreds of libraries, so these keep the rules of the target's own package
+# and whatever else its arguments, environment and data name: the checker of each test's cases, tools, and
+# groups of files of other packages.
+checker='//bazel/(casecap|control):'
 # Four public tests of one binary, with their runfiles written only as a test needs them.
 options+=(--nobuild_runfile_links)
 cistore=//packages/envoy/internal/cistore:cistore_test
-capture "${cistore%:*}:" "$cistore" "${cistore}"_shard_{2,3,4}
-# A server and tools: the service rule runs the rule that sets the tools up.
+capture "^(${cistore%:*}:|$checker|//packages/contracts:files_)" "$cistore" "${cistore}"_shard_{2,3,4}
+# A server and tools: the service rule runs the rule that sets the tools up. The tools are aliases, by
+# platform, of files of other modules.
 token=//packages/envoy/internal/ciphertoken:ciphertoken_test
-capture "${token%:*}:" "$token"
-# A server under a deadline, which is one rule more, and a second target that is named like a shard of
-# the first and is none. The package has hundreds of files, so this keeps the target's own rules alone.
+capture "^(${token%:*}:|$checker|//bazel/tools:|//:bazel_pins$|@quint_evaluator_linux_amd64//|@platforms//|@rules_go//go/(platform|toolchain):)" "$token"
+# A server under a deadline, which is one rule more.
+cold=//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test
+capture "^(${cold%:*}:|$checker)" "$cold"
+# A second target that is named like a shard of the first and is none. The package has hundreds of files
+# and the test starts programs of a thousand libraries, so this keeps the target's own rules alone, for
+# the tests that read which results are its own and nothing of what it is built from.
 margin=//packages/envoy/cmd/dispatch:dispatch_full_margin_memory_other_test
-capture "$margin" "$margin" "${margin}_shard_2"
+capture "^$margin" "$margin" "${margin}_shard_2"

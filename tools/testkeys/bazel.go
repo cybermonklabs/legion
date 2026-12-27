@@ -120,7 +120,7 @@ var (
 		"size": true, "srcs": true, "tags": true, "test": true, "timeout": true, "x_defs": true,
 	}
 	inert = map[string]string{
-		"data":                   "which files a run can read, and no key shows what a test reads when it runs (README.md)",
+		"data":                   "which files a run can read, and no key shows what a test reads when it runs (README.md); made follows what a rule makes among them",
 		"generator_function":     "the macro that wrote the rule, whose values the other attributes hold",
 		"generator_location":     "the line of the BUILD file that calls that macro",
 		"generator_name":         "the name that the BUILD file gives that macro",
@@ -135,14 +135,16 @@ var (
 // of a package or ownPackage, the files Bazel compiles into it, those it can embed, and why the
 // analysis cannot stand for the build of it. embedded are the import paths of the libraries that the
 // test's own package is built from. named are files of the checkout whose content no analysis reads: those
-// that the rules from the public test to its binary run or name and, once mismatches has run, those
-// that Bazel can embed and the go command does not list.
+// that the rules from the public test to its binary run or name, those that Bazel builds a named program
+// from and, once mismatches has run, those that Bazel can embed and the go command does not list. modules
+// says that such a program links a library of another module.
 type bazelView struct {
 	files    map[string]map[string]bool
 	embeds   map[string]map[string]bool
 	builds   map[string]string
 	embedded []string
 	named    []string
+	modules  bool
 	tags     []string
 	settings []string
 	race     bool
@@ -151,20 +153,31 @@ type bazelView struct {
 
 type queryAttribute struct {
 	Name                string   `json:"name"`
+	Type                string   `json:"type"`
 	ExplicitlySpecified bool     `json:"explicitlySpecified"`
 	StringValue         string   `json:"stringValue"`
 	IntValue            *int     `json:"intValue"`
 	StringListValue     []string `json:"stringListValue"`
-	StringDictValue     []struct {
-		Key   string `json:"key"`
-		Value string `json:"value"`
-	} `json:"stringDictValue"`
+	StringDictValue     []pair   `json:"stringDictValue"`
+	LabelDictValue      []pair   `json:"labelKeyedStringDictValue"`
+}
+
+type pair struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+// readable are the types of attribute whose value Bazel writes into a field above. It writes one of
+// another type into a field of its own, so that value would be in no line.
+var readable = map[string]bool{
+	"STRING": true, "LABEL": true, "OUTPUT": true, "BOOLEAN": true, "INTEGER": true, "STRING_LIST": true, "LABEL_LIST": true, "OUTPUT_LIST": true,
+	"STRING_DICT": true, "LABEL_KEYED_STRING_DICT": true,
 }
 
 // value is the attribute's value on one line, and empty where Bazel writes none, as for an empty list.
 func (a *queryAttribute) value() string {
 	var pairs []string
-	for _, d := range a.StringDictValue {
+	for _, d := range slices.Concat(a.StringDictValue, a.LabelDictValue) {
 		pairs = append(pairs, d.Key+"="+d.Value)
 	}
 	switch {
@@ -236,7 +249,7 @@ func (r *queryRule) keyed() (lines []string, unknown string) {
 		read := compiled[r.RuleClass][a.Name] && (!limited || slices.Contains(known, a.value()))
 		switch {
 		case !a.ExplicitlySpecified || read || inert[a.Name] != "":
-		case joined[a.Name]:
+		case joined[a.Name] && readable[a.Type]:
 			lines = append(lines, strings.TrimSpace("rule "+r.label()+" "+a.Name+" "+a.value()))
 		case unknown == "":
 			unknown = fmt.Sprintf("Bazel builds %s with %s = %s, which testkeys does not model", r.label(), a.Name, cmp.Or(a.value(), `""`))
@@ -254,19 +267,52 @@ func (r *queryRule) unordered() string {
 	if !slices.IsSorted(r.srcs()) {
 		return "Bazel compiles the files of " + r.label() + " in another order than the go command, and their order decides which initializer runs first"
 	}
+	if key := r.stamped(); key != "" {
+		return fmt.Sprintf("Bazel stamps %s into %s from the workspace status, which testkeys does not read", key, r.label())
+	}
+	return ""
+}
+
+// stamped is the first link-time value of the rule that holds a value of the workspace status.
+func (r *queryRule) stamped() string {
 	for _, d := range r.attr("x_defs").StringDictValue {
 		if strings.Contains(d.Value, "{") {
-			return fmt.Sprintf("Bazel stamps %s into %s from the workspace status, which testkeys does not read", d.Key, r.label())
+			return d.Key
 		}
 	}
 	return ""
 }
 
+// whole gives a line for each attribute that the rule sets and that is not inert, and names the first one
+// whose value testkeys cannot read: the rule makes a program that the test runs, or a part of one, and no
+// analysis reads what an attribute changes in it.
+func (r *queryRule) whole() (lines []string, unknown string) {
+	lines = []string{"built " + r.label() + " is a " + r.RuleClass}
+	for i := range r.Attribute {
+		switch a := &r.Attribute[i]; {
+		case !a.ExplicitlySpecified || inert[a.Name] != "":
+		case readable[a.Type]:
+			lines = append(lines, strings.TrimSpace("built "+r.label()+" "+a.Name+" "+a.value()))
+		case unknown == "":
+			unknown = fmt.Sprintf("the test runs what %s makes, and testkeys does not read its %s, a %s", r.label(), a.Name, a.Type)
+		}
+	}
+	return lines, unknown
+}
+
 // contents are the lines that put the named files into every key, such as the script that sets up a
-// test's tools and its own case caps, each by what it holds.
+// test's tools, its own case caps and the sources of a program that it runs, each by what it holds.
 func (v *bazelView) contents(root string) ([]string, error) {
+	named := slices.Clone(v.named)
+	if v.modules {
+		files, err := golist.ModuleFiles(root)
+		if err != nil {
+			return nil, fmt.Errorf("the versions of the modules in a program that the test runs: %w", err)
+		}
+		named = append(named, files...)
+	}
 	var out []string
-	for _, name := range slices.Compact(slices.Sorted(slices.Values(v.named))) {
+	for _, name := range slices.Compact(slices.Sorted(slices.Values(named))) {
 		b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
 		if err != nil {
 			return nil, fmt.Errorf("a file that the rules of the test take: %w", err)

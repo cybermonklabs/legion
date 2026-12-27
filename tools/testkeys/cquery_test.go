@@ -1,9 +1,7 @@
 package main
 
 import (
-	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,7 +10,7 @@ import (
 )
 
 // Rules of the capture of oidc_test: its binary, the library that embeds, one that library links, and
-// one of another module. And the library that ste_test embeds.
+// one of another module. The library that ste_test embeds. And the program that quality_test starts.
 const (
 	oidcInner  = oidcTest + "_inner"
 	oidc       = "//packages/envoy/internal/oidc:oidc"
@@ -21,6 +19,8 @@ const (
 	redactPath = "github.com/sjawhar/envoy/internal/redact"
 	jose       = "@com_github_go_jose_go_jose_v4//:go-jose"
 	ste        = "//packages/envoy/internal/dispatch/specform/ste:ste"
+	quality    = "//tools/quality/cmd/quality:quality"
+	qualityLib = quality + "_lib"
 )
 
 func TestAPackageThatBazelBuildsInAWayTheKeysDoNotShowIsNotReusable(t *testing.T) {
@@ -243,17 +243,14 @@ func TestEveryAttributeFromThePublicTestToItsBinaryIsKeyedOrNamedOrListed(t *tes
 		}
 	}
 	for target, between := range map[string][]string{
-		tokenTest:  {tokenTest, tokenTest + "_run", tokenTest + "_inner"},
-		marginTest: {marginTest, marginTest + "_service", marginTest + "_run", marginTest + "_inner"},
-		oidcTest:   {oidcTest, oidcInner, oidc},
-		steTest:    {steTest, steTest + "_inner", ste},
+		tokenTest: {tokenTest, tokenTest + "_run", tokenTest + "_inner"},
+		coldTest:  {coldTest, coldTest + "_service", coldTest + "_run", coldTest + "_inner"},
+		oidcTest:  {oidcTest, oidcInner, oidc},
+		steTest:   {steTest, steTest + "_inner", ste},
 	} {
 		whole := capture(t, target)
-		switch target {
-		case tokenTest:
+		if target == tokenTest || target == coldTest {
 			whole.alone("deps")
-		case marginTest:
-			whole.alone("deps", "embed")
 		}
 		before := whole.view()
 		bin := before.listed()
@@ -277,7 +274,14 @@ func TestEveryAttributeFromThePublicTestToItsBinaryIsKeyedOrNamedOrListed(t *tes
 				at := func(attributes []any) int {
 					return slices.IndexFunc(attributes, func(a any) bool { return a.(node)["name"] == name })
 				}
-				if moved(label, func(as []any) []any { another(as[at(as)].(node)); return as }) == (inert[name] != "") {
+				if name == "data" {
+					// Each label that data names has an edge. One more file of the source tree is in no key.
+					c := whole.again()
+					c.take(label, name, append(c.labels(label, name), "//x:x.txt")...)
+					if after := c.view(); !slices.Equal(after.settings, before.settings) || len(after.mismatches("/r", bin)) != 0 {
+						t.Errorf("one more file in the data of %s moves the keys", label)
+					}
+				} else if moved(label, func(as []any) []any { another(as[at(as)].(node)); return as }) == (inert[name] != "") {
 					t.Errorf("%s = %v of %s is on the list of what changes nothing: %t, and another value moves the keys: %[4]t too", name, a, label, inert[name] != "")
 				}
 				// The go command embeds nothing either where a rule has no embedsrcs or an empty one.
@@ -302,7 +306,7 @@ func TestEveryAttributeFromThePublicTestToItsBinaryIsKeyedOrNamedOrListed(t *tes
 // An edit to what a rule says of the run moves the line of that attribute of that rule, and no other. A
 // part of another test shares that test's binary, so what only the part's own rules say has to be there.
 func TestWhatTheRulesOfTheRunSayJoinsTheSettings(t *testing.T) {
-	const run, service = tokenTest + "_run", marginTest + "_service"
+	const run, service, control = tokenTest + "_run", coldTest + "_service", "//bazel/casecap:check_lib_control_enabled"
 	env := func(c *captured, label string, edit func(env map[string]string)) {
 		pairs := map[string]string{}
 		for _, a := range list(in(c.result(label), "target", "rule")["attribute"]) {
@@ -317,18 +321,27 @@ func TestWhatTheRulesOfTheRunSayJoinsTheSettings(t *testing.T) {
 		target, line string
 		edit         func(c *captured)
 	}{
-		"a variable of a tool":         {tokenTest, run + " env", func(c *captured) { env(c, run, func(e map[string]string) { e["LEGION_SOURCE_TREE"] = "git" }) }},
-		"a tool less":                  {tokenTest, run + " env", func(c *captured) { env(c, run, func(e map[string]string) { delete(e, "LEGION_TOOL_PATH") }) }},
-		"a memory cap":                 {tokenTest, run + " env", func(c *captured) { env(c, run, func(e map[string]string) { e["RACE_MEM_LIMIT_KB"] = "1" }) }},
-		"another server":               {marginTest, service + " services", func(c *captured) { c.set(service, "services", []string{"//bazel/postgres:server_bun"}) }},
-		"a variable of the service":    {marginTest, service + " env", func(c *captured) { env(c, service, func(e map[string]string) { e["MODE"] = "ci" }) }},
-		"a variable to inherit":        {marginTest, service + " env_inherit", func(c *captured) { c.set(service, "env_inherit", []string{"X"}) }},
-		"the default size, given":      {steTest, steTest + " size", func(c *captured) { c.set(steTest, "size", "medium") }},
-		"small where no size was":      {steTest, steTest + " size", func(c *captured) { c.set(steTest, "size", "small") }},
-		"another tag":                  {steTest, steTest + " tags", func(c *captured) { c.set(steTest, "tags", []string{"external", "go-case-cap"}) }},
-		"another deadline":             {oidcTest, oidcTest + " args", func(c *captured) { c.set(oidcTest, "args", append([]string{"90"}, c.labels(oidcTest, "args")[1:]...)) }},
-		"other tests of the binary":    {oidcTest, oidcTest + " args", func(c *captured) { c.set(oidcTest, "args", append(c.labels(oidcTest, "args"), "-test.run=^TestA$")) }},
-		"a value that the linker sets": {oidcTest, redact + " x_defs", func(c *captured) { c.set(redact, "x_defs", map[string]string{"redact.V": "2"}) }},
+		"a variable of a tool":                         {tokenTest, run + " env", func(c *captured) { env(c, run, func(e map[string]string) { e["LEGION_SOURCE_TREE"] = "git" }) }},
+		"a tool less":                                  {tokenTest, run + " env", func(c *captured) { env(c, run, func(e map[string]string) { delete(e, "LEGION_TOOL_PATH") }) }},
+		"a memory cap":                                 {tokenTest, run + " env", func(c *captured) { env(c, run, func(e map[string]string) { e["RACE_MEM_LIMIT_KB"] = "1" }) }},
+		"another server":                               {coldTest, service + " services", func(c *captured) { c.set(service, "services", []string{"//bazel/postgres:server_bun"}) }},
+		"a variable of the service":                    {coldTest, service + " env", func(c *captured) { env(c, service, func(e map[string]string) { e["MODE"] = "ci" }) }},
+		"a variable to inherit":                        {coldTest, service + " env_inherit", func(c *captured) { c.set(service, "env_inherit", []string{"X"}) }},
+		"the default size, given":                      {steTest, steTest + " size", func(c *captured) { c.set(steTest, "size", "medium") }},
+		"small where no size was":                      {steTest, steTest + " size", func(c *captured) { c.set(steTest, "size", "small") }},
+		"another tag":                                  {steTest, steTest + " tags", func(c *captured) { c.set(steTest, "tags", []string{"external", "go-case-cap"}) }},
+		"another deadline":                             {oidcTest, oidcTest + " args", func(c *captured) { c.set(oidcTest, "args", append([]string{"90"}, c.labels(oidcTest, "args")[1:]...)) }},
+		"other tests of the binary":                    {oidcTest, oidcTest + " args", func(c *captured) { c.set(oidcTest, "args", append(c.labels(oidcTest, "args"), "-test.run=^TestA$")) }},
+		"a value that the linker sets":                 {oidcTest, redact + " x_defs", func(c *captured) { c.set(redact, "x_defs", map[string]string{"redact.V": "2"}) }},
+		"such a value of a program that the test runs": {qualityTest, quality + " x_defs", func(c *captured) { c.set(quality, "x_defs", map[string]string{"main.V": "2"}) }},
+		"the import path of a library in that program": {qualityTest, qualityLib + " importpath", func(c *captured) { c.set(qualityLib, "importpath", "example.com/other") }},
+		"a value with a label for its key, of the program that checks the cases": {clockTest, control + " flag_values", func(c *captured) {
+			for _, a := range list(in(c.result(control), "target", "rule")["attribute"]) {
+				for _, pair := range list(a["labelKeyedStringDictValue"]) {
+					pair["value"] = "//other"
+				}
+			}
+		}},
 	} {
 		captured := capture(t, c.target)
 		before := captured.view().settings
@@ -336,47 +349,43 @@ func TestWhatTheRulesOfTheRunSayJoinsTheSettings(t *testing.T) {
 		after := captured.view().settings
 		change := append(slices.DeleteFunc(slices.Clone(before), func(s string) bool { return slices.Contains(after, s) }),
 			slices.DeleteFunc(slices.Clone(after), func(s string) bool { return slices.Contains(before, s) })...)
-		if len(change) == 0 || slices.ContainsFunc(change, func(s string) bool { return s != "rule "+c.line && !strings.HasPrefix(s, "rule "+c.line+" ") }) {
+		if len(change) == 0 || slices.ContainsFunc(change, func(s string) bool {
+			_, said, _ := strings.Cut(s, " ")
+			return said != c.line && !strings.HasPrefix(said, c.line+" ")
+		}) {
 			t.Errorf("%s changes the settings %q, want those of %s alone", name, change, c.line)
 		}
 	}
 }
 
 // The rules of a test name files that decide how it runs or is judged and that no analysis reads: its
-// own case caps, and the scripts that run its binary and set up its tools.
+// own case caps, the scripts that run its binary, set up its tools and check its output, and the source of
+// the program that judges its cases.
 func TestTheContentOfAFileThatTheRulesOfTheRunNameJoinsTheSettings(t *testing.T) {
+	const check, caps = "bazel/casecap/check.go", "bazel/casecap/fragments/packages/envoy/internal/dispatch/"
 	for target, want := range map[string][]string{
-		steTest:    {"bazel/casecap/fragments/packages/envoy/internal/dispatch/specform/ste/ste_test.tsv", "bazel/go/wrapper.sh"},
-		tokenTest:  {"bazel/go/service-test-run.sh", "bazel/go/wrapper.sh", "bazel/tools/with-tools.sh"},
-		oidcTest:   {"bazel/go/wrapper.sh", "bazel/sh/deadline.sh"},
-		marginTest: {"bazel/go/service-test-run.sh", "bazel/go/wrapper.sh"},
+		steTest:   {check, caps + "specform/ste/ste_test.tsv", "bazel/go/wrapper.sh"},
+		tokenTest: {check, "bazel/go/service-test-run.sh", "bazel/go/wrapper.sh", "bazel/tools/with-tools.sh"},
+		oidcTest:  {check, "bazel/go/wrapper.sh", "bazel/sh/deadline.sh"},
+		coldTest:  {check, caps + "store/cmd/coldmigration/coldmigration_test.tsv", "bazel/go/service-test-run.sh", "bazel/go/wrapper.sh"},
+		jwsTest:   {check, "bazel/go/wrapper.sh", "packages/envoy/scripts/database-skips-check.sh", "packages/envoy/scripts/database-skips.sh"},
 	} {
 		view, root := capture(t, target).view(), t.TempDir()
 		if got := slices.Compact(slices.Sorted(slices.Values(view.named))); !slices.Equal(got, want) {
 			t.Errorf("the rules of %s name the files %q, want %q", target, got, want)
 		}
-		write := func(name, body string) {
-			t.Helper()
-			file := filepath.Join(root, filepath.FromSlash(name))
-			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
 		if _, err := view.contents(root); err == nil {
 			t.Error("files that are not in the checkout are read without an error")
 		}
 		for _, name := range want {
-			write(name, "TestA\t5\n")
+			put(t, root, name, "TestA\t5\n")
 		}
 		five, err := view.contents(root)
 		if err != nil || len(five) != len(want) {
 			t.Fatalf("the files give the settings %q (%v), want one for each of %q", five, err, want)
 		}
 		for i, name := range want {
-			write(name, "TestA\t1\n")
+			put(t, root, name, "TestA\t1\n")
 			one, err := view.contents(root)
 			if err != nil || one[i] == five[i] || !strings.HasPrefix(one[i], "file "+name+" ") {
 				t.Errorf("an edit to %s gives the setting %q (%v), want another than %q", name, one[i], err, five[i])
@@ -387,15 +396,15 @@ func TestTheContentOfAFileThatTheRulesOfTheRunNameJoinsTheSettings(t *testing.T)
 
 func TestATargetThatTheOutputDoesNotTellApartIsRefusedByName(t *testing.T) {
 	other := "//packages/envoy/internal/oidc:other_inner"
-	const service, run = marginTest + "_service", marginTest + "_run"
+	const service, run = coldTest + "_service", coldTest + "_run"
 	for name, c := range map[string]struct {
 		edit func(c *captured)
 		want string
 	}{
-		"a service that no edge has": {func(c *captured) { c.set(marginTest, "service", service+"_2") },
-			"the attribute service = \"" + service + "_2\" of " + marginTest + " leads to no rule that runs the test: cquery shows"},
+		"a service that no edge has": {func(c *captured) { c.set(coldTest, "service", service+"_2") },
+			"the attribute service = \"" + service + "_2\" of " + coldTest + " leads to no rule that runs the test: cquery shows"},
 		"a service that the output does not hold": {func(c *captured) { c.drop(service) },
-			"the attribute service = \"" + service + "\" of " + marginTest + " leads to no rule that runs the test: "},
+			"the attribute service = \"" + service + "\" of " + coldTest + " leads to no rule that runs the test: "},
 		"a service rule that runs a file": {func(c *captured) {
 			c.cut(service, run)
 			c.edge(service, run, 0)
@@ -432,8 +441,8 @@ func TestATargetThatTheOutputDoesNotTellApartIsRefusedByName(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			captured := capture(t, oidcTest)
-			if strings.Contains(c.want, marginTest) {
-				captured = capture(t, marginTest)
+			if strings.Contains(c.want, coldTest) {
+				captured = capture(t, coldTest)
 			}
 			c.edit(captured)
 			if _, err := captured.read(); err == nil || !strings.Contains(err.Error(), c.want) {
