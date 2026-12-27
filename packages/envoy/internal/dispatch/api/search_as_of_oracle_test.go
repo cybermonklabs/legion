@@ -934,10 +934,13 @@ func cutReadsCaseChanges(t *testing.T, database *store.Store, c cutReadsCase, ke
 
 func cutReadsChangeEvery(t *testing.T, database *store.Store, every int, keepMessage string) {
 	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), `
+	if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `
 		update public.search_text_versions set body = body || ' (then)'
 		where hashtext(id) % $1 = 0 and body not like '% (then)'
-		  and not (kind = 'message' and id = $2)`, every, keepMessage); err != nil {
+		  and not (kind = 'message' and id = $2)`, every, keepMessage)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.search_text_versions"); err != nil {
@@ -947,11 +950,11 @@ func cutReadsChangeEvery(t *testing.T, database *store.Store, every int, keepMes
 
 func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 	t.Helper()
-	if !few {
-		if _, err := database.Pool.Exec(t.Context(), `delete from graph_nodes where source_event = -7`); err != nil {
-			t.Fatal(err)
+	if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if !few {
+			_, err := tx.Exec(t.Context(), `delete from graph_nodes where source_event = -7`)
+			return err
 		}
-	} else {
 		for _, part := range []struct{ kind, from string }{
 			{"issue", "select key as id from public.issues"},
 			{"artifact", "select ref_key as id from public.artifacts"},
@@ -959,13 +962,16 @@ func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 			{"ask", "select id::text from public.asks"},
 			{"message", "select id::text from public.messages"},
 		} {
-			if _, err := database.Pool.Exec(t.Context(), `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			if _, err := tx.Exec(t.Context(), `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 				select $1, s.id, $1, case when hashtext('visibility:' || s.id) % 10 = 0 then 'project' else 'author' end,
 				       'live', now(), '{"kind":"user","id":"carol"}'::jsonb, -7
 				  from (`+part.from+`) s on conflict (kind, id) do nothing`, part.kind); err != nil {
-				t.Fatal(err)
+				return err
 			}
 		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.graph_nodes"); err != nil {
 		t.Fatal(err)

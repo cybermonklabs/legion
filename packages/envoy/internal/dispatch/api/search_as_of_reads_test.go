@@ -438,6 +438,9 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 		t.Fatalf("begin the load of the windows: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
+		t.Fatalf("turn the statement_timeout of the load of the windows off: %v", err)
+	}
 	var before int
 	if err := tx.QueryRow(ctx, `select count(*) from public.embeddings`).Scan(&before); err != nil {
 		t.Fatalf("count the rows of embeddings before the load of the windows: %v", err)
@@ -457,7 +460,7 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 		t.Fatalf("commit the load of the windows: %v", err)
 	}
 	if !compact {
-		if _, err := database.Pool.Exec(ctx, `vacuum full public.embeddings`); err != nil {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum full public.embeddings`); err != nil {
 			t.Fatalf("rewrite embeddings after the load of the windows: %v", err)
 		}
 	}
@@ -528,13 +531,18 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
 	loadCutReadsWindows(t, database, corpus, (&fakeEmbedder{}).Identity(), options.compact)
 	if options.ties {
-		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
-			if _, err := database.Pool.Exec(t.Context(), `update public.embeddings set embedding = $2::vector
-				where kind = $1 and id in (select id from public.embeddings where kind = $1 and project_key = $3
-					order by id limit 40)`,
-				searchMeaningArmKinds[kind], embed.Literal(angledVector(0.99, 2)), project); err != nil {
-				t.Fatal(err)
+		if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+			for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
+				if _, err := tx.Exec(ctx, `update public.embeddings set embedding = $2::vector
+					where kind = $1 and id in (select id from public.embeddings where kind = $1 and project_key = $3
+						order by id limit 40)`,
+					searchMeaningArmKinds[kind], embed.Literal(angledVector(0.99, 2)), project); err != nil {
+					return err
+				}
 			}
+			return nil
+		}); err != nil {
+			t.Fatalf("tie the first 40 windows of each kind: %v", err)
 		}
 	}
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
