@@ -92,7 +92,7 @@ WHERE embedding IS NOT NULL AND model IS DISTINCT FROM :'identity'
   AND (:'forced'::boolean OR model = (SELECT identity FROM public.embedder_active));
 UPDATE public.embedder_active SET identity = :'identity';
 TRUNCATE public.search_coverage_counts, public.search_coverage_deltas,
-  public.search_coverage_issues, public.search_coverage_filled;
+  public.search_coverage_issues;
 SELECT definition FROM copy_hnsw
 \gexec
 COMMIT;

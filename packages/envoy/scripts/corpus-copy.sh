@@ -528,13 +528,9 @@ COMMIT;
 SQL
 }
 
-reset_backfill() {
+reset_state() {
   psql_copy >/dev/null <<'SQL'
-BEGIN;
 TRUNCATE public.search_term_queue, public.embedding_window_states, public.block_index_event_cursors;
-INSERT INTO public.document_search_backfill (singleton, done) VALUES (true, true)
-ON CONFLICT (singleton) DO UPDATE SET done = true;
-COMMIT;
 SQL
 }
 
@@ -552,7 +548,7 @@ UPDATE public.embeddings SET model = :'identity'
 WHERE model = (SELECT identity FROM public.embedder_active) AND model <> :'identity';
 UPDATE public.embedder_active SET identity = :'identity';
 TRUNCATE public.search_coverage_counts, public.search_coverage_deltas,
-  public.search_coverage_issues, public.search_coverage_filled;
+  public.search_coverage_issues;
 COMMIT;
 VACUUM public.embeddings;
 SQL
@@ -600,7 +596,7 @@ run_stage sequences reset_sequences
 run_stage keys prune_and_validate
 run_stage labels refuse_unlabelled_vectors
 run_stage projections rebuild_projections
-run_stage state reset_backfill
+run_stage state reset_state
 run_stage rewrite rewrite_vectors
 run_stage indexes rebuild_indexes
 run_stage analyze psql_copy -c 'VACUUM ANALYZE'
