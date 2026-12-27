@@ -5,23 +5,20 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/client"
+	"github.com/docker/docker/errdefs"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/testcontainers/testcontainers-go"
 )
@@ -66,6 +63,7 @@ func (c execFixtureCase) exitCode() int {
 type execEngine struct {
 	fixture    execFixtureCase
 	ctx        context.Context
+	cancel     context.CancelFunc
 	drained    chan struct{}
 	started    chan struct{}
 	finish     chan struct{}
@@ -78,6 +76,9 @@ type execEngine struct {
 	exited     bool
 	events     []string
 	stream     net.Conn
+	client     net.Conn
+	stopping   bool
+	workerDone <-chan struct{}
 }
 
 func newExecEngine(t *testing.T, fixture execFixtureCase) (*execEngine, *testcontainers.DockerContainer) {
@@ -86,6 +87,7 @@ func newExecEngine(t *testing.T, fixture execFixtureCase) (*execEngine, *testcon
 	engine := &execEngine{
 		fixture:    fixture,
 		ctx:        ctx,
+		cancel:     cancel,
 		drained:    make(chan struct{}),
 		started:    make(chan struct{}),
 		finish:     make(chan struct{}),
@@ -93,14 +95,17 @@ func newExecEngine(t *testing.T, fixture execFixtureCase) (*execEngine, *testcon
 	}
 	server := httptest.NewServer(http.HandlerFunc(engine.serveHTTP))
 	t.Cleanup(func() {
-		cancel()
+		engine.stop()
 		server.Close()
 		engine.mu.Lock()
-		stream := engine.stream
+		attached := engine.attached
+		workerDone := engine.workerDone
 		engine.mu.Unlock()
-		if stream != nil {
-			_ = stream.Close()
+		if attached {
 			testwait.ReceiveInCleanup(t, "the exec stream handler", engine.streamDone)
+		}
+		if workerDone != nil {
+			testwait.ReceiveInCleanup(t, "the canary helper worker", workerDone)
 		}
 		engine.mu.Lock()
 		events := slices.Clone(engine.events)
@@ -154,6 +159,15 @@ func (c *execBarrierConn) Read(p []byte) (int, error) {
 			c.classified = true
 			c.header = nil
 		}
+		if c.upgraded {
+			c.engine.mu.Lock()
+			c.engine.client = c
+			stopping := c.engine.stopping
+			c.engine.mu.Unlock()
+			if stopping {
+				_ = c.Close()
+			}
+		}
 	}
 	return n, err
 }
@@ -162,6 +176,20 @@ func (e *execEngine) record(event string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.events = append(e.events, event)
+}
+
+func (e *execEngine) stop() {
+	e.cancel()
+	e.mu.Lock()
+	e.stopping = true
+	stream, client := e.stream, e.client
+	e.mu.Unlock()
+	if stream != nil {
+		_ = stream.Close()
+	}
+	if client != nil {
+		_ = client.Close()
+	}
 }
 
 func (e *execEngine) serveHTTP(w http.ResponseWriter, r *http.Request) {
@@ -173,6 +201,7 @@ func (e *execEngine) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !slices.Equal(options.Cmd, []string{"sh", "-c", e.fixture.script()}) || !options.AttachStdout || !options.AttachStderr || options.Detach || options.Tty {
+			e.record("reject-exec-options")
 			http.Error(w, fmt.Sprintf("unexpected exec options: %+v", options), http.StatusBadRequest)
 			return
 		}
@@ -192,8 +221,8 @@ func (e *execEngine) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		e.attach(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/v1.51/exec/canary-process/json":
 		e.mu.Lock()
-		defer e.mu.Unlock()
 		if !e.attached {
+			e.mu.Unlock()
 			http.Error(w, "inspect before attach", http.StatusConflict)
 			return
 		}
@@ -212,10 +241,12 @@ func (e *execEngine) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			encodedCode = fmt.Sprint(*code)
 		}
 		e.events = append(e.events, fmt.Sprintf("inspect:%s:Running=%t:ExitCode=%s", state, e.running, encodedCode))
+		running := e.running
+		e.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"ID": "canary-process", "ContainerID": "canary-container",
-			"Running": e.running, "ExitCode": code, "Pid": 0,
+			"Running": running, "ExitCode": code, "Pid": 0,
 			"CanRemove": false, "OpenStdin": false, "OpenStdout": true, "OpenStderr": true,
 			"ProcessConfig": map[string]any{"entrypoint": "sh", "arguments": []string{"-c", e.fixture.script()}, "privileged": false, "tty": false, "user": ""},
 		})
@@ -239,16 +270,20 @@ func (e *execEngine) attach(w http.ResponseWriter, r *http.Request) {
 	e.attached = true
 	e.events = append(e.events, "attach")
 	e.mu.Unlock()
+	defer close(e.streamDone)
 	conn, buffer, err := w.(http.Hijacker).Hijack()
 	if err != nil {
 		e.record("hijack-error:" + err.Error())
 		return
 	}
-	defer close(e.streamDone)
 	defer func() { _ = conn.Close() }()
 	e.mu.Lock()
 	e.stream = conn
+	stopping := e.stopping
 	e.mu.Unlock()
+	if stopping {
+		return
+	}
 	if _, err := buffer.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/vnd.docker.raw-stream\r\n\r\n"); err != nil {
 		e.record("attach-error:" + err.Error())
 		return
@@ -316,31 +351,90 @@ type execShellResult struct {
 	output string
 }
 
-func afterExecEOF[T any](t *testing.T, engine *execEngine, run func() T) T {
+type fatalRecorder struct {
+	testing.TB
+	messages []string
+	errors   []error
+}
+
+func (r *fatalRecorder) Helper() {}
+
+func (r *fatalRecorder) record(message string, args []any) {
+	r.messages = append(r.messages, message)
+	for _, arg := range args {
+		if err, ok := arg.(error); ok {
+			r.errors = append(r.errors, err)
+		}
+	}
+}
+
+func (r *fatalRecorder) Fatal(args ...any) {
+	r.record(fmt.Sprint(args...), args)
+	runtime.Goexit()
+}
+
+func (r *fatalRecorder) Fatalf(format string, args ...any) {
+	r.record(fmt.Sprintf(format, args...), args)
+	runtime.Goexit()
+}
+
+func afterExecEOF[T any](t *testing.T, engine *execEngine, run func(testing.TB) T) (T, *fatalRecorder) {
 	t.Helper()
-	result := make(chan T, 1)
+	recorder := &fatalRecorder{TB: t}
+	var result T
+	completed := false
 	returned := make(chan struct{})
+	engine.mu.Lock()
+	engine.workerDone = returned
+	engine.mu.Unlock()
 	go func() {
 		defer close(returned)
-		result <- run()
+		result = run(recorder)
+		completed = true
 	}()
-	testwait.Receive(t, "the exec stream reader", engine.drained)
-	testwait.Receive(t, "the exec process start", engine.started)
+	waitFor := func(what string, barrier <-chan struct{}) bool {
+		select {
+		case <-returned:
+			return false
+		default:
+		}
+		select {
+		case <-barrier:
+			return true
+		case <-returned:
+			return false
+		case <-engine.ctx.Done():
+			t.Fatalf("wait for %s: %v", what, engine.ctx.Err())
+			return false
+		}
+	}
+	finishing := false
+	if waitFor("the exec stream reader", engine.drained) && waitFor("the exec process start", engine.started) {
+		select {
+		case <-returned:
+		default:
+			close(engine.finish)
+			finishing = true
+		}
+	}
 	select {
 	case <-returned:
+	case <-engine.ctx.Done():
+		t.Fatalf("wait for the canary helper return: %v", engine.ctx.Err())
+	}
+	if finishing {
+		select {
+		case <-engine.streamDone:
+		case <-engine.ctx.Done():
+			t.Fatalf("wait for the exec stream handler: %v", engine.ctx.Err())
+		}
+	} else if len(recorder.messages) == 0 {
 		t.Fatal("the canary helper returned before the process exited or its output reached EOF")
-	default:
 	}
-	close(engine.finish)
-	testwait.Receive(t, "the canary helper return", returned)
-	select {
-	case value := <-result:
-		return value
-	default:
-		t.Fatal("the canary helper failed without returning its result")
-		var zero T
-		return zero
+	if !completed && len(recorder.messages) == 0 {
+		t.Fatal("the canary helper stopped without returning a result or recording a fatal error")
 	}
+	return result, recorder
 }
 
 func TestShellWaitsForExecCompletion(t *testing.T) {
@@ -356,10 +450,13 @@ func TestShellWaitsForExecCompletion(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			engine, started := newExecEngine(t, tc.fixture)
-			got := afterExecEOF(t, engine, func() execShellResult {
-				code, output := shell(t, started)(tc.fixture.script())
+			got, recorder := afterExecEOF(t, engine, func(tb testing.TB) execShellResult {
+				code, output := shell(tb, started)(tc.fixture.script())
 				return execShellResult{code, output}
 			})
+			if len(recorder.messages) != 0 {
+				t.Fatalf("shell failed: %v", recorder.messages)
+			}
 			if got.code != tc.wantCode {
 				t.Errorf("shell returned exit %d, want the completed process's exit %d", got.code, tc.wantCode)
 			}
@@ -381,9 +478,12 @@ func TestRefusedInUsesCompletedExecStatus(t *testing.T) {
 	} {
 		t.Run(string(tc.fixture), func(t *testing.T) {
 			engine, started := newExecEngine(t, tc.fixture)
-			got := afterExecEOF(t, engine, func() string {
-				return refusedIn(shell(t, started), "1.1.1.1:443")
+			got, recorder := afterExecEOF(t, engine, func(tb testing.TB) string {
+				return refusedIn(shell(tb, started), "1.1.1.1:443")
 			})
+			if len(recorder.messages) != 0 {
+				t.Fatalf("shell failed: %v", recorder.messages)
+			}
 			if got != tc.want {
 				t.Errorf("refusedIn = %q, want %q", got, tc.want)
 			}
@@ -391,78 +491,46 @@ func TestRefusedInUsesCompletedExecStatus(t *testing.T) {
 	}
 }
 
-type execStreamErrorReceipt struct {
-	ShellReturned bool     `json:"shell_returned"`
-	Events        []string `json:"events"`
+func TestShellReportsExecStreamError(t *testing.T) {
+	engine, started := newExecEngine(t, execStreamError)
+	_, recorder := afterExecEOF(t, engine, func(tb testing.TB) execShellResult {
+		code, output := shell(tb, started)(execStreamError.script())
+		return execShellResult{code, output}
+	})
+	if len(recorder.messages) != 1 || len(recorder.errors) != 1 || !strings.Contains(recorder.errors[0].Error(), "canary exec stream failed") {
+		t.Fatalf("shell did not report the injected Docker stream error: %v", recorder.messages)
+	}
+	engine.mu.Lock()
+	events := slices.Clone(engine.events)
+	engine.mu.Unlock()
+	frame := slices.Index(events, "system-error-frame")
+	eof := slices.Index(events, "EOF")
+	if frame < 0 || eof <= frame {
+		t.Errorf("the stream-error frame was not delivered before EOF: %v", events)
+	}
 }
 
-func TestShellReportsExecStreamError(t *testing.T) {
-	const (
-		child      = "LEGION_TEST_EXEC_STREAM_ERROR_CHILD"
-		receiptEnv = "LEGION_TEST_EXEC_STREAM_ERROR_RECEIPT"
-	)
-	if os.Getenv(child) == "1" {
-		engine, started := newExecEngine(t, execStreamError)
-		shellReturned := false
-		t.Cleanup(func() {
-			engine.mu.Lock()
-			stream := engine.stream
-			engine.mu.Unlock()
-			if stream != nil {
-				testwait.ReceiveInCleanup(t, "the stream-error handler", engine.streamDone)
-			}
-			engine.mu.Lock()
-			receipt := execStreamErrorReceipt{
-				ShellReturned: shellReturned,
-				Events:        slices.Clone(engine.events),
-			}
-			engine.mu.Unlock()
-			encoded, err := json.Marshal(receipt)
-			if err != nil {
-				t.Errorf("encode the stream-error receipt: %v", err)
-				return
-			}
-			if err := os.WriteFile(os.Getenv(receiptEnv), encoded, 0o600); err != nil {
-				t.Errorf("write the stream-error receipt: %v", err)
-			}
-		})
-		go func() {
-			select {
-			case <-engine.started:
-				close(engine.finish)
-			case <-engine.ctx.Done():
-			}
-		}()
-		shell(t, started)(execStreamError.script())
-		shellReturned = true
-		return
+func TestShellReportsExecCreateError(t *testing.T) {
+	engine, started := newExecEngine(t, execHostname)
+	_, recorder := afterExecEOF(t, engine, func(tb testing.TB) execShellResult {
+		code, output := shell(tb, started)("test -s /not-the-fixture-command")
+		return execShellResult{code, output}
+	})
+	if len(recorder.messages) != 1 || len(recorder.errors) != 1 || !errdefs.IsInvalidParameter(recorder.errors[0]) {
+		t.Fatalf("shell did not report the engine's exec-create rejection: %v", recorder.messages)
 	}
-	binary, err := os.Executable()
-	if err != nil {
-		t.Fatalf("locate this test binary: %v", err)
+	if engine.ctx.Err() != nil {
+		t.Fatalf("the exec-create error was not propagated before the failure bound: %v", engine.ctx.Err())
 	}
-	receiptPath := filepath.Join(t.TempDir(), "stream-error.json")
-	stdout, stderr, err := testwait.RunChild(t, binary, time.Minute, "^TestShellReportsExecStreamError$", child+"=1", receiptEnv+"="+receiptPath)
-	t.Logf("stream-error child stdout:\n%sstderr:\n%s", stdout, stderr)
-	var exitError *exec.ExitError
-	if !errors.As(err, &exitError) || exitError.ExitCode() != 1 {
-		t.Errorf("stream-error child returned %v, want test failure with exit 1", err)
+	engine.mu.Lock()
+	events := slices.Clone(engine.events)
+	engine.mu.Unlock()
+	if !slices.Contains(events, "reject-exec-options") || slices.Contains(events, "attach") {
+		t.Errorf("the exec-create rejection did not precede attach: %v", events)
 	}
-	encoded, err := os.ReadFile(receiptPath)
-	if err != nil {
-		t.Fatalf("read the stream-error receipt: %v", err)
-	}
-	var receipt execStreamErrorReceipt
-	if err := json.Unmarshal(encoded, &receipt); err != nil {
-		t.Fatalf("decode the stream-error receipt: %v", err)
-	}
-	t.Logf("stream-error receipt: %s", encoded)
-	if receipt.ShellReturned {
-		t.Error("shell returned after receiving a Docker stream error")
-	}
-	frame := slices.Index(receipt.Events, "system-error-frame")
-	eof := slices.Index(receipt.Events, "EOF")
-	if frame < 0 || eof <= frame {
-		t.Errorf("stream-error receipt does not show frame delivery followed by EOF: %v", receipt.Events)
+	select {
+	case <-engine.drained:
+		t.Error("the rejected exec reached the stream-read barrier")
+	default:
 	}
 }

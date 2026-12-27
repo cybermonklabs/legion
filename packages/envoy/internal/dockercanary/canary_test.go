@@ -267,7 +267,7 @@ func sleeper(t *testing.T, modify func(*container.HostConfig)) testcontainers.Co
 	return started
 }
 
-func shell(t *testing.T, started testcontainers.Container) func(string) (int, string) {
+func shell(t testing.TB, started testcontainers.Container) func(string) (int, string) {
 	t.Helper()
 	return func(script string) (int, string) {
 		t.Helper()
