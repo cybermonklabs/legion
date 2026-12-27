@@ -572,6 +572,7 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 		return model.Actor{}, errorf(apicode.TokenExpired,
 			"agent token expired at %s; its owner mints a new one in Settings", token.ExpiresAt.Format(time.RFC3339Nano))
 	}
+	taken := token.Use == nil || s.deps.IdentityCache.TakeTokenUse(hash) // CONTROL: take before the hold check
 	standing, err := s.personHold(ctx, token.Person, token.Hold)
 	if err != nil {
 		return model.Actor{}, err
@@ -579,7 +580,7 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	if standing.Held {
 		return model.Actor{}, heldRefusal(token.Person, standing)
 	}
-	take := func() bool { return s.deps.IdentityCache.TakeTokenUse(hash) }
+	take := func() bool { return taken }
 	if err := token.Use.Record(ctx, take, func(ctx context.Context) error {
 		// Each statement names its table in its own text (agentTokenUse).
 		recordUse := `update agent_tokens ` + agentTokenUse

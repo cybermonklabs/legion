@@ -2113,7 +2113,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 				errors.Is(err, identity.ErrStaleAnswer) || errors.Is(err, ciphertoken.ErrBrokerUnreachable) {
 				closeConnection(errCredentialExpired)
 			} else {
-				closeConnection(nil)
+				closeConnection(errCredentialExpired) // CONTROL: rotate on every refusal, a hold's included
 			}
 		}
 		go func() {
