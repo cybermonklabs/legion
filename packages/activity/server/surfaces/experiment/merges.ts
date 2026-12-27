@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
-import { type Migration, type SurfacePreparation, surfacePreparation } from "../../model";
+import { type Migration, surfacePreparation } from "../../model";
 import { type Bindings, iso, keptRead, surfaceSource } from "../../selection";
-import { pullsSurface } from "../pulls/schema";
+import { mergeCoverage } from "../pulls/read";
 import type { Experiment, ExperimentSource, MergeKind } from "./contract";
 
 type Delivered = Experiment["delivered"];
@@ -17,16 +17,17 @@ export const mergeFactsSurface = "experiment-merges";
  * row withdrew the attribution), and `merged_at` in Unix milliseconds (null when the view gives
  * none). `experiment_merge_files` holds one row for each file the merge commit changed: `status`
  * is GitHub's status of the file (`added`, `removed`, `modified`, `renamed`, `copied`,
- * `changed`), `old_path` its path before the merge (null for an added file) and `new_path` its
- * path after it (null for a removed file). `sorry_before` and `sorry_after` count the proof
- * placeholders (`sorry` or `admit`, outside comments and strings) in the file before and after
- * the merge, at `old_path` and `new_path`, each null where the file does not exist on that side.
- * A writer keeps the newest whole row of each (repo, merge SHA), nulls included: it replaces the
- * row (INSERT OR REPLACE) and all of its file rows, so a newer row with a null `number` leaves the
- * merge attributed to no pull request. It records every changed file of a merge commit, and both
- * counts of each function proof file (`Proof.lean`) on each side where it exists; it may leave
- * other files' counts null. No refresh step fills these tables yet, so until a step of surface
- * `experiment-merges` keeps a write, every merge's kind is unknown.
+ * `changed`, `unchanged`), `old_path` its path before the merge (null for an added file; a copy's
+ * source) and `new_path` its path after it (null for a removed file). `sorry_before` and
+ * `sorry_after` count the proof placeholders (`sorry` or `admit`, outside comments and strings)
+ * in the file before and after the merge, at `old_path` and `new_path`. A side whose path is a
+ * function proof file (whole name `Proof.lean`, not under `LinuxProof/`) is a proof side, and the
+ * writer records its count; it may leave the count of any other side null. A copy has one side,
+ * its new path, whatever its source. A writer keeps the newest whole row of each (repo, merge
+ * SHA), nulls included: it replaces the row (INSERT OR REPLACE) and all of its file rows, so a
+ * newer row with a null `number` leaves the merge attributed to no pull request. It records every
+ * changed file of a merge commit. No refresh step fills these tables yet, so until a step of
+ * surface `experiment-merges` keeps a write, every merge's kind is unknown.
  */
 export const mergeMigrations: readonly Migration[] = [
   {
@@ -53,6 +54,8 @@ const deliveredRule =
 
 const repositoryExperiment = /^linux-exp-[a-z0-9-]+$/;
 const proofFile = /(^|\/)Proof\.lean$/;
+const proofPath = (path: string | null) =>
+  path !== null && proofFile.test(path) && !path.startsWith("LinuxProof/");
 const dayMs = 86_400_000;
 
 /**
@@ -131,55 +134,41 @@ function countsOf(kinds: readonly MergeKind[]) {
 
 function kindOf(files: readonly FileRow[]): MergeKind {
   if (files.length === 0) return "unknown";
-  const proofs = files.filter((file) => proofFile.test(file.newPath ?? file.oldPath ?? ""));
-  if (
-    proofs.some(
-      (file) =>
-        (file.newPath !== null && file.after === null) ||
-        (file.oldPath !== null && file.before === null)
-    )
-  )
-    return "unknown";
-  if (
-    proofs.some(
-      (file) =>
-        file.after !== null &&
-        (file.before === null
-          ? file.status === "added" && file.after === 0
-          : file.after < file.before)
-    )
-  )
-    return "proof";
-  return proofs.length > 0 ? "proofChange" : "other";
-}
-
-function coverageGap(pulls: SurfacePreparation | null, from: number): string | null {
-  const read = keptRead(pulls);
-  if (read === null)
-    return pulls?.reason
-      ? `the pull requests were never read: ${pulls.reason}`
-      : "the pull requests were never read";
-  if (read <= from) return `the pull requests were last read at ${iso(read)}, before the window`;
-  return null;
+  let adds = false;
+  let touches = false;
+  for (const { status, oldPath, newPath, before, after } of files) {
+    const oldSide = status !== "copied" && proofPath(oldPath);
+    const newSide = proofPath(newPath);
+    if (!oldSide && !newSide) continue;
+    touches = true;
+    if ((oldSide && before === null) || (newSide && after === null)) return "unknown";
+    if (newSide && !oldSide) adds ||= after === 0;
+    else if (oldSide && newSide && before !== null && after !== null) {
+      if (status === "unchanged" && after !== before) return "unknown";
+      adds ||= after < before;
+    }
+  }
+  return adds ? "proof" : touches ? "proofChange" : "other";
 }
 
 /** The merges of a window as `readMerges` reads them. */
 export interface MergesRead {
   delivered: Delivered;
   source: ExperimentSource;
-  /** When the pull requests were read; null while the merges are unknown. */
-  readAt: number | null;
+  /** The time up to which the merges are complete; null while they are unknown. */
+  coveredThrough: number | null;
 }
 
 /**
  * The merged pull requests of the experiments' repositories over the window [from, to), each by
  * the framework's rule, with the age of the data they come from. The merges are unknown, with
- * the reason, when an experiment names no repository or the pull requests were never read or
- * last read at or before `from`. A credited pull request the Pulls surface has not loaded, and
- * whose merge time the store does not hold, is counted apart: a merge of it is in no count. A
- * merge's facts are the kept rows attributed to its pull request; with none, with more than one
- * merge commit, with no merge time, or without its changed files in full, the merge is unknown
- * and leaves every count it would be in unknown, and the reason counts each of these.
+ * the reason, when an experiment names no repository or the Pulls surface never read them or
+ * last read them at or before `from`; otherwise they are complete through that read
+ * (`coveredThrough`). The credited pull requests whose merge the Pulls surface does not know yet
+ * are counted apart (`mergeCoverage`). A merge's facts are the kept rows attributed to its pull
+ * request; with none, with more than one merge commit, with no merge time, or without its changed
+ * files in full, the merge is unknown and leaves every count it would be in unknown, and the
+ * reason counts each of these.
  */
 export function readMerges(
   db: Database,
@@ -189,15 +178,23 @@ export function readMerges(
   generation: string
 ): MergesRead {
   const { repositories, unnamed } = experimentRepositories(experiments);
-  const pullsPreparation = surfacePreparation(db, pullsSurface);
+  const pullsCoverage = mergeCoverage(db, repositories, from, to);
   const facts = surfacePreparation(db, mergeFactsSurface);
-  const pullsRead = keptRead(pullsPreparation);
+  const pullsRead = pullsCoverage.readAt;
   const factsRead = keptRead(facts);
   const source = surfaceSource(
-    factsRead !== null && factsRead < (pullsRead ?? -Infinity) ? facts : pullsPreparation,
+    factsRead !== null && factsRead < (pullsRead ?? -Infinity) ? facts : pullsCoverage.preparation,
     generation
   );
-  const gap = unnamed ?? coverageGap(pullsPreparation, from);
+  const gap =
+    unnamed ??
+    (pullsRead === null
+      ? pullsCoverage.preparation?.reason
+        ? `the pull requests were never read: ${pullsCoverage.preparation.reason}`
+        : "the pull requests were never read"
+      : pullsRead <= from
+        ? `the pull requests were last read at ${iso(pullsRead)}, before the window`
+        : null);
   if (gap !== null)
     return {
       delivered: {
@@ -207,32 +204,23 @@ export function readMerges(
         proofs: null,
         proofChanges: null,
         unknown: null,
-        notLoaded: null,
+        pending: null,
         reason: gap,
         days: [],
         pulls: [],
       },
       source,
-      readAt: null,
+      coveredThrough: null,
     };
 
-  const names = JSON.stringify(repositories);
-  const ofRepositories =
-    "substr(repo, instr(repo, '/') + 1) IN (SELECT value FROM json_each($names))";
   const merges = db
     .query<MergeRow, Bindings>(
       `SELECT repo, number, title, merged_at AS mergedAt FROM pulls_pull
-       WHERE merged_at >= $from AND merged_at < $to AND ${ofRepositories}
+       WHERE merged_at >= $from AND merged_at < $to
+         AND substr(repo, instr(repo, '/') + 1) IN (SELECT value FROM json_each($names))
        ORDER BY merged_at, repo, number`
     )
-    .all({ from, to, names });
-  const notLoaded =
-    db
-      .query<{ n: number }, Bindings>(
-        `SELECT count(*) AS n FROM pulls_pull
-         WHERE loaded = 0 AND merged_at IS NULL AND ${ofRepositories}`
-      )
-      .get({ names })?.n ?? 0;
+    .all({ from, to, names: JSON.stringify(repositories) });
   const factsByPull = new Map<string, FactRow[]>();
   if (factsRead !== null && merges.length > 0)
     for (const row of db
@@ -310,7 +298,7 @@ export function readMerges(
       repositories,
       ...countsOf(pulls.map((pull) => pull.kind)),
       unknown,
-      notLoaded,
+      pending: pullsCoverage.pending,
       reason,
       days: [...byDay]
         .sort(([a], [b]) => a - b)
@@ -318,26 +306,46 @@ export function readMerges(
       pulls,
     },
     source,
-    readAt: pullsRead,
+    coveredThrough: pullsRead,
   };
 }
 
 /**
- * The delivered proofs merged in [from, to); null while the window's merges are unknown, the
- * pull requests were read before `to`, or a merge in that span has kind unknown.
+ * The delivered proofs merged in [from, to), or why they are unknown: the merges are unknown or
+ * complete only to before `to` (`coveredThrough`), a credited pull request that may have merged
+ * in the span is pending (`mergeCoverage` over the span), or a merge in the span has kind
+ * unknown.
  */
 export function proofsMergedIn(
-  { delivered, readAt }: Pick<MergesRead, "delivered" | "readAt">,
+  db: Database,
+  { delivered, coveredThrough }: MergesRead,
   from: number,
   to: number
-): number | null {
-  if (readAt === null || readAt < to) return null;
-  return countsOf(
-    delivered.pulls
-      .filter((pull) => {
-        const mergedAt = Date.parse(pull.mergedAt);
-        return mergedAt >= from && mergedAt < to;
-      })
-      .map((pull) => pull.kind)
-  ).proofs;
+): { proofs: number | null; reason: string | null } {
+  if (coveredThrough === null)
+    return { proofs: null, reason: delivered.reason ?? "the merges are unknown" };
+  if (coveredThrough < to)
+    return {
+      proofs: null,
+      reason: `the pull requests were last read at ${iso(coveredThrough)}, before ${iso(to)}`,
+    };
+  const pending = mergeCoverage(db, delivered.repositories, from, to).pending ?? 0;
+  if (pending > 0)
+    return {
+      proofs: null,
+      reason: `${pending} credited pull request${pending === 1 ? " that may have merged in these times is" : "s that may have merged in these times are"} not loaded yet or behind`,
+    };
+  const kinds = delivered.pulls
+    .filter((pull) => {
+      const mergedAt = Date.parse(pull.mergedAt);
+      return mergedAt >= from && mergedAt < to;
+    })
+    .map((pull) => pull.kind);
+  const unknown = kinds.filter((kind) => kind === "unknown").length;
+  return unknown > 0
+    ? {
+        proofs: null,
+        reason: `the store does not hold the complete evidence of ${mergeCount(unknown)} in these times`,
+      }
+    : { proofs: countsOf(kinds).proofs, reason: null };
 }

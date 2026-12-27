@@ -254,6 +254,36 @@ test("a read sends its query ID and each retry sends its own", async () => {
   }
 });
 
+test("a statement that names events.graded_runs is refused before it reaches the store, naming the scoped grade read", async () => {
+  const queries: string[] = [];
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      queries.push(String((await request.formData()).get("query")));
+      return new Response('{"value":1}\n');
+    },
+  });
+  const read = createReader({ TRANSCRIPT_STORE_URL: store.url.href });
+  const { signal } = new AbortController();
+  try {
+    for (const sql of [
+      "SELECT 1 AS value FROM events.graded_runs FINAL",
+      "select 1 as value from EVENTS.GRADED_RUNS",
+      "SELECT 1 AS value FROM `events`.`graded_runs`",
+    ])
+      await expect(Array.fromAsync(read(sql, {}, decode, signal))).rejects.toThrow(
+        "v-experiment-grade-reads"
+      );
+    expect(queries).toEqual([]);
+    const allowed = "SELECT 1 AS value FROM events.graded_runs_public";
+    expect(await Array.fromAsync(read(allowed, {}, decode, signal))).toEqual([{ value: 1 }]);
+    expect(queries).toEqual([allowed]);
+  } finally {
+    await store.stop(true);
+  }
+});
+
 test("a read the store refuses keeps the start of the store's own error text in storeText, and none of it in the message", async () => {
   const refusal =
     "Code: 241. DB::Exception: Memory limit (for query) exceeded: would use 1.40 GiB, maximum: 1.40 GiB. (MEMORY_LIMIT_EXCEEDED)";

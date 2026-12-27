@@ -13,12 +13,16 @@ interface Row {
   commit: string;
   pushedAt: number;
   gradedAt: number;
-  registered: number;
+  registered: number | null;
   functions: number | null;
   proofs: number | null;
   links: number | null;
   points: number | null;
 }
+
+const refused =
+  "its run is not registered or not signed, so the grade registry does not vouch for it";
+const unchecked = "whether the grade registry admits its run is not known yet";
 
 function gradeOf(row: Row): Grade {
   return {
@@ -29,6 +33,7 @@ function gradeOf(row: Row): Grade {
     proofs: row.proofs,
     links: row.links,
     points: row.points,
+    reason: row.registered === 1 ? null : row.registered === 0 ? refused : unchecked,
   };
 }
 
@@ -47,9 +52,10 @@ const difference = (newest: number | null, start: number | null) =>
  * The grades of each repository experiment over the window [from, to), by push time: the last
  * grade pushed before it, each grade pushed in it, and the change from the last grade before the
  * window (or else the first in it) to the newest in it. A grade whose run the grade registry
- * does not admit shows no count, and leaves unknown each change and total it would be in. The
- * totals are unknown while an experiment of the scope names no repository or the registry names
- * no grade of a repository.
+ * does not admit, or whose admission is not known, shows no count and says why, and leaves
+ * unknown each change and total it would be in. The totals are unknown while an experiment of
+ * the scope names no repository or the registry names no grade of a repository. Until a grades
+ * step keeps a write, there is no scoped grade read, and every grade is unknown.
  */
 export function readGraded(
   db: Database,
@@ -62,7 +68,7 @@ export function readGraded(
     return unknownOf(
       preparation?.reason
         ? `the grades were not read: ${preparation.reason}`
-        : "the grades have not been read yet"
+        : "no scoped grade read yet"
     );
   const { repositories, unnamed } = experimentRepositories(experiments);
   const rows = db
@@ -86,7 +92,7 @@ export function readGraded(
   let functionsAdded: number | null = known ? 0 : null;
   let pointsAdded: number | null = known ? 0 : null;
   let coversWindow = known;
-  let unregistered = 0;
+  const notAdmitted = { refused: 0, unchecked: 0 };
   const listed = [...byRepo].map(([repo, kept]) => {
     const before = kept.filter((row) => row.pushedAt < from).at(-1) ?? null;
     const grades = kept.filter((row) => row.pushedAt >= from);
@@ -107,7 +113,8 @@ export function readGraded(
     pointsAdded = pointsAdded === null || added?.points == null ? null : pointsAdded + added.points;
     coversWindow = coversWindow && added?.coversWindow === true;
     for (const row of before === null ? grades : [before, ...grades])
-      if (row.registered !== 1) unregistered += 1;
+      if (row.registered === 0) notAdmitted.refused += 1;
+      else if (row.registered === null) notAdmitted.unchecked += 1;
     return {
       repo,
       before: before === null ? null : gradeOf(before),
@@ -115,14 +122,16 @@ export function readGraded(
       added,
     };
   });
+  const gradeCount = (n: number) => `${n} grade${n === 1 ? "" : "s"}`;
   const reasons = [
     unnamed,
     missing.length > 0 ? `the grade registry names no grade of ${missing.join(", ")} yet` : null,
-    unregistered === 0
+    notAdmitted.refused === 0
       ? null
-      : unregistered === 1
-        ? "the run of 1 grade is not registered or not signed, so the grade registry does not vouch for it"
-        : `the runs of ${unregistered} grades are not registered or not signed, so the grade registry does not vouch for them`,
+      : `the grade registry does not vouch for ${gradeCount(notAdmitted.refused)}: not registered or not signed`,
+    notAdmitted.unchecked === 0
+      ? null
+      : `whether the grade registry admits the runs of ${gradeCount(notAdmitted.unchecked)} is not known yet`,
     missing.length === 0 && listed.some((repository) => repository.added === null)
       ? "no grade was pushed in the window"
       : null,

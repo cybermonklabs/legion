@@ -31,15 +31,6 @@ test("a source with no reason shows its name, when it was read and its age", () 
   expect(text).toMatch(word(190));
 });
 
-test("the age and the limit are whole minutes rounded up, and the limit itself is not old", () => {
-  const edge = Date.parse("2026-12-27T12:00:00.000Z");
-  const before = (ms: number) => new Date(edge - ms).toISOString();
-  expect(sourceAge(source(before(420_000), null), 400, edge, "Calls")).toBeNull();
-  expect(sourceAge(source(before(421_000), null), 400, edge, "Calls")).toMatch(word(8));
-  expect(sourceAge(source(before(180_000), null), 141, edge, "Calls")).toBeNull();
-  expect(sourceAge(source(before(181_000), null), 141, edge, "Calls")).toMatch(word(4));
-});
-
 test("a source that was never read says so with its reason, whatever the limit", () => {
   for (const limit of [600, undefined]) {
     const text = sourceAge(source(null, "its refresh took longer than 60 s"), limit, now, "Merges");

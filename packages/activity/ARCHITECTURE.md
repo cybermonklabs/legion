@@ -251,7 +251,7 @@ A session's inspector starts reading the first transcript page when it opens, an
    Pass the supplied abort signal to each history read, and keep each synchronous history write within a few seconds.
    Pass the surface name to `withPage` so the reader checks the checkpoint and generation together before reading the next page.
    Cache partial pages by the checkpoint as well as the generation.
-   A surface page calls `markSurfaceAge(receipt, surfacePreparation(db, name))` so its coverage notice says when its data is older or still loading.
+   A surface page calls `markSurfaceAge(receipt, surfacePreparation(db, name))` so its coverage notice says when its data is older or still loading; a page whose numbers come from several surfaces, such as the Experiment page, states each source's age beside the numbers it feeds with `surfaceSource` from `server/selection.ts`.
    A page that joins its tables with the core's checks that the surface's last kept write is in the receipt's generation; otherwise it computes from the current core tables (as the Timeline's prepared periods and sums do) or says that it is behind.
    A fill in parts that a page joins with the core's tables stores what each part needs with the part, or joins at read time against the current core tables, so a page never mixes generations.
 

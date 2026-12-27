@@ -41,7 +41,6 @@ const heading = "mb-3 text-sm font-semibold";
 const mergesHeading = "Merges by day";
 /** The tool table lists this many classes and sums the rest. */
 const tableClasses = 12;
-const hourMs = 3_600_000;
 
 function timeOf(value: TimeParts | null, key: keyof TimeParts) {
   return value === null ? null : value[key];
@@ -124,7 +123,7 @@ function ToolTable({
   tools,
   roles,
 }: {
-  tools: NonNullable<Experiment["tools"]>;
+  tools: Extract<Experiment["tools"], { state: "costed" }>;
   roles: readonly string[];
 }) {
   const shown = tools.classes.slice(0, tableClasses);
@@ -190,17 +189,12 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
       );
       return text === null ? [] : [text];
     });
-  const windowFrom = Date.parse(receipt.window.from);
-  const wholeHour =
-    Math.ceil(windowFrom / hourMs) * hourMs + hourMs <= Date.parse(receipt.window.to);
-  const notCosted =
-    experiment.sources.calls.observedAt !== null && !wholeHour
-      ? "The window holds no whole UTC hour"
-      : null;
   const costedHours =
-    tools === null
-      ? null
-      : `${clock.format(new Date(tools.from))} to ${clock.format(new Date(tools.through))} UTC`;
+    tools.state === "costed"
+      ? `${clock.format(new Date(tools.from))} to ${clock.format(new Date(tools.through))} UTC`
+      : null;
+  const notCosted =
+    tools.state === "noWholeHour" ? "The window holds no whole UTC hour" : "Not read yet";
   const unmeasured =
     total.unmeasured === null
       ? ["Sessions not measured: unknown for this data set, so some work may not be counted."]
@@ -209,14 +203,15 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
         : [
             `${count.format(total.unmeasured)} session${total.unmeasured === 1 ? "" : "s"} not measured; their work is not counted.`,
           ];
-  const notLoaded =
-    delivered.notLoaded === null || delivered.notLoaded === 0
+  const pending =
+    delivered.pending === null || delivered.pending === 0
       ? []
       : [
-          delivered.notLoaded === 1
-            ? "1 credited pull request not loaded yet; a merge of it is not counted."
-            : `${count.format(delivered.notLoaded)} credited pull requests not loaded yet; a merge among them is not counted.`,
+          delivered.pending === 1
+            ? "1 credited pull request is not loaded yet or behind; a merge of it is not counted."
+            : `${count.format(delivered.pending)} credited pull requests are not loaded yet or behind; a merge among them is not counted.`,
         ];
+  const why = (reason: string | null) => (reason === null ? [] : [`Unknown: ${reason}.`]);
   return (
     <main className="@container grid min-w-0 gap-4">
       <CoverageNotice receipt={receipt} />
@@ -232,7 +227,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
                   ? `${count.format(delivered.merges)} merges; kinds unknown, see ${mergesHeading}`
                   : `${count.format(delivered.merges)} merges, ${count.format(delivered.proofChanges)} change a proof`
             }
-            notes={[...ages("merges"), ...notLoaded]}
+            notes={[...ages("merges"), ...pending]}
           />
           <Stat
             label="Agent work"
@@ -256,12 +251,12 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
                   ? "No delivered proof merged in the window"
                   : `Agent work in the window divided by the ${count.format(perProof.proofs)} delivered proof${perProof.proofs === 1 ? "" : "s"} merged in the window`
             }
-            notes={[...ages("sessions", "merges"), ...unmeasured, ...notLoaded]}
+            notes={[...ages("sessions", "merges"), ...unmeasured, ...why(perProof.proofsReason)]}
           />
           <Stat
             label="Model cost"
             value={cost?.usd == null ? "Unknown" : dollars.format(cost.usd)}
-            detail={costedHours ?? notCosted ?? "Not read yet"}
+            detail={costedHours ?? notCosted}
             notes={ages("calls")}
           />
           <Stat
@@ -275,12 +270,12 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
             }
             detail={
               costedHours === null
-                ? (notCosted ?? "Model cost not read yet")
+                ? notCosted
                 : perProof.costedProofs === 0
                   ? `No delivered proof merged from ${costedHours}`
                   : `Model cost from ${costedHours} divided by the ${perProof.costedProofs === null ? "" : `${count.format(perProof.costedProofs)} `}delivered proofs merged in those hours`
             }
-            notes={[...ages("calls", "merges"), ...notLoaded]}
+            notes={[...ages("calls", "merges"), ...why(perProof.costedProofsReason)]}
           />
         </dl>
       </section>
@@ -371,7 +366,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
         </ul>
       </section>
 
-      {tools && (
+      {tools.state === "costed" && (
         <section className={panel} aria-labelledby="experiment-tools">
           <h3 id="experiment-tools" className={heading}>
             Tool time by kind of call
@@ -408,7 +403,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
         <h3 id="experiment-delivered" className={heading}>
           {mergesHeading}
         </h3>
-        <Notes texts={[...ages("merges"), ...notLoaded]} />
+        <Notes texts={[...ages("merges"), ...pending]} />
         {delivered.reason !== null && (
           <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
             {delivered.merges === null ? "Merges unknown" : "Kinds unknown"}: {delivered.reason}.
@@ -473,7 +468,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
           <h3 id="experiment-graded" className={heading}>
             Graded output of main
           </h3>
-          <Notes texts={ages("grades")} />
+          <Notes texts={[...ages("grades"), ...why(graded.reason)]} />
           <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
             Each CI grade of main: the functions whose proof and link both built, and the boot
             points. The push time is when the graded commit reached main; the grade time is when its
@@ -485,18 +480,18 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
                 {repository.repo}
                 {repository.added === null
                   ? ": no grade pushed in the window"
-                  : `: ${[
-                      repository.added.functions === null
-                        ? null
-                        : `+${count.format(repository.added.functions)} functions`,
-                      repository.added.points === null
-                        ? null
-                        : `+${count.format(repository.added.points)} points`,
-                    ]
-                      .filter((part) => part !== null)
-                      .join(
-                        ", "
-                      )}, ${clock.format(new Date(repository.added.from))} to ${clock.format(new Date(repository.added.through))} UTC`}
+                  : `: ${
+                      [
+                        repository.added.functions === null
+                          ? null
+                          : `+${count.format(repository.added.functions)} functions`,
+                        repository.added.points === null
+                          ? null
+                          : `+${count.format(repository.added.points)} points`,
+                      ]
+                        .filter((part) => part !== null)
+                        .join(", ") || "change unknown"
+                    }, ${clock.format(new Date(repository.added.from))} to ${clock.format(new Date(repository.added.through))} UTC`}
               </p>
               <table className="w-full min-w-[32rem] text-sm tabular-nums">
                 <thead>
@@ -520,12 +515,20 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
                       </td>
                       <td>{clock.format(new Date(grade.pushedAt))}</td>
                       <td>{clock.format(new Date(grade.gradedAt))}</td>
-                      <td className="text-end">
-                        {grade.functions === null ? "-" : count.format(grade.functions)}
-                      </td>
-                      <td className="text-end">
-                        {grade.points === null ? "-" : count.format(grade.points)}
-                      </td>
+                      {grade.reason === null ? (
+                        <>
+                          <td className="text-end">
+                            {grade.functions === null ? "Unknown" : count.format(grade.functions)}
+                          </td>
+                          <td className="text-end">
+                            {grade.points === null ? "Unknown" : count.format(grade.points)}
+                          </td>
+                        </>
+                      ) : (
+                        <td colSpan={2} className={`text-end ${textMutedOnSurface}`}>
+                          Unknown: {grade.reason}
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>

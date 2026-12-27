@@ -33,54 +33,70 @@ function rounded(parts: TimeParts | null): TimeParts | null {
 }
 
 /**
- * The whole UTC hours of the window [from, to) whose tool time and model cost the calls read
- * holds: the reads take hours from `from` up to `to`, and the data reaches `through`. They start
- * at the window's first whole hour, or at the first whole hour of complete data when the calls
- * are loaded only from later. A window that ends after the last read keeps its last hour, which
- * holds only the time read so far, so `through` is that read. Null when the calls never kept a
- * read or it holds no such hour.
+ * The state of the tool time and model cost of the window [from, to): `costed` with the whole UTC
+ * hours whose cost the calls read holds, `noWholeHour` when the calls were read past the window's
+ * end and the window holds no whole UTC hour, else `notRead`. The costed hours start at the
+ * window's first whole hour, or at the first whole hour of complete data when the calls are
+ * loaded only from later; the reads take hours from `from` up to `to`, and the data reaches
+ * `through`. A window that ends after the last read keeps its last hour, which holds only the
+ * time read so far, so `through` is that read.
  */
+export type CostedHours =
+  | { state: "notRead" }
+  | { state: "noWholeHour" }
+  | { state: "costed"; from: number; to: number; through: number };
+
+/** The costed hours of the window [from, to) by the calls' preparation (see `CostedHours`). */
 export function costedHours(
   from: number,
   to: number,
   preparation: SurfacePreparation | null
-): { from: number; to: number; through: number } | null {
+): CostedHours {
   const observed = keptRead(preparation);
-  if (preparation === null || observed === null) return null;
+  if (preparation === null || observed === null) return { state: "notRead" };
   const firstHour = Math.ceil(from / hourMs) * hourMs;
+  const lastHour = Math.floor(to / hourMs) * hourMs;
+  if (observed >= to && lastHour <= firstHour) return { state: "noWholeHour" };
   const start =
     preparation.completeFrom === null
       ? firstHour
       : Math.max(firstHour, Math.ceil(preparation.completeFrom / hourMs) * hourMs);
-  const end = observed < to ? to : Math.floor(to / hourMs) * hourMs;
+  const end = observed < to ? to : lastHour;
   const through = Math.min(end, observed);
-  return start < through ? { from: start, to: end, through } : null;
+  return start < through
+    ? { state: "costed", from: start, to: end, through }
+    : { state: "notRead" };
 }
 
 /**
  * Agent work over the window divided by the delivered proofs merged in it, and the model cost of
- * `hours` divided by the delivered proofs merged in those hours, with each count of proofs. A
- * count is null while it is unknown, including a pull request read that stopped inside its span;
- * the cost's count is null without `hours`. Each quotient is null while its total or its count is
- * unknown, or with no such proof.
+ * the costed hours divided by the delivered proofs merged in those hours, with each count of
+ * proofs and, while a count is unknown, why (`proofsMergedIn`). The cost's count is null without
+ * costed hours. Each quotient is null while its total or its count is unknown, or with no proof.
  */
 export function perProofOf(
-  merges: Pick<MergesRead, "delivered" | "readAt">,
+  db: Database,
+  merges: MergesRead,
   window: { from: number; to: number },
   workMs: number | null,
   usd: number | null,
-  hours: { from: number; through: number } | null
+  hours: CostedHours
 ): Experiment["perProof"] {
   const per = (total: number | null, proofs: number | null) =>
     total === null || proofs === null || proofs === 0 ? null : total / proofs;
-  const proofs = proofsMergedIn(merges, window.from, window.to);
-  const costedProofs = hours === null ? null : proofsMergedIn(merges, hours.from, hours.through);
-  const work = per(workMs, proofs);
+  const inWindow = proofsMergedIn(db, merges, window.from, window.to);
+  const inHours =
+    hours.state === "costed"
+      ? proofsMergedIn(db, merges, hours.from, hours.through)
+      : { proofs: null, reason: null };
+  const work = per(workMs, inWindow.proofs);
   return {
     workMs: work === null ? null : Math.round(work),
-    usd: per(usd, costedProofs),
-    proofs,
-    costedProofs,
+    usd: per(usd, inHours.proofs),
+    proofs: inWindow.proofs,
+    costedProofs: inHours.proofs,
+    proofsReason: inWindow.reason,
+    costedProofsReason: inHours.reason,
   };
 }
 
@@ -178,7 +194,8 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
     }
   }
   const preparation = surfacePreparation(db, experimentSurface);
-  const hours = costedHours(read.from, read.to, preparation);
+  const costed = costedHours(read.from, read.to, preparation);
+  const hours = costed.state === "costed" ? costed : null;
   const ids = `${sessions}, ids AS (
       SELECT host, session_id, min(role) AS role FROM sessions GROUP BY host, session_id
     )`;
@@ -377,17 +394,16 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
     notes.push(
       "“Outside its records” is time a session was open before its first or after its last classified entry; it is not work. A Legion session's record ends at the newest entry of its source, which comes 7 minutes after its last message, so most of this time is that tail."
     );
-  const firstHour = Math.ceil(read.from / hourMs) * hourMs;
-  if (hours === null)
+  if (costed.state === "notRead")
+    notes.push("Tool time and model cost have not been read for this window yet.");
+  else if (costed.state === "noWholeHour")
     notes.push(
-      keptRead(preparation) !== null && firstHour + hourMs > read.to
-        ? "The window holds no whole UTC hour, and tool time and model cost are read by whole hours, so they are not shown."
-        : "Tool time and model cost have not been read for this window yet."
+      "The window holds no whole UTC hour, and tool time and model cost are read by whole hours, so they are not shown."
     );
   else {
-    if (hours.from > firstHour)
+    if (costed.from > Math.ceil(read.from / hourMs) * hourMs)
       notes.push(
-        `Tool time and model cost are read only from ${iso(hours.from)} so far; the earlier days are still loading.`
+        `Tool time and model cost are read only from ${iso(costed.from)} so far; the earlier days are still loading.`
       );
     notes.push(
       "A nested agent run lasts as long as its subagent's session, and that session is counted too, so tool time can be more than agent work."
@@ -401,14 +417,6 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
         `${uncosted.size.toLocaleString("en-US")} sessions made tool calls but have no model call in the store, so the model cost is unknown.`
       );
   }
-  if (merges.readAt !== null && merges.readAt < read.to)
-    notes.push(
-      `The pull requests were last read at ${iso(merges.readAt)}, before the window's end, so ${
-        hours !== null && merges.readAt < hours.through
-          ? "the work and the model cost for each delivered proof are"
-          : "the work for each delivered proof is"
-      } not shown.`
-    );
   read.receipt.coverage.push(
     ...readHostCoverage(
       db,
@@ -429,16 +437,25 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
         ? new Set(unmeasured.map((row) => `${row.host}\u0000${row.sessionId}`)).size
         : null,
     },
-    perProof: perProofOf(merges, read, totalParts === null ? null : totalParts.work, usd, hours),
-    tools: hours
-      ? {
-          from: iso(hours.from),
-          through: iso(hours.through),
-          classes: [...classes]
-            .map(([name, entry]) => ({ class: name, ...entry }))
-            .sort((a, b) => b.ms - a.ms || a.class.localeCompare(b.class)),
-        }
-      : null,
+    perProof: perProofOf(
+      db,
+      merges,
+      read,
+      totalParts === null ? null : totalParts.work,
+      usd,
+      costed
+    ),
+    tools:
+      costed.state === "costed"
+        ? {
+            state: "costed",
+            from: iso(costed.from),
+            through: iso(costed.through),
+            classes: [...classes]
+              .map(([name, entry]) => ({ class: name, ...entry }))
+              .sort((a, b) => b.ms - a.ms || a.class.localeCompare(b.class)),
+          }
+        : { state: costed.state },
     cost: hours ? { usd, unpriced, uncosted: uncosted.size } : null,
     others,
     sources: {

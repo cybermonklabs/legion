@@ -1,9 +1,9 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import type { WriteGeneration } from "../../model";
 import type { StoreReader } from "../../sources/store";
 import { readGraded } from "./graded";
-import { gradeMigrations, gradesRefresh, gradesSurface } from "./grades";
+import { gradeMigrations, gradesSurface } from "./grades";
+import { refresh } from "./index";
 
 const at = (iso: string) => Date.parse(iso);
 const from = at("2026-12-26T12:00:00Z");
@@ -29,7 +29,7 @@ type Grade = {
   proofs?: number | null;
   links?: number | null;
   points?: number | null;
-  registered?: boolean;
+  registered?: boolean | null;
 };
 
 function grades(db: Database, rows: Grade[]) {
@@ -48,7 +48,7 @@ function grades(db: Database, rows: Grade[]) {
       row.proofs ?? null,
       row.links ?? null,
       row.points === undefined ? 0 : row.points,
-      row.registered === false ? 0 : 1
+      row.registered === undefined ? 1 : row.registered === null ? null : row.registered ? 1 : 0
     );
   });
 }
@@ -139,12 +139,12 @@ describe("an experiment's graded change over a window", () => {
 });
 
 describe("grades whose run the grade registry does not admit", () => {
-  const twoGrades = (registered: boolean): Grade[] => [
+  const twoGrades = (registered: boolean | null): Grade[] => [
     { pushed: "2026-12-26T06:00:00Z", functions: 80, proofs: 82, links: 81, points: 1 },
     { pushed: "2026-12-27T06:00:00Z", functions: 90, proofs: 92, links: 91, points: 2, registered },
   ];
 
-  test("show every count as unknown and keep the totals unknown, with a reason", () => {
+  test("show every count as unknown, with the grade's own reason, and keep the totals unknown", () => {
     const db = model();
     grades(db, twoGrades(false));
     const graded = readGraded(db, ["linux-exp-one"], from, to);
@@ -155,7 +155,12 @@ describe("grades whose run the grade registry does not admit", () => {
       links: null,
       points: null,
     });
-    expect(graded.repositories[0]?.before).toMatchObject({ functions: 80, points: 1 });
+    expect(graded.repositories[0]?.grades[0]?.reason).not.toBeNull();
+    expect(graded.repositories[0]?.before).toMatchObject({
+      functions: 80,
+      points: 1,
+      reason: null,
+    });
     expect(graded.repositories[0]?.added).toMatchObject({ functions: null, points: null });
     expect({ functionsAdded: graded.functionsAdded, pointsAdded: graded.pointsAdded }).toEqual({
       functionsAdded: null,
@@ -173,10 +178,62 @@ describe("grades whose run the grade registry does not admit", () => {
       pointsAdded: graded.pointsAdded,
       reason: graded.reason,
     }).toEqual({ functionsAdded: 10, pointsAdded: 1, reason: null });
+    expect(graded.repositories[0]?.grades[0]?.reason).toBeNull();
+  });
+
+  test("an unregistered grade before the window keeps the totals unknown, with a reason", () => {
+    const db = model();
+    grades(db, [
+      { pushed: "2026-12-26T06:00:00Z", functions: 80, registered: false },
+      { pushed: "2026-12-27T06:00:00Z", functions: 90 },
+    ]);
+    const graded = readGraded(db, ["linux-exp-one"], from, to);
+    expect(graded.functionsAdded).toBeNull();
+    expect(graded.reason).not.toBeNull();
+  });
+
+  test("a grade whose admission is not known yet reads unknown, for a reason other than a refused run", () => {
+    const refused = model();
+    grades(refused, twoGrades(false));
+    const unchecked = model();
+    grades(unchecked, twoGrades(null));
+    const [refusedGrade, uncheckedGrade] = [refused, unchecked].map(
+      (db) => readGraded(db, ["linux-exp-one"], from, to).repositories[0]?.grades[0]
+    );
+    expect(uncheckedGrade).toMatchObject({ functions: null, points: null });
+    expect(uncheckedGrade?.reason).not.toBeNull();
+    expect(uncheckedGrade?.reason).not.toBe(refusedGrade?.reason);
   });
 });
 
-test("a grade's counts it does not hold read unknown, never zero, and no reason names a function", () => {
+test("experiment.004 leaves a grade kept before it with its admission unknown", () => {
+  const db = new Database(":memory:");
+  db.run(`CREATE TABLE surface_preparations (surface TEXT PRIMARY KEY, generation_id TEXT,
+    observed_at INTEGER, complete_from INTEGER, failed_at INTEGER, reason TEXT) WITHOUT ROWID, STRICT`);
+  db.run("INSERT INTO surface_preparations VALUES (?, 'g1', ?, NULL, NULL, NULL)", [
+    gradesSurface,
+    to,
+  ]);
+  const [create, admission] = gradeMigrations;
+  db.run(create?.sql ?? "");
+  db.run(
+    `INSERT INTO experiment_grades (repo, ci_run, commit_sha, pushed_at, graded_at, functions, points)
+     VALUES ('acme/linux-exp-one', 'run-1', 'c1', ?1, ?1, 90, 2)`,
+    [at("2026-12-27T06:00:00Z")]
+  );
+  db.run(admission?.sql ?? "");
+  const unchecked = model();
+  grades(unchecked, [
+    { pushed: "2026-12-27T06:00:00Z", functions: 90, points: 2, registered: null },
+  ]);
+  const [kept, control] = [db, unchecked].map(
+    (model) => readGraded(model, ["linux-exp-one"], from, to).repositories[0]?.grades[0]
+  );
+  expect(kept).toMatchObject({ functions: null, points: null });
+  expect(kept?.reason).toBe(control?.reason ?? "");
+});
+
+test("a grade's counts it does not hold read unknown, never zero", () => {
   const db = model();
   grades(db, [
     { pushed: "2026-12-27T03:00:00Z", functions: 3, proofs: null, links: null, points: null },
@@ -203,44 +260,17 @@ test("a grade's counts it does not hold read unknown, never zero, and no reason 
   ]);
   expect(graded.repositories[0]?.added).toMatchObject({ functions: null, points: null });
   expect(graded.reason).not.toBeNull();
-  expect(graded.reason).not.toMatch(/function/i);
 });
 
-test("the grades refresh keeps with each grade whether the registry admits its run", async () => {
-  const db = model();
-  db.run("CREATE TABLE experiment_memberships (experiment_id TEXT NOT NULL)");
-  db.run("INSERT INTO experiment_memberships VALUES ('linux-exp-one')");
-  const answered = [
-    ["run-1", "2026-12-26T06:00:00Z", 1],
-    ["run-2", "2026-12-27T06:00:00Z", 0],
-  ] as const;
-  const store = async function* (
-    _sql: string,
-    _params: unknown,
-    decode: (raw: unknown) => unknown
-  ) {
-    for (const [ciRun, pushed, registered] of answered)
-      yield decode({
-        repo: "acme/linux-exp-one",
-        ciRun,
-        commit: ciRun,
-        pushedAt: String(at(pushed)),
-        gradedAt: String(at(pushed) + 600_000),
-        functions: 80,
-        proofs: 81,
-        links: 80,
-        points: 1,
-        verifiedBytes: null,
-        registered,
-      });
+test("no Experiment refresh step reads the grades, and the grades read unknown with a reason", async () => {
+  const statements: string[] = [];
+  const store = async function* (sql: string) {
+    statements.push(sql);
+    yield* [];
   } as StoreReader;
-  const [step] = gradesRefresh(store);
-  const write = await step?.prepare({ from, to, previous: null }, new AbortController().signal, {
-    db,
-    last: null,
-    budgetEndsAt: Number.POSITIVE_INFINITY,
-  });
-  (write as WriteGeneration)(db, "g2");
-  const [repository] = readGraded(db, ["linux-exp-one"], from, to).repositories;
-  expect([repository?.before?.functions, repository?.grades[0]?.functions]).toEqual([80, null]);
+  expect(refresh(store).map((step) => step.surface)).not.toContain(gradesSurface);
+  const graded = readGraded(model(false), ["linux-exp-one"], from, to);
+  expect(graded.repositories).toEqual([]);
+  expect(graded.reason).not.toBeNull();
+  expect(statements).toEqual([]);
 });

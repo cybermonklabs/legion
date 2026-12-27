@@ -3,16 +3,16 @@ import { withSelection } from "../../selection";
 import type { StoreReader } from "../../sources/store";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { experimentListSchema, experimentSchema } from "./contract";
-import { gradeMigrations, gradesRefresh } from "./grades";
+import { gradeMigrations } from "./grades";
 import { mergeMigrations } from "./merges";
 import { readExperiment, readExperimentList } from "./read";
 import { refresh as costAndToolsRefresh, migrations as storageMigrations } from "./storage";
 
 export const migrations = [...storageMigrations, ...gradeMigrations, ...mergeMigrations];
 
-/** Tool time, model cost and the CI grades, all from the store. */
+/** Tool time and model cost from the store. The grades wait for their scoped read (`grades.ts`). */
 export function refresh(store: StoreReader) {
-  return [...costAndToolsRefresh(store), ...gradesRefresh(store)];
+  return costAndToolsRefresh(store);
 }
 
 export function routes({ model }: SurfaceDependencies) {

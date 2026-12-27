@@ -247,6 +247,15 @@ function resultRows(summary: string | null): number | undefined {
   }
 }
 
+const rawGrades = /\bevents[`"]?\s*\.\s*[`"]?graded_runs\b/i;
+const rawGradesRefusal =
+  "The activity store reader refuses a statement that names events.graded_runs; read grades through LINUX-2194's scoped projection v-experiment-grade-reads.";
+
+/**
+ * Reads the activity store over HTTP with the configured identity. A statement that names
+ * `events.graded_runs` is refused before it reaches the store: Activity reads grades only through
+ * LINUX-2194's scoped projection `v-experiment-grade-reads`.
+ */
 export function createReader(
   env: NodeJS.ProcessEnv,
   options: { retry?: StoreRetry } = {}
@@ -276,6 +285,7 @@ export function createReader(
     queryId?: string
   ): AsyncIterable<T> {
     const attempts = (retry?.delaysMs.length ?? 0) + 1;
+    if (rawGrades.test(sql)) throw new Error(rawGradesRefusal);
     for (let attempt = 1; ; attempt++) {
       let returnedRows = false;
       try {

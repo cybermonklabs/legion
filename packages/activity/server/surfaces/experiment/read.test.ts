@@ -1,11 +1,13 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import { workTimeClassification } from "../../../shared/timeline";
 import { type Model, openModel, type SurfacePreparation } from "../../model";
 import { iso, withSelection } from "../../selection";
 import { migrations as pullsMigrations } from "../pulls/schema";
 import type { MergeKind } from "./contract";
 import { gradesSurface } from "./grades";
 import { migrations } from "./index";
-import { type MergesRead, mergeFactsSurface } from "./merges";
+import { mergeFactsSurface, readMerges } from "./merges";
 import { costedHours, perProofOf, readExperiment } from "./read";
 import { experimentSurface } from "./storage";
 
@@ -23,30 +25,56 @@ const kept = (observedAt: number, completeFrom: number | null = null): SurfacePr
 });
 const readAfter = kept(at("2026-12-27T02:00:00Z"));
 
-function merges(pulls: [string, MergeKind][], readAt: number | null = to + hour): MergesRead {
-  return {
-    delivered: {
-      rule: "A merge adds a proof when it raises the number of proved functions.",
-      repositories: ["linux-exp-one"],
-      merges: readAt === null ? null : pulls.length,
-      proofs: null,
-      proofChanges: null,
-      unknown: readAt === null ? null : pulls.filter(([, kind]) => kind === "unknown").length,
-      notLoaded: readAt === null ? null : 0,
-      reason: null,
-      days: [],
-      pulls: pulls.map(([mergedAt, kind], index) => ({
-        repo: "acme/linux-exp-one",
-        number: index + 1,
-        title: null,
-        mergedAt,
-        kind,
-        changedPaths: null,
-      })),
-    },
-    source: { observedAt: readAt === null ? null : iso(readAt), reason: null },
-    readAt,
+function mergesModel(
+  pulls: [string, MergeKind][],
+  { readAt = to + hour, pending = [] }: { readAt?: number | null; pending?: number[] } = {}
+) {
+  const db = new Database(":memory:");
+  db.run(`CREATE TABLE surface_preparations (surface TEXT PRIMARY KEY, generation_id TEXT,
+    observed_at INTEGER, complete_from INTEGER, failed_at INTEGER, reason TEXT) WITHOUT ROWID, STRICT`);
+  for (const migration of [...pullsMigrations, ...migrations]) db.run(migration.sql);
+  for (const surface of readAt === null ? [mergeFactsSurface] : ["pulls", mergeFactsSurface])
+    db.run("INSERT INTO surface_preparations VALUES (?, 'g1', ?, NULL, NULL, NULL)", [
+      surface,
+      readAt ?? to + hour,
+    ]);
+  const files: Record<Exclude<MergeKind, "unknown">, [string, number | null, number | null]> = {
+    proof: ["F/Proof.lean", 1, 0],
+    proofChange: ["F/Proof.lean", 0, 0],
+    other: ["README.md", null, null],
   };
+  pulls.forEach(([mergedAt, kind], index) => {
+    const number = index + 1;
+    db.run(
+      `INSERT INTO pulls_pull (repo, number, search, state, merged_at, github_state, changed_at, loaded)
+       VALUES ('acme/linux-exp-one', ?, '', 'merged', ?, 'merged', 0, 1)`,
+      [number, at(mergedAt)]
+    );
+    if (kind === "unknown") return;
+    db.run("INSERT INTO experiment_merge_facts VALUES ('acme/linux-exp-one', ?, ?, ?)", [
+      `sha-${number}`,
+      number,
+      at(mergedAt),
+    ]);
+    const [path, before, after] = files[kind];
+    db.run(
+      "INSERT INTO experiment_merge_files VALUES ('acme/linux-exp-one', ?, ?, ?, 'modified', ?, ?)",
+      [`sha-${number}`, path, path, before, after]
+    );
+  });
+  pending.forEach((closedAt, index) => {
+    const number = 100 + index;
+    db.run(
+      `INSERT INTO pulls_pull (repo, number, search, state, github_state, changed_at, loaded)
+       VALUES ('acme/linux-exp-one', ?, '', 'unknown', 'unknown', 0, 0)`,
+      [number]
+    );
+    db.run("INSERT INTO pulls_credit VALUES ('X-1', 'acme/linux-exp-one', ?, 'X', 'closed', ?)", [
+      number,
+      closedAt,
+    ]);
+  });
+  return { db, merges: readMerges(db, ["linux-exp-one"], from, to, "g1") };
 }
 
 const fourProofTimes = [
@@ -55,11 +83,28 @@ const fourProofTimes = [
   "2026-12-27T00:59:00.000Z",
   "2026-12-27T01:05:00.000Z",
 ];
-const fourProofs = merges(fourProofTimes.map((time) => [time, "proof"]));
+const proofsAt = (times: readonly string[]): [string, MergeKind][] =>
+  times.map((time) => [time, "proof"]);
+
+function perProof(
+  pulls: [string, MergeKind][],
+  workMs: number | null,
+  usd: number | null,
+  calls: SurfacePreparation | null,
+  options: { readAt?: number | null; pending?: number[] } = {}
+) {
+  const { db, merges } = mergesModel(pulls, options);
+  try {
+    return perProofOf(db, merges, window, workMs, usd, costedHours(from, to, calls));
+  } finally {
+    db.close();
+  }
+}
 
 describe("the hours whose tool time and model cost the page shows", () => {
   test("a window that does not start or end on the hour has the whole hours inside it", () => {
     expect(costedHours(from, to, readAfter)).toEqual({
+      state: "costed",
       from: at("2026-12-26T20:00:00Z"),
       to: at("2026-12-27T01:00:00Z"),
       through: at("2026-12-27T01:00:00Z"),
@@ -68,144 +113,192 @@ describe("the hours whose tool time and model cost the page shows", () => {
 
   test("a calls read that stopped inside the window reaches only that read", () => {
     const observed = at("2026-12-26T23:30:00Z");
-    const hours = costedHours(from, to, kept(observed));
-    expect(hours).toMatchObject({ from: at("2026-12-26T20:00:00Z"), through: observed });
-    expect(hours?.through).toBeLessThan(hours?.to ?? Number.NaN);
+    expect(costedHours(from, to, kept(observed))).toEqual({
+      state: "costed",
+      from: at("2026-12-26T20:00:00Z"),
+      to,
+      through: observed,
+    });
   });
 
   test("calls loaded only from a later time start at the whole hour after it", () => {
     expect(
       costedHours(from, to, kept(at("2026-12-27T02:00:00Z"), at("2026-12-26T21:30:00Z")))
-    ).toMatchObject({ from: at("2026-12-26T22:00:00Z") });
+    ).toMatchObject({ state: "costed", from: at("2026-12-26T22:00:00Z") });
   });
 
-  test("calls never read, never kept or read before the first whole hour have no hours", () => {
-    expect(costedHours(from, to, null)).toBeNull();
-    expect(costedHours(from, to, { ...readAfter, generation: null })).toBeNull();
-    expect(costedHours(from, to, kept(at("2026-12-26T19:30:00Z")))).toBeNull();
+  test("calls never read, never kept or read before the first whole hour are not read for the window", () => {
+    for (const calls of [
+      null,
+      { ...readAfter, generation: null },
+      kept(at("2026-12-26T19:30:00Z")),
+    ])
+      expect(costedHours(from, to, calls)).toEqual({ state: "notRead" });
+  });
+
+  test("a window with no whole UTC hour, read past its end, has no costed hour", () => {
+    const short = { from: at("2026-12-26T19:09:00Z"), to: at("2026-12-26T20:05:00Z") };
+    expect(costedHours(short.from, short.to, readAfter)).toEqual({ state: "noWholeHour" });
+  });
+
+  test("its control: the same window read inside its last hour has the hour read so far", () => {
+    const short = { from: at("2026-12-26T19:09:00Z"), to: at("2026-12-26T20:05:00Z") };
+    const observed = at("2026-12-26T20:03:00Z");
+    expect(costedHours(short.from, short.to, kept(observed))).toEqual({
+      state: "costed",
+      from: at("2026-12-26T20:00:00Z"),
+      to: short.to,
+      through: observed,
+    });
   });
 });
 
 describe("the agents' work and model cost for each delivered proof", () => {
-  test("the cost divides the costed hours' cost by the proofs merged in those hours", () => {
-    expect(perProofOf(fourProofs, window, 8 * hour, 100, costedHours(from, to, readAfter))).toEqual(
-      { workMs: 2 * hour, usd: 50, proofs: 4, costedProofs: 2 }
-    );
+  const known = { proofsReason: null, costedProofsReason: null };
+
+  test("the work divides by the window's proofs and the cost by the proofs merged in the costed hours", () => {
+    expect(perProof(proofsAt(fourProofTimes), 8 * hour, 100, readAfter)).toEqual({
+      workMs: 2 * hour,
+      usd: 50,
+      proofs: 4,
+      costedProofs: 2,
+      ...known,
+    });
   });
 
   test("a calls read that stopped inside the window leaves later proofs out of the cost's", () => {
-    const hours = costedHours(from, to, kept(at("2026-12-26T23:30:00Z")));
-    expect(perProofOf(fourProofs, window, 8 * hour, 100, hours)).toEqual({
-      workMs: 2 * hour,
-      usd: 100,
-      proofs: 4,
-      costedProofs: 1,
-    });
+    expect(
+      perProof(proofsAt(fourProofTimes), 8 * hour, 100, kept(at("2026-12-26T23:30:00Z")))
+    ).toEqual({ workMs: 2 * hour, usd: 100, proofs: 4, costedProofs: 1, ...known });
   });
 
-  test("a pull request read that stopped inside the costed hours leaves both unknown", () => {
-    const stopped = merges(
-      fourProofTimes.map((time) => [time, "proof"]),
-      at("2026-12-27T00:30:00Z")
-    );
-    expect(perProofOf(stopped, window, 8 * hour, 100, costedHours(from, to, readAfter))).toEqual({
-      workMs: null,
-      usd: null,
-      proofs: null,
-      costedProofs: null,
+  test("a pull request read that stopped inside the costed hours leaves both unknown, each with a reason", () => {
+    const stopped = perProof(proofsAt(fourProofTimes), 8 * hour, 100, readAfter, {
+      readAt: at("2026-12-27T00:30:00Z"),
     });
+    expect(stopped).toMatchObject({ workMs: null, usd: null, proofs: null, costedProofs: null });
+    expect(stopped.proofsReason).not.toBeNull();
+    expect(stopped.costedProofsReason).not.toBeNull();
   });
 
   test("a pull request read after the costed hours but before the window's end leaves only the work unknown", () => {
-    const stopped = merges(
-      fourProofTimes.map((time) => [time, "proof"]),
-      at("2026-12-27T01:05:00Z")
-    );
-    expect(perProofOf(stopped, window, 8 * hour, 100, costedHours(from, to, readAfter))).toEqual({
+    const stopped = perProof(proofsAt(fourProofTimes), 8 * hour, 100, readAfter, {
+      readAt: at("2026-12-27T01:05:00Z"),
+    });
+    expect(stopped).toMatchObject({
       workMs: null,
       usd: 50,
       proofs: null,
       costedProofs: 2,
+      costedProofsReason: null,
     });
+    expect(stopped.proofsReason).not.toBeNull();
   });
 
   test("a merge of unknown kind outside the costed hours leaves only the work unknown", () => {
-    const outside = merges([
-      ["2026-12-26T19:30:00.000Z", "unknown"],
-      ["2026-12-26T21:00:00.000Z", "proof"],
-    ]);
-    expect(perProofOf(outside, window, 8 * hour, 100, costedHours(from, to, readAfter))).toEqual({
-      workMs: null,
-      usd: 100,
-      proofs: null,
-      costedProofs: 1,
-    });
+    const outside = perProof(
+      [
+        ["2026-12-26T19:30:00.000Z", "unknown"],
+        ["2026-12-26T21:00:00.000Z", "proof"],
+      ],
+      8 * hour,
+      100,
+      readAfter
+    );
+    expect(outside).toMatchObject({ workMs: null, usd: 100, proofs: null, costedProofs: 1 });
+    expect(outside.proofsReason).not.toBeNull();
   });
 
   test("a merge of unknown kind in the costed hours leaves the cost unknown", () => {
-    const inside = merges([
-      ["2026-12-26T21:00:00.000Z", "unknown"],
-      ["2026-12-26T22:00:00.000Z", "proof"],
-    ]);
-    expect(perProofOf(inside, window, 8 * hour, 100, costedHours(from, to, readAfter))).toEqual({
-      workMs: null,
-      usd: null,
-      proofs: null,
-      costedProofs: null,
+    const inside = perProof(
+      [
+        ["2026-12-26T21:00:00.000Z", "unknown"],
+        ["2026-12-26T22:00:00.000Z", "proof"],
+      ],
+      8 * hour,
+      100,
+      readAfter
+    );
+    expect(inside).toMatchObject({ usd: null, costedProofs: null });
+    expect(inside.costedProofsReason).not.toBeNull();
+  });
+
+  test("a pending pull request that may have merged in the window leaves the work unknown, with a reason", () => {
+    const pending = perProof(proofsAt(fourProofTimes), 8 * hour, 100, readAfter, {
+      pending: [at("2026-12-26T19:20:00Z")],
     });
+    expect(pending).toMatchObject({ workMs: null, proofs: null, usd: 50, costedProofs: 2 });
+    expect(pending.proofsReason).not.toBeNull();
+  });
+
+  test("one that may have merged in the costed hours leaves the cost unknown too", () => {
+    const pending = perProof(proofsAt(fourProofTimes), 8 * hour, 100, readAfter, {
+      pending: [at("2026-12-26T21:00:00Z")],
+    });
+    expect(pending).toMatchObject({ workMs: null, usd: null, proofs: null, costedProofs: null });
+    expect(pending.costedProofsReason).not.toBeNull();
+  });
+
+  test("its control: one the census closed after the window leaves both known", () => {
+    expect(perProof(proofsAt(fourProofTimes), 8 * hour, 100, readAfter, { pending: [to] })).toEqual(
+      { workMs: 2 * hour, usd: 50, proofs: 4, costedProofs: 2, ...known }
+    );
   });
 
   test("while the window's merges are unknown, neither is shown and no proof is counted", () => {
-    expect(
-      perProofOf(merges([], null), window, 8 * hour, 100, costedHours(from, to, readAfter))
-    ).toEqual({ workMs: null, usd: null, proofs: null, costedProofs: null });
+    const unknown = perProof(proofsAt(fourProofTimes), 8 * hour, 100, readAfter, {
+      readAt: null,
+    });
+    expect(unknown).toMatchObject({ workMs: null, usd: null, proofs: null, costedProofs: null });
+    expect(unknown.proofsReason).not.toBeNull();
   });
 
   test("with no delivered proof, neither is shown and each counts no proof", () => {
-    const none = merges([["2026-12-26T21:00:00.000Z", "other"]]);
-    expect(perProofOf(none, window, 8 * hour, 100, costedHours(from, to, readAfter))).toEqual({
+    expect(perProof([["2026-12-26T21:00:00.000Z", "other"]], 8 * hour, 100, readAfter)).toEqual({
       workMs: null,
       usd: null,
       proofs: 0,
       costedProofs: 0,
+      ...known,
     });
   });
 
   test("proofs merged in the window but none in the costed hours count no costed proof", () => {
-    const early = merges([["2026-12-26T19:30:00.000Z", "proof"]]);
-    expect(perProofOf(early, window, 8 * hour, 100, costedHours(from, to, readAfter))).toEqual({
+    expect(perProof(proofsAt(fourProofTimes.slice(0, 1)), 8 * hour, 100, readAfter)).toEqual({
       workMs: 8 * hour,
       usd: null,
       proofs: 1,
       costedProofs: 0,
+      ...known,
     });
   });
 
   test("an unknown cost, or no costed hours, leaves the cost unknown and the work shown", () => {
-    const hours = costedHours(from, to, readAfter);
-    expect(perProofOf(fourProofs, window, 8 * hour, null, hours)).toEqual({
+    expect(perProof(proofsAt(fourProofTimes), 8 * hour, null, readAfter)).toEqual({
       workMs: 2 * hour,
       usd: null,
       proofs: 4,
       costedProofs: 2,
+      ...known,
     });
-    expect(perProofOf(fourProofs, window, 8 * hour, 100, null)).toEqual({
+    expect(perProof(proofsAt(fourProofTimes), 8 * hour, 100, null)).toEqual({
       workMs: 2 * hour,
       usd: null,
       proofs: 4,
       costedProofs: null,
+      ...known,
     });
   });
 
   test("unknown agent work leaves the work for each proof unknown", () => {
-    expect(
-      perProofOf(fourProofs, window, null, 100, costedHours(from, to, readAfter))
-    ).toMatchObject({ workMs: null, proofs: 4 });
+    expect(perProof(proofsAt(fourProofTimes), null, 100, readAfter)).toMatchObject({
+      workMs: null,
+      proofs: 4,
+    });
   });
 
   test("the work for each proof is whole milliseconds", () => {
-    const three = merges(fourProofTimes.slice(0, 3).map((time) => [time, "proof"]));
-    expect(perProofOf(three, window, 10, null, null).workMs).toBe(3);
+    expect(perProof(proofsAt(fourProofTimes.slice(0, 3)), 10, null, null).workMs).toBe(3);
   });
 });
 
@@ -341,8 +434,8 @@ describe("an experiment read of the read model", () => {
   test("takes each source's age from its own preparation, and the cost's proofs from the calls'", () => {
     const model = experimentModel();
     try {
-      prepared(model, "pulls", "g", day.to);
-      prepared(model, mergeFactsSurface, "g", day.to);
+      prepared(model, "pulls", "f", day.to + 18 * hour, "the pulls read failed");
+      prepared(model, mergeFactsSurface, "g", day.to + 20 * hour);
       prepared(model, experimentSurface, "f", day.from + 12 * hour, "the calls read failed");
       prepared(model, gradesSurface, "f", day.from + 6 * hour, "the grades read failed");
       for (const [index, hours] of [3, 9, 15].entries())
@@ -356,7 +449,64 @@ describe("an experiment read of the read model", () => {
         observedAt: iso(day.from + 6 * hour),
         reason: "the grades read failed",
       });
+      expect(experiment.sources.merges).toEqual({
+        observedAt: iso(day.to + 18 * hour),
+        reason: "the pulls read failed",
+      });
       expect(experiment.perProof).toMatchObject({ proofs: 3, costedProofs: 2 });
+      expect(experiment.perProof.proofs).toBe(experiment.delivered.proofs);
+    } finally {
+      model.close();
+    }
+  });
+
+  test("divides the agents' work, not their waiting, by the window's delivered proofs", () => {
+    const model = experimentModel();
+    try {
+      prepared(model, "pulls", "g", day.to);
+      prepared(model, mergeFactsSurface, "g", day.to);
+      proofMerged(model, 1, day.from + 3 * hour);
+      proofMerged(model, 2, day.from + 9 * hour);
+      const worked = (start: number, state: string, ms: number) =>
+        model.db.run("INSERT INTO work_hours VALUES ('box-1', 'measured', ?, ?, ?, ?, 0, NULL)", [
+          day.from + start * hour,
+          state,
+          workTimeClassification.classifierVersion,
+          ms,
+        ]);
+      worked(1, "model", hour);
+      worked(2, "model", hour);
+      worked(3, "message_wait", hour / 2);
+      const experiment = read(model);
+      expect(experiment.total.parts).toMatchObject({ work: 2 * hour, waiting: hour / 2 });
+      expect(experiment.perProof).toMatchObject({ workMs: hour, proofs: 2 });
+    } finally {
+      model.close();
+    }
+  });
+
+  test("a pull request not loaded yet is pending beside the counts, and the work for each proof is unknown", () => {
+    const model = experimentModel();
+    try {
+      prepared(model, "pulls", "g", day.to);
+      prepared(model, mergeFactsSurface, "g", day.to);
+      proofMerged(model, 1, day.from + 3 * hour);
+      const known = read(model);
+      expect({ pending: known.delivered.pending, proofs: known.perProof.proofs }).toEqual({
+        pending: 0,
+        proofs: 1,
+      });
+      model.db.run(
+        `INSERT INTO pulls_pull (repo, number, search, state, github_state, changed_at, loaded)
+         VALUES ('acme/linux-exp-a', 132, '', 'unknown', 'unknown', 0, 0)`
+      );
+      const pending = read(model);
+      expect({
+        proofs: pending.delivered.proofs,
+        pending: pending.delivered.pending,
+        perProof: pending.perProof.proofs,
+      }).toEqual({ proofs: 1, pending: 1, perProof: null });
+      expect(pending.perProof.proofsReason).not.toBeNull();
     } finally {
       model.close();
     }
@@ -396,12 +546,12 @@ describe("an experiment read of the read model", () => {
         merges: mixed.delivered.merges,
         proofs: mixed.delivered.proofs,
         functionsAdded: mixed.graded.functionsAdded,
-        perProof: mixed.perProof,
-      }).toEqual({
-        merges: null,
+      }).toEqual({ merges: null, proofs: null, functionsAdded: null });
+      expect(mixed.perProof).toMatchObject({
+        workMs: null,
+        usd: null,
         proofs: null,
-        functionsAdded: null,
-        perProof: { workMs: null, usd: null, proofs: null, costedProofs: null },
+        costedProofs: null,
       });
       expect(mixed.delivered.reason).toContain("pine-two");
     } finally {
@@ -409,37 +559,40 @@ describe("an experiment read of the read model", () => {
     }
   });
 
-  test("a window with no whole UTC hour says so, not that the calls were not read", () => {
+  test("carries the costed hours' state, and its note, for a window with no whole UTC hour", () => {
     const model = experimentModel();
     try {
       const short = { from: day.from + 9 * 60_000, to: day.from + 65 * 60_000 };
-      const never = read(model, short).notes;
+      const never = read(model, short);
       prepared(model, experimentSurface, "g", day.to);
-      const kept = read(model, short).notes;
-      const added = kept.filter((note) => !never.includes(note));
+      const shortRead = read(model, short);
+      const whole = read(model);
+      expect([never.tools.state, shortRead.tools.state, whole.tools.state]).toEqual([
+        "notRead",
+        "noWholeHour",
+        "costed",
+      ]);
+      const added = shortRead.notes.filter((note) => !never.notes.includes(note));
       expect(added).toHaveLength(1);
-      expect(read(model).notes).not.toContain(added[0]);
+      expect(whole.notes).not.toContain(added[0]);
     } finally {
       model.close();
     }
   });
 
-  test("says when the pull requests were read before the window's end", () => {
+  test("a pull request read before the window's end keeps the counts and leaves the work for each proof unknown, saying when", () => {
     const model = experimentModel();
     try {
-      const pullsRead = (observedAt: number) => {
-        model.db.run(
-          "INSERT OR REPLACE INTO surface_preparations VALUES ('pulls', ?, ?, NULL, NULL, NULL)",
-          [observedAt === day.to ? "g" : "f", observedAt]
-        );
-        return read(model).notes;
-      };
+      prepared(model, mergeFactsSurface, "g", day.to);
+      proofMerged(model, 1, day.from + 3 * hour);
       const stopped = day.from + 12 * hour;
-      const covered = pullsRead(day.to);
-      const notes = pullsRead(stopped);
-      expect(notes.filter((note) => !covered.includes(note))).toEqual([
-        expect.stringContaining(iso(stopped)),
-      ]);
+      prepared(model, "pulls", "f", stopped);
+      const experiment = read(model);
+      expect({
+        proofs: experiment.delivered.proofs,
+        perProof: experiment.perProof.proofs,
+      }).toEqual({ proofs: 1, perProof: null });
+      expect(experiment.perProof.proofsReason).toContain(iso(stopped));
     } finally {
       model.close();
     }
