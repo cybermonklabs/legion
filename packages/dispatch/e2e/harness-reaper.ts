@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 
 export interface Cleanup {
   readonly group?: number;
+  readonly reapGroupAfterLeaderExit?: true;
   readonly awaits?: number;
   readonly start?: string;
   readonly needs?: string;
@@ -76,9 +77,9 @@ function writeList(list: string): void {
   renameSync(next, list);
 }
 
-function ensureReaper(): Reaper {
+function ensureReaper(base = tmpdir()): Reaper {
   if (reaper !== undefined) return reaper;
-  const list = join(mkdtempSync(join(tmpdir(), "dispatch-e2e-reaper-")), "list.json");
+  const list = join(mkdtempSync(join(base, "dispatch-e2e-reaper-")), "list.json");
   writeList(list);
   const child = spawn("bun", [reaperScript, list, String(process.pid)], {
     detached: true,
@@ -131,8 +132,8 @@ function ensureReaper(): Reaper {
   return own;
 }
 
-export function reaperStarted(): Promise<number> {
-  return ensureReaper().started;
+export function reaperStarted(base?: string): Promise<number> {
+  return ensureReaper(base).started;
 }
 
 export function reapIfAbandoned(key: string, cleanup: Cleanup): void {

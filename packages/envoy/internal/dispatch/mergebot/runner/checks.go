@@ -3,6 +3,7 @@ package runner
 import (
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"gopkg.in/yaml.v3"
@@ -108,16 +109,38 @@ func legSetup(job string) []Check {
 	}
 }
 
-var commonSingleJobChecks = []Check{
-	notNeeded("setup", contracts.CIJob, "uses actions/checkout", singleJobReason, true),
-	notNeeded("base", contracts.CIJob, "Find the comparison base", singleJobReason, true),
-	notNeeded("setup", contracts.CIJob, "uses ./.github/actions/setup-bazel", singleJobReason, true),
-	notNeeded("selection", contracts.CIJob, "Select affected targets with bazel-diff", singleJobReason, true),
-	notNeeded("build-and-test", contracts.CIJob, BazelBuildStep, singleJobReason, true),
-	notNeeded("evidence", contracts.CIJob, "uses actions/upload-artifact", singleJobReason, true),
+func commonSingleJobChecks() []Check {
+	commonSingleJobOnce.Do(func() {
+		commonSingleJob = []Check{
+			notNeeded("setup", contracts.CIJob, "uses actions/checkout", singleJobReason, true),
+			notNeeded("base", contracts.CIJob, "Find the comparison base", singleJobReason, true),
+			notNeeded("setup", contracts.CIJob, "uses ./.github/actions/setup-bazel", singleJobReason, true),
+			notNeeded("selection", contracts.CIJob, "Select affected targets with bazel-diff", singleJobReason, true),
+			notNeeded("build-and-test", contracts.CIJob, BazelBuildStep, singleJobReason, true),
+			notNeeded("evidence", contracts.CIJob, "uses actions/upload-artifact", singleJobReason, true),
+		}
+	})
+	return commonSingleJob
 }
 
-var RequiredChecks = func() []Check {
+var (
+	commonSingleJobOnce sync.Once
+	commonSingleJob     []Check
+)
+
+// RequiredChecks is each check the runner's workflow must hold, built on first use. Its callers
+// read it; none writes it.
+func RequiredChecks() []Check {
+	requiredChecksOnce.Do(func() { requiredChecks = buildRequiredChecks() })
+	return requiredChecks
+}
+
+var (
+	requiredChecksOnce sync.Once
+	requiredChecks     []Check
+)
+
+func buildRequiredChecks() []Check {
 	checks := []Check{
 		setup("targets", "uses actions/checkout"),
 		owed("route", "targets", "Refuse a run no route admits", true, recorded("route")),
@@ -227,7 +250,7 @@ var RequiredChecks = func() []Check {
 		owed("untouched", contracts.CIOKJob, "Judge the failed test legs against the group's change", false, recorded("untouched")),
 		notNeeded("held", contracts.CIOKJob, "Withhold the verdict of a group the queue no longer holds", heldReason, true),
 		owed("judge", contracts.CIOKJob, "Judge every job of this run", true, runnerJudge))
-	checks = append(checks, commonSingleJobChecks...)
+	checks = append(checks, commonSingleJobChecks()...)
 	return append(checks,
 		notNeeded("setup", contracts.CIJob, "Free disk space", singleJobReason, true),
 		notNeeded("setup", contracts.CIJob, "Check out the pull request merge commit", singleJobPullSetupReason, true),
@@ -245,7 +268,7 @@ var RequiredChecks = func() []Check {
 		notNeeded("evidence", contracts.CIJob, "Collect test reports", singleJobReason, true),
 		notNeeded("oom", contracts.CIJob, "Check for runner out-of-memory kills", singleJobReason, true),
 		notNeeded("failed-targets", contracts.CIJob, "Record failed targets and how Bazel ended", singleJobReason, false))
-}()
+}
 
 type Workflow struct {
 	Jobs []WorkflowJob

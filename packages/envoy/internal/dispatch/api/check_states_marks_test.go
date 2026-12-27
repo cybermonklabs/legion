@@ -245,6 +245,7 @@ var ciOnlyColumns = []struct{ column, value string }{
 	{"ci_read_sha", `'` + headCommit + `'`},
 	{"ci_record_expires_at", `now() + interval '1 hour'`},
 	{"ci_gave_up_sha", `'` + headCommit + `'`},
+	{"ci_read_whole_sha", `'` + headCommit + `'`},
 	{"closed_at", `now()`},
 	{"opened_at", `now()`},
 	{"head_before_sha", `'` + newHeadCommit + `'`},
@@ -870,6 +871,141 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		if attributed, links := dueMarksHeld(t, rig.database, rig.issue), dueMarksHeld(t, rig.database, linked); attributed == 0 || links == 0 {
 			t.Fatalf("job A's end left %d marks of %s and %d of %s, want each issue holding #70 marked", attributed, rig.issue, links, linked)
 		}
+	})
+}
+
+func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
+	t.Parallel()
+	ciRecordWrites := func(t *testing.T, options checkStatesRigOptions) (rig *ciSettlementRig, linked string) {
+		t.Helper()
+		rig = newCISettlementRigWith(t, checkStatesWithCI, options)
+		linked = rig.fileIssue(t, "A change that links the pull request")
+		rig.exec(t, `update issues set repo = 'acme/docs' where key = $1`, linked)
+		rig.exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+			linked, "https://github.com/"+ciJobRepository+"/pull/70")
+		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+		writeHead(t, rig.database, ciJobRepository, 99, eachHeadH2, "open", "")
+		writeHead(t, rig.database, ciJobRepository, 71, eachHeadH3, "closed", rig.issue)
+		rig.startIntake(t, rig.issue)
+		return rig, linked
+	}
+	wantEachMarked := func(t *testing.T, rig *ciSettlementRig, linked string, want int, what string) {
+		t.Helper()
+		rig.awaitDueMarks(t, rig.issue, want)
+		rig.awaitDueMarks(t, linked, want)
+		if attributed, links := dueMarksHeld(t, rig.database, rig.issue), dueMarksHeld(t, rig.database, linked); attributed != want || links != want {
+			t.Fatalf("%s left %d marks of %s and %d of %s, want %d each", what, attributed, rig.issue, links, linked, want)
+		}
+	}
+	for _, exit := range []struct {
+		name   string
+		answer func(standIn *reconcileStandIn)
+	}{
+		{"the CI reconcile's give-up of a head GitHub refuses for good", func(standIn *reconcileStandIn) { standIn.answer(eachHeadH1, http.StatusNotFound) }},
+		{"a CI reconcile pass whose read of a head with no record failed", func(standIn *reconcileStandIn) {
+			standIn.answer(eachHeadH1, http.StatusInternalServerError)
+		}},
+		{"a CI reconcile pass GitHub answered no run of a head with no record", func(standIn *reconcileStandIn) { standIn.set(eachHeadH1) }},
+	} {
+		t.Run(exit.name, func(t *testing.T) {
+			t.Parallel()
+			rig, linked := ciRecordWrites(t, checkStatesRigOptions{})
+			standIn, client := newReconcileStandIn(t)
+			rig.ageHead(t, 70)
+			rig.ageHead(t, 99)
+			exit.answer(standIn)
+			rig.reconcilePass(t, client)
+			if standIn.runsRead(eachHeadH1) == 0 {
+				t.Fatal("the pass read nothing of #70's head")
+			}
+			wantEachMarked(t, rig, linked, 1, "the pass")
+		})
+	}
+	t.Run("a verify pass's permanent refusal at a current head", func(t *testing.T) {
+		t.Parallel()
+		rig, linked := ciRecordWrites(t, checkStatesRigOptions{ciVerify: true})
+		standIn, client := newReconcileStandIn(t)
+		standIn.answer(eachHeadH1, http.StatusNotFound)
+		rig.suiteRequested(t, 70, eachHeadH1, 701)
+		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
+		verifyRead(t, rig.reconciler(t, client, nil), standIn, eachHeadH1, 0)
+		rig.awaitRecordProcessed(t, 70, eachHeadH1)
+		wantEachMarked(t, rig, linked, 2, "the run's write, its suite's completion and the refused verify")
+	})
+	t.Run("a verify pass at a former head", func(t *testing.T) {
+		t.Parallel()
+		rig, linked := ciRecordWrites(t, checkStatesRigOptions{ciVerify: true})
+		standIn, client := newReconcileStandIn(t)
+		rig.ageHead(t, 70)
+		settleOwed(t, rig.checkStatesRig)
+		rig.record(70, eachHeadH1, checkStatesJob, 701, "in_progress", "")
+		rig.awaitDueMark(t, rig.issue)
+		rig.awaitAcked(t, rig.pushed(t, 70, eachHeadH1, eachHeadH4, rig.issue, time.Now()), "the intake acknowledging the move to H4")
+		if head := rig.headOf(t, 70); head != eachHeadH4 {
+			t.Fatalf("#70 is at %.7s after the push, want H4", head)
+		}
+		settleOwed(t, rig.checkStatesRig)
+		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
+		reconciler := rig.reconciler(t, client, nil)
+		testwait.Until(t, "the verify pass's marks of the former head H1", func() ([2]int, bool) {
+			reconciler.Verify(t.Context())
+			marks := [2]int{dueMarksHeld(t, rig.database, rig.issue), dueMarksHeld(t, rig.database, linked)}
+			return marks, marks[0] > 0 && marks[1] > 0
+		})
+		wantEachMarked(t, rig, linked, 1, "the verify of the former head")
+		if asked := standIn.askedAbout(eachHeadH1); asked != 0 {
+			t.Fatalf("the verify of the former head asked GitHub %d times about it, want none", asked)
+		}
+	})
+	t.Run("a verify pass that marks the record verified", func(t *testing.T) {
+		t.Parallel()
+		rig, linked := ciRecordWrites(t, checkStatesRigOptions{ciVerify: true})
+		standIn, client := newReconcileStandIn(t)
+		standIn.concluded(eachHeadH1, 701, "success")
+		rig.suiteRequested(t, 70, eachHeadH1, 701)
+		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
+		verifyRead(t, rig.reconciler(t, client, nil), standIn, eachHeadH1, 0)
+		rig.awaitSettlement(t, 70, 1)
+		rig.awaitSettled(t, 70, eachHeadH1)
+		rig.awaitRecordProcessed(t, 70, eachHeadH1)
+		wantEachMarked(t, rig, linked, 2, "the run's write, its suite's completion and the verified settlement")
+	})
+	t.Run("a settlement of a pull request's checks, of a repository outside the merge window", func(t *testing.T) {
+		t.Parallel()
+		rig, linked := ciRecordWrites(t, checkStatesRigOptions{})
+		rig.suiteRequested(t, 70, eachHeadH1, 701)
+		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
+		rig.awaitSettlement(t, 70, 1)
+		rig.awaitSettled(t, 70, eachHeadH1)
+		rig.awaitRecordProcessed(t, 70, eachHeadH1)
+		wantEachMarked(t, rig, linked, 2, "the run's write of #70, its suite's completion and its settlement")
+		settleOwed(t, rig.checkStatesRig)
+		rig.record(99, eachHeadH2, checkStatesJob, 991, "completed", "success")
+		rig.record(71, eachHeadH3, checkStatesJob, 711, "completed", "success")
+		rig.awaitSettlement(t, 99, 1)
+		rig.awaitSettlement(t, 71, 1)
+		rig.awaitSettled(t, 99, eachHeadH2)
+		rig.awaitSettled(t, 71, eachHeadH3)
+		rig.record(99, eachHeadH2, "barrier-job", 992, "in_progress", "")
+		rig.awaitRecordProcessed(t, 99, eachHeadH2)
+		if marks := dueMarks(t, rig.database); marks != 0 {
+			t.Fatalf("the settlements of #99, which no issue holds, and of #71, which is closed, left %d marks, want none", marks)
+		}
+	})
+	t.Run("a write of the CI record that brings no settlement", func(t *testing.T) {
+		t.Parallel()
+		rig, linked := ciRecordWrites(t, checkStatesRigOptions{})
+		rig.record(70, eachHeadH1, "acme-integration", 702, "in_progress", "")
+		rig.awaitRecordProcessed(t, 70, eachHeadH1)
+		settleOwed(t, rig.checkStatesRig)
+		if left := dueMarks(t, rig.database); left != 0 {
+			t.Fatalf("%d marks are left once job B's start is settled, want none", left)
+		}
+		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
+		testwait.Until(t, "the record watch's marks of both issues holding #70", func() ([2]int, bool) {
+			marks := [2]int{dueMarksHeld(t, rig.database, rig.issue), dueMarksHeld(t, rig.database, linked)}
+			return marks, marks[0] > 0 && marks[1] > 0
+		})
 	})
 }
 

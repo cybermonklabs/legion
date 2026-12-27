@@ -296,7 +296,7 @@ func TestReadStatementsKeepsCompletePLParameterListBoundaries(t *testing.T) {
 			if !ok || definition.Body != body {
 				t.Fatalf("definition = %#v, want the complete PL body", statements[0])
 			}
-			requireRolePieces(t, text + ";\n" + after.text + ";", []rolePieceWant{
+			requireRolePieces(t, text+";\n"+after.text+";", []rolePieceWant{
 				{text: text, placed: []Placed{{Statement: definition}, {Statement: DML{}, InBody: true, Function: true, At: -1}}}, after,
 			})
 			got, _, err := ReadFunctionBody(definition)
@@ -327,7 +327,7 @@ func TestReadStatementsKeepsCompletePLParameterListBoundaries(t *testing.T) {
 				t.Fatalf("PostgreSQL grammar accepts=%t, want %t: %v", err == nil, row.grammarAccepts, err)
 			}
 			forEachFollowingAlter(t, func(t *testing.T, after rolePieceWant) {
-				requireRoleRejection(t, " \n" + text + ";\n" + after.text + ";", text, after, func(reader string, statements []Statement) {
+				requireRoleRejection(t, " \n"+text+";\n"+after.text+";", text, after, func(reader string, statements []Statement) {
 					requireOutputClassificationRefusal(t, reader, statements)
 				}, Placed{})
 			})

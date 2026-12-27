@@ -86,6 +86,42 @@ func TestQuerySemanticsFieldProjectionKeepsPossibleCalls(t *testing.T) {
 			requireQuerySemanticsProjectionCall(t, row.sql)
 		})
 	}
+	t.Run("trigger_when", func(t *testing.T) {
+		const sql = "create trigger ib_projection_trigger before update on public.ib_source for each row when (new.hidden > 0) execute function public.ib_trigger_function()"
+		if _, err := parseTree(sql); err != nil {
+			t.Fatalf("PostgreSQL refuses the trigger WHEN fixture: %v", err)
+		}
+		want := RelationName{Name: "hidden"}
+		_, calls, err := ReadStatementsAndCalls(sql)
+		if err != nil {
+			t.Fatalf("ReadStatementsAndCalls: %v", err)
+		}
+		reading, err := ReadPieces(sql)
+		if err != nil || len(reading.Pieces) != 1 || reading.Pieces[0].Err != nil {
+			t.Fatalf("ReadPieces = %#v, %v", reading, err)
+		}
+		piece := reading.Pieces[0]
+		for _, row := range []struct {
+			name  string
+			calls []RelationName
+		}{
+			{"ReadStatementsAndCalls", calls},
+			{"ReadPieces.Calls", piece.Calls},
+			{"ReadPieces.RetainedCalls", piece.RetainedCalls},
+		} {
+			if !slices.Contains(row.calls, want) {
+				t.Errorf("%s = %#v, want the possible unqualified hidden(composite-row) call", row.name, row.calls)
+			}
+			for _, call := range row.calls {
+				if call.Name == "hidden" && call.Schema != "" {
+					t.Errorf("%s treats a field receiver as a function schema: %#v", row.name, call)
+				}
+			}
+		}
+		if slices.Contains(piece.ExecutedCalls, want) {
+			t.Errorf("ReadPieces.ExecutedCalls = %#v, want trigger WHEN projections retained rather than executed", piece.ExecutedCalls)
+		}
+	})
 }
 
 func TestQuerySemanticsFieldProjectionSurvivesTemplateClauses(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -40,6 +41,7 @@ type Store struct {
 	inBaseline                     func(ctx context.Context) error
 	retirementHooks                retirementHooks
 	locking                        pgmigrate.Locking
+	ranking                        atomic.Pointer[SearchRanking]
 	largeTableBytes                int64
 	budget                         time.Duration
 	noLongerOwed                   []string
@@ -516,6 +518,12 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	if err != nil {
 		return nil, err
 	}
+	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return selected(m.Version) && createsTextsearch(m) }) {
+		if _, err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
+			return nil, err
+		}
+		migrations = withoutTextsearchCreation(migrations)
+	}
 	plan := pgmigrate.PlanRun(migrations, recorded, selected)
 	for plan.Baseline != nil {
 		if s.beforeBaseline != nil {
@@ -561,6 +569,9 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	if err != nil {
 		return applied, err
 	}
+	migrations = withVectorUpdateWhereAllowed(migrations)
+	plan.Steps = withVectorUpdateWhereAllowed(plan.Steps)
+	guard.withVectorUpdateWhereAllowed()
 	superseded := s.supersededByVersion()
 	ctx = withIndexBuildStep(withGuardPlan(ctx, guard), &indexBuildStep{budget: s.budget, texts: &setTexts{set: migrations}})
 	for _, migration := range plan.Steps {

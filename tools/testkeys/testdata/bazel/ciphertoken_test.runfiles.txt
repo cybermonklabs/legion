@@ -1,0 +1,83 @@
+target	@@//packages/envoy/internal/ciphertoken:ciphertoken_test
+option	allow_local_tests	true
+option	coverage_support	@@bazel_tools//tools/test:coverage_support
+option	default_test_resources	[]
+option	define	[]
+option	experimental_fetch_all_coverage_outputs	false
+option	experimental_retain_test_configuration_across_testonly	true
+option	experimental_split_coverage_postprocessing	false
+option	incompatible_check_sharding_support	true
+option	incompatible_exclusive_test_sandboxed	true
+option	runs_per_test_detects_flakes	false
+option	test_arg	[]
+option	test_filter	null
+option	test_result_expiration	-1
+option	test_runner_fail_fast	false
+option	trim_test_configuration	true
+option	use_target_platform_for_tests	false
+option	zip_undeclared_test_outputs	false
+option	@@rules_go+//go/config:gc_linkopts	[-extldflags, -nostdlib++]
+option	@@rules_itest+//:allow_configuring_tmpdir	true
+made	file	@@//packages/envoy/internal/ciphertoken:ciphertoken_test	bazel-out/k8-fastbuild/bin/packages/envoy/internal/ciphertoken/ciphertoken_test	
+made	file	@@//packages/envoy/internal/ciphertoken:ciphertoken_test_inner	bazel-out/k8-fastbuild/bin/packages/envoy/internal/ciphertoken/ciphertoken_test_inner_/ciphertoken_test_inner	
+source	file	@@//packages/envoy/internal/ciphertoken:testdata/connection-proof-go.json	packages/envoy/internal/ciphertoken/testdata/connection-proof-go.json	
+source	file	@@//packages/envoy/internal/ciphertoken:testdata/connection-proof-ts.json	packages/envoy/internal/ciphertoken/testdata/connection-proof-ts.json	
+source	file	@@//packages/envoy/internal/ciphertoken:testdata/narrowed-answers.json	packages/envoy/internal/ciphertoken/testdata/narrowed-answers.json	
+source	file	@@//packages/envoy/internal/ciphertoken:revocation.qnt	packages/envoy/internal/ciphertoken/revocation.qnt	
+source	file	@@//:.bazelversion	.bazelversion	
+source	file	@@//packages/envoy/internal/ciphertoken:accounttoken.go	packages/envoy/internal/ciphertoken/accounttoken.go	
+source	file	@@//packages/envoy/internal/ciphertoken:approve_only_test.go	packages/envoy/internal/ciphertoken/approve_only_test.go	
+source	file	@@//packages/envoy/internal/ciphertoken:brokertoken.go	packages/envoy/internal/ciphertoken/brokertoken.go	
+source	file	@@//packages/envoy/internal/ciphertoken:brokertoken_address_test.go	packages/envoy/internal/ciphertoken/brokertoken_address_test.go	
+source	file	@@//packages/envoy/internal/ciphertoken:brokertoken_test.go	packages/envoy/internal/ciphertoken/brokertoken_test.go	
+source	file	@@//packages/envoy/internal/ciphertoken:cache.go	packages/envoy/internal/ciphertoken/cache.go	
+source	file	@@//packages/envoy/internal/ciphertoken:connection.go	packages/envoy/internal/ciphertoken/connection.go	
+source	file	@@//packages/envoy/internal/ciphertoken:connection_test.go	packages/envoy/internal/ciphertoken/connection_test.go	
+source	file	@@//packages/envoy/internal/ciphertoken:connection_ts_test.go	packages/envoy/internal/ciphertoken/connection_ts_test.go	
+source	file	@@//packages/envoy/internal/ciphertoken:consented.go	packages/envoy/internal/ciphertoken/consented.go	
+source	file	@@//packages/envoy/internal/ciphertoken:deadline_test.go	packages/envoy/internal/ciphertoken/deadline_test.go	
+source	file	@@//packages/envoy/internal/ciphertoken:delegation.go	packages/envoy/internal/ciphertoken/delegation.go	
+source	file	@@//packages/envoy/internal/ciphertoken:delegation_test.go	packages/envoy/internal/ciphertoken/delegation_test.go	
+source	file	@@//packages/envoy/internal/ciphertoken:deploystoken_test.go	packages/envoy/internal/ciphertoken/deploystoken_test.go	
+source	file	@@//packages/envoy/internal/ciphertoken:dpopproof_origin_test.go	packages/envoy/internal/ciphertoken/dpopproof_origin_test.go	
+source	file	@@//packages/envoy/internal/ciphertoken:export_test.go	packages/envoy/internal/ciphertoken/export_test.go	
+source	file	@@//packages/envoy/internal/ciphertoken:googleaccount.go	packages/envoy/internal/ciphertoken/googleaccount.go	
+source	file	@@//packages/envoy/internal/ciphertoken:googleaccount_test.go	packages/envoy/internal/ciphertoken/googleaccount_test.go	
+source	file	@@//packages/envoy/internal/ciphertoken:googleaccounts.go	packages/envoy/internal/ciphertoken/googleaccounts.go	
+source	file	@@//packages/envoy/internal/ciphertoken:googleaccounts_test.go	packages/envoy/internal/ciphertoken/googleaccounts_test.go	
+source	file	@@//packages/envoy/internal/ciphertoken:introspect.go	packages/envoy/internal/ciphertoken/introspect.go	
+source	file	@@//packages/envoy/internal/ciphertoken:legion_daemon_prefix_test.go	packages/envoy/internal/ciphertoken/legion_daemon_prefix_test.go	
+source	file	@@//packages/envoy/internal/ciphertoken:membership_held_test.go	packages/envoy/internal/ciphertoken/membership_held_test.go	
+source	file	@@//packages/envoy/internal/ciphertoken:principal.go	packages/envoy/internal/ciphertoken/principal.go	
+source	file	@@//packages/envoy/internal/ciphertoken:principal_test.go	packages/envoy/internal/ciphertoken/principal_test.go	
+source	file	@@//packages/envoy/internal/ciphertoken:resultstoken_test.go	packages/envoy/internal/ciphertoken/resultstoken_test.go	
+source	file	@@//packages/envoy/internal/ciphertoken:revocation_model_test.go	packages/envoy/internal/ciphertoken/revocation_model_test.go	
+source	file	@@//packages/envoy/internal/ciphertoken:shape.go	packages/envoy/internal/ciphertoken/shape.go	
+made	file	@@//bazel/casecap:check	bazel-out/k8-fastbuild/bin/bazel/casecap/check_/check	
+source	file	@@//bazel/go:wrapper.sh	bazel/go/wrapper.sh	
+source	file	@@//bazel/go:service-test-run.sh	bazel/go/service-test-run.sh	
+source	file	@@+_repo_rules3+quint_evaluator_linux_amd64//:rust-evaluator-v0.8.0/quint_evaluator	external/+_repo_rules3+quint_evaluator_linux_amd64/rust-evaluator-v0.8.0/quint_evaluator	
+source	file	@@+_repo_rules3+quint_linux_amd64//:quint	external/+_repo_rules3+quint_linux_amd64/quint	
+source	file	@@+_repo_rules3+quint_evaluator_linux_amd64//:ci_tools_row.txt	external/+_repo_rules3+quint_evaluator_linux_amd64/ci_tools_row.txt	
+source	file	@@+_repo_rules3+quint_linux_amd64//:ci_tools_row.txt	external/+_repo_rules3+quint_linux_amd64/ci_tools_row.txt	
+source	file	@@//bazel/tools:with-tools.sh	bazel/tools/with-tools.sh	
+made	file	@@//packages/envoy/internal/ciphertoken:ciphertoken_test	bazel-out/k8-fastbuild/bin/packages/envoy/internal/ciphertoken/ciphertoken_test.service_specs.json	
+made	file	@@//packages/envoy/internal/ciphertoken:ciphertoken_test	bazel-out/k8-fastbuild/bin/packages/envoy/internal/ciphertoken/ciphertoken_test.env.json	
+source	file	@@+postgres+postgresql_x86_64//:bin/pg_isready	external/+postgres+postgresql_x86_64/bin/pg_isready	
+source	file	@@+postgres+postgresql_x86_64//:bin/postgres	external/+postgres+postgresql_x86_64/bin/postgres	
+source	file	@@+postgres+postgresql_x86_64//:share/locale/C.utf8/LC_CTYPE	external/+postgres+postgresql_x86_64/share/locale/C.utf8/LC_CTYPE	
+made	file	@@//bazel/postgres:server	bazel-out/k8-fastbuild/bin/bazel/postgres/server.service_specs.json	
+made	file	@@rules_itest+//cmd/get_assigned_port:get_assigned_port	bazel-out/k8-fastbuild/bin/external/rules_itest+/cmd/get_assigned_port/get_assigned_port_/get_assigned_port	
+made	file	@@rules_itest+//cmd/svcinit:svcinit	bazel-out/k8-fastbuild/bin/external/rules_itest+/cmd/svcinit/svcinit_/svcinit	
+source	file	@@+postgres+postgresql_x86_64//:share/locale/C.UTF-8/LC_ADDRESS	external/+postgres+postgresql_x86_64/share/locale/C.UTF-8/LC_ADDRESS	
+source	file	@@//bazel/postgres:pg_server.sh	bazel/postgres/pg_server.sh	
+made	file	@@//bazel/postgres:pg_server	bazel-out/k8-fastbuild/bin/bazel/postgres/pg_server	
+source	file	@@//bazel/postgres:pg_ready.sh	bazel/postgres/pg_ready.sh	
+made	file	@@//bazel/postgres:pg_ready	bazel-out/k8-fastbuild/bin/bazel/postgres/pg_ready	
+made	file	@@//bazel/postgres:server	bazel-out/k8-fastbuild/bin/bazel/postgres/server	
+source	file	@@//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json	packages/envoy/internal/cipher/api/testdata/unreadable-key-set-answers.json	
+source	file	@@//packages/envoy/testcheckout:testcheckout.go	packages/envoy/testcheckout/testcheckout.go	
+source	file	@@//packages/envoy/internal/ciphertoken:BUILD.bazel	packages/envoy/internal/ciphertoken/BUILD.bazel	
+source	file	@@//packages/envoy/internal/ciphertoken:README.md	packages/envoy/internal/ciphertoken/README.md	
+made	file	@@//packages/envoy/internal/ciphertoken:ciphertoken_test_run	bazel-out/k8-fastbuild/bin/packages/envoy/internal/ciphertoken/ciphertoken_test_run	
+made	file	@@//packages/envoy/internal/ciphertoken:ciphertoken_test	bazel-out/k8-fastbuild/bin/packages/envoy/internal/ciphertoken/ciphertoken_test	

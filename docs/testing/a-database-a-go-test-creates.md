@@ -120,7 +120,8 @@ So the first test of a package that opens a database pays for one clone only.
 When each test binary made a template of its own, that first test paid 3.8 to 8.5 s for it in CI's envoy-go job.
 Each binary writes one line to stderr for the template: `storetest: Open's template <name> on <host:port> found in <d>`, `… made in <d>`, or `storetest: Open's template on <host:port> could not be made after <d>: <error>`.
 A template that cannot be made does not stop the binary, and each test that asks for it fails with the error.
-A run of one test by name looks for the template even if the test opens no database, unless the test runner requests lazy templates.
+A run of one test by name looks for the template even if the test opens no database, unless its `TestMain` or the test runner requests lazy templates.
+The listener's `TestMain` requests lazy templates so parts that open no database build no template.
 The build comparisons set `DISPATCH_TEST_LAZY_TEMPLATES=1` because none of their selected tests uses Open's template or either filled template.
 `dispatch_multiprocess_test` sets `DISPATCH_TEST_LAZY_TEMPLATES=filled`, so each shard makes Open's template in `TestMain`, before any case, since every shard clones it, and makes its two filled templates only when a test first asks for one.
 The reference excerpt comparisons clone a solo starting schema by the executable's content, so identical builds share migration work, not test writes.

@@ -32,13 +32,19 @@ func singleConnection(t *testing.T, s *Store) (*Store, uint32) {
 	}
 	pid := conn.Conn().PgConn().PID()
 	conn.Release()
-	return &Store{
-		Pool:                    NewPool(pool),
-		TextVersionsReachMargin: s.TextVersionsReachMargin,
-		IssueSessionsFillRows:   s.IssueSessionsFillRows,
-		CursorFillBatchSize:     s.CursorFillBatchSize,
-		locking:                 s.locking,
-	}, pid
+	one := &Store{
+		Pool:                           NewPool(pool),
+		TextVersionsReachMargin:        s.TextVersionsReachMargin,
+		IssueSessionsFillRows:          s.IssueSessionsFillRows,
+		CursorFillBatchSize:            s.CursorFillBatchSize,
+		afterNonTransactionalStatement: s.afterNonTransactionalStatement,
+		beforeBaseline:                 s.beforeBaseline,
+		inBaseline:                     s.inBaseline,
+		retirementHooks:                s.retirementHooks,
+		locking:                        s.locking,
+	}
+	one.ranking.Store(s.ranking.Load())
+	return one, pid
 }
 
 func waitingBehind(holder string) string {

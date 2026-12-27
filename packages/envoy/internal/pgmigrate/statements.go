@@ -598,7 +598,7 @@ func ReadStatements(sql string) ([]Statement, error) {
 // also hold, unqualified, the last name of each dotted column reference, and each field selected
 // from a value, that the reader reads as part of an expression: a query's output list,
 // conditions, sort and group keys, assignments and RETURNING; a function's arguments; a DDL
-// statement's default, check, generated and index expressions; and a PL/pgSQL body's
+// statement's default, check, generated, index, policy and trigger expressions; and a PL/pgSQL body's
 // declaration values, assignments, conditions, RETURN values and PERFORM queries. PostgreSQL calls
 // a function of that name on the row where no column bears it, so its qualifier names a row, not
 // the function's schema. A relation's, a type's or another object's name, a PL/pgSQL declaration's

@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-const vectorUpdateVersion = 20261220063613
-
 const vectorUpdateTarget = "0.8.7"
 
 type vectorState struct {
@@ -79,6 +77,13 @@ func recordVectorAt(t *testing.T, s *Store, version string) {
 	}
 	if _, err := s.Pool.Exec(context.Background(), `update pg_extension set extversion = $1 where extname = 'vector'`, version); err != nil {
 		t.Fatalf("record vector at %s: %v", version, err)
+	}
+}
+
+func runVectorMigration(t *testing.T, s *Store) {
+	t.Helper()
+	if applied, err := withTestDeadline(t, s).MigrateVersions(context.Background(), nil, []int{vectorUpdateVersion}); err != nil || len(applied) != 1 {
+		t.Fatalf("run %d as a boot runs it: applied %v, %v", vectorUpdateVersion, applied, err)
 	}
 }
 
@@ -152,7 +157,7 @@ func TestTheVectorMigrationOnAVectorItsMigratingLoginOwns(t *testing.T) {
 				recordVectorAt(t, s, row.version)
 			}
 			staged := readVectorState(t, s)
-			migrateAbove(t, s, before, vectorUpdateVersion)
+			runVectorMigration(t, s)
 			requireVectorRecorded(t, s)
 			after := readVectorState(t, s)
 			want := staged
@@ -208,12 +213,46 @@ func TestTheVectorMigrationLeavesAVectorAnotherRoleOwns(t *testing.T) {
 	}
 	requireRefused(t, runUnguardedVectorUpdate(t, migrating), pgerrcode.InsufficientPrivilege, "must be owner of extension vector",
 		fmt.Sprintf("the unguarded update, run as %s on a vector %s owns", login, created.Owner))
-	migrateAbove(t, migrating, before, vectorUpdateVersion)
+	runVectorMigration(t, migrating)
 	requireVectorRecorded(t, s)
 	if after := readVectorState(t, s); after != created {
 		t.Fatalf("vector was %+v before %d ran as %s, and is %+v after it; want it unchanged", created, vectorUpdateVersion, login, after)
 	}
 	t.Logf("%d ran as %s and left vector %+v", vectorUpdateVersion, login, created)
+	t.Run("at 0.8.5 it stays when another role owns vector", func(t *testing.T) {
+		t.Parallel()
+		s := openMigratedTestStore(t, before)
+		requireSuperuser(t, s)
+		requireVectorTarget(t, s)
+		recordVectorAt(t, s, "0.8.5")
+		staged := readVectorState(t, s)
+		login := "vector_update_" + randomDatabaseSuffix(t)
+		password := randomDatabaseSuffix(t)
+		if _, err := s.Pool.Exec(ctx, "create role "+login+" login password '"+password+"'"); err != nil {
+			t.Fatalf("create the migrating login: %v", err)
+		}
+		t.Cleanup(func() { dropRoleAfterTestDatabase(t, s, login) })
+		if _, err := s.Pool.Exec(ctx, fmt.Sprintf(`
+			grant usage, create on schema public to %[1]s;
+			grant select, insert, update on schema_migrations to %[1]s`, login)); err != nil {
+			t.Fatalf("grant the migrating login schema_migrations: %v", err)
+		}
+		server := adminDatabaseURL(t)
+		server.User = url.UserPassword(login, password)
+		server.Path = "/" + s.Pool.Config().ConnConfig.Database
+		migrating, err := Open(ctx, server.String())
+		if err != nil {
+			t.Fatalf("open the database as %s: %v", login, err)
+		}
+		t.Cleanup(migrating.Pool.Close)
+		requireRefused(t, runUnguardedVectorUpdate(t, migrating), pgerrcode.InsufficientPrivilege, "must be owner of extension vector",
+			fmt.Sprintf("the unguarded update at 0.8.5, run as %s on a vector %s owns", login, staged.Owner))
+		runVectorMigration(t, migrating)
+		requireVectorRecorded(t, s)
+		if after := readVectorState(t, s); after != staged {
+			t.Fatalf("vector was %+v before %d ran as %s, and is %+v after it; want it unchanged", staged, vectorUpdateVersion, login, after)
+		}
+	})
 }
 
 func TestTheVectorMigrationLeavesVectorOnAServerWithoutTheTarget(t *testing.T) {
@@ -268,7 +307,7 @@ func TestTheVectorMigrationLeavesVectorOnAServerWithoutTheTarget(t *testing.T) {
 	}
 	requireRefused(t, runUnguardedVectorUpdate(t, older), pgerrcode.InvalidParameterValue, `no update path from version "0.8.5" to version "0.8.7"`,
 		"the unguarded update, on a server that offers vector up to 0.8.6")
-	migrateAbove(t, older, before, vectorUpdateVersion)
+	runVectorMigration(t, older)
 	requireVectorRecorded(t, s)
 	if after := readVectorState(t, s); after != staged {
 		t.Fatalf("vector was %+v before %d, and is %+v after it; want it unchanged", staged, vectorUpdateVersion, after)
