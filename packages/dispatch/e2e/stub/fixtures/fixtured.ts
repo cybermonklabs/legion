@@ -4,7 +4,7 @@ import { isLiveSocketUrl } from "../../live-socket-watch";
 import { requestKey, type SentRequest } from "../known-misses";
 import { answerTo, type LiveClientFrame } from "../live-frames";
 import { REPLAYED_ROUTES, recordable } from "../recording";
-import { type Ask, type Endpoint, modelled, taken } from "./endpoint";
+import { type Ask, type Endpoint, modelled, taken, UnmodelledQuery } from "./endpoint";
 import type { World, WorldInput } from "./world";
 import { world as aWorld } from "./world";
 
@@ -31,6 +31,7 @@ export function fixtured(pages: readonly Endpoint[], given: WorldInput = {}) {
     served: [
       async ({ page, world }, use, test) => {
         const unanswered: SentRequest[] = [];
+        const refused: string[] = [];
         await answerTheLiveSocket(page);
         await page.route(REPLAYED_ROUTES, async (route) => {
           const request = route.request();
@@ -50,7 +51,13 @@ export function fixtured(pages: readonly Endpoint[], given: WorldInput = {}) {
             });
             return route.abort();
           }
-          modelled(endpoint, ask);
+          try {
+            modelled(endpoint, ask);
+          } catch (thrown) {
+            if (!(thrown instanceof UnmodelledQuery)) throw thrown;
+            refused.push(thrown.message);
+            return route.abort();
+          }
           const answer = endpoint.answer(world, ask);
           return route.fulfill({
             body: JSON.stringify(answer.body),
@@ -59,7 +66,11 @@ export function fixtured(pages: readonly Endpoint[], given: WorldInput = {}) {
           });
         });
         await use(undefined);
-        if (unanswered.length === 0 || test.status === "skipped") return;
+        if (test.status === "skipped") return;
+        if (refused.length > 0) {
+          throw new Error(`This row's endpoints refused a query:\n  ${refused.join("\n  ")}`);
+        }
+        if (unanswered.length === 0) return;
         throw new Error(
           `No endpoint of this row's pages answers these requests, which ${test.project.name} ` +
             "made and the fixture aborted. Answer each in the endpoint file that owns its route, " +
