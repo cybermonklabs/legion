@@ -41,7 +41,7 @@ type liveWrite struct {
 	versions           []persistence.Version
 	flushed            *RoomFlush
 	shadow             *roomShadow
-	tree               *pmdoc.Node
+	tree               *pmdoc.SparseDocument
 	markdown           string
 	offsets            []pmdoc.BlockOffset
 	layout             *pmdoc.Layout
@@ -56,11 +56,12 @@ type liveWrite struct {
 	batchLayout        *pmdoc.Layout
 	owedIndex          bool
 	totalsCause        string
+	indexHeld          bool
 	totalsMeasured     bool
 	forkRead           forkReadMark
 	parked             []byte
-	anchorsTree        *pmdoc.Node
-	readTree           *pmdoc.Node
+	anchorsTree        *pmdoc.SparseDocument
+	readAskBlocks      map[string]struct{}
 	credits            map[string]model.Actor
 	creditedBy         map[string]persistence.Version
 	actor              *model.Actor
@@ -73,6 +74,7 @@ type liveWrite struct {
 	lostVerdict        bool
 	done               chan struct{}
 	finished           bool
+	released           bool
 	// What one agent edit of this write cost, which its publish logs (logAgentEdit):
 	// agentEdit says a batch of an agent's edit changed the document on this write
 	// (noteAgentEdit), and the counts below are that edit's, taken from its start
@@ -293,9 +295,10 @@ func (s *Service) writeDocument(ctx context.Context, write *liveWrite) (*crdt.Do
 }
 
 // openWrite takes write's read point where it has none: the one read of the room or the store
-// its operations and its version all run against (readFork). A finished write is released.
+// its operations and its version all run against (readFork). A finished write is released, and
+// so is a write one of whose operations was released (releaseLiveOperation).
 func (s *Service) openWrite(ctx context.Context, write *liveWrite) error {
-	if write.finished {
+	if write.finished || write.released {
 		return errForkReleased
 	}
 	if !write.opened {
@@ -644,7 +647,7 @@ func (l *Ledger) ReadRendering(artifactID string) (string, [sha256.Size]byte, bo
 // is counted with; and token, the document token the batch's own verdict encoded of tree, which
 // the version's render stamp takes in place of encoding it again (renderStampOf).
 type batchResult struct {
-	tree     *pmdoc.Node
+	tree     *pmdoc.SparseDocument
 	rendered *renderedTree
 	cause    string
 	token    string
@@ -659,7 +662,7 @@ func (w *liveWrite) keepBatchResult(result *batchResult) {
 // takeBatchResult is what the batch of the operation running now computed of tree, the document
 // its change left, cleared as it is taken: a result of another tree is no result of this
 // operation's and is dropped with it.
-func (w *liveWrite) takeBatchResult(tree *pmdoc.Node) batchResult {
+func (w *liveWrite) takeBatchResult(tree *pmdoc.SparseDocument) batchResult {
 	held := w.batch
 	w.batch = nil
 	if held == nil || held.tree != tree {
@@ -689,8 +692,11 @@ func (w *liveWrite) releaseFork() {
 // nothing vouches for the rebuilt state's rendering. The write drops that rendering,
 // its read-point rendering and offsets, so the next operation renders the rebuilt state whole
 // with wholeCauseAbandonReplay. Otherwise replay rebuilds the state the held rendering
-// describes, and that rendering stands.
+// describes, and that rendering stands. Either way the write owes no block index and has counted
+// no measure of its totals: the operation after it decides and counts both again
+// (measureOwedIndexTotals).
 func (w *liveWrite) abandoned(panicked bool) {
+	w.owedIndex, w.totalsMeasured = false, false
 	if len(w.updates) == 0 {
 		w.opened, w.pointInside = false, false
 		w.point, w.forkRead, w.forkSeq, w.forkHold = roomPoint{}, forkReadMark{}, 0, nil
@@ -719,19 +725,41 @@ func (s *Service) joinRead(ctx context.Context, artifactID string) (*crdt.Doc, e
 	return nil, nil
 }
 
+// docTree is the document whole, as the transaction reads it (documentTree): a rendering of an
+// agent edit that read only the blocks it touched is read again whole from the write's state.
 func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
-	fork, err := s.joinRead(ctx, artifactID)
+	tree, write, err := s.documentTree(ctx, artifactID)
 	if err != nil {
 		return nil, err
+	}
+	if whole, err := tree.Whole(); err == nil {
+		return whole, nil
+	}
+	valid, err := s.readForkTree(ctx, write)
+	return valid.Node(), err
+}
+
+// documentTree is the document as the transaction reads it, with the transaction's write of it
+// where it holds one: that write's rendering where the write can take it (reuseRendering), which
+// is sparse after an agent edit that read only the blocks it touched, and otherwise a whole read.
+func (s *Service) documentTree(ctx context.Context, artifactID string) (*pmdoc.SparseDocument, *liveWrite, error) {
+	fork, err := s.joinRead(ctx, artifactID)
+	if err != nil {
+		return nil, nil, err
 	}
 	if fork != nil {
 		write := joinedLiveWrite(ctx, artifactID)
 		if rendering, reused := s.reuseRendering(write, "docTree"); reused {
-			return rendering.tree, nil
+			return rendering.tree, write, nil
 		}
 		valid, err := s.readForkTree(ctx, write)
-		return valid.Node(), err
+		return pmdoc.WholeDocument(valid.Node()), write, err
 	}
+	tree, err := s.roomTree(ctx, artifactID)
+	return pmdoc.WholeDocument(tree), nil, err
+}
+
+func (s *Service) roomTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
 	schema := readerSchema(ctx)
 	ctx = withSchemaContext(ctx, schema)
 	head, deletes, err := s.readStoredHeadAndDeletes(ctx, artifactID)
@@ -897,7 +925,7 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 	write.storedState, write.touched, write.touchedItems = nil, nil, nil
 	write.updates, write.renderings = nil, nil
 	write.shadow = nil
-	write.readTree = nil
+	write.readAskBlocks = nil
 	state := write.state
 	state.mu.Lock()
 	state.liveWriter = nil

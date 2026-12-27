@@ -386,7 +386,7 @@ func TestSchemaContextBlockReadbacksKeepContext(t *testing.T) {
 	next := cloneNode(doc)
 	next.Children[0].Children[0].Children[0].Children[0].Children[0].Text = "changed"
 	runs := []BlockRun{{Edit: BlockChanged, Blocks: 1}, {Edit: BlockKept, Blocks: 1}}
-	if !layout.WriteReadsBackFromBlocks(doc, next, runs) {
+	if !layout.WriteReadsBackFromBlocks(sparseDocument(doc), sparseDocument(next), runs) {
 		t.Fatal("the captured fixture does not read back before schema installation")
 	}
 	missingTitle := cloneNode(doc.Children[0])
@@ -418,13 +418,13 @@ func TestSchemaContextBlockReadbacksKeepContext(t *testing.T) {
 	if difference := wide.manifest.readBackBlock(next.Children[0], 0, 0, layout.footnoteKeys()); difference.read != nil || !difference.asWritten {
 		t.Fatalf("captured block comparison = %+v", difference)
 	}
-	if !layout.WriteReadsBackFromBlocks(doc, next, runs) {
+	if !layout.WriteReadsBackFromBlocks(sparseDocument(doc), sparseDocument(next), runs) {
 		t.Fatal("captured changed-block comparison followed the tightened manifest")
 	}
 	if reads, decided := layout.ReadsBackFromBlocks(doc, next, runs); !reads || !decided {
 		t.Fatalf("captured changed-block parse = %v, %v", reads, decided)
 	}
-	if _, decided := layout.AgreeWithReadBackFromBlocks(doc, next, 0, 0, false); !decided {
+	if _, decided := layout.AgreeWithReadBackFromBlocks(sparseDocument(doc), sparseDocument(next), 0, 0, false); !decided {
 		t.Fatal("captured agreement did not decide its changed block")
 	}
 	derivedBefore, _, err := wide.ParseWritten(":::callout{#table-box}\n| h |\n| :- |\n| old |\n| kept |\n:::\n", nil)
@@ -444,8 +444,8 @@ func TestSchemaContextBlockReadbacksKeepContext(t *testing.T) {
 	added.Children[0].Children[0].Children = []*Node{{Type: "text", Text: "new"}}
 	changedTable.Children = append(changedTable.Children, added)
 	EnsureBlockIDs(unsettled)
-	settled := wide.SettleDerived(derivedBefore, unsettled, nil)
-	rows := settled.Children[0].Children[0].Children
+	settled := wide.SettleDerived(sparseDocument(derivedBefore), sparseDocument(unsettled), nil)
+	rows := settled.node().Children[0].Children[0].Children
 	if alignment := attrsOf[TableCellAttrs](rows[3].Children[0].Attrs.Core).Alignment.Value(); alignment != "left" {
 		t.Fatalf("captured derived settlement left new alignment %q", alignment)
 	}
@@ -455,7 +455,7 @@ func TestSchemaContextBlockReadbacksKeepContext(t *testing.T) {
 	if _, known := layout.StaleSpreads(next); !known {
 		t.Fatal("captured spread read-back followed the tightened manifest")
 	}
-	if err := layout.RefuseMisreadWrite(doc, next, nil); err != nil {
+	if err := layout.RefuseMisreadWrite(sparseDocument(doc), sparseDocument(next), nil); err != nil {
 		t.Fatalf("captured whole fallback followed the tightened manifest: %v", err)
 	}
 	if !layout.ReadsBack(doc, next, nil) {
@@ -463,7 +463,7 @@ func TestSchemaContextBlockReadbacksKeepContext(t *testing.T) {
 	}
 	broken := cloneNode(next)
 	broken.Children[0].Children = []*Node{{Type: "not_a_block"}}
-	if err := layout.RefuseMisreadWrite(doc, broken, nil); !errors.Is(err, ErrSchema) {
+	if err := layout.RefuseMisreadWrite(sparseDocument(doc), sparseDocument(broken), nil); !errors.Is(err, ErrSchema) {
 		t.Fatalf("invalid captured whole fallback returned %v", err)
 	}
 	if read := wide.ReadBackBlock(broken.Children[0]); !errors.Is(read.Read, ErrSchema) || !errors.Is(read.Shape, ErrSchema) {

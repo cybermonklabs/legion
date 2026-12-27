@@ -22,18 +22,20 @@ const RenderStampValues = `(select version from head),
 		(select u.xmin::text from doc_updates u
 			where u.artifact_id = $1 and u.version = (select version from head))`
 
-func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node, token string) RenderStamp {
+func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.SparseDocument, token string) RenderStamp {
 	if tree == nil {
 		return RenderStamp{}
 	}
 	if token == "" {
-		encoded, err := nodeToken(tree)
+		whole, err := tree.Whole()
+		if err == nil {
+			token, err = nodeToken(whole)
+		}
 		if err != nil {
 			logTo(logger).Warn("dispatch: a document version stored no render stamp: its tree has no document token",
 				"artifact", artifactID, "error", err)
 			return RenderStamp{}
 		}
-		token = encoded
 	}
 	renderer := pmdoc.RendererVersion
 	return RenderStamp{Token: &token, Renderer: &renderer}

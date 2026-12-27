@@ -67,7 +67,7 @@ func (r *settlementReconciliation) writeOpenedAskTies(ctx context.Context, tx pg
 	if err != nil {
 		return err
 	}
-	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, offsets, tree, blockPointers(offsets, tree),
+	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, offsets, tree, blockPointers(offsets, pmdoc.WholeDocument(tree)),
 		typedSources(ctx, tx, artifactID, tree, &r.sources))
 	if err != nil {
 		return err
@@ -314,7 +314,7 @@ func (r *settlementReconciliation) repairAsk(node *pmdoc.Node, blockID string, s
 	return true
 }
 
-func (r *settlementReconciliation) repairAskInStep(node *pmdoc.Node, blockID string, twoBuilds bool, ask model.Ask, copied string, event *model.Event) bool {
+func (r *settlementReconciliation) repairAskInStep(schema pmdoc.SchemaContext, node *pmdoc.Node, blockID string, twoBuilds bool, ask model.Ask, copied string, event *model.Event) bool {
 	// kept for one release: roll-window-attributes
 	found := maps.Clone(node.Attrs.Block)
 	// kept for one release: roll-window-attributes
@@ -322,14 +322,14 @@ func (r *settlementReconciliation) repairAskInStep(node *pmdoc.Node, blockID str
 	if event == nil {
 		eventAt = -1
 	}
-	write := askReadableWrite(twoBuilds, ask, copied)
+	write := askReadableWrite(schema, twoBuilds, ask, copied)
 	if !r.repairAsk(node, blockID, write, event) {
 		return false
 	}
 	// kept for one release: roll-window-attributes
 	if twoBuilds && wroteAnswerWords(found, node) {
 		r.inStep = append(r.inStep, answerInStep{
-			node: node, found: found, write: write, withheld: askReadableWriteWithheld(ask, copied),
+			node: node, found: found, write: write, withheld: askReadableWriteWithheld(schema, ask, copied),
 			repair: repair, event: eventAt,
 		})
 	}
@@ -549,13 +549,17 @@ func (s *Service) reconcileAskBlocks(
 	credit settlementVersionCredit,
 	issueClosed bool,
 ) (settlementReconciliation, error) {
-	blocks, invalidBlocks, err := collectAskBlocksForSettlement(tree)
+	schema, err := schemaContextOf(ctx)
+	if err != nil {
+		return settlementReconciliation{}, err
+	}
+	blocks, invalidBlocks, err := collectAskBlocksForSettlement(schema, tree)
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
 	readable := blocks[:0]
 	for _, block := range blocks {
-		if err := readAskBlockStrictly(block.node); err != nil {
+		if err := readAskBlockStrictlyForSchema(schema, block.node); err != nil {
 			invalidBlocks = append(invalidBlocks, invalidAskBlock{node: block.node, id: block.id, reason: err})
 			continue
 		}
@@ -625,13 +629,13 @@ func (s *Service) reconcileAskBlocks(
 		if twoBuilds {
 			continue
 		}
-		unread := withoutStoredAskAttributes
+		unread := withoutStoredAskAttributes(schema)
 		// kept for one release: stored-ask-state
 		switch source, copied := sources[invalid.id]; {
 		case indexed:
-			unread = keptAskState(shown(ask), "")
+			unread = keptAskState(schema, shown(ask), "")
 		case copied:
-			unread = keptAskState(shown(source.ask), source.document)
+			unread = keptAskState(schema, shown(source.ask), source.document)
 		}
 		reconciled.repair(invalid.node, invalid.id, unread)
 	}
@@ -652,7 +656,7 @@ func (s *Service) reconcileAskBlocks(
 		ask, exists := rows[block.id]
 		if !exists {
 			if source, copied := sources[block.id]; copied {
-				if reconciled.repairAskInStep(block.node, block.id, twoBuilds, shown(source.ask), source.document, nil) {
+				if reconciled.repairAskInStep(schema, block.node, block.id, twoBuilds, shown(source.ask), source.document, nil) {
 					reconciled.copied = append(reconciled.copied, copiedBlock{blockID: block.id, source: source})
 				}
 				continue
@@ -664,7 +668,7 @@ func (s *Service) reconcileAskBlocks(
 				continue
 			}
 			if issueClosed || owner.Retired {
-				reconciled.repair(block.node, block.id, unindexedAskWrite(twoBuilds))
+				reconciled.repair(block.node, block.id, unindexedAskWrite(schema, twoBuilds))
 				if _, stored := credit.askSources.recorded[block.id]; !stored {
 					if unindexed == nil {
 						unindexed = make(map[string]model.Actor)
@@ -706,7 +710,7 @@ func (s *Service) reconcileAskBlocks(
 			reconciled.events = append(reconciled.events, documentAskEvent(
 				owner, artifactID, "ask.opened", blockActor, model.NewAskEventPayload(ask, changes, artifactID),
 			))
-			reconciled.repairAsk(block.node, block.id, askReadableWrite(twoBuilds, ask, ""), nil)
+			reconciled.repairAsk(block.node, block.id, askReadableWrite(schema, twoBuilds, ask, ""), nil)
 			continue
 		}
 		reconciled.indexedAskBlocks = append(reconciled.indexedAskBlocks, block.id)
@@ -815,9 +819,9 @@ func (s *Service) reconcileAskBlocks(
 		}
 		if reworded {
 			reconciled.events = append(reconciled.events, repaired)
-			reconciled.repairAskInStep(block.node, block.id, twoBuilds, kept, "", nil)
+			reconciled.repairAskInStep(schema, block.node, block.id, twoBuilds, kept, "", nil)
 		} else {
-			reconciled.repairAskInStep(block.node, block.id, twoBuilds, kept, "", &repaired)
+			reconciled.repairAskInStep(schema, block.node, block.id, twoBuilds, kept, "", &repaired)
 		}
 	}
 	if err := recordAskAuthors(ctx, tx, artifactID, unindexed); err != nil {
@@ -851,14 +855,20 @@ type invalidAskBlock struct {
 	reason error
 }
 
-func validateEditedAskBlocks(before, after *pmdoc.Node) error {
-	return refuseChangedAsks(before, after, readAskBlockStrictly, nodeToken)
+func validateEditedAskBlocks(before, after *pmdoc.SparseDocument) error {
+	return refuseChangedAskBlocks(before.WalkRead, after.WalkRead, readAskBlockStrictly, nodeToken)
 }
 
 func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error, fingerprint func(*pmdoc.Node) (string, error)) error {
+	return refuseChangedAskBlocks(pmdoc.WholeDocument(before).WalkRead, pmdoc.WholeDocument(after).WalkRead, check, fingerprint)
+}
+
+// refuseChangedAskBlocks is refuseChangedAsks over the blocks each walk visits: a whole tree's, or
+// the blocks an agent edit read of its sparse documents, which hold every ask block it changed.
+func refuseChangedAskBlocks(before, after func(visit func(*pmdoc.Node) bool), check func(*pmdoc.Node) error, fingerprint func(*pmdoc.Node) (string, error)) error {
 	var held map[string]string
 	var refusal, walkErr error
-	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
+	after(func(node *pmdoc.Node) bool {
 		if refusal != nil || walkErr != nil {
 			return false
 		}
@@ -891,10 +901,10 @@ func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error,
 	return refusal
 }
 
-func askFingerprints(tree *pmdoc.Node, fingerprint func(*pmdoc.Node) (string, error)) (map[string]string, error) {
+func askFingerprints(walk func(visit func(*pmdoc.Node) bool), fingerprint func(*pmdoc.Node) (string, error)) (map[string]string, error) {
 	held := make(map[string]string)
 	var err error
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+	walk(func(node *pmdoc.Node) bool {
 		if err != nil {
 			return false
 		}
@@ -907,17 +917,17 @@ func askFingerprints(tree *pmdoc.Node, fingerprint func(*pmdoc.Node) (string, er
 	return held, err
 }
 
-func addedAskBlockIDs(before, after *pmdoc.Node) map[string]struct{} {
+func addedAskBlockIDs(before, after *pmdoc.SparseDocument) map[string]struct{} {
 	held := readableAskBlockIDs(before)
 	typed := map[string]string{}
-	pmdoc.Walk(before, func(node *pmdoc.Node) bool {
+	before.WalkRead(func(node *pmdoc.Node) bool {
 		if node.Type == "decision" || node.Type == "reading" {
 			typed[node.ID()] = node.Type
 		}
 		return true
 	})
 	added := map[string]struct{}{}
-	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
+	after.WalkRead(func(node *pmdoc.Node) bool {
 		id := node.ID()
 		switch {
 		case pmdoc.TypeWaitsOnPerson(node.Type):
@@ -936,9 +946,9 @@ func addedAskBlockIDs(before, after *pmdoc.Node) map[string]struct{} {
 	return added
 }
 
-func readableAskBlockIDs(tree *pmdoc.Node) map[string]struct{} {
+func readableAskBlockIDs(tree *pmdoc.SparseDocument) map[string]struct{} {
 	ids := map[string]struct{}{}
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+	tree.WalkRead(func(node *pmdoc.Node) bool {
 		if pmdoc.TypeWaitsOnPerson(node.Type) {
 			if _, err := parseAskBlock(node); err == nil {
 				ids[node.ID()] = struct{}{}
@@ -949,10 +959,10 @@ func readableAskBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 	return ids
 }
 
-func addedAskBlocks(before, after *pmdoc.Node) []AddedAskBlock {
+func addedAskBlocks(before, after *pmdoc.SparseDocument) []AddedAskBlock {
 	held := readableAskBlockIDs(before)
 	added := []AddedAskBlock{}
-	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
+	after.WalkRead(func(node *pmdoc.Node) bool {
 		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
@@ -976,13 +986,13 @@ func newAskMarkdown() func(ask *pmdoc.Node) (string, error) {
 	}
 }
 
-func collectAskBlocksForSettlement(tree *pmdoc.Node) ([]askBlock, []invalidAskBlock, error) {
+func collectAskBlocksForSettlement(schema pmdoc.SchemaContext, tree *pmdoc.Node) ([]askBlock, []invalidAskBlock, error) {
 	blocks := []askBlock{}
 	invalidBlocks := []invalidAskBlock{}
 	seen := map[string]struct{}{}
 	var collectErr error
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if !pmdoc.TypeWaitsOnPerson(node.Type) {
+		if !schema.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		id := node.ID()
@@ -991,7 +1001,7 @@ func collectAskBlocksForSettlement(tree *pmdoc.Node) ([]askBlock, []invalidAskBl
 			return false
 		}
 		seen[id] = struct{}{}
-		block, err := parseAskBlock(node)
+		block, err := parseAskBlockForSchema(schema, node)
 		if err != nil {
 			invalidBlocks = append(invalidBlocks, invalidAskBlock{node: node, id: id, reason: err})
 			return true
@@ -1024,7 +1034,11 @@ func askReadability(tree *pmdoc.Node, visit func(id string, reason error) bool) 
 }
 
 func readAskBlockStrictly(node *pmdoc.Node) error {
-	block, err := parseAskBlock(node)
+	return readAskBlockStrictlyForSchema(pmdoc.CurrentSchemaContext(), node)
+}
+
+func readAskBlockStrictlyForSchema(schema pmdoc.SchemaContext, node *pmdoc.Node) error {
+	block, err := parseAskBlockForSchema(schema, node)
 	if err != nil {
 		return err
 	}
@@ -1269,8 +1283,8 @@ func clearAskInvalidAttribute(node *pmdoc.Node) bool {
 	return pmdoc.AskOf(node).ClearInvalid()
 }
 
-func unindexedAskWrite(twoBuilds bool) func(*pmdoc.Node) bool {
-	resolve := unindexedAskResolution(twoBuilds)
+func unindexedAskWrite(schema pmdoc.SchemaContext, twoBuilds bool) func(*pmdoc.Node) bool {
+	resolve := unindexedAskResolution(schema, twoBuilds)
 	return func(node *pmdoc.Node) bool {
 		changed := clearAskInvalidAttribute(node)
 		return resolve(node) || changed

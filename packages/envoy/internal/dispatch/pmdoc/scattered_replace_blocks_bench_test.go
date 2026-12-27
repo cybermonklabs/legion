@@ -35,7 +35,7 @@ func scatteredRuns(runs int) []BlockRun {
 func replaceScatteredBlocks(runs int) scatteredWrite {
 	changes := scatteredRuns(runs)
 	return func(doc *crdt.Doc, fragment *crdt.YXmlFragment, want ValidDocument) error {
-		return doc.TransactE(func(txn *crdt.Transaction) error { return UpdateDocumentBlocks(txn, fragment, want, changes) })
+		return doc.TransactE(func(txn *crdt.Transaction) error { return UpdateDocumentBlocks(txn, fragment, want.Sparse(), changes) })
 	}
 }
 
@@ -56,7 +56,7 @@ func replaceScatteredBlocksWalkingPerBlock(runs int) scatteredWrite {
 					}
 				}
 			}
-			return UpdateDocumentBlocks(txn, fragment, want, changes)
+			return UpdateDocumentBlocks(txn, fragment, want.Sparse(), changes)
 		})
 	}
 }

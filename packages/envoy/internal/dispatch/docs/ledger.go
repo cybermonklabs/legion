@@ -439,8 +439,11 @@ func (l *Ledger) queueWrittenVersion(ctx context.Context, artifactID, markdown s
 // and its rendering's layout, where markdown is that rendering - its live write's (ReplaceText),
 // whose last operation read it in its speculation (liveWrite.versionState), or its seed's
 // (SeedText). A layout the write's last operation recorded none of (a cold write's) is the render
-// of its tree. Where markdown is neither rendering, nothing is recorded, and a load ahead of the
-// version finds no state.
+// of its tree, a whole render counted on the write with the cause that its rendering holds no
+// layout (wholeCauseNoRendering, as the write's next operation would count its own), and made only
+// where the write took a state to record with it. A tree holding blocks the edit never read and no
+// layout is not rendered: no state is recorded, and a load ahead of the version finds none, as
+// where markdown is neither rendering.
 func (l *Ledger) queueVersionState(ctx context.Context, artifactID string, number int, markdown string) error {
 	if write := l.liveWriteFor(artifactID); write != nil && write.tree != nil {
 		if write.markdown != markdown {
@@ -448,8 +451,17 @@ func (l *Ledger) queueVersionState(ctx context.Context, artifactID string, numbe
 		}
 		layout := write.layout
 		if layout == nil {
-			schema := write.renderedSchema
-			rendered, _, own, err := schema.RenderWithLayout(write.tree)
+			if write.versionState == nil {
+				return nil
+			}
+			tree, err := write.tree.Whole()
+			if err != nil {
+				return nil
+			}
+			done := write.wholeRenderAt("queueVersionState", wholeCauseNoRendering)
+			write.countWholeRender()
+			rendered, _, own, err := write.renderedSchema.RenderWithLayout(tree)
+			done()
 			if err != nil || rendered != markdown {
 				return nil
 			}
@@ -919,7 +931,10 @@ func (l *Ledger) commit(ctx context.Context) error {
 }
 
 func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
-	err := l.runQueue(ctx, l.commitWrites)
+	err := l.releasedWrite()
+	if err == nil {
+		err = l.runQueue(ctx, l.commitWrites)
+	}
 	if err == nil {
 		err = l.runAfterWrites(ctx)
 	}
@@ -970,6 +985,15 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	l.noteAppended()
 	l.flushes = nil
 	l.creditRooms()
+	return nil
+}
+
+func (l *Ledger) releasedWrite() error {
+	for _, artifactID := range l.order {
+		if l.live[artifactID].released {
+			return errForkReleased
+		}
+	}
 	return nil
 }
 
@@ -1259,7 +1283,8 @@ func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
 }
 
 func seededAskAuthors(seed ledgerSeed) map[string]model.Actor {
-	ids := askBlockIDs(seed.rendered.tree)
+	tree, _ := seed.rendered.tree.Whole()
+	ids := askBlockIDs(tree)
 	authors := make(map[string]model.Actor, len(ids))
 	for id := range ids {
 		authors[id] = seed.actor
@@ -1300,7 +1325,8 @@ func (l *Ledger) creditRooms() {
 		state.creditSeq.Add(1)
 		state.lastActor = new(seed.actor)
 		state.unsettled = true
-		state.registerAskAuthors(askBlockIDs(seed.rendered.tree), seed.actor)
+		tree, _ := seed.rendered.tree.Whole()
+		state.registerAskAuthors(askBlockIDs(tree), seed.actor)
 		l.service.unlockState(artifactID, state)
 	}
 	for _, artifactID := range l.order {
@@ -1388,7 +1414,8 @@ func (l *Ledger) wroteWholeText(artifactID string, written renderedTree, repaire
 	if l.wholeTexts == nil {
 		l.wholeTexts = make(map[string]wholeText, 1)
 	}
-	l.wholeTexts[artifactID] = wholeText{markdown: written.markdown, schemaVersion: written.schema.DocumentSince(written.tree), schema: written.schema, tasks: written.storedTasks(), repaired: repaired}
+	tree, _ := written.tree.Whole()
+	l.wholeTexts[artifactID] = wholeText{markdown: written.markdown, schemaVersion: written.schema.DocumentSince(tree), schema: written.schema, tasks: written.storedTasks(), repaired: repaired}
 }
 
 func (l *Ledger) SchemaVersionOf(artifactID, markdown string) int {

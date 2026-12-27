@@ -52,7 +52,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Parser totals belong to the stored rendering and effective parser context that produced them: `document_version_totals` keys them by document, Markdown SHA-256, captured schema version, 32-byte `SchemaContext.Identity()` and renderer version.
   Queued writes keep the context that measured their totals, even when schema publication precedes SQL consumption.
-  `document_version_states` records each version's Yjs state vector, delete set and block boundaries, including blocks transformed before storage.
+  `document_version_states` keeps one row for each document: its latest version's Yjs state vector, delete set and block boundaries, including blocks transformed before storage.
   A room loaded ahead of its latest version derives its totals from changed blocks only when that version's totals have the load's effective context.
   An indexed rendering with totals from another context initializes and stores exact totals while the load still owns its tree and Markdown, counted as owed-index whole work.
   It performs no second whole render and retains no second tree; only padded table holders need block-scoped padding measurement.

@@ -420,8 +420,8 @@ func ownerIssueClosed(ctx context.Context, tx pgx.Tx, owner artifactOwner) (bool
 	return closed, nil
 }
 
-func withAskBlocks(tree *pmdoc.Node, show func(*pmdoc.Node) (*pmdoc.Node, bool)) *pmdoc.Node {
-	next, _ := withBlocksOfTypeChanged(tree, pmdoc.TypeWaitsOnPerson, show)
+func withAskBlocks(schema pmdoc.SchemaContext, tree *pmdoc.Node, show func(*pmdoc.Node) (*pmdoc.Node, bool)) *pmdoc.Node {
+	next, _ := withBlocksOfTypeChanged(tree, schema.TypeWaitsOnPerson, show)
 	return next
 }
 

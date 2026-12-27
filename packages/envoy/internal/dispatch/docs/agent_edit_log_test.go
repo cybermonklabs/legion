@@ -87,7 +87,7 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 					t.Fatalf("begin the totals write: %v", err)
 				}
 				defer func() { _ = tx.Rollback(ctx) }()
-				if _, err := recordVersionTotals(withSchemaContext(ctx, pmdoc.CurrentSchemaContext()), tx, artifactID, 1, markdown, tree, nil); err != nil {
+				if _, err := recordVersionTotals(withSchemaContext(ctx, pmdoc.CurrentSchemaContext()), tx, artifactID, 1, markdown, pmdoc.WholeDocument(tree), nil); err != nil {
 					t.Fatalf("store version 1's totals: %v", err)
 				}
 				if err := tx.Commit(ctx); err != nil {

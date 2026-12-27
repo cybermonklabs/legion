@@ -148,13 +148,16 @@ func aFlushThatRollsBackAndIsRetried(t *testing.T) {
 }
 
 // aColdRoomLoadingInTheWindow: the write is cold, and Bob opens the document after its fork read
-// and types into the paragraph the replacement removes. The room loaded without the write, so it
-// measures his update as a change; stored after the write it changes nothing, which the shadow
-// the write leaves that room measures.
+// and types into the paragraph the replacement removes. His update changes a block the write's
+// operation changes, after the write's read, so the operation is released and the write commits
+// nothing (errForkReleased); his update, stored on a prefix the write left as it was, changes the
+// stored text and is credited, where a shadow of the write that never landed would measure it as
+// no change.
 func aColdRoomLoadingInTheWindow(t *testing.T) {
 	service, artifactID := storedOrderService(t)
 	closeDocumentRoom(t, service, artifactID)
 	above := storedHead(t, service.store, artifactID)
+	versions := latestVersionNumber(t, service, artifactID)
 	opened := false
 	service.afterForkRead = func(room string) {
 		if room != artifactID || opened || service.srv.GetDoc(artifactID) != nil {
@@ -165,15 +168,18 @@ func aColdRoomLoadingInTheWindow(t *testing.T) {
 	}
 	defer func() { service.afterForkRead = nil }()
 
-	if _, err := joinedReplaceText(service, artifactID, "First.\n", storedOrderAgent); err != nil {
-		t.Fatalf("the agent's replacement: %v", err)
+	if _, err := joinedReplaceText(service, artifactID, "First.\n", storedOrderAgent); !errors.Is(err, errForkReleased) {
+		t.Fatalf("the agent's replacement answered %v, want it released (%v): Bob typed into the paragraph it removes after its read", err, errForkReleased)
 	}
 	if !opened {
 		t.Fatal("the write found a room at its read, so it was not cold")
 	}
+	if now := latestVersionNumber(t, service, artifactID); now != versions {
+		t.Errorf("the released write left the document at version %d, want it still at %d", now, versions)
+	}
 	assertStoredOrder(t, service, artifactID)
-	requireStoredClasses(t, service, artifactID, above, []bool{true, false})
-	requireCredited(t, service, artifactID, storedOrderBob, false)
+	requireStoredClasses(t, service, artifactID, above, []bool{true})
+	requireCredited(t, service, artifactID, storedOrderBob, true)
 }
 
 // aDeleteTypeAndInsertSequence starts with paragraphs A to D: the agent deletes A and B; in the

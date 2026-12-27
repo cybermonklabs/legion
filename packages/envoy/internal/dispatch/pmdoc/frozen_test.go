@@ -3,7 +3,6 @@ package pmdoc
 import (
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -14,47 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/units16cases"
 )
-
-func frozenFindAllUnits(haystack, needle []uint16) []int {
-	if len(needle) == 0 || len(needle) > len(haystack) {
-		return nil
-	}
-	matches := make([]int, 0)
-	for start := 0; start <= len(haystack)-len(needle); start++ {
-		if matched := true; matched {
-			for offset, unit := range needle {
-				if haystack[start+offset] != unit {
-					matched = false
-					break
-				}
-			}
-			if matched {
-				matches = append(matches, start)
-			}
-		}
-	}
-	return matches
-}
-
-func frozenFindAllRunes(haystack, needle []rune) []int {
-	if len(needle) == 0 || len(needle) > len(haystack) {
-		return nil
-	}
-	matches := make([]int, 0)
-	for start := 0; start <= len(haystack)-len(needle); start++ {
-		matched := true
-		for offset, value := range needle {
-			if haystack[start+offset] != value {
-				matched = false
-				break
-			}
-		}
-		if matched {
-			matches = append(matches, start)
-		}
-	}
-	return matches
-}
 
 func frozenImageAlt(alt string, context inlineContext) string {
 	written := escapeTablePipes(strings.ReplaceAll(strings.ReplaceAll(alt, "]", "\\]"), "\r", "&#13;"), context.tableCell)
@@ -166,54 +124,6 @@ func frozenContext16(value string, from, to int) string {
 		to++
 	}
 	return string(utf16.Decode(units[from:to]))
-}
-
-func almostMatchingCorpus() (haystack, needle string) {
-	const needleLength = 1 << 10
-	block := strings.Repeat("a", needleLength-1) + "b"
-	return strings.Repeat(block, (1<<20)/len(block)), strings.Repeat("a", needleLength)
-}
-
-func BenchmarkFindAllUnits(b *testing.B) {
-	haystack, needle := almostMatchingCorpus()
-	units, pattern := utf16.Encode([]rune(haystack)), utf16.Encode([]rune(needle))
-	b.Run("live", func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			if matches := findAllUnits(units, pattern); len(matches) != 0 {
-				b.Fatalf("found %d matches, want none", len(matches))
-			}
-		}
-	})
-	b.Run("frozen", func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			if matches := frozenFindAllUnits(units, pattern); len(matches) != 0 {
-				b.Fatalf("found %d matches, want none", len(matches))
-			}
-		}
-	})
-}
-
-func BenchmarkFindAllRunes(b *testing.B) {
-	haystack, needle := almostMatchingCorpus()
-	text, pattern := []rune(haystack), []rune(needle)
-	b.Run("live", func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			if matches := findAllRunes(text, pattern); len(matches) != 0 {
-				b.Fatalf("found %d matches, want none", len(matches))
-			}
-		}
-	})
-	b.Run("frozen", func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			if matches := frozenFindAllRunes(text, pattern); len(matches) != 0 {
-				b.Fatalf("found %d matches, want none", len(matches))
-			}
-		}
-	})
 }
 
 var imageAltBenchmarkAlts = []struct{ name, alt string }{
@@ -338,59 +248,6 @@ func BenchmarkContext16(b *testing.B) {
 			if cut := frozenContext16(value, from, to); len(cut) < window {
 				b.Fatalf("the cut is %d bytes, want at least the %d units asked for", len(cut), window)
 			}
-		}
-	})
-}
-
-var findAllSeeds = []struct{ haystack, needle string }{
-	{"Use `config` with care.", "Use `config`"},
-	{"A **bold** statement.", "**bold**"},
-	{"A __quiet__ statement.", "__quiet__"},
-	{"Read [the guide](https://example.com).", "Read [the guide](https://example.com)"},
-	{"See <https://example.com>.", "See <https://example.com>"},
-	{"snakecase", "snake_case"},
-	{"https://x/ab", "https://x/a_b"},
-	{"- one\n- two\n", "one"},
-	{"| one |\n| :--- |\n| two |\n", "one"},
-	{"aaaaaaaa", "aaa"},
-	{"aaab aaab aaab", "aaab"},
-	{"short", "a needle longer than its haystack"},
-	{"", ""},
-	{"a", ""},
-	{"", "a"},
-	{"naïve café 𝔸lpha 😀 naïve", "naïve"},
-	{"😀😀😀", "😀😀"},
-	{"a\xffb\xffc", "\xffb"},
-}
-
-func FuzzFindAllUnitsMatchesFrozen(f *testing.F) {
-	for _, seed := range findAllSeeds {
-		f.Add(seed.haystack, seed.needle)
-	}
-	f.Fuzz(func(t *testing.T, haystack, needle string) {
-		if len(haystack) > 16<<10 || len(needle) > 16<<10 {
-			return
-		}
-		text, pattern := utf16.Encode([]rune(haystack)), utf16.Encode([]rune(needle))
-		got, want := findAllUnits(text, pattern), frozenFindAllUnits(text, pattern)
-		if !slices.Equal(got, want) {
-			t.Fatalf("findAllUnits(%q, %q) = %v, frozen %v", haystack, needle, got, want)
-		}
-	})
-}
-
-func FuzzFindAllRunesMatchesFrozen(f *testing.F) {
-	for _, seed := range findAllSeeds {
-		f.Add(seed.haystack, seed.needle)
-	}
-	f.Fuzz(func(t *testing.T, haystack, needle string) {
-		if len(haystack) > 16<<10 || len(needle) > 16<<10 {
-			return
-		}
-		text, pattern := []rune(haystack), []rune(needle)
-		got, want := findAllRunes(text, pattern), frozenFindAllRunes(text, pattern)
-		if !slices.Equal(got, want) {
-			t.Fatalf("findAllRunes(%q, %q) = %v, frozen %v", haystack, needle, got, want)
 		}
 	})
 }

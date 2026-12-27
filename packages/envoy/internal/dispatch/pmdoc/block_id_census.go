@@ -301,8 +301,8 @@ func (f *LiveFinder) BlockIDCensus() (BlockIDCensus, error) {
 // entry, so every id it holds is that id's first carrier in the live document, and the census
 // answers which block that is. What it allocates is a bit for each top-level block and the ids of
 // the blocks the edit filled.
-func EnsureBlockIDsSparse(doc *Node, census BlockIDCensus) (stamped int, err error) {
-	return ensureBlockIDsSparse(doc, census, mintBlockID)
+func EnsureBlockIDsSparse(doc *SparseDocument, census BlockIDCensus) (stamped int, err error) {
+	return ensureBlockIDsSparse(doc.node(), census, mintBlockID)
 }
 
 // ensureBlockIDsSparse is EnsureBlockIDsSparse with mint minting every id it stamps.
@@ -316,7 +316,7 @@ func ensureBlockIDsSparse(doc *Node, census BlockIDCensus, mint func() string) (
 			if wrote := ensureBlockIDsSeen(child, &seen, mint); wrote > 0 {
 				// A block the stamp wrote into is one the write must carry into the fragment: a
 				// filled stand-in keeps the live index of the block it stands for, which
-				// SparseRuns reads as a block kept, and a kept block's run writes nothing, so
+				// sparseRuns reads as a block kept, and a kept block's run writes nothing, so
 				// the minted id would never reach the document.
 				child.forgetLiveIndex()
 				stamped += wrote
@@ -408,7 +408,7 @@ func (s *sparseBlockIDs) pass(index int) {
 // Only ids named by the operation can change this verdict (repeatedBlockID).
 // Count those over both documents, including the census ids of unread blocks,
 // without materializing a map of every untouched id.
-func RepeatedBlockIDSparse(live, next, named *Node, census BlockIDCensus) error {
+func RepeatedBlockIDSparse(live, next *SparseDocument, named *Node, census BlockIDCensus) error {
 	ids := map[string]int{}
 	walkBlockIDs(named, func(id string) bool {
 		ids[id] = 0
@@ -417,8 +417,8 @@ func RepeatedBlockIDSparse(live, next, named *Node, census BlockIDCensus) error 
 	if len(ids) == 0 {
 		return nil
 	}
-	held := sparseBlockIDCounts(live, census, ids)
-	written := sparseBlockIDCounts(next, census, ids)
+	held := sparseBlockIDCounts(live.node(), census, ids)
+	written := sparseBlockIDCounts(next.node(), census, ids)
 	return repeatedBlockID(held, written, named)
 }
 

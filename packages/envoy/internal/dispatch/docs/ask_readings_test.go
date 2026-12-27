@@ -1523,7 +1523,7 @@ func TestACopyFlaggedForItsReadingStaysACopyOfItsSource(t *testing.T) {
 			if test.state != "" {
 				want["state"] = test.state
 			}
-			for _, name := range pmdoc.ServerAttributesInMarkdown(ask.Type) {
+			for _, name := range pmdoc.CurrentSchemaContext().ServerAttributesInMarkdown(ask.Type) {
 				if got, held := ask.Attrs.Block[name]; got != want[name] || held != (want[name] != nil) {
 					t.Errorf("the flagged copy's block holds %s=%v (held %v), want %v: what a version keeps of its source", name, got, held, want[name])
 				}

@@ -115,15 +115,18 @@ type carryInput struct {
 	approvedText          string
 	approvedOtherRenderer bool
 	version               *pmdoc.Node
-	approverAnswered      map[string]bool
-	answered              map[string]bool
-	carriedTo             int
-	facts                 func() (*rereadEntry, error)
-	markdown              string
-	offsets               []pmdoc.BlockOffset
-	layout                *pmdoc.Layout
-	read                  func(tops map[int]struct{}) (map[int]*pmdoc.Node, error)
-	write                 *liveWrite
+	// sparse is the version where it holds blocks the edit did not read, filled by read where
+	// the carry needs the whole tree (wholeCarryForGuard); version is nil then.
+	sparse           *pmdoc.SparseDocument
+	approverAnswered map[string]bool
+	answered         map[string]bool
+	carriedTo        int
+	facts            func() (*rereadEntry, error)
+	markdown         string
+	offsets          []pmdoc.BlockOffset
+	layout           *pmdoc.Layout
+	read             func(tops map[int]struct{}) (map[int]*pmdoc.Node, error)
+	write            *liveWrite
 	// kept for one release: decisions-step
 	decided map[string]bool
 	// kept for one release: decisions-step
@@ -288,8 +291,8 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 		if err != nil {
 			return false, skipUnreadableVersion(logger, artifactID, number, err)
 		}
-		initial.tree = parsed
-		rendered.tree = parsed
+		initial.tree = pmdoc.WholeDocument(parsed)
+		rendered.tree = initial.tree
 	}
 	shown, agrees, err := asksAgreeWithTheirNodesForSchema(ctx, tx, artifactID, initial, read, schema)
 	if err != nil || !agrees || len(shown.nodes) == 0 {
@@ -300,7 +303,8 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 		return false, err
 	}
 	input.context = schema
-	input.version, input.read, input.write = rendered.tree, read, joinedLiveWrite(ctx, artifactID)
+	input.setVersion(rendered.tree)
+	input.read, input.write = read, joinedLiveWrite(ctx, artifactID)
 	input.markdown, input.offsets, input.layout = rendered.markdown, rendered.offsets, rendered.layout
 	var alone bool
 	if input.layout != nil {
@@ -362,4 +366,14 @@ func typedBlockIDsForSchema(schema pmdoc.SchemaContext, tree *pmdoc.Node) map[st
 		return true
 	})
 	return ids
+}
+
+// setVersion sets the version the carry weighs: tree itself where it holds every block, and
+// otherwise its sparse document, which a carry needing the whole tree fills (wholeCarryForGuard).
+func (input *carryInput) setVersion(tree *pmdoc.SparseDocument) {
+	if whole, err := tree.Whole(); err == nil {
+		input.version, input.sparse = whole, nil
+		return
+	}
+	input.version, input.sparse = nil, tree
 }

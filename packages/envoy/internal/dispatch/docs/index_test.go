@@ -367,12 +367,12 @@ func (f *editIndexFixture) indexing(t *testing.T, artifactID string, whole bool,
 		return
 	}
 	state := f.indexState(t, artifactID, after)
-	switch any(f.service.indexRenderedVersion).(type) {
-	case func(context.Context, pgx.Tx, string, int, time.Time, string, []pmdoc.BlockOffset, *pmdoc.Node, *askBlockSources, *int64) (model.ReferenceChanges, graphstore.Uncaused, error):
+	switch reflect.TypeOf(f.service.indexRenderedVersion).In(6) {
+	case reflect.TypeOf([]pmdoc.BlockOffset(nil)):
 		if !state.owed || state.indexed {
 			t.Fatalf("the reference write of %s version %d indexed inline: owed %t, indexed %t", artifactID, after, state.owed, state.indexed)
 		}
-	case func(context.Context, pgx.Tx, string, int, time.Time, string, []model.ArtifactBlock, *pmdoc.Node, *askBlockSources, *int64) (model.ReferenceChanges, graphstore.Uncaused, error):
+	case reflect.TypeOf([]model.ArtifactBlock(nil)):
 		// This comparison build's inline index is already whole and cannot defer a snapshot.
 		f.requireIndexed(t, artifactID, after)
 		return

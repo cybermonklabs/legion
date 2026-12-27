@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -321,8 +322,8 @@ func TestTotalsAheadOfAVersionEqualAFreshMeasure(t *testing.T) {
 
 // A load ahead of a version whose render says a block's bytes do not stand alone declines with the
 // cause an agent edit's splice of that render declines a change of a block with (AgentSplice),
-// and with no other: a block the narrowed rule flags ("verbatim text"), and a render no splice
-// continues ("the rendering is not one a splice continues"), here a rule opening the document.
+// and with no other: a block the narrowed rule flags ("verbatim text"), and a rule opening the
+// document ("a rule first or becoming first").
 func TestALoadAheadOfAVersionWhoseBlocksDoNotStandAloneDeclines(t *testing.T) {
 	t.Parallel()
 	paragraph := func(text string) *pmdoc.Node {
@@ -347,7 +348,7 @@ func TestALoadAheadOfAVersionWhoseBlocksDoNotStandAloneDeclines(t *testing.T) {
 		{
 			name:  "a rule opening the document",
 			first: &pmdoc.Node{Type: "hr"},
-			cause: "the rendering is not one a splice continues",
+			cause: "a rule first or becoming first",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -619,4 +620,133 @@ func assertVersionRecordsItsState(t *testing.T, service *Service, artifactID str
 		}
 	}
 	return transformed
+}
+
+// A document holds one state row, its latest version's: the write of its second version replaces
+// the first version's row, and the row holds the state the second version's text renders.
+func TestASecondVersionReplacesTheFirstVersionsStateRow(t *testing.T) {
+	t.Parallel()
+	service, artifactID := createdEditCostDocument(t, nil)
+	first := latestVersionNumber(t, service, artifactID)
+	if rows := stateRowVersions(t, service, artifactID); !slices.Equal(rows, []int{first}) {
+		t.Fatalf("after version %d the document's state rows are of versions %v, want that version's alone", first, rows)
+	}
+	uploadVersion(t, service, artifactID, "Second ✓ paragraph.\n\n- one\n- two\n")
+	second := latestVersionNumber(t, service, artifactID)
+	if second <= first {
+		t.Fatalf("the upload wrote no version after version %d", first)
+	}
+	if rows := stateRowVersions(t, service, artifactID); !slices.Equal(rows, []int{second}) {
+		t.Fatalf("after version %d the document's state rows are of versions %v, want that version's alone", second, rows)
+	}
+	closeDocumentRoom(t, service, artifactID)
+	assertVersionRecordsItsState(t, service, artifactID)
+}
+
+// A state write of a version earlier than the document's row leaves the row as it is.
+func TestAnEarlierVersionsStateLeavesTheLaterVersionsRow(t *testing.T) {
+	t.Parallel()
+	service, artifactID := createdEditCostDocument(t, nil)
+	first := latestVersionNumber(t, service, artifactID)
+	uploadVersion(t, service, artifactID, "Second ✓ paragraph.\n")
+	second := latestVersionNumber(t, service, artifactID)
+	doc := seededDoc(t, "Earlier paragraph.\n")
+	tree, err := treeOf(doc)
+	if err != nil {
+		t.Fatalf("read the earlier state's tree: %v", err)
+	}
+	markdown, _, layout, err := pmdoc.RenderWithLayout(tree)
+	if err != nil {
+		t.Fatalf("render the earlier state: %v", err)
+	}
+	ctx := context.Background()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the earlier version's state write: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := storeVersionState(ctx, tx, artifactID, first, markdown, layout, versionStateOf(doc)); err != nil {
+		t.Fatalf("store version %d's state after version %d's: %v", first, second, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the earlier version's state write: %v", err)
+	}
+	if rows := stateRowVersions(t, service, artifactID); !slices.Equal(rows, []int{second}) {
+		t.Fatalf("the document's state rows are of versions %v, want version %d's alone", rows, second)
+	}
+	closeDocumentRoom(t, service, artifactID)
+	assertVersionRecordsItsState(t, service, artifactID)
+}
+
+type queuedStateTx struct{ pgx.Tx }
+
+// The state a queued version records of a write whose rendering holds no layout renders the
+// write's tree whole for its layout, counted on that write with the cause "no rendering"; a write
+// that took no state to record renders nothing, and a tree holding a block the edit never read is
+// rendered by no one and records no state.
+func TestAQueuedVersionsStateRenderIsCountedOnItsWrite(t *testing.T) {
+	t.Parallel()
+	tree, err := pmdoc.Parse("Alpha paragraph.\n\nBravo paragraph.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pmdoc.EnsureBlockIDs(tree)
+	markdown, err := documentMarkdown(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := &versionState{stateVector: []byte{0}, deleteSet: []byte{0}}
+	for _, row := range []struct {
+		name   string
+		tree   *pmdoc.SparseDocument
+		state  *versionState
+		work   int
+		causes []string
+		queued int
+	}{
+		{name: "a whole tree", tree: pmdoc.WholeDocument(tree), state: state, work: 1, causes: []string{wholeCauseNoRendering}, queued: 1},
+		{name: "a write that took no state", tree: pmdoc.WholeDocument(tree)},
+		{name: "a tree holding a block the edit never read", tree: pmdoc.NewSparseDocument([]*pmdoc.Node{tree.Children[0], pmdoc.StandIn(1, 1)}), state: state},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			write := &liveWrite{tree: row.tree, markdown: markdown, renderedSchema: pmdoc.CurrentSchemaContext(), versionState: row.state}
+			write.scope = &blockWorkScope{service: &Service{}, write: write}
+			ctx, ledger := queueWrites(context.Background(), queuedStateTx{})
+			ledger.live = map[string]*liveWrite{"document": write}
+			if err := ledger.queueVersionState(ctx, "document", 2, markdown); err != nil {
+				t.Fatalf("queue the version's state: %v", err)
+			}
+			if write.wholeWork != row.work || !slices.Equal(write.wholeCauses, row.causes) {
+				t.Errorf("the write counted %d whole renders with causes %q, want %d with %q", write.wholeWork, write.wholeCauses, row.work, row.causes)
+			}
+			if len(ledger.queue) != row.queued {
+				t.Errorf("the ledger queued %d writes, want %d", len(ledger.queue), row.queued)
+			}
+		})
+	}
+}
+
+func uploadVersion(t *testing.T, service *Service, artifactID, markdown string) {
+	t.Helper()
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		_, err := WriteDocumentText(ctx, service, artifactID, markdown, editCostActor, nil, false, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("upload %q: %v", markdown, err)
+	}
+}
+
+func stateRowVersions(t *testing.T, service *Service, artifactID string) []int {
+	t.Helper()
+	rows, err := service.store.Pool.Query(context.Background(),
+		`select version from document_version_states where artifact_id = $1 order by version`, artifactID)
+	if err != nil {
+		t.Fatalf("read the document's state rows: %v", err)
+	}
+	numbers, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		t.Fatalf("read the document's state rows: %v", err)
+	}
+	return numbers
 }

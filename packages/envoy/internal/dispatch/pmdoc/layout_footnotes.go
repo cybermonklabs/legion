@@ -64,22 +64,20 @@ func (l *Layout) labelsFrom(at, index int) ([]string, int) {
 	return nil, at
 }
 
-// sameLabels reports whether a document defines the same footnote labels before and after a
-// change, in any order: the escapes every block writes read the labels as a set
-// (footnoteLabelSet), so a change that leaves the set alone writes what a whole render writes. A
-// label two blocks define stands in the list twice, and a change that drops one of the two
-// declines, since the comparison keeps them apart.
+// sameLabels reports whether a document defines the same set of footnote labels before and after
+// a change, in any order and however many blocks define each: the escapes every block writes read
+// the labels as a set (footnoteLabelSet), and every block's parse reads its calls against their
+// keys (FootnoteLabelKeys), so a change that leaves the set alone - one that adds or removes a
+// definition repeating a label another block defines among them - writes what a whole render
+// writes.
 func sameLabels(before, after []string) bool {
-	switch {
-	case len(before) != len(after):
-		return false
-	case len(before) == 0 || slices.Equal(before, after):
+	if slices.Equal(before, after) {
 		return true
 	}
 	ours, theirs := slices.Clone(before), slices.Clone(after)
 	slices.Sort(ours)
 	slices.Sort(theirs)
-	return slices.Equal(ours, theirs)
+	return slices.Equal(slices.Compact(ours), slices.Compact(theirs))
 }
 
 // footnoteLabelsOf is the label set a render of a document defining labels writes with, from the
@@ -134,7 +132,7 @@ func (l *Layout) sourcesOf(index int) []string {
 }
 
 // definesSources reports whether any of old blocks [from, to) defines a label by its parse
-// (Layout.sources): the blocks a change deletes, whose labels the new document no longer defines.
+// (Layout.sources): the blocks a change deletes, whose records the new layout no longer holds.
 func (l *Layout) definesSources(from, to int) bool {
 	at, _ := slices.BinarySearchFunc(l.sources, int32(from), func(held blockLabels, block int32) int {
 		return int(held.block - block)

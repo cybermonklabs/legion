@@ -561,8 +561,6 @@ type textForms struct {
 	spans          []range16
 	normalizedDone bool
 	doc            *Node
-	endSpaces      []Range
-	endSpacesDone  bool
 }
 
 func (t flattenedText) units16() []uint16 {
@@ -581,52 +579,24 @@ func (t flattenedText) normalizedForm() ([]rune, []range16) {
 	return t.forms.normalized, t.forms.spans
 }
 
-func (t flattenedText) endSpaces() []Range {
-	if !t.forms.endSpacesDone {
-		t.forms.endSpaces = textblockEndSpaces(t.forms.doc)
-		t.forms.endSpacesDone = true
-	}
-	return t.forms.endSpaces
+// matches is every match stream completes over the document the text was built of, matched by the
+// one quote matcher (scanQuotes) a streamed finder runs over a live document: the same walk reads
+// the same text from the tree's nodes. A document read whole holds no block its walk refuses.
+func (t flattenedText) matches(stream quoteStream) []quoteMatch {
+	var found matchList
+	_ = scanQuotes(&blockWalk{held: t.forms.doc.Children}, stream, &found)
+	return found.matches
 }
 
-func textblockEndSpaces(doc *Node) []Range {
-	var spaces []Range
-	walk(doc, func(node *Node, _ []int, pos, end int) bool {
-		if !isTextblock(node.Type) {
-			return true
-		}
-		from := end - 1
-		for index := len(node.Children) - 1; index >= 0 && node.Children[index].Type == "text"; index-- {
-			value := node.Children[index].Text
-			kept := strings.TrimRightFunc(value, unicode.IsSpace)
-			from -= text.Units16(value[len(kept):])
-			if kept != "" {
-				break
-			}
-		}
-		if from < end-1 {
-			spaces = append(spaces, Range{From: from, To: end - 1})
-		}
-		return true
-	})
-	return spaces
+// matchList is the quote target that keeps every match a level completes.
+type matchList struct {
+	matches []quoteMatch
 }
 
-func (t flattenedText) throughEndSpace(matches []quoteMatch) []quoteMatch {
-	if len(matches) == 0 {
-		return matches
-	}
-	spaces := t.endSpaces()
-	for index, match := range matches {
-		at := sort.Search(len(spaces), func(index int) bool { return spaces[index].From > match.To }) - 1
-		if at < 0 || match.To >= spaces[at].To {
-			continue
-		}
-		matches[index].textTo += spaces[at].To - match.To
-		matches[index].To = spaces[at].To
-	}
-	return matches
-}
+func (*matchList) enterElement(elementView, int)      {}
+func (*matchList) leaveElement(elementView, int, int) {}
+func (*matchList) closeTextNode(int, int)             {}
+func (l *matchList) add(match quoteMatch)             { l.matches = append(l.matches, match) }
 
 func flattenedTextSize(doc *Node) (units, bytes int) {
 	texts := 0
@@ -787,19 +757,11 @@ var (
 )
 
 func exactQuoteMatches(flat flattenedText, quote string) []quoteMatch {
-	needle := text.Encode16(quote)
-	var matches []quoteMatch
-	for _, offset := range findAllUnits(flat.units16(), needle) {
-		matches = append(matches, quoteMatch{
-			Range: Range{
-				From: flat.positions[offset],
-				To:   flat.positions[offset+len(needle)-1] + 1,
-			},
-			textFrom: offset,
-			textTo:   offset + len(needle),
-		})
+	stream := newExactStream(quote)
+	if stream == nil {
+		return nil
 	}
-	return matches
+	return flat.matches(stream)
 }
 
 type range16 struct {
@@ -808,41 +770,19 @@ type range16 struct {
 }
 
 func normalizedQuoteMatches(text flattenedText, quote string) []quoteMatch {
-	normalizedText, textSpans := text.normalizedForm()
-	needle, quoteSpans := normalizedRanges(quote)
-	if len(needle) == 0 || len(textSpans) == 0 || len(quoteSpans) == 0 {
+	stream := newNormalizedStream(quote)
+	if stream == nil {
 		return nil
 	}
-
-	var matches []quoteMatch
-	for _, offset := range findAllRunes(normalizedText, needle) {
-		from := textSpans[offset].from
-		to := textSpans[offset+len(needle)-1].to
-		matches = append(matches, quoteMatch{
-			Range: Range{
-				From: text.positions[from],
-				To:   text.positions[to-1] + 1,
-			},
-			textFrom: from,
-			textTo:   to,
-		})
-	}
-	if unicode.IsSpace(lastRune(quote)) {
-		return text.throughEndSpace(matches)
-	}
-	return matches
+	return text.matches(stream)
 }
 
 func markdownQuoteMatches(text flattenedText, quote string) []quoteMatch {
-	rendered, marked := renderedMarkdownQuote(quote)
-	if !marked {
+	stream := newMarkdownStream(quote)
+	if stream == nil {
 		return nil
 	}
-	matches := normalizedMarkdownQuoteMatches(text, &rendered)
-	if unicode.IsSpace(lastRune(quote)) || unicode.IsSpace(lastRune(rendered.value)) {
-		return text.throughEndSpace(matches)
-	}
-	return matches
+	return text.matches(stream)
 }
 
 func renderedMarkdownQuote(quote string) (flattenedText, bool) {
@@ -877,47 +817,6 @@ func hasInlineMarkup(marks []inlineMarkup) bool {
 		}
 	}
 	return false
-}
-
-func normalizedMarkdownQuoteMatches(text flattenedText, quote *flattenedText) []quoteMatch {
-	normalizedText, textSpans := text.normalizedForm()
-	needle, quoteSpans := quote.normalizedForm()
-	if len(needle) == 0 || len(textSpans) == 0 || len(quoteSpans) == 0 {
-		return nil
-	}
-
-	var matches []quoteMatch
-	for _, offset := range findAllRunes(normalizedText, needle) {
-		if !matchingInlineMarkup(text, *quote, textSpans[offset:offset+len(needle)], quoteSpans) {
-			continue
-		}
-		from := textSpans[offset].from
-		to := textSpans[offset+len(needle)-1].to
-		matches = append(matches, quoteMatch{
-			Range: Range{
-				From: text.positions[from],
-				To:   text.positions[to-1] + 1,
-			},
-			textFrom: from,
-			textTo:   to,
-			quote:    quote,
-			offset:   offset,
-		})
-	}
-	return matches
-}
-
-func matchingInlineMarkup(text, quote flattenedText, textSpans, quoteSpans []range16) bool {
-	for index, quoteSpan := range quoteSpans {
-		required := markupInRange(quote.marks, quoteSpan)
-		if required == 0 {
-			continue
-		}
-		if markupInRange(text.marks, textSpans[index])&required != required {
-			return false
-		}
-	}
-	return true
 }
 
 func markupInRange(marks []inlineMarkup, span range16) inlineMarkup {
@@ -1051,36 +950,6 @@ func firstRunes(value string, count int) string {
 		count--
 	}
 	return value
-}
-
-func findAllUnits(haystack, needle []uint16) []int {
-	return findAll(haystack, needle)
-}
-
-func findAllRunes(haystack, needle []rune) []int {
-	return findAll(haystack, needle)
-}
-
-func findAll[E comparable](haystack, needle []E) []int {
-	if len(needle) == 0 || len(needle) > len(haystack) {
-		return nil
-	}
-	borders := kmpBorders(needle)
-	var matches []int
-	matched := 0
-	for index, element := range haystack {
-		for matched > 0 && element != needle[matched] {
-			matched = int(borders[matched-1])
-		}
-		if element == needle[matched] {
-			matched++
-		}
-		if matched == len(needle) {
-			matches = append(matches, index-len(needle)+1)
-			matched = int(borders[matched-1])
-		}
-	}
-	return matches
 }
 
 func normalizedRanges(value string) ([]rune, []range16) {
@@ -1578,7 +1447,7 @@ func StripAnchorMarks(node *Node) *Node {
 	return cloneNode(writtenTree(node, false, false))
 }
 
-// kmpBorders is the border table findAll builds of a needle: borders[index] is the length of the
+// kmpBorders is the border table of a needle: borders[index] is the length of the
 // longest proper prefix of needle[:index+1] that is also its suffix, which a streaming match falls
 // back along where an element differs.
 func kmpBorders[E comparable](needle []E) []int32 {

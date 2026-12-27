@@ -71,7 +71,7 @@ func TestATotalsCopyAnswersAsTheMeasuredLayout(t *testing.T) {
 		for _, change := range editCostChanges(t, shape.tree, mint) {
 			name := shape.name + ": " + change.name
 			r, copy := totalsCopy(t, name, shape.tree, totals, change)
-			if got, want := copy.WriteReadsBackFromBlocks(shape.tree, change.next, change.runs), measured.layout.WriteReadsBackFromBlocks(shape.tree, change.next, change.runs); got != want {
+			if got, want := copy.WriteReadsBackFromBlocks(sparseDocument(shape.tree), sparseDocument(change.next), change.runs), measured.layout.WriteReadsBackFromBlocks(sparseDocument(shape.tree), sparseDocument(change.next), change.runs); got != want {
 				t.Errorf("%s: the copy's WriteReadsBackFromBlocks %t; the measured layout's %t", name, got, want)
 			}
 			gotBack, gotDecided := copy.ReadsBackFromBlocks(shape.tree, change.next, change.runs)
@@ -114,8 +114,8 @@ func TestATotalsCopyAnswersAsTheMeasuredLayout(t *testing.T) {
 					bytesSpliced++
 				}
 			}
-			gotVerdict, gotCause := copyNext.StoredVerdictFromBlocks(copy, shape.tree, change.next)
-			wantVerdict, wantCause := measuredNext.StoredVerdictFromBlocks(measured.layout, shape.tree, change.next)
+			gotVerdict, gotCause := copyNext.StoredVerdictFromBlocks(copy, sparseDocument(shape.tree), sparseDocument(change.next))
+			wantVerdict, wantCause := measuredNext.StoredVerdictFromBlocks(measured.layout, sparseDocument(shape.tree), sparseDocument(change.next))
 			if gotCause == "" {
 				verdicts++
 				// The totals decide over the blocks the edit measured, so the misreads they excuse
@@ -251,7 +251,7 @@ func TestABlockTheEditCouldNotMeasureSendsItsVerdictsWhole(t *testing.T) {
 		if err := copy.MeasureBlock(markdown, 1, other.Children[0]); !errors.Is(err, ErrSchema) {
 			t.Fatalf("MeasureBlock of a node writing other bytes = %v, want ErrSchema", err)
 		}
-		if copy.WriteReadsBackFromBlocks(tree, change.next, change.runs) {
+		if copy.WriteReadsBackFromBlocks(sparseDocument(tree), sparseDocument(change.next), change.runs) {
 			t.Errorf("stored %d: WriteReadsBackFromBlocks decided with the replaced block unmeasured", stored)
 		}
 		if _, decided := copy.ReadsBackFromBlocks(tree, change.next, change.runs); decided {
@@ -268,8 +268,8 @@ func TestABlockTheEditCouldNotMeasureSendsItsVerdictsWhole(t *testing.T) {
 		if !held || !reflect.DeepEqual(got, want) {
 			t.Errorf("stored %d: the splice's copy holds totals %+v (%t); a measure of the new document sums to %+v", stored, got, held, want)
 		}
-		if verdict, cause := next.StoredVerdictFromBlocks(copy, tree, change.next); cause == "" {
-			wantVerdict, wantCause := measuredNext.StoredVerdictFromBlocks(measured.layout, tree, change.next)
+		if verdict, cause := next.StoredVerdictFromBlocks(copy, sparseDocument(tree), sparseDocument(change.next)); cause == "" {
+			wantVerdict, wantCause := measuredNext.StoredVerdictFromBlocks(measured.layout, sparseDocument(tree), sparseDocument(change.next))
 			if wantCause != "" {
 				t.Errorf("stored %d: the stored verdict with the replaced block unmeasured decides %+v; the measured layouts' takes the whole judgment for %q", stored, verdict, wantCause)
 			}
@@ -290,5 +290,198 @@ func TestABlockTheEditCouldNotMeasureSendsItsVerdictsWhole(t *testing.T) {
 		if _, _, measuredCopy, spliced, _, _ := decided.AgentSplice(markdown, offsets, change.runs, read); !spliced || !measuredCopy.HoldsDocumentTotals() {
 			t.Errorf("control, stored %d: the splice's copy holds no totals with the replaced block measured", stored)
 		}
+	}
+}
+
+// An edit's copy holding the totals a version stored (WithDocumentTotals), as a cold agent edit
+// takes them, answers the schema version the whole render of the document its splice writes
+// answers (Layout.Since), which the version it writes stores, though a block the edit never read
+// holds an element of a later version than every block it read: the totals count the blocks
+// needing each version, so no unread block is read for it.
+func TestACarriedTotalsCopyAnswersTheWholeRendersSince(t *testing.T) {
+	t.Parallel()
+	doc, err := Parse("Alpha paragraph opens.\n\n:::plan_task{#t1 owner=\"ops\" merges=\"true\"}\nShip it.\n:::\n\nCharlie paragraph closes.\n")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	r, _, ok := freshTotals(t, doc)
+	if !ok {
+		t.Fatal("the document measures no totals")
+	}
+	change := newBlockChanger(doc, "changed", "block 0 changed").replace(edited(doc.Children[0])).done()
+	copy := r.layout.ForEdit()
+	if err := copy.MeasureBlock(r.markdown, 0, doc.Children[0]); err != nil {
+		t.Fatalf("measure the replaced block: %v", err)
+	}
+	sparse := &Node{Type: "doc", Attrs: change.next.Attrs, Children: []*Node{change.next.Children[0]}}
+	for index := 1; index < len(change.next.Children); index++ {
+		sparse.Children = append(sparse.Children, StandIn(index, nodeSize(change.next.Children[index])))
+	}
+	_, _, next, spliced, cause, _ := copy.AgentSplice(r.markdown, r.offsets, change.runs, func(index int) (*Node, error) { return sparse.Children[index], nil })
+	if !spliced || !next.HoldsDocumentTotals() {
+		t.Fatalf("the splice declined (%q) or holds no totals", cause)
+	}
+	whole, err := renderingOf(t, change.next).layout.Since(sparseDocument(change.next))
+	if err != nil {
+		t.Fatalf("the whole render's since: %v", err)
+	}
+	if read := DocumentSince(sparse); read >= whole {
+		t.Fatalf("the blocks the edit read need version %d and the whole document %d: the fixture's unread block raises nothing", read, whole)
+	}
+	if got, err := next.Since(sparseDocument(sparse)); err != nil || got != whole {
+		t.Errorf("the carried totals' copy answers version %d, %v; the whole render answers %d", got, err, whole)
+	}
+}
+
+// An agent edit's splice of a copy holding totals declines, as for a block that does not read,
+// where it cannot keep those totals exact, so no version is written from a layout holding neither
+// records nor totals of a document holding a block no edit read: a replaced block the edit could
+// not measure whose bytes do not read alone (keptTotalsFromBytes), and a kept block the change made
+// first that the change did not read (carryFirstTotals). AgentSplice reads every such block, or
+// declines before either, so each row makes its condition by hand: the first clears the copy's
+// measured-blocks flag, the second hands the splicer no moved block. A room's splice goes on and
+// holds no totals. The edit renders whole after the decline, and that render answers the whole
+// document's since; a layout holding neither records nor totals answers ErrStandIn for a document
+// holding a block no edit read, never the since of the blocks it read.
+func TestAnAgentSpliceThatCannotKeepItsTotalsDeclines(t *testing.T) {
+	t.Parallel()
+	doc, err := Parse("Alpha paragraph opens.\n\n:::plan_task{#t1 owner=\"ops\" merges=\"true\"}\nShip it.\n:::\n\nCharlie paragraph closes.\n")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	r, _, ok := freshTotals(t, doc)
+	if !ok {
+		t.Fatal("the document measures no totals")
+	}
+	change := newBlockChanger(doc, "changed", "block 0 changed").replace(edited(doc.Children[0])).done()
+	sparse := &Node{Type: "doc", Attrs: change.next.Attrs, Children: []*Node{change.next.Children[0]}}
+	for index := 1; index < len(change.next.Children); index++ {
+		sparse.Children = append(sparse.Children, StandIn(index, nodeSize(change.next.Children[index])))
+	}
+	read := func(index int) (*Node, error) { return sparse.Children[index], nil }
+	t.Run("a replaced block neither measured nor reading alone", func(t *testing.T) {
+		agent := r.layout.ForEdit()
+		agent.measuredBlocks = false
+		if _, _, _, spliced, cause, _ := agent.AgentSplice(r.markdown, r.offsets, change.runs, read); spliced || cause != causeBlockRefused {
+			t.Errorf("the agent splice answers spliced %t, cause %q; want a decline for %q", spliced, cause, causeBlockRefused)
+		}
+		room := r.layout.ForEdit()
+		room.measuredBlocks = false
+		if _, _, next, spliced := room.Splice(r.markdown, r.offsets, change.runs, read); !spliced || next.HoldsDocumentTotals() {
+			t.Errorf("the room's splice answers spliced %t, holding totals %t; want it spliced holding none", spliced, spliced && next.HoldsDocumentTotals())
+		}
+	})
+	t.Run("a kept block made first that the change did not read", func(t *testing.T) {
+		agent := &splicer{agent: true, partial: &partialRecords{}}
+		agent.carryFirstTotals(1, 0, "")
+		if agent.cause != causeBlockRefused {
+			t.Errorf("the agent splice carries the block with cause %q; want a decline for %q", agent.cause, causeBlockRefused)
+		}
+		room := &splicer{partial: &partialRecords{}}
+		room.carryFirstTotals(1, 0, "")
+		if room.cause != "" || room.partial != nil {
+			t.Errorf("the room's splice answers cause %q, holding totals %t; want it going on holding none", room.cause, room.partial != nil)
+		}
+	})
+	want, err := renderingOf(t, change.next).layout.Since(sparseDocument(change.next))
+	if err != nil {
+		t.Fatalf("the measured whole render's since: %v", err)
+	}
+	_, _, whole, err := RenderWithLayout(change.next)
+	if err != nil {
+		t.Fatalf("render the new document whole: %v", err)
+	}
+	if whole.BlocksMeasured() || whole.HoldsDocumentTotals() {
+		t.Fatal("the whole render holds records or totals: it compares nothing")
+	}
+	if got, err := whole.Since(sparseDocument(change.next)); err != nil || got != want {
+		t.Errorf("the whole render's layout answers version %d, %v for the whole document; want %d", got, err, want)
+	}
+	if got, err := whole.Since(sparseDocument(sparse)); !errors.Is(err, ErrStandIn) {
+		t.Errorf("a layout holding neither records nor totals answers version %d, %v for a document holding unread blocks; want ErrStandIn", got, err)
+	}
+}
+
+// Totals counting the schema versions of another number of blocks than they count - as totals
+// stored without those counts decode - are no rendering's: WithDocumentTotals answers the layout
+// as it stands, so the edit measures its totals again rather than answer the since of the blocks it
+// read.
+func TestTotalsCountingNoBlockVersionsAreNoRenderings(t *testing.T) {
+	t.Parallel()
+	doc, err := Parse("Alpha paragraph opens.\n\n:::plan_task{#t1 owner=\"ops\"}\nShip it.\n:::\n")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	_, totals, ok := freshTotals(t, doc)
+	if !ok {
+		t.Fatal("the document measures no totals")
+	}
+	_, _, layout, err := RenderWithLayout(doc)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if !layout.WithDocumentTotals(totals).HoldsDocumentTotals() {
+		t.Fatalf("control: the layout takes no totals %+v of its own rendering", totals)
+	}
+	totals.Since = nil
+	if layout.WithDocumentTotals(totals).HoldsDocumentTotals() {
+		t.Errorf("the layout takes totals %+v, which count no block's schema version", totals)
+	}
+}
+
+// The totals count the blocks holding each element this build reads but cannot create apart from
+// every other such element, two that differ by name alone among them - two attributes of one
+// typed block - ordered by kind, block, attribute and name, each once: through a measure of every
+// block, and through an edit's splice deleting a block that holds one of the two, whose counts are
+// then the ones a measure of the new document gives.
+func TestTotalsCountEachUncreatableElementApart(t *testing.T) {
+	t.Parallel()
+	doc, err := Parse("Alpha paragraph opens.\n\n:::plan_task{#t1 pull_request=\"https://example.com/pull/1\"}\nShip it.\n:::\n\n:::plan_task{#t2 workspace=\"pod\"}\nShip that.\n:::\n\n:::plan_task{#t3 pull_request=\"https://example.com/pull/3\"}\nShip more.\n:::\n")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	pullRequest := Element{Kind: AttributeElement, Block: "plan_task", Name: "pull_request"}
+	workspace := Element{Kind: AttributeElement, Block: "plan_task", Name: "workspace"}
+	r, totals, ok := freshTotals(t, doc)
+	if !ok {
+		t.Fatal("the document measures no totals")
+	}
+	if uncreatable := r.layout.schemaContext().manifest.uncreatable; !uncreatable[pullRequest] || !uncreatable[workspace] {
+		t.Fatalf("this build creates %s or %s: the fixture counts nothing", pullRequest, workspace)
+	}
+	check := func(what string, totals DocumentTotals, want map[Element]int64) {
+		t.Helper()
+		counts := totals.UncreatableElements
+		for at := 1; at < len(counts); at++ {
+			if compareElementBlocks(counts[at-1], counts[at].Element) >= 0 {
+				t.Errorf("%s: the counts %+v are not each once, ordered by kind, block, attribute and name", what, counts)
+			}
+		}
+		for element, blocks := range want {
+			got := int64(0)
+			for _, count := range counts {
+				if count.Element == element {
+					got += count.Blocks
+				}
+			}
+			if got != blocks {
+				t.Errorf("%s: the counts %+v give %d blocks holding %s; want %d", what, counts, got, element, blocks)
+			}
+		}
+	}
+	check("a measure of every block", totals, map[Element]int64{pullRequest: 2, workspace: 1})
+	change := newBlockChanger(doc, "deleted", "block 1 deleted").keep(1).remove().done()
+	copy := r.layout.ForEdit()
+	if err := copy.MeasureBlock(r.markdown, 1, doc.Children[1]); err != nil {
+		t.Fatalf("measure the deleted block: %v", err)
+	}
+	_, _, next, spliced, cause, _ := copy.AgentSplice(r.markdown, r.offsets, change.runs, func(index int) (*Node, error) { return change.next.Children[index], nil })
+	if !spliced || !next.HoldsDocumentTotals() {
+		t.Fatalf("the splice declined (%q) or holds no totals", cause)
+	}
+	kept, _ := next.DocumentTotals()
+	check("the splice deleting block 1", kept, map[Element]int64{pullRequest: 1, workspace: 1})
+	if _, fresh, ok := freshTotals(t, change.next); !ok || !reflect.DeepEqual(kept.UncreatableElements, fresh.UncreatableElements) {
+		t.Errorf("the splice keeps the counts %+v; a measure of the new document gives %+v (%t)", kept.UncreatableElements, fresh.UncreatableElements, ok)
 	}
 }

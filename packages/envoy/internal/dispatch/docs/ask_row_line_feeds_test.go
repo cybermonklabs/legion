@@ -48,7 +48,7 @@ func versionAgreesWithItsRow(t *testing.T, service *Service, document string, ro
 	if err != nil {
 		t.Fatalf("read the ask's node: %v", err)
 	}
-	return askAgreesWithItsNode(firstAsk(tree), row, onItsNode(row, answers))
+	return askAgreesWithItsNodeForSchema(pmdoc.CurrentSchemaContext(), firstAsk(tree), row, onItsNode(row, answers))
 }
 
 // If this test fails because it is brittle, delete it.

@@ -136,10 +136,11 @@ func (e *ErrInvalidCICheck) Error() string {
 	return fmt.Sprintf("check %s (%s %q): %s", e.BlockID, e.Attribute, e.Value, e.Rule)
 }
 
-func checkBlockNodes(tree *pmdoc.Node) []*pmdoc.Node {
+// checkBlockNodes is the check blocks of tree's read blocks, each id once.
+func checkBlockNodes(tree *pmdoc.SparseDocument) []*pmdoc.Node {
 	var nodes []*pmdoc.Node
 	seen := map[string]struct{}{}
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+	tree.WalkRead(func(node *pmdoc.Node) bool {
 		if node.Type != "check" {
 			return true
 		}
@@ -185,7 +186,7 @@ type introducedCICheck struct {
 	held    string
 }
 
-func introducedCIChecks(nodes []*pmdoc.Node, prior *pmdoc.Node) []introducedCICheck {
+func introducedCIChecks(nodes []*pmdoc.Node, prior *pmdoc.SparseDocument) []introducedCICheck {
 	var introduced []introducedCICheck
 	var held map[string]CheckAttributes
 	for _, node := range nodes {
@@ -206,7 +207,7 @@ func introducedCIChecks(nodes []*pmdoc.Node, prior *pmdoc.Node) []introducedCICh
 	return introduced
 }
 
-func heldCheckAttributes(prior *pmdoc.Node) map[string]CheckAttributes {
+func heldCheckAttributes(prior *pmdoc.SparseDocument) map[string]CheckAttributes {
 	held := map[string]CheckAttributes{}
 	for _, before := range checkBlockNodes(prior) {
 		earlier := CheckBlockOf(before)
@@ -260,7 +261,7 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 ) error {
 	var held map[string]CheckAttributes
 	heldRead, heldReadable := false, false
-	for _, node := range checkBlockNodes(tree) {
+	for _, node := range checkBlockNodes(pmdoc.WholeDocument(tree)) {
 		block := CheckBlockOf(node)
 		check := CheckAttributesOfBlock(block)
 		var rule string
@@ -321,7 +322,7 @@ func ciOKBaseline(ctx context.Context, tx pgx.Tx, artifactID string) (map[string
 	if err != nil {
 		return nil, false, nil
 	}
-	return heldCheckAttributes(tree), true, nil
+	return heldCheckAttributes(pmdoc.WholeDocument(tree)), true, nil
 }
 
 func deleteJudgedCICheck(judged CheckAttributes) func(*pmdoc.Node) bool {

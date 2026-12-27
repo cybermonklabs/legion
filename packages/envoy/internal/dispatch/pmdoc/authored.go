@@ -15,7 +15,7 @@ type AuthoredText map[string][]ClockRun
 
 func AuthoredTextRuns(frag *crdt.YXmlFragment, client crdt.ClientID, since uint64, only map[string]struct{}) (AuthoredText, error) {
 	authored := AuthoredText{}
-	if err := authored.collect(frag, client, "", since, only, 1); err != nil {
+	if err := authored.collect(frag, client, "", false, since, only, 1); err != nil {
 		return nil, err
 	}
 	for block, runs := range authored {
@@ -27,8 +27,9 @@ func AuthoredTextRuns(frag *crdt.YXmlFragment, client crdt.ClientID, since uint6
 // collect walks frag's children through EachChild, which builds no slice of them, so a walk that
 // reads the text of a few blocks allocates nothing for the others it passes. It passes every
 // element, to refuse one past MaxTreeDepth as Read does, and reads the text items of a block in
-// only, or of every block where only is nil.
-func (a AuthoredText) collect(frag *crdt.YXmlFragment, client crdt.ClientID, block string, since uint64, only map[string]struct{}, depth int) (err error) {
+// only, of every block inside a top-level block in only (within), or of every block where only is
+// nil.
+func (a AuthoredText) collect(frag *crdt.YXmlFragment, client crdt.ClientID, block string, within bool, since uint64, only map[string]struct{}, depth int) (err error) {
 	frag.EachChild(func(_ int, child crdt.XMLNode) bool {
 		switch node := child.(type) {
 		case *crdt.YXmlElement:
@@ -41,7 +42,11 @@ func (a AuthoredText) collect(frag *crdt.YXmlFragment, client crdt.ClientID, blo
 					inner = id
 				}
 			}
-			if err = a.collect(&node.YXmlFragment, client, inner, since, only, depth+1); err != nil {
+			inside := within
+			if depth == 1 && only != nil {
+				_, inside = only[inner]
+			}
+			if err = a.collect(&node.YXmlFragment, client, inner, inside, since, only, depth+1); err != nil {
 				return false
 			}
 		case *crdt.YXmlText:
@@ -50,7 +55,7 @@ func (a AuthoredText) collect(frag *crdt.YXmlFragment, client crdt.ClientID, blo
 					return false
 				}
 			}
-			if only != nil {
+			if only != nil && !within {
 				if _, wanted := only[block]; !wanted {
 					return true
 				}
@@ -79,6 +84,18 @@ func (want AuthoredText) Missing(have AuthoredText) map[string]struct{} {
 		}
 	}
 	return missing
+}
+
+// Without is want with the runs of gone taken out of each block's runs; a block left with no run
+// is not in the answer.
+func (want AuthoredText) Without(gone AuthoredText) AuthoredText {
+	left := make(AuthoredText, len(want))
+	for block, runs := range want {
+		if rest := subtractRuns(runs, gone[block]); len(rest) > 0 {
+			left[block] = rest
+		}
+	}
+	return left
 }
 
 func normalizeRuns(runs []ClockRun) []ClockRun {
@@ -127,9 +144,12 @@ func subtractRuns(runs, from []ClockRun) []ClockRun {
 	return rest
 }
 
-func BlocksGainingText(prior map[string]string, after *Node) (ids []string, text map[string]string) {
+// BlocksGainingText is the ids of the blocks of after that gain text against prior, a BlockText of
+// the document before, and the BlockText of after. A block no edit read carries no id, so it gains
+// nothing and is in neither answer.
+func BlocksGainingText(prior map[string]string, after *SparseDocument) (ids []string, text map[string]string) {
 	text = map[string]string{}
-	forEachBlockText(after, func(id, own string) {
+	forEachBlockText(after.node(), func(id, own string) {
 		if id == "" {
 			return
 		}

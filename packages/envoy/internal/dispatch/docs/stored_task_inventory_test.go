@@ -77,13 +77,13 @@ func TestStoredTaskIDsFinalStripMatchesStoredSource(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		rendered := renderedTree{tree: tree, markdown: markdown, offsets: offsets, layout: layout}
+		rendered := renderedTree{tree: pmdoc.WholeDocument(tree), markdown: markdown, offsets: offsets, layout: layout, schema: pmdoc.CurrentSchemaContext()}
 		service := &Service{}
-		stripped, err := service.strippedAskBlocks(t.Context(), nil, "", nil, rendered, renderedAskBlocks(offsets))
+		stripped, err := service.strippedAskBlocks(t.Context(), nil, "", nil, rendered, renderedAskBlocks(rendered.schema, offsets))
 		if err != nil || len(stripped) == 0 {
 			t.Fatalf("strip inputs: %v %v", stripped, err)
 		}
-		stored, err := spliceStrippedBlocks(nil, rendered, stripped)
+		stored, err := spliceStrippedBlocks(nil, rendered, stripped, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -328,14 +328,14 @@ func TestStoredTaskIDsFinalStripShippedRefusalControls(t *testing.T) {
 			if _, err := layout.StoredTaskIDs().IDs(); fmt.Sprint(err) != fmt.Sprint(preErr) {
 				t.Fatalf("pre-strip retained error = %v, want %v", err, preErr)
 			}
-			rendered := renderedTree{tree: row.tree, markdown: markdown, offsets: offsets, layout: layout}
+			rendered := renderedTree{tree: pmdoc.WholeDocument(row.tree), markdown: markdown, offsets: offsets, layout: layout, schema: pmdoc.CurrentSchemaContext()}
 			service := &Service{}
-			stripped, err := service.strippedAskBlocks(t.Context(), nil, "", nil, rendered, renderedAskBlocks(offsets))
+			stripped, err := service.strippedAskBlocks(t.Context(), nil, "", nil, rendered, renderedAskBlocks(rendered.schema, offsets))
 			if err != nil || len(stripped) != 1 {
 				t.Fatalf("strippedAskBlocks = %v (%v), want block 0 stripped", stripped, err)
 			}
 			scanned := pmdoc.ScanWork()
-			stored, err := spliceStrippedBlocks(nil, rendered, stripped)
+			stored, err := spliceStrippedBlocks(nil, rendered, stripped, nil)
 			scanned = pmdoc.ScanWork() - scanned
 			if err != nil {
 				t.Fatal(err)
@@ -434,12 +434,12 @@ func TestStoredTaskIDsFinalStripCustomServerEnumNULChangesOutcome(t *testing.T) 
 
 	strippedAsk := *ask
 	strippedAsk.Attrs = attributesOf(ask).Attrs
-	if !withoutStoredAskAttributes(&strippedAsk) {
+	if !withoutStoredAskAttributes(pmdoc.CurrentSchemaContext())(&strippedAsk) {
 		t.Fatal("withoutStoredAskAttributes did not strip custom server attribute")
 	}
-	rendered := renderedTree{tree: tree, markdown: markdown, offsets: offsets, layout: layout}
+	rendered := renderedTree{tree: pmdoc.WholeDocument(tree), markdown: markdown, offsets: offsets, layout: layout}
 	scanned := pmdoc.ScanWork()
-	stored, err := spliceStrippedBlocks(nil, rendered, map[int]*pmdoc.Node{0: &strippedAsk})
+	stored, err := spliceStrippedBlocks(nil, rendered, map[int]*pmdoc.Node{0: &strippedAsk}, nil)
 	scanned = pmdoc.ScanWork() - scanned
 	if err != nil {
 		t.Fatalf("spliceStrippedBlocks: %v", err)
@@ -617,12 +617,12 @@ func TestStoredTaskIDsFinalStripRepairedRefusalRevealsUnaffectedHolder(t *testin
 	}
 	stripped := *ask
 	stripped.Attrs = attributesOf(ask).Attrs
-	if !withoutStoredAskAttributes(&stripped) {
+	if !withoutStoredAskAttributes(pmdoc.CurrentSchemaContext())(&stripped) {
 		t.Fatal("the server attribute was not stripped")
 	}
-	rendered := renderedTree{tree: tree, markdown: markdown, offsets: offsets, layout: layout}
+	rendered := renderedTree{tree: pmdoc.WholeDocument(tree), markdown: markdown, offsets: offsets, layout: layout}
 	scanned := pmdoc.ScanWork()
-	stored, err := spliceStrippedBlocks(nil, rendered, map[int]*pmdoc.Node{0: &stripped})
+	stored, err := spliceStrippedBlocks(nil, rendered, map[int]*pmdoc.Node{0: &stripped}, nil)
 	scanned = pmdoc.ScanWork() - scanned
 	if err != nil || stored.layout == nil {
 		t.Fatalf("attribute strip error=%v, layout present=%t", err, stored.layout != nil)

@@ -59,7 +59,7 @@ func (n *Node) Unfilled() bool {
 // LiveIndex is the top-level index of the live document's block n stands for, and whether n
 // stands for one: true for a stand-in, filled or not, and false for every other node. A copy of a
 // node (cloneNode, shallowCopy, and so every path copy an operation makes) is a block the edit
-// changed and stands for none, so a changed block carries no live index and SparseRuns reads it
+// changed and stands for none, so a changed block carries no live index and sparseRuns reads it
 // as changed or inserted.
 func (n *Node) LiveIndex() (index int, ok bool) {
 	if n == nil || n.live == 0 {
@@ -73,27 +73,12 @@ func (n *Node) standInSize() int {
 	return int(n.span) - 1
 }
 
-// forgetLiveIndex leaves n standing for no live block, so SparseRuns reads it as a block the edit
+// forgetLiveIndex leaves n standing for no live block, so sparseRuns reads it as a block the edit
 // changed and the write carries its content into the fragment. A stamp that writes a block id into
 // a filled stand-in calls it (EnsureBlockIDsSparse): the live document's block holds the id it
 // held, and a run that kept it would leave the minted id unwritten.
 func (n *Node) forgetLiveIndex() {
 	n.live = 0
-}
-
-// RebaseSparseDocument makes doc's stand-ins name their positions in the document
-// an edit wrote, rather than in its input. Call it only after the batch has
-// finished every read against that input, including trees sharing the stand-ins.
-// It changes no content and reads no block.
-func RebaseSparseDocument(doc *Node) {
-	if doc == nil {
-		return
-	}
-	for index, block := range doc.Children {
-		if block != nil && block.live != 0 {
-			block.live = int32(index) + 1
-		}
-	}
 }
 
 // Fill gives an unfilled stand-in the block it stands for, in place: n becomes that block, keeping
@@ -207,7 +192,7 @@ func standInMarked(doc *Node, r Range) error {
 
 // standInAmong is the refusal of a write of blocks holding an unfilled stand-in: a stand-in holds
 // none of its block's content, so writing it would empty that block. A change that moves a block
-// of a sparse document moves the stand-in itself (SparseRuns reads a moved block as a deletion and
+// of a sparse document moves the stand-in itself (sparseRuns reads a moved block as a deletion and
 // an insertion), and only a block the edit read can be written back.
 func standInAmong(blocks []*Node, writer string) error {
 	for _, block := range blocks {
@@ -219,25 +204,30 @@ func standInAmong(blocks []*Node, writer string) error {
 	return nil
 }
 
-// SparseRuns is the change from the live document, of liveBlocks top-level blocks, to doc, a
+// sparseRuns is the change from the live document, of liveBlocks top-level blocks, to doc, a
 // sparse document of it that an edit's operations have changed: the runs and the blocks that
 // NewSubstitutedFinder, UpdateDocumentBlocks, StreamDocumentToken and Layout.AgentSplice take.
 //
-// A child standing for a live block whose index follows the last one the runs kept is BlockKept.
-// A child standing for no live block - every node an operation made, since a copy carries no live
-// index - is BlockChanged where it stands in the place of a live block the runs have not taken
-// yet, one for one, and BlockInserted beyond that; a live block no child stands for is
-// BlockDeleted. A child standing for a live block the runs have taken already, which a move
-// leaves, stands for none of them here: a block moved is a deletion and an insertion, as BlockRun
-// reads a change.
+// The children kept (BlockKept) are the longest run of them whose live indexes increase, and of
+// the runs as long, the one keeping the most blocks the edit did not read; so a block moved is a
+// deletion of its old place and an insertion of the block, as BlockRun reads a change, every
+// block it passes is kept, and a write re-creates the moved block, which the edit read, rather than
+// a block a browser may be typing into. A child standing for no live block - every node an
+// operation made, since a copy carries no live index - or for a live block the kept run leaves
+// out is BlockChanged where it stands in the place of a live block the runs have not taken yet,
+// one for one, and BlockInserted beyond that; a live block no kept child stands for is
+// BlockDeleted.
 //
 // It reads each child's live index and nothing under it, so it costs the document's top-level
-// blocks and never their content.
-func SparseRuns(doc *Node, liveBlocks int) (runs []BlockRun, blocks []*Node) {
+// blocks and never their content: one pass where the children stand in their live order, which
+// allocates nothing beyond the runs, and O(n log n) in the top-level blocks where a move broke
+// that order.
+func sparseRuns(doc *Node, liveBlocks int) (runs []BlockRun, blocks []*Node) {
 	if doc == nil || liveBlocks < 0 {
 		return nil, nil
 	}
 	children := doc.Children
+	kept := keptChildren(children, liveBlocks)
 	// next is the live block no run has taken yet, and the pending children, from first, are the
 	// ones standing for no live block, which the gap before the next kept block decides.
 	next, first, pending := 0, 0, 0
@@ -259,7 +249,7 @@ func SparseRuns(doc *Node, liveBlocks int) (runs []BlockRun, blocks []*Node) {
 	}
 	for index, child := range children {
 		live, ok := child.LiveIndex()
-		if !ok || live < next || live >= liveBlocks {
+		if !ok || live < next || live >= liveBlocks || (kept != nil && !kept[index]) {
 			if pending == 0 {
 				first = index
 			}
@@ -274,23 +264,69 @@ func SparseRuns(doc *Node, liveBlocks int) (runs []BlockRun, blocks []*Node) {
 	return runs, blocks
 }
 
-// ValidateSparseDocument validates doc with the layout of its unread stand-ins, so transforms
-// make the same staged-element check as a fragment parsed beside that sparse document.
-func (l *Layout) ValidateSparseDocument(doc *Node, operation string) (ValidDocument, error) {
-	valid, err := l.schemaContext().ValidateDocument(doc, operation)
-	if err != nil {
-		return ValidDocument{}, err
+func keptChildren(children []*Node, liveBlocks int) []bool {
+	last := -1
+	for _, child := range children {
+		live, ok := child.LiveIndex()
+		if !ok || live >= liveBlocks {
+			continue
+		}
+		if live <= last {
+			return longestIncreasingChildren(children, liveBlocks)
+		}
+		last = live
 	}
-	valid.layout = l
-	return valid, nil
+	return nil
+}
+
+func longestIncreasingChildren(children []*Node, liveBlocks int) []bool {
+	unit := len(children) + 1
+	weight := func(child *Node) int {
+		if child.Unfilled() {
+			return unit + 1
+		}
+		return unit
+	}
+	weights := make([]int, len(children))
+	best := make([]int, liveBlocks+1)
+	for index := len(children) - 1; index >= 0; index-- {
+		live, ok := children[index].LiveIndex()
+		if !ok || live >= liveBlocks {
+			continue
+		}
+		above := 0
+		for at := liveBlocks - 1 - live; at > 0; at -= at & -at {
+			above = max(above, best[at])
+		}
+		weights[index] = weight(children[index]) + above
+		for at := liveBlocks - live; at <= liveBlocks; at += at & -at {
+			best[at] = max(best[at], weights[index])
+		}
+	}
+	need := slices.Max(weights)
+	kept := make([]bool, len(children))
+	after := -1
+	for index, child := range children {
+		if need == 0 {
+			break
+		}
+		live, ok := child.LiveIndex()
+		if !ok || live >= liveBlocks || live <= after || weights[index] != need {
+			continue
+		}
+		kept[index] = true
+		need -= weight(child)
+		after = live
+	}
+	return kept
 }
 
 // ParseSparseFragment parses markdown written into a sparse live document, as
 // ParseFragmentHolding does for a whole tree, or as ParseFragmentInto does where parent names a
 // typed block. The layout supplies the staged elements of untouched stand-ins without reading
 // their blocks. Changed, removed and filled blocks take their elements from live itself.
-func (l *Layout) ParseSparseFragment(markdown string, opensDocument bool, parent string, budget *WriteBudget, live *Node) (*Node, error) {
-	return l.schemaContext().manifest.parseForWriteHolding(markdown, nil, live, opensDocument && parent == "", parent, keepLeadingMark, budget, l)
+func (l *Layout) ParseSparseFragment(markdown string, opensDocument bool, parent string, budget *WriteBudget, live *SparseDocument) (*Node, error) {
+	return l.schemaContext().manifest.parseForWriteHolding(markdown, nil, live.node(), opensDocument && parent == "", parent, keepLeadingMark, budget, l)
 }
 
 // heldUncreatable adds the staged elements of doc's unfilled stand-ins to present. The layout

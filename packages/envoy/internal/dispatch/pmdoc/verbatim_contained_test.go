@@ -560,9 +560,9 @@ func narrowedMatrix() []narrowedMatrixRow {
 					declines := !reads || place.declines(value)
 					switch {
 					case len(blocks) < 2:
-						// A document of one block is no render a splice continues (finish),
-						// and a marked block declines before that guard is read.
-						row.spliced, row.cause = false, "the rendering is not one a splice continues"
+						// A document of one block declines as fewer than two blocks, and a
+						// marked block declines before that guard is read.
+						row.spliced, row.cause = false, "fewer than two blocks"
 						if declines {
 							row.cause = wantVerbatimCause
 						}

@@ -24,7 +24,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -210,26 +209,13 @@ func editIndexAllocStandOn(tb testing.TB, f *editIndexFixture, artifactID string
 	return editIndexAllocStand{
 		fixture: f, artifactID: artifactID, paragraphs: paragraphs,
 		version: version, versionAt: versionAt, markdown: markdown, offsets: offsets,
-		pass: editIndexPass(tb, f.service, artifactID, version, versionAt, markdown, blocks, offsets),
+		pass: editIndexPass(f.service, artifactID, version, versionAt, markdown, blocks, offsets),
 	}
 }
 
-func editIndexPass(tb testing.TB, service *Service, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, offsets []pmdoc.BlockOffset) func(ctx context.Context, tx pgx.Tx) error {
-	tb.Helper()
-	switch index := any(service.indexRenderedVersion).(type) {
-	case func(context.Context, pgx.Tx, string, int, time.Time, string, []pmdoc.BlockOffset, *pmdoc.Node, *askBlockSources, *int64) (model.ReferenceChanges, graphstore.Uncaused, error):
-		return func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := index(ctx, tx, artifactID, version, versionAt, markdown, offsets, nil, nil, nil)
-			return err
-		}
-	case func(context.Context, pgx.Tx, string, int, time.Time, string, []model.ArtifactBlock, *pmdoc.Node, *askBlockSources, *int64) (model.ReferenceChanges, graphstore.Uncaused, error):
-		return func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := index(ctx, tx, artifactID, version, versionAt, markdown, blocks, nil, nil, nil)
-			return err
-		}
-	default:
-		tb.Fatalf("the tree's indexRenderedVersion is a %T, which editIndexPass does not know", index)
-		return nil
+func editIndexPass(service *Service, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, offsets []pmdoc.BlockOffset) func(ctx context.Context, tx pgx.Tx) error {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		return indexVersionWithoutTree(ctx, tx, service, artifactID, version, versionAt, markdown, blocks, offsets)
 	}
 }
 
@@ -433,7 +419,7 @@ func editIndexWonFenceMeasure(t *testing.T, paragraphs int) uint64 {
 		t.Fatalf("read the %d-paragraph document: %v", paragraphs, err)
 	}
 	version, versionAt := editIndexLatestVersion(t, f, artifactID)
-	pass := editIndexPass(t, f.service, artifactID, version, versionAt, markdown, blocks, blockOffsetsOf(blocks))
+	pass := editIndexPass(f.service, artifactID, version, versionAt, markdown, blocks, blockOffsetsOf(blocks))
 	index := func() {
 		ctx := context.Background()
 		tx, err := f.database.Pool.Begin(ctx)

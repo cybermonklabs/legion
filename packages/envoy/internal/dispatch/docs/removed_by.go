@@ -44,7 +44,7 @@ type heldRemoval struct {
 	at     time.Time
 }
 
-func answerDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID string, after *pmdoc.Node, lost func(blockID string) bool, by dropper, standing bool) error {
+func answerDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID string, after *pmdoc.SparseDocument, lost func(blockID string) bool, by dropper, standing bool) error {
 	if by.person && !holdsRemovals(ctx, by) {
 		return nil
 	}
@@ -59,7 +59,7 @@ func holdsRemovals(ctx context.Context, by dropper) bool {
 	return by.remover != "" && graphstore.AddressFits(by.remover) && ledgerFrom(ctx) != nil
 }
 
-func answerDroppedAsks(ctx context.Context, artifactID string, answered []answeredAskRow, after *pmdoc.Node, lost func(blockID string) bool, by dropper, standing bool) error {
+func answerDroppedAsks(ctx context.Context, artifactID string, answered []answeredAskRow, after *pmdoc.SparseDocument, lost func(blockID string) bool, by dropper, standing bool) error {
 	if !by.person {
 		return refuseDroppedAsks(answered, after, lost, standing)
 	}
@@ -86,27 +86,52 @@ func answerDroppedAsks(ctx context.Context, artifactID string, answered []answer
 	return nil
 }
 
-func holdRoomRemovals(ctx context.Context, q store.Queryer, artifactID string, live *pmdoc.Node, authors []model.Actor) error {
-	if live == nil {
+// holdRoomRemovals holds the removal of each answered ask whose block the room's read point held
+// and the version does not, by the person who wrote the room's updates since the last version.
+// held is the ask blocks of the read point (roomAskBlocks), and nil where it is not known, which
+// holds no removal.
+func holdRoomRemovals(ctx context.Context, q store.Queryer, artifactID string, held map[string]struct{}, authors []model.Actor) error {
+	if held == nil {
 		return nil
 	}
 	person, author := versionPerson(authors, "")
 	if person == "" {
 		return nil
 	}
-	held := openAskBlockIDs(live)
-	return answerDroppedAnsweredAsks(ctx, q, artifactID, live, func(blockID string) bool {
+	return answerDroppedAnsweredAsks(ctx, q, artifactID, nil, func(blockID string) bool {
 		_, kept := held[blockID]
 		return !kept
 	}, dropper{person: true, remover: person, actor: author}, true)
 }
 
-func roomReadTree(ctx context.Context, artifactID string, versioned *pmdoc.Node) *pmdoc.Node {
+// roomAskBlocks is the ask blocks the room's state held where the transaction's write read it: the
+// read point's (liveWrite.readAskBlocks) once the write has stored an update, and otherwise the
+// version's own, versioned.
+func roomAskBlocks(ctx context.Context, artifactID string, versioned renderedTree) map[string]struct{} {
 	write := joinedLiveWrite(ctx, artifactID)
 	if write == nil || len(write.updates) == 0 {
-		return versioned
+		return renderedAskBlockIDs(versioned.tree, versioned.offsets)
 	}
-	return write.readTree
+	return write.readAskBlocks
+}
+
+// renderedAskBlockIDs is the id of each ask block of a rendering: its tree's where the tree holds
+// every block, and otherwise the ones its offsets name, which carry each block's type without
+// reading it. A rendering holding neither answers nil.
+func renderedAskBlockIDs(tree *pmdoc.SparseDocument, offsets []pmdoc.BlockOffset) map[string]struct{} {
+	if whole, err := tree.Whole(); err == nil && whole != nil {
+		return openAskBlockIDs(whole)
+	}
+	if offsets == nil {
+		return nil
+	}
+	ids := map[string]struct{}{}
+	for _, offset := range offsets {
+		if offset.ID != "" && pmdoc.TypeWaitsOnPerson(offset.Type) {
+			ids[offset.ID] = struct{}{}
+		}
+	}
+	return ids
 }
 
 func removalsOf(ctx context.Context, artifactID string) graphstore.Uncaused {

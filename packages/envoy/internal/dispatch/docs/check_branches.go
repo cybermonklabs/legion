@@ -24,7 +24,7 @@ func (e *ErrInvalidCheckBranches) Error() string {
 	return fmt.Sprintf("check %s: branches contains invalid Git branch name %q", e.BlockID, e.Branch)
 }
 
-func refuseCheckBranches(nodes []*pmdoc.Node, prior *pmdoc.Node) error {
+func refuseCheckBranches(nodes []*pmdoc.Node, prior *pmdoc.SparseDocument) error {
 	var held map[string]string
 	for _, node := range nodes {
 		value, ok := pmdoc.CheckOf(node).Branches()

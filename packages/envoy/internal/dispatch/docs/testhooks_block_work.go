@@ -289,8 +289,8 @@ func (s *Service) SetWholeRenderSiteForTest(site string) {
 	s.blockWorkStateOf().wholeRenderSite.Store(&site)
 }
 
-func (s *Service) renderWholeForTest(write *liveWrite, site string, tree pmdoc.ValidDocument) {
-	if !recordsBlockWork() || tree.Node() == nil {
+func (s *Service) renderWholeForTest(write *liveWrite, site string, tree pmdoc.ValidSparseDocument) {
+	if !recordsBlockWork() || tree.Document() == nil {
 		return
 	}
 	asked := s.blockWorkStateOf().wholeRenderSite.Load()
@@ -299,7 +299,9 @@ func (s *Service) renderWholeForTest(write *liveWrite, site string, tree pmdoc.V
 	}
 	defer write.wholeRenderAt(site, "")()
 	write.countWholeRender()
-	_, _ = documentMarkdownValid(tree)
+	if whole, err := tree.Whole(); err == nil {
+		_, _ = documentMarkdownValid(whole)
+	}
 }
 
 type blockWorkScope struct {

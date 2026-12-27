@@ -847,12 +847,22 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, err
 	}
 	// A tree the pass cannot read leaves the version's totals to the next edit of its rendering,
-	// which owes them (measureOwedIndexTotals); the index itself reads only the text.
-	totalsTree := tree
-	if unreadable == nil && hasState && totalsTree == nil {
-		totalsTree, _ = s.indexedTree(ctx, document.id)
-		if ctx.Err() != nil {
-			return false, false, ctx.Err()
+	// which owes them (measureOwedIndexTotals), and totals a version already stored of that
+	// rendering are not measured again; the index itself reads only the text.
+	var totalsTree *pmdoc.Node
+	if unreadable == nil && hasState {
+		_, stored, err := readStoredTotals(ctx, s.store.Pool, document.id, markdown, readerSchema(ctx))
+		if err != nil {
+			return false, false, err
+		}
+		if !stored {
+			totalsTree = tree
+			if totalsTree == nil {
+				totalsTree, _ = s.indexedTree(ctx, document.id)
+				if ctx.Err() != nil {
+					return false, false, ctx.Err()
+				}
+			}
 		}
 	}
 
@@ -922,7 +932,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 			return false, false, err
 		}
 	}
-	published, err := s.indexStoredVersion(queued, tx, owner, document.id, version, versionAt, markdown, blocks, nil, totalsTree)
+	published, err := s.indexStoredVersion(queued, tx, owner, document.id, version, versionAt, markdown, blocks, nil, pmdoc.WholeDocument(totalsTree))
 	if err != nil {
 		return false, false, err
 	}
@@ -1077,13 +1087,15 @@ func (s *Service) recordIndexedTotals(ctx context.Context, artifactID string) (b
 	if !holdsRendering(stored, stamp, declared, markdown) {
 		return false, nil
 	}
-	if _, err := recordVersionTotals(ctx, tx, artifactID, version, markdown, tree, nil); err != nil {
+	if _, err := recordVersionTotals(ctx, tx, artifactID, version, markdown, pmdoc.WholeDocument(tree), nil); err != nil {
 		return false, err
 	}
 	return true, tx.Commit(ctx)
 }
 
-func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []pmdoc.BlockOffset, tree, totalsTree *pmdoc.Node) (model.Event, error) {
+const versionTotalsWholeSite = "MeasureVersionTotals"
+
+func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []pmdoc.BlockOffset, tree, totalsTree *pmdoc.SparseDocument) (model.Event, error) {
 	eventID, err := versionEventID(ctx, tx, owner, artifactID, version)
 	if err != nil {
 		return model.Event{}, err
@@ -1093,8 +1105,11 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 	if err != nil {
 		return model.Event{}, err
 	}
-	if _, err := recordVersionTotals(ctx, tx, artifactID, version, markdown, totalsTree, nil); err != nil {
-		return model.Event{}, err
+	if totalsTree != nil {
+		s.blockWork().wholeDocument(versionTotalsWholeSite, wholeCauseOwedIndex)
+		if _, err := recordVersionTotals(ctx, tx, artifactID, version, markdown, totalsTree, nil); err != nil {
+			return model.Event{}, err
+		}
 	}
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		if err := ledger.runQueue(ctx, nil); err != nil {

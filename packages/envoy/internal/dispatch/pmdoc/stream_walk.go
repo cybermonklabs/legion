@@ -278,15 +278,19 @@ func markupOfYAttributes(attrs crdt.Attributes) inlineMarkup {
 
 // marksOfYAttributes appends to dst the marks a text node carrying the live attribute set attrs
 // has, as deltaTextNode reads them: each attribute one mark of the type its key names, in the
-// order sortMarks puts them. The marks' attributes are the document's own values, which a caller
-// that keeps one copies (ownedValue).
-func marksOfYAttributes(dst []Mark, attrs crdt.Attributes) ([]Mark, error) {
+// order sortMarks puts them, of only the types wants accepts where it is not nil. The marks'
+// attributes are the document's own values, which a caller that keeps one copies (ownedValue).
+func marksOfYAttributes(dst []Mark, attrs crdt.Attributes, wants func(markType string) bool) ([]Mark, error) {
 	for name, raw := range attrs {
-		marked, err := attrsFromY(yattrToMarkName(name), raw, false)
+		markType := yattrToMarkName(name)
+		if wants != nil && !wants(markType) {
+			continue
+		}
+		marked, err := attrsFromY(markType, raw, false)
 		if err != nil {
 			return dst, markAttrsRefusal(name, raw)
 		}
-		dst = append(dst, Mark{Type: yattrToMarkName(name), Attrs: marked})
+		dst = append(dst, Mark{Type: markType, Attrs: marked})
 	}
 	sortMarks(dst)
 	return dst, nil

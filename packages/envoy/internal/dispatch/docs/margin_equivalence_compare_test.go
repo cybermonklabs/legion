@@ -175,8 +175,11 @@ func observeWrite(write *liveWrite) *observedWrite {
 		Carried:           write.carriedAskAuthors,
 	}
 	if write.tree != nil {
-		var err error
-		if observed.TreeMarkdown, observed.TreeOffsets, err = documentMarkdownWithOffsets(write.tree); err != nil {
+		tree, err := write.tree.Whole()
+		if err == nil {
+			observed.TreeMarkdown, observed.TreeOffsets, err = documentMarkdownWithOffsets(tree)
+		}
+		if err != nil {
 			observed.TreeErr = err.Error()
 		}
 	}

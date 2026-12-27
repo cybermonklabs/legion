@@ -1247,10 +1247,10 @@ func stampBlockIDs(doc *crdt.Doc, origin any, at func()) (*pmdoc.Node, int, []st
 		if at != nil {
 			at()
 		}
-		before := askBlockOrder(live)
+		before := askBlockOrder(pmdoc.WholeDocument(live))
 		minted = pmdoc.EnsureBlockIDsCount(live)
 		if minted > 0 && len(before) > 0 {
-			stamped = stampedAskBlocks(before, askBlockOrder(live))
+			stamped = stampedAskBlocks(before, askBlockOrder(pmdoc.WholeDocument(live)))
 		}
 		return minted > 0
 	}, writeJudged)

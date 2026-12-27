@@ -34,10 +34,24 @@ func openAskBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 	return ids
 }
 
-func askBlockOrder(tree *pmdoc.Node) []string {
+// askBlockOrder is the credited blocks of the blocks of tree the edit read, in document order.
+func askBlockOrder(tree *pmdoc.SparseDocument) []string {
 	var ids []string
-	pmdoc.WalkCreditedBlocks(tree, func(id string) { ids = append(ids, id) })
+	for index := range tree.Blocks() {
+		if block, read := tree.Block(index); read {
+			pmdoc.WalkCreditedBlocks(block, func(id string) { ids = append(ids, id) })
+		}
+	}
 	return ids
+}
+
+// walkReadAskBlocks is pmdoc.WalkAskBlocks over the blocks of tree the edit read.
+func walkReadAskBlocks(tree *pmdoc.SparseDocument, visit func(id string)) {
+	for index := range tree.Blocks() {
+		if block, read := tree.Block(index); read {
+			pmdoc.WalkAskBlocks(block, visit)
+		}
+	}
 }
 
 type stampedAsk struct {

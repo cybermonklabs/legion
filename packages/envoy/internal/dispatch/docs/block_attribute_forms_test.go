@@ -96,7 +96,7 @@ Which transports should we expose?
 				t.Errorf("parseAskBlock = id %q, urgency %q, multiple %t, question %q, options %+v; want the written ask and options %+v",
 					got.id, got.urgency, got.multiple, got.question, got.options, wantOptions)
 			}
-			if rollWindowAskWrite(ask, copied, true)(node) {
+			if rollWindowAskWrite(pmdoc.CurrentSchemaContext(), ask, copied, true)(node) {
 				t.Error("rollWindowAskWrite changed attributes that already match the answered copy")
 			}
 		})

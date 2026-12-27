@@ -72,8 +72,8 @@ func TestAnUploadsReadBackTreeGoesWhenItsRequestEnds(t *testing.T) {
 	runtime.KeepAlive(joined)
 }
 
-//nolint:paralleltest // it forces collections of the whole process (runtime.GC) and holds the tree the upload read of the document it replaced to going in them.
 func TestTheDocumentAnUploadReplacedGoesWhenItsRequestEnds(t *testing.T) {
+	t.Parallel()
 	for _, ending := range []struct {
 		name   string
 		commit bool
@@ -82,6 +82,7 @@ func TestTheDocumentAnUploadReplacedGoesWhenItsRequestEnds(t *testing.T) {
 		{name: "rolled back", commit: false},
 	} {
 		t.Run(ending.name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "# First\n\nSecond.\n")
@@ -97,13 +98,9 @@ func TestTheDocumentAnUploadReplacedGoesWhenItsRequestEnds(t *testing.T) {
 				t.Fatalf("upload the document: %v", err)
 			}
 			write := ledger.live[artifactID]
-			if write == nil || write.readTree == nil {
-				t.Fatal("the upload kept no tree of the document it read, so this test guards nothing")
+			if write == nil || write.readAskBlocks == nil {
+				t.Fatal("the upload kept nothing of the document it read, so this test guards nothing")
 			}
-			if len(write.readTree.Children) == 0 {
-				t.Fatal("the upload read an empty tree of the document it replaced, which proves nothing about what a write retains")
-			}
-			replaced := weak.Make(write.readTree)
 			if ending.commit {
 				if err := ledger.Commit(ctx); err != nil {
 					t.Fatalf("commit the upload: %v", err)
@@ -115,16 +112,8 @@ func TestTheDocumentAnUploadReplacedGoesWhenItsRequestEnds(t *testing.T) {
 					t.Fatalf("roll the upload back: %v", err)
 				}
 			}
-
-			for range 5 {
-				runtime.GC()
-				if replaced.Value() == nil {
-					break
-				}
-			}
-			if held := replaced.Value(); held != nil {
-				t.Fatalf("the tree the upload read of the document it replaced, %d blocks, is still reachable once its request ended: the write the request's ledger holds is keeping it",
-					len(held.Children))
+			if write.readAskBlocks != nil {
+				t.Fatalf("the write still holds the ask blocks %v of the document the upload replaced once its request ended", write.readAskBlocks)
 			}
 			runtime.KeepAlive(joined)
 		})

@@ -126,13 +126,16 @@ type BlockWriting struct {
 	Ancestors []string
 }
 
-func CheckBlockPointers(tree, prior *Node, resolve func([]BlockPointer) (BlockWriting, map[string]BlockTarget, error)) error {
-	pointers := BlockPointers(tree)
+// CheckBlockPointers refuses a block pointer of tree's read blocks that prior's read blocks do not
+// hold and resolve does not find where the pointer may point; a block no edit read writes no
+// pointer.
+func CheckBlockPointers(tree, prior *SparseDocument, resolve func([]BlockPointer) (BlockWriting, map[string]BlockTarget, error)) error {
+	pointers := BlockPointers(tree.node())
 	if len(pointers) == 0 {
 		return nil
 	}
 	held := make(map[[4]string]struct{})
-	for _, pointer := range BlockPointers(prior) {
+	for _, pointer := range BlockPointers(prior.node()) {
 		held[[4]string{pointer.Block, pointer.BlockType, pointer.Attribute, pointer.Ref}] = struct{}{}
 	}
 	var introduced []BlockPointer
@@ -193,13 +196,15 @@ func CheckBlockPointers(tree, prior *Node, resolve func([]BlockPointer) (BlockWr
 	return nil
 }
 
-func CheckIssueTies(tree, prior *Node, issue func() (string, error)) error {
-	ties := issueTies(tree)
+// CheckIssueTies refuses an issue tie of tree's read blocks that prior's read blocks do not hold
+// and issue does not allow.
+func CheckIssueTies(tree, prior *SparseDocument, issue func() (string, error)) error {
+	ties := issueTies(tree.node())
 	if len(ties) == 0 {
 		return nil
 	}
 	held := make(map[issueTie]struct{})
-	for _, tie := range issueTies(prior) {
+	for _, tie := range issueTies(prior.node()) {
 		held[tie] = struct{}{}
 	}
 	writing := ""

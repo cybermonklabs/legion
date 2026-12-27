@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -33,7 +32,8 @@ func holdsMarkedCheck(rendered renderedTree) bool {
 	if blocks, measured := rendered.layout.MarkedCheckBlocks(); measured {
 		return len(blocks) > 0
 	}
-	return holdsCheckMark(rendered.tree)
+	whole, err := rendered.tree.Whole()
+	return err == nil && holdsCheckMark(whole)
 }
 
 func holdsRenderedDecision(rendered renderedTree) bool {
@@ -45,7 +45,8 @@ func holdsRenderedDecision(rendered renderedTree) bool {
 		}
 		return false
 	}
-	return holdsDecision(rendered.tree)
+	whole, err := rendered.tree.Whole()
+	return err == nil && holdsDecision(whole)
 }
 
 func approvedCarryVersion(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID string, number int, schema pmdoc.SchemaContext) (carryInput, bool, error) {
@@ -192,8 +193,8 @@ func wholeCarryForGuard(input carryInput, cases []carryCase, err error) (string,
 	if !errors.As(err, &whole) {
 		return "", false, err
 	}
-	if holdsUnreadBlock(input.version) {
-		if input.version, err = filledVersion(input.version, input.read); err != nil {
+	if input.sparse != nil {
+		if input.version, err = filledVersion(input.sparse, input.read); err != nil {
 			return "", false, fmt.Errorf("the carry needs a whole tree (%s): %w", whole.Cause, err)
 		}
 	}
@@ -206,12 +207,10 @@ func wholeCarryForGuard(input carryInput, cases []carryCase, err error) (string,
 	return carryVerdictOver(input, cases)
 }
 
-func filledVersion(tree *pmdoc.Node, read func(tops map[int]struct{}) (map[int]*pmdoc.Node, error)) (*pmdoc.Node, error) {
-	unread := map[int]struct{}{}
-	for index, child := range tree.Children {
-		if child.Unfilled() {
-			unread[index] = struct{}{}
-		}
+func filledVersion(tree *pmdoc.SparseDocument, read func(tops map[int]struct{}) (map[int]*pmdoc.Node, error)) (*pmdoc.Node, error) {
+	unread := tree.Unread()
+	if len(unread) == 0 {
+		return tree.Whole()
 	}
 	if read == nil {
 		return nil, fmt.Errorf("%w: %d top-level blocks the edit never read, and the carry's caller reads none", pmdoc.ErrStandIn, len(unread))
@@ -220,14 +219,5 @@ func filledVersion(tree *pmdoc.Node, read func(tops map[int]struct{}) (map[int]*
 	if err != nil {
 		return nil, err
 	}
-	filled := *tree
-	filled.Children = slices.Clone(tree.Children)
-	for index := range unread {
-		block := blocks[index]
-		if block == nil {
-			return nil, fmt.Errorf("%w: the carry's read answered no block for top-level block %d", pmdoc.ErrStandIn, index)
-		}
-		filled.Children[index] = block
-	}
-	return &filled, nil
+	return tree.WithBlocks(blocks)
 }

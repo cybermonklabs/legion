@@ -196,10 +196,10 @@ func TestTheBlockCarryEqualsTheWholeCarry(t *testing.T) {
 		if _, err := layout.CarryStream(markdown, offsets, pmdoc.CarryOptions{}); err == nil {
 			t.Fatal("the fixture triggered no whole-carry guard")
 		}
-		sparse := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{version.Children[0], pmdoc.StandIn(1, 1)}}
+		sparse := pmdoc.NewSparseDocument([]*pmdoc.Node{version.Children[0], pmdoc.StandIn(1, 1)})
 		reads := 0
 		got, gotCarry, gotErr := carryVerdictFromBlocks(carryInput{
-			approvedText: stored, version: sparse, markdown: markdown, offsets: offsets, layout: layout,
+			context: pmdoc.CurrentSchemaContext(), approvedText: stored, sparse: sparse, markdown: markdown, offsets: offsets, layout: layout,
 			facts: func() (*rereadEntry, error) { return entry, nil },
 			read: func(tops map[int]struct{}) (map[int]*pmdoc.Node, error) {
 				reads++
@@ -215,8 +215,8 @@ func TestTheBlockCarryEqualsTheWholeCarry(t *testing.T) {
 		if gotErr != nil || wantErr != nil || got != want || gotCarry != carried {
 			t.Fatalf("sparse guard (%q,%v,%v), whole carry (%q,%v,%v)", got, gotCarry, gotErr, want, carried, wantErr)
 		}
-		if reads != 1 || !sparse.Children[1].Unfilled() {
-			t.Fatalf("the guard read %d times and left the caller's stand-in unfilled=%t, want once and unchanged", reads, sparse.Children[1].Unfilled())
+		if _, read := sparse.Block(1); reads != 1 || read {
+			t.Fatalf("the guard read %d times and filled the caller's stand-in (%t), want once and unchanged", reads, read)
 		}
 	})
 }

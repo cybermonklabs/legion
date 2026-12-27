@@ -200,7 +200,7 @@ func prepareHeapFixture(t *testing.T, service *Service, issueNumber int, markdow
 	if err != nil {
 		t.Fatalf("render fixture template: %v", err)
 	}
-	state, err := encodeDocumentTree(rendered.tree)
+	state, err := encodeDocumentTree(wholeTree(t, rendered.tree))
 	if err != nil {
 		t.Fatalf("encode fixture template: %v", err)
 	}

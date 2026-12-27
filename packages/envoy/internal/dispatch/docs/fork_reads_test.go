@@ -118,19 +118,19 @@ func renderingProblem(service *Service, write *liveWrite) string {
 // or filled block against the fresh read's block at the same index, whole and by its encoding,
 // and a stand-in by the index it stands for and the ProseMirror positions it takes against the
 // fresh block standing there. A tree holding no stand-in is compared whole.
-func writeTreeProblem(held, fresh *pmdoc.Node) string {
-	if !holdsUnreadBlock(held) {
-		if !held.EqualWithBlockIDs(fresh) {
+func writeTreeProblem(held *pmdoc.SparseDocument, fresh *pmdoc.Node) string {
+	if whole, err := held.Whole(); err == nil {
+		if !whole.EqualWithBlockIDs(fresh) {
 			return "the write's tree is not its state's"
 		}
-		return encodingProblem(held, fresh)
+		return encodingProblem(whole, fresh)
 	}
-	if fresh == nil || len(held.Children) != len(fresh.Children) {
+	if fresh == nil || held.Blocks() != len(fresh.Children) {
 		return "the write's tree holds another number of blocks than its state's"
 	}
-	for index, child := range held.Children {
+	for index := range held.Blocks() {
 		block := fresh.Children[index]
-		if !child.Unfilled() {
+		if child, read := held.Block(index); read {
 			if !child.EqualWithBlockIDs(block) {
 				return fmt.Sprintf("the write's block %d is not its state's", index)
 			}
@@ -139,13 +139,13 @@ func writeTreeProblem(held, fresh *pmdoc.Node) string {
 			}
 			continue
 		}
-		stands, ok := child.LiveIndex()
+		stands, ok := held.LiveIndex(index)
 		if !ok || stands != index {
 			return fmt.Sprintf("the write's block %d stands for block %d of its state", index, stands)
 		}
-		if topLevelSize(child) != topLevelSize(block) {
+		if over := held.Size() - held.Replacing(map[int]*pmdoc.Node{index: block}).Size(); over != 0 {
 			return fmt.Sprintf("the write's stand-in for block %d takes %d positions and its state's block takes %d",
-				index, topLevelSize(child), topLevelSize(block))
+				index, topLevelSize(block)+over, topLevelSize(block))
 		}
 	}
 	return ""

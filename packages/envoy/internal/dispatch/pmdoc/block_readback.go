@@ -173,27 +173,39 @@ func (m *compiledManifest) readBackBlock(block *Node, index, spanCells int, labe
 // Where a touched block reads back otherwise, where either total passes the budget - a padding
 // refusal the write is answerable for wherever it was caused - or where the change is one the
 // layout does not read, the whole check runs, exactly, and its answer is the verdict. A write
-// beside an untouched block that reads back otherwise needs no whole check: that block reads
-// back the same way before the write, under the same block id, so the whole check sets it aside
-// as the write's predecessor's (NewMisread), and a write beside one whose rendering no reader
-// reads at all is "" there too, both read-backs failing alike.
+// beside an untouched block that reads back otherwise needs no whole check where every block
+// reads as its own bytes alone (measuredBlocks): that block reads back the same way before the
+// write, under the same block id, so the whole check sets it aside as the write's predecessor's
+// (NewMisread), and a write beside one whose rendering no reader reads at all is "" there too,
+// both read-backs failing alike. Where a block's text reads otherwise beside its follower, a
+// write beside it can change how it reads, and the whole check answers.
 //
 // runs is the change from before to after, in document order, and l the layout of before's whole
 // render.
-func (l *Layout) RefuseMisreadWrite(before, after *Node, runs []BlockRun) error {
+func (l *Layout) RefuseMisreadWrite(before, after *SparseDocument, runs []BlockRun) error {
 	if l.WriteReadsBackFromBlocks(before, after, runs) {
 		return nil
 	}
-	return l.schemaContext().RefuseMisreadWrite(before, after)
+	wholeBefore, err := before.Whole()
+	if err != nil {
+		return err
+	}
+	wholeAfter, err := after.Whole()
+	if err != nil {
+		return err
+	}
+	return l.schemaContext().RefuseMisreadWrite(wholeBefore, wholeAfter)
 }
 
 // WriteReadsBackFromBlocks reports whether the blocks say the write reads back as written, which
 // is the whole check's nil (Layout.RefuseMisreadWrite). It runs no whole check and reads only the
 // blocks runs touched: false is where Layout.RefuseMisreadWrite runs the whole check, which a
 // caller holding only those blocks runs on a whole read of its own. before and after need hold
-// only the blocks runs touched; their other entries are counted, never read.
-func (l *Layout) WriteReadsBackFromBlocks(before, after *Node, runs []BlockRun) bool {
-	if l == nil || len(l.ends) != len(before.Children) {
+// only the blocks runs touched; their other entries are counted, never read. A layout whose blocks
+// do not each read as their own bytes alone (measuredBlocks) decides nothing from them.
+func (l *Layout) WriteReadsBackFromBlocks(beforeDoc, afterDoc *SparseDocument, runs []BlockRun) bool {
+	before, after := beforeDoc.node(), afterDoc.node()
+	if l == nil || !l.measuredBlocks || len(l.ends) != len(before.Children) {
 		return false
 	}
 	if len(runs) == 0 || runs[0].Edit != BlockKept && runs[0].Edit != BlockChanged {
@@ -277,9 +289,10 @@ func (l *Layout) ReadsBack(before, after *Node, runs []BlockRun) bool {
 
 // ReadsBackFromBlocks is Layout.ReadsBack from the blocks, and whether they decide it. It runs no
 // whole read-back: where decided is false, Layout.ReadsBack reads after back whole, which a caller
-// holding only the blocks runs touched does on a whole read of its own.
+// holding only the blocks runs touched does on a whole read of its own. A layout whose blocks do
+// not each read as their own bytes alone (measuredBlocks) decides nothing.
 func (l *Layout) ReadsBackFromBlocks(before, after *Node, runs []BlockRun) (readsBack, decided bool) {
-	if l == nil || len(l.ends) != len(before.Children) {
+	if l == nil || !l.measuredBlocks || len(l.ends) != len(before.Children) {
 		return false, false
 	}
 	touched, ok := l.touchedBlocks(runs)
@@ -346,7 +359,7 @@ func (l *Layout) touchedReadBack(after *Node, touched []int, padding int) (reads
 // rather than with the whole document, and the spreads before already read back otherwise taken
 // from those same blocks of before. l is the layout of before's whole render.
 func (l *Layout) AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
-	if out, decided := l.AgreeWithReadBackFromBlocks(before, doc, first, last, halves); decided {
+	if out, decided := l.agreeWithReadBackFromBlocks(before, doc, first, last, halves); decided {
 		return out
 	}
 	return l.schemaContext().AgreeWithReadBack(before, doc, first, last, halves)
@@ -368,7 +381,15 @@ func (l *Layout) AgreeWithReadBack(before, doc *Node, first, last int, halves bo
 // A top-level block of a sparse document no edit read (an unfilled stand-in) is left as it stands,
 // copied into no new node and dropped by no half, as AgreeWithReadBack leaves one: the read-back
 // of such a block refuses, so the answer is doc as it was.
-func (l *Layout) AgreeWithReadBackFromBlocks(before, doc *Node, first, last int, halves bool) (*Node, bool) {
+func (l *Layout) AgreeWithReadBackFromBlocks(before, doc *SparseDocument, first, last int, halves bool) (*SparseDocument, bool) {
+	out, decided := l.agreeWithReadBackFromBlocks(before.node(), doc.node(), first, last, halves)
+	if !decided {
+		return nil, false
+	}
+	return sparseDocument(out), true
+}
+
+func (l *Layout) agreeWithReadBackFromBlocks(before, doc *Node, first, last int, halves bool) (*Node, bool) {
 	if l == nil || !l.measuredBlocks || len(l.ends) != len(before.Children) || len(l.recorded().blocks) != len(l.ends) {
 		return nil, false
 	}
@@ -420,6 +441,99 @@ func (l *Layout) AgreeWithReadBackFromBlocks(before, doc *Node, first, last int,
 		window := &Node{Type: "doc", Children: []*Node{out.Children[index]}}
 		back := &Node{Type: "doc", Children: backs[index-first]}
 		l.schemaContext().manifest.spreadDifferences(window, back, 0, 0, func(node, read *Node) {
+			id := node.ID()
+			if previous, found := held[id]; found && previous.Equal(node) && (!known || stale[id]) {
+				return
+			}
+			setListSpread(node, listSpread(read))
+		})
+	}
+	return out, true
+}
+
+// agreeWithReadBackAt is the agreement a move makes of the lists it touched with how they read
+// back (agreeAtTops), read from tops alone: the top-level blocks of doc holding a list the move
+// changed, each read back by itself (readBackBlock) rather than with the whole document, the
+// padding of every other block taken from l's records and the spreads before already read back
+// otherwise from the same blocks of before. l records before, the document the move was made from.
+//
+// decided is false where these blocks cannot answer for the whole document: l does not read
+// every block as its own bytes alone (measuredBlocks), the move changed the document's block
+// count, or a touched block is one no edit read, in doc or in before. Where the document would not
+// read back, the answer is doc as it stands, as agreeAtTops answers it.
+func (l *Layout) agreeWithReadBackAt(before, doc *Node, tops [2]*Node) (*Node, bool) {
+	var at [2]int
+	count := 0
+	for _, top := range tops {
+		if top == nil {
+			continue
+		}
+		index := childIndex(doc, top)
+		if index == len(doc.Children) || count == 1 && at[0] == index {
+			continue
+		}
+		at[count] = index
+		count++
+	}
+	touched := at[:count]
+	if len(touched) == 0 {
+		return doc, true
+	}
+	if l == nil || !l.measuredBlocks || len(doc.Children) != len(before.Children) || len(l.ends) != len(before.Children) || len(l.recorded().blocks) != len(l.ends) {
+		return nil, false
+	}
+	for _, index := range touched {
+		if doc.Children[index].Unfilled() || before.Children[index].Unfilled() {
+			return nil, false
+		}
+	}
+	m := l.schemaContext().manifest
+	padding := 0
+	for index, record := range l.recorded().blocks {
+		if slices.Contains(touched, index) {
+			continue
+		}
+		if record.flags&blockReadsBack == 0 || record.written < 0 {
+			return doc, true
+		}
+		padding += int(record.written)
+	}
+	labels := l.footnoteKeys()
+	var backs [2][]*Node
+	for at, index := range touched {
+		read := m.readBackBlock(doc.Children[index], index, maxSpanCells, labels)
+		if read.read != nil {
+			return doc, true
+		}
+		padding += read.padding
+		backs[at] = read.nodes
+	}
+	if padding > maxSpanCells {
+		return doc, true
+	}
+	held := map[string]*Node{}
+	stale := map[string]bool{}
+	known := true
+	for _, index := range touched {
+		Walk(before.Children[index], func(node *Node) bool {
+			if id := node.ID(); id != "" {
+				held[id] = node
+			}
+			return true
+		})
+		spreads, read := l.staleSpreadsIn(before, index, index)
+		known = known && read
+		for id := range spreads {
+			stale[id] = true
+		}
+	}
+	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
+	for at, index := range touched {
+		block := cloneNode(doc.Children[index])
+		out.Children[index] = block
+		window := &Node{Type: "doc", Children: []*Node{block}}
+		back := &Node{Type: "doc", Children: backs[at]}
+		m.spreadDifferences(window, back, 0, 0, func(node, read *Node) {
 			id := node.ID()
 			if previous, found := held[id]; found && previous.Equal(node) && (!known || stale[id]) {
 				return

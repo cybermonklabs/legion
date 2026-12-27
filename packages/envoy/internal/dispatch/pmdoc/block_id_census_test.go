@@ -216,7 +216,7 @@ func TestTheSparseStampWritesTheIDsTheWholeStampWrites(t *testing.T) {
 					}
 				}
 			}
-			gotCount, err := EnsureBlockIDsSparse(sparse, row.census)
+			gotCount, err := EnsureBlockIDsSparse(sparseDocument(sparse), row.census)
 			if err != nil {
 				t.Fatalf("stamp the sparse document: %v", err)
 			}
@@ -247,17 +247,17 @@ func TestTheSparseStampWritesTheIDsTheWholeStampWrites(t *testing.T) {
 				}
 			}
 			// The ids the stamp wrote must reach the document, not the tree alone: a block it
-			// wrote into is a block the change writes (SparseRuns), and UpdateDocumentBlocks
+			// wrote into is a block the change writes (sparseRuns), and UpdateDocumentBlocks
 			// writes the blocks the runs name and no other, so the fragment carries what the
 			// stamp left in the tree.
 			next, err := ValidateDocument(sparse, "the sparse stamp")
 			if err != nil {
 				t.Fatalf("the stamped document is no document a write could store: %v", err)
 			}
-			runs, _ := SparseRuns(sparse, row.census.Blocks())
+			runs, _ := sparseRuns(sparse, row.census.Blocks())
 			live, fragment := yjsDocument(t, row.whole)
 			if err := live.TransactE(func(txn *crdt.Transaction) error {
-				return UpdateDocumentBlocks(txn, fragment, next, runs)
+				return UpdateDocumentBlocks(txn, fragment, next.Sparse(), runs)
 			}); err != nil {
 				t.Fatalf("write the stamped blocks into the document: %v", err)
 			}
@@ -277,7 +277,7 @@ func TestTheSparseStampWritesTheIDsTheWholeStampWrites(t *testing.T) {
 		withID(paragraphOf(textOf("First.")), "same"),
 		withID(paragraphOf(textOf("Second.")), "same"),
 	))
-	if _, err := EnsureBlockIDsSparse(sparseOf(row.whole), row.census); err == nil {
+	if _, err := EnsureBlockIDsSparse(sparseDocument(sparseOf(row.whole)), row.census); err == nil {
 		t.Error("stamping a document whose repeated id stands in a block no edit read was accepted")
 	} else if !errors.Is(err, ErrStandIn) {
 		t.Errorf("stamping such a document answers %v; want ErrStandIn", err)
@@ -435,7 +435,7 @@ func TestTheSparseRepeatedBlockIDAnswersWhatTheWholeOneAnswers(t *testing.T) {
 					// insert of a block leaves it in either document.
 					sparseNext := document(append(append([]*Node{}, sparse.Children...), cloneNode(fragment.Children[0]))...)
 					wholeNext := document(append(append([]*Node{}, row.whole.Children...), cloneNode(fragment.Children[0]))...)
-					got := RepeatedBlockIDSparse(sparse, sparseNext, fragment, row.census)
+					got := RepeatedBlockIDSparse(sparseDocument(sparse), sparseDocument(sparseNext), fragment, row.census)
 					want := RepeatedBlockID(row.whole, wholeNext, fragment)
 					if diff := errorDiff(want, got); diff != "" {
 						t.Errorf("block %d filled, writing %v: %s", index, blockIDsOf(fragment), diff)

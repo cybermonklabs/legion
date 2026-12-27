@@ -23999,8 +23999,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test	go	["TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test	go	["TestTablesShareOneSpanBudgetInDocumentOrder"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["FuzzContext16MatchesFrozen"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["FuzzFindAllRunesMatchesFrozen"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["FuzzFindAllUnitsMatchesFrozen"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["FuzzFindMarks"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["FuzzImageAltMatchesFrozen"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["FuzzReadBackSkips"]	300	-
@@ -24550,7 +24548,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestSpliceAtBlockBoundariesAndDeletes"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestSpliceBlockReplacementDoesNotFlattenIntoParagraph"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestSpliceCrossListItemsReplacesOnlySelectedItems"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal"]	300	-
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestSpliceDeclinesADeletionThatRemovesAFootnoteLabel"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestSpliceDoesNotJoinTextblocksWithDifferentAttrs"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestSpliceFixturesHaveRequiredCoverage"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestSpliceInlineKeepsNeighbourMarks"]	300	-

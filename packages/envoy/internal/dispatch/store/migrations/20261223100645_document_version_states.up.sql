@@ -1,12 +1,16 @@
 -- 20261223100645_document_version_states.up.sql
 --
--- What each document version records of the Yjs state its text was rendered from, so a room
--- loaded from stored state ahead of the document's latest version finds the top-level blocks that
--- changed since that version without rendering or measuring the others, and keeps the version's
--- parser totals (document_version_totals) by the delta of those blocks alone
--- (docs.totalsAheadOf). Every version write records its row (docs.storeVersionState).
---   artifact_id         the document.
---   version             the version's number.
+-- What a document's latest version records of the Yjs state its text was rendered from, so a room
+-- loaded from stored state ahead of that version finds the top-level blocks that changed since it
+-- without rendering or measuring the others, and keeps the version's parser totals
+-- (document_version_totals) by the delta of those blocks alone (docs.totalsAheadOf). One row for
+-- each document, so a document keeps one delete set, not one for each version: every version write
+-- that records a state writes it over the row of an earlier version, and leaves the row of a later
+-- one as it is (docs.storeVersionState).
+--   artifact_id         the document, whose delete takes this row with it.
+--   version             the number of the version the row records: the latest one whose write
+--                       recorded a state. A load reads the row only where this is the document's
+--                       latest version.
 --   renderer_version    the renderer version of the build that wrote the row
 --                       (pmdoc.RendererVersion): the boundaries and flags below are that
 --                       renderer's, so a build reads only the rows its own renderer wrote.
@@ -29,15 +33,16 @@
 --                       say its blocks' bytes cannot stand alone, with that render's own cause.
 --   written_at          the start of the transaction that wrote the row (now()).
 --
--- A version written before this table existed has no row, and nothing can rebuild one: a load
--- ahead of such a version takes the whole path with the cause "no version state".
+-- A document whose latest version was written before this table existed has no row of that
+-- version, and nothing can rebuild one: a load ahead of such a version takes the whole path with
+-- the cause "no version state".
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
 -- migrations"). Rolling back past it is an image rollback alone: an earlier build ignores the
 -- table.
 create table document_version_states (
-    artifact_id uuid not null references artifacts (id) on delete cascade,
+    artifact_id uuid primary key references artifacts (id) on delete cascade,
     -- version and renderer_version hold small integers, as the columns they mirror do, and
     -- render_flags one byte of flags.
     -- squawk-ignore prefer-bigint-over-int
@@ -51,6 +56,5 @@ create table document_version_states (
     transformed_blocks bytea not null,
     -- squawk-ignore prefer-bigint-over-smallint
     render_flags smallint not null,
-    written_at timestamptz not null default now(),
-    primary key (artifact_id, version)
+    written_at timestamptz not null default now()
 );

@@ -315,12 +315,12 @@ func TestPreconditionBlocksRefuseARemovalOfABlockTheGuardDoesNotCover(t *testing
 				t.Fatal(err)
 			}
 			if test.kept != "" {
-				if got := blockIDsByName(batch.tree)[test.kept]; got != ids[test.kept] {
+				if got := blockIDsByName(wholeTree(t, batch.tree))[test.kept]; got != ids[test.kept] {
 					t.Fatalf("the batch's document holds %q under id %q, want it kept under %q", test.kept, got, ids[test.kept])
 				}
 			}
 			if test.written != "" {
-				if got, err := pmdoc.Render(batch.tree); err != nil || got != test.written {
+				if got, err := pmdoc.Render(wholeTree(t, batch.tree)); err != nil || got != test.written {
 					t.Fatalf("the batch's document = %q (%v), want %q", got, err, test.written)
 				}
 			}

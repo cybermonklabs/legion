@@ -45,7 +45,7 @@ const wholeCauseAbandonReplay = "abandon replay"
 // The blocks the splice rendered are recorded by id (the recorder's `rendered`), the change's
 // changed and inserted ones and the later lists AgentSplice rendered again beside them, so a path
 // that renders a block it did not touch shows.
-func spliceWritten(held *layoutRendering, missing string, sparse *sparseBatch, after *pmdoc.Node) (*renderedTree, string) {
+func spliceWritten(held *layoutRendering, missing string, sparse *sparseBatch, after *pmdoc.SparseDocument) (*renderedTree, string) {
 	if held == nil || held.layout == nil {
 		return nil, missing
 	}
@@ -69,15 +69,16 @@ func spliceWritten(held *layoutRendering, missing string, sparse *sparseBatch, a
 // recordSplicedBlocks records one render for each block the splice rendered: the changed and
 // inserted blocks of runs, and the blocks at again, the indexes in the new document of the later
 // lists AgentSplice rendered because the change flipped their marker flag.
-func recordSplicedBlocks(work *blockWorkRecorder, after *pmdoc.Node, runs []pmdoc.BlockRun, again []int) {
+func recordSplicedBlocks(work *blockWorkRecorder, after *pmdoc.SparseDocument, runs []pmdoc.BlockRun, again []int) {
 	if work == nil {
 		return
 	}
 	id := func(index int) string {
-		if index < 0 || index >= len(after.Children) {
+		block, read := after.Block(index)
+		if !read {
 			return ""
 		}
-		return after.Children[index].ID()
+		return block.ID()
 	}
 	index := 0
 	for _, run := range runs {

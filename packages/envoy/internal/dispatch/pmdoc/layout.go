@@ -52,6 +52,11 @@ type Layout struct {
 	// the render wrote an empty code block with a line between its fences, or its spans ran past
 	// the budget. A layout it is set on is not incremental, so no splice answers one.
 	carryWholeCause string
+	// wholeCause names why no splice continues this layout's render where it is not incremental:
+	// a blank empty code block, spans past their budget, fewer than two blocks, a rule first, first
+	// front matter its own bytes leave open or labels that fold to one, and causeNotSpliceable for
+	// anything else. A splice that declines the layout for not being incremental answers it.
+	wholeCause string
 }
 
 // blockCharge is the empty cells one top-level block's tables' spans added to their rows
@@ -225,14 +230,30 @@ func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCod
 	wholeFront := len(written.Children) > 0 && opensFrontMatterItLeavesOpen(written.Children[0], r.b.Bytes())
 	l.recordStructure(written, r.b.Bytes(), r.footnoteLabels, wholeFront)
 	l.incremental = l.incremental && !wholeFront && !l.folded
-	l.labels = exactLabelRecords(l.labels)
+	switch {
+	case l.incremental:
+	case l.carryWholeCause != "":
+		l.wholeCause = l.carryWholeCause
+	case len(written.Children) < 2:
+		l.wholeCause = causeFewerThanTwoBlocks
+	case written.Children[0].Type == "hr":
+		l.wholeCause = causeRuleFirst
+	case wholeFront:
+		l.wholeCause = verbatimTextCause
+	case l.folded:
+		l.wholeCause = causeLabelChanged
+	default:
+		l.wholeCause = causeNotSpliceable
+	}
+	l.labels, l.sources = exactLabelRecords(l.labels), exactLabelRecords(l.sources)
 	writtenBytes := r.b.Bytes()
 	SchemaContext{manifest: r.manifest}.recordTaskIDs(l, unsafe.String(unsafe.SliceData(writtenBytes), len(writtenBytes)))
 }
 
-// exactLabelRecords gives rebuilt label records an exact backing slice. A splice can start with
-// the old record count and finish with fewer or more; unlike slices.Clip, copying the records
-// when needed releases the old backing array rather than hiding its capacity from size accounting.
+// exactLabelRecords gives label records an exact backing slice. A whole render grows its source
+// records by append, and a splice can start with the old record count and finish with fewer or
+// more; unlike slices.Clip, copying the records when needed releases the old backing array rather
+// than hiding its capacity from size accounting.
 // An ordinary edit that keeps every definition borrows the already exact slice and copies nothing.
 func exactLabelRecords(labels []blockLabels) []blockLabels {
 	if len(labels) == 0 {
@@ -247,28 +268,38 @@ func exactLabelRecords(labels []blockLabels) []blockLabels {
 }
 
 // Since is the schema version the document l was recorded with needs, DocumentSince of its whole
-// tree: the largest since of its top-level blocks, which MeasureBlocks measured of each of them,
-// beside the root node's own, which no block holds. doc is that document's tree, read for its root
-// node alone where l's records are measured, and whole (DocumentSince) where they are not. The
-// blocks are measured as the render wrote them (asWritten), which keeps every element the manifest
-// declares but the marks the renderer drops; those are declared since 1, as the root node is, so
-// they raise the answer nowhere (TestTheBlocksSinceEqualsDocumentSince holds the two together).
-func (l *Layout) Since(doc *Node) int {
-	records := l.measuredRecords()
-	if records == nil {
-		if doc == nil {
-			return 0
-		}
-		return l.schemaContext().manifest.documentSince(doc)
-	}
+// tree: the largest since of its top-level blocks beside the root node's own, which no block
+// holds. The blocks' are the ones MeasureBlocks measured of each of them where l's records are
+// measured, and the counts the totals of an edit's copy hold where they are not
+// (DocumentTotals.Since), so doc, that document, is read for its root node alone. A layout holding
+// neither reads them off doc, which must then hold every block: it answers ErrStandIn for a
+// document holding a block no edit read rather than the since of the blocks it read. The blocks are
+// measured as the render wrote them (asWritten), which keeps every element the manifest declares
+// but the marks the renderer drops; those are declared since 1, as the root node is, so they raise
+// the answer nowhere (TestTheBlocksSinceEqualsDocumentSince holds the two together).
+func (l *Layout) Since(doc *SparseDocument) (int, error) {
+	manifest := l.schemaContext().manifest
 	since := 0
-	if doc != nil {
-		since = l.schemaContext().manifest.documentSince(&Node{Type: doc.Type, Attrs: doc.Attrs, Marks: doc.Marks})
+	switch records := l.measuredRecords(); {
+	case records != nil:
+		for _, block := range records.since {
+			since = max(since, int(block))
+		}
+	case l.HoldsDocumentTotals():
+		if counts := l.partial.totals.Since; len(counts) > 0 {
+			since = int(counts[len(counts)-1].Since)
+		}
+	default:
+		whole, err := doc.Whole()
+		if err != nil {
+			return 0, err
+		}
+		return manifest.documentSince(whole), nil
 	}
-	for _, block := range records.since {
-		since = max(since, int(block))
+	if root := doc.node(); root != nil {
+		since = max(since, manifest.documentSince(&Node{Type: root.Type, Attrs: root.Attrs, Marks: root.Marks}))
 	}
-	return since
+	return since, nil
 }
 
 // WithTransactionReaderRefusals attaches the live reader's flags to an immutable layout.

@@ -3,10 +3,7 @@ package pmdoc
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type blockChange struct {
@@ -140,20 +137,6 @@ func spliceGuardOf(old *Node, layout *Layout, change blockChange) string {
 	case next.Children[0].Type == "hr":
 		return "G3: a rule first"
 	}
-	if oldMarkdown, _, _, err := RenderWithLayout(old); err == nil {
-		for index, from := range change.from {
-			if from < 0 || change.changed[index] || (index == 0) == (from == 0) {
-				continue
-			}
-			mark := text.ByteOrderMark
-			if from == 0 {
-				mark = leadingMarkReference
-			}
-			if strings.HasPrefix(oldMarkdown[layout.start(from):], mark) {
-				return "G10: a kept block starting with a content U+FEFF moved to or from the first place"
-			}
-		}
-	}
 	holdsDefinition := func(block *Node) bool {
 		return len(collect(block, func(n *Node) bool { return n.Type == "footnote_definition" })) > 0
 	}
@@ -171,9 +154,6 @@ func spliceGuardOf(old *Node, layout *Layout, change blockChange) string {
 	for _, index := range gone {
 		if holdsDefinition(old.Children[index]) {
 			return "G4: a footnote definition changed or deleted"
-		}
-		if layout.flags[index]&blockChargesSpanCells != 0 {
-			return "G6: a block that charged span cells changed or deleted"
 		}
 	}
 	oldWritten, nextWritten := asWritten(old).Children, asWritten(next).Children
@@ -246,30 +226,17 @@ func TestSpliceOfInsertedAndDeletedBlocksEqualsTheWholeRender(t *testing.T) {
 	}
 }
 
-func TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal(t *testing.T) {
+func TestSpliceDeclinesADeletionThatRemovesAFootnoteLabel(t *testing.T) {
 	t.Parallel()
 	defined, err := Parse("Text shaped like \\[^a] here.\n\n[^a]: Note.\n\nAnother paragraph.\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	spanned, err := Parse("First paragraph.\n\n| a | b | c |\n| --- | --- | --- |\n| d | e | f |\n\nLast paragraph.\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := spanned.Children[1].Children[1]
-	cell, ok := body.Children[0].Attrs.Core.(TableCellAttrs)
-	if !ok {
-		t.Fatalf("the first body cell holds attributes %#v, want a table cell's", body.Children[0].Attrs.Core)
-	}
-	cell.Colspan = Some(2.0)
-	body.Children[0].Attrs.Core = cell
-	body.Children = body.Children[:2]
 	for _, row := range []struct {
 		name, guard string
 		doc         *Node
 	}{
 		{name: "a footnote definition deleted beside text shaped like its reference", guard: "G4: a footnote definition changed or deleted", doc: defined},
-		{name: "a table that charged span cells deleted", guard: "G6: a block that charged span cells changed or deleted", doc: spanned},
 	} {
 		markdown, offsets, layout, err := RenderWithLayout(row.doc)
 		if err != nil {

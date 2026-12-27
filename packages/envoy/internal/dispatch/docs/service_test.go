@@ -5919,6 +5919,16 @@ func ownTextUpload(opening string) (act func(*testing.T, *Service, string) error
 	return act, want
 }
 
+// wholeTree is doc as a whole tree, failing t where it holds a block no edit read.
+func wholeTree(t testing.TB, doc *pmdoc.SparseDocument) *pmdoc.Node {
+	t.Helper()
+	whole, err := doc.Whole()
+	if err != nil {
+		t.Fatalf("the document is not whole: %v", err)
+	}
+	return whole
+}
+
 func joinedApplyOps(service *Service, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {
 	var outcome EditOutcome
 	err := joinedWrite(service, func(ctx context.Context) (err error) {

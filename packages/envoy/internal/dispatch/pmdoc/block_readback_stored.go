@@ -103,10 +103,11 @@ func (records *blockRecords) appendStored(index int, stored blockStored) {
 
 // WithStampedStoredIDs identifies prior read-back differences by the IDs stamped before an edit.
 // It parses only stamped blocks' old bytes; no stored counts or written-shape fingerprints change.
-func (l *Layout) WithStampedStoredIDs(markdown string, before *Node, indexes []int) (*Layout, error) {
+func (l *Layout) WithStampedStoredIDs(markdown string, sparse *SparseDocument, indexes []int) (*Layout, error) {
 	if l == nil || len(indexes) == 0 {
 		return l, nil
 	}
+	before := sparse.node()
 	next := *l
 	next.stampedStored = make(map[int]blockStored, len(indexes))
 	for _, index := range indexes {
@@ -138,7 +139,8 @@ func (l *Layout) WithStampedStoredIDs(markdown string, before *Node, indexes []i
 // stale spreads even when their nodes remain unfilled stand-ins. Where the blocks read as no
 // nodes, the whole parse adds an empty paragraph no block's record holds; only the whole
 // judgment can pair it or refuse it at the document's end.
-func (l *Layout) StoredVerdictFromBlocks(from *Layout, before, after *Node) (StoredVerdict, string) {
+func (l *Layout) StoredVerdictFromBlocks(from *Layout, beforeDoc, afterDoc *SparseDocument) (StoredVerdict, string) {
+	before, after := beforeDoc.node(), afterDoc.node()
 	if l.HoldsDocumentTotals() || from.HoldsDocumentTotals() || from != nil && len(from.stampedStored) > 0 {
 		return l.storedVerdictFromTotals(from, before, after)
 	}
