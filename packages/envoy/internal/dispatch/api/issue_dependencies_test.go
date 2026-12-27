@@ -167,18 +167,62 @@ func TestIssueBlockedByRoundTrip(t *testing.T) {
 	requireEligibility("the add's issue.updated", lastUpdate("the add"), false, []string{second.Key})
 }
 
-// A blocker that plans no merge takes a verified close (R40): with no pull request attributed to
-// it, it has no planned protected integration to deliver, so a close short of done — as a child
-// cancelled without delivery is — still blocks. The dependent's read, its row of the issue list
-// and its row of a priority's list keep it ineligible with that blocker unmet, and the same
-// blocker's status at done frees it.
+// Only done meets a blocker: a blocker closed short of done, as a child cancelled without delivery
+// is, still blocks. The dependent's read, its row of the issue list and its row of a priority's
+// list keep it ineligible with that blocker unmet, and the same blocker's status at done frees it.
 // Dispatch refuses writes to a closed issue, so the test sets both states in the store.
 func TestABlockerClosedShortOfDoneStillBlocks(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
+	blocker, dependent, priority := waiterOnABlocker(t, handler)
+	seedExec(t, database, "close "+blocker+" short of done", `update issues set closed_at = now() where key = $1`, blocker)
+	requireWaiterEligibility(t, handler, dependent, priority, "with "+blocker+" closed short of done", false, []string{blocker})
+
+	seedExec(t, database, "mark "+blocker+" done", `update issues set status = 'done' where key = $1`, blocker)
+	requireWaiterEligibility(t, handler, dependent, priority, "with "+blocker+" done", true, []string{})
+}
+
+// A blocker is met when its status is done, however Dispatch recorded its close: a close by hand
+// that carries no disposition, a close by hand recorded ordinary and a close recorded verified each
+// meet the waiter of a blocker that merges nothing. The blocker blocks while it is not done, before
+// its close and again once it is reopened.
+func TestADoneBlockerMeetsItsWaiterHoweverItsCloseWasRecorded(t *testing.T) {
+	t.Parallel()
+	for _, closing := range []struct{ name, disposition string }{
+		{name: "closed by hand"},
+		{name: "closed by hand, recorded ordinary", disposition: "ordinary"},
+		{name: "recorded verified", disposition: "verified"},
+	} {
+		t.Run(closing.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database, _ := newTestServer(t, testServerOptions{})
+			blocker, dependent, priority := waiterOnABlocker(t, handler)
+			requireWaiterEligibility(t, handler, dependent, priority, "with "+blocker+" open", false, []string{blocker})
+
+			setIssueStatus(t, handler, blocker, "done")
+			if closing.disposition != "" {
+				marked, err := database.Pool.Exec(t.Context(), `
+					update events set payload = jsonb_set(payload, '{close}', jsonb_build_object('disposition', $2::text))
+					where issue_key = $1 and type = 'issue.closed'
+					  and seq = (select max(e.seq) from events e where e.issue_key = $1 and e.type = 'issue.closed')`,
+					blocker, closing.disposition)
+				if err != nil || marked.RowsAffected() != 1 {
+					t.Fatalf("record the close of %s %s: %d rows, %v", blocker, closing.disposition, marked.RowsAffected(), err)
+				}
+			}
+			requireWaiterEligibility(t, handler, dependent, priority, "with "+blocker+" done, "+closing.name, true, []string{})
+
+			setIssueStatus(t, handler, blocker, "in_progress")
+			requireWaiterEligibility(t, handler, dependent, priority, "with "+blocker+" reopened", false, []string{blocker})
+		})
+	}
+}
+
+func waiterOnABlocker(t *testing.T, handler http.Handler) (blocker, dependent, priority string) {
+	t.Helper()
 	keys := createListedIssues(t, handler, "CORE", 2)
-	blocker, dependent := keys[0], keys[1]
-	priority := createTestPriority(t, handler, map[string]any{
+	blocker, dependent = keys[0], keys[1]
+	priority = createTestPriority(t, handler, map[string]any{
 		"id": "ship-the-dependent", "title": "Ship the dependent", "owner": "alice",
 	}, "alice").ID
 	setBlockerLinks(t, handler, dependent, blocker)
@@ -187,24 +231,25 @@ func TestABlockerClosedShortOfDoneStillBlocks(t *testing.T) {
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("make %s advance %s: status=%d body=%s", dependent, priority, response.Code, response.Body.String())
 	}
-	seedExec(t, database, "close "+blocker+" short of done", `update issues set closed_at = now() where key = $1`, blocker)
-	requireEligibility := func(what string, eligible bool, unmet []string) {
-		t.Helper()
-		for read, got := range map[string]model.IssueEligibility{
-			"the read":                readTestIssue(t, handler, dependent).IssueEligibility,
-			"the issue list's row":    listedIssue(t, handler, "/api/v1/issues?project=CORE", dependent).IssueEligibility,
-			"the priority list's row": listedIssue(t, handler, "/api/v1/issues?advances="+priority, dependent).IssueEligibility,
-		} {
-			if got.Eligible == nil || *got.Eligible != eligible || got.UnmetBlockers == nil || !slices.Equal(got.UnmetBlockers, unmet) {
-				t.Errorf("%s, %s of %s says eligible %v and unmet_blockers %#v, want %t and %#v",
-					what, read, dependent, got.Eligible, got.UnmetBlockers, eligible, unmet)
+	return blocker, dependent, priority
+}
+
+func requireWaiterEligibility(t *testing.T, handler http.Handler, dependent, priority, what string, eligible bool, unmet []string) {
+	t.Helper()
+	for read, got := range map[string]model.IssueEligibility{
+		"the read":                readTestIssue(t, handler, dependent).IssueEligibility,
+		"the issue list's row":    listedIssue(t, handler, "/api/v1/issues?project=CORE", dependent).IssueEligibility,
+		"the priority list's row": listedIssue(t, handler, "/api/v1/issues?advances="+priority, dependent).IssueEligibility,
+	} {
+		if got.Eligible == nil || *got.Eligible != eligible || got.UnmetBlockers == nil || !slices.Equal(got.UnmetBlockers, unmet) {
+			said := "no eligible"
+			if got.Eligible != nil {
+				said = fmt.Sprintf("eligible %t", *got.Eligible)
 			}
+			t.Errorf("%s, %s of %s says %s and unmet_blockers %#v, want eligible %t and %#v",
+				what, read, dependent, said, got.UnmetBlockers, eligible, unmet)
 		}
 	}
-	requireEligibility("with "+blocker+" closed short of done", false, []string{blocker})
-
-	seedExec(t, database, "mark "+blocker+" done", `update issues set status = 'done' where key = $1`, blocker)
-	requireEligibility("with "+blocker+" done", true, []string{})
 }
 
 type eligibilityNotice struct {

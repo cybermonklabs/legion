@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -336,7 +335,7 @@ func TestAnAttributionMoveTakesBothIssuesLocksInLockKeyOrder(t *testing.T) {
 				return err
 			}
 			defer tx.Rollback(ctx)
-			if _, err := writeHeadAttributionAndLinkRead(ctx, tx, events.NewBroker(), head, &high, true, nil); err != nil {
+			if _, err := writeHeadAttributionAndLinkRead(ctx, tx, events.NewBroker(), head, &high, true); err != nil {
 				return err
 			}
 			return tx.Commit(ctx)
@@ -354,106 +353,5 @@ func TestAnAttributionMoveTakesBothIssuesLocksInLockKeyOrder(t *testing.T) {
 	}
 	if err := testwait.Receive(t, "the move to finish once the other writer committed", moved); err != nil {
 		t.Fatalf("the move once the other writer committed: %v", err)
-	}
-}
-
-type eligibilityNotice struct {
-	Notify  bool
-	Payload struct {
-		Key           string   `json:"key"`
-		Eligible      *bool    `json:"eligible"`
-		UnmetBlockers []string `json:"unmet_blockers"`
-	}
-}
-
-func eligibilityNotices(t *testing.T, ctx context.Context, pool *store.Pool, issue string) []eligibilityNotice {
-	t.Helper()
-	rows, err := pool.Query(ctx, `
-		select notify, payload from events where issue_key = $1 and type = $2 order by seq
-	`, issue, model.IssueEligibilityChangedEventType)
-	if err != nil {
-		t.Fatalf("read the eligibility notices of %s: %v", issue, err)
-	}
-	defer rows.Close()
-	var found []eligibilityNotice
-	for rows.Next() {
-		var notice eligibilityNotice
-		var payload []byte
-		if err := rows.Scan(&notice.Notify, &payload); err != nil {
-			t.Fatalf("scan an eligibility notice of %s: %v", issue, err)
-		}
-		if err := json.Unmarshal(payload, &notice.Payload); err != nil {
-			t.Fatalf("decode an eligibility notice of %s: %v", issue, err)
-		}
-		found = append(found, notice)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the eligibility notices of %s: %v", issue, err)
-	}
-	return found
-}
-
-// A head write that changes whether an issue's planned protected integrations all qualify tells
-// each open issue that waits on it, in the transaction of that write, with one quiet
-// issue.eligibility_changed carrying the waiting issue's eligibility after it. So a dependent
-// whose blocker delivers wakes from the write of the delivery itself, with no controller tick
-// reading a blocker. A write that leaves the answer where it was tells nobody.
-func TestAProtectedMergeTellsEachOpenDependentItsEligibility(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	blocker := seedHeadIssue(t, ctx, pool, 60)
-	dependent := seedHeadIssue(t, ctx, pool, 61)
-	if _, err := pool.Exec(ctx, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/widgets', 'main', $1, '{}', now())`, strings.Repeat("0", 40)); err != nil {
-		t.Fatalf("seed the merge window of acme/widgets: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `
-		insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, dependent, blocker); err != nil {
-		t.Fatalf("make %s wait on %s: %v", dependent, blocker, err)
-	}
-	broker := events.NewBroker()
-	opened := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
-	head := attributedHeadRow(160, &blocker, sourceBranch)
-	head.EventAt = &opened
-	if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
-		t.Fatalf("store the open pull request of %s: %v", blocker, err)
-	}
-	if told := eligibilityNotices(t, ctx, pool, dependent); len(told) != 0 {
-		t.Fatalf("the open pull request of %s told %s %+v, want nothing: an open pull request delivers nothing", blocker, dependent, told)
-	}
-
-	merged := opened.Add(time.Hour)
-	head.State, head.MergeCommitSHA, head.MergedAt, head.EventAt = "merged", strings.Repeat("a", 40), &merged, &merged
-	if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
-		t.Fatalf("merge the pull request of %s: %v", blocker, err)
-	}
-	told := eligibilityNotices(t, ctx, pool, dependent)
-	if len(told) != 1 {
-		t.Fatalf("the merge of %s's pull request told %s %+v, want one issue.eligibility_changed", blocker, dependent, told)
-	}
-	if told[0].Notify || told[0].Payload.Key != dependent || told[0].Payload.Eligible == nil || !*told[0].Payload.Eligible ||
-		len(told[0].Payload.UnmetBlockers) != 0 {
-		t.Fatalf("the notice on %s is %+v, want a quiet notice naming it eligible with no unmet blocker", dependent, told[0])
-	}
-	if own := eligibilityNotices(t, ctx, pool, blocker); len(own) != 0 {
-		t.Fatalf("the merge told %s itself %+v, want nothing: it waits on nobody", blocker, own)
-	}
-
-	// A merged row never moves back to a non-merged state (headWriteKeepsMerge), so the evidence
-	// goes away here as the writer does take it away: the pull request is credited to nobody.
-	moved := merged.Add(time.Hour)
-	away := attributedHeadRow(160, nil, sourceNone)
-	away.State, away.MergeCommitSHA, away.MergedAt, away.EventAt = "merged", strings.Repeat("a", 40), &merged, &moved
-	if err := UpsertPullRequestHead(ctx, pool, broker, away); err != nil {
-		t.Fatalf("credit the pull request of %s to nobody: %v", blocker, err)
-	}
-	back := eligibilityNotices(t, ctx, pool, dependent)
-	if len(back) != 2 {
-		t.Fatalf("taking the merge away from %s told %s %+v, want a second issue.eligibility_changed", blocker, dependent, back)
-	}
-	if back[1].Payload.Eligible == nil || *back[1].Payload.Eligible ||
-		len(back[1].Payload.UnmetBlockers) != 1 || back[1].Payload.UnmetBlockers[0] != blocker {
-		t.Fatalf("the notice of the uncredited merge on %s is %+v, want it waiting on %s again", dependent, back[1], blocker)
 	}
 }
