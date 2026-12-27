@@ -66,12 +66,9 @@ def dispatch_build_inner(name, of, gotags, data):
     This stays local because editing go_tagged_inner in bazel/go/defs.bzl makes CI select nearly
     all Go targets.
     """
-    build = native.existing_rule(of)
+    build = native.existing_rule(of + "_inner")
     if not build:
-        fail("%s: no go_test %s is written before it in this package" % (name, of))
-    inner = native.existing_rule(of + "_inner")
-    if build["kind"] in ["sh_test", "service_test", "timed_service_test"] and inner and "ci-inner" in (inner.get("tags") or []):
-        build = inner
+        fail("%s: no inner test rule %s_inner is written before it in this package" % (name, of))
     go_test_binary(
         name = name,
         srcs = build["srcs"],
