@@ -7,40 +7,217 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/modelreplay"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 const requiredSchedules = "schedule|icv"
 
-var requiredScheduleIDs = []string{
-	"schedule1", "schedule2", "schedule3", "schedule4", "schedule5", "schedule6",
-	"icv1", "icv2", "icv3", "icv4", "icv5", "icv6", "icv7", "icv8",
+var requiredVariants = []string{
+	"schedule1LaterCopyBeforeEarlierDeadlineTest",
+	"schedule2EarlierDeadlineBeforeLaterStoreTest",
+	"schedule3EarlierCopyWithoutIndexTest",
+	"schedule4ReplayPurgeKeepsEvidenceTest",
+	"schedule5RestoreBelowOldMessagesTest",
+	"schedule5RecreatedBucketTest",
+	"schedule5PendingWinnerTest",
+	"schedule5PendingWinnerFoundAgainTest",
+	"schedule5FreshRetryTest",
+	"schedule5RestoreBothClampsHostTest",
+	"schedule5LostMarkerFoundAgainTest",
+	"schedule5SweptWhilePendingKeepsUnreadTest",
+	"schedule5SweptRefusalNeedsNoEvidenceTest",
+	"schedule6OneSlotPerProjectTest",
+	"schedule6SerialNoticesTest",
+	"schedule6BoundedContinuationTest",
+	"icv1ExpiryOrderingTest",
+	"icv1ExpiryFirstTest",
+	"icv2NativePersistenceCrashTest",
+	"icv3ReplacementAndFailedClearTest",
+	"icv4LostClearAnswerTest",
+	"icv4ConflictingBindingTest",
+	"icv5CancellationAndReadAheadTest",
+	"icv5ProvedCancellationTest",
+	"icv5InheritedExposureNeedsItsOwnProofTest",
+	"icv6ConservatismWaitsForTheGateTest",
+	"icv6ClosedGateStopsLegacyExposureTest",
+	"icv6LegacyStallAndCutTest",
+	"icv6RollbackRecordsTheGateAgainTest",
+	"icv6CaptureWaitsForTheRecordedGateTest",
+	"icv7FrozenNoticeReplayTest",
+	"icv8PreClaimRestoreTest",
+	"icv8PendingNoticeBlocksCompactionTest",
+	"icv8CompactionKeepsPendingNoticeTest",
+	"icv8LostExposureStillAdmitsTest",
+	"icv8FullProofCancelsAfterRollbackTest",
 }
 
 func TestTheRoleEpochCodeFollowsTheOneHolderModelSchedules(t *testing.T) {
 	t.Parallel()
 	traces := replaySchedules(t, requiredSchedules)
-	if missing := missingSchedules(traces); len(missing) > 0 {
+	if missing := missingSchedules(traces, requiredVariants); len(missing) > 0 {
 		t.Fatalf("no schedule of the model replays %v", missing)
 	}
-	t.Run("a removed schedule fails", func(t *testing.T) {
-		kept := slices.DeleteFunc(slices.Clone(traces), func(trace modelreplay.Trace) bool { return strings.HasPrefix(trace.Name, "schedule3") })
-		if missing := missingSchedules(kept); !slices.Equal(missing, []string{"schedule3"}) {
-			t.Fatalf("without the replay of Schedule 3, the schedules %v are missing", missing)
+	t.Run("a removed variant fails", func(t *testing.T) {
+		const removed = "schedule6BoundedContinuationTest"
+		kept := slices.DeleteFunc(slices.Clone(traces), func(trace modelreplay.Trace) bool { return trace.Name == removed })
+		if missing := missingSchedules(kept, requiredVariants); !slices.Equal(missing, []string{removed}) {
+			t.Fatalf("without the replay of %s, the schedules %v are missing", removed, missing)
 		}
+	})
+	t.Run("a copy with a time-to-live fails", func(t *testing.T) {
+		impl, schedule := lrReal(), scheduled(t, traces, "schedule1LaterCopyBeforeEarlierDeadlineTest")
+		impl.copy = func(record rolelease.SendRecord, streamID string, predecessor uint64) (rolelease.Publish, error) {
+			p, err := rolelease.SendCopy(record, streamID, predecessor)
+			for i, h := range p.Headers {
+				if h.Name == native.HeaderNatsTTL {
+					p.Headers[i].Value = "259200s"
+				}
+			}
+			return p, err
+		}
+		faultFailsSchedule(t, schedule, impl, "publish", "259200s")
+		synctest.Test(t, func(t *testing.T) { restartDropsTheCopy(t, schedule, impl) })
 	})
 }
 
 func TestTheRoleEpochCodeFollowsTheOneHolderModelSchedulesRest(t *testing.T) {
 	t.Parallel()
-	replaySchedules(t, "(?!"+requiredSchedules+")")
+	traces := replaySchedules(t, "(?!"+requiredSchedules+")")
+	t.Run("an old record that waits for its project's slot fails", func(t *testing.T) {
+		impl := lrReal()
+		impl.end = func(w *lrWorld, key string, read rolelease.Entry, now time.Time) (rolelease.SendRecord, *rolelease.Batch, error) {
+			record, _, err := w.admission(key)
+			if err != nil || w.projectState(record.Project).Pending != nil {
+				return record, nil, err
+			}
+			return lrReal().end(w, key, read, now)
+		}
+		faultFailsSchedule(t, scheduled(t, traces, "oldSendEndsWithItsLossTest"), impl, "endSend", `the model "lost"`)
+	})
+	t.Run("an admission that reads the projects before the role's move fails", func(t *testing.T) {
+		impl := lrReal()
+		impl.admit = func(in rolelease.SendAdmissionInput) (rolelease.SendAdmission, error) {
+			if !slices.Contains(in.Sender.Caller.Projects, in.Project) {
+				return rolelease.SendAdmission{
+					Choice: rolelease.ChooseRefusal, Answer: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonForbiddenCaller},
+				}, nil
+			}
+			return rolelease.DecideSendAdmission(in)
+		}
+		faultFailsSchedule(t, scheduled(t, traces, "movingRoleRecordsNoSendTest"), impl, "publishUnseen", "forbidden_caller")
+	})
+	forwardFaultsFail(t, traces)
 }
 
-func missingSchedules(traces []modelreplay.Trace) []string {
-	return slices.DeleteFunc(slices.Clone(requiredScheduleIDs), func(id string) bool {
-		return slices.ContainsFunc(traces, func(trace modelreplay.Trace) bool { return strings.HasPrefix(trace.Name, id) })
+func forwardFaultsFail(t *testing.T, traces []modelreplay.Trace) {
+	t.Run("a settlement on another action's binding fails", func(t *testing.T) {
+		impl := lrReal()
+		impl.settleBinding = func(key string, read rolelease.Entry, binding rolelease.FenceBinding, s rolelease.ActionSettlement) (*rolelease.Batch, error) {
+			record, err := rolelease.DecodeAdmissionRecord(key, read.Value)
+			if err != nil {
+				return nil, err
+			}
+			digest, err := rolelease.RecordDigest(*record.Send)
+			if err != nil {
+				return nil, err
+			}
+			binding.Digest = digest.String()
+			return rolelease.SettleBinding(key, read, binding, s)
+		}
+		faultFailsSchedule(t, scheduled(t, traces, "forwardSettlesOnItsOwnEvidenceTest"), impl, "wrongForward", `the code answers "settled"`)
+	})
+	t.Run("a move that forgets its duplicate observation fails", func(t *testing.T) {
+		impl := lrReal()
+		impl.applyMove = func(key string, read rolelease.Entry, apply rolelease.MoveApply) (*rolelease.Batch, error) {
+			d, err := rolelease.DecodeMoveDecision(apply.Stage.Entry.Key, apply.Stage.Entry.Value)
+			if err != nil {
+				return nil, err
+			}
+			d.DuplicateAt = time.Time{}
+			if apply.Stage.Entry.Value, err = rolelease.EncodeMoveDecision(apply.Stage.Entry.Key, d); err != nil {
+				return nil, err
+			}
+			return rolelease.ApplyMoveSend(key, read, apply)
+		}
+		faultFailsSchedule(t, scheduled(t, traces, "movedForwardRaisesTheBarrierTest"), impl, "applyForwardMove", "barrier")
+	})
+	t.Run("a prefixed completion that raises the barrier fails", func(t *testing.T) {
+		impl := lrReal()
+		impl.settleBinding = func(key string, read rolelease.Entry, binding rolelease.FenceBinding, s rolelease.ActionSettlement) (*rolelease.Batch, error) {
+			batch, err := rolelease.SettleBinding(key, read, binding, s)
+			if err != nil || batch == nil || len(batch.Ops) != 1 {
+				return batch, err
+			}
+			next := s.Forward.Record
+			next.Barrier = *s.DuplicateAt
+			next.SwitchedAt = next.Barrier.Add(rolelease.ForwardSwitchWait)
+			forwardKey, err := rolelease.FormatKey(rolelease.KeyInfo{Kind: rolelease.KindForward, Generation: next.Generation})
+			if err != nil {
+				return nil, err
+			}
+			value, err := rolelease.EncodeForwardRecord(forwardKey, next)
+			if err != nil {
+				return nil, err
+			}
+			raised := rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{rolelease.WriteAdmissionTransition, rolelease.WriteForwardTransition},
+				batch.Ops[0], rolelease.UpdateOp(forwardKey, value, s.Forward.Revision))
+			return &raised, nil
+		}
+		faultFailsSchedule(t, scheduled(t, traces, "prefixedForwardLeavesTheRecordTest"), impl, "runForward", "barrier")
+	})
+}
+
+func scheduled(t *testing.T, traces []modelreplay.Trace, name string) []decodedState {
+	t.Helper()
+	i := slices.IndexFunc(traces, func(trace modelreplay.Trace) bool { return trace.Name == name })
+	if i < 0 {
+		t.Fatalf("the model has no schedule %s", name)
+	}
+	return decodeVariables(t, traces[i], leaseVariables)
+}
+
+func faultFailsSchedule(t *testing.T, states []decodedState, impl lrImpl, step, reason string) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		k, err := replayLeaseTrace(states, impl, map[lrOutcome]int{})
+		if err == nil {
+			t.Fatal("the schedule passes")
+		}
+		if states[k].Outcome.Name != step || !strings.Contains(err.Error(), reason) {
+			t.Fatalf("the schedule fails at state %d (%s): %v; want a failure of %s that names %q", states[k].index, states[k].step(), err, step, reason)
+		}
+	})
+}
+
+func restartDropsTheCopy(t *testing.T, states []decodedState, impl lrImpl) {
+	w, err := newLRWorld(states, impl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for w.k = 1; w.k < len(states); w.k++ {
+		o := states[w.k].Outcome
+		if _, err := lrSteps[o.Name](w, o); err != nil {
+			t.Fatalf("state %d (%s): %v", states[w.k].index, o.Name, err)
+		}
+		if o.Name != "fileStoreRestart" {
+			continue
+		}
+		if copies := w.mailbox.Stored(); len(copies) != 1 || copies[0].Sequence != 2 {
+			t.Fatalf("after the restart the stream holds %+v, want the later copy alone", copies)
+		}
+		return
+	}
+	t.Fatal("the schedule restarts no file store")
+}
+
+func missingSchedules(traces []modelreplay.Trace, required []string) []string {
+	return slices.DeleteFunc(slices.Clone(required), func(name string) bool {
+		return slices.ContainsFunc(traces, func(trace modelreplay.Trace) bool { return trace.Name == name })
 	})
 }
 

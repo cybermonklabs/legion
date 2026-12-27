@@ -49,7 +49,8 @@ module lease_receipts {
 
   // A send whose atomic publication answers ContainsDuplicateMessage or DuplicateMessageConflict
   // while the stream stored no message with its id. Only a leader read that finds the copy
-  // answers the sender stored; otherwise the send answers retry.
+  // answers the sender stored; otherwise the send is unavailable, and its record stays accepting and
+  // names no copy.
   action publishDuplicate(p: str): bool = {
     val pub = bucket.pubs + 1
     val stored = seqOf(mailbox, pub) > 0
@@ -59,8 +60,35 @@ module lease_receipts {
       mailbox.tail < MAX_SEQ,
       commit({
         ...now,
-        bucket: { ...bucket, pubs: pub },
-        outcome: { ...outcomeOf("publish", if (stored) "stored" else "retry", lease), project: p, seq: seqOf(mailbox, pub), pub: pub },
+        bucket: { ...bucket, pubs: pub, records: bucket.records.put(pub, { ...openRecord(p, 0, 0), generation: lease.pair.generation, state: "accepting" }) },
+        outcome: { ...outcomeOf("publishDuplicate", if (stored) "stored" else "unavailable", lease), project: p, seq: seqOf(mailbox, pub), pub: pub },
+      }),
+    }
+  }
+
+  // A send while a move holds the role is unavailable and records nothing, also a send of a caller
+  // that does not see its project, which a leased role refuses.
+  action publishMoving(p: str, seen: bool): bool = all {
+    lease.state == "activating",
+    commit({ ...now, outcome: { ...outcomeOf(if (seen) "publish" else "publishUnseen", "unavailable", lease), project: p } }),
+  }
+
+  // The old-record rule ends an accepting send that the stream holds no copy of, once no store can
+  // land one. One write ends the record, answers it and records its loss as owed, whatever decision
+  // holds the project's slot.
+  action endSend(pub: int): bool = {
+    val r = bucket.records.get(pub)
+    val nonce = bucket.nonce + 1
+    all {
+      lease.state == "active",
+      not(replicas.recovering),
+      accepting(bucket, pub),
+      not(mailbox.entries.keys().exists(s => isData(mailbox, s) and mailbox.entries.get(s).present and mailbox.entries.get(s).pub == pub)),
+      commit({
+        ...now,
+        bucket: { ...bucket, nonce: nonce, records: bucket.records.set(pub, { ...r, state: "lost", seq: 0, history: 0, original: NOWHERE, owed: true, ended: true, origin: "old_record" }) },
+        ledger: decide(ledger, pub, r.project, "lost", "unknown", nonce),
+        outcome: { ...outcomeOf("endSend", "lost", lease), project: r.project, pub: pub },
       }),
     }
   }
@@ -181,6 +209,14 @@ module lease_receipts {
     any { publish(project), storeCopy(project), publishDuplicate(project) },
     nondet seq = mailbox.entries.keys().oneOf()
     writeIndex(seq),
+    nondet pub = bucket.records.keys().oneOf()
+    endSend(pub),
+  }
+
+  // Sends to a role that a move holds.
+  action movingSendStep = {
+    nondet project = PROJECTS.oneOf()
+    any { publishMoving(project, true), publishMoving(project, false) }
   }
 
   action receiptStep = {

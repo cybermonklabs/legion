@@ -15,6 +15,7 @@ module lease_schedules {
   import lease_recovery.* from "./lease_recovery"
   import lease_inputs.* from "./lease_inputs"
   import lease_scan.* from "./lease_scan"
+  import lease_forward.* from "./lease_forward"
   import role_epoch_lease_steps.* from "./role_epoch_lease"
   import role_epoch as R from "./role_epoch"
 
@@ -102,6 +103,132 @@ module lease_schedules {
       .expect(outcome.result == "success" and stateA.handled == 1)
       .then(receipt(2))
       .expect(outcome.result == "success" and stateA.handled == 2)
+
+  // A send whose copy never reached the stream ends by the old-record rule while an expiry holds its
+  // project's slot. The same write records its loss, a retry answers lost at once, and the loss gets
+  // its marker and its one notice when the slot is free.
+  run oldSendEndsWithItsLossTest =
+    startAt(RECEIPTS_NOW)
+      .then(publish("a"))
+      .then(publishDuplicate("a"))
+      .expect(outcome.result == "unavailable" and accepting(bucket, 2) and mailbox.tail == 1)
+      .then(ageCopy(1))
+      .then(expire("a"))
+      .then(endSend(2))
+      .expect(stateA.slot.pub == 1 and bucket.records.get(2).owed and bucket.records.get(2).origin == "old_record")
+      .then(retrySend(2))
+      .expect(outcome.result == "lost")
+      .then(storeMarker("a"))
+      .then(storeNotice("a"))
+      .then(clearSlot("a"))
+      .then(installOwed(2))
+      .then(storeMarker("a"))
+      .then(storeNotice("a"))
+      .then(clearSlot("a"))
+      .expect(not(bucket.records.get(2).owed) and mailbox.notices.filter(n => n.pub == 2 and n.reason == "lost").size() == 1)
+
+  // Open counterexample to oneDecisionPerMessage. A recovery loses the record of a refused send, and the
+  // sender's retry stores a second copy under the same id. A bucket copy from before both brings back
+  // the first send's open record, whose dead letter names the first decision again. That record names
+  // the first copy, so the holder cannot refuse the second one, and its receipt decides the id a second
+  // time. The decision that the record owes, whose dead letter and notice are stored, then takes the slot
+  // and leaves it, though another message lies at the first copy's sequence, and the project's later mail
+  // is received.
+  run resentIdIsDecidedTwiceTest =
+    startAt(DECIDED_NOW)
+      .then(restoreStream(1))
+      .then(reconcileRecord(3))
+      .then(reconcileRecord(2))
+      .then(reconcileRecord(5))
+      .then(recoveryDone)
+      .then(recreateLeaseBucket)
+      .then(reconcileOrphan(1))
+      .then(recoveryDone)
+      .then(retrySend(3))
+      .expect(outcome.result == "stored" and outcome.seq == 5)
+      .then(publish("a"))
+      .then(restoreBoth(5))
+      .then(reconcileRecord(3))
+      .then(reconcileRecord(2))
+      .then(recoveryDone)
+      .expect(oneDecisionPerMessage)
+      .then(refuse(5))
+      .expect(outcome.result == "malformed" and oneDecisionPerMessage)
+      .then(receipt(5))
+      .expect(outcome.result == "success" and not(oneDecisionPerMessage))
+      .then(installOwed(3))
+      .expect(stateB.slot.marker and stateB.slot.notice)
+      .then(clearSlot("b"))
+      .expect(stateB.slot == EMPTY_SLOT and not(bucket.records.get(3).owed))
+      .then(publish("b"))
+      .then(receipt(mailbox.tail))
+      .expect(outcome.result == "success" and stateB.handled == mailbox.tail)
+
+  // A move holds the role: a send is unavailable and leaves no record, also where its caller does not
+  // see the project.
+  run movingRoleRecordsNoSendTest =
+    startAt(MIGRATE_NOW)
+      .then(prepare)
+      .then(publishMoving("a", true))
+      .then(publishMoving("a", false))
+      .expect(outcome.result == "unavailable" and bucket.records == Map())
+
+  // Another writer's copy has a forward's id. Evidence of another action settles nothing; the
+  // execution settles the forward on that copy, so the count falls and the barrier rises, once. The
+  // other forward finds its own copy after a lost answer and leaves the barrier.
+  run forwardSettlesOnItsOwnEvidenceTest =
+    startAt(FORWARD_NOW)
+      .then(admitForward)
+      .then(admitForward)
+      .then(foreignForward(1))
+      .then(wrongForward(1, "binding"))
+      .then(wrongForward(1, "copy"))
+      .then(wrongForward(1, "result"))
+      .then(wrongForward(1, "digest"))
+      .expect(forward.count == 2 and forward.barrier == 0)
+      .then(runForward(1))
+      .expect(forward.count == 1 and forward.barrier == 8)
+      .then(repeatForward(1))
+      .then(loseForward(2))
+      .then(runForward(2))
+      .expect(forward.count == 0 and forward.barrier == 8)
+
+  // A move's scan finds another writer's copy under an open forward's id. Its decision settles the
+  // forward after the commit and raises the barrier to the scan.
+  run movedForwardRaisesTheBarrierTest =
+    startAt(FORWARD_NOW)
+      .then(admitForward)
+      .then(foreignForward(1))
+      .then(prepare)
+      .then(quiesce)
+      .then(decideForwardMove(1))
+      .then(commitActivation)
+      .expect(forward.count == 1 and forward.barrier == 0)
+      .then(applyForwardMove(1))
+      .expect(forward.count == 0 and forward.barrier == 3)
+
+  // A move does not commit while it has not decided an open forward.
+  run undecidedForwardHoldsTheCommitTest =
+    refuses(startAt(FORWARD_NOW).then(admitForward).then(foreignForward(1)).then(prepare).then(quiesce), asked("commitActivation", "active"), _ => commitActivation)
+
+  // The generation takes the prefixed id form. A prefixed forward changes neither the count nor the
+  // barrier, also where it settles on another writer's copy and where it completes again.
+  run prefixedForwardLeavesTheRecordTest =
+    startAt(FORWARD_NOW)
+      .then(admitForward)
+      .then(runForward(1))
+      .then(switchForward)
+      .then(admitForward)
+      .expect(outcome.result == "prefixed")
+      .then(foreignForward(2))
+      .then(runForward(2))
+      .then(repeatForward(2))
+      .then(admitForward)
+      .then(runForward(3))
+      .expect(forward.count == 0 and forward.barrier == 0 and forward.sends.get(3).state == "stored")
+
+  // An outstanding legacy-form forward keeps the generation on the legacy id form.
+  run outstandingForwardStopsTheSwitchTest = refuses(startAt(FORWARD_NOW).then(admitForward), asked("switchForward", "switched"), _ => switchForward)
 
   // A copy whose send is not completed does not expire, also past its deadline: the completion
   // comes first.
@@ -258,8 +385,8 @@ module lease_schedules {
   // before the role serves, the expiry keeps its reason and notice id and gains one
   // current-history loss marker, which its slot and its record name; its notice follows serving,
   // no second sender decision is made, and a retry answers stored from the record, while a retry
-  // of a record that recovery ended lost answers lost once that loss's notice is stored, and
-  // unavailable before.
+  // of a record that recovery ended lost answers unavailable until that loss's notice is stored, and
+  // lost from then on, also while its slot is not clear.
   run schedule5PendingWinnerTest =
     startAt(RECOVER_NOW)
       .then(restoreStream(1))
@@ -278,9 +405,11 @@ module lease_schedules {
       .expect(outcome.result == "unavailable")
       .then(installOwed(3))
       .then(storeNotice("b"))
+      .then(retrySend(3))
+      .expect(outcome.result == "lost" and bucket.records.get(3).answered and stateB.slot.pub == 3)
       .then(clearSlot("b"))
       .then(retrySend(3))
-      .expect(outcome.result == "lost" and bucket.records.get(3).answered)
+      .expect(outcome.result == "lost")
 
   // Schedule 5: a second recovery brings back the bucket's older copy, whose pending expiry and
   // record name the lost copy at the sequence that the first recovery's marker holds. The slot and
@@ -499,6 +628,16 @@ module lease_schedules {
       .then(claimInput("replayClaim", "s1", FIRST_PAIR, "x1", 1))
       .expect(outcome.result == "authorized" and stateA.owner.attempt == "x1" and stateA.uncertain == 2)
 
+  // ICV4: while the id names the current O, a claim that binds it to another copy conflicts and writes
+  // nothing, and its own binding still answers.
+  run icv4ConflictingBindingTest =
+    startAt(INPUTS_NOW)
+      .then(inputClaim(1))
+      .then(claimInput("replayClaim", "s1", FIRST_PAIR, "x1", 2))
+      .expect(outcome.result == "conflict" and stateA.owner.seq == 1 and stateA.exposed == 1)
+      .then(replayClaim("x1"))
+      .expect(outcome.result == "authorized")
+
   // ICV5: a read-ahead claim does not wait for the paused earlier call and keeps its exposure in
   // K; after a local stop and a lost pair race, no cancellation commits and the successor claims
   // the unread original under its own attempt; the expiry stays unknown.
@@ -529,6 +668,58 @@ module lease_schedules {
       .then(nativeEnd("x1"))
       .then(cancelReceipt(1, "all"))
       .expect(outcome.result == "success" and stateA.handled == 1 and ledger.decisions.exists(d => d.kind == "cancelled"))
+
+  // ICV5: the join of the current O's attempt says nothing of the replaced one, which still admits the
+  // input.
+  run icv5InheritedExposureNeedsItsOwnProofTest =
+    startAt(INPUTS_NOW)
+      .then(inputClaim(1))
+      .then(inputClaim(1))
+      .expect(stateA.uncertain == 1 and stateA.owner.attempt == "x2")
+      .then(nativeEnd("x2"))
+      .then(cancelReceipt(1, "current"))
+      .expect(outcome.result == "refused" and stateA.handled == 0)
+      .then(nativeAdmit("x1"))
+      .then(completeAttempt("x1"))
+      .expect(outcome.result == "success" and stateA.handled == 1)
+
+  // ICV8: a rollback to a lease from before the claim loses K, so no K covers the input while the
+  // earlier attempt can still commit. The join of the current O's attempt cancels nothing; the proof
+  // for both does.
+  run icv8LostExposureCancelsNothing =
+    startAt(INPUTS_NOW)
+      .then(inputClaim(1))
+      .then(restorePreClaim)
+      .then(inputClaim(1))
+      .expect(stateA.uncertain == 0 and stateA.owner.attempt == "x2")
+      .then(nativeEnd("x2"))
+      .then(cancelReceipt(1, "current"))
+      .expect(outcome.result == "refused" and stateA.handled == 0)
+
+  run icv8LostExposureStillAdmitsTest =
+    icv8LostExposureCancelsNothing
+      .then(nativeAdmit("x1"))
+      .expect(world.attempts.get("x1").state == "admitted" and not(decidedPub(ledger, 1)))
+
+  run icv8FullProofCancelsAfterRollbackTest =
+    icv8LostExposureCancelsNothing
+      .then(nativeEnd("x1"))
+      .then(cancelReceipt(1, "all"))
+      .expect(outcome.result == "success" and stateA.handled == 1 and ledger.decisions.exists(d => d.kind == "cancelled"))
+
+  // ICV6: a rollback loses the recorded gate. The capture waits until a step of its own closes it
+  // again on the lease that came back.
+  run icv6RollbackRecordsTheGateAgainTest =
+    startAt(EXPOSURE_NOW)
+      .then(closeGate)
+      .then(restorePreClaim)
+      .expect(world.gate == "closed" and not(lease.gated))
+      .then(closeGate)
+      .then(captureBoundary)
+      .expect(lease.boundary == 3)
+
+  run icv6CaptureWaitsForTheRecordedGateTest =
+    refuses(startAt(EXPOSURE_NOW).then(closeGate).then(restorePreClaim), asked("captureBoundary", "captured"), _ => captureBoundary)
 
   // ICV6: conservatism ends only after the exposure gate closes and L is captured, and a copy a
   // legacy path showed expires with unknown read state.

@@ -1,0 +1,12 @@
+# moved-forward-keeps-barrier: a move that forgets when it saw another writer's copy violates forwardRecordIsExact.
+--- a/tests/models/role-epoch/lease_forward.qnt
++++ b/tests/models/role-epoch/lease_forward.qnt
+@@ -113,7 +113,7 @@
+       lease.activation.phase == "quiesced",
+       not(lease.activation.expired),
+       forward.sends.get(pub).moved == NOT_MOVED,
+-      movedForward({ ...noted(forward, pub, n), sends: forward.sends.setBy(pub, x => { ...x, moved: { frame: n, seen: seenNow(n) } }) }, "decideForwardMove", "decided", pub),
++      movedForward({ ...noted(forward, pub, n), sends: forward.sends.setBy(pub, x => { ...x, moved: { frame: n, seen: 0 } }) }, "decideForwardMove", "decided", pub),
+     }
+   }
+ 

@@ -7,14 +7,27 @@ module lease_refusal {
   import lease_replica.* from "./lease_replica"
   import lease_receipts.* from "./lease_receipts"
 
-  // The refusal decision of the holder for the copy at s: a handled receipt's checks, then the copy
-  // that an input owner binds, which refuses it, and a free slot.
+  // The record of the copy at s names another place: a recovery brought back the open record of an
+  // earlier send under the same publication id.
+  pure def namesAnotherCopy(b: Bucket, m: Mailbox, s: int): bool = {
+    val pub = copyPub(m, b, s)
+    all {
+      isData(m, s),
+      b.records.keys().contains(pub),
+      not(accepting(b, pub)),
+      { seq: b.records.get(pub).seq, history: b.records.get(pub).history } != { seq: s, history: m.entries.get(s).history },
+    }
+  }
+
+  // The refusal decision of the holder for the copy at s: a handled receipt's checks, then a record that
+  // names this copy, the copy that an input owner binds, which refuses it, and a free slot.
   pure def refusalAnswer(l: Lease, m: Mailbox, b: Bucket, s: int, nonce: int): ReceiptAnswer = {
     val p = copyProject(m, b, s)
     val pr = if (p == "") FRESH_PROJECT else l.projects.get(p)
     if (l.state != "active" or l.holder == "") answerOf("other_holder", "other_holder", l)
     else if (p == "" or not(SEES.get(l.holder).contains(p))) answerOf("not_owed", "unseen_project", l)
     else if (s <= pr.handled or expiryCovers(pr, s)) settledAt(pr, s, "current", l)
+    else if (namesAnotherCopy(b, m, s)) answerOf("malformed", "another_copy", l)
     else if (owedKind(b, m, s) != "") answerOf("retry", "decision_owed", l)
     else if (pr.owner.attempt != "" and pr.owner.seq == s) answerOf("input_claimed", "input_claimed", l)
     else if (pr.slot.kind != "") answerOf("retry", "slot_busy", l)

@@ -1,0 +1,14 @@
+# receipt-scan-stays-open: a continuation that reads its last page and never commits its receipt violates continuationCompletesWithinItsPages.
+--- a/tests/models/role-epoch/lease_scan.qnt
++++ b/tests/models/role-epoch/lease_scan.qnt
+@@ -54,8 +54,9 @@
+     val credited = if (a.reason == "moved") decide(ledger, pub, x.project, "handled", "", 0) else ledger
+     all {
+       x.target > 0,
++      pages <= span,
+       not(blocked),
+-      if (left == Set()) commit({
++      if (left == Set() and pages > span) commit({
+         ...now,
+         lease: a.lease,
+         bucket: if (a.reason == "moved") recordDecided(bucket, pub, "handled") else bucket,
