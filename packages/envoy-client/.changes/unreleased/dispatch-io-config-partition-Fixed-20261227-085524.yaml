@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  Dispatch configuration CLI and configuration-shape tests run in separate Bazel
+  targets. The I/O target keeps the other cases and its existing 60-second limit.
+time: 2026-12-27T08:55:24Z
