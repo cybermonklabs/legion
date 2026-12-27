@@ -131,6 +131,7 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/cipher/natshold/store.go", "natshold.Store.PutRecord"}, Verb: "update", Table: `s.table("nats_hold_records")`},
 	{Function: Function{"internal/cipher/natshold/store.go", "natshold.Store.DeleteCohort"}, Verb: "delete from", Table: `s.table("nats_hold_records")`},
 	{Function: Function{"internal/cipher/natshold/store.go", "natshold.Store.DeleteCohort"}, Verb: "insert into", Table: `s.table("nats_hold_record_deletes")`},
+	{Function: Function{"internal/cipher/store/storetest/handover.go", "storetest.*pristine.restore"}, Verb: "delete from", Table: "table"},
 	{Function: Function{"internal/cipher/natshold/store.go", "natshold.Store.PutCutover"}, Verb: "insert into", Table: `s.table("nats_cutover")`},
 }
 

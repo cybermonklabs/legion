@@ -70,6 +70,9 @@ var ItemRowWriters = map[string]map[string]string{
 		"PutRecord":    holdTableException,
 		"Restore":      holdTableException,
 	},
+	"internal/cipher/store/storetest/handover.go": {
+		"restore": "it empties the broker's tables of a test database that no session is in, and the broker's schema has no item table",
+	},
 	"internal/dispatch/api/ask_asked_of.go": {
 		"handAskOn": "the ask's owner lock, taken with the read of the owner it guards " +
 			"(requireOpenOwner, store.LockOwnerAndRead)",

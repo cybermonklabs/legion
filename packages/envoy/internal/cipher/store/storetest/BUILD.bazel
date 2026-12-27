@@ -1,8 +1,9 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "storetest",
     srcs = [
+        "handover.go",
         "replaced_subjects.go",
         "storetest.go",
     ],
@@ -18,5 +19,19 @@ go_library(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_test(
+    name = "storetest_test",
+    size = "small",  # keep
+    srcs = ["handover_test.go"],
+    embed = [":storetest"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )

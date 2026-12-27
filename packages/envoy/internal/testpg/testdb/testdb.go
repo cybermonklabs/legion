@@ -46,24 +46,32 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 	if err != nil {
 		t.Fatal(err)
 	}
+	conn := acquireAdmin(t, pool, adminURL, server.Host, name)
+	defer conn.release()
+	create(t, conn.Conn, server.Host, template, name)
+	t.Cleanup(func() { drop(t, pool, adminURL, server.Host, name) })
+	adminExec(t, conn.Conn, server.Host, WithoutJIT(name))
+	return DatabaseURL(*server, name, set...)
+}
+
+func create(t testing.TB, conn *pgx.Conn, host, template, name string) {
+	t.Helper()
 	from := ""
 	if template != "" {
 		from = " template " + pgx.Identifier{template}.Sanitize()
 	}
-	conn := acquireAdmin(t, pool, adminURL, server.Host, name)
+	adminExec(t, conn, host, "create database "+pgx.Identifier{name}.Sanitize()+from+" strategy file_copy")
+}
+
+func drop(t testing.TB, pool *pgxpool.Pool, adminURL, host, name string) {
+	t.Helper()
+	ctx, cancel := DropContext(t)
+	defer cancel()
+	conn := acquireAdmin(t, pool, adminURL, host, name)
 	defer conn.release()
-	adminExec(t, conn.Conn, server.Host, "create database "+pgx.Identifier{name}.Sanitize()+from+" strategy file_copy")
-	t.Cleanup(func() {
-		ctx, cancel := DropContext(t)
-		defer cancel()
-		conn := acquireAdmin(t, pool, adminURL, server.Host, name)
-		defer conn.release()
-		if err := Drop(ctx, conn.Conn, name); err != nil {
-			t.Fatalf("drop the test database on %s: %v", server.Host, err)
-		}
-	})
-	adminExec(t, conn.Conn, server.Host, WithoutJIT(name))
-	return DatabaseURL(*server, name, set...)
+	if err := Drop(ctx, conn.Conn, name); err != nil {
+		t.Fatalf("drop the test database on %s: %v", host, err)
+	}
 }
 
 func Drop(ctx context.Context, conn *pgx.Conn, name string) error {
@@ -313,6 +321,46 @@ type AdminPool struct {
 func (p *AdminPool) DatabaseOn(t testing.TB, template, prefix string, set ...string) string {
 	t.Helper()
 	return databaseOn(t, p.pool, p.url, template, prefix, set...)
+}
+
+// Create makes a copy of template, with JIT off, and answers its name. Nothing drops the copy: Drop
+// does, when its caller has no more use for it.
+func (p *AdminPool) Create(t testing.TB, template, prefix string) string {
+	t.Helper()
+	name, err := NewDatabaseName(prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Do(t, name, func(conn *pgx.Conn, host string) {
+		create(t, conn, host, template, name)
+		adminExec(t, conn, host, WithoutJIT(name))
+	})
+	return name
+}
+
+// Drop drops the database name, ending the sessions still in it.
+func (p *AdminPool) Drop(t testing.TB, name string) {
+	t.Helper()
+	adminURL := WithConnectDeadline(t, p.url)
+	drop(t, p.pool, adminURL, hostOf(adminURL), name)
+}
+
+// Do runs use on one of the pool's connections, taken for the database name.
+func (p *AdminPool) Do(t testing.TB, name string, use func(conn *pgx.Conn, host string)) {
+	t.Helper()
+	adminURL := WithConnectDeadline(t, p.url)
+	host := hostOf(adminURL)
+	conn := acquireAdmin(t, p.pool, adminURL, host, name)
+	defer conn.release()
+	use(conn.Conn, host)
+}
+
+func hostOf(adminURL string) string {
+	server, err := url.Parse(adminURL)
+	if err != nil {
+		return ""
+	}
+	return server.Host
 }
 
 func (p *AdminPool) Close() { p.pool.Close() }

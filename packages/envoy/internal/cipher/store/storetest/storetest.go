@@ -253,8 +253,11 @@ func URL(t testing.TB, params ...string) string {
 		}
 		set = append(set, param)
 	}
-	name := template(t, raw)
-	return adminPool(t).DatabaseOn(t, name, "broker_test", set...)
+	server, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("%s does not parse", DatabaseURLEnv)
+	}
+	return databases.lend(t, adminPool(t), *server, template(t, raw), set)
 }
 
 func Open(t testing.TB, params ...string) *store.Store {
