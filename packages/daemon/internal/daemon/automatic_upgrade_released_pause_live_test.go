@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"gopkg.in/yaml.v3"
@@ -215,8 +216,16 @@ func (r *upgradeRun) bootReleasedPause(s *upgradeStep, binary, image string, wri
 	if err != nil || brokerURL.Hostname() == "" {
 		s.fail("the local Kind broker has no valid address: %v", err)
 	}
+	cluster, err := kubeClient(config.Kubernetes{Kubeconfig: r.kubeconfig, Context: r.kubeContext})
+	if err != nil {
+		s.fail("load the isolated Kind API endpoint: %v", err)
+	}
+	apiURL, err := url.Parse(cluster.Host)
+	if err != nil || apiURL.Hostname() == "" {
+		s.fail("the isolated Kind API has no valid address: %v", err)
+	}
 	env := append(fixtureenv.Isolated(dir), "LEGION_LISTEN_FD=3", "HTTPS_PROXY="+proxy, "HTTP_PROXY="+proxy,
-		"NO_PROXY=127.0.0.0/8,localhost,::1,"+r.host+","+brokerURL.Host, "SSL_CERT_FILE="+ca,
+		"NO_PROXY=127.0.0.0/8,localhost,::1,"+r.host+","+brokerURL.Host+","+apiURL.Host, "SSL_CERT_FILE="+ca,
 		"SSL_CERT_DIR="+os.Getenv("SSL_CERT_DIR"))
 	env = sharedScratchBroker().withDaemonIdentity(env)
 	check := exec.CommandContext(testwait.Context(t), binary, "config", "check", "--config", path)
@@ -239,9 +248,6 @@ func (r *upgradeRun) bootReleasedPause(s *upgradeStep, binary, image string, wri
 	})
 	t.Cleanup(stop)
 	wantDigest := twoTreeDigest(t, binary)
-	if got := twoTreeDigest(t, fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid)); got != wantDigest {
-		s.fail("daemon executable digest %s, want %s", got, wantDigest)
-	}
 	base := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(r.apiPort))
 	r.d = &daemon{t: t, cfg: r.cfg, base: base, client: &http.Client{Timeout: 3 * time.Second}}
 	s.await(3*time.Minute, "the exact daemon to answer health", func() (bool, string) {
@@ -258,6 +264,9 @@ func (r *upgradeRun) bootReleasedPause(s *upgradeStep, binary, image string, wri
 		response.Body.Close()
 		return response.StatusCode == http.StatusOK, response.Status
 	})
+	if got := twoTreeDigest(t, fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid)); got != wantDigest {
+		s.fail("daemon executable digest %s, want %s", got, wantDigest)
+	}
 	s.note("booted daemon executable %s with worker image %s", wantDigest, image)
 	return stop
 }
