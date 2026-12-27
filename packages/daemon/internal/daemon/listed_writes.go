@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -40,9 +41,37 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error, reconcile, l
 	return true
 }
 
-func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue, decides bool) (*intake.StatusChange, error) {
+type listedChange struct {
+	intake.StatusChange
+	heldTodo bool
+}
+
+func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue, decides bool) (*listedChange, error) {
 	if !recorded.Behind(listed.Seq) {
 		return nil, nil
+	}
+	var events []json.RawMessage
+	read := false
+	if recorded.StoppedBy != "" {
+		after, err := w.unappliedTodoFrom(ctx, recorded)
+		if err != nil {
+			return nil, err
+		}
+		if events, err = w.listedEvents(ctx, recorded, after); err != nil {
+			return nil, err
+		}
+		todo, err := intake.FirstPersonsStatusChangeTo(events, listed.Seq, "todo")
+		if err != nil {
+			return nil, err
+		}
+		if todo != nil {
+			return &listedChange{StatusChange: *todo, heldTodo: true}, nil
+		}
+		events = slices.DeleteFunc(events, func(raw json.RawMessage) bool {
+			change, err := intake.StatusChangeOf(raw)
+			return err == nil && change.Seq <= recorded.LastDispatchSeq
+		})
+		read = true
 	}
 	stoppedTodo := recorded.StoppedBy != "" && listed.Status == "todo"
 	if !record.InWorkflow(recorded) && !decides && !stoppedTodo {
@@ -56,12 +85,44 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 			}
 		}
 	}
-	events, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)
+	if !read {
+		var err error
+		if events, err = w.listedEvents(ctx, recorded, recorded.LastDispatchSeq); err != nil {
+			return nil, err
+		}
+	}
+	change, err := intake.NewestStatusChange(events, listed.Seq)
+	if err != nil || change == nil {
+		return nil, err
+	}
+	return &listedChange{StatusChange: *change}, nil
+}
+
+func (w *workflowRuntime) listedEvents(ctx context.Context, recorded record.Issue, after int64) ([]json.RawMessage, error) {
+	events, err := w.dispatch.EventsAfter(ctx, recorded.Key, after)
 	if err != nil {
 		return nil, fmt.Errorf("read the event log of %s after %d from Dispatch for the write of the status its listing shows: %w",
-			recorded.Key, recorded.LastDispatchSeq, err)
+			recorded.Key, after, err)
 	}
-	return intake.NewestStatusChange(events, listed.Seq)
+	return events, nil
+}
+
+func (w *workflowRuntime) unappliedTodoFrom(ctx context.Context, recorded record.Issue) (int64, error) {
+	if recorded.DispatchStatus != "todo" || recorded.LastDispatchSeq <= 0 {
+		return recorded.LastDispatchSeq, nil
+	}
+	var applied int64
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		applied, err = w.records.DispatchIssueApplied(ctx, tx, recorded.Key)
+		return err
+	}); err != nil {
+		return 0, fmt.Errorf("read the last Dispatch event of %s its handlers applied: %w", recorded.Key, err)
+	}
+	if applied < recorded.LastDispatchSeq {
+		return recorded.LastDispatchSeq - 1, nil
+	}
+	return recorded.LastDispatchSeq, nil
 }
 
 func (w *workflowRuntime) outOfWorkflowSource(ctx context.Context, recorded record.Issue) (bool, error) {
