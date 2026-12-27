@@ -1386,8 +1386,8 @@ func longestNotice(t *testing.T) (record listenerwire.CatchupDeadLetterRecord, s
 // one space at each end, and after it EVENT_ID "other", and one that names them in the other order,
 // each get a notice naming " id ", spaces kept, which a decode that matches keys in any case reads
 // as "other" in one of the two orders; one whose event_id is an escaped lone surrogate, which has no
-// UTF-8 encoding, and one whose event_id is white space alone, which the schema admits and no
-// notice's source_event_id may be, each get a notice naming the digest.
+// UTF-8 encoding, gets a notice naming the digest. One whose event_id is white space alone is no
+// envelope, so it states no sender: its dead letter names no notice, and nobody gets one.
 func TestANoticeNamesItsCopysEventIDOfUpTo256BytesAndTheDigestPastThem(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	var issuedAt atomic.Int64
@@ -1431,6 +1431,18 @@ func TestANoticeNamesItsCopysEventIDOfUpTo256BytesAndTheDigestPastThem(t *testin
 	}
 
 	c := r.contextOf(1, rigSession, 0)
+	letterOf := func(what, before, eventID, after string) (storedLetter, string) {
+		t.Helper()
+		body := `{` + before + `"event_id":` + eventID + `,"source":"agent","source_event_id":"e","topic":"` + contracts.AgentSubject(catchuptest.CopyProject, rigSession) +
+			`","dedupe_key":"d","issued_at":1,"payload_summary":"a refused message","trace_id":"t","sender":{"session_id":"` + letterSender + `"}` + after + `}`
+		seq, digest := r.letterCopyOf(c.ctx, "", []byte(body))
+		c.deadLettered(c.refusal(seq))
+		letters := lettersOf(c.deadLetters(), digest)
+		if len(letters) != 1 {
+			t.Fatalf("the copy whose event_id is %s has %d dead letters, want one", what, len(letters))
+		}
+		return letters[0], digest
+	}
 	for _, copied := range []struct {
 		what   string
 		before string
@@ -1442,20 +1454,19 @@ func TestANoticeNamesItsCopysEventIDOfUpTo256BytesAndTheDigestPastThem(t *testin
 		{`" id " and after it an EVENT_ID "other"`, "", `" id "`, `,"EVENT_ID":"other"`, " id "},
 		{`" id " after an EVENT_ID "other"`, `"EVENT_ID":"other",`, `" id "`, "", " id "},
 		{"an escaped lone surrogate", "", `"\ud800"`, "", ""},
-		{"white space alone", "", `" \t "`, "", ""},
 	} {
-		body := `{` + copied.before + `"event_id":` + copied.eventID + `,"source":"agent","source_event_id":"e","topic":"` + contracts.AgentSubject(catchuptest.CopyProject, rigSession) +
-			`","dedupe_key":"d","issued_at":1,"payload_summary":"a refused message","trace_id":"t","sender":{"session_id":"` + letterSender + `"}` + copied.after + `}`
-		seq, digest := r.letterCopyOf(c.ctx, "", []byte(body))
-		c.deadLettered(c.refusal(seq))
-		letters := lettersOf(c.deadLetters(), digest)
-		if len(letters) != 1 {
-			t.Fatalf("the copy whose event_id is %s has %d dead letters, want one", copied.what, len(letters))
-		}
-		got := c.oneNotice("the notice of the copy whose event_id is "+copied.what, letterNotice, letters[0])
+		letter, digest := letterOf(copied.what, copied.before, copied.eventID, copied.after)
+		got := c.oneNotice("the notice of the copy whose event_id is "+copied.what, letterNotice, letter)
 		if want := cmp.Or(copied.named, digest); got.envelope.SourceEventID != want {
 			t.Errorf("the notice of the copy whose event_id is %s names the source_event_id %q, want %q", copied.what, got.envelope.SourceEventID, want)
 		}
+	}
+	letter, digest := letterOf("white space alone", "", `" \t "`, "")
+	if letter.record.NoticeSubject != "" || letter.record.NoticeNonce != "" {
+		t.Errorf("the dead letter of the copy whose event_id is white space alone is %+v, want one with no notice subject or nonce", letter.record)
+	}
+	if notices := r.notices(letterNotice, c.letterKey(digest)); len(notices) != 0 {
+		t.Errorf("the sender's notice lane holds %d notices of the copy whose event_id is white space alone, want none", len(notices))
 	}
 }
 

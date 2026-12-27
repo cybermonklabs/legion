@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type Envelope struct {
@@ -64,6 +66,62 @@ type EnvelopeGithubBodyOmitted struct {
 	Pusher      string `json:"pusher,omitempty"`
 	Sender      string `json:"sender,omitempty"`
 	HeadSubject string `json:"head_subject,omitempty"`
+}
+
+func (e *Envelope) field(key string) any {
+	switch key {
+	case "event_id":
+		return &e.EventID
+	case "source":
+		return &e.Source
+	case "source_event_id":
+		return &e.SourceEventID
+	case "source_session":
+		return &e.SourceSession
+	case "source_dedupe_key":
+		return &e.SourceDedupeKey
+	case "topic":
+		return &e.Topic
+	case "dedupe_key":
+		return &e.DedupeKey
+	case "issued_at":
+		return &e.IssuedAt
+	case "expires_at":
+		return &e.ExpiresAt
+	case "kept_at":
+		return &e.KeptAt
+	case "holder_epoch":
+		return &e.HolderEpoch
+	case "mention_dedupe_keys":
+		return &e.MentionDedupeKeys
+	case "role":
+		return &e.Role
+	case "payload_summary":
+		return &e.PayloadSummary
+	case "payload_ref":
+		return &e.PayloadRef
+	case "payload":
+		return &e.Payload
+	case "trace_id":
+		return &e.TraceID
+	case "sender":
+		return &e.Sender
+	case "in_reply_to":
+		return &e.InReplyTo
+	case "supersedes":
+		return &e.Supersedes
+	case "urgency":
+		return &e.Urgency
+	case "expects_reply":
+		return &e.ExpectsReply
+	case "github_event":
+		return &e.GithubEvent
+	case "github_body":
+		return &e.GithubBody
+	case "github_body_omitted":
+		return &e.GithubBodyOmitted
+	}
+	return nil
 }
 
 func (e Envelope) Validate() error {
@@ -152,6 +210,36 @@ func (e Envelope) Validate() error {
 	return nil
 }
 
+// ValidateSend is Validate and each bound on a field that DecodeEnvelope and the TypeScript readers
+// hold. It also passes a format they do not read yet. Validate alone takes a message that was stored
+// before the bounds held.
+func (e Envelope) ValidateSend() error {
+	if err := e.Validate(); err != nil {
+		return err
+	}
+	if e.IssuedAt < -9007199254740991 || e.IssuedAt > 9007199254740991 {
+		return fmt.Errorf("issued_at must be from -9007199254740991 to 9007199254740991")
+	}
+	if e.ExpiresAt != nil && (*e.ExpiresAt < -9007199254740991 || *e.ExpiresAt > 9007199254740991) {
+		return fmt.Errorf("expires_at must be from -9007199254740991 to 9007199254740991")
+	}
+	if e.KeptAt != nil && (*e.KeptAt < -9007199254740991 || *e.KeptAt > 9007199254740991) {
+		return fmt.Errorf("kept_at must be from -9007199254740991 to 9007199254740991")
+	}
+	if e.HolderEpoch != nil && (*e.HolderEpoch < 1 || *e.HolderEpoch > 9007199254740991) {
+		return fmt.Errorf("holder_epoch must be from 1 to 9007199254740991")
+	}
+	if e.GithubBody != "" && utf8.RuneCountInString(e.GithubBody) < 2 {
+		return fmt.Errorf("github_body must hold at least 2 characters")
+	}
+	if e.GithubBodyOmitted != nil {
+		if e.GithubBodyOmitted.BodyBytes < 0 || e.GithubBodyOmitted.BodyBytes > 9007199254740991 {
+			return fmt.Errorf("github_body_omitted.body_bytes must be from 0 to 9007199254740991")
+		}
+	}
+	return nil
+}
+
 const WorkerTextSHA256Pattern = "^[0-9a-f]{64}$"
 
 // EnvelopeFormat is a JSON integer of at least one; zero represents an omitted field in a typed envelope.
@@ -181,205 +269,22 @@ type ignoredEnvelopeFormat struct{}
 func (*ignoredEnvelopeFormat) UnmarshalJSON([]byte) error { return nil }
 
 // UnsupportedEnvelopeFormatError means the body waits for a reader of Format, not a dead letter.
-type UnsupportedEnvelopeFormatError struct{ Format float64 }
+type UnsupportedEnvelopeFormatError = native.UnsupportedEnvelopeFormatError
 
-func (e *UnsupportedEnvelopeFormatError) Error() string {
-	return fmt.Sprintf("unsupported envelope format %v", e.Format)
-}
-
-// DecodeEnvelope reads format before validating a supported body's remaining fields. Unknown keys are ignored.
+// DecodeEnvelope is the envelope whose fields native.ReadEnvelope reads from body, so a stored
+// message means the same to it, to StatedSender and to the TypeScript readers.
 func DecodeEnvelope(body []byte) (Envelope, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
-		return Envelope{}, fmt.Errorf("envelope must be a JSON object")
+	fields, err := native.ReadEnvelope(body)
+	if err != nil {
+		return Envelope{}, err
 	}
-	format := EnvelopeFormat(1)
-	if raw, present := fields["format"]; present {
-		if err := json.Unmarshal(raw, &format); err != nil {
-			return Envelope{}, err
+	item := Envelope{Format: 1}
+	for key, raw := range fields {
+		if err := json.Unmarshal(raw, item.field(key)); err != nil {
+			return Envelope{}, fmt.Errorf("envelope %s: %w", key, err)
 		}
-		// format has its own rule, EnvelopeFormat's, which takes any JSON spelling of a whole number
-		// such as 1.0; the shape judges the remaining fields, whose integers are decimal.
-		delete(fields, "format")
-	}
-	if format > 1 {
-		return Envelope{}, &UnsupportedEnvelopeFormatError{Format: float64(format)}
-	}
-	if !envelopeWireShape.holdsFields(fields) {
-		return Envelope{}, fmt.Errorf("malformed envelope")
-	}
-	var item Envelope
-	if err := json.Unmarshal(body, &item); err != nil {
-		return Envelope{}, err
-	}
-	item.Format = format
-	if err := item.Validate(); err != nil {
-		return Envelope{}, err
 	}
 	return item, nil
-}
-
-type envelopeShape struct {
-	kind       string
-	minLength  int
-	minimum    float64
-	required   []string
-	properties map[string]envelopeShape
-	items      *envelopeShape
-	values     []string
-}
-
-var envelopeWireShape = envelopeShape{kind: "object",
-	required: []string{"event_id", "source", "source_event_id", "topic", "dedupe_key", "issued_at", "payload_summary", "trace_id"},
-	properties: map[string]envelopeShape{"format": {kind: "integer",
-		minimum: 1},
-		"event_id": {kind: "string",
-			minLength: 1},
-		"source": {kind: "string",
-			values: []string{"agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch", "dispatch-repair", "legion-daemon"}},
-		"source_event_id": {kind: "string",
-			minLength: 1},
-		"source_session": {kind: "string"},
-		"source_dedupe_key": {kind: "string",
-			minLength: 1},
-		"topic": {kind: "string",
-			minLength: 1},
-		"dedupe_key": {kind: "string",
-			minLength: 1},
-		"issued_at":  {kind: "integer"},
-		"expires_at": {kind: "integer"},
-		"kept_at":    {kind: "integer"},
-		"holder_epoch": {kind: "integer",
-			minimum: 1},
-		"mention_dedupe_keys": {kind: "object",
-			items: &envelopeShape{kind: "string"}},
-		"role": {kind: "string",
-			minLength: 1},
-		"payload_summary": {kind: "string",
-			minLength: 1},
-		"payload_ref": {kind: "string"},
-		"payload":     {kind: "string"},
-		"trace_id": {kind: "string",
-			minLength: 1},
-		"sender": {kind: "object",
-			required: []string{"session_id"},
-			properties: map[string]envelopeShape{"session_id": {kind: "string",
-				minLength: 1},
-				"machine": {kind: "string"},
-				"cwd":     {kind: "string"},
-				"title":   {kind: "string"},
-				"roles": {kind: "array",
-					items: &envelopeShape{kind: "string"}}}},
-		"in_reply_to": {kind: "string",
-			minLength: 1},
-		"supersedes": {kind: "string",
-			minLength: 1},
-		"urgency": {kind: "string",
-			values: []string{"low", "med", "high", "blocking"}},
-		"expects_reply": {kind: "enum",
-			values: []string{"false", "\"optional\"", "\"required\""}},
-		"github_event": {kind: "string",
-			minLength: 1},
-		"github_body": {kind: "string",
-			minLength: 2},
-		"github_body_omitted": {kind: "object",
-			required: []string{"body_omitted", "body_bytes", "event", "delivery", "repository"},
-			properties: map[string]envelopeShape{"body_omitted": {kind: "string",
-				minLength: 1},
-				"body_bytes": {kind: "integer",
-					minimum: 0},
-				"event": {kind: "string",
-					minLength: 1},
-				"action": {kind: "string"},
-				"delivery": {kind: "string",
-					minLength: 1},
-				"repository": {kind: "string",
-					minLength: 1},
-				"object_id":    {kind: "string"},
-				"object_name":  {kind: "string"},
-				"number":       {kind: "string"},
-				"head_sha":     {kind: "string"},
-				"before":       {kind: "string"},
-				"pusher":       {kind: "string"},
-				"sender":       {kind: "string"},
-				"head_subject": {kind: "string"}}}}}
-
-func (s envelopeShape) holds(raw json.RawMessage) bool {
-	raw = bytes.TrimSpace(raw)
-	if s.kind == "enum" {
-		// Go readers retain the reply field's deployed legacy and null forms.
-		var text string
-		if string(raw) != "null" && json.Unmarshal(raw, &text) == nil {
-			raw = []byte(strconv.Quote(text))
-		}
-		if string(raw) == "null" || string(raw) == "\"none\"" {
-			return true
-		}
-		for _, value := range s.values {
-			if string(raw) == value {
-				return true
-			}
-		}
-		return false
-	}
-	if len(raw) == 0 || string(raw) == "null" {
-		return false
-	}
-	switch s.kind {
-	case "string":
-		var value string
-		if json.Unmarshal(raw, &value) != nil || len(value) < s.minLength {
-			return false
-		}
-		if len(s.values) > 0 {
-			for _, allowed := range s.values {
-				if allowed == value {
-					return true
-				}
-			}
-			return false
-		}
-		return true
-	case "integer":
-		_, err := strconv.ParseInt(string(raw), 10, 64)
-		return err == nil
-	case "array":
-		var values []json.RawMessage
-		if json.Unmarshal(raw, &values) != nil || values == nil {
-			return false
-		}
-		for _, value := range values {
-			if !s.items.holds(value) {
-				return false
-			}
-		}
-		return true
-	case "object":
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(raw, &fields) != nil || fields == nil {
-			return false
-		}
-		return s.holdsFields(fields)
-	}
-	return false
-}
-
-func (s envelopeShape) holdsFields(fields map[string]json.RawMessage) bool {
-	for _, key := range s.required {
-		if _, ok := fields[key]; !ok {
-			return false
-		}
-	}
-	for key, value := range fields {
-		if shape, ok := s.properties[key]; ok {
-			if !shape.holds(value) {
-				return false
-			}
-		} else if s.items != nil && !s.items.holds(value) {
-			return false
-		}
-	}
-	return true
 }
 
 // UncapturedTopicWarning is the warning POST /v1/interests/subscribe answers for topic, a

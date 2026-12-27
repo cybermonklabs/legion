@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -561,8 +560,7 @@ func (s *Service) noticeAt(ctx context.Context, seq uint64, letter listenerwire.
 // as it could one derived from what the notice names. Its source_event_id
 // names the refused message's envelope, eventID, where that is at most
 // listenerwire.CatchupDeadLetterSourceEventIDMaxBytes, and the copy's digest where the copy names
-// none, a longer one or one of white space alone, which Validate refuses as a source_event_id
-// though the envelope schema admits it as an event_id, so the largest legal notice encodes at
+// none or a longer one, so the largest legal notice encodes at
 // listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes and every notice validates; its payload is
 // the record's listenerwire.CatchupDeadLetterNotice: the refused message's identity, its recipient
 // and why, and no copy of its payload. Its summary says that the recipient refused the message for
@@ -587,7 +585,7 @@ func noticeEnvelope(stored storedDeadLetter, eventID string, now time.Time) (lis
 	if err != nil {
 		return listenerwire.Envelope{}, fmt.Errorf("encode the dead letter's notice on %s: %w", record.NoticeSubject, err)
 	}
-	if len(eventID) > listenerwire.CatchupDeadLetterSourceEventIDMaxBytes || strings.TrimSpace(eventID) == "" {
+	if eventID == "" || len(eventID) > listenerwire.CatchupDeadLetterSourceEventIDMaxBytes {
 		eventID = record.PublicationDigest
 	}
 	summary := "Session " + record.RecipientSessionID + " refused your message for good: " + record.Reason + "."

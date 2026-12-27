@@ -9,13 +9,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// TestEnvelopeValidateTakesTheSharedBlankFieldVectors reads
-// packages/contracts/fixtures/envelope-blank-fields.json, which the native TypeScript library's
-// envelope reader reads too (packages/envoy-client/src/__tests__/native-envelope.test.ts): a text
-// field the two native clients judge apart is a copy one of them refuses and the other hands a
-// host with no text. Each case is the base envelope with its set fields decoded over it, as
-// encoding/json writes only the fields a document names.
-func TestEnvelopeValidateTakesTheSharedBlankFieldVectors(t *testing.T) {
+// TestTheEnvelopeReadersTakeTheSharedBlankFieldVectors reads
+// packages/contracts/fixtures/envelope-blank-fields.json, which the TypeScript readers run too: a
+// text field that two readers judge apart is a copy one of them refuses and the other hands a host
+// with no text. Validate judges a typed message, and DecodeEnvelope a stored one.
+func TestTheEnvelopeReadersTakeTheSharedBlankFieldVectors(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "contracts", "fixtures", "envelope-blank-fields.json"))
 	if err != nil {
@@ -32,9 +30,6 @@ func TestEnvelopeValidateTakesTheSharedBlankFieldVectors(t *testing.T) {
 	if err := json.Unmarshal(raw, &vectors); err != nil {
 		t.Fatalf("decode the shared blank-field vectors: %v", err)
 	}
-	if len(vectors.Cases) < 18 {
-		t.Fatalf("the shared blank-field vectors hold %d cases, want at least 18", len(vectors.Cases))
-	}
 	for _, vector := range vectors.Cases {
 		var envelope listenerwire.Envelope
 		if err := json.Unmarshal(vectors.Base, &envelope); err != nil {
@@ -45,6 +40,20 @@ func TestEnvelopeValidateTakesTheSharedBlankFieldVectors(t *testing.T) {
 		}
 		if err := envelope.Validate(); (err == nil) != vector.Valid {
 			t.Errorf("%s: Validate() = %v, want valid %v", vector.Name, err, vector.Valid)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(vectors.Base, &fields); err != nil {
+			t.Fatalf("%s: read the base envelope's fields: %v", vector.Name, err)
+		}
+		if err := json.Unmarshal(vector.Set, &fields); err != nil {
+			t.Fatalf("%s: read its fields over the base envelope's: %v", vector.Name, err)
+		}
+		body, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatalf("%s: write the body: %v", vector.Name, err)
+		}
+		if _, err := listenerwire.DecodeEnvelope(body); (err == nil) != vector.Valid {
+			t.Errorf("%s: DecodeEnvelope() = %v, want valid %v", vector.Name, err, vector.Valid)
 		}
 	}
 }

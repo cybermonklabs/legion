@@ -33,6 +33,7 @@ go_test(
     srcs = [
         "catchup_live_test.go",
         "envelope_blank_fields_test.go",
+        "envelope_send_test.go",
         "expects_reply_test.go",
         "fixtures_test.go",
         "health_live_test.go",
