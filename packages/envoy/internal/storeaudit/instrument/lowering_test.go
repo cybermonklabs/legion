@@ -393,6 +393,33 @@ func TestGeneratedSourcesKeepTypesAndInitializationOrder(t *testing.T) {
 	}
 }
 
+func TestALaterPackagesTypeOverAKnownHolderIsRegistered(t *testing.T) {
+	t.Parallel()
+	native := types.NewPackage(natsGo, "nats")
+	conn := types.NewNamed(types.NewTypeName(token.NoPos, native, "Conn", nil), types.NewStruct(nil, nil), nil)
+	receiver := types.NewVar(token.NoPos, native, "", types.NewPointer(conn))
+	failed := types.NewTuple(types.NewVar(token.NoPos, native, "", types.Universe.Lookup("error").Type()))
+	conn.AddMethod(types.NewFunc(token.NoPos, native, "PublishMsg", types.NewSignatureType(receiver, nil, nil, nil, failed, false)))
+	held := types.NewPackage("example.com/held", "held")
+	holder := types.NewNamed(types.NewTypeName(token.NoPos, held, "holder", nil),
+		types.NewStruct([]*types.Var{types.NewField(token.NoPos, held, "Conn", types.NewPointer(conn), true)}, nil), nil)
+	index := &promotionIndex{census: &census{program: &program{bodies: map[string]*ast.File{}}}}
+	index.add(holder)
+	index.mark()
+	made := types.NewSignatureType(nil, nil, nil, nil, types.NewTuple(types.NewVar(token.NoPos, held, "", holder)), false)
+	index.add(made)
+	index.mark()
+	if !index.hasUnemitted(made, nil) {
+		t.Fatal("a function that returns a known holder leads to no registration")
+	}
+	plain := types.NewSignatureType(nil, nil, nil, nil, failed, false)
+	index.add(plain)
+	index.mark()
+	if index.hasUnemitted(plain, nil) {
+		t.Fatal("a function that returns no holder leads to a registration")
+	}
+}
+
 func originOf(t *testing.T, source, file, marker string) register.Origin {
 	t.Helper()
 	before, _, found := strings.Cut(source, marker)
