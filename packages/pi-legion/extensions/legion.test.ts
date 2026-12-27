@@ -1182,7 +1182,7 @@ describe.skipIf(skip)("a final workspace save", () => {
   test("shutdown reports an unacknowledged save before the worker grace expires", async () => {
     const { socket, requests, stop } = await recordSocket([enabled, null]);
     const pane = await bootPane({ role: "implementer", workspace, recordSocket: socket });
-    const finished = hook(pane.handlers, "session_shutdown")({}, pane.context);
+    const finished = Promise.resolve(hook(pane.handlers, "session_shutdown")({}, pane.context));
     // Use the platform clock: a silent Unix socket must not consume the shim's real grace.
     const expired = Promise.withResolvers<null>();
     const timer = setTimeout(() => expired.resolve(null), 4_500);
