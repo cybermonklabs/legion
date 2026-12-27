@@ -84,7 +84,9 @@ export async function prepareWorkingCopy(
   )
   const task = assigned?.[0]
   if (record?.key !== claim.issue || assigned?.length !== 1 || task?.branch === undefined) {
-    throw new Error("The daemon must name one active implementer task with a branch for this claim")
+    throw new Error(
+      `The daemon must name one active ${claim.role} task with a branch for this claim`,
+    )
   }
   const repository = env["LEGION_CODEX_REPOSITORY"]
   if (repository === undefined || repository === "") {

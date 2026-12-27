@@ -833,23 +833,26 @@ With Dispatch configured, the `dispatch-first` hook puts its routing text into e
 The `hooks/hooks.json` bullet of "Architecture" describes the events.
 
 The other root skills stay out of this plugin because they belong to Legion's roles (`packages/pi-shared/src/role-skills.json` names each role's; the partition is in `scripts/pi-plugin-prepack.sh` at the repository root).
-A phase worker on Claude Code loads this plugin alongside its role's generated plugins under `legion/` (below).
+A Legion role on Claude Code loads this plugin alongside its role's generated plugins under `legion/` (below).
 Link another root skill here only when a standalone Claude Code session needs it.
 
-## Legion phase workers
+## Legion roles
 
-A Legion daemon can run a phase worker (planner, implementer, tester, reviewer or merger) on
+A Legion daemon can run any role, the architect and the controller included, on
 Claude Code when `legion.yaml` sets `worker_backends: {<role>: claude}`,
-under either runtime (see `docs/deployment.md`, "Phase workers on Claude Code"). The daemon launches
+under either runtime (see `docs/deployment.md`, "A role on Claude Code"). The daemon launches
 `legion claude-bridge -- claude -p …` with this package and, as plugin directories, the
 role's three generated plugins under `legion/roles/<role>/`, and a per-claim
 `CLAUDE_CONFIG_DIR`. In that pane the MCP server:
 
 - registers the session with the daemon once its transcript exists, claims the issue's Envoy role
   and reports ready (`src/legion-claim.ts`, over the claim boot `@sjawhar/pi-legion` shares);
-- serves the `legion` tool: `read_record`, `handoff_complete` and `request_backward_move`, the
-  phase ops `@sjawhar/pi-legion`'s tool serves, on the same schema and executor
-  (`src/legion-tool.ts`);
+  a controller's pane claims its project instead, and claims it again under the id a `/clear` moves
+  the session to (`src/legion-controller.ts`);
+- serves the `legion` tool with the operations of the role that `LEGION_ROLE` names
+  (`src/legion-tool.ts`), from the table, fields and executor of
+  `@legion/pi-shared/legion-role-ops`, which `@sjawhar/pi-legion`'s tool and the Codex role server
+  use too;
 - hands each Envoy delivery to the bridge's socket (`LEGION_CLAUDE_INBOX`), which sends it to
   Claude Code as a user turn (`src/legion-inbox.ts`): the bridge
   starts a turn with it when Claude Code is idle, and sends it as the next user message of the
@@ -863,8 +866,10 @@ role's three generated plugins under `legion/roles/<role>/`, and a per-claim
 `legion/roles/<role>/<plugin>`, which together hold the skills of that role's row of the role
 skill table (`packages/pi-shared/src/role-skills.json`) and nothing of another row. `legion` holds
 Legion's own skills from the repository's `skills/`, `@sjawhar/pi-legion`'s task agents
-(`packages/pi-legion/agents/`) in Claude Code's
-agent format and the phase reminder's hooks (`legion/roles/<role>/legion/hooks/hooks.json`).
+(`packages/pi-legion/agents/`) in Claude Code's agent format, and the hooks
+(`legion/roles/<role>/legion/hooks/hooks.json`): the phase reminder's, and one that denies the
+`legion` tool to a subagent. Claude Code gives an agent that lists no tools every tool of the
+session, so the build writes `disallowedTools: mcp__legion__legion` into such an agent.
 `superpowers` and `compound-engineering` each hold the row's skills of that community package,
 copied whole from the release this package pins in its `devDependencies`, with its LICENSE, under
 the plugin name the package gives itself: a community skill calls its siblings by that name
@@ -879,6 +884,17 @@ otherwise take to refuse it to the role.
 Each role loads its own row.
 The release builds `legion/` with the bundle and packs it into the published package.
 A standalone Claude Code session does not load it.
+
+`legion/roles/<role>/codex` holds the same row for the Codex CLI, which reads no plugin of
+Claude Code's: `agents/<agent>.toml` is each `packages/pi-legion/agents/` definition as a Codex
+agent role file, with its `name`, its `description` and its prompt as `developer_instructions`,
+and `skills/<skill>` is every skill of the row, from all three sources together, with the
+`SKILL.md` transform the Codex plugin uses (`codexSkill` in `scripts/build.ts`).
+Codex discovers an agent role only in the `agents` directory of a configuration layer and a skill
+only in a skill root, so a claim's own `CODEX_HOME` takes this directory and the published
+`@sjawhar/codex-envoy` package carries neither.
+Codex has no per-role tool list and no per-role skill list, so the build drops each definition's
+`tools` and `model` and names its `autoloadSkills` at the end of `developer_instructions`.
 
 ## The bundle
 

@@ -6,12 +6,18 @@ import type { LegionStepRole } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import type { HandoffRecordFields } from "@legion/pi-shared/handoff-record"
-import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
+import type {
+  ClaimCapability,
+  ControllerClaimCapability,
+} from "@legion/pi-shared/legion-phase-ops"
 import { stateAtPhase } from "@legion/pi-shared/test/daemon-state"
 import { withImageManifest } from "@legion/pi-shared/test/image-manifest"
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { z } from "zod"
 import pkg, { name, version } from "../package.json" with { type: "json" }
-import { answerLegionTool, executeLegionTool } from "../src/legion-tool"
+import { mcpResult } from "../src/envoy-channel-server"
+import { answerLegionTool, executeLegionTool, legionToolDefinition } from "../src/legion-tool"
 import { UPDATE_ANSWERED_MARKER, updateAnsweredMarked } from "../src/update-answered-marker"
 
 const SESSION_OF_THE_PANE = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
@@ -38,6 +44,7 @@ async function daemon(
 ): Promise<{
   readonly client: LegionDaemonClient
   readonly requests: Request[]
+  readonly stateReaders: readonly (string | null)[]
 }> {
   const state = (options.state ?? (await daemonFixture("state.json"))) as {
     issues: Record<string, unknown>
@@ -49,8 +56,12 @@ async function daemon(
     "/legion/v1/phase/backward": {},
     "/legion/v1/defects/report": DEFECT_RECORDED,
     "/legion/v1/reviews/submit": REVIEW_POSTED,
+    "/legion/v1/plans/register": await daemonFixture("plan-register.json"),
+    "/legion/v1/signoff": await daemonFixture("signoff.json"),
+    "/legion/v1/issues/status": await daemonFixture("issue-status.json"),
   }
   const requests: Request[] = []
+  const stateReaders: (string | null)[] = []
   const stub = (async (input, init) => {
     const path = new URL(input.toString()).pathname
     requests.push({
@@ -58,6 +69,9 @@ async function daemon(
       path,
       body: init?.body == null ? undefined : JSON.parse(String(init.body)),
     })
+    if (path === "/legion/v1/state") {
+      stateReaders.push(new Headers(init?.headers).get("Legion-Claim"))
+    }
     if (path === "/healthz") {
       return new Response(JSON.stringify({ status: "ok", project: "legion" }), {
         headers: {
@@ -87,6 +101,7 @@ async function daemon(
       fetch: stub,
     }),
     requests,
+    stateReaders,
   }
 }
 
@@ -114,6 +129,10 @@ const noReport = async (): Promise<never> => {
   throw new Error("no handoff report lookup expected")
 }
 
+const noDispatch = async (): Promise<never> => {
+  throw new Error("no Dispatch read expected")
+}
+
 const grantRequest = {
   method: "POST",
   path: "/legion/v1/grants",
@@ -138,6 +157,7 @@ test("answerLegionTool tells the host an update answered, after marking it in th
     env: paneEnv,
     handoffReport: async () => ({ commit: "c0ffee" }),
     branchHead: async () => "",
+    dispatch: noDispatch,
   }
   const hook = {
     updateAnswered: () => {
@@ -191,6 +211,7 @@ test("a refused ready_for_update marks nothing and tells the host nothing", asyn
     claim: () => implementer,
     handoffReport: async () => ({ commit: "c0ffee" }),
     branchHead: async () => "",
+    dispatch: noDispatch,
   }
   await expect(
     answerLegionTool(
@@ -220,6 +241,7 @@ test("a marker that cannot be written is reported, and the answer and the host's
       claim: () => implementer,
       handoffReport: async () => ({ commit: "c0ffee" }),
       branchHead: async () => "",
+      dispatch: noDispatch,
     },
     { op: "ready_for_update", round: "update-1" },
     {
@@ -282,6 +304,7 @@ test("report_defect does not close the phase", async () => {
         throw new Error("a defect report reads no handoff")
       },
       branchHead: noBranchHead,
+      dispatch: noDispatch,
     }
     await expect(answerLegionTool(runtime, DEFECT_REPORT, hook)).resolves.toEqual(DEFECT_RECORDED)
   }
@@ -298,6 +321,7 @@ test("a named look of a running issue reaches the daemon through executeLegionTo
       throw new Error("look reads no handoff")
     },
     branchHead: noBranchHead,
+    dispatch: noDispatch,
   }
   await expect(
     executeLegionTool(runtime, {
@@ -341,6 +365,7 @@ test("handoff_complete sends the report it is given and the commit the pane find
         return { commit: "a".repeat(40), ...(given === undefined ? {} : { report: given }) }
       },
       branchHead: noBranchHead,
+      dispatch: noDispatch,
     },
     { op: "handoff_complete", summary: "Implemented it.", verdict: "pass", report },
   )
@@ -374,6 +399,7 @@ test("submit_review posts the review, its inline comments and the pull request i
       env: paneEnv,
       handoffReport: noReport,
       branchHead: noBranchHead,
+      dispatch: noDispatch,
     },
     {
       op: "submit_review",
@@ -452,6 +478,7 @@ test("ready_for_update reads the running step's directory and branch from the da
           copies.push(step)
           return head
         },
+        dispatch: noDispatch,
       },
       { op: "ready_for_update", round: "plugin:45" },
     ),
@@ -478,6 +505,7 @@ test("the retro's handoff_complete sends its rating of the plan as planRating an
         return { commit: standing }
       },
       branchHead: noBranchHead,
+      dispatch: noDispatch,
     },
     { op: "handoff_complete", summary: "Retro done.", plan_rating: 3, plan_reason: reason },
   )
@@ -506,6 +534,7 @@ test("a tester's fail sends return_to as returnTo", async () => {
       env: paneEnv,
       handoffReport: async () => ({ commit: tested }),
       branchHead: noBranchHead,
+      dispatch: noDispatch,
     },
     { op: "handoff_complete", summary: "Red.", verdict: "fail", return_to: 1 },
   )
@@ -536,6 +565,7 @@ test("a handoff report the pane refuses posts nothing and mints nothing", async 
           )
         },
         branchHead: noBranchHead,
+        dispatch: noDispatch,
       },
       { op: "handoff_complete", summary: "Done.", report: "{}" },
     ),
@@ -566,6 +596,7 @@ test("the MCP request's cancellation ends a handoff_complete waiting out a daemo
         claim: () => implementer,
         handoffReport: async () => ({ commit: "a".repeat(40) }),
         branchHead: noBranchHead,
+        dispatch: noDispatch,
       },
       { op: "handoff_complete", summary: "Done." },
       cancelled.signal,
@@ -586,6 +617,7 @@ test("read_record answers the issue's record, and request_backward_move posts wi
       throw new Error("no handoff report expected")
     },
     branchHead: noBranchHead,
+    dispatch: noDispatch,
   }
   const state = (await daemonFixture("state.json")) as { issues: Record<string, unknown> }
   await expect(
@@ -622,6 +654,7 @@ test("request_backward_move sends task when given, sends none when omitted, and 
       throw new Error("no handoff report expected")
     },
     branchHead: noBranchHead,
+    dispatch: noDispatch,
   }
   await expect(
     executeLegionTool(runtime, {
@@ -669,7 +702,13 @@ test("refuses before the claim registered, an operation a phase worker has not, 
   const handoffReport = async () => ({ commit: "c" })
   await expect(
     executeLegionTool(
-      { daemon: client, claim: () => undefined, handoffReport, branchHead: noBranchHead },
+      {
+        daemon: client,
+        claim: () => undefined,
+        handoffReport,
+        branchHead: noBranchHead,
+        dispatch: noDispatch,
+      },
       { op: "read_record", issue: "LEGION-208" },
     ),
   ).rejects.toThrow("this session has no Legion claim yet")
@@ -678,6 +717,7 @@ test("refuses before the claim registered, an operation a phase worker has not, 
     claim: () => implementer,
     handoffReport,
     branchHead: noBranchHead,
+    dispatch: noDispatch,
   }
   await expect(
     executeLegionTool(runtime, { op: "set_status", issue: "LEGION-208" }),
@@ -713,6 +753,7 @@ test("read_build answers the package and version this process loaded, both contr
         throw new Error("no handoff report expected")
       },
       branchHead: noBranchHead,
+      dispatch: noDispatch,
     }
 
     await expect(executeFreshLegionTool(runtime, { op: "read_build" })).resolves.toEqual({
@@ -735,6 +776,7 @@ test("read_build says so where the daemon states no contract, and takes no field
       throw new Error("no handoff report expected")
     },
     branchHead: noBranchHead,
+    dispatch: noDispatch,
   }
 
   await expect(executeLegionTool(runtime, { op: "read_build" })).resolves.toMatchObject({
@@ -746,4 +788,131 @@ test("read_build says so where the daemon states no contract, and takes no field
     executeLegionTool(runtime, { op: "read_build", issue: "LEGION-208" }),
   ).rejects.toThrow('read_build does not accept field "issue"')
   expect(requests.map(({ path }) => path)).toEqual(["/healthz"])
+})
+
+const OfferedOperations = z.object({
+  properties: z.object({ op: z.object({ enum: z.array(z.string()) }) }),
+})
+
+function offered(role: string): readonly string[] {
+  return OfferedOperations.parse(legionToolDefinition(role).inputSchema).properties.op.enum
+}
+
+test("an architect is offered the operations on its tree, and registers a plan and signs off on its own claim", async () => {
+  const operations = offered("architect")
+  expect(operations).toContain("register_plan")
+  expect(operations).toContain("sign_off")
+  expect(operations).not.toContain("set_status")
+
+  const { client, requests } = await daemon()
+  const runtime = {
+    daemon: client,
+    claim: () => ({ ...implementer, role: "architect" }),
+    handoffReport: noReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+  }
+  const artifactId = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11"
+  await expect(
+    executeLegionTool(runtime, {
+      op: "register_plan",
+      issue: "LEGION-209",
+      artifactId,
+      version: 4,
+    }),
+  ).resolves.toEqual(await daemonFixture("plan-register.json"))
+  await expect(
+    executeLegionTool(runtime, { op: "sign_off", issue: "LEGION-209", task: "a" }),
+  ).resolves.toEqual({})
+  expect(requests).toEqual([
+    grantRequest,
+    {
+      method: "POST",
+      path: "/legion/v1/plans/register",
+      body: { grantId: "grant-for-one-command", issue: "LEGION-209", artifactId, version: 4 },
+    },
+    grantRequest,
+    {
+      method: "POST",
+      path: "/legion/v1/signoff",
+      body: { grantId: "grant-for-one-command", issue: "LEGION-209", task: "a" },
+    },
+  ])
+})
+
+test("a controller is offered the project's operations, and its claim of no issue reads the state and sets a status", async () => {
+  const operations = offered("controller")
+  expect(operations).toContain("read_state")
+  expect(operations).toContain("set_status")
+  expect(operations).not.toContain("sign_off")
+  expect(operations).not.toContain("handoff_complete")
+
+  const controller: ControllerClaimCapability = {
+    sessionID: "ses_controller",
+    role: "controller",
+    secret: fixtureSecret("ctl"),
+    claimToken: "legion-legion-controller",
+    generation: 2,
+  }
+  const { client, requests, stateReaders } = await daemon()
+  const runtime = {
+    daemon: client,
+    claim: () => controller,
+    handoffReport: noReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+  }
+  const summary = await executeLegionTool(runtime, { op: "read_state" })
+  expect(mcpResult(summary).content[0]?.text).toContain("\nLEGION-208 ")
+  expect(stateReaders).toEqual([controller.claimToken])
+  await expect(
+    executeLegionTool(runtime, {
+      op: "set_status",
+      issue: "LEGION-208",
+      status: "backlog",
+      sequence: 41,
+    }),
+  ).resolves.toEqual({})
+  await expect(
+    executeLegionTool(runtime, { op: "handoff_complete", summary: "Done." }),
+  ).rejects.toThrow("handoff_complete is not available to a controller session")
+  expect(requests.slice(1)).toEqual([
+    {
+      method: "POST",
+      path: "/legion/v1/grants",
+      body: { sessionId: controller.sessionID, secret: controller.secret },
+    },
+    {
+      method: "POST",
+      path: "/legion/v1/issues/status",
+      body: {
+        grantId: "grant-for-one-command",
+        issue: "LEGION-208",
+        status: "backlog",
+        expectedSequence: 41,
+      },
+    },
+  ])
+})
+
+test("every phase worker, a role of the deployment's own too, is offered the same operations and refused the architect's and the controller's", async () => {
+  const operations = offered("implementer")
+  for (const role of ["planner", "tester", "reviewer", "merger", "checker"]) {
+    expect(offered(role), role).toEqual(operations)
+  }
+  const { client, requests } = await daemon()
+  const runtime = {
+    daemon: client,
+    claim: () => ({ ...implementer, role: "checker" }),
+    handoffReport: noReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+  }
+  for (const op of ["sign_off", "register_plan", "read_state", "set_status"]) {
+    expect(operations).not.toContain(op)
+    await expect(executeLegionTool(runtime, { op, issue: "LEGION-208" })).rejects.toThrow(
+      `${op} is not available to a phase-worker session`,
+    )
+  }
+  expect(requests).toEqual([])
 })

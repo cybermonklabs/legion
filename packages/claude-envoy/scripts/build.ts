@@ -21,6 +21,7 @@ import {
   ROLE_SKILL_ROWS,
   type RoleSkillRow,
   roleSkills,
+  SKILL_SOURCES,
   type SkillSource,
 } from "@legion/pi-shared/role-skills"
 import { thirdPartyNotices } from "../../../scripts/third-party-notices"
@@ -60,11 +61,14 @@ export const CLAUDE_TOOL_NAMES: Readonly<Record<string, string | null>> = {
   todo: null,
 }
 
+const LEGION_TOOL = "mcp__legion__legion"
+
 export function claudeAgent(file: string, source: string, legionSkills?: Set<string>): string {
   const match = /^---\n([\s\S]*?)\n---\n/.exec(source)
   if (match === null) throw new Error(`${file} has no frontmatter`)
   const lines: string[] = []
   let dropping = false
+  let listsTools = false
   for (const line of (match[1] as string).split("\n")) {
     if (line.startsWith("#")) continue
     const key = /^([A-Za-z]+):/.exec(line)?.[1]
@@ -87,6 +91,7 @@ export function claudeAgent(file: string, source: string, legionSkills?: Set<str
       const claude = tools.filter((tool): tool is string => tool !== null)
       if (claude.length === 0) throw new Error(`${file} keeps no tool Claude Code has`)
       lines.push(`tools: ${claude.join(", ")}`)
+      listsTools = true
     } else if (key === "autoloadSkills") {
       const skills = /^\[(.*)\]$/.exec(value)?.[1]
       if (skills === undefined) throw new Error(`${file}'s autoloadSkills is not a flow list`)
@@ -101,15 +106,61 @@ export function claudeAgent(file: string, source: string, legionSkills?: Set<str
       lines.push(line)
     }
   }
+  if (!listsTools) lines.push(`disallowedTools: ${LEGION_TOOL}`)
   return `---\n${lines.join("\n")}\n---\n${source.slice(match[0].length)}`
+}
+
+/**
+ * Rewrites one `packages/pi-legion/agents` definition as the TOML agent role file Codex reads from
+ * the `agents` directory of a configuration layer.
+ */
+export function codexAgent(file: string, source: string): string {
+  const match = /^---\n([\s\S]*?)\n---\n/.exec(source)
+  if (match === null) throw new Error(`${file} has no frontmatter`)
+  const parsed = Bun.YAML.parse(match[1] as string)
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`${file}'s frontmatter is no mapping`)
+  }
+  const { name, description, autoloadSkills } = parsed as Record<string, unknown>
+  if (typeof name !== "string" || name.trim() === "") {
+    throw new Error(`${file} gives no name, which every Codex agent role file must define`)
+  }
+  if (typeof description !== "string" || description.trim() === "") {
+    throw new Error(`${file} gives no description, which Codex requires of a loaded agent role`)
+  }
+  const body = source.slice(match[0].length).trim()
+  if (body === "") {
+    throw new Error(
+      `${file} has no prompt, and Codex refuses a discovered agent role file without developer_instructions`,
+    )
+  }
+  const loaded = Array.isArray(autoloadSkills) ? autoloadSkills.map(String) : []
+  const one = loaded.length === 1
+  const instructions =
+    loaded.length === 0
+      ? body
+      : `${body}\n\nRead the skill${one ? "" : "s"} ${loaded.join(", ")} in full before you start, and follow ${one ? "it" : "them"}.`
+  return [
+    `name = ${JSON.stringify(name.trim())}`,
+    `description = ${JSON.stringify(description.trim())}`,
+    `developer_instructions = ${JSON.stringify(instructions)}`,
+    "",
+  ].join("\n")
 }
 
 // biome-ignore-start lint/suspicious/noTemplateCurlyInString: Claude Code substitutes each `${…}`
 const LEGION_HOOKS: readonly {
   readonly event: string
+  readonly matcher?: string
   readonly input: Readonly<Record<string, string>>
   readonly timeout: number
 }[] = [
+  {
+    event: "PreToolUse",
+    matcher: LEGION_TOOL,
+    input: { event: "PreToolUse", agentId: "${agent_id}" },
+    timeout: 10,
+  },
   {
     event: "Stop",
     input: {
@@ -187,14 +238,17 @@ const SKILL_EXECUTABLES: Partial<Record<CommunityPackage, Record<string, SkillSc
   },
 }
 
+type SkillHost = "claude" | "codex"
+
 async function copyRowSkills(
   row: RoleSkillRow,
   source: SkillSource,
   names: readonly string[],
   into: string,
+  host: SkillHost,
 ): Promise<string[]> {
   const reads: string[] = []
-  if (names.length > 0) await mkdir(into)
+  if (names.length > 0) await mkdir(into, { recursive: true })
   for (const { name, dir } of roleSkillDirectories(source, names)) {
     const runs = source === "legion" ? undefined : SKILL_EXECUTABLES[source]?.[name]
     for (const sibling of runs?.siblings ?? []) {
@@ -225,6 +279,7 @@ async function copyRowSkills(
       const file = join(target, "SKILL.md")
       await writeFile(file, allowModelInvocation(file, await readFile(file, "utf8")))
     }
+    if (host === "codex") await writeCodexSkill(name, target)
     if (source !== "legion") continue
     for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
       if (!entry.isDirectory()) reads.push(join(entry.parentPath, entry.name))
@@ -276,6 +331,14 @@ async function writeAgents(
   return [...agents.values()].map(({ path }) => path)
 }
 
+async function writeCodexAgents(agents: ProfileAgents, into: string): Promise<string[]> {
+  await mkdir(into, { recursive: true })
+  for (const [name, { text }] of agents) {
+    await writeFile(join(into, `${basename(name, ".md")}.toml`), codexAgent(name, text))
+  }
+  return [...agents.values()].map(({ path }) => path)
+}
+
 async function writeLegionHooks(root: string): Promise<void> {
   await mkdir(join(root, "hooks"))
   await writeFile(
@@ -283,12 +346,13 @@ async function writeLegionHooks(root: string): Promise<void> {
     `${JSON.stringify(
       {
         description:
-          "Legion: tell a phase worker whose turn ends with its phase still open, through the legion_phase_hook tool on the pane's own Legion MCP server.",
+          "Legion: tell a phase worker whose turn ends with its phase still open, and keep the legion tool to the role's own agent, through the legion_phase_hook tool on the pane's own Legion MCP server.",
         hooks: Object.fromEntries(
-          LEGION_HOOKS.map(({ event, input, timeout }) => [
+          LEGION_HOOKS.map(({ event, matcher, input, timeout }) => [
             event,
             [
               {
+                ...(matcher === undefined ? {} : { matcher }),
                 hooks: [
                   {
                     type: "mcp_tool",
@@ -326,7 +390,9 @@ export async function buildLegionPlugin(outdir: string): Promise<string[]> {
         version,
         description: `The ${source} skills of the ${row}'s row of Legion's role skill table, copied from ${source} ${version} by packages/claude-envoy/scripts/build.ts, unchanged but for the disable-model-invocation line of a skill Legion's prompts load, with no hook, command or agent of that package.`,
       })
-      reads.push(...(await copyRowSkills(row, source, skills[source], join(root, "skills"))))
+      reads.push(
+        ...(await copyRowSkills(row, source, skills[source], join(root, "skills"), "claude")),
+      )
       await cp(join(packageRoot, "node_modules", source, "LICENSE"), join(root, "LICENSE"), {
         dereference: true,
       })
@@ -338,11 +404,21 @@ export async function buildLegionPlugin(outdir: string): Promise<string[]> {
       name: "legion",
       description: `Legion's skills, task agents and phase reminder for the ${row} on Claude Code, generated from the repository's skills/ and packages/pi-legion/agents by packages/claude-envoy/scripts/build.ts.`,
     })
-    reads.push(...(await copyRowSkills(row, "legion", skills.legion, join(root, "skills"))))
+    reads.push(
+      ...(await copyRowSkills(row, "legion", skills.legion, join(root, "skills"), "claude")),
+    )
     const staged = new Set(skills.legion)
     rebuiltAgents ??= await shippedAgents()
     reads.push(...(await writeAgents(rebuiltAgents, join(root, "agents"), staged)))
     await writeLegionHooks(root)
+    const codex = join(outdir, "roles", row, "codex")
+    await mkdir(join(codex, "skills"), { recursive: true })
+    for (const source of SKILL_SOURCES) {
+      reads.push(
+        ...(await copyRowSkills(row, source, skills[source], join(codex, "skills"), "codex")),
+      )
+    }
+    reads.push(...(await writeCodexAgents(rebuiltAgents, join(codex, "agents"))))
   }
   return [...new Set(reads)]
 }
@@ -536,6 +612,15 @@ export function codexSkill(
     "",
   ].join("\n")
   return { skill, openaiYaml }
+}
+
+async function writeCodexSkill(name: string, target: string): Promise<void> {
+  const file = join(target, "SKILL.md")
+  const { skill, openaiYaml } = codexSkill(name, await readFile(file, "utf8"))
+  await writeFile(file, skill)
+  if (openaiYaml === null) return
+  await mkdir(join(target, "agents"), { recursive: true })
+  await writeFile(join(target, "agents", "openai.yaml"), openaiYaml)
 }
 
 export async function buildCodexPlugin(out: string, dist?: string): Promise<void> {

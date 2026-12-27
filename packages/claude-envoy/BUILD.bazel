@@ -142,6 +142,7 @@ _BUILD_INPUTS_TEST = "tests/build-inputs.test.ts"
 _ANSWERS_TESTS = ["tests/answers-hook.test.ts"]
 
 _ARTIFACT_TESTS = [
+    "tests/build-codex-role.test.ts",
     "tests/build-out.test.ts",
     "tests/dist-fresh.test.ts",
     "tests/legion-plugin-fresh.test.ts",

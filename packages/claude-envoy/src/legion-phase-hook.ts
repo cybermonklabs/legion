@@ -46,7 +46,13 @@ export const PHASE_HOOK_REFUSAL =
   "own hooks call it with the event they fire for, and it does nothing for a call the model " +
   "makes. Do not call it."
 
+/** What a subagent of a role is told when it calls the `legion` tool. */
+export const SUBAGENT_REFUSAL =
+  "Only the role's own agent runs legion operations. Return your result to the agent that started " +
+  "you, and leave the operation to it."
+
 const HOOK_EVENTS = [
+  "PreToolUse",
   "Stop",
   "StopFailure",
   "PostToolUse",
@@ -81,6 +87,11 @@ export interface PhaseHookAnswer {
   readonly decision?: "block"
   readonly reason?: string
   readonly error?: string
+  readonly hookSpecificOutput?: {
+    readonly hookEventName: "PreToolUse"
+    readonly permissionDecision: "deny"
+    readonly permissionDecisionReason: string
+  }
 }
 
 export interface PhaseHookEndpoint {
@@ -486,6 +497,17 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       const parsed = hookArguments.safeParse(input)
       if (!parsed.success) return { error: PHASE_HOOK_REFUSAL }
       const event = parsed.data
+      if (event.event === "PreToolUse") {
+        return (event.agentId ?? "") === ""
+          ? {}
+          : {
+              hookSpecificOutput: {
+                hookEventName: event.event,
+                permissionDecision: "deny",
+                permissionDecisionReason: SUBAGENT_REFUSAL,
+              },
+            }
+      }
       if (event.event === "UserPromptSubmit") {
         deps.firstTurnStarted()
         try {

@@ -33,6 +33,7 @@ import {
   type RenderInboundResult,
   renderInbound,
   renderWithWholeBody,
+  type WholeBody,
 } from "@legion/envoy-client/delivery"
 import {
   closeReplayedRemoval,
@@ -107,6 +108,8 @@ import {
   withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport"
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
+import { controllerInbound, controllerRequestStored } from "@legion/pi-shared/controller-request"
+import { withBound } from "@legion/pi-shared/daemon-client"
 import {
   handledAttemptKey,
   MOVED_BTW_REFUSAL,
@@ -116,7 +119,11 @@ import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/hando
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
-import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
+import {
+  type CallToolRequest,
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+} from "@modelcontextprotocol/sdk/types.js"
 import { connect } from "nats"
 import { z } from "zod"
 import {
@@ -171,6 +178,12 @@ import {
   startLegionClaim,
   stopPane,
 } from "./legion-claim"
+import {
+  type ControllerClaim,
+  controllerCallBoundMs,
+  isControllerRole,
+  startControllerClaim,
+} from "./legion-controller"
 import {
   createInboxNotifier,
   INBOX_CAPABILITIES,
@@ -367,7 +380,14 @@ interface ChannelDeliveryFrame {
   readonly late?: boolean
   readonly frame?: ConsumerFrame
   readonly deliveryKey?: string | undefined
+  readonly stored?: WholeBody | undefined
 }
+
+interface CheckedRequest {
+  readonly stored?: WholeBody
+}
+
+const UNCHECKED: CheckedRequest = {}
 
 type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused" | "passed over"
 
@@ -408,6 +428,7 @@ export interface ChannelSessionOptions {
   readonly notifier: ChannelNotifier
   readonly claudeStop?: ClaudeStopHost
   readonly capabilities: () => readonly DeliveryCapability[]
+  readonly controller?: boolean
   readonly router?: (
     state: UserTurnState,
     reply: UserTurnRouterOptions["reply"],
@@ -460,7 +481,9 @@ function parseArguments<Operation extends EnvoyToolOperation>(
 export function mcpResult(value: unknown): {
   readonly content: readonly { readonly type: "text"; readonly text: string }[]
 } {
-  return { content: [{ type: "text", text: JSON.stringify(value) }] }
+  return {
+    content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value) }],
+  }
 }
 
 function warnOnStderr(line: string): void {
@@ -525,7 +548,7 @@ class ClosedRelayError extends Error {
 export async function userTurnDispatchClient(
   identity: SessionIdentity,
   configFile: SessionConfigFile,
-  ms: number,
+  ms?: number,
 ): Promise<DispatchClient | undefined> {
   const active = activeDispatchSettings(
     (
@@ -564,6 +587,7 @@ function deliveredDispatchMessage(rendered: RenderInboundResult): string | undef
 export function createChannelDelivery(input: {
   readonly identity: SessionIdentity
   readonly notifier: ChannelNotifier
+  readonly controller?: boolean | undefined
   readonly reply: ChannelReply
   readonly routing?: () => UserTurnRouting | undefined
   readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
@@ -574,6 +598,7 @@ export function createChannelDelivery(input: {
   readonly stderr: (line: string) => void
   readonly stopping?: () => boolean
 }): ChannelDeliveryPath {
+  const skipNothing = input.controller === true
   const inbox: ChannelInboxEntry[] = []
   let tail = Promise.resolve()
   let preparing = Promise.resolve()
@@ -651,7 +676,7 @@ export function createChannelDelivery(input: {
     input.dispatch === undefined
       ? rendered
       : renderWithWholeBody(rendered, recipient, input.dispatch, (whole) =>
-          renderInbound(raw, recipient, subject, whole),
+          renderInbound(raw, recipient, subject, whole, { skipNothing }),
         )
 
   const passOverLateBtw = (rendered: RenderInboundResult): boolean => {
@@ -789,9 +814,9 @@ export function createChannelDelivery(input: {
   }
 
   return {
-    enqueue({ subject, raw, late, frame, deliveryKey }, lifetime) {
+    enqueue({ subject, raw, late, frame, deliveryKey, stored }, lifetime) {
       const recipient = input.identity.id
-      const rendered = renderInbound(raw, recipient, subject)
+      const rendered = renderInbound(raw, recipient, subject, stored, { skipNothing })
       if (rendered.skip) return tail.then(() => false)
       if (rendered.rejectedDelivery !== undefined) {
         const rejected = rendered.rejectedDelivery
@@ -814,10 +839,15 @@ export function createChannelDelivery(input: {
           )
       }
       if (rendered.malformedDelivery === true) {
+        if (!skipNothing) {
+          input.stderr(
+            "envoy-channel: dropping malformed Dispatch targeted delivery without a reply address\n",
+          )
+          return tail.then(() => false)
+        }
         input.stderr(
-          "envoy-channel: dropping malformed Dispatch targeted delivery without a reply address\n",
+          "envoy-channel: showing a Legion controller a malformed Dispatch targeted delivery without a reply address\n",
         )
-        return tail.then(() => false)
       }
       if (late === true && passOverLateBtw(rendered)) return tail.then(() => "passed over" as const)
       const checkSession = (): void => {
@@ -1198,19 +1228,21 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         sessionStderr(`envoy-channel: could not record message take — ${messageFor(error)}\n`)
       }),
     )
+  const answerAs: ChannelReply = (target, result, recipient) =>
+    postDispatchReply(
+      { id: recipient, directory: identity.directory },
+      options.configFile,
+      target,
+      result,
+      userAgent,
+      recipient,
+    )
   const delivery = createChannelDelivery({
     identity,
     notifier: options.notifier,
+    controller: options.controller,
     taken,
-    reply: (target, result, recipient) =>
-      postDispatchReply(
-        { id: recipient, directory: identity.directory },
-        options.configFile,
-        target,
-        result,
-        userAgent,
-        recipient,
-      ),
+    reply: answerAs,
     routing: () => routing,
     deliveryWritten: options.deliveryWritten,
     dispatch: options.dispatch,
@@ -1396,6 +1428,51 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     return handoff.closing
   }
 
+  const checkControllerRequest = async (
+    owner: Relay,
+    handoff: RelayHandoff,
+  ): Promise<CheckedRequest | undefined> => {
+    const { claim, frame } = handoff
+    const rendered = renderInbound(frame.data, owner.sessionID, frame.subject, undefined, {
+      skipNothing: true,
+    })
+    const { delivery: request, dispatchActor: person } = rendered
+    if (
+      controllerInbound(rendered).kind !== "person" ||
+      person === undefined ||
+      request === undefined
+    ) {
+      return UNCHECKED
+    }
+    const read = await controllerRequestStored(
+      async (ms) => options.dispatch?.(ms),
+      owner.sessionID,
+      `user:${person.id}`,
+      request,
+    )
+    if (!relayOpen(owner)) throw new ClosedRelayError()
+    if ("body" in read) return { stored: { body: read.body } }
+    owner.handoffs.delete(handoff)
+    claim.release()
+    if ("askAgain" in read) {
+      sessionStderr(
+        `envoy-channel: the controller could not read request ${request.id} in Dispatch, so it goes back to the relay — ${read.askAgain}\n`,
+      )
+      frame.nak("other")
+      return undefined
+    }
+    frame.release()
+    await landing
+      .track(answerAs(request, { error: read.refusal }, owner.sessionID))
+      .catch((error: unknown) => {
+        sessionStderr(
+          `envoy-channel: the controller's refusal did not reach Dispatch — ${replyWarning(request.id, error)}\n`,
+        )
+      })
+    frame.done()
+    return undefined
+  }
+
   const deliverRelayed = async (owner: Relay, frame: ConsumerFrame): Promise<void> => {
     if (!relayOpen(owner)) {
       frame.nak(closedRelayRefusal())
@@ -1416,6 +1493,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     owner.handoffs.add(handoff)
     let outcome: ChannelDeliveryOutcome | RelaySettlement
     try {
+      const request =
+        options.controller === true ? await checkControllerRequest(owner, handoff) : UNCHECKED
+      if (request === undefined) return
       const queued = delivery.enqueue(
         {
           subject: frame.subject,
@@ -1423,6 +1503,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           late: frame.late,
           frame,
           deliveryKey: identityOf?.dedupe_key,
+          stored: request.stored,
         },
         {
           isOpen: () => relayOpen(owner),
@@ -2623,6 +2704,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   let runtime: ChannelToolRuntime | undefined
   let starting = "it reads its settings"
   let claim: LegionClaim | undefined
+  let controllerClaim: ControllerClaim | undefined
   const daemon = pane === undefined ? undefined : paneDaemonClient(pane.daemonUrl)
   const phaseLog = paneReminderLog(logLegionLine)
   const claimBooted = Promise.withResolvers<void>()
@@ -2656,20 +2738,21 @@ export async function runEnvoyChannelServer(): Promise<void> {
         })
   const toolDefinitions = [
     ...channelToolDefinitions(),
-    ...(daemon === undefined ? [] : [legionToolDefinition(), phaseHookToolDefinition()]),
+    ...(pane === undefined ? [] : [legionToolDefinition(pane.role), phaseHookToolDefinition()]),
   ]
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: toolDefinitions }))
-  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+  const answerCall = async (request: CallToolRequest, extra: { readonly signal: AbortSignal }) => {
     if (phaseHook !== undefined && request.params.name === PHASE_HOOK_TOOL_NAME) {
       return mcpResult(await phaseHook.handle(request.params.arguments))
     }
     if (daemon !== undefined && request.params.name === LEGION_TOOL_NAME) {
       const legionRuntime: LegionToolRuntime = {
         daemon,
-        claim: () => claim?.capability(),
+        claim: () => controllerClaim?.capability() ?? claim?.capability(),
         env: process.env,
         handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
+        dispatch: () => userTurnDispatchClient(identity, configFile),
       }
       const answer = await answerLegionTool(
         legionRuntime,
@@ -2694,7 +2777,16 @@ export async function runEnvoyChannelServer(): Promise<void> {
       if (error instanceof UnsupportedEnvoyToolError) throw error
       return { content: [{ type: "text", text: messageFor(error) }], isError: true }
     }
-  })
+  }
+  const callBoundMs = controllerCallBoundMs(process.env, phaseLog, pane?.role)
+  server.setRequestHandler(CallToolRequestSchema, (request, extra) =>
+    callBoundMs === 0
+      ? answerCall(request, extra)
+      : withBound(
+          (bound) => answerCall(request, { signal: AbortSignal.any([extra.signal, bound]) }),
+          callBoundMs,
+        ),
+  )
   let modLink: ModLink | undefined
   const linked = Promise.withResolvers<ModLink>()
   let agentStream: AgentStreamRunner | undefined
@@ -2878,6 +2970,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           ...(phaseHook === undefined ? {} : { bridgeSettled: phaseHook.bridgeStopSettled }),
         },
         capabilities,
+        controller: isControllerRole(pane?.role),
         router,
         ...(phaseHook === undefined
           ? {}
@@ -2902,6 +2995,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         adopted: (previous, next) => {
           if (agentStream === undefined) paneCards?.move(next)
           else agentStream.sessionAdopted(previous, next)
+          void controllerClaim?.sessionChanged()
         },
         reopen,
         startSignal: booting.signal,
@@ -2954,7 +3048,20 @@ export async function runEnvoyChannelServer(): Promise<void> {
       })
     }
     runtime = { identity, client, session, clientInstanceID }
-    if (pane !== undefined && daemon !== undefined && !stopping) {
+    if (pane !== undefined && daemon !== undefined && !stopping && isControllerRole(pane.role)) {
+      controllerClaim = startControllerClaim({
+        pane,
+        env: process.env,
+        sessionID: currentSessionId,
+        daemon,
+        client,
+        clientInstanceID,
+        session,
+        signal: booting.signal,
+        log: logLegionLine,
+        stop: endPane,
+      })
+    } else if (pane !== undefined && daemon !== undefined && !stopping) {
       claim = startLegionClaim({
         pane,
         sessionID: identity.id,
