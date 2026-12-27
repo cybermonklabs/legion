@@ -147,8 +147,8 @@ tool_harness_test(
     src = "e2e/preview/preview_wrapper_test.py",
     data = [
         "e2e/preview/build-job.yaml",
-        "e2e/preview/serve-job.yaml",
         "e2e/preview/serve.sh",
+        "e2e/preview/serve-job.yaml",
         "e2e/preview/tailnet-join.sh",
     ],
     tools = [
