@@ -7,9 +7,11 @@ import { until } from "@legion/test-fixtures/wait"
 import type { CodexCommand } from "../src/codex/codex-cli"
 import { createCodexDelivery } from "../src/codex/codex-delivery"
 import { followRollout } from "../src/codex/codex-history"
+import { codexHostRecordsFile, createCodexHostRecords } from "../src/codex/codex-host-records"
 import { codexInboxDirectory, putInbox, takeInbox, uuidV7Time } from "../src/codex/codex-inbox"
 import { type CodexTakes, codexTakes } from "../src/codex/codex-takes"
 import type { TranscriptFollower } from "../src/codex/codex-transcript"
+import { hostFileSteps, withHostFileLock } from "../src/host-file-records"
 import { takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { codexConversations, inputRows, NO_ANSWER } from "./codex-record-fixture"
 import { recordedTakes } from "./recorded-takes"
@@ -277,6 +279,67 @@ test("a queue with no transcript says that no take can be recorded", async () =>
     null,
   )
   expect(warnings).toEqual(["the Codex queue has no transcript path; no take can be recorded"])
+})
+
+test("a queue run whose record waits when the session ends saves nothing and queues nothing", async () => {
+  const directory = scratch()
+  const codex = await storingCodex(directory)
+  const thread = "01a2b5d3-56bd-7681-b489-339810d0ce49"
+  const file = codexHostRecordsFile(directory, thread)
+  const locked = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const holder = withHostFileLock(file, async () => {
+    locked.resolve()
+    await release.promise
+  })
+  await locked.promise
+  const steps = hostFileSteps()
+  const stopping = new AbortController()
+  const records = createCodexHostRecords({
+    binding: { sessionId: thread, journalId: thread },
+    codexHome: directory,
+    stateDirectory: directory,
+    steps,
+  })
+  const queued = codexTakes(directory, () => undefined, {
+    of: () => records,
+    signal: stopping.signal,
+  })
+    .queue(
+      codex.command,
+      thread,
+      {
+        content: "a person's words",
+        identity: {
+          sessionId: thread,
+          source: "dispatch",
+          person: {
+            resource: "message",
+            id: "message-1",
+            attempt: 1,
+            mode: "steer",
+            target: `session:${thread}`,
+          },
+        },
+      },
+      null,
+    )
+    .then(
+      () => "queued",
+      () => "ended",
+    )
+  try {
+    stopping.abort()
+    await steps.end()
+    release.resolve()
+    await holder
+    expect(await queued).toBe("ended")
+    expect(existsSync(file)).toBe(false)
+    expect(codex.latestClientId()).toBeUndefined()
+  } finally {
+    release.resolve()
+    await records.close()
+  }
 })
 
 test("the inbox's taken rename is not take evidence", async () => {

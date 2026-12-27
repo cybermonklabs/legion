@@ -33,7 +33,11 @@ import {
 } from "./claude-keeper"
 import { type ClaudeRecordRow, createClaudeRecordRows } from "./claude-record-rows"
 import { findClaudeTranscript, isNativeClaudeSessionId } from "./claude-session"
-import { createHostFileRecords, type HostFileRecords } from "./host-file-records"
+import {
+  createHostFileRecords,
+  type HostFileRecords,
+  type HostFileSteps,
+} from "./host-file-records"
 
 export interface ClaudeHostRecordsOptions {
   readonly binding: Binding
@@ -41,6 +45,7 @@ export interface ClaudeHostRecordsOptions {
   readonly transcriptPath?: string
   readonly keeper?: ClaudeKeeper
   readonly now?: () => number
+  readonly steps?: HostFileSteps | undefined
 }
 export interface ClaudeLegacyRow {
   readonly row: RowReference
@@ -174,6 +179,7 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
   const scanner = createClaudeRecordRows({
     binding,
     metadataFile: `${file}.journal`,
+    steps: options.steps,
     async path() {
       if (keeper !== undefined) {
         const current = await keeperCapability()
@@ -266,6 +272,7 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
     file,
     binding,
     journal,
+    steps: options.steps,
     ...(keeper === undefined ? {} : { confirmRecords }),
     async findRow(address, identity) {
       const view = await records.read(address)

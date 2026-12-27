@@ -15,7 +15,7 @@ import {
 } from "@legion/envoy-client/host/records"
 import { MOD_PLUGIN_NAME } from "../hooks/mod-protocol"
 import { claudeMidTurnMessage, claudeRowText } from "./claude-rows"
-import { withHostFileLock } from "./host-file-records"
+import { type HostFileSteps, withHostFileLock } from "./host-file-records"
 
 const object = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -176,6 +176,7 @@ export function createClaudeRecordRows(options: {
   readonly path: () => Promise<string | undefined>
   readonly metadataFile?: string
   readonly journal?: () => Promise<HostRead<JournalIdentity>>
+  readonly steps?: HostFileSteps | undefined
 }): ClaudeRecordRows {
   const binding = { ...options.binding }
   let cache: Cached | undefined
@@ -442,7 +443,7 @@ export function createClaudeRecordRows(options: {
       }
     }
     return options.journal === undefined && metadataPath !== undefined
-      ? withHostFileLock(metadataPath, update)
+      ? withHostFileLock(metadataPath, update, options.steps)
       : update()
   }
 

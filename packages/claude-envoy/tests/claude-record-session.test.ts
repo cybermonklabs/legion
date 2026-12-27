@@ -1,8 +1,14 @@
-import { expect, spyOn, test } from "bun:test"
-import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
+import { afterEach, expect, jest, spyOn, test } from "bun:test"
+import { appendFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
+import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
+import { projectRecords } from "@legion/envoy-client/host/records"
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { claudeHostRecordsFile, createClaudeHostRecords } from "../src/claude-host-records"
 import type { ClaudeKeeper } from "../src/claude-keeper"
+import type { ClaudeRecordRuntime } from "../src/claude-record-delivery"
+import { takeOverClaudeRecords } from "../src/claude-record-takeover"
 import {
   type ChannelSessionOptions,
   claudeTurnStopParts,
@@ -29,6 +35,9 @@ const scratch = useScratchState()
 const FIRST = "33333333-3333-4333-8333-333333333333"
 const SECOND = "44444444-4444-4444-8444-444444444444"
 const never = (): Promise<never> => new Promise(() => undefined)
+afterEach(() => {
+  jest.useRealTimers()
+})
 
 async function handedOff(
   ids: { readonly previous: string; readonly next: string; readonly pid: number },
@@ -305,4 +314,158 @@ test("a person's message that comes before the terminal's mod connects waits for
   } finally {
     await session.shutdown()
   }
+})
+
+async function sessionWithHeldStore(extra: Partial<ChannelSessionOptions> = {}) {
+  const configDir = scratch()
+  const release = Promise.withResolvers<void>()
+  let runtime: ClaudeRecordRuntime | undefined
+  let holding = false
+  let running = 0
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
+      ...extra,
+      router: (_state, _reply, _taken, records) => {
+        runtime = records
+        return {
+          prepare: async () => undefined,
+          observe: () => undefined,
+          idle: async () => undefined,
+        }
+      },
+      hostRecords: {
+        async open({ binding, steps }) {
+          const records = createClaudeHostRecords({ binding, configDir, steps })
+          const view = projectRecords(binding, [])
+          if (view.kind !== "found") return view
+          return {
+            kind: "found",
+            value: {
+              view: view.value,
+              records: {
+                ...records,
+                async read(address) {
+                  if (!holding) return await records.read(address)
+                  running += 1
+                  await release.promise
+                  running -= 1
+                  return { kind: "absent" }
+                },
+              },
+            },
+          }
+        },
+      },
+    }),
+  )
+  if (runtime === undefined) throw new Error("the session opened no records")
+  const opened = runtime
+  let left: { readonly running: number; readonly afterMs: number } | undefined
+  return {
+    runtime: opened,
+    release: release.resolve,
+    left: () => left,
+    stop() {
+      jest.useFakeTimers()
+      holding = true
+      let ended = false
+      void opened.read().catch(() => {
+        ended = true
+      })
+      const began = Date.now()
+      void session.shutdown().then(() => {
+        left = { running, afterMs: Date.now() - began }
+      })
+      return { recordsEnded: () => ended }
+    },
+  }
+}
+
+const eachMs = { each: () => jest.advanceTimersByTime(1) }
+
+test.each(["a delivery that cannot end", "a slow deregistration"] as const)(
+  "a shutdown waits for the store call that still runs, also beside %s",
+  async (beside) => {
+    const slow = beside === "a slow deregistration"
+    const f = await sessionWithHeldStore({
+      client: recordingClient([], {
+        async unregisterSession() {
+          if (!slow) return
+          const removed = Promise.withResolvers<void>()
+          setTimeout(removed.resolve, 2 * SHUTDOWN_SETTLE_MS)
+          await removed.promise
+        },
+      }),
+    })
+    if (!slow) {
+      const handed = Promise.withResolvers<void>()
+      f.runtime
+        .deliver({
+          identity: { sessionId: FIRST, source: "github", eventId: "evt-unanswered" },
+          effect() {
+            handed.resolve()
+            return { admitted: Promise.resolve(), effect: never() }
+          },
+        })
+        .effect.catch(() => undefined)
+      await handed.promise
+    }
+    const { recordsEnded } = f.stop()
+    await turnsUntil("the session's records to end", recordsEnded, eachMs)
+    jest.advanceTimersByTime(10)
+    await turn()
+    f.release()
+    await turnsUntil("the shutdown to return", () => f.left() !== undefined, eachMs)
+    expect(f.left()?.running).toBe(0)
+  },
+)
+
+test("a store call that never ends holds a shutdown no longer than its limit", async () => {
+  const f = await sessionWithHeldStore()
+  f.stop()
+  await turnsUntil("the shutdown to return", () => f.left() !== undefined, eachMs)
+  expect(f.left()?.running).toBe(1)
+  expect(f.left()?.afterMs).toBeLessThanOrEqual(SHUTDOWN_SETTLE_MS)
+  f.release()
+})
+
+test("an opening that a shutdown cuts off saves nothing after it", async () => {
+  const configDir = scratch()
+  const stateDirectory = scratch()
+  const opening = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const opened = Promise.withResolvers<string>()
+  let isFirst = true
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(FIRST, "/tmp"), stateDirectory, {
+      hostRecords: {
+        async open({ binding, listenerTopics, steps }) {
+          if (isFirst) {
+            isFirst = false
+            return { kind: "unavailable", reason: "the store is closed" }
+          }
+          opening.resolve()
+          await release.promise
+          const records = createClaudeHostRecords({ binding, configDir, steps })
+          const view = await takeOverClaudeRecords({
+            binding,
+            records,
+            recordsFile: claudeHostRecordsFile(configDir, FIRST),
+            stateDirectory,
+            listenerTopics,
+          })
+          opened.resolve(view.kind)
+          return view.kind === "found"
+            ? { kind: "found", value: { records, view: view.value } }
+            : view
+        },
+      },
+    }),
+  )
+  session.capabilitiesChanged()
+  await opening.promise
+  await session.shutdown()
+  release.resolve()
+  expect(await opened.promise).toBe("unavailable")
+  expect(await readdir(configDir)).toEqual([])
 })

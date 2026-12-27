@@ -33,6 +33,7 @@ export interface HostFileRecordsOptions {
   readonly findRow: (binding: Binding, identity: HandledIdentity) => Promise<HostRead<RowReference>>
   readonly confirmRow: (binding: Binding, row: RowReference) => Promise<HostRead<DurableEffect>>
   readonly confirmRecords?: (prefix: RecordPrefixReference) => Promise<HostRead<DurableReceipt>>
+  readonly steps?: HostFileSteps | undefined
 }
 export interface HostFileRecords extends ConfirmedHostRecords {
   ensureMetadata(): Promise<HostRead<{ readonly secret: string }>>
@@ -88,9 +89,51 @@ async function writeAll(file: FileHandle, bytes: Buffer, position: number): Prom
   }
 }
 
-export async function withHostFileLock<T>(
+export interface HostFileSteps {
+  readonly check: () => void
+  readonly run: <T>(step: () => Promise<T>) => Promise<T>
+  readonly end: () => Promise<void>
+}
+
+export function hostFileSteps(): HostFileSteps {
+  const running = new Set<Promise<unknown>>()
+  let hasEnded = false
+  const check = (): void => {
+    if (hasEnded) throw new Error("the session's records have ended")
+  }
+  return {
+    check,
+    async run(step) {
+      check()
+      const work = step()
+      running.add(work)
+      try {
+        return await work
+      } finally {
+        running.delete(work)
+      }
+    },
+    async end() {
+      hasEnded = true
+      while (running.size > 0) await Promise.allSettled(running)
+    },
+  }
+}
+
+export function withHostFileLock<T>(
   path: string,
   operation: (lock: FileHandle) => Promise<T>,
+  steps?: HostFileSteps,
+): Promise<T> {
+  return steps === undefined
+    ? lockedStep(path, operation, () => undefined)
+    : steps.run(() => lockedStep(path, operation, steps.check))
+}
+
+async function lockedStep<T>(
+  path: string,
+  operation: (lock: FileHandle) => Promise<T>,
+  check: () => void,
 ): Promise<T> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 })
   let created = false
@@ -112,6 +155,7 @@ export async function withHostFileLock<T>(
     if (!(await lock.stat()).isFile()) throw new Error("Host record lock is not a regular file")
     const system = lockCalls()
     for (;;) {
+      check()
       if (system.flock(lock.fd, 2 | 4) === 0) break
       const errno = system.errno()
       if (errno !== 4 && errno !== 11 && !(process.platform === "darwin" && errno === 35))
@@ -122,6 +166,7 @@ export async function withHostFileLock<T>(
       await lock.sync()
       await syncDirectory(dirname(path))
     }
+    check()
     return await operation(lock)
   } finally {
     await lock.close()
@@ -158,7 +203,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
     reason: messageFor(error),
   })
   const locked = <T>(operation: (lock: FileHandle) => Promise<T>) =>
-    withHostFileLock(path, operation)
+    withHostFileLock(path, operation, options.steps)
 
   async function scan(lock: FileHandle, repair: boolean): Promise<HostRead<FileDraft>> {
     const initialized = (await lock.stat()).size !== 0

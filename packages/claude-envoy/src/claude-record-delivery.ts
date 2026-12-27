@@ -47,6 +47,7 @@ import {
   type RowReference,
 } from "@legion/envoy-client/host/records"
 import { readInboundCard } from "@legion/envoy-client/inbound-card"
+import { settledWithin } from "@legion/envoy-client/registration-lane"
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
 import {
   MOVED_BTW_REFUSAL,
@@ -67,6 +68,7 @@ import type {
   ChannelNotification,
   ChannelNotifier,
 } from "./envoy-channel-server"
+import { type HostFileSteps, hostFileSteps } from "./host-file-records"
 import { hostRecordsProof } from "./host-records-proof"
 import type { SessionIdentity } from "./session-identity"
 import type { PreparedRecordedTurn, UserTurnRouter } from "./user-turn-router"
@@ -79,6 +81,7 @@ const ANSWER_RETRY_MS = 1_000
 const ANSWER_RETRY_MAX_MS = 30_000
 const OUTAGE_LINE_MS = 60_000
 const WITHDRAWAL_SAVE_MS = 1_500
+const RECORDS_CLOSE_MS = 50
 const INBOX_LIMIT = 50
 const ROW_TAGS_MAX = 1_000
 
@@ -1047,13 +1050,16 @@ function preparedTurnKind(
 
 export interface ClaudeRecordLifetime {
   readonly recordRuntimes: Set<ClaudeRecordRuntime>
+  readonly recordSteps: HostFileSteps
   readonly retireRecords: (active: ClaudeRecordRuntime | undefined) => void
   readonly recordsEnd: AbortController
   readonly closeRecords: () => Promise<unknown>
+  readonly endRecords: (saves: readonly unknown[], settleBy: number) => Promise<void>
 }
 
 export function claudeRecordLifetime(): ClaudeRecordLifetime {
   const recordRuntimes = new Set<ClaudeRecordRuntime>()
+  const recordSteps = hostFileSteps()
   const retireRecords = (active: ClaudeRecordRuntime | undefined): void => {
     if (active === undefined) return
     void active
@@ -1065,9 +1071,22 @@ export function claudeRecordLifetime(): ClaudeRecordLifetime {
   const recordsEnd = new AbortController()
   const closeRecords = (): Promise<unknown> => {
     recordsEnd.abort()
-    return Promise.all(Array.from(recordRuntimes, (active) => active.close()))
+    return Promise.all([
+      ...Array.from(recordRuntimes, (active) => active.close()),
+      recordSteps.end(),
+    ])
   }
-  return { recordRuntimes, retireRecords, recordsEnd, closeRecords }
+  const endRecords = async (saves: readonly unknown[], settleBy: number): Promise<void> => {
+    recordsEnd.abort()
+    const left = settleBy - Date.now()
+    const closing = Math.min(RECORDS_CLOSE_MS, left / 2)
+    await settledWithin(
+      Promise.allSettled([...saves, ...Array.from(recordRuntimes, (active) => active.idle())]),
+      left - closing,
+    )
+    await settledWithin(closeRecords(), Math.max(closing, settleBy - Date.now()))
+  }
+  return { recordRuntimes, recordSteps, retireRecords, recordsEnd, closeRecords, endRecords }
 }
 
 export function claudeRecordTurnState(
