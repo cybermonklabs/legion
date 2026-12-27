@@ -186,12 +186,24 @@ const CLOCK_MARGIN_MS = 5 * 60 * 1000;
         encodeEnvoyNativePosition({ ...handled, mailbox_seq: one.seq, read_seq: one.seq })
       );
       // The read's accounted writes follow the repeats: the row reads each repeat's own write.
+      const clock = drivenClock(START_MS);
+      let answeredAt: number | undefined;
+      const observedHost: NativeHost = {
+        ...host,
+        async handle(item) {
+          const outcome = await host.handle(item);
+          if (outcome === "already-applied") answeredAt = clock.now();
+          return outcome;
+        },
+      };
       const watch = await watchPosition(harness, ROLLBACK);
       try {
-        await begin(ROLLBACK, host);
+        await begin(ROLLBACK, observedHost, { clock });
         const last = await until("the last re-read copy's write", () =>
           watch.writes.find((write) => write.mailbox_seq === three.seq)
         );
+        expect(answeredAt).toBeDefined();
+        expect(clock.now()).toBe(answeredAt as number);
         expect(last.outcome).toBe("repeat");
         expect(last.repeats).toBeGreaterThanOrEqual(2);
         expect(watch.writes.find((write) => write.mailbox_seq === two.seq)?.outcome).toBe("repeat");

@@ -156,6 +156,7 @@ const [Q10, WQ10] = returnedPair("q10");
 const [Q2B, WQ2B] = returnedPair("q2b");
 const [Q8X, WQ8X] = returnedPair("q8x");
 const [Q6C, WQ6C] = returnedPair("q6c");
+const [QE2, WQE2] = returnedPair("qe2");
 /** The ENVOY_NOTIFICATIONS identity of a third pair, C, of which no marker is ever stored. */
 const THIRD_NOTIFICATIONS = "m3Jx7Qb2Vn9Kd4Ws";
 const HOUR_MS = 60 * 60_000;
@@ -210,7 +211,7 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
       W3R,
       ...[Q1, WQ1, Q2, WQ2, Q3, WQ3, Q4, WQ4, Q5, WQ5],
       ...[Q6, WQ6, Q7, WQ7, Q8, WQ8, Q9, WQ9, Q10, WQ10],
-      ...[Q2B, WQ2B, Q6C, WQ6C, Q8X, WQ8X],
+      ...[Q2B, WQ2B, Q6C, WQ6C, Q8X, WQ8X, QE2, WQE2],
       PG1,
       WPG1,
       PG2,
@@ -1092,20 +1093,37 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
 
   test("(r1) a restart after activation, the marker since gone by its time limit and nothing else changed: the context takes a further copy of its own subject, stored once its start's tail answer and the read after it are done, from the live frame, and sends no merged read for it", async () => {
     const { started, marker } = await activatedPast(R1);
+    await requestsAnswered(started.clock, periods);
+    const before = await until("the activated position before restart", () =>
+      readPosition(harness, R1.user)
+    );
     await started.session.close();
     const jsm = await jetstreamManager(harness, { checkAPI: false });
     await jsm.streams.deleteMessage(ENVOY_MAILBOXES_STREAM, marker);
-    const tails = catchup.requestsOf("tail", R1.user).length;
-    const reads = catchup.requestsOf("catchup", R1.user).length;
-    const again = await startAgain(R1, started);
-    await until(
-      "the start's tail check and read",
-      () =>
-        catchup.requestsOf("tail", R1.user).length > tails &&
-        catchup.requestsOf("catchup", R1.user).length > reads
-    );
-    await fence(harness, GONE_MARKER, again.controls);
-    await takenLive(R1, again, direct(GONE_MARKER, ALPHA, "A2"));
+    const watch = await watchPosition(harness, R1.user);
+    try {
+      const tails = catchup.requestsOf("tail", R1.user).length;
+      const reads = catchup.requestsOf("catchup", R1.user).length;
+      const again = await startAgain(R1, started);
+      await until(
+        "the start's tail check and read",
+        () =>
+          catchup.requestsOf("tail", R1.user).length > tails &&
+          catchup.requestsOf("catchup", R1.user).length > reads
+      );
+      await requestsAnswered(again.clock, periods);
+      await fence(harness, GONE_MARKER, again.controls);
+      // An equal registration on restart keeps read_seq, activated and the local watermark.
+      expect(
+        watch.writes.filter((write) => write.read_seq === 0 || write.activated !== true)
+      ).toEqual([]);
+      expect(
+        watch.writes.filter((write) => write.accounted_seq < before.position.accounted_seq)
+      ).toEqual([]);
+      await takenLive(R1, again, direct(GONE_MARKER, ALPHA, "A2"));
+    } finally {
+      watch.stop();
+    }
   });
 
   test("(r2) first run: ENVOY_MAILBOXES was restored under a new identity while the session was stopped, keeping its marker below restored_through, and the rebuild stores an owed sibling copy and then its marker again above it: after the restart the host gets the sibling copy and the context activates at the marker stored again", async () => {
@@ -1796,6 +1814,60 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
       const marker = await checkedAt(Q10, () => storeMarker(Q10, true));
       const [pair, first] = [n.a, n.first];
       await startsAgainAt({ context: Q10, started: n.started, watch, x, pair, first, marker });
+    } finally {
+      watch.stop();
+    }
+  });
+
+  test("(q6, e2) under a restored mailbox stream, an own copy stands before the second marker of A and a third follows, and the library restarts each time its view has read its old own copy: each round reads from 0 once, keeps its mailbox_seq floor and activates at the newest marker", async () => {
+    await restore(2);
+    const n = await activatedAtA(QE2, WQE2);
+    expect(n.m1).toBeGreaterThan(2);
+    const { sid } = QE2.user;
+    const watch = await watchPosition(harness, QE2.user);
+    try {
+      const own = await storeCopy(cluster, harness, QE2.user, direct(sid, ALPHA, "own-before-m2"));
+      await positionWhen(
+        harness,
+        QE2.user,
+        "the own copy durable",
+        (p) => p.mailbox_seq === own.seq
+      );
+      let current = n.started;
+      let floor = own.seq;
+      for (const which of ["second", "third"]) {
+        const written = watch.writes.length;
+        catchup.boundNextRead(1);
+        catchup.hold("catchup");
+        const marker = await checkedAt(QE2, () => storeMarker(QE2, true));
+        const restart = await until(`the ${which} marker's view start`, () =>
+          watch.writes.slice(written).find((w) => w.outcome === "registered" && w.read_seq === 0)
+        );
+        await until(`old own copy passed in the ${which} round`, () =>
+          watch.writes
+            .slice(watch.writes.indexOf(restart))
+            .some((w) => w.outcome === "accounted" && w.read_seq > 0 && w.read_seq < marker)
+        );
+        await current.session.close();
+        expect(catchup.release("catchup")).toBe(1);
+        const stored = (await readPosition(harness, QE2.user))?.position;
+        expect(stored).toMatchObject({ ...n.a, mailbox_seq: floor });
+        expect(stored?.read_seq).toBeGreaterThan(0);
+        expect(stored?.read_seq).toBeLessThan(marker);
+        expect(stored).not.toHaveProperty("activated");
+        current = await startAgain(QE2, current);
+        await positionWhen(
+          harness,
+          QE2.user,
+          `activated at the ${which} marker`,
+          (p) => p.activated === true && p.mailbox_seq === marker
+        );
+        floor = marker;
+      }
+      await takenLive(QE2, current, direct(sid, ALPHA, "Y"));
+      const seen = shown(current.host, sid);
+      expect(new Set(seen).size).toBe(seen.length);
+      expect(lowered(watch.writes)).toEqual([]);
     } finally {
       watch.stop();
     }

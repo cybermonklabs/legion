@@ -103,13 +103,16 @@ const FRAME_GAP = contextOf(NAMED, "sess-finished-frame-gap");
 const AGAIN = contextOf(NAMED, "sess-finished-view-again");
 const AGAIN_SIBLING = contextOf(SIBLING, AGAIN.sid);
 const REPLACED = contextOf(NAMED, "sess-finished-stream-replaced");
+const NEW_CONTEXT = contextOf(NAMED, "sess-finished-new-context");
 const RESTORED = (["resumed", "view again"] as const).map((view) => ({
   view,
   user: contextOf(NAMED, `sess-finished-restored-${view.replace(" ", "-")}`),
 }));
-const ORDINARY = (["marker", "refused", "withheld", "sent again"] as const).map((last) => ({
+const ORDINARY = (
+  ["registration marker", "marker", "refused", "withheld", "unopened", "sent again"] as const
+).map((last) => ({
   last,
-  user: contextOf(NAMED, `sess-finished-ordinary-${last.replace(" ", "-")}`),
+  user: contextOf(NAMED, `sess-finished-ordinary-${last.replaceAll(" ", "-")}`),
 }));
 
 /** A context of an earlier access of `sid`, and the one its session has now, whose view holds the
@@ -146,6 +149,7 @@ const SUCCEEDED = (["a copy follows", "no copy follows", "the host waits"] as co
         FRAME_GAP,
         AGAIN,
         REPLACED,
+        NEW_CONTEXT,
         ...RESTORED.map(({ user }) => user),
         ...ORDINARY.map(({ user }) => user),
         ...[KINDS, PAGE, WAITED, ...ITSELF].flatMap(({ earlier, now }) => [earlier, now]),
@@ -416,6 +420,23 @@ const SUCCEEDED = (["a copy follows", "no copy follows", "the host waits"] as co
       expect(Object.keys(host.record().sessions[REPLACED.sid]?.gaps ?? {})).toContain(recordKey);
     });
 
+    test("a new context tells its host that there is no saved source place before its first handle call", async () => {
+      const directory = hostDirectory();
+      const first = await store(NEW_CONTEXT, "first mail", 1);
+      const { host, clock } = await begin(NEW_CONTEXT, directory);
+      await until("the first copy handled", () =>
+        shown(host, NEW_CONTEXT.sid).includes(first.digest)
+      );
+      await activated(NEW_CONTEXT, clock);
+      const events = host.events();
+      const told = events.findIndex((event) => event.item === "source");
+      const firstCall = events.findIndex((event) => event.item === "copy");
+      expect(told).toBeGreaterThanOrEqual(0);
+      expect(events[told]).toMatchObject({ step: "told", key: NEW_CONTEXT.ctx });
+      expect(events[told]?.source).toBeUndefined();
+      expect(told).toBeLessThan(firstCall);
+    });
+
     for (const { view, user } of RESTORED) {
       test(`a restored conversation (${view}): the host handled 100 messages and its record lost the later half, and the next start tells it, before its first call, the source place of the last, which its record does not hold; it gets no call for any of the 100, and a new message comes`, async () => {
         const directory = hostDirectory();
@@ -456,33 +477,74 @@ const SUCCEEDED = (["a copy follows", "no copy follows", "the host waits"] as co
     }
 
     for (const { last, user } of ORDINARY) {
-      test(`an ordinary restart after ${last === "sent again" ? "a message that was sent again" : `a ${last}${last === "marker" ? "" : " copy"}`}: the source place the start tells is one the host's record holds`, async () => {
+      const label =
+        last === "sent again"
+          ? "a message that was sent again"
+          : last === "unopened"
+            ? "an unopened copy"
+            : last === "marker" || last === "registration marker"
+              ? `a ${last}`
+              : `a ${last} copy`;
+      test(`an ordinary restart after ${label}: the source place the start tells is one the host's record holds`, async () => {
         const directory = hostDirectory();
-        const first = await begin(user, directory);
-        await activated(user, first.clock);
         const publicationId = randomId128();
-        const handled = await store(user, "handled", 1, { publicationId });
-        let end = handled.seq;
+        let handled: StoredCopy;
+        let end: number;
         let source = 1n;
-        if (last === "marker") {
-          end = await storeGap(user, 1);
-        } else if (last === "refused") {
-          const envelope = new TextEncoder().encode("no envelope");
-          end = (await store(user, "refused", 2, { envelope })).seq;
-        } else if (last === "withheld") {
-          // Only a catch-up read withholds, so the copy is stored while no session takes it live.
-          await positionWhen(harness, user, "the first copy", (p) => p.mailbox_seq === handled.seq);
-          await stopAll();
-          end = (
-            await store(user, "withheld", 2, {
-              originProject: "OPS",
-              originSubject: "notifications.dispatch.issue.OPS.OPS-1.comment.created",
-            })
-          ).seq;
-          await begin(user, directory);
+        if (last === "registration marker") {
+          // Stored before the first registration so the registration marker passes after it.
+          handled = await store(user, "handled", 1, { publicationId });
+          const first = await begin(user, directory);
+          await activated(user, first.clock);
+          const marker = service.markersOf(user).at(-1) ?? 0;
+          expect(marker).toBeGreaterThan(handled.seq);
+          end = marker;
         } else {
-          source = 7n;
-          end = (await store(user, "handled", 7, { publicationId, nonce: randomId128() })).seq;
+          const first = await begin(user, directory);
+          await activated(user, first.clock);
+          handled = await store(user, "handled", 1, { publicationId });
+          end = handled.seq;
+          if (last === "marker") {
+            end = await storeGap(user, 1);
+          } else if (last === "refused") {
+            const envelope = new TextEncoder().encode("no envelope");
+            end = (await store(user, "refused", 2, { envelope })).seq;
+          } else if (last === "withheld") {
+            // Only a catch-up read withholds, so the copy is stored while no session takes it live.
+            await positionWhen(
+              harness,
+              user,
+              "the first copy",
+              (p) => p.mailbox_seq === handled.seq
+            );
+            await stopAll();
+            end = (
+              await store(user, "withheld", 2, {
+                originProject: "OPS",
+                originSubject: "notifications.dispatch.issue.OPS.OPS-1.comment.created",
+              })
+            ).seq;
+            await begin(user, directory);
+          } else if (last === "unopened") {
+            await positionWhen(
+              harness,
+              user,
+              "the first copy",
+              (p) => p.mailbox_seq === handled.seq
+            );
+            first.host.holdCalls(true);
+            const unopened = await store(user, "unopened", 2);
+            await until("the unopened copy's call", () =>
+              first.host.heldCalls().includes(unopened.digest)
+            );
+            first.host.endUnopened(user.sid, unopened.digest);
+            first.host.holdCalls(false);
+            first.host.answerHeld(unopened.digest);
+            end = unopened.seq;
+          } else {
+            source = 7n;
+            end = (await store(user, "handled", 7, { publicationId, nonce: randomId128() })).seq;
+          }
         }
         await positionWhen(harness, user, "the last item passed", (p) => p.mailbox_seq === end);
         await stopAll();

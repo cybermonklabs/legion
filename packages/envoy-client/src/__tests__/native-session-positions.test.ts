@@ -1180,16 +1180,24 @@ describe.skipIf(!takesStandInRows)("the native position record", () => {
       mailboxSubject: mailbox,
       recoveryId: `recovery-${randomId128()}`,
     });
+    // Stored on a sibling context between the own marker and the foreign one: an activation at own
+    // leaves the merged view before this copy, whereas activating at foreign delivers it.
+    const sibling: NativeSessionUser = {
+      sid: OWN_FIRST.sid,
+      ctx: contextId(OWN_FIRST.sid, "named", true, [PROJECT]),
+    };
+    const afterOwn = await storeCopy(cluster, harness, sibling, { label: "sibling-after-own" });
     const foreign = await storeFanoutMarker(harness, {
       kind: "registration",
       mailboxSubject: mailbox,
       ...registrationMarkerSource("newer-foreign-notifications", BigInt(pair.registration_seq)),
     });
     expect(own).toBeLessThan(between);
-    expect(between).toBeLessThan(foreign);
+    expect(between).toBeLessThan(afterOwn.seq);
+    expect(afterOwn.seq).toBeLessThan(foreign);
     const watch = await watchPosition(harness, OWN_FIRST);
     try {
-      const { session } = await begin(OWN_FIRST);
+      const { session, host } = await begin(OWN_FIRST);
       await until(
         "the restarted registration",
         () => catchup.registered(OWN_FIRST.sid, OWN_FIRST.ctx)[1]
@@ -1203,6 +1211,13 @@ describe.skipIf(!takesStandInRows)("the native position record", () => {
         watch.writes.find((position) => position.read_seq === foreign)
       );
       expect(passed).toMatchObject({ ...pair, mailbox_seq: foreign });
+      expect(
+        watch.writes.some(
+          (write) =>
+            write.activated === true && write.mailbox_seq >= own && write.mailbox_seq < foreign
+        )
+      ).toBe(true);
+      expect(shown(host, OWN_FIRST.sid)).toEqual([]);
       expect(session.counters().positionWriteFailures).toBe(0);
     } finally {
       watch.stop();
@@ -1748,7 +1763,7 @@ describe.skipIf(!takesStandInRows)("the native position record", () => {
         const durable = await readPosition(harness, AHEAD);
         expect(alreadyAppliedAt).toBeDefined();
         expect(performance.now() - (alreadyAppliedAt?.wallMs ?? 0)).toBeLessThan(1000);
-        expect(clock.now() - (alreadyAppliedAt?.clockMs ?? 0)).toBeLessThanOrEqual(1000);
+        expect(clock.now() - (alreadyAppliedAt?.clockMs ?? 0)).toBe(0);
         expect(position).toMatchObject({ outcome: "repeat", repeats: 1, read_seq: copy.seq });
         expect(durable?.position.mailbox_seq).toBeGreaterThanOrEqual(copy.seq);
         expect(durable?.position.repeats).toBeGreaterThanOrEqual(1);
