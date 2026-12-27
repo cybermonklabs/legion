@@ -873,7 +873,7 @@ it with, for the issues the caller may see, oldest first. These routes write not
 In a repository of `DISPATCH_MERGE_WINDOW_CI_GATE`, the window journals each write of
 `merge-window:held` (`merge_window_label_writes`): the pull request, the head it judged, `add` or
 `remove`, its time and its outcome (`written`; `absent` for a removal of a label the pull request
-did not hold; `failed` for a write that GitHub or a rate limit refused; or `unknown` for one with no
+did not hold; `failed` for a write GitHub refused or one never sent; or `unknown` for one with no
 answer that tells whether it landed). The next pass sends again each label a failed write, or one
 of unknown outcome, left unmatched. The last counted write of each pull request is kept; every
 other write past 30 days is deleted.

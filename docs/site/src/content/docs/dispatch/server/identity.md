@@ -19,7 +19,7 @@ The address's new holder has the same login, as the same pool user or as another
 
 A refresh token stored in plain text can be redeemed with a copy of the row and the app client's secret; deleting the row does not revoke that copy.
 
-Of the errors that a refresh can answer, only `invalid_grant` with status `400` or `401` ends the person's sessions, because an issuer gives it for a refresh token that expired, was revoked or was issued to another client ([RFC 6749, section 5.2](https://www.rfc-editor.org/rfc/rfc6749#section-5.2)); any other failure can be an outage of the issuer.
+Of the errors that a refresh can answer, only `invalid_grant` with status `400` or `401` ends the person's sessions, because an issuer gives it for a refresh token that expired, was revoked or was issued to another client ([RFC 6749, section 5.2](https://www.rfc-editor.org/rfc/rfc6749#section-5.2)); any other failure can be an outage of the issuer, or its refusal of Dispatch's own client, which lasts until the client's settings are corrected.
 A refresh whose claims name another email, or no longer an admitted member, ends them too.
 Signing out of Dispatch ends only Dispatch's session, not the issuer's.
 Retirement protects backups only for tokens it actually revokes.
@@ -27,12 +27,14 @@ A token removed from `people` by a logout, or by a sign-in that did not revoke i
 If a sign-in logs that it replaced a refresh token the pool did not revoke, have that person's tokens revoked by the issuer that gave them, in a Cognito pool with a global sign-out (`AdminUserGlobalSignOut`) and at Google by removing Dispatch's access, since a plain sign-out revokes none; the retirement pass cannot find the replaced token.
 
 Rotate `DISPATCH_SIGNING_KEY` in three steps, rolling each to every process before the next:
-(a) add the new key second; (b) move it first; (c) remove the old key no sooner than the session cookie's lifetime after (b), as given by `auth.SessionMaxAgeSeconds`; a linked GitHub account whose tokens Dispatch did not refresh after (b) must then be linked again.
+(a) add the new key second; (b) move it first; (c) remove the old key no sooner than the session cookie's lifetime after (b), as given by `auth.SessionMaxAgeSeconds`; a GitHub account linked before (b) whose tokens Dispatch did not refresh after it must then be linked again, and still shows as connected, so tell its owner.
 This overlap lets a process accept cookies from peers still on the preceding step.
 Do not first rotate in the release that introduces key sets, or roll back to a release that reads the set as one key while several keys are configured: that signs people out.
 A sealed `v1:` refresh token names no key, so its format stays byte for byte what earlier releases read and write.
 Removing a signing key revokes no refresh token at the issuer.
-After a key leak, do step (c) as soon as (b) has rolled, because until then the key's holder can sign a session cookie for any person, and have the issuer revoke each person's refresh tokens (at Google, remove Dispatch's access, since a sign-out leaves them), and have people revoke Dispatch's access to their linked GitHub accounts: a holder of a backup and the old key can still use a GitHub access token sealed under it and, with the client's secret, redeem a refresh token, until they expire or are revoked.
+After a key leak, do step (c) as soon as (b) has rolled, because until then the key's holder can sign a session cookie.
+Then revoke every personal token created since the leak (`agent_tokens`, `agent_read_tokens`), and have each person revoke any machine login that they did not make.
+Have the issuer revoke each person's refresh tokens (at Google, remove Dispatch's access, since a sign-out leaves them), and have people revoke Dispatch's access at GitHub itself, not with **Disconnect GitHub**, which after (c) revokes nothing there: a holder of a backup and the old key can still use a GitHub access token sealed under it and, with the client's secret, redeem a refresh token, until they expire or are revoked.
 
 With IAP, use its signed assertion rather than its unsigned identity headers: a caller that bypasses IAP can supply the unsigned headers itself.
 An IAP assertion carries no `email_verified`; Google's guide says to use its `email` in place of the unsigned header.
@@ -46,7 +48,7 @@ Otherwise a process with the Google refresh token kept by `agent-secrets login` 
 Neither Dispatch nor `envoy-infra` checks that list.
 
 An IAP assertion does not prove same-origin browser intent: a browser can send IAP's cookie with another site's request, and IAP adds the assertion before forwarding it.
-IAP controls when its admission changes take effect; Dispatch's logout does not sign a person out of IAP.
+IAP controls when its admission changes take effect for a new request, and a socket already open lasts until the assertion that it opened with expires, about ten minutes; Dispatch's logout does not sign a person out of IAP.
 
 To dev sign-in (`DISPATCH_DEV_SIGNIN`), a request that reaches the process looking local (`ssh -L`, `socat`, a proxy that rewrites `Host` and adds nothing) is indistinguishable from one that is.
 Use a dedicated test database for dev sign-in, because tokens it mints and sign-outs it records affect every server that reads that database.

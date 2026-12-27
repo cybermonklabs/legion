@@ -231,7 +231,7 @@ of the Deployments that read it; applying the update still rolls those Deploymen
 The listener's bearer, `ENVOY_API_TOKEN` in `<hostname>-listener`, is on both templates,
 since the listener serves with it and `envoy-dispatch` sends it as `ENVOY_TOKEN`:
 the two Deployments roll in the same update. The app presents its own ServiceAccount token first,
-which a listener pod takes whatever `ENVOY_API_TOKEN` it holds, so until both have rolled, a call
+which a listener pod of this release takes, whatever `ENVOY_API_TOKEN` it holds, while it can reach the issuer, so until both have rolled, a call
 that falls back on `ENVOY_TOKEN` can be refused. `DISPATCH_AGENT_TOKEN` is also the `agentToken`
 output, so a consumer that hands it to its agents passes them the new value too. With
 `sharedAgentToken: false` there is no such value: no Secret and no container carries

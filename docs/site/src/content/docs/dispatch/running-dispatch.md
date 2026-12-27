@@ -134,7 +134,8 @@ same address, as when a Workspace admin gives a deleted account's address to a n
 ends every session of the address before it signs the new account in, and the hourly confirmation
 ends them should the refreshed sign-in name another account. Through a Cognito pool there is no
 such record: the old holder of a reassigned address keeps the sessions they already have until
-their cookie expires, 30 days after it was issued, unless the pool user is removed from `DISPATCH_SIGNIN_GROUP` or disabled, or someone signed in to the address logs out.
+their cookie expires, 30 days after it was issued.
+Before the new holder can sign in, end the old holder's sessions ([Identity](/legion/dispatch/server/identity/)).
 
 Moving a deployment from the Cognito pool to a domain needs no session-generation bump: the first
 sign-in under the domain records a subject the address's row did not hold before, which ends
@@ -274,12 +275,10 @@ organization's primary Workspace domain, and a person is admitted when the asser
 domain and it names a Google account, named by the assertion's `email`, lowercased. The other
 `DISPATCH_SIGNIN_*` settings are refused: Dispatch runs no sign-in of its own, so `/auth/start`
 answers `503 SIGNIN_UNCONFIGURED`. Grant IAP access to the people who should reach Dispatch as
-well; Dispatch's own check stands behind IAP's, so a person's API request that carries no token and bypasses IAP, or carries an
-assertion for another backend service, is refused.
+well; Dispatch's own check stands behind IAP's.
 
-IAP signs a fresh assertion for every request, so Dispatch keeps no session for it: a person IAP or
-the domain stops admitting is refused from their next request, and Dispatch's logout signs nobody
-out of IAP. A person's API request with no token and no valid assertion, or one for a person the domain does not admit, is
+IAP signs a fresh assertion for every request, so Dispatch keeps no session for it, and Dispatch's logout signs nobody
+out of IAP. A person whom IAP or the domain stops admitting keeps their personal tokens and machine logins until those are revoked. A person's API request with no token and no valid assertion, or one for a person the domain does not admit, is
 answered `401 NO_IDENTITY`; one that finds IAP's key set unreadable is answered
 `503 SIGNIN_UNAVAILABLE`, and the next one after the keys can be read goes through. A write from a
 page of another origin is refused, as it is for a session cookie, since a browser sends IAP's own
@@ -316,10 +315,8 @@ Two rules come with it. The first release of Dispatch that takes several keys is
 you first change the key in, and while the setting holds two keys, never roll back to a release
 older than that: such a release reads both keys as one, and signs everyone out. Removing a key
 revokes no refresh token at the issuer: whoever holds a database backup and the old key can still
-use the tokens sealed under it until they expire, so after a key leaks, have the issuer
-revoke people's refresh tokens too (at Google, remove Dispatch's access), have people revoke
-Dispatch's access to their linked GitHub accounts, and do step 3 as soon as step 2 has rolled: until then the key's holder can sign a
-cookie for any person.
+use the tokens sealed under it, and until step 3 the key's holder can sign a cookie. After a key
+leaks, do step 3 as soon as step 2 has rolled, and follow [Identity](/legion/dispatch/server/identity/).
 
 Separate the keys with one space or one line feed. Every whitespace character separates two keys,
 so a key itself holds none, and two in a row, a CR LF among them, enclose an empty key, which
@@ -595,7 +592,7 @@ and the auto-deployer, and for the five-second default of an Application Load Ba
   failed, every 2 minutes.
 - `architecture_import`: the import of the enabled architecture sources, every 5 minutes. While a
   server runs the delivery intake, a pass leaves out a source whose latest sync succeeded within
-  the hour and that no push has owed another (below).
+  the hour (below).
 - `delivery_reconcile`: the read of pull-request check runs, missing details of stored pull requests,
   and pull request heads, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
@@ -750,7 +747,7 @@ mentioned session, or, for a mention Dispatch publishes for a role no live sessi
 role: such a copy waits behind an earlier event the outbox still owes the issue's topics, any
 session, or the role itself, and, where the listener keeps the copy, the first session that holds
 the role live takes the role's kept copies in the order they were kept. When NATS is configured, `envoy_dispatch_outbox_fallback_copies_held` counts the copies
-the outbox holds for a mention whose send did not settle and is not being sent again (0 a minute after NATS is lost, though copies still wait), and
+the outbox holds for a mention whose send did not settle, and
 `envoy_dispatch_outbox_fallback_copy_held_oldest_seconds` is how long the oldest has waited.
 These gauges carry no label: an issue key is private,
 and anyone who reaches the port reads this endpoint. A copy that one process sees wait a minute logs one WARN
@@ -1545,8 +1542,7 @@ that run.
 Dispatch repairs rows it already holds in release passes or leased background jobs.
 
 Migration `20261224031500_role_statement_timeout` gives the server's database role a default `statement_timeout` of 30 seconds.
-The boot that applies it serves on the connections it already holds with no bound until pgx closes them.
-A rollback of the image leaves the default; to undo it, run the migration's `.down.sql` by hand, as that role in that database.
+A rollback of the image leaves the default.
 
 Every server starts four background repairs, and a step-on server a fifth; none of them holds up serving. With the step on, the
 server registers before it starts background work, and the decisions loop and the leased repairs
@@ -1597,7 +1593,7 @@ written that way is split across releases that can. At one replica, the default 
 (`strategy: Recreate`). The stop-the-world migrations `0113`, `0117` and `20261111210103` break
 the rule, and each is crossed only with every server of the earlier version stopped.
 On `gcp:Dispatch` with `migrateStep` on, one replica is not enough for that: the migrate Job runs
-while the old pod serves, so scale the Deployment to zero first.
+while the old pod serves, so first scale the Deployment to zero and wait until its pods are gone.
 
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
@@ -1605,7 +1601,7 @@ allows, and otherwise fix the new version forward. Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
 releases depend on no older server running at all: the one that adds each issue's repository (migration `0113`) holds every issue to
 32 links below its root in its API alone, and an issue an older server puts deeper fails to load
-until you clear the parent of an ancestor that still loads and is at most 32 links above it. That release was deployed with the
+until you clear parents from the top down, each time of an ancestor that still loads, and the last at most 32 links above it. That release was deployed with the
 running server stopped first, and no server older than it has run against the database since.
 
 The release that moves live updates onto one WebSocket per tab and adds keyed writes (INFRA-258)
@@ -1622,9 +1618,9 @@ moment may land twice. Rolling back to a build whose keyed layer passes a caller
 resolve on to the handler, rather than answering that caller itself, brings the double write back
 too, for as long as that build serves: a `dispatch` command that sends a failed write again
 without reading `/healthz` can have that build run it once with no key and again under its key.
-Do not roll Dispatch back past `91be99d7ce57`, the rollback floor
-(`legion-envoy-v40.3.0` while stored tasks have sizes) and the first build with
-`/api/v2`; it carries `b1c42d1d7d`, the first build whose keyed layer answers that caller itself
+Do not roll Dispatch back past `91be99d7ce57`, the rollback floor and the first build with
+`/api/v2`, nor to a build that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
+rules out for what the database holds. The floor carries `b1c42d1d7d`, the first build whose keyed layer answers that caller itself
 (cybermonklabs/legion#4350). The database refuses the dashboard publish and the registration of a
 build before `dca0357eb`, which has no owner lock protocol. A build from `dca0357eb` up to the floor
 is admitted, and only the floor keeps it out; fix forward instead.

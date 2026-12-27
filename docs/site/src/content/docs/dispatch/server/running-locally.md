@@ -4,7 +4,7 @@ title: Running locally
 ## Running locally
 
 Run `bun run dispatch:local` at the repository root.
-This command empties and reseeds `dispatch_local`, or the local database that `DATABASE_URL` names where it is set.
+This command empties and reseeds `dispatch_local`, or, where `DATABASE_URL` names a loopback address or a Unix socket, the database behind it, even a remote one through a tunnel.
 To keep your data between runs, use [Running it on your machine](/legion/dispatch/running-dispatch/#running-it-on-your-machine).
 
 A test harness that holds the port instead hands the server a listening TCP socket it opened on port 0, so no other program can take the port the kernel chose before the server serves on it:

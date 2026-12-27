@@ -756,7 +756,7 @@ const CHECK_BRANCHES_RULE =
 const CHECK_WRITE_RULES = `${CI_CHECK_RULE} ${CHECK_BRANCHES_RULE} `;
 
 const PLAN_ROLE_WRITE_RULE =
-  'Define a role with :::plan_role{#<name> type="<type>" model="<model>"}, its prompt in Markdown, and a closing :::, or a longer fence than any in the prompt. ' +
+  'Define a role with :::plan_role{#<name> type="<type>" model="<model>"}, its prompt in Markdown, and a closing :::; open and close with more colons than any fence in the prompt has. ' +
   "A plan_task can name the role in steps. ";
 
 const PLAN_TASK_WRITE_RULES =

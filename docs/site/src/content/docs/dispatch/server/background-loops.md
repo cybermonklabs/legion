@@ -57,7 +57,6 @@ The read holds `ACCESS SHARE` on its table until its transaction ends, so a `TRU
 
 The keyword spec vector pass leaves an issue version whose spec is a document version without a vector to the next first sweep.
 It cannot compare such a row, and a round over the same issues would otherwise take it again without end.
-A build from before that pass empties the keyword table without deleting the pass's marks, so each first sweep deletes the marks of another cursor token before it takes a row.
 The ERROR line `a keyword version names a spec vector that changed` names the first ten of the rows marked `version` whose spec vector is gone or changed size since the pass compared them, and counts them all; a search at a past time then matches and ranks those versions by another vector.
 
 ## Documents
@@ -97,7 +96,7 @@ A message that is still past the next sequence after the good read it called for
 The daemon that a project's setting names can be redeployed into the store of the daemon that the setting named before, and its messages then carry the old store's id.
 The intake cannot tell them from messages of the old daemon, so a message that it drops for that id can still start a whole read that is owed, due and held by no message.
 
-A message on its project's runner whose changes PostgreSQL refuses with an error of SQLSTATE class 22 or 23 is not retried in place, because the refused data stays the same; the intake owes a project that it follows a whole read instead.
+A message on its project's runner whose changes PostgreSQL refuses with an error that no retry can change, such as one of SQLSTATE class 22 or 23, is not retried in place, because the refused data stays the same; the intake owes a project that it follows a whole read instead.
 One past `stateMaxWaiting` that is refused so is retried until its handling ends.
 When PostgreSQL refuses the record of a whole read, the intake records that read as failed and without its observations, so that a value that the database never takes does not hold the project's runner: the last good observations stand, but for the generations after a new run's boot, and the read stays owed.
 A project without a cursor row gets one before a writer works out what to store, so that the row's lock orders a whole read and a message that are handled at the same time.
@@ -107,19 +106,19 @@ One project keeps at most `stateMaxWaiting` messages on its runner, so that one 
 A message past that limit can leave a read owed even while a read is in flight, because its events can be newer than the snapshot of that read.
 A message can hold a project's owed read, so that its redelivery makes the read: no recurring timer reads a daemon, and a project that goes quiet would otherwise stay stale.
 The durable sets no `MaxDeliver`, because the server could otherwise drop the message that holds a project's owed read, and the cursor would name a holder that never comes back.
-Keep `stateAckWait` above `ReadRetryAfter`, the longest hand-back delay, so that a hand-back that does not reach the server still brings the message back within one ack wait.
+Keep `stateAckWait` above `ReadRetryAfter`, the longest hand-back delay, so that a hand-back that does not reach the server still brings the message back within one ack wait, and normally not before the delay ends.
 While that message holds the read, the durable's ack floor stays below it, and a take-over that creates the durable again replays every later message.
 `stateMaxHolds` limits how often one message can go back for one owed read, and so how much is replayed.
 The start of a whole read is stored before the daemon is called, so that a process that stops during the read does not let the next read start early.
 
 ## The GitHub intake
 
-Messages about one pull request or one workflow run are handled one after the other, in the order of their delivery.
+Messages about one pull request or one workflow run, except the job messages of a deploy run, are handled one after the other, in the order of their delivery.
 The handlers of a workflow run and of a merged pull request can store what GitHub answers at that moment, so an older answer written last would replace a newer one.
 The same GitHub delivery can reach the intake more than once, so an effect that must happen once stores the delivery's id in its own transaction.
 The intake drops an event whose payload names another repository than its subject, because the listener publishes the events of a repository that its rename setting (`ENVOY_GITHUB_REPOSITORY_RENAMES`) names a second time under the former name.
 For a check's results, Dispatch takes from the event of a CI-results run only which run to read, and it reads every fact of them from GitHub, so a forged event cannot make it record a result that GitHub does not hold.
-The listener's CI record of a head expires, so the intake keeps the runs of a merged pull request's final head in Postgres, unless that record overflowed or is gone, or a settlement's write failed at each delivery that `headWriteMaxDeliveries` allows, which an ERROR line then says.
+The listener's CI record of a head expires, so the intake keeps the runs of a merged pull request's final head in Postgres, unless that record overflowed or is gone, the `closed` event never arrived (no line says so), or a settlement's write failed at each delivery that `headWriteMaxDeliveries` allows, which an ERROR line then says.
 
 The intake hands an event back to NATS when its write failed and no other loop is sure to make that write, because acknowledging the event could lose it.
 It hands a pull request's event back, or saves it for the reconcile, for a database failure anywhere before the write of the head row, the attribution's own reads included, because an outage reaches those reads first and the row would be lost all the same.
@@ -132,6 +131,7 @@ Each take-over first marks the check states of every issue with an open pull req
 The watch of the CI records makes the same marks each time it attaches, because it marks nothing from a record that was written while it was not attached.
 A process with no GitHub App key does not run this intake and reads no settlement, so its watch also marks the issues of a record that is ready to settle.
 A take-over that finds no durable and no recorded start begins at the end of the stream, so that the intake does not replay the history that the stream retains.
+Events published while no durable existed are skipped, a GitHub authority event among them, so an outdated visibility decision can stand for up to 24 hours.
 
 An intake that stops hands its waiting messages back only after its running handlers have ended, so that the next holder cannot start a pull request's next message while this process still works on the one before it.
 It keeps its hold until a flush confirms that NATS has its hand-backs and acknowledgements, until its connection has closed, or until the hold is lost.

@@ -134,7 +134,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
   Deploy Dispatch before the daemon when introducing attestation block identities, and enable the verification check only after both sides and the gated plans use them ([attestation rollback procedure](https://github.com/cybermonklabs/legion/blob/main/docs/rollbacks/20261222161400_attestation_block_identity.md)).
   Keep a retired request member declared and refuse it by name, so an older caller is not silently served without it.
-  The status change's `include_parent` is one exception: it stays declared, and no route moves a parent for it, so a request from an older client still applies its other fields.
+  The status change's `include_parent` is one exception: it stays declared, and no route moves a parent for it.
   A Rewrite must refuse undeclared instructions rather than apply the person's request without them; extending either Rewrite request therefore needs a new route.
 
 - **Routes.**
@@ -147,7 +147,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - **Socket frames.**
   A subscribe frame's `resume` must refuse members it does not understand rather than ignore them, because dropping part of a resume token can restart a view at another point.
   Only its top-level members are checked: an older build drops a new member of `revs` and resumes from the rest.
-  An older build answers a new frame type or view kind `INVALID_FRAME`, and the page then reconnects: make the page keep that subscription and send it again after the reconnect.
+  An older build answers a new frame type or view kind `INVALID_FRAME`, and the page then reconnects only if the frame names a subscription that it holds: make the page keep that subscription and send it again after the reconnect.
 
 - **Response members.**
   A new response member must be optional to older readers, and a newer reader must tolerate its absence from an older server, so either server can answer during a roll.
@@ -192,7 +192,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **NATS.**
   Retire a stream subject only after no deployed build needs it; reconciliation cannot decide when callers are gone, so it keeps a deployed subject that its own list lacks, unless the subject captures role lanes or overlaps one of its own.
-  A durable configuration change needs a new `consumerConfigGeneration`, so an older intake that finds the durable at a takeover preserves the newer configuration instead of reverting it.
+  A configuration change of the delivery or job durable needs a new `consumerConfigGeneration`, so an older intake that finds the durable at a takeover preserves the newer configuration instead of reverting it.
   The Legion state intake's durable carries no generation, so there an older intake does revert it.
   A takeover of a push durable must use a fresh deliver subject, even when keeping the durable, because the old NATS client's reconnect can resubscribe to its former subject.
   An intake's nominal takeover window is not a bound on a PostgreSQL stall, because takeover must execute database statements.
@@ -236,7 +236,6 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A passing guard is not proof that an old process ended: it can miss a process cut off for more than about 70 minutes, a slow boot after its publish window, or a process with no retained dashboard row.
   Keep `owner_lock_fleet`, `owner_lock_fleet_read` and `owner_lock_legacy_mark` until a release after the gate-retirement release, because an earlier `owner_lock` call already in flight can resume after the migration and still need them.
 
-- While a build registered at `legion_state_intake` 0 counts in the fleet, the Legion state intake takes no starting point, because a build of that kind still samples daemons and can write over the events applied after a starting snapshot.
 
 - **Operator commands.**
   Run subcommands from an image at or above the rollback floor: they do not register, so fleet admission cannot exclude an unsafe operator binary.

@@ -60,7 +60,7 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   That is safe because the run listing keeps every attempt (`filter=all`): an older set of a suite's runs can only make the process hold its answer more often.
   A process with no set, as after a restart, skips that comparison; the suite's times still hold the answer for the quiet time.
 
-- GitHub can leave a GitHub Actions suite in progress after its last run completed, so an open suite alone must not hold the verify answer for good.
+- GitHub can leave a GitHub Actions suite in progress after its last run completed, so an open GitHub Actions suite alone, with its times known, must not hold the verify answer for good.
   `actionsSuiteQuiet` covers the moment between a job's end and GitHub's creation of the jobs that depend on it.
 
 - When Dispatch finds that the CI record of an open pull request's head has expired and no read brings it back, it marks the issues that hold the pull request.
@@ -71,7 +71,7 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   Where the pass leaves a head whose record is gone unstamped, it does not clear the passed deadline until it gives the head up: a cleared deadline would take the expiry of a record that a webhook makes again, and the pass would stamp the head without a read.
 
 - A whole read that `pull_request_heads.ci_read_whole_sha` asked for must not leave out its mark because its writes change nothing: an earlier pass can have written the record and stopped before its mark.
-  Where GitHub refused the list of workflow runs, the pass keeps the request, so that a later read makes the mark.
+  Where GitHub refused the list of workflow runs, the pass keeps the request.
   The stamp of a read that no request asked for does not show that the facts of the head's suites were recorded.
 
 - GitHub counts no `304` against the primary rate limit, so a repeated read sends the `ETag` of the last answer that the client kept, unless it is `githubapp.Unconditional`.
@@ -80,11 +80,11 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   A head's own listings need no such request, because growth changes the page's `total_count` or its newest-first body.
   The read of a pull request that a verify stop rests on is never conditional (`githubapp.Unconditional`), so each is GitHub's whole answer of that moment.
 
-- The pass takes a listener for one that writes no webhook marks once the newest mark is an hour old (`cireconcile.MarkWindow`) and, once the process has read the marks or has served for an hour, reads the open heads in turn, about 70 minutes for 2,700 heads at two requests a head.
+- The pass takes a listener for one that writes no webhook marks once the newest mark is an hour old (`cireconcile.MarkWindow`) and, once the process has read the marks in the last hour or has served every period of the last hour, reads in turn the open heads that it has not given up, but for one whose record overflowed, about 70 minutes for 2,700 heads at two requests a head.
   An hour in which no webhook wrote a mark looks the same, so a quiet hour also starts such a round.
   The pass's log line then reads `listener_marks=false`, which says nothing of the listener where the line also reads `marks_read=false`, and its `heads_waiting` also counts heads whose record carries the answer; no `ci reconcile reads a head again later` line names them.
-  Such a listener asks for no read of a head that it holds, so only the pass's own read brings a result whose webhook was lost.
-  Where a read leaves a record that did not overflow, the pass clears the head's stamp, so that it takes the head up again once a listener that writes marks serves.
+  Such a listener asks for no read of a head that it holds, so, past the redelivery window, only the pass's own read brings such a head a result whose webhook was lost.
+  Where the pass finishes a read through the head's own repository and leaves a record that did not overflow, it clears the head's stamp, so that it takes the head up again once a listener that writes marks serves.
   `cireconcile.UnrecordedRetryMax` ends the pass's memory of when it read a head, so it must stay longer than one round over the open heads, or the heads that the round read first come first again.
 
 - `kvwatch.BackoffScanIdleTimeout` must stay shorter than nats.go's first heartbeat check of an ordered consumer, 10 seconds after the create.
@@ -93,7 +93,7 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   The CI bucket expires an old request with no delete marker, so the watch forgets any request older than the bucket's `MaxAge`.
 
 - Keep `ENVOY_CI_VERIFY=on` on the listener wherever legacy settlement must see required commit statuses, and set it on again after a return from the [CI lane](/legion/dispatch/server/ci-lane/#recovery) to legacy.
-  But for a completed GitHub Actions suite whose own webhook, which carries the run count, arrived, a record cannot tell "no more checks" from "their webhooks never reached me".
+  Except for a completed GitHub Actions suite whose run count the record still holds, a record cannot tell "no more checks" from "their webhooks never reached me".
   A commit status that a GitHub Actions job posts can land seconds before the job's last check run completes.
   The verify read brings a run that GitHub never delivered only where GitHub had created the run before that read.
   The verify read records no commit status that is still pending, and none at all where the installation does not grant Commit statuses.
@@ -110,7 +110,7 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   GitHub refuses a request for a permission that the installation has lost.
 
 - A binary rollback can leave `ci_head_version`, `ci_read_version`, and the trigger of migration `20261223141033` installed.
-  Run that migration's down SQL only after every Dispatch instance runs a build that does not use the columns.
+  Run that migration's down SQL only after every Dispatch instance runs a build that does not use the columns, with [the command for every down file](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#migration-guardrails).
   The migration's version remains recorded, so if you ran the down SQL, run the up SQL before you upgrade again.
   An existing verify stop outlives a rollback: it ends at its retry time, where it has one, or sooner when a new observation changes the snapshot, a guarded clear succeeds or the record expires.
 
@@ -121,7 +121,6 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   Read the [CI-results repair](/legion/dispatch/server/ci-results-repair/)'s own line, `dispatch: CI-results repair pass`.
 
 - `read_requests_read` and `read_request_requests` on the `ci reconcile pass` line count one process's reads alone, and a process that answers read requests and runs no pass writes no such line.
-  So an answered read request also logs its GitHub requests on a line of its own.
 
 - A pass that records itself in `ci_reconcile_passes` writes its start and its end on contexts of their own, because the pass's context can have expired when the pass ends, and a write on it would record nothing.
   A start write that a shutdown cancelled could also lose the id of a row that Postgres had already committed.

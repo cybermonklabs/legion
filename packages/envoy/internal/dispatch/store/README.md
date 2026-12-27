@@ -99,12 +99,12 @@ Run a `.down.sql` file with `PGOPTIONS='-c statement_timeout=0 -c lock_timeout=5
 The server's role ends a statement at `RoleStatementTimeout`, and a drop that waits for its lock without a bound holds back every later read and write of the table.
 A rollback that a migration's comment prints runs the same way, copied into a file of its own without its `-- ` marks.
 For a rollback file of several commands with no `BEGIN` and `COMMIT` of its own, omitting `--single-transaction` lets `psql` commit each command on its own, so a command that fails leaves the ones before it done and the version row still recorded: a recorded version whose schema is partly gone, which no boot puts back.
-With `--single-transaction`, a failure rolls the whole file back.
+With `--single-transaction`, a failure rolls the whole file back; after a success that deletes no `schema_migrations` row, the next upgrade skips the migration.
 A single `DO` block without transaction-control statements is atomic with or without `--single-transaction`.
 One exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with the same command without `--single-transaction` and with `lock_timeout=0`, since its waits hold back no read or write.
 Run `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` from `packages/envoy` to find these rollback files.
 Such a file keeps the version row that a finished build recorded, and then no boot builds the index again; its `.up.sql` statement, run by hand with the same command outside a transaction, does.
-Drop an INVALID index of that name first, because `IF NOT EXISTS` skips it.
+Drop an INVALID index of that name `concurrently` first, because `IF NOT EXISTS` skips it.
 For a file that contains its own `BEGIN` and `COMMIT`, which `grep -lix 'begin;' internal/dispatch/store/migrations/*.down.sql` finds, omit `--single-transaction`: psql's documentation says that the option does not have the desired effect on such a file.
 With `ON_ERROR_STOP`, psql stops at the failed statement and the file's open transaction ends with the session, so nothing of it stays.
 
@@ -320,16 +320,16 @@ Do not queue a concurrent drop behind an index build of the same table: the drop
 A build that starts after the retirement's last check for a running build can still meet the drop, so do not rebuild a retired index while a process that retires it runs.
 `pg_stat_progress_create_index` lists a build only once it holds the table's lock, so an empty answer does not show that no build waits.
 
-Retire `embeddings_cosine` only after the release that stops its readers has replaced every earlier process: without the graph, an earlier build's search at a past time reads and sorts every comment and document vector.
+Retire `embeddings_cosine` only after the release that stops its readers has replaced every earlier process.
 
 The release that drops it deploys in this order:
 
 1. The release before it, in which a search at a past time stops reading the graph and which keeps the graph, is the build of every serving process.
 
-2. The deployment proves that every process of a build before that release has ended: for each such container, the runtime's record of its exit, bound to the container's identity and its build.
+2. Prove that every process of a build before that release has ended: for each such container, the runtime's record of its exit, bound to the container's identity and its build.
    On Kubernetes that is the runtime's exit record and the kubelet's record of the container's death, read from the cluster's node logs.
    A pod that turned not ready, an endpoint removed, a deletion requested, a registry row expired or pruned, zero scans of the index and time elapsed are none of them that proof: a process whose registry heartbeat fails can go on serving (`processes.Registration`), and an idle one scans nothing.
-   Unknown or contradictory state stops the release.
+   Stop the release on unknown or contradictory state.
 
 3. While the release rolls out, no controller template or rollback target names a build before the reader release.
 
@@ -416,8 +416,8 @@ Set `lock_timeout = '1s'` for that cleanup and retry rather than queuing every s
 
 `VACUUM FULL` writes the live rows to a new heap, which has no HOT chains, and builds every index of the table on it.
 It holds ACCESS EXCLUSIVE on `search_items` from its start to its end, so every search of the present and every write of `search_items` waits: run it in a maintenance window, with Dispatch stopped.
-It needs free disk for a second copy of the table and its indexes, and for WAL of about that size.
-An INVALID index that is not unique needs no drop first, unless its `indislive` is false: `VACUUM FULL` builds it again and leaves it valid.
+First check that no index build left running and no `pg_dump` holds `search_items`, because `VACUUM FULL` waits for them.
+It needs free disk for a second copy of the table and its indexes, and for WAL of about that size, and no index on `search_items` may be `INVALID`.
 
 ```
 PGOPTIONS='-c max_parallel_maintenance_workers=0 -c maintenance_work_mem=1GB -c statement_timeout=0' \
@@ -472,7 +472,7 @@ To run the first fill:
 
 4. Watch the log lines that hold `meaning vector fill`, replication lag and free storage.
    To pause the paced fill and each partition's first index build, run `update meaning_vectors_fill set paused = true;`.
-   A batch stops at its next boundary; a sent concurrent index build runs on, and can still fail.
+   A sent concurrent index build runs on, and can still fail.
    Set `paused = false` to resume.
    A pause does not stop the partition and owner-repair passes.
 

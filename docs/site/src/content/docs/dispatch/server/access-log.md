@@ -16,7 +16,7 @@ Dispatch writes each line synchronously to its standard error, so a log pipe tha
 Dashboard pages and assets, health checks and metrics scrapes write no access line, so that they do not bury the callers; a page or asset request refused for its `X-Forwarded-For` does write one.
 A missing line does not prove that a request never arrived: the `403` for a cookie write from another origin or at a former address, the `421` for a wrong host in local sign-in mode, the `503 NOT_READY` of a process that is starting, and the `307` that Go's request router gives an unclean path or one without its trailing slash come before any route and write none.
 After `DISPATCH_API_V1_END`, the `410` for a request to a path under `/api/v1` does write one, so that its `address` and `user_agent` show what still calls that version; a `/api/v1` read that a `GET /api/v2/reference-reads` request names is answered `410` too, with no line of its own.
-On a `caller_kind=session` line the session id is the caller's own text unless `credential` starts with `broker-token:`, since the secrets broker binds its token to one session.
+On a `caller_kind=session` line the session id is the caller's own text unless `credential` starts with `broker-token:`.
 For callers that share one credential, `address` and `user_agent` can tell them apart.
 A `499` on a write does not say whether it committed: the client can leave while the commit runs.
 The server logs at INFO and above, so the DEBUG line that replaces an error line when the client left never reaches the log.
@@ -33,7 +33,7 @@ Join the token line's `grant_id` to `grant` on the broker's `broker: released a 
 
 ## Handler error lines
 
-A line with an `error.types` field must never hold the error's message or a Postgres error's detail.
+A line with an `error.types` field must never hold the error's message, beyond the fixed words of `error.sentinel` and `error.refusal`, or a Postgres error's detail.
 A line about a document that does not parse or read back must not quote it.
 That text can be private, and a handler that formats an error with `%v` loses the chain that says which refusal it is.
 To find the request of a handler's error line, match its `route`, where it has one, and the time to an access line of the same process; overlapping requests with one route and one status cannot be told apart.

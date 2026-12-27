@@ -31,7 +31,7 @@ Use the report's block-index backlog together with its write rate to decide whet
 The backlog's age is measured against the newest recorded event rather than wall-clock time, so an unchanged event log gives a stable comparison time.
 The moved-parent estimate matches unnamed blocks with equal text in document order, because markdown does not preserve their ids.
 For tables below `measurableRows`, the year's projection uses the measured 783-byte row baseline because there are too few rows for a useful size measurement.
-Read `driver=` and `rate=assumed` before using a growth projection: some kinds with no recorded history use assumptions, and the others print a zero.
+Read `driver=` and `rate=assumed` before using a growth projection: a kind marked `rate=assumed` uses a fixed rate, whatever the store holds.
 Backlog dating uses the latest markdown version's creation time, or the document's when no version exists.
 Sizing parses versions against the store's block schema only where every required migration is applied, and counts a version that holds a type newer than the binary as unreadable.
 

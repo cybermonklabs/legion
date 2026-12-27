@@ -168,6 +168,7 @@ Before anything turns the copies off, such as a listener rollback or a roll back
 1. Run `envoy-dispatch ci-lane legacy` to restore the old results and merge readers and the CI reconcile and verify loops.
    This changes serving only; copies still arrive and the intake still stores them.
    Then set `ENVOY_CI_VERIFY=on` again on every serving listener: with it off, a head can settle with no verify read.
+   Do step 1 also before Dispatch goes back to a release without `ci-lane serve`.
 
 2. Run `ci-lane suspend --generation <N> --id <id>`, and wait for it to exit 0.
 
@@ -187,6 +188,7 @@ When the copies are to carry every delivery again:
    Heads with older facts stay held (`head_before_activation`) until a full run covers them.
    Run it again until it exits 0 and its last line shows `0 heads still not whole`, `0 open heads still held`, `0 status contexts the list did not reach` and `0 heads whose status list stopped`, with a nonempty scope.
    A head with facts from before the activation whose status list passes 10 pages is cut on every run, so the lane cannot serve while a run lists it: until its pull request closes, or, for the last head of a merged one, 30 days after the merge.
+   A lost earlier attempt of a run, or a receipt that the repair could not read, also keeps its head not whole on every run.
 
 5. Verify every Dispatch replica runs the release that supports `ci-lane serve`.
    Verify every webhook receiver runs the listener's suite-completeness guard, `listener-ci-repairs` is bound and has folded applicable backfill answers, and every serving listener has `ENVOY_CI_VERIFY` off.
@@ -195,7 +197,7 @@ When the copies are to carry every delivery again:
 
 6. Run `envoy-dispatch ci-lane serve --generation <N>` for the activation the full backfill covered.
    The first serve in a deployment runs only once both proofs of [Before the first serve](#before-the-first-serve) have passed.
-   This switches the results endpoints, check-state settling, merge decisions and the dashboard's GitHub proxy to the stored evidence, and stops both legacy CI polling loops without deploying a release.
+   This switches the results endpoints, check-state settling, merge decisions and, for a head that the record reads whole, the dashboard's GitHub proxy to the stored evidence, and stops both legacy CI polling loops without deploying a release.
    A new activation does not inherit the switch.
    Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies, then set `ENVOY_CI_VERIFY=on` again on every serving listener.
 

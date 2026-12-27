@@ -38,10 +38,11 @@ To turn the cancel on:
 2. Set the three `DISPATCH_CANCEL_APP_*` settings and `DISPATCH_MERGE_GROUP_CANCELS`.
 
 3. Read `dispatch: merge group cancel on` at each process's boot, then a `recorded` intake line and an outcome line for each event.
-   While a release rolls, an event that a process without the setting takes is not recorded, and its group's runs go on unless another event's pass cancels them.
+   While a release rolls, an event that a process without the setting takes is not recorded, and its group's runs go on unless another event's pass, the repository's own workflow or a person cancels them.
 
 A force-cancel ends the tests a run is running and skips the steps that would keep their results, so those results are lost.
 
 To turn it off, or roll it back, unset `DISPATCH_MERGE_GROUP_CANCELS`; the three App settings may stay.
+Force-cancels go on until the last process that started with the setting has stopped.
 Legion's `ci` workflow has no `merge_group` trigger, so this integration finds none of its runs to cancel.
 

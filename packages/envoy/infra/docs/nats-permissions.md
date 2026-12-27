@@ -551,7 +551,7 @@ that relayed the frame, under which that machine's session relay names it. Since
 publishes every machine's receipts and subscribes every session's relay subject, which carries
 each frame's receipt subject, one edge machine can forge a receipt for another machine's frame. It
 is not the only user that can: every grant built on the listener grant (`Listener`,
-`ListenerHost`, `WebhookListener`, `WebhookListenerHost`, `Dispatch` and `Host`) publishes `notifications.>` but for the lanes it denies, the receipt family included, and `ListenerHost`, `WebhookListenerHost` and `Host`
+`ListenerHost`, `WebhookListener`, `WebhookListenerHost`, `Dispatch` and `Host`) publishes `notifications.>`, the receipt family included, but for the lanes it denies, and `ListenerHost`, `WebhookListenerHost` and `Host`
 also subscribe `notifications.>`, so they read each frame's
 receipt subject as it is relayed and can answer it too. A forged `done` acknowledges a frame its
 session then never receives. For an edge machine and a `ListenerHost` user that adds nothing past
@@ -1043,9 +1043,9 @@ a later release.
 The listener's set covers a stream it creates, or one a listener of the same names created. A
 stream an older listener created with the role lanes on it is migrated by the listener's start-up
 (`packages/envoy/internal/bus/stream.go`, `migrateRoleLanesOffStream`), which lists the stream's
-consumers, reads and updates every one, and purges the role lanes. The set grants all of those
+consumers, reads every one, updates those whose one filter is `notifications.>`, and purges the role lanes. The set grants all of those
 calls but the purge, so on such a stream, as on a hub given a backup of one, the server refuses the
-migration only after the consumers are updated.
+migration only after those consumers are updated.
 Dispatch's server connects with `bus.Connect` and does not attempt the stream migration.
 It does not set the stream's byte limit; `streamMaxBytes` applies only to the dispatch-listener.
 

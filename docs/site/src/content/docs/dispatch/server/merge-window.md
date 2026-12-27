@@ -35,7 +35,7 @@ Do not roll the listener back alone to a build that omits the push's `forced` fl
 A Dispatch build that ignores those invalidations can judge by a stale file list, and no command refreshes the lists.
 So before you return to one, switch the window off:
 
-1. Lift each rule that requires `merge-window` or `merge-bot`: with both off no new head gets either check, and a rule that still requires one blocks it.
+1. In each rule's required checks, remove `merge-window` and put `ci` back in place of `merge-bot`: with both off no new head gets either check, and a rule that still requires one blocks it.
 
 2. Take each merge bot from `land` to `drain`, and wait until nothing of it is in flight ([Merge bot](/legion/dispatch/merge-bot/#configuration)).
 
@@ -66,7 +66,7 @@ The intake settles a review of a repository outside the window before it decodes
 NATS advances a durable's acknowledgement floor only on subjects that the durable takes, and the stream also carries other lanes.
 A caught-up delivery durable can therefore stay below the stream's last sequence, so the repair pass also takes a bound durable with nothing pending or unacknowledged as caught up.
 The window keys its own `mergeable` answers by head and base branch name, not by the base commit, so after a push to the base each of them is GitHub's at the old base.
-GitHub can answer `mergeable` with `UNKNOWN` while it computes the merges after such a push, so a complete read after it that leaves a pull request unanswered owes more, up to `windowUnknownReads` at that base.
+GitHub can answer `mergeable` with `UNKNOWN` while it computes the merges after such a push, so a complete read after it that leaves a pull request with no stored answer at its head owes more, up to `windowUnknownReads` at that base.
 Only a pull request that the complete read itself wrote counts as unanswered (`mergeable_read_at`): the read can pass over one with no approval, and counting that one would add reads that answer nothing.
 Where many are unanswered, a complete read costs less than owed direct reads, because the open list answers 100 pull requests in a query and a direct read answers 20.
 One measurement found 87 of 100 open pull requests `UNKNOWN` 12 seconds after a push to the base, and none 78 seconds after it.
@@ -111,7 +111,8 @@ It priced that selection alone at 4 points with two suites and two runs in each,
 
 GitHub's review aggregate, effective rules and check rollup can lag a delivered change, so after one the readiness reader can keep the affected facts unread although its reads succeed.
 To roll back the reader, redeploy the previous image and keep its tables and migration record.
-For a database rollback, stop every process of this build that serves the merge window before running the [readiness down migration](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261223121654_window_github_readiness.down.sql).
+For a database rollback, deploy the previous image first, since a step-off start, `migrate` or a migrating subcommand of this build applies the migration again.
+Then stop every process of this build that serves the merge window, and run the [readiness down migration](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261223121654_window_github_readiness.down.sql) with [the command for every down file](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#migration-guardrails).
 The file removes its migration record in the same transaction as the storage, so a later release can recreate it.
 
 ### The `merge-window` check run
@@ -152,7 +153,7 @@ A 408 says only that GitHub could not answer in time, so like a 5xx it leaves th
 A patch of a title or summary outside a merge group or a queue stay uses at most half of each limit, so such patches alone never use up the attempts that a new verdict needs.
 A title or summary on GitHub can therefore be stale while new runs use that half, and name a pull request that no longer holds it.
 Writes held to half of each limit go last, because an attempt that a limit refuses stops its repository's writes after it, and a new verdict may still use the rest of the limit.
-A change of the title or summary alone makes no new run where the posted run is confirmed, because the CI settlement of a new run wakes a Legion merger.
+A change of the title or summary alone makes no new run where the posted run is confirmed and GitHub accepts its patch, because the CI settlement of a new run wakes a Legion merger.
 The line of a pull request that waits for a lower layer names no queue length or count, so while it waits for the same layer, a change of the queue's length patches nothing of it.
 While GitHub is unread, a pull request that comes, goes or changes can rewrite the give-way summary at each such head, so such a change alone causes no patch at a head with no queue stay where every pull request gives way.
 
@@ -160,10 +161,10 @@ A failure that revokes a recorded pass is ordered before its repository's first 
 A failed post of that failure can leave the old success standing until a later pass.
 Among one installation's successes, merge-group acknowledgements post before ordinary pull-request heads: their entries are already in the queue, their check holds the queue, and it has no delivery rank.
 Queue-position ordering selects the first eligible slot among groups; it does not guarantee a post before destruction or timeout when the create and patch limits stay exhausted.
-The mint at the give-way bound is recorded before it is tried, so a refused mint counts, and no replica tries another for the same gap before its retry time.
+The mint at the give-way bound is recorded before it is tried, so a refused mint counts.
 A replica also remembers a failed check-token mint, so a pass that cannot write the stored retry time rarely asks GitHub sooner.
 
-GitHub holds a merge-group commit to its required checks for the ruleset's `check_response_timeout_minutes`, so a group still waiting for `merge-window` fails if Dispatch cannot post it before that timeout.
+GitHub holds each merge-group commit (with `HEADGREEN` grouping, only the group's last) to its required checks for the ruleset's `check_response_timeout_minutes`, so a group still waiting for `merge-window` fails if Dispatch cannot post it before that timeout.
 Require `merge-window` only after the App and its installations have the grants above.
 Until a ruleset or a branch protection rule requires it, GitHub shows the check but does not block a merge on its result.
 
@@ -175,7 +176,7 @@ Each run the publisher creates has the check's own name, so give each named chec
 
 When a queue cap first applies to a repository, its queue can hold more entries than the cap, and the window never takes a queued entry out.
 Run `envoy-dispatch merge-window-tail <owner/name>` once then, with the server's settings; it lists the entries behind every merge group that GitHub was building at the last recorded read of the queue, whose time it prints, and dequeues nothing.
-Dequeue the listed entries tail first with a Legion App that may dequeue; they wait outside the queue by rank.
+Dequeue the listed entries tail first with a Legion App that may dequeue.
 The plan counts every state but `QUEUED` as being built, `UNMERGEABLE` and a state it does not know included, the safe side.
 GitHub starts building entries while the removal runs, so before each dequeue read that entry again.
 Dequeue it only while it is still `QUEUED` and behind every entry that is not; otherwise stop, and run the command again once a newer read of the queue is recorded.

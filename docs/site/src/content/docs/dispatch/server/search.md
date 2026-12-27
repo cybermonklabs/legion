@@ -22,14 +22,14 @@ Keep the issue-owner access check after `meaning_issue_nearest`: a vector's proj
 In a search of the present, the owner rule for projectless ask candidates stays outside the vector walk because its own reads can prevent use of `embeddings_cosine_ask_part`.
 An unreadable projectless ask can therefore use a candidate place there without being returned.
 The meaning ask arm of a search at a past time reads the present document, which names the same session, because no write moves a document between a project and a session.
-Project-scoped keyword scans rely on stored project labels, and nothing moves an item or its owner to another project: the `searchlabel` rule holds the `update` statements of the Go code to that, and no lint rule holds an upsert, a migration or a script to it; for an issue, a trigger refuses a project that does not match its key.
+Project-scoped keyword scans rely on stored project labels, and nothing moves an item or its owner to another project.
 Use a post's own write time for `updated_since`: its issue's `updated_at` advances on events elsewhere on the issue.
 The BM25 indexes share statistics across readable and unreadable projects, so filtering access does not isolate ranking from unreadable text.
 Each kind's own index scores on that kind's statistics alone, so scores that must compare across kinds come from the indexes over every kind once those are built.
 A row that the reader may not read never counts toward a kind's cut-off (`SearchKindDepth`).
 It does count toward `searchBM25ConditionCandidateLimit`, which bounds the cost of the read.
 On production, with that limit nine searches of 5,217 to 77,737 candidates read 0.15 to 7.26 s faster than by the ordered scans, and two whose words about 200,000 rows held 0.23 and 0.24 s slower.
-In a search that names a project, each kind's scan tests a row's own project label before it looks up the row's owner, so a row of another project usually costs one comparison.
+In a search of the present that names a project, each kind's scan tests a row's own project label before it looks up the row's owner, so a row of another project usually costs one comparison.
 The capped count does so too: eight counts at 4 MB took 5.18 to 7.50 s without that and 1.56 to 2.36 s with it.
 
 PostgreSQL holds at most 1,048,575 bytes of lexemes and positions in one vector.
@@ -53,7 +53,7 @@ The search indexes of `search_items` build outside migrations because a producti
 Under load the background build can take over an hour, 3.6 to 5 times its idle-host time.
 pg_textsearch 1.5.1 holds interrupts during its serial heap scan, so a cancel or a terminate takes effect only when the scan ends.
 A pod stopped during that scan can leave its backend finishing the index build.
-The search-items fill starts a pass and each kind at one item because it has not measured those items' cost yet, and a worker batch waits behind its shared lock.
+The search-items fill starts a pass and each kind at one item because it has not measured those items' cost yet, and a worker batch waits behind its lock.
 
 pg_textsearch 1.5.1 applies narrowing tests after its ranked scan, so a small project's search can walk postings from other projects before enough rows pass.
 Per-kind indexes avoid walking other kinds' postings; an index over every kind is faster once the searched projects that the caller can read hold more than a small share of the rows (`searchBM25WideShare`).
@@ -104,7 +104,6 @@ Before the active identity's repair drops another identity's vectors of text tha
 Otherwise a bad deployment name or credential could remove the only available vectors.
 Embedding repair keeps checking for other identities because a process with the earlier configuration can keep embedding during a roll, and the scan does not select its completed vectors.
 It also keeps recording issues' inputs, because until a run records an issue's new ones, later changes of its embeddings row can build and hash its text.
-The source that the repair records for an issue can falsely match after an in-place spec edit only if its row version wraps back to the recorded `xmin` while the title and content hash stay unchanged.
 Checking the recorded inputs of 335 issues with nothing to repair took about 5 ms on a test database, against 150 ms to hash every issue's text.
 An issue written with its embedding triggers disabled keeps its old embedding text until a title or spec write, or until a whole repair pass: one runs when a process with an embedder starts, and again after a failed one.
 Coverage repair runs separately from queue draining so a large repair does not stop the queue embedding rows already added.
@@ -188,10 +187,11 @@ A database that ranks with the built-in text search moves to BM25 once its serve
 1. Install `pg_textsearch` on the server and add it to `shared_preload_libraries`.
    Below version 1.6.0, also set `pg_textsearch.compress_segments` to off.
    On Cloud SQL, which offers the extension on PostgreSQL 17 and 18, set the database flag `cloudsql.enable_pg_textsearch` to `on`.
+   `gcloud sql instances patch --database-flags` replaces the whole list, so name every flag that the instance keeps.
 
 2. Restart the server, then restart Dispatch.
    The boot creates the extension.
-   Where Dispatch's login may not, the boot logs the statement `CREATE EXTENSION pg_textsearch`: an administrator runs it in Dispatch's database, then restarts Dispatch once more.
+   Where Dispatch's login may not, the boot logs the statement `CREATE EXTENSION pg_textsearch WITH SCHEMA public`: an administrator runs it in Dispatch's database, then restarts Dispatch once more.
    Where the server refuses the extension for another reason, such as a lock timeout, the boot's line `dispatch: keyword search ranks with PostgreSQL's built-in text search` gives the refusal as its `reason`: mend that, then restart Dispatch again.
 
 3. Wait for `dispatch: keyword search ranks with BM25`, or for `dispatch: this process ranks with BM25 now`, whose move the next boot ends.
@@ -199,8 +199,9 @@ A database that ranks with the built-in text search moves to BM25 once its serve
 
 With `pg_textsearch` below 1.7.0, a database that moved with items in it needs one [repack of `search_items`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#repacking-search_items-after-a-bm25-index-build) once its indexes are built.
 
-To stop using BM25, stop Dispatch and run `DROP EXTENSION pg_textsearch CASCADE` while the server still loads the library; where it no longer does, load it again first.
+To stop using BM25, stop Dispatch and run `DROP EXTENSION pg_textsearch CASCADE` in every database of the server that holds the extension, while the server still loads the library; where it no longer does, load it again first.
 Then take the library out of `shared_preload_libraries`, or on Cloud SQL set `cloudsql.enable_pg_textsearch` to `off`, restart the server and start Dispatch.
+After the drop, do not roll back to a build from before the built-in ranking.
 On an instance that `gcp:Dispatch` made, that lasts only until the component's next apply of the instance, which sets the flag to `on` again.
 
 ### Search records

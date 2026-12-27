@@ -48,7 +48,8 @@ import { outage } from "./http-status";
  *  The project's registered Legion controller can make all four writes in its own project
  *  without `p0` when its broker credential proves the registered session; Dispatch binds a
  *  controller for P0 only when its project's daemon, running under `dispatch_token_broker` with
- *  `controller_p0` on, publishes it.
+ *  `controller_p0` on, publishes it. The binding stays until the daemon publishes again or a person
+ *  clears it.
  *  A move that sets no parent, and a status change's `unlink_children`, need no `p0`.
  *  `settings` permits writing Dispatch settings. The controller that binding names writes its own
  *  project's four project settings without it (`default-assignee`, `proven-sessions`, and its
@@ -56,7 +57,8 @@ import { outage } from "./http-status";
  *  sign-in's token before the sign-in can grant it.
  *  `issue-create` permits issue creation when `DISPATCH_ISSUE_CREATE_SCOPE` is on; `person` also
  *  permits it, and every existing access, P0 and parent rule still applies. On a
- *  broker token that names one project, `issue-create` permits it in that project alone.
+ *  broker token that names one project, `issue-create` permits it in that project alone while that
+ *  setting is on; while it is off, the default, creating an issue needs no scope.
  *  A browser sign-in holds them all. A personal token holds `p0`, `settings` or `issue-create`
  *  only where its maker explicitly gives it (`DISPATCH_EXPLICIT_ONLY_SCOPES`), and may hold any
  *  of them alone: no mint gives them by default. A credential holding `approve` holds `person`
@@ -91,8 +93,8 @@ export function isExplicitOnlyScope(
  *  the sign-in act as its person on the routes a person's own credential reaches; `p0`, which
  *  lets it make work P0 as `DISPATCH_SCOPES` says; and `issue-create`, which lets it create issues
  *  within its existing project access when `DISPATCH_ISSUE_CREATE_SCOPE` is on. Either narrow
- *  scope may be requested without `person`. The consent page starts `p0` unticked, so the
- *  sign-in holds it only where its person ticks it. `approve` is never among them, since it
+ *  scope may be requested without `person`. The consent page starts `p0` unticked, but a token that
+ *  holds `approve` can grant it through the API without that page. `approve` is never among them, since it
  *  settles what only the person settles. The broker (`oauthwire.ConsentableScopes`), the clients
  *  and the machine-login page each read this list; `scripts/gen-go.ts` emits it as
  *  `contracts.DispatchSignInScopes`. Token readers also retain `settings`, so they can deploy
@@ -218,8 +220,8 @@ export const MARKDOWN_DOCUMENT_TOO_LARGE = `a markdown document is at most ${MAR
  * text, so a client reads only that the header is there. The routes make the checks an upload
  * makes of the text alone, in the order, status, code and words of that upload, and make a new
  * document's only for a request that asks for them (`new_document`). Generated into Go as
- * `contracts.TextRefusalHeader`. `dispatch artifact` reads an answer carrying the header as the
- * call's own refusal, and any other failure of the round trip as no answer at all.
+ * `contracts.TextRefusalHeader`. `dispatch artifact` reads an answer carrying the header, at any
+ * status but `404` and `405`, as the call's own refusal, and any other failure of the round trip as no answer at all.
  */
 export const TEXT_REFUSAL_HEADER = "Dispatch-Text-Refusal";
 
@@ -455,12 +457,12 @@ export const REFERENCE_TARGETS_MAX = 256;
  * different for every new press. Dispatch accepts it, optionally, on every `POST` and `PATCH`
  * route but those declared `NoRequestKey`, such as those of `session-moves` and `delivery-rank`
  * (of `PUT` and `DELETE`, only routes of `/api/v2` take it, and not all of them): a repeat with
- * the same key and the same request, once the first has finished, is answered with the first's
- * stored status and body and `IDEMPOTENCY_REPLAYED_HEADER`, and runs nothing again; the same key
- * with a different request is `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still
- * running (within `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`,
- * which a client asks again after. A 5xx, 401, 408, 429 or `403 ISSUE_CREATE_SCOPE_REQUIRED` is not
- * stored, so the next attempt runs the request again - unless the first attempt's write committed before its answer was lost, which a repeat
+ * the same key and the same request, once the first has finished, is answered from the first's
+ * stored answer, with `IDEMPOTENCY_REPLAYED_HEADER`; the same key with a different request is
+ * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still running is
+ * `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client asks again after. A 5xx,
+ * 401, 408, 429 or `403 ISSUE_CREATE_SCOPE_REQUIRED` is not stored, so the next attempt runs the
+ * request again - unless the first attempt's write committed, which a repeat
  * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A `POST /api/v1/definitions` keeps a 5xx
  * given once it has begun to record the definition, so a repeat can receive that answer or the
  * definition it committed. `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's
@@ -481,7 +483,9 @@ export const REFERENCE_TARGETS_MAX = 256;
  * `POST /api/v1/issues/{key}/status-change` keeps a recovery
  * point too: a repeat of a finished call answers its `200` from what its steps stored, each issue
  * as its step's write answered it, and a repeat that takes the key of a call that stopped runs
- * only the steps the point does not hold. Where a first answer was a comment or an issue message,
+ * only the steps the point does not hold. A 4xx that stops it part way is stored and never resumed:
+ * read `changed`, then send the change under a new key. Where a first answer was a comment or an
+ * issue message,
  * eight routes answer its repeat with that post read afresh, under the first answer's status: a
  * comment's edit, resolve, reopen, accept and reject, an issue message's edit, and a session's
  * reply to a comment or a message. Any other stored success is not replayed once it holds a
@@ -800,7 +804,7 @@ export function everyBuildReadsSearch(request: object): boolean {
   );
 }
 
-/** The code of the `401` Dispatch itself answers a caller with no bearer that it cannot resolve to a person - no
+/** The code of the `401` Dispatch itself answers a caller it cannot resolve to a person - no
  *  session cookie, one it cannot read, one whose generation it has revoked, or a membership the
  *  sign-in issuer no longer confirms (`identity.WriteError`). A `401` without it may have come from
  *  something in front of Dispatch, an authenticating proxy among them, and says nothing about
@@ -812,7 +816,8 @@ export const AUTH_NO_IDENTITY = "NO_IDENTITY";
  * class and its caller-introspection routes. Every token that holds `read` is read-only: one
  * the secrets broker minted from a read entry or narrowed when its trade asked for `read`,
  * and a personal token minted with `read`.
-  * Dispatch refuses the token on such a route, on `GET /ws/live` and on `GET /ws/doc/{room}`, before the handler runs and before the idempotency key is read. The
+ * Dispatch refuses the token on such a route, on `GET /ws/live` and on `GET /ws/doc/{room}`, before
+ * the handler runs and before the idempotency key is read. The
  * refused request claims no key and writes only the record of the token's use: a broker token's
  * spent DPoP proof and, where the Dispatch process holds no memory of the tie, its session's tie
  * to the token's person (on the first request of its session in the process, when the token

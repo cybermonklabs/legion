@@ -21,6 +21,8 @@ import (
 
 const LockTimeout = 5 * time.Second
 
+// FirstLockTimeout must exceed deadlock_timeout, or PostgreSQL cancels not even a routine autovacuum
+// for the waiting lock.
 const FirstLockTimeout = 2 * time.Second
 
 // IndexBuildLockTimeout bounds each lock wait of a non-transactional migration's concurrent index
@@ -46,8 +48,8 @@ const FirstLockTimeout = 2 * time.Second
 // for ACCESS EXCLUSIVE or of a backend that holds it, so a concurrent build's wait for older
 // snapshots is not cancelled once its attempt would take the run past the budget: the build still
 // makes each of its remaining waits (for writers, for older snapshots, and the drop of a leftover),
-// each up to IndexBuildLockTimeout unless the index is deferred. Nothing stops a build or drop of a
-// boot at the Deployment's 600 s progress deadline: the deploy's apply reports a roll whose build
+// each up to IndexBuildLockTimeout, but for the build of a deferred index. Nothing stops a build or
+// drop of a boot at the Deployment's 600 s progress deadline: the deploy's apply reports a roll whose build
 // or drop runs past it as failed, and a drop goes on up to its statement_timeout
 // (buildStatementTimeout: the bound the migration declares, else IndexBuildStatementTimeout), a
 // build until it ends (indexBuildSettings). Where that is longer than what is left of the app

@@ -12,7 +12,7 @@ Run it:
 
 - once, at the deploy of the release that brings the CI record's repair step;
 
-- again in full after a recorded lane gap whose loss the repair could not name, which it logs with the reason `receipt_window_incomplete` or as `dispatch ci loss recovery: unknown`, an outage of the CI lane, a rollback of the webhook listener, a rollback of the listener's CI copies, or a roll forward after Dispatch's pin moved back past the release that brings the CI-lane intake;
+- again in full after a recorded lane gap whose loss the repair could not name, which it logs with the reason `receipt_window_incomplete` or as `dispatch ci loss recovery: unknown`, an outage of the CI lane, a rollback of the webhook listener, a rollback of the listener's CI copies, or a roll forward after Dispatch's pin moved back past the release that brings the CI-lane intake; where the [CI lane](/legion/dispatch/server/ci-lane/) asks for a new activation, run it after that activation;
 
 - with `--statuses-only` after a recorded lane gap whose loss the repair could name:
   it then reads only the status list of each open pull request's current head whose record holds a row and is not whole.
@@ -21,7 +21,7 @@ Run it:
 
 Run one backfill at a time, and start none within 60 minutes of the previous run's last call, which its last line names (`last call`).
 
-The command refuses to start, full or `--statuses-only`, before the CI lane's first activation, while the lane is suspended, and until the database's clock is more than 10 minutes past the latest activation's time ([CI lane](/legion/dispatch/server/ci-lane/)), so its listing includes the heads pushed within the activation's 5-minute margin.
+The command refuses to start, full or `--statuses-only`, before the CI lane's first activation, while the lane is suspended, and until the database's clock is more than 10 minutes past the latest activation's time ([CI lane](/legion/dispatch/server/ci-lane/)).
 It exits 2 and names the time after which it starts.
 
 ## Starting a run
@@ -74,7 +74,7 @@ Choose the hours in which the installations' own steady use is lowest, so the re
 
 `--steady-hour <owner>=<core_used>` is required once for each installation whose heads the run reads.
 Its value is the largest `core_used` of the installation's last rate reading before each reset, among those whose reset falls between the window's start and 60 minutes after its end, on any of the 7 latest days on which no backfill ran.
-Read those readings in Cloud Logging, over those days, with this query:
+Read those readings in Cloud Logging (on AWS, in the service's CloudWatch log group), over those days, with this query:
 
 ```
 jsonPayload.msg="github_rate_reading" AND jsonPayload.program="dispatch" AND jsonPayload.owner="<owner>" AND jsonPayload.before_reset=true
@@ -123,6 +123,6 @@ a fact with no such time counts as before.
   `<v>` counts the heads covered.
 
 - `<h>` counts the open pull requests' current heads still held after the run, those the run did not list among them, such as a head whose pull request reached Dispatch after the run listed its heads.
-  Run the backfill again while `<h>` is not 0, until a run that was neither refused nor stopped early no longer lowers it: a head whose status list is cut stays held on every run.
+  Run the backfill again while `<h>` is not 0, until a run that was neither refused nor stopped early, and in which no head failed, no longer lowers it: a head whose status list is cut stays held on every run.
   Of each context the run publishes its newest status alone, the first status of it the list names, without the creator the list gives: the record keeps none.
   An installation that was refused or stopped is marked so after its allowance, with the number of its heads the run did not read, and the command then exits 1.
