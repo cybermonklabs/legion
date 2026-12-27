@@ -114,9 +114,11 @@ func (s *roleSends) end(send roleSend, verdictRead bool) (alone bool) {
 // refused beside a request and hide the server's refusal of it.
 //
 // NATS answers no SUB, and reports a refused one only as an error of the connection. So on each
-// connection the requester probes the reply prefix before any request goes out: it subscribes
+// connection the requester probes the reply prefix before it lets a request out: it subscribes
 // <prefix>.probe, flushes, and reads whether the connection's last error became the server's
 // refusal of that subject. Another error in between hides a refusal, so the probe then runs again.
+// A request already let out that meets a reconnect can go out before the new connection's probe, and
+// without an answer it then ends with ErrRequestLostWithConnection or ctx's error.
 // A server that signs clients in through a callout fixes their rights at the sign-in, so only a new
 // connection can end a refusal, and the requester opens one every roleRepliesReopenEvery.
 //
@@ -132,6 +134,7 @@ type RoleServiceRequester struct {
 	subject     string
 	inboxPrefix string
 	clock       clock.Clock
+	running     context.Context
 	stop        context.CancelFunc
 	ended       chan struct{}
 	sends       roleSends
@@ -164,17 +167,17 @@ func ConnectRoleServiceRequester(name string, urls []string, environment func(st
 	ctx, stop := context.WithCancel(context.Background())
 	r := &RoleServiceRequester{
 		dial: dial, subject: subject, inboxPrefix: inboxPrefix, clock: parseConnectOptions(options).clock,
-		stop: stop, ended: make(chan struct{}),
+		running: ctx, stop: stop, ended: make(chan struct{}),
 		replies: roleReplies{state: RepliesNotConnected, changed: make(chan struct{})},
 	}
 	go r.keepConnection(ctx, conn)
 	return r, nil
 }
 
-// Close closes the connection, ends each waiting call with ErrRequestLostWithConnection and returns
-// once the requester's own goroutine has ended. It waits for nats.go's connection lock, which a dial
-// or a handshake holds for up to connectTimeout each and a stalled write for roleWriteDeadline, so a
-// caller at its exit bounds it.
+// Close ends each waiting call with ErrRequestLostWithConnection at once, closes the connection and
+// returns once the requester's own goroutine has ended. It waits for nats.go's connection lock, which
+// a dial or a handshake holds for up to connectTimeout each and a stalled write for roleWriteDeadline,
+// so a caller at its exit bounds it.
 func (r *RoleServiceRequester) Close() {
 	r.stop()
 	<-r.ended
@@ -200,7 +203,7 @@ func (r *RoleServiceRequester) AwaitReplies(ctx context.Context) error {
 		}
 		select {
 		case <-replies.changed:
-		case <-r.ended:
+		case <-r.running.Done():
 			return closedUnsent()
 		case <-ctx.Done():
 			return ctx.Err()
@@ -343,9 +346,7 @@ func (r *RoleServiceRequester) Request(ctx context.Context, body []byte) (reply 
 			return request.Reply, nil, err
 		}
 		var doubt atomic.Pointer[error]
-		answer, _, err := Bounded(ctx, nil, func() (*nats.Msg, error) {
-			return r.requestOnItsReply(ctx, watch, request, &doubt)
-		})
+		answer, err := r.requestUntilClose(ctx, watch, request, &doubt)
 		if !sentNothingWhileDown(ctx, err) {
 			return request.Reply, answer, roleRequestError(ctx, request.Subject, err, doubt.Load())
 		}
@@ -366,7 +367,7 @@ func roleRequestError(ctx context.Context, subject string, err error, doubt *err
 	case err == nil, errors.Is(err, ErrPublishDenied), errors.Is(err, ErrTooLarge), errors.Is(err, ErrNobodyListens),
 		errors.Is(err, ErrRequestLostWithConnection):
 		return err
-	case errors.Is(err, ErrReconnecting):
+	case ended != nil && errors.Is(err, ErrReconnecting):
 		return roleRequestUnsent(ctx)
 	case ended != nil && doubt != nil:
 		return fmt.Errorf("bus: request to %q: no answer, and it may have been taken: %w: %v", subject, ended, *doubt)
@@ -388,7 +389,7 @@ func (r *RoleServiceRequester) awaitConfirmed(ctx context.Context) (connWatch, e
 		}
 		select {
 		case <-replies.changed:
-		case <-r.ended:
+		case <-r.running.Done():
 			return connWatch{}, closedUnsent()
 		case <-ctx.Done():
 			return connWatch{}, roleRequestUnsent(ctx)
@@ -396,19 +397,29 @@ func (r *RoleServiceRequester) awaitConfirmed(ctx context.Context) (connWatch, e
 	}
 }
 
+func (r *RoleServiceRequester) requestUntilClose(ctx context.Context, watch connWatch, request *nats.Msg, doubt *atomic.Pointer[error]) (*nats.Msg, error) {
+	asking, stopAsking := context.WithCancel(ctx)
+	defer stopAsking()
+	defer context.AfterFunc(r.running, stopAsking)()
+	answer, _, err := Bounded(asking, nil, func() (*nats.Msg, error) {
+		return r.requestOnItsReply(asking, watch, request, doubt)
+	})
+	return answer, err
+}
+
 func (r *RoleServiceRequester) requestOnItsReply(ctx context.Context, watch connWatch, request *nats.Msg, doubt *atomic.Pointer[error]) (*nats.Msg, error) {
 	var unowned *Client
 	if err := payloadTooLarge(int64(MessageBytes(request)), watch.conn.MaxPayload()); err != nil {
 		return nil, err
-	}
-	if !lifeCurrent(watch.life) {
-		return nil, unowned.unsentAtLoss(ctx, watch.conn, request.Subject)
 	}
 	replies, err := watch.conn.ChanSubscribe(request.Reply, make(chan *nats.Msg, nats.RequestChanLen))
 	if err != nil {
 		return nil, unowned.refusedAtSend(request.Subject, err)
 	}
 	defer endReplies(replies, false)
+	if !lifeCurrent(watch.life) {
+		return nil, unowned.unsentAtLoss(ctx, watch.conn, request.Subject)
+	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	send := r.sends.begin()

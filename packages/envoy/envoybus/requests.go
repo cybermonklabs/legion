@@ -40,8 +40,9 @@ type roleServiceOptions struct {
 	clock clock.Clock
 }
 
-// WithRoleServiceClock times the reopenings of a connection whose replies the server refuses on c
-// in place of the machine's clock.
+// WithRoleServiceClock times two waits on c in place of the machine's clock: the one before a
+// connection whose replies the server refuses is opened again, and the one before a connection closed
+// for good is dialled again.
 func WithRoleServiceClock(c clock.Clock) RoleServiceOption {
 	return func(o *roleServiceOptions) { o.clock = c }
 }
@@ -66,7 +67,8 @@ const (
 // ConnectRoleService opens a connection for requests on subject, in the background and with the
 // credentials in environment. It refuses every subject but the two endpoints with
 // ErrNotRoleServiceEndpoint, and an empty inboxPrefix, before it connects: the role service answers
-// under Dispatch's own prefix alone, so a request under the NATS library's would look unanswered.
+// under Dispatch's own prefix alone, so a request under the NATS library's would look unanswered. It
+// blocks for up to 5 seconds where the server takes the first connection and holds its handshake.
 func ConnectRoleService(name string, urls []string, environment func(string) (string, bool), inboxPrefix, subject string, options ...RoleServiceOption) (*RoleService, error) {
 	var opts roleServiceOptions
 	for _, option := range options {
@@ -124,7 +126,7 @@ func (s *RoleService) ReplyState() (ReplyState, string) {
 // ctx ends first, and ErrLostWithConnection where Close comes first.
 func (s *RoleService) AwaitReplies(ctx context.Context) error { return s.requester.AwaitReplies(ctx) }
 
-// Close closes the connection and ends each waiting call with ErrLostWithConnection. It has no bound
-// of its own: it waits for a dial, a handshake or a stalled write of the NATS client, 5 seconds each,
-// so a caller at its exit bounds it.
+// Close ends each waiting call with ErrLostWithConnection at once and closes the connection. It has no
+// bound of its own: it waits for a dial, a handshake or a stalled write of the NATS client, 5 seconds
+// each, so a caller at its exit bounds it.
 func (s *RoleService) Close() { s.requester.Close() }
