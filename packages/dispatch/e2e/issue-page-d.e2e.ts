@@ -99,12 +99,49 @@ async function boxOf(
   return box;
 }
 
+async function openingLandedOrSay(page: Page, where: string, failures: string[]): Promise<void> {
+  const deadline = Date.now() + 15_000;
+  const read = () =>
+    page.evaluate(() => {
+      const active = document.activeElement;
+      const tag = active === null ? "null" : active.tagName.toLowerCase();
+      const attributes =
+        active === null
+          ? []
+          : [...active.attributes].map((a) => `${a.name}=${a.value.slice(0, 40)}`);
+      return {
+        connected: active?.isConnected ?? false,
+        holder: `${tag} ${attributes.join(" ")}`.slice(0, 300),
+        inRow: (active?.closest("[data-node-row]") ?? null) !== null,
+        path: location.pathname,
+        rows: document.querySelectorAll("[data-node-row]").length,
+      };
+    });
+  let last = "";
+  for (;;) {
+    const now = await read();
+    const line = JSON.stringify(now);
+    if (last !== line) {
+      last = line;
+      console.log(`FRAME_OPENING ${where} ${line}`);
+    }
+    if (now.inRow) return;
+    if (Date.now() > deadline) {
+      failures.push(`${where}: no row took the focus in 15 s: ${line}`);
+      console.log(`FRAME_OPENING ${where} GAVE UP ${line}`);
+      return;
+    }
+    await page.waitForTimeout(50);
+  }
+}
+
 // SLOW(>=2s): it seeds two issues, a check and an ask, signs in with the new page on, then makes
 // If this test fails because it is brittle, delete it.
 test("the frame draws an icon rail, Details over the page and the Contents pane @phone", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
+  const failures: string[] = [];
   await phase(browser, seedFrame, async (page, { key }) => {
     await gotoIssue(page, `/issues/${key}/conversation`);
 
@@ -153,7 +190,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await page.goBack();
     await expect(page).toHaveURL(addressOf(key, "conversation"));
     await issueRead(page);
-    await expectOpeningLanded(page);
+    await openingLandedOrSay(page, "after Back", failures);
 
     const columnWidth = (await boxOf(issuePage(page), "the page")).width;
 
@@ -191,7 +228,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     expect(resized, "dragging the handle did not widen Details").toBeGreaterThan(drawerWidth + 50);
     await page.reload();
     await issueRead(page);
-    await expectOpeningLanded(page);
+    await openingLandedOrSay(page, "after reload", failures);
     await expect(marginShell(page), "a load opened Details").toBeHidden();
     await openDetails(page);
     expect((await boxOf(marginShell(page), "Details")).width, "the width was not kept").toBeCloseTo(
@@ -262,7 +299,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
         { message: "the frame draws today's compact bar at 390 px" }
       )
       .toBe(0);
-    await expectOpeningLanded(page);
+    await openingLandedOrSay(page, "third wait", failures);
     await focusThePage(page);
     await page.keyboard.press("Shift+M");
     const phoneDetails = page.getByRole("dialog", { exact: true, name: "Details" });
@@ -302,7 +339,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       if (previous !== undefined) {
         const load = acrossABreakpoint(previous, width);
         await openAt(page, viewportAt(width), `/issues/${key}/conversation`, load);
-        if (load) await expectOpeningLanded(page);
+        if (load) await openingLandedOrSay(page, "fourth wait", failures);
       }
       await focusThePage(page);
       for (const open of [false, true]) {
@@ -338,6 +375,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       }
     }
   });
+  expect(failures, "the waits for the page's own focus").toEqual([]);
 });
 
 function addressOf(key: string, view: Preset): RegExp {
