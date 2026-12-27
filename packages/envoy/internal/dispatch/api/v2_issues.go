@@ -263,20 +263,20 @@ type issueReadV2Query struct {
 
 type issueReadV2 struct {
 	model.Issue
-	Blocks               *[]string                  `json:"blocks,omitempty"`
-	CommentCount         *int                       `json:"comment_count,omitempty"`
-	Artifacts            []artifactV2               `json:"artifacts,omitzero"`
-	Progress             *model.IssueProgress       `json:"progress,omitempty"`
-	OpenAsks             *[]askV2                   `json:"open_asks,omitempty"`
-	Children             *[]displaymodel.IssueChild `json:"children,omitempty"`
-	DesignGates          *[]issueDesignGate         `json:"design_gates,omitempty"`
-	Reach                *issueReachV2              `json:"reach,omitempty"`
-	ReferencedByCount    *int                       `json:"referenced_by_count,omitempty"`
-	Legion               *legionIssueResponse       `json:"legion,omitempty"`
-	StartWait            string                     `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,approval,held,awaiting_daemon"`
-	StartHoldReason      string                     `json:"start_hold_reason,omitempty"`
-	BlockerEvidence      *issueBlockerEvidence      `json:"blocker_evidence,omitempty"`
-	ComponentsReasonTree displaymodel.DisplayTree   `json:"components_reason_tree,omitempty"`
+	Blocks               *[]string                `json:"blocks,omitempty"`
+	CommentCount         *int                     `json:"comment_count,omitempty"`
+	Artifacts            []artifactV2             `json:"artifacts,omitzero"`
+	Progress             *model.IssueProgress     `json:"progress,omitempty"`
+	OpenAsks             *[]askV2                 `json:"open_asks,omitempty"`
+	Children             *[]model.IssueChild      `json:"children,omitempty"`
+	DesignGates          *[]issueDesignGate       `json:"design_gates,omitempty"`
+	Reach                *issueReachV2            `json:"reach,omitempty"`
+	ReferencedByCount    *int                     `json:"referenced_by_count,omitempty"`
+	Legion               *legionIssueResponse     `json:"legion,omitempty"`
+	StartWait            string                   `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,approval,held,awaiting_daemon"`
+	StartHoldReason      string                   `json:"start_hold_reason,omitempty"`
+	BlockerEvidence      *issueBlockerEvidence    `json:"blocker_evidence,omitempty"`
+	ComponentsReasonTree displaymodel.DisplayTree `json:"components_reason_tree,omitempty"`
 }
 
 type issueReachV2 struct {
@@ -762,8 +762,6 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees := wantsDisplayTrees(r)
-	reader := s.readDisplayTrees(r.Context(), trees && parts.issue.Components.Mode == "none")
 	answer := issueReadV2{Issue: parts.issue}
 	if readsArtifacts {
 		if answer.Artifacts, err = s.artifactRowsV2(r.Context(), r, parts.artifacts, parts.heads, artifactV2Include{}); err != nil {
@@ -781,8 +779,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.Progress = &parts.progress
 	}
 	if wants("children") {
-		children := issueChildReads(parts.children)
-		answer.Children = &children
+		answer.Children = &parts.children
 	}
 	if wants("design_gates") {
 		answer.DesignGates = &parts.designGates
@@ -825,15 +822,11 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if parts.issue.Components.Mode == "none" {
+		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 		reader.textOf(&answer.ComponentsReasonTree, parts.issue.Components.Reason)
+		reader.resolve()
 	}
-	reader.resolve()
-	stream, err := newIssueDetailV2Stream(answer, trees)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	s.writeIssueDetail(w, r, stream)
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]askV2, error) {

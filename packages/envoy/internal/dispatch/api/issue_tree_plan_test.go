@@ -326,7 +326,7 @@ func TestTreePlanRendersStoredTextBeforePageAdmission(t *testing.T) {
 			for _, node := range answer.Nodes {
 				pageIDs[node.ID] = true
 			}
-			for index, node := range answer.Nodes {
+			for _, node := range answer.Nodes {
 				ids = append(ids, node.ID)
 				if node.Parent != nil {
 					var title string
@@ -342,8 +342,6 @@ func TestTreePlanRendersStoredTextBeforePageAdmission(t *testing.T) {
 						t.Errorf("Plan node %s parent first line = %q, want %q", node.ID, node.Parent.FirstLine, title)
 					}
 					if trees {
-						requireTextTrees(t, node.ID, response, fmt.Sprintf("nodes.%d.parent.", index),
-							[]writtenText{{"first_line", title}}, nil)
 						firstPageParent = firstPageParent || pages == 0
 						continuationParent = continuationParent || pages > 0 && !pageIDs[node.Parent.ID]
 					}

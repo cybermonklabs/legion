@@ -92,22 +92,6 @@ func (s *issueTreeTextSource) Prepare(ctx context.Context, node *displaymodel.Is
 		}
 		node.AttributeTrees[field] = tree
 	}
-	if node.Parent != nil {
-		if err := assign(&node.Parent.FirstLineTree, node.Parent.FirstLine, texttrees.ModeOfKind(node.Parent.Kind), len(`,"first_line_tree":`), false); err != nil {
-			return err
-		}
-	}
-	if node.Child != nil {
-		if err := assign(&node.Child.TitleTree, node.Child.Title, texttrees.ModeOfKind("issue"), len(`,"title_tree":`), false); err != nil {
-			return err
-		}
-		for i := range node.Child.Blockers {
-			blocker := &node.Child.Blockers[i]
-			if err := assign(&blocker.TitleTree, blocker.Title, texttrees.ModeOfKind("issue"), len(`,"title_tree":`), false); err != nil {
-				return err
-			}
-		}
-	}
 	return nil
 }
 

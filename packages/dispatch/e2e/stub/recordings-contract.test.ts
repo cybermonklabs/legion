@@ -426,7 +426,6 @@ function holdsContent(tree: unknown): boolean {
   return Array.isArray(tree.content) && tree.content.length > 0;
 }
 
-// The Dashboard counts these results and draws none of their text, so its read asks for no trees.
 function asksForNoTrees(request: HarEntry["request"], route: string): boolean {
   return (
     route === "/api/v1/issues/{key}/results" &&

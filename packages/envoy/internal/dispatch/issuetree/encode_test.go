@@ -33,15 +33,15 @@ func TestEncodeWithinPopulatedTrees(t *testing.T) {
 	documents := &displaymodel.IssueTreeDocuments{Spec: &owner, Verification: &service, Plan: &project}
 	node := displaymodel.IssueTreeNode{
 		ChildCount: -123, ChildrenCursor: &cursor,
-		Child: &displaymodel.IssueChild{
-			Key: "TREE-2", Title: escaped, TitleTree: raw, Status: "in_progress", SubtreeDone: -12, SubtreeTotal: 345,
+		Child: &model.IssueChild{
+			Key: "TREE-2", Title: escaped, Status: "in_progress", SubtreeDone: -12, SubtreeTotal: 345,
 			ActiveAt: made, ExternalLinks: []model.ExternalLink{{URL: escaped, Kind: "tracker"}, {URL: "https://example.test/"}},
 			Needs:    []string{"TREE-3", escaped},
-			Blockers: []displaymodel.IssueBlocker{{Key: "TREE-3", Title: escaped, TitleTree: raw, Status: "blocked"}},
+			Blockers: []model.IssueBlocker{{Key: "TREE-3", Title: escaped, Status: "blocked"}},
 			Claim:    &model.IssueClaim{Actor: actor, At: edited},
 		},
 		Kind: "block", ID: escaped, BlockID: escaped, Supertag: "task", Role: "query",
-		Parent:         &displaymodel.IssueTreeParent{Kind: "issue", ID: "TREE-1", Supertag: "issue", FirstLine: escaped, FirstLineTree: raw},
+		Parent:         &displaymodel.IssueTreeParent{Kind: "issue", ID: "TREE-1", Supertag: "issue", FirstLine: escaped},
 		RepliesToBlock: &displaymodel.IssueTreeEnd{Kind: "block", ID: escaped}, Rank: &rank,
 		Author: []model.Actor{actor, {Kind: "user", ID: "reader@example.test"}}, State: "live", Visibility: "project",
 		MadeAt: &made, PlacementSeq: &placement, EditedAt: &edited, DeletedAt: &deleted, DeletedBy: &actor,
@@ -94,9 +94,9 @@ func TestEncodeWithinNilAndEmptyTrees(t *testing.T) {
 			AttributeTrees: map[string]displaymodel.DisplayTree{}, TextTree: displaymodel.DisplayTree{},
 			PlanPosition: &zero, PlanCycle: []string{}, Converted: &converted, Documents: &displaymodel.IssueTreeDocuments{},
 		}},
-		{name: "zero-child", value: displaymodel.IssueTreeNode{Child: &displaymodel.IssueChild{}}},
-		{name: "empty-child", value: displaymodel.IssueTreeNode{Child: &displaymodel.IssueChild{
-			ExternalLinks: []model.ExternalLink{}, Needs: []string{}, Blockers: []displaymodel.IssueBlocker{},
+		{name: "zero-child", value: displaymodel.IssueTreeNode{Child: &model.IssueChild{}}},
+		{name: "empty-child", value: displaymodel.IssueTreeNode{Child: &model.IssueChild{
+			ExternalLinks: []model.ExternalLink{}, Needs: []string{}, Blockers: []model.IssueBlocker{},
 			Claim: &model.IssueClaim{Actor: model.Actor{Origin: &model.ActorOrigin{}, Act: &model.ActorAct{Scopes: []string{}}}},
 		}}},
 		{name: "zero-read", value: displaymodel.IssueTreeRead{}},

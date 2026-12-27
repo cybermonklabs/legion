@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -23,7 +24,7 @@ func TestIssueTreePreparationChargesEveryRepeatedTree(t *testing.T) {
 			Kind: "risk", ID: "repeated", Text: text,
 			Attributes: map[string]string{"heading": text, "early_warning": text, "prevention": text},
 			Parent:     &displaymodel.IssueTreeParent{Kind: "issue", ID: "TREE-1", FirstLine: text},
-			Child:      &displaymodel.IssueChild{Key: "TREE-2", Title: text, Blockers: []displaymodel.IssueBlocker{{Key: "TREE-3", Title: text}}},
+			Child:      &model.IssueChild{Key: "TREE-2", Title: text, Blockers: []model.IssueBlocker{{Key: "TREE-3", Title: text}}},
 		}
 	}
 	plain := newNode()
@@ -34,9 +35,6 @@ func TestIssueTreePreparationChargesEveryRepeatedTree(t *testing.T) {
 	tree := pmdoc.DisplayJSON(text, pmdoc.DisplayLatest)
 	want := newNode()
 	want.TextTree = displaymodel.DisplayTree(tree)
-	want.Parent.FirstLineTree = displaymodel.DisplayTree(tree)
-	want.Child.TitleTree = displaymodel.DisplayTree(tree)
-	want.Child.Blockers[0].TitleTree = displaymodel.DisplayTree(tree)
 	want.AttributeTrees = map[string]displaymodel.DisplayTree{}
 	for _, field := range []string{"heading", "early_warning", "prevention"} {
 		want.AttributeTrees[field] = displaymodel.DisplayTree(tree)
@@ -45,7 +43,7 @@ func TestIssueTreePreparationChargesEveryRepeatedTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exact := len(plainJSON) + 7*len(tree) + len(`,"text_tree":`) + len(`,"first_line_tree":`) + 2*len(`,"title_tree":`) +
+	exact := len(plainJSON) + 4*len(tree) + len(`,"text_tree":`) +
 		len(`,"attribute_trees":{"heading":,"early_warning":,"prevention":}`)
 	if len(encoded) != exact {
 		t.Fatalf("wire accounting: got %d, want independently framed %d", len(encoded), exact)

@@ -244,34 +244,12 @@ func TestTheIssueChildrenCarryWhatBlocksThemAndWhoHoldsThem(t *testing.T) {
 	}
 
 	for _, target := range []string{"/api/v1/issues/" + fixture.root, "/api/v2/issues/" + fixture.root + "?include=children"} {
-		t.Run(target, func(t *testing.T) {
-			response := treesRequest(t, fixture.handler, target, true)
-			answer := decodeBody[struct {
-				Children []struct {
-					Key string `json:"key"`
-				} `json:"children"`
-			}](t, response)
-			if len(answer.Children) != 2 {
-				t.Fatalf("GET %s: got %d children, want the branch and leaf", target, len(answer.Children))
+		for _, trees := range []bool{false, true} {
+			response := treesRequest(t, fixture.handler, target, trees)
+			if answer := response.Body.String(); !strings.Contains(answer, `"The **leaf** title"`) || strings.Contains(answer, `"title_tree"`) {
+				t.Errorf("GET %s trees=%v answers a child's or a blocker's title with a tree, or no child: %s", target, trees, answer)
 			}
-			for index, child := range answer.Children {
-				at := fmt.Sprintf("children.%d.", index)
-				switch child.Key {
-				case fixture.branch:
-					requireTextTrees(t, target, response, at, []writtenText{{"title", "The **branch** title"}}, nil)
-					if blockers, _ := valueAt(t, response, at+"blockers"); string(blockers) != "[]" {
-						t.Errorf("unblocked child carries blockers %s, want []", blockers)
-					}
-				case fixture.leaf:
-					requireTextTrees(t, target, response, at, []writtenText{{"title", "The **leaf** title"}}, nil)
-					requireTextTrees(t, target, response, at+"blockers.0.", []writtenText{{"title", "The **visible** blocker"}}, nil)
-					requireTextTrees(t, target, response, at+"blockers.1.", []writtenText{{"title", "The *hidden* blocker"}}, nil)
-				default:
-					t.Errorf("GET %s: unexpected child %s", target, child.Key)
-				}
-			}
-			requireNoTrees(t, target, treesRequest(t, fixture.handler, target, false))
-		})
+		}
 	}
 
 	qmSetNodeVisibility(t, fixture.database, "issue", fixture.blockers[1], "author", `{"kind":"user","id":"bob"}`)
@@ -298,7 +276,6 @@ func TestTheIssueChildrenCarryWhatBlocksThemAndWhoHoldsThem(t *testing.T) {
 			case fixture.branch:
 				if trees {
 					requireTextTrees(t, target, response, at, []writtenText{{"text", "The **branch** title"}}, nil)
-					requireTextTrees(t, target, response, at+"child.", []writtenText{{"title", "The **branch** title"}}, nil)
 				}
 			case fixture.leaf:
 				if !slices.Equal(node.Child.Needs, fixture.blockers[:1]) || len(node.Child.Blockers) != 1 || node.Child.Blockers[0].Key != fixture.blockers[0] {
@@ -306,8 +283,6 @@ func TestTheIssueChildrenCarryWhatBlocksThemAndWhoHoldsThem(t *testing.T) {
 				}
 				if trees {
 					requireTextTrees(t, target, response, at, []writtenText{{"text", "The **leaf** title"}}, nil)
-					requireTextTrees(t, target, response, at+"child.", []writtenText{{"title", "The **leaf** title"}}, nil)
-					requireTextTrees(t, target, response, at+"child.blockers.0.", []writtenText{{"title", "The **visible** blocker"}}, nil)
 				}
 			default:
 				t.Errorf("GET %s: unexpected node %s", target, node.ID)

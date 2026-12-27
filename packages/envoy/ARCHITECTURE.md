@@ -121,18 +121,11 @@ The three share one module, which pins their dependency versions, and one image;
   An owner identity alone grants no branch access: each reached owner must satisfy the reader's visibility, access and lifecycle rules.
   Direct container branches and their descendants can be authorized through visible stored block ancestry even when the default typed-block projection omits them.
   Ordinary, Plan-view and child-issue pages prepare one candidate's complete display fields only when admission reaches it, within the remaining serialized allowance.
-  The allowance charges every tree occurrence, nested titles and cursors; a rejected candidate stops later display preparation.
+  The allowance charges every tree occurrence and cursor; a rejected candidate stops later display preparation.
   Uncached trees are size-checked before full JSON-shape expansion, and cached trees are length-checked before assignment.
   These bounded reads construct cold display trees within the transaction instead of acquiring another pooled connection for stored trees.
   Footnote stand-ins use checked exact escaped input length before construction, separately from the final emitted tree's allowance.
   That temporary bound includes the indexed revision's actual labels, including legacy readable documents, rather than the current write-growth limit.
-
-- Ordinary v1 and v2 issue detail streams each child title tree and blocker title tree as its field is written, then releases it.
-  A strong ETag is computed by a first bounded pass over the content-coded bytes, then the same frozen answer is written again.
-  A historical v1 detail fixes its omissions before the status, so the reader does not hold the whole answer.
-
-- A historical ask catch-up owes the live one-source queue in timed primary-key batches, separate from the earlier seed's cursor.
-  Its cursor completes only after every ask in the newly admitted class is parsed by the same Markdown scanner as live indexing.
 
 - A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`).
   Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.

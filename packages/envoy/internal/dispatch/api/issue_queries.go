@@ -1618,12 +1618,7 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 		read.IssueRouteReach = roster.reach(read.Route)
 		read.IssueClaimLiveness = roster.claimLiveness(read.Claim, time.Now())
 	}
-	stream, err := newIssueDetailV1Stream(read, trees)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	s.writeIssueDetail(w, r, stream)
+	WriteJSON(w, http.StatusOK, read)
 }
 
 func singleReadForm(values []string, key, value string) (bool, error) {
@@ -1648,7 +1643,7 @@ type issueDetail struct {
 	Artifacts            []artifactRead                  `json:"artifacts"`
 	ArtifactCount        *int                            `json:"artifact_count,omitempty"`
 	OpenAsks             []issueOpenAsk                  `json:"open_asks"`
-	Children             []displaymodel.IssueChild       `json:"children"`
+	Children             []model.IssueChild              `json:"children"`
 	DesignGates          []issueDesignGate               `json:"design_gates"`
 	ReferencedByCount    *int                            `json:"referenced_by_count"`
 	ComponentsReasonTree displaymodel.DisplayTree        `json:"components_reason_tree,omitempty"`
@@ -1709,7 +1704,7 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	}
 	read := issueDetail{
 		Issue: parts.issue, Blocks: parts.blocks, Progress: parts.progress, PullRequest: parts.pullRequest,
-		CommentCount: parts.commentCount, DesignGates: parts.designGates,
+		CommentCount: parts.commentCount, Children: parts.children, DesignGates: parts.designGates,
 		ApprovalGate: issueApprovalGate(parts.issue, parts.gatedSteps, parts.artifacts),
 	}
 	if requested.referencedByCount {
@@ -1719,7 +1714,6 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 		read.ArtifactCount = &parts.artifactCount
 	}
 	reader := s.readDisplayTrees(ctx, trees)
-	read.Children = issueChildReads(parts.children)
 	registerApprovalGateTrees(reader, read.ApprovalGate)
 	read.Artifacts = artifactReadsWithVersionCounts(parts.artifacts, parts.versionCounts, reader)
 	read.OpenAsks = issueOpenAsksOf(parts.asks, parts.replies, reader)

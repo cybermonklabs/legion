@@ -939,9 +939,6 @@ var scopedOwnTexts = map[string]string{
 	"IssueDetails.components_reason_tree": "the reason an issue's components attachment gives, the issue's own text, " +
 		"which IssueComponentsLine.tsx draws with no text source (issue-components-reason)",
 	"IssueReadV2.components_reason_tree": "the same reason as IssueDetails.components_reason_tree, in the /api/v2 issue read",
-	"IssueBlocker.title_tree":            "the title of an issue that blocks a child, which is no record and names no document, like IssueChild.title_tree",
-	"IssueChild.title_tree": "a child issue's title, which is no record and names no document; the web app draws the plain title " +
-		"(ChildrenTab.tsx), not this tree",
 	"TextAsk.answer_tree": "an answer embedded in the enclosing artifact (artifacts[].asks[] or " +
 		"items[].artifact.asks[]); AskBlockCard displays its plain answer, not this tree",
 	"TextAsk.selected_trees": "selected labels embedded in the enclosing artifact, like TextAsk.answer_tree; " +
