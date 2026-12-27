@@ -571,7 +571,7 @@ DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/proxy-chain
   verifies against the root alone; its control, the same intermediate with no chain, is
   refused at start.
 - `compat`: `agent-secrets` built from a release before the chain (`--old-client-ref`, the
-  newest `legion-envoy-v*` tag by default), given a release that carries two roots
+  newest public `legion-envoy-v*` release by default), given a release that carries two roots
   (`BROKER_PROXY_RELEASE_ROOTS_FILE`), writes both into its bundle and reaches S through a broker
   signing under either; its control, a release carrying one root, cannot verify a broker
   signing under the other.
@@ -1246,8 +1246,9 @@ from that wheel's own requirements.
 
 ## airlock-mutants.sh
 
-Proves that the airlock's differential fuzz test, the Lean proofs, the proxy's own tests and
-the policy's and the request state machine's tests catch a defect. Each file of
+Proves that the airlock's differential fuzz test, the Lean proofs, the proxy's own tests,
+the policy's and the request state machine's tests, and the NATS grant and layout tests catch a
+defect. Each file of
 `internal/cipher/proxyrules/testdata/mutants`, `internal/cipher/proxy/testdata/mutants`,
 `internal/cipher/policy/testdata/mutants` and `internal/cipher/requests/testdata/mutants` is one
 defect as a unified diff; for each, the script copies `packages/envoy` to a fresh directory under
@@ -1289,6 +1290,58 @@ makes the proxy package's `TestMain` run that one protocol alone; unset, `TestMa
 the deadline of every later named test, and `go test` kills the binary in the h2 run before that
 run gives a verdict, so the catch would rest on the HTTP/1.1 run of the first named test alone.
 
+A `nats-*.patch` is a NATS mutant. It lives in the `testdata/mutants` of one of the packages the
+script's `NATS_MUTANT_PACKAGES` names: `natsgrant`, `natslayout`, `natslayout/reviewed`,
+`natslayout/verify`, `natscensus`, `internal/cipher/natscallout`, `internal/bus`, `infra/core`,
+`infra/gcp` and `infra/barrierread`. Its header names each package whose tests
+must fail, each followed by its tests:
+
+```text
+# nats-<defect>: what the patch breaks, and why each named test sees it.
+# package: ./natsgrant/
+# must fail: TestOneGrant
+# must fail: TestTheGrantTable/held/narrow
+# package: ./infra/core/
+# must fail: TestTheRender
+```
+
+A package is a directory of `packages/envoy`, written `./<dir>/`. A test may be a subtest, of
+one level or more, each level only letters, digits, `_` and `-`; the script runs it with each
+level anchored (`-test.run '^TestTheGrantTable$/^held$/^narrow$'`) and reads the `--- FAIL:` line
+of its full name at any indent. Every line of the header, the lines before the unified diff, is a
+`# package:` or `# must fail:` line, but the first, which may be the patch's own
+`# <name>: <the defect>`. A header that names no package, a package that names no test, a name
+two patches share or a line of another form is refused, and the run exits 2.
+
+The mutant is caught only when every named test fails. Each named test first runs on the
+original, one unpatched copy of `packages/envoy` per run of the script at
+`$TMPDIR/airlock-mutants/original`, under `AIRLOCK_MUTANT_BASELINE_TIMEOUT` (whole seconds or
+minutes above `30s`, `30m` by default). Each (package, test) runs there once per run of the script,
+however many mutants name it, and a pass prints `BASELINE: <package> <test> <seconds>`, the
+seconds the test's own verdict line gives. A baseline that fails, skips or gives no verdict leaves
+the mutant `UNKNOWN:`. The patched copy is one more copy at `$TMPDIR/airlock-mutants/copy`, made
+again from the original for each mutant; both paths stay the same from one mutant and one run to
+the next, so Go's build cache, which keys a compile by its package's directory, serves every
+package the patch does not touch. There the script applies the patch, builds each named package,
+and runs each named test under twice its baseline plus testwait's 30 s, or under
+`AIRLOCK_MUTANT_RUN_TIMEOUT` where that is longer, printed as
+`DEADLINE: <package> <test> <seconds>s`. A named test that passes, skips or does not run there is
+a hole and fails the run; one that gives no verdict, or a package or `calloutd` that does not
+build, leaves the mutant `UNKNOWN:`, never caught. The script then reverses the patch with the
+tool that applied it, and a copy that is not the original again fails the mutant, whatever its
+tests said. Two runs would share those two copies, and each run's exit removes them, so a run
+with a `nats-*` mutant holds `$TMPDIR/airlock-mutants.lock` from before its first build to its
+exit; while another process holds it, the run exits 2 naming the lock, having built and removed
+nothing.
+
+A package under `./infra/` is built from the copy's `packages/envoy/infra` module with
+`GOWORK=off`, whose `replace` of the envoy module names the copy's own `packages/envoy`. Before
+`./infra/core/`'s test binary, whose live tests start `calloutd`, the script builds `calloutd`
+from the same tree into `<tree>/.test-bin/calloutd`, outside the test's deadline, and runs each of
+the package's tests with cmdtest's `ENVOY_TEST_BINARIES` manifest naming it and `TEST_SRCDIR` at
+the tree. So no test builds a command inside its deadline, and a patched tree's tests never start
+an unpatched `calloutd`.
+
 ```bash
 BROKER_TEST_DATABASE_URL=<a Postgres server> \
   packages/envoy/scripts/airlock-mutants.sh [--skip-database-mutants] [<name>...]
@@ -1298,12 +1351,16 @@ The `go-*` mutants compare against the model this checkout built, at
 `internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model` (`lake build` in
 `internal/cipher/proxyrules/lean`); the script reads no `AIRLOCK_MODEL` of its caller's.
 With no name it runs every mutant; a name is a patch's file name with or without
-`.patch`. It prints one `PASS:`, `FAIL:`, `UNKNOWN:` or `SKIPPED:` line per mutant. It
+`.patch`. It prints one `PASS:`, `FAIL:`, `UNKNOWN:` or `SKIPPED:` line per mutant, beside a
+NATS mutant's `BASELINE:` and `DEADLINE:` lines. It
 exits 1 when any was not caught, else 3 when any was not run or none ran, else 0, and 2 when a
 tool it needs is missing (`go`, GNU `patch` or `git`, coreutils `timeout` for the `proxy-*`,
-`policy-*` and `requests-*` mutants, and `lake` for the model mutants) or
-`AIRLOCK_MUTANT_RUN_TIMEOUT` is not a deadline it takes. `airlock-check.sh k15` runs it on its ten
-`go-*` and `lean-*` mutants, which need no database. No patch ever touches this repository.
+`policy-*`, `requests-*` and `nats-*` mutants, `diff` and `flock` for the `nats-*` mutants, and
+`lake` for the model mutants), when `AIRLOCK_MUTANT_RUN_TIMEOUT` or
+`AIRLOCK_MUTANT_BASELINE_TIMEOUT` is not a deadline it takes, when it refuses a `nats-*.patch`
+header, or when another process holds the lock of the `nats-*` mutants. `airlock-check.sh k15`
+runs it on its ten `go-*` and `lean-*` mutants, which need no database. No patch ever touches
+this repository.
 
 ## listener-deploy-probe.sh
 
@@ -1504,6 +1561,14 @@ leaves it, and an `envoy/` with no Go file or no `go.mod` print `UNKNOWN`, so a 
 reads as a hub that is gone. A stack pin that is no plain image reference prints `UNKNOWN` and is
 never read.
 
+`--listeners` also judges, under the key `envoy-infra`, the envoy-infra plugin
+`envoy-cluster/Pulumi.yaml` pins in its packages (`envoy-infra: envoy-infra@<version>`): the writer
+hold's operator runs that plugin's commands, and its held grant publishes the stream barriers, so
+(a3) maps the operator's entry to this key. The version is judged as a client's is, by the commit
+its release tag `envoy-infra-v<version>` names in cybermonklabs/legion, compared with `<commit>`;
+a `Pulumi.yaml` it cannot read, one that pins no envoy-infra plugin, a pin of another source and a
+version no release tag names print `UNKNOWN`.
+
 With `--clients` it reads the clients that deliver to a session, each of which must carry the
 client follow filter of `<commit>`, since an older one passes a frame in a form it does not match
 in silence:
@@ -1688,12 +1753,14 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   service gives its user (`<kind>/<machine id>`). That list classifies every kind config declares,
   and a session's token; natscallout's
   `TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject` holds it to those kinds
-  and to the grants the service answers (`dispatch`, `edge-listener`, `listener` and
-  `webhook-listener` publish today). Nothing the gate reads links a user to the stack that runs it,
-  so the operator maps each
+  and to the grants the service answers (`dispatch`, `edge-listener`, `listener`, `operator`, whose
+  held grant publishes the stream barriers, and `webhook-listener` publish today). Nothing the gate
+  reads links a user to the stack that runs it, so the operator maps each
   with `--publisher <identity>=<pin key>`, repeated for a user more than one process runs, to a key
   of `daemon-release-gate.sh --listeners`, run beside the gate: `envoy` (the VM hub's listener),
-  `envoy-cluster`, `dispatch` (Dispatch's listener) or `dispatch-server`. An edge listener's entry
+  `envoy-cluster`, `dispatch` (Dispatch's listener), `dispatch-server` or `envoy-infra`. The
+  operator's entry (`operator/<account>`) maps to `envoy-infra`, the plugin whose commands the hold
+  runs as the operator. An edge listener's entry
   (`edge-listener/<machine id>`) maps to `envoy-cluster`: the deployment names the edge listener's
   replicas as that stack's. No edge listener runs yet, so until that stack runs one on a pin
   `--listeners` reads, the mapping is the operator's claim. It is true when every such user is
@@ -2191,12 +2258,17 @@ packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> [--web-only] -
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh (--commit <sha|tag> | --previous-release) --resolve
+packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve-tag
 ```
 
-`--previous-release` builds the newest `legion-envoy-v*` tag that is an ancestor of the merge base
-of `HEAD` and `origin/main`. `DISPATCH_RELEASE_BASE`, when set, names another commit or ref in place
-of `origin/main`; `dispatch-build-prepare.sh` sets it to CI's pinned change base or to its own
-private main ref. `--commit HEAD` builds the current branch the same way.
+`--previous-release` builds the newest public `legion-envoy-v*` release whose tag is an ancestor of the merge base of `HEAD` and `origin/main`.
+`newest-public-release.sh` reads each tag's GitHub release with `gh`, newest first, and skips absent releases, drafts and prereleases.
+Any other failed read ends the script rather than selecting an older release.
+Bare reservation tags therefore never become comparison builds.
+`GITHUB_REPOSITORY` names the repository to read, or `cybermonklabs/legion` when unset.
+`--commit` reads no release.
+`DISPATCH_RELEASE_BASE`, when set, names another commit or ref in place of `origin/main`; `dispatch-build-prepare.sh` sets it to CI's pinned change base or its private main ref.
+`--commit HEAD` builds the current branch the same way.
 Without `--repo` or `--archive`, the script refuses a commit that is not an ancestor of `HEAD`.
 A full build also refuses a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
 can run as the earlier side: that release carries migration 0117, from which two builds share one
@@ -2245,6 +2317,7 @@ Without `--receipt` it writes neither a receipt file nor a snapshot, since calle
 
 `--resolve` in place of `--out <dir>` builds nothing.
 It applies the same validation and prints the full commit that it would build.
+`--resolve-tag`, with `--previous-release` alone, prints the selected public release tag instead.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
@@ -2260,7 +2333,7 @@ packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
 packages/envoy/scripts/dispatch-build-prepare.sh prepare <build> <dir>
 ```
 
-`<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest `legion-envoy-v*`
+`<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest public `legion-envoy-v*`
 release in main's history) or `first-rollout` (the commit `dispatch-build-pins.txt` pins; the
 first-rollout tag must still name it). `resolve` prints the full commit with
 `build-dispatch-build.sh --resolve`'s checks.
@@ -2306,9 +2379,11 @@ N+1, this tree with shipped migrations edited, offline in one action from `dispa
 edits written by `//packages/envoy/cmd/dispatch/nextrelease`.
 `.github/workflows/release-envoy-listener.yaml` moves `PREVIOUS_RELEASE_COMMIT` to each published
 release's commit on the branch `release-pin` (`release-push.sh push-pin`, with the deploy key).
-When checkout lacks the release tag, the helper fetches its exact remote object and verifies its
-commit before creating the pin-push key; INFRA's controller opens or updates the one pull request
-from that branch.
+When checkout lacks the release tag, the helper fetches its exact remote object and verifies its commit before creating the pin-push key.
+A rerun of an older release leaves the branch at a later release's pin.
+The helper checks that pin against the release tags on origin, so the checkout needs no tags of its own.
+If it cannot read a tag or a pins file it needs for that check, or the checkout holds one of those tags at another object, the command fails and the branch stays where it is.
+INFRA's controller opens or updates the one pull request from that branch.
 
 `dispatch_build_test` (`defs.bzl`) starts the target's services and runs `dispatch-build-test.sh`.
 The script exports each build's runfiles path and runs the inner Go test binary through
@@ -2367,9 +2442,8 @@ They never use a session-store database.
 
 The script takes one of two selections:
 
-- `--previous-release` takes the newest `legion-envoy-v*` tag in the history of
-  `git merge-base HEAD origin/main`, through `build-dispatch-build.sh --previous-release --resolve`
-  and its ancestry rule.
+- `--previous-release` takes the newest public `legion-envoy-v*` release in the history of `git merge-base HEAD origin/main`, through `build-dispatch-build.sh --previous-release --resolve-tag` and its ancestry rule.
+  `RELEASE` records that exact tag even when a newer bare tag points at the same commit.
 
 - `--commit <release-tag-or-sha>` takes an explicit release: a commit that at least one
   `legion-envoy-v*` tag points at.
@@ -2424,13 +2498,16 @@ The live row must preserve the session's identity, projects and scope, and the r
 return `not_active`.
 A second compiled broker, with the project-access check on, answers three people: one with a future
 not-held deadline, one held, and one whose deadline passed.
-The released verifier must keep its own behaviour for each: it verifies all three, it reports the
-held caller as held, and its own `Lapsed` judges only the passed deadline as lapsed, so no reader
-of that release takes it as a fresh admission.
+The released verifier verifies the future-deadline and held callers and reports the held caller as held.
+For the passed deadline, it must either verify with its own `Lapsed` judging the caller lapsed or refuse with `standing_lapsed`.
+Neither outcome admits a fresh caller.
 The test logs the candidate binary's VCS revision and modified flag, and the client's version and commit.
 
 The second test starts the released broker on another isolated database and captures four of its
 actual scalar answers: live, inactive (a revoked token), held, and a future not-held deadline.
+It uses `projectaccesstest.NewReleasedServer` for every release, so both `/api/v1/projects/{key}/membership` and the old `/api/v1/access/projects/{key}` read the same mutable rows and people through one authenticated fixture handler.
+The first test uses the strict `NewServer` fixture, which refuses the old route.
+Both starts wait for the released broker's listening and token-exchange lines, then poll an authenticated inactive-token read at a one-second pace (retrying `503 ISSUER_UNAVAILABLE`) so the broker has read its issuer's keys before registration and before the six-second future-hold window starts.
 It logs, for each, whether `valid_for` is present, and holds the released verifier to its own
 producer's live, held and deadline answers.
 A release that omits validity does not thereby satisfy a strict reader.
