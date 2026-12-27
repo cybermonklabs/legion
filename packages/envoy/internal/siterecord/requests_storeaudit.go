@@ -165,6 +165,11 @@ func observePublication(conn *nats.Conn, subject string) *atomic.Pointer[net.Con
 	if r == nil || r.terminal || r.connection == nil || r.connection.conn != conn || r.subject != subject {
 		return nil
 	}
+	for _, other := range requests.open {
+		if other != r && !other.terminal && other.connection == r.connection && other.subject == r.subject && other.id < r.id {
+			return &other.receipt
+		}
+	}
 	return &r.receipt
 }
 
