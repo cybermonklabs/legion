@@ -576,6 +576,7 @@ func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, 
 		default:
 			if parent, found := parents[[2]string{one.parentKind, one.parentID}]; found {
 				node.Parent = &model.NodeParent{Kind: parent.Kind, ID: parent.ID, Ref: parent.Ref}
+				node.IssueKey = parent.IssueKey
 			}
 		}
 		nodes[[2]string{node.Kind, node.ID}] = node
