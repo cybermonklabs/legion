@@ -1,0 +1,75 @@
+kind: Fixed
+body: |-
+  A daemon message the Envoy listener refused goes out again under a dedupe key no earlier attempt
+  of it sent. Once the listener hands the daemon's sends to its role service, that service answers
+  a publication id with the outcome it recorded for it for 72 hours, a refusal included, so a
+  notice, role message, update ask, merge-queue removal, conflict notice, kept role
+  message or controller notice held after a refusal would have met that refusal again after its
+  role had a holder that would take it. A refusal is a 400, 403, 404, 409 or 413 of the
+  listener's publish route whose body the daemon read, whatever that body or its reason, which
+  the publisher marks with one value (`notify.ErrPublishRefused`).
+  It keeps only a bounded diagnostic prefix but reads and discards the remaining response before
+  marking a refusal. If that remainder cannot be read, the outcome stays unknown and its retry
+  keeps the saved publication and key.
+  The outbox counts each refusal on its row (`outbox.refusals`) in its one publish path, before the executor decides on
+  it, and the row's next attempt goes out
+  under its key with `:r<n>` after it (`record.AfterRefusals`), n the refusals so far:
+  `legion-outbox:<id>:<created_at>:r<n>`, and `legion-update-ask:<claim>:<row>:<created_at>:r<n>`.
+  A question the answer loop forwards to its running agent counts its refused forwards the same
+  way (`answer_questions.forward_refusals`) and goes out again under `legion-answer:<id>:r<n>`.
+  A merge-queue removal or conflict notice checks its final claim snapshot for a target session,
+  including when a fresh launch stops or exhausts its registration failures before recording one.
+  A queued claim with a retained target session still receives the notice. It goes out only while
+  the listener names no other session the role's holder, so an earlier launch's session whose stop
+  has not landed no longer takes it.
+  Where the holder changes between that read and the
+  publish and another session takes it, the take is counted once and the row waits while the
+  listener names a session other than the launch's, then goes out under the counted key. Every
+  other retry sends the key its last attempt sent: no answer at all, an answer whose body cannot be
+  read, a 401, a 421, a 5xx, a 504 and a retry of a settlement after the listener took the send.
+  Except for older-release unmarked copies with no saved publication, a notice copy queued again
+  after a failed forward goes out under the key of the attempt whose forward failed: the re-hold
+  reads that key's row, created_at where present and count itself, whoever queues the copy, and
+  refuses a key it cannot read with an error naming it, writing nothing.
+  A legacy id-only copy enqueued by this release records its origin atomically with
+  enqueue under a dedicated processed_events source, keyed by its physical row, not in Notice
+  JSON. It keeps that exact key through unknown retries and restarts until its first recorded
+  refusal; its later keys name the original row, the copy's stable created_at and count.
+  An architect-notice copy an older release queued before upgrade or during a permitted rollback,
+  with neither an origin mark nor any saved publication, starts under
+  `legion-outbox:<original row>:<physical copy created_at>`. Both old paths qualify: a listener
+  exception report and a saved id-only publication answered 504 receipt_timeout.
+  The daemon does not recover its key from a surviving source record; the original id-only
+  publication and the inherited timed copy can deliver the same notice twice.
+  The population is unmeasured, and recovery is not proved impossible. This first-copy limitation
+  changes neither new marked copies nor complete saved replay, incomplete-record preservation,
+  later refusal/unknown-outcome retries or the rollback floor.
+  A complete saved publication always supplies its saved key, message and payload together,
+  including notice-key retention and controller read-back, even if a different candidate was
+  composed before the store returned the saved publication. A decoded saved record missing its
+  key, message or valid JSON payload sends nothing and stays pending before any executor exit,
+  with its saved record unchanged. Its durable error names the physical row and invalid field
+  without payload bytes, and later notices for the same architect wait behind it. No field comes
+  from a new composition. Every retry of
+  one row under one key sends the bytes that row's first attempt under that key kept
+  (`outbox.first_publish`); a counted refusal or take drops them, so the first attempt under the
+  next key sends what its executor composes then, a controller notice naming that key. A re-held
+  copy is a row of its own and sends the bytes it composes. A catch-up's decision to withhold
+  the approval it keeps is kept with its first publish, in one transaction under the row's lease,
+  so a catch-up composed again after a refusal, after an attempt that kept no first publish, or as
+  a re-held copy settles that approval by the text delivered, not by an earlier composition.
+  The readers of the daemon's keys take the new form: the listener's exception reports of a failed
+  forward, the controller's notice read-back, which reads a row's notice under any count of
+  refusals (daemon API entry 20261222215651, controller-notice-refusal-key), the wait route's
+  reading of a claim's own update ask, and the answer loop's reading of its own forwards and of the
+  daemon's notices. One migration, `20261222215111_refusal_keys`, adds the two counts, 0 on every
+  row; its way back drops them and the first publish each row with a count kept under a key with
+  that count, so the release before then sends each row under its key with no count; an attempt
+  under a counted key that the listener took, whose finish did not commit, goes out once more.
+  A formerly counted legacy copy retains its origin mark but loses its count and counted
+  publication, so roll-forward can repeat its original id-only key even when the older daemon
+  never ran. An unpublished count-zero marked copy instead keeps its original id-only key
+  through that round trip. Rollback remains limited to before the role service first serves.
+time: 2026-12-22T22:00:00Z
+custom:
+  Issue: INFRA-8526
