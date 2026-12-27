@@ -345,7 +345,7 @@ func issueListReportOf(lines []accessLine, mix *routeMix, offered map[string]int
 		if f.route == "" {
 			continue
 		}
-		name, tagged := strings.CutPrefix(l.UserAgent, issueListUserAgent)
+		name, tagged := issueListFormOf(l.UserAgent)
 		parts := strings.Split(name, "/")
 		name = parts[0]
 		mf, isForm := forms[name]
