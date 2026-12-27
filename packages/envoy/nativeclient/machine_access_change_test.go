@@ -778,6 +778,22 @@ func TestAccessChangeHandsOverEachRoleMailboxByItself(t *testing.T) {
 		handed(t, r, r.fire(nativeclient.TimerHandover, at))
 		wantCounts(t, r.answer(receipt, success(15, 15)), nativeclient.CountStaleAnswer)
 	})
+	t.Run("a second role that owes nothing", func(t *testing.T) {
+		t.Parallel()
+		r := newRoleRig(t, 10)
+		r.items = []stored{roleCopy(15, 10)}
+		r.wantReceipt(r.connect(), 15)
+		r.holdReads = true
+		second := heldRole(1, 7, map[string]listenerwire.RoleClaimProject{roleProject: {HandledPosition: 10, ExpiryFloor: 10}})
+		second.Role = "reviewer"
+		one[nativeclient.SendRoleCatchup](t, r.step(nativeclient.RoleHeld{Now: r.now, Context: r.ctx, Role: second}))
+		accessChange(r.rig, r.ctx, accessPerson(r.sibling))
+		effects := append(hold(r, r.sibling), r.step(nativeclient.RoleHeld{Now: r.now, Context: r.sibling, Role: second})...)
+		effects = append(effects, accessRegister(r.rig, r.sibling, 20, streamA, 15)...)
+		if read := one[nativeclient.SendRoleCatchup](t, effects); read.Context != r.sibling || read.Request.Role != second.Role {
+			t.Fatalf("role read %+v, want the new context's of the second role alone", read)
+		}
+	})
 	t.Run("an owed receipt of a role the new context does not hold", func(t *testing.T) {
 		t.Parallel()
 		r := newRoleRig(t, 10)

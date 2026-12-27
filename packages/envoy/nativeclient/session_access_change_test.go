@@ -158,3 +158,56 @@ func TestAccessChangeMakesNoSecondAttemptOfAWriteItStoppedWaitingFor(t *testing.
 		}
 	}
 }
+
+func TestAccessReturnIgnoresTheEarlierRunsLateWrite(t *testing.T) {
+	t.Parallel()
+	r := startSessionRig(t, activatedPosition(contextID(t, "scope-o"), 15), nil)
+	r.connect(15)
+	r.readDone()
+	hold := func() func() {
+		gate := make(chan struct{})
+		open := sync.OnceFunc(func() { close(gate) })
+		t.Cleanup(open)
+		r.bucket.mu.Lock()
+		defer r.bucket.mu.Unlock()
+		r.bucket.gate = gate
+		return open
+	}
+	held := func(what string) {
+		t.Helper()
+		testwait.Until(t, what, func() (bool, bool) {
+			r.bucket.mu.Lock()
+			defer r.bucket.mu.Unlock()
+			return r.bucket.gate == nil, r.bucket.gate == nil
+		})
+	}
+	openLate := hold()
+	r.frame(r.liveCopyFor(16, 15))
+	r.hostCall(1)
+	held("the receipt of copy 16 on its way")
+	accessSessionMove(r, "scope-n")
+	if back := accessSessionMove(r, "scope-o"); back != r.ctx {
+		t.Fatalf("the return named %s, want %s", back, r.ctx)
+	}
+	openConfirm := hold()
+	r.clock.Advance(2 * sessionPeriods.Heartbeat)
+	held("the new run's confirmation of its position on its way")
+	openLate()
+	testwait.Until(t, "the earlier run's late write stored", func() (native.NativePosition, bool) {
+		p, _, _ := r.bucket.held(t)
+		return p, p.MailboxSeq == 16
+	})
+	for range 100 {
+		if _, err := r.s.Views(testwait.Context(t)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	openConfirm()
+	told := awaitRecorded(t, "the saved place of the new run", r.host.sources, func(all []savedSourceCall) ([]savedSourceCall, bool) {
+		own := slices.DeleteFunc(slices.Clone(all), func(c savedSourceCall) bool { return c.context != r.ctx })
+		return own, len(own) == 2
+	})
+	if want := (nativeclient.SourcePlace{StreamID: sourceStream, Seq: 16}); told[1].source == nil || *told[1].source != want {
+		t.Fatalf("the host was told the saved place %+v of the new run, want %+v", told[1].source, want)
+	}
+}
