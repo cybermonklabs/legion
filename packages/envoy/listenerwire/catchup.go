@@ -1169,13 +1169,6 @@ func catchupRule(what string, v any, fields map[string]json.RawMessage) error {
 		if v.Inherited != nil && len(v.Inherited.Progress) > 0 {
 			return catchupFail(what, "a queued inherited read carries a progress report, which its endpoint stores")
 		}
-	case *CatchupTailResult:
-		if v.RestoredThrough == nil {
-			return nil
-		}
-		if _, err := native.DecodeRestoredThrough(v.MailboxStreamID, v.TailSeq, strconv.AppendUint(nil, *v.RestoredThrough, 10)); err != nil {
-			return catchupFail(what, "%v", err)
-		}
 	case *CatchupInheritedAnswer:
 		if v.Result != nil && v.Result.Request != v.RequestID {
 			return catchupFail(what, "result answers another request than request_id")
