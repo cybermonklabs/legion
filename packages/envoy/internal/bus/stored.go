@@ -358,7 +358,7 @@ func (c *Client) KeptRoleForLaneSubjects(ctx context.Context, role string) (map[
 	return info.State.Subjects, nil
 }
 
-const KeptRoleClaimWindow = 60 * time.Second
+const KeptRoleClaimWindow = 60 * time.Nanosecond // kit break kept-2: a unit slip; the window is shorter than any read-back's own age
 
 type KeptRoleCursor struct {
 	Kept               uint64 `json:"kept"`
