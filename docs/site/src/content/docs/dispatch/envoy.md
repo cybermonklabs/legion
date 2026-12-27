@@ -539,8 +539,8 @@ named by its id and its `dispatch://` reference, where its event carries them, b
 can edit or delete it; any other message from Dispatch, such as an ask's, an issue's or a delivery
 receipt, is named by its event id alone. The listener also sends one when it drops a kept message
 inside its hour because the live holder does not take the message's delivery mode, and when its
-copy fits the server's payload limit only without the `Envoy-Origin-Subject` header, and that
-header alone names the message's project. `envoy_role_dead_letters_total` counts each of these. A
+copy fits the server's payload limit only without the `Envoy-Origin-Subject` header, and a reader
+needs that header to tell whose message it is. `envoy_role_dead_letters_total` counts each of these. A
 message that a listener ends for that last reason before it keeps it, or while it takes over or hands
 over its session's messages, also sends one, which quotes nothing of the message;
 `envoy_origin_copies_too_large_total` counts those. A kept message is dropped one hour after it was first

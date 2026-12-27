@@ -2118,7 +2118,7 @@ func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Env
 	return ack.Sequence, nil
 }
 
-func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func()) (StoredAck, error) {
+func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
@@ -2128,7 +2128,7 @@ func (c *Client) publishStoredAck(ctx context.Context, subject string, item cont
 	return c.publishStoredEnvelope(ctx, subject, item, msgID, header, originDropped)
 }
 
-func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func()) (StoredAck, error) {
+func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return StoredAck{}, err

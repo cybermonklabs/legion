@@ -67,7 +67,11 @@ func TestASendSaysBeforeItGoesOutThatItsCopyLosesItsOrigin(t *testing.T) {
 			}
 			said := 0
 			keep := ForwardKeep(row.origin, Keep{})
-			keep.OriginDropped = func() { said++ }
+			keep.OriginDropped = func(sent contracts.Envelope) {
+				if said++; sent.EventID != item.EventID || sent.Source != item.Source {
+					t.Errorf("the send names %s of %s, want the envelope it sends, %s of %s", sent.EventID, sent.Source, item.EventID, item.Source)
+				}
+			}
 			if err := row.send(ctx, item, msgID, keep); (err == nil) != (row.fails == nil) || !errors.Is(err, row.fails) {
 				t.Fatalf("the send ended with %v, want %v", err, row.fails)
 			}

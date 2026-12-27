@@ -597,7 +597,7 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	first := bus.KeptMsgID(bus.MsgIDKey(item).String(), role)
 	msgID := first
 	ownSend := false
-	keep.OriginDropped = originDropReport(cfg, originCopyKeep, keep.Origin, item)
+	keep.OriginDropped = originDropReport(cfg, originCopyKeep, keep.Origin)
 	fail := func(err error) (keptRoleCopy, error) {
 		if ownSend && !mayHaveStored(err) {
 			err = fmt.Errorf("%w: %w", bus.ErrUnacknowledged, err)
@@ -983,11 +983,11 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		keep := stored.Keep
 		keep.Since = keptCopyStart(stored)
 		keep.Receipt = keptCopyReceipt(role, msgID, stored, item)
-		keep.OriginDropped = originDropReport(cfg, originCopyDrain, keep.Origin, item)
+		keep.OriginDropped = originDropReport(cfg, originCopyDrain, keep.Origin)
 		ack, forwarded := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
 		duplicate := forwarded == nil && ack.Duplicate
 		if duplicate {
-			forwarded = forwardPastLateFrame(ctx, cfg, role, subject, keep.Origin, keep.OriginDropped, forward, msgID, ack.Sequence)
+			forwarded = forwardPastLateFrame(ctx, cfg, role, subject, keep, forward, msgID, ack.Sequence)
 		}
 		if errors.Is(forwarded, errLateFrameKeyConflict) {
 			cfg.attemptCache.Clear(key, holder)
@@ -1039,7 +1039,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 	}
 }
 
-func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, subject, origin string, originDropped func(), forward contracts.Envelope, msgID string, seq uint64) error {
+func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, subject string, walked bus.Keep, forward contracts.Envelope, msgID string, seq uint64) error {
 	for {
 		frame, stored, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward, seq)
 		if err != nil {
@@ -1051,8 +1051,8 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		}
 		frame.HolderEpoch = forward.HolderEpoch
 		forward, msgID = frame, withdrawnForwardMsgID(msgID, seq)
-		keep := bus.ForwardKeep(origin, stored.Keep)
-		keep.OriginDropped = originDropped
+		keep := bus.ForwardKeep(walked.Origin, stored.Keep)
+		keep.OriginDropped = walked.OriginDropped
 		ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
 		if err != nil || !ack.Duplicate {
 			return err

@@ -6,9 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -51,8 +51,16 @@ func originCopyTooLarge(err error) bool {
 	return errors.As(err, &refused)
 }
 
-func originDropReport(cfg listenerDeliveryHandlerConfig, path, origin string, item contracts.Envelope) func() {
-	return sync.OnceFunc(func() {
+type droppedCopy struct{ eventID, source string }
+
+func originDropReport(cfg listenerDeliveryHandlerConfig, path, origin string) func(contracts.Envelope) {
+	var reported []droppedCopy
+	return func(item contracts.Envelope) {
+		sent := droppedCopy{eventID: item.EventID, source: item.Source}
+		if slices.Contains(reported, sent) {
+			return
+		}
+		reported = append(reported, sent)
 		cfg.originsDropped.Inc(path, item.Source)
 		cfg.logger.Warn(originDroppedLine,
 			slog.String("path", path),
@@ -60,7 +68,7 @@ func originDropReport(cfg listenerDeliveryHandlerConfig, path, origin string, it
 			slog.String("origin_subject", origin),
 			slog.String("event_id", item.EventID),
 			slog.String("topic", item.Topic))
-	})
+	}
 }
 
 func reportOriginCopyTooLarge(cfg listenerDeliveryHandlerConfig, level slog.Level, path, origin string, seq uint64, item contracts.Envelope, attrs ...slog.Attr) {
@@ -120,7 +128,7 @@ func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
 		Payload: strings.Join([]string{
 			"Envoy dropped a message to " + e.sentTo + " that names your session as its sender.",
 			"The event ID of the message is " + eventID + ".",
-			"The message fits the message bus only without the header that names the project it was published in, and Envoy does not deliver it without that header.",
+			"The message fits the message bus only without the header that says where it was first published. A reader needs that header to tell who may see the message, so Envoy does not deliver it without the header.",
 			"Send a shorter message.",
 		}, "\n"),
 		TraceID: id.New(),

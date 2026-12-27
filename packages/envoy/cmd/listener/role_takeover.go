@@ -719,7 +719,7 @@ func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		keep.Since = time.UnixMilli(*item.KeptAt)
 	}
 	keep.Receipt = bus.KeptReceipt{}
-	keep.OriginDropped = originDropReport(cfg, path, keep.Origin, item)
+	keep.OriginDropped = originDropReport(cfg, path, keep.Origin)
 	ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
 		return cfg.keepPublish(ctx, subject, kept, msgID, keep)
 	})
@@ -759,7 +759,7 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	mark := withdrawnFrame(forwarded, key, seq)
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
 	msgID := takenFrameMsgID(key, role, seq)
-	keep.OriginDropped = originDropReport(cfg, originCopyLate, keep.Origin, mark)
+	keep.OriginDropped = originDropReport(cfg, originCopyLate, keep.Origin)
 	faults := cfg.takeoverFaults.faults()
 	if faults.beforeWithdraw != nil {
 		faults.beforeWithdraw(role, seq)
@@ -896,7 +896,8 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 	ended := true
 	if err := msg.Ack(); err != nil {
 		ended = false
-		m.logger.Warn("listener session relay could not acknowledge a role message it copied to the role's kept lane",
+		m.logger.Warn("listener session relay could not acknowledge a role message that it copied to the role's kept lane or ended",
+			slog.Bool("copied", !uncopied),
 			slog.String("session_id", sessionID),
 			slog.String("role", role),
 			slog.String("event_id", eventID),

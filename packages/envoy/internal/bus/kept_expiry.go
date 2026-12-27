@@ -30,8 +30,8 @@ type Keep struct {
 	Receipt  KeptReceipt
 	Origin   string
 	// OriginDropped runs before each send of a copy that goes out without Origin, since only that
-	// header took it past the server's max payload. No header carries it.
-	OriginDropped func()
+	// header took it past the server's max payload, and is given that copy. No header carries it.
+	OriginDropped func(contracts.Envelope)
 }
 
 const (

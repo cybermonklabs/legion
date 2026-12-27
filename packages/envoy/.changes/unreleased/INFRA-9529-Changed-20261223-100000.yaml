@@ -16,7 +16,8 @@ body: |-
   a per-session form, an agent subject, or a role subject or kept role lane that names a project, and
   drops any value a stored message brings. An edge relay socket judges the frame's projects and
   repository by that scope and strips the header before the host, refusing one the relay would not write
-  (`scope_subject`).
+  (`scope_subject`) and a frame whose `Envoy-Subject` is itself a per-session form (`shown_form_subject`),
+  both counted by reason on `envoy_edge_github_withheld_total`.
 time: 2026-12-23T10:00:00Z
 custom:
     Issue: INFRA-9529

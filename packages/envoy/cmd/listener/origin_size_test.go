@@ -342,52 +342,168 @@ func TestAWithdrawalMarkThatLosesItsOriginIsCounted(t *testing.T) {
 	}
 }
 
-func TestAWalkThatForwardsPastAWithdrawnFrameCountsItsDroppedOriginOnce(t *testing.T) {
+func TestAWalkPastAWithdrawnFrameReportsEachMessageThatLosesItsOriginOnce(t *testing.T) {
 	t.Parallel()
 	const calibration = 300
-	rig, role := newSizedRig(t), "ORIGIN.sized-walk-"+strings.Repeat("r", 120)
-	claimRoleFor(t, rig.harness.registry, rig.harness.sessions, sizedHolder, role, nil)
-	topic, lane, holder := contracts.RoleTopicPrefix+role, bus.KeptRoleSubject(role), contracts.LegacyAgentSubject(sizedHolder)
-	walked := func(length int) (*natsgo.RawStreamMsg, []map[string]any) {
-		t.Helper()
-		item := listenerCopy(role, sizedSender, "a kept message")
-		item.Payload = sizedPayload(length)
-		handed := roleForward{item: item, sessionID: sizedHolder}
-		late := handed.forwarded()
-		late.IssuedAt = time.Now().Add(-2 * lateFrameAge).UnixMilli()
-		stored := rig.store(t, holder, late, handed.msgID(holder), topic)
-		key := strings.TrimPrefix(late.DedupeKey, contracts.RoleForwardDedupePrefix)
-		rig.store(t, lane, withdrawnFrame(late, key, stored.Sequence), takenFrameMsgID(key, role, stored.Sequence), topic)
-		rig.store(t, lane, item, bus.KeptMsgID(item.DedupeKey, role), topic)
-		if err := drainKeptRole(testwait.Context(t), rig.cfg, role, time.Now); err != nil {
-			t.Fatalf("drain the role's lane: %v", err)
-		}
-		var again uint64
-		for _, held := range storedEnvelopes(t, rig.harness.client, holder) {
-			if held.item.EventID == item.EventID && held.seq > stored.Sequence {
-				again = held.seq
+	for _, row := range []struct {
+		name               string
+		another, keptLoses bool
+	}{
+		{"the frame of the kept message itself", false, true},
+		{"an earlier message's frame, behind a kept message that keeps its origin", true, false},
+		{"an earlier message's frame, behind a kept message that loses its origin too", true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, role := newSizedRig(t), "ORIGIN.sized-walk-"+strings.Repeat("r", 120)
+			claimRoleFor(t, rig.harness.registry, rig.harness.sessions, sizedHolder, role, nil)
+			topic, lane, holder := contracts.RoleTopicPrefix+role, bus.KeptRoleSubject(role), contracts.LegacyAgentSubject(sizedHolder)
+			walked := func(keptLength, frameLength int) (again *natsgo.RawStreamMsg, kept, earlier contracts.Envelope) {
+				t.Helper()
+				kept = listenerCopy(role, sizedSender, "a kept message")
+				kept.Payload, earlier = sizedPayload(keptLength), kept
+				if row.another {
+					earlier.EventID, earlier.Source = id.New(), "slack"
+				}
+				earlier.Payload = sizedPayload(frameLength)
+				late := roleForward{item: earlier, sessionID: sizedHolder}.forwarded()
+				late.IssuedAt = time.Now().Add(-2 * lateFrameAge).UnixMilli()
+				stored := rig.store(t, holder, late, roleForward{item: kept, sessionID: sizedHolder}.msgID(holder), topic)
+				key := strings.TrimPrefix(late.DedupeKey, contracts.RoleForwardDedupePrefix)
+				rig.store(t, lane, withdrawnFrame(late, key, stored.Sequence), takenFrameMsgID(key, role, stored.Sequence), topic)
+				rig.store(t, lane, kept, bus.KeptMsgID(kept.DedupeKey, role), topic)
+				if err := drainKeptRole(testwait.Context(t), rig.cfg, role, time.Now); err != nil {
+					t.Fatalf("drain the role's lane: %v", err)
+				}
+				for _, held := range storedEnvelopes(t, rig.harness.client, holder) {
+					if held.item.EventID != earlier.EventID || held.seq <= stored.Sequence {
+						continue
+					}
+					raw, err := rig.harness.client.JS().GetMsg(bus.Stream, held.seq)
+					if err != nil {
+						t.Fatalf("read the forward at %d: %v", held.seq, err)
+					}
+					again = raw
+				}
+				if again == nil {
+					t.Fatalf("UNKNOWN: the walk forwarded nothing past the withdrawn frame at %d", stored.Sequence)
+				}
+				return again, kept, earlier
 			}
-		}
-		if again == 0 {
-			t.Fatalf("UNKNOWN: the walk forwarded nothing past the withdrawn frame at %d", stored.Sequence)
-		}
-		raw, err := rig.harness.client.JS().GetMsg(bus.Stream, again)
-		if err != nil {
-			t.Fatalf("read the forward at %d: %v", again, err)
-		}
-		return raw, linesIn(rig.harness.logs.String(), originDroppedLine, map[string]any{"path": originCopyDrain, "event_id": item.EventID})
+			lines := func(item contracts.Envelope) int {
+				return len(linesIn(rig.harness.logs.String(), originDroppedLine, map[string]any{"path": originCopyDrain, "event_id": item.EventID, "source": item.Source, "origin_subject": topic}))
+			}
+			first, kept, earlier := walked(calibration, calibration)
+			requireOrigin(t, "the first forward past a withdrawn frame", first.Header[originWire], topic)
+			if got := lines(kept) + lines(earlier); got != 0 {
+				t.Errorf("the first walk reported %d dropped headers, want none", got)
+			}
+			loses := sizedCap - storedBytes(first.Header, first.Data) + calibration + len(role)/2
+			keptLength, keptLines := calibration, 0
+			if row.keptLoses {
+				keptLength, keptLines = loses, 1
+			}
+			second, kept, earlier := walked(keptLength, loses)
+			if got := second.Header[originWire]; len(got) != 0 {
+				t.Fatalf("UNKNOWN: the second forward names origin %q: it is not in the gap", got)
+			}
+			if row.another {
+				if got := lines(earlier); got != 1 {
+					t.Errorf("the walk reported %d dropped headers of the frame's message, want 1", got)
+				}
+				series := `envoy_origin_headers_dropped_total{path="drain",source="slack"}`
+				if got := counterValue(t, metricsBody(t, rig.harness), series); got != 1 {
+					t.Errorf("%s is %d, want 1", series, got)
+				}
+			}
+			if got := lines(kept); got != keptLines {
+				t.Errorf("the walk reported %d dropped headers of the kept message, want %d", got, keptLines)
+			}
+		})
 	}
-	first, lines := walked(calibration)
-	requireOrigin(t, "the first forward past a withdrawn frame", first.Header[originWire], topic)
-	if len(lines) != 0 {
-		t.Errorf("the first walk logged %v, want nothing", lines)
-	}
-	second, lines := walked(sizedCap - storedBytes(first.Header, first.Data) + calibration + len(role)/2)
-	if got := second.Header[originWire]; len(got) != 0 {
-		t.Fatalf("UNKNOWN: the second forward names origin %q: it is not in the gap", got)
-	}
-	if len(lines) != 1 {
-		t.Errorf("the walk that sent its copy twice logged %d dropped headers, want 1", len(lines))
+}
+
+func TestARetryPastAWithdrawnForwardReportsTheStoredMessageItSends(t *testing.T) {
+	t.Parallel()
+	const calibration = 300
+	for _, row := range []struct {
+		name       string
+		retryLoses bool
+	}{{"a retry that keeps its own origin", false}, {"a retry that loses its own origin too", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			listenerURL, sessionsURL := lateForwardHub(t, lateForwardMachine)
+			rig := newCrashRigAs(t, listenerURL, sessionsURL, crashConnect(bus.WithMaxPayloadCap(sizedCap)))
+			drops := func(source, topic string) (lines int, counted int64) {
+				return len(linesIn(rig.harness.logs.String(), originDroppedLine, map[string]any{"path": originCopyRoute, "source": source, "topic": topic})),
+					counterValue(t, metricsBody(t, rig.harness), `envoy_origin_headers_dropped_total{path="route",source="`+source+`"}`)
+			}
+			retried := func(n, firstLength, retryLength int) (again *natsgo.RawStreamMsg, eventID, topic string) {
+				t.Helper()
+				holder, next := fmt.Sprintf("ses_sized_past_a%d", n), fmt.Sprintf("ses_sized_past_b%d", n)
+				role := fmt.Sprintf("ORIGIN.sized-past-%s-%d", strings.Repeat("r", 180), n)
+				rig.relayed(next, answerDone)
+				rig.gone(holder)
+				rig.claim(rig.away, holder, role)
+				payload := sizedPayload(firstLength)
+				waiting, release := rig.holdForwardOf(func(item contracts.Envelope) bool { return item.Payload == payload })
+				body := keyedRoleMessage(t, role, sizedSender, payload)
+				answered := make(chan *httptest.ResponseRecorder, 1)
+				go func() { answered <- rig.send(rig.mux, http.MethodPost, publishRoute, body) }()
+				testwait.Receive(t, "the forward to "+holder+" passing its fence and waiting", waiting)
+				rig.claim(rig.mux, next, role)
+				rig.idle(rig.cfg(), role)
+				rig.clock.advance(56 * time.Minute)
+				release()
+				first := requireAnswered(t, "the held publish", testwait.Receive(t, "the held publish's answer", answered), next)
+
+				rig.claim(rig.away, holder, role)
+				rig.idle(rig.cfg(), role)
+				var fields map[string]any
+				if err := json.Unmarshal([]byte(body), &fields); err != nil {
+					t.Fatal(err)
+				}
+				fields["source"], fields["message"] = "slack", sizedPayload(retryLength)
+				retry := requireAnswered(t, "the retry", rig.send(rig.mux, http.MethodPost, publishRoute, messageJSON(t, fields, nil)), holder)
+				if retry.EventID != first.EventID {
+					t.Fatalf("UNKNOWN: the retry's 200 names event %s, want the withdrawn forward's, %s", retry.EventID, first.EventID)
+				}
+				var frames []uint64
+				for _, held := range storedEnvelopes(t, rig.harness.client, contracts.LegacyAgentSubject(holder)) {
+					if held.item.EventID == first.EventID {
+						frames = append(frames, held.seq)
+					}
+				}
+				if len(frames) != 2 {
+					t.Fatalf("UNKNOWN: %s's subject holds the message at %v, want the withdrawn forward and the one past it", holder, frames)
+				}
+				again, err := rig.harness.client.JS().GetMsg(bus.Stream, frames[1])
+				if err != nil {
+					t.Fatalf("read the forward at %d: %v", frames[1], err)
+				}
+				return again, first.EventID, contracts.RoleTopicPrefix + role
+			}
+			small, _, topic := retried(1, calibration, calibration)
+			requireOrigin(t, "the first forward past a withdrawn one", small.Header[originWire], topic)
+			loses := sizedCap - storedBytes(small.Header, small.Data) + calibration + 100
+			retryLength, retryDrops := calibration, 0
+			if row.retryLoses {
+				retryLength, retryDrops = loses, 1
+			}
+			large, eventID, topic := retried(2, loses, retryLength)
+			if got := large.Header[originWire]; len(got) != 0 {
+				t.Fatalf("UNKNOWN: the second forward past a withdrawn one names origin %q: it is not in the gap", got)
+			}
+			if lines, counted := drops("agent", topic); lines != 2 || counted != 2 {
+				t.Errorf("the publish and its retry logged %d lines and counted %d for the stored message, want one of each request", lines, counted)
+			}
+			if lines := linesIn(rig.harness.logs.String(), originDroppedLine, map[string]any{"path": originCopyRoute, "event_id": eventID}); len(lines) != 2 {
+				t.Errorf("%d lines name the stored message %s, want 2", len(lines), eventID)
+			}
+			if lines, counted := drops("slack", topic); lines != retryDrops || counted != int64(retryDrops) {
+				t.Errorf("the retry logged %d lines and counted %d for its own message, want %d", lines, counted, retryDrops)
+			}
+		})
 	}
 }
 

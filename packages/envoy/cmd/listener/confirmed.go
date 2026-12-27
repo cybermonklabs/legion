@@ -498,7 +498,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 	resolved := first
 	var inProcess error
 	past := pastWithdrawn{keep: bus.ForwardKeep(item.Topic, retention)}
-	originDropped := originDropReport(*d.delivery, originCopyRoute, item.Topic, item)
+	originDropped := originDropReport(*d.delivery, originCopyRoute, item.Topic)
 	pastLate := false
 	for pass := 0; ; pass++ {
 		if pass > 0 || !sessionIsLive(first.HolderState) || roles.ResolutionTooOld(resolvedAt, d.delivery.now()) {

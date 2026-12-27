@@ -43,17 +43,19 @@ type agreementBody struct{ source, payload string }
 
 func agreementItems(t *testing.T, reader, previous string, bodies []agreementBody) []contracts.Envelope {
 	t.Helper()
-	topics := []string{contracts.LegacyAgentSubject(reader), contracts.LegacyAgentSubject(previous), "notifications.slack.workspace.message", "notifications.team.example"}
+	topics := []string{contracts.LegacyAgentSubject(reader), contracts.LegacyAgentSubject(previous), "notifications.slack.workspace.message", "notifications.team.example",
+		contracts.RoleTopicPrefix + "reviewer", formSubject(t, contracts.NoProject, reader), native.BrokerWakePrefix + reader}
 	marks := []string{"", "reviewer"}
 	for _, project := range []string{"PRIV", "ACME", "OPEN"} {
 		token := strings.ToLower(project)
 		claimed := "legion-" + token + "-" + token + "-1-tester"
 		roles := []string{project + ".reviewer", project + ".reviewer.x", claimed, contracts.NoProject + "." + claimed}
 		marks = append(marks, roles...)
-		for _, role := range append(roles, "reviewer") {
+		for _, role := range roles {
 			topics = append(topics, contracts.RoleTopicPrefix+role)
 		}
-		topics = append(topics, contracts.AgentSubject(project, reader), contracts.DispatchIssueSubject(project, project+"-1", "comment.created"))
+		topics = append(topics, contracts.AgentSubject(project, reader), contracts.DispatchIssueSubject(project, project+"-1", "comment.created"),
+			formSubject(t, project, reader), native.NoticePrefix+project+"."+reader)
 	}
 	for _, repository := range []string{"acme.pub", "acme.secret"} {
 		topics = append(topics, contracts.GithubTopicPrefix+repository+".push", native.GithubMergeStatePrefix+reader+"."+repository+".7")
@@ -67,6 +69,10 @@ func agreementItems(t *testing.T, reader, previous string, bodies []agreementBod
 				items = append(items, item)
 			}
 		}
+	}
+	for _, project := range []string{"PRIV", "ACME", "OPEN"} {
+		event := routed(t, issueEvent(project, "comment.created", comment(project+"-1", "an event for the role")), contracts.RoleTopicPrefix+"reviewer", "")
+		items = append(items, formsEnvelope(t, event))
 	}
 	return append(items, personsMessage(t, previous, "", topics[0]), personsMessage(t, reader, "", topics[0]))
 }
