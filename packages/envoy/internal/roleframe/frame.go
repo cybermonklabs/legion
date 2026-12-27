@@ -1,4 +1,5 @@
-package main
+// Package roleframe reads raw role frames without decoding ignored values.
+package roleframe
 
 import (
 	"bytes"
@@ -12,61 +13,85 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/store"
 )
 
 var utf8BOM = []byte("\xef\xbb\xbf")
 
-var errRoleFrameUnreadable = errors.New("the message's role cannot be read")
+// ErrUnreadable identifies a frame whose role cannot be read.
+var ErrUnreadable = errors.New("the message's role cannot be read")
 
-type roleFrame struct {
-	data                 []byte
-	topic, mark, eventID json.RawMessage
-	role                 string
+// Frame holds raw fields borrowed from its input and the canonical role key.
+type Frame struct {
+	Data                 []byte
+	Topic, Mark, EventID json.RawMessage
+	Role                 string
 }
 
-func readRoleFrame(data []byte) (roleFrame, error) {
-	frame := roleFrame{data: bytes.TrimPrefix(data, utf8BOM)}
-	err := eachTopLevelField(frame.data, func(key, value []byte) {
+// Read reads a frame's exact top-level keys, taking the last repeated key.
+// A role topic takes precedence over an explicit role mark.
+func Read(data []byte) (Frame, error) {
+	frame := Frame{Data: TrimBOM(data)}
+	err := EachTopLevelField(frame.Data, func(key, value []byte) {
 		switch {
-		case keyNames(key, "topic"):
-			frame.topic = value
-		case keyNames(key, "role"):
-			frame.mark = value
-		case keyNames(key, "event_id"):
-			frame.eventID = value
+		case KeyNames(key, "topic"):
+			frame.Topic = value
+		case KeyNames(key, "role"):
+			frame.Mark = value
+		case KeyNames(key, "event_id"):
+			frame.EventID = value
 		}
 	})
 	if err != nil {
-		return roleFrame{}, fmt.Errorf("%w: it is not a JSON object: %w", errRoleFrameUnreadable, err)
+		return Frame{}, fmt.Errorf("%w: it is not a JSON object: %w", ErrUnreadable, err)
 	}
-	topic, topicErr := fieldText("topic", frame.topic)
-	mark, markErr := fieldText("role", frame.mark)
-	if role, ok := roleOfLaneTopic(topic); ok {
-		frame.role = role
+	topic, topicErr := FieldText("topic", frame.Topic)
+	mark, markErr := FieldText("role", frame.Mark)
+	if role, ok := RoleOfTopic(topic); ok {
+		frame.Role = role
 		return frame, nil
 	}
 	if mark != "" {
-		frame.role = store.RoleClaimKeyOf(mark)
-		if frame.role != "" {
+		claim, _ := contracts.RoleClaimOf(mark)
+		frame.Role = claim.Key
+		if frame.Role != "" {
 			return frame, nil
 		}
 	}
 	if err := errors.Join(topicErr, markErr); err != nil {
-		return roleFrame{}, fmt.Errorf("%w: %w", errRoleFrameUnreadable, err)
+		return Frame{}, fmt.Errorf("%w: %w", ErrUnreadable, err)
 	}
 	return frame, nil
 }
 
-func eachTopLevelField(data []byte, visit func(key, value []byte)) error {
-	end, err := topLevelJSONFields(data, visit)
+// RoleOfTopic reads the canonical role key from a role-lane topic.
+func RoleOfTopic(topic string) (string, bool) {
+	token, ok := strings.CutPrefix(topic, contracts.RoleTopicPrefix)
+	if !ok || token == "" {
+		return "", false
+	}
+	claim, _ := contracts.RoleClaimOf(token)
+	return claim.Key, claim.Key != ""
+}
+
+// TrimBOM removes one leading UTF-8 byte order mark without copying data.
+func TrimBOM(data []byte) []byte {
+	return bytes.TrimPrefix(data, utf8BOM)
+}
+
+// EachTopLevelField visits borrowed key tokens and values and refuses trailing text.
+// It scans ignored values at any depth without validating their contents.
+func EachTopLevelField(data []byte, visit func(key, value []byte)) error {
+	end, err := TopLevelJSONFields(data, visit)
 	if err != nil {
 		return err
 	}
 	return endOfJSONDocument(data, end)
 }
 
-func topLevelJSONFields(data []byte, visit func(key, value []byte)) (int, error) {
+// TopLevelJSONFields visits borrowed key tokens and values through an object's end.
+// It returns the offset after the object and does not examine trailing text.
+// Ignored values are scanned at any depth without validating their contents.
+func TopLevelJSONFields(data []byte, visit func(key, value []byte)) (int, error) {
 	i := skipJSONSpace(data, 0)
 	if i == len(data) || data[i] != '{' {
 		return 0, errors.New("it does not start with {")
@@ -146,7 +171,8 @@ func jsonStringTextValid(text []byte) bool {
 	return true
 }
 
-func keyNames(key []byte, name string) bool {
+// KeyNames compares a validated JSON key token with an ASCII field name.
+func KeyNames(key []byte, name string) bool {
 	text := key[1 : len(key)-1]
 	if bytes.IndexByte(text, '\\') < 0 {
 		return string(text) == name
@@ -225,7 +251,8 @@ func shown(text []byte) string {
 	return fmt.Sprintf("%s... (%d bytes)", quoted.String(), len(text))
 }
 
-func jsonKey(token []byte) string {
+// JSONKey decodes a validated JSON key token.
+func JSONKey(token []byte) string {
 	if bytes.IndexByte(token, '\\') < 0 {
 		return string(token[1 : len(token)-1])
 	}
@@ -298,7 +325,8 @@ func skipJSONSpace(data []byte, i int) int {
 	return i
 }
 
-func fieldText(name string, raw json.RawMessage) (string, error) {
+// FieldText reads a string field, treating an absent or null value as empty.
+func FieldText(name string, raw json.RawMessage) (string, error) {
 	if raw == nil || string(raw) == "null" {
 		return "", nil
 	}
@@ -327,9 +355,11 @@ func jsonType(raw json.RawMessage) string {
 	return "no JSON value"
 }
 
-func (f roleFrame) envelope() contracts.Envelope {
+// Envelope extracts every decodable envelope field and whole int64 numeric value.
+// Fields that do not decode retain their zero values.
+func (f Frame) Envelope() contracts.Envelope {
 	fields := map[string]json.RawMessage{}
-	_ = eachTopLevelField(f.data, func(key, value []byte) { fields[jsonKey(key)] = value })
+	_ = EachTopLevelField(f.Data, func(key, value []byte) { fields[JSONKey(key)] = value })
 	var item contracts.Envelope
 	value := reflect.ValueOf(&item).Elem()
 	for i := range value.NumField() {
