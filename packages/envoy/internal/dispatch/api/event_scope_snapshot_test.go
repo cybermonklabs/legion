@@ -114,7 +114,12 @@ func TestAnEventPageBindsItsInitialAndMissViewerAtomically(t *testing.T) {
 			}
 			hook.armed.Store(true)
 			limited := read("")
-			if !hook.ran.Load() || limited.Code != http.StatusOK || limited.Header().Get("Cache-Control") != "private, no-store" || limited.Header().Get("ETag") != "" {
+			wantTag := ""
+			if version == "v2" {
+				// The v2 route tags a limited member's recomputed bytes; v1 answers a limited member no ETag.
+				wantTag = bodyETag(limited.Body.Bytes())
+			}
+			if !hook.ran.Load() || limited.Code != http.StatusOK || limited.Header().Get("Cache-Control") != "private, no-store" || limited.Header().Get("ETag") != wantTag {
 				t.Fatalf("miss did not recompute restricted-viewer cache admission: hook=%t status=%d headers=%v body=%s",
 					hook.ran.Load(), limited.Code, limited.Header(), limited.Body.String())
 			}

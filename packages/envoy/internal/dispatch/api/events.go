@@ -134,6 +134,8 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	attachEventTrees(events, reader)
 	reader.resolve()
 	if limited {
+		// The validation read may have tagged the answer for the viewer before it became limited.
+		w.Header().Del("ETag")
 		w.Header().Set("Cache-Control", "private, no-store")
 		WriteJSON(w, http.StatusOK, scopedEvents(events))
 		return
