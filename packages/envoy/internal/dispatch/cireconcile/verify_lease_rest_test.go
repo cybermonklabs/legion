@@ -56,7 +56,7 @@ func (s *verifySim) verifyLoops() []*verifyLoop {
 				return duty.WokenLoop{MinGap: VerifyInterval, Clock: loop.clock, Pass: func(ctx context.Context) time.Time {
 					next := r.Verify(ctx)
 					loop.returned <- struct{}{}
-					s.clock.NewTimer(time.Hour).Stop()
+					s.clock.wake()
 					return next
 				}}
 			},

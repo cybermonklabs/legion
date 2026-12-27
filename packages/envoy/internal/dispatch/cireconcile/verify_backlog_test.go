@@ -79,43 +79,21 @@ func (r *fakeGitHubLatency) requests() (sent, most int) {
 }
 
 type backlogPass struct {
-	clock         *clocktest.Fake
-	bound         time.Time
+	clock         *simClock
 	mu            sync.Mutex
 	listings      int
 	first         []contracts.CIVerifyRequest
-	listed        map[contracts.CIHead]bool
 	answering     map[contracts.CIHead]bool
 	mostAnswering int
 	marks         map[contracts.CIHead]time.Time
-	ended         map[contracts.CIHead]bool
 }
 
-func newBacklogPass(clock *clocktest.Fake) *backlogPass {
+func newBacklogPass(clock *simClock) *backlogPass {
 	return &backlogPass{
 		clock:     clock,
-		bound:     clock.Now().Add(verifyPassTimeout),
-		listed:    make(map[contracts.CIHead]bool),
 		answering: make(map[contracts.CIHead]bool),
 		marks:     make(map[contracts.CIHead]time.Time),
-		ended:     make(map[contracts.CIHead]bool),
 	}
-}
-
-func (p *backlogPass) settled(armed int) (want int, settled, ended bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	running := len(p.answering)
-	if running == 0 {
-		return 0, false, armed == 0
-	}
-	want = 2 * running
-	open := p.clock.Now().Before(p.bound)
-	if open {
-		want++
-	}
-	full := running == verifyAnswerConcurrency || running+len(p.ended) == len(p.listed) || !open
-	return want, full && armed == want, false
 }
 
 type backlogWriter struct {
@@ -131,9 +109,6 @@ func (w *backlogWriter) VerifyRequests(ctx context.Context) ([]contracts.CIVerif
 			w.pass.first = slices.Clone(requests)
 		}
 		w.pass.listings++
-		for _, request := range requests {
-			w.pass.listed[request.Head] = true
-		}
 		w.pass.mu.Unlock()
 	}
 	return requests, err
@@ -163,40 +138,8 @@ func (w *backlogWriter) DoneVerifying(ctx context.Context, request contracts.CIV
 	err := w.Writer.DoneVerifying(ctx, request)
 	w.pass.mu.Lock()
 	delete(w.pass.answering, request.Head)
-	w.pass.ended[request.Head] = true
 	w.pass.mu.Unlock()
 	return err
-}
-
-func driveBacklogPass(t *testing.T, paced *clocktest.Fake, pass *backlogPass, returned <-chan struct{}) {
-	t.Helper()
-	bounded := testwait.Until(t, "the verify pass's bound armed on the pace clock, or the pass's return", func() (bool, bool) {
-		select {
-		case <-returned:
-			return false, true
-		default:
-		}
-		return true, slices.ContainsFunc(paced.Armed(), pass.bound.Equal)
-	})
-	for bounded {
-		var want int
-		var ended bool
-		paced.AwaitArmedWhere(t, "every answer of the verify pass waiting on the pace clock with no place left it can fill, or every answer ended", func(armed []time.Time) bool {
-			var settled bool
-			want, settled, ended = pass.settled(len(armed))
-			return settled || ended
-		})
-		if ended {
-			break
-		}
-		paced.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-			if len(armed) == 0 || len(armed) != want {
-				return now, false
-			}
-			return armed[0], true
-		})
-	}
-	testwait.Receive(t, "the end of the backlog's verify pass", returned)
 }
 
 func (h *harness) waitForBacklogRequest(pull fakePull) contracts.CIVerifyRequest {
@@ -244,17 +187,18 @@ func TestAVerifyRequestWrittenDuringALongPassIsAnsweredWithinTheBound(t *testing
 	}
 	t.Logf("seeding the %d backlog heads advanced simulated listener time by %v", backlogHeads, h.ciClock.Now().Sub(harnessStart))
 
-	paced := clocktest.New(time.Now())
+	paced := &simClock{Fake: clocktest.New(time.Now()), running: map[*simBudget]bool{}, waiting: -1}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	t.Cleanup(transport.CloseIdleConnections)
-	gitHub := &fakeGitHubLatency{base: transport, clock: paced, paths: paths}
-	reads := &timedReads{base: gitHub, clock: paced, paths: paths}
+	gitHub := &fakeGitHubLatency{base: transport, clock: paced.Fake, paths: paths}
+	reads := &timedReads{base: gitHub, clock: paced.Fake, paths: paths}
 	h.reconciler.GitHub = h.github.client(h.reconciler.Limits, githubapp.WithHTTPClient(&http.Client{Transport: reads}))
 	if _, _, err := h.reconciler.GitHub.RepositoryTokenWithStatuses(h.ctx, gitHubOwner, gitHubName); err != nil {
 		t.Fatalf("mint the installation token the answers share: %v", err)
 	}
 	h.reconciler.passClock = paced
 	h.reconciler.VerifyPace = VerifyRequestPace
+	h.reconciler.hooks = &passHooks{answersWait: paced.answersWait, takenUp: paced.takenUp}
 	open := h.reconciler.Open
 	answered := make(map[contracts.CIHead]time.Time, len(pulls))
 	var writtenAt time.Time
@@ -272,12 +216,9 @@ func TestAVerifyRequestWrittenDuringALongPassIsAnsweredWithinTheBound(t *testing
 			return writer, nil
 		}
 		started := paced.Now()
-		returned := make(chan struct{})
+		bound := started.Add(verifyPassTimeout)
 		var next time.Time
-		go func() {
-			defer close(returned)
-			next = h.reconciler.Verify(h.ctx)
-		}()
+		returned := paced.start(func() { next = h.reconciler.Verify(h.ctx) })
 		t.Cleanup(func() { testwait.Receive(t, "the end of the backlog's verify pass", returned) })
 		if number == 1 {
 			testwait.Until(t, "the first head read of the first verify pass", func() (int, bool) {
@@ -308,7 +249,15 @@ func TestAVerifyRequestWrittenDuringALongPassIsAnsweredWithinTheBound(t *testing
 				}
 			}
 		}
-		driveBacklogPass(t, paced, pass, returned)
+		testwait.Until(t, "the verify pass's bound armed on the pace clock, or the pass's return", func() (bool, bool) {
+			select {
+			case <-returned:
+				return false, true
+			default:
+			}
+			return true, slices.ContainsFunc(paced.Armed(), bound.Equal)
+		})
+		paced.drive(t, returned, nil)
 		if number == 1 {
 			firstLength = paced.Now().Sub(started)
 			firstReads = len(reads.arrivals())

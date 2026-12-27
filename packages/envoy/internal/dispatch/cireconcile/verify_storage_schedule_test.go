@@ -149,7 +149,7 @@ func (s simStoragePostgres) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pg
 		s.storage.clock.mu.Lock()
 		s.storage.clock.picking--
 		s.storage.clock.mu.Unlock()
-		s.storage.clock.NewTimer(time.Hour).Stop()
+		s.storage.clock.wake()
 	}
 }
 

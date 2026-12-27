@@ -68,10 +68,7 @@ func (c *simClock) AfterFunc(d time.Duration, f func()) clock.Timer {
 	c.taken = append(c.taken, budget)
 	c.waiting = -1
 	c.mu.Unlock()
-	budget.Timer = c.Fake.AfterFunc(d, func() {
-		budget.disarm()
-		f()
-	})
+	budget.Timer = c.Fake.AfterFunc(d, f)
 	return budget
 }
 
@@ -85,7 +82,11 @@ func (c *simClock) answersWait(running int) {
 	c.mu.Lock()
 	c.waiting = running
 	c.mu.Unlock()
-	c.NewTimer(time.Hour).Stop()
+	c.wake()
+}
+
+func (c *simClock) wake() {
+	c.NewTimer(0).Stop()
 }
 
 func (b *simBudget) arm() {
@@ -94,17 +95,16 @@ func (b *simBudget) arm() {
 	b.sim.running[b] = true
 }
 
-func (b *simBudget) disarm() {
-	now := b.sim.Now()
-	b.sim.mu.Lock()
-	defer b.sim.mu.Unlock()
-	b.ended = now
-	delete(b.sim.running, b)
-}
-
 func (b *simBudget) Stop() bool {
-	b.disarm()
-	return b.Timer.Stop()
+	b.sim.mu.Lock()
+	stopped := b.Timer.Stop()
+	b.ended = b.sim.Now()
+	delete(b.sim.running, b)
+	b.sim.mu.Unlock()
+	if !stopped {
+		b.sim.wake()
+	}
+	return stopped
 }
 
 func (b *simBudget) Reset(d time.Duration) bool {
@@ -119,11 +119,11 @@ func (b *simBudget) Reset(d time.Duration) bool {
 }
 
 func (c *simClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-	bound, cancel := c.Fake.WithTimeout(ctx, d)
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	bound, cancel := c.Fake.WithTimeout(ctx, d)
 	c.bounds = append(c.bounds, bound)
 	c.bound = bound
-	c.mu.Unlock()
 	return bound, cancel
 }
 
@@ -180,7 +180,7 @@ func (c *simClock) preparingCall() func() {
 		c.mu.Lock()
 		c.preparing--
 		c.mu.Unlock()
-		c.NewTimer(time.Hour).Stop()
+		c.wake()
 	}
 }
 
@@ -204,7 +204,7 @@ func (c *simClock) preparationDelay(ctx context.Context, by time.Duration) error
 		c.mu.Lock()
 		delete(c.sleeping, timer)
 		c.mu.Unlock()
-		c.NewTimer(time.Hour).Stop()
+		c.wake()
 	}()
 	select {
 	case <-timer.C():
@@ -235,23 +235,32 @@ func (c simWriterClock) WithTimeout(ctx context.Context, by time.Duration) (cont
 		c.sim.mu.Lock()
 		delete(c.sim.prepareWait, bound)
 		c.sim.mu.Unlock()
-		c.sim.NewTimer(time.Hour).Stop()
+		c.sim.wake()
 	}
 }
 
 func (c *simClock) run(t *testing.T, pass func(), moved func()) {
 	t.Helper()
+	c.drive(t, c.start(pass), moved)
+}
+
+func (c *simClock) start(pass func()) (returned <-chan struct{}) {
 	c.mu.Lock()
 	c.waiting, c.bound = -1, nil
 	c.mu.Unlock()
-	returned := make(chan struct{})
+	done := make(chan struct{})
 	go func() {
 		defer func() {
-			close(returned)
-			c.NewTimer(time.Hour).Stop()
+			close(done)
+			c.wake()
 		}()
 		pass()
 	}()
+	return done
+}
+
+func (c *simClock) drive(t *testing.T, returned <-chan struct{}, moved func()) {
+	t.Helper()
 	for c.quiet(t, returned) {
 		c.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 			if len(armed) == 0 {
@@ -274,7 +283,7 @@ func (c *simClock) quiet(t *testing.T, returned <-chan struct{}) bool {
 			ended = true
 			return true
 		default:
-			return c.settled(armed)
+			return c.settled(armed) && slices.EqualFunc(c.Armed(), armed, time.Time.Equal)
 		}
 	})
 	return !ended
