@@ -245,11 +245,46 @@ interface ControllerEvidence extends ControllerP0Intake {
   judgment: ControllerP0Judgment | undefined;
 }
 
-const CREDENTIAL_LITERAL =
-  /Bearer[ \t]+[A-Za-z0-9._~+/-]{12,}={0,2}|dsp_[A-Za-z0-9_-]{43}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|e2e-token/gi;
+const CREDENTIAL_FORMS = [
+  /(?=(Bearer[ \t]+[A-Za-z0-9._~+/-]{12,}={0,2}))/gi,
+  /dsp_[A-Za-z0-9_-]{43,}/gi,
+  /(?<![A-Za-z0-9])e2e-token(?![A-Za-z0-9])/gi,
+];
+
+function jsonWebTokenSpans(text: string): [start: number, end: number][] {
+  return [...text.matchAll(/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*/g)].flatMap(
+    ({ 0: dotted, index }) => {
+      const header = dotted.search(/eyJ[A-Za-z0-9_-]/i);
+      return header !== -1 && dotted.slice(header).split(".").length >= 3
+        ? [[index + header, index + dotted.length]]
+        : [];
+    }
+  );
+}
+
+// Each form is found in the whole text before any is hidden: in `keyJson.foo.Bearer <token>`, hiding
+// what looks like a JSON web token first would leave the bearer token with nothing to find it by.
+function redactCredentials(text: string): string {
+  const spans = CREDENTIAL_FORMS.flatMap((form) =>
+    [...text.matchAll(form)].map(({ 0: whole, 1: ahead, index }): [number, number] => [
+      index,
+      index + (ahead ?? whole).length,
+    ])
+  )
+    .concat(jsonWebTokenSpans(text))
+    .sort(([a], [b]) => a - b);
+  let redacted = "";
+  let done = 0;
+  for (const [start, end] of spans) {
+    if (end <= done) continue;
+    if (start >= done) redacted += `${text.slice(done, start)}[redacted]`;
+    done = end;
+  }
+  return redacted + text.slice(done);
+}
 
 function redactJudgeValue(_key: string, value: unknown): unknown {
-  return typeof value === "string" ? value.replace(CREDENTIAL_LITERAL, "[redacted]") : value;
+  return typeof value === "string" ? redactCredentials(value) : value;
 }
 
 function judgeInput(
@@ -426,9 +461,8 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
       const problem = query?.problem ?? unclassifiedRequestField(write, textRouteContext, fields);
       if (problem !== undefined) {
         const pathname = /^[!-~]+$/.test(path) && !/[?#]/.test(path) ? path : "[invalid pathname]";
-        unclassifiedText = `${method} ${pathname} at ${write.at}: ${status}; ${problem}`.replace(
-          CREDENTIAL_LITERAL,
-          "[redacted]"
+        unclassifiedText = redactCredentials(
+          `${method} ${pathname} at ${write.at}: ${status}; ${problem}`
         );
       }
     }
