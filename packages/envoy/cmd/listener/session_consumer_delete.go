@@ -239,9 +239,8 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		if m.looks.remembers(sessionID) {
 			listed = nil
 		}
-		reading, reads := bus.WithConsumerReads(locked)
-		deleted, answered, err := m.consumers.DeleteAnswered(reading, sessionID, listed)
-		m.looks.look(sessionID, consumerLook{by: lookDelete, at: m.mark(), found: reads.Found})
+		deleted, answered, err := m.consumers.DeleteAnswered(locked, sessionID, listed)
+		m.looks.look(sessionID, consumerLook{by: lookDelete, at: m.mark(), steps: deleted.Steps})
 		if deleted.Deleted {
 			m.outcomes.expired(expirySessionGone, deleted.Owed)
 		}

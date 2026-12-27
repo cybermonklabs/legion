@@ -856,8 +856,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 	m.handOverCtx, m.handOverEnd = context.WithCancelCause(context.Background())
 	m.moves.epoch = m.bindEpoch
 	m.gaps.epoch = m.bindEpoch
-	m.looks.machineID, m.looks.keepEnded = m.machineID, 2*defaultSessionConsumerSweepInterval
-	m.looks.relays = m.wanted
+	m.looks.relayed, m.looks.relays = m.relaysEntry, m.wanted
 	m.looks.restarted = func(reason string) { m.consumerCounts().restarted(reason) }
 	m.looks.write = func(recreations []relayRecreation) { m.log.consumersRecreated(recreations) }
 	m.stopChange = cfg.sessions.OnChange(m.onChange)
@@ -1160,6 +1159,10 @@ func (m *sessionRelays) takeOwnershipState() (lost, owned bool, evidence *bindEv
 	return lost, m.owned.Load(), m.ownedBind
 }
 
+func (m *sessionRelays) relaysEntry(entry session.SessionEntry) bool {
+	return entry.Delivery == session.DeliveryConsumer && entry.MachineID == m.machineID
+}
+
 func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason, uint64) {
 	if !m.owned.Load() {
 		return false, relayCancelBindingLost, 0
@@ -1171,7 +1174,7 @@ func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason, uint6
 	if err != nil {
 		return false, relayCancelSessionGone, revision
 	}
-	if entry.Delivery != session.DeliveryConsumer || entry.MachineID != m.machineID {
+	if !m.relaysEntry(entry) {
 		return false, relayCancelNotOurs, revision
 	}
 	return true, relayCancelUnknown, revision
@@ -1528,8 +1531,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		start, kept, err := m.delivery.consumers.KeepListed(locked, sessionID, filter, listed)
 		if err == nil && kept {
 			run.restartedAt.Store(run.listedAt)
-			m.looked(ctx, run, run.listedAt, &bus.SessionConsumerReads{}, start, nil)
-			m.consumerCounts().clear(sessionID)
+			m.looked(ctx, run, run.listedAt, start, nil)
 		}
 		unlock()
 		if err == nil && kept {
@@ -1584,13 +1586,12 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return m.storedFilterFailed(run, read, err)
 	}
 	var start bus.SessionConsumerStart
-	reading, reads := bus.WithConsumerReads(locked)
 	if run.lost != nil {
-		start, err = m.delivery.consumers.RestartAtFloorDroppingRequests(reading, sessionID, filter)
+		start, err = m.delivery.consumers.RestartAtFloorDroppingRequests(locked, sessionID, filter)
 	} else {
-		start, err = m.delivery.consumers.RestartAtFloor(reading, sessionID, filter)
+		start, err = m.delivery.consumers.RestartAtFloor(locked, sessionID, filter)
 	}
-	m.looked(ctx, run, m.delivery.mark(), reads, start, err)
+	m.looked(ctx, run, m.delivery.mark(), start, err)
 	if start.Created || err != nil && !consumerCallAnswered(err) {
 		m.delivery.registrations.mark(sessionID)
 	}
@@ -1738,33 +1739,32 @@ func (m *sessionRelays) settleFilter(ctx context.Context, sessionID string, wrot
 	return errors.Is(end, errFilterHeld) || errors.Is(end, errFilterMissingUnjudged), cmp.Or(lost, lostConnection(end))
 }
 
-func (m *sessionRelays) looked(ctx context.Context, run *relayRun, at uint64, reads *bus.SessionConsumerReads, start bus.SessionConsumerStart, err error) {
-	if ctx.Err() != nil && relayCancelledFor(ctx) != relayCancelNewEpoch {
-		return
+func (m *sessionRelays) looked(ctx context.Context, run *relayRun, at uint64, start bus.SessionConsumerStart, err error) {
+	look := consumerLook{by: lookRestart, at: at, steps: start.Steps, start: start, runID: run.id}
+	look.findsNothing = ctx.Err() != nil && relayCancelledFor(ctx) != relayCancelNewEpoch
+	if run.relay != nil {
+		look.relayID = run.relay.id
 	}
 	var unconfirmed *bus.UnconfirmedCreateError
 	switch {
 	case errors.As(err, &unconfirmed):
-		start = unconfirmed.Start
+		look.start = unconfirmed.Start
+		look.start.Steps = start.Steps
+	case err != nil:
+		look.start = bus.SessionConsumerStart{}
+	}
+	creates := m.looks.look(run.sessionID, look)
+	switch {
+	case look.findsNothing:
+		return
 	case errors.Is(err, bus.ErrSessionConsumerNotFound):
 		m.consumerCounts().foundNone(ctx, run.sessionID)
 		m.looks.foundNone(run.sessionID, at)
-		return
-	case err != nil:
-		start = bus.SessionConsumerStart{}
-	}
-	look := consumerLook{by: lookRestart, at: at, found: reads.Found, made: reads.Made, start: start, began: reads.Began, sent: reads.Sent, runID: run.id}
-	if run.relay != nil {
-		look.relayID = run.relay.id
-	}
-	creates := m.looks.look(run.sessionID, look)
-	if start.CreatedAt.IsZero() {
-		m.createsLanded(run, creates...)
-		return
-	}
-	m.consumerCounts().clear(run.sessionID)
-	if start.Created && !slices.ContainsFunc(creates, func(create landedCreate) bool { return create.start.CreatedAt.Equal(start.CreatedAt) }) {
-		creates = append(creates, landedCreate{start: start, runID: run.id, own: true, uncounted: true})
+	case !look.start.CreatedAt.IsZero():
+		m.consumerCounts().clear(run.sessionID)
+		if look.start.Created && !slices.ContainsFunc(creates, func(create landedCreate) bool { return create.start.CreatedAt.Equal(look.start.CreatedAt) }) {
+			creates = append(creates, landedCreate{start: look.start, own: look.start.MadeHere(), uncounted: true})
+		}
 	}
 	m.createsLanded(run, creates...)
 }

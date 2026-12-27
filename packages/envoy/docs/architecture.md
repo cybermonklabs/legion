@@ -1116,7 +1116,8 @@ It looks at these points, each time under the session's lock, and a read made be
 
 - its own delete of the consumer (`tryDelete`).
 
-The read is the look, also where the call then fails (`bus.SessionConsumerReads`).
+Each call answers what it read and did, in order (`bus.SessionConsumerStep`), and the read is the look, also where the call then fails.
+What a call began is kept until a look finds the consumer, also where its create got no answer, its registration was refused or its session ended meanwhile, so the look that finds the new consumer knows what made it.
 The first consumer it finds counts nothing, unless its relay had looked before and found none, and a consumer found again after the relay found none is the same one and counts nothing.
 
 It forgets what it last found:

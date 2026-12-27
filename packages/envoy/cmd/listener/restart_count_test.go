@@ -11,10 +11,13 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -35,6 +38,7 @@ const (
 type restartRow struct {
 	name   string
 	window string
+	only   consumernames.Mode
 	play   func(t *testing.T, r *restartRig)
 	want   []countedRestart
 }
@@ -190,6 +194,27 @@ func (r *restartRig) replacedElsewhere(t *testing.T) {
 	r.replaceElsewhere(t, r.mode)
 }
 
+func (r *restartRig) stopsElsewhere(t *testing.T, landed bool) {
+	t.Helper()
+	r.holdsMessage(t)
+	before := r.info(t)
+	other := r.otherProcess(t, r.mode)
+	if landed {
+		r.createThrough(t, other, before.Config, before.AckFloor.Stream+1, before.Config.FilterSubjects, answerLost)
+		other.SetInfoFault(func(name string) error {
+			if name == before.Name {
+				return nil
+			}
+			return errors.New("the created consumer was not read")
+		})
+	} else {
+		other.SetCreateFault(func(string) error { return errors.New("the create was not sent") })
+	}
+	if start, err := other.RestartAtFloor(testwait.Context(t), landedCreateSession, before.Config.FilterSubjects); err == nil {
+		t.Fatalf("the plant did not take: the other process finished its replacement: %+v", start)
+	}
+}
+
 func (r *restartRig) vanishes(t *testing.T) {
 	t.Helper()
 	if err := r.harness.client.JS().DeleteConsumer(bus.Stream, r.info(t).Name); err != nil {
@@ -204,7 +229,81 @@ func (r *restartRig) findsNone(t *testing.T) {
 	}
 }
 
-func (r *restartRig) takesOver() { r.relays.looks.forget(landedCreateSession) }
+func (r *restartRig) takesOver() {
+	r.relays.looks.forget(landedCreateSession)
+	r.relays.looks.mu.Lock()
+	defer r.relays.looks.mu.Unlock()
+	delete(r.relays.looks.ran, landedCreateSession)
+}
+
+func (r *restartRig) nextRun(t *testing.T, sameRelay bool) *relayRun {
+	t.Helper()
+	next := &relayRun{id: "run-next", sessionID: landedCreateSession, done: make(chan struct{}), resume: make(chan uint64, 1), gain: &bindEvidence{heldBefore: true}}
+	if _, joined := r.relays.relayFor(landedCreateSession, r.run, next, relayStartRegistration); joined != sameRelay {
+		t.Fatalf("the plant did not take: the next run joined the relay: %t, want %t", joined, sameRelay)
+	}
+	return next
+}
+
+func (r *restartRig) losesNextAnswer(t *testing.T, start uint64, before func()) {
+	t.Helper()
+	config := r.info(t).Config
+	r.createThen(t, config, start, config.FilterSubjects, func() error {
+		before()
+		return answerLost()
+	})
+}
+
+func (r *restartRig) endsDuringARestart(t *testing.T, told bool) {
+	t.Helper()
+	r.holdsMessage(t)
+	before := r.info(t)
+	r.run = r.nextRun(t, true)
+	r.reads(t, byStart)
+	ctx, cancel := context.WithCancelCause(testwait.Context(t))
+	defer cancel(nil)
+	consumers := r.deps.consumers.consumers
+	r.losesNextAnswer(t, before.AckFloor.Stream+1, func() {
+		consumers.SetInfoFault(func(name string) error {
+			if r.mode == consumernames.ModeFresh && name == before.Name {
+				return nil
+			}
+			return errors.New("the created consumer was not read")
+		})
+		r.ends(t)
+		if told {
+			cancel(relayCancelSessionGone)
+		}
+	})
+	if _, pull, _ := r.relays.restart(ctx, r.run); pull != nil {
+		t.Fatal("the plant did not take: the restart of an ended session opened a pull")
+	}
+	consumers.SetInfoFault(nil)
+	r.relays.runExited(r.run, relayCancelSessionGone)
+	r.deletes(t)
+}
+
+func (r *restartRig) losesTheSessionBucket(t *testing.T) {
+	t.Helper()
+	gone := make(chan session.Change, 8)
+	t.Cleanup(r.harness.sessions.OnChange(func(change session.Change) {
+		if change.SessionID == landedCreateSession && change.Entry == nil {
+			gone <- change
+		}
+	}))
+	js := r.harness.client.JS()
+	info, err := js.StreamInfo("KV_" + bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("read the session bucket's stream: %v", err)
+	}
+	if err := js.DeleteKeyValue(bus.SessionBucket); err != nil {
+		t.Fatalf("delete the session bucket: %v", err)
+	}
+	testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{
+		Bucket: bus.SessionBucket, TTL: info.Config.MaxAge, History: uint8(info.Config.MaxMsgsPerSubject), Replicas: 1, Storage: natsgo.FileStorage,
+	})
+	testwait.Receive(t, "the registry to report the session gone", gone)
+}
 
 func (r *restartRig) recordNow(t *testing.T) session.SessionEntry {
 	t.Helper()
@@ -272,6 +371,52 @@ func restartRows() []restartRow {
 			r.findsNone(t)
 			r.registers(t)
 		}},
+		{name: "a registration makes the consumer that vanished, and its create gets no answer", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+			r.losesNextAnswer(t, 1, func() {})
+			r.vanishes(t)
+			r.registers(t)
+		}},
+		{name: "a repair makes the consumer that vanished, and its create gets no answer", want: []countedRestart{{reason: repair, from: byRepair}}, play: func(t *testing.T, r *restartRig) {
+			r.losesNextAnswer(t, 1, func() {})
+			r.vanishes(t)
+			r.reads(t, byRepair)
+			r.deps.consumers.repairRegistered(testwait.Context(t), r.deps, landedCreateSession, 0, repairAfterRegistration)
+		}},
+		{name: "the relay's restart gets no answer to its create, and a read outside the lock finds the consumer first", want: []countedRestart{{reason: redeliver, raises: true}}, play: func(t *testing.T, r *restartRig) {
+			r.holdsMessage(t)
+			r.losesNextAnswer(t, r.info(t).AckFloor.Stream+1, func() { r.info(t) })
+			r.starts(t)
+		}},
+		{name: "the session ends during a restart whose create gets no answer, the relay is told, and a delete finds the consumer", want: []countedRestart{{reason: redeliver}}, play: func(t *testing.T, r *restartRig) {
+			r.endsDuringARestart(t, true)
+		}},
+		{name: "the session ends during a restart whose create gets no answer, the relay is not told, and a delete finds the consumer", want: []countedRestart{{reason: redeliver}}, play: func(t *testing.T, r *restartRig) {
+			r.endsDuringARestart(t, false)
+		}},
+		{name: "a registration makes the consumer, and the session bucket is made again without the session", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+			r.vanishes(t)
+			r.registers(t)
+			r.losesTheSessionBucket(t)
+			r.relays.looks.prune(r.fake.Now().Add(24 * time.Hour))
+		}},
+		{name: "a relay that ends before its first start writes the record of the last run", want: []countedRestart{{reason: other, from: beforeRow}}, play: func(t *testing.T, r *restartRig) {
+			r.relays.runExited(r.run, relayCancelBindingLost)
+			next := r.nextRun(t, false)
+			r.replacedElsewhere(t)
+			r.registers(t)
+			r.relays.runExited(next, relayCancelBindingLost)
+			r.ends(t)
+			r.deletes(t)
+		}},
+		{name: "the session returns and moves away again before a relay runs, and the record names the last run", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+			r.relays.runExited(r.run, relayCancelNotOurs)
+			registeredElsewhere(t, r.outcomeRig, landedCreateSession)
+			r.registers(t)
+			r.vanishes(t)
+			r.registers(t)
+			registeredElsewhere(t, r.outcomeRig, landedCreateSession)
+			r.ends(t)
+		}},
 		{name: "the relay is told of none, and then finds the same consumer", play: func(t *testing.T, r *restartRig) {
 			r.deps.consumers.consumers.SetInfoFault(func(string) error { return bus.ErrSessionConsumerNotFound })
 			r.findsNone(t)
@@ -280,6 +425,22 @@ func restartRows() []restartRow {
 		}},
 		{name: "another process replaces the consumer, and the relay finds it", want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) { r.replacedElsewhere(t); r.starts(t) }},
 		{name: "another process replaces the consumer, and a registration finds it", want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) { r.replacedElsewhere(t); r.registers(t) }},
+		{name: "another process stops before its replacement's create, and a registration makes that consumer", only: consumernames.ModeFresh, want: []countedRestart{{reason: other, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+			r.stopsElsewhere(t, false)
+			r.registers(t)
+		}},
+		{name: "another process stops after its replacement's create, and the relay's start takes that consumer", only: consumernames.ModeFresh, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
+			r.stopsElsewhere(t, true)
+			r.starts(t)
+		}},
+		{name: "an older run's start writes the record while a newer run waits", want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
+			r.replacedElsewhere(t)
+			r.registers(t)
+			r.nextRun(t, true)
+		}},
+		{name: "an answer that gives the consumer no creation time is no look", play: func(t *testing.T, r *restartRig) {
+			r.relays.looks.look(landedCreateSession, consumerLook{by: lookRepair, at: r.deps.consumers.mark(), steps: []bus.SessionConsumerStep{{Kind: bus.ConsumerFound}}})
+		}},
 		{name: "a repair makes the consumer that vanished during a registration", want: []countedRestart{{reason: repair, from: byRepair}}, play: func(t *testing.T, r *restartRig) {
 			r.deps.consumers.afterRepairPlan = func() { r.deps.consumers.afterRepairPlan = nil; r.vanishes(t); r.reads(t, byRepair) }
 			r.registers(t)
@@ -418,6 +579,9 @@ func TestTheRestartCountInEachOrderOfTheLooks(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
 		for _, row := range restartRows() {
+			if row.only != "" && row.only != mode {
+				continue
+			}
 			t.Run(fmt.Sprintf("names %s, %s", mode, row.name), func(t *testing.T) {
 				t.Parallel()
 				r := newRestartRig(t, mode)
@@ -468,9 +632,14 @@ func docsRestartWindows(t *testing.T) []string {
 // plays. Control: the docs list with one left out fails, naming it.
 func TestTheRestartCountsWrongCasesAreTheDocsList(t *testing.T) {
 	t.Parallel()
-	played := []string{windowSameBinding}
+	var played []string
 	for _, row := range restartRows() {
 		if row.window != "" && !slices.Contains(played, row.window) {
+			played = append(played, row.window)
+		}
+	}
+	for _, row := range loopRows() {
+		if row.window != "" {
 			played = append(played, row.window)
 		}
 	}

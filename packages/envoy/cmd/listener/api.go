@@ -2928,6 +2928,12 @@ func (d *listenerDeps) registerPass(
 	}
 	outcome, refusal, unlock := d.consumers.register(ctx, d, body, plan.Topics, plan.WasStopped, told)
 	defer func() { unlock() }()
+	wrote := false
+	defer func() {
+		if !wrote {
+			d.consumers.unregistered(body.SessionID, outcome.look)
+		}
+	}()
 	if refusal != nil {
 		return registeredSession{}, false, refusal, nil
 	}
@@ -2967,11 +2973,12 @@ func (d *listenerDeps) registerPass(
 		entry.ToldResumeGap = restore
 		written, err = d.sessions.PutSettingTold(locked, body.SessionID, entry, recorded, sent)
 	} else {
-		written, err = d.sessions.PutReplacing(locked, body.SessionID, entry, sent)
+		written, err = d.sessions.PutWithin(locked, body.SessionID, entry, sent)
 	}
 	if err != nil {
 		return registeredSession{}, false, nil, &sessionEntryWriteError{cause: err}
 	}
+	wrote = true
 	if d.consumers != nil {
 		d.consumers.looks.registered(body.SessionID, written.Replaced, outcome.look)
 	}

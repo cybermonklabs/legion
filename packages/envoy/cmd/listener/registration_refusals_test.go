@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/refusal"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -123,7 +124,8 @@ func TestOnlyTheRegistrationRoutesRefusalsAreCounted(t *testing.T) {
 }
 
 func (rig *sessionConsumerRig) relaysItsSessions() {
-	looks := &consumerLooks{machineID: rig.harness.config.machineID, write: func([]relayRecreation) {}}
+	relayed := func(entry session.SessionEntry) bool { return entry.MachineID == rig.harness.config.machineID }
+	looks := &consumerLooks{relayed: relayed, write: func([]relayRecreation) {}}
 	looks.relays = func(sessionID string) (bool, relayCancelReason, uint64) {
 		_, revision, err := rig.harness.sessions.GetRevision(sessionID)
 		if err != nil {
@@ -299,7 +301,7 @@ func TestAMissingConsumerDiscoveryCannotRestoreAStoppedRelaysGauge(t *testing.T)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		relays.looked(held, &relayRun{sessionID: stopped}, 0, &bus.SessionConsumerReads{}, bus.SessionConsumerStart{}, bus.ErrSessionConsumerNotFound)
+		relays.looked(held, &relayRun{sessionID: stopped}, 0, bus.SessionConsumerStart{}, bus.ErrSessionConsumerNotFound)
 	}()
 	testwait.Receive(t, "the discovery to read an uncanceled run", read)
 	cancel()

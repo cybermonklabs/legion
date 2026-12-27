@@ -2176,6 +2176,12 @@ func newFloorRig(created time.Time) *floorRig {
 	return rig
 }
 
+func madeHere(start bus.SessionConsumerStart) bus.SessionConsumerStart {
+	start.Created = true
+	start.Steps = []bus.SessionConsumerStep{{Kind: bus.ConsumerMade, CreatedAt: start.CreatedAt}}
+	return start
+}
+
 func (r *floorRig) start(created time.Time) {
 	r.relays.relayStarted(r.run, bus.SessionConsumerStart{StreamID: floorStream, CreatedAt: created})
 }
@@ -2234,9 +2240,9 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	t.Parallel()
 	created := presenceStart.Add(-time.Hour)
 	rig := newFloorRig(created)
-	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
-		StreamID: floorStream, Created: true, LastSeq: 100, PriorDelivered: 90, CreatedAt: created,
-	})
+	rig.relays.relayStarted(rig.run, madeHere(bus.SessionConsumerStart{
+		StreamID: floorStream, LastSeq: 100, PriorDelivered: 90, CreatedAt: created,
+	}))
 	old := rig.frame(floorStream, 80)
 	acker := &countingAcker{}
 	old.acker, old.whole.name = acker, "old"
@@ -2246,9 +2252,9 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 		t.Fatal("forget changed the frames release still needs to return to the server")
 	}
 	const nextStream = "stream-recreated"
-	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
-		StreamID: nextStream, Created: true, LastSeq: 2, CreatedAt: created.Add(time.Hour),
-	})
+	rig.relays.relayStarted(rig.run, madeHere(bus.SessionConsumerStart{
+		StreamID: nextStream, LastSeq: 2, CreatedAt: created.Add(time.Hour),
+	}))
 	rig.complete(nextStream, 3)
 	requireCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeReceived): 1, handoverReceiptsMetric: 0,
@@ -2271,13 +2277,13 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 		outcomeSeries(outcomeReceived): 3, handoverReceiptsMetric: 1,
 		outcomeSeries(outcomeRedelivered): 2, outcomeSeries(outcomeDone): 4,
 	})
-	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
-		StreamID: nextStream, Created: true, LastSeq: 10, CreatedAt: created.Add(2 * time.Hour),
-	})
+	rig.relays.relayStarted(rig.run, madeHere(bus.SessionConsumerStart{
+		StreamID: nextStream, LastSeq: 10, CreatedAt: created.Add(2 * time.Hour),
+	}))
 	rig.complete(nextStream, 5)
-	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
-		StreamID: nextStream, Created: true, LastSeq: 6, CreatedAt: created.Add(3 * time.Hour),
-	})
+	rig.relays.relayStarted(rig.run, madeHere(bus.SessionConsumerStart{
+		StreamID: nextStream, LastSeq: 6, CreatedAt: created.Add(3 * time.Hour),
+	}))
 	rig.complete(nextStream, 7, 11)
 	requireCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeReceived): 4, handoverReceiptsMetric: 3,
