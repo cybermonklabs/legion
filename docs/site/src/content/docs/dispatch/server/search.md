@@ -6,7 +6,7 @@ title: Search
 Remove ask blocks before `search_text` breaks underscore runs: removing them afterward can join runs that PostgreSQL rescans from each letter.
 Outside quoted phrases, PostgreSQL reads `or` between two terms as an operator in any letter case; Dispatch reserves that reading for uppercase `OR` so prose questions do not become disjunctions.
 A bare word with a colon inside it is quoted before `websearch_to_tsquery` reads it so that the colon does not split it, and a word that starts with `--` so that its dashes do not become an operator.
-PostgreSQL's query parser holds at most 32 pending operators, so a query with more than about 30 dashes that stand apart from the next word is refused.
+PostgreSQL's query parser holds at most 32 pending operators, so a query with more than about 30 dashes before one word, standing apart from it, is refused.
 A condition that no text meets can leave an operator query with no match, although pasted bullets and flags often write one by accident, so a search of the present that finds nothing visible retries its ranking words, where it has any, without the conditions.
 Do not rely on broadening to search a single-dash flag: the retry ranks by the excluded word only where the query also writes its stem without the dash.
 The separate `/api/v1/search/results` path makes a build older than that route refuse a search narrowed by more than `project` rather than silently return unnarrowed results during a rolling release; a build that serves the route but predates the `kind` filter still drops `kind`.

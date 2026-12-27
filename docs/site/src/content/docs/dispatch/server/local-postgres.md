@@ -11,7 +11,7 @@ cd packages/envoy
 ```
 
 Use the printed URL as `DATABASE_URL` for development and as `DISPATCH_TEST_DATABASE_URL` for Dispatch's Go tests; the broker's read `BROKER_TEST_DATABASE_URL`.
-Run again, the script reuses the same `dispatch-pg` container, and starts it where it is stopped, unless it refuses it (below).
+Run again, the script reuses the same `dispatch-pg` container, and starts it where it is stopped; it can refuse it (below).
 The migrations need the `vector` and `btree_gin` extensions, and create them where the login may.
 The boot tries to create `pg_textsearch` where the server loads its library; on a database without the extension, Dispatch [ranks keyword search with PostgreSQL's built-in text search](/legion/dispatch/server/search/#ranking-without-pg_textsearch).
 Keep the library loaded for a database that already holds the extension, or Dispatch refuses to start on it.

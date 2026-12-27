@@ -93,7 +93,7 @@ Each does these steps, in order:
    Generation `<N>` recorded with another digest exits 3.
    A wait that ends with none of these exits 3: the control may still apply, so run `ci-lane status`, and then the same command again.
 
-Where the command found the control applied, published it or refused it, it prints one line, on standard output where it exits 0 and on standard error otherwise:
+Where the command found the control applied, published it, or refused it after it could read its arguments and evidence file, it prints one line, on standard output where it exits 0 and on standard error otherwise:
 
 ```
 ci-lane: <op> generation <N> id "<id>" digest <sha256>: <outcome>

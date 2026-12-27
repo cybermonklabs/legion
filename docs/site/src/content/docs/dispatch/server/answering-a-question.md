@@ -3,7 +3,7 @@ title: Answering a question
 ---
 ## Answering a question
 
-The model gets only what the caller may already read: the first hits of the server's own search of that project, and each issue that the question names by key.
+The model gets only what the caller may already read: the first hits of the server's own search, and issues that the question names by key.
 
 The [keyed-write layer](/legion/dispatch/server/keyed-writes/) buffers the response of a create that carries an `Idempotency-Key`, so the answer stream uses a separate request.
 The requests may reach different pods, so frames must be stored outside the answering process.

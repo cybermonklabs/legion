@@ -20,7 +20,6 @@ To take a 30-second CPU profile of a pod:
 ```sh
 kubectl port-forward <pod> <port>:<port> &
 # once it prints "Forwarding from":
-
 go tool pprof -seconds 30 http://127.0.0.1:<port>/debug/pprof/profile
 ```
 

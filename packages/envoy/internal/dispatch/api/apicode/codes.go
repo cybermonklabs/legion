@@ -564,9 +564,8 @@ var (
 
 	AccessListFull = both("ACCESS_LIST_FULL", http.StatusConflict)
 
-	// MachineLoginApprovalInFlight refuses a removal from an access list that owes the person's
-	// machine logins a revocation while an approval of one of them is being relayed to the secrets
-	// broker: try the removal again.
+	// MachineLoginApprovalInFlight can refuse a removal from an access list while an approval of one
+	// of the person's machine logins is being relayed to the secrets broker: try the removal again.
 	MachineLoginApprovalInFlight = both("MACHINE_LOGIN_APPROVAL_IN_FLIGHT", http.StatusConflict)
 
 	AdminRequired = both("ADMIN_REQUIRED", http.StatusForbidden)

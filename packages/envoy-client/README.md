@@ -140,8 +140,8 @@ of it. A payload that is text already is never held to the bound; its frame boun
 Malformed input is safe: a non-JSON frame becomes a TOON block naming its topic and an
 `unrecognised` parse failure. Dispatch envelopes
 (`source: "dispatch"`) render through the same TOON path as every other source, nesting the
-parsed event under `dispatch` as a block, but for a `subscription.removed` or follower event, which is
-one plain sentence or, where it names another session, nothing. The block's `owner` is the issue key, else `PROJECT / slug` from a
+parsed event under `dispatch` as a block, but for a `subscription.removed` or follower event that names the reader, which is
+one plain sentence. The block's `owner` is the issue key, else `PROJECT / slug` from a
 document topic, else the artifact id; an event with none of those, as a direct message, has no
 `owner`. The block has `type`, `actor`, and `relation` where the card says why it reached the
 session, and in place of `payload` a compact record where the card has one (an ask's `question`,
@@ -162,7 +162,8 @@ document, as a direct message is, prints no `owner`. A payload whose shape disag
 event type's schema keeps its raw parsed fields under `dispatch.payload`, under the same rules. A frame from which `readDispatchPayload` reads no event shows no `dispatch` block, and marks `unrecognised: payload`. A dispatch envelope with no payload at
 all falls back to the same `summary` field every other source gets and marks `unrecognised:
 payload`. On a `notifications.dispatch.*` topic, which carries every event of its owner, the
-renderer skips the events Dispatch marks `quiet` before a host can steer or record them in its inbox, as well as, on any topic, events whose actor is the reader's own session. A Legion controller's renderer skips none of
+renderer skips the events Dispatch marks `quiet` before a host can steer or record them in its inbox, as well as, on any topic, events whose actor is the reader's own session
+and `subscription.removed` and follower events that name another session. A Legion controller's renderer skips none of
 them. It does not skip on `notify`,
 which answers whether to wake the owner's route and is false for every event whose actor is an agent but a `child.*` one: a
 session that subscribed to an issue's topic subscribed for exactly that activity. A frame with no
@@ -1290,7 +1291,7 @@ still pending (each told only once the credential has waited out its share of th
 credential refused for good end the write at once.
 A write presents as one identity.
 Dispatch keys
-a write per login: the person, the service, the CI run of a results token, the two sessions of a
+a write per login: the person, the service, the CI job of a results token, the two sessions of a
 delegated token, or the shared agent token (`requestKeyLogin`), so a repeat
 as another person or as the machine is a new key there and could run the write twice.
 The client's
@@ -2404,7 +2405,7 @@ for the life of its command. The rest of this paragraph is not about `dispatch l
 which reads no host, no session and no envoy.json, or `dispatch envoy-credential` (Command specs, below). The host plugin sets `DISPATCH_HOST` (`omp`, `claude` or `codex`), and the command reads the session's id (`CLAUDE_CODE_SESSION_ID` under Claude Code, where claude-envoy's
 QA override `ENVOY_SESSION_ID` wins as it does on the
 session's claim; `CODEX_THREAD_ID` under Codex; `DISPATCH_SESSION_ID` under Oh My Pi); with either missing the command exits 2
-naming it, unless both are missing and it also runs with no host (above), and an empty variable counts as unset.
+naming it, unless no host is found and the command also runs with no host (above), and an empty variable counts as unset.
 `DISPATCH_SESSION_TITLE`, or the session
 directory's `title` file, names the session on what it writes. It resolves Dispatch from the
 envoy.json its session's plugin chose (above): with Dispatch off, a call that is no local dry run prints `dispatch: <notice>` for
@@ -2420,7 +2421,7 @@ for a call that writes nothing. It exits 2 on a usage error or on a session or c
 cannot use (above). A usage error
 includes every refusal of the flags or arguments before any request but that of a text Dispatch
 cannot store or of an unreadable `--path` file (exit 1), and a corrupted `state.json`.
-Under Claude Code and Codex the output stays under 25,000 characters: the result text is cut to fit,
+Under Claude Code and Codex the output, but a body that `dispatch api` prints as it came, stays under 25,000 characters: the result text is cut to fit,
 and the full text written to a file the output names.
 One exception is a call whose whole output is one JSON object (a call with `--json`,
 `printsJson`): a cut object is no JSON object, so it is printed whole on every host, and the CLI

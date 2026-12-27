@@ -605,7 +605,7 @@ and the auto-deployer, and for the five-second default of an Application Load Ba
   nowhere, which no event reaches. It neither searches for nor lists missed merge and deploy-run deliveries, which only the webhook redelivery sweep can recover. Each pass also runs the
   [CI-results repair](/legion/dispatch/server/ci-results-repair/), which reads the CI-results runs
   no event brought.
-- `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads from GitHub, every 5 minutes, the checks of the open heads whose CI record may be behind. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy` or `ci-lane suspend`.
+- `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads from GitHub, in passes every 5 minutes, checks of open heads whose CI record may be behind. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy` or `ci-lane suspend`.
 
 Each entry is `{"state": …, "at": …, "cause": …}`:
 
@@ -682,7 +682,7 @@ The second kind is a part of its read that a loop gives up:
   without its commit messages, a partial pull request it cannot complete, or a stored pull request
   whose attribution inputs it cannot read.
 
-In the delivery reconcile, a database error that ends a step counts too. The architecture import's refusal of a
+A database error that ends a step can count too. The architecture import's refusal of a
 source's files for their size does not: a note too large, or more notes or bytes than a source may hold
 (`notes.CheckSize`, `notes.CheckSet`), which the source's own error records instead. The cause is
 the first error that the attempt recorded.
@@ -1118,9 +1118,9 @@ first; Dispatch checks the first for you.
   it is answering, and exits 1.
 - **Give every server the same embedder settings.** Each stored vector records the embedder that
   made it. All servers share one active embedder, which stays active while any live server is set up with
-it. Only a server whose embedder is the active one embeds stored text, and it drops
+  it. Only a server whose embedder is the active one embeds stored text, and it drops
   the vectors another embedder made and embeds that text again. A server set up differently
-embeds no stored text. A rollout that changes the
+  embeds no stored text. A rollout that changes the
   settings settles once the last old server stops. For the same reason, a new model on Azure goes
   under a new deployment name: the name, not the model, tells the vectors apart.
 - **Every migration but those that [Migrations](#migrations) calls out leaves the version before it able to read and write the database**
@@ -1195,10 +1195,9 @@ What a reader sees while two servers are serving:
   wait is 1 second, plus up to half again. Each next wait doubles, up to 30 seconds plus up to half
   again, so one wait can last 45 seconds. Until it reconnects, the editors open on that server do
   not receive the other servers' edits and cursors. They catch up when the connection is back. In
-  that time a read through the API still returns the stored text. Nothing anyone writes is lost,
-  because each edit is checked against the stored document and its issue under the document's lock,
-  except an edit to a document that was deleted, whose issue closed more than 2 seconds before (above) or whose
-    project the writer can no longer reach.
+  that time a read through the API still returns the stored text. Nothing anyone writes is lost
+  unless the check of each edit against the stored document and its issue, under the document's lock,
+  refuses it, as for a document whose issue closed more than 2 seconds before (above).
 
 - A page of either version keeps loading.
   With `DISPATCH_MIGRATE_STEP=on`, `envoy-dispatch migrate` stores the new version's dashboard files in the database, and the server waits for them before taking traffic.
@@ -1460,7 +1459,7 @@ A failed build in a step-off server leaves its migration pending and does not pr
 Do not start a release that defers these indexes while an earlier release is still building them during startup.
 Before rolling back to a release that builds them at startup, wait until all their migration versions are recorded.
 
-What most of the release passes leave, and how each of these fails:
+What most of the release passes leave, and how some of them fail:
 
 - The `document_search` fill takes about 35 seconds on a production-shaped database, and a later
   run reads its one progress row and stops. `migrate` also fails when it cannot count the asks
@@ -1756,9 +1755,7 @@ description, with no credential, and the [HTTP API reference](/legion/dispatch/r
 the same list.
 
 `/api/v1` is deprecated. `GET /api/v1` and the
-[HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list its routes, which keep the
-answers they had but for a few fixes (the `unsettled` member a document's text
-read adds among them), and from that release on an answer
+[HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list its routes. An answer of theirs
 carries a `Deprecation` header and a `Link` header (`rel="successor-version"`)
 naming the `/api/v2` route that answers for it, or `GET /api/v2`. The web app sets no `User-Agent` of its own: its requests carry its
 browser's, so the access log names the web app at most by its build, in `web_build`.

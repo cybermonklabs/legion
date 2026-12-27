@@ -2,7 +2,7 @@
 title: CI backfill
 ---
 
-`envoy-dispatch ci-backfill` reads from GitHub the CI of each head whose CI record holds no row or is not whole, and publishes each object it reads for the [CI intake](/legion/dispatch/server/ci-intake/) to apply.
+`envoy-dispatch ci-backfill` reads from GitHub the CI of each head whose CI record holds no row or is not whole, and publishes what it reads for the [CI intake](/legion/dispatch/server/ci-intake/) to apply.
 It reads the head and the former heads of each open pull request, and the head of each pull request merged in the last 30 days.
 It lists those heads once, when it starts, and skips a head that has become whole by the time it reaches it (`ci-backfill: head whole before read`).
 It writes no table of the record. Between runs only the completion of a full run that listed heads, exited 0 and ended with `<w>`, `<h>`, `<u>` and `<p>` at 0 is kept, which `ci-lane serve` requires.
@@ -14,7 +14,7 @@ Run it:
 
 - again in full after an outage of the CI lane, a rollback of the webhook listener, a rollback of the listener's CI copies, or a roll forward after Dispatch's pin moved back past the release that brings the CI-lane intake;
 
-- with `--statuses-only` after a recorded lane gap whose loss the repair could name, as the gap's alert says:
+- with `--statuses-only` after a recorded lane gap whose loss the repair could name:
   it then reads only the status list of each open pull request's current head whose record holds a row and is not whole.
   A head whose record holds no row is left to the full run:
   a gap may have lost every event of it, and its statuses alone would make it read whole with its check runs, suites and workflow runs never read.
@@ -80,7 +80,7 @@ Read those readings in Cloud Logging, over the last 7 days, with this query:
 jsonPayload.msg="github_rate_reading" AND jsonPayload.program="dispatch" AND jsonPayload.owner="<owner>" AND jsonPayload.before_reset=true
 ```
 
-Take the largest `jsonPayload.core_used` among the lines whose `jsonPayload.core_reset` falls between the window's start and 60 minutes after its end, on any day; without `--hours`, the largest of all of them.
+Take the largest `jsonPayload.core_used` among the lines whose `jsonPayload.core_reset` falls between the window's start and 60 minutes after its end, on any of those days; without `--hours`, the largest of all of them.
 
 At its start the command reads each installation's limit, the `X-RateLimit-Limit` of `GET /rate_limit`, and computes the installation's allowance: 40 % of the limit less the reading.
 It refuses an installation whose allowance is zero or less, naming the reading and the limit, and reads the others.
@@ -97,7 +97,7 @@ Once the CI intake has applied every answer the run published, the command reads
 ci-backfill: started <RFC 3339>, last call <RFC 3339>, <l> heads listed, <n> heads read, <s> heads whole before read, <v> heads covered after the activation, <h> open heads still held, <m> objects published, <c> GitHub calls, <w> heads still not whole, <r> heads whose only gaps are suites running now, <k> heads GitHub holds no CI for, <u> status contexts the list did not reach, <p> heads whose status list stopped at 10 pages; window <window>; <owner>: reading <core_used>, limit <limit>, allowance <allowance>
 ```
 
-`<l>` counts the heads someone can still ask about (with `--statuses-only`, the open pull requests' current heads), and `<n>` those of them the run read; `<s>` counts those that came to read whole after the run listed them.
+`<l>` counts the heads someone can still ask about (with `--statuses-only`, the open pull requests' current heads), and `<n>` those of them the run read; `<s>` counts those that it skipped because they had come to read whole since the listing.
 `<c>` leaves out `GET /rate_limit`, which GitHub does not count.
 A head whose only gaps are suites running now counts in `<r>` and not in `<w>`: CI that started after the run read the head is still running.
 The status list is read until every context the record holds at the head has been seen, or to its end where it holds none, and at most 10 pages: `<u>` counts the held contexts it did not reach, and `<p>` the heads whose list it stopped at 10 pages.

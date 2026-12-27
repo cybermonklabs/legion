@@ -271,7 +271,7 @@ Keep `client_connection_check_interval = 0` and `client_min_messages = error` on
 A concurrent build's SHARE UPDATE EXCLUSIVE lock permits ordinary reads and writes but delays vacuum, `ANALYZE`, other builds and conflicting DDL.
 
 A bm25 index keeps the `text_config` literal it was built with, so a change to `search_items_bm25_config()` reaches an index only when the builder builds it again.
-After changing the parser, configuration or dictionaries, drop each BM25 index, then restart a server: the builder builds it again at a server's start.
+After changing the parser, configuration or dictionaries, drop each BM25 index, then restart every server: the builder runs at a server's start, and a server that has once found every index built does not look again.
 
 **BM25 word counts.**
 The counts in `search_items_bm25_terms` live in a table of their own because pg_textsearch keeps an old row version in its bm25 indexes' document count, total length and term frequencies: writing them into `search_items` would rewrite every long row, and move the scores and the ranks of the read.
@@ -326,7 +326,7 @@ The release that drops it deploys in this order:
 
 A rollback to a build that needs the retired graph requires rebuilding it first.
 First replace all retiring processes with a build that neither reads nor retires it, because a starting or retrying retirement worker can drop a rebuilt graph.
-Then drop whatever stands under the graph's name, valid or not, and build it again concurrently: an HNSW walk over a graph that went long without index cleanup can fail, and the catalog does not show it.
+Then drop whatever stands under the graph's name, valid or not, and build it again concurrently: an HNSW walk over a graph that went long without index cleanup can miss rows or return none, and the catalog does not show it.
 Start the earlier reader only after `pg_index` reports the graph valid, ready and live.
 Drop the old graph before rebuilding it because `CREATE INDEX … IF NOT EXISTS` does not repair an INVALID leftover.
 

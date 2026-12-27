@@ -1503,7 +1503,7 @@ takeover pass's or the session relay's copy of that frame takes, and the stream'
 window (72 hours, longer than any takeover record's life) decides which landed first; a mark the
 stream answers as a duplicate is read back at the sequence it names, and counts as the
 first to land where that read fails, so the holder can get the message twice. When the mark landed first,
-no copy of the frame can store, and the send resolves the role again, once, and goes on from that answer. When a copy landed first, the mark comes back a duplicate, the copy is
+no copy of the frame can store, and the send starts again, once, with the role resolved anew. When a copy landed first, the mark comes back a duplicate, the copy is
 already on the kept lane, and the send is answered `200`. When the forward cannot be read back,
 the claim cannot be read, or no mark can be published at all, the send is answered `503` with
 `code: "maybe_stored"` and `Retry-After: 1`. That branch can give the role's holder a second copy

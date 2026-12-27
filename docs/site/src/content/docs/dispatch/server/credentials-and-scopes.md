@@ -12,7 +12,7 @@ The broker's proxy signs the public origin also where it sends the request to `B
 A socket's repeated credential check cannot replay the upgrade's single-use proof.
 That check spends none of the source address's introspection bucket, so a stranger who empties a shared proxy's bucket cannot close open sockets.
 A session named only in a request body is not proof of its author, so take the session of a broker-token write from the credential.
-The session that the credential proves carries `proven: true`, while a session that a body names under any other credential carries no `proven`.
+A session that is itself the actor carries `proven: true` only where its credential proves it.
 
 Do not copy a sign-in's file unless you intend to give its holder that sign-in's authority.
 On a broker that serves no approve capability, Dispatch refuses a process holding the file each route that creates or approves a credential, since such a credential would outlive the sign-in's revoke.
@@ -83,7 +83,7 @@ An agent token is not a substitute, whatever scopes it holds; see the current-si
 
 ## Project scope
 
-A write by a credential that names one project, whose target resolves to no project, or to nothing, is refused.
+A write to a project's object by a credential that names one project is refused where its target resolves to no project, or to nothing.
 The project check gives a missing target and an out-of-list private target one refusal, so the refusal itself does not disclose that private object.
 Check the body's project, parent and dependency targets before resolving an imported issue or running a near-copy check, so a rejected private target neither exposes an existing issue nor leaves a check record.
 The check also comes before a `PATCH` settles the documents of an issue that it closes, so a key that does not exist and a private key get one answer whatever else the body holds.

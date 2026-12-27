@@ -226,7 +226,8 @@ export const MARKDOWN_DOCUMENT_TOO_LARGE = `a markdown document is at most ${MAR
  * `contracts.TextRefusalHeader`. `dispatch artifact` asks for a new document's refusals only where
  * the call makes a new document, so it reads an answer carrying the header as the call's own
  * refusal, and any other failure of the round trip as no answer at all, so a check of the text
- * Dispatch adds to that upload, at any status but `404` and `405`, reaches the call and its dry run
+ * Dispatch adds to that upload, at any `4xx` status but `401`, `404`, `405`,
+ * `408` and `429`, reaches the call and its dry run
  * with no change to
  * the client.
  */
@@ -526,10 +527,11 @@ export const IDEMPOTENCY_KEY_COMMITTED = "KEY_COMMITTED";
 export const IDEMPOTENCY_ANSWER_NOT_KEPT = "ANSWER_NOT_KEPT";
 
 /**
- * The request header a page puts on every `/api` write it makes (`POST`, `PATCH`, `PUT`, `DELETE`): the
+ * The request header a page puts on every `/api` write it makes but
+ * the RUM forward (`POST`, `PATCH`, `PUT`, `DELETE`): the
  * login of the person who pressed it. Dispatch answers `409 DISPATCH_LOGIN_CHANGED` before
  * anything runs, its key untouched, when the request's caller is another person or no person at
- * all, so such a write that one person pressed never runs under another's session - another tab signs
+ * all, so such a write that one person pressed does not run under another's session - another tab signs
  * in
  * in place, and this tab's retry goes out on the new cookie before it learns of it. A caller that
  * resolves to nobody (a lapsed cookie) is answered by the `401` written further in: the keyed
@@ -656,7 +658,7 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * Past the window neither remembers the key, and a same-mode retry is a second delivery. A repeat
  * under a key of the caller's own form is recognised by the stream alone, so after this window it
  * is stored and delivered again. The dashboard makes the promise only inside the window, counted
- * from the latest attempt, and names
+ * from the latest attempt where there is one, and names
  * the restart (`packages/dispatch/web/src/features/conversation/delivery.ts`).
  * `scripts/gen-go.ts` emits this as `contracts.DeliveryDuplicateWindow`, which `bus/stream.go`
  * uses for both the stream's duplicate window and its retention.
@@ -939,8 +941,8 @@ export const ID_AMBIGUOUS = "ID_AMBIGUOUS";
 
 /** The close code Dispatch ends a live socket with once the socket reaches its age, a random point
  *  in [LIVE_SOCKET_MIN_AGE_MS, LIVE_SOCKET_MAX_AGE_MS), once the Identity-Aware Proxy assertion
- *  its upgrade carried expires (`DISPATCH_IDENTITY=iap`), or once the check of its credential runs
- *  past its bound or has only a stale answer. It is in the private
+ *  its upgrade carried expires (`DISPATCH_IDENTITY=iap`), or once the check of its credential
+ *  cannot reach the broker, runs past its bound or has only a stale answer. It is in the private
  *  4000-4999 range, apart from the 4000 a page closes a silent socket with: the page reopens at
  *  once and resumes every subscription, showing no pill and refreshing nothing. */
 export const LIVE_SOCKET_MAX_AGE_CLOSE = 4001;
