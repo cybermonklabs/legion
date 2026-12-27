@@ -75,8 +75,8 @@ func streamMsgs(t *testing.T, s jetstream.Stream) uint64 {
 }
 
 var (
-	fanoutStream      = kvStream(topology.FanoutStateBucket)
-	fanoutKeys        = "$KV." + topology.FanoutStateBucket + "."
+	fanoutStream      = kvStream(native.FanoutBucket)
+	fanoutKeys        = "$KV." + native.FanoutBucket + "."
 	readinessGet      = "$JS.API.DIRECT.GET." + fanoutStream + "." + fanoutKeys + bus.FanoutReadinessKey
 	fanoutStreamGet   = "$JS.API.DIRECT.GET." + fanoutStream
 	checkpointKey     = fanoutKeys + bus.FanoutCheckpointKeyPrefix + "0"

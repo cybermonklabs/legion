@@ -9,7 +9,7 @@
  		for _, i := range a.ServiceImports {
 -			if a.Name == natslayout.RoleAccount && (natsgrant.SubjectsOverlap(i.Subject, checkpointGet) || subjectUnder(streamLevelGet, i.Subject)) {
 +			if a.Name == natslayout.RoleAccount && (natsgrant.SubjectsOverlap(i.LocalSubject(), checkpointGet) || subjectUnder(streamLevelGet, i.LocalSubject())) {
- 				j.refuse(RuleBookingImport, a.Name, i.Subject, "it reaches the direct get of a checkpoint key of %s", topology.FanoutStateBucket)
+ 				j.refuse(RuleBookingImport, a.Name, i.Subject, "it reaches the direct get of a checkpoint key of %s", native.FanoutBucket)
  			}
 -			if subjectUnder(notificationMsgDelete, i.Subject) {
 +			if subjectUnder(notificationMsgDelete, i.LocalSubject()) {

@@ -118,6 +118,10 @@ go_binary(
     x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault": "off"},
 )
 
+_WEBSOCKET_BOUND = "TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds"
+
+_HOLDER_BOUND = "TestARevocationStopsEveryHolderWithinTenSeconds"
+
 _CIPHERD_BINARIES = [
     {
         "binaries": [{
@@ -163,9 +167,6 @@ _CIPHERD_BINARIES = [
         "command": "cipherd-test-time-unit",
     },
 ]
-
-# keep
-REVOKED_WEBSOCKET = ["TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds"]
 
 go_test(
     name = "cipherd_test",
@@ -281,7 +282,10 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(REVOKED_WEBSOCKET),
+        anchored([
+            _HOLDER_BOUND,
+            _WEBSOCKET_BOUND,
+        ]),
     ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
@@ -470,19 +474,6 @@ go_test(
 )
 
 # keep
-go_test_part(
-    name = "cipherd_revoked_websocket_test",
-    of = "cipherd_test",
-    args = [
-        "-test.run",
-        anchored(REVOKED_WEBSOCKET),
-    ],
-    check = "//packages/envoy/scripts:database_skips_check",
-    deadline = 60,
-    shared = True,
-)
-
-# keep
 go_tagged_test(
     name = "cipherd_multiprocess_test",
     of = "cipherd_test",
@@ -490,4 +481,28 @@ go_tagged_test(
     deadline = 60,
     shards = 2,
     tag = "multiprocess",
+)
+
+# keep
+go_test_part(
+    name = "cipherd_websocket_bound_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored([_WEBSOCKET_BOUND]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+)
+
+# keep
+go_test_part(
+    name = "cipherd_holder_bound_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored([_HOLDER_BOUND]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
 )
