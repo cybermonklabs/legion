@@ -86,14 +86,13 @@ func TestAGrantIsRefusedWhenItsClaimBeginsAnotherGenerationDuringTheRequest(t *t
 	h.serveWith(Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), PluginRelaunchable: true,
-		NoPluginInstall: func(supervise.Claim) bool {
+		grantAuthenticated: func() {
 			if !advanced {
 				advanced = true
 				if next := h.registered(h.relaunch(token), session); next.Generation != held.Generation+1 {
 					t.Errorf("the relaunch registered generation %d, want %d", next.Generation, held.Generation+1)
 				}
 			}
-			return true
 		},
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})

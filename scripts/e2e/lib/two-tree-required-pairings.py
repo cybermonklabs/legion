@@ -37,9 +37,12 @@ def in_turn(claim):
 
 def at_rest(claim, stored=("idle", "ready")):
     """Whether a receipt's claim is out of any turn: one of the stored states a server below the
-    claim-words entry serves, or `running` with `inTurn` false from one at or above it, which holds
-    ready and idle alike."""
-    return claim.get("state") in stored or (claim.get("state") == "running" and claim.get("inTurn") is False)
+    claim-words entry serves, or, from one at or above it, `running` with `inTurn` false (idle) or,
+    where `ready` is wanted, `starting` with a ready recorded and no registration still awaited."""
+    said_ready = (claim.get("state") == "starting" and claim.get("lastReady") is not None
+                  and claim.get("registrationDeadline") is None)
+    return (claim.get("state") in stored or (claim.get("state") == "running" and claim.get("inTurn") is False)
+            or ("ready" in stored and said_ready))
 
 
 def same_pane(left, right):

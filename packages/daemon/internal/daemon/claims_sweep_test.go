@@ -3,10 +3,10 @@ package daemon
 import (
 	"context"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -20,26 +20,21 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	seedHistory(t, pool, true)
-	sup, _ := newPluginSupervisor(t, 24, true)
+	sup, rt := newPluginSupervisor(t, api.DaemonAPIVersion(), true)
+	logs := &syncBuffer{}
+	sup.deps.Log = jsonLogger(logs)
 	trace := &claimsTrace{}
 	sup.store = tracedStore(t, pool.Config().ConnString(), trace)
-	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	retired := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
-		Generation: 1, State: supervise.StateQueued, Session: "ses-208", SessionFile: "/sessions/208.jsonl", PluginContract: 1}
+	token := claim.ControllerToken("legion")
+	retired := supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
+		Generation: 1, State: supervise.StateQueued, Session: "ses-controller", SessionFile: "/sessions/controller.jsonl", PluginContract: 1}
 	if _, err := sup.store.PutClaim(ctx, retired); err != nil {
 		t.Fatalf("store the retired claim: %v", err)
 	}
 	if _, err := sup.restore(ctx, []supervise.Claim{retired}); err != nil {
 		t.Fatalf("restore the retired claim: %v", err)
 	}
-	var mu sync.Mutex
-	var admitted []claim.Token
-	s := &supervision{log: quietLogger(), supervisor: sup, plan: plan{pluginRelaunchable: true}, refreshGate: supervise.NewRefreshGate(4),
-		afterRefreshAdmit: func(token claim.Token, _ *supervise.RefreshCredit) {
-			mu.Lock()
-			defer mu.Unlock()
-			admitted = append(admitted, token)
-		}}
+	s := &supervision{log: quietLogger(), supervisor: sup, plan: plan{pluginRelaunchable: true}}
 
 	mark := trace.mark()
 	claims, _, err := s.sweepClaims(ctx)
@@ -64,21 +59,48 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 		Session: retired.Session, SessionFile: retired.SessionFile, CapabilityHash: []byte("208"), PluginContract: 24}); err != nil {
 		t.Fatalf("register: %v", err)
 	}
+	generation := machine.Claim().Generation
+	if err := machine.Handle(ctx, supervise.RequestReady{Claim: token, Generation: generation, Session: retired.Session}); err != nil {
+		t.Fatalf("ready: %v", err)
+	}
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+		t.Fatalf("start a turn on the retried process: %v", err)
+	}
+	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, ID: "outbox:controller-task", Task: "read the work queue",
+		MinPluginContract: api.DaemonAPIVersion()}); err != nil {
+		t.Fatalf("queue the work the refresh would serve: %v", err)
+	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+	resumed := len(resumesOf(rt, token))
+	decided := func(what string) {
+		done := make(chan struct{})
+		sup.drained(token, done)
+		testwait.Receive(t, what, done)
+	}
 
 	live := slices.DeleteFunc(slices.Clone(claims), func(c supervise.Claim) bool { return c.Token == token })
 	s.refreshStalePlugins(ctx, live, "sweep")
-	mu.Lock()
-	if len(admitted) != 0 {
-		t.Errorf("a refresh handed the live claims alone admitted %v, want nothing: this case proves nothing", admitted)
+	decided("the claim's machine to decide what a refresh handed the live claims alone posted it")
+	if got := len(resumesOf(rt, token)); got != resumed {
+		t.Errorf("a refresh handed the live claims alone relaunched the retried claim (%d resumes, want %d): this case proves nothing", got, resumed)
 	}
-	mu.Unlock()
+	if held := loggedOf(t, logs, staleHoldMessage, token); len(held) != 0 {
+		t.Fatalf("the live-only snapshot posted a refresh for its missing claim: %+v", held)
+	}
 	s.refreshStalePlugins(ctx, claims, "sweep")
-	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Equal(admitted, []claim.Token{token}) {
-		t.Errorf("the sweep's refresh admitted %v, want the claim retried during its reconciliation, %s", admitted, token)
+	decided("the claim's machine to decide what the sweep's refresh posted it")
+	if holds := loggedOf(t, logs, staleHoldMessage, token); len(holds) != 1 || holds[0]["trigger"] != "sweep" {
+		t.Fatalf("the restored claim's refresh holds = %+v, want one for this sweep", holds)
 	}
+	if got := len(resumesOf(rt, token)); got != resumed {
+		t.Fatalf("the refresh interrupted the current turn (%d resumes, want %d)", got, resumed)
+	}
+	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
+		t.Fatalf("end the retried process's turn: %v", err)
+	}
+	testwait.Eventually(t, "the sweep's refresh to relaunch the claim retried during its reconciliation", func() bool {
+		return len(resumesOf(rt, token)) == resumed+1
+	})
 }
 
 func TestAStartOfARetiredRoleAfterARestartRetriesItsClaim(t *testing.T) {

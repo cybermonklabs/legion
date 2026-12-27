@@ -672,23 +672,23 @@ func (s *Store) RecordTaskProcessExit(ctx context.Context, saved SavedTaskLaunch
 	})
 }
 
-func saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
-	over, err := upsertClaimAndWork(ctx, tx, c)
+func saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (rowWritten, error) {
+	written, err := upsertClaimAndWork(ctx, tx, c)
 	if err != nil {
-		return false, err
+		return rowWritten{}, err
 	}
 	if a := c.TaskModelAnswer; a != nil {
 		if err := recordTaskExecutionModel(ctx, tx, c.Token, *a); err != nil {
-			return false, err
+			return rowWritten{}, err
 		}
 	}
 	if c.Locator == nil {
-		return over, nil
+		return written, nil
 	}
 	if _, err := tx.Exec(ctx, `update task_agent_launches set process_locator = $3::jsonb
 		where claim_token = $1 and process_generation = $2 and process_locator is null and ended_at is null`,
 		c.Token, c.Generation, c.Locator); err != nil {
-		return false, err
+		return rowWritten{}, err
 	}
 	if ended := c.ProcessEnded.ObservedAt; !ended.IsZero() && !c.ProcessEndedAt().IsZero() {
 		// A fresh-session transition may clear the session in the same claim write as the end.
@@ -697,10 +697,10 @@ func saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bo
 			session = c.Abandoned.Session
 		}
 		if err := recordTaskExecutionEnd(ctx, tx, c.Token, session, c.ProcessEnded.Generation, c.ProcessEnded.Incarnation, ended); err != nil {
-			return false, err
+			return rowWritten{}, err
 		}
 	}
-	return over, nil
+	return written, nil
 }
 
 func recordTaskExecutionModel(ctx context.Context, tx pgx.Tx, worker claim.Token, a supervise.TaskModelAnswer) error {

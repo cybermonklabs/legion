@@ -47,7 +47,7 @@ func (r *idleWakeRig) awaitReportsSinceLastTurn() {
 		claims := r.api.claims()
 		read := map[string]bool{}
 		for _, c := range claims {
-			if c.Issue != "" && c.Locator != nil && idleRigRunningWord(c.State) {
+			if c.Issue != "" && c.Locator != nil && r.saidReady(c) {
 				read[c.Issue] = true
 			}
 		}

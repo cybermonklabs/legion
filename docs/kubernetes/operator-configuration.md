@@ -267,8 +267,15 @@ each issue's pod (every role of it alike) and the image probe's.
     A waiting launch an operator's retry or task runs before its turn names its `dueAtJoin` and a negative `laterThanDue`.
     A message wake that the pacing lets out more than 45 minutes after its mark writes its `supervise: wake ran` line as a warning, with `lateForMessage`.
 
-  - A `catch-up` that waited names the same wait fields, `laterThanDue` counted to the moment the outbox publishes it.
+  - A `catch-up` names `row`, the outbox row the pacing held.
+    A re-held copy names the original row.
+    A `catch-up` that waited names the same wait fields, with `laterThanDue` measured to publication.
     It names `letOutAt` but no `joinedAt`, since its notice records no join.
+
+  - Before `legion daemon started`, each held row restored to the queue or made due at once logs `wake: restored a held catch-up into the pacing`.
+    The line names `row`, `issue` and `heldFrom`, or `payloadError` if the payload cannot be decoded.
+    The catch-up's `supervise: wake ran` names the same row.
+    With pacing off it reports `paced: false` and no queue or wait fields.
 
 - **The merger's start after an architect's sign-off** is the one start of the merger that its sign-off puts in the first queue.
   The owner's sign-off is recorded on the acceptance's step (`step_starts.sign_off_generation`), and the task's first move into `merging` at that run's generation takes it, also where GitHub already merged the pull request, so that move's start of the merger, and no later one, is marked.

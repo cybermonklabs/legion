@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -68,7 +69,7 @@ func newBuilderRig(t *testing.T) *builderRig {
 	admission := admit.New(records, engine, 2, builderProject, quietLogger())
 	answers := &workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine, admission}, log: quietLogger()}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.Store = st
+	sup.deps.Store, sup.deps.PluginContract = st, api.DaemonAPIVersion()
 	sup.deps.StepStands = answers.stepStands
 	sup.deps.RootHears = answers.rootHears
 	sup.deps.RootTask = answers.rootTask
@@ -244,7 +245,7 @@ func (r *builderRig) boot(issue string, role claim.Role) {
 	}
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: token, Generation: c.Generation},
-		supervise.RequestRegister{Claim: token, Generation: c.Generation, Session: session, SessionFile: file},
+		supervise.RequestRegister{Claim: token, Generation: c.Generation, Session: session, SessionFile: file, PluginContract: r.sup.deps.PluginContract},
 		supervise.RequestReady{Claim: token, Generation: c.Generation, Session: session},
 	} {
 		r.handle(issue, role, ev)

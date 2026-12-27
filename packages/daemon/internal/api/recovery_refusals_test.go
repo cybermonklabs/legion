@@ -162,18 +162,29 @@ func TestAFreshSessionRefusedWhileTheRelaunchWaitsItsTurnSaysTheClaimIsUnsettled
 func workingUnderAParkedRefresh(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	park := pacedUntilParked(h)
-	token := idleOnTheLadder(t, h)
+	token := readyImplementer(t, h)
+	m, _ := h.supervisor.Machine(token)
+	if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+		t.Fatalf("start an unrelated turn on %s: %v", token, err)
+	}
+	endTurn(t, h, token)
 
 	park()
-	m, _ := h.supervisor.Machine(token)
 	stale := m.Claim()
 	stale.PluginContract = DaemonAPIVersion() - 1
+	work := supervise.Delivery{
+		ID: "outbox:marked-work", Task: "continue the plan", Generation: stale.Generation,
+		QueuedAt: h.supervisor.deps.Clock.Now(), MinPluginContract: DaemonAPIVersion(),
+	}
 	if _, err := h.store.PutClaim(h.ctx, stale); err != nil {
 		t.Fatalf("seed %s at an earlier plugin contract: %v", token, err)
 	}
+	if err := h.store.PutDelivery(h.ctx, token, work); err != nil {
+		t.Fatalf("queue marked work for %s: %v", token, err)
+	}
 	m = h.supervisor.restart(t, token)
 	if err := m.Handle(h.ctx, supervise.StalePlugin{Claim: token, Trigger: "sweep"}); err != nil {
-		t.Fatalf("the sweep's post of %s's stale plugin: %v", token, err)
+		t.Fatalf("the StalePlugin post of %s: %v", token, err)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 	if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {

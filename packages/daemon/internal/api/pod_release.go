@@ -118,7 +118,7 @@ const podReleaseNothing = " Nothing is recorded."
 
 func (s *server) issuePodReleaseConfirmation(w http.ResponseWriter, r *http.Request) {
 	var req PodReleaseConfirmationRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
+	if !s.readBody(w, r, &req, nil) {
 		return
 	}
 	if !s.podReleaseFields(w, r, req.Issue, req.PodUID, field{"grantId", req.GrantID}, field{"issue", req.Issue},

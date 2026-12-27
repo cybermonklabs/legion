@@ -708,15 +708,42 @@ func (r *pacingLive) laterCatchUp(issue, parent string) *pacingWake {
 	return w
 }
 
-func (r *pacingLive) laterPluginRefresh(c supervise.Claim, turn *waveTurn) *pacingWake {
+type staleTurn struct {
+	name      string
+	claim     supervise.Claim
+	bootToken string
+	turn      *waveTurn
+}
+
+func (r *pacingLive) staleInATurn(n int, priority liveDispatchPriority, name string) *staleTurn {
 	r.t.Helper()
-	turn.endTurn()
-	key := pacingKey{claim: c.Token, kind: supervise.WakePluginRefresh}
-	testwait.Eventually(r.t, "the held turn's plugin refresh to join after the boot", func() bool {
+	c := r.stale(n, r.key(n))
+	c.State, c.LastTurnStart = supervise.StateWorking, r.origin.Add(-time.Minute)
+	c.Pending = &supervise.Delivery{
+		ID: "outbox:" + strconv.Itoa(n), Task: "implement the plan", Generation: c.Generation,
+		QueuedAt: c.LastTurnStart, MinPluginContract: api.DaemonAPIVersion(),
+	}
+	held := &staleTurn{name: name, claim: c, bootToken: "the-turn-of-" + string(c.Token)}
+	held.claim.BootTokenHash = supervise.HashBootToken(held.bootToken)
+	r.root(n, priority, held.claim)
+	return held
+}
+
+func (h *staleTurn) dial(t *testing.T, r *pacingLive, address string) {
+	t.Helper()
+	h.turn = dialWaveTurn(t, address, h.bootToken, h.claim.Token)
+	r.awaitClaimState(h.claim.Token, supervise.StateWorking)
+}
+
+func (r *pacingLive) laterPluginRefresh(held *staleTurn) *pacingWake {
+	r.t.Helper()
+	held.turn.endTurn()
+	key := pacingKey{claim: held.claim.Token, kind: supervise.WakePluginRefresh}
+	testwait.Eventually(r.t, "the turn's end to raise "+held.name, func() bool {
 		_, waits := r.waitingNow()[key]
 		return waits
 	})
-	w := r.expect("plugin refresh raised by the held turn's end", key, c.Issue, pacingSecond, 0)
-	r.checkpoint("the held turn's refresh joined behind the old launch places")
+	w := r.expect(held.name, key, held.claim.Issue, pacingSecond, 0)
+	r.checkpoint(held.name + " joined behind the old launch places")
 	return w
 }

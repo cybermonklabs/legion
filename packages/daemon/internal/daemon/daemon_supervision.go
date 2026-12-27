@@ -43,11 +43,9 @@ type supervision struct {
 	claims                  []supervise.Claim
 	releaseStopped          *releaseStoppedClaims
 	alerts                  *fleetalert.Writer
-	refreshGate             supervise.RefreshAdmitter
 	planRole                planRoleReader
 	recorder                agenthistory.Recorder
 	restoreRegistry         func(context.Context)
-	afterRefreshAdmit       func(claim.Token, *supervise.RefreshCredit)
 	pauses                  *projectPause
 	imageReport             bootprobe.ImageReport
 	probed                  bool
@@ -113,7 +111,7 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 }
 
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
-	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
+	pacer *wakepace.Pacer, interval time.Duration, pauses *projectPause) (*supervision, error) {
 	claims, err := st.LiveClaims(boot, p.project)
 	if err != nil {
 		return nil, err
@@ -185,7 +183,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		WorkerRelease:        p.workerRelease,
 		RoleCommits:          roleCommits(cfg.Deployment(), planRole),
 		ReviewHead:           p.reviewHead,
-		FirstMessageKeepEnds: p.firstMessageKeepEnds,
+		FirstMessageHeld:     p.firstMessageHeld,
 		Secrets:              p.secretsEnroller,
 		Registrar:            p.secretsRegistrar,
 		StepStands:           p.stepStands,
@@ -245,7 +243,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			Rate:     cfg.WorkerWakesPerMinute,
 			Burst:    cfg.WorkerWakeBurst,
 		},
-		RefreshGate:         refreshGate,
 		PodStarts:           podStarts(cfg, p.podStartClock, p.podLoadSettle),
 		PluginContract:      api.DaemonAPIVersion(),
 		PluginRelaunchable:  p.pluginRelaunchable,
@@ -271,7 +268,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)
 	supervisionOf.stream, supervisionOf.tokens, supervisionOf.reportStore, supervisionOf.pauses = listener, tokens, st, pauses
 	supervisionOf.alerts = alerts
-	supervisionOf.refreshGate = refreshGate
 	supervisionOf.releaseStopped = releaseStopped
 	if releaseStopped != nil {
 		releaseStopped.deliveryNow = p.releaseTiming.deliveryNow

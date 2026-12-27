@@ -1268,17 +1268,16 @@ in that interval, including returned kept places. An older kept place can delay 
 The log's `joinedAt` names the original join; `turnsWaited` counts from that join within one
 daemon boot, or from the kept place's return after a restart.
 
-A daemon restart forgets each waiting wake's place but a kept one. The launches it finds unfinished, a
-claim launching with no process, and the relaunches of processes the previous daemon found dead go
-back into the pacing's two queues, each queue in one order, the order their tasks were queued, the
-oldest first, so among those a claim that waited before the restart goes ahead of work owed after
-it; the stale-plugin pass takes its places as it reaches the gate, and while the project is paused
-the unfinished launches wait for the resume instead. A relaunch that reaches its gate an interval
-or more after the pacing let out the place the boot took for it — its admission waits behind every
-other launch's — joins its queue afresh, at the back unless the pacing has drained, and the daemon
-logs `supervise: this launch reached the wake gate an interval or more after the pacing let out the
-place its caller took` with the moment it is now `due`. Read what the pacing still holds before you
-act on anything below:
+A daemon restart forgets each waiting wake's place but a kept one.
+The launches it finds unfinished, a claim launching with no process, and the relaunches of processes the previous daemon found dead go back into the pacing's two queues, each queue in one order, the order their tasks were queued, the oldest first, so among those a claim that waited before the restart goes ahead of work owed after it.
+A new plugin contract alone relaunches no session, the daemon-managed controller included.
+A session whose owed, unconfirmed work names a newer minimum plugin contract than the one it registered is relaunched once onto the current plugin with that work: at once when it is idle or ready, at the end of its turn when it is in one.
+The controller is exempt from the pacing; the other relaunches are paced only where a rate is set.
+The stale-plugin pass posts only a ready, idle or working claim whose unconfirmed task needs a newer contract than the claim registered; a task's own relaunch of an idle or ready claim waits under `launch`, the pass's relaunch under `plugin-refresh`.
+Its relaunches take their places as they reach the gate, and while the project is paused the unfinished launches wait for the resume instead.
+A relaunch that reaches its gate an interval or more after the pacing let out the place the boot took for it — its admission waits behind every other launch's — joins its queue afresh, at the back unless the pacing has drained.
+The daemon logs `supervise: this launch reached the wake gate an interval or more after the pacing let out the place its caller took` with the moment it is now `due`.
+Read what the pacing still holds before you act on anything below:
 
 ```sh
 legion state --config legion.yaml --json | jq '.wakesWaiting'
@@ -1286,12 +1285,8 @@ legion state --config legion.yaml --json | jq '.wakesWaiting'
 
 `legion state` prints the same as a `wakes waiting:` line, and prints no such line when nothing
 waits.
-Each entry names the `claim`, its `issue` and `role`, the `kind` of wake (`launch`, a role
-process about to start; `plugin-refresh`, the relaunch of a session whose plugin speaks an
-earlier daemon contract, which the daemon replaces at that one wake and asks nothing of first;
-`catch-up`, the notice a start writes to an architect that is already running)
-and `dueAt`, the pacing's estimate, at the read, of the moment it lets that wake out, as the
-queues stand. The pacing's estimate counts each turn ahead at the pace the daemon really keeps, the
+Each entry names the `claim`, its `issue` and `role`, the `kind` of wake (`launch`, a role process about to start, including the relaunch a task raises for an idle or ready session whose plugin is below that task's minimum contract; `plugin-refresh`, the stale-plugin pass's relaunch of a session that owes such work, at once or at its turn's end; `catch-up`, the notice a start writes to an architect that is already running) and `dueAt`, the pacing's estimate, at the read, of the moment it lets that wake out, as the queues stand.
+The pacing's estimate counts each turn ahead at the pace the daemon really keeps, the
 interval plus the mean of the jitter, so a wake that nothing passes runs close to its `dueAt`; the
 jitter spreads a
 single wake around it, by about 4 intervals at 200 turns ahead. A change to the queues can move
@@ -1311,6 +1306,10 @@ A kept place's return can release immediately yet report `waited=true` and `wait
 A `turnLate` there is a turn, or the daemon's decision after it, that came more than one interval late.
 A `catch-up` that waited names the same fields, its work starting when the outbox publishes it.
 It names `letOutAt` but no `joinedAt`, since its notice records no join.
+Every `catch-up` line names `row`, the outbox row the pacing held, which for a copy that a re-hold queued is the row it copies.
+A restart writes `wake: restored a held catch-up into the pacing` for each held catch-up its boot restores, before `legion daemon started`, naming that `row`, its `issue` and `heldFrom`, the moment the row's hold began.
+A row whose payload this daemon cannot decode is restored all the same, and its line carries `payloadError` in place of `heldFrom`.
+The catch-up's `supervise: wake ran` line names the same `row`, so the restart's log tells the wakes it inherited from the ones it caused.
 To see why one claim waits, read its lines in the daemon's log: `supervise: this launch waits for
 its turn in the wake pacing` when it joined, with the turns and both queues ahead of it, and
 `supervise: the launch waiting for its turn in the wake pacing was dropped` with the `cause`, where
@@ -1369,61 +1368,57 @@ again in a fresh session at once.
 A project pause's stop of such a claim records the relaunch as owed for the pause's end, even when
 it reaches the claim before the boot raises the relaunch.
 
-After a boot onto a new plugin contract, the wakes alone understate the wave: the stale-plugin
-lane holds at most one minute of the pacing at a time, so what it has reserved is a minute's
-worth and what it has left is `.claimsToRefresh` of the same body.
+After a boot onto a new plugin contract, `wakesWaiting` lists only relaunches already waiting in the pacing.
+It does not list a relaunch held for a turn's end.
+The sessions whose task needs a plugin contract above the one they registered are counted in `.claimsToRefresh` of the same body.
 
 ```sh
 legion state --config legion.yaml --json | jq '.claimsToRefresh'
 ```
 
-That is how many sessions are still on an earlier plugin and waiting for the lane to relaunch
-them, one paced wake each.
-It falls to 0 as the wave drains.
-A number that stands still over several minutes while no `plugin-refresh` wake waits is most often
-a stale claim whose relaunch waits for a turn to end: the lane cuts no turn, so such a claim keeps
-its place in the count and takes its one wake at the turn's end.
-Read the claim the count still names (`legion state --json | jq '.issues'`): a claim in a turn
-(`inTurn` true) is that wait, and nothing is owed of you.
-Only a count that stands still while every claim it names is out of a turn is the reading worth acting on:
-the daemon can relaunch no session onto a plugin at all, and its log says so once per claim at boot
-(`this daemon knows no plugin versions to relaunch it onto`), which under Kubernetes means
-`runtime.kubernetes.plugins` names no plugin pair.
+The count includes every session whose process has reported ready (the claim is ready, idle or in a turn) and whose unconfirmed task carries a minimum plugin contract above the session's registered one; a production look's task carries the number of contract entry `20261127185859` (`report-gives-its-look-id`).
+It leaves out a session in a pod update round and a Claude Code role in a pod, whose launch installs no plugin.
+It excludes every session whose work needs no newer contract: a new plugin contract alone restarts no session, the daemon-managed controller included, and such a session runs its work on the plugin it registered, however old.
+A counted session is relaunched onto the current plugin with its task, which reaches the new process in the same prompt as the record of the relaunch; the task never goes to the older plugin.
+Until then the daemon serves the session's calls on its recorded contract.
+A count of 0 means no session holds work its plugin cannot run, not that every session speaks the current contract.
 
-That reading has a second cause, and the daemon keeps no record of it.
-The lane's relaunch of a claim is refused for as long as the launch path refuses it — a tree
-lifecycle cleanup already reserved for the claim's tree, an epoch the claim has moved past, or a
-store that did not answer — and the sweep raises the relaunch again at each tick that has a credit
-of the refresh gate free for it, until the refusal clears.
-The claim keeps its place in the count through all of it, and it is handed no task either: a claim
-whose `legion` calls this daemon refuses is given its task only once the process its relaunch
-starts registers on this daemon's contract and reports ready, so the issue's phase waits for the
-whole of the refusal.
+A count that stands still while a claim is in a turn can be a relaunch waiting for that turn's end.
+Read the claims (`legion state --json | jq '.issues'`): a stale claim in a turn (`inTurn` true) can be that wait, and nothing is owed of you.
+A task's relaunch can wait in the pacing under `launch`, not `plugin-refresh`.
+With no rate set, neither kind waits there.
 
-Nothing the daemon keeps says that of one claim: the state carries no per-claim record of a
-refresh that is not finishing, and the `update-stalled` notice the project's controller gets is of
-a pod update round, never of a refresh.
-What is left is the count and three log lines.
-`claimsToRefresh` is the count for the class: it stands at what the lane has left to do, is 0 when
-it has nothing left, and names no claim.
-The lines name a claim, and each says less than the whole:
+A daemon that cannot install a plugin at a counted session's minimum logs one Error per such claim at boot: `supervise: the daemon cannot install a plugin that meets the claim's work`, with `registered` and `required`.
+Under Kubernetes that can mean `runtime.kubernetes.plugins` names no plugin pair.
+The same line names a session whose relaunch onto this daemon's plugin already ran for its work and came up below the minimum: the daemon relaunches a session once for its work, and not again while its contract stands.
+The count still includes those sessions: their work stays owed and their process keeps running.
 
-- **`supervise: the process speaks another plugin contract; relaunching it onto the current
-  plugin`** at Warn, with `claim=`, is written once for each relaunch the lane starts, so a claim
-  whose relaunch is refused has no such line at all.
+A relaunch also waits for any refusal of its launch path to clear: a tree lifecycle cleanup already reserved for the claim's tree, an epoch the claim has moved past, or a store that did not answer.
+The sweep posts an eligible claim again at each tick, with no separate refresh gate or credit.
+A task that needs a newer contract than its idle session registered raises the session's relaunch instead of reaching the old process, and waits for the new process to register and report ready.
+Its ordinary calls remain served while that relaunch waits.
 
-- **`api: refused a call from a process on another plugin contract`** at Warn, with `claim=` and
-  `route=`, is what the stale process's own `legion` calls are answered with, so a process that is
-  idle writes none, and the line says the claim is stale rather than that it is stuck.
+The state carries no per-claim record of a refresh that is not finishing, and the `update-stalled` notice the project's controller gets is of a pod update round, never of a refresh.
+`claimsToRefresh` names no claim.
+Read it with the daemon's log:
 
-- **`supervise: an event failed`** at Error, with `claim=`, `event=supervise.StalePlugin` and the
-  refusal under `error=`, is what each refused attempt leaves behind.
-  It is the nearest thing to a per-claim signal: it is written once per attempt rather than once
-  per claim, and only while something is refusing the relaunch.
+- **`supervise: the process speaks another plugin contract; relaunching it onto the current plugin`** at Warn, with `claim=`, is written for each relaunch that passes the launch check.
+  A refusal before that check passes writes no such line.
 
-So read the two together: a `claimsToRefresh` that does not fall while every claim it names is
-idle, and, in the log, either the boot's one line per claim for the degraded daemon above or
-`supervise: an event failed` naming the claim whose relaunch keeps being refused.
+- **`api: refused a call from a process on another plugin contract`** at Warn, with `session=` and `route=`, reports a refused call of the operator-managed controller recorded at another contract.
+  A claim's calls and its registration are served on any contract, below its work's minimum as well, with one exception: a plugin that reads only Legion's six roles is refused the registration of a role outside those six.
+
+- **`supervise: the pending task needs a newer plugin than this session registered, and no relaunch of this daemon can bring one, so the task stays owed and is not sent`** at Warn, with `claim=`, `delivery=`, `pluginContract=`, `required=` and the reason under `why=`, reports a process whose work needs a newer contract than a relaunch can bring, for example a relaunched process that registered below the work's minimum again.
+
+- **`supervise: an event failed`** at Error, with `claim=`, the `event` and the refusal under `error=`, reports a refused attempt.
+  A refused sweep post names `event=supervise.StalePlugin`.
+  The line is written once per refused attempt, rather than once per claim.
+
+- **`supervise: the relaunch a task raised for a process on another plugin contract`** at Error reports a task's failed relaunch, with the refusal under `error=`.
+  A wait instead writes the Info line `supervise: the relaunch a task raised for a process on another plugin contract waits`.
+
+Check a count that does not fall against claims still in a turn, the boot's missing-plugin lines and the refusals naming the claim.
+A session on an older plugin alone is not evidence of a stuck relaunch: it is relaunched only for work that needs a newer contract.
 
 
 
@@ -1822,6 +1817,13 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   its task; the same relaunch is tried again every `probe_interval_seconds` until the store
   answers, and the agent is handed its task once it is ready. A daemon restart meanwhile launches
   the claim again as an unfinished launch. If the line keeps coming, look at the database.
+- **`supervise: the tree's lifecycle refuses the relaunch of a claim whose process is let go;
+  ending the claim's session`** means a relaunch waiting with no process met the tree's own
+  refusal: its cleanup is reserved, its lifecycle closed or absent, or it reopened at a later epoch
+  than the one the claim is bound to. Such a launch is refused at every try, so the daemon ends the
+  claim's session, keeps it, retires the task of its phase, and leaves the claim `queued`. Nothing
+  launches it until a start of its role reaches it: the workflow's next start of the role, or the
+  daemon's next boot, which starts the queued owners of their issues' phases.
 - **`supervise: the launch could not be written; trying it again at the probe interval`** means
   the daemon's Postgres did not take a launch's write, after the launch had let the claim's process
   go. The process is stopped and nothing is started; the claim waits `launching` with no process,

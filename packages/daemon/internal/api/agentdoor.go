@@ -42,7 +42,7 @@ type claimTarget struct {
 
 func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentAction) (claimTarget, bool) {
 	var req ClaimRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) ||
+	if !s.readBody(w, r, &req, nil) ||
 		!s.requireFailureFields(w, r, field{"grantId", req.GrantID}) {
 		return claimTarget{}, false
 	}
