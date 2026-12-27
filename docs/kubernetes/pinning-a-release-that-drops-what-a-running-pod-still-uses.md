@@ -160,7 +160,8 @@ Re-pinning alone boots neither:
 **Every issue pod ends in this rollback, and its disk with it; push first.**
 An issue's disk is a generic ephemeral volume its pod owns, not its Sandbox ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), so step 4 below, which suspends each issue Sandbox to rewrite its template, ends each pod and deletes each disk, and whatever a workspace held that was not pushed is gone.
 A kept volume ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)) is no exception: a release before `keep_volume` replaces the Sandbox of a kept volume at the issue's next launch, and deletes the volume.
-Nothing else is lost: every session is a row in the session database, which the rollback does not touch and both releases read, and the earlier release's next launch of each issue provisions its workspace from the issue's pushed branch, as every new pod does.
+Nothing else is lost: every Oh My Pi or Claude Code session is a row in the session database, which the rollback does not touch and both releases read, and the earlier release's next launch of each issue provisions its workspace from the issue's pushed branch, as every new pod does.
+A Codex role's session home is on the issue's disk, so it goes with that disk.
 
 Do not restore a dump taken before the upgrade.
 The restored record would be behind Dispatch and behind the Sandboxes:

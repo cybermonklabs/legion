@@ -383,7 +383,7 @@ The sweep keeps three records of its own in memory and none in the store, and a 
 - what the launches into an issue's pod decided of the round over it (`podUpdateLaunchReplaced`): a daemon that has just booted finishes a pod that a launch replaced as the round's own from that replacement's record in the store (above).
 
 A round, once opened, ends by replacing its pod, by a keep over a read that found work or failed, or because that pod is gone, and a round found open at a daemon's boot can also end with no replacement (below).
-For an issue admitted under `codex_issues`, a selection conflict or storage settings that cannot reuse its volume can also end the round with no replacement ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+For an issue admitted under `codex_issues`, a selection conflict ([Implementer on Codex](../deployment.md#implementer-on-codex)) or storage settings that cannot reuse its volume ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)) can also end the round with no replacement.
 The drift returning to nothing — an operator rolled the release back — ends no round:
 the round has already told each role it asks to push its work, let its subagents and background jobs finish or stop them, push what they made and start no new work, so the pod is replaced all the same, and the round's message and its notice keep naming the reasons the round was opened for, which the round records (`roundReasons`).
 A role that has answered waits for that replacement.

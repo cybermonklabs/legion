@@ -235,3 +235,11 @@ So remove the key from `legion.yaml` before you pin such a release.
 That daemon reads a Sandbox that owns a claim template as one of the release before the pod-owned disk, so it replaces each kept Sandbox at the issue's next launch.
 The replacement deletes the volume, with all the work on it that no role pushed, so have each role push its work before the rollback.
 That daemon does not read the annotations `legion.dev/volume-reset` and `legion.dev/secrets-released`.
+A daemon of a release before `codex_issues` does not know that key either, and refuses it at load: `unknown key codex_issues`.
+So remove it from `legion.yaml` as well before you pin such a release.
+That daemon keeps a selected issue's volume only where it would keep any issue's volume: on a microVM issue pod under `keep_volume: true`, with the volume's storage class and size, and also where the virtual selector names the issue, since a kept volume holds the issue's next pod to its checkout ([A virtual workspace](a-virtual-workspace.md#a-virtual-workspace)).
+The claim template it renders there differs only in the scoped label, which is not one of the fields it compares, so it treats the volume as any other kept volume.
+Anywhere else, the disk it renders does not match the Sandbox's kept template, so a launch that starts the issue's next pod can replace the Sandbox, which deletes the volume with every file on it.
+So before such a rollback, have each role push the work it wants kept.
+A push saves only what it pushes: a Codex role's session home is on the issue's volume and goes with it.
+To pin a release with `codex_issues` again after such a replacement, restore the key and make a person's reset (above): without the key, the issue's launches refuse its recorded admission, and with it, they refuse the replaced Sandbox, which owns no scoped volume, until the reset deletes it.

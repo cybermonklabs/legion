@@ -1484,6 +1484,7 @@ Legion retains that issue's disk from the first role launch, including in a repo
 An issue explicitly named under `virtual.issues` cannot also be listed in `codex_issues`.
 Other issues use their existing volume configuration.
 Keep the key in `codex_issues` for the life of an admitted selected issue. Removing it blocks its future launches and pod replacements until the key is restored.
+A release before `codex_issues` refuses the key, and pinning one can delete a selected issue's volume. Read the rollback in [A kept volume on a microVM pod](kubernetes/a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod) first.
 Issue and repository authors cannot select this setting. Existing Oh My Pi role overlays still apply to Oh My Pi roles.
 
 Set `LEGION_CODEX_BASE_URL` to the Responses gateway's base URL, including `/v1` when the gateway uses it, and set `LEGION_CODEX_MODEL` to a model it serves.
