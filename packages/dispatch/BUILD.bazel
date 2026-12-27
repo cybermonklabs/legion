@@ -514,6 +514,25 @@ _E2E_UNREAD = [
     "legacy-web-dist.tgz",
 ]
 
+tool_harness_test(
+    name = "browser_cover_operator_test",
+    size = "small",
+    src = "e2e/tools/browser-cover/run.test.sh",
+    data = [
+        "e2e/tools/browser-cover/all.sh",
+        "e2e/tools/browser-cover/job.template.yaml",
+        "e2e/tools/browser-cover/plant/assemble.py",
+        "e2e/tools/browser-cover/pod.sh",
+        "e2e/tools/browser-cover/render.sh",
+        "e2e/tools/browser-cover/run.sh",
+    ] + glob(["e2e/tools/browser-cover/plant/*.plant"]),
+    tools = [
+        "jq",
+        "tar",
+        "yq",
+    ],
+)
+
 filegroup(
     name = "e2e_shared_inputs",
     srcs = glob(

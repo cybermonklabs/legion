@@ -12,7 +12,11 @@ for shard in $(seq 1 "$shards"); do
 done
 RESULT_DIR=$out "$here/run.sh" "$sha" stub 1 1 "${BS_DEADLINE:-5400}" > "$out/stub-1.out" 2>&1 &
 pids+=("$!") labels+=("stub-1")
+status=0
 for i in "${!pids[@]}"; do
-  wait "${pids[$i]}"
-  echo "${labels[$i]} exit $?"
+  shard_status=0
+  wait "${pids[$i]}" || shard_status=$?
+  echo "${labels[$i]} exit $shard_status"
+  if [ "$status" -eq 0 ]; then status=$shard_status; fi
 done
+exit "$status"
