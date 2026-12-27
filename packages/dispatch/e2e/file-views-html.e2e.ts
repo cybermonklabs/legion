@@ -132,8 +132,12 @@ test("a signed-in reader's HTML frame cannot read identity or storage or perform
         presses.getByRole("button", { exact: true, name: "Export" }).click(),
       ]);
       expect(exported.suggestedFilename()).toBe("probe-export.csv");
-      await presses.getByRole("button", { name: "Move tab" }).click();
-      await expect.poll(() => recorder.paths()).toContain("/control/top");
+      await Promise.all([
+        control.waitForURL(`${recorder.origin}/control/top`),
+        presses.getByRole("button", { name: "Move tab" }).click(),
+      ]);
+      await expect(control.getByRole("heading", { name: "Loopback destination" })).toBeVisible();
+      expect(recorder.paths()).toContain("/control/top");
     } finally {
       await control.close();
     }

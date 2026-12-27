@@ -16,9 +16,9 @@ export async function startRecordingServer(): Promise<{
       response.end('document.getElementById("library").textContent = "Library loaded";');
       return;
     }
-    if (path === "/control/tab") {
+    if (path === "/control/tab" || path === "/control/top") {
       response.writeHead(200, { "Content-Type": "text/html" });
-      response.end("<!doctype html><title>Loopback tab</title>");
+      response.end("<!doctype html><h1>Loopback destination</h1>");
       return;
     }
     response.writeHead(204);
