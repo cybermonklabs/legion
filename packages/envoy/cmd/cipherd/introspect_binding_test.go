@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -18,6 +19,8 @@ func TestTheBinaryAnswersABoundTokenLiveToItsIntrospectorsAlone(t *testing.T) {
 	cluster, github := oidctest.New(t), oidctest.New(t)
 	clusterKey := cluster.PublishKey(t, "cluster-key")
 	github.PublishKey(t, "github-key")
+	t.Log("forcing: the cluster's issuer holds each key-set answer 12 s")
+	cluster.DelayKeys(12 * time.Second)
 	otherDispatch := accountToken(t, cluster, clusterKey, apiAccount)
 	ownDispatch := accountToken(t, cluster, clusterKey, listenerAccount)
 	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)
