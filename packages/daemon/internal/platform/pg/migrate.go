@@ -12,7 +12,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
+// MigrationGuard answers whether the pending version may apply. It runs inside that version's
+// migration transaction, under the migration lock, after the recorded-version read and before the
+// version's SQL. An error rolls that transaction back, so the version records nothing and applies
+// nothing, and stops the loop before every later version.
+type MigrationGuard func(ctx context.Context, tx *MigrationTx, version int) error
+
 func (p *Pool) Migrate(ctx context.Context, all []migrations.Migration) (int, error) {
+	return p.MigrateGuarded(ctx, all, nil)
+}
+
+// MigrateGuarded applies every pending migration of all, asking guard about each one first.
+func (p *Pool) MigrateGuarded(ctx context.Context, all []migrations.Migration, guard MigrationGuard) (int, error) {
 	ctx = InClass(ctx, ClassBoot)
 	var recorded map[int]bool
 	var readErr error
@@ -31,7 +42,7 @@ func (p *Pool) Migrate(ctx context.Context, all []migrations.Migration) (int, er
 		if recorded[migration.Version] {
 			continue
 		}
-		ran, err := p.applyMigration(ctx, migration)
+		ran, err := p.applyMigration(ctx, migration, guard)
 		if err != nil {
 			return applied, fmt.Errorf("apply migration %s: %w", migration.Name, err)
 		}
@@ -62,7 +73,31 @@ func recordedVersions(ctx context.Context, tx pgx.Tx) (map[int]bool, error) {
 	return recorded, nil
 }
 
-func (p *Pool) applyMigration(ctx context.Context, migration migrations.Migration) (bool, error) {
+// RecordedVersions answers the migration versions the database records, and whether it holds a
+// schema_version at all. A database that holds none is fresh and has lost nothing.
+func (p *Pool) RecordedVersions(ctx context.Context) (map[int]bool, bool, error) {
+	ctx = InClass(ctx, ClassBoot)
+	var recorded map[int]bool
+	var held bool
+	var readErr error
+	err := TransactRaw(ctx, begins{p}, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		held, readErr = SchemaVersionExists(ctx, tx)
+		if readErr != nil || !held {
+			return readErr
+		}
+		recorded, readErr = recordedVersions(ctx, tx)
+		return readErr
+	})
+	switch {
+	case readErr != nil:
+		return nil, false, readErr
+	case err != nil:
+		return nil, false, fmt.Errorf("read schema_version: %w", err)
+	}
+	return recorded, held, nil
+}
+
+func (p *Pool) applyMigration(ctx context.Context, migration migrations.Migration, guard MigrationGuard) (bool, error) {
 	session, err := p.Session(ctx)
 	if err != nil {
 		return false, err
@@ -73,6 +108,11 @@ func (p *Pool) applyMigration(ctx context.Context, migration migrations.Migratio
 		recorded, err := versionRecorded(ctx, tx, migration.Version)
 		if err != nil || recorded {
 			return err
+		}
+		if guard != nil {
+			if err := guard(ctx, tx, migration.Version); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 			return err
