@@ -401,9 +401,9 @@ func TestAStatusOlderThanTheHeldOneLeavesTheContextsMarker(t *testing.T) {
 	failure := testStatus{readerSHA, "ci/n", "failure", 103, second, nil}
 	applyEach(t, rig.pool, atCopy(failure.delivery(t, 8)))
 	head := readHead(t, rig.pool, testRepo, readerSHA)
-	if gap, ok := head.Touched("ci/n"); ok || !reflect.DeepEqual(statusesOf(head, "ci/n"), []cievidence.Status{failure.served()}) {
-		t.Errorf("control: a delivery of the failure 103 left gap %+v (%t) and statuses %+v; want cleared and %+v",
-			gap, ok, statusesOf(head, "ci/n"), failure.served())
+	if marked() || !reflect.DeepEqual(statusesOf(head, "ci/n"), []cievidence.Status{failure.served()}) {
+		t.Errorf("control: a delivery of the failure 103 left the marker (%t) and statuses %+v; want cleared and %+v",
+			marked(), statusesOf(head, "ci/n"), failure.served())
 	}
 }
 

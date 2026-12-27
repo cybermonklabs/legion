@@ -175,6 +175,12 @@ func (s *RepairStep) receiptPage(ctx context.Context, epoch, first, last int64, 
 }
 
 func (s *RepairStep) recoverLoss(ctx context.Context) error {
+	// A Dispatch of a release before the status-version rule can claim a receipt row that names a
+	// status version, and never settle it, so its claim would keep the row out of every loss scan.
+	if _, err := s.Pool.Exec(ctx, `update ci_receipt_debts set claimed_through = 0, recovery_checked = false
+		where claimed_through > 0 and not claim_versioned and status_created_at is not null`); err != nil {
+		return err
+	}
 	copyStream := s.Publisher.CopyStream()
 	legacy := copyStream == bus.Stream
 	var stream bus.NotificationStreamState

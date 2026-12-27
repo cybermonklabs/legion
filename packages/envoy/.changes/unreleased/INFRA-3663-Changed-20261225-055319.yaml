@@ -11,7 +11,9 @@ body: |-
   answers it. A gap the intake records for a message left unworked past the stream's age limit,
   for a consumer or a stream re-created under it, and every
   gap row from before this release except an operator purge's, has an unknown extent and is never
-  cleared; a first proof of a range's coverage also needs the receipts stored from eleven minutes
+  cleared, except that a gap of a copy left unworked names the first copy the copy durable had not
+  acknowledged (`unapplied_from`), and a lost prefix measured later that holds that copy measures
+  the gap at it; a first proof of a range's coverage also needs the receipts stored from eleven minutes
   (a minute of lead and two servers' 5-minute clock margins) before its earliest copy, where the
   receipts a stream dropped are read from its first retained receipt rather than its age limit, taken only from a receipt durable that delivers every receipt with explicit
   acknowledgements and no delivery limit, whose acknowledgement floor never passed a receipt the
@@ -32,14 +34,17 @@ body: |-
   an id at or above the receipt's: where the loss repair's GraphQL answer, which names no id, holds
   a status of the receipt's second, the repair reads the first page of the commit's REST status
   list and publishes that answer instead, and an id-less read of a stored status's second replaces
-  nothing and clears a body-omitted marker only where it repeats the stored status. A read that settles nothing gives its claim back, three reads in all for a status
-  version, and a claim covers only the receipts of the status version it reads. A delivery's row takes the status
+  nothing, whatever position its read began at, and clears a body-omitted marker only where it repeats the stored status;
+  no status older than the stored one clears a marker. A read that settles nothing gives its claim back, three reads in all for a status
+  version, and a REST status list read the pass's request budget refuses is never sent and counts as
+  none of them; a claim covers only the receipts of the status version it reads. A delivery's row takes the status
   version from whichever of its receipts names one, so a retry by this release fills what a
   listener of the release before could not. An answer applied before the row named a version proved
   nothing about it, so learning the version opens the debt again, to the loss scan as well, while the coverage an applied
   copy gives stays. The database moves the answer of a receipt row that names a status version
   only in a transaction that says it settles by the status version, so a Dispatch rolled back past
-  this release cannot settle it under the older rule. A merge-window view this release writes carries
+  this release cannot settle it under the older rule, and the loss pass takes back each claim such
+  a Dispatch makes on that row (`claim_versioned`). A merge-window view this release writes carries
   `lane_gap_rule`, and the validator refuses a view without it while the head holds a status known
   before the live gap end, so a pass an earlier release wrote from a pre-gap status is never
   served. Roll Dispatch before the listener; activate

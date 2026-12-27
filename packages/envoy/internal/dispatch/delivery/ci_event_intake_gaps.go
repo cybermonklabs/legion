@@ -57,6 +57,7 @@ type ciGap struct {
 	count             uint64
 	from, to          time.Time
 	reason            string
+	unappliedFrom     uint64
 }
 
 type ciGapFinding struct {
@@ -111,15 +112,18 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 		seq := stored.fetchedSeq + 1
 		from, to := stored.behindSince, ruleNow.Add(-reading.maxAge)
 		reason := ciGapOldestUncommitted
+		var unappliedFrom uint64
 		if createdChanged {
 			reason = ciGapConsumerRecreated
 			from, to = stored.lastAppliedPublishedAt, now
 			if !stored.behindSince.IsZero() && stored.behindSince.Before(from) {
 				from = stored.behindSince
 			}
+		} else if reading.metadataOnly {
+			unappliedFrom = reading.ackFloor + 1
 		}
 		finding.gaps = append(finding.gaps, ciGap{epoch: stored.epoch, firstSeq: seq, lastSeq: seq,
-			count: 1, from: from, to: to, reason: reason})
+			count: 1, from: from, to: to, reason: reason, unappliedFrom: unappliedFrom})
 	}
 	finding.position.consumerCreated = reading.consumerCreated
 	if reading.quiet {
@@ -291,11 +295,17 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 		var updated bool
 		// Only a retention prefix names the lost sequences; the age alarm's fetched_seq+1 is a guess.
 		unmeasured := gap.reason != ciGapRetentionPrefix
+		var unappliedFrom *int64
+		if gap.unappliedFrom != 0 {
+			from := int64(gap.unappliedFrom)
+			unappliedFrom = &from
+		}
 		// Once a lost prefix is recorded, observing the same range again does not
 		// change its time or invalidate status reads made after it.
 		err := tx.QueryRow(ctx, `with prior as materialized (
 			select id from ci_event_gaps where stream_epoch = $1 and closed_at is null and unmeasured = $7
 				and ($7 or (first_seq <= $3::bigint + 1 and last_seq + 1 >= $2::bigint))
+				and (not $7 or unapplied_from is not distinct from $8::bigint)
 			order by id desc limit 1 for update
 		), extended as (
 			update ci_event_gaps set
@@ -305,12 +315,13 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 			returning id
 		)
 		select id, exists (select 1 from extended) from prior`,
-			gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, gap.reason == ciGapRetentionPrefix, unmeasured).Scan(&id, &updated)
+			gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, gap.reason == ciGapRetentionPrefix, unmeasured,
+			unappliedFrom).Scan(&id, &updated)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
-			err = tx.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, unmeasured)
-				values ($1, $2, $3, $4, $5, $6) returning id`,
-				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, unmeasured).Scan(&id)
+			err = tx.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, unmeasured, unapplied_from)
+				values ($1, $2, $3, $4, $5, $6, $7) returning id`,
+				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, unmeasured, unappliedFrom).Scan(&id)
 			if err == nil {
 				inserted[id] = gap.reason
 				updated = true
@@ -320,6 +331,17 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 		}
 		if err != nil {
 			return nil, nil, false, err
+		}
+		if gap.reason == ciGapRetentionPrefix {
+			// A lost prefix that holds the copy an age alarm saw wait past the age limit proves that
+			// copy lost, so the alarm's row takes that copy as its extent.
+			tag, err := tx.Exec(ctx, `update ci_event_gaps set unmeasured = false, first_seq = unapplied_from, last_seq = unapplied_from
+				where stream_epoch = $1 and unmeasured and unapplied_from between $2 and $3`,
+				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq))
+			if err != nil {
+				return nil, nil, false, err
+			}
+			updated = updated || tag.RowsAffected() > 0
 		}
 		changed = changed || updated
 	}

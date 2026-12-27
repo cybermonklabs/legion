@@ -6,14 +6,18 @@
 -- covers only under a lane activation made after this migration (ci_lane_receipt_first,
 -- ci_lane_controls.published_at) and while no copy-first receipt was stored under it
 -- (ci_lane_copy_first). Gap rows are of unknown extent unless the intake or the purge records it
--- (unmeasured), the intake keeps a ledger of the receipts it commits (ci_receipt_commits, ledger_from,
--- ack_unproved_at), a status records when GitHub's state of it was last known (known_at), and a
--- receipt row keeps the creation time of the status it names (status_created_at). The window
--- validator refuses a view without this release's lane_gap_rule mark while the head holds a status
--- known before the live gap end, since an earlier release reads freshness from the last message.
--- A status receipt row's answer moves only in a transaction that says it settles by the status
--- version (ci_receipt_versioned_answer), so a Dispatch rolled back past this release cannot settle
--- it under the older rule. Tables are locked in the order live writers take them: what the CI
+-- (unmeasured); a gap the intake records for a copy left unworked past the stream's age limit names
+-- the first copy the copy durable had not acknowledged (unapplied_from), and a lost prefix measured
+-- later that holds that copy measures the row at it. The intake keeps a ledger of the receipts it
+-- commits (ci_receipt_commits, ledger_from, ack_unproved_at), a status records when GitHub's state of
+-- it was last known (known_at), and a receipt row keeps the creation time of the status it names
+-- (status_created_at). The window validator refuses a view without this release's lane_gap_rule
+-- mark while the head holds a status known before the live gap end, since an earlier release reads
+-- freshness from the last message. A status receipt row's answer moves only in a transaction that
+-- says it follows the status-version rule, and a claim written in any other transaction is marked as
+-- not this release's (claim_versioned false), so a Dispatch rolled back past this release can
+-- neither settle the row under the older rule nor keep it claimed from this release's loss scan
+-- (ci_receipt_version_rule). Tables are locked in the order live writers take them: what the CI
 -- intake writes before its position, then ci_event_positions, then ci_event_gaps.
 create table ci_lane_receipt_first (generation bigint primary key, migrated_at timestamptz not null default clock_timestamp());
 insert into ci_lane_receipt_first (generation) select coalesce(max(generation), 0) from ci_lane_controls;
@@ -26,6 +30,7 @@ alter table ci_commit_statuses add column known_status_id bigint;
 alter table ci_receipt_debts add column status_created_at timestamptz;
 alter table ci_receipt_debts add column status_id bigint;
 alter table ci_receipt_debts add column read_attempts smallint not null default 0;
+alter table ci_receipt_debts add column claim_versioned boolean not null default false;
 
 create table ci_receipt_commits (stream_epoch bigint not null, seq bigint not null, primary key (stream_epoch, seq));
 alter table ci_event_positions add column ack_unproved_at timestamptz;
@@ -33,21 +38,27 @@ alter table ci_event_positions add column ledger_from bigint;
 
 alter table ci_event_gaps add column unmeasured boolean not null default true;
 update ci_event_gaps set unmeasured = false where operator_purge;
+alter table ci_event_gaps add column unapplied_from bigint;
 
 create table ci_lane_copy_first (one boolean primary key default true check (one), published_at timestamptz not null);
 
-create function ci_receipt_versioned_answer() returns trigger language plpgsql as $$
+create function ci_receipt_version_rule() returns trigger language plpgsql as $$
 begin
-    if new.answered_through > old.answered_through and old.status_created_at is not null
+    if old.status_created_at is not null
         and current_setting('dispatch.ci_receipt_rule', true) is distinct from 'status_version' then
-        new.answered_through := old.answered_through;
+        if new.answered_through > old.answered_through then
+            new.answered_through := old.answered_through;
+        end if;
+        if new.claimed_through is distinct from old.claimed_through then
+            new.claim_versioned := false;
+        end if;
     end if;
     return new;
 end
 $$;
 
-create trigger ci_receipt_versioned_answer before update of answered_through on ci_receipt_debts
-    for each row execute function ci_receipt_versioned_answer();
+create trigger ci_receipt_version_rule before update of answered_through, claimed_through on ci_receipt_debts
+    for each row execute function ci_receipt_version_rule();
 
 create function ci_status_known_at(s ci_commit_statuses) returns timestamptz language sql immutable as $$
     select case
