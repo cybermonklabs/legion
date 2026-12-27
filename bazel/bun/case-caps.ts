@@ -105,11 +105,11 @@ function timeoutFor(title: unknown, options: unknown) {
 // not a concurrent one. Each body adds an entry of its own, so two rows with one raw title cannot
 // unname each other, and removes it when it returns or throws, when its promise settles either
 // way, when it calls its done callback, or when its own limit passes, at which Bun fails it and its
-// body never settles. The limit is the row's own timeout where it gives one, after the case cap,
-// and else the command's --timeout; a real-time alarm (Atomics.waitAsync), which Bun's fake clock
-// does not hold, removes the entry then.
+// body never settles; a real-time alarm (Atomics.waitAsync), which Bun's fake clock does not hold,
+// removes it then. A limit this file cannot know removes nothing: such a row stays listed, which
+// is true, since its body still pends, where a guessed limit could unlist a row that still hangs
+// and leave the alarm blaming a hook.
 const RUNNING_ROWS = Symbol.for("legion.runningRowTitles");
-const BUN_DEFAULT_TIMEOUT_MS = 5_000;
 
 type RunningRow = { readonly title: string };
 
@@ -119,37 +119,32 @@ function runningRows(): Set<RunningRow> {
   return store[RUNNING_ROWS];
 }
 
-function commandTimeout(): number {
-  const words = existsSync("/proc/self/cmdline")
-    ? readFileSync("/proc/self/cmdline", "utf8").split("\0")
-    : Bun.spawnSync(["ps", "-ww", "-o", "args=", "-p", String(process.pid)])
-        .stdout.toString()
-        .trim()
-        .split(/\s+/);
-  let timeout = BUN_DEFAULT_TIMEOUT_MS;
-  for (const [index, word] of words.entries()) {
-    const value =
-      word === "--timeout"
-        ? words[index + 1]
-        : word.startsWith("--timeout=")
-          ? word.slice("--timeout=".length)
-          : undefined;
-    if (value !== undefined && /^[0-9]+$/.test(value)) timeout = Number(value);
-  }
-  return timeout;
+// Bun's limit for a row that gives none: the --timeout bazel/bun/runner.sh passed, which it
+// exports as LEGION_BUN_TIMEOUT_MS (a --parallel worker inherits it), raised by any
+// setDefaultTimeout a test file calls through this module. A preload of the package's bunfig.toml
+// runs before this file and could have raised it unseen, so there the limit is unknown, as it is
+// where no runner set the variable.
+function bunfigPreloads(): boolean {
+  if (!existsSync("bunfig.toml")) return false;
+  const config = Bun.TOML.parse(readFileSync("bunfig.toml", "utf8")) as {
+    test?: { preload?: unknown };
+  };
+  const preload = config.test?.preload;
+  return typeof preload === "string" || (Array.isArray(preload) && preload.length > 0);
 }
 
-const COMMAND_TIMEOUT_MS = commandTimeout();
+const RUNNER_TIMEOUT = process.env.LEGION_BUN_TIMEOUT_MS ?? "";
+let defaultLimit: number | undefined =
+  /^[0-9]+$/.test(RUNNER_TIMEOUT) && !bunfigPreloads() ? Number(RUNNER_TIMEOUT) : undefined;
 
-function rowLimit(options: unknown): number {
+function rowLimit(options: unknown): number | undefined {
   if (typeof options === "number") return options;
   const given = (options as { timeout?: unknown } | null | undefined)?.timeout;
-  return typeof given === "number" ? given : COMMAND_TIMEOUT_MS;
+  return typeof given === "number" ? given : defaultLimit;
 }
 
 function recorded(title: unknown, callback: Registration, options: unknown): Registration {
   const name = typeof title === "function" ? title.name : String(title);
-  const limit = rowLimit(options);
   const body = function (this: unknown, ...args: unknown[]) {
     const rows = runningRows();
     const entry: RunningRow = { title: name };
@@ -159,8 +154,10 @@ function recorded(title: unknown, callback: Registration, options: unknown): Reg
       Atomics.notify(cell, 0);
     };
     rows.add(entry);
-    // A limit of 0 is none, as Bun reads it.
-    if (limit > 0) {
+    // Read as the body starts, after any setDefaultTimeout of its file. Unknown or 0 (none, as
+    // Bun reads it) sets no timer.
+    const limit = rowLimit(options);
+    if (limit !== undefined && limit > 0) {
       void Promise.resolve(Atomics.waitAsync(cell, 0, 0, limit).value).then(() => rows.delete(entry));
     }
     // A body that declares a done callback, the last argument Bun passes it, ends when it calls it.
@@ -260,4 +257,9 @@ native.mock.module("bun:test", () => ({
   describe: wrap(exports.describe as Registration, true),
   test: wrap(exports.test as Registration, false),
   it: wrap(exports.it as Registration, false),
+  setDefaultTimeout: (ms: number) => {
+    // The larger figure keeps an entry the longer, never shorter than Bun's own limit.
+    if (defaultLimit !== undefined) defaultLimit = Math.max(defaultLimit, ms);
+    return native.setDefaultTimeout(ms);
+  },
 }));

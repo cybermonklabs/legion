@@ -48,6 +48,8 @@ bun_case_timeout_args() {
     if ((left < timeout)); then timeout=$((left > 0 ? left : 1)); fi
   fi
   capped_args+=("--timeout=$timeout")
+  # The runner exports it for bazel/bun/case-caps.ts, which times each row's own limit by it.
+  case_timeout_ms=$timeout
 }
 
 if [[ "${BASH_SOURCE[0]}" = "$0" ]]; then

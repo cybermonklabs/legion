@@ -169,15 +169,17 @@ assert_case_timeout 'a.test.ts --timeout=5000 ' LEGION_DEADLINE_END=1025 bash "$
 
 # Where nothing has named the end, the runner names it first: Bazel's TEST_TIMEOUT from now, less
 # deadline.sh's 5 s lead with its floor of 1 s. budget takes a run's name, then the variables it
-# sets (no inherited end or TEST_TIMEOUT), then the runner's own arguments.
+# sets (no inherited end or TEST_TIMEOUT; RUN_DIRECTORY picks the directory, held by default),
+# then the runner's own arguments.
 budget() (
   export TEST_SRCDIR=$runfiles TEST_TMPDIR=$scratch/$1 XML_OUTPUT_FILE=$scratch/$1.xml
   export LEGION_CASE_CAPS=default LEGION_CASE_CAP_TARGET=//held:budget
   mkdir "$TEST_TMPDIR"
   shift
   unset LEGION_DEADLINE_END LEGION_DEADLINE_BUDGET TEST_TIMEOUT
+  RUN_DIRECTORY=held
   while [[ "${1:-}" == [A-Z]*=* ]]; do export "${1?}"; shift; done
-  bash "$runner" bun - held "$@"
+  bash "$runner" bun - "$RUN_DIRECTORY" "$@"
 )
 clock=PATH=$scratch/clock:$PATH
 assert_end() {
@@ -292,4 +294,29 @@ for caps in default _main/fragment.tsv; do
   grep -F '(fail) killed by its own limit' "$scratch/titles.log"
   grep -F ' 9 pass' "$scratch/titles.log" && grep -F ' 1 fail' "$scratch/titles.log" ||
     { cat "$scratch/titles.log" >&2; exit 1; }
+done
+
+# A row that gives no timeout of its own leaves the set at the command's limit only where that
+# limit is known: read 0.6 s in, after its 300 ms. A preload of the directory's bunfig.toml could
+# raise the limit unseen, so there the killed row stays listed, still read past 5 s.
+mkdir -p "$runfiles/_main/limits/known" "$runfiles/_main/limits/unknown"
+printf 'export {};\n' > "$runfiles/_main/limits/unknown/noop.ts"
+printf '[test]\npreload = ["./noop.ts"]\n' > "$runfiles/_main/limits/unknown/bunfig.toml"
+for directory in known unknown; do
+  cat > "$runfiles/_main/limits/$directory/default-limit.test.ts" <<'EOF'
+import { expect, test } from 'bun:test';
+const titles = () => [...((globalThis as Record<symbol, Set<{ title: string }> | undefined>)[Symbol.for('legion.runningRowTitles')] ?? [])].map((row) => row.title);
+const listed = process.env.EXPECT_LISTED === '1';
+test('killed at the command limit', () => new Promise(() => {}));
+test('read after that limit', async () => {
+  await Bun.sleep(listed ? 5_200 : 600);
+  expect(titles().includes('killed at the command limit')).toBe(listed);
+}, 10_000);
+EOF
+  listed=$([ "$directory" = unknown ] && echo 1 || echo 0)
+  if budget "limit-$directory" TEST_TIMEOUT=60 RUN_DIRECTORY=limits/$directory EXPECT_LISTED=$listed "${capped[@]}" bun test --timeout 300 default-limit.test.ts > "$scratch/limit.log" 2>&1; then
+    echo 'the row killed at the command limit passed' >&2
+    exit 1
+  fi
+  grep -F '(pass) read after that limit' "$scratch/limit.log" || { cat "$scratch/limit.log" >&2; exit 1; }
 done
