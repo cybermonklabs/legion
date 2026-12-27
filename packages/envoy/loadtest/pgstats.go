@@ -77,6 +77,7 @@ type pgStatementsOut struct {
 	SearchStatements     *pgSearchStatements    `json:"search_statements,omitempty"`
 	QueueCount           *pgQueueCount          `json:"queue_count"`
 	QueueCountStatements []rankedStatement      `json:"queue_count_statements"`
+	Writes               *pgWritesWindow        `json:"writes"`
 }
 
 type pgExtension struct {
@@ -195,6 +196,8 @@ type pgStatsDB interface {
 	activity(ctx context.Context) (pgActivitySample, error)
 	tableExists(ctx context.Context, name string) (bool, error)
 	queueCount(ctx context.Context) (int64, error)
+	writes(ctx context.Context) (pgWritesReading, error)
+	searchRecords(ctx context.Context, from, to time.Time, row func([]string) error) error
 	close()
 }
 
@@ -646,6 +649,7 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	if err != nil {
 		return out, err
 	}
+	startWrites := readPGWrites(edge, db, opt.lg)
 	startIO, err := db.statIO(edge, bytesSource)
 	if err != nil {
 		return out, err
@@ -724,6 +728,7 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	if err != nil {
 		return out, err
 	}
+	out.Writes = pgWritesBetween(startWrites, readPGWrites(end, db, opt.lg))
 	endIO, err := db.statIO(end, bytesSource)
 	if err != nil {
 		return out, err
@@ -820,7 +825,7 @@ pg-statements.json fields:
   database, server_version, extension, extension_version, started_at, ended_at,
   window_s, statements, statements_partial, lock_samples, lock_sample_failures,
   lock_interval_s, lock_wait_source, lock_waits, io, database_bytes, shared_buffers_bytes,
-  extensions, activity, queue_count, queue_count_statements, with -hot-set-relations,
+  extensions, activity, queue_count, queue_count_statements, writes, with -hot-set-relations,
   hot_set, with -search-statements, search_statements and, with -meaning-graphs,
   meaning_graphs.
   Each statements entry has queryid, query, calls_increase, total_exec_time_increase,
@@ -854,6 +859,12 @@ pg-statements.json fields:
   before had not ended, so no count started) and failures (counts that failed). The count
   running when the window ends is dropped. queue_count_statements is every statement of the
   window whose text is that count's, in the form of statements.
+  writes is the window's rows_inserted, rows_updated and rows_deleted of the database
+  (pg_stat_database), instance_wal_bytes, the WAL of every database of the instance, and
+  statements_wal_bytes, the WAL of this database's own statements (pg_stat_statements); null
+  where a read failed, which the log names. `+searchRecordsFile+`, beside this file, is one row
+  for each row of search_records in the window: `+strings.Join(searchRecordsColumns, ", ")+`,
+  each step as its name, its microseconds and its outcome, with no words, filters or caller.
   With -queue-count-out, the count goes on after the window's end, on the same connection and
   at the same rate, until a second SIGTERM or SIGINT, and that file holds queue_count's fields
   over the whole count, window_end (the window's ended_at) and ended_at (the count's end);
@@ -978,6 +989,10 @@ pg-statements.json fields:
 	}
 	lg.Printf("wrote %s: %d statements and %d lock waits of %s over %.0f s, from %d samples (%d failed)",
 		*out, len(f.Statements), len(f.LockWaits), f.Database, f.WindowS, f.LockSamples, f.LockSampleFailures)
+	records, recordsCancel := context.WithTimeout(context.Background(), pgReadTimeout)
+	n, err := writeSearchRecords(records, db, *step, f.StartedAt, f.EndedAt)
+	recordsCancel()
+	lg.Printf("search records of the window in %s: %d (error: %v)", searchRecordsFile, n, err)
 	if counting == nil {
 		return nil
 	}

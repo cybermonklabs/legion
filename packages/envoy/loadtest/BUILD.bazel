@@ -237,6 +237,7 @@ go_library(
         "pgpoll.go",
         "pgstats.go",
         "pgwire.go",
+        "pgwrites.go",
         "phase_receipts.go",
         "plandocs.go",
         "podcpu.go",

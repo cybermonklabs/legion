@@ -949,6 +949,7 @@ type fakeCampaignTools struct {
 	carries     []string
 	carryErr    map[string]string
 	schemas     [][]string
+	timesFail   bool
 	imageTags   []string
 	images      map[string]fakeCampaignImage
 }
@@ -1061,6 +1062,16 @@ func (f *fakeCampaignTools) Loadgen(ctx context.Context, args []string) (int, er
 		}
 		f.schemas = append(f.schemas, slices.Clone(args))
 		return write(argAfter(args, "-out"), map[string]any{"sets": []any{}})
+	case "search-times":
+		step := argAfter(args, "-step")
+		if _, judged := f.judged[filepath.Base(step)]; !judged || argAfter(args, "-pod-prefix") != filepath.Base(step)+"-" ||
+			argAfter(args, "-project") == "" || argAfter(args, "-namespace") != "example-namespace" {
+			f.cluster.t.Errorf("search-times %v names no judged run, its pods, its project and its namespace", args)
+		}
+		if f.timesFail {
+			return 1, nil
+		}
+		return 0, os.WriteFile(filepath.Join(step, searchTimesFile), []byte("time,route\n"), 0o644)
 	case "neighbour-cpu":
 		return write(argAfter(args, "-out"), neighbourCPUFile{Meets: true})
 	case "shape-price":

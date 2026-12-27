@@ -743,6 +743,7 @@ type campaignCopy struct {
 	Dead        string                   `json:"dead,omitempty"`
 	StepMemory  []campaignStepMemory     `json:"step_memory,omitempty"`
 	Recall      *campaignCopyRecall      `json:"recall,omitempty"`
+	OwnCheck    bool                     `json:"own_check,omitempty"`
 	SearchIndex *campaignSearchIndexHold `json:"search_index,omitempty"`
 }
 
@@ -4210,11 +4211,37 @@ func (c *campaign) dryRunCheckFailed(cp *campaignCopy, a *campaignRecallAttempt,
 }
 
 func (c *campaign) checkedCopy(d *campaignDump, cp *campaignCopy) *campaignCopy {
-	if !c.st.Config.OneRecallCheck || cp.Role != campaignRoleDerive {
+	if !c.st.Config.OneRecallCheck || cp.Role != campaignRoleDerive || cp.OwnCheck {
 		return cp
 	}
 	prepared, _ := c.copyOf(d, "")
 	return prepared
+}
+
+// checkClonesAlone gives a clone its own recall check on a dump where the copy that it is a clone
+// of has no run to host one, or that check would never start and the clone's runs would wait for it.
+func (c *campaign) checkClonesAlone(d *campaignDump, runs []campaignPlannedRun) {
+	served := map[*campaignCopy]bool{}
+	serve := func(shape string, kind shapeRunKind) {
+		if kind != shapeKindControl {
+			serving, _ := c.copyOf(d, shape)
+			served[serving] = true
+		}
+	}
+	for _, r := range runs {
+		serve(r.Shape, r.Kind)
+	}
+	for _, j := range c.st.Jobs {
+		if j.Role == campaignRoleShape && j.Dump == d.Index && j.State != jobLate {
+			serve(j.Shape, j.Kind)
+		}
+	}
+	for _, cp := range d.Copies {
+		if checked := c.checkedCopy(d, cp); checked != cp && served[cp] && !served[checked] {
+			cp.OwnCheck, cp.Recall = true, nil
+			c.say("dump %d: the clone %s runs its own recall check, since no run of the copy %s is left to host one", d.Index, cp.Key, checked.Key)
+		}
+	}
 }
 
 func (c *campaign) waitsForHost(d *campaignDump, cp *campaignCopy) bool {
@@ -4855,6 +4882,11 @@ func (c *campaign) judge(ctx context.Context, j *campaignJob) error {
 		if code != 0 && code != 1 && code != 2 {
 			return fmt.Errorf("judge -job %s exited %d, judging nothing", j.Name, code)
 		}
+		times := []string{"search-times", "-step", j.Dir, "-project", cfg.Project, "-namespace", cfg.Namespace, "-pod-prefix", j.Name + "-"}
+		code, err = c.tools.Loadgen(ctx, times)
+		if err := commandFailed("search-times of "+j.Name, code, err); err != nil {
+			c.say("the run %s has no %s, which no verdict reads: %v. Cloud Logging keeps its lines for 30 days: loadgen %s", j.Name, searchTimesFile, err, strings.Join(times, " "))
+		}
 	}
 	if _, err := os.Stat(filepath.Join(j.Dir, shapeNeighbourFile)); err == nil {
 		code, err := c.tools.Loadgen(ctx, []string{"neighbour-cpu", "-neighbour", filepath.Join(j.Dir, shapeNeighbourFile), "-project", cfg.Project,
@@ -5304,6 +5336,7 @@ func (c *campaign) nextWave(ctx context.Context, d *campaignDump) error {
 		d.Done = done
 		return c.save()
 	}
+	c.checkClonesAlone(d, runs)
 	hostOf := func(shape string) string {
 		if serving, _ := c.copyOf(d, shape); c.waitsForHost(d, serving) {
 			return serving.Key
@@ -8408,7 +8441,7 @@ type podCampaignTools struct{}
 
 var campaignCommands = map[string]func([]string) error{
 	"judge": runJudge, "neighbour-cpu": runNeighbourCPU, "shape-price": runShapePrice,
-	"shapes-report": runShapesReport, "campaign-plan": runCampaignPlan, "neighbour-schema": runNeighbourSchema,
+	"search-times": runSearchTimes, "shapes-report": runShapesReport, "campaign-plan": runCampaignPlan, "neighbour-schema": runNeighbourSchema,
 }
 
 func (podCampaignTools) Loadgen(_ context.Context, args []string) (int, error) {

@@ -38,6 +38,9 @@ type fakePGStats struct {
 	queueTableMissing              bool
 	queueLength                    int64
 	queueErr                       error
+	writeReadings                  []pgWritesReading
+	records                        [][]string
+	recordsFrom, recordsTo         time.Time
 
 	startReadErr, endReadErr, deallocErr, lockErr, sizeErr, graphsErr, activityErr error
 
@@ -198,6 +201,9 @@ func (f *fakePGStats) close() {
 }
 
 func (f *fakePGStats) tableExists(_ context.Context, name string) (bool, error) {
+	if name == "search_records" {
+		return f.records != nil, nil
+	}
 	if name != "search_items_queue" {
 		return false, fmt.Errorf("the fake was asked for the table %s", name)
 	}
@@ -209,6 +215,27 @@ func (f *fakePGStats) queueCount(context.Context) (int64, error) {
 	defer f.mu.Unlock()
 	f.queueReads++
 	return f.queueLength, nil
+}
+
+func (f *fakePGStats) writes(context.Context) (pgWritesReading, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.writeReadings) == 0 {
+		return pgWritesReading{}, errors.New("no reading")
+	}
+	r := f.writeReadings[0]
+	f.writeReadings = f.writeReadings[1:]
+	return r, nil
+}
+
+func (f *fakePGStats) searchRecords(_ context.Context, from, to time.Time, row func([]string) error) error {
+	f.recordsFrom, f.recordsTo = from, to
+	for _, r := range f.records {
+		if err := row(r); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (f *fakePGStats) extensions(context.Context) ([]pgExtension, error) { return f.extensionList, nil }
@@ -769,6 +796,31 @@ func TestPGStatementsCountsTheQueueBesideTheWindow(t *testing.T) {
 	}
 	if q := f.QueueCount; q == nil || !q.TableMissing || len(q.Seconds) != 0 || q.Failures != 0 || db.queueReads != 0 {
 		t.Errorf("on a database without the queue, queue_count is %+v after %d counts, want the table missing and no count", q, db.queueReads)
+	}
+}
+
+func TestPGStatementsKeepsTheWindowsWritesAndItsSearchRecords(t *testing.T) {
+	db := newFakePGStats()
+	db.writeReadings = []pgWritesReading{{inserted: 10, updated: 20, deleted: 1, walBytes: 1000, statementsWALBytes: 400}, {inserted: 15, updated: 50, deleted: 1, walBytes: 9000, statementsWALBytes: 2400}}
+	db.records = [][]string{{"2026-12-20T07:00:01Z", "/api/v1/search", "words", "ok", "200", "", "81000", "42000", "embed 42000 ok;bm25_read 9000 ok"}}
+	out, f, _, err := runPGStatementsAgainst(t, db)
+	if err != nil {
+		t.Fatalf("pg-statements: %v", err)
+	}
+	if want := (pgWritesWindow{RowsInserted: 5, RowsUpdated: 30, InstanceWALBytes: 8000, StatementsWALBytes: 2000}); f.Writes == nil || *f.Writes != want {
+		t.Errorf("writes are %+v, want the window's own %+v", f.Writes, want)
+	}
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(out), searchRecordsFile))
+	if want := strings.Join(searchRecordsColumns, ",") + "\n" + strings.Join(db.records[0], ",") + "\n"; err != nil || string(b) != want {
+		t.Errorf("%s holds %q (%v), want %q", searchRecordsFile, b, err, want)
+	}
+	if !db.recordsFrom.Equal(f.StartedAt) || !db.recordsTo.Equal(f.EndedAt) {
+		t.Errorf("the search records were read from %s to %s, want the window %s to %s", db.recordsFrom, db.recordsTo, f.StartedAt, f.EndedAt)
+	}
+
+	out, f, _, err = runPGStatementsAgainst(t, newFakePGStats())
+	if _, statErr := os.Stat(filepath.Join(filepath.Dir(out), searchRecordsFile)); err != nil || f.Writes != nil || !os.IsNotExist(statErr) {
+		t.Errorf("without either reading pg-statements ended with %v, writes %+v and its search records %v, want its other readings alone", err, f.Writes, statErr)
 	}
 }
 

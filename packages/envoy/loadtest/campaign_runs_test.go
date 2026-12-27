@@ -392,3 +392,28 @@ func TestCampaignRecordsEachRunsProductionSettingsAndTheirRules(t *testing.T) {
 		t.Errorf("the runs recorded production's settings by kind %v, want first and second runs among them", recorded)
 	}
 }
+
+func TestCampaignKeepsEachRunsSearchTimesAndGoesOnWithoutThem(t *testing.T) {
+	t.Parallel()
+	for _, fail := range []bool{false, true} {
+		tc := newTestCampaign(t, nil)
+		tc.tools.timesFail = fail
+		if err := tc.run(tc.start...); err != nil {
+			t.Fatalf("with search-times failing %v the campaign ended with %v; it printed:\n%s", fail, err, &tc.out)
+		}
+		st := tc.stateNow()
+		if st.Outcome == nil || st.Outcome.Named == "" {
+			t.Fatalf("with search-times failing %v the campaign named no shape: %+v", fail, st.Outcome)
+		}
+		for _, j := range st.Jobs {
+			if j.Role != campaignRoleShape || !j.Judged {
+				continue
+			}
+			_, err := os.Stat(filepath.Join(j.Dir, searchTimesFile))
+			said := strings.Contains(tc.out.String(), "loadgen search-times -step "+j.Dir)
+			if (err == nil) == fail || said != fail {
+				t.Errorf("with search-times failing %v, %s holds its times: %v, and the campaign says how to read them again: %v", fail, j.Name, err == nil, said)
+			}
+		}
+	}
+}

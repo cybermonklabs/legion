@@ -253,6 +253,38 @@ func TestCampaignTakesOnlyTheCopiesNotYetMadeWithAGonePreparedCopy(t *testing.T)
 	}
 }
 
+func TestCampaignGivesACloneItsOwnCheckOnlyWhereItsSourceHasNoRun(t *testing.T) {
+	t.Parallel()
+	first := func(shape string) campaignPlannedRun { return campaignPlannedRun{Shape: shape, Kind: shapeKindFirst} }
+	control := campaignPlannedRun{Shape: "prod-32", Kind: shapeKindControl}
+	running := []*campaignJob{{Name: "c1a2c-d2-w1-r1", Role: campaignRoleShape, Dump: 1, Shape: "prod-32", Kind: shapeKindFirst, State: jobRunning}}
+	for _, tc := range []struct {
+		name string
+		runs []campaignPlannedRun
+		jobs []*campaignJob
+		own  bool
+	}{
+		{"the clone's run alone", []campaignPlannedRun{first("n4-48")}, nil, true},
+		{"the clone's run beside its source's control", []campaignPlannedRun{first("n4-48"), control}, nil, true},
+		{"a run of each", []campaignPlannedRun{first("n4-48"), first("prod-32")}, nil, false},
+		{"the clone's run after a run of its source", []campaignPlannedRun{first("n4-48")}, running, false},
+	} {
+		dir := t.TempDir()
+		c := &campaign{dir: dir, records: testRecordsOf(t, dir, "c1a2c"), out: io.Discard, now: func() time.Time { return testCampaignSnapshot },
+			st: &campaignState{Jobs: tc.jobs, Config: campaignConfig{OneRecallCheck: true, RecallCommand: "check"}}}
+		clone := &campaignCopy{Key: "derive-1", Role: campaignRoleDerive, Shapes: []string{"n4-48"}}
+		d := &campaignDump{Index: 1, Snapshot: testCampaignSnapshot, Copies: []*campaignCopy{{Key: tableCopyPrepared, Role: campaignRolePrepare, Shapes: []string{"prod-32"}}, clone}}
+		c.st.Dumps = []*campaignDump{d}
+		c.checkClonesAlone(d, tc.runs)
+		if restored := (&campaignCopy{Key: "restore-hyperdisk_balanced", Role: campaignRolePrepare, Shapes: []string{"n4-48"}}); c.checkedCopy(d, restored) != restored {
+			t.Errorf("%s: a dump restored onto Hyperdisk is no clone, and its runs are decided by another copy's check", tc.name)
+		}
+		if checked := c.checkedCopy(d, clone); (checked == clone) != tc.own || c.waitsForHost(d, clone) != tc.own {
+			t.Errorf("%s: the clone's runs are decided by the check of %s, and the clone waits for a host of its own: %v; want its own check %v", tc.name, checked.Key, c.waitsForHost(d, clone), tc.own)
+		}
+	}
+}
+
 func TestCampaignMakesNothingOnADumpPastItsCopiesTwentyFourHours(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
