@@ -327,5 +327,26 @@ func (r *run) preprocess(ctx context.Context) error {
 		slices.Sort(st.reads)
 		slices.Sort(st.outside)
 	}
+	// Each compiled file is named with the headers of its module that it reads, in the order the
+	// compiler listed them. One list for the whole binary would not do: a file can move to a
+	// header that another file of the package reads already. A header is named by its path inside
+	// the module, never by this machine's, so two machines make one key.
+	for _, u := range units {
+		if u.err != nil {
+			continue
+		}
+		inModule := func(path string) (string, bool) {
+			rel, ok := strings.CutPrefix(filepath.Clean(path), u.st.pkg.Root+string(filepath.Separator))
+			return filepath.ToSlash(rel), ok
+		}
+		file, _ := inModule(u.file)
+		parts := []string{"reads", u.st.pkg.Module, u.st.pkg.ID, file}
+		for _, read := range u.reads {
+			if name, ok := inModule(read); ok {
+				parts = append(parts, "module", name)
+			}
+		}
+		r.compiled = append(r.compiled, strings.Join(parts, " "))
+	}
 	return nil
 }
