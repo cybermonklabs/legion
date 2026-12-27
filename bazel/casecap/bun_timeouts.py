@@ -19,6 +19,13 @@ from casecap.graph import EXCEPTIONS, read_rows
 
 DEFAULT_MS = 5_000
 MAX_MS = 60_000
+# What a `bun test` the Bazel runner starts gets when its command names no --timeout: the runner
+# names one for every capped run (bazel/bun/case-timeout.sh), the 60 s cap held down to what is
+# left of the target's deadline where deadline.sh gives one. That trim is a wall-clock reading no
+# source holds, and it can only lower the guard, so the cap is the figure this comparison holds
+# both sides of a runner command to. A command the runner does not start, a manifest script a
+# person runs by hand among them, still gets Bun's own DEFAULT_MS.
+RUNNER_DEFAULT_MS = MAX_MS
 ONE_TEST = re.compile(r"bun[ \t]+test(?:[ \t]+[^\s;&|<>()`$'\"\\]+)*")
 BLACKHOLE = "bash e2e/__tests__/with-blackhole-network.sh "
 SOURCE = re.compile(r"\.[cm]?[jt]sx?$")
@@ -62,8 +69,8 @@ def command_words(command, manifest):
     return shlex.split(script)[2:] + command[3:]
 
 
-def command_timeout(words, *, enforce=True):
-    timeout = DEFAULT_MS
+def command_timeout(words, *, enforce=True, default=DEFAULT_MS):
+    timeout = default
     args = iter(words)
     for arg in args:
         flag, equals, value = arg.partition("=")
@@ -734,9 +741,9 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
         preload_sources = set()
         file_commands = []
         for target, directory, words in current_commands:
-            after = command_timeout(words)
+            after = command_timeout(words, default=RUNNER_DEFAULT_MS)
             before_dir, before_words = old_commands.get(target, (directory, words))
-            before = command_timeout(before_words, enforce=False)
+            before = command_timeout(before_words, enforce=False, default=RUNNER_DEFAULT_MS)
             if after > before:
                 problems.append(f"{target}: --timeout rose from {before} to {after} ms")
             held = graph.sources(graph.deps([target]))

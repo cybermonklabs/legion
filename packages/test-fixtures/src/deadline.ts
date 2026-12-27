@@ -147,23 +147,56 @@ export function realTimeDeadline(caller: string): {
   if (!runner.inBunTest) {
     throw new Error(`${caller} waits on Bun's fake clock, which only \`bun test\` runs`);
   }
-  const { at, source } = deadlineFor(newestMark ?? 0, caller);
+  // With no mark, the wait's own start is now, so the deadline is read from now and the alarm
+  // takes the time between. A mark's alarm is already armed, at the same moment.
+  const now = performance.now();
+  const { at, source } = deadlineFor(newestMark ?? now, caller);
   const never = new Promise<void>(() => undefined);
   if (!Number.isFinite(at)) return { passed: () => false, reached: never, source };
-  const alarm = newestMark === undefined ? alarmAfter(at) : markAlarm;
+  const alarm = newestMark === undefined ? alarmAfter(at - now) : markAlarm;
   return { passed: () => alarm?.passed === true, reached: alarm?.reached ?? never, source };
+}
+
+// Bun's fake clock moves performance.timeOrigin, and a row's mark is taken in real time, so the
+// origin is read once here, as this module loads, before any row can start a fake clock.
+const TIME_ORIGIN = performance.timeOrigin;
+
+// The end of the target's own budget, in performance.now() milliseconds, or undefined where no
+// deadline.sh runs this target. bazel/sh/deadline.sh exports it as whole epoch seconds, 5 s
+// before its TERM, so it is the room a row's failure has to be printed and read.
+function targetEndAt(): number | undefined {
+  const end = process.env["LEGION_DEADLINE_END"];
+  if (end === undefined || end === "") return undefined;
+  if (!/^[0-9]+$/.test(end)) {
+    throw new Error(
+      `LEGION_DEADLINE_END is ${JSON.stringify(end)}, not the whole epoch seconds ` +
+        "bazel/sh/deadline.sh exports as the end of the target's budget"
+    );
+  }
+  return Number(end) * 1_000 - TIME_ORIGIN;
 }
 
 export function deadlineFor(start: number, caller: string): Deadline {
   runner ??= runnerFrom(ownCommandLine(), declaredGuardMs);
   if (runner.inBunTest) {
+    // Two moments bound the wait, and the earlier of them is its deadline: the row's guard less
+    // its margin, and the end of the target's budget. A guard that reaches or passes the end of
+    // the target would expire after the target is already dead, so a hang under it could only
+    // appear as a bare TIMEOUT; the end is what gives the failure its room to name the fact it
+    // waited for. The only rows this moves are those still waiting in the target's last 5 s.
+    const end = targetEndAt();
+    const endSource =
+      "at the end of the target's budget (LEGION_DEADLINE_END), 5 s before deadline.sh's TERM";
     const guard = rowGuardMs ?? runner.guardMs;
     if (guard === 0) {
-      return {
-        at: Number.POSITIVE_INFINITY,
-        left: Number.POSITIVE_INFINITY,
-        source: "with no deadline (bun test --timeout 0)",
-      };
+      if (end === undefined) {
+        return {
+          at: Number.POSITIVE_INFINITY,
+          left: Number.POSITIVE_INFINITY,
+          source: "with no deadline (bun test --timeout 0)",
+        };
+      }
+      return { at: end, left: end - start, source: `${endSource} (bun test --timeout 0)` };
     }
     const margin = Math.max(1_000, guard / 20);
     const counted =
@@ -171,13 +204,13 @@ export function deadlineFor(start: number, caller: string): Deadline {
         ? ", counted from the wait's own start because no row-deadline preload took a mark"
         : "";
     const at = (newestMark ?? start) + guard - margin;
-    return {
-      at,
-      left: newestMark === undefined ? guard - margin : at - start,
-      source:
-        `${margin} ms before the row's guard of ${guard} ms ` +
-        `(${rowGuardMs !== undefined ? "useRowGuard" : "bun test --timeout"})${counted}`,
-    };
+    const guardSource =
+      `${margin} ms before the row's guard of ${guard} ms ` +
+      `(${rowGuardMs !== undefined ? "useRowGuard" : "bun test --timeout"})${counted}`;
+    if (end !== undefined && end < at) {
+      return { at: end, left: end - start, source: `${endSource}, sooner than ${guardSource}` };
+    }
+    return { at, left: at - start, source: guardSource };
   }
   const proof = process.env["LEGION_PROOF_DEADLINE_MS"];
   if (proof === undefined || proof === "") {

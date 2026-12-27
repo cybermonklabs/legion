@@ -1,7 +1,7 @@
 # A Bun test waits for its fact, and its command sets its one guard
 
 - Under real timers, wait for a fact through `@legion/test-fixtures/wait` (`until`, `settled`), and give the wait no duration.
-  Each wait ends at its row's deadline: the newest mark of the row-deadline preload plus the command's `--timeout`, less a margin, so that the wait's own failure prints before Bun's timeout ends the row (`packages/test-fixtures/src/wait.ts`).
+  Each wait ends at the earlier of two moments: its row's deadline, the newest mark of the row-deadline preload plus the command's `--timeout` less a margin, so that the wait's own failure prints before Bun's timeout ends the row; and the end of the target's budget (`LEGION_DEADLINE_END`, which `bazel/sh/deadline.sh` exports 5 s before its TERM), so that a wait still open in the target's last 5 s prints too (`packages/test-fixtures/src/wait.ts`, `packages/test-fixtures/src/deadline.ts`).
   A probe that throws ends the wait at once, so a probe that reads a report which makes its fact impossible throws.
   `until` and `settled` refuse to start under `jest.useFakeTimers()`, because those timers hold `performance.now()` and every timer still until the test advances them (`packages/test-fixtures/src/wait.ts`).
   In a Dispatch `web/src` test, a Testing Library `waitFor` or `findBy*` query that sets no `timeout` of its own is this path too, because `packages/dispatch/web/src/__tests__/setup.ts` takes its budget from `timeLeft()`; a Testing Library wait under fake timers is not.
@@ -62,7 +62,7 @@
   So `packages/test-fixtures` and `packages/pi-envoy`, which run non-parallel, keep `--timeout` in their `test` scripts, and a plain `bun test` in them (no `--timeout`) gives each row Bun's 5000 ms default, not the script's guard.
   `packages/pi-legion`'s `test:main` runs `--parallel=4`, so it sets the guard through a preload (`test-timeout-preload.ts`):
   inside a `--test-worker` it calls `setDefaultTimeout` beside `@legion/test-fixtures/deadline`'s `declareGuard`, so Bun's kill and the shared wait's deadline are one length for every worker.
-  It sets neither outside a worker, because a non-parallel `bun test` would raise the deadline for the first file alone, so `bun test` (and a `--parallel` run of a single file, which takes no worker) keeps Bun's 5000 ms, as on main;
+  It sets neither outside a worker, because a non-parallel `bun test` would raise the deadline for the first file alone, so a `bun test` a person runs by hand (and a `--parallel` run of a single file, which takes no worker) keeps Bun's 5000 ms, as on main; under Bazel a command the runner starts gets a `--timeout` of its own wherever its own command names none, the 60 s case cap held down to what is left of the target's budget (`bazel/bun/case-timeout.sh`);
   only the `--parallel=4` `bun run test:main` gets the 300000 ms guard.
   The declared guard wins over the command line, so the worker `--timeout=5000` that `--parallel` injects does not lower it;
   a package that declares none takes the command line's `--timeout`, unchanged.

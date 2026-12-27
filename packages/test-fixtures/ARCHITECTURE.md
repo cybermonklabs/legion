@@ -20,7 +20,7 @@ Its `package.json`'s `exports` lists the modules a test of another package may i
 ## Invariants
 
 - A test waits for a fact through the shared wait, or the fake-clock wait on Bun's fake clock, and gives it no duration.
-  Each wait ends at its row's deadline, which the command's one guard and the row-deadline preload set, so the wait's own failure, naming what it waited for, prints before Bun's timeout ends the row.
+  Each wait ends at its row's deadline, which the command's one guard and the row-deadline preload set, or at the end of the target's budget (`LEGION_DEADLINE_END`) where that comes first, so the wait's own failure, naming what it waited for, prints before Bun's timeout ends the row and before `deadline.sh`'s TERM ends the target.
 
 - A test that writes to PostgreSQL makes a database of its own, never using the one the environment names: that is the server's shared database, which other test binaries, files and pod roles write too.
 
