@@ -391,6 +391,20 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 		}
 		return parent != nil && parent.Kind == "issue" && parent.ID == replyIssue && edge.Node.ParentVersion == nil
 	}
+	withoutParent := func(t *testing.T, edge referenceRowsEdge) referenceRowsEdge {
+		t.Helper()
+		parent, err := json.Marshal(edge.Node.Parent)
+		if err != nil {
+			t.Fatalf("encode the parent of %s: %v", edge.name(), err)
+		}
+		named := append([]byte(`"parent":`), parent...)
+		if held := bytes.Count(edge.raw, named); held != 1 {
+			t.Fatalf("the row of %s holds %s %d times, want once: %s", edge.name(), named, held, edge.raw)
+		}
+		edge.raw = bytes.Replace(edge.raw, named, []byte(`"parent":null`), 1)
+		edge.Node.Parent = nil
+		return edge
+	}
 	alice, bob := referenceRowsPerson(handler, "alice", true), referenceRowsPerson(handler, "bob", false)
 	listsPrivate := referenceRowsSession(t, rig, "a session whose list names PRIV", "PRIV")
 	listsNone := referenceRowsSession(t, rig, "a session whose list names no private project")
@@ -421,6 +435,13 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 		for _, surface := range []string{"header", "details"} {
 			t.Run(reader.name+"/"+surface, func(t *testing.T) {
 				want := referenceRowsOracle(whole, issue, surface, withheld)
+				if reader.name != "alice" {
+					for index, edge := range want.edges {
+						if ofReply(edge) {
+							want.edges[index] = withoutParent(t, edge)
+						}
+					}
+				}
 				if len(want.edges) <= 40 {
 					t.Fatalf("the seed lists %d rows on %s, want more than 40, so a page at 40 holds some", len(want.edges), surface)
 				}
