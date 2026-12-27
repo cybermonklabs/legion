@@ -92,6 +92,7 @@ type ghKeyedWrites struct {
 	stderr       io.Writer
 	ownersDir    string
 	opened       func()
+	deadline     time.Time
 }
 
 func newGhKeyedWrites(env map[string]string, stderr io.Writer) *ghKeyedWrites {
@@ -433,7 +434,12 @@ func (k *ghKeyedWrite) answered(ctx context.Context, status int) {
 }
 
 func (k *ghKeyedWrite) settle(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ghKeyedJournalBound)
+	var cancel context.CancelFunc
+	if !k.writes.deadline.IsZero() {
+		ctx, cancel = context.WithDeadline(context.WithoutCancel(ctx), k.writes.deadline)
+	} else {
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), ghKeyedJournalBound)
+	}
 	defer cancel()
 	if err := k.writes.update(ctx, false, func(journal *ghKeyedJournal, _ time.Time) {
 		attempts := journal.Writes[k.key]

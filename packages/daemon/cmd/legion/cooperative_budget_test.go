@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -124,13 +126,20 @@ func TestCooperativeReadWaitsForItsStartedChildAfterTheDeadline(t *testing.T) {
 
 func standInWaitingForRelease(t *testing.T, dir, name, answer string) (started, release string) {
 	t.Helper()
-	started, release = filepath.Join(t.TempDir(), name+".started"), filepath.Join(t.TempDir(), name+".release")
+	releaseDir := t.TempDir()
+	started, release = filepath.Join(t.TempDir(), name+".started"), filepath.Join(releaseDir, name+".release")
 	t.Cleanup(func() {
 		if err := os.WriteFile(release, nil, 0o600); err != nil {
 			t.Error(err)
 		}
+		if pid, ok := standInPID(started); ok {
+			testwait.Eventually(t, "the released stand-in "+name+" to exit before deleting its files", func() bool {
+				return !standInRuns(pid, filepath.Join(dir, name))
+			})
+		}
 	})
-	script := "#!/bin/sh\nprintf '%s\\n' $$ > " + shellprefix.Literal(started) + "\nwhile [ ! -e " + shellprefix.Literal(release) + " ]; do sleep 0.05; done\nprintf '%s' " + shellprefix.Literal(answer) + "\n"
+	script := "#!/bin/sh\nprintf '%s\\n' $$ > " + shellprefix.Literal(started) +
+		"\nwhile [ ! -e " + shellprefix.Literal(release) + " ] && [ -d " + shellprefix.Literal(releaseDir) + " ]; do sleep 0.05; done\nprintf '%s' " + shellprefix.Literal(answer) + "\n"
 	if err := execfile.Write(filepath.Join(dir, name), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -168,6 +177,13 @@ func TestCooperativeLocalReadsAnswerAfterTheDeadlinePassedWhileTheyRan(t *testin
 			deadline := newPassedDeadline()
 			defer deadline.pass()
 			answered := make(chan error, 1)
+			joined := false
+			t.Cleanup(func() {
+				_ = os.WriteFile(release, nil, 0o600)
+				if !joined {
+					testwait.Receive(t, "the released local read to join before deleting its files", answered)
+				}
+			})
 			go func() { answered <- tc.read(ghroute.Cooperative(deadline)) }()
 			var pidText []byte
 			testwait.Eventually(t, "the stand-in "+tc.program+" to start", func() bool {
@@ -186,6 +202,7 @@ func TestCooperativeLocalReadsAnswerAfterTheDeadlinePassedWhileTheyRan(t *testin
 				t.Fatal(err)
 			}
 			err := testwait.Receive(t, tc.name+" whose deadline passed while its child ran", answered)
+			joined = true
 			if tc.nextRefused {
 				var notStarted *ghroute.NotStarted
 				if !errors.As(err, &notStarted) || notStarted.What != "git config" {
@@ -270,10 +287,15 @@ func TestRelayReportsOnlyAResponseItsBudgetCut(t *testing.T) {
 	}
 	cancelled, stop := context.WithCancel(context.Background())
 	stop()
-	relays = &ghRelays{deadline: deadline}
+	relays = &ghRelays{deadline: time.Now().Add(time.Hour)}
 	relays.noteSpent(read.WithContext(cancelled), false)
 	if len(relays.failures) != 0 {
 		t.Fatalf("a cancelled request was reported as a spent budget: %v", relays.failures)
+	}
+	relays = &ghRelays{deadline: deadline}
+	relays.noteSpent(read.WithContext(cancelled), false)
+	if len(relays.failures) != 0 {
+		t.Fatalf("a cancelled request after the deadline was reported as a spent budget: %v", relays.failures)
 	}
 }
 
@@ -306,17 +328,14 @@ func TestRelayHandlerReportsTheRequestItsBudgetCut(t *testing.T) {
 				} else {
 					reached <- struct{}{}
 				}
-				select {
-				case <-request.Context().Done():
-				case <-deadline.Done():
-				}
+				<-request.Context().Done()
 			})
 			relays, _ := ghRelayPeer(t, roots)
 			relays.deadline = time.Now().Add(time.Hour)
 			relay := relays.children[0]
 			ghRelayRedirectUpstream(relay, upstream)
 			request := httptest.NewRequest(http.MethodGet, "https://api.github.com/repos/example/project", nil).WithContext(deadline)
-			writer := &ghBudgetBodyResponse{ResponseRecorder: httptest.NewRecorder(), wrote: reached}
+			writer := &ghBudgetBodyResponse{ghBudgetDeadlineResponse: ghBudgetResponse(), wrote: reached}
 			ended := make(chan any, 1)
 			go func() {
 				defer func() { ended <- recover() }()
@@ -335,7 +354,7 @@ func TestRelayHandlerReportsTheRequestItsBudgetCut(t *testing.T) {
 }
 
 type ghBudgetBodyResponse struct {
-	*httptest.ResponseRecorder
+	*ghBudgetDeadlineResponse
 	wrote chan<- struct{}
 }
 
@@ -368,7 +387,7 @@ func TestRelayHandlerDoesNotReportAnAnswerCompletedBeforeFinalization(t *testing
 	relay := relays.children[0]
 	ghRelayRedirectUpstream(relay, upstream)
 	request := ghCacheBoundaryRequest(t, "/repos/acme/widgets/complete").WithContext(deadline)
-	writer := httptest.NewRecorder()
+	writer := ghBudgetResponse()
 	relay.ServeHTTP(writer, request)
 	if deadline.Err() == nil {
 		t.Fatal("the answer never reached cache finalization")
@@ -387,19 +406,21 @@ func TestRelayJournalSettlementDoesNotReportAnAnsweredRequest(t *testing.T) {
 			defer deadline.pass()
 			owners, _ := gitCredentialBundle(t)
 			call := ghCallForTest(t, map[string]string{
-				"DISPATCH_SESSION_ID": "budget-journal",
-				"XDG_STATE_HOME":      t.TempDir(),
+				"DISPATCH_HOST":        "omp",
+				"DISPATCH_SESSION_ID":  "budget-journal",
+				"XDG_STATE_HOME":       t.TempDir(),
 				"LEGION_GH_OWNERS_DIR": owners,
 			})
 			relays := call.relays
 			relays.deadline = time.Now().Add(time.Hour)
 			const target = "https://api.github.com/repos/acme/widgets/issues/7/comments"
 			const body = `{"body":"a comment"}`
-			var marker string
+			var marker atomic.Value
 			upstream, roots := ghRelayUpstream(t, func(w http.ResponseWriter, request *http.Request) {
 				answer := `{"id":42}`
 				if recovered {
-					answer = fmt.Sprintf(`[{"id":42,"body":%q}]`, "a comment"+marker)
+					shown, _ := marker.Load().(string)
+					answer = fmt.Sprintf(`[{"id":42,"body":%q}]`, "a comment"+shown)
 				}
 				w.Header().Set("Content-Length", strconv.Itoa(len(answer)))
 				if !recovered {
@@ -422,12 +443,12 @@ func TestRelayJournalSettlementDoesNotReportAnAnsweredRequest(t *testing.T) {
 				if write == nil {
 					t.Fatal("the first attempt was not journaled")
 				}
-				marker = write.marker()
+				marker.Store(write.marker())
 				write.done()
 				now := time.Now().Add(ghKeyedSettle + time.Second)
 				relays.writes.now = func() time.Time { return now }
 			}
-			writer := &ghBudgetFlushedResponse{ResponseRecorder: httptest.NewRecorder(), pass: deadline.pass}
+			writer := &ghBudgetFlushedResponse{ghBudgetDeadlineResponse: ghBudgetResponse(), pass: deadline.pass}
 			request := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body)).WithContext(deadline)
 			relay.ServeHTTP(writer, request)
 			if writer.Code != http.StatusCreated || !strings.Contains(writer.Body.String(), `"id":42`) || deadline.Err() == nil {
@@ -441,12 +462,12 @@ func TestRelayJournalSettlementDoesNotReportAnAnsweredRequest(t *testing.T) {
 }
 
 type ghBudgetFlushedResponse struct {
-	*httptest.ResponseRecorder
+	*ghBudgetDeadlineResponse
 	pass func()
 }
 
 func (w *ghBudgetFlushedResponse) Flush() {
-	w.ResponseRecorder.Flush()
+	w.ghBudgetDeadlineResponse.Flush()
 	w.pass()
 }
 
@@ -456,8 +477,9 @@ func TestRelayReportsOnlyOnceWhenItsBudgetEndsTheJournalLockWait(t *testing.T) {
 	defer deadline.pass()
 	owners, _ := gitCredentialBundle(t)
 	call := ghCallForTest(t, map[string]string{
-		"DISPATCH_SESSION_ID": "budget-lock",
-		"XDG_STATE_HOME":      t.TempDir(),
+		"DISPATCH_HOST":        "omp",
+		"DISPATCH_SESSION_ID":  "budget-lock",
+		"XDG_STATE_HOME":       t.TempDir(),
 		"LEGION_GH_OWNERS_DIR": owners,
 	})
 	relays := call.relays
@@ -472,7 +494,7 @@ func TestRelayReportsOnlyOnceWhenItsBudgetEndsTheJournalLockWait(t *testing.T) {
 	ended := make(chan any, 1)
 	go func() {
 		defer func() { ended <- recover() }()
-		relay.ServeHTTP(httptest.NewRecorder(), request)
+		relay.ServeHTTP(ghBudgetResponse(), request)
 	}()
 	testwait.Receive(t, "the write to wait for the journal lock", tracked.waiting)
 	deadline.pass()
@@ -482,5 +504,181 @@ func TestRelayReportsOnlyOnceWhenItsBudgetEndsTheJournalLockWait(t *testing.T) {
 	relays.reportFailures()
 	if text := stderr.String(); strings.Count(text, "\n") != 1 || !strings.Contains(text, ghDeadlineVar) {
 		t.Fatalf("journal lock deadline printed %q, want one budget line", text)
+	}
+}
+
+func TestRelaySkipsBothOptionalDiagnosticProbesUnderABudget(t *testing.T) {
+	t.Parallel()
+	call := ghCallForTest(t, nil)
+	relays := call.relays
+	relays.deadline = time.Now().Add(time.Hour)
+	var stderr bytes.Buffer
+	relays.stderr = &stderr
+	relay := &ghRelay{owner: relays, kind: ghKindRun}
+	request := httptest.NewRequest(http.MethodGet, "https://api.github.com/repos/example/project", nil)
+	relay.failed(request, errors.New("net/http: TLS handshake timeout"))
+	if !strings.Contains(stderr.String(), "neither optional diagnostic probe was run under the caller's cooperative budget") {
+		t.Fatalf("budgeted TLS timeout stderr = %q", stderr.String())
+	}
+	if len(relays.failures) != 1 || !strings.Contains(relays.failures[0], "net/http: TLS handshake timeout") {
+		t.Fatalf("original TLS request failure = %v", relays.failures)
+	}
+}
+
+type ghBudgetDeadlineResponse struct {
+	*httptest.ResponseRecorder
+	readDeadline, writeDeadline time.Time
+}
+
+func ghBudgetResponse() *ghBudgetDeadlineResponse {
+	return &ghBudgetDeadlineResponse{ResponseRecorder: httptest.NewRecorder()}
+}
+
+func (w *ghBudgetDeadlineResponse) SetReadDeadline(deadline time.Time) error {
+	w.readDeadline = deadline
+	return nil
+}
+
+func (w *ghBudgetDeadlineResponse) SetWriteDeadline(deadline time.Time) error {
+	w.writeDeadline = deadline
+	return nil
+}
+
+type ghBudgetIOResponse struct {
+	*ghBudgetDeadlineResponse
+	input, output net.Conn
+}
+
+func (w *ghBudgetIOResponse) SetReadDeadline(deadline time.Time) error {
+	w.readDeadline = deadline
+	if w.input != nil {
+		return w.input.SetReadDeadline(deadline)
+	}
+	return nil
+}
+
+func (w *ghBudgetIOResponse) SetWriteDeadline(deadline time.Time) error {
+	w.writeDeadline = deadline
+	if w.output != nil {
+		return w.output.SetWriteDeadline(deadline)
+	}
+	return nil
+}
+
+func (w *ghBudgetIOResponse) Write(body []byte) (int, error) {
+	if w.output != nil {
+		return w.output.Write(body)
+	}
+	return w.ghBudgetDeadlineResponse.Write(body)
+}
+
+func TestRelayDeadlineEndsABlockedUploadBeforeAnyUpstreamRequest(t *testing.T) {
+	t.Parallel()
+	input, send := net.Pipe()
+	defer input.Close()
+	defer send.Close()
+	relays := ghCallForTest(t, nil).relays
+	relays.deadline = time.Unix(1, 0)
+	relay := &ghRelay{owner: relays}
+	request := httptest.NewRequest(http.MethodPost, "https://api.github.com/repos/example/project/issues", input)
+	request.ContentLength = 32
+	writer := &ghBudgetIOResponse{ghBudgetDeadlineResponse: ghBudgetResponse(), input: input}
+	ended := make(chan any, 1)
+	go func() {
+		defer func() { ended <- recover() }()
+		relay.ServeHTTP(writer, request)
+	}()
+	if cause := testwait.Receive(t, "the incoming upload read to end at its deadline", ended); cause != http.ErrAbortHandler {
+		t.Fatalf("blocked upload ended with %v, want http.ErrAbortHandler before any transport exists", cause)
+	}
+	if !writer.readDeadline.Equal(relays.deadline) || !writer.writeDeadline.Equal(relays.deadline) {
+		t.Fatalf("upload deadlines = %v, %v; want %v", writer.readDeadline, writer.writeDeadline, relays.deadline)
+	}
+	if len(relays.failures) == 0 || !strings.Contains(relays.failures[len(relays.failures)-1], ghDeadlineVar) {
+		t.Fatalf("blocked upload reports = %v, want spent-budget report", relays.failures)
+	}
+}
+
+func TestRelayDeadlineEndsABlockedConsumerAfterTheUpstreamAnswers(t *testing.T) {
+	t.Parallel()
+	upstreamReached := make(chan struct{}, 1)
+	upstream, roots := ghRelayUpstream(t, func(w http.ResponseWriter, request *http.Request) {
+		upstreamReached <- struct{}{}
+		w.Header().Set("Content-Length", "15")
+		_, _ = io.WriteString(w, "complete answer")
+	})
+	relays, _ := ghRelayPeer(t, roots)
+	relays.deadline = time.Unix(1, 0)
+	relay := relays.children[0]
+	ghRelayRedirectUpstream(relay, upstream)
+	output, receive := net.Pipe()
+	defer output.Close()
+	defer receive.Close()
+	writer := &ghBudgetIOResponse{ghBudgetDeadlineResponse: ghBudgetResponse(), output: output}
+	request := httptest.NewRequest(http.MethodGet, "https://api.github.com/repos/example/project", nil).WithContext(testwait.Context(t))
+	ended := make(chan any, 1)
+	go func() {
+		defer func() { ended <- recover() }()
+		relay.ServeHTTP(writer, request)
+	}()
+	testwait.Receive(t, "the upstream to answer before testing the blocked consumer", upstreamReached)
+	if cause := testwait.Receive(t, "the downstream response write to end at its deadline", ended); cause != http.ErrAbortHandler {
+		t.Fatalf("blocked consumer ended with %v, want http.ErrAbortHandler", cause)
+	}
+	if !writer.writeDeadline.Equal(relays.deadline) {
+		t.Fatalf("consumer write deadline = %v, want %v", writer.writeDeadline, relays.deadline)
+	}
+	if len(relays.failures) != 1 || !strings.Contains(relays.failures[0], ghDeadlineVar) {
+		t.Fatalf("blocked consumer reports = %v, want one spent-budget report", relays.failures)
+	}
+}
+
+func TestRelayFinalizationKeepsTheOriginalBudgetWithoutAFreshTimeout(t *testing.T) {
+	t.Parallel()
+	want := time.Unix(1, 0)
+	relays := ghCallForTest(t, nil).relays
+	relays.setBudget(want)
+	ctx, stop := relays.cache.finalizeContext(context.Background(), ghCacheFinalizeBound)
+	defer stop()
+	if got, _ := ctx.Deadline(); !got.Equal(want) {
+		t.Fatalf("cache finalization deadline = %v, want original %v", got, want)
+	}
+	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		t.Fatalf("cache finalization lost the original deadline: %v", ctx.Err())
+	}
+}
+
+type ghBudgetFinalFlushResponse struct {
+	*ghBudgetDeadlineResponse
+	flushed bool
+}
+
+func (w *ghBudgetFinalFlushResponse) FlushError() error {
+	w.flushed = true
+	return os.ErrDeadlineExceeded
+}
+
+func TestRelayDoesNotMarkABufferedAnswerCompleteBeforeItsFinalFlush(t *testing.T) {
+	t.Parallel()
+	upstream, roots := ghRelayUpstream(t, func(w http.ResponseWriter, request *http.Request) {
+		w.Header().Set("Content-Length", "15")
+		_, _ = io.WriteString(w, "complete answer")
+	})
+	relays, _ := ghRelayPeer(t, roots)
+	relays.deadline = time.Unix(1, 0)
+	relay := relays.children[0]
+	ghRelayRedirectUpstream(relay, upstream)
+	writer := &ghBudgetFinalFlushResponse{ghBudgetDeadlineResponse: ghBudgetResponse()}
+	request := httptest.NewRequest(http.MethodGet, "https://api.github.com/repos/example/project", nil)
+	ended := make(chan any, 1)
+	go func() {
+		defer func() { ended <- recover() }()
+		relay.ServeHTTP(writer, request)
+	}()
+	if cause := testwait.Receive(t, "the final buffered write to refuse its failed flush", ended); cause != http.ErrAbortHandler {
+		t.Fatalf("final flush ended with %v, want http.ErrAbortHandler", cause)
+	}
+	if !writer.flushed || len(relays.failures) != 1 || !strings.Contains(relays.failures[0], ghDeadlineVar) {
+		t.Fatalf("final flush = %t, reports = %v; want one cut-answer report", writer.flushed, relays.failures)
 	}
 }

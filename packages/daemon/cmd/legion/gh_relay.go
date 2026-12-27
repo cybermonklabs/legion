@@ -80,6 +80,16 @@ func newGhRelays(stderr io.Writer, call *ghCallRecord) *ghRelays {
 	return &ghRelays{stderr: stderr, cache: newGhRelayCache(), call: call, writes: newGhKeyedWrites(call.env, stderr)}
 }
 
+func (r *ghRelays) setBudget(deadline time.Time) {
+	r.deadline = deadline
+	r.cache.finalizeContext = func(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+		return context.WithDeadline(parent, deadline)
+	}
+	if r.writes != nil {
+		r.writes.deadline = deadline
+	}
+}
+
 func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -233,6 +243,17 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	upstream.URL.User, upstream.URL.Fragment, upstream.URL.RawFragment = nil, "", ""
 	upstream.Close = false
 	ghRelayStripHopHeaders(upstream.Header)
+	controller := http.NewResponseController(w)
+	if !r.owner.deadline.IsZero() {
+		if err := controller.SetReadDeadline(r.owner.deadline); err != nil {
+			r.failed(upstream, fmt.Errorf("bound gh's incoming request body: %w", err))
+			panic(http.ErrAbortHandler)
+		}
+		if err := controller.SetWriteDeadline(r.owner.deadline); err != nil {
+			r.failed(upstream, fmt.Errorf("bound gh's response writes: %w", err))
+			panic(http.ErrAbortHandler)
+		}
+	}
 	if err := ghRelayReplayable(upstream); err != nil {
 		r.failed(upstream, err)
 		panic(http.ErrAbortHandler)
@@ -270,7 +291,6 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	}
 	w.WriteHeader(response.StatusCode)
 	streaming := response.ContentLength < 0 || strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream")
-	controller := http.NewResponseController(w)
 	if streaming {
 		if err := controller.Flush(); err != nil {
 			panic(http.ErrAbortHandler)
@@ -301,18 +321,12 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 			break
 		}
 	}
-	if write != nil {
-		if err := controller.Flush(); err != nil {
-			panic(http.ErrAbortHandler)
-		}
-		answered = true
-		write.answered(upstream.Context(), response.StatusCode)
-	}
-	if capture != nil && !streaming {
+	if write != nil || capture != nil && !streaming || !r.owner.deadline.IsZero() {
 		if err := controller.Flush(); err != nil {
 			panic(http.ErrAbortHandler)
 		}
 	}
+	write.answered(upstream.Context(), response.StatusCode)
 	answered = true
 	capture.store()
 	for name, values := range response.Trailer {
@@ -378,11 +392,11 @@ func (r *ghRelay) failed(request *http.Request, err error) {
 		return
 	}
 	if tlstimeout.IsTimeout(err) {
-		ctx := request.Context()
-		if !r.owner.deadline.IsZero() {
-			ctx = context.WithoutCancel(ctx)
+		if r.owner.deadline.IsZero() {
+			ghTLSTimeouts(r.owner.stderr).RecordContext(request.Context(), request.URL.Host, tlstimeout.HandshakeTimeout)
+		} else {
+			fmt.Fprintln(r.owner.stderr, "legion gh: TLS handshake timeout; neither optional diagnostic probe was run under the caller's cooperative budget")
 		}
-		ghTLSTimeouts(r.owner.stderr).RecordContext(ctx, request.URL.Host, tlstimeout.HandshakeTimeout)
 	}
 	if r.kind == ghKindGuardRead {
 		return
@@ -455,7 +469,11 @@ func (r *ghRelays) close() {
 }
 
 func (r *ghRelays) noteSpent(request *http.Request, answered bool) {
-	if answered || r.deadline.IsZero() || !errors.Is(request.Context().Err(), context.DeadlineExceeded) {
+	err := request.Context().Err()
+	if answered || r.deadline.IsZero() || errors.Is(err, context.Canceled) {
+		return
+	}
+	if !errors.Is(err, context.DeadlineExceeded) && time.Now().Before(r.deadline) {
 		return
 	}
 	r.mu.Lock()
