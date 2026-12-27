@@ -172,7 +172,11 @@ func (r *Reader) stop() error {
 	}
 	for r.loseClosed() {
 	}
+	closes := r.ledger.isOver(at)
 	r.ledger.roll(at)
+	if closes {
+		r.readDrops()
+	}
 	for r.loseClosed() {
 	}
 	r.retire(r.current)
@@ -669,7 +673,10 @@ func (r *Reader) countDrops(l *link) {
 		l.dropped = dropped
 	}
 	if err == nil {
-		l.sampled, l.uncertain, l.checked = true, l.overflowOpen, sampledAt
+		l.sampled, l.uncertain = true, l.overflowOpen
+		if !r.ledger.isOver(sampledAt) {
+			l.checked = sampledAt
+		}
 	}
 }
 

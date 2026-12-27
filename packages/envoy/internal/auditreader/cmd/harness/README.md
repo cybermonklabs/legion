@@ -33,6 +33,7 @@ It also waits for the JetStream leader's statistics-backed online peer view to m
 
 2. As each of six identities it creates, updates, snapshots, deletes, restores and deletes a stream of that identity's own.
    Three are the callout's services `webhook-listener`, `dispatch` and `listener`, and three are the static users of `keys`.
+   For the restore, each identity also opens a connection to each of the other two servers.
 
 3. As each drill, the control first, it sends that drill's delete.
    Before the first stop, both reader files must contain each write event that the hub's independent observer read.

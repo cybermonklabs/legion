@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/jsaudit"
@@ -91,6 +92,11 @@ func anEvent() jsaudit.Event {
 		panic(err)
 	}
 	return event
+}
+
+func (l *ledger) reading(at time.Time) {
+	l.roll(at)
+	l.startReading(at)
 }
 
 func (l *ledger) readsAt(clock string) {
@@ -347,6 +353,121 @@ func TestAReaderThatStopsWritesItsGapsAndNoHeartbeatForTheMinute(t *testing.T) {
 		require.Equal(t, []string{"disconnect 12:00:19 to 12:00:30"}, d.out.gaps(t))
 		require.Empty(t, d.out.heartbeats(t))
 	})
+	t.Run("the gaps of the minute that the stop closes go by their starts too", func(t *testing.T) {
+		for _, row := range []struct {
+			stop string
+			want []string
+		}{
+			{"59.999s", []string{"undecoded 12:00:10 to 12:00:12 dropped 1", "disconnect 12:00:15 to 12:00:59", "drop 12:00:19 to 12:00:20 dropped 1"}},
+			{"60s", []string{"undecoded 12:00:10 to 12:00:12 dropped 1", "disconnect 12:00:15 to 12:01:00", "drop 12:00:19 to 12:00:20 dropped 1"}},
+			{"60.05s", []string{"undecoded 12:00:10 to 12:00:12 dropped 1", "disconnect 12:00:15 to 12:01:00", "drop 12:00:19 to 12:00:20 dropped 1", "disconnect 12:01:00 to 12:01:00"}},
+		} {
+			t.Run(row.stop, func(t *testing.T) {
+				t.Parallel()
+				d, peer, _ := fenceDriven(t)
+				d.receives(t, peer, "10s", "EARLY")
+				d.ledger.undecoded(at("12s"))
+				d.ledger.dropped(at("19s"), at("20s"), 1)
+				d.current.closed = make(chan closure, 1)
+				d.current.closed <- closure{at: at("15s"), err: io.EOF}
+				d.at = at(row.stop)
+				require.NoError(t, d.stop())
+				require.Equal(t, row.want, d.out.gaps(t))
+			})
+		}
+	})
+	t.Run("the part of a counted minute is out before the stop waits for the other connection", func(t *testing.T) {
+		d, peer, _ := fenceDriven(t)
+		d.receives(t, peer, "50s", "LAST")
+		d.at = at("60.05s")
+		d.ledger.roll(d.at)
+		require.Equal(t, []string{"12:00:00 to 12:01:00 read 1 dropped 0"}, d.out.heartbeats(t))
+		replacement, nextPeer := newFenceLink(t, 8)
+		nextPeer.mu.Lock()
+		nextPeer.terminal = []string{"TERMINAL"}
+		nextPeer.mu.Unlock()
+		d.adopt(dialled{link: replacement})
+		d.current.closed = make(chan closure, 1)
+		d.current.closed <- closure{at: at("66s"), err: io.EOF}
+		d.at = at("66s")
+		require.NoError(t, d.stop())
+		require.Equal(t, []string{"disconnect 12:00:50 to 12:01:00", "disconnect 12:01:00 to 12:01:06"}, d.out.gaps(t))
+		require.Less(t, strings.Index(d.out.String(), `"kind":"gap"`), strings.Index(d.out.String(), "TERMINAL"))
+	})
+	t.Run("an undecoded event that the stop finds late starts in the open minute", func(t *testing.T) {
+		d, peer, _ := fenceDriven(t)
+		d.receives(t, peer, "10s", "EARLY")
+		d.at = at("19s")
+		d.readDrops()
+		d.at = at("20s")
+		for i := range cap(d.current.events) + 1 {
+			peer.sendAnswer(fmt.Sprintf("UNREADABLE_%d", i), "{")
+		}
+		peer.barrier(t)
+		d.ledger.out = advancingOutput{written: d.out, before: func() {
+			d.ledger.out = d.out
+			peer.sendAnswer("LATE", "{")
+			peer.barrier(t)
+		}}
+		d.at = at("60.01s")
+		require.NoError(t, d.stop())
+		require.Equal(t, []string{
+			"undecoded 12:00:10 to 12:01:00 dropped 8", "drop 12:00:19 to 12:01:00 dropped 1",
+			"drop 12:01:00 to 12:01:00 dropped 1", "undecoded 12:01:00 to 12:01:00 dropped 1",
+		}, d.out.gaps(t))
+	})
+	t.Run("an undecoded event of a counted minute starts in the open one", func(t *testing.T) {
+		d, peer, _ := fenceDriven(t)
+		d.acquiring = true
+		d.receives(t, peer, "10s", "EARLY")
+		d.at = at("60.005s")
+		d.tend(t.Context())
+		require.Len(t, d.out.heartbeats(t), 1)
+		d.at = at("60.02s")
+		d.read(d.current, &nats.Msg{Data: fmt.Appendf(nil, `{"type":"io.nats.jetstream.advisory.v1.api_audit","id":"LATE","timestamp":%q,"subject":"$JS.API.STREAM.DELETE.ONE","response":"{"}`, at("59.995s").Format(time.RFC3339Nano))})
+		d.current.closed = make(chan closure, 1)
+		d.current.closed <- closure{at: at("65.1s"), err: io.EOF}
+		d.at = at("65.101s")
+		require.NoError(t, d.stop())
+		require.ElementsMatch(t, []string{
+			"disconnect 12:00:59 to 12:01:00", "disconnect 12:01:00 to 12:01:05", "undecoded 12:01:00 to 12:01:00 dropped 1",
+		}, d.out.gaps(t))
+	})
+	t.Run("a loss found after the minute's end starts no later than that end", func(t *testing.T) {
+		d, peer, _ := fenceDriven(t)
+		d.receives(t, peer, "10s", "EARLY")
+		d.at = at("59.95s")
+		d.readDrops()
+		peer.send("READABLE")
+		for i := range cap(d.current.events) {
+			peer.sendAnswer(fmt.Sprintf("UNREADABLE_%d", i), "{")
+		}
+		peer.barrier(t)
+		d.at = at("60.1s")
+		require.NoError(t, d.stop())
+		require.Equal(t, []string{
+			"drop 12:00:59 to 12:01:00 dropped 1", "undecoded 12:01:00 to 12:01:00 dropped 7", "drop 12:01:00 to 12:01:00 dropped 1",
+		}, d.out.gaps(t))
+		var starts []any
+		for _, gap := range d.out.lines(t, "gap") {
+			starts = append(starts, gap["start"])
+		}
+		require.Equal(t, []any{"2026-12-25T12:00:59.95Z", "2026-12-25T12:01:00Z", "2026-12-25T12:01:00Z"}, starts)
+	})
+	t.Run("a disconnect out of the losses' order costs no line", func(t *testing.T) {
+		l, out := newLedger(t)
+		l.reading(at("0s"))
+		l.event(at("10s"), anEvent(), jsaudit.StreamWrite{}, false, nil)
+		l.lost(at("40s"))
+		l.rememberReading(at("65s"), at("70s"))
+		l.dropped(at("66s"), at("68s"), 1)
+		l.rememberReading(at("80s"), at("90s"))
+		l.stopped(at("95s"))
+		require.ElementsMatch(t, []string{
+			"disconnect 12:00:40 to 12:01:00", "disconnect 12:01:00 to 12:01:05", "disconnect 12:01:10 to 12:01:20",
+			"drop 12:01:06 to 12:01:08 dropped 1", "disconnect 12:01:30 to 12:01:35",
+		}, out.gaps(t))
+	})
 	t.Run("a disconnect takes its place among the losses by its start", func(t *testing.T) {
 		l, out := newLedger(t)
 		l.reading(at("0s"))
@@ -358,7 +479,7 @@ func TestAReaderThatStopsWritesItsGapsAndNoHeartbeatForTheMinute(t *testing.T) {
 		l.undecoded(at("121s"))
 		l.stopped(at("121s"))
 		require.Equal(t, []string{
-			"undecoded 12:01:05 to 12:02:01 dropped 1", "drop 12:01:48 to 12:02:00 dropped 2",
+			"undecoded 12:01:00 to 12:02:01 dropped 1", "drop 12:01:48 to 12:02:00 dropped 2",
 			"disconnect 12:01:50 to 12:01:59", "drop 12:02:00 to 12:02:01 dropped 1",
 		}, out.gaps(t))
 	})

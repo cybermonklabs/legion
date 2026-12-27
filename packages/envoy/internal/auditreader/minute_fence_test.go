@@ -270,6 +270,7 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 	t.Run("failed counts preserve the attribution floor", dropHistoryKeepsTheStartOfItsIntervalAcrossAFailedCount)
 	t.Run("a count includes time elapsed since the caller sample", dropSampleIncludesTimeElapsedBeforeItsCountRead)
 	t.Run("a saved sample time is no later than its count", dropSampleSavesATimeNoLaterThanItsRead)
+	t.Run("a clean count after a minute's end leaves the undecided minute its later drops", dropSampleAfterAMinutesEndLeavesTheMinuteItsLaterDrops)
 	t.Run("successful confirmation preserves the first unsampled drop interval", func(t *testing.T) {
 		for _, drop := range []bool{false, true} {
 			t.Run(fmt.Sprint(drop), func(t *testing.T) {
@@ -1841,6 +1842,50 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 				require.Equal(t, append(counted, "12:01:00 to 12:02:00 read 1 dropped 0"), d.out.heartbeats(t))
 				require.NoError(t, d.ledger.ready(d.at))
 				require.Empty(t, d.out.gaps(t))
+			})
+		}
+	})
+	t.Run("a failed retirement leaves the minute that starts at its end to the new connection", func(t *testing.T) {
+		for _, row := range []struct{ ended, until string }{{"59.999s", "60s"}, {"60s", "60s"}, {"60.001s", "120s"}} {
+			t.Run(row.ended, func(t *testing.T) {
+				t.Parallel()
+				d, peer, log := fenceDriven(t)
+				d.receives(t, peer, "1s", "INITIAL")
+				replacement, nextPeer := newFenceLink(t, 8)
+				replacement.started, replacement.confirmed, replacement.checked = at("53s"), at("53s"), at("53s")
+				d.adopt(dialled{link: replacement})
+				d.at = at("57s")
+				nextPeer.send("SHARED")
+				d.read(replacement, testwait.Receive(t, "the replacement's comparison event", replacement.events))
+				d.receives(t, peer, "57s", "SHARED")
+				old := d.current
+				peer.mu.Lock()
+				peer.closeOnUnsub, peer.closeAt = true, at("59s")
+				peer.mu.Unlock()
+				d.now = func() time.Time {
+					if old.conn.IsClosed() {
+						return at(row.ended)
+					}
+					return at("59s")
+				}
+				d.tend(t.Context())
+				require.Same(t, replacement, d.current)
+				require.Equal(t, at(row.until), d.ledger.unfencedUntil)
+				d.now = func() time.Time { return d.at }
+				d.at = at("61s")
+				d.ledger.roll(d.at)
+				require.Empty(t, d.out.heartbeats(t))
+				d.receives(t, nextPeer, "70s", "NEW")
+				d.at = at("120s")
+				d.ledger.roll(d.at)
+				ends, want := 1, []string{"12:01:00 to 12:02:00 read 1 dropped 0"}
+				if row.until == "120s" {
+					ends, want = 2, nil
+				}
+				require.Equal(t, want, d.out.heartbeats(t))
+				require.Equal(t, want == nil, d.ledger.ready(d.at) != nil)
+				require.Empty(t, d.out.gaps(t))
+				require.Equal(t, ends, strings.Count(log.String(), `"minute_end"`))
 			})
 		}
 	})

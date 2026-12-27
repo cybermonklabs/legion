@@ -306,3 +306,99 @@ func dropSampleSavesATimeNoLaterThanItsRead(t *testing.T) {
 	}, d.out.heartbeats(t), "the overflow can have happened in either minute since the count was read")
 	require.NotContains(t, log.String(), `"minute_end"`)
 }
+
+func dropSampleAfterAMinutesEndLeavesTheMinuteItsLaterDrops(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name            string
+		decided, closes bool
+		beats           []string
+		gaps            []string
+	}{
+		{
+			name:  "overflow before the ended minute is decided",
+			beats: []string{"12:00:00 to 12:01:00 read 9 dropped 1", "12:01:00 to 12:02:00 read 0 dropped 1"},
+			gaps:  []string{"drop 12:00:58 to 12:01:00 dropped 1", "drop 12:01:00 to 12:01:02 dropped 1"},
+		},
+		{
+			name:   "overflow and a close before the ended minute is decided",
+			closes: true,
+			beats:  []string{"12:00:00 to 12:01:00 read 9 dropped 1", "12:01:00 to 12:02:00 read 0 dropped 1"},
+			gaps: []string{
+				"drop 12:00:58 to 12:01:00 dropped 1",
+				"drop 12:01:00 to 12:01:02 dropped 1", "disconnect 12:01:01 to 12:02:00",
+			},
+		},
+		{
+			name:    "overflow after the ended minute is decided",
+			decided: true,
+			beats:   []string{"12:00:00 to 12:01:00 read 1 dropped 0", "12:01:00 to 12:02:00 read 8 dropped 2"},
+			gaps:    []string{"drop 12:01:01 to 12:01:02 dropped 2"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			d, peer, log := fenceDriven(t)
+			d.receives(t, peer, "57s", "EARLIER")
+			d.at = at("58s")
+			d.tend(t.Context())
+			d.ledger.roll(at("59.999s"))
+			d.at = at("60.001s")
+			d.readDrops()
+			require.Empty(t, d.out.heartbeats(t), "the clean count came after the minute's end and before its proof")
+			if row.decided {
+				d.at = at("61s")
+				d.tend(t.Context())
+				require.Equal(t, row.beats[:1], d.out.heartbeats(t))
+			}
+			for i := range cap(d.current.events) + 2 {
+				peer.send(fmt.Sprintf("BURST_%d", i))
+			}
+			peer.barrier(t)
+			d.acquiring = true
+			if row.closes {
+				current := d.current
+				peer.mu.Lock()
+				peer.closeAt = at("61s")
+				err := peer.conn.Close()
+				peer.mu.Unlock()
+				require.NoError(t, err)
+				testwait.Until(t, "the close", func() (int, bool) { return len(current.closed), len(current.closed) == 1 })
+			}
+			d.at = at("62s")
+			d.tend(t.Context())
+			d.at = at("120s")
+			d.ledger.roll(d.at)
+			require.Equal(t, row.beats, d.out.heartbeats(t))
+			require.Equal(t, row.gaps, d.out.gaps(t))
+			require.NotContains(t, log.String(), `"minute_end"`, "each minute has its proof, so its drop alone stops it from counting")
+		})
+	}
+	t.Run("overflow after one minute's close took until the next one's end", func(t *testing.T) {
+		t.Parallel()
+		d, peer, log := fenceDriven(t)
+		d.receives(t, peer, "57s", "EARLIER")
+		d.at = at("58s")
+		d.tend(t.Context())
+		burst := make([]string, cap(d.current.events)+2)
+		for i := range burst {
+			burst[i] = fmt.Sprintf("BURST_%d", i)
+		}
+		d.ledger.out = advancingOutput{written: d.out, before: func() {
+			d.ledger.out = d.out
+			peer.mu.Lock()
+			peer.replies = [][]string{burst}
+			peer.mu.Unlock()
+			d.at = at("121s")
+		}}
+		d.at = at("60.1s")
+		d.tend(t.Context())
+		d.at = at("180s")
+		d.ledger.roll(d.at)
+		require.Equal(t, []string{
+			"12:00:00 to 12:01:00 read 1 dropped 0", "12:01:00 to 12:02:00 read 8 dropped 1", "12:02:00 to 12:03:00 read 0 dropped 1",
+		}, d.out.heartbeats(t))
+		require.Equal(t, []string{"drop 12:01:00 to 12:02:00 dropped 1", "drop 12:02:00 to 12:02:01 dropped 1"}, d.out.gaps(t))
+		require.NotContains(t, log.String(), `"minute_end"`, "each minute has its proof, so its drop alone stops it from counting")
+	})
+}

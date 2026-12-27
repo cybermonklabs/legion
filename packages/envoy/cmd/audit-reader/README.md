@@ -2,7 +2,7 @@
 
 `envoy-audit-reader` records each write of a stream on the Envoy hub.
 nats-server publishes an audit event on `$JS.EVENT.ADVISORY.API` for an answer of its JetStream API, a success or an error, in the account that serves the request.
-It publishes none for a pull, for a direct get, or for a stored message that a get hands out.
+It publishes none for some answers, among them a pull, a direct get, a consumer reset and a stored message that a get hands out.
 The reader subscribes to that subject and writes one JSON object for each line of its standard output.
 A deployment's alert policies read those lines.
 The reader's own log goes to standard error, and none of its lines holds the `schema` key.
@@ -122,18 +122,19 @@ Otherwise the reader subtracts taken and queued messages from that connection's 
 An empty status drain preserves the episode state; a drain of at least ten events is incomplete until a later nonempty, shorter drain ends active.
 Every undecided minute since the last successful sample receives a positive drop count when that bound rises.
 A failed sample never advances the interval's start, and its end includes the actual observation time.
+A successful sample taken after a minute's end does not advance it either while that minute is undecided: events of the minute can still be on their way to the buffer, so an overflow that follows counts in that minute too.
 Final accounting reads drops both before and after a reader-initiated close.
 Neither a status nor connection-total subtraction establishes a missing terminal PONG.
 
 Before closing a minute, the reader accounts for each connection that was current during it, also one that delivered no event.
 For the connection that is still current, it sends a new PING after the minute's end and waits at most 2 seconds for the matching PONG, then reads the finite snapshot of queued events and the cumulative drop count.
-A replacement that is not yet current has no coverage-proof obligation, but its available events and drops still contribute to accounting.
+Until the reader starts to retire the current connection, a replacement owes no coverage proof, but its available events and drops still contribute to accounting.
 A connection that the reader retires stops its subscription, waits at most 2 seconds for a matching PONG, and accounts its queued events and drops.
 If the terminal proof fails, it closes local delivery and accounts the residual queue and final drops before disposing of the connection.
 A terminal flush that times out or loses its connection before that matching PONG fails, whoever closed the connection; the failure stands for each minute until the reader has accounted the connection's events and closed it, and retirement writes no disconnect gap.
 When the hub or the client closes the current connection before retirement starts, the reader writes its disconnect gap and still writes the heartbeat, with any gap part that starts before the minute's end written before the heartbeat.
 A live flush that finds such an independent close follows the same rule, and an earlier gap does not excuse a failed flush of the connection that is current at the minute's end.
-A replacement owes this proof from the moment that the reader stops the retired connection's subscription, also for a minute that ends before the replacement becomes the current connection.
+A replacement owes this proof from just before the reader stops the retired connection's subscription, also for a minute that ends before the replacement becomes the current connection.
 One that becomes current because the other connection closed on its own owes none for a minute that had ended by then: the gap line shows that loss, and accounting still discovers any backdated losses it delivered.
 
 The fence accounts for the connection's messages ordered before its matching PONG.
@@ -199,10 +200,12 @@ If the current connection closes during the read, the reader waits for that read
 After such a close, or once the server shuts down for an update, the token of that read need not be a later one.
 A reader that stops does not wait for the read, and a token that comes after the stop leaves no connection open.
 
-The reader takes the time of a stop once, when it has written every line that it is busy with: a stop asked for while a write waits is as late as the last of those lines.
+The reader takes the time of a stop once, between two steps of its work: a stop asked for while a write waits is at least as late as the end of that write, and the reader can first handle events that already wait.
 Shutdown takes that cutoff before accounting for closed connections.
 It applies no reading epoch after the cutoff and ends an open disconnect there, while retaining terminal writes and all pending drop records.
-It writes the gaps that are left in the order of their starts.
+It writes the drops and undecoded events that are left in the order of their starts.
+Each of them starts no earlier than the start of the minute that it is charged to, and no later than that minute's end.
+A disconnect's gap can stand out of that order, since a part of it may have to be written at once.
 
 ### Losses that no line shows
 

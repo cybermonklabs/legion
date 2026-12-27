@@ -75,7 +75,7 @@ func (l *ledger) isOver(at time.Time) bool {
 }
 
 func (l *ledger) unfenced(at time.Time) (until time.Time) {
-	until = at.Truncate(l.minute).Add(l.minute)
+	until = at.Add(l.minute - time.Nanosecond).Truncate(l.minute)
 	if end := l.counting.Add(l.minute); until.Before(end) {
 		until = end
 	}
@@ -196,11 +196,7 @@ func (l *ledger) roll(at time.Time) {
 		end := l.counting.Add(l.minute)
 		fenced := (l.fence == nil || l.fence(end)) && !l.counting.Before(l.unfencedUntil)
 		l.resume()
-		if !l.lostSince.IsZero() && l.lostSince.Before(end) {
-			l.writeDisconnect(end)
-			l.lostSince = end
-		}
-		lost := l.writeLosses(l.counting)
+		lost := l.writeGaps(end, l.counting.UnixNano())
 		covered := l.eventsRead > 0 && lost == 0
 		l.counted = false
 		if !l.heartbeatFrom.IsZero() && !l.counting.Before(l.heartbeatFrom) && (fenced || !covered) {
@@ -218,30 +214,34 @@ func (l *ledger) roll(at time.Time) {
 	}
 }
 
-func (l *ledger) writeDisconnect(end time.Time) {
-	l.write(gapLine{head: l.line(kindGap), Cause: causeDisconnect, Start: l.lostSince.UTC(), End: end.UTC()})
+func (l *ledger) disconnect(end time.Time) gapLine {
+	return gapLine{head: l.line(kindGap), Cause: causeDisconnect, Start: l.lostSince.UTC(), End: end.UTC()}
 }
 
-func (l *ledger) writeLosses(minute time.Time) (events int) {
-	for _, gap := range l.takeLosses(minute.UnixNano()) {
-		l.write(gap)
-		events += gap.EventsDropped
+func (l *ledger) writeGaps(end time.Time, minutes ...int64) (dropped int) {
+	var gaps []gapLine
+	if !l.lostSince.IsZero() && l.lostSince.Before(end) {
+		gaps = append(gaps, l.disconnect(end))
+		l.lostSince = end
 	}
-	return events
-}
-
-func (l *ledger) takeLosses(minute int64) (gaps []gapLine) {
-	losses := l.losses[minute]
-	delete(l.losses, minute)
-	if losses == nil {
-		return nil
-	}
-	for i, lost := range losses {
-		if lost.events > 0 {
-			gaps = append(gaps, gapLine{head: l.line(kindGap), Cause: lossCauses[i], Start: lost.from.UTC(), End: lost.to.UTC(), EventsDropped: lost.events})
+	for _, minute := range minutes {
+		losses := l.losses[minute]
+		if losses == nil {
+			continue
+		}
+		delete(l.losses, minute)
+		for cause, lost := range losses {
+			if lost.events > 0 {
+				gaps = append(gaps, gapLine{head: l.line(kindGap), Cause: lossCauses[cause], Start: lost.from.UTC(), End: lost.to.UTC(), EventsDropped: lost.events})
+			}
 		}
 	}
-	return gaps
+	slices.SortStableFunc(gaps, func(a, b gapLine) int { return a.Start.Compare(b.Start) })
+	for _, gap := range gaps {
+		l.write(gap)
+		dropped += gap.EventsDropped
+	}
+	return dropped
 }
 
 func (l *ledger) message(at time.Time, data []byte) (jsaudit.Event, bool) {
@@ -317,10 +317,7 @@ func (l *ledger) dropped(from, to time.Time, events int) {
 	}
 	for i := range minutes {
 		minute := first.Add(time.Duration(i) * l.minute)
-		start, end := minute, minute.Add(l.minute)
-		if start.Before(from) {
-			start = from
-		}
+		end := minute.Add(l.minute)
 		if end.After(to) {
 			end = to
 		}
@@ -328,11 +325,17 @@ func (l *ledger) dropped(from, to time.Time, events int) {
 		if i < events%minutes {
 			share++
 		}
-		l.lose(lossDrop, minute, start, end, max(1, share))
+		l.lose(lossDrop, minute, from, end, max(1, share))
 	}
 }
 
 func (l *ledger) lose(cause int, minute, from, to time.Time, events int) {
+	if from.Before(minute) {
+		from = minute
+	}
+	if end := minute.Add(l.minute); from.After(end) {
+		from = end
+	}
 	if l.losses == nil {
 		l.losses = map[int64]*[2]loss{}
 	}
@@ -356,11 +359,6 @@ func (l *ledger) lose(cause int, minute, from, to time.Time, events int) {
 	}
 }
 
-func (l *ledger) reading(at time.Time) {
-	l.roll(at)
-	l.startReading(at)
-}
-
 func (l *ledger) qualify(at time.Time) {
 	if !l.readingAllowed(at) {
 		return
@@ -380,7 +378,7 @@ func (l *ledger) startReading(at time.Time) {
 	l.qualify(at)
 	if !l.lostSince.IsZero() {
 		if at.After(l.lostSince) {
-			l.writeDisconnect(at)
+			l.write(l.disconnect(at))
 		}
 		l.lostSince = time.Time{}
 	}
@@ -398,7 +396,7 @@ func (l *ledger) lost(from time.Time) {
 	l.lostSince = from
 	l.counted = false
 	if from.Before(l.counting) {
-		l.writeDisconnect(l.counting)
+		l.write(l.disconnect(l.counting))
 		l.lostSince = l.counting
 	}
 }
@@ -414,24 +412,7 @@ func (l *ledger) stopped(at time.Time) {
 		l.pendingReadings = slices.Delete(l.pendingReadings, 0, 1)
 		l.applyReading(interval)
 	}
-	var gaps []gapLine
-	for _, minute := range slices.Sorted(maps.Keys(l.losses)) {
-		gaps = append(gaps, l.takeLosses(minute)...)
-	}
-	slices.SortStableFunc(gaps, func(a, b gapLine) int { return a.Start.Compare(b.Start) })
-	for _, gap := range gaps {
-		if gap.Start.After(l.lostSince) {
-			l.endDisconnect(at)
-		}
-		l.write(gap)
-	}
-	l.endDisconnect(at)
-}
-
-func (l *ledger) endDisconnect(at time.Time) {
-	if !l.lostSince.IsZero() && l.lostSince.Before(at) {
-		l.reading(at)
-	}
+	l.writeGaps(at, slices.Sorted(maps.Keys(l.losses))...)
 }
 
 func (l *ledger) isReading() bool { return !l.readingSince.IsZero() && l.lostSince.IsZero() }

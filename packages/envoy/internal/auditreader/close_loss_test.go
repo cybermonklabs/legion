@@ -448,7 +448,7 @@ func dropSampleRacingCloseRetainsKnownOverflow(t *testing.T) {
 			if overflow {
 				require.Equal(t, 1, target.dropped)
 				require.Equal(t, []string{"12:00:00 to 12:01:00 read 1 dropped 1"}, d.out.heartbeats(t))
-				require.Equal(t, []string{"disconnect 12:00:59 to 12:01:00", "drop 12:00:00 to 12:00:59 dropped 1"}, d.out.gaps(t))
+				require.Equal(t, []string{"drop 12:00:00 to 12:00:59 dropped 1", "disconnect 12:00:59 to 12:01:00"}, d.out.gaps(t))
 			} else {
 				require.Zero(t, target.dropped)
 				require.Equal(t, []string{"12:00:00 to 12:01:00 read 1 dropped 0"}, d.out.heartbeats(t))

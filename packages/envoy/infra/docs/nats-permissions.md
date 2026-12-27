@@ -948,11 +948,11 @@ before rolling back to a broker without it.
 ### Audit reader and drills
 
 nats-server publishes an event on `$JS.EVENT.ADVISORY.API` for an answer of its JetStream API, a success or an error, in the account that serves the request.
-It publishes none for a pull, for a direct get, or for a stored message that a get hands out.
+It publishes none for some answers, among them a pull, a direct get, a consumer reset and a stored message that a get hands out.
 `natsgrant.AuditRead()` is the grant of the reader of those events (`cmd/audit-reader/README.md`): it subscribes to that subject alone and publishes only under its own inbox prefix, `_INBOX_envoy._audit_read.>`.
 The reader sends no request.
 The publish entry is there because nats-server reads an empty allow list as every subject.
-An event holds a request, its answer and, where a client asked, that client's user, host and connection name, so give `audit-read/-/*=system:serviceaccount:<namespace>:<name>` to the reader's service account alone, one that nothing else runs under.
+An event holds a request, its answer and, in most events, a client's user, host and connection name, so give `audit-read/-/*=system:serviceaccount:<namespace>:<name>` to the reader's service account alone, one that nothing else runs under.
 No other grant subscribes to the subject.
 
 `natsgrant.AuditDrill()` and `natsgrant.AuditDrillControl()` are the grants of two drills of the alert on a stream's write.

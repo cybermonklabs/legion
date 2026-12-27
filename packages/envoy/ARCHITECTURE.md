@@ -39,11 +39,11 @@ The three share one module, which pins their dependency versions, and one image;
   Every subscription contributes available events and drops from before confirmation through final disposal, including failed confirmation; its lack of a coverage-proof obligation does not exempt accounting.
   The reader owns a subscription before it can deliver, and a replacement's remote confirmation never holds ordinary readiness or accounting.
   Final accounting uses the unmodified client's subscription count and overflow-status history; only uncertain overflow permits a conservative received-minus-taken-minus-queued bound after count access ends.
-  A rising bound spoils every still-undecided minute since the last successful sample, including time elapsed before the actual observation; a failed read never moves that interval's start.
+  A rising bound spoils every still-undecided minute since the last successful sample, including time elapsed before the actual observation; neither a failed read nor a successful one taken while an ended minute is undecided moves that interval's start.
   A proved no-new-overflow close adds no drop; its excluded discards must fit the README's five cases and its loss limits.
   The fifth case covers an independent current-connection miss of the same event under an accepted loss, never a replacement-caused miss or a longer unreported span.
   A failed terminal fence leaves each minute unproved through final event and drop accounting and connection close, including a minute entered while that work waits.
-  Its diagnostics name only minutes for which that connection owed a proof; a replacement owes one from the moment that the retired connection's subscription stops, so no span between the two is left unproved.
+  Its diagnostics name only minutes for which that connection owed a proof; a replacement owes one from just before the retired connection's subscription stops, so no span between the two is left unproved.
   This fence establishes the connection's preceding message prefix, not global publication or route completeness, and does not assume synchronized server and reader clocks.
   Duplicate protection for a completed overlap ends only after each surviving connection accounts its own proved or closed prefix; it collects no later unique IDs.
   Only a live, settled event with a readable answer qualifies a connection for reading; its delivery ID still contributes to overlap comparison when its answer cannot be read.
