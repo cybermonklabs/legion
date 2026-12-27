@@ -77,7 +77,7 @@ func delegationListenerState(t *testing.T, rig *brokerRig) map[string]uint64 {
 func delegationListenerRefused(t *testing.T, rig *brokerRig, token, method, path, body string, upgrade bool) {
 	t.Helper()
 	before := delegationListenerState(t, rig)
-	request := brokerTokenRequest(t, rig.caller, method, path, token, body).WithContext(testwait.Context(t))
+	request := brokerTokenRequest(t, rig.caller, method, path, token, body)
 	if upgrade {
 		request.Header.Set("Connection", "Upgrade")
 		request.Header.Set("Upgrade", "websocket")

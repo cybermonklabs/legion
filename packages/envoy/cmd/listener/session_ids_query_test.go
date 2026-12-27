@@ -116,38 +116,55 @@ func TestTheSessionsQueryAnswersOnlyTheNamedSessions(t *testing.T) {
 
 func TestTheSessionListEndsAnEdgeCallersConfirmingReadsAfterTwoSecondsInAll(t *testing.T) {
 	t.Parallel()
-	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
-	d, _ := stalledSessionsRigOn(t, relay.URL())
-	for _, sessionID := range []string{"a_live", "b_live"} {
-		register(t, d, sessionID, session.SessionEntry{MachineID: "test-machine", Projects: []string{"OUT"}})
-	}
-	fake := clocktest.New(time.Unix(0, 0))
-	d.clock = fake
-	routes := v1Routes(t, d)
+	for _, tc := range []struct {
+		name          string
+		firstAnswered bool
+	}{
+		{"the first read is never answered", false},
+		{"the first read is answered after 1 s and the second never", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
+			d, _ := stalledSessionsRigOn(t, relay.URL())
+			for _, sessionID := range []string{"a_live", "b_live"} {
+				register(t, d, sessionID, session.SessionEntry{MachineID: "test-machine", Projects: []string{"OUT"}})
+			}
+			fake := clocktest.New(time.Unix(0, 0))
+			d.clock = fake
+			routes := v1Routes(t, d)
 
-	const asked = "GET /v1/sessions at the edge"
-	held, release := newRelease(t)
-	relay.HoldNext(held)
-	limit := fake.Now().Add(2 * time.Second)
-	caller := ciphertoken.Caller{Session: "a_live", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"OUT"}}
-	request := httptest.NewRequestWithContext(withEdgeHold(withBrokerCaller(t.Context(), caller), logging.New("test")), http.MethodGet, "/v1/sessions", nil)
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		response := httptest.NewRecorder()
-		routes.ServeHTTP(response, request)
-		answered <- response
-	}()
-	testnats.AwaitSent(t, relay, 1, asked, answered)
-	fake.AwaitArmedAt(t, "the limit of the reads that confirm both sessions", limit)
-	fake.Advance(time.Second)
-	relay.Arm(1)
-	release()
-	testnats.AwaitSent(t, relay, 1, asked, answered)
-	if armed := fake.Armed(); !slices.EqualFunc(armed, []time.Time{limit}, time.Time.Equal) {
-		t.Fatalf("during the second read, 1 s after the first began, the limits armed end at %v, want %v alone", armed, limit)
+			const asked = "GET /v1/sessions at the edge"
+			held, release := newRelease(t)
+			if tc.firstAnswered {
+				relay.HoldNext(held)
+			} else {
+				relay.Arm(1)
+			}
+			limit := fake.Now().Add(2 * time.Second)
+			caller := ciphertoken.Caller{Session: "a_live", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"OUT"}}
+			request := httptest.NewRequestWithContext(withEdgeHold(withBrokerCaller(t.Context(), caller), logging.New("test")), http.MethodGet, "/v1/sessions", nil)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				response := httptest.NewRecorder()
+				routes.ServeHTTP(response, request)
+				answered <- response
+			}()
+			testnats.AwaitSent(t, relay, 1, asked, answered)
+			fake.AwaitArmedAt(t, "the limit of the reads that confirm both sessions", limit)
+			fake.Advance(time.Second)
+			if tc.firstAnswered {
+				relay.Arm(1)
+				release()
+				testnats.AwaitSent(t, relay, 1, asked, answered)
+			}
+			if armed := fake.Armed(); !slices.EqualFunc(armed, []time.Time{limit}, time.Time.Equal) {
+				t.Fatalf("1 s after the first read began, the limits armed end at %v, want %v alone", armed, limit)
+			}
+			fake.Advance(time.Second)
+			wantWriteBusUnanswered(t, asked, testwait.Receive(t, asked+" to answer 2 s after its first read began", answered))
+		})
 	}
-	fake.Advance(time.Second)
-	wantWriteBusUnanswered(t, asked, testwait.Receive(t, asked+" to answer 2 s after its first read began", answered))
 }
 
 func TestTheSessionsQueryRefusesMoreIdsThanItsBound(t *testing.T) {
