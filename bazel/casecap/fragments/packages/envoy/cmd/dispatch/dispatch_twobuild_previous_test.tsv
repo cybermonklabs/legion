@@ -32,6 +32,7 @@
 ["TestTheDeliveryRankForwardReadFindsAConditionalProjectsWrite"]	120
 ["TestTheDeliveryRankForwardReadFindsAZeroRowForeignKeyWrite"]	120
 ["TestTheDeliveryRankMigrationRunnerControlNamesTheProjectsLock"]	120
+["TestTheEarlierBuildAnswersOnThisReleasesSchema"]	120
 ["TestTheFirstCandidateIsReadyThoughAnOlderBuildWroteAnAskAfterTheStep"]	120
 ["TestTheHarnessSendsMigrateOnlyToABuildThatHasIt"]	120
 ["TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep"]	120

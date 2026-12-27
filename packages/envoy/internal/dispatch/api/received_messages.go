@@ -13,8 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const receivedMessageStatement = `select exists (select from messages where id = $1 and target = 'session:' || $2::text
-	and (issue_key is null or not $3))`
+const receivedMessageStatement = `select exists (select from messages m where m.id = $1 and m.target = 'session:' || $2::text
+	and (m.issue_key is null or not $3)
+	and (exists (select from message_deliveries d where d.message_id = m.id and d.session_id = $2 offset 0)
+		or exists (select from delivery_intents i where i.post_kind in ('` + model.IntentPostMessage + `', '` + model.IntentPostBroadcast + `')
+			and i.post_id = m.id and i.target = m.target and i.addressee = $2 offset 0)))`
 
 type receivedMessageKey struct{}
 

@@ -62,7 +62,7 @@ func (s *server) readAdmittedShortCardStream(ctx context.Context, request goingR
 		if err != nil {
 			return err
 		}
-		if !state.Withdrawn && len(frames) != 0 && !viewerSeesEveryRow(*reader.Viewer) {
+		if !state.Withdrawn && len(frames) != 0 {
 			readable, err := refs.ShortCardSourcesReadable(ctx, tx, reader, request.ID)
 			if err != nil {
 				return err

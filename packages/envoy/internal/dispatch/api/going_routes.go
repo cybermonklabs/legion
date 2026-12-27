@@ -243,10 +243,6 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 	}
 }
 
-func (s *server) goingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) ([]going.Hit, error) {
-	return s.goingSearchForRequest(origin, project, author, caller, "")
-}
-
 var goingSourceTables = map[string]string{
 	"issue": "issues", "document": "artifacts", "comment": "comments", "ask": "asks", "message": "messages",
 }
