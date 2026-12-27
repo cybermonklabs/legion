@@ -413,3 +413,31 @@ func TestAnEventThatKeepsTheRowsReadWaitsForNoIssue(t *testing.T) {
 		t.Fatalf("%s carries %d attribution events after the event, want the %d before it", issue, after, recorded)
 	}
 }
+
+func TestAnEventThatKeepsAReadKeepsNoOtherSpellingsRead(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	own, other := seedHeadIssue(t, ctx, pool, 75), seedHeadIssue(t, ctx, pool, 76)
+	const number = 175
+	winner, sibling := spellingsInOrder(t, ctx, pool, "acme/widgets", "Acme/Widgets")
+	storeReadHead(t, ctx, pool, winner, number, own, false)
+	storeReadHead(t, ctx, pool, sibling, number, other, true)
+	kept := attributedHeadRow(number, nil, sourceNone)
+	kept.Repo, kept.HeadSHA, kept.keep = winner, headReadX, &keptRead{digest: "of no stored read"}
+	if err := UpsertPullRequestHead(ctx, pool, events.NewBroker(), kept); err != nil {
+		t.Fatalf("write the event that keeps a read: %v", err)
+	}
+	for _, row := range []struct {
+		repo, issue string
+		read        bool
+	}{{winner, own, false}, {sibling, other, true}} {
+		if issue, read := readStoredHead(t, ctx, pool, row.repo, number); issue != row.issue || read != row.read {
+			t.Errorf("%s#%d is credited to %q, read %t; want %s, read %t", row.repo, number, issue, read, row.issue, row.read)
+		}
+	}
+	for _, issue := range []string{own, other} {
+		if moves := attributionEvents(t, ctx, pool, issue); len(moves) != 0 {
+			t.Errorf("%s carries %+v, want no move: the event decides no issue", issue, moves)
+		}
+	}
+}

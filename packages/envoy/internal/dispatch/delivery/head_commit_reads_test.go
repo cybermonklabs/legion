@@ -430,6 +430,104 @@ func TestAStampAfterAnUnreadHeadMoveDoesNotKeepThePreviousHeadsRead(t *testing.T
 	}
 }
 
+func spellingsInOrder(t *testing.T, ctx context.Context, pool *store.Pool, one, other string) (first, second string) {
+	t.Helper()
+	if err := pool.QueryRow(ctx, `select min(repo), max(repo) from unnest(array[$1, $2]::text[]) as repo`, one, other).Scan(&first, &second); err != nil {
+		t.Fatalf("order the spellings %s and %s: %v", one, other, err)
+	}
+	return first, second
+}
+
+func storeReadHead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, issue string, read bool) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+			event_at, checked_at, facts_at, attribution_rule, attribution_complete)
+		values ($1, $2, $3, 'topic', 'main', 'open', $4, 'commit_message',
+			'2026-12-01T00:00:00Z', case when $5 then now() end, '2026-12-01T00:00:00Z', $6, $5)`,
+		repo, number, headReadX, issue, read, AttributionRuleVersion); err != nil {
+		t.Fatalf("store %s#%d, read %t: %v", repo, number, read, err)
+	}
+}
+
+func readStoredHead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) (issue string, read bool) {
+	t.Helper()
+	var key *string
+	if err := pool.QueryRow(ctx, `select issue_key, checked_at is not null and attribution_complete from pull_request_heads
+		where repo = $1 and number = $2`, repo, number).Scan(&key, &read); err != nil {
+		t.Fatalf("read %s#%d's head row: %v", repo, number, err)
+	}
+	return creditedTo(key), read
+}
+
+func TestAnEventKeepsTheReadOfItsRowsWinningSpellingAlone(t *testing.T) {
+	t.Parallel()
+	const number = 68
+	type stored struct {
+		winner bool
+		issue  int
+		read   bool
+	}
+	for _, row := range []struct {
+		name   string
+		stored []stored
+		reads  int32
+		issue  int
+		moves  int
+	}{
+		{"the winner is unread", []stored{{true, 1, false}, {false, 3, true}}, 1, 3, 1},
+		{"the winner is read", []stored{{true, 1, true}, {false, 3, true}}, 0, 1, 0},
+		{"one row in another spelling is read", []stored{{false, 1, true}}, 0, 1, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issues := map[int]string{1: seedGadgetsIssue(t, ctx, pool, 1), 3: seedGadgetsIssue(t, ctx, pool, 3)}
+			winner, sibling := spellingsInOrder(t, ctx, pool, "acme/gadgets", "Acme/Gadgets")
+			var kept string
+			for _, head := range row.stored {
+				repo := sibling
+				if head.winner {
+					repo = winner
+				}
+				storeReadHead(t, ctx, pool, repo, number, issues[head.issue], head.read)
+				if kept == "" {
+					kept = repo
+				}
+			}
+			var commitReads atomic.Int32
+			fake := newFakeGitHub(t)
+			fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", winner, number), func(w http.ResponseWriter, _ *http.Request) {
+				commitReads.Add(1)
+				mustEncode(t, w, []any{headReadCommit(headReadX, "feat: the work\n\nDispatch: "+issues[3])})
+			})
+			intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
+			pull := headReadPullJSON(number, false)
+			pull["updated_at"] = "2026-12-01T01:00:00Z"
+			for _, side := range []string{"head", "base"} {
+				pull[side].(map[string]any)["repo"] = map[string]any{"full_name": winner}
+			}
+			payload := envelopePayload(t, map[string]any{
+				"action": "edited", "repository": map[string]any{"full_name": winner}, "pull_request": pull,
+			})
+			if _, err := intake.recordPullRequestHead(ctx, payload, number); err != nil {
+				t.Fatalf("record %s#%d's event: %v", winner, number, err)
+			}
+			if got := commitReads.Load(); got != row.reads {
+				t.Errorf("the event read the commit list %d times, want %d", got, row.reads)
+			}
+			if issue, read := readStoredHead(t, ctx, pool, kept, number); issue != issues[row.issue] || !read {
+				t.Errorf("%s#%d is credited to %q, read %t; want %s, read", kept, number, issue, read, issues[row.issue])
+			}
+			for _, issue := range issues {
+				if moves := attributionEvents(t, ctx, pool, issue); len(moves) != row.moves {
+					t.Errorf("%s carries %d moves, want %d: %+v", issue, len(moves), row.moves, moves)
+				}
+			}
+		})
+	}
+}
+
 // TestTheReconcileFillsTheReadInputsOfARowWrittenBeforeThem: #N's row was written complete and
 // read under the current rule by a build that stored no read inputs, as every row before them is.
 // The reconcile offers it once, its refresh stores the inputs and the commit keys, and it is not

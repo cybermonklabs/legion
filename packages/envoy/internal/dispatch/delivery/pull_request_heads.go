@@ -73,8 +73,9 @@ type keptRead struct {
 	named  bool
 }
 
-// keptHeadRead answers the issue, source, completeness and read time of the row of $1#$2 where
-// that row's read stands for an event at head $3 and base $4 whose own inputs it cannot change, so
+// keptHeadRead answers the issue, source, completeness and read time of the row of $1#$2, the one
+// that wins where two spellings of the repository are stored (HeadWinsItsSpellings), where that
+// row's read stands for an event at head $3 and base $4 whose own inputs it cannot change, so
 // the event keeps it and reads no commit list: the row is at that head and base, read under this
 // build's rule ($5) by a complete read, and either that read stored the event's digest ($6), equal
 // inputs that decide the same issue, or it stores no digest, as a row written before digests does,
@@ -86,12 +87,13 @@ type keptRead struct {
 // transaction it locks the row, so a link change that leaves the row unread
 // (LeaveLinkedHeadsUnread) lands after the write, not under it.
 const keptHeadRead = `
-	select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads
-	where lower(repo) = lower($1) and number = $2 and head_sha = $3 and base_ref = $4
+	select issue_key, attribution_source, attribution_complete, checked_at from pull_request_heads h
+	where lower(repo) = lower($1) and number = $2 and ` + HeadWinsItsSpellings + `
+		and head_sha = $3 and base_ref = $4
 		and checked_at is not null and attribution_rule = $5 and attribution_complete
 		and (read_inputs_digest = $6
 			or (read_inputs_digest is null and attribution_source = 'commit_message' and not $7::boolean))
-	order by repo limit 1 for no key update`
+	for no key update`
 
 type keptAttribution struct {
 	issueKey  *string
@@ -397,7 +399,7 @@ func markHeadNotStored(err error) error {
 // so the cascade of the delete takes no former head that is still a head of the open lifetime,
 // and it appends the move from the dropped row's issue to the surviving row's where the two
 // differ, before the write's own move. Drop and write are one transaction, so a failure leaves the
-// two rows as they were and the next write of either key drops the pair again.
+// two rows as they were and the next write under the dropped row's spelling drops it again.
 //
 // The write also keeps the pull request's current open lifetime and the heads that lifetime's
 // pushes replaced (pull_request_former_heads), in the same transaction (writeHeadLifetime):
