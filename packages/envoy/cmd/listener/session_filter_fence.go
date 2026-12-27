@@ -429,7 +429,8 @@ func consumerCallAnswered(err error) bool {
 	return errors.As(err, &api) ||
 		errors.Is(err, bus.ErrConsumerNotGranted) ||
 		errors.Is(err, bus.ErrSessionConsumerNotFound) ||
-		errors.Is(err, bus.ErrNoSessionConsumerName)
+		errors.Is(err, bus.ErrNoSessionConsumerName) ||
+		errors.Is(err, bus.ErrStartStoreUnknown)
 }
 
 func unanswered(err error) bool {

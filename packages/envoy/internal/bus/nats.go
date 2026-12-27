@@ -54,6 +54,7 @@ type connectOpts struct {
 	keepClock                   clock.Clock
 	pullClock                   clock.Clock
 	pullExpires                 time.Duration
+	startStoreMadeElsewhere     bool
 	subjectsRereadClock         clock.Clock
 	streamReadOverlapClock      clock.Clock
 	keptBuckets                 []string
@@ -198,6 +199,12 @@ func WithReconnectErrClock(now func() time.Time) DialOption {
 
 func WithWindowClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.windowClock = c })
+}
+
+// WithSavedStartsMadeElsewhere is for a client whose grant may not create the bucket of saved
+// starts (ConsumerRepairsBucket): its session consumers use the one another listener made.
+func WithSavedStartsMadeElsewhere() ConnectOption {
+	return clientOption(func(o *connectOpts) { o.startStoreMadeElsewhere = true })
 }
 
 func WithReplicas(n int) ConnectOption {
@@ -452,6 +459,8 @@ type Client struct {
 	keepClock               clock.Clock
 	pullClock               clock.Clock
 	pullExpires             time.Duration
+	replicas                int
+	startStoreMadeElsewhere bool
 	clock                   clock.Clock
 	dialClock               clock.Clock
 	requestWait             time.Duration
@@ -632,6 +641,8 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		copiedBucketNoGrantBackoff:  opts.copiedBucketNoGrantBackoff,
 		pullClock:                   opts.pullClock,
 		pullExpires:                 opts.pullExpires,
+		replicas:                    opts.replicas,
+		startStoreMadeElsewhere:     opts.startStoreMadeElsewhere,
 		subjectsRereadClock:         opts.subjectsRereadClock,
 		streamReadOverlapClock:      opts.streamReadOverlapClock,
 		clock:                       opts.clock,

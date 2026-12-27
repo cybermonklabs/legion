@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A session no longer loses a message when a listener stops in the middle of a relay restart. The
+  restart now saves its start in the bucket `envoy_consumer_repairs` before it deletes the
+  session's consumer, and the next listener starts there. A stop of the relay after that delete no
+  longer leaves the session without a consumer. The listener creates the bucket itself; a listener
+  whose NATS user may not use it works as before and logs so. After such a stop a session can get
+  messages of the last 72 hours again that it had finished.
+time: 2026-12-27T13:30:00Z
+custom:
+  Issue: INFRA-9932

@@ -92,7 +92,7 @@ func (g *edgeGrant) connectOptions() []bus.ConnectOption {
 	if g == nil {
 		return nil
 	}
-	return []bus.ConnectOption{bus.WithInboxPrefix(g.inboxPrefix), bus.WithStreamMessageReads()}
+	return []bus.ConnectOption{bus.WithInboxPrefix(g.inboxPrefix), bus.WithStreamMessageReads(), bus.WithSavedStartsMadeElsewhere()}
 }
 
 func (g *edgeGrant) publishesException(item contracts.Envelope) bool {

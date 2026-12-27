@@ -12,56 +12,25 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 var errCreateFault = errors.New("create fault injected by the test")
 
-func leaveARequestWaiting(t *testing.T, conn *natsgo.Conn, sessionID string) {
-	t.Helper()
-	name, ok := bus.SessionConsumerName(sessionID)
-	if !ok {
-		t.Fatalf("no consumer name for %s", sessionID)
-	}
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	waiting := func() int {
-		t.Helper()
-		info, err := js.ConsumerInfo(bus.Stream, name)
-		if err != nil {
-			t.Fatalf("read the consumer of %s: %v", sessionID, err)
-		}
-		return info.NumWaiting
-	}
-	inbox := conn.NewInbox()
-	sub, err := conn.SubscribeSync(inbox)
-	if err != nil {
-		t.Fatalf("subscribe the waiting request's inbox: %v", err)
-	}
-	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	before := waiting()
-	if err := conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+name, inbox, []byte(`{"batch":1000}`)); err != nil {
-		t.Fatalf("send the pull request that waits: %v", err)
-	}
-	testwait.Until(t, "the server to hold one more pull request of "+sessionID, func() (string, bool) {
-		now := waiting()
-		return fmt.Sprintf("%d requests waiting, %d before", now, before), now > before
-	})
-}
-
 func failCreates(t *testing.T, rig *relayRig, sessionID string, n int) <-chan struct{} {
 	t.Helper()
-	leaveARequestWaiting(t, rig.harness.client.Conn, sessionID)
 	name, _ := bus.SessionConsumerName(sessionID)
 	failed := make(chan struct{}, n)
 	var mu sync.Mutex
@@ -90,6 +59,177 @@ func requireNoConsumer(t *testing.T, consumers *bus.SessionConsumers, sessionID 
 	t.Helper()
 	if info, err := consumers.Info(context.Background(), sessionID); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
 		t.Fatalf("the consumer of %s after its restart's create failed: %+v, %v; want it deleted", sessionID, info, err)
+	}
+}
+
+func TestAListenersStopDuringARelaysRestartLeavesTheSessionItsConsumer(t *testing.T) {
+	t.Parallel()
+	rig, _, sessionID, _, _, floor := sessionWithAHeldFrame(t, "ses_relay_stopped_")
+	stopped := make(chan struct{})
+	stop := sync.OnceFunc(func() {
+		go func() {
+			defer close(stopped)
+			rig.relays.stop(testwait.Context(t))
+		}()
+		<-rig.relays.ctx.Done()
+	})
+	rig.deps.consumers.consumers.SetDeleteAnswerFault(func(string) error {
+		stop()
+		return nil
+	})
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+	testwait.Receive(t, "the listener's stop to end its relays", stopped)
+	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
+	if err != nil || info.Config.OptStartSeq != floor+1 {
+		t.Fatalf("the consumer after the listener's stop: %+v, %v; want it made again at %d, the message the session was not handed", info, err, floor+1)
+	}
+}
+
+func TestADeregistrationDuringARelaysRestartLeavesNoConsumer(t *testing.T) {
+	t.Parallel()
+	rig, _, sessionID, _, _, _ := sessionWithAHeldFrame(t, "ses_relay_deregistered_")
+	reached, release := make(chan struct{}), make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	var deletes atomic.Int32
+	rig.deps.consumers.consumers.SetDeleteAnswerFault(func(string) error {
+		if deletes.Add(1) == 1 {
+			close(reached)
+			<-release
+		}
+		return nil
+	})
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+	testwait.Receive(t, "the relay's restart to delete the consumer", reached)
+	rig.deregisterWithoutWaiting(t, sessionID, "")
+	free()
+	awaitConsumerDeletes(t, rig.deps.consumers, "the test reads the consumer")
+	testwait.Returns(t, "the relay's restart to end", func() { rig.relays.stop(testwait.Context(t)) })
+	rig.requireNoConsumer(t, sessionID)
+}
+
+func TestARegistrationAtAnotherListenerAfterACutRestartDeliversTheUnseenMessage(t *testing.T) {
+	t.Parallel()
+	ending, _ := newRelayRigOnFakeClock(t)
+	sessionID := "ses_relay_cut_" + id.New()
+	topic := "notifications.github.o." + id.New() + ".push"
+	var answered atomic.Bool
+	standIn := startSessionStandIn(t, ending.url, sessionID, func(frame relayedFrame) []string {
+		if answered.CompareAndSwap(false, true) {
+			return []string{bus.RelayReplyReceived}
+		}
+		return answerDone(frame)
+	})
+	first := ending.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
+	if first.Delivery == nil || first.Delivery.ConsumerStart == 0 {
+		t.Fatalf("the first registration answered %s, want its consumer's start", first.raw)
+	}
+	unseen, _ := ending.storeEvent(t, topic)
+	requireFrames(t, standIn.receive(t, 1), unseen)
+	awaitAckState(t, ending.consumers, sessionID, 1, first.Delivery.ConsumerStart-1)
+	awaitSessionConsumerStored(t, ending.harness.client.Conn, sessionID)
+
+	failed := failCreates(t, ending, sessionID, 1)
+	ending.subscribe(t, consumerRegistration(sessionID, "epoch-2", topic))
+	awaitCreateFailure(t, failed)
+	testwait.Returns(t, "the first listener's relays to stop", func() { ending.relays.stop(testwait.Context(t)) })
+	requireNoConsumer(t, ending.consumers, sessionID)
+	later, _ := ending.storeEvent(t, topic)
+
+	next := newRelayRigUnownedOn(t, relayRigClient(t, ending.url), ending.url, relayPauseFirst, relayPauseMax)
+	next.relays.setOwned(true)
+	answer := next.subscribe(t, consumerRegistration(sessionID, "epoch-3", topic))
+	if answer.Delivery == nil || answer.Delivery.ConsumerStart != first.Delivery.ConsumerStart {
+		t.Fatalf("the registration at the next listener answered %s, want its consumer to start at %d, at or below the message the session was not handed", answer.raw, first.Delivery.ConsumerStart)
+	}
+	requireFrames(t, standIn.receive(t, 2), unseen, later)
+}
+
+func TestAListenerGivesItsStoreOfSavedStartsTheStreamsCopies(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.StartCluster(t, 3)
+	cfg := config.Service{MachineID: "saved-starts", NATSURLs: cluster.URLs(), NATSReplicas: 3}
+	start := newNATSStart(listenerCredentialWait)
+	start.extra = append(start.extra, append(heldClient(t), bus.WithEnvironment(testnats.SeedOnly("")))...)
+	client, err := connectListenerBus(cfg, nil, listenerTryInstance, start)
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	delivery, err := startSessionDelivery(cfg, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard), nil, start)
+	if err != nil {
+		t.Fatalf("connect the listener's session consumers: %v", err)
+	}
+	t.Cleanup(delivery.close)
+	const session = "ses_store_copies"
+	ctx, filters := testwait.Context(t), []string{contracts.LegacyAgentSubject(session)}
+	made, err := delivery.consumers.Ensure(ctx, session, filters, 0)
+	if err != nil {
+		t.Fatalf("make a session's consumer: %v", err)
+	}
+	if _, err := client.JS().Publish(filters[0], []byte("waiting")); err != nil {
+		t.Fatalf("store the session's message: %v", err)
+	}
+	pull, err := delivery.consumers.Pull(ctx, session, made.Name)
+	if err != nil {
+		t.Fatalf("pull the session's message: %v", err)
+	}
+	if _, err := pull.Next(ctx); err != nil {
+		t.Fatalf("read the session's message: %v", err)
+	}
+	pull.Stop()
+	if _, err := delivery.consumers.RestartAtFloor(ctx, session, filters); err != nil {
+		t.Fatalf("restart the session's consumer, the listener's first save: %v", err)
+	}
+	settings := func(stream string) natsgo.StreamConfig {
+		t.Helper()
+		info, err := client.JS().StreamInfo(stream)
+		if err != nil {
+			t.Fatalf("read the settings of %s: %v", stream, err)
+		}
+		return info.Config
+	}
+	copies, kept := settings(bus.Stream).Replicas, settings("KV_"+bus.ConsumerRepairsBucket)
+	if copies != 3 {
+		t.Fatalf("control: the notification stream has %d copies, want 3", copies)
+	}
+	if kept.MaxAge != 72*time.Hour || kept.MaxMsgsPerSubject != 1 || kept.Replicas != copies || kept.Storage != natsgo.FileStorage || !kept.AllowMsgTTL {
+		t.Fatalf("the store keeps %d values for each key for %s, in %d copies on %v, with lives of their own %t; want 1 for 72h in %d copies on disk, with lives of their own",
+			kept.MaxMsgsPerSubject, kept.MaxAge, kept.Replicas, kept.Storage, kept.AllowMsgTTL, copies)
+	}
+}
+
+func TestARefusedStoreOfSavedStartsRefusesNoRegistration(t *testing.T) {
+	t.Parallel()
+	var denied []string
+	for _, subject := range natsgrant.ConsumerRepairs() {
+		denied = append(denied, strconv.Quote(subject))
+	}
+	_, uri := testnats.StartConfig(t, fmt.Sprintf(`jetstream {}
+authorization {
+  users = [
+    { user: listener, password: listener }
+    { user: refused, password: refused, permissions: { publish: { allow: [">"], deny: [%s] }, subscribe: { allow: [">"] } } }
+  ]
+}
+`, strings.Join(denied, ", ")), []string{"-js"}, false)
+	url := asUser(t, uri, "listener")
+	rig := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, asUser(t, uri, "refused"), nil, nil),
+		url, relayPauseFirst, relayPauseMax, nil)
+	rig.relays.setOwned(true)
+	sessionID, standIn, held, _ := sessionWithAHeldFrameOn(t, rig, "ses_refused_store_")
+	before := rig.sessionConsumer(t, sessionID).Created
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+	requireFrames(t, standIn.receive(t, 1), held)
+	if after := rig.sessionConsumer(t, sessionID).Created; after.Equal(before) {
+		t.Fatalf("control: the consumer is still the one of %v, want it made again by a restart", before)
+	}
+	rig.subscribe(t, consumerRegistration("ses_refused_other_"+id.New(), "epoch-1"))
+	if rig.deps.consumers.grantRefused() {
+		t.Error("the listener takes the refusal of the store for one of the session consumers, and refuses each registration for ten minutes")
+	}
+	if lines := strings.Count(rig.harness.logs.String(), "the store of saved starts is"); lines != 1 {
+		t.Errorf("the listener logged %d lines on the store, want one:\n%s", lines, rig.harness.logs.String())
 	}
 }
 

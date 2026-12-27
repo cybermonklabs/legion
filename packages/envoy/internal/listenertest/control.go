@@ -92,16 +92,14 @@ type Hold struct {
 
 // Boundary is what a relay's consumer start read, as relay-after-restart-before-pull's events
 // report it. LastSeq is the stream's last sequence the start read, the reading the relay's
-// boundary takes. Redeliver reports a start that sends the consumer's unacknowledged messages
-// again, by a recreation or by a reset in place.
+// boundary takes.
 type Boundary struct {
-	LastSeq   uint64 `json:"last_seq"`
-	StartSeq  uint64 `json:"start_seq"`
-	AckFloor  uint64 `json:"ack_floor"`
-	Created   bool   `json:"created"`
-	Redeliver bool   `json:"redeliver"`
-	Kept      bool   `json:"kept"`
-	StreamID  string `json:"stream_id,omitempty"`
+	LastSeq  uint64 `json:"last_seq"`
+	StartSeq uint64 `json:"start_seq"`
+	AckFloor uint64 `json:"ack_floor"`
+	Created  bool   `json:"created"`
+	Kept     bool   `json:"kept"`
+	StreamID string `json:"stream_id,omitempty"`
 }
 
 // PullRequest is one pull request a relay's pull sent or was about to send: its consumer, the inbox

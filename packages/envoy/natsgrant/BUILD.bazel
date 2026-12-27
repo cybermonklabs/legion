@@ -50,6 +50,7 @@ go_test(
         "private_projects_test.go",
         "privatehub_test.go",
         "room_subjects_test.go",
+        "saved_start_grant_test.go",
         "session_fixture_test.go",
         "stream_names_grant_test.go",
         "stream_owners_test.go",
@@ -61,6 +62,7 @@ go_test(
     ],
     embed = [":natsgrant"],
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",

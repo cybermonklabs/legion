@@ -102,7 +102,8 @@ func ConsumerRepairs() []string {
 // connects as Dispatch's user, so Dispatch holds that read too.
 // Then come the session consumers' selection bucket's leader read and key writes (KVRecordStore of
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
-// creates, and last the repair claims' calls (ConsumerRepairs). ListenerHost, WebhookListener and
+// creates, and last the repairs bucket's calls (ConsumerRepairs), for the starts that relay restarts
+// save and for the repair claims. ListenerHost, WebhookListener and
 // WebhookListenerHost hold these calls too. Edge narrows the selection writes (edgeSelectionWrites),
 // holds no repair-bucket create and takes out the read of the names.
 // A hub that renders this set for its own listener gives that listener consumer delivery.
@@ -226,8 +227,8 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // known-session bucket (the edge's known-session store runs the chunk-marker pass too), the session
 // consumers' calls, the session consumers' selection bucket's leader read (KVRecordStore of
 // consumernames.SessionBucket), which the fixed naming mode's read of the cutover marker and the
-// fresh mode's selection records take, and which holds no direct get, and the repair claims' calls
-// but the repairs bucket's create (ConsumerRepairs), so an edge listener reads and writes the
+// fresh mode's selection records take, and which holds no direct get, and the repairs bucket's
+// calls but its create (ConsumerRepairs), so an edge listener reads and writes the saved starts and
 // claims in a bucket a full listener made. Its writes to the selection bucket are narrowed
 // (edgeSelectionWrites): a session's record, under a key of one token, and its own durable's record
 // alone, so it writes neither the sentinel (consumernames.SentinelKey) nor another listener's
@@ -314,9 +315,9 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //   - Its KV calls write every record of the eight buckets of bus.ListenerBuckets: interests,
 //     roles, sessions, known sessions, Legion agents, CI state, merge state and DPoP proofs. Its selection
 //     bucket writes (edgeSelectionWrites) write every session's selection record, which names the
-//     consumer a session's messages come from in the fresh naming mode, and its repair claims'
-//     writes (ConsumerRepairs) write every session's claims: no reach past the consumer calls
-//     above, which already create, update and delete any session's consumer.
+//     consumer a session's messages come from in the fresh naming mode, and its repairs bucket
+//     writes (ConsumerRepairs) write every session's saved starts and claims: no reach past the
+//     consumer calls above, which already create, update and delete any session's consumer.
 func Edge(machineID string, projects []string) (Permissions, error) {
 	if !MachineIDToken(machineID) {
 		return Permissions{}, fmt.Errorf("natsgrant: the edge's machine id %q is empty or holds a wildcard, a space or a control character", machineID)

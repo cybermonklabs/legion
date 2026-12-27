@@ -16,7 +16,6 @@ const (
 	relayEventStart             = "relay_start"
 	relayEventRunReplaced       = "run_replaced"
 	relayEventConsumerRecreated = "consumer_recreated"
-	relayEventConsumerReset     = "consumer_reset"
 	relayEventForget            = "forget"
 	relayEventEnd               = "relay_end"
 )
@@ -234,18 +233,10 @@ func (l *relayLog) runReplaced(sessionID, relayID, runID string, cause runReplac
 }
 
 func (l *relayLog) consumerRecreated(sessionID, relayID, runID string, lastSeq, boundary uint64) {
-	l.consumerRestarted(relayEventConsumerRecreated, sessionID, relayID, runID, lastSeq, boundary)
-}
-
-func (l *relayLog) consumerReset(sessionID, relayID, runID string, lastSeq, boundary uint64) {
-	l.consumerRestarted(relayEventConsumerReset, sessionID, relayID, runID, lastSeq, boundary)
-}
-
-func (l *relayLog) consumerRestarted(event, sessionID, relayID, runID string, lastSeq, boundary uint64) {
 	if l == nil {
 		return
 	}
-	l.write(event, append(relayIDs(sessionID, relayID, runID),
+	l.write(relayEventConsumerRecreated, append(relayIDs(sessionID, relayID, runID),
 		slog.Uint64("last_seq", lastSeq), slog.Uint64("boundary", boundary))...)
 }
 

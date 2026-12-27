@@ -26,7 +26,6 @@ type lossCut struct {
 	whole   bool
 	pending func(lost uint64) int
 	pins    string
-	twice   bool
 }
 
 func runLossCut(t *testing.T, cut lossCut) {
@@ -143,22 +142,6 @@ func runLossCut(t *testing.T, cut lossCut) {
 	for _, seq := range held {
 		requireNext(t, again, seq, "the restart starts after the ack floor the server reports, so every message awaiting an ack is delivered again")
 	}
-	if !cut.twice {
-		return
-	}
-	again.Stop()
-	waitForAckPending(t, consumers, cut.session, count)
-	waitForStoredState(t, owner, cut.session)
-	if err := madeAgainOnceBack(ctx, func() (err error) {
-		restarted, err = consumers.RestartAtFloor(ctx, cut.session, filters)
-		return err
-	}); err != nil || restarted.StartSeq != lost+1 {
-		t.Errorf("the second RestartAtFloor, with the same %d messages awaiting an ack = %+v, %v; want a start at %d again", count, restarted, err, lost+1)
-	}
-	third := pullSession(t, consumers, cut.session)
-	for _, seq := range held {
-		requireNext(t, third, seq, "the second restart starts where the first did, so every message still awaiting an ack is delivered again")
-	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -180,17 +163,5 @@ func TestRestartAtFloorAfterTheEndWasLostRedeliversPastTheStartWhenTheConsumerHa
 		session: "ses_cut_end_nothing",
 		pending: func(lost uint64) int { return lossCutBefore - int(lost) + 5 },
 		pins:    noStreamFloor,
-	})
-}
-
-func TestASecondRestartAfterEveryMessageWasLostDeliversEachUnacknowledgedMessageAgain(t *testing.T) {
-	t.Parallel()
-	runLossCut(t, lossCut{
-		session: "ses_cut_whole_twice",
-		acked:   4,
-		whole:   true,
-		pending: func(uint64) int { return lossCutBefore + 5 },
-		pins:    noConsumerFloor,
-		twice:   true,
 	})
 }

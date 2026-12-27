@@ -169,8 +169,7 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 		record.positions = map[string]relayPositions{}
 	}
 	position, seen := record.positions[start.StreamID]
-	reset := start.Redeliver && !start.Created
-	if !seen || start.Created || reset {
+	if !seen || start.Created {
 		position.boundary = max(position.boundary, start.LastSeq)
 	}
 	position.priorDelivered = max(position.priorDelivered, start.PriorDelivered)
@@ -199,11 +198,8 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 		}
 		m.log.relayStart(captured)
 	}
-	switch {
-	case start.Created:
+	if start.Created {
 		m.log.consumerRecreated(captured.sessionID, captured.relayID, captured.runID, start.LastSeq, boundary)
-	case reset:
-		m.log.consumerReset(captured.sessionID, captured.relayID, captured.runID, start.LastSeq, boundary)
 	}
 }
 

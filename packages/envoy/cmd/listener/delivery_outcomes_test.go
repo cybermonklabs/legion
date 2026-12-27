@@ -444,7 +444,7 @@ func TestAReceiptAtOrBelowTheHandOverSequenceCountsApart(t *testing.T) {
 
 // A run that a registration of a new epoch replaces leaves the relay to the run that replaced it:
 // the new run sends the message whose receipt the first took again, as delivery 1 of a consumer it
-// reset, and the session's received counts nothing more, as received or as a receipt after a
+// recreated, and the session's received counts nothing more, as received or as a receipt after a
 // hand-over; the copy is a redelivery, and the open receipt stays open, counted by no end.
 func TestANewRunOfTheSameRelayCountsNoSecondReceipt(t *testing.T) {
 	t.Parallel()
@@ -458,7 +458,7 @@ func TestANewRunOfTheSameRelayCountsNoSecondReceipt(t *testing.T) {
 	again := standIn.receive(t, 1)
 	requireFrames(t, again, first.item)
 	if got := again[0].msg.Header.Get(bus.RelayHeaderDelivered); got != "1" {
-		t.Fatalf("the replacing run's copy carries %s %q, want 1: a reset consumer numbers it anew", bus.RelayHeaderDelivered, got)
+		t.Fatalf("the replacing run's copy carries %s %q, want 1: a recreated consumer numbers it anew", bus.RelayHeaderDelivered, got)
 	}
 	secondRun := rig.runOf(t, again[0])
 	if secondRun == firstRun || rig.relayIDOf(secondRun) != rig.relayIDOf(firstRun) {
@@ -509,13 +509,13 @@ func TestANewPassOfTheSameRunCountsNoSecondReceipt(t *testing.T) {
 	requireRewinds(t, rig.relayRig, sessionID, relayRewindReply.String())
 }
 
-// A paused run's rewind resets the consumer of a relay that sent two messages above its
+// A paused run's rewind recreates the consumer of a relay that sent two messages above its
 // boundary, the first unanswered and the second received: the pause keeps the first as its probe,
 // and the session's registration of a new topic, with no reply to it, finds the probe's filter
-// changed (followDuringPause). The reset raises the boundary above both, and both come again
+// changed (followDuringPause). The recreation raises the boundary above both, and both come again
 // numbered delivery 1. Both copies are redeliveries; the second message's receipt counted as
-// received before the reset, and its second received counts nothing; the first's first
-// receipt, after the reset, counts as a receipt after a hand-over.
+// received before the recreation, and its second received counts nothing; the first's first
+// receipt, after the recreation, counts as a receipt after a hand-over.
 func TestAPausedRelayCountsASecondDeliveryNumberedOneWithoutASecondReceipt(t *testing.T) {
 	t.Parallel()
 	rig := startOutcomeRig(t)
@@ -542,7 +542,7 @@ func TestAPausedRelayCountsASecondDeliveryNumberedOneWithoutASecondReceipt(t *te
 	requireFrames(t, copies, unanswered, answered)
 	for _, copied := range copies {
 		if got := copied.msg.Header.Get(bus.RelayHeaderDelivered); got != "1" {
-			t.Fatalf("the copy of %s after the reset carries %s %q, want 1", copied.item.EventID, bus.RelayHeaderDelivered, got)
+			t.Fatalf("the copy of %s after the recreation carries %s %q, want 1", copied.item.EventID, bus.RelayHeaderDelivered, got)
 		}
 		standIn.reply(copied, bus.RelayReplyReceived)
 		standIn.reply(copied, bus.RelayReplyDone)
@@ -553,7 +553,7 @@ func TestAPausedRelayCountsASecondDeliveryNumberedOneWithoutASecondReceipt(t *te
 		outcomeSeries(outcomeReceived): 1, handoverReceiptsMetric: 1, openReceiptsMetric: 0, openReceiptsTotalMetric: 0,
 	})
 	if view, _ := rig.relayOf(sessionID); view.boundary < answeredSeq {
-		t.Fatalf("after the reset the relay's boundary is %d, want it at or above %d", view.boundary, answeredSeq)
+		t.Fatalf("after the recreation the relay's boundary is %d, want it at or above %d", view.boundary, answeredSeq)
 	}
 	requireRewinds(t, rig.relayRig, sessionID, relayRewindWakeFilterChanged.String())
 }
@@ -593,11 +593,11 @@ func TestANewRelayCountsAnEarlierRelaysReceiptApart(t *testing.T) {
 	}
 }
 
-// A later start of one of the relay's runs that reset the consumer to its floor raises the
-// boundary, as a recreation does, to the stream's last sequence that start read: a message stored
-// while the run paused, above the first start's boundary, and the unanswered frame the pause kept
-// as its probe, are first received after the reset of the paused run's rewind, which the session's
-// registration of a new topic makes (followDuringPause), and count as receipts after a hand-over.
+// A later start of one of the relay's runs that recreated the consumer raises the boundary to the
+// stream's last sequence that start read: a message stored while the run paused, above the first
+// start's boundary, and the unanswered frame the pause kept as its probe, are first received after
+// the recreation of the paused run's rewind, which the session's registration of a new topic makes
+// (followDuringPause), and count as receipts after a hand-over.
 func TestARecreationRaisesTheBoundary(t *testing.T) {
 	t.Parallel()
 	rig := startOutcomeRig(t)
@@ -615,7 +615,7 @@ func TestARecreationRaisesTheBoundary(t *testing.T) {
 	frames := standIn.receive(t, 2)
 	requireFrames(t, frames, unanswered.item, late)
 	if view, _ := rig.relayOf(sessionID); view.boundary < lateSeq {
-		t.Fatalf("after the reset the relay's boundary is %d, want it raised to the stream's last sequence, at or above %d", view.boundary, lateSeq)
+		t.Fatalf("after the recreation the relay's boundary is %d, want it raised to the stream's last sequence, at or above %d", view.boundary, lateSeq)
 	}
 	for _, frame := range frames {
 		standIn.reply(frame, bus.RelayReplyReceived)

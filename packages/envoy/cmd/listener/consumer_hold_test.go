@@ -643,8 +643,8 @@ func TestTheConsumerReadComparesTheSessionsCurrentFloor(t *testing.T) {
 		}
 	})
 
-	restartAfterTheCopy := func(t *testing.T, target string, waits bool) {
-		t.Helper()
+	t.Run("the predecessor took the copy and a relay restart replaced it: taken", func(t *testing.T) {
+		target := "ses_successor_restart_" + id.New()
 		first := ensure(t, target)
 		seq := store(t, target)
 		taken(t, target, first.Name, seq)
@@ -658,28 +658,19 @@ func TestTheConsumerReadComparesTheSessionsCurrentFloor(t *testing.T) {
 		if err != nil || msg.StreamSeq != later {
 			t.Fatalf("the consumer of %s delivered %v, %v; want the later message at %d", target, msg, err, later)
 		}
-		if waits {
-			leaveARequestWaiting(t, harness.client.Conn, target)
-		}
 		restarted, err := consumers.RestartAtFloor(ctx, target, filter(target))
 		if err != nil {
 			t.Fatalf("restart the consumer of %s at its floor: %v", target, err)
 		}
-		if restarted.Created != waits || restarted.StartSeq <= seq || restarted.StartSeq > later {
-			t.Fatalf("the restart of %s = %+v, want the consumer created again: %t, past the copy at %d and at or below the later message at %d", target, restarted, waits, seq, later)
+		if !restarted.Created || restarted.StartSeq <= seq || restarted.StartSeq > later {
+			t.Fatalf("the restart of %s = %+v, want a consumer created again past the copy at %d and at or below the later message at %d", target, restarted, seq, later)
 		}
 		if !took(t, target, seq) {
-			t.Errorf("a copy that %s took before its relay restart read as not taken after it, with the consumer at %d", target, restarted.StartSeq)
+			t.Errorf("a copy the predecessor of %s took read as not taken under the consumer its relay restart created at %d", target, restarted.StartSeq)
 		}
 		if took(t, target, later) {
 			t.Errorf("the later message of %s, which nobody acknowledged, read as taken", target)
 		}
-	}
-	t.Run("the predecessor took the copy and a relay restart replaced it: taken", func(t *testing.T) {
-		restartAfterTheCopy(t, "ses_successor_restart_"+id.New(), true)
-	})
-	t.Run("the consumer took the copy and a relay restart reset it: taken", func(t *testing.T) {
-		restartAfterTheCopy(t, "ses_successor_reset_"+id.New(), false)
 	})
 
 	t.Run("the predecessor did not take it: not taken", func(t *testing.T) {

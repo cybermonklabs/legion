@@ -156,7 +156,6 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		if info, err := rig.consumers.Info(ctx, session); err != nil || info.NumAckPending != 1 {
 			t.Fatalf("the consumer of %s awaits %v acks (%v), want one: the restart would keep it", session, info, err)
 		}
-		leaveARequestWaiting(t, raw, session)
 		name, _ := bus.SessionConsumerName(session)
 		consumers := rig.deps.consumers.consumers
 		consumers.SetCreateFault(func(consumer string) error {
@@ -192,12 +191,12 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 	for _, tc := range []struct {
 		name, session string
 		readBackFails bool
-		ctxEnds       bool
+		relayStops    bool
 		infoRequests  int
 	}{
 		{name: "a restart whose delete answer is lost after the server applied it", session: "ses_narrowing_lost_answer", infoRequests: 2},
 		{name: "a restart whose delete answer is lost and whose read back fails", session: "ses_narrowing_lost_unread", readBackFails: true, infoRequests: 1},
-		{name: "a restart whose ctx ends as its delete answer is lost", session: "ses_narrowing_lost_ended", ctxEnds: true, infoRequests: 1},
+		{name: "a restart whose relay stops as its delete answer is lost", session: "ses_narrowing_lost_stopped", relayStops: true, infoRequests: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kept := "notifications.team.narrowing-kept-" + tc.session
@@ -208,17 +207,16 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 			if info, err := rig.consumers.Info(ctx, tc.session); err != nil || info.NumAckPending != 1 {
 				t.Fatalf("the consumer of %s awaits %v acks (%v), want one: the restart would keep it", tc.session, info, err)
 			}
-			leaveARequestWaiting(t, raw, tc.session)
 			name, _ := bus.SessionConsumerName(tc.session)
 			consumers := rig.deps.consumers.consumers
-			restartCtx, endRestart := context.WithCancel(ctx)
-			defer endRestart()
+			restartCtx, stopRelay := context.WithCancel(ctx)
+			defer stopRelay()
 			var lost atomic.Bool
 			consumers.SetDeleteAnswerFault(func(consumer string) error {
 				if consumer == name {
 					lost.Store(true)
-					if tc.ctxEnds {
-						endRestart()
+					if tc.relayStops {
+						stopRelay()
 					}
 					return context.DeadlineExceeded
 				}
@@ -259,7 +257,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 			narrowed(t, logs, tc.session, 2)
 			line := linesIn(logs, leftLine, map[string]any{"session_id": tc.session, "from": "narrowing"})[0]
 			want := any(nil)
-			if tc.readBackFails || tc.ctxEnds {
+			if tc.readBackFails {
 				want = false
 			}
 			if line["delete_confirmed"] != want {
@@ -280,7 +278,6 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		if info, err := rig.consumers.Info(ctx, session); err != nil || info.NumAckPending != 1 {
 			t.Fatalf("the consumer of %s awaits %v acks (%v), want one: the restart would keep it", session, info, err)
 		}
-		leaveARequestWaiting(t, raw, session)
 		name, _ := bus.SessionConsumerName(session)
 		consumers := rig.deps.consumers.consumers
 		consumers.SetDeleteSendFault(func(consumer string) error {

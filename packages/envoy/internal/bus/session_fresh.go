@@ -421,7 +421,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 		}
 		name, info := sel.Record.Current, sel.Info
 		if mayKeepAtFloor(info, dropRequests) {
-			start, kept, past, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream, false)
+			start, kept, past, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
 			if err != nil || kept {
 				start.Name = name
 				return start, err

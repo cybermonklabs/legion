@@ -39,6 +39,12 @@ func (f *HeldFlush) Withheld() <-chan struct{} { return f.withheld }
 
 type HeldReplies struct {
 	withheld, flushed chan struct{}
+	kept              []keptReply
+}
+
+type keptReply struct {
+	client  net.Conn
+	message []byte
 }
 
 func (r *HeldReplies) Withheld() <-chan struct{} { return r.withheld }
@@ -93,6 +99,25 @@ func (h *ReplyHold) Release() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.releaseLocked()
+}
+
+func (h *ReplyHold) Forward(t testing.TB) {
+	t.Helper()
+	h.mu.Lock()
+	var kept []keptReply
+	if h.held != nil {
+		kept = h.held.kept
+	}
+	h.releaseLocked()
+	h.mu.Unlock()
+	if len(kept) == 0 {
+		t.Fatal("control: the hold withheld no reply to forward")
+	}
+	for _, reply := range kept {
+		if _, err := reply.client.Write(reply.message); err != nil {
+			t.Fatalf("forward a withheld reply: %v", err)
+		}
+	}
 }
 
 func (h *ReplyHold) Drop() {
@@ -172,12 +197,13 @@ func (h *ReplyHold) pinged(conn *flushes) {
 	conn.pings++
 }
 
-func (h *ReplyHold) withhold(subject string) bool {
+func (h *ReplyHold) withhold(client net.Conn, subject string, message []byte) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if _, ok := h.replies[subject]; !ok || h.held == nil {
 		return false
 	}
+	h.held.kept = append(h.held.kept, keptReply{client, message})
 	closeOnce(h.held.withheld)
 	return true
 }
@@ -288,14 +314,15 @@ func (h *ReplyHold) down(conn *flushes, server, client net.Conn) {
 			return
 		}
 		isMsg := len(fields) >= 4 && (strings.EqualFold(fields[0], "MSG") || strings.EqualFold(fields[0], "HMSG"))
-		if isMsg && h.withhold(fields[1]) {
+		message := append(line, payload...)
+		if isMsg && h.withhold(client, fields[1], message) {
 			continue
 		}
 		pong := len(fields) == 1 && strings.EqualFold(fields[0], "PONG")
 		if pong && h.keepPong(conn) {
 			continue
 		}
-		if _, err := client.Write(append(line, payload...)); err != nil {
+		if _, err := client.Write(message); err != nil {
 			return
 		}
 		if isMsg {

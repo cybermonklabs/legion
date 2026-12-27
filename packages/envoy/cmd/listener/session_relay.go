@@ -1424,8 +1424,8 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 //
 // The restart that follows a pull of the run that itself ended (relayRun.lost) keeps the consumer
 // only when nothing awaits an ack and the server reports no waiting pull request for it
-// (bus.SessionConsumers.RestartAtFloorDroppingRequests), resets it to its floor when only messages
-// await an ack, and otherwise creates it again at its floor: a pull lost with its connection can leave the server a request that the old connection's
+// (bus.SessionConsumers.RestartAtFloorDroppingRequests), and otherwise creates it again at its
+// floor: a pull lost with its connection can leave the server a request that the old connection's
 // subscription reaches until the server reads that connection's close, which nothing on the
 // client can take away, and a consumer kept with that request waiting would hand it the next
 // message stored, which the session would then be sent only once the consumer's ack wait had
@@ -1739,7 +1739,7 @@ const (
 )
 
 // sessionConsumerCounts counts the session consumers this listener's relays found missing, and
-// each recreation or reset of a session's consumer, which is no relay start. A session is without its
+// each recreation of a session's consumer, which is no relay start. A session is without its
 // consumer from its relay's restart that found none (restartFailed's
 // bus.ErrSessionConsumerNotFound) until something gives it one again or its relay leaves this
 // listener: its next registration's consumer call (registered), a repair (repaired), a later
@@ -1762,7 +1762,7 @@ func newSessionConsumerCounts(met *metrics.Registry) *sessionConsumerCounts {
 		missing: met.NewFixedCounter(consumerMissingMetric,
 			"Restarts of a session's relay on this listener that found no consumer for the session"),
 		restarts: met.NewFixedCounter(consumerRestartsMetric,
-			"Recreations and resets of a session's consumer, which are not relay starts, by reason: redeliver (a relay's restart with messages awaiting an acknowledgement), lost (a registration made again the consumer its relay found missing), repair (the repair after a registration or a delete made the consumer the entry promised), other",
+			"Recreations of a session's consumer, which are not relay starts, by reason: redeliver (a relay's restart with messages awaiting an acknowledgement), lost (a registration made again the consumer its relay found missing), repair (the repair after a registration or a delete made the consumer the entry promised), other",
 			metrics.Label{Name: "reason", Values: []string{consumerRestartRedeliver, consumerRestartLost, consumerRestartRepair}}),
 		lacking: map[string]struct{}{},
 	}
@@ -2649,7 +2649,7 @@ func (m *sessionRelays) forget(run *relayRun, cause relayForgetCause) map[string
 // redelivery budget. Each delivery still raises the message's delivery count, which the nak
 // ladder climbs by (relayNakDelayFor), so a message handed over to a next owner whose pull waits
 // on the same consumer is naked a rung higher the next time the session refuses it. A next owner
-// that starts through restart resets or recreates the consumer, so where every hand-over nak reaches the
+// that starts through restart recreates the consumer, so where every hand-over nak reaches the
 // consumer before the restarted next owner's pull request does, the count and the ladder start
 // again at 1; handOver says when a later nak brings the message back as delivery 2. It returns
 // how many messages it returned, and the naks that failed as one error, so that the run's one

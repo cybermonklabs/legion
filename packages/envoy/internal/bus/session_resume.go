@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 
 	"github.com/nats-io/nats.go"
 
@@ -18,12 +19,27 @@ func SessionResumeSubject(sessionID string) string {
 	return SessionResumeSubjectPrefix + sessionID
 }
 
+// SessionResumeRecord is the floor a delete of a session's consumer left the session. ConsumerRead
+// says that the delete read the consumer itself, not a listing of its caller or a start in memory.
+// Such a record, stored after a relay restart saved its start, says what became of that start, so
+// the next create passes the saved start over. A record without it, an older listener's among them,
+// only lowers a start.
 type SessionResumeRecord struct {
-	Floor    uint64 `json:"floor"`
-	StreamID string `json:"stream_id"`
+	Floor        uint64 `json:"floor"`
+	StreamID     string `json:"stream_id"`
+	ConsumerRead bool   `json:"consumer_read,omitempty"`
+}
+
+type storedResumeRecord struct {
+	SessionResumeRecord
+	sequence uint64
 }
 
 func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID string, floor uint64) (uint64, error) {
+	return s.recordResumeFloor(ctx, sessionID, floor, math.MaxUint64, false)
+}
+
+func (s *SessionConsumers) recordResumeFloor(ctx context.Context, sessionID string, floor, atMost uint64, consumerRead bool) (uint64, error) {
 	state, err := s.streamState(ctx)
 	if err != nil {
 		return 0, err
@@ -36,7 +52,8 @@ func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID st
 	if pastTheEnd {
 		recorded = state.firstStart() - 1
 	}
-	record, err := json.Marshal(SessionResumeRecord{Floor: recorded, StreamID: state.id})
+	recorded = min(recorded, atMost)
+	record, err := json.Marshal(SessionResumeRecord{Floor: recorded, StreamID: state.id, ConsumerRead: consumerRead})
 	if err != nil {
 		return 0, err
 	}
@@ -63,32 +80,25 @@ func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID st
 	return recorded, nil
 }
 
-// resumeFloor is the floor session sessionID's resume record holds (SessionResumeSubject), and
-// whether the stream holds one that counts: a record naming an identity other than streamID, the
-// stream's own, names sequences of a stream this one is not and is ignored, as is a session with
-// no record at all, which is the ordinary answer (nats.ErrMsgNotFound) for a session whose
-// consumer was never deleted. Any other failure of the read is returned, and the create that read
-// it fails rather than create a consumer that could skip every message stored since the floor:
-// both creates that read the record, one at start 0 and one at a caller's start (a pending start
-// reads none), fail when the read fails (SessionConsumers.create). A registration is then refused
-// 503 (cmd/listener sessionDelivery.refused): consumer_error, no_grant where the server refused
-// the read for want of a grant, or the bus-unavailable 503 where the read failed as
-// ErrReconnecting or ErrRequestLostWithConnection. Its next heartbeat tries again; a repair logs the failure
-// (cmd/listener repairRegistered).
 func (s *SessionConsumers) resumeFloor(ctx context.Context, sessionID, streamID string) (uint64, bool, error) {
+	record, recorded, err := s.resumeRecord(ctx, sessionID, streamID)
+	return record.Floor, recorded, err
+}
+
+func (s *SessionConsumers) resumeRecord(ctx context.Context, sessionID, streamID string) (storedResumeRecord, bool, error) {
 	stored, err := s.client.LastStoredMessage(ctx, SessionResumeSubject(sessionID))
 	if errors.Is(err, nats.ErrMsgNotFound) {
-		return 0, false, nil
+		return storedResumeRecord{}, false, nil
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
+		return storedResumeRecord{}, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
 	}
-	var record SessionResumeRecord
-	if err := json.Unmarshal(stored.Data, &record); err != nil {
-		return 0, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
+	record := storedResumeRecord{sequence: stored.Sequence}
+	if err := json.Unmarshal(stored.Data, &record.SessionResumeRecord); err != nil {
+		return storedResumeRecord{}, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
 	}
 	if record.StreamID != streamID {
-		return 0, false, nil
+		return storedResumeRecord{}, false, nil
 	}
-	return record.Floor, true, nil
+	return record, true, nil
 }

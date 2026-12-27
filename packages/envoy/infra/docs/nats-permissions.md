@@ -357,16 +357,17 @@ or after it, so a host listener never meets a converted bucket and its durable i
 converted. A read it may not make would only have the server log a permissions violation at each
 start and connect. The listener refuses `ENVOY_CONSUMER_NAMES=fresh` beside that role.
 
-After the selection-bucket calls come those on `envoy_consumer_repairs`, the bucket of the claims under
-which a listener repairs a session consumer past the stream's end in the fixed naming mode
-(`natsgrant.ConsumerRepairs`): the bucket's create, `$JS.API.STREAM.INFO` and
-`$JS.API.STREAM.CREATE` on `KV_envoy_consumer_repairs`, with no update, so no listener changes a
-bucket another made; the leader read of a key's last message and the walk over a session's keys,
-`$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs`, which only the stream's leader answers; and
-the claims' writes to `$KV.envoy_consumer_repairs.>`, each a publish that expects the key's last
-sequence. They hold none of nats.go's other key-value calls (a direct get, a watcher's consumer).
-No listener of this release makes these calls. The edge grant holds them all but the bucket's
-create, so an edge listener writes claims only in a bucket a full listener made.
+After the selection-bucket calls come those on `envoy_consumer_repairs` (`natsgrant.ConsumerRepairs`),
+the bucket in which a relay restart saves its start before it deletes a session's consumer in the
+fixed naming mode, and which is also for the claims under which a listener repairs a consumer past
+the stream's end: the bucket's create, `$JS.API.STREAM.INFO` and `$JS.API.STREAM.CREATE` on
+`KV_envoy_consumer_repairs`, with no update, so no listener changes a bucket another made; the
+leader read of a key's last message and the walk over a session's keys,
+`$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs`, which only the stream's leader answers; and the
+writes to `$KV.envoy_consumer_repairs.>`. They hold none of nats.go's other key-value calls (a
+direct get, a watcher's consumer). The edge grant holds them all but the bucket's create, so an edge
+listener saves starts only in a bucket a full listener made. A listener whose user lacks these calls
+serves its sessions, logs that once, and keeps each start in memory alone until it starts again.
 
 ### Session grant
 

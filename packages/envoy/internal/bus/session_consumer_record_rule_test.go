@@ -53,7 +53,6 @@ func TestAPendingStartIsNotLoweredToAnOlderResumeRecord(t *testing.T) {
 	pull.Stop()
 	waitForAckPending(t, consumers, session, 1)
 	waitForStoredState(t, owner, session)
-	leaveARequestWaiting(t, owner.Conn, consumers, session)
 
 	consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
 	if _, err := consumers.RestartAtFloor(ctx, session, filters); err == nil {

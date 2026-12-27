@@ -77,17 +77,16 @@ func (s observationPoint) selects(point observationPoint) bool {
 }
 
 type observedBoundary struct {
-	LastSeq   uint64 `json:"last_seq"`
-	StartSeq  uint64 `json:"start_seq"`
-	AckFloor  uint64 `json:"ack_floor"`
-	Created   bool   `json:"created"`
-	Redeliver bool   `json:"redeliver"`
-	Kept      bool   `json:"kept"`
-	StreamID  string `json:"stream_id,omitempty"`
+	LastSeq  uint64 `json:"last_seq"`
+	StartSeq uint64 `json:"start_seq"`
+	AckFloor uint64 `json:"ack_floor"`
+	Created  bool   `json:"created"`
+	Kept     bool   `json:"kept"`
+	StreamID string `json:"stream_id,omitempty"`
 }
 
 func observedBoundaryOf(start bus.SessionConsumerStart, kept bool) observedBoundary {
-	return observedBoundary{LastSeq: start.LastSeq, StartSeq: start.StartSeq, AckFloor: start.AckFloor, Created: start.Created, Redeliver: start.Redeliver, Kept: kept, StreamID: start.StreamID}
+	return observedBoundary{LastSeq: start.LastSeq, StartSeq: start.StartSeq, AckFloor: start.AckFloor, Created: start.Created, Kept: kept, StreamID: start.StreamID}
 }
 
 type observedPullRequest struct {

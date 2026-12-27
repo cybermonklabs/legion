@@ -182,15 +182,11 @@ func TestAFirstBindWithNoHolderCountsTheSessionsAnEndedProcessRelayed(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	restart := a.Control.Arm(t, barrierRelayBeforeRestart, listenertest.Selector{SessionID: recreated})
 	publish(t, publisher, newEnvelope("agent", "notifications.agent."+recreated, "unanswered until the consumer is recreated"))
 	first := two.Next(t)
 	if probe := two.Next(t); probe.Msg.Reply != first.Msg.Reply {
 		t.Fatalf("the second copy came on reply subject %s, want the probe's resend on the first copy's %s", probe.Msg.Reply, first.Msg.Reply)
 	}
-	a.Control.AwaitReached(t, 0, restart)
-	leaveARequestWaiting(t, testnats.Connect(t, uri), recreated)
-	a.Control.Release(t, restart.ID)
 	if again := two.Next(t); again.Msg.Reply == first.Msg.Reply {
 		t.Fatalf("the copy after the probe's answer came on the probe's reply subject %s, want the recreated consumer's", again.Msg.Reply)
 	}

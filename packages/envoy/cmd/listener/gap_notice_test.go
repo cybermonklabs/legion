@@ -255,34 +255,6 @@ func TestAFloorBelowTheFirstSequenceIsAFrameGap(t *testing.T) {
 	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
 }
 
-func TestARestartFromAFloorBelowTheFirstSequenceIsAFrameGap(t *testing.T) {
-	t.Parallel()
-	rig := startOutcomeRig(t)
-	const sessionID = "ses_gap_frame_restart"
-	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
-	rig.register(t, sessionID)
-	rig.awaitStarted(t, sessionID)
-	_, gone := storeAs(t, rig.relayRig, "ses_gap_frame_restart_other", "done-")
-	unanswered, _ := rig.pauseOn(t, standIn, sessionID)
-	requireFrameGap(t, unanswered, false)
-	if err := rig.harness.client.JS().DeleteMsg(bus.Stream, gone); err != nil {
-		t.Fatalf("delete the stored message at %d: %v", gone, err)
-	}
-	if _, first := streamFirst(t, rig); first != unanswered.seq || ackFloorStreamOf(t, rig, sessionID) >= gone {
-		t.Fatalf("UNKNOWN: after the delete the stream's first sequence is %d and the consumer of %s has its floor at %d, want %d and below %d",
-			first, sessionID, ackFloorStreamOf(t, rig, sessionID), unanswered.seq, gone)
-	}
-
-	rig.followDuringPause(t, sessionID, pauseFollowedTopic)
-	again := standIn.receive(t, 1)
-	requireFrames(t, again, unanswered.item)
-	requireFrameGap(t, again[0], true)
-	standIn.reply(again[0], bus.RelayReplyDone)
-	awaitAcked(t, rig.consumers, sessionID, unanswered.seq)
-	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
-	requireRewinds(t, rig.relayRig, sessionID, relayRewindWakeFilterChanged.String())
-}
-
 // A purge of the stream's start stores each consumer's floor at the stream's first sequence less
 // 1, so the relay's start of a session that sends no resume point sees no gap: the next frame
 // carries no Envoy-Gap and counts none, as the docs say of what a gap does not see.

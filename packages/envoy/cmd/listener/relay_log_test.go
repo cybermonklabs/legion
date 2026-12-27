@@ -242,11 +242,11 @@ func interleavedRelayRecords(t *testing.T) {
 		if retired["relay_id"] != s.relayID || retired["run_id"] != s.firstRun || !slices.Equal(recordSeqs(t, retired), []uint64{s.silentSeq}) {
 			t.Fatalf("%s's forget of its probe %v, want relay %s, run %s and the probe's sequence %d alone", sessionID, retired, s.relayID, s.firstRun, s.silentSeq)
 		}
-		reset := awaitRelayRecords(t, lines, relayEventConsumerReset, map[string]any{"session_id": sessionID}, 1)[0]
-		requireRecordIdentity(t, log, reset)
-		seq, boundary := recordNumber(t, reset, "last_seq"), recordNumber(t, reset, "boundary")
-		if reset["relay_id"] != s.relayID || reset["run_id"] != s.firstRun || seq < before || seq > after || boundary != max(s.boundary, seq) {
-			t.Fatalf("%s's reset %v, want relay %s, run %s, last_seq between %d and %d and the boundary the higher of %d and it", sessionID, reset, s.relayID, s.firstRun, before, after, s.boundary)
+		recreated := awaitRelayRecords(t, lines, relayEventConsumerRecreated, map[string]any{"session_id": sessionID}, 1)[0]
+		requireRecordIdentity(t, log, recreated)
+		seq, boundary := recordNumber(t, recreated, "last_seq"), recordNumber(t, recreated, "boundary")
+		if recreated["relay_id"] != s.relayID || recreated["run_id"] != s.firstRun || seq < before || seq > after || boundary != max(s.boundary, seq) {
+			t.Fatalf("%s's recreation %v, want relay %s, run %s, last_seq between %d and %d and the boundary the higher of %d and it", sessionID, recreated, s.relayID, s.firstRun, before, after, s.boundary)
 		}
 		s.boundary = boundary
 	}
@@ -306,15 +306,15 @@ func interleavedRelayRecords(t *testing.T) {
 			}
 			events = append(events, run+" "+event)
 		}
-		want := []string{"first relay_start", "first forget:pause", "first forget:pause", "first consumer_reset"}
+		want := []string{"first relay_start", "first forget:pause", "first forget:pause", "first consumer_recreated"}
 		if len(events) < len(want)+4 || !slices.Equal(events[:len(want)], want) ||
 			!slices.Equal(slices.Sorted(slices.Values(events[len(want):len(want)+2])), []string{"first forget:hand_over", "second run_replaced"}) ||
 			!slices.Equal(events[len(events)-2:], []string{"second forget:hand_over", "second relay_end"}) {
-			t.Fatalf("%s's records in order: %v, want %v, the old run's hand-over and the replacement, the new run's resets if any, then its hand-over and the relay's end", sessionID, events, want)
+			t.Fatalf("%s's records in order: %v, want %v, the old run's hand-over and the replacement, the new run's recreations if any, then its hand-over and the relay's end", sessionID, events, want)
 		}
 		for _, event := range events[len(want)+2 : len(events)-2] {
-			if event != "second consumer_reset" {
-				t.Fatalf("%s's records in order: %v; between the replacement and the end only the new run's resets belong", sessionID, events)
+			if event != "second consumer_recreated" {
+				t.Fatalf("%s's records in order: %v; between the replacement and the end only the new run's recreations belong", sessionID, events)
 			}
 		}
 	}
@@ -857,7 +857,7 @@ func TestAGainStartKeepsItsBindAfterTheProcessRebinds(t *testing.T) {
 // With the setting off the writer is nil, and a relay's whole life, a bind among it, writes no
 // relay log record to any log: neither the writer's nor the listener's. The life holds a pause
 // that forgets a frame, its probe's resend, the session's received to the probe, whose rewind
-// forgets the probe and resets the consumer in a new pass, a run replaced by a new epoch, and
+// forgets the probe and recreates the consumer in a new pass, a run replaced by a new epoch, and
 // the relay's end.
 func TestNoRelayRecordIsWrittenWhenTheSettingIsOff(t *testing.T) {
 	t.Parallel()

@@ -100,13 +100,15 @@ const (
 	// RefusalsBucket holds refusal history by machine. It is outside ListenerBuckets because
 	// its grant permits only the machine's own record subjects.
 	RefusalsBucket = "envoy_refusals"
-	// ConsumerRepairsBucket is for the claims under which a listener repairs a session consumer
-	// past the stream's end in the fixed naming mode: one key per repair, under the session's id,
-	// so two listeners that each find the consumer past the end do not both delete it. It is
-	// created only, never updated, with a fixed age of one hour, one value per key and the
-	// notification stream's copies. No listener of this build opens it yet. Like ListenerStateBucket
-	// it is in no ListenerBuckets list: no listener copies, watches or keeps it, and its grant is
-	// narrower than KVWrite (natsgrant.ConsumerRepairs).
+	// ConsumerRepairsBucket holds the starts that relay restarts save in the fixed naming mode
+	// before they delete a session's consumer, one key for each session and listener process under
+	// "restart." (startStore). Its other keys, one per repair under the session's id, are for the
+	// claims under which a listener repairs a consumer past the stream's end, which no listener of
+	// this build writes. A listener creates it at its first save and never updates it, with the age
+	// SavedStartAge, one value per key, the notification stream's copies and allow_msg_ttl, for the
+	// short life of its delete markers. Like ListenerStateBucket it is in no ListenerBuckets list: no
+	// listener copies, watches or keeps it, and its grant is narrower than KVWrite
+	// (natsgrant.ConsumerRepairs).
 	ConsumerRepairsBucket = "envoy_consumer_repairs"
 	// PrivateProjectsBucket holds one key for each private Dispatch project, the project's key,
 	// present exactly while Dispatch's database holds the project private and deleted once it is

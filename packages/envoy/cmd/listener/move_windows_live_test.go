@@ -89,8 +89,7 @@ func nextOf(t *testing.T, standIn *listenertest.StandIn, text string) listenerte
 // W1, the live, unseen relay (Verification's l-v-move-windows). A relays a session; B, of A's
 // machine id, starts with its bind held. With A's health probe held, A's run pauses on an
 // unanswered setup frame and sends it again as its probe; the session's received to the probe
-// takes A's run to the full restart. A pull request that the test leaves waiting makes that restart
-// recreate the consumer, after B's start, where it would otherwise reset it, and A is held
+// takes A's run to the full restart, which recreates the consumer after B's start, and A is held
 // before it pulls: the test's own read of the consumer finds it created after a server time read
 // after B started, with nothing delivered. The test deletes A's machine durable, so B's bind finds
 // no holder; B binds, keeps the consumer and is held before it pulls, each start having reported
@@ -117,15 +116,11 @@ func TestTheBindingMoveEstimateMissesALiveUnseenRelay(t *testing.T) {
 	afterB := serverNow(t, publisher)
 
 	aStart := a.Control.Arm(t, barrierRelayAfterRestartBeforePull, listenertest.Selector{SessionID: sessionID})
-	aRestart := a.Control.Arm(t, barrierRelayBeforeRestart, listenertest.Selector{SessionID: sessionID})
 	setupSeq := storeFor(t, publisher, contracts.LegacyAgentSubject(sessionID), session.setup)
 	first := nextOf(t, standIn, session.setup)
 	if probe := nextOf(t, standIn, session.setup); probe.Msg.Reply != first.Msg.Reply {
 		t.Fatalf("UNKNOWN: the setup frame's second copy came on reply subject %s, want the probe's resend on the first copy's %s", probe.Msg.Reply, first.Msg.Reply)
 	}
-	a.Control.AwaitReached(t, 0, aRestart)
-	leaveARequestWaiting(t, testnats.Connect(t, uri), sessionID)
-	a.Control.Release(t, aRestart.ID)
 	aHeld := a.Control.AwaitReached(t, 0, aStart)
 	if aHeld.Boundary == nil || !aHeld.Boundary.Created || aHeld.Boundary.LastSeq < setupSeq {
 		t.Fatalf("UNKNOWN: A's start after its pause reported %+v, want a recreation that read the stream through the setup message at %d", aHeld.Boundary, setupSeq)

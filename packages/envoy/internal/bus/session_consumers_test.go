@@ -652,7 +652,6 @@ func TestRestartAtFloorWithAMessageAwaitingAnAckCreatesTheConsumerAgain(t *testi
 		t.Fatalf("first message = %d, want %d", msg.StreamSeq, held)
 	}
 	pull.Stop()
-	leaveARequestWaiting(t, owner.Conn, consumers, session)
 	var before *jetstream.ConsumerInfo
 	if err := madeAgainOnceBack(ctx, func() (err error) {
 		before, err = consumers.Info(ctx, session)
@@ -2732,7 +2731,6 @@ func TestADeleteThatFindsNoConsumerRecordsThePendingStartItDrops(t *testing.T) {
 	waitForAckPending(t, consumers, session, 1)
 	waitForAckFloor(t, consumers, session, acked)
 	waitForStoredState(t, owner, session)
-	leaveARequestWaiting(t, owner.Conn, consumers, session)
 
 	consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
 	if err := madeAgainOnceBack(ctx, func() error {
