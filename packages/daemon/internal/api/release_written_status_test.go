@@ -2,58 +2,80 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
-func TestAPassDuringAReleasesWriteReadsTheChildAtTheStatusTheReleaseWrites(t *testing.T) {
-	t.Parallel()
-	const child = "LEGION-219"
-	a := newAdoptionHarness(t, 2)
-	a.observe(child, 1, "icebox", adoptionTree, false)
-	a.shows(child, "backlog", adoptionTree, 2, false)
-	copied := func() string {
-		t.Helper()
-		var status string
-		if err := a.store.Pool().QueryRow(context.Background(), `select status from dispatch_issues where key = $1`, child).Scan(&status); err != nil {
-			t.Fatalf("read the copy of %s: %v", child, err)
-		}
-		return status
-	}
-	var during string
+type releaseWindow struct {
+	copied   string
+	recorded bool
+	named    []string
+}
+
+func releaseWithAPassInItsWriteWindow(t *testing.T, a *adoptionHarness, child string) releaseWindow {
+	t.Helper()
+	ctx := context.Background()
 	var before int64
-	if err := a.store.Pool().QueryRow(context.Background(), `select coalesce(max(id), 0) from outbox`).Scan(&before); err != nil {
+	if err := a.store.Pool().QueryRow(ctx, `select coalesce(max(id), 0) from outbox`).Scan(&before); err != nil {
 		t.Fatalf("read the newest outbox row: %v", err)
 	}
+	var window releaseWindow
 	if a.statuses.before == nil {
 		a.statuses.before = map[string]func(){}
 	}
 	a.statuses.before[child] = func() {
 		a.apply("pass-while-the-write-is-held", intake.ControllerTick{})
-		during = copied()
+		if err := a.store.Pool().QueryRow(ctx, `select status from dispatch_issues where key = $1`, child).Scan(&window.copied); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("read the copy of %s: %v", child, err)
+		}
+		if err := a.store.Pool().QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, child).Scan(&window.recorded); err != nil {
+			t.Fatalf("read whether %s is recorded: %v", child, err)
+		}
+		rows, err := a.store.Pool().Query(ctx, `select payload::text from outbox where id > $1 and payload::text like '%' || $2 || ' (%'`, before, child)
+		if err != nil {
+			t.Fatalf("read the outbox rows that name %s: %v", child, err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var payload string
+			if err := rows.Scan(&payload); err != nil {
+				t.Fatalf("read an outbox row: %v", err)
+			}
+			window.named = append(window.named, payload)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the outbox rows that name %s: %v", child, err)
+		}
 	}
-
 	if recorder := a.release(child); recorder.Code != http.StatusOK {
 		t.Fatalf("release of %s = %d %s, want released", child, recorder.Code, recorder.Body)
 	}
-	if during != "todo" {
-		t.Fatalf("while the release's write of %s was held, the copy of Dispatch the admission pass read showed %q, want todo, the status the release writes", child, during)
+	return window
+}
+
+func TestAPassDuringAReleasesWriteReadsARecordedChildAtTheStatusTheReleaseWrites(t *testing.T) {
+	t.Parallel()
+	const child = "LEGION-219"
+	a := newAdoptionHarness(t, 2)
+	a.observe(child, 1, "icebox", adoptionTree, false)
+	a.shows(child, "backlog", adoptionTree, 2, false)
+
+	window := releaseWithAPassInItsWriteWindow(t, a, child)
+	if !window.recorded {
+		t.Fatalf("%s was not recorded before its release's write: this case needs a recorded child", child)
 	}
-	rows, err := a.store.Pool().Query(context.Background(), `select payload::text from outbox where id > $1 and payload::text like '%' || $2 || ' (%'`, before, child)
-	if err != nil {
-		t.Fatalf("read the outbox rows that name %s: %v", child, err)
+	if window.copied != "todo" {
+		t.Fatalf("while the release's write of %s was held, the copy of Dispatch the admission pass read showed %q, want todo, the status the release writes", child, window.copied)
 	}
-	defer rows.Close()
 	atTodo := 0
-	for rows.Next() {
-		var payload string
-		if err := rows.Scan(&payload); err != nil {
-			t.Fatalf("read an outbox row: %v", err)
-		}
+	for _, payload := range window.named {
 		if strings.Contains(payload, child+" (backlog)") {
 			t.Fatalf("a row queued while the write was held names %s at the status the write replaces: %s", child, payload)
 		}
@@ -61,11 +83,26 @@ func TestAPassDuringAReleasesWriteReadsTheChildAtTheStatusTheReleaseWrites(t *te
 			atTodo++
 		}
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the outbox rows that name %s: %v", child, err)
-	}
 	if atTodo == 0 {
-		t.Fatalf("no row queued during the release names %s (todo): the pass while the write was held held %s on no child, and this test proves nothing", child, adoptionTree)
+		t.Fatalf("no row queued while the write was held names %s (todo), want the parent's hold computed on todo; rows: %v", child, window.named)
+	}
+}
+
+func TestAPassDuringAReleasesWriteHoldsNoParentOnAChildTheDaemonHasNotRecorded(t *testing.T) {
+	t.Parallel()
+	const child = "LEGION-219"
+	a := newAdoptionHarness(t, 2)
+	a.shows(child, "backlog", adoptionTree, 2, false)
+
+	window := releaseWithAPassInItsWriteWindow(t, a, child)
+	if window.recorded {
+		t.Fatalf("%s was recorded before its release's write: this case needs a child the daemon has not recorded", child)
+	}
+	if window.copied != "" {
+		t.Fatalf("while the release's write of %s was held, the copy of Dispatch showed it at %q, want no row: the daemon holds no record of it yet", child, window.copied)
+	}
+	if len(window.named) != 0 {
+		t.Fatalf("while the release's write of %s was held, the pass queued rows that name it: %v; want none, since the daemon holds no record of it", child, window.named)
 	}
 }
 
