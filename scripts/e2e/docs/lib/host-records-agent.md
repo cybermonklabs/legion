@@ -10,6 +10,8 @@ The scripted model is the only model endpoint.
 
 Every control request must carry the launch token in `x-host-records-run`.
 `/state` locates the real transcript, inbox and keeper; `/prompt` submits through the bridge or terminal.
+In a terminal, `/prompt` waits until the screen shows no running turn, types the text, and presses Enter only once the composer shows it.
+It answers with the screen where that does not happen.
 `/socket` forwards a request to the real inbox or keeper and bounds its answer wait to 30 seconds.
 `/files` exposes only the named transcript, records, adapter/keeper proof events and output files.
 `/control`, `/clear-control` and `/keeper-control` write the production seams' opt-in control files.

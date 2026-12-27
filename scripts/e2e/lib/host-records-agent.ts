@@ -43,24 +43,35 @@ function transcript(): string | undefined {
   if (!existsSync(projects)) return undefined;
   return readdirSync(projects).map((name) => `${projects}/${name}/${session}.jsonl`).find(existsSync);
 }
+/** What the terminal shows now. The output file keeps the last screen that tmux gave. */
+function screen(): string {
+  const shown = Bun.spawnSync(["tmux", "-u", "-S", tmux, "capture-pane", "-p", "-S", "-", "-t", "claude"], { env });
+  if (shown.exitCode === 0) writeFileSync(raw, output = new TextDecoder().decode(shown.stdout));
+  return output;
+}
+async function shows(expected: (text: string) => boolean, ms: number): Promise<boolean> {
+  for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(100)) if (expected(screen())) return true;
+  return false;
+}
 const server = Bun.serve({ hostname: launch.bind ?? "127.0.0.1", port: launch.controlPort ?? 0, idleTimeout: 0, async fetch(request) {
   if (request.headers.get("x-host-records-run") !== launch.run) return new Response(null, { status: 403 });
   const url = new URL(request.url);
   if (request.method === "GET" && url.pathname === "/state") {
-    if (terminal) {
-      const screen = Bun.spawnSync(["tmux", "-u", "-S", tmux, "capture-pane", "-p", "-S", "-", "-t", "claude"], { env });
-      output = new TextDecoder().decode(screen.stdout); writeFileSync(raw, output);
-    }
+    if (terminal) screen();
     return Response.json({ pid: child.pid, wrapperPid: process.pid, exited: child.exitCode, inbox: inbox(), keeper: process.env.LEGION_CLAUDE_SAVE_SOCKET, transcript: transcript(), config, session, terminal, prompt: /for shortcuts|shift\+tab|❯/.test(output), records: `${config}/envoy-host-records-${session}.jsonl` });
   }
   if (request.method === "POST" && url.pathname === "/prompt") {
     const { content } = await request.json();
     if (typeof content !== "string") return new Response("content must be text", { status: 400 });
     if (terminal) {
-      for (const keys of [["-l", content], ["Enter"]]) {
+      const press = (...keys: string[]): void => {
         const sent = Bun.spawnSync(["tmux", "-u", "-S", tmux, "send-keys", "-t", "claude", ...keys], { env });
         if (sent.exitCode !== 0) throw new Error("The actual terminal refused its composer input");
-      }
+      };
+      if (!await shows((text) => text.includes("❯") && !text.includes("esc to interrupt"), 60_000)) return new Response(`The terminal was never idle:\n${screen()}`, { status: 409 });
+      press("-l", content);
+      if (!await shows((text) => text.replace(/\s/g, "").includes(content.replace(/\s/g, "").slice(-24)), 20_000)) return new Response(`The composer did not take the text:\n${screen()}`, { status: 409 });
+      press("Enter");
       return Response.json({ submitted: true });
     }
     const id = crypto.randomUUID();
@@ -84,6 +95,7 @@ const server = Bun.serve({ hostname: launch.bind ?? "127.0.0.1", port: launch.co
     const file = url.searchParams.get("name");
     const allowed: Record<string, string | undefined> = { transcript: transcript(), records: `${config}/envoy-host-records-${session}.jsonl`, events: `${root}/proof/events.jsonl`, keeperEvents: `${root}/proof/keeper-events.jsonl`, output: raw };
     if (!file || !(file in allowed)) return new Response("Unknown evidence file", { status: 400 });
+    if (terminal && file === "output") screen();
     const path = allowed[file];
     if (!path || !existsSync(path)) return new Response(null, { status: 404 });
     return new Response(Bun.file(path));
