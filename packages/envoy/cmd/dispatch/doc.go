@@ -430,7 +430,8 @@
 // applies a migration, other than a deferred index build, the migration's lock watch dials a
 // connection of its own outside every pool (store.ConnectionsPerProcess, pgmigrate's
 // Locking.watchExec), so a budget set by hand leaves one more connection for each process that
-// migrates at a time, as gcp:Dispatch's component does with its migration-lock-watch kind.
+// migrates at a time; under gcp:Dispatch the operator declares it in
+// connectionBudget.otherProcesses (kind migration-lock-watch).
 //
 // At or below the budget it starts and logs one INFO line, msg="dispatch: connection budget", with
 // budget, processes, connections_per_process and connections (the product). The two settings are
@@ -508,10 +509,12 @@
 // statement_timeout, and a build until it ends. With the migrate step off, where that is longer
 // than what is left of the app container's 30-minute startup probe (dispatchAppStartupPeriodSeconds
 // × dispatchAppStartupFailures in infra/gcp/dispatch_kube.go), the probe may end the container
-// first. With the step on, the app container's probe (2 s × 30) runs no migration, and the migrate
-// Job's activeDeadlineSeconds (migrateDeadlineSeconds, 1800 s by default) may end the Job first.
-// Either way the backend runs the statement on, since pgx closes the connection and sends no
-// cancel.
+// first: its stop ends the boot's context, and pgx sends a cancel when the statement's read breaks
+// (pgconn's asyncClose), so the build or drop is cancelled unless the process exits first, and a
+// cancelled build leaves its index INVALID. With the step on, the app container's probe (2 s × 30)
+// runs no migration, and the migrate Job's activeDeadlineSeconds (migrateDeadlineSeconds, 1800 s
+// by default) may end the Job first; envoy-dispatch migrate runs on a context no signal ends, so
+// the Job's end sends no cancel and the backend runs the statement on.
 //
 // # Statements with bounds of their own
 //
@@ -657,7 +660,8 @@
 // The wait still ends when the request's context ends, and under any lock_timeout in force. The
 // statements after it run under the bound in force before it. Each helper waits this way for every
 // caller: a request writer, a background pass and a boot path alike. These waits use the helpers,
-// and lockwaits.HelperSites lists each of them, with the SQL each sends:
+// and lockwaits.HelperSites names the site of each one's lock SQL: the function, or the
+// package-level value that holds it:
 //
 //   - The owner lock (store.LockOwner, LockOwners, LockOwnersShared, LockOwnerAndRead,
 //     LockOwnersAndRead, QueueLockOwner and QueueLockOwners, which events.Broker.LockOwners and

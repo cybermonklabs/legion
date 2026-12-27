@@ -42,8 +42,10 @@ import (
 // cancel landed or not. A late cancel can end the connection's next statement
 // (https://github.com/authzed/spicedb/issues/2434). A connection not kept is closed as its
 // statement's watch ends (HandleUnwatchAfterCancel), within the bound, also where the statement
-// ended with its result before its cancel was refused or taken, so its backend ends then: first
-// its transport, which under TLS is the socket below it, so no close_notify write waits on
+// ended with its result before its cancel was refused or taken. A backend whose statement has
+// ended ends then; one whose statement still runs, its cancel refused or still in a proxy, ends
+// when that statement ends and Postgres meets the closed connection. The close takes first the
+// transport, which under TLS is the socket below it, so no close_notify write waits on
 // crypto/tls's own five-second deadline, then pgx's own state (pgconn.PgConn.Close with
 // context.Background(), which takes no watcher, and whose Terminate fails at once on the closed
 // transport). pgx then reads the connection as closed, so no later use of it writes, whatever its
