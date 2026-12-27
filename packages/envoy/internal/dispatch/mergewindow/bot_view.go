@@ -15,7 +15,7 @@ type HeadRef struct {
 
 type BotView interface {
 	Facts(ctx context.Context, s Snapshot) (*BotFacts, error)
-	WouldTake(ctx context.Context, s Snapshot, pr PullRequest) (take bool, unread string)
+	WouldTake(ctx context.Context, s Snapshot, pr PullRequest) BotTake
 }
 
 type BotFacts struct {
@@ -27,9 +27,15 @@ type BotFacts struct {
 	Takes     map[int]BotTake `json:"-"`
 }
 
+// BotTake is BotView.WouldTake's answer: whether the bot would take the pull request, and in
+// Unread the fact it could not read. ResultsUnread marks an Unread that is a failed read of the
+// issue's results. No input of the window moves once that read works again, so the pass sets a
+// retry for it (Evaluator.end); every other unread fact is one of the snapshot's, whose read moves
+// the input.
 type BotTake struct {
-	Take   bool
-	Unread string
+	Take          bool
+	Unread        string
+	ResultsUnread bool
 }
 
 func ApprovalSubject(s Snapshot, p PullRequest) bool {
@@ -60,7 +66,7 @@ func (e *Evaluator) botTakes(ctx context.Context, s Snapshot, w *window) map[int
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			answers[k].Take, answers[k].Unread = e.Bot.WouldTake(ctx, s, w.prs[i])
+			answers[k] = e.Bot.WouldTake(ctx, s, w.prs[i])
 		})
 	}
 	wg.Wait()

@@ -437,6 +437,8 @@ If a check has no published state, a failed read leaves it without one. Events f
 can still list it in the set. When repositories share the same commit, a failed read in one
 also preserves the published state of that check at the commit in the others.
 Dispatch retries the read.
+A CI record that is missing or overflowed is no failed read: it is an answer, and Dispatch publishes
+the check as `unknown` for `read_failed`.
 The results routes report failures they encounter when they read CI, regardless of the last state published.
 A reset of the event log publishes no state again: until a check's next event, only a change of its
 state counts as a change.

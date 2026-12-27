@@ -562,7 +562,11 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	if err != nil {
 		return computed, err
 	}
-	placement := checkStatesPlacement{ownRepo: c.ownRepository(ctx, issue), heads: heads}
+	ownRepo, err := c.ownRepository(ctx, issue)
+	if err != nil {
+		return computed, err
+	}
+	placement := checkStatesPlacement{ownRepo: ownRepo, heads: heads}
 	for _, head := range heads {
 		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.Repo), head: head.HeadSHA})
 	}
@@ -776,12 +780,15 @@ func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact mod
 	return checks, doc, nil
 }
 
-func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) string {
+func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) (string, error) {
 	repo, err := refs.IssueRepository(ctx, c.pool, issue)
-	if err != nil || repo == nil {
-		return ""
+	switch {
+	case errors.Is(err, refs.ErrIssueRepoTooDeep), err == nil && repo == nil:
+		return "", nil
+	case err != nil:
+		return "", err
 	}
-	return strings.ToLower(*repo)
+	return strings.ToLower(*repo), nil
 }
 
 func checkStateSubjects(ctx context.Context, q queryer, heads []delivery.AttributedHead) ([]checkStateSubject, error) {

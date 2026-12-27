@@ -79,6 +79,12 @@ func (r *issueResults) unreadable(issue string) {
 	r.unread[issue] = true
 }
 
+func (r *issueResults) readable(issue string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.unread, issue)
+}
+
 func newVerdictRig(t *testing.T) *verdictRig {
 	t.Helper()
 	requireDatabaseInCI(t)
@@ -362,12 +368,12 @@ func TestMergeWindowReadsTheDesignGateForANonSelectedLegionPullRequest(t *testin
 		t.Fatalf("want #2 present but not selected for its head branch; snapshot = %+v", snapshot.PullRequests)
 	}
 	pr := snapshot.PullRequests[index]
-	if take, unread := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); !take || unread != "" {
-		t.Fatalf("with its gate open, would take #2 = %t, unread = %q; want true and fully read", take, unread)
+	if got := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); !got.Take || got.Unread != "" {
+		t.Fatalf("with its gate open, would take #2 = %+v; want true and fully read", got)
 	}
 	r.h.Exec(`update design_gate_publications set open = false where issue = 'ACME-1'`)
-	if take, unread := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); take || unread != "" {
-		t.Fatalf("with its gate closed, would take #2 = %t, unread = %q; want false and fully read", take, unread)
+	if got := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); got.Take || got.Unread != "" {
+		t.Fatalf("with its gate closed, would take #2 = %+v; want false and fully read", got)
 	}
 }
 
@@ -899,5 +905,62 @@ func requireJournalled(t *testing.T, r *verdictRig, kind, sourceID string, numbe
 		mergewindowtest.Repo, kind, sourceID, number).Scan(&verdict, &decided)
 	if err != nil || !decided || verdict == "" {
 		t.Fatalf("the journal's %s row %s of #%d: verdict %q, decided %t, %v; want it decided with a verdict", kind, sourceID, number, verdict, decided, err)
+	}
+}
+
+// TestMergeWindowJudgesAgainAfterAFailedReadOfAnIssuesResults: #1 and #2 change one file, #1 ranks
+// first and its issue's results do not pass, and no input of the window changes. While the read of
+// those results fails, #2 is not judged, and each pass is due a longer time after the one before it,
+// 5 s at first and a minute at most. The first pass after the read works frees #2, and sets no retry.
+// It fails where a failed read of the results sets no retry, and where a completed pass forgets how
+// many reads failed.
+func TestMergeWindowJudgesAgainAfterAFailedReadOfAnIssuesResults(t *testing.T) {
+	t.Parallel()
+	r := newVerdictRig(t)
+	r.issue("ACME-1", "ACME", 1, "A")
+	r.issue("ACME-2", "ACME", 2, "M")
+	r.open(1, "ACME-1", true, "s.txt")
+	r.open(2, "ACME-2", true, "s.txt")
+	r.results.fail("ACME-1")
+	r.results.unreadable("ACME-1")
+	r.h.Reconcile()
+	for pass, want := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, time.Minute, time.Minute} {
+		next, judged := r.h.Pass(), r.judgements()
+		if judged != pass+1 {
+			t.Fatalf("after pass %d the window judged %d times, want one judgement for each due pass", pass+1, judged)
+		}
+		if v, ok := r.verdict(t, 2); !ok || v.Kind != mergewindow.NotJudged {
+			t.Fatalf("pass %d with #1's results unread: #2's verdict is %+v (judged %t), want not judged", pass+1, v, ok)
+		}
+		if wait := next.Sub(r.h.Clock.Now()); wait > want || wait < want-time.Second {
+			t.Fatalf("pass %d is due again in %s, want %s", pass+1, wait, want)
+		}
+		r.h.Clock.Advance(want)
+	}
+	r.results.readable("ACME-1")
+	next := r.h.Pass()
+	r.requireFree(t, "the due pass once #1's results are read again", 2)
+	if !next.IsZero() && next.Sub(r.h.Clock.Now()) <= time.Minute {
+		t.Fatalf("with every result read the next pass is due in %s, want no retry", next.Sub(r.h.Clock.Now()))
+	}
+}
+
+// TestMergeWindowSetsNoRetryForMergeabilityGitHubHasNotAnswered: GitHub's answer moves the window's
+// input, so a pass that waits for it alone sets no retry.
+func TestMergeWindowSetsNoRetryForMergeabilityGitHubHasNotAnswered(t *testing.T) {
+	t.Parallel()
+	r := newVerdictRig(t)
+	r.issue("ACME-1", "ACME", 1, "A")
+	r.open(1, "ACME-1", true, "a.txt")
+	r.h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableUnknown })
+	r.h.Reconcile()
+	next := r.h.Pass()
+	_, snapshot := r.last(t)
+	got := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, snapshot.PullRequests[0])
+	if got.Unread != mergewindow.PendingMergeability(1) || got.ResultsUnread {
+		t.Fatalf("precondition: WouldTake = %+v, want #1 to wait for its mergeability alone", got)
+	}
+	if !next.IsZero() && next.Sub(r.h.Clock.Now()) <= time.Minute {
+		t.Fatalf("a pass that waits for mergeability alone is due again in %s, want no retry", next.Sub(r.h.Clock.Now()))
 	}
 }

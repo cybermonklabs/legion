@@ -1,14 +1,22 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -191,4 +199,67 @@ func TestTheSettlerPassesNoCheckWhoseCIRepoIsNoRepository(t *testing.T) {
 			t.Fatalf("invalid-scope state %s = %+v, held %v, want no/no_result with no CI evidence", check, row, held)
 		}
 	}
+}
+
+// refusedStatement fails each statement that match names, before it reaches the server, and counts
+// them.
+type refusedStatement struct {
+	match   func(sql string) bool
+	refused atomic.Int64
+}
+
+func (r *refusedStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !r.match(data.SQL) {
+		return ctx
+	}
+	r.refused.Add(1)
+	refused, cancel := context.WithCancelCause(ctx)
+	cancel(errors.New("the test refused the statement"))
+	return refused
+}
+
+func (*refusedStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TestASettleThatCannotReadTheIssuesRepositoryPublishesNothing: c names a ci_repo, and its pass
+// names no repository, so it counts through the issue's own. A settle whose read of that repository
+// fails publishes nothing and leaves the pass standing, and the settle after it publishes nothing
+// either. It fails where the failed read is taken as an issue with no repository: c publishes no
+// for no_result, and yes again at the next settle.
+func TestASettleThatCannotReadTheIssuesRepositoryPublishesNothing(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesBlock("c", ciCheckOrdinary+` ci_repo="`+ciJobRepository+`"`, "The ordinary check passes."))
+	writeSettlerBranchHead(t, rig, ciJobRepository, 2, settlerWholeBranch, "", formerB, formerSecond(0))
+	storedResult(t, rig, "c", "tester", "pass", formerB, "")
+	settleOwed(t, rig)
+	wantPass := func(what string) {
+		t.Helper()
+		if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, formerB, "c"); !held || row.state != "yes" {
+			t.Fatalf("%s: c is published as %+v (held=%t), want yes", what, row, held)
+		}
+	}
+	wantPass("before the failed read")
+
+	refused := &refusedStatement{match: func(sql string) bool {
+		sql = strings.TrimSpace(sql)
+		return strings.HasPrefix(sql, "with recursive subjects as (select $1::text as key)") && strings.HasSuffix(sql, "where i.key = $1") &&
+			strings.Contains(sql, "select i.repo, "+refs.IssueRepoResolved)
+	}}
+	served, _ := newSettlerServer(t, storetest.TracedStore(t, rig.database, refused))
+	settler := rig.settlerOf(t, served.deps, "the settler whose repository read fails", checkStatesHooks{})
+	rig.owe(t, rig.issue)
+	after := lastEventID(t, rig.database)
+	ran, failed, _ := settler.settle(poolguard.WithTransactionTracking(t.Context()), rig.issue)
+	if refused.refused.Load() == 0 {
+		t.Fatal("the settle sent no read of the issue's repository")
+	}
+	if events := checkStateEventsAfter(t, rig.database, after); !ran || !failed || len(events) != 0 {
+		t.Fatalf("the settle whose repository read failed: ran=%t failed=%t events=%v; want a failed settle that publishes nothing", ran, failed, events)
+	}
+	wantPass("after the failed read")
+
+	rig.exec(t, `update check_states_owed set due_at = now() where issue_key = $1`, rig.issue)
+	if events := settleOwed(t, rig); len(events) != 0 {
+		t.Fatalf("the settle after the failed one published %v, want nothing", events)
+	}
+	wantPass("once the repository is read again")
 }

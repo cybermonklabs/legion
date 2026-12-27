@@ -131,6 +131,7 @@ func (r checkStatesRead) names() []string {
 
 func (r checkStatesRead) answers(ctx context.Context, head checkStateHead, verified bool, bucket *headCIRecords, selected map[string]cichecks.Answer, byID map[int64]*ciRun, failures map[string]cichecks.FailedRuns) (map[string]checkStateCI, error) {
 	answers := make(map[string]checkStateCI, len(r.proved))
+	var failed []error
 	for _, p := range r.proved {
 		selection := selected[p.name]
 		hasFallback := hasCIAbsenceAt(&p.check, head.repo, head.sha)
@@ -143,7 +144,8 @@ func (r checkStatesRead) answers(ctx context.Context, head checkStateHead, verif
 				answer, err = eventBridgeCIAnswer(ctx, head.resultStore, verified, selection, byID, p.check, p.name, r.at, true, nil, lineWords{}, ciCaseReadFailed)
 			}
 			if err != nil {
-				return nil, fmt.Errorf("read the authority of job %s at %s %s: %w", p.name, r.subject, head.sha, err)
+				failed = append(failed, fmt.Errorf("read the authority of job %s at %s %s: %w", p.name, r.subject, head.sha, err))
+				continue
 			}
 			answer = checkStatesBridgeAnswer(answer, hasFallback, p.check, p.name, r.at, lineWords{})
 		} else {
@@ -155,6 +157,9 @@ func (r checkStatesRead) answers(ctx context.Context, head checkStateHead, verif
 		}
 		answer.failedJobs = failures[p.name]
 		answers[p.check.BlockID] = answer
+	}
+	if len(failed) > 0 {
+		return nil, errors.Join(failed...)
 	}
 	return answers, nil
 }

@@ -413,7 +413,8 @@ func (e *Evaluator) mintCheckToken(lease *pgxpool.Conn, m *member, tries int) {
 }
 
 type publication struct {
-	peerWake time.Time
+	peerWake      time.Time
+	resultsUnread bool
 	*member
 	journal          publicationJournal
 	appID            int64
@@ -508,7 +509,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	default:
 		m.class = classDue
 	}
-	if state.pending != m.fingerprint {
+	if state.pending != m.fingerprint && state.completed != m.fingerprint {
 		state.failures = 0
 	}
 	if len(m.undecided) > 0 && (m.class == classCurrent || m.class == classHeld) {
@@ -526,14 +527,14 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	ctx, log, now, s := m.ctx, m.log, m.now, m.snapshot
 	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
 		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
-		failures = case when merge_window_passes.pending = excluded.pending then merge_window_passes.failures else 0 end`, m.repo, m.fingerprint, now); err != nil {
+		failures = case when excluded.pending in (merge_window_passes.pending, merge_window_passes.completed) then merge_window_passes.failures else 0 end`, m.repo, m.fingerprint, now); err != nil {
 		log.Error("dispatch: merge window: invalidate the completed input", "error", err)
 		m.logIfCalled()
 		return nil, now.Add(time.Minute)
 	}
 	settle := func(due time.Time) time.Time {
 		m.logPass()
-		return e.finishPass(lease, m.repo, m.fingerprint, false, due, m.state.failures, nil)
+		return e.finishPass(lease, m.repo, m.fingerprint, false, due, m.state.failures, false, nil)
 	}
 	if m.mintErr != nil {
 		e.logMintFailure(log, m.repo, m.mintErr)
@@ -557,7 +558,11 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		s.approvalCarry = carry
 		w = newWindow(s)
 	}
+	resultsUnread := false
 	if takes := e.botTakes(workerCtx, s, w); takes != nil {
+		for _, take := range takes {
+			resultsUnread = resultsUnread || take.ResultsUnread
+		}
 		bot := *s.Bot
 		bot.Takes = takes
 		s.Bot = &bot
@@ -608,7 +613,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
-	p := &publication{member: m, lease: lease, all: asked && carryRead && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), lending: w.stackLending(), journal: windowJournal, peerWake: peerWake}
+	p := &publication{member: m, lease: lease, all: asked && carryRead && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), lending: w.stackLending(), journal: windowJournal, peerWake: peerWake, resultsUnread: resultsUnread}
 	if !e.plan(p, verdicts, queueStays(s), reads) {
 		return nil, settle(time.Time{})
 	}
@@ -629,16 +634,19 @@ func (e *Evaluator) end(p *publication) time.Time {
 		}
 	}
 	p.logPass()
-	due := p.due
+	due, wake := p.due, p.peerWake
+	if p.resultsUnread {
+		wake = sooner(wake, e.clock().Now().Add(passRetryAfter(p.state.failures)))
+	}
 	if p.all {
-		due = p.peerWake
-	} else if !p.peerWake.IsZero() {
+		due = wake
+	} else if !wake.IsZero() {
 		if due.IsZero() {
 			due = p.now.Add(passRetryAfter(p.state.failures))
 		}
-		due = sooner(due, p.peerWake)
+		due = sooner(due, wake)
 	}
-	return e.finishPass(p.lease, p.repo, p.fingerprint, p.all, due, p.state.failures, p.lending)
+	return e.finishPass(p.lease, p.repo, p.fingerprint, p.all, due, p.state.failures, p.resultsUnread, p.lending)
 }
 
 func (e *Evaluator) logMintFailure(log *slog.Logger, repo string, err error) {

@@ -36,7 +36,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, AnswerNotKeptError, ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { legionIssueQuery } from "../../api/legion-issue";
-import { issueCoverageQuery, issueResultsQuery } from "../../api/queries";
+import { issueCoverageQuery, standingResultsQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient, readOut } from "../../api/query-client";
 import type {
   Agent,
@@ -1754,7 +1754,7 @@ test.each([
       issue: issue.key,
       project: issue.project,
     });
-    const key = issueResultsQuery(issue.key).queryKey;
+    const key = standingResultsQuery(issue.key, tab === "Verification").queryKey;
     const user = userEvent.setup();
     const view = renderIssuePage(`/issues/${issue.key}/spec`, undefined, undefined, client);
 

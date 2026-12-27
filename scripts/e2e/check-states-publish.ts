@@ -29,7 +29,7 @@ const origin = new URL(dispatchUrl).origin;
 const caseNames = [
   "open-head",
   "former-head",
-  "no-change",
+  "new-result",
   "test-handoff",
   "test-handoff-unsettled",
   "withheld-row",
@@ -750,7 +750,7 @@ await runCase("former-head", async () => {
   );
 });
 
-await runCase("no-change", async () => {
+await runCase("new-result", async () => {
   await ensurePushed();
   const yes = wanted("yes", "", ["tester"]);
   const after = seen.length;
@@ -758,19 +758,18 @@ await runCase("no-change", async () => {
   const first = await storedWithEnvelope(after, "k2", H2, yes, "the first pass of k2 at H2");
   const again = seen.length;
   await recordResult("k2", "pass", H2);
-  const what = "the same pass of k2 at H2 again";
-  const stored = await awaitStored("k2", H2, yes, what);
-  checkNoStateEnvelope(again, await sentinel(what), what);
-  if (first !== undefined && stored.event_seq !== first) {
+  const what = "a second pass of k2 at H2, whose result is a new reference";
+  const second = await storedWithEnvelope(again, "k2", H2, yes, what);
+  if (first !== undefined && second !== undefined && second <= first) {
     failLater(
-      `k2 at H2 is stored with event_seq ${stored.event_seq} after ${what}, want ${first}, the seq of the first pass's event`
+      `k2 at H2 is stored with event_seq ${second} after ${what}, want one after ${first}, the seq of the first pass's event`
     );
   }
   const retractAfter = seen.length;
   await retract(
     await resultIDs("k2", H2, "pass"),
     "a pass of k2 at H2",
-    "The proof's no-change case leaves k2 at H2 with no result."
+    "The proof's new-result case leaves k2 at H2 with no result."
   );
   await storedWithEnvelope(
     retractAfter,

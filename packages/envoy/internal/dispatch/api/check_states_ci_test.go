@@ -1338,6 +1338,55 @@ func TestEventFedCIQueuesAndSupersedesAnOpenHeadWithoutAResultsRead(t *testing.T
 	requireCheckStatesCIFailure(t, rig, id)
 }
 
+// TestOneAuthorityThatFailsLeavesTheOtherChecksSuperseded: agents answered k3 and k4 while neither
+// job had run, and then both jobs fail. While the write that marks k3's agent result superseded is
+// refused, the settle still marks k4's, publishes nothing, and keeps both states. Once the write
+// works, both failures are published.
+func TestOneAuthorityThatFailsLeavesTheOtherChecksSuperseded(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesWithTwoJobs)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	rig.ci.webhook(ciJobRepository, eachHeadH1, "lint", 901, "completed", "success", ciRunCompletedAt)
+	fallback := map[string]string{}
+	for _, check := range []string{"k3", "k4"} {
+		response := recordResult(t, rig.handler, rig.issue, resultBody(check, "pass", eachHeadH1, map[string]any{"role": "tester"}))
+		if response.Code != http.StatusCreated {
+			t.Fatalf("record %s's result while its job is absent: %d %s", check, response.Code, response.Body.String())
+		}
+		fallback[check] = decodeBody[recordedResult](t, response).Result.ID
+	}
+	settleOwed(t, rig)
+	wantState := func(what, state string) {
+		t.Helper()
+		for _, check := range []string{"k3", "k4"} {
+			if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, check); !held || row.state != state {
+				t.Fatalf("%s: %s is published as %+v (held=%t), want %s", what, check, row, held, state)
+			}
+		}
+	}
+	wantState("while neither job ran", "yes")
+
+	rig.exec(t, `create function refuse_k3() returns trigger language plpgsql as $$
+		begin
+			raise exception 'the mark of k3 is refused';
+		end $$`)
+	rig.exec(t, `create trigger refuse_k3_superseded before update of ci_superseded on check_results for each row
+		when (new.check_block_id = 'k3') execute function refuse_k3()`)
+	rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 902, "completed", "failure", ciRunCompletedAt)
+	rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJobB, 903, "completed", "failure", ciRunCompletedAt)
+	if events := settleOwed(t, rig); len(events) != 0 {
+		t.Fatalf("the settle with one failed authority published %v, want nothing", events)
+	}
+	wantState("while k3's authority fails", "yes")
+	wantCheckStatesSupersession(t, rig, fallback["k3"], ciNeverSuperseded)
+	wantCheckStatesSupersession(t, rig, fallback["k4"], ciSupersededFailure)
+
+	rig.exec(t, `drop trigger refuse_k3_superseded on check_results`)
+	rig.exec(t, `update check_states_owed set due_at = now() where issue_key = $1`, rig.issue)
+	settleOwed(t, rig)
+	wantState("once both authorities are read", "no")
+}
+
 func recordCheckStatesFallback(t *testing.T, handler http.Handler, rig *checkStatesRig) string {
 	t.Helper()
 	response := recordResult(t, handler, rig.issue, resultBody("k4", "pass", eachHeadH1, map[string]any{"role": "tester"}))
