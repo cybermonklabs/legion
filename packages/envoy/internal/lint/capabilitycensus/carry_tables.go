@@ -431,8 +431,8 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "api.checkWordsMemo.recordedCheckText", Form: "api.storedCheckVersionTree", Ordinal: 1}: {Reason: "the judge and write reach the same " +
 		"fallback for a result's recorded text: an unreadableCheckVersion supplies no tree and no recovered evidence; any other read error is returned " +
 		"unchanged, and a tree that renders supplies text only where its digest equals the recorded digest", Code: "bd5c5bea154450d2"},
-	{Function: "api.checkWordsMemo.recordedCheckText", Form: "pmdoc.RenderWithBlockOffsets", Ordinal: 1}: {Reason: "a render that fails supplies no recovered " +
-		"check text; the judge and write both keep no evidence from it, and accept recovered text only where its digest equals the recorded digest", Code: "bd5c5bea154450d2"},
+	{Function: "api.checkTextsOfTree", Form: "pmdoc.RenderWithBlockOffsets", Ordinal: 1}: {Reason: "a render that fails supplies no recovered " +
+		"check texts; the judge and write both keep no evidence from it, and recordedCheckText accepts recovered text only where its digest equals the recorded digest", Code: "281fcd910566a5b1"},
 	{Function: "api.server.resolveResultCheckForStep", Form: "api.server.resolveCheckRows", Ordinal: 2}: {Reason: "for a listed project the caller cannot " +
 		"read, the caller-view error is mapped by handlerRefusalOf; a 5xx result is returned unchanged, while a client or document refusal is " +
 		"kept for comparison with the write-view resolution", Code: "f922b84c4ba98f67"},
@@ -483,6 +483,9 @@ var carryResults = map[SiteKey]ResultCarry{
 
 	{Function: "api.server.judgeStep", Form: "layer.judge", Ordinal: 1}: {Reason: "judgeStep tests the layer's error first; then it answers layerJudgement's refusal through " +
 		"refused (a carry helper), its inputRefusal at-call INPUT_REFUSED through inputRefused, and its atCall through atCallStep, each in its own case", Code: "626fe5a1daec873f"},
+	{Function: "api.server.judgeBodyDrain", Form: "api.server.judgeLimitedToken", Ordinal: 1}: {Reason: "the inner error is returned first; a refusal " +
+		"whose rendered status bodyBoundKeepsStatus preserves is returned in the whole judged value, and every other refusal is replaced by the body's " +
+		"limit refusal, as drainingWriter.begin does. With a body within its limit, the normal limited-token layer judges it next", Code: "ab39fcd0a171275e"},
 	{Function: "api.unaddressed", Form: "store.ReadSQLState", Ordinal: 1}:                                                     {Reason: "the state's Postgres error is err's own, which the function only tests for SQLSTATE 22P02 (InvalidTextRepresentation); it answers a bool", Code: "08074cc776a786a2"},
 	{Function: "store.Pool.sendBatchAtCut", Form: "store.bindBatch", Ordinal: 1}:                                              {Reason: "each bound statement keeps its queued callback (fn), which cutBatchResults runs as the batch is read and answers through its reads and Close; Bind's refusal is the batch's error (errBatchResults)", Code: "90874bce8181afe9"},
 	{Function: "store.cutTx.SendBatch", Form: "store.bindBatch", Ordinal: 1}:                                                  {Reason: "each bound statement keeps its queued callback (fn), which cutBatchResults runs as the batch is read and answers through its reads and Close; Bind's refusal is the batch's error (errBatchResults)", Code: "8a96088399e3ea9c"},

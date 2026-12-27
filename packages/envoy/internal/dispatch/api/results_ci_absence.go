@@ -385,7 +385,7 @@ type headCIRecords struct {
 	readFailed bool
 }
 
-func ciRecordReadInput(records delivery.CIRecords, head checkStateHead) (string, string, string) {
+func ciRecordReadInput(records delivery.CIRecords, head checkStateHead) (owner, repo, problem string) {
 	if records == nil {
 		return "", "", "Dispatch runs with no CI bucket, so it holds no verified listener record."
 	}

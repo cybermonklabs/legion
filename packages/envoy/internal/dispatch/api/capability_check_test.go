@@ -279,7 +279,8 @@ func TestABodyPastItsRoutesBoundIsJudgedAsItsCall(t *testing.T) {
 			call := row.rig.makeCall(t, class, "dispatch_issue_update", callArguments(targets, policy), nil)
 			var refusal refusalAnswer
 			_ = json.Unmarshal([]byte(call.body), &refusal)
-			if answer.Decision != want.verdict || step.Verdict != want.verdict || step.Reason != want.reason || step.Code != want.code || step.Message != refusal.Error {
+			if answer.Decision != want.verdict || step.Verdict != want.verdict || step.Reason != want.reason || step.Code != want.code ||
+				step.Message != refusal.Error || call.status != want.status {
 				t.Errorf("%s: advice %+v, want %s in its call's words; its call answered %d %s", what, answer, want, call.status, call.body)
 			}
 			requireStepAsCall(t, what, step, call, want)

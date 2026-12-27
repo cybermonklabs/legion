@@ -1210,6 +1210,8 @@ var _ = capabilityMatrixStates{
 		"so the issue it reads exists"},
 	"PATCH /api/v2/issues/{key} api.server.readCloseCheckInputs": {noFixture: "its statement aggregates the check results of the issue's " +
 		"Verification document with no group by, so it answers one row whatever the issue"},
+	"api.server.readLineWordsAndCIServing": {noFixture: "its SELECT reads array(select key from projects) and the serving boolean from " +
+		"ci_lane_serving, whose view selects a scalar coalesce with no outer FROM, so it returns one row even with no control or project"},
 	"PATCH /api/v2/issues/{key} the function literal #1 in api.pooledOwnerRead": {noFixture: "on this route it reads the status of an issue " +
 		"a close names: the path's issue, which the handler reads first, on the pool before any transaction opens (requireIssueV2), answering " +
 		"404 ISSUE_NOT_FOUND where no row holds it, or a child the status change's plan read (planStatusChangeOn), and no statement of this " +

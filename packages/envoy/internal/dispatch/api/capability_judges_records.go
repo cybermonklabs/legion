@@ -102,7 +102,9 @@ func (s *server) judgeResultRecord(ctx context.Context, q queryer, caller ruleCa
 			_, _, problem := ciRecordReadInput(s.deps.CIRecords,
 				checkStateHead{repo: tested.repo, sha: tested.head, pullRequests: tested.pullRequests})
 			if problem != "" {
-				return nil, s.requireListenerCIAbsence(ctx, q, check, tested, headCIRecords{problem: problem})
+				if err := s.requireListenerCIAbsence(ctx, q, check, tested, headCIRecords{problem: problem}); err != nil {
+					return nil, err
+				}
 			}
 		}
 		if !event || !s.deps.storedCIEvidence() {

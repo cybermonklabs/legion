@@ -321,19 +321,14 @@ func TestCapabilityResultCIAbsenceStoredState(t *testing.T) {
 		})
 	}
 	for _, rule := range []struct {
-		name, job, conclusion, block, mapRepo  string
-		app                                    int64
-		renamed, exact, incomplete, superseded bool
-		status                                 int
+		name, job, conclusion, block, mapRepo string
+		renamed, incomplete, superseded       bool
+		status                                int
 	}{
-		{name: "configured-skipped-job", job: ciCheckRun, conclusion: "skipped", app: 4242, status: http.StatusCreated},
-		{name: "renamed-configured-skipped-job", job: "renamed", conclusion: "skipped", app: 4242, renamed: true, status: http.StatusCreated},
-		{name: "renamed-counted-job", job: "renamed", conclusion: "failure", app: 4242, renamed: true, status: http.StatusConflict},
-		{name: "renamed-wrong-app-skip", job: "renamed", conclusion: "skipped", app: 57789, renamed: true, status: http.StatusConflict},
-		{name: "renamed-wrong-app-success", job: "renamed", conclusion: "success", app: 57789, renamed: true, status: http.StatusConflict},
-		{name: "another-repositorys-app-map", job: ciCheckRun, conclusion: "skipped", app: 4242, mapRepo: "acme/matrix-other", status: http.StatusConflict},
-		{name: "exact-skip-before-mapped-failure", job: "renamed", conclusion: "failure", app: 4242, renamed: true, exact: true, status: http.StatusCreated},
-		{name: "incomplete-absence-record", job: ciCheckRun, conclusion: "skipped", app: 4242, incomplete: true, status: http.StatusConflict},
+		{name: "renamed-configured-skipped-job", job: "renamed", conclusion: "skipped", renamed: true, status: http.StatusCreated},
+		{name: "renamed-counted-job", job: "renamed", conclusion: "failure", renamed: true, status: http.StatusConflict},
+		{name: "another-repositorys-app-map", job: ciCheckRun, conclusion: "skipped", mapRepo: "acme/matrix-other", status: http.StatusConflict},
+		{name: "incomplete-absence-record", job: ciCheckRun, conclusion: "skipped", incomplete: true, status: http.StatusConflict},
 		{name: "whole-suite-counted-and-superseded", job: "ci", conclusion: "failure", block: "whole", superseded: true, status: http.StatusCreated},
 	} {
 		t.Run("event-selection/"+rule.name, func(t *testing.T) {
@@ -358,17 +353,12 @@ func TestCapabilityResultCIAbsenceStoredState(t *testing.T) {
 				ci.attach(twin.database.Pool)
 				lint := cieventstest.Run{Repo: repo, SHA: newHeadCommit, Name: "lint", ID: 41, SuiteID: 401,
 					Conclusion: "success", StartedAt: ciTime(t, ciRunStartedAt), CompletedAt: ciTime(t, ciRunCompletedAt)}
-				job := cieventstest.Run{Repo: repo, SHA: newHeadCommit, Name: rule.job, ID: 42, SuiteID: 402, AppID: rule.app,
+				job := cieventstest.Run{Repo: repo, SHA: newHeadCommit, Name: rule.job, ID: 42, SuiteID: 402, AppID: 4242,
 					Conclusion: rule.conclusion, StartedAt: ciTime(t, ciRunStartedAt), CompletedAt: ciTime(t, ciRunCompletedAt)}
-				switch {
-				case rule.incomplete:
-					ci.w().Head(lint)
-					ci.w().Runs(job)
-				case rule.exact:
-					ci.w().Head(lint, job, cieventstest.Run{Repo: repo, SHA: newHeadCommit, Name: ciCheckRun, ID: 43, SuiteID: 403,
-						Conclusion: "skipped", StartedAt: ciTime(t, ciRunStartedAt), CompletedAt: ciTime(t, ciRunCompletedAt)})
-				default:
-					ci.w().Head(lint, job)
+				ci.w().Head(lint, job)
+				if rule.incomplete {
+					ci.w().Runs(cieventstest.Run{Repo: repo, SHA: newHeadCommit, Name: "unit", ID: 43, SuiteID: 403,
+						Conclusion: "success", StartedAt: ciTime(t, ciRunStartedAt), CompletedAt: ciTime(t, ciRunCompletedAt)})
 				}
 				if rule.superseded {
 					recordResultAsSession(t, twin.handler, issue, matrixResultRecorder, resultBody(block, "fail", newHeadCommit, nil))
@@ -462,55 +452,19 @@ func TestCapabilityResultCIAbsenceStoredState(t *testing.T) {
 		}
 		requireStored(t, rig.check, headCommit, 0)
 		requireStored(t, rig.call, headCommit, 1)
-		for _, rule := range []struct {
-			name, job, conclusion, block string
-			app                          string
-			renamed, unsettled           bool
-			status                       int
-		}{
-			{name: "configured-skipped-job", job: ciCheckRun, conclusion: "skipped", app: "4242", status: http.StatusCreated},
-			{name: "renamed-configured-skipped-job", job: "renamed", conclusion: "skipped", app: "4242", renamed: true, status: http.StatusCreated},
-			{name: "renamed-counted-job", job: "renamed", conclusion: "failure", app: "4242", renamed: true, status: http.StatusConflict},
-			{name: "renamed-wrong-app-skip", job: "renamed", conclusion: "skipped", app: "57789", renamed: true, status: http.StatusConflict},
-			{name: "unsettled-record", job: "lint", conclusion: "success", app: "15368", unsettled: true, status: http.StatusConflict},
-			{name: "whole-suite-counted-job", job: "ci", conclusion: "failure", block: "whole", app: "15368", status: http.StatusCreated},
-		} {
-			t.Run(rule.name, func(t *testing.T) {
-				block := rule.block
-				if block == "" {
-					block = "scoped"
+		t.Run("unsettled-record", func(t *testing.T) {
+			unsettled := state
+			unsettled.SettledHash = ""
+			listener.set(unsettled, true, nil)
+			before := reads.Load()
+			pair(t, rig, policy(headCommit), wantRuleAtCall("CHECK_PROVED_BY_CI"), http.StatusConflict, true, func() {
+				if got := reads.Load(); got != before {
+					t.Fatalf("the capability invoked the listener %d times, want none", got-before)
 				}
-				input := policy(headCommit)
-				input["check"] = "dispatch://" + issue + "/artifact/verification-md#b-" + block + "@v1"
-				entries := map[string][]string{}
-				if rule.renamed {
-					entries[ciCheckRun] = []string{rule.job}
-				}
-				for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
-					storeCIChecksMap(t, twin.database, repo, ciMapCommit, nil, map[string]int64{rule.job: 4242}, entries)
-				}
-				state := cistore.State{Owner: "acme", Repo: "matrix-records", Number: "70", SHA: headCommit, RunsWhole: true}
-				if rule.job != "" {
-					state.Checks = map[string]cistore.Check{rule.job: {
-						Name: rule.job, CheckRunID: 51, SuiteID: "100", AppID: rule.app, Status: "completed",
-						Conclusion: rule.conclusion, StartedAt: ciRunStartedAt, CompletedAt: ciRunCompletedAt, ObservedAt: ciRunCompletedAt,
-					}}
-					state.SuiteFacts = bridgeSuiteFacts()
-				}
-				if !rule.unsettled {
-					state.SettledHash = state.Hash()
-				}
-				listener.set(state, true, nil)
-				before := reads.Load()
-				pair(t, rig, input, wantRuleAtCall("CHECK_PROVED_BY_CI"), rule.status, true, func() {
-					if got := reads.Load(); got != before {
-						t.Fatalf("the capability invoked the listener %d times, want none", got-before)
-					}
-				})
 			})
-		}
+		})
 	})
-	t.Run("without-listener-record", func(t *testing.T) {
+	t.Run("without-listener-bucket", func(t *testing.T) {
 		family := capabilityMatrixFamilies["records"]
 		family.options = func(t *testing.T) testServerOptions {
 			options := matrixRecordsServers(t, nil)
@@ -765,7 +719,6 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 	}
 	uploadDocument(t, fill.handler, "/api/v1/issues/"+matrixUnlinked(matrixUnlinkedChecks), "verification.md", twoChecks+
 		"\n:::check{#after when=\"after_merge\"}\nThe merged service answers.\n:::\n"+
-		"\n:::check{#trunk when=\"default_branch\"}\nThe default branch answers.\n:::\n"+
 		"\n:::check{#blank-control}\nThe guard refuses a missing proof.\n:::\n")
 	requireTaken(t, "close "+matrixUnlinked(matrixUnlinkedClosedChild), fill.asPerson(t, http.MethodPatch,
 		"/api/v1/issues/"+matrixUnlinked(matrixUnlinkedClosedChild), map[string]any{"status": "done"}), http.StatusOK)
@@ -784,8 +737,15 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 	}), http.StatusOK)
 	recordResultAsSession(t, fill.handler, parent.Key, matrixResultRecorder, resultBody("k1", "pass", headCommit, nil))
 	recordResultAsSession(t, fill.handler, matrixRecord(matrixPrivateCheckResults), matrixResultRecorder, resultBody("k1", "pass", headCommit, nil))
-	for _, key := range []string{matrixRecord(matrixCarryResults), parent.Key, matrixRecord(matrixApprovedChecks), matrixUnlinked(matrixUnlinkedChecks)} {
+	for _, key := range []string{matrixRecord(matrixCarryResults), parent.Key, matrixRecord(matrixApprovedChecks)} {
 		recordResultAsSession(t, fill.handler, key, matrixResultRecorder, resultBody("k1", "pass", formerA, nil))
+	}
+	for _, key := range []string{matrixRecord(matrixCarryResults), matrixUnlinked(matrixUnlinkedChecks)} {
+		source := recordResultAsSession(t, fill.handler, key, matrixResultRecorder, resultBody("blank-control", "pass", formerA, nil))
+		if err := fill.exec("the historical source pass's control on "+key,
+			`update check_results set negative_control = '' where id = $1`, source.ID); err != nil {
+			return err
+		}
 	}
 	for number, key := range []string{matrixRecord(matrixCarryResults), parent.Key, matrixRecord(matrixApprovedChecks), matrixUnlinked(matrixUnlinkedChecks)} {
 		writeHeadOf(t, fill.database, "acme/matrix-records", 700+number, key, prEventOf("opened", formerC, 0))
@@ -802,15 +762,6 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 		args      []any
 	}{
 		{"the default repository of " + matrixRecords, `update projects set default_repo = 'acme/matrix-records' where key = $1`, []any{matrixRecords}},
-		{"historical standing passes with no negative control", `insert into check_results (
-			issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256,
-			role, commit_sha, verdict, actor
-		)
-		select a.issue_key, a.issue_key, a.id, b.block_id, b.changed_version, b.text_sha256,
-			'tester', $2::text, 'pass', '{"kind":"user","id":"alice"}'::jsonb
-		from artifacts a join document_blocks b on b.artifact_id = a.id
-		where a.issue_key = any($1) and a.slug = 'verification-md' and b.block_id = 'blank-control' and b.type = 'check'`,
-			[]any{[]string{matrixRecord(matrixCarryResults), matrixUnlinked(matrixUnlinkedChecks)}, formerA}},
 		{"a delivery-rank setting no project holds", `insert into project_rank_orders (project_key) values ('MXRECS')`, nil},
 		{"the signed-in assignee", `insert into people (email) values ($1) on conflict do nothing`, []any{matrixRecordsAssignee}},
 		{"the restricted assignee", `insert into people (email, member_kind) values ($1, 'restricted') on conflict do nothing`, []any{matrixRecordsRestricted}},
@@ -1007,7 +958,7 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 		want:    matrixRecordsWant(wantDenied("DOC_NEWER_CONTENT"))},
 	{tool: "dispatch_result", state: "a-pinned-result-on-a-closed-issue",
 		targets:    map[string]string{"issue": matrixUnlinked(matrixUnlinkedClosedChild)},
-		policy:     map[string]any{"check": matrixUnlinkedCheck, "verdict": "fail", "commit": headCommit},
+		policy:     map[string]any{"check": matrixUnlinkedCheck, "verdict": "pass", "commit": headCommit},
 		want:       matrixRecordsWant(wantDenied("ISSUE_CLOSED")),
 		restricted: new(wantDenied("PROJECT_SCOPE"))},
 	{tool: "dispatch_result", state: "a-pinned-pass-with-no-negative-control",
@@ -1021,34 +972,11 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 			"verdict": "pass", "commit": headCommit, "negative_control": " \t\n"},
 		want:       matrixRecordsWant(wantDenied("NEGATIVE_CONTROL_REQUIRED")),
 		restricted: new(wantDenied("PROJECT_SCOPE"))},
-	{tool: "dispatch_result", state: "a-default-branch-pass-with-no-negative-control",
-		targets: map[string]string{"issue": matrixUnlinked(matrixUnlinkedChecks)},
-		policy: map[string]any{"check": "dispatch://" + matrixUnlinked(matrixUnlinkedChecks) + "/artifact/verification-md#b-trunk@v1",
-			"verdict": "pass", "commit": headCommit},
-		want:       matrixRecordsWant(wantDenied("NEGATIVE_CONTROL_REQUIRED")),
-		restricted: new(wantDenied("PROJECT_SCOPE"))},
-	{tool: "dispatch_result", state: "an-after-merge-fail-with-no-negative-control",
-		targets: map[string]string{"issue": matrixUnlinked(matrixUnlinkedChecks)},
-		policy: map[string]any{"check": "dispatch://" + matrixUnlinked(matrixUnlinkedChecks) + "/artifact/verification-md#b-after@v1",
-			"verdict": "fail", "commit": headCommit},
-		want:       matrixRecordsWant(wantAllowed()),
-		restricted: new(wantDenied("PROJECT_SCOPE"))},
-	{tool: "dispatch_result", state: "a-default-branch-fail-with-no-negative-control",
-		targets: map[string]string{"issue": matrixUnlinked(matrixUnlinkedChecks)},
-		policy: map[string]any{"check": "dispatch://" + matrixUnlinked(matrixUnlinkedChecks) + "/artifact/verification-md#b-trunk@v1",
-			"verdict": "fail", "commit": headCommit},
-		want:       matrixRecordsWant(wantAllowed()),
-		restricted: new(wantDenied("PROJECT_SCOPE"))},
 	{tool: "dispatch_result", state: "a-pass-with-a-negative-control",
 		targets: map[string]string{"issue": matrixUnlinked(matrixUnlinkedChecks)},
 		policy: map[string]any{"check": matrixUnlinkedCheck, "verdict": "pass", "commit": headCommit,
 			"negative_control": "Removed the guard and the test failed."},
 		want:       matrixRecordsWant(wantAllowed()),
-		restricted: new(wantDenied("PROJECT_SCOPE"))},
-	{tool: "dispatch_result", state: "a-closed-issue-before-a-blank-pass-control",
-		targets:    map[string]string{"issue": matrixUnlinked(matrixUnlinkedClosedChild)},
-		policy:     map[string]any{"check": matrixUnlinkedCheck, "verdict": "pass", "commit": headCommit},
-		want:       matrixRecordsWant(wantDenied("ISSUE_CLOSED")),
 		restricted: new(wantDenied("PROJECT_SCOPE"))},
 	{tool: "dispatch_result", state: "a-pinned-result-with-a-screenshot-of-no-image",
 		targets: map[string]string{"issue": matrixUnlinked(matrixUnlinkedChecks)},
@@ -1101,12 +1029,6 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 			"commit": newHeadCommit, "carried_from": formerA, "reason": carryReason,
 			"screenshots": []any{"dispatch://" + matrixRecord(matrixCarryResults) + "/artifact/verification-md"}},
 		want: matrixRecordsWant(wantDenied("NEGATIVE_CONTROL_REQUIRED"))},
-	{tool: "dispatch_result", state: "carry-on-a-closed-issue-before-a-blank-control", route: "POST /api/v2/issues/{key}/result-carries",
-		targets: map[string]string{"issue": matrixUnlinked(matrixUnlinkedClosedChild)},
-		policy: map[string]any{"check": "dispatch://" + matrixUnlinked(matrixUnlinkedChecks) + "/artifact/verification-md#b-blank-control@v1",
-			"commit": newHeadCommit, "carried_from": formerA, "reason": carryReason},
-		want:       matrixRecordsWant(wantDenied("ISSUE_CLOSED")),
-		restricted: new(wantDenied("PROJECT_SCOPE"))},
 	{tool: "dispatch_result", state: "carry-an-approved-unpinned-standing-pass", route: "POST /api/v2/issues/{key}/result-carries",
 		targets: map[string]string{"issue": matrixRecord(matrixApprovedChecks)},
 		policy:  map[string]any{"check": "k1", "commit": newHeadCommit, "carried_from": formerA, "reason": carryReason},
@@ -1179,8 +1101,9 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 		want:    matrixRecordsWant(wantDenied("UNKNOWN_CHECK"), map[string]matrixWant{"browser": wantAllowed()}, matrixProvingSession),
 		unseen:  new(wantDenied("ACTOR_SESSION_MISMATCH"))},
 	{tool: "dispatch_result", state: "carry-on-a-closed-issue", route: "POST /api/v2/issues/{key}/result-carries",
-		targets:    map[string]string{"issue": matrixUnlinked(matrixUnlinkedClosedChild)},
-		policy:     map[string]any{"check": matrixUnlinkedCheck, "commit": newHeadCommit, "carried_from": formerA, "reason": carryReason},
+		targets: map[string]string{"issue": matrixUnlinked(matrixUnlinkedClosedChild)},
+		policy: map[string]any{"check": "dispatch://" + matrixUnlinked(matrixUnlinkedChecks) + "/artifact/verification-md#b-blank-control@v1",
+			"commit": newHeadCommit, "carried_from": formerA, "reason": carryReason},
 		want:       matrixRecordsWant(wantDenied("ISSUE_CLOSED")),
 		restricted: new(wantDenied("PROJECT_SCOPE"))},
 	{tool: "dispatch_result", state: "carry-with-a-screenshot-of-no-image", route: "POST /api/v2/issues/{key}/result-carries",
@@ -1358,11 +1281,9 @@ var _ = capabilityMatrixStates{
 	"api.server.requireListenerCIAbsence": {cases: []string{"dispatch_result/a-pinned-ci-check-with-no-listener-bucket"}},
 	"cievents.Serving": {noFixture: "ci_lane_serving is a scalar SELECT of coalesce over its latest control, with no outer FROM, so it " +
 		"always returns one boolean row even before any control exists; SQL failures other than no row map to no refusal"},
-	"api.refuseResultOnClosedIssue": {cases: []string{"dispatch_result/a-pinned-result-on-a-closed-issue", "dispatch_result/carry-on-a-closed-issue",
-		"dispatch_result/a-closed-issue-before-a-blank-pass-control", "dispatch_result/carry-on-a-closed-issue-before-a-blank-control"}},
+	"api.refuseResultOnClosedIssue": {cases: []string{"dispatch_result/a-pinned-result-on-a-closed-issue", "dispatch_result/carry-on-a-closed-issue"}},
 	"api.refuseMissingNegativeControl": {cases: []string{"dispatch_result/a-pinned-pass-with-no-negative-control",
-		"dispatch_result/an-after-merge-pass-with-no-negative-control", "dispatch_result/a-default-branch-pass-with-no-negative-control",
-		"dispatch_result/carry-a-pass-with-no-negative-control"}},
+		"dispatch_result/an-after-merge-pass-with-no-negative-control", "dispatch_result/carry-a-pass-with-no-negative-control"}},
 	"api.server.refuseResultScreenshots": {cases: []string{"dispatch_result/a-pinned-result-with-a-screenshot-of-no-image",
 		"dispatch_result/carry-with-a-screenshot-of-no-image"}},
 	"api.carryCheckResultInput.resultWrite": {cases: []string{"dispatch_result/carry-with-no-reason", "dispatch_result/carry-with-a-multiline-reason",

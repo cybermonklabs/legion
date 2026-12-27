@@ -823,10 +823,10 @@ var atCalls = map[SiteKey][]string{
 	{Function: "api.issueAskStatesAtCall", Form: atCallForm, Ordinal: 1}: {"docs.Service.WriteIssueAskStates", "docs.Ledger.Commit", "docs.Ledger.CommitReading",
 		"api.specFormResult.refusal", "api.specFormRefusal.heldFrom"},
 	{Function: "api.server.closeChecksAtCall", Form: atCallForm, Ordinal: 1}: {"api.closeChecksRefusal", "api.server.confirmCloseCheckRead",
-		"api.storedCheckVersionTree", "cievents.Serving", "docs.Service.Text", "docs.Service.TextWithBlocks", "docs.ReadStoredVersion",
+		"api.storedCheckVersionTree", "cievents.Serving", "api.server.readLineWordsAndCIServing", "docs.Service.Text", "docs.Service.TextWithBlocks", "docs.ReadStoredVersion",
 		"pmdoc.ParseRendering", "pmdoc.RenderWithBlockOffsets"},
 	{Function: "api.server.closeChecksAtCall", Form: atCallForm, Ordinal: 2}: {"api.closeChecksRefusal", "api.server.confirmCloseCheckRead",
-		"api.storedCheckVersionTree", "cievents.Serving", "docs.Service.Text", "docs.Service.TextWithBlocks", "docs.ReadStoredVersion",
+		"api.storedCheckVersionTree", "cievents.Serving", "api.server.readLineWordsAndCIServing", "docs.Service.Text", "docs.Service.TextWithBlocks", "docs.ReadStoredVersion",
 		"pmdoc.ParseRendering", "pmdoc.RenderWithBlockOffsets", "versions.Text", "versions.Stored.Tree"},
 	{Function: "api.laterStepConflictAtCall", Form: atCallForm, Ordinal: 1}: {"api.parentStatusConflictOf"},
 	{Function: "api.server.judgeIssueCreate", Form: atCallForm, Ordinal: 1}: {"api.nearCopyRefusal"},
@@ -948,8 +948,8 @@ var atCallReasons = map[string]string{
 		"for a pinned or approved check, only a genuinely custom CI reader's record is read outside the capability transaction, while a " +
 		"StoreReader's record and the CI map are read on that transaction",
 	"api.server.requireListenerCIAbsence": "an unpinned check no approved Verification holds supplies its live ci_check and ci_repo only at the call; " +
-		"for a pinned or approved check, only the call reads the listener's CI record, while ciRecordReadInput shares the " +
-		"no-bucket, invalid-repository and no-pull-request preconditions and requireListenerCIAbsence shares the CI map and selection decisions",
+		"for a pinned or approved check, the judge shares ciRecordReadInput's no-bucket, invalid-repository and no-pull-request preconditions. " +
+		"Only the call reads the listener's CI record, on which the remaining CI map and selection decisions depend",
 	"api.refuseSupersededCIResult": "the call checks stored supersession after the unpinned live-check, listener-record or custom-reader " +
 		"decision at which that step stopped; a pinned or approved check's database-only path shares this predicate on its transaction",
 	"api.server.refuseUnknownCommit": "GitHub answers whether a repository holds the result's commit, which only the call asks",
@@ -964,6 +964,9 @@ var atCallReasons = map[string]string{
 		"its check results reaches it on the call's own pool (readIssueChecks), which only the call reads",
 	"cievents.Serving": "it reads which CI lane serves the close's check results (ci_lane_serving), as the close's read of its checks' CI " +
 		"evidence reaches it on the call's own pool, which only the call reads",
+	"api.server.readLineWordsAndCIServing": "it reads the project keys and CI serving selection as the close's check results read GitHub-derived " +
+		"state on the call's own pool after closeChecksAtCall; its SELECT's FROM is ci_lane_serving, a view that selects one scalar coalesce with " +
+		"no outer FROM (20261223055238_ci_lane_controls.up.sql), so no input or stored control state makes it answer no row",
 	"versions.Text": "the close with no approved Verification reads the live document service before stored result annotations read the " +
 		"selected plan's version; the approved branch reads that version on the capability transaction before its outside-state boundary",
 	"versions.Stored.Tree": "the close with no approved Verification reads the live document service before stored result annotations parse " +

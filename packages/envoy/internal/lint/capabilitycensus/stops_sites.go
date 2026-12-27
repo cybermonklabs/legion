@@ -79,9 +79,10 @@ var walkStops = map[string]WalkStop{
 		"(s.clock.AfterFunc) and answers nothing: the settlement runs on that timer's goroutine independently of the request's answer, wherever a write or a " +
 		"read (a fork's forkPoint) scheduled it, and followUpSettlement logs a failed one and arms it again (retrySettle), so no refusal beneath it is " +
 		"the call's answer"},
-	"api.drainingWriter.begin": {Kind: Holds, Reason: "the drain's answer to a body past the route's limit (BodyLimit), that limit's 413, which it writes in place of whatever " +
-		"answer the handler began, whatever error that answer was made of: judgeStep holds a step's body to the same limit and refusal first " +
-		"(judgeBodyDrain, through bodyBoundOf), and an upload's step comes in a capability request held to a JSON body's limit, below an upload's"},
+	"api.drainingWriter.begin": {Kind: Holds, Reason: "the drain replaces an answer to a body past the route's limit (BodyLimit) with that limit's 413, " +
+		"except a 401, which bodyBoundKeepsStatus preserves. Only the limited-token gate answers 401 before body decoding; judgeBodyDrain asks " +
+		"that gate first and preserves the same status through bodyBoundKeepsStatus, then holds the body to bodyBoundOf's same limit and refusal. " +
+		"An upload's step comes in a capability request held to a JSON body's limit, below an upload's"},
 }
 
 const noGoingMutationReason = "only serveGoingWrite installs goingMutationKey on its internal command-run request; a planned step stands for " +
@@ -316,9 +317,9 @@ var unreadOrigins = map[string]string{
 		"structs (decodeAttributes), none of whose fields has an unmarshal method, which writeHandlerError maps none of",
 	"call github.com/google/go-github/v93/github.Client.Do":         githubappReason,
 	"call github.com/google/go-github/v93/github.Client.NewRequest": githubappReason,
-	"call github.com/jackc/pgx/v5.Rows.Scan": "the Scan of a row of a Query (refs.loadReasoningNodes, api.scanCommentSideTables and " +
-		"delivery.MergedHeadCI), which answers pgx's own scan and decode errors and never pgx.ErrNoRows, into destinations of built-in types, " +
-		"model fields and cistore.checkRunID with no Scan method, and pgtype.Bool, whose Scan returns only its own conversion error: " +
+	"call github.com/jackc/pgx/v5.Rows.Scan": "the Scan of a row of a Query (refs.loadReasoningNodes and api.scanCommentSideTables), which answers " +
+		"pgx's own scan and decode errors and never pgx.ErrNoRows, into destinations of built-in types, model fields with no Scan method, " +
+		"and pgtype.Bool, whose Scan returns only its own conversion error: " +
 		"writeHandlerError maps none of them",
 	"call github.com/jackc/pgx/v5/pgxpool.NewWithConfig": "pgxpool's refusal of its config, puddle's errors.New of a MaxSize below one: it " +
 		"connects nowhere, since its idle connections are made on a goroutine of its own, so it runs no connect hook of the module, and " +
@@ -355,6 +356,10 @@ var unreadOrigins = map[string]string{
 		"read-only transaction (requireStoredCIAbsence or requireListenerCIAbsence): pgx's and pgconn's errors, store.Pool's poolguard refusal and cutTx's asof.Bind error, " +
 		"none of which writeHandlerError maps to a refusal. A Query answers no pgx.ErrNoRows for an empty set. If judgeStep replaces the " +
 		"transaction with unreadTargetQueryer, its errStepTargetUnreadable is answered TARGET_NOT_READABLE by judgeStep, not by a writer",
+	"call internal/dispatch/delivery.dbWriter.Exec": "the error of RequestCIWholeReads' UPDATE on the pool or transaction its callers hand it: " +
+		"pgx's and pgconn's errors and store.Pool's poolguard refusal, none of which writeHandlerError maps to a refusal. Exec reads no row, " +
+		"so it never answers pgx.ErrNoRows. No judge reaches the UPDATE: the close judges stop after startCloseCheckRead, before the checks' " +
+		"outside reads and whole-read request",
 	"call internal/dispatch/graphstore.attributeShape.decode": "the error of the one implementation of the unexported interface, " +
 		"attributeShapeOf.decode, decodeAttributes's: its fmt.Errorf text, refuseNullAttributes's (jsontextReason's errors and a fmt.Errorf text) " +
 		"and json/v2.Unmarshal's of a byte slice, none of which writeHandlerError maps",
