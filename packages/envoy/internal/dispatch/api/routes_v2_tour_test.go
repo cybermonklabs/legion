@@ -48,6 +48,25 @@ type tourMissing struct {
 	Code  apicode.Code
 }
 
+func (missing tourMissing) naming(route apiRoute, request tourRequest) tourRequest {
+	request.Path = maps.Clone(request.Path)
+	request.Path[missing.Param] = missing.Value
+	if body, ok := request.Body.(map[string]any); ok && judgesItsWriterByBody(route.Caller.Kind) && missing.Param == "key" {
+		body = maps.Clone(body)
+		body["actor"] = map[string]any{"kind": "session", "id": legionDaemonSessionOf(missing.Value)}
+		request.Body = body
+	}
+	return request
+}
+
+func judgesItsWriterByBody(kind callerKind) bool {
+	switch kind {
+	case callerLegionDaemon, callerRoleHolderDaemon, callerStepWriter:
+		return true
+	}
+	return false
+}
+
 type tourCaller struct {
 	Login  string
 	Token  string
