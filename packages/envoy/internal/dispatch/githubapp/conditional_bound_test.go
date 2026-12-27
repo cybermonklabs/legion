@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -61,6 +62,57 @@ func TestTheConditionalCacheDropsTheLeastRecentlyUsedAtItsBound(t *testing.T) {
 	}
 	if sent("2") {
 		t.Fatalf("a read of %s, the answer used least recently, sent If-None-Match: the cache kept it past its bound", path("2"))
+	}
+}
+
+func TestTheConditionalCacheKeepsAnAnswerOfAtMostOneMiB(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		size     int
+		declared bool
+		repeat   string
+	}{
+		{name: "1 MiB, its length declared", size: 1 << 20, declared: true, repeat: `"r1"`},
+		{name: "1 MiB, its length not declared", size: 1 << 20, repeat: `"r1"`},
+		{name: "1 MiB and a byte, its length declared", size: 1<<20 + 1, declared: true},
+		{name: "1 MiB and a byte, its length not declared", size: 1<<20 + 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			body := strings.Repeat("0123456789", row.size/10+1)[:row.size]
+			var mu sync.Mutex
+			var sent []string
+			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				validator := r.Header.Get("If-None-Match")
+				mu.Lock()
+				sent = append(sent, validator)
+				mu.Unlock()
+				w.Header().Set("ETag", `"r1"`)
+				if validator == `"r1"` {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				if row.declared {
+					w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+				}
+				_, _ = fmt.Fprint(w, body)
+			})
+			client.conditional = newConditionalReads(conditionalReadsBytes)
+			const token = "ghs_conditional"
+			client.RegisterInstallationToken(token, 1, time.Now().Add(time.Hour))
+			for i := range 2 {
+				got, status, _, err := client.ReadWithin(t.Context(), token, "/repos/acme/widgets/pulls/7/files", PollResponseLimit)
+				if err != nil || status != http.StatusOK || string(got) != body {
+					t.Fatalf("read %d: status %d, %d bytes, %v; want 200 and the whole answer of %d bytes", i+1, status, len(got), err, len(body))
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if want := []string{"", row.repeat}; !slices.Equal(sent, want) {
+				t.Fatalf("two reads of an answer of %d bytes sent If-None-Match %q, want %q", len(body), sent, want)
+			}
+		})
 	}
 }
 

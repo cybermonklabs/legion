@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
   A GET of the GitHub App client that GitHub answered `200` with an `ETag` is kept in one cache
-  in the process unless its body exceeds the client's 1 MiB response limit. The cache holds a
+  in the process unless its body exceeds 1 MiB, even when the reader accepts a larger body. The cache holds a
   sixteenth of the memory the process may use and at least 64 MiB. The next GET of the same URL,
   `Accept` header and scope sends `If-None-Match`, so an unchanged head, branch or check-run list
   is a `304`, which GitHub charges no rate-limit point for. The rate
@@ -18,8 +18,9 @@ body: |-
   commits completes attribution without an unnecessary comparison; for an unmerged pull request,
   a later page with commits still requires the head-specific comparison. The GitHub proxy and
   the merge window's branch rules, whose callers keep their own validators, and the merge-group
-  cancel's repository reads and run listings stay unconditional;
-  every App client of the process keeps its answers in the one cache. The rate
+  cancel's repository reads and run listings stay unconditional. Their installation and grant
+  lookups, and the scoped token's repository proof, revalidate kept answers independently of
+  the outer read's exemption. Every App client of the process keeps its answers in the one cache. The rate
   reading's core reads are conditional too and read the core counter off a `304`'s own
   rate-limit headers; only its `GET /rate_limit`, which GitHub does not count, stays
   unconditional. The process logs `msg="github conditional reads"` with `not_modified` and

@@ -145,7 +145,7 @@ func (c *CancelClient) Read(ctx context.Context, owner, repo, path, etag string)
 	if err := cancelReadPath(owner, repo, path); err != nil {
 		return nil, 0, nil, err
 	}
-	body, status, header, _, err := c.read(Unconditional(ctx), owner, repo, c.client.base+path, etag)
+	body, status, header, _, err := c.read(ctx, owner, repo, c.client.base+path, etag)
 	return body, status, header, err
 }
 
@@ -156,7 +156,7 @@ func (c *CancelClient) read(ctx context.Context, owner, repo, target, etag strin
 	if err != nil {
 		return nil, 0, nil, nil, err
 	}
-	body, status, header, response, err := c.client.readRESTResponse(ctx, http.MethodGet, target, token.token,
+	body, status, header, response, err := c.client.readRESTResponse(Unconditional(ctx), http.MethodGet, target, token.token,
 		restOptions{scope: InstallationScope(token.installation), etag: etag, limit: responseLimit, raw: true}, nil)
 	if err == nil {
 		c.refused(owner, repo, cancelReads, token, status, rateLimitAt(status, header, body, c.client.limitNow()) != nil)
@@ -175,7 +175,6 @@ func (c *CancelClient) ReadListPages(ctx context.Context, owner, repo, path stri
 	if c == nil {
 		return ErrNoAppKey
 	}
-	ctx = Unconditional(ctx)
 	if err := cancelReadPath(owner, repo, path); err != nil {
 		return err
 	}
