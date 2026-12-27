@@ -3,21 +3,17 @@ package outbox
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -31,21 +27,6 @@ func (r *roleRig) countingDepsJudgedBy(windows roles.Windows) (Deps, *metrics.Re
 	return deps, registry
 }
 
-func probeRelaySubject(ctx context.Context, conn *natsgo.Conn, sessionID string) error {
-	msg := natsgo.NewMsg(bus.DeliverSubject(sessionID))
-	msg.Header.Set(bus.ConnectionProbeHeader, "1")
-	_, err := conn.RequestMsgWithContext(ctx, msg)
-	return err
-}
-
-func awaitNoRelayResponder(t *testing.T, conn *natsgo.Conn, sessionID string) {
-	t.Helper()
-	testnats.AwaitNoSubscription(t, conn, bus.DeliverSubject(sessionID))
-	if err := probeRelaySubject(testwait.Context(t), conn, sessionID); !errors.Is(err, natsgo.ErrNoResponders) {
-		t.Fatalf("probe %s's relay subject after its subscription closed: %v, want no responders", sessionID, err)
-	}
-}
-
 func TestTheOutboxForwardsToARoleHolderInsideTheLiveWindow(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
@@ -53,19 +34,14 @@ func TestTheOutboxForwardsToARoleHolderInsideTheLiveWindow(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	roleTopic, holderSubject := contracts.RoleSubject(contracts.RoleProject(role), role), contracts.LegacyAgentSubject(holder)
 
-	relay := testnats.Connect(t, rig.url)
-	if _, err := relay.Subscribe(bus.DeliverSubject(holder), func(msg *natsgo.Msg) {
-		_ = msg.Respond([]byte("done"))
-	}); err != nil {
-		t.Fatalf("subscribe the holder's relay subject: %v", err)
-	}
-	flushSubscriber(t, relay)
+	closeRelay := publishertest.SubscribeRelay(t, rig.url, holder, func() []byte { return []byte("done") })
+	defer closeRelay()
 	rig.claim(t, role, holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Delivery: session.DeliveryConsumer})
-	if err := probeRelaySubject(testwait.Context(t), rig.conn, holder); err != nil {
+	if err := publishertest.ProbeRelay(testwait.Context(t), t, rig.url, holder); err != nil {
 		t.Fatalf("a probe of %s's relay subject while its subscriber holds it answered %v, want the subscriber's answer", holder, err)
 	}
-	relay.Close()
-	awaitNoRelayResponder(t, rig.conn, holder)
+	closeRelay()
+	publishertest.AwaitNoRelay(t, rig.url, holder)
 	record, err := rig.sessions.Refresh(context.Background(), holder)
 	if err != nil {
 		t.Fatalf("read the holder's record: %v", err)
@@ -102,7 +78,7 @@ func TestTheOutboxForwardsToARoleHolderInsideTheLiveWindow(t *testing.T) {
 			t.Fatalf("the stream holds %d messages on %s, want the one forward", copies, holderSubject)
 		}
 		ctx := testwait.Context(t)
-		stored, err := rig.client.LastStoredMessage(ctx, holderSubject)
+		stored, err := publishertest.StreamOf(t, rig.client).LastStored(t, ctx, holderSubject)
 		if err != nil {
 			t.Fatalf("read the forward on %s: %v", holderSubject, err)
 		}

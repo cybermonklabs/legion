@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -17,31 +17,31 @@ import (
 )
 
 type heldForward struct {
-	*bus.Client
+	*envoybus.Publisher
 	subject string
 	entered chan struct{}
 	release chan struct{}
 	taken   atomic.Bool
 }
 
-func (p *heldForward) WindowUntil(deadline func() time.Time) bus.Sender {
-	return heldForwardWindow{Sender: p.Client.WindowUntil(deadline), publisher: p}
+func (p *heldForward) WindowUntil(deadline func() time.Time) Sender {
+	return heldForwardWindow{Sender: p.Publisher.WindowUntil(deadline), publisher: p}
 }
 
 type heldForwardWindow struct {
-	bus.Sender
+	Sender
 	publisher *heldForward
 }
 
-func (w heldForwardWindow) Request(subject string, item contracts.Envelope, opts bus.RequestOptions) <-chan error {
-	if subject != w.publisher.subject || !w.publisher.taken.CompareAndSwap(false, true) {
-		return w.Sender.Request(subject, item, opts)
+func (w heldForwardWindow) ForwardToSession(session string, item contracts.Envelope, opts envoybus.ForwardOptions) <-chan error {
+	if contracts.LegacyAgentSubject(session) != w.publisher.subject || !w.publisher.taken.CompareAndSwap(false, true) {
+		return w.Sender.ForwardToSession(session, item, opts)
 	}
 	answer := make(chan error, 1)
 	close(w.publisher.entered)
 	go func() {
 		<-w.publisher.release
-		answer <- <-w.Sender.Request(subject, item, opts)
+		answer <- <-w.Sender.ForwardToSession(session, item, opts)
 	}()
 	return answer
 }
@@ -56,7 +56,7 @@ func TestAForwardStoredAfterItsFenceAndAckWindowIsNotADelivery(t *testing.T) {
 	next := rig.receiver(t, second)
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 
-	publisher := &heldForward{Client: rig.client, subject: contracts.LegacyAgentSubject(first),
+	publisher := &heldForward{Publisher: rig.client, subject: contracts.LegacyAgentSubject(first),
 		entered: make(chan struct{}), release: make(chan struct{})}
 	var offset atomic.Int64
 	deps := rig.publisherOn(publisher)

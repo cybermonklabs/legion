@@ -7,10 +7,10 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"unsafe"
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -258,17 +258,13 @@ func (s *Stream) MaxPayload() int64 { return s.subConn().MaxPayload() }
 // Subscribe subscribes to subject and returns a channel of received messages.
 func (s *Stream) Subscribe(t testing.TB, subject string) <-chan Message {
 	t.Helper()
-	raw := make(chan *natsgo.Msg, 16)
-	if _, err := s.subConn().ChanSubscribe(subject, raw); err != nil {
+	out := make(chan Message, 16)
+	if _, err := s.subConn().Subscribe(subject, func(msg *natsgo.Msg) {
+		out <- Message{Subject: msg.Subject, Data: msg.Data}
+	}); err != nil {
 		t.Fatalf("publishertest: subscribe %s: %v", subject, err)
 	}
 	s.Flush(t)
-	out := make(chan Message, 16)
-	go func() {
-		for msg := range raw {
-			out <- Message{Subject: msg.Subject, Data: msg.Data}
-		}
-	}()
 	return out
 }
 
@@ -278,6 +274,11 @@ func (s *Stream) Flush(t testing.TB) {
 	if err := s.subConn().FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("publishertest: flush subscriber: %v", err)
 	}
+	delivered := make(chan struct{})
+	if err := s.subConn().Barrier(func() { close(delivered) }); err != nil {
+		t.Fatalf("publishertest: wait for subscriber callbacks: %v", err)
+	}
+	testwait.Receive(t, "subscriber callbacks before the flush", delivered)
 }
 
 // StoredCount returns the number of messages the notification stream holds matching filter.

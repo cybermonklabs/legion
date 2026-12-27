@@ -5,7 +5,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -30,7 +29,7 @@ func TestRoleDestinationsUseTheirOwnProjectAndKeepTheirClaimLane(t *testing.T) {
 			if len(copies) != 1 || copies[0].Topic != tc.topic {
 				t.Fatalf("claim lane copies = %+v, want one envelope with topic %s", copies, tc.topic)
 			}
-			stored, err := rig.client.NextStoredMessage(testwait.Context(t), bus.KeptRoleSubject(tc.role), 1)
+			stored, err := rig.client.NextStoredKeptRole(testwait.Context(t), tc.role, 1)
 			wantID := fmt.Sprintf("dispatch-%d:notifications.envoy.kept.role.%s", event.ID, tc.role)
 			if err != nil || stored.MsgID != wantID {
 				t.Fatalf("claim lane publication id = %q (%v), want %q", stored.MsgID, err, wantID)

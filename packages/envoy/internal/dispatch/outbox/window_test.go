@@ -14,12 +14,11 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -244,7 +243,7 @@ func assertStreamInOrderPerDestination(t *testing.T, url string, want int) {
 	sent := 0
 	for _, message := range messages {
 		subject := message.Subject
-		if strings.HasPrefix(subject, bus.KeptRoleSubjectPrefix) {
+		if publishertest.IsKeptRoleSubject(subject) {
 			continue
 		}
 		sent++
@@ -269,7 +268,7 @@ func assertKeptLaneInOrder(t *testing.T, url, role string, seeded []model.Event,
 	for _, event := range seeded {
 		issueOf[event.ID] = *event.IssueKey
 	}
-	subject := bus.KeptRoleSubject(role)
+	subject := envoybus.KeptRoleSubject(role)
 	byIssue := map[string][]int64{}
 	kept := 0
 	for _, message := range streamMessages(t, reader) {
@@ -280,7 +279,7 @@ func assertKeptLaneInOrder(t *testing.T, url, role string, seeded []model.Event,
 		if err := json.Unmarshal(message.Data, &envelope); err != nil {
 			t.Fatalf("decode the copy kept at %d: %v", message.Sequence, err)
 		}
-		if got, want := message.Header.Get(natsgo.MsgIdHdr), bus.KeptMsgID(envelope.DedupeKey, role); got != want {
+		if got, want := message.Header.Get(natsgo.MsgIdHdr), envoybus.KeptMsgID(envelope.DedupeKey, role); got != want {
 			t.Fatalf("the copy kept at %d is stored under %q, want %q", message.Sequence, got, want)
 		}
 		id := sourceEventID(t, envelope)
@@ -301,17 +300,13 @@ func TestABacklogPublishedAcrossANATSOutageKeepsItsOrder(t *testing.T) {
 	t.Parallel()
 	const issues, count = 2, 20
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	publishertest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	proxy := testnats.StartProxy(t, url)
-	client, err := bus.Connect([]string{proxy.URL()}, bus.WithPromptReconnect())
-	if err != nil {
-		t.Fatalf("connect the outbox's client: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	client := publishertest.ConnectPromptReconnect(t, []string{proxy.URL()}, envoybus.PublisherClocks{})
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seeded := seedThroughputBacklog(t, database, broker, issues, count)
-	const wantOnDestinations, wantKept = 2*count + count/2, count
+	const wantOnDestinations, wantKept = count + count/2, count
 
 	proxy.Cut()
 	waitFor(t, "the outbox's client reading disconnected", func() bool { return !client.Connected() })
@@ -344,12 +339,8 @@ func TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossT
 	t.Parallel()
 	ctx := context.Background()
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url})
-	if err != nil {
-		t.Fatalf("connect the outbox's client: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	publishertest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client := publishertest.Connect(t, []string{url}, nil, envoybus.PublisherClocks{})
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`); err != nil {
@@ -422,21 +413,9 @@ func issueSubjectOrder(t *testing.T, url string) (map[string][]int, []int64) {
 	t.Helper()
 	reader := testnats.Connect(t, url)
 	defer reader.Close()
-	js, err := reader.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	info, err := js.StreamInfo(bus.Stream)
-	if err != nil {
-		t.Fatalf("read the stream: %v", err)
-	}
 	seqs := map[string][]int{}
 	var ids []int64
-	for sequence := info.State.FirstSeq; sequence <= info.State.LastSeq && info.State.Msgs > 0; sequence++ {
-		message, err := js.GetMsg(bus.Stream, sequence)
-		if err != nil {
-			t.Fatalf("read stream message %d: %v", sequence, err)
-		}
+	for _, message := range streamMessages(t, reader) {
 		if !strings.HasPrefix(message.Subject, "notifications.dispatch.issue.") {
 			continue
 		}
@@ -458,17 +437,17 @@ func issueSubjectOrder(t *testing.T, url string) (map[string][]int, []int64) {
 }
 
 type freezeFirstSend struct {
-	*bus.Client
+	*envoybus.Publisher
 	once   sync.Once
 	freeze func()
 }
 
-func (p *freezeFirstSend) WindowUntil(deadline func() time.Time) bus.Sender {
-	return freezeFirstSender{Sender: p.Client.WindowUntil(deadline), publisher: p}
+func (p *freezeFirstSend) WindowUntil(deadline func() time.Time) Sender {
+	return freezeFirstSender{Sender: p.Publisher.WindowUntil(deadline), publisher: p}
 }
 
 type freezeFirstSender struct {
-	bus.Sender
+	Sender
 	publisher *freezeFirstSend
 }
 
@@ -477,9 +456,9 @@ func (s freezeFirstSender) PublishAsync(item contracts.Envelope) <-chan error {
 	return s.Sender.PublishAsync(item)
 }
 
-func (s freezeFirstSender) Request(subject string, item contracts.Envelope, opts bus.RequestOptions) <-chan error {
+func (s freezeFirstSender) ForwardToSession(session string, item contracts.Envelope, opts envoybus.ForwardOptions) <-chan error {
 	s.publisher.once.Do(s.publisher.freeze)
-	return s.Sender.Request(subject, item, opts)
+	return s.Sender.ForwardToSession(session, item, opts)
 }
 
 func (s freezeFirstSender) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
@@ -491,31 +470,22 @@ func TestABatchCutOffInFlightKeepsItsOrder(t *testing.T) {
 	t.Parallel()
 	const issues, count = 4, 2 * batchSize
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	publishertest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	proxy := testnats.StartProxy(t, url)
-	client, err := bus.Connect([]string{proxy.URL()}, bus.WithPromptReconnect(),
-		bus.WithPublishAcknowledgementClock(clocktest.New(time.Time{})))
-	if err != nil {
-		t.Fatalf("connect the outbox's client: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	client := publishertest.ConnectPromptReconnect(t, []string{proxy.URL()}, envoybus.PublisherClocks{Acknowledgement: clocktest.New(time.Time{})})
 	reader := testnats.Connect(t, url)
 	defer reader.Close()
-	js, err := reader.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
+	stream := publishertest.StreamOf(t, publishertest.Connect(t, []string{url}, nil, envoybus.PublisherClocks{}))
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seeded := seedThroughputBacklog(t, database, broker, issues, count)
-	const wantOnDestinations, wantKept = 2*count + count/2, count
+	const wantOnDestinations, wantKept = count + count/2, count
 
-	publisher := &freezeFirstSend{Client: client, freeze: proxy.FreezeServerReplies}
+	publisher := &freezeFirstSend{Publisher: client, freeze: proxy.FreezeServerReplies}
 	stop := runOn(t, wiredOutbox(t, database, client, publisher, broker))
 	defer stop()
 	waitFor(t, "the first batch reaching the stream", func() bool {
-		info, err := js.StreamInfo(bus.Stream)
-		return err == nil && info.State.Msgs > 0
+		return stream.StreamMsgCount(t, publishertest.StreamName) > 0
 	})
 	proxy.Cut()
 	if left := unpublishedCount(t, database); left != count {
@@ -543,16 +513,12 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 	t.Parallel()
 	const issues, count = 2, 10
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url})
-	if err != nil {
-		t.Fatalf("connect the outbox's client: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	publishertest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client := publishertest.Connect(t, []string{url}, nil, envoybus.PublisherClocks{})
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seeded := seedThroughputBacklog(t, database, broker, issues, count)
-	const wantOnDestinations, wantKept = 2*count + count/2, count
+	const wantOnDestinations, wantKept = count + count/2, count
 
 	if _, err := database.Pool.Exec(context.Background(), `
 		create function refuse_mark() returns trigger language plpgsql as $$

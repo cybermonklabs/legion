@@ -16,8 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -26,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/publishertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -228,16 +228,16 @@ func (c *sendCounter) forSubject(event int64, subject string) int {
 
 // countingClient is a bus client whose windows count every envelope they send.
 type countingClient struct {
-	*bus.Client
+	*envoybus.Publisher
 	counter *sendCounter
 }
 
-func (c countingClient) WindowUntil(deadline func() time.Time) bus.Sender {
-	return countingSender{Sender: c.Client.WindowUntil(deadline), counter: c.counter}
+func (c countingClient) WindowUntil(deadline func() time.Time) Sender {
+	return countingSender{Sender: c.Publisher.WindowUntil(deadline), counter: c.counter}
 }
 
 type countingSender struct {
-	bus.Sender
+	Sender
 	counter *sendCounter
 }
 
@@ -246,9 +246,9 @@ func (s countingSender) PublishAsync(item contracts.Envelope) <-chan error {
 	return s.Sender.PublishAsync(item)
 }
 
-func (s countingSender) Request(subject string, item contracts.Envelope, opts bus.RequestOptions) <-chan error {
+func (s countingSender) ForwardToSession(session string, item contracts.Envelope, opts envoybus.ForwardOptions) <-chan error {
 	s.counter.add(item)
-	return s.Sender.Request(subject, item, opts)
+	return s.Sender.ForwardToSession(session, item, opts)
 }
 
 // startProcess runs an outbox on database's own outbox pool, publishing through a client of its own
@@ -261,13 +261,13 @@ func startProcess(t *testing.T, name string, database *store.Store, url string, 
 // startProcessWith connects to an already provisioned bus with options, lets with amend the
 // process's Deps, and calls set on the constructed outbox before starting Run. Either callback
 // can be nil.
-func startProcessWith(t *testing.T, name string, database *store.Store, url string, counter *sendCounter, with func(*bus.Client, *Deps), set func(*Outbox), options ...bus.ConnectOption) *process {
+func startProcessWith(t *testing.T, name string, database *store.Store, url string, counter *sendCounter, with func(*envoybus.Publisher, *Deps), set func(*Outbox), clocks ...envoybus.PublisherClocks) *process {
 	t.Helper()
-	client, err := bus.Connect([]string{url}, options...)
-	if err != nil {
-		t.Fatalf("connect %s's NATS client: %v", name, err)
+	var configured envoybus.PublisherClocks
+	if len(clocks) != 0 {
+		configured = clocks[0]
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	client := publishertest.Connect(t, []string{url}, nil, configured)
 	pool, err := database.Pool.Outbox()
 	if err != nil {
 		t.Fatalf("open %s's outbox pool: %v", name, err)
@@ -275,7 +275,7 @@ func startProcessWith(t *testing.T, name string, database *store.Store, url stri
 	p := &process{name: name, store: database, broker: events.NewBroker(), sending: counter}
 	deps := Deps{
 		Store:     &store.Store{Pool: pool},
-		Publisher: countingClient{Client: client, counter: counter},
+		Publisher: countingClient{Publisher: client, counter: counter},
 		Broker:    p.broker,
 		Listen:    database.Pool.Listener,
 	}
@@ -403,12 +403,8 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	holdClock := clocktest.New(time.Time{})
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url}, bus.WithWindowClock(holdClock))
-	if err != nil {
-		t.Fatalf("connect the outbox's NATS client: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	publishertest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client := publishertest.Connect(t, []string{url}, nil, envoybus.PublisherClocks{Window: holdClock})
 	outbox := New(windowed(Deps{Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener}))
 	timers := clocktest.New(time.Time{})
 	outbox.holdClock, outbox.clock = holdClock, timers
@@ -567,7 +563,7 @@ func backOffState(t *testing.T, database *store.Store, eventID int64) (published
 func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	publishertest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	epoch := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
 	fake := clocktest.New(epoch)
 	database, move := databaseMoment(t, storetest.Open(t), fake)
@@ -575,12 +571,12 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 	counter := &sendCounter{}
 	start := func(name string, database *store.Store, tracer *statementTracer) (*process, func() int64) {
 		var rests func() int64
-		p := startProcessWith(t, name, database, url, counter, func(_ *bus.Client, deps *Deps) {
+		p := startProcessWith(t, name, database, url, counter, func(_ *envoybus.Publisher, deps *Deps) {
 			deps.Store = tracedStore(t, deps.Store, tracer)
 		}, func(o *Outbox) {
 			o.holdClock, o.clock = fake, fake
 			rests = standbyWaits(o)
-		}, bus.WithWindowClock(fake))
+		}, envoybus.PublisherClocks{Window: fake})
 		return p, rests
 	}
 	firstSQL, secondSQL := &statementTracer{}, &statementTracer{}
@@ -638,7 +634,7 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 //nolint:paralleltest // neither process's timer clock moves; only a wake can let the standby try before its lapse timer.
 func TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce(t *testing.T) {
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	publishertest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
 	counter := &sendCounter{}
@@ -848,7 +844,7 @@ func TestAnOutboxThatLosesNATSReleasesThePublisher(t *testing.T) {
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	publishertest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	proxy := testnats.StartProxy(t, url)
 	timers, holdClock := clocktest.New(time.Time{}), clocktest.New(time.Time{})
 	database := storetest.Open(t)
@@ -856,7 +852,7 @@ func TestAnOutboxThatLosesNATSReleasesThePublisher(t *testing.T) {
 	counter := &sendCounter{}
 	cut := startProcessWith(t, "cut", database, proxy.URL(), counter, nil, func(o *Outbox) {
 		o.clock, o.holdClock = timers, holdClock
-	}, bus.WithWindowClock(holdClock))
+	}, envoybus.PublisherClocks{Window: holdClock})
 	waitFor(t, "the first process taking the publisher hold", cut.outbox.Publishing)
 	stagePublisherHold(t, database, cut.outbox.instance)
 	var waits func() int64
@@ -894,7 +890,7 @@ func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	publishertest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	proxy := testnats.StartProxy(t, url)
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
@@ -903,7 +899,7 @@ func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
 	ack := clocktest.New(time.Time{})
 	probes := &probeClock{Clock: fake, fake: fake}
 	silent := startProcessWith(t, "silent", database, proxy.URL(), counter, nil, probes.setOutboxWithHoldClock,
-		bus.WithWindowClock(probes), bus.WithPublishAcknowledgementClock(ack))
+		envoybus.PublisherClocks{Window: probes, Acknowledgement: ack})
 	waitFor(t, "the first process taking the publisher hold", silent.outbox.Publishing)
 	working := startProcess(t, "working", storetest.SecondProcess(t, database), url, counter)
 
@@ -985,22 +981,18 @@ func TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses(t *tes
 func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	publishertest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
 	counter := &sendCounter{}
 	holdClock := clocktest.New(time.Time{})
 	holder := startProcessWith(t, "holder", database, url, counter, nil, func(o *Outbox) {
 		o.holdClock = holdClock
-	}, bus.WithWindowClock(holdClock))
+	}, envoybus.PublisherClocks{Window: holdClock})
 	waitFor(t, "the holder taking the publisher hold", holder.outbox.Publishing)
 	stagePublisherHold(t, database, holder.outbox.instance)
 
-	client, err := bus.Connect([]string{url})
-	if err != nil {
-		t.Fatalf("connect the standby's NATS client: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	client := publishertest.Connect(t, []string{url}, nil, envoybus.PublisherClocks{})
 	tracer := &statementTracer{}
 	standby := New(windowed(Deps{
 		Store:     tracedStore(t, storetest.SecondProcess(t, database), tracer),
@@ -1188,12 +1180,8 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	// Time reads are distinct but no renewal can fall due while the record runs.
 	renewals := steppingClock{clocktest.New(time.Time{})}
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url}, bus.WithWindowClock(renewals))
-	if err != nil {
-		t.Fatalf("connect the outbox's NATS client: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	publishertest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client := publishertest.Connect(t, []string{url}, nil, envoybus.PublisherClocks{Window: renewals})
 	outbox := New(windowed(Deps{Store: tracedStore(t, database, tracer), Publisher: client}))
 	outbox.holdClock = renewals
 	hold, _ := outbox.tryHold(ctx)
