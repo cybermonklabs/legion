@@ -42,7 +42,7 @@ const (
 	serverChangeQuiet                 = 3 * time.Second
 	serverChangeSettle                = 8 * time.Second
 	serverChangeTail                  = 5 * time.Second
-	serverChangeHeartbeat             = 30 * time.Second
+	serverChangeReapInterval          = 10 * time.Second
 
 	serverChangeAttemptTimeout = contracts.ListenerCallTimeout
 	serverChangeRetryDelay     = contracts.ListenerCallRetryDelay
@@ -104,6 +104,8 @@ type serverChangeSoak struct {
 	reconnected chan string
 	calls       sync.WaitGroup
 
+	registration []byte
+
 	mu                sync.Mutex
 	messages          []*soakMessage
 	frames            []soakFrame
@@ -112,6 +114,7 @@ type serverChangeSoak struct {
 	disruptions       []soakDisruption
 	quiet             [][2]time.Time
 	heartbeatFailures []string
+	registeredAgain   bool
 	replyFailures     []string
 }
 
@@ -139,7 +142,7 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	cluster := testnats.StartCluster(t, 3)
 	binary := cmdtest.Build(t, "envoy-listener")
 	urls := cluster.URLs()
-	env := []string{"ENVOY_NATS_REPLICAS=" + strconv.Itoa(serverChangeReplicas)}
+	env := []string{"ENVOY_NATS_REPLICAS=" + strconv.Itoa(serverChangeReplicas), "ENVOY_SESSION_REAP_INTERVAL=" + serverChangeReapInterval.String()}
 	holderURLs := strings.Join(urls, ",")
 	listenertest.Provision(t, holderURLs, env)
 	holder := startListenerProcessAsIs(t, binary, holderURLs, "holder-host", env...)
@@ -208,7 +211,7 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	s.quietSending(t, serverChangeQuiet)
 	moves := 2 * serverChangeDisruptionsOfEachKind
 	for move := range moves {
-		s.disrupt(t, move%2 == 0)
+		s.disrupt(t, move%2 == 0, move == moves/2)
 		span := serverChangeQuiet
 		if move == moves-1 {
 			span = serverChangeSettle
@@ -278,7 +281,7 @@ func (s *serverChangeSoak) startStandIn(t *testing.T) {
 	}
 	s.postListenerUntilAccepted(t, "the stand-in's registration", "/v1/interests/subscribe", registration)
 	postListener(t, s.holder.port, "/v1/roles/set", `{"session_id":"`+serverChangeSession+`","role":"`+serverChangeRole+`"}`)
-	go s.heartbeat(registration)
+	s.registration = registration
 }
 
 func (s *serverChangeSoak) postListenerUntilAccepted(t *testing.T, what, path string, body []byte) {
@@ -422,20 +425,23 @@ func consumerDrained(info *natsgo.ConsumerInfo) bool {
 	return !defaultState && info.NumPending == 0 && info.NumAckPending == 0
 }
 
-func (s *serverChangeSoak) heartbeat(registration []byte) {
-	ticker := time.NewTicker(serverChangeHeartbeat)
-	defer ticker.Stop()
+func (s *serverChangeSoak) registerAgain() {
 	for {
+		status, body, err := s.call(s.holder.port, http.MethodPost, "/v1/interests/subscribe", json.RawMessage(s.registration), serverChangeAttemptTimeout)
+		accepted := err == nil && status == http.StatusOK
+		s.mu.Lock()
+		s.registeredAgain = accepted
+		if !accepted {
+			s.heartbeatFailures = append(s.heartbeatFailures, fmt.Sprintf("status %d: %s %v", status, body, err))
+		}
+		s.mu.Unlock()
+		if accepted {
+			return
+		}
 		select {
 		case <-s.stopped:
 			return
-		case <-ticker.C:
-		}
-		status, body, err := s.call(s.holder.port, http.MethodPost, "/v1/interests/subscribe", json.RawMessage(registration), serverChangeAttemptTimeout)
-		if err != nil || status != http.StatusOK {
-			s.mu.Lock()
-			s.heartbeatFailures = append(s.heartbeatFailures, fmt.Sprintf("status %d: %s %v", status, body, err))
-			s.mu.Unlock()
+		case <-time.After(serverChangeRetryDelay):
 		}
 	}
 }
@@ -550,7 +556,7 @@ func (s *serverChangeSoak) quietSending(t *testing.T, span time.Duration) {
 	}
 }
 
-func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck bool) {
+func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) {
 	t.Helper()
 	kind := "kill"
 	if lameDuck {
@@ -590,6 +596,10 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck bool) {
 	case dropped = <-s.dropped:
 	case <-time.After(serverChangeRecovery):
 		t.Fatalf("the stand-in's connection to %s did not drop within %s of its %s", target, serverChangeRecovery, kind)
+	}
+	time.Sleep(time.Until(dropped.Add(serverChangeGateWindow / 2)))
+	if registersAgain {
+		go s.registerAgain()
 	}
 	time.Sleep(time.Until(dropped.Add(serverChangeGateWindow)))
 	for _, gate := range s.gates {
@@ -658,6 +668,9 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 	quiet := slices.Clone(s.quiet)
 	t.Logf("heartbeats H refused %d %v, frame answers that did not go out %d %v",
 		len(s.heartbeatFailures), s.heartbeatFailures, len(s.replyFailures), s.replyFailures)
+	if !s.registeredAgain {
+		t.Error("assertion 3 (the run did what it claims): the listener never accepted the registration that the session sent again while it was disconnected")
+	}
 	s.mu.Unlock()
 	for _, stray := range strays {
 		t.Errorf("the stand-in received a frame of no message the senders sent: %s", stray)
