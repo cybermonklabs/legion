@@ -54,13 +54,13 @@ func sourceEvidence(kind string) string {
 	case "ask":
 		return `row('ask'::text, scope_source.id, ` + scopeAskEvidence(`scope_source.id`) + `)::text`
 	case "comment":
-		return `row('comment'::text, scope_source.id, (with recursive ` + commentEvidenceWalk(`scope_source.id`) + `
+		return `row('comment'::text, scope_source.id, (with recursive ` + storedCommentScopeWalk(`scope_source.id`) + `
 			select array_agg(row(w.id, w.own_doc, w.reply_to, w.spec_doc,
 			       ` + scopeOwnerEvidence(`w.issue_key`, `w.artifact_id`) + `,
 			       ` + visibilityEvidence("comment", `w.id::text`) + `,
 			       (select case when ` + commentOwnScopeOf(`null::uuid`) + ` is null then ` + scopeAskEvidence(`c.ask_id`) + ` end from comments c where c.id = w.id),
 			       ` + scopeDocumentEvidence(`w.own_doc`) + `,
-			       case when w.spec_read then ` + scopeDocumentEvidence(`w.spec_doc`) + ` end)::text order by w.depth)::text
+			       case when w.own_doc is null and w.reply_to is null then ` + scopeDocumentEvidence(`w.spec_doc`) + ` end)::text order by w.depth)::text
 			from walk w))::text`
 	case "message":
 		return `row('message'::text, scope_source.id, (select row(m.id, s.id,
