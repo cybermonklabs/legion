@@ -160,7 +160,9 @@ func resolveRole(ctx context.Context, deps Deps, role string) (roles.Resolution,
 //
 // A role copy of a new comment waits for the mention that decides its dedupe key, rather than
 // being sent under a key that mention has not claimed yet, which would show the mentioned session
-// the comment twice. Two copies wait, each on the mention its own key comes from
+// the comment twice. A forward also waits when the role lookup of an unpinned mention that only the
+// later release owes fails (laterReleaseError), so the copy is not sent before that identity is
+// known. Aside from that lookup wait, two copies wait, each on the mention its own key comes from
 // (roleCopyWaitsForAMention):
 //
 //   - a keep of the copy for a role nobody holds, while an attempt of any of the comment's

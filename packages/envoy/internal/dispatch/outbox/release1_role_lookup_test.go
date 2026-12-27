@@ -45,7 +45,7 @@ func (r *laterHolderLookup) Holder(ctx context.Context, id string) (session.Sess
 
 func TestALaterReleasesRoleLookupAndOwnershipBoundaries(t *testing.T) {
 	t.Parallel()
-	for _, path := range []string{"intent copy", "legacy copy", "fallback role forward"} {
+	for _, path := range []string{"intent copy", "legacy copy", "fallback role forward", "event role forward"} {
 		t.Run("a later-release role lookup failure retries the "+path, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
@@ -54,7 +54,12 @@ func TestALaterReleasesRoleLookupAndOwnershipBoundaries(t *testing.T) {
 			}))
 			db := rig.database
 			laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
-			laterExec(t, db, "the unrelated session route", `update issues set route = $2 where key = $1`, relayIssue, "session:"+laterHeld)
+			route := "session:" + laterHeld
+			if path == "event role forward" {
+				route = "role:later-lookup-route"
+			}
+			laterExec(t, db, "the unrelated session route", `update issues set route = $2 where key = $1`, relayIssue, route)
+			claimIssue(t, db, relayIssue, model.Actor{Kind: "session", ID: laterPaired})
 			thread := seedLaterCarriedRows(t, db, "a carried thread", laterCarried)
 			var post string
 			var event int64

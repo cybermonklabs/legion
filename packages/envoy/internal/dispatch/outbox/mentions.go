@@ -745,9 +745,10 @@ func (h mentionHolds) liveUnnamed() bool {
 // its own attempts leave to this event, waits for an attempt that names no session yet and whose
 // role this read could name no holder for: a send of one is still owed - live, or past the lease
 // the outbox waits a send out for - on an attempt created less than unnamedForwardBound ago, and
-// no one key stands for it, which is the comment whose unpinned attempts target two or more
-// roles (unpinnedRoleMentions.owedWithinTheForwardsBound, unpinnedRoleMentions.keyFor). With one
-// target the copy carries that mention's own key and goes in this pass instead (roleFallbackKey),
+// no one key stands for it — when two or more unpinned roles each contribute a key
+// (unpinnedRoleMentions.owedWithinTheForwardsBound, unpinnedRoleMentions.keyFor), noting that a
+// role only the later release owes supplies no key. With one keyed target the copy carries that
+// mention's own key and goes in this pass instead (roleFallbackKey),
 // and the copies bound for a session the owner's own work names wait for a live one whichever it
 // is, no key of theirs being the mention's (destinations.addWorkingSession, destinations.leftTo).
 // It answers for the mention alone: the forward that asks it asks keyedByADeliveredMention

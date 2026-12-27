@@ -50,9 +50,11 @@ body: |-
   the rule is neither claimed nor sent.
   Attempt ownership matches post, target and attempt number, so a different mention at the same
   attempt number does not suppress a base delivery. The outbox's publisher relays none of those
-  intents, and sends no copy of a post to a session whose attempt of it only the later build will send: that
-  build delivers the post when it relays the attempt, and no copy waits on it or is kept as a
-  fallback copy. An attempt of a role naming no session decides only the copy for its resolved
+  intents. It sends no copy when the recipient it chooses is a session whose attempt of the post
+  only the later build will send: that build delivers the post when it relays the attempt, and no
+  copy waits on it or is kept as a fallback copy. A copy it already kept for a role, or handed to
+  the role's holder, goes on as it was kept, also to that session. An attempt of a role naming no
+  session decides only the copy for its resolved
   holder; other sessions still get their copies. Where that role has no holder, its own route copy
   is not kept beside the later build's pending delivery. Leaving a copy to that build records no
   historical delivery, role-delivery fact or mention key, and preserves the resolved holder
@@ -65,12 +67,12 @@ body: |-
   side's intent.
   The outbox's pass over ended role copies records the end of such a post's copy, which that
   build reads, and keeps that record past its retention, but takes no lock and settles none of
-  the post's attempts. An intent no relay tried within a day of its commit is now tried until
-  72 hours after the earlier of its commit and its attempt's creation, rather than failed at
-  24 hours. An intent first tried within
-  its first day keeps its 24-hour bound, and past its bound every intent is failed with no further
-  send, also where audience preparation or the message relay's fallback for a session it cannot
-  find crosses that bound.
+  the post's attempts. An intent no relay tried within a day of its commit is now tried until its
+  window bound — 72 hours after the earlier of its commit and its attempt's creation — rather than
+  failed at 24 hours. An intent first tried within its first day keeps its 24-hour bound where that
+  comes before its window bound (otherwise its window bound applies, as for an intent adopted late),
+  and past its bound every intent is failed with no further send, also where audience preparation
+  or the message relay's fallback for a session it cannot find crosses that bound.
 time: 2026-12-20T19:00:00Z
 custom:
   Issue: INFRA-9372

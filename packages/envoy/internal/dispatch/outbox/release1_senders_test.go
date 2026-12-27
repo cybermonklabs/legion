@@ -759,13 +759,15 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 //   - a reply whose own intent of attempt 1 waits behind a newer pending intent of its key that
 //     both builds' intents of attempt 2 leave to that release.
 //
-// The role rows mention the role later-held, which s-held holds, in place of s-paired, and s-held
-// claims T-1, so the event's claimant copy is bound for the role's holder and its route copy for
-// s-paired, which holds no role:
-//   - the carried post's own edit, its attempt of the role pending and naming no session under
-//     that release's comment intent on the edit, which the copy decision reads;
-//   - that release's mirror of a reply whose comment.created names no intent, its attempt of the
-//     role a pair naming no session, which the old mention rule reads.
+// The five role rows mention the role later-held, which starts held by s-held, in place of
+// s-paired, and s-held claims T-1, so the event's claimant copy is bound for s-held and its route
+// copy for s-paired:
+//   - the carried post's own edit, its attempt of the role pending and naming no session;
+//   - that release's mirror of a reply whose comment.created names no intent, its role attempt a
+//     pair naming no session;
+//   - the carried post's edit whose role attempt records s-held while the role moves to s-paired;
+//   - the carried post's edit whose unpinned role claim names a lapsed holder;
+//   - a comment.answered reply with no comment.created, edited to mention the role.
 //
 // In each, the outbox publishes the event and sends the session the attempt is bound for no copy
 // of it, that release delivering the post when it relays the attempt, sends the route copy of a
@@ -791,7 +793,21 @@ func TestThePublisherHoldsNoCopyBehindALaterReleasesMentionAttempt(t *testing.T)
 		{"an intent of attempt 1 held behind a newer pair of its key", seedLaterHeldBehindAPair, false, false},
 		{"the carried post's edit mentioning a role, its attempt naming no session", seedLaterRoleEdit, true, false},
 		{"a mirror whose comment.created names no intent, its role attempt a pair", seedLaterRolePair, true, false},
+		{"the carried post's edit mentioning a role, its attempt naming its session", func(t *testing.T, db *store.Store, rig *relayRig, thread, role string) (string, int64) {
+			post, event := seedLaterRoleEdit(t, db, rig, thread, role)
+			laterExec(t, db, "the session on the role attempt", `update comment_deliveries set session_id = $2 where comment_id = $1 and target like 'role:%'`, post, laterHeld)
+			rig.listener.moveRole(role, laterPaired)
+			return post, event
+		}, true, false},
 		{"a carried edit whose unpinned role claim still names a lapsed holder", seedLaterRoleEdit, true, true},
+		{"an answer through the reply route, edited to mention a role", func(t *testing.T, db *store.Store, rig *relayRig, thread, role string) (string, int64) {
+			answered := appendEvent(t, db, rig.broker, model.Event{
+				IssueKey: new(relayIssue), Type: "comment.answered", Actor: laterAuthor,
+				Payload: model.CommentEventPayload{Comment: model.Comment{ID: thread, IssueKey: new(relayIssue), Author: laterAuthor, Body: "An answer of the later release."}},
+			})
+			laterExec(t, db, "the answer's event, published", `update events set published_at = now() where id = $1`, answered.ID)
+			return seedLaterRoleEdit(t, db, rig, thread, role)
+		}, true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

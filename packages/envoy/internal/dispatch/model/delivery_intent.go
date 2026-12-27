@@ -117,10 +117,10 @@ const IntentMaxRetryAge = 24 * time.Hour
 // IntentSendWindow is how long after the earlier of an intent's commit and its attempt's creation
 // the relay may send it at all (WindowBound): the stream's duplicate window, inside which the
 // listener drops a repeat of the key. An intent a relay did not try within its first
-// IntentMaxRetryAge stays in the ordinary due read until then, because a later release relays an
-// intent of this build only once no process of this build is live or 48 hours after its commit,
-// so a process of this build that takes the relay 24 to 48 hours after the commit still sends it
-// rather than record it failed.
+// IntentMaxRetryAge stays in the ordinary due read until then, because a later release relays a
+// message or broadcast intent of this build only once no process of this build is live or 48 hours
+// after its commit (it relays a comment mention's intent at once), so a process of this build that
+// takes the relay 24 to 48 hours after the commit still sends it rather than record it failed.
 const IntentSendWindow = contracts.DeliveryDuplicateWindow
 
 // The kinds of post a delivery intent delivers (DeliveryIntent.PostKind).

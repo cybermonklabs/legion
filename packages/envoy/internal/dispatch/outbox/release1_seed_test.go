@@ -868,6 +868,16 @@ func laterPostsAtSize(t *testing.T, db *store.Store, size int) {
 		if _, err := tx.Exec(ctx, `select set_config('session_replication_role', 'replica', true)`); err != nil {
 			return fmt.Errorf("turn the triggers off: %w", err)
 		}
+		alwaysTriggers := []struct{ table, trigger string }{
+			{"comments", "comments_watermark"},
+			{"comments", "comments_scope_marks"},
+			{"messages", "messages_scope_marks"},
+		}
+		for _, row := range alwaysTriggers {
+			if _, err := tx.Exec(ctx, `alter table `+row.table+` disable trigger `+row.trigger); err != nil {
+				return fmt.Errorf("disable %s: %w", row.trigger, err)
+			}
+		}
 		for _, insert := range []struct{ rows, statement string }{
 			{"comments", `
 				insert into comments (issue_key, author, body)
@@ -888,6 +898,11 @@ func laterPostsAtSize(t *testing.T, db *store.Store, size int) {
 		} {
 			if _, err := tx.Exec(ctx, insert.statement, relayIssue, author, size); err != nil {
 				return fmt.Errorf("%s: %w", insert.rows, err)
+			}
+		}
+		for _, row := range alwaysTriggers {
+			if _, err := tx.Exec(ctx, `alter table `+row.table+` enable always trigger `+row.trigger); err != nil {
+				return fmt.Errorf("enable always %s: %w", row.trigger, err)
 			}
 		}
 		return nil

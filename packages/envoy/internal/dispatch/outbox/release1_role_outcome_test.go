@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 type laterRolePublisher struct {
@@ -63,10 +65,13 @@ func TestALaterReleasesRoleMentionDecidesOnlyItsAddresseesCopy(t *testing.T) {
 		pinned    bool
 		unclaimed bool
 		unrelated bool
+		seenAgo   time.Duration
 	}{
+		{name: "a legacy route role mentioned by a paired attempt whose holder is unresponsive", unclaimed: true, seenAgo: session.GoneHorizon / 2},
 		{name: "an unclaimed route role mentioned by a carried edit", edit: true, unclaimed: true},
 		{name: "an unrelated unclaimed route role beside a carried edit", edit: true, unclaimed: true, unrelated: true},
 		{name: "a legacy session mention whose session holds the route role", pinned: true},
+		{name: "a route role mentioned by a carried edit whose holder holds it", edit: true},
 		{name: "a legacy unpinned role mention whose holder holds the route role"},
 		{name: "a legacy unclaimed route role mentioned by a paired attempt", unclaimed: true},
 		{name: "a legacy unrelated unclaimed route role beside a paired attempt", unclaimed: true, unrelated: true},
@@ -116,6 +121,10 @@ func TestALaterReleasesRoleMentionDecidesOnlyItsAddresseesCopy(t *testing.T) {
 			publisher := &laterRolePublisher{lanePublisher: rig.published}
 			deps := rig.deps(t)
 			deps.Publisher = publisher
+			if row.seenAgo != 0 {
+				holder := roleClaimStub{holder: laterPaired, seenAgo: row.seenAgo, windows: roles.Windows{Now: roleRigNow}}
+				deps.RoleClaims, deps.Sessions = holder, holder
+			}
 			var lookup *laterRoleLookup
 			if row.unrelated && !row.edit {
 				lookup = &laterRoleLookup{standInRoles: deps.RoleClaims.(standInRoles), failing: true}
@@ -137,6 +146,8 @@ func TestALaterReleasesRoleMentionDecidesOnlyItsAddresseesCopy(t *testing.T) {
 				if !slices.Contains(owed, model.OwedAnySession) || next == nil || attempts != 1 {
 					t.Errorf("unresolved mention owes %v, next=%v attempts=%d, want unknown-session obligations and one retry despite its independent keep", owed, next, attempts)
 				}
+				laterExec(t, db, "the event's retry, held an hour out", `update events set next_attempt_at = now() + interval '1 hour' where id = $1`, event)
+				_, next, _, _ = eventRecord(t, db, event)
 				outbox.scan(context.Background(), unfenced{})
 				owedAgain, nextAgain, attemptsAgain, _ := eventRecord(t, db, event)
 				if !slices.Contains(owedAgain, model.OwedAnySession) || nextAgain == nil || next == nil || !nextAgain.Equal(*next) || attemptsAgain != attempts {
@@ -313,6 +324,9 @@ func laterHeldRoleOutcomeRows(t *testing.T) {
 				if pending := readHeldCopy(t, db, post, sessionDestination); pending.settled || pending.published || pending.attempts != 1 || pending.due == nil {
 					t.Errorf("unresolved mention left session copy %+v, want an unsettled copy with one failed read scheduled for retry", pending)
 				}
+				laterExec(t, db, "the held copies' retry, held an hour out", `
+					update comment_fallback_copies set next_attempt_at = now() + interval '1 hour' where comment_id = $1 and settled_at is null
+				`, post)
 				outbox.publishFallbackCopies(context.Background(), unfenced{})
 				if copies := publisher.keeps(); len(copies) != 1 {
 					t.Errorf("continued mention lookup failure kept %d role copies, want the independent keep exactly once", len(copies))

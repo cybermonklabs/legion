@@ -3248,9 +3248,10 @@ func OwedMentionAttemptSQL(row string) string {
 }
 
 // OwnerlessCommentSQL is true of the comments row named alias when it has no issue and no
-// document: a post a later release writes to one session, which this build answers no route of,
-// resolves no node of and sends nothing of. Each Dispatch statement that tells such a comment
-// apart spells it here, so none of them can come to a different answer.
+// document: a post a later release writes to one session, which this build answers no comment route
+// of, resolves no node of and sends no comment attempt or intent of (a carried direct message's own
+// message attempt that no comment intent names stays this build's to send). Each Dispatch statement
+// that tells such a comment apart spells it here, so none of them can come to a different answer.
 func OwnerlessCommentSQL(alias string) string {
 	return `(` + alias + `.issue_key is null and ` + alias + `.artifact_id is null)`
 }
@@ -3335,8 +3336,10 @@ func LaterReleaseMessageAttemptSQL(row string) string {
 // later release will send: an attempt of a post that release wrote (LaterReleasePostSQL), except
 // a mirror of a message attempt this build owns, or an attempt that both kinds of intent name.
 // A message attempt with no comment intent stays this build's before and after adoption. For an
-// attempt that release 1 alone owes, this build sends no copy to its addressee and waits on none;
-// it records no historical delivery or dedupe key for that pending attempt.
+// attempt that release 1 alone owes, this build sends no copy when the recipient it chooses is that
+// addressee and waits on none; it records no historical delivery or dedupe key for that pending
+// attempt. A copy it already kept for a role, or handed to the role's holder, goes on as it was
+// kept, also to that session.
 // An unpinned role attempt decides only its resolved holder's copy, or its own unclaimed role's
 // keep. Actual sent and failed attempts keep their rules.
 func LaterReleaseSendsAloneSQL(row string) string {

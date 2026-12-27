@@ -586,7 +586,7 @@ func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 			}
 			step, blockLinks := references(url.Values{"to": {keptBlock}})
 			for _, control := range thread.controls {
-				if body := blockLinks.Body.String(); !strings.Contains(body, control.id) || !strings.Contains(body, control.tailBlock) {
+				if body := blockLinks.Body.String(); !strings.Contains(body, control.id) || !strings.Contains(body, control.tailBlock) || !strings.Contains(body, control.marker) {
 					t.Errorf("%s: body=%s, want the last block of %s, which cites the block as the post's does", step, body, control.name)
 				}
 			}
