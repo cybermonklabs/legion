@@ -8,15 +8,19 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -25,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func requireCIRecordGaps(t *testing.T, database *store.Store, repo, sha string, want ...cievents.Gap) {
@@ -465,4 +470,121 @@ func TestTheMergeBotGateReadsTheOneSelection(t *testing.T) {
 			results, readiness)
 	}
 	r.github.requireNoCIRead(t, "the gate's and the routes' reads at #70's head")
+}
+
+type staticCIEvidence struct {
+	mu   sync.Mutex
+	head cievents.Head
+}
+
+func (e *staticCIEvidence) Read(context.Context, string, string) (cievents.Head, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.head, nil
+}
+
+func TestCIFailedReadCausesKeepIdenticalWordsDistinctAndIncludeStatusGapsInAbsence(t *testing.T) {
+	t.Parallel()
+	t.Run("two failed runs with identical wording stay distinct across direct and mapped checks", func(t *testing.T) {
+		t.Parallel()
+		head := ciRecordSHA(70)
+		run := func(id int64, name string) cievidence.CheckRun {
+			return cievidence.CheckRun{
+				ID: id, AppID: 15368, AppSlug: "github-actions", Name: name,
+				Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess, CheckSuiteID: 41,
+			}
+		}
+		evidence := &staticCIEvidence{head: cievents.Head{
+			Known: true,
+			Runs:  []cievidence.CheckRun{run(411, ciCheckRun), run(421, "lint")},
+			Missing: []cievents.Gap{
+				{SuiteID: 41, Name: ciCheckRun, Reason: cievents.GapRepairGaveUp, ObjectKind: contracts.GithubCheckRun, ObjectID: 411},
+				{SuiteID: 41, Name: "lint", Reason: cievents.GapRepairGaveUp, ObjectKind: contracts.GithubCheckRun, ObjectID: 421},
+			},
+		}}
+		logged := &logtest.Buffer{}
+		options, _ := resultsGitHubCountedOptions(t, map[string]bool{parityRepo: true}, nil, "main",
+			func(string, string) (int, string) { return http.StatusOK, "diverged" })
+		options.ciEvidence = evidence
+		options.logger = slog.New(slog.NewJSONHandler(logged, nil))
+		handler, database, _, _ := newRegisteredTestServer(t, options)
+		issue := issueInRepository(t, handler, "CI6G1", parityRepo, "Distinct CI failed read objects").Key
+		uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md",
+			ciCheckBlock("c1", ciCheckKept)+"\n"+
+				ciCheckBlock("c2", `negative_control="`+ciCheckNegativeControl+`" ci_check="lint"`)+"\n"+
+				ciCheckBlock("c3", `negative_control="`+ciCheckNegativeControl+`" ci_check="build"`))
+		storeCIChecksMap(t, database, parityRepo, ciMapCommit, nil, nil, map[string][]string{"build": {ciCheckRun, "lint"}})
+		writeHead(t, database, parityRepo, 70, head, "open", issue)
+
+		read := readResults(t, handler, issue)
+		for _, id := range []string{"c1", "c2", "c3"} {
+			if ci := checkOf(t, read, id).CI; ci == nil || ci.State != model.CIStateUnread || ci.Case != ciCaseReadFailed {
+				t.Fatalf("%s CI = %+v, want unread/%s", id, ci, ciCaseReadFailed)
+			}
+		}
+		got := map[float64][]string{}
+		for _, line := range logtest.JSONLines(t, logged.String()) {
+			if line["msg"] != resultsCauseMessage || line["dependency"] != dependencyCheckRuns {
+				continue
+			}
+			if line["object_kind"] == contracts.GithubCheckRun {
+				id, _ := line["object_id"].(float64)
+				got[id] = causeChecks(line)
+			}
+		}
+		if len(got) != 2 || !slices.Equal(got[411], []string{"c1", "c3"}) || !slices.Equal(got[421], []string{"c2", "c3"}) {
+			t.Errorf("check-run cause objects = %+v, want 411:[c1 c3] and 421:[c2 c3]", got)
+		}
+	})
+	t.Run("a status gap fails absence verification and attaches its cause", func(t *testing.T) {
+		t.Parallel()
+		head := ciRecordSHA(71)
+		started := ciTime(t, ciAttemptStartedAt)
+		evidence := &staticCIEvidence{head: cievents.Head{
+			Known: true,
+			Suites: []cievents.Suite{{
+				ID: 41, AppID: 15368, Status: "completed", Current: true,
+				Workflow: &cievents.Workflow{
+					Path: ciWorkflowPath, Event: "pull_request", RunID: 4100,
+					Attempts: []cievents.Attempt{{Number: 1, StartedAt: started, Completed: true}},
+				},
+			}},
+		}}
+		logged := &logtest.Buffer{}
+		options, _ := resultsGitHubCountedOptions(t, map[string]bool{parityRepo: true}, nil, "main",
+			func(string, string) (int, string) { return http.StatusOK, "diverged" })
+		options.ciEvidence = evidence
+		options.logger = slog.New(slog.NewJSONHandler(logged, nil))
+		handler, database, _, _ := newRegisteredTestServer(t, options)
+		issue := issueInRepository(t, handler, "CI6G2", parityRepo, "Status gap fails CI absence").Key
+		uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", ciCheckBlock("c1", ciCheckKept))
+		writeHead(t, database, parityRepo, 71, head, "open", issue)
+		holdRole(t, handler, issue, "tester", "ses-tester")
+		if response := recordResult(t, handler, issue, resultBody("c1", "pass", head, map[string]any{"role": "tester"})); response.Code != http.StatusCreated {
+			t.Fatalf("record absent-job fallback: %d %s", response.Code, response.Body.String())
+		}
+		evidence.mu.Lock()
+		evidence.head.Missing = []cievents.Gap{{
+			Name: "ci/lint", Reason: cievents.GapRepairGaveUp, FromStatus: true,
+			ObjectKind: contracts.GithubStatusKind, ObjectName: "ci/lint",
+		}}
+		evidence.mu.Unlock()
+
+		read := readResults(t, handler, issue)
+		c1 := checkOf(t, read, "c1")
+		if c1.CI == nil || c1.CI.State != model.CIStateUnread {
+			t.Fatalf("c1 CI with status gap = %+v, want unread", c1.CI)
+		}
+		found := false
+		for _, line := range logtest.JSONLines(t, logged.String()) {
+			if line["msg"] == resultsCauseMessage && line["dependency"] == dependencyCheckRuns &&
+				line["object_kind"] == contracts.GithubStatusKind && line["object_name"] == "ci/lint" &&
+				slices.Equal(causeChecks(line), []string{"c1"}) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no cause line named the failed status gap ci/lint for c1:\n%s", logged.String())
+		}
+	})
 }

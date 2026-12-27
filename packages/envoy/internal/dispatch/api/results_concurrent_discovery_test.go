@@ -3,10 +3,15 @@ package api
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -109,6 +114,132 @@ func TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds(t *testi
 			})
 		})
 	}
+}
+
+func TestAReadJoinsTheCommitPullsFetchAnotherReadOfItsProcessHasUnderWay(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	pulls := pullsKey(parityRepo, unheadedCommit)
+
+	t.Run("GitHub answers the leader's fetch, so both reads learn its head from that one call", func(t *testing.T) {
+		t.Parallel()
+		rig, head := newDiscoveryIssue(t, appKey, false)
+		rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+		rig.github.answer(pulls, discoveryAnswered(parityOpenPull(61, unheadedCommit, rig.issue)))
+		leader, joiner, asked := readsSharingOneFetch(t, rig)
+		wantAsked(t, asked, pulls, 1)
+		wantLearnedHead(t, rig, joiner, head)
+		wantLearnedHead(t, rig, leader, head)
+	})
+
+	t.Run("GitHub answers the leader's fetch 502 at every try and the joiner claims first, so the leader's line names its own error and the joiner's names the leader's read", func(t *testing.T) {
+		t.Parallel()
+		logged := &logtest.Buffer{}
+		rig, head := newDiscoveryIssue(t, appKey, false, func(options *testServerOptions) {
+			options.logger = slog.New(slog.NewJSONHandler(logged, nil))
+		})
+		rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+		rig.github.answer(pulls, discoveryBadGateway)
+		leader, joiner, asked := readsSharingOneFetch(t, rig)
+		wantAsked(t, asked, pulls, pageAttempts)
+		for _, read := range []issueResults{joiner, leader} {
+			rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
+			rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+head)
+			wantPass(t, read, "k1", notKnownPass, head+": yes")
+			wantPass(t, read, "k3", notKnownPass, head+": no (fail)")
+		}
+		lines := commitPullsCauseLines(t, logged)
+		if len(lines) != 2 {
+			t.Fatalf("the two reads wrote %d lines naming the failed read of %s, want the joiner's and then the leader's: %v", len(lines), pulls, lines)
+		}
+		joined, led := lines[0], lines[1]
+		for _, line := range lines {
+			if line["level"] != "INFO" || line["repo"] != parityRepo || !slices.Equal(causeChecks(line), []string{"k1", "k3"}) {
+				t.Errorf("the line %v is not an INFO line of %s naming the checks k1 and k3", line, parityRepo)
+			}
+		}
+		leaderID, _ := led["log_id"].(string)
+		if leaderID == "" || joined["log_id"] == leaderID {
+			t.Errorf("the leader's line names log_id %q and the joiner's %v, want one id of each read", leaderID, joined["log_id"])
+		}
+		if text, _ := led["error"].(string); !strings.Contains(text, "502") {
+			t.Errorf("the leader's line names the error %q, want its own fetch's 502", text)
+		}
+		if earlier, named := led["earlier_log_id"]; named {
+			t.Errorf("the leader's line names the earlier read %v, want its own fetch alone", earlier)
+		}
+		if joined["earlier_log_id"] != leaderID {
+			t.Errorf("the joiner's line names the earlier read %v, want the leader's %s", joined["earlier_log_id"], leaderID)
+		}
+		if text, _ := joined["earlier_error"].(string); !strings.Contains(text, "502") {
+			t.Errorf("the joiner's line names the earlier error %q, want the leader's 502", text)
+		}
+	})
+}
+
+func readsSharingOneFetch(t *testing.T, rig *discoveryRig) (leader, joiner issueResults, asked map[string]int) {
+	t.Helper()
+	pulls := pullsKey(parityRepo, unheadedCommit)
+	arrived, release := make(chan struct{}), make(chan struct{})
+	var first sync.Once
+	rig.github.holds(func(_ http.ResponseWriter, r *http.Request, key string) bool {
+		leading := false
+		if key == pulls {
+			first.Do(func() { leading = true })
+		}
+		if !leading {
+			return false
+		}
+		close(arrived)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		case <-t.Context().Done():
+		}
+		return false
+	})
+	gates := newRaceGates(t)
+	walking := gates.hold(raceReadingThrough, raceA)
+	gates.install(rig.served)
+	joined := make(chan struct{})
+	var joining sync.Once
+	rig.served.resultsJoined = func(ctx context.Context, _, sha string) {
+		if name, _ := ctx.Value(raceReadKey{}).(string); name == raceB && sha == unheadedCommit {
+			joining.Do(func() { close(joined) })
+		}
+	}
+	before := rig.github.snapshot()
+	leading := rig.start(t, raceRead(t.Context(), raceA), discoveryWriter)
+	testwait.Receive(t, "the leader's fetch of the commit's pull requests to reach GitHub", arrived)
+	answered := rig.start(t, raceRead(t.Context(), raceB), discoveryWriter)
+	testwait.Receive(t, "the joiner to wait on the leader's fetch", joined)
+	close(release)
+	joiner = rig.finish(t, testwait.Receive(t, "the joiner's answer", answered), discoveryWriter, "the joiner's read")
+	walking.open()
+	leader = rig.finish(t, testwait.Receive(t, "the leader's answer", leading), discoveryWriter, "the leader's read")
+	return leader, joiner, rig.github.since(before)
+}
+
+func commitPullsCauseLines(t *testing.T, logged *logtest.Buffer) []map[string]any {
+	t.Helper()
+	var lines []map[string]any
+	for _, line := range logtest.JSONLines(t, logged.String()) {
+		if line["msg"] == "dispatch: a results read could not learn a fact its answer rests on" &&
+			line["dependency"] == "a commit's pull requests" && line["commit"] == unheadedCommit {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func causeChecks(line map[string]any) []string {
+	listed, _ := line["checks"].([]any)
+	checks := make([]string, len(listed))
+	for index, check := range listed {
+		checks[index] = fmt.Sprint(check)
+	}
+	slices.Sort(checks)
+	return checks
 }
 
 func wantLearnedHead(t *testing.T, rig *discoveryRig, read issueResults, head string) {

@@ -101,7 +101,7 @@ type commitPayload struct {
 // error rather than indexed into, and every GitHub call error is wrapped with which call failed
 // and for which pull request. Both reads wait between their tries on waits (readGitHubPage).
 func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, number int) (FetchedPullRequest, error) {
-	token, err := client.RepositoryToken(ctx, owner, repo)
+	token, err := mintToken(ctx, client, owner, repo)
 	if err != nil {
 		return FetchedPullRequest{}, fmt.Errorf("mint installation token for %s/%s PR #%d: %w", owner, repo, number, err)
 	}
@@ -211,14 +211,15 @@ const commitPullPages = 10
 
 func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, sha string) ([]pullRequestPayload, error) {
 	var payloads []pullRequestPayload
-	err := client.ListCommitPullRequests(ctx, owner, repo, sha, commitPullPages, pageRetry(waits), func(body []byte) error {
+	call, done := GitHubCall(ctx)
+	err := done(client.ListCommitPullRequests(call, owner, repo, sha, commitPullPages, pageRetry(waits), func(body []byte) error {
 		var page []pullRequestPayload
 		if err := json.Unmarshal(body, &page); err != nil {
 			return err
 		}
 		payloads = appendPage(payloads, page)
 		return nil
-	})
+	}))
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +227,7 @@ func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githu
 }
 
 func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, repoFull string, number int) (attributionFacts, string, int, error) {
-	tokenSource := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
+	tokenSource := func() (string, error) { return mintToken(ctx, client, owner, repo) }
 	token, err := tokenSource()
 	if err != nil {
 		return attributionFacts{}, "", 0, fmt.Errorf("mint installation token for %s PR #%d: %w", repoFull, number, err)

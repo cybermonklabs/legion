@@ -181,7 +181,8 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 	if records == nil {
 		return read.unread(fmt.Sprintf("Dispatch runs with no CI bucket, so it holds no record of %s at %s.", read.subject, head.sha)), expiry, ciWholeReads{}, nil
 	}
-	reads, failed := readCIRecords(ctx, records, owner, name, read.numbers, head.sha)
+	reads, recordFailures := readCIRecords(ctx, records, owner, name, read.numbers, head.sha)
+	failed := ciRecordFailureErr(recordFailures)
 	var overflowed error
 	held := make(map[int]cistore.State, len(reads))
 	deadlines := make(map[int]prExpiry, len(reads))
@@ -352,12 +353,31 @@ type ciRecordRead struct {
 	overflow *cistore.OverflowError
 }
 
-func readCIRecords(ctx context.Context, records delivery.CIRecords, owner, repo string, numbers []int, sha string) ([]ciRecordRead, error) {
+type ciRecordFailure struct {
+	number int
+	err    error
+}
+
+func ciRecordFailureErr(failures []ciRecordFailure) error {
+	switch len(failures) {
+	case 0:
+		return nil
+	case 1:
+		return failures[0].err
+	}
+	errs := make([]error, len(failures))
+	for index, failure := range failures {
+		errs[index] = failure.err
+	}
+	return errors.Join(errs...)
+}
+
+func readCIRecords(ctx context.Context, records delivery.CIRecords, owner, repo string, numbers []int, sha string) ([]ciRecordRead, []ciRecordFailure) {
 	if records == nil {
 		return nil, nil
 	}
 	reads := make([]ciRecordRead, 0, len(numbers))
-	var failed error
+	var failures []ciRecordFailure
 	for _, number := range numbers {
 		state, held, err := records.Head(ctx, owner, repo, strconv.Itoa(number), sha)
 		var overflow *cistore.OverflowError
@@ -365,14 +385,12 @@ func readCIRecords(ctx context.Context, records delivery.CIRecords, owner, repo 
 		case errors.As(err, &overflow):
 			reads = append(reads, ciRecordRead{number: number, overflow: overflow})
 		case err != nil:
-			if failed == nil {
-				failed = err
-			}
+			failures = append(failures, ciRecordFailure{number: number, err: err})
 		default:
 			reads = append(reads, ciRecordRead{number: number, state: state, held: held})
 		}
 	}
-	return reads, failed
+	return reads, failures
 }
 
 func ciRecordedHeadOf(reads []ciRecordRead) ciRecordedHead {

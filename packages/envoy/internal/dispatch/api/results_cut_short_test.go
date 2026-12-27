@@ -8,7 +8,9 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -114,6 +116,7 @@ func cutShortIssue(t *testing.T, handler http.Handler, served *server, project s
 func TestAResultsReadAsksGitHubNothingOnceItsCallerHasGone(t *testing.T) {
 	t.Parallel()
 	handler, _, served, fake := readThroughGitHub(t, parityRepo)
+	served.resultsCallSlots = resultsReadConcurrency
 	standingResultsClock(served)
 	issue, _, _ := cutShortIssue(t, handler, served, "GONE")
 	github := newCutShortGitHub(t, issue, 0)
@@ -134,6 +137,7 @@ func TestAResultsReadAsksGitHubNothingOnceItsCallerHasGone(t *testing.T) {
 func TestAReadCutShortKeepsWhatItFetchedForEveryProcess(t *testing.T) {
 	standIn := newReadThroughStandIn(t, parityRepo)
 	first, database, firstServed := standIn.process(t, nil)
+	firstServed.resultsCallSlots = resultsReadConcurrency
 	clock := standingResultsClock(firstServed)
 	issue, commits, ids := cutShortIssue(t, first, firstServed, "CUT")
 	github := newCutShortGitHub(t, issue, resultsReadConcurrency)
@@ -193,6 +197,7 @@ func TestAReadOnlyReadCutShortKeepsNothing(t *testing.T) {
 	rig.broker.Says(parityWriterToken, pair.writing)
 	rig.broker.Says(parityReadOnlyToken, pair.narrowed)
 	standingResultsClock(rig.served)
+	rig.served.resultsCallSlots = resultsReadConcurrency
 	issue, _, _ := cutShortIssue(t, rig.handler, rig.served, "NARROW")
 	github := newCutShortGitHub(t, issue, resultsReadConcurrency)
 	standIn.fake.answers(github.answer(t.Context()))
@@ -326,7 +331,7 @@ func TestALateHolderCannotRecordAnAnswerOverAReplacementFailure(t *testing.T) {
 		if !served.commitPulls.Claim(repo, sha, again) {
 			t.Fatal("the replacement holder was refused after the first claim lapsed")
 		}
-		served.commitPulls.Fail(repo, sha, again)
+		served.commitPulls.Fail(repo, sha, again, delivery.EarlierRead{})
 	}
 	readResults(t, handler, issue)
 	served.resultsClaimed = nil
@@ -383,4 +388,61 @@ func TestAnAnswerStoredAsTheCallerLeavesIsRecordedForEveryProcess(t *testing.T) 
 			}
 		})
 	}
+}
+
+func TestAHistoryAnswerPastTheGitHubDeadlineLeavesTheFullAnswerEligible(t *testing.T) {
+	t.Parallel()
+	clock := clocktest.New(time.Now().UTC().Truncate(time.Second))
+	rig, head := newDiscoveryIssue(t, fixtureAppPEM(t), false, func(options *testServerOptions) {
+		options.clock = clock
+	})
+	rig.recordUnheaded(t)
+	rig.namesUnattributedPull()
+	history := messagesKey(parityRepo, 62)
+	rig.github.answer(history, discoveryAnswered(fmt.Sprintf(
+		`[{"sha":%q,"commit":{"message":%q}}]`, unheadedCommit, rig.issue+": the work")))
+	arrived, release := make(chan struct{}), make(chan struct{})
+	open := sync.OnceFunc(func() { close(release) })
+	defer open()
+	var first sync.Once
+	rig.github.holds(func(_ http.ResponseWriter, r *http.Request, key string) bool {
+		held := false
+		if key == history {
+			first.Do(func() { held = true; close(arrived) })
+		}
+		if !held {
+			return false
+		}
+		select {
+		case <-release:
+			return false
+		case <-r.Context().Done():
+			return true
+		case <-t.Context().Done():
+			return true
+		}
+	})
+	response := rig.start(t, t.Context(), discoveryWriter)
+	testwait.Receive(t, "the history read to reach GitHub", arrived)
+	clock.Advance(40 * time.Second)
+	open()
+	read := rig.finish(t, testwait.Receive(t, "the results read at its GitHub deadline", response),
+		discoveryWriter, "the read whose history answer arrived after its deadline")
+	notKnown(t, rig, read, head)
+	if held := rig.served.commitPulls.Held(parityRepo, unheadedCommit, rig.clock.now()); held != delivery.CommitPullUnheld {
+		t.Errorf("the deadline-cut history left its commit held %v, want unheld", held)
+	}
+	answered, err := delivery.AnsweredCommitPulls(t.Context(), rig.stack.rig.database.Pool,
+		[]string{unheadedCommit}, rig.clock.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(answered) != 0 {
+		t.Errorf("the deadline-cut history left durable answered records %v, want none", answered)
+	}
+	rig.github.holds(nil)
+	healthy, asked := rig.read(t, discoveryWriter, "the healthy read immediately after the deadline cut")
+	wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
+	wantAsked(t, asked, history, 1)
+	headIsASubject(t, rig, healthy, head)
 }

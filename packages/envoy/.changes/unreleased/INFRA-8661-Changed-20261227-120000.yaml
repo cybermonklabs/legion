@@ -1,0 +1,39 @@
+kind: Changed
+body: |-
+  Dispatch bounds concurrent GitHub calls from results reads (both API results reads and merge bot
+  gate reads) to a process-wide shared pool of 64 calls, capped at 32 concurrent calls per read,
+  with each call taking its per-read slot before the shared pool and releasing both between retry
+  waits. Each results read at the present time also bounds its GitHub calls to a 40-second
+  GitHub-only deadline counted from when it begins waiting for its results slot (and a recorded
+  result's read-through uses the same 40-second GitHub-only bound after checking stored heads)
+  without cancelling database reads or writes. Legacy CI check-run listings take slots from the
+  same pool and respect both the 40-second GitHub deadline and their own 10-second deadline. A
+  nondeadline failure such as a token refusal that occurred before the deadline retains its
+  nondeadline error instead of being replaced by the later deadline, and a discovery cut solely by
+  the deadline releases its claim without storing an answered record that would block a later
+  healthy read.
+
+  Writer results reads register planned commit-pulls fetches in a process-local flight map so
+  concurrent reads on the same server join the registered flight within their own context instead
+  of duplicating GitHub requests; read-only callers may join an existing writer flight without
+  leading one, separate processes do not join, waiters never cancel the leader's work, and a cut
+  flight publishes no answer to waiters. Comparison paging in `githubapp.Client.CompareCommits`
+  fetches pages past page 1 by page number side by side using page 1's `total_commits` and page
+  size, cancelling sibling page reads on the first failure.
+
+  Results reads at the present time emit structured INFO cause lines
+  (`dispatch: a results read could not learn a fact its answer rests on`) for checks whose answer,
+  subject or CI reads `unknown` or `unread`, carrying exact dependency, row, CI-object
+  (`object_kind`, `object_name`, `object_id`, `attempt`), listener-record (`number`) and
+  process-local earlier-read (`earlier_log_id`, `earlier_at`, `earlier_error`) identities.
+  Selection retains distinct failed CI object reads across mapped names, absence verification
+  includes status gaps alongside check gaps, legacy listener record reads retain every failed
+  record identity including across bridge fallback, merge failure causes attach only to checks
+  they can affect, and linked default-branch early read-failure exits check failed discoveries
+  across repositories consistently. Route descriptions document claim completion, settlement,
+  failure and release separately, preserve the legacy whole-CI-reread qualifier for a GitHub
+  Actions run of a check's asked or mapped name, and accurately state that the 2,000-rune bound
+  applies to unread GitHub, CI-map and CI-record read errors rather than all CI explanatory text.
+time: 2026-12-27T12:00:00Z
+custom:
+    Issue: INFRA-8661

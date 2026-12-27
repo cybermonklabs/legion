@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -47,6 +48,123 @@ func appendPage[Item any](items, page []Item) []Item {
 	return append(items, page...)
 }
 
+type callSlotsKey struct{}
+
+type callSlots struct {
+	pool, limit chan struct{}
+}
+
+// WithCallSlots attaches a shared process call pool and per-read concurrency cap to ctx.
+// Slots are held only during a physical call, never across retry waits.
+func WithCallSlots(ctx context.Context, pool chan struct{}, limit int) context.Context {
+	return context.WithValue(ctx, callSlotsKey{}, callSlots{pool: pool, limit: make(chan struct{}, limit)})
+}
+
+// TakeCallSlot acquires one per-read slot and one shared pool slot from ctx when present.
+func TakeCallSlot(ctx context.Context) (func(), error) {
+	slots, carries := ctx.Value(callSlotsKey{}).(callSlots)
+	if !carries {
+		return func() {}, nil
+	}
+	if err := takeCall(ctx, slots.limit); err != nil {
+		return nil, err
+	}
+	if err := takeCall(ctx, slots.pool); err != nil {
+		<-slots.limit
+		return nil, err
+	}
+	return func() {
+		<-slots.pool
+		<-slots.limit
+	}, nil
+}
+
+func takeCall(ctx context.Context, calls chan struct{}) error {
+	select {
+	case calls <- struct{}{}:
+		if ctx.Err() != nil {
+			<-calls
+			return context.Cause(ctx)
+		}
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
+}
+
+func askGitHub[Answer any](ctx context.Context, ask func(context.Context) (Answer, error)) (Answer, error) {
+	call, done := GitHubCall(ctx)
+	release, err := TakeCallSlot(call)
+	if err != nil {
+		var none Answer
+		return none, done(err)
+	}
+	defer release()
+	answer, err := ask(call)
+	return answer, done(err)
+}
+
+type gitHubDeadlineKey struct{}
+
+// WithGitHubDeadline attaches stop as a GitHub-only deadline without cancelling database work on ctx.
+func WithGitHubDeadline(ctx, stop context.Context) context.Context {
+	return context.WithValue(ctx, gitHubDeadlineKey{}, stop)
+}
+
+// GitHubCall bounds a GitHub call by the deadline attached via WithGitHubDeadline.
+// Callers must invoke done once; it preserves non-deadline GitHub refusals even if stop fires after.
+func GitHubCall(ctx context.Context) (call context.Context, done func(err error) error) {
+	stop, _ := ctx.Value(gitHubDeadlineKey{}).(context.Context)
+	if stop == nil {
+		return ctx, func(err error) error { return err }
+	}
+	bounded, cancel := context.WithCancelCause(ctx)
+	if stop.Err() != nil {
+		cancel(context.Cause(stop))
+	}
+	unhook := context.AfterFunc(stop, func() { cancel(context.Cause(stop)) })
+	return bounded, func(err error) error {
+		unhook()
+		ended := context.Cause(bounded)
+		cancel(context.Canceled)
+		return stoppedAt(ctx, stop, ended, err)
+	}
+}
+
+func stoppedAt(ctx, stop context.Context, ended, err error) error {
+	if err == nil || stop.Err() == nil || ctx.Err() != nil {
+		return err
+	}
+	cause := context.Cause(stop)
+	if errors.Is(err, cause) || !errors.Is(ended, cause) {
+		return err
+	}
+	if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return &gitHubStoppedError{err: err, cause: cause}
+}
+
+type gitHubStoppedError struct {
+	err, cause error
+}
+
+func (e *gitHubStoppedError) Error() string { return e.err.Error() + ": " + e.cause.Error() }
+
+func (e *gitHubStoppedError) Unwrap() []error { return []error{e.cause, e.err} }
+
+// CutByGitHubDeadline reports whether err was caused by the GitHub deadline on ctx.
+func CutByGitHubDeadline(ctx context.Context, err error) bool {
+	stop, _ := ctx.Value(gitHubDeadlineKey{}).(context.Context)
+	return err != nil && stop != nil && stop.Err() != nil && errors.Is(err, context.Cause(stop))
+}
+
+func mintToken(ctx context.Context, client *githubapp.Client, owner, repo string) (string, error) {
+	call, done := GitHubCall(ctx)
+	token, err := client.RepositoryToken(call, owner, repo)
+	return token, done(err)
+}
+
 func askGitHubPage(ctx context.Context, waits pageClock, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
 	return askRetryableGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, bool, error) {
 		body, status, header, err := ask(asked)
@@ -55,15 +173,21 @@ func askGitHubPage(ctx context.Context, waits pageClock, ask func(context.Contex
 }
 
 func askRetryableGitHubPage(ctx context.Context, waits pageClock, ask func(context.Context) ([]byte, int, http.Header, bool, error)) ([]byte, int, http.Header, error) {
+	call, done := GitHubCall(ctx)
 	for attempt := 1; ; attempt++ {
-		asked, held := githubreads.Hold(ctx)
+		release, err := TakeCallSlot(call)
+		if err != nil {
+			return nil, 0, nil, done(err)
+		}
+		asked, held := githubreads.Hold(call)
 		body, status, header, canRetry, err := ask(asked)
-		if canRetry && retryGitHubPage(ctx, attempt, status, err) && waits.Sleep(ctx, githubPageBackoff.Ceiling(attempt)) == nil {
+		release()
+		if canRetry && retryGitHubPage(call, attempt, status, err) && waits.Sleep(call, githubPageBackoff.Ceiling(attempt)) == nil {
 			held.Drop()
 			continue
 		}
 		held.Keep()
-		return body, status, header, err
+		return body, status, header, done(err)
 	}
 }
 

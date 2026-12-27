@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The Dispatch OpenAPI v1 schema description for `GET /api/v1/issues/{key}/results` documents the
+  results call pool (64 shared / 32 per read), the 40-second GitHub-only deadline and 10-second
+  legacy CI bound, process-local writer-led fetch joining, separate claim completion, settlement,
+  failure and release rules, the legacy whole-CI reread qualifier for asked or mapped check names,
+  and the scope of the 2,000-rune unread CI detail bound. The OpenAPI v2 schema description for
+  `GET /api/v2/issues/{key}/checks` carries the same legacy whole-CI reread qualifier.
+time: 2026-12-27T12:00:00Z
+custom:
+    Issue: INFRA-8661

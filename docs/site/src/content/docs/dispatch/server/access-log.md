@@ -14,6 +14,15 @@ It records the caller and request timing without logging token or cookie values,
 See “Field names in the order write emits them” in [`accesslog.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/accesslog/accesslog.go) for the meaning of each field.
 From `packages/envoy`, run `go doc ./internal/dispatch/accesslog` for the full coverage rules.
 
+A results read at the present time (`GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks`) writes `log_id` among the optional fields once it has read the checks of the issue's Verification document and their results.
+A read of an issue with no Verification document, a read that fails before then and a read at a cut (`as_of`) write none.
+A merge bot gate read, which has no HTTP request, makes an id of its own where a request's read would write `log_id`.
+
+A results read at the present time writes `dispatch: a results read could not learn a fact its answer rests on`, at INFO, for each check whose `pass_stands` or a result's `commit_stands` reads `unknown`, whose `ci` reads `unread`, or a subject of whose `pass_stands` reads `unknown` for `read_failed` or has its `ci` `unread`:
+one line for each distinct cause the read met reading that check, written once however many checks it serves.
+The line's fields are `dependency`, what the read was of (such as `a commit's pull requests`, `a pull request's history`, `a head's check runs`, `the listener's CI record of a head`, `Dispatch's CI record of a head` or `a merged pull request`); `issue`, `repo`, `commit`, `branch`, `merge` and `number`, those that name that read; `object_kind`, `object_name`, `object_id` and `attempt`, where a failed CI object or workflow attempt distinguishes it; `checks`, the block ids of the checks the cause served; and `error`.
+`earlier_at` and `earlier_error`, with `earlier_log_id` where that read had an id, name the earlier read in the same process whose failure the cause rests on: a joined fetch's leader, an in-memory failed commit-pulls claim or a cached failed or unseen repository read.
+
 Dispatch can use short-lived, repository-scoped tokens from the secrets broker to read GitHub for check result comparisons without a GitHub App key.
 Architecture reads and the App's background jobs still use the configured App.
 

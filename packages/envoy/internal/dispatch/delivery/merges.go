@@ -212,15 +212,9 @@ func (a HoldAnswer) String() string {
 // App cannot read the repository, or the repository does not hold one of the commits) as a rate
 // limit, a 5xx or a timeout does. The repository is lowercased in the key, as branch_commits keys
 // its own (readBranchCommit), since one repository reaches here under GitHub's spelling and under
-// the lowercased one an issue's repository is stored under.
+// the lowercased one an issue's repository is stored under. The error is why the answer is
+// HoldUnknown; it is nil beside every other answer.
 func (c *Branches) CommitHolds(
-	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
-) HoldAnswer {
-	answer, _ := c.commitHolds(ctx, pool, client, repoFull, commit, merge, now, readOnly)
-	return answer
-}
-
-func (c *Branches) commitHolds(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
 ) (HoldAnswer, error) {
 	var holds bool
@@ -235,7 +229,7 @@ func (c *Branches) commitHolds(
 	}
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
 	if err == nil {
-		holds, err = client.CommitOnBranch(ctx, token, owner, repo, commit, merge)
+		holds, err = askCommitHolds(ctx, client, token, owner, repo, commit, merge)
 	}
 	if err != nil {
 		if !cannotSeeRepository(err) {
@@ -248,6 +242,12 @@ func (c *Branches) commitHolds(
 	}
 	storeCommitHolds(ctx, pool, repoFull, commit, merge, holds, now)
 	return holdAnswerOf(holds), nil
+}
+
+func askCommitHolds(ctx context.Context, client *githubapp.Client, token, owner, repo, commit, merge string) (bool, error) {
+	return askGitHub(ctx, func(call context.Context) (bool, error) {
+		return client.CommitOnBranch(call, token, owner, repo, commit, merge)
+	})
 }
 
 func pairFailure(err error) bool {

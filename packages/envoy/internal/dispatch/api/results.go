@@ -709,13 +709,17 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	}
 	var reader *comparisonReader
 	if !atCut {
+		var log *slog.Logger
+		ctx, log = s.resultsLog(ctx)
 		if s.deps.resultsGitHub() != nil {
-			if err := s.takeResultsRead(ctx); err != nil {
+			computation, done, err := s.startResultsComputation(ctx)
+			if err != nil {
 				return issueCheckResults{}, nil, err
 			}
-			defer func() { <-s.resultsReads }()
+			defer done()
+			ctx = computation
 		}
-		reader = newComparisonReader(ctx, s, at, map[string]repositoryAnswer{issueKey: repo})
+		reader = newComparisonReader(ctx, s, at, map[string]repositoryAnswer{issueKey: repo}, log)
 		if gate != nil {
 			reader.gateHeads = gate.heads
 		}
@@ -734,6 +738,7 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 				return issueCheckResults{}, reader, err
 			}
 		}
+		reader.writeCauses()
 	}
 	if view.check != "" {
 		index := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == view.check })
@@ -1281,8 +1286,11 @@ func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 	if known {
 		return
 	}
+	stop, release := s.clock().WithTimeoutCause(context.WithoutCancel(ctx), resultsGitHubTimeout, errResultsGitHubDeadline)
+	defer release()
+	read := delivery.WithGitHubDeadline(ctx, stop)
 	if _, _, err := s.deps.Attributor.ReadThroughCommitPulls(
-		ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, *repo, sha, time.Now()); err != nil {
+		read, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, *repo, sha, time.Now()); err != nil {
 		slog.Info("dispatch: GitHub named no pull request for a recorded result's commit",
 			"repo", *repo, "commit", sha, "error", err)
 	}

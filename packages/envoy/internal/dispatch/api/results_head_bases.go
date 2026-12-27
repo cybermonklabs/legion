@@ -47,13 +47,17 @@ func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string)
 		return heads, nil
 	}
 	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey, c.answers, nil, nil)
-	if err == nil && c.gateHeads != nil {
-		heads, err = c.gateHeads.heads(ctx, c.server, issueKey, heads)
+	if err != nil {
+		c.met(readCause{key: causeKey{dependency: dependencyIssueHeads, issue: issueKey}, err: err})
+		return heads, err
 	}
-	if err == nil {
-		c.issueHeads[issueKey] = heads
+	if c.gateHeads != nil {
+		if heads, err = c.gateHeads.heads(ctx, c.server, issueKey, heads); err != nil {
+			return nil, err
+		}
 	}
-	return heads, err
+	c.issueHeads[issueKey] = heads
+	return heads, nil
 }
 
 func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.CheckBlock, scope string) comparison {
@@ -123,7 +127,9 @@ func (c *comparisonReader) mergedInOrder(ctx context.Context, heads []delivery.A
 	for index, head := range heads {
 		rows[index] = head.MergeTime()
 	}
-	return c.server.fillMergeTimes(ctx, c.fills, rows)
+	ordered, causes := c.server.fillMergeTimes(ctx, c.fills, rows)
+	c.met(causes...)
+	return ordered
 }
 
 func repositoryHeads(heads []delivery.AttributedHead, repo string) []delivery.AttributedHead {

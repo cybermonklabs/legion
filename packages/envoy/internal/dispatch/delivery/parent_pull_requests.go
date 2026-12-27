@@ -262,7 +262,7 @@ func (r *Reconcile) guardParentRow(ctx context.Context, row parentRowCandidate, 
 		r.refuseParentRow(ctx, row, "", err)
 		return false, nil
 	}
-	token, err := r.github.RepositoryToken(ctx, owner, name)
+	token, err := mintToken(ctx, r.github, owner, name)
 	var payload pullRequestPayload
 	if err == nil {
 		payload, err = fetchPullRequestPayload(ctx, r.clock, r.github, token, urlOwner, urlName, row.number)

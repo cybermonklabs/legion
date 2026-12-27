@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -659,4 +660,74 @@ func (r *savedHeadReader) Read(ctx context.Context, repo, sha string) (cievents.
 		return *r.saved, nil
 	}
 	return r.inner.Read(ctx, repo, sha)
+}
+
+type perNumberCIRecords struct {
+	mu    sync.Mutex
+	state cistore.State
+	held  bool
+	errs  map[string]error
+}
+
+func (r *perNumberCIRecords) Head(_ context.Context, _, _, number, _ string) (cistore.State, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.errs[number]; err != nil {
+		return cistore.State{}, false, err
+	}
+	return r.state, r.held, nil
+}
+
+func TestTwoListenerRecordFailuresBothReachTheirChecks(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	records := &perNumberCIRecords{state: settledBridgeFixture(""), held: true}
+	logged := &logtest.Buffer{}
+	options, _ := resultsGitHubCountedOptions(t, map[string]bool{repo: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" },
+		gitHubRoute{
+			pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"total_count":1,"check_runs":[{"id":91,"name":"lint","status":"completed","conclusion":"success","started_at":%q,"completed_at":%q,"html_url":"https://github.com/acme/widgets/runs/91","app":{"id":15368,"slug":"github-actions"},"check_suite":{"id":100}}]}`,
+					ciRunStartedAt, ciRunCompletedAt)
+			},
+		})
+	options.ciRecords = records
+	options.stagedCI = true
+	options.logger = slog.New(slog.NewJSONHandler(logged, nil))
+	handler, database, _, _ := newRegisteredTestServer(t, options)
+	issue := issueInRepository(t, handler, "CI6H", repo, "Two listener record failures at one head").Key
+	uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md",
+		ciCheckBlock("c1", `negative_control="Break it." ci_check="runme"`)+"\n"+
+			ciCheckBlock("c2", `negative_control="Break lint." ci_check="lint"`))
+	writeHead(t, database, repo, 70, headCommit, "open", issue)
+	writeHead(t, database, repo, 71, headCommit, "open", issue)
+	holdRole(t, handler, issue, "tester", "ses-tester")
+	if response := recordResult(t, handler, issue, resultBody("c1", "pass", headCommit, map[string]any{"role": "tester"})); response.Code != http.StatusCreated {
+		t.Fatalf("record bridge fallback: %d %s", response.Code, response.Body.String())
+	}
+
+	records.mu.Lock()
+	records.errs = map[string]error{
+		"70": errors.New("listener record 70 unavailable"),
+		"71": errors.New("listener record 71 unavailable"),
+	}
+	records.mu.Unlock()
+
+	read := readResults(t, handler, issue)
+	for _, id := range []string{"c1", "c2"} {
+		if ci := checkOf(t, read, id).CI; ci == nil || ci.State != model.CIStateUnread {
+			t.Fatalf("%s CI = %+v, want unread", id, ci)
+		}
+	}
+	got := map[float64][]string{}
+	for _, line := range logtest.JSONLines(t, logged.String()) {
+		if line["msg"] == resultsCauseMessage && line["dependency"] == dependencyListenerRecord {
+			number, _ := line["number"].(float64)
+			got[number] = causeChecks(line)
+		}
+	}
+	if len(got) != 2 || !slices.Equal(got[70], []string{"c1", "c2"}) || !slices.Equal(got[71], []string{"c1", "c2"}) {
+		t.Errorf("listener record cause lines = %+v, want both 70:[c1 c2] and 71:[c1 c2]; log:\n%s", got, logged.String())
+	}
 }

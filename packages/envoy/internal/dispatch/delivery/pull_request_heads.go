@@ -2113,6 +2113,7 @@ type headAttributionResult struct {
 	complete             bool
 	commitReadRefused    bool
 	commitReadUnanswered bool
+	historyErr           error
 	inputsDigest         string
 	kept                 *keptRead
 }
@@ -2247,6 +2248,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 			"repo", pullRepo, "number", number, "error", readErr)
 		githubreads.NoteFailuref(ctx, "attribute the head of %s PR #%d without its commit messages: %w", pullRepo, number, readErr)
 		attributed.refuseCommitRead()
+		attributed.historyErr = readErr
 		attributed.commitReadUnanswered = !commitReadRefusedForGood(readErr)
 		return attributed, nil
 	}
@@ -2394,7 +2396,7 @@ func readThroughRowKey(ctx context.Context, client *githubapp.Client, payload pu
 	if !installed {
 		return parent, repoFull, "", "", false, nil
 	}
-	token, err := client.RepositoryToken(ctx, parentOwner, parentName)
+	token, err := mintToken(ctx, client, parentOwner, parentName)
 	if err != nil {
 		_, limited := githubapp.AsRateLimit(err)
 		return "", "", "", "", !limited, fmt.Errorf("mint the installation token of %s, the repository of %s#%d: %w", parent, parent, payload.Number, err)
@@ -2613,7 +2615,7 @@ func (a *Attributor) readPullRequestHead(
 			return headRead{}, true, err
 		}
 	}
-	token, err := client.RepositoryToken(ctx, tokenOwner, tokenRepo)
+	token, err := mintToken(ctx, client, tokenOwner, tokenRepo)
 	if err != nil {
 		if RepositoryUnreadable(err) {
 			return headRead{refusal: err}, true, nil
@@ -2685,7 +2687,7 @@ func (a *Attributor) readOwnRepository(ctx context.Context, waits pageClock, cli
 	if err != nil {
 		return "", pullRequestPayload{}, "", nil
 	}
-	token, err := client.RepositoryToken(ctx, owner, repo)
+	token, err := mintToken(ctx, client, owner, repo)
 	if err != nil {
 		if RepositoryUnreadable(err) || errors.Is(err, githubapp.ErrInstallationSuspended) {
 			return "", pullRequestPayload{}, "", nil
@@ -2784,16 +2786,29 @@ func (a *Attributor) ReadThroughCommitPulls(
 	return written, pulls.AtHead, err
 }
 
+// PullRequestReadFailure is the failed history read of one head row in a CommitPulls answer:
+// the row's repository, number and head, the read's error, and whether only the GitHub deadline
+// ended it. It lives in the request that read it, never in a stored row.
+type PullRequestReadFailure struct {
+	Repo          string
+	Number        int
+	Head          string
+	Err           error
+	CutByDeadline bool
+}
+
 // CommitPulls is what one read of GitHub found for one commit (Attributor.ReadCommitPulls): the
 // head row each pull request GitHub named would be written as, in the order GitHub named them,
-// whether any pull request it keeps has the commit as its head (AtHead; see readThroughRowKey),
-// and whether GitHub named any pull request whose base repository is missing or differs from the
-// repository read (OtherBase), even if it keeps no row for that pull request. A writer's read
-// stores the rows (StoreCommitPulls). A read-only caller's read passes them to the rest of its own
-// request (HeadAnswers.Add), whose reads of the results path lay them on the stored rows
-// (Branches.ApplyCommitOnBranch among them), so both reads answer alike.
+// the history reads among them that failed (Failures), whether any pull request it keeps has the
+// commit as its head (AtHead; see readThroughRowKey), and whether GitHub named any pull request
+// whose base repository is missing or differs from the repository read (OtherBase), even if it
+// keeps no row for that pull request. A writer's read stores the rows (StoreCommitPulls). A
+// read-only caller's read passes them to the rest of its own request (HeadAnswers.Add), whose
+// reads of the results path lay them on the stored rows (Branches.ApplyCommitOnBranch among
+// them), so both reads answer alike.
 type CommitPulls struct {
 	Heads     []PullRequestHead
+	Failures  []PullRequestReadFailure
 	AtHead    bool
 	OtherBase bool
 	stamped   bool
@@ -2842,7 +2857,9 @@ type CommitPulls struct {
 func (a *Attributor) ReadCommitPulls(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, repoFull, sha string, now time.Time,
 ) (CommitPulls, error) {
-	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
+	call, done := GitHubCall(ctx)
+	owner, repo, token, err := repositoryRead(call, client, repoFull)
+	err = done(err)
 	if err != nil {
 		return CommitPulls{}, err
 	}
@@ -2890,6 +2907,12 @@ func (a *Attributor) ReadCommitPulls(
 		attributed, err := a.attributePayload(ctx, a.waits, pool, client, messages, commitsToken, repoFull, key, commitsRepo, payload)
 		if err != nil {
 			return pulls, err
+		}
+		if attributed.historyErr != nil {
+			pulls.Failures = append(pulls.Failures, PullRequestReadFailure{
+				Repo: key, Number: payload.Number, Head: payload.Head.SHA,
+				Err: attributed.historyErr, CutByDeadline: CutByGitHubDeadline(ctx, attributed.historyErr),
+			})
 		}
 		head := headRow(key, readVia, payload, attributed, nil)
 		if attributed.complete {

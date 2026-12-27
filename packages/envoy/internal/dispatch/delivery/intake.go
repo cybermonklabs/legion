@@ -808,7 +808,7 @@ const maxCommitPages = 5
 const commitPageLimit = 16 << 20
 
 func fetchCommitMessages(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, number int) ([]string, error) {
-	token := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
+	token := func() (string, error) { return mintToken(ctx, client, owner, repo) }
 	list, err := fetchCommitList(ctx, waits, client, token, owner, repo, number)
 	return list.Messages, err
 }
@@ -938,7 +938,7 @@ func (m *CommitMessageReads) readAt(ctx context.Context, waits pageClock, client
 
 func (m *CommitMessageReads) compare(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo, base, head string) (githubapp.CommitList, error) {
 	fetch := func() (githubapp.CommitList, error) {
-		return client.CompareCommits(ctx, owner, repo, base, head, maxCommitPages, commitPageLimit, token, pageRetry(waits))
+		return client.CompareCommits(ctx, owner, repo, base, head, maxCommitPages, maxCommitPages-1, commitPageLimit, token, pageRetry(waits))
 	}
 	if m == nil {
 		return fetch()

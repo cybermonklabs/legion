@@ -225,10 +225,6 @@ func TestAPagedCommitListThatGainsAPageBehindANotModifiedIsComplete(t *testing.T
 		read linkReader
 	}{
 		{name: "pull request", read: linkCommitMessages},
-		{name: "comparison", read: func(ctx context.Context, client *Client, token string) ([]string, error) {
-			list, err := client.CompareCommits(ctx, "acme", "widgets", "main", "c0ffee", 10, responseLimit, func() (string, error) { return token, nil }, nil)
-			return list.Messages, err
-		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

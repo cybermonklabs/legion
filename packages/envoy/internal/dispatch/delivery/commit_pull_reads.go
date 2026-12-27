@@ -56,10 +56,11 @@ type CommitPullReads struct {
 }
 
 type commitPullEntry struct {
-	hold    CommitPullHold
-	claimed time.Time
-	until   time.Time
-	ended   uint64
+	hold     CommitPullHold
+	claimed  time.Time
+	until    time.Time
+	ended    uint64
+	failedBy EarlierRead
 }
 
 const commitPullReadSweepAt = 1024
@@ -124,8 +125,28 @@ func (c *CommitPullReads) Complete(repoFull, sha string, claimed time.Time) (tim
 	return c.end(repoFull, sha, claimed, CommitPullCompleted)
 }
 
-func (c *CommitPullReads) Fail(repoFull, sha string, claimed time.Time) {
-	c.end(repoFull, sha, claimed, CommitPullFailed)
+// Fail marks the claim made at claimed as failed and records read for FailedBy.
+func (c *CommitPullReads) Fail(repoFull, sha string, claimed time.Time, read EarlierRead) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := commitPullKey{repo: repoFull, sha: sha}
+	entry, found := c.holds[key]
+	if !found || entry.hold != CommitPullInFlight || !entry.claimed.Equal(claimed) {
+		return
+	}
+	entry.hold, entry.failedBy = CommitPullFailed, read
+	c.holds[key] = entry
+}
+
+// FailedBy returns the read recorded by Fail while the failed claim holds at now.
+func (c *CommitPullReads) FailedBy(repoFull, sha string, now time.Time) (EarlierRead, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := commitPullKey{repo: repoFull, sha: sha}
+	if c.heldLocked(key, now) != CommitPullFailed {
+		return EarlierRead{}, false
+	}
+	return c.holds[key].failedBy, true
 }
 
 func (c *CommitPullReads) Release(repoFull, sha string, claimed time.Time) {

@@ -39,6 +39,19 @@ The three share one module, which pins their dependency versions, and one image;
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked, and a schema change made outside Dispatch's migrations to a counted table (a child table attached, a column swapped) or to a function the count calls marks nothing either: after either, the operator inserts `('everything', '')` into `backlink_pending`.
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
+- Each Dispatch process bounds concurrent GitHub calls from its results reads to one shared pool of 64 calls (`api.NewDeps`, `internal/dispatch/api/server_results_state.go`), shared by the API's results reads and the merge bot gate's reads, with at most 32 concurrent calls per read (`delivery.WithCallSlots`).
+  The API server and the gate reader each admit at most eight results computations that may ask GitHub at once.
+  A call acquires its per-read slot before the shared pool slot and releases both between retry waits, so a call waiting on its own read's cap holds no shared pool slot and a read waiting on another read's registered fetch holds no slot of either.
+
+- Each results read at the present time asks GitHub under a 40-second GitHub-only deadline counted from when it starts waiting for its results slot (`resultsGitHubTimeout`, `delivery.WithGitHubDeadline`), and a recorded result's read-through asks under a 40-second GitHub-only deadline after checking stored heads.
+  The deadline ends GitHub calls (including token mints, REST pages, branch and holds compares, and legacy CI listings) without cancelling database reads or writes.
+  A nondeadline failure that occurred before the deadline stays a nondeadline failure rather than being replaced by the later deadline.
+  In legacy mode, check-run listings also obey their 10-second `ciReadDeadline` when it expires sooner.
+
+- A writer's results read registers each planned `{repo, sha}` commit-pulls fetch in its server's process-local flight map (`internal/dispatch/api/results_fetch_join.go`) from the fetch's start until the read finishes its walk, leaving the registration when its walk ends.
+  A later read on the same process whose planned fetch needs that pair waits on the registered flight after its own authorization check and within its own context instead of asking GitHub; read-only callers may join an existing writer flight but never lead one, waiters never cancel the leader's work, and separate processes do not join.
+  A flight cut by caller cancellation or by the GitHub deadline publishes no answer to waiters and releases its discovery claim rather than failing or completing it, because a timed-out or interrupted attempt must not hold a later healthy read off GitHub or suppress the full answer.
+
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
