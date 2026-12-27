@@ -144,7 +144,8 @@ func TestJ1AuthenticatedPlannerRefusesLostSigner(t *testing.T) {
 			Tool: "dispatch_issue_update", Arguments: commandJSON(t, map[string]string{"issue": issue, "assignee": login}),
 		}}}, ParkPlan: &agentwire.Budget{}}
 	_, err = client.Call(t.Context(), plan)
-	workerTLSRequireCode(t, err, agentwire.CodeGrantEnded)
+	workerTLSRequireCode(t, err, agentwire.CodeStaleLease)
+	workerTLSRequireRefusalEnd(t, w.db, client, claim, agentwire.StateStopped, goingGrantSessionEnded)
 	j1RequireUnassigned(t, w, issue)
 	e4RequirePlanCounts(t, w.db, id, e4PlanCounts{})
 	w.unchanged(t, before)
@@ -413,6 +414,58 @@ func TestJ1AuthenticatedPlannerSplitRequiresAllChildren(t *testing.T) {
 	if err := w.db.Pool.QueryRow(t.Context(), `select parent_key from issues where key=$1`, privateChild).Scan(&stillParent); err != nil || stillParent != parent {
 		t.Fatalf("unapproved private child move: parent=%q, err=%v", stillParent, err)
 	}
+	path := commandBarRuns + "/" + alice
+	requireCommandStatus(t, "approve the complete split", w.review(t, path, plan,
+		commandTick{Row: 0, Tick: true}, commandTick{Row: 1, Tick: true},
+		commandTick{Row: 2, Tick: true}, commandTick{Row: 3, Tick: true}), http.StatusOK)
+	if state := s7Wait(t, w.db, alice); state != agentwire.StateDone {
+		t.Fatalf("private worker did not execute the approved split: %+v", workerTLSReadRun(t, w.db, alice))
+	}
+	var applied, signed int
+	if err := w.db.Pool.QueryRow(t.Context(), `select
+		(select count(*) from issues child join issues created on created.key = child.parent_key
+			where created.parent_key = $1 and ((child.key=$2 and created.title='Server') or (child.key=$3 and created.title='Web'))),
+		(select count(*) from going_plan_landings l join going_plans p using(run_id, plan)
+			where l.run_id=$4 and l.effect is not null and p.approver_kind='sign_in')`,
+		parent, publicChild, privateChild, alice).Scan(&applied, &signed); err != nil || applied != 2 || signed != 4 {
+		t.Fatalf("wanted two moved children and four signed effects, got %d and %d: %v", applied, signed, err)
+	}
+	requireCommandStatus(t, "undo the split", reverseCommand(w.alice, path), http.StatusOK)
+	var restored, closed int
+	if err := w.db.Pool.QueryRow(t.Context(), `select count(*) filter (where key in ($2, $3)),
+		count(*) filter (where title in ('Server', 'Web') and status='done')
+		from issues where parent_key=$1`, parent, publicChild, privateChild).Scan(&restored, &closed); err != nil || restored != 2 || closed != 2 {
+		t.Fatalf("Undo restored %d children and closed %d new issues: %v", restored, closed, err)
+	}
+}
+
+func TestCommandWorkerSignedInAnswer(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	const title = "The ferry leaves from the east pier"
+	issue := createTestIssue(t, w.alice, commandWitnessProject, title)
+	before := w.issues(t)
+	listener, roots, tokenFile, _, _ := newWorkerTLSFixture(t, w.server, func(context.Context) (string, error) {
+		return workerChatCanary, nil
+	})
+	client := newWorkerTLSClient(t, listener.Addr().String(), workerTLSName, tokenFile, roots)
+	prose := goingtest.NewModel(t, goingtest.Reply{Text: title})
+	defer s7Start(t, client, prose)()
+	id := s7CreatedRun(t, dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns,
+		goingRunInput{Line: "ask", Words: "What is the title of " + issue + "?"}, ""))
+	if state := s7Wait(t, w.db, id); state != agentwire.StateDone || !strings.Contains(s7Replies(t, w.db, id), title) {
+		t.Fatalf("signed-in answer did not arrive: %+v", workerTLSReadRun(t, w.db, id))
+	}
+	requests := prose.Requests()
+	if len(requests) != 1 || !strings.Contains(string(requests[0].Body), title) || len(requests[0].Tools) != 0 {
+		t.Fatalf("model did not receive the live title from the authenticated read: %d requests", len(requests))
+	}
+	var released bool
+	if err := w.db.Pool.QueryRow(t.Context(), `select exists (select from going_run_sources s join going_run_grants g using(run_id)
+		where s.run_id=$1 and g.login=$2 and g.kind='sign_in' and s.path=$3)`, id, commandWitnessAlice, "/api/v2/issues/"+issue).Scan(&released); err != nil || !released {
+		t.Fatalf("the server did not record the signed-in source: %v", err)
+	}
+	w.unchanged(t, before)
 }
 
 func j1UnassignedIssue(t *testing.T, w commandWitness) string {

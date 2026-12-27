@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -100,6 +101,47 @@ func (w *worker) planChange(ctx context.Context, level Level, step int) (state, 
 		return "", "", nil, errors.New("Dispatch did not keep the plan")
 	}
 	return agentwire.StateWaiting, "", nil, nil
+}
+
+func (w *worker) applyPlan(ctx context.Context, step int) (string, string, []string, error) {
+	failed := false
+	for _, row := range w.run.Rows {
+		answer, err := w.call(ctx, agentwire.CallRequest{
+			Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool,
+			Arguments: row.Arguments, Step: step, Call: 1,
+		})
+		if err != nil {
+			var refusal *agentwire.Error
+			if errors.As(err, &refusal) {
+				switch refusal.Code {
+				case agentwire.CodeRowWaits:
+					return agentwire.StateWaiting, "", nil, nil
+				case agentwire.CodeRowSkipped:
+					failed = true
+					step++
+					continue
+				}
+			}
+			return "", "", nil, err
+		}
+		if answer.Status < 200 || answer.Status >= 300 || answer.Cut {
+			failed = true
+			step++
+			continue
+		}
+		body := map[string]any{
+			"call":   map[string]any{"tool": row.Tool, "arguments": row.Arguments},
+			"result": fmt.Sprintf("step %d, call 1: status %d\n%s", step, answer.Status, answer.Body),
+		}
+		if err := w.save(ctx, step, agentwire.StepTool, body, "Applied approved change"); err != nil {
+			return "", "", nil, err
+		}
+		step++
+	}
+	if failed {
+		return agentwire.StateFailed, agentwire.CodeCallFailed, nil, nil
+	}
+	return agentwire.StateDone, "", nil, nil
 }
 
 func (w *worker) planDecision(ctx context.Context, req agentloop.DecideRequest) (agentloop.DecideResult, error) {

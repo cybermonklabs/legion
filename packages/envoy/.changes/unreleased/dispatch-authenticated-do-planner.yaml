@@ -3,5 +3,7 @@ body: |-
   The private Dispatch worker drafts Do plans for review from typed judgments
   and records the signed-in person as the assignee for “me” and “myself”. A
   split cannot draft a plan unless the worker can read every direct child.
+  After review the worker applies only the approved rows, in order. A changed
+  item returns to review, and the run result offers Undo for recorded effects.
   Set DISPATCH_AGENT_PLAN_CONFIDENCE from the held-out decision evaluation to
   enable drafting. With no policy, Do refuses to draft and other runs continue.

@@ -56,7 +56,7 @@ func (w *worker) work() {
 	if w.run.CallLimit > 0 {
 		level.Calls = min(level.Calls, w.run.CallLimit)
 	}
-	if w.agent.config.Model.ID == "" && !w.plansChange() {
+	if w.agent.config.Model.ID == "" && !w.plansChange() && !w.run.HasPlan {
 		w.end(agentwire.StateFailed, ReasonNoModel, nil)
 		return
 	}
@@ -106,8 +106,7 @@ func (w *worker) work() {
 		}
 		return
 	}
-	// A successful plan call has already parked the run and cleared this lease.
-	if state == agentwire.StateWaiting && w.plansChange() {
+	if state == agentwire.StateWaiting {
 		return
 	}
 	w.end(state, reason, offers)
@@ -132,6 +131,9 @@ func (w *worker) answer(ctx context.Context, level Level) (state, reason string,
 				return agentwire.StateDone, "", nil, nil
 			}
 		}
+	}
+	if w.run.HasPlan {
+		return w.applyPlan(ctx, step)
 	}
 	if w.plansChange() {
 		return w.planChange(ctx, level, step)
