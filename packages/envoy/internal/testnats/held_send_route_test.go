@@ -33,9 +33,18 @@ func (r heldRig) through(t *testing.T, member int) heldRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream, err := js.Stream(testnats.Context(t), heldStream)
-	if err != nil {
-		t.Fatal(err)
+	// A stream with no leader yet answers nothing, so one request must not wait for the test's end.
+	var stream jetstream.Stream
+	for began := time.Now(); ; {
+		one, cancel := context.WithTimeout(testnats.Context(t), 2*time.Second)
+		stream, err = js.Stream(one, heldStream)
+		cancel()
+		if err == nil {
+			break
+		}
+		if time.Since(began) > 2*time.Minute {
+			t.Fatalf("no answer about the stream through member %d: %v", member, err)
+		}
 	}
 	return heldRig{cluster: r.cluster, conn: conn, js: js, stream: stream}
 }
