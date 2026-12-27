@@ -2,6 +2,8 @@
 
 load("@rules_itest//:itest.bzl", "itest_service")
 
+_SHM_MIB = 320
+
 def postgres_server(
         name,
         args = [],
@@ -19,6 +21,12 @@ def postgres_server(
     allows on Linux. SIGTERM is a smart shutdown, which waits for every client, and svcinit sends it
     after the test process ended, so none is left; 10 seconds leaves the checkpoint of a shutdown
     room before the SIGKILL.
+
+    pg_server_in_memory.sh keeps the server's files in /dev/shm where that has room for _SHM_MIB
+    for each server in it, and otherwise in the test's directories. A cluster holds 40 MiB when it
+    is new and up to 194 MiB after a small workload. 24 servers, the most that a machine with 8 GiB
+    there runs at a time, take 7.5 GiB at 320 MiB each. The launcher counts the running servers,
+    because the free space does not show what servers that started together have yet to write.
 
     Args:
       name: the service's name.
@@ -45,11 +53,12 @@ def postgres_server(
         env = {
             "INIT_SQL": "$(rlocationpath %s)" % init_sql if init_sql else "",
             "LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)",
+            "PG_SHM_MIB": str(_SHM_MIB),
             "PORT": "$${PORT}",
             "POSTGRES": "$(rlocationpath %s)" % postgres,
             "SCRAM_ITERATIONS": str(scram_iterations),
         },
-        exe = "//bazel/postgres:pg_server",
+        exe = "//bazel/postgres:pg_server_in_memory",
         health_check = "//bazel/postgres:pg_ready",
         health_check_args = [
             "$${PORT}",
