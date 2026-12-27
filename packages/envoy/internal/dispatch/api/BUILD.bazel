@@ -244,8 +244,10 @@ ISSUE_SURFACE_GROUPS = {
         "TestInboxMarksFollowAPriorityFromAHiddenParent",
         "TestThePlanOfAnIssueEndsAtAHiddenDescendant",
     ],
-    "api_issue_hidden_values_test": ["TestReadsKeepValuesBelowAHiddenParentBeforeTheFills"],
-    "api_issue_hidden_values_filled_test": ["TestReadsKeepValuesBelowAHiddenParentAfterTheFills"],
+    "api_issue_hidden_values_test": ["TestV1ReadsKeepValuesBelowAHiddenParentBeforeTheFills"],
+    "api_issue_hidden_values_filled_test": ["TestV1ReadsKeepValuesBelowAHiddenParentAfterTheFills"],
+    "api_issue_v2_hidden_values_test": ["TestV2ReadsKeepValuesBelowAHiddenParentBeforeTheFills"],
+    "api_issue_v2_hidden_values_filled_test": ["TestV2ReadsKeepValuesBelowAHiddenParentAfterTheFills"],
     "api_issue_index_test": ["TestRequestStatementsSearchIssuesByIndexUnderRLS"],
     "api_issue_kept_relationships_test": ["TestKeptIssueRepliesFilterRelationshipsMadePrivate"],
     "api_issue_kept_projection_test": [
