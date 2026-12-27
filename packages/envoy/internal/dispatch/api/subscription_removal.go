@@ -445,7 +445,7 @@ func (s *server) readTransferRoute(
 	if err == nil && sighted != nil && state != TransferNoBucket {
 		created, present, err := remover.TransferBucket(readCtx)
 		read.Err = err
-		read.BucketChanged = err == nil && (!present || !created.Equal(*sighted))
+		read.BucketChanged = err == nil && (!present || !created.Truncate(time.Microsecond).Equal(*sighted))
 	}
 	expired := errors.Is(readCtx.Err(), context.DeadlineExceeded)
 	if read.Err != nil {
