@@ -77,8 +77,6 @@ func TestMergerBriefDistinguishesIssueAndTaskDelivery(t *testing.T) {
 					state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}, merges: true,
 				})
 				seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
-			} else {
-				seedAt(t, pool, root, phase.Merging)
 			}
 			var initial string
 			seedRecord(t, pool, func(tx pgx.Tx) error {
