@@ -117,7 +117,12 @@ func TestAnOSFunctionOutsideTheLoggedSetIsUnseen(t *testing.T) {
 		{"syscall", "Flock", UnseenSyscall},
 		{"unix", "Flock", UnseenSyscall},
 		{"net", "Dial", UnseenDial},
-		{"net", "JoinHostPort", ""},
+		// On purpose: a call on a value of a network package names no package, so a declaration
+		// that names one at all is read as dialling. The over-count leaves a record incomplete,
+		// which is safe; the under-count would let an incomplete record pass as whole.
+		{"net", "JoinHostPort", UnseenDial},
+		{"pgxpool", "New", UnseenDial},
+		{"gws", "Dialer", UnseenDial},
 		{"fmt", "Println", ""},
 	} {
 		if got := unseenCall(row.pkg, row.name); got != row.want {
