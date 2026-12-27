@@ -499,12 +499,22 @@ func TestStepClocksChargeTheRightIntervals(t *testing.T) {
 			r := newRig(t, m)
 			r.startAll()
 			c := r.dial()
-			stats := r.steps(c, r.session(c), "e2e-clock-delayed", "clock-delayed", 2)
+			sid := r.session(c)
+			stats := r.steps(c, sid, "e2e-clock-delayed", "clock-delayed", 2)
 			slow := stats.first
 			modelDelay, toolDelay := stats.firstModelDelay, slow.ToolRun
 			if modelDelay < 50*time.Millisecond || modelDelay > slow.Answered.Sub(slow.Received) || toolDelay < 80*time.Millisecond {
 				t.Fatalf("did not observe both injected waits: model %s (request %s), tool %s",
 					modelDelay, slow.Answered.Sub(slow.Received), toolDelay)
+			}
+			events := r.events(sid)
+			started, results := ofKind(events, event.KindToolStarted), ofKind(events, event.KindToolResult)
+			if len(started) != 1 || len(results) != 1 {
+				t.Fatalf("the clock fixture holds %d starts and %d results, want one of each", len(started), len(results))
+			}
+			wantExecutor := results[0].At.Sub(started[0].At) - toolDelay
+			if got := stats.executorCosts()[1].p50; got != wantExecutor {
+				t.Errorf("executor overhead includes tool time: got %s; want %s after excluding %s of tool runtime", got, wantExecutor, toolDelay)
 			}
 
 			noModel := slow
@@ -621,9 +631,14 @@ func (r *rig) measureDeepSteps(c *client, long uuid.UUID, history int64) {
 	if deep.stages[4].p50 > 2*fresh.stages[4].p50+10*time.Millisecond {
 		t.Errorf("the driver's part of a step on 200 MiB of history took %s at p50, against %s on a new session: a step must cost no more as the history grows", deep.stages[4].p50, fresh.stages[4].p50)
 	}
-	for _, i := range []int{2, 3} {
-		if deep.stages[i].p50 > 2*fresh.stages[i].p50+10*time.Millisecond {
-			t.Errorf("the executor's part of a step (%s) on 200 MiB of history took %s at p50, against %s on a new session: a step's executor cost must not grow with the history", stageNames[i], deep.stages[i].p50, fresh.stages[i].p50)
+	deepExecutor, freshExecutor := deep.executorCosts(), fresh.executorCosts()
+	for i := range deepExecutor {
+		if deepExecutor[i].p50 > 2*freshExecutor[i].p50+10*time.Millisecond {
+			name := stageNames[i+2]
+			if i == 1 {
+				name += " minus tool runtime"
+			}
+			t.Errorf("the executor's part of a step (%s) on 200 MiB of history took %s at p50, against %s on a new session: a step's executor cost must not grow with the history", name, deepExecutor[i].p50, freshExecutor[i].p50)
 		}
 	}
 }
@@ -694,11 +709,16 @@ type stepStats struct {
 	steps                                       int
 	harness, total                              stage
 	stages                                      [5]stage
+	executorCompletion                          stage
 	first                                       stepreport.Sample
 	firstModelDelay                             time.Duration
 	driverFirst, driverLast                     time.Duration
 	bytesPerStep                                int64
 	harnessSamples, totalSamples, driverSamples []time.Duration
+}
+
+func (s stepStats) executorCosts() [2]stage {
+	return [2]stage{s.stages[2], s.executorCompletion}
 }
 
 func (s stepStats) String() string {
@@ -707,6 +727,7 @@ func (s stepStats) String() string {
 	for i, name := range stageNames {
 		fmt.Fprintf(&b, "\n%s p50 %s p99 %s", name, s.stages[i].p50, s.stages[i].p99)
 	}
+	fmt.Fprintf(&b, "\nexecutor completion overhead (tool runtime excluded) p50 %s p99 %s", s.executorCompletion.p50, s.executorCompletion.p99)
 	fmt.Fprintf(&b, "\nthe driver's part over the turn: first tenth %s, last tenth %s\n%d bytes read from Postgres a step",
 		s.driverFirst, s.driverLast, s.bytesPerStep)
 	return b.String()
@@ -781,6 +802,7 @@ func (r *rig) measureSteps(sid uuid.UUID, from int64, rule string, offset, want 
 		t.Fatalf("the turn holds %d plans, %d starts and %d results, want %d of each", len(planned), len(started), len(results), n)
 	}
 	harness, total := make([]time.Duration, 0, n), make([]time.Duration, 0, n)
+	completion := make([]time.Duration, 0, n)
 	var first stepreport.Sample
 	var samples [len(stageNames)][]time.Duration
 	for i := range samples {
@@ -813,6 +835,11 @@ func (r *rig) measureSteps(sid uuid.UUID, from int64, rule string, offset, want 
 		if sample.ToolRun <= 0 || sample.ToolRun > sample.NextRequest.Sub(sample.Answered) {
 			t.Fatalf("step %d: executor reported invalid tool run time %s", k, sample.ToolRun)
 		}
+		executorWork := result.At.Sub(start.At) - sample.ToolRun
+		if executorWork < 0 {
+			t.Fatalf("step %d: tool runtime %s exceeds its start-to-result interval %s", k, sample.ToolRun, result.At.Sub(start.At))
+		}
+		completion = append(completion, executorWork)
 		if k == 0 {
 			first = sample
 		}
@@ -823,10 +850,11 @@ func (r *rig) measureSteps(sid uuid.UUID, from int64, rule string, offset, want 
 	tenth := max(1, n/10)
 	stats := stepStats{
 		steps: n, first: first,
-		harness:         stage{p50: percentile(harness, 50), p99: percentile(harness, 99)},
-		firstModelDelay: reqs[0].Delay,
-		total:           stage{p50: percentile(total, 50), p99: percentile(total, 99)},
-		driverFirst:     percentile(driver[:tenth], 50), driverLast: percentile(driver[n-tenth:], 50),
+		harness:            stage{p50: percentile(harness, 50), p99: percentile(harness, 99)},
+		firstModelDelay:    reqs[0].Delay,
+		total:              stage{p50: percentile(total, 50), p99: percentile(total, 99)},
+		executorCompletion: stage{p50: percentile(completion, 50), p99: percentile(completion, 99)},
+		driverFirst:        percentile(driver[:tenth], 50), driverLast: percentile(driver[n-tenth:], 50),
 		bytesPerStep:   read / int64(want),
 		harnessSamples: harness, totalSamples: total, driverSamples: driver,
 	}
