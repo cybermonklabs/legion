@@ -181,10 +181,6 @@ func (r *retroLive) seedRoot(key, rank string) {
 		}); err != nil {
 			return err
 		}
-		if err := r.records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: r.cfg.Project, Seq: 1,
-			Status: record.Carry("in_progress"), Parent: record.Carry(""), Eligible: record.Carry(true)}); err != nil {
-			return err
-		}
 		return r.records.PutGate(ctx, tx, record.DesignGate{Issue: key, ArtifactID: "spec-" + key, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true})
 	}); err != nil {
 		t.Fatalf("seed %s: %v", key, err)

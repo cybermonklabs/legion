@@ -220,8 +220,8 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 			t.Fatalf("the implementer was told %q on %s, want it to say %q", message, topic, want)
 		}
 	}
-	if !r.namesReleasedChild(message) {
-		t.Fatalf("the implementer was told %q on %s, want it to name %s at todo, or at backlog where the pass judged it before the release's write", message, topic, r.child)
+	if want := r.child + " (todo)"; !strings.Contains(message, want) {
+		t.Fatalf("the implementer was told %q on %s, want it to name %s at the todo the release wrote: a release that enters the child into the daemon's copy at its status before the write lets a pass in between name the child at that status", message, topic, r.child)
 	}
 	r.note("read back: a message on %s — %s", topic, message)
 
@@ -240,9 +240,11 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 		r.key, root.Phase, root.Status, slotOf(root), blockedBy(state, r.key), state.Admission.Active, state.Admission.Waiting)
 
 	notices := r.waitArchitectNotices(r.key, string(workflow.AwaitingChildrenNoticeKind), 1)
-	if want := r.key + " is in awaiting_children, holding the start of implementing"; !strings.Contains(notices[0].Payload, want) || !r.namesReleasedChild(notices[0].Payload) {
-		t.Fatalf("the architect's %s notice = %q, want it to say %q and name %s at todo, or at backlog where the pass judged it before the release's write",
-			workflow.AwaitingChildrenNoticeKind, notices[0].Payload, want, r.child)
+	for _, want := range []string{r.key + " is in awaiting_children, holding the start of implementing", r.child + " (todo)"} {
+		if !strings.Contains(notices[0].Payload, want) {
+			t.Fatalf("the architect's %s notice = %q, want it to say %q: a release that enters the child into the daemon's copy at its status before the write lets a pass in between name the child at that status",
+				workflow.AwaitingChildrenNoticeKind, notices[0].Payload, want)
+		}
 	}
 	r.note("read back: one %s notice on %s's architect topic — %s", workflow.AwaitingChildrenNoticeKind, r.key, notices[0].Payload)
 
@@ -258,10 +260,6 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 	}
 	r.note("read back over %s: one message on %s and one %s notice, no other, and the implementer's claim still working its turn",
 		liveSettle, topic, workflow.AwaitingChildrenNoticeKind)
-}
-
-func (r *parentWaitsLive) namesReleasedChild(text string) bool {
-	return strings.Contains(text, r.child+" (todo)") || strings.Contains(text, r.child+" (backlog)")
 }
 
 func (r *parentWaitsLive) endedPhaseRefused() {
