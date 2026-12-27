@@ -616,8 +616,19 @@ func TestAttributionRevalidatesItsOwnersAfterWaiting(t *testing.T) {
 
 func TestConcurrentDeployFanOutRevalidatesItsCursor(t *testing.T) {
 	t.Parallel()
+	for name, count := range map[string]int{"the cursor moved": DeployFanOutBatch + 10, "the deploy was finished": 2} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			requireFanOutRevalidates(t, count)
+		})
+	}
+}
+
+func requireFanOutRevalidates(t *testing.T, count int) {
+	t.Helper()
 	pool, ctx := deliveryTestPool(t)
-	issues := make([]string, DeployFanOutBatch+10)
+	issues := make([]string, count)
+	first := min(count, DeployFanOutBatch)
 	for i := range issues {
 		issues[i] = seedLiveCheck(t, ctx, pool, 2800+i, "")
 	}
@@ -636,15 +647,18 @@ func TestConcurrentDeployFanOutRevalidatesItsCursor(t *testing.T) {
 		done <- err
 	}()
 	testwait.Receive(t, "the first fanout's captured recipients", pause.paused)
-	if appended, worked, err := fanOutBatch(ctx, pool, events.NewBroker()); err != nil || !worked || appended != DeployFanOutBatch {
-		t.Fatalf("the competing fanout = %d, %v, %v; want a committed full batch", appended, worked, err)
+	if appended, worked, err := fanOutBatch(ctx, pool, events.NewBroker()); err != nil || !worked || appended != first {
+		t.Fatalf("the competing fanout = %d, %v, %v; want a committed batch of %d", appended, worked, err, first)
 	}
-	var cursor *string
-	if err := pool.QueryRow(ctx, `select fan_out_cursor from deploys where id = $1`, deploy.ID).Scan(&cursor); err != nil || cursor == nil || *cursor != issues[DeployFanOutBatch-1] {
-		t.Fatalf("cursor after the competing commit = %v, %v", cursor, err)
+	var cursor, want *string
+	if count > first {
+		want = &issues[first-1]
+	}
+	if err := pool.QueryRow(ctx, `select fan_out_cursor from deploys where id = $1`, deploy.ID).Scan(&cursor); err != nil || !sameText(cursor, want) {
+		t.Fatalf("cursor after the competing commit = %v, %v; want %v", cursor, err, want)
 	}
 	release()
-	if err := testwait.Receive(t, "the first fanout after the cursor advanced", done); err != nil {
+	if err := testwait.Receive(t, "the first fanout after the competing commit", done); err != nil {
 		t.Fatal(err)
 	}
 	var added []model.Event
