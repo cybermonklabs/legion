@@ -494,18 +494,17 @@ func sumCounts(counts map[string]int) int {
 	return total
 }
 
-// TestBuildThePrioritiesReadCorpusInto builds the seed scripts/e2e/dispatch-priorities-both-forms.sh
-// serves and reads, the corpus of production's counts at multiple 1, into the database
-// DISPATCH_PRIORITIES_CORPUS_URL names, which its caller made empty: buildPrioritiesReadCorpus
-// migrates it, writes the corpus, runs the fills of priority_members and settles it. The database
-// stays when the test ends. It prints the corpus's census and fails where a count differs from the
+// TestBuildThePrioritiesReadCorpusInto builds the seed a server is timed over, the corpus of
+// production's counts at multiple 1, into the database DISPATCH_PRIORITIES_CORPUS_URL names, which
+// its caller made empty: buildPrioritiesReadCorpus migrates it, writes the corpus, runs the fills
+// of priority_members and settles it. The database stays when the test ends. It prints the corpus's census and fails where a count differs from the
 // corpus's (readCorpusCensus.hold): 17,646 issues, 14 live priorities, 11,225 issues that advance
 // a priority, 899 of them by their own relation and 12,273 pairs, among the rest.
 func TestBuildThePrioritiesReadCorpusInto(t *testing.T) {
 	// Not parallel: buildPrioritiesReadCorpus writes readCorpusBuilt, a package variable every clone of the corpus's template reads.
 	databaseURL := os.Getenv("DISPATCH_PRIORITIES_CORPUS_URL")
 	if databaseURL == "" {
-		t.Skip("DISPATCH_PRIORITIES_CORPUS_URL names no database to build the seed into; scripts/e2e/dispatch-priorities-both-forms.sh names one")
+		t.Skip("DISPATCH_PRIORITIES_CORPUS_URL names no database to build the seed into")
 	}
 	began := time.Now()
 	if err := writePrioritiesReadCorpus(t, databaseURL, 1, func(database *store.Store, owed int) {
@@ -521,17 +520,17 @@ func TestBuildThePrioritiesReadCorpusInto(t *testing.T) {
 
 // TestThePrioritiesReadCorpusAnswerFileHoldsItsCounts holds the answers a server built from this
 // tree gave over the seed TestBuildThePrioritiesReadCorpusInto builds to the counts the seed was
-// built to answer (readCorpusAnswerFaults), so scripts/e2e/dispatch-priorities-both-forms.sh times
-// no wrong answer. The file DISPATCH_PRIORITIES_ANSWER_FILE names is one JSON object whose keys are
-// the names of the read's two forms (prioritiesReadForms), full and summary, each holding the body
-// of the first answer of that form with no project named, GET /api/v1/priorities and GET
-// /api/v1/priorities?summary=true. The test fails on a form the file leaves out, on a key that
-// names no form, and on each count an answer holds otherwise than the seed.
+// built to answer (readCorpusAnswerFaults), so no wrong answer is timed. The file
+// DISPATCH_PRIORITIES_ANSWER_FILE names is one JSON object whose keys are the names of the read's
+// two forms (prioritiesReadForms), full and summary, each holding the body of the first answer of
+// that form with no project named, GET /api/v1/priorities and GET /api/v1/priorities?summary=true.
+// The test fails on a form the file leaves out, on a key that names no form, and on each count an
+// answer holds otherwise than the seed.
 func TestThePrioritiesReadCorpusAnswerFileHoldsItsCounts(t *testing.T) {
 	t.Parallel()
 	path := os.Getenv("DISPATCH_PRIORITIES_ANSWER_FILE")
 	if path == "" {
-		t.Skip("DISPATCH_PRIORITIES_ANSWER_FILE names no file of answers over the seed; scripts/e2e/dispatch-priorities-both-forms.sh names one")
+		t.Skip("DISPATCH_PRIORITIES_ANSWER_FILE names no file of answers over the seed")
 	}
 	text, err := os.ReadFile(path)
 	if err != nil {

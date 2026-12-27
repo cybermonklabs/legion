@@ -25,59 +25,6 @@ import (
 
 const cursorFillFixtureBatch = 16
 
-// The previous build serves on this tree's schema, so its writes of an `advances` relation, of an
-// issue's parent and of an issue's status and claim fire the triggers this tree's migrations put on
-// priority_tuples and issues, in that build's own transactions, and priority_members follows them,
-// the issue fields it stores on each row (20261206010100) included, although that build reads and
-// writes no row of it. Through the previous build's routes the test asserts, retracts and asserts
-// again, makes a child under a parent, moves an issue and its child down into a priority's tree and
-// up out of it, and moves an issue's status, closes and reopens it, and claims and releases it.
-// After each write the census (graphcensus.CensusPriorityMembers) reads zero differences, the
-// fields each row stores included, the table holds the pairs the write leaves, and this build's
-// GET /api/v1/priorities answers byte for byte what its walking text answers over the same
-// database.
-//
-// Three processes of this build serve beside the previous build's. The first read both fills'
-// records done at its first read of the priorities, and so reads the stored membership and its
-// fields for its life (priorityMembersFilled, priorityMembersFieldsFilled). The second starts once
-// the fields' record reads not done again and names as its migration's the id of a transaction the
-// test holds open, which holds the second's boot fill of the fields back before its first batch, so
-// that process reads the fields from issues for as long as the transaction is open. The third
-// starts once the membership's record reads not done too, behind the same transaction, so it walks.
-// A row the test writes into the table and no source holds moves the first two processes' answers
-// and not the third's, and a status the test writes on a row and its issue does not hold moves the
-// first's and not the second's: that is what says the three send the three texts.
-//
-// Last of the writes, the previous build appends to a member issue with nothing else, the case of
-// a roll and of a rollback: an older build's append, then this build's read. The test holds that
-// the appended event is the newest under its priority as the events give it, and that this build's
-// read over the stored membership and its fields and its read that sends main's text both answer
-// its created_at as the priority's newest_event_at, and prints
-// `c-members-rollback: the previous build (<commit>) appended event <seq> to <issue> at <time>, …`.
-//
-// Then the fills: the previous build makes enough issues under the tree that a fill takes several
-// batches, and the test empties the table and sets the three fills' records (priority_members_fill,
-// priority_members_fields_fill, priority_members_order_fill) back to their start, which is what
-// this tree's migrations leave over sources written before the triggers, and ends the transaction
-// while the previous build writes each kind of source change in turn. The boot fills of the second
-// and the third process then run their batches, each of which the triggers of those writes wait for
-// or go before, and once the three records read done with their cursors at or past the greatest key
-// the store held when the fills could begin, so that each recomputed every issue, the census reads
-// zero differences. The test logs how many of those writes were answered between the end of the
-// transaction and the time the last record says its fill finished, and requires no count of them,
-// since a fill can run all its batches between two writes.
-//
-// Its controls are this tree's migrations without the trigger that follows an update of issues'
-// parent_key: the previous build's move of an issue down into the tree leaves the table without the
-// issue and its child, and the census refuses it:
-// `census: priority_members REFUSED (2 difference(s))`; and without the trigger that follows an
-// update of an issue's fields (20261206010101): the previous build's status move of an issue under
-// the first priority leaves its row with the status it had, and the census refuses it:
-// `census: priority_members REFUSED (1 difference(s))`; and without the trigger that writes an
-// append's newest-event pair onto its issue's rows (issues_priority_members_pair, 20261206010101):
-// the previous build's first append to a member issue that no recompute of its transaction
-// rewrites leaves the issue's rows with the pair they held, and the census refuses them, so the
-// case of the append to a member issue is never reached.
 func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -267,13 +214,10 @@ func (w sourceWrite) send(p *dispatchProcess) ([]byte, error) {
 	return answer.body, nil
 }
 
-func newIssue(project, title, parent string, advances ...string) sourceWrite {
+func newIssue(project, title, parent string) sourceWrite {
 	body := map[string]any{"project": project, "title": title, "force": true}
 	if parent != "" {
 		body["parent"] = parent
-	}
-	if len(advances) > 0 {
-		body["advances"] = advances
 	}
 	return sourceWrite{what: "make " + title, method: http.MethodPost, path: "/api/v1/issues", body: body, status: http.StatusCreated}
 }

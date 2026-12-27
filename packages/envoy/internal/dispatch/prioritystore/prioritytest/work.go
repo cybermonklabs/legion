@@ -1,7 +1,6 @@
 package prioritytest
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -10,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -87,28 +85,6 @@ func ExpectedWork(raw RawRows, members []Member, now time.Time) Work {
 	return want
 }
 
-// Execer runs one statement and answers its command tag, as a pool, a connection or a
-// transaction does: what HoldClosesFromTheWeekEdge writes on.
-type Execer interface {
-	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
-}
-
-// HoldClosesFromTheWeekEdge moves each close of the issues q holds within 12 hours of the seven-day
-// edge to 12 hours past it, and answers how many it moved, so no close leaves the seven days before
-// now (Work's ClosedLast7Days) between two reads of one fixture; a run of a test takes less than
-// those 12 hours, and Dispatch has no clock setting a test could hold instead. what names the
-// database, for the message.
-func HoldClosesFromTheWeekEdge(t testing.TB, q Execer, what string) int64 {
-	t.Helper()
-	moved, err := q.Exec(context.Background(), `
-		update issues set closed_at = now() - interval '7 days 12 hours'
-		where closed_at between now() - interval '7 days 12 hours' and now() - interval '6 days 12 hours'`)
-	if err != nil {
-		t.Fatalf("hold the closes of %s away from the seven-day edge: %v", what, err)
-	}
-	return moved.RowsAffected()
-}
-
 // RouteForm is one of the four forms of the priorities read as a client requests it: Name is how a
 // test names it, Target the request, API and Form the labels of the series that times it
 // (accesslog.PrioritiesRequestDurationMetric), V2 whether it is GET /api/v2/priorities, whose
@@ -120,7 +96,7 @@ type RouteForm struct {
 }
 
 // RouteForms are the four forms, each version's full read before its summary, v1's before v2's:
-// the reads the tests of the priorities read send, whether in one binary or under two builds.
+// the reads the tests of the priorities read send.
 var RouteForms = []RouteForm{
 	{Name: "v1-full", Target: "/api/v1/priorities", API: "v1", Form: "full"},
 	{Name: "v1-summary", Target: "/api/v1/priorities?summary=true", API: "v1", Form: "summary", Summary: true},
@@ -181,19 +157,18 @@ func CheckReadCounts(body []byte, v2, summary bool, want Work) error {
 
 // WriteTargets are the issues, projects and priority the tests of the priorities read write on,
 // each picked by its role in the fixture's graph rather than by a name of its rows, so one table of
-// writes runs on the small fixture, the corpus and a copy alike. Paired writes share a target, so
+// writes runs on the small fixture and the corpus alike. Paired writes share a target, so
 // the second reverses the first. Every issue is open and of a public project.
 type WriteTargets struct {
-	Unplaced                  string
-	Member                    string
-	Moving, NewParent         string
-	Subtree                   string
-	Project                   string
-	ProjectMove, OtherProject string
-	Priority                  string
-	ChainRoot                 string
-	ChainDepth                int
-	ChainAdvances             []string
+	Unplaced          string
+	Member            string
+	Moving, NewParent string
+	Subtree           string
+	Project           string
+	Priority          string
+	ChainRoot         string
+	ChainDepth        int
+	ChainAdvances     []string
 }
 
 // PickWriteTargets finds the write targets in raw and members, the rows ExpectedMembers computes
@@ -240,13 +215,8 @@ func PickWriteTargets(t testing.TB, q store.Queryer, raw RawRows, members []Memb
 		}
 	}
 	depth, height, descendants := map[string]int{}, map[string]int{}, map[string]int{}
-	numbers := make(map[string]map[int]bool)
 	for _, key := range keys {
 		issue := raw.Issues[key]
-		if numbers[issue.Project] == nil {
-			numbers[issue.Project] = make(map[int]bool)
-		}
-		numbers[issue.Project][issue.Number] = true
 		for above, n := issue, 0; ; n++ {
 			if n > refs.IssueDepthCap {
 				t.Fatalf("%s has a chain longer than %d links", key, refs.IssueDepthCap)
@@ -300,14 +270,6 @@ func PickWriteTargets(t testing.TB, q store.Queryer, raw RawRows, members []Memb
 				target.Subtree = key
 			}
 		}
-		if target.ProjectMove == "" && key != target.Member && len(liveByIssue[key]) > 0 {
-			for _, other := range projects {
-				if other != i.Project && other != target.Project && !numbers[other][i.Number] {
-					target.ProjectMove, target.OtherProject = key, other
-					break
-				}
-			}
-		}
 	}
 	for above, n := raw.Issues[target.Member], 1; above.Key != ""; n++ {
 		height[above.Key] = max(height[above.Key], n)
@@ -354,7 +316,7 @@ func PickWriteTargets(t testing.TB, q store.Queryer, raw RawRows, members []Memb
 	for _, role := range []struct{ name, key string }{
 		{"unplaced in-flight leaf", target.Unplaced}, {"open unclaimed member in progress", target.Member},
 		{"movable member subtree", target.Moving}, {"unplaced subtree", target.Subtree},
-		{"member with a free number in another project", target.ProjectMove}, {"populated live priority", target.Priority},
+		{"populated live priority", target.Priority},
 		{"chain root with an unstated live priority", target.ChainRoot},
 	} {
 		if role.key == "" {

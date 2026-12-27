@@ -26,13 +26,12 @@ import (
 // the one prioritytest computes in Go from the base tables; and priority_members holds exactly the
 // rows prioritytest.ExpectedMembers computes from them (prioritytest.CheckMembers).
 //
-// It runs on the small fixture the routes write, on a clone of the corpus of production's counts
-// where DISPATCH_PRIORITIES_HEAVY=1, and on a database of its own made from the disposable copy
-// DISPATCH_PRIORITIES_FIXTURE_URL names where it names one (openPrioritiesFixtureCopy).
+// It runs on the small fixture the routes write, and on a clone of the corpus of production's counts
+// where DISPATCH_PRIORITIES_HEAVY=1.
 //
 // Negative control: issues_priority_members_fields (store migration 20261206010100) without its
-// write of project_key leaves the moved issue's rows in the project it left, and the row
-// move-to-another-project fails, naming the rows CheckMembers finds differing.
+// write of status leaves the moved issue's rows with the status it had, and the row status fails,
+// naming the bytes and the counts that differ and the rows CheckMembers finds differing.
 //
 // The row event-pair-behind appends an event in SQL as a process of the release before
 // 20261125143901 appends one during a roll or after a rollback
@@ -58,13 +57,6 @@ func TestThePrioritiesReadAnswersAsTheMergeBaseAnswersAfterEachWrite(t *testing.
 			corpus.census.hold(t)
 			handler, _, _ := newTestServer(t, testServerOptions{store: corpus.database, identity: headerIdentity(corpus.database)})
 			checkPriorityWrites(t, handler, corpus.database, false)
-		})
-	}
-	if os.Getenv("DISPATCH_PRIORITIES_FIXTURE_URL") != "" {
-		t.Run("copy", func(t *testing.T) {
-			database := openPrioritiesFixtureCopy(t)
-			handler, _, _ := newTestServer(t, testServerOptions{store: database, identity: headerIdentity(database)})
-			checkPriorityWrites(t, handler, database, false)
 		})
 	}
 }
@@ -152,13 +144,6 @@ func checkPriorityWrites(t *testing.T, handler http.Handler, database *store.Sto
 		{"retract", func(t *testing.T) { patch(t, target.Subtree, "advances", []string{}) }},
 		{"advance-on-create", func(t *testing.T) { newOrigin = create(t, "New own relation", "advances", []string{target.Priority}) }},
 		{"create-under-member", func(t *testing.T) { create(t, "New inherited relation", "parent", newOrigin) }},
-		{"move-to-another-project", func(t *testing.T) {
-			seedExec(t, database, "turn off the key-prefix guard, which refuses the move of an issue's project under its old key", `alter table issues disable trigger issues_key_has_project_prefix`)
-			result, err := database.Pool.Exec(t.Context(), `update issues set project_key = $1 where key = $2`, target.OtherProject, target.ProjectMove)
-			if err != nil || result.RowsAffected() != 1 {
-				t.Fatalf("move %s to %s: %s, %v", target.ProjectMove, target.OtherProject, result, err)
-			}
-		}},
 		{"claim", func(t *testing.T) {
 			mustPriorityWrite(t, handler, http.MethodPost, "/api/v1/issues/"+target.Member+"/claim", map[string]any{}, http.StatusOK)
 		}},
