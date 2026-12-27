@@ -105,7 +105,7 @@ func TestDispatchStartupUsesItsConfiguredInbox(t *testing.T) {
 		})
 	}
 	response := httptest.NewRecorder()
-	healthzHandler(nil, clock.Real(), clock.Deadline{}, natsHealth{client: state.natsClient, presence: state.presence, inboxPrefix: boot.NATSInboxPrefix}, nil, nil, "prefix-proof", nil, nil, issuers{}, nil)(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	healthzHandler(nil, clock.Real(), clock.Deadline{}, natsHealth{client: state.natsClient, presence: state.presence, inboxPrefix: boot.NATSInboxPrefix}, nil, nil, "prefix-proof", nil, nil, issuers{}, nil, nil)(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	var health map[string]any
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &health))
 	require.Equal(t, prefix, health["inbox_prefix"])
@@ -156,7 +156,7 @@ func TestDispatchStartupUsesItsConfiguredInbox(t *testing.T) {
 func TestHealthzReportsTheDefaultInbox(t *testing.T) {
 	t.Parallel()
 	response := httptest.NewRecorder()
-	healthzHandler(nil, clock.Real(), clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)(response, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/healthz", nil))
+	healthzHandler(nil, clock.Real(), clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil, nil)(response, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/healthz", nil))
 	var health map[string]any
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &health))
 	require.Equal(t, "_INBOX", health["inbox_prefix"])
