@@ -82,6 +82,7 @@ go_test(
     name = "sim_test",
     size = "small",  # keep
     srcs = [
+        "advance_check_test.go",
         "aggregate_check_test.go",
         "check_test.go",
         "checkpoint_check_test.go",
@@ -111,6 +112,7 @@ go_test(
     deadline = 59,  # keep
     embed = [":sim"],
     embedsrcs = glob([
+        "testdata/n7-advance/*.itf.json",
         "testdata/n7-aggregate/*.itf.json",
         "testdata/n7-aggregate-fixed/*.itf.json",
         "testdata/n7-launch/*.itf.json",
