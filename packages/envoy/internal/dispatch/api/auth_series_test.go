@@ -99,7 +99,9 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 		t.Parallel()
 		registry := metrics.New()
 		issuer := newServiceTokenIssuer(t)
-		handler, _, _ := newTestServer(t, testServerOptions{metrics: registry, oidc: issuer.verifier(t)})
+		handler, _, _ := newTestServer(t, testServerOptions{
+			metrics: registry, oidc: issuer.verifier(t), accessAccounts: []ServiceSubject{{Subject: serviceTokenSubject}},
+		})
 		personal := mintAgentToken(t, handler).Token
 		serviceAccount := issuer.mint(t, serviceTokenAudience)
 		for _, row := range []authRow{
@@ -113,7 +115,7 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 				return agentRequest(t, handler, http.MethodGet, whoamiTarget, nil, "agent-token")
 			}},
 			{"a service-account token", authServiceToken, http.StatusOK, func() *httptest.ResponseRecorder {
-				return agentRequest(t, handler, http.MethodGet, whoamiTarget, nil, serviceAccount)
+				return agentRequest(t, handler, http.MethodGet, "/api/v1/access/person?person=alice@example.com", nil, serviceAccount)
 			}},
 			{"no credential", authNone, http.StatusUnauthorized, func() *httptest.ResponseRecorder {
 				return dispatchRequest(t, handler, http.MethodGet, whoamiTarget, nil, "")
