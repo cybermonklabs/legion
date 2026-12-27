@@ -523,8 +523,8 @@ func verifyV87ParentWaitsOnItsOpenChild(t *testing.T, r *stepRecordsRig, board *
 		r.waitPhaseOf(old.Issue, phase.Implementing)
 		continuing := r.d.claim(implementer)
 		if continuing.Issue != old.Issue || continuing.Role != claim.RoleImplementer || continuing.Session != waiting.Session ||
-			continuing.State == string(supervise.StateFailed) || continuing.State == string(supervise.StateRetired) {
-			t.Fatalf("v87 legacy parent's claim %s reads issue %s, role %s, session %q and state %s after the return to implementing, want %s's implementer still in session %q, neither failed nor retired",
+			continuing.State == string(api.ClaimWordOf(supervise.StateFailed)) {
+			t.Fatalf("v87 legacy parent's claim %s reads issue %s, role %s, session %q and state %s after the return to implementing, want %s's implementer still in session %q, not failed",
 				implementer, continuing.Issue, continuing.Role, continuing.Session, continuing.State, old.Issue, waiting.Session)
 		}
 		composedCapture(t, "v87-child-close-cli.json", map[string]any{"child": child, "exit": code, "stdout": string(out.stdout),

@@ -83,34 +83,10 @@ steps() {
   sha256sum "$DSJ_SPEC" | tee -a "$OUT/run.txt"
 
   phase tools "Go and Bun, as the tree pins them"
-  dockerfile=packages/daemon/docker/worker.Dockerfile
-  go_version=$(awk -F= '$1 == "ARG GO_VERSION" { print $2; exit }' "$dockerfile")
-  go_sha256=$(awk -F= '$1 == "ARG GO_SHA256" { print $2; exit }' "$dockerfile")
-  if ! [[ $go_version =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ && $go_sha256 =~ ^[0-9a-f]{64}$ ]]; then
-    echo "$dockerfile pins no ARG GO_VERSION and ARG GO_SHA256 this run reads: [$go_version] [$go_sha256]"
-    return 1
-  fi
-  bun_version=$(tr -d '[:space:]' < .bun-version)
-  . .github/scripts/ci-tools.sh
-  bun_row_version=$(ci_tools_field bun-linux-x64 version)
-  bun_sha256=$(ci_tools_digest bun-linux-x64)
-  if [ "$bun_row_version" != "$bun_version" ]; then
-    echo ".github/ci-tools.yaml's bun-linux-x64 row pins Bun [$bun_row_version], not .bun-version's $bun_version"
-    return 1
-  fi
-  echo "go=$go_version sha256 $go_sha256 (the tarball)" | tee -a "$OUT/run.txt"
-  echo "bun=$bun_version sha256 $bun_sha256 (the binary)" | tee -a "$OUT/run.txt"
-  curl -fsSL --retry 3 -o "$S/tools/go.tgz" "https://go.dev/dl/go${go_version}.linux-amd64.tar.gz"
-  echo "$go_sha256  $S/tools/go.tgz" | sha256sum -c -
-  tar -C "$S/tools" -xzf "$S/tools/go.tgz"
-  rm -f "$S/tools/go.tgz"
+  toolchain=$(install_pinned_toolchain "$S/tools")
+  jq -r '"go=\(.go) sha256 \(.go_sha256) (the tarball)", "bun=\(.bun) sha256 \(.bun_sha256) (the binary)"' <<<"$toolchain" |
+    tee -a "$OUT/run.txt"
   go version
-  curl -fsSL --retry 3 -o "$S/tools/bun.zip" "https://github.com/oven-sh/bun/releases/download/bun-v${bun_version}/bun-linux-x64.zip"
-  unzip -q -o "$S/tools/bun.zip" -d "$S/tools"
-  ci_tools_verify bun-linux-x64 "$S/tools/bun-linux-x64/bun" "$(ci_tools_source_name bun-linux-x64 primary)"
-  mv "$S/tools/bun-linux-x64/bun" "$S/tools/bin/bun"
-  ln -sf bun "$S/tools/bin/bunx"
-  rm -rf "$S/tools/bun.zip" "$S/tools/bun-linux-x64"
   bun --version
   node --version
   ls /ms-playwright

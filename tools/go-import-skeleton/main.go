@@ -1,12 +1,9 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"go/parser"
 	"go/token"
-	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,85 +18,38 @@ func main() {
 
 func run(args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: go-import-skeleton <out> '[\"source\", \"destination\"]'... | @<params>")
+		return fmt.Errorf("usage: go-import-skeleton <out> <file>=<path>... | @<params>")
 	}
 	out, files := args[0], args[1:]
-	var input io.Reader
 	if len(files) == 1 && strings.HasPrefix(files[0], "@") {
-		params, err := os.Open(strings.TrimPrefix(files[0], "@"))
+		params, err := os.ReadFile(strings.TrimPrefix(files[0], "@"))
 		if err != nil {
 			return err
 		}
-		defer params.Close()
-		input = params
-	} else {
-		input = strings.NewReader(strings.Join(files, "\n"))
+		files = strings.Fields(string(params))
 	}
-	type mapping struct {
-		file, path string
-	}
-	mappings := make([]mapping, 0, len(files))
-	destinations := make(map[string]string, len(files))
-	directories := make(map[string]bool)
-	decoder := json.NewDecoder(input)
-	for {
-		var pair []string
-		if err := decoder.Decode(&pair); err == io.EOF {
-			break
-		} else if err != nil {
-			return fmt.Errorf("decode source mapping: %w", err)
+	for _, arg := range files {
+		file, path, ok := strings.Cut(arg, "=")
+		if !ok || file == "" || path == "" || filepath.IsAbs(path) || strings.HasPrefix(filepath.Clean(path), "..") {
+			return fmt.Errorf("argument %q is no <file>=<relative path>", arg)
 		}
-		if len(pair) != 2 {
-			return fmt.Errorf("source mapping must be a JSON array of two strings")
-		}
-		file, path := pair[0], pair[1]
-		if file == "" || path == "." || !fs.ValidPath(path) || strings.ContainsAny(path, "\\\x00") {
-			return fmt.Errorf("mapping %q needs a nonempty source and a normalized relative destination", pair)
-		}
-		isGo, isMod := strings.HasSuffix(path, ".go"), strings.HasSuffix(path, "/go.mod") || path == "go.mod"
+		isGo, isMod := strings.HasSuffix(path, ".go"), filepath.Base(path) == "go.mod"
 		if !isGo && !isMod {
 			continue
 		}
-		if previous, exists := destinations[path]; exists {
-			return fmt.Errorf("destination %q is repeated by %q and %q", path, previous, file)
-		}
-		if directories[path] {
-			return fmt.Errorf("destination %q collides with an output directory", path)
-		}
-		for i := strings.LastIndexByte(path, '/'); i >= 0; i = strings.LastIndexByte(path[:i], '/') {
-			parent := path[:i]
-			if _, exists := destinations[parent]; exists {
-				return fmt.Errorf("destination %q collides with output file %q", path, parent)
-			}
-			directories[parent] = true
-		}
-		destinations[path] = file
-		mappings = append(mappings, mapping{file, path})
-	}
-	for _, mapping := range mappings {
-		file, path := mapping.file, mapping.path
 		src, err := os.ReadFile(file)
 		if err != nil {
 			return err
 		}
-		if strings.HasSuffix(path, ".go") {
+		if isGo {
 			src = skeleton(src)
 		}
-		dest := filepath.Join(out, filepath.FromSlash(path))
+		dest := filepath.Join(out, path)
 		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 			return err
 		}
-		output, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-		if err != nil {
+		if err := os.WriteFile(dest, src, 0o644); err != nil {
 			return err
-		}
-		_, writeErr := output.Write(src)
-		closeErr := output.Close()
-		if writeErr != nil {
-			return writeErr
-		}
-		if closeErr != nil {
-			return closeErr
 		}
 	}
 	return nil

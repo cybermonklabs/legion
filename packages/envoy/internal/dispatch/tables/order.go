@@ -32,25 +32,9 @@ func (s *Set) Closure(module string) []string {
 }
 
 func (s *Set) OrderProblems() []Problem {
-	problems := s.DependencyProblems()
+	problems := s.edgeProblems()
 	problems = append(problems, s.claimProblems()...)
 	return append(problems, s.treeProblems(false)...)
-}
-
-// EdgeProblems reports the current invalid dependency order, or the problems after adding
-// module's dependency on target when the current order is valid.
-func (s *Set) EdgeProblems(module, target string) []Problem {
-	if problems := s.DependencyProblems(); len(problems) > 0 {
-		return problems
-	}
-	with := *s
-	with.Modules = slices.Clone(s.Modules)
-	for i, m := range with.Modules {
-		if m.ID == module {
-			with.Modules[i].DependsOn = append(slices.Clone(m.DependsOn), "dispatch-"+target)
-		}
-	}
-	return with.DependencyProblems()
 }
 
 func (s *Set) ClaimsOfNoFile() []Claim {
@@ -122,8 +106,7 @@ func edgePath(edges map[string][]string, from, to string) []string {
 
 func notePath(id string) string { return ArchitectureDir + "/" + id + ".md" }
 
-// DependencyProblems checks the module dependency graph independently of source and claim validity.
-func (s *Set) DependencyProblems() []Problem {
+func (s *Set) edgeProblems() []Problem {
 	edges := s.moduleEdges()
 	var problems []Problem
 	for _, to := range edges["lib"] {
@@ -191,7 +174,7 @@ func (s *Set) claimProblems() []Problem {
 		}
 		if (c.path == WireRoot || strings.HasPrefix(c.path, WireRoot+"/")) && !wireClaimAllowed(c) {
 			problems = append(problems, Problem{c.path, fmt.Sprintf(
-				"%s.md: the claim %q is under %s, where a module note claims only the root and the kit packages blocks, doctree and events (dispatch-lib), its own family %s/%s, or its own events file %s/events/%s.go",
+				"%s.md: the claim %q is under %s, where a module note claims only the root and the kit packages blocks, doctree, events and report (dispatch-lib), its own family %s/%s, or its own events file %s/events/%s.go",
 				c.note, c.path, WireRoot, WireRoot, c.module, WireRoot, c.module)})
 		}
 	}
@@ -202,7 +185,7 @@ func wireClaimAllowed(c claim) bool {
 	rel := strings.TrimPrefix(c.path, WireRoot)
 	if c.kind == directoryClaim {
 		switch rel {
-		case "", "/blocks", "/doctree", "/events":
+		case "", "/blocks", "/doctree", "/events", "/report":
 			return c.module == "lib"
 		}
 		return rel == "/"+c.module

@@ -1,15 +1,10 @@
 """go_module_proxy: the Go modules of this repository's workspace, as a GOPROXY=file:// tree.
 
-The one Go module mechanism of the tests that run a go command (bazel/tools/defs.bzl's go tool):
-every module a go command of such a test downloads comes from this tree, which Bazel keys on the
-workspace and module files that name the modules and on the SDK (the host programs it also runs
-are named below).
+The workspace Go tool (bazel/tools/defs.bzl) reads this tree. Bazel keys it on the
+workspace and module files that name the modules, and on the Go SDK.
 
-The tree is a build action's output, not a repository rule's. A repository is fetched while its
-BUILD file is loaded, so every CI leg that analyzes a test holding it would run `go mod download`
-again, some hundreds of MB, even for a test the remote cache serves. An action's output is keyed by
-its inputs, so a leg whose go.sum files match an earlier run's reads the tree from the remote
-cache, and only where a test that holds it runs.
+The workspace and graph proxies are build actions. A worker can reuse their output from
+the remote action cache instead of downloading the workspace during target analysis.
 
 The action copies the srcs (go.work, go.work.sum, each go.mod and go.sum) into a scratch tree at
 their workspace paths and runs module-proxy.sh over it, this repository's one Go
@@ -27,9 +22,9 @@ do not pin. A .mod file is held to its sum line, or to sum.golang.org where the 
 go alone. It keeps the .mod and .zip files of the download cache, the form a GOPROXY serves, and
 writes each .info as {"Version":"<version>"} alone: the proxy's .info also carries a time and the
 module's VCS origin, which no checksum covers and no build reads.
-The action reads proxy.golang.org (requires-network), with the host's shell, coreutils and
-certificate roots, which its key does not hold; the bytes it keeps are those the sums pin, so its
-key is a sound key for them.
+The action reads proxy.golang.org (requires-network), so a remote run keeps it on the machine that
+runs Bazel (no-remote-exec). It uses that machine's shell, coreutils and certificate roots, which its
+key does not hold; the bytes it keeps are those the sums pin, so its key is a sound key for them.
 With mode = "sums", the downloader fetches each module version the srcs' go.sum and go.work.sum
 files name, rather than what `go mod download` of their go.mod files fetches: the zip and go.mod of
 each version a line pins with h1:, and the go.mod alone of each other. Its srcs are the files that
@@ -52,13 +47,17 @@ against sum.golang.org where they hold none.
 go_import_skeleton: that skeleton, written by tools/go-import-skeleton from srcs' .go
 files, at their paths, with each go.mod whole (a nested module's go.mod marks where its parent's
 packages end). //bazel/go:check_go_work_sum reads it in place of the sources too.
-Source/destination mappings are JSON string pairs, so filename whitespace and equals signs remain
-part of their paths through the action's parameter file.
 
 go_module_proxy_repository: a repository whose one target, :proxy, is that tree. The target is a
 build action's all the same; it sits in a repository of its own so that its runfiles are outside
 the main repository's, which bazel/sh/harness.sh copies whole into each harness's own tree.
+
+pinned_go_module_proxy is for a single module. Its repository rule acquires and verifies
+the module files; a sandboxed build action unpacks the archive. Bazel's repository
+contents cache lets a new worker restore that archive without contacting the Go origin.
 """
+
+load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
 
 _SCRIPT = """\
 set -euo pipefail
@@ -123,7 +122,7 @@ def _go_module_proxy_impl(ctx):
         inputs = depset(ctx.files.srcs + graph_inputs + [ctx.file._pinned, ctx.file._downloader, sdk.go, sdk.root_file], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
         outputs = [out],
         env = env,
-        execution_requirements = {"requires-network": "1"},
+        execution_requirements = {"no-remote-exec": "1", "requires-network": "1"},
         mnemonic = "GoModuleProxy",
         progress_message = "Downloading the Go modules %{label} names",
     )
@@ -152,37 +151,6 @@ def _go_import_skeleton_impl(ctx):
     files.use_param_file("@%s", use_always = True)
     files.set_param_file_format("multiline")
     files.add_all(ctx.files.srcs, map_each = _skeleton_arg)
-    destinations = {}
-    directories = {}
-    external = {}
-    for src in ctx.files.srcs:
-        dest = _skeleton_path(src)
-        if dest == None:
-            continue
-        if dest in destinations:
-            fail("duplicate skeleton destination %s: %s and %s" % (dest, destinations[dest], src.path))
-        if dest in directories:
-            fail("skeleton destination collides with an output directory: %s" % dest)
-        parts = dest.split("/")
-        for depth in range(1, len(parts)):
-            parent = "/".join(parts[:depth])
-            if parent in destinations:
-                fail("skeleton destination %s is below output file %s" % (dest, parent))
-            directories[parent] = True
-        destinations[dest] = src.path
-        if src.owner.workspace_root:
-            external[dest] = True
-    originals = {}
-    for src in ctx.files.original_srcs:
-        if not src.is_source or src.owner.workspace_root or _skeleton_path(src) != src.path or not src.path.startswith("packages/envoy/"):
-            fail("skeleton original is not an Envoy source in the main repository: %s" % src.path)
-        if src.path in originals:
-            fail("duplicate skeleton original: %s" % src.path)
-        originals[src.path] = True
-    missing = sorted([dest for dest in external if dest not in originals])
-    extra = sorted([path for path in originals if path not in external])
-    if missing or extra:
-        fail("skeleton external copies and originals differ: missing originals %s; extra originals %s" % (missing, extra))
     ctx.actions.run(
         executable = ctx.executable._tool,
         arguments = [args, files],
@@ -193,34 +161,16 @@ def _go_import_skeleton_impl(ctx):
     )
     return [DefaultInfo(files = depset([out]))]
 
-def _skeleton_path(src):
-    if not src.basename.endswith(".go") and src.basename != "go.mod":
-        return None
-    root = src.owner.workspace_root
-    if root:
-        if not src.path.startswith(root + "/") or any([part in ["", ".", ".."] for part in root.split("/")]) or "\\" in root:
-            fail("skeleton source path %s is not under its external workspace root %s" % (src.path, root))
-        path = src.path[len(root) + 1:]
-        if not path.startswith("packages/envoy/"):
-            fail("external skeleton source is not under packages/envoy: %s" % src.path)
-    else:
-        path = src.short_path
-    if "\\" in path or any([part in ["", ".", ".."] for part in path.split("/")]):
-        fail("unsafe skeleton destination: %s" % path)
-    return path
-
 def _skeleton_arg(src):
-    path = _skeleton_path(src)
-    return json.encode([src.path, path]) if path != None else None
+    return "%s=%s" % (src.path, src.short_path) if src.extension == "go" or src.basename == "go.mod" else None
 
 go_import_skeleton = rule(
     implementation = _go_import_skeleton_impl,
     attrs = {
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The modules' trees: their .go files are cut and their go.mod files kept, at their paths, and other files left out."),
-        "original_srcs": attr.label_list(allow_files = True, doc = "Main-repository source labels matching the external Envoy copies, used only for graph provenance and never as action inputs."),
         "_tool": attr.label(default = Label("//tools/go-import-skeleton"), executable = True, cfg = "exec"),
     },
-    doc = "The srcs' Go files cut after their imports and go.mod files kept whole, using JSON source/destination pairs to preserve filenames and restore external Envoy copies to their original repository-relative paths.",
+    doc = "The srcs' Go files, each cut after its imports, as one directory.",
 )
 
 def _go_module_proxy_repository_impl(rctx):
@@ -249,4 +199,86 @@ go_module_proxy_repository = repository_rule(
         "graph": attr.bool(doc = "go_module_proxy's graph."),
     },
     doc = "A repository whose target :proxy is the go_module_proxy of srcs.",
+)
+
+def _extract_go_module_proxy_impl(ctx):
+    out = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run(
+        arguments = ["-xf", ctx.file.archive.path, "-C", out.dirname, "--one-top-level=" + out.basename],
+        executable = ctx.attr._tar[DefaultInfo].files_to_run,
+        execution_requirements = {"block-network": "1"},
+        inputs = [ctx.file.archive],
+        mnemonic = "ExtractGoModuleProxy",
+        outputs = [out],
+    )
+    return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles([out]))]
+
+extract_go_module_proxy = rule(
+    implementation = _extract_go_module_proxy_impl,
+    attrs = {
+        "archive": attr.label(mandatory = True, allow_single_file = [".tar"]),
+        "_tar": attr.label(default = "@tar//:tar", executable = True, cfg = "exec"),
+    },
+)
+
+def _pinned_go_module_proxy_impl(rctx):
+    if rctx.attr.base_state:
+        if rctx.attr.srcs or not rctx.attr.base_module:
+            fail("pinned_go_module_proxy: base_state takes base_module, not srcs")
+        state = rctx.path(rctx.attr.base_state)
+        kind = rctx.read(state).strip()
+        if kind not in ("base", "none", "unset"):
+            fail("pinned_go_module_proxy: unexpected comparison state %r" % kind)
+        srcs = [state.dirname.get_child("files").get_child(rctx.attr.base_module).get_child(name) for name in ("go.mod", "go.sum")] if kind == "base" else []
+    else:
+        if rctx.attr.base_module or sorted([src.name.split("/")[-1] for src in rctx.attr.srcs]) != ["go.mod", "go.sum"]:
+            fail("pinned_go_module_proxy: srcs must be one go.mod and its go.sum")
+        srcs = [rctx.path(src) for src in rctx.attr.srcs]
+
+    archiver = rctx.path(rctx.attr._archiver)
+    environment = {"BASH_ENV": None, "LC_ALL": "C", "PATH": "/usr/bin:/bin"}
+    if srcs:
+        sdk = rctx.path(rctx.attr._sdk_root).dirname
+        downloader = rctx.path(rctx.attr._downloader)
+        pinned = rctx.path(rctx.attr._pinned)
+        for src in srcs:
+            rctx.file("input/" + src.basename, rctx.read(src), executable = False)
+        result = rctx.execute([
+            "bash",
+            downloader,
+            sdk.get_child("bin", "go"),
+            pinned,
+            rctx.path("input"),
+            rctx.path("files"),
+            rctx.name,
+        ], environment = environment)
+        if result.return_code:
+            fail("pinned_go_module_proxy %s: %s%s" % (rctx.name, result.stdout, result.stderr))
+        rctx.delete("input")
+    result = rctx.execute(["bash", archiver, rctx.path(".")], environment = environment)
+    if result.return_code:
+        fail("pinned_go_module_proxy %s: %s%s" % (rctx.name, result.stdout, result.stderr))
+    rctx.file("BUILD.bazel", """\
+load("@@//bazel/go:module_proxy.bzl", "extract_go_module_proxy")
+
+extract_go_module_proxy(
+    name = "proxy",
+    archive = "files.tar",
+    visibility = ["//visibility:public"],
+)
+""", executable = False)
+    return rctx.repo_metadata(reproducible = True)
+
+pinned_go_module_proxy = repository_rule(
+    implementation = _pinned_go_module_proxy_impl,
+    attrs = {
+        "srcs": attr.label_list(allow_files = True, doc = "The source labels of one go.mod and its go.sum."),
+        "base_state": attr.label(allow_single_file = True, doc = "State file of a change_base repository, instead of srcs."),
+        "base_module": attr.string(doc = "Module directory below the change_base repository's files/; omitted where using srcs."),
+        "_archiver": attr.label(default = "//bazel:change-base-archive.sh", allow_single_file = True),
+        "_downloader": attr.label(default = "//bazel/go:module-proxy.sh", allow_single_file = True),
+        "_pinned": attr.label(default = "//bazel/tools:go-module-pinned.sh", allow_single_file = True),
+        "_sdk_root": attr.label(default = HOST_COMPATIBLE_SDK.same_package_label("ROOT"), allow_single_file = True),
+    },
+    doc = "Acquire one module's verified Go proxy during repository loading; :proxy extracts it offline.",
 )

@@ -12,8 +12,8 @@ body: |-
     template alone, and a file under a mount whose files the template does not show (a ConfigMap
     or Secret with no `items` or an optional one, a claim, NFS, an `emptyDir`) is told only where
     the record names it. An entry the operator drops keeps reaching a kept pod made with it until
-    the pod is replaced, as an issue pod is at its idle release or when the controller replaces it
-    with `replace_pod`. A pod made before this release carries no record: until it is replaced it is
+    the pod is replaced, including when the controller replaces it with `replace_pod`. A pod made
+    before this release carries no record: until it is replaced it is
     told the configuration's current entries that it can be shown to hold, in the configuration's
     order, so it leaves out every file under such a mount, and an overlay renamed since reaches it
     without its old file. No update round opens over it for that. A launch that keeps a pod and
