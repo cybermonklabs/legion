@@ -261,9 +261,9 @@ func assertV87DefaultRun(t *testing.T, pool *store.Pool, old earlyV87Issue) {
 	var place int
 	var planVersion, entry int64
 	var token, role string
-	if err := pool.QueryRow(t.Context(), `select (select count(*) from plan_tasks where issue = $1 and generation = $2),
-		p.position, p.plan_version, coalesce(s.entry, 0), coalesce(s.claim, ''), coalesce(s.role, '') from plan_tasks p
-		left join step_starts s on s.issue = p.issue and s.generation = p.generation and s.task = p.task and s.kind = 'step'
+	if err := pool.QueryRow(t.Context(), `select (select count(*) from retained_tasks where issue = $1 and generation = $2),
+		p.position, p.plan_version, coalesce(s.entry, 0), coalesce(s.claim, ''), coalesce(s.role, '') from retained_tasks p
+		left join retained_runs s on s.issue = p.issue and s.generation = p.generation and s.task = p.task and s.kind = 'step'
 		and s.place = p.position and s.run = 'open' where p.issue = $1 and p.generation = $2 and p.task = 'default'`, old.Issue, old.Generation).
 		Scan(&count, &place, &planVersion, &entry, &token, &role); err != nil {
 		t.Fatalf("v87 default-plan migration did not give %s its one default task at its saved step: %v", old.Form, err)

@@ -102,7 +102,7 @@ func TestAFailAtAStepWithNoEarlierImplementationStepReturnsTheTaskToItOnce(t *te
 		t.Helper()
 		var state, kind string
 		var position, pass int
-		if err := h.store.Pool().QueryRow(ctx, `select state, running_kind, position, pass from plan_tasks
+		if err := h.store.Pool().QueryRow(ctx, `select state, running_kind, position, pass from retained_tasks
 			where issue = $1 and generation = 1 and task = 'a'`, key).Scan(&state, &kind, &position, &pass); err != nil {
 			t.Fatalf("read task a: %v", err)
 		}

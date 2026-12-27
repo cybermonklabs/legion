@@ -33,7 +33,7 @@ func (r *stepRecordsRig) testerBeforeReviewer() error {
 	var tester string
 	if err := r.st.Pool().QueryRow(context.Background(), `select coalesce(max(starts) filter (where place = 4), 0),
 		coalesce(max(starts || ' ' || run) filter (where place = 3), '')
-		from step_starts where issue = $1 and task = 'default' and kind = 'step' and place in (3, 4)`,
+		from retained_runs where issue = $1 and task = 'default' and kind = 'step' and place in (3, 4)`,
 		r.key).Scan(&reviewerStarts, &tester); err != nil {
 		return fmt.Errorf("read the starts of %s's tester and reviewer: %w", r.key, err)
 	}

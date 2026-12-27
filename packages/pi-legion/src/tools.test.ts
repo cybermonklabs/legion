@@ -3670,6 +3670,7 @@ test("an architect's operation set is the tree's operations and none of the agen
       "handoff_complete",
       "ready_for_update",
       "declare_wait",
+      "acknowledge_wait",
       "read_build",
     ]);
   }

@@ -510,6 +510,25 @@ func (p ProjectCreatedPayload) WithRankRevision(revision *int64) any {
 	return p
 }
 
+const ProjectRankOrderField = "rank_order"
+
+// ProjectRankOrder is the committed order of issues that wait for a slot.
+type ProjectRankOrder struct {
+	Revision int64    `json:"revision"`
+	Keys     []string `json:"keys" nullable:"false"`
+}
+
+type ProjectRankOrderEventPayload struct {
+	Project
+	Changed   []string         `json:"changed"`
+	RankOrder ProjectRankOrder `json:"rank_order"`
+}
+
+func (p ProjectRankOrderEventPayload) WithRankRevision(revision *int64) any {
+	p.RankRevision = revision
+	return p
+}
+
 // The two visibilities a project has (projects.visibility). Every full member sees a public
 // project; a private one is seen only by its owner and the people and groups its access list
 // names.
@@ -867,21 +886,37 @@ type IssueAdvance struct {
 	Inherited bool   `json:"inherited"`
 }
 
+// IssueEligibility records whether any blocked_by target still holds the issue.
+// A response that did not read eligibility omits both fields.
+type IssueEligibility struct {
+	Eligible      *bool    `json:"eligible,omitempty"`
+	UnmetBlockers []string `json:"unmet_blockers,omitzero"`
+}
+
+func NewIssueEligibility(unmet []string) IssueEligibility {
+	if unmet == nil {
+		unmet = []string{}
+	}
+	eligible := len(unmet) == 0
+	return IssueEligibility{Eligible: &eligible, UnmetBlockers: unmet}
+}
+
 // Issue is the complete native issue record.
 type Issue struct {
-	Key                    string          `json:"key"`
-	Project                string          `json:"project"`
-	Number                 int             `json:"number"`
-	Title                  string          `json:"title"`
-	Status                 string          `json:"status"`
-	Priority               *int            `json:"priority"`
-	ResolvedPriority       *int            `json:"resolved_priority"`
-	PriorityFrom           *string         `json:"priority_from"`
-	Rank                   string          `json:"rank"`
-	Labels                 []string        `json:"labels"`
-	Parent                 *string         `json:"parent"`
-	BlockedBy              []string        `json:"blocked_by"`
-	Needs                  []string        `json:"needs"`
+	Key              string   `json:"key"`
+	Project          string   `json:"project"`
+	Number           int      `json:"number"`
+	Title            string   `json:"title"`
+	Status           string   `json:"status"`
+	Priority         *int     `json:"priority"`
+	ResolvedPriority *int     `json:"resolved_priority"`
+	PriorityFrom     *string  `json:"priority_from"`
+	Rank             string   `json:"rank"`
+	Labels           []string `json:"labels"`
+	Parent           *string  `json:"parent"`
+	BlockedBy        []string `json:"blocked_by"`
+	Needs            []string `json:"needs"`
+	IssueEligibility
 	Advances               []IssueAdvance  `json:"advances"`
 	AdvancesRevision       int64           `json:"advances_revision"`
 	Assignee               *string         `json:"assignee"`

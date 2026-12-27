@@ -826,7 +826,7 @@ func (r *Runtime) createPane(ctx context.Context, spec runtime.SpawnSpec, argv [
 		if err == nil {
 			return report, nil
 		}
-		if res.exitCode != 0 && targetAbsent(res) {
+		if res.exitCode > 0 && targetAbsent(res) {
 			return paneReport{}, err
 		}
 	}
@@ -856,6 +856,9 @@ func (r *Runtime) revokePane(ctx context.Context, permit string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if res.exitCode > 0 && targetAbsent(res) {
+		return false, nil
+	}
 	if res.exitCode != 0 {
 		return false, fmt.Errorf("tmux could not revoke the pane start%s", failed(res))
 	}
@@ -877,6 +880,9 @@ func (r *Runtime) recoverPane(ctx context.Context, permit string) error {
 		";", "display-message", "-p", "listed"))
 	if err != nil {
 		return err
+	}
+	if res.exitCode > 0 && targetAbsent(res) {
+		return nil
 	}
 	fields := strings.Fields(res.stdout)
 	if res.exitCode != 0 || len(fields) == 0 || fields[len(fields)-1] != "listed" {

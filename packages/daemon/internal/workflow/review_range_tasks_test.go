@@ -196,7 +196,7 @@ func (r *rangeRig) decides(task, state, head string) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	if _, err := r.records.tx.Exec(r.t.Context(), `update step_starts set record = $7
+	if _, err := r.records.tx.Exec(r.t.Context(), `update retained_runs set record = $7
 		where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
 		run.Ref.Issue(), int64(run.Ref.Generation()), run.Ref.Task().String(), run.Ref.Kind(), run.Ref.Position(), run.Ref.Starts(), body); err != nil {
 		r.t.Fatal(err)

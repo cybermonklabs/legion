@@ -36,6 +36,9 @@
     "delegated_result": {
       "$ref": "#/components/schemas/TaskDependencyResult"
     },
+    "delivery_ready": {
+      "type": "boolean"
+    },
     "dependency_inputs": {
       "items": {
         "$ref": "#/components/schemas/TaskDependencyResult"

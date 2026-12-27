@@ -15,6 +15,7 @@ type TaskWorkflowImportClient interface {
 }
 
 type TaskWorkflowImport struct {
+	TeamRun                string                `json:"team_run,omitempty"`
 	ID                     string                `json:"import_id"`
 	Plan                   *TaskImportPlan       `json:"plan,omitempty"`
 	Attempts               []TaskImportAttempt   `json:"attempts"`
@@ -92,4 +93,24 @@ func (c *HTTPClient) ImportTaskWorkflow(ctx context.Context, issue string, input
 		return receipt, fmt.Errorf("Dispatch returned an incomplete task import receipt for %s", issue)
 	}
 	return receipt, nil
+}
+
+type TaskImportContinuation struct {
+	ID         string            `json:"import_id"`
+	Plan       string            `json:"plan_id"`
+	Generation int64             `json:"generation"`
+	Start      int64             `json:"start"`
+	Attempt    TaskImportAttempt `json:"attempt"`
+}
+
+type TaskContinuationReceipt struct {
+	ID   string `json:"import_id"`
+	Plan string `json:"plan_id"`
+	Run  string `json:"run"`
+}
+
+func (c *HTTPClient) ContinueTaskWorkflow(ctx context.Context, issue string, input json.RawMessage) (TaskContinuationReceipt, error) {
+	var receipt TaskContinuationReceipt
+	err := c.request(ctx, http.MethodPut, workflowIssuePath(issue)+"/workflow/import/continuation", input, &receipt)
+	return receipt, err
 }

@@ -556,8 +556,8 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 			tester := putWorkerClaim(t, pool, key, key, claim.RoleTester, 1, supervise.StateIdle)
 			reviewer := putWorkerClaim(t, pool, key, key, claim.RoleReviewer, 1, supervise.StateFailed)
 			markGivenEntry(t, pool, reviewer, 4)
-			execSweepFixture(t, pool, `update plan_steps set together = true
-				where issue = $1 and generation = 1 and task = 'default' and position = 4`, key)
+			execSweepFixture(t, pool, `update retained_task_roles set member.together = true
+				where issue = $1 and generation = 1 and task = 'default' and (member).position = 4`, key)
 			const head = "joined-review-head"
 			if tc.technical {
 				execSweepFixture(t, pool, `update claims set served_entry = given_entry where token = $1`, reviewer)
@@ -652,7 +652,7 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 							and issue = $1 and subject = $3 and episode = $4),
 						exists(select 1 from core_live_obligations where core = 'workflow' and project = $2
 							and issue = $1 and subject = $5 and episode = $6)
-					from plan_tasks where issue = $1 and generation = 1 and task = 'default'`,
+					from retained_tasks where issue = $1 and generation = 1 and task = 'default'`,
 					key, testProject, subject, int64(episode), testerSubject, int64(testerEpisode)).
 					Scan(&leadUnchanged, &nothingTaken, &reviewOwed, &testerOwed); err != nil {
 					t.Fatal(err)

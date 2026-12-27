@@ -26,7 +26,7 @@ const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinke
 const pullRequestPlan = `(select json_build_object('githubRepo', i.github_repo, 'repo', i.repo, 'defaultBranch', i.default_branch, 'tasks',
 	(select json_agg(json_build_object('task', t.task, 'branch', t.branch, 'needs', t.needs,
 	'merges', t.merges, 'doesNotMerge', t.does_not_merge, 'state', t.state,
-	'place', json_build_object('kind', t.running_kind, 'position', t.position)) order by t.task)
+	'place', json_build_object('kind', t.running_kind, 'position', (t.progress).position)) order by t.task)
 	from plan_tasks t where t.issue = i.key and t.generation = i.generation))
 	from issues i where i.key = pull_requests.issue)`
 
@@ -659,9 +659,9 @@ func setsOf(byIssue map[string][]pullRequestRow) map[string][]PullRequest {
 func taskRunPullRequests(ctx context.Context, tx pgx.Tx, issues []string, only, describe string) (map[string]map[string]*RunPullRequest, error) {
 	rows, err := tx.Query(ctx, `select plan_tasks.issue, plan_tasks.task, run.pr_repo, run.pr_number
 		from plan_tasks join issues on issues.key = plan_tasks.issue and issues.generation = plan_tasks.generation
-		join lateral (select r.pr_repo, r.pr_number from step_starts r
+		join lateral (select r.pr_repo, r.pr_number from retained_runs r
 			where r.issue = plan_tasks.issue and r.generation = plan_tasks.generation and r.task = plan_tasks.task
-				and r.kind = plan_tasks.running_kind and r.place = plan_tasks.position
+				and r.kind = plan_tasks.running_kind and r.place = (plan_tasks.progress).position
 			order by r.starts desc limit 1) run on true
 		where plan_tasks.issue = any($1) and ($2::text = '' or plan_tasks.task = $2) and plan_tasks.running_kind <> ''`, issues, only)
 	if err != nil {
@@ -834,7 +834,7 @@ func latestRunPullRequest(ctx context.Context, tx pgx.Tx, task TaskID, place Tas
 	}
 	var repo *string
 	var number *int
-	err := tx.QueryRow(ctx, `select pr_repo, pr_number from step_starts
+	err := tx.QueryRow(ctx, `select pr_repo, pr_number from retained_runs
 		where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 order by starts desc limit 1`,
 		task.issue, int64(task.generation), task.id, place.Kind, place.Position).Scan(&repo, &number)
 	switch {

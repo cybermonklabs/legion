@@ -288,7 +288,7 @@ func assertEndedTesterDefect(t *testing.T, h *harness, facts *factRecorder, req 
 	}
 	var verdict, report string
 	pool := h.store.Pool()
-	if err := pool.QueryRow(t.Context(), `select verdict, handoff_record from phases
+	if err := pool.QueryRow(t.Context(), `select verdict, handoff_record from retained_phases
 		where issue = $1 and step_task = 'c' and step_place = 1 and role = 'tester'`, key).Scan(&verdict, &report); err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +355,7 @@ func TestMergedAttesterFallbackRecordsItsOwnFailure(t *testing.T) {
 	}
 	report := lastCompletion(t, facts).HandoffRecord
 	var kept, verdict string
-	if err := h.store.Pool().QueryRow(t.Context(), `select handoff_record, verdict from phases
+	if err := h.store.Pool().QueryRow(t.Context(), `select handoff_record, verdict from retained_phases
 		where issue=$1 and step_task='c' and step_place=1 and role='tester'`, key).Scan(&kept, &verdict); err != nil {
 		t.Fatal(err)
 	}

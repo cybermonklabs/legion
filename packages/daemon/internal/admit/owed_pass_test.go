@@ -249,6 +249,34 @@ const (
 
 const inventoryRoot = "LEGION-101"
 
+// TestARankOrderRunsItsOwnPass keeps the RankOrder row of the retired fact-kind inventory: Dispatch's
+// committed order admits the waiting root in its own pass, which pays the pass the wake before it owed.
+func TestARankOrderRunsItsOwnPass(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission, reads := passCounted(t, 1)
+	reads.Store = publishingStore()
+	seedRewritten(t, pool)
+	oweOnePass(t, pool, admission)
+	seedWaiting(t, pool, inventoryRoot, "A")
+	seedNoRankRoute(t, pool)
+	reads.live = 0
+
+	applyUnsettled(t, pool, "inventory", "the-row", intake.RankOrder{Project: testProject, Revision: 1, Keys: []string{inventoryRoot}},
+		rewriteIssue{rewritten}, admission)
+
+	if !holdsSlot(t, pool, inventoryRoot) {
+		t.Fatalf("RankOrder left %s waiting with a slot free, want it admitted by the fact's own pass", inventoryRoot)
+	}
+	if reads.live == 0 {
+		t.Fatal("RankOrder read none of the project's live records, want its own pass's read")
+	}
+	if owed, paid := owedCounts(admission); owed != 1 || paid != 1 {
+		t.Fatalf("RankOrder left the owed count %d and the count paid %d, want 1 and 1: its pass pays the pass the wake before it owed",
+			owed, paid)
+	}
+}
+
 func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 	t.Parallel()
 	const running = "LEGION-RUNNING"

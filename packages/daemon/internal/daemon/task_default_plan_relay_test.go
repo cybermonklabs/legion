@@ -83,9 +83,11 @@ func TestClaimedDefaultPlanRelaysTheProvenArchitectSession(t *testing.T) {
 	if _, err := st.HoldSessions(ctx, "legion", token, supervise.RecordedHolds(session, "")); err != nil {
 		t.Fatal(err)
 	}
-	snapshot.People = &dispatch.WorkflowPeople{Waits: []dispatch.WorkflowWait{{
-		ID: "4aec7520-9ab6-4fce-90d0-4e7f8e822512", AskID: "3f179884-9fd5-462d-b574-c01c4265fe69",
-		AskRevision: 5, Current: true,
+	ask := dispatch.WorkflowAsk{ID: "3f179884-9fd5-462d-b574-c01c4265fe69", Revision: 5, State: "open", WaitingOn: "human"}
+	ask.Link = "dispatch://" + issue + "/ask/" + ask.ID
+	snapshot.People = &dispatch.WorkflowPeople{Asks: []dispatch.WorkflowAsk{ask}, Waits: []dispatch.WorkflowWait{{
+		ID: "4aec7520-9ab6-4fce-90d0-4e7f8e822512", AskID: ask.ID, Link: ask.Link, AskRevision: ask.Revision, Current: true,
+		Declared: &dispatch.WorkflowPeopleSource{EventID: 30, Sequence: 6, Actor: dispatch.Actor{Kind: "session", ID: session}},
 	}}}
 	if err := work.applyTaskSnapshot(ctx, snapshot, client, defaults); err != nil {
 		t.Fatal(err)
@@ -95,7 +97,7 @@ func TestClaimedDefaultPlanRelaysTheProvenArchitectSession(t *testing.T) {
 		t.Fatalf("an unanswered issue wait selected a default plan: %+v", got)
 	default:
 	}
-	snapshot.People.Waits[0].Answered = &dispatch.WorkflowPeopleSource{EventID: 32, Sequence: 6}
+	snapshot.People.Waits[0].Answered = &dispatch.WorkflowPeopleSource{EventID: 32, Sequence: 7, Actor: dispatch.Actor{Kind: "user", ID: "alice"}}
 	actor := store.PauseActor{Kind: store.PauseByOperator}
 	if _, _, err := st.Pause(ctx, store.PauseRequest{
 		Project: "LEGION", By: actor, At: time.Now(), Reason: "hold new native selections while swapping binaries", StopRow: pause.StopRow,

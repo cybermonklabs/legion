@@ -63,7 +63,7 @@ func supersededHeldEntry(t *testing.T, other obsoleteHoldOwe, resend bool) {
 		key, int64(generation), task).Scan(&taskState); err != nil {
 		t.Fatalf("read task %s after the migration: %v", task, err)
 	}
-	if issue := readIssue(t, pool, key); taskState != "running" || issue == nil || issue.Phase != phase.Testing {
+	if issue := predecessorIssue(t, st, key); taskState != "running" || issue == nil || issue.Phase != phase.Testing {
 		t.Fatalf("after the migration, task %s is %s and the issue is %+v; want the task running and the issue testing", task, taskState, issue)
 	}
 	if got := obsoleteHoldRuns(t, pool, key); got != runs {
@@ -203,7 +203,7 @@ func heldJoinedGroup(t *testing.T, testerClaim, reviewerClaim joinedClaim, repor
 		t.Fatalf("after the migration, task %s is %s for %q with reports %v; want running with no hold and reports %v",
 			joinedTask, taskState, reason, joined, want)
 	}
-	issue := readIssue(t, pool, joinedKey)
+	issue := predecessorIssue(t, st, joinedKey)
 	switch {
 	case issue == nil || issue.Generation != joinedGeneration:
 		t.Fatalf("after the migration, issue = %+v; want %s at generation %d", issue, joinedKey, joinedGeneration)
@@ -451,6 +451,8 @@ func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerClaim, reviewerCla
 	if subjects := obsoleteHoldLiveSubjects(t, pool, joinedKey); len(subjects) != 0 {
 		t.Fatalf("the predecessor holds obligations %v for %s; want none", subjects, joinedKey)
 	}
+	restore := openRetainedHistory(t, st)
+	defer restore()
 	return roleEntryRun(t, pool, joinedKey, claim.RoleTester), roleEntryRun(t, pool, joinedKey, claim.RoleReviewer)
 }
 

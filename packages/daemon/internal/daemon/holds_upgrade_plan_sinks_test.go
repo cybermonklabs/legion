@@ -111,7 +111,7 @@ func planOfTwoTasksThroughMigration(t *testing.T, reason string, needs bool) {
 		t.Fatalf("predecessor issue %s from %s for %q, task a %s, task b %s, %d obligations, %d points; want held from implementing for %q, task a held, task b waiting and none",
 			issuePhase, from, hold, a, b, obligations, points, reason)
 	}
-	held := roleEntryRun(t, pool, key, role)
+	held := predecessorEntryRun(t, st, key, role)
 	if held.Mark != record.RunOpen || held.Ref.Generation() != generation || held.Ref.Task().String() != task ||
 		held.Ref.Kind() != record.PlaceStep || held.Ref.Position() != place || held.Entry.Entry != entry ||
 		held.Claim != token || held.Entry.Task != work {

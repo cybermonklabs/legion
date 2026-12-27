@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -25,6 +26,62 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestDeliveryInputsWakeTheProjectWhoseBlockerInheritsRank(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	handler, database := tour.handler, tour.database
+	owner := rankOrderIssues(t, handler, database, "CORE", "m", "z")
+	middle := rankOrderIssues(t, handler, database, "MID", "y")[0]
+	lender := rankOrderIssues(t, handler, database, "SIDE", "a")[0]
+	seedExec(t, database, "the upstream issues in todo", `update issues set status = 'todo' where key = any($1)`, owner)
+	patchRankOrderIssue(t, handler, middle, map[string]any{"needs_add": []string{owner[1]}})
+	patchRankOrderIssue(t, handler, lender, map[string]any{"needs_add": []string{middle}})
+	requirePublishedOrder(t, handler, database, "the transitive dependency", "CORE", 1, owner[1], owner[0])
+	seedExec(t, database, "the default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', 'base', '{}', now())`, closeRepo)
+	if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, tour.served.deps.Events, delivery.PullRequestHead{
+		Repo: closeRepo, Number: 71, HeadSHA: headCommit, HeadRef: "legion/work", BaseRef: "main", State: "merged",
+		IssueKey: &middle, AttributionSource: "title", AttributionComplete: true, Title: "A protected change",
+		URL: "https://github.com/acme/widgets/pull/71", MergeCommitSHA: baseMergeCommit,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dependencyEventAfter(t, tour, middle, delivery.FinalizedEventType, 0)
+	runTaskDependencyOutbox(t, tour)
+	wait := func(count int, what string, expected ...string) {
+		t.Helper()
+		testwait.Until(t, what, func() (bool, bool) {
+			var seen int
+			if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where project_key = 'CORE'
+				and type = 'project.updated' and jsonb_typeof(payload->'rank_order') = 'object' and published_at is not null`).Scan(&seen); err != nil {
+				t.Fatal(err)
+			}
+			return seen >= count, seen >= count
+		})
+		requirePublishedOrder(t, handler, database, what, "CORE", count, expected...)
+	}
+	wait(2, "the protected merge", owner[0], owner[1])
+	rig := taskWorkflowRig{routeTour: tour, issue: tourIssue{Key: middle}, daemon: outageByItsDaemon(t, tour, "MID", nil).As}
+	rig.setPlan(t, map[string]any{"id": "one", "role": "implementer"}, map[string]any{"id": "two", "role": "implementer"})
+	dependencyEventAfter(t, tour, middle, model.PlanRecordedEventType, 0)
+	wait(3, "the second planned merge", owner[1], owner[0])
+	revision := func() int64 {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/CORE/rank-order", nil, "alice")
+		return decodeBody[projectRankOrderAnswer](t, wantStatus(t, "the upstream order", response, http.StatusOK)).Revision
+	}
+	before := revision()
+	seedExec(t, database, "bind the first task without editing its slot", `insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+		values ($1, 71, $2, 'default/one')`, closeRepo, middle)
+	if after := revision(); after <= before {
+		t.Fatalf("the binding changed the upstream revision from %d to %d", before, after)
+	}
+	seedExec(t, database, "the second integration was cancelled", `update workflow_task_slots set cancelled = true where issue_key = $1 and task_id = 'two'`, middle)
+	wait(4, "the cancellation", owner[0], owner[1])
+	seedExec(t, database, "the protected base changed", `update merge_window_repositories set default_branch = 'other' where repo = $1`, closeRepo)
+	wait(5, "the protected base change", owner[1], owner[0])
+}
 
 func TestTaskMutationWakesDependentIssues(t *testing.T) {
 	tour := newRouteTour(t)
@@ -332,6 +389,7 @@ func runTaskDependencyOutbox(t *testing.T, tour *routeTour) *bus.Client {
 			Publisher:          client,
 			Broker:             tour.served.deps.Events,
 			Listen:             tour.database.Pool.Listener,
+			RunRankOrders:      tour.served.runRankOrders,
 			TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeys,
 		}).Run(ctx)
 	}()

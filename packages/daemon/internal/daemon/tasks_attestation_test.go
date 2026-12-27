@@ -89,7 +89,7 @@ func (r *tasksRig) seedEarlierReaderRuns(ctx context.Context, tx pgx.Tx) error {
 func (r *tasksRig) requirePublishedFirstTesterPass(task, head string) {
 	r.t.Helper()
 	var originalStep string
-	if err := r.st.Pool().QueryRow(r.t.Context(), `select record->>'id' from step_starts
+	if err := r.st.Pool().QueryRow(r.t.Context(), `select record->>'id' from retained_runs
 		where issue = $1 and task = 'c' and kind = 'step' and place = 1 and starts = 2`, r.key).Scan(&originalStep); err != nil || originalStep == "" {
 		r.t.Fatalf("read C's original tester's step record: %q (%v)", originalStep, err)
 	}
@@ -130,7 +130,7 @@ func (r *tasksRig) assertAttestationReturn() {
 		r.t.Fatalf("the failure did not return only A and suspend C while retaining B: %v", tasks)
 	}
 	var pass, place int
-	if err := r.st.Pool().QueryRow(context.Background(), `select pass, position from plan_tasks where issue = $1 and task = 'a'`, r.key).Scan(&pass, &place); err != nil {
+	if err := r.st.Pool().QueryRow(context.Background(), `select pass, position from retained_tasks where issue = $1 and task = 'a'`, r.key).Scan(&pass, &place); err != nil {
 		r.t.Fatal(err)
 	}
 	if pass != 1 || place != 1 {
@@ -175,11 +175,11 @@ type dependentStepSnapshot struct {
 func (r *tasksRig) dependentStepSnapshot(task string) dependentStepSnapshot {
 	r.t.Helper()
 	var snapshot dependentStepSnapshot
-	if err := r.st.Pool().QueryRow(context.Background(), `select pass, position, join_attempt from plan_tasks
+	if err := r.st.Pool().QueryRow(context.Background(), `select pass, position, join_attempt from retained_tasks
 		where issue = $1 and generation = 1 and task = $2`, r.key, task).Scan(&snapshot.pass, &snapshot.position, &snapshot.attempt); err != nil {
 		r.t.Fatal(err)
 	}
-	if err := r.st.Pool().QueryRow(context.Background(), `select starts, run from step_starts
+	if err := r.st.Pool().QueryRow(context.Background(), `select starts, run from retained_runs
 		where issue = $1 and task = $2 and kind = 'step' and place = 1`, r.key, task).Scan(&snapshot.starts, &snapshot.run); err != nil {
 		r.t.Fatal(err)
 	}

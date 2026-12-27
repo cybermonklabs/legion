@@ -283,7 +283,7 @@ func TestTheBootStartsAClaimTheProjectReleaseStoppedFromTheRowWhereItsTaskStands
 		retro.Entry.Entry <= step.Entry.Entry {
 		t.Fatalf("the implementer's entry runs in the retro = %+v, want its step's and its retro's, each with its own work, the retro's on the higher entry", runs)
 	}
-	if _, err := pool.Exec(t.Context(), `update step_starts set entry = $3 where issue = $1 and generation = $2 and task = 'a' and kind = 'step'
+	if _, err := pool.Exec(t.Context(), `update retained_runs set entry = $3 where issue = $1 and generation = $2 and task = 'a' and kind = 'step'
 		and place = 1 and entry = $4`, root.Key, int64(root.Generation), retro.Entry.Entry, step.Entry.Entry); err != nil {
 		t.Fatalf("level the implementer's step run with its retro run: %v", err)
 	}

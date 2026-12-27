@@ -241,7 +241,7 @@ func (r *ownerStepsRig) stepStarts() []string {
 
 func (r *ownerStepsRig) stepStartsOf(key string) []string {
 	r.t.Helper()
-	rows, err := r.st.Pool().Query(context.Background(), `select task, kind, place, starts, run from step_starts where issue = $1
+	rows, err := r.st.Pool().Query(context.Background(), `select task, kind, place, starts, run from retained_runs where issue = $1
 		order by task, kind, place, starts`, key)
 	if err != nil {
 		r.t.Fatalf("read the step starts of %s: %v", key, err)
@@ -265,7 +265,7 @@ func (r *ownerStepsRig) stepStartsOf(key string) []string {
 
 func (r *ownerStepsRig) stepStartsOfGeneration(key string, generation uint64) []string {
 	r.t.Helper()
-	rows, err := r.st.Pool().Query(context.Background(), `select task, kind, place, starts, run from step_starts
+	rows, err := r.st.Pool().Query(context.Background(), `select task, kind, place, starts, run from retained_runs
 		where issue = $1 and generation = $2 order by task, kind, place, starts`, key, generation)
 	if err != nil {
 		r.t.Fatalf("read the step starts of %s at generation %d: %v", key, generation, err)
@@ -289,7 +289,7 @@ func (r *ownerStepsRig) stepStartsOfGeneration(key string, generation uint64) []
 
 func (r *ownerStepsRig) deletePlanRows() {
 	r.t.Helper()
-	for _, table := range []string{"plan_steps", "plan_tasks", "issue_plans"} {
+	for _, table := range []string{"retained_task_roles", "plan_tasks", "issue_plans"} {
 		r.exec("delete from "+table+" where issue = $1", r.key)
 	}
 }
@@ -297,7 +297,7 @@ func (r *ownerStepsRig) deletePlanRows() {
 func (r *ownerStepsRig) planRows() int {
 	r.t.Helper()
 	var count int
-	if err := r.st.Pool().QueryRow(context.Background(), `select (select count(*) from plan_steps where issue = $1)
+	if err := r.st.Pool().QueryRow(context.Background(), `select (select count(*) from retained_roles where issue = $1)
 		+ (select count(*) from plan_tasks where issue = $1) + (select count(*) from issue_plans where issue = $1)`, r.key).Scan(&count); err != nil {
 		r.t.Fatalf("count the plan rows of %s: %v", r.key, err)
 	}

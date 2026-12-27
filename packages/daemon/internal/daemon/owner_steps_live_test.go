@@ -194,7 +194,7 @@ func (l *ownerStepsLive) defaultRowsHold() error {
 		return fmt.Errorf("%s's task default is %s, want done", l.key, state)
 	}
 	var places []string
-	rows, err = pool.Query(ctx, "select position || ' ' || role from plan_steps where issue = $1 and task = 'default' order by position", l.key)
+	rows, err = pool.Query(ctx, "select position || ' ' || role from retained_roles where issue = $1 and task = 'default' order by position", l.key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func (l *ownerStepsLive) defaultRowsHold() error {
 	}
 	rows.Close()
 	if want := []string{"1 planner", "2 implementer", "3 tester", "4 reviewer", "5 acceptance"}; !slices.Equal(places, want) {
-		return fmt.Errorf("%s's plan_steps of task default are %v, want %v", l.key, places, want)
+		return fmt.Errorf("%s's retained_roles of task default are %v, want %v", l.key, places, want)
 	}
 	starts := l.stepStarts()
 	for place := 1; place <= len(ownerStepsDefault); place++ {
@@ -216,7 +216,7 @@ func (l *ownerStepsLive) defaultRowsHold() error {
 			return fmt.Errorf("%s's step starts are %v, want task default's step %d started once", l.key, starts, place)
 		}
 	}
-	l.note("%s holds issue_plans %v, task default done, plan_steps %v, and one start of each step", l.key, versions, places)
+	l.note("%s holds issue_plans %v, task default done, retained_roles %v, and one start of each step", l.key, versions, places)
 	return nil
 }
 

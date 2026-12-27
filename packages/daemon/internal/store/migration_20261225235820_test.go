@@ -94,14 +94,14 @@ func TestTheGitHubReadMigrationPreservesAnOpenReviewersAssignment(t *testing.T) 
 	execAll(t, st,
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		 values ('LEGION-1', 'LEGION-1', 'LEGION', 'Review', 'reviewing', 1, 'needs_review', 'U', 1)`,
-		`insert into step_starts (issue,generation,task,kind,place,starts,claim,started_at,run,entry,branch,role,pr_repo,pr_number,start_commit)
-		 values ('LEGION-1',1,'default','step',4,1,'legion-legion-legion-1-reviewer',now(),'open',7,'legion/LEGION-1','reviewer','acme/widgets',42,repeat('1',40))`,
+		`insert into step_starts (issue,generation,task,kind,attempt,claim,started_at,run,entry,branch,role,pr_repo,pr_number,start_commit)
+		 values ('LEGION-1',1,'default','step',row(4,1)::retained_attempt,'legion-legion-legion-1-reviewer',now(),'open',7,'legion/LEGION-1','reviewer','acme/widgets',42,repeat('1',40))`,
 		`insert into review_assignments (issue,generation,tree_generation,own_pull_request,repo,number,head,assigned_by,assigned_at)
 		 select key,generation,tree_generation,42,'acme/widgets',77,repeat('2',40),'legion-legion-legion-1-architect',now() from issues where key='LEGION-1'`)
 	ctx := t.Context()
 	before := func() string {
 		return rowsAsText(t, st, `select concat_ws(' ',issue,generation,task,place,starts,entry,run,pr_number,start_commit)
-		 from step_starts where issue='LEGION-1'`)[0]
+		 from retained_runs where issue='LEGION-1'`)[0]
 	}
 	const wantRun = "LEGION-1 1 default 4 1 7 open 42 1111111111111111111111111111111111111111"
 	if run := before(); run != wantRun {

@@ -307,7 +307,18 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	op := &operation{Admission: a, fact: startFact(fact, a.now())}
 	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
-	if read, ok := fact.(intake.RankDecisionRead); ok {
+	switch read := fact.(type) {
+	case intake.RankOrder:
+		if read.Project != a.project {
+			op.pendingRank = intake.ProjectUpdated{Project: read.Project, Seq: read.Seq, RankRevision: &read.Revision}
+			break
+		}
+		matched, err := op.applyRankOrder(ctx, tx, read)
+		if err != nil || !matched {
+			return intake.Result{}, err
+		}
+		op.rankNeedsTaskRead = a.taskAdmission != nil
+	case intake.RankDecisionRead:
 		if err := store.LockAdmission(ctx, tx); err != nil {
 			return intake.Result{}, err
 		}
@@ -315,13 +326,13 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 		if err != nil || !matched {
 			return intake.Result{}, err
 		}
-		if op.rankNeedsTaskRead {
-			op.fact.owes = true
-			op.endFact(ctx)
-			return intake.Result{}, nil
-		}
-	} else {
+	default:
 		op.pendingRank = fact
+	}
+	if op.rankNeedsTaskRead {
+		op.fact.owes = true
+		op.endFact(ctx)
+		return intake.Result{}, nil
 	}
 	released, refusal, err := op.applyFact(ctx, tx, fact)
 	if err != nil {
@@ -658,7 +669,7 @@ func (a *Admission) passCatchUpReleases(ctx context.Context) {
 func passFact(fact intake.Fact) bool {
 	switch fact.(type) {
 	case intake.ProjectResumed, intake.CatchUpApplied, intake.DaemonBooted,
-		intake.ProjectUpdated, intake.RankDecisionRead, intake.RankExpired:
+		intake.ProjectUpdated, intake.RankOrder, intake.RankDecisionRead, intake.RankExpired:
 		return true
 	}
 	return false

@@ -64,7 +64,7 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		return fmt.Errorf("the architect of %s is stopped by %s: %w", c.Issue, issue.StoppedBy, supervise.ErrLaunchWaits)
 	}
 	if issue.Readmitted() == nil && issue.Phase == phase.Admitted && c.ServingGeneration == 0 {
-		stopped, native, err := firstArchitectAdmissionStopped(ctx, w.taskIssues.client, *issue)
+		stopped, native, err := firstArchitectAdmissionStopped(ctx, w.taskIssues.client, *issue, w.clockNow())
 		if err != nil {
 			return fmt.Errorf("start the architect of %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
 		}

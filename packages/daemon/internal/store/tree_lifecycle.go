@@ -308,7 +308,7 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 	what := fmt.Sprintf("read the agents of the plan of %s", issue)
 	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) (map[claim.Agent]claim.Role, error) {
 		rows, err := tx.Query(ctx, (`with role_steps as materialized (
-			select s.issue, s.generation, s.role, s.agent, s.agent_key from plan_steps s
+			select s.issue, s.generation, s.role, s.agent, s.agent_key from retained_roles s
 			join issues i on i.key = s.issue and i.generation = s.generation
 			where i.key = $2 and lower(i.project) = $1), `+
 			pods.AgentRolesCTE("role_steps"))+
