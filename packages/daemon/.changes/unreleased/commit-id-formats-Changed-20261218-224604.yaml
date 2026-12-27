@@ -5,8 +5,9 @@ body: >-
   build name takes either format too. Both read the form from `packages/envoy/commitid`.
   When an older supported shim or launcher refuses the first workspace read for the width of a
   SHA-256 merged head, the daemon asks that reader once more with only the SHA-1 heads. The same
-  compatibility applies to project-release unpushed reads. Other refusals and failed retries still
-  keep the read failed, and workspace results report the heads actually used.
+  compatibility applies to project-release unpushed reads. A shim's refusal of a workspace read
+  for a SHA-256 side head goes to the pod's launcher, which can answer. Other refusals and failed
+  retries still keep the read failed, and workspace results report the heads actually used.
   A store test holds the head checks of `defects`, `review_assignments` and `submitted_reviews`
   to `commitid.Valid`. The daemon refuses to start with a jj older than 0.44, where it refused one
   older than 0.38: a jj before 0.44 refuses `jj git init --colocate` in a SHA-256 repository and

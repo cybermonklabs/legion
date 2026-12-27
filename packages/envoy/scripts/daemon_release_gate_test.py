@@ -212,12 +212,14 @@ cat "$(dirname "$0")/trusted.json"
         self.verdict(self.run_gate(), 0, "GATE OPEN")
 
     def test_a_manifest_at_another_revision_than_the_deployment_refuses(self):
-        for revision in (CANDIDATE_HEAD, SHA256_DEPLOYMENT_HEAD, "main"):
+        for revision in (
+            CANDIDATE_HEAD, SHA256_DEPLOYMENT_HEAD, "main", DEPLOYMENT_HEAD + "\n", DEPLOYMENT_HEAD + "\0",
+        ):
             with self.subTest(revision=revision):
-                self.projects({"key": "EXAMPLE", "image": IMAGE}, revision=revision)
+                self.projects({"key": "EXAMPLE", "image": IMAGE}, trusted=False, revision=revision)
                 result = self.run_gate()
                 self.verdict(result, 3, "UNKNOWN")
-                self.assertIn(f"names revision {revision}, but", result.stdout)
+                self.assertIn(f"names revision {json.dumps(revision)}, but", result.stdout)
                 self.assertNotIn("imagetools", self.calls.read_text(encoding="utf-8"))
 
     def test_neutral_manifest_passes_and_reads_only_the_active_daemon_pin(self):

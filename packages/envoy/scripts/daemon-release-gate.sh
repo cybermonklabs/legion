@@ -503,11 +503,11 @@ load_entries() {
     return 0
   fi
   local manifest_revision status=0
-  if ! manifest_revision=$(jq -er '.revision' "$work/candidate.json" 2>"$work/err"); then
+  if ! manifest_revision=$(jq -e '.revision' "$work/candidate.json" 2>"$work/err"); then
     entries_error="cannot read the revision of project manifest $manifest_label: $(first_line "$work/err")"
     return 0
   fi
-  if [ "$manifest_revision" != "$deployment_head" ]; then
+  if [ "$manifest_revision" != "\"$deployment_head\"" ]; then
     entries_error="project manifest $manifest_label names revision $(printable "$manifest_revision"), but $deployment at $deployment_ref is $deployment_head"
     return 0
   fi
