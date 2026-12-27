@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"reflect"
@@ -97,4 +99,51 @@ func declaresMember(declared map[string]struct{}, member string) bool {
 		}
 	}
 	return false
+}
+
+func scanJSONMembers(body []byte, visit func(string, int, int) bool) error {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
+		return fmt.Errorf("expected a JSON object")
+	}
+	var value json.RawMessage
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		if err := decoder.Decode(&value); err != nil {
+			return err
+		}
+		end := int(decoder.InputOffset())
+		if !visit(key.(string), end-len(value), end) {
+			return nil
+		}
+	}
+	_, err := decoder.Token()
+	return err
+}
+
+func topLevelMember(body []byte, name string) (start, end int, found bool) {
+	err := scanJSONMembers(body, func(key string, from, to int) bool {
+		if key != name {
+			return true
+		}
+		start, end, found = from, to, true
+		return false
+	})
+	if err != nil {
+		return 0, 0, false
+	}
+	return start, end, found
+}
+
+func effectiveJSONStringMember(body []byte, name string) (start, end int, found bool, err error) {
+	err = scanJSONMembers(body, func(key string, from, to int) bool {
+		if strings.EqualFold(key, name) && from < to && body[from] == '"' {
+			start, end, found = from, to, true
+		}
+		return true
+	})
+	return start, end, found, err
 }

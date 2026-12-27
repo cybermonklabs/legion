@@ -10,6 +10,7 @@ go_library(
         "digit_byte.go",
         "doc.go",
         "head_runes.go",
+        "notice.go",
         "origins.go",
         "reference_images.go",
         "refs.go",
@@ -34,6 +35,7 @@ go_test(
         "diff_test.go",
         "fence_cases_test.go",
         "head_runes_test.go",
+        "notice_test.go",
         "origins_test.go",
         "refs_href_test.go",
         "refs_test.go",
@@ -73,6 +75,15 @@ exports_files(
         "//packages/envoy/internal/dispatch/refs:__pkg__",
         "//packages/envoy/internal/dispatch/text/mentions:__pkg__",
         "//packages/envoy/loadtest:__pkg__",
+    ],
+)
+
+exports_files(
+    ["testdata/cases/body-parties.json"],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/record:__pkg__",
+        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
     ],
 )
 
