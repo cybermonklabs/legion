@@ -106,12 +106,12 @@ function model() {
 function rows(db: Database) {
   return {
     tools: db
-      .query(
+      .query<{ session: string; hour: number; class: string; ms: number; calls: number }, []>(
         "SELECT session_id AS session, hour, class, ms, calls FROM experiment_tool_hours ORDER BY session_id, hour, class"
       )
       .all(),
     costs: db
-      .query(
+      .query<{ session: string; hour: number; usd: number; unpriced: number }, []>(
         "SELECT session_id AS session, hour, usd, unpriced FROM experiment_cost_hours ORDER BY session_id, hour"
       )
       .all(),
