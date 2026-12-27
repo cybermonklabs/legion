@@ -782,11 +782,11 @@ func (p *podLife) actsAtTheBound(s *upgradeStep) {
 	}) {
 		s.fail("the release did not record a stop of %s: %+v", r.implementer, result.Result.Claims)
 	}
-	p.rolesEnded(s, r.issue)
 	deleted := p.requireAuditedDelete(s, w, r.pod1)
 	if deleted.At.Before(view.BoundAt) {
 		s.fail("the release deleted pod %s at %s, before its bound %s, while the activity ran", r.pod1.UID, deleted.At, view.BoundAt)
 	}
+	p.releaseEndedRole(s, view.StartedAt, deleted)
 	p.noRead(s, w)
 	s.note("release %d stopped the role and deleted pod %s at %s, past its bound %s; Dispatch asks created %d, workspace notices %d",
 		result.ID, r.pod1.UID, deleted.At.Format(time.RFC3339Nano), view.BoundAt.Format(time.RFC3339Nano),
@@ -920,8 +920,8 @@ func (p *podLife) writerEnds(s *upgradeStep) {
 	if result.ID == 0 || result.FinishedAt == nil {
 		s.fail("the release did not finish: %+v", result)
 	}
-	p.rolesEnded(s, r.issue)
 	deleted := p.requireAuditedDelete(s, w, r.pod1)
+	p.releaseEndedRole(s, view.StartedAt, deleted)
 	if deleted.At.Before(stopped) || !deleted.At.Before(view.BoundAt) {
 		s.fail("the release deleted pod %s at %s, want after the writer stopped at %s and before the bound %s", r.pod1.UID, deleted.At, stopped, view.BoundAt)
 	}
@@ -1065,8 +1065,8 @@ func (p *podLife) continuesOnce(s *upgradeStep) {
 		return p.uidGone(s, r.pod1), r.pod1.UID
 	})
 	p.watchNoRead(s, w, 3*upgradeTick, "the observation window for a second finish", nil)
-	p.rolesEnded(s, r.issue)
 	deleted := p.requireAuditedDelete(s, w, r.pod1)
+	p.releaseEndedRole(s, letAt, deleted)
 	if deleted.At.Before(letAt) {
 		s.fail("the release deleted pod %s at %s, before the turn ended at %s", r.pod1.UID, deleted.At, letAt)
 	}
@@ -1098,4 +1098,31 @@ func (p *podLife) continuesOnce(s *upgradeStep) {
 	}
 	s.note("with no new release command, the boot continued the release, which deleted pod %s at %s, after the turn ended at %s, and finished once: %+v",
 		r.pod1.UID, deleted.At.Format(time.RFC3339Nano), letAt.Format(time.RFC3339Nano), counts)
+}
+
+const (
+	podLifeSessionEndedLine = "supervise: the claim's session ended; the claim is queued with its session kept"
+	podLifeReleaseStartLine = "workflow: the project release starts a queued claim that owns its issue's phase"
+)
+
+func (p *podLife) releaseEndedRole(s *upgradeStep, after time.Time, deleted podLifeAuditAct) {
+	r := p.upgradeRun
+	boot := p.currentBoot()
+	var ended time.Time
+	for _, line := range p.logged(s, boot, podLifeSessionEndedLine) {
+		at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(line["time"]))
+		if err == nil && line["claim"] == string(r.implementer) && !at.Before(after) {
+			ended = at
+			break
+		}
+	}
+	if ended.IsZero() {
+		s.fail("the release did not end role %s: %s logs no end of its session since %s", r.implementer, boot, after.Format(time.RFC3339Nano))
+	}
+	if deleted.At.Before(ended) {
+		s.fail("the release deleted pod %s at %s, before role %s ended at %s", r.pod1.UID, deleted.At.Format(time.RFC3339Nano), r.implementer,
+			ended.Format(time.RFC3339Nano))
+	}
+	s.note("role %s ended at %s, before the delete of pod %s at %s; the release's completion then started %d queued claims of the issue's phase again",
+		r.implementer, ended.Format(time.RFC3339Nano), r.pod1.UID, deleted.At.Format(time.RFC3339Nano), len(p.logged(s, boot, podLifeReleaseStartLine)))
 }
