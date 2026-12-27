@@ -191,7 +191,7 @@ The catch-up pass (`store.CatchUpRecipients`) writes the rows of what such a bui
 An owner, role or `intent:` subject, a null element and a session id longer than 1,905 bytes give no row, and neither does an event whose `created_at` is not finite; the pass logs such an event, and an event with such a session id, and passes.
 A row that stands keeps its reason, so a session the write's rows already name keeps the row of its route.
 
-What it reads: the published events, in `(published_at, id)` order through `events_person_words_published` (migration `20261223090103_events_person_words_published`), in batches of 500, each a transaction under the advisory lock `dispatch-recipients-catch-up`, so the batches of two processes take turns and write each row once.
+What it reads: the published events, in `(published_at, id)` order through `events_person_words_published` (migration `20261223090103_events_person_words_published`), in batches of 500, each a transaction under the advisory lock `dispatch-recipients-catch-up`, so one process's batch runs at a time and each row is written once.
 After its batches one statement reads every unpublished such event whose `published_destinations` already hold a session subject, as an older outbox records the destinations of an event it backs off, and writes their rows the same way.
 
 Its horizon: a publish records its transaction's start as `published_at`, so each pass first computes a bound as the keyword table's reach is computed (`store.ComputeTextVersionsReach`): the database's time, then the oldest start of another transaction that can update `events`.

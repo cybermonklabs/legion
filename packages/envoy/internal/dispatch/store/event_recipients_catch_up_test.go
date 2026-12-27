@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -165,12 +166,15 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		writing := holdPublishedRow(t, database, ids[0], "session-a")
 		storetest.WaitPastTheCatchUpMargin(t, database, published)
 
+		tries := &catchUpLockTries{}
+		passing := storetest.TracedStore(t, database, tries)
 		done := make(chan passResult, 1)
 		go func() {
-			pass, err := runPass(t.Context(), database)
+			pass, err := runPass(t.Context(), passing)
 			done <- passResult{pass, err}
 		}()
 		awaitALockWait(t, database, "transactionid", "the first batch's write to wait for the held row")
+		firstBatch := tries.count.Load()
 		between, _ := beginOpenTransaction(t, database)
 		locked := make(chan error, 1)
 		go func() {
@@ -184,7 +188,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		if err := testwait.Receive(t, "the pass's lock between the two batches", locked); err != nil {
 			t.Fatalf("take the pass's lock between the two batches: %v", err)
 		}
-		awaitALockWait(t, database, "advisory", "the second batch to wait for the pass's lock")
+		tries.awaitARefusal(t, firstBatch, "the second batch to try again for the pass's lock")
 		last, after := ids[len(ids)-2], ids[len(ids)-1]
 		afterFirst := storetest.ReadRecipientRows(t, database, []int64{last, after})
 		if len(afterFirst[last]) == 0 || len(afterFirst[after]) != 0 {
@@ -225,12 +229,13 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 			firstDone <- passResult{pass, err}
 		}()
 		awaitALockWait(t, database, "transactionid", "the first pass's first batch to wait for the held row")
-		other := storetest.SecondProcess(t, database)
+		tries := &catchUpLockTries{}
+		other := storetest.TracedStore(t, database, tries)
 		go func() {
 			pass, err := runPass(t.Context(), other)
 			secondDone <- passResult{pass, err}
 		}()
-		awaitALockWait(t, database, "advisory", "the second pass to wait for the first's batch")
+		tries.awaitARefusal(t, 0, "the second pass to try again for the lock the first's batch holds")
 		if err := writing.Rollback(t.Context()); err != nil {
 			t.Fatalf("let the first batch's write go on: %v", err)
 		}
@@ -244,6 +249,61 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 				first.pass.Read, second.pass.Read, len(ids))
 		}
 		requireEachPublishedRow(t, database, ids, "session-a")
+	})
+
+	t.Run("a boot's pass and a tick wait for another process's batch and hold no connection while they wait", func(t *testing.T) {
+		t.Parallel()
+		database := catchUpDatabase(t)
+		tries := &catchUpLockTries{}
+		waiting := storetest.TracedStore(t, database, tries)
+		behindABatch := func(ctx context.Context, what string, end func(batch pgx.Tx)) passResult {
+			t.Helper()
+			batch, _ := beginOpenTransaction(t, database)
+			if _, err := batch.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext('dispatch-recipients-catch-up'), 0)`); err != nil {
+				t.Fatalf("%s: hold the pass's lock as another process's batch does: %v", what, err)
+			}
+			before := tries.count.Load()
+			done := make(chan passResult, 1)
+			go func() {
+				pass, err := runPass(ctx, waiting)
+				done <- passResult{pass, err}
+			}()
+			tries.awaitARefusal(t, before, what+" to try again for the lock another process's batch holds")
+			testwait.Until(t, what+" to hold no connection between two tries", func() (int32, bool) {
+				held := waiting.Pool.Stat().AcquiredConns()
+				return held, held == 0
+			})
+			select {
+			case result := <-done:
+				t.Fatalf("%s ended while another process's batch held the lock: %+v", what, result)
+			default:
+			}
+			end(batch)
+			result := testwait.Receive(t, what, done)
+			_ = batch.Rollback(t.Context())
+			return result
+		}
+		release := func(batch pgx.Tx) {
+			if err := batch.Rollback(t.Context()); err != nil {
+				t.Fatalf("end the other process's batch: %v", err)
+			}
+		}
+		for _, what := range []string{"the boot's pass", "a tick"} {
+			ids, published := publishedPersonsComments(t, database, 1, "session-a")
+			storetest.WaitPastTheCatchUpMargin(t, database, published)
+			if result := behindABatch(t.Context(), what, release); result.err != nil || result.pass.Written != 1 {
+				t.Fatalf("%s answered %+v once the batch ended; want the row it waited to write", what, result)
+			}
+			requireEachPublishedRow(t, database, ids, "session-a")
+		}
+		ids, published := publishedPersonsComments(t, database, 1, "session-a")
+		storetest.WaitPastTheCatchUpMargin(t, database, published)
+		stopping, stop := context.WithCancel(t.Context())
+		defer stop()
+		if result := behindABatch(stopping, "a tick of a process that stops", func(pgx.Tx) { stop() }); !errors.Is(result.err, context.Canceled) {
+			t.Fatalf("a tick whose process stops answered %+v while the batch held the lock; want its context's end", result)
+		}
+		requireNoRows(t, database, ids[0], "after the tick that stopped before it had the lock")
 	})
 
 	t.Run("a marked event an older outbox published keeps its rows and gains one for a session they do not name", func(t *testing.T) {
@@ -528,6 +588,28 @@ type passResult struct {
 	err  error
 }
 
+// catchUpLockTries counts the tries for the catch-up pass's lock that the store it traces makes.
+type catchUpLockTries struct{ count atomic.Int64 }
+
+func (c *catchUpLockTries) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "pg_try_advisory_xact_lock(hashtext('dispatch-recipients-catch-up')") {
+		c.count.Add(1)
+	}
+	return ctx
+}
+
+func (*catchUpLockTries) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// awaitARefusal waits for the second try past before: only a refused try is followed by another
+// while the lock is held.
+func (c *catchUpLockTries) awaitARefusal(t *testing.T, before int64, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (int64, bool) {
+		tries := c.count.Load() - before
+		return tries, tries >= 2
+	})
+}
+
 func passOn(t *testing.T, db *store.Store) store.CatchUp {
 	t.Helper()
 	pass, err := runPass(t.Context(), db)
@@ -750,4 +832,36 @@ func catchUpStoreAs(t *testing.T, database *store.Store, role, password string) 
 		config.ConnConfig.User, config.ConnConfig.Password = role, password
 		config.MinConns, config.MinIdleConns = 0, 0
 	})
+}
+
+// A subject names the session whose own subject it is, in either form: the agent prefix and one
+// literal session, or the prefix, a project and that session. A wildcard, a dotted name, an empty
+// session and a subject of another family name none.
+func TestASubjectNamesTheSessionWhoseOwnSubjectItIs(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		subject, session string
+		ok               bool
+	}{
+		{"notifications.agent.ses-1", "ses-1", true},
+		{"notifications.agent.LINUX.ses-1", "ses-1", true},
+		{"notifications.agent._.ses-1", "ses-1", true},
+		{"notifications.agent.*", "", false},
+		{"notifications.agent.>", "", false},
+		{"notifications.agent.LINUX.*", "", false},
+		{"notifications.agent.LINUX.>", "", false},
+		{"notifications.agent.ses.dotted", "", false},
+		{"notifications.agent.LINUX.ses.dotted", "", false},
+		{"notifications.agent.", "", false},
+		{"notifications.agent.LINUX.", "", false},
+		{"notifications.role.lead", "", false},
+		{"notifications.role.LINUX.lead", "", false},
+		{"notifications.dispatch.issue.LINUX-1.comment.created", "", false},
+		{"intent:6b0c7a8e-0f4e-4d3c-9b2a-7d1e5f3a2c10", "", false},
+	} {
+		session, ok := store.SessionOfSubject(row.subject)
+		if session != row.session || ok != row.ok {
+			t.Errorf("SessionOfSubject(%q) = %q, %v; want %q, %v", row.subject, session, ok, row.session, row.ok)
+		}
+	}
 }

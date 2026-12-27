@@ -400,7 +400,7 @@ func (f *answersFixture) event(owner eventOwner, eventType string, actor model.A
 func publishedSessions(destinations []string) []string {
 	var sessions []string
 	for _, topic := range destinations {
-		if session, ok := contracts.SessionOfSubject(topic); ok && !slices.Contains(sessions, session) {
+		if session, ok := store.SessionOfSubject(topic); ok && !slices.Contains(sessions, session) {
 			sessions = append(sessions, session)
 		}
 	}

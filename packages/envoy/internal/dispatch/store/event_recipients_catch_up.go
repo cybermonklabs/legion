@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -51,13 +52,13 @@ func (k catchUpKey) after(other catchUpKey) bool {
 // CatchUpRecipients writes the event_recipients rows of what a build before the static recipients
 // published: a 'published' row for each session subject of the published_destinations of each
 // person's event of the types personWordsTypesSQL lists (model.PersonWordsEventTypesSQL, which
-// store may not import), each read by contracts.SessionOfSubject. A row is not written at the
-// commit, is of a person's words, takes its event's created_at and its subject's place among the
-// event's sessions, and leaves a row that stands as it is. An owner, role or intent subject, a
-// session past native.NativeSessionIDMaxBytes (recipients.Statement says why), a null element and
-// an event whose created_at is not finite give no row; such an event is logged once, by the batch
-// that reads it, and passed. A session left out for its length is logged by the batch that moves
-// the cursor past its event, once whatever number of passes and processes read the event.
+// store may not import), each read by SessionOfSubject. A row is not written at the commit, is of a
+// person's words, takes its event's created_at and its subject's place among the event's sessions,
+// and leaves a row that stands as it is. An owner, role or intent subject, a session past
+// native.NativeSessionIDMaxBytes (recipients.Statement says why), a null element and an event whose
+// created_at is not finite give no row; such an event is logged once, by the batch that reads it,
+// and passed. A session left out for its length is logged by the batch that moves the cursor past
+// its event, once whatever number of passes and processes read the event.
 //
 // The pass first computes its bound, in READ COMMITTED statements of their own, as
 // ComputeTextVersionsReach computes the keyword table's reach: T0, the database's time, and Tm, T0
@@ -73,8 +74,8 @@ func (k catchUpKey) after(other catchUpKey) bool {
 // cursor and the pass's own position; with neither, from the first published event where the pass
 // computed a bound, and otherwise above the end of the process's previous read, or from the first
 // where it has none. It writes their rows, moves the cursor to the last event it read below H,
-// where the pass computed one and that event is past the cursor, and commits. So two processes'
-// batches take turns, and the cursor passes only events every batch could see. The pass ends at a
+// where the pass computed one and that event is past the cursor, and commits. So one process's
+// batch runs at a time, and the cursor passes only events every batch could see. The pass ends at a
 // batch that reads fewer events than its size, which reached Tm; the end of the process's read is
 // then 1 µs less than the lesser of A, among the starts it could read, and Tm, so a publish whose
 // start the read saw stays above it. Last, one statement writes the rows of every unpublished
@@ -146,14 +147,11 @@ type catchUpBatchResult struct {
 
 func (s *Store) catchUpBatch(ctx context.Context, read *catchUpRead) (catchUpBatchResult, error) {
 	var batch catchUpBatchResult
-	tx, err := s.Pool.Begin(ctx)
+	tx, err := s.lockRecipientsCatchUp(ctx)
 	if err != nil {
-		return batch, fmt.Errorf("catch up the recipients: begin a batch: %w", err)
+		return batch, fmt.Errorf("catch up the recipients: begin a batch under the pass's lock: %w", err)
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
-	if err := lockRecipientsCatchUp(ctx, tx); err != nil {
-		return batch, fmt.Errorf("catch up the recipients: take the pass's lock: %w", err)
-	}
 	var cursor *catchUpKey
 	var stored catchUpKey
 	switch err := tx.QueryRow(ctx, `select published_at, event_id from event_recipients_catch_up`).Scan(&stored.at, &stored.id); {
@@ -254,11 +252,28 @@ func (s *Store) catchUpBatch(ctx context.Context, read *catchUpRead) (catchUpBat
 	return batch, nil
 }
 
-// lockRecipientsCatchUp takes the catch-up pass's lock for tx's transaction through the lock-wait
-// helper: a second process's pass waits there for as long as the first process's batch runs, which
-// the role's default statement_timeout does not bound.
-func lockRecipientsCatchUp(ctx context.Context, tx pgx.Tx) error {
-	return ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-recipients-catch-up'), 0)`)
+// lockRecipientsCatchUp begins a batch's transaction with the pass's lock held. While another
+// process's batch holds the lock it tries again, with pollSessionKey's pauses, until it has the
+// lock or ctx ends. Each try is a transaction of its own, since one left open through the wait
+// would hold back the bound of every pass that starts meanwhile (textVersionsOpenWritersQuery).
+func (s *Store) lockRecipientsCatchUp(ctx context.Context) (pgx.Tx, error) {
+	for pause := NextKeyPollPause(0); ; pause = NextKeyPollPause(pause) {
+		tx, err := s.Pool.Begin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		var locked bool
+		err = tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext('dispatch-recipients-catch-up'), 0)`).Scan(&locked)
+		if err == nil && locked {
+			return tx, nil
+		}
+		if err := errors.Join(err, tx.Rollback(context.WithoutCancel(ctx))); err != nil {
+			return nil, err
+		}
+		if err := s.clk().Sleep(ctx, pause); err != nil {
+			return nil, err
+		}
+	}
 }
 
 // catchUpUnpublished writes the rows of every unpublished person's event of types whose
@@ -319,7 +334,7 @@ func (r *catchUpRows) add(eventID int64, createdAt time.Time, destinations []pgt
 		if !subject.Valid {
 			continue
 		}
-		session, ok := contracts.SessionOfSubject(subject.String)
+		session, ok := SessionOfSubject(subject.String)
 		if !ok || slices.Contains(r.addressees[first:], session) {
 			continue
 		}
@@ -358,4 +373,17 @@ func (r catchUpRows) insert(ctx context.Context, db interface {
 		return 0, fmt.Errorf("catch up the recipients: write the rows: %w", err)
 	}
 	return tag.RowsAffected(), nil
+}
+
+// SessionOfSubject is the session whose own subject the given subject is, in either form
+// (contracts.TopicForms), and false for a wildcard, a dotted name, an empty session and a subject
+// of another family.
+func SessionOfSubject(subject string) (string, bool) {
+	for _, form := range contracts.TopicForms(subject) {
+		session, ok := strings.CutPrefix(form, contracts.AgentTopicPrefix)
+		if ok && session != "" && session != "*" && session != ">" && !strings.Contains(session, ".") {
+			return session, true
+		}
+	}
+	return "", false
 }
