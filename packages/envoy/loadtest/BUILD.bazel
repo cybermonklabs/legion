@@ -325,6 +325,7 @@ go_library(
         "tables.go",
         "upkeep_lines.go",
         "util.go",
+        "vector_identity.go",
         "vmsample.go",
         "webhook_rates.go",
         "webhooks.go",
@@ -1451,6 +1452,7 @@ go_test(
         "stublegion_test.go",
         "stubmergewindow_test.go",
         "testmain_test.go",
+        "vector_identity_test.go",
     ],
     data = glob(["cluster/manifests/*"]) + [
         "broker-calls-2026-11-30.json",

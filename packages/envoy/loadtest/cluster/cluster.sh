@@ -2625,6 +2625,7 @@ declare -A PLACEHOLDER_KIND=(
   [STUB_EMBED_KEY]=hex [STUB_MERGE_WINDOW_ANSWER_TIME]=answer_time [STUB_MERGE_WINDOW_NO_RECORD]=words [STUB_CHAT_KEY]=hex [STUB_BROKER_KEY]=hex [GITHUB_WEBHOOK_SECRET]=hex
   [MERGE_WINDOW_REPOS]=repos [MERGE_WINDOW_WORKER_URL]=worker_url [MERGE_BOT_MODES]=bot_modes [MERGE_BOT_GROUP_SIZES]=bot_sizes
   [SIGN_IN_CLIENT_SECRET]=hex [SIGN_IN_ISSUER_IP]=ip [FILE_STORE_IP]=ip
+  [STUB_EMBED_HOST]=dsn_host [STUB_EMBED_ALIAS]=pod [STUB_EMBED_DEPLOYMENT]=label_value [STUB_EMBED_IP]=ip
   [MERGE_GROUP_CANCELS]=cancels [CANCEL_APP_CLIENT_ID]=app_client_id [CANCEL_APP_PEM_B64]=pem_b64
   [LEGION_STATE_TOKEN_URLS]=legion_urls
 )
@@ -2761,7 +2762,9 @@ manifest_values() {
     (if .secrets.sign_in_client_secret != null then "SIGN_IN_CLIENT_SECRET=" + .secrets.sign_in_client_secret else empty end),
     (if .sign_in_issuer_ip != null then "SIGN_IN_ISSUER_IP=\(.sign_in_issuer_ip)" else empty end),
     (if .file_store_ip != null then "FILE_STORE_IP=\(.file_store_ip)" else empty end),
-    (if .stub_embed != null then "STUB_EMBED_KEY=\(.secrets.stub_embed_key)" else empty end)' \
+    (if .stub_embed != null then "STUB_EMBED_KEY=\(.secrets.stub_embed_key)" else empty end),
+    (if .stub_embed_ip != null then "STUB_EMBED_HOST=\(.stub_embed_host)", "STUB_EMBED_ALIAS=\(.stub_embed_host | sub(":[0-9]+$"; ""))",
+       "STUB_EMBED_DEPLOYMENT=\(.stub_embed_deployment)", "STUB_EMBED_IP=\(.stub_embed_ip)" else empty end)' \
     --arg grace "$GRACE_SECONDS_DEFAULT" --arg prestop "$PRESTOP_SECONDS_DEFAULT" --arg stub_port "$STUB_MERGE_WINDOW_PORT" \
     --arg mw_sample "$STUB_MERGE_WINDOW_SAMPLE_PATH" --arg legion_port "$STUB_LEGION_PORT" --arg hub_claim_default "$HUB_CLAIM_DEFAULT_GI" --arg p "$P" \
     --arg runner_deadline "$RUNNER_DEADLINE_SECONDS" --argjson readyz "$readyz" --argjson healthz "$healthz"
@@ -8598,6 +8601,7 @@ replay_mix_run() {
   replay_db_cpu "$name" "$dir"
   runner_exec cp "/work/logs/stub-embed-$name.log" "/work/steps/$name/stub-embed.log" ||
     note "replay-mix $name: copying the stub embedder's log into the step directory failed; judge-input reads no stub-embed.log"
+  copy_vectors_after "$name"
   replay_judge "$name" "/work/steps/$name/$base"
   runner_stop stub-broker TERM || die "stopping the replay broker before credential removal failed"
   rc=$(runner_wait stub-broker 60)

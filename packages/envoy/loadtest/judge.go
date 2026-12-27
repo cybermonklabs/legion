@@ -1240,9 +1240,10 @@ func voidMeasures(v *voidReadings) []measure {
 			unmeasured("void.embed.query.p95", unitRatio, voidEmbedLimit, compareAtMost, reason),
 			unmeasured("void.embed.query.p99", unitRatio, voidEmbedLimit, compareAtMost, reason),
 			unmeasured(measureVoidNoPodCPU, unitRatio, voidPodCPU, compareBelow, reason),
+			unmeasured(measureVoidVectors, unitCount, 0, compareAtMost, reason),
 		}
 	}
-	var out []measure
+	out := []measure{v.Vectors.measure()}
 	e := v.EmbedQuery
 	for _, q := range []struct {
 		name string

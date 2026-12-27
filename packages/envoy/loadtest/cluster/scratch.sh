@@ -816,7 +816,7 @@ prepare_fill() {
 prepare_seed_embedder() {
   OPT[embed-no-record]="the seed holds no vector, so its windows take the stand-in's before the graphs are built"
   OPT[stub-embed-latency]=1ms OPT[stub-embed-documents-latency]=1ms
-  stub_embed_up seed prepare
+  stub_embed_up seed prepare "$COPY_DIR"
 }
 
 prepare_seed_vectors() {

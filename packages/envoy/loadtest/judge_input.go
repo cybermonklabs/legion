@@ -306,7 +306,11 @@ func assembleJudgeInput(step, mixFlag, embedDelays string) (judgeInputJSON, erro
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
-	j.Void = &voidReadings{EmbedQuery: embed, DispatchCPU: podCPU, SearchDegraded: lines.searchDegraded()}
+	vectors, err := readCopyVectors(step)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
+	j.Void = &voidReadings{Vectors: vectors, EmbedQuery: embed, DispatchCPU: podCPU, SearchDegraded: lines.searchDegraded()}
 	return j, nil
 }
 
@@ -361,6 +365,7 @@ const stubEmbedLogFile = "stub-embed.log"
 var stubEmbedDrawnRE = regexp.MustCompile(`, query delay (\d+)us$`)
 
 type voidReadings struct {
+	Vectors        copyVectorsReading     `json:"vectors"`
 	EmbedQuery     embedQueryReading      `json:"embed_query"`
 	DispatchCPU    []podCPUReading        `json:"dispatch_cpu"`
 	SearchDegraded *searchDegradedReading `json:"search_degraded,omitempty"`

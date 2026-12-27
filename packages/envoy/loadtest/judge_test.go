@@ -601,6 +601,7 @@ func TestJudgeGivesEachReadingItHasNotUnmeasured(t *testing.T) {
 
 func voidInput(drawn int64, share float64) *voidReadings {
 	return &voidReadings{
+		Vectors: copyVectorsReading{Before: &copyVectors{Identities: map[string]int64{"a": 9}}, After: &copyVectors{Identities: map[string]int64{"a": 9}}},
 		EmbedQuery: embedQueryReading{
 			Production: &delayQuantiles{Count: 1000, P50Us: 10000, P95Us: 10000, P99Us: 10000},
 			Drawn:      &delayQuantiles{Count: 500, P50Us: drawn, P95Us: drawn, P99Us: drawn},
@@ -649,9 +650,10 @@ func TestJudgeWritesTheVoidLines(t *testing.T) {
 
 	gone := voidInput(10000, 0.5)
 	gone.EmbedQuery = embedQueryReading{Unmeasured: "the step holds no stub-embed.log"}
+	gone.Vectors = copyVectorsReading{Unmeasured: "the step holds no vectors-before.json"}
 	gone.DispatchCPU = []podCPUReading{{Pod: "dispatch-b", Unmeasured: "no sample of its envoy-dispatch container states a CPU limit (cpu.max)"}}
 	ms := voidMeasures(gone)
-	for _, id := range []string{"void.embed.query.p50", "void.embed.query.p95", "void.embed.query.p99", "void.dispatch.dispatch-b.cpu_p95"} {
+	for _, id := range []string{measureVoidVectors, "void.embed.query.p50", "void.embed.query.p95", "void.embed.query.p99", "void.dispatch.dispatch-b.cpu_p95"} {
 		if m := stateOf(ms, id); m.State != measureUnmeasured || m.Value != nil || m.Reason == "" {
 			t.Errorf("%s is %+v, want unmeasured with its reason", id, m)
 		}

@@ -42,6 +42,10 @@ spec:
       hostAliases:
         - ip: "__FILE_STORE_IP__"
           hostnames: [storage.__NAMESPACE__.svc.cluster.local]
+        # @stubembed
+        - ip: "__STUB_EMBED_IP__"
+          hostnames: ["__STUB_EMBED_ALIAS__"]
+        # @end
       containers:
         - name: envoy-dispatch
           image: __ENVOY_IMAGE__
@@ -253,7 +257,9 @@ spec:
             - name: DISPATCH_EMBEDDER
               value: azure
             - name: DISPATCH_AZURE_EMBED_ENDPOINT
-              value: https://__P__stub-embed.__NAMESPACE__.svc:8443
+              value: https://__STUB_EMBED_HOST__
+            - name: DISPATCH_AZURE_EMBED_DEPLOYMENT
+              value: "__STUB_EMBED_DEPLOYMENT__"
             - name: DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE
               value: "1000000"
             - name: DISPATCH_AZURE_EMBED_KEY

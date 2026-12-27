@@ -683,6 +683,8 @@ case $verb in
       *"get service stub-identity -o jsonpath={.spec.clusterIP}") printf '%s' "${FAKE_STUB_IDENTITY_IP-10.96.0.77}" ;;
       # file_store_place's read of Service storage's cluster IP: 10.96.0.78.
       *"get service storage -o jsonpath={.spec.clusterIP}") printf '10.96.0.78' ;;
+      # stub_embed_place's read of Service stub-embed's cluster IP: 10.96.0.79.
+      *"stub-embed -o jsonpath={.spec.clusterIP}") printf '10.96.0.79' ;;
       # copy_load_state's read of Service postgres's run label: FAKE_PG_SERVICE_RUN, or the lock's
       # run, as up labels the Service it applies.
       *"get service postgres -o jsonpath={.metadata.labels.dispatch-loadtest/run}")
@@ -988,6 +990,12 @@ case $verb in
     if [ -n "${FAKE_RUNNER_EXEC_FAIL:-}" ] && [ -f "$FAKE_RUNNER_EXEC_FAIL" ] && [ "$ctr" = runner ]; then
       echo 'error: cannot exec into a container in a completed pod; current phase is Failed' >&2
       exit 1
+    fi
+    # stub_embed_resolves asks each Dispatch pod where its embedder's host leads: FAKE_EMBED_RESOLVES,
+    # or the Service stub-embed's address.
+    if [[ " $* " == *" -c envoy-dispatch "*"getent hosts"* ]]; then
+      printf '%s   the-embedder\n' "${FAKE_EMBED_RESOLVES-10.96.0.79}"
+      exit 0
     fi
     recall_re=' exec (recall-[0-9a-f]+)-r8m2c -c recall '
     if [[ " $* " =~ $recall_re ]]; then
@@ -1399,6 +1407,17 @@ case $verb in
         ;;
       # replay-mix on a seed's copy: loadgen attribution-passes reads the window's attribution
       # passes into the step. The fake records its flags.
+      # The counts of the copy's vectors: the first prints the host and deployment that made them,
+      # FAKE_COPY_VECTORS, or nothing for a copy with none.
+      *"/work/loadgen copy-vectors "*)
+        printf '%s %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" "${c##*copy-vectors }" >>"$FAKE_DIR/copy-vectors-runs"
+        if [[ $c == *"-phase before"* ]]; then
+          f=${c##*-step }
+          f=$FAKE_DIR/runner${f%% *}
+          mkdir -p "$f" && printf '{}\n' >"$f/vectors-before.json"
+          [ -z "${FAKE_COPY_VECTORS:-}" ] || printf '%s\n' "$FAKE_COPY_VECTORS"
+        fi
+        ;;
       *"/work/loadgen attribution-passes "*)
         printf '%s\n' "${c##*attribution-passes }" >>"$FAKE_DIR/attribution-passes-runs"
         ;;
