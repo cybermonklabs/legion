@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
-	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -152,10 +151,7 @@ func (r *servingRig) stopCatchup(t *testing.T) {
 func (r *servingRig) startCatchup(t *testing.T) {
 	t.Helper()
 	catchuptest.FanoutOwned(t, r.cluster)
-	cmd := exec.Command(r.catchup.Cmd.Path)
-	cmd.Env = r.catchup.Cmd.Env
-	r.catchup = cmdtest.Start(t, "envoy-catchup", cmd)
-	r.catchup.WaitForOutput(t, `"msg":"catch-up started"`)
+	r.catchup = catchuptest.StartProcess(t, r.catchup.Cmd.Path, r.catchup.Cmd.Env)
 	r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, r.unfollow)
 }
 

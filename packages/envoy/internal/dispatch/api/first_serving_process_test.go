@@ -187,7 +187,7 @@ func (r servingRun) case08(t *testing.T) {
 			require.Equal(t, http.StatusCreated, reply.Code, reply.Body.String())
 
 			for _, path := range []string{"/api/v1/asks/" + ask + "/followers/" + followed, "/api/v1/comments/" + fixture.comment + "/followers/" + followed} {
-				requireAnswer(t, "a session's removal of another follower", rig.serve(caller.presenting(t, http.MethodDelete, path, brokerToken, nil)),
+				requireAnswer(t, "a session's removal of another follower", rig.serve(caller.presenting(t, http.MethodDelete, path, brokerToken, map[string]any{})),
 					http.StatusForbidden, "FOLLOWER_FORBIDDEN")
 				requireAnswer(t, "a personal token's removal of the session it names",
 					agentRequest(t, rig.handler, http.MethodDelete, path, namingSession(followed, nil), unproven), http.StatusNoContent, "")
@@ -363,14 +363,14 @@ func (r servingRun) case42(t *testing.T) {
 	}
 	for name, args := range map[string][]string{"migrate_wait": {"migrate", "wait"}, "migrate": {"migrate"}} {
 		t.Run(name, func(t *testing.T) {
-			environment := map[string]string{}
+			environment, refusal := map[string]string{}, "127.0.0.1"
 			if name == "migrate_wait" {
-				environment = map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MIGRATE_WAIT_ONCE": "1"}
+				environment, refusal = map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MIGRATE_WAIT_ONCE": "1"}, "migrate wait: missing database"
 			}
 			code, output := runServingDispatch(t, environment, args...)
 			require.NotZero(t, code, output)
 			require.NotContains(t, output, servingStepSetting)
-			require.Contains(t, output, "127.0.0.1", "the command refused for something other than its database")
+			require.Contains(t, output, refusal, "the command refused for something other than its database")
 		})
 	}
 }

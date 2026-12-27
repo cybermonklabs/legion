@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "catchuptest",
@@ -259,4 +259,26 @@ go_library(
         ],
         "//conditions:default": [],
     }),
+)
+
+go_test(
+    name = "catchuptest_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["program_test.go"],
+    data = ["//packages/envoy/cmd/catchup"],  # keep
+    embed = [":catchuptest"],
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "envoy-catchup",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/catchup)",
+        }],
+    })},  # keep
+    deps = [
+        "//packages/envoy/internal/catchup",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testnats",
+        "@com_github_stretchr_testify//require",
+    ],
 )
