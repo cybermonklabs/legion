@@ -11,23 +11,27 @@ func takeOwnImplStep(claim string) LineStep {
 }
 
 func takeOwnState(xPull, mPull string) State {
-	return State{Issue: "LEG-7", Tree: "LEG-1", Generation: 3, Owner: "LEG-1/architect", Attests: true, MovedAt: 100,
+	s := State{Issue: "LEG-7", Tree: "LEG-1", Generation: 3, Owner: "LEG-1/architect", Attests: true, MovedAt: 100,
 		PullRequest: PullRequest{State: xPull, Head: "x1", Repo: "o/r", Number: 31, Task: "x"},
 		Tasks: []Task{
 			{ID: "x", Line: []LineStep{takeOwnImplStep("LEG-7/impl-x")}, At: 1, State: TaskRunning,
 				PassedHead: "x1", JoinedHead: "x1", JoinedInputs: []Input{{Key: "head:x", Head: "x1"}}, ReadComparedKnown: true,
 				PullState: xPull, PullHead: "x1", PullRepo: "o/r", PullNumber: 31},
-			{ID: "m", Line: []LineStep{takeOwnImplStep("LEG-7/impl-m"), {Phase: Merging, Role: Merger, Claim: "LEG-7/merger"}},
-				At: 1, State: TaskRunning, Wait: WaitAttestation, Needs: []string{"x"}, PassedHead: "m1", JoinedHead: "m1",
-				JoinedInputs: []Input{{Key: "head:m", Head: "m1"}, {Key: "x", Head: "x1"}}, JoinAttempt: 1,
-				ReadCompared: []Input{{Key: "x", Head: "x1"}}, ReadComparedKnown: true,
+			{ID: "m", Line: []LineStep{takeOwnImplStep("LEG-7/impl-m"),
+				{Phase: Testing, Role: Tester, Claim: "LEG-7/test-m", Attests: true, Agent: "tester-m"},
+				{Phase: Merging, Role: Merger, Claim: "LEG-7/merger"}},
+				At: 2, State: TaskRunning, Wait: WaitAttestation, Needs: []string{"x"}, PassedHead: "m1", JoinedHead: "m1",
+				JoinedInputs: []Input{{Key: "attestation:x:check-x:1", Head: "head-check-x"}, {Key: "head:m", Head: "m1"}, {Key: "x", Head: "x1"}}, JoinAttempt: 1,
+				ReadCompared: []Input{{Key: "attestation:x:check-x:1", Head: "head-check-x"}, {Key: "x", Head: "x1"}}, ReadComparedKnown: true,
 				PullState: mPull, PullHead: "m1", PullRepo: "o/r", PullNumber: 32},
 		},
 		Runs: []Run{{Task: "x", Place: 1, Role: Implementer, Claim: "LEG-7/impl-x", Entry: 1, Given: true},
-			{Task: "m", Place: 1, Role: Implementer, Claim: "LEG-7/impl-m", Entry: 1, Given: true}},
-		Rows: []Row{{Task: "m", Place: 1, Role: Implementer, Claim: "LEG-7/impl-m", Commit: "m1", Completed: 90,
-			Record: "rec-m", Version: 1}},
+			{Task: "m", Place: 2, Role: Tester, Claim: "LEG-7/test-m", Entry: 1, Given: true}},
+		Rows: []Row{{Task: "m", Place: 2, Role: Tester, Claim: "LEG-7/test-m", Commit: "m1", Completed: 90,
+			Record: "rec-m", Version: 1, Verdict: VerdictPass}},
+		Evidence: []Attestation{{Task: "m", Attester: "m", Position: 2, Entry: 1, SourceHead: "m1", ReadHead: "m1", Verdict: VerdictPass}},
 	}
+	return withRecordedPass(s, "check-x", Input{Key: "x", Head: "x1"})
 }
 
 var takeOwnReport = Report{Key: "impl-x", Claim: "LEG-7/impl-x", Role: Implementer, Task: "x", Generation: 3, Serving: 3,
@@ -53,16 +57,16 @@ func TestTakeMergeReadsTheMovingTasksOwnPullRequest(t *testing.T) {
 				t.Fatalf("x after its implementer's completion is %s, want done", x.State)
 			}
 			m := taskIn(t, got, "m")
-			if m.State != c.want || m.At != 2 {
-				t.Errorf("m after x's completion is %s at %d, want %s at 2", m.State, m.At, c.want)
+			if m.State != c.want || m.At != 3 {
+				t.Errorf("m after x's completion is %s at %d, want %s at 3", m.State, m.At, c.want)
 			}
 			var takes []PullRequestKey
 			owed := false
 			for _, e := range effects {
 				switch {
 				case e.Kind == EffectTakeMerge:
-					if e.Step.Task != "m" || e.Step.Place != 2 || e.Step.Role != Merger {
-						t.Errorf("take_merge names %s at %d to %s, want m at 2 to the merger", e.Step.Task, e.Step.Place, e.Step.Role)
+					if e.Step.Task != "m" || e.Step.Place != 3 || e.Step.Role != Merger {
+						t.Errorf("take_merge names %s at %d to %s, want m at 3 to the merger", e.Step.Task, e.Step.Place, e.Step.Role)
 					}
 					takes = append(takes, e.Merge)
 				case e.Kind == EffectOweTask && e.Owe.Task == "m" && e.Owe.Role == Merger:

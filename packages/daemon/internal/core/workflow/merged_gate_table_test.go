@@ -6,15 +6,19 @@ import (
 )
 
 var (
-	mergedGateLacking = []Input{{Key: "head:m", Head: "h"}}
-	mergedGateHolding = []Input{{Key: "a", Head: "head-a"}, {Key: "head:m", Head: "h"}}
-	mergedGateFailed  = FailedInput{Task: "m", Place: 1, Input: "m", Head: "h", Lacking: ownHeadCarried}
+	mergedGateCheck   = Input{Key: "attestation:a:a:2", Head: "head-a"}
+	mergedGateLacking = []Input{mergedGateCheck, {Key: "head:m", Head: "h"}}
+	mergedGateHolding = []Input{{Key: "a", Head: "head-a"}, mergedGateCheck, {Key: "head:m", Head: "h"}}
+	mergedGateFailed  = FailedInput{Task: "m", Place: 2, Input: "m", Head: "h", Lacking: ownHeadCarried}
 )
 
 func mergedGateM(inputs []Input, pull string) Task {
-	return Task{ID: "m", At: 1, State: TaskRunning, Wait: WaitAttestation, Needs: []string{"a"}, PassedHead: "h",
+	return Task{ID: "m", At: 2, State: TaskRunning, Wait: WaitAttestation, Needs: []string{"a"}, PassedHead: "h",
 		JoinedHead: "h", JoinedInputs: inputs, PullState: pull, PullHead: "h",
-		PullRepo: "o/r", PullNumber: 7, Line: ownHeadMergeLine(), ReadCompared: ownHeadCarried, ReadComparedKnown: true}
+		PullRepo: "o/r", PullNumber: 7,
+		Line: []LineStep{ownHeadReadStep[0], {Phase: Testing, Role: Tester, Claim: "test-m", Attests: true, Agent: "tester-m"},
+			{Phase: Merging, Role: Merger, Claim: "merger"}},
+		ReadCompared: []Input{{Key: "a", Head: "head-a"}, mergedGateCheck}, ReadComparedKnown: true}
 }
 
 func mergedGateShut(pull string) State {
@@ -28,11 +32,21 @@ func mergedGatePull(pull string) PullRequest {
 }
 
 func mergedGateAt(inputs []Input, pull string, issuePull PullRequest) State {
+	a := ownHeadReadA()
+	a.Line = []LineStep{ownHeadReadStep[0], {Phase: Testing, Role: Tester, Claim: "test-a", Attests: true, Agent: "tester-a"}}
+	a.At = 2
 	return State{Attests: true, Issue: "L-1", Generation: 1, Owner: "arch",
-		Tasks:       []Task{ownHeadReadA(), mergedGateM(inputs, pull)},
+		Tasks:       []Task{a, mergedGateM(inputs, pull)},
 		PullRequest: issuePull,
-		Rows:        []Row{{Task: "m", Place: 1, Role: Implementer, Completed: 1, Commit: "h"}},
-		Runs:        []Run{{Task: "m", Place: 1, Role: Implementer, Claim: "impl-m", Entry: 1, Given: true}},
+		Rows:        []Row{{Task: "m", Place: 2, Role: Tester, Completed: 1, Commit: "h", Verdict: VerdictPass}},
+		Runs: []Run{{Task: "m", Place: 1, Role: Implementer, Claim: "impl-m", Entry: 1, Given: true},
+			{Task: "m", Place: 2, Role: Tester, Claim: "test-m", Entry: 1, Given: true}},
+		Evidence: []Attestation{
+			{Task: "a", Attester: "a", Position: 2, Entry: 1, SourceHead: "head-a", ReadHead: "head-a", Verdict: VerdictPass},
+			{Task: "m", Attester: "m", Position: 2, Entry: 1, SourceHead: "h", ReadHead: "h", Verdict: VerdictPass},
+		},
+		// The earlier pass of a has already been told to m's implementer.
+		Told: []Told{{Kind: ToldInputHead, Key: "L-1:1:m:a:head-a:passed:head-a"}},
 	}
 }
 
@@ -50,37 +64,37 @@ func TestMergedGateTable(t *testing.T) {
 		also   func(t *testing.T, effects []Effect)
 	}{
 		{name: "merged_lacking_moves", start: mergedGateAt(mergedGateLacking, PullRequestMerged, merged), task: 1,
-			want:  Task{State: TaskVerifying, At: 2},
+			want:  Task{State: TaskVerifying, At: 3},
 			kinds: []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep},
 			also: func(t *testing.T, effects []Effect) {
-				if e := effects[1]; e.Merge.Number != 7 || e.Step.Task != "m" || e.Step.Place != 2 {
-					t.Errorf("take_merge names #%d, task %s at %d; want #7, m at 2", e.Merge.Number, e.Step.Task, e.Step.Place)
+				if e := effects[1]; e.Merge.Number != 7 || e.Step.Task != "m" || e.Step.Place != 3 {
+					t.Errorf("take_merge names #%d, task %s at %d; want #7, m at 3", e.Merge.Number, e.Step.Task, e.Step.Place)
 				}
 			}},
 		{name: "merged_holding_moves", start: mergedGateAt(mergedGateHolding, PullRequestMerged, merged), task: 1,
-			want: Task{State: TaskVerifying, At: 2}, kinds: []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep}},
+			want: Task{State: TaskVerifying, At: 3}, kinds: []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep}},
 		{name: "open_lacking_returns", task: 1,
 			start: mergedGateAt(mergedGateLacking, PullRequestOpen, mergedGatePull(PullRequestOpen)),
 			want:  Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
 			failed: &mergedGateFailed},
 		{name: "merged_unread_moves", start: mergedGateAt(nil, PullRequestMerged, merged), task: 1,
-			want:  Task{State: TaskVerifying, At: 2},
+			want:  Task{State: TaskVerifying, At: 3},
 			kinds: []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep}},
 		{name: "merged_gate_asks_no_read", start: mergedGateShut(PullRequestMerged), task: 1,
 			want: mergedGateM(nil, PullRequestMerged), whole: true, kinds: []EffectKind{}},
 		{name: "open_gate_asks_read", start: mergedGateShut(PullRequestOpen), task: 1,
 			want: mergedGateM(nil, PullRequestOpen), whole: true, kinds: []EffectKind{EffectReadInputs},
 			also: func(t *testing.T, effects []Effect) {
-				if want := (ReadInputs{Task: "m", Attempt: 0, Position: 1, Entry: 1}); effects[0].Inputs != want {
+				if want := (ReadInputs{Task: "m", Attempt: 0, Position: 2, Entry: 1}); effects[0].Inputs != want {
 					t.Errorf("the settle asked the read %+v, want %+v", effects[0].Inputs, want)
 				}
 			}},
 		{name: "unloaded_takes_merge", start: mergedGateAt(mergedGateLacking, PullRequestMerged, PullRequest{}),
-			task: 1, want: Task{State: TaskVerifying, At: 2},
+			task: 1, want: Task{State: TaskVerifying, At: 3},
 			kinds: []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep},
 			also: func(t *testing.T, effects []Effect) {
-				if e := effects[1]; e.Merge != (PullRequestKey{Repo: "o/r", Number: 7}) || e.Step.Task != "m" || e.Step.Place != 2 {
-					t.Errorf("take_merge names %v, task %s at %d; want o/r#7, m at 2", e.Merge, e.Step.Task, e.Step.Place)
+				if e := effects[1]; e.Merge != (PullRequestKey{Repo: "o/r", Number: 7}) || e.Step.Task != "m" || e.Step.Place != 3 {
+					t.Errorf("take_merge names %v, task %s at %d; want o/r#7, m at 3", e.Merge, e.Step.Task, e.Step.Place)
 				}
 			}},
 	} {

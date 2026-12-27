@@ -269,6 +269,10 @@ func TestMergedStandsTable(t *testing.T) {
 	linked := []PullRequest{msLinkedRejected}
 	b1 := msIntegration(PullRequestMerged, msDecision(DecisionApproved, "c1"), linked)
 	b1After, _ := Step(b1, NewReport(200, msReviewerReport("c", "c1", "rev-1")))
+	mergeReviewHold := msWaitingAt("x", []LineStep{msImplStep("i"), msReviewStep, msMergeStep}, 2, "x2",
+		Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")})
+	mergeReviewHold.Evidence = []Attestation{{Task: "x", Attester: "x", Position: 2, Entry: 1,
+		SourceHead: "x1", ReadHead: "x1", Verdict: VerdictPass}}
 	for _, c := range []struct {
 		name  string
 		start State
@@ -352,10 +356,9 @@ func TestMergedStandsTable(t *testing.T) {
 			want: []string{"task x: at=2 state=passed wait= pass=0 pull=merged joinAttempt=0", "effect notice",
 				"effect end_step task=x result=passed returnedTo=0", "effect read_attestations"}},
 		{name: "site1_go_only_review_hold_merged_merges",
-			start: msWaitingAt("x", []LineStep{msImplStep("i"), msReviewStep, msMergeStep}, 2, "x2",
-				Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")}),
+			start: mergeReviewHold,
 			event: NewSettle(300),
-			want: []string{"task x: at=3 state=verifying wait= pass=0 pull=merged joinAttempt=0",
+			want: []string{"task x: at=3 state=verifying wait= pass=0 pull=merged joinAttempt=0", "evidence x<-x pass",
 				"effect notice", "effect take_merge", "effect end_step task=x result=passed returnedTo=0"}},
 		{name: "site2a_t_merged", start: msNoFailed(PullRequestMerged, ""), event: NewReport(200, msTReport()),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",

@@ -7,11 +7,11 @@ import (
 )
 
 func sfImplStep() LineStep {
-	return LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}
+	return LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true, Agent: "writer"}
 }
 
 func sfTestStep() LineStep {
-	return LineStep{Phase: Testing, Role: Tester, Claim: "q", Attests: true}
+	return LineStep{Phase: Testing, Role: Tester, Claim: "q", Attests: true, Agent: "tester"}
 }
 
 func sfPre(joined string, t Task, rows []Row, evidence []Attestation) State {
@@ -69,8 +69,9 @@ func sfHold(b *Task) State {
 		s.Runs = append(s.Runs, Run{Task: b.ID, Place: 1, Role: Implementer, Claim: "i", Entry: 2, Given: true})
 		s.Rows = append(s.Rows, Row{Task: b.ID, Place: 1, Role: Implementer, Claim: "i", Commit: b.PassedHead,
 			Completed: 3})
+		s = withRecordedPass(s, "check-b", Input{Key: b.ID, Head: b.PassedHead})
 	}
-	return s
+	return withRecordedPass(s, "check-a", Input{Key: "a", Head: "h1"})
 }
 
 func TestSettleFixpointTable(t *testing.T) {
@@ -82,8 +83,9 @@ func TestSettleFixpointTable(t *testing.T) {
 		wait  string
 	}{
 		{
-			name:  "finish_owed",
-			start: sfAfterEvent(sfPre("hu", sfRead(sfPassed(sfImplStep())), nil, nil)),
+			name: "finish_owed",
+			start: sfAfterEvent(withRecordedPass(sfPre("hu", sfRead(sfPassed(sfImplStep())), nil, nil),
+				"check-t", Input{Key: "t", Head: "h"})),
 			task:  2,
 			state: TaskDone,
 		},
@@ -116,8 +118,8 @@ func TestSettleFixpointTable(t *testing.T) {
 			name: "three_passes_two_tasks",
 			start: sfHold(&Task{ID: "b", Line: []LineStep{sfImplStep()}, At: 1, State: TaskRunning,
 				Wait: WaitAttestation, Needs: []string{"a"}, PassedHead: "hb", JoinedHead: "hb",
-				JoinedInputs: []Input{{Key: "a", Head: "h1"}, {Key: "head:b", Head: "hb"}},
-				ReadCompared: []Input{{Key: "a", Head: "h1"}}, ReadComparedKnown: true}),
+				JoinedInputs: []Input{{Key: "a", Head: "h1"}, {Key: "attestation:a:check-a:1", Head: "head-check-a"}, {Key: "head:b", Head: "hb"}},
+				ReadCompared: []Input{{Key: "a", Head: "h1"}, {Key: "attestation:a:check-a:1", Head: "head-check-a"}}, ReadComparedKnown: true}),
 			task:  1,
 			state: TaskDone,
 		},

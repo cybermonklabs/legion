@@ -37,6 +37,16 @@ func mfHeld(uDone, marked bool) State {
 	return s
 }
 
+// Keep t's failure intact: the independent pass comes from a different check.
+func mfHeldWithIndependentPass(marked bool) State {
+	s := withRecordedPass(mfHeld(true, marked), "check-a", Input{Key: "a", Head: "a1"})
+	held := Input{Key: "attestation:a:check-a:1", Head: "head-check-a"}
+	t := &s.Tasks[2]
+	t.JoinedInputs = []Input{{Key: "a", Head: "a1"}, held, {Key: "head:t", Head: "t1"}}
+	t.ReadCompared = []Input{{Key: "a", Head: "a1"}, held}
+	return s
+}
+
 func ptrTo[T any](v T) *T { return &v }
 
 func TestMergedFailureTable(t *testing.T) {
@@ -119,17 +129,18 @@ func TestMergedFailureTable(t *testing.T) {
 				"task t: at=1 state=running wait= pass=1 pull=open joinAttempt=2",
 				"evidence a<-t fail", "effect start_carried_task task=t"}},
 		{name: "a_held_attesters_gate_opens_over_a_failure_of_work_on_main",
-			start: mfHeld(true, true), controlStart: ptrTo(mfHeld(true, false)), on: []string{"a"}, event: NewSettle(300),
+			start: mfHeldWithIndependentPass(true), controlStart: ptrTo(mfHeldWithIndependentPass(false)), on: []string{"a"}, event: NewSettle(300),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
 				"task u: at=1 state=done wait= pass=0 pull= joinAttempt=0",
 				"task t: at=2 state=running wait= pass=0 pull=open joinAttempt=1",
-				"evidence a<-t fail",
+				"task check-a: at=1 state=done wait= pass=0 pull= joinAttempt=0", "evidence a<-t fail", "evidence a<-check-a pass",
 				"effect owe_task task=t place=2", "effect open", "effect notice",
 				"effect end_step task=t result=failed returnedTo=0"},
 			control: []string{"task a: at=1 state=done wait= pass=0 pull=open joinAttempt=0",
 				"task u: at=1 state=done wait= pass=0 pull= joinAttempt=0",
 				"task t: at=1 state=running wait= pass=1 pull=open joinAttempt=2",
-				"evidence a<-t fail", "effect start_carried_task task=t"}},
+				"task check-a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
+				"evidence a<-t fail", "evidence a<-check-a pass", "effect start_carried_task task=t"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -160,7 +171,7 @@ func TestReloadedMergedFailureDoesNotRejoinItsAttester(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			s := onMainFact(mfHeld(true, false), true, "a")
+			s := onMainFact(mfHeldWithIndependentPass(false), true, "a")
 			s.Tasks[2].Line = slices.Clone(s.Tasks[2].Line)
 			s.Tasks[2].Line[0].Role, s.Tasks[2].Line[0].Phase = tc.role, tc.phase
 			s.Runs[2].Role = tc.role

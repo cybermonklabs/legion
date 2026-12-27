@@ -17,21 +17,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+const fixpointTestPlace = 2
+
 func TestOneSettleMovesOnWhatItsOwnMoveMadeMovable(t *testing.T) {
-	impl := []string{"implementer"}
-	r := seedReads(t, readComparedBeside, contractTask{id: "a", roles: impl}, contractTask{id: "b", needs: []string{"a"}, roles: impl})
+	r := seedReads(t, readComparedBeside, contractTask{id: "a"}, contractTask{id: "b", needs: []string{"a"}})
 	after := settleOnce(t, r)
 	if a := after.Tasks[0]; a.State != workflow.TaskDone {
 		t.Errorf("after one Settle the store holds a %s, want done: the settle's second pass finishes it", a.State)
 	}
-	if b := after.Tasks[1]; b.At <= 1 {
-		t.Errorf("after one Settle b stands at place %d, %s, waiting for %q: want it moved on past its step in the same settle, since a's move made it movable and its read stands",
+	if b := after.Tasks[1]; b.At <= fixpointTestPlace {
+		t.Errorf("after one Settle b stands at place %d, %s, waiting for %q: want it moved on past its tester in the same settle, since a's move made it movable and its read stands",
 			b.At, b.State, b.Wait)
 	}
 }
 
 func TestOneSettleMovesOnACarriedTaskWhoseDigestOnlyReadStands(t *testing.T) {
-	impl := []string{"implementer"}
 	for _, c := range []struct {
 		name     string
 		write    readWriter
@@ -41,7 +41,7 @@ func TestOneSettleMovesOnACarriedTaskWhoseDigestOnlyReadStands(t *testing.T) {
 		{"control: digest of other inputs", readDigestOfOthers, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r := seedReads(t, c.write, contractTask{id: "a", roles: impl}, contractTask{id: "b", needs: []string{"a"}, roles: impl})
+			r := seedReads(t, c.write, contractTask{id: "a"}, contractTask{id: "b", needs: []string{"a"}})
 			effects := workflowEffects(r.apply("settle-fixpoint:1", workflow.NewSettle(0)).Effects)
 			after := r.load(workflow.NewSettle(0))
 			t.Logf("after one Settle: %s; effects %v", describeTasks(after), kindsOf(effects))
@@ -52,7 +52,7 @@ func TestOneSettleMovesOnACarriedTaskWhoseDigestOnlyReadStands(t *testing.T) {
 			if a.State != workflow.TaskDone {
 				t.Fatalf("after one Settle the store holds a %s, want done: the settle's second pass finishes it", a.State)
 			}
-			if moved := b.At > 1; moved == c.returned || owed != c.returned {
+			if moved := b.At > fixpointTestPlace; moved == c.returned || owed != c.returned {
 				t.Errorf("after one Settle b stands at place %d, %s (owed to its implementer %t); want returned %t",
 					b.At, b.State, owed, c.returned)
 			}
@@ -61,17 +61,16 @@ func TestOneSettleMovesOnACarriedTaskWhoseDigestOnlyReadStands(t *testing.T) {
 }
 
 func TestOneSettleRunsAChainOfThreeToItsEnd(t *testing.T) {
-	impl := []string{"implementer"}
-	r := seedReads(t, readComparedBeside, contractTask{id: "a", roles: impl}, contractTask{id: "b", needs: []string{"a"}, roles: impl},
-		contractTask{id: "c", needs: []string{"b"}, roles: impl})
+	r := seedReads(t, readComparedBeside, contractTask{id: "a"}, contractTask{id: "b", needs: []string{"a"}},
+		contractTask{id: "c", needs: []string{"b"}})
 	after := settleOnce(t, r)
 	for _, task := range after.Tasks[:2] {
 		if task.State != workflow.TaskDone {
 			t.Errorf("after one Settle the store holds %s %s, want done: a pass of the same settle finishes it", task.ID, task.State)
 		}
 	}
-	if c := after.Tasks[2]; c.At <= 1 {
-		t.Errorf("after one Settle c stands at place %d, %s, waiting for %q: want it moved on past its step in the same settle, since b's finish made it movable",
+	if c := after.Tasks[2]; c.At <= fixpointTestPlace {
+		t.Errorf("after one Settle c stands at place %d, %s, waiting for %q: want it moved on past its tester in the same settle, since b's finish made it movable",
 			c.At, c.State, c.Wait)
 	}
 }
@@ -112,11 +111,19 @@ func readDigestOfOthers(id string, read map[string]string) map[string]string {
 func seedReads(t *testing.T, write readWriter, tasks ...contractTask) *rig {
 	t.Helper()
 	r := newRig(t, phase.Admitted)
+	// The last work step has reported a pass, and only the settle may move it on.
+	// Keep each tester on its own implementation so the chain still has one merge.
+	planTasks := slices.Clone(tasks)
+	for i, task := range planTasks {
+		planTasks[i].roles = []string{"implementer", "tester"}
+		planTasks[i].keys = []string{"writer-" + task.id, "tester-" + task.id}
+	}
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		if err := putContractPlan(ctx, tx, true, tasks...); err != nil {
+		if err := putContractPlan(ctx, tx, true, planTasks...); err != nil {
 			return err
 		}
 		records := record.NewStore()
+		testPlace := contractStep(fixpointTestPlace)
 		for _, task := range tasks {
 			head := "h" + task.id
 			if err := records.SetPassedHead(ctx, tx, issueKey, 7, task.id, head); err != nil {
@@ -126,7 +133,15 @@ func seedReads(t *testing.T, write readWriter, tasks ...contractTask) *rig {
 				StepPlace: 1, HandoffCommit: head, CompletedAt: epoch.Add(-30 * time.Minute)}); err != nil {
 				return err
 			}
-			if err := standTask(ctx, tx, task.id, contractStep(1), record.TaskPassed); err != nil {
+			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleTester, StepTask: task.id,
+				StepPlace: fixpointTestPlace, HandoffCommit: head, Verdict: workflow.VerdictPass, CompletedAt: epoch.Add(-15 * time.Minute)}); err != nil {
+				return err
+			}
+			if err := records.PutAttestation(ctx, tx, record.Attestation{Issue: issueKey, Generation: 7, Task: task.id, Attester: task.id,
+				Position: fixpointTestPlace, Entry: 1, SourceHead: head, ReadHead: head, Verdict: workflow.VerdictPass}); err != nil {
+				return err
+			}
+			if err := standTask(ctx, tx, task.id, testPlace, record.TaskPassed); err != nil {
 				return err
 			}
 		}
@@ -134,8 +149,12 @@ func seedReads(t *testing.T, write readWriter, tasks ...contractTask) *rig {
 		if err != nil {
 			return err
 		}
+		evidence, err := records.Attestations(ctx, tx, issueKey, 7)
+		if err != nil {
+			return err
+		}
 		for _, task := range tasks {
-			read, ready := stored.ReadInputs(task.id, nil)
+			read, ready := stored.ReadInputs(task.id, evidence)
 			if !ready {
 				return fmt.Errorf("the read inputs of %s are not ready with every task passed", task.id)
 			}
@@ -144,7 +163,7 @@ func seedReads(t *testing.T, write readWriter, tasks ...contractTask) *rig {
 			}
 		}
 		for _, task := range tasks {
-			if err := standTask(ctx, tx, task.id, contractStep(1), record.TaskRunning); err != nil {
+			if err := standTask(ctx, tx, task.id, testPlace, record.TaskRunning); err != nil {
 				return err
 			}
 			if err := waitForAttestation(ctx, tx, task.id); err != nil {
@@ -158,8 +177,8 @@ func seedReads(t *testing.T, write readWriter, tasks ...contractTask) *rig {
 		t.Fatalf("the store loads %s (attests %t), want %d tasks on an attesting plan: this case proves nothing", describeTasks(before), before.Attests, len(tasks))
 	}
 	for i, task := range before.Tasks {
-		if task.ID != tasks[i].id || task.At != 1 || task.State != workflow.TaskRunning || task.Wait != workflow.WaitAttestation || i == 0 && !task.ReadComparedKnown {
-			t.Fatalf("the store loads %s, want each task at its first step, running and waiting for its attestation, the first one's read standing: this case proves nothing",
+		if task.ID != tasks[i].id || task.At != fixpointTestPlace || task.State != workflow.TaskRunning || task.Wait != workflow.WaitAttestation || i == 0 && !task.ReadComparedKnown {
+			t.Fatalf("the store loads %s, want each task at its tester, running and waiting for its attestation, the first one's read standing: this case proves nothing",
 				describeTasks(before))
 		}
 	}
