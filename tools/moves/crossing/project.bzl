@@ -85,7 +85,7 @@ def _ordering_walks(rctx, git, tip, stop, wanted, merges):
             if not field:
                 continue
             if "/" not in field:
-                commits.append((field.split()[1:], []))
+                commits.append((field.split(" ")[1:], []))
                 continue
             if not field.startswith(_REGISTRY) or not commits:
                 continue
@@ -156,8 +156,14 @@ def _pack(rctx, git, base, head, mode, layers):
         if not added:
             continue
         for tip, stop in _ordering_walks(rctx, git, after, before, added, merges):
+            boundary = tip
             for line in _git(rctx, git, ["rev-list", "--first-parent", "--parents", tip, "^" + stop]).splitlines():
-                for commit in line.split()[:2]:
+                commits = line.split(" ")
+                for commit in commits[:2]:
+                    trees[commit] = True
+                boundary = commits[1] if len(commits) > 1 else ""
+            if boundary and boundary != stop:
+                for commit in _git(rctx, git, ["rev-list", "--first-parent", boundary]).splitlines():
                     trees[commit] = True
     objects = {value: True for value in history}
     for value in _objects(rctx, git, sorted(trees.keys()), True) + _objects(rctx, git, sorted(programs.keys()), False):
@@ -196,7 +202,7 @@ def project(rctx, git):
     if selected and selected != head:
         fail("crossing_inputs: the checkout's head is %s, not REGISTRY_HEAD_SHA %s" % (head, selected))
     base = _git(rctx, git, ["rev-parse", "--verify", "--end-of-options", base + "^{commit}"]).strip()
-    bases = _git(rctx, git, ["merge-base", "--all", head, base]).split()
+    bases = _git(rctx, git, ["merge-base", "--all", head, base]).strip().splitlines()
     if bases != [base]:
         fail("crossing_inputs: LEGION_BASE_SHA %s is not the single merge base of %s and itself: %s" % (base, head, bases))
     at_base = _tree(rctx, git, base)
@@ -207,7 +213,7 @@ def project(rctx, git):
     layers = [(base, head, [name[len(_REGISTRY):].split("/")[0] for name in _manifests(at_head) if name.split("/")[-2] not in base_ids and name.split("/")[-2] in head_ids])]
     if mode == "merged-range":
         first = _git(rctx, git, ["rev-list", "--first-parent", "--parents", "--reverse", base + ".." + head]).splitlines()
-        if first and first[0].split()[1] != base:
+        if first and first[0].split(" ")[1] != base:
             fail("crossing_inputs: registry range base %s is not on the first-parent history of %s" % (base, head))
         layers = []
         for commit in _git(rctx, git, ["rev-list", "--first-parent", "--full-history", "--reverse", base + ".." + head, "--", _REGISTRY.rstrip("/")]).splitlines():

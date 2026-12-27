@@ -8,11 +8,12 @@ The repository runs Git alone: no map transform, splitter, Bun, Go or module dow
                    mode is merged-range or HEAD adds a map) it also names base, head and
                    object_format; otherwise it names no commit, so an ordinary commit keeps the
                    test's key.
-  trees.pack       for the producer: every commit HEAD reaches; the trees of HEAD and of each
-                   commit and first parent on the first-parent range of every map-ordering log
-                   the producer runs, found by repeating its logs and merge recursion; and the
-                   whole trees of the base, of each first-parent commit of a merged range and of
-                   each map's patches_base. Empty otherwise.
+  trees.pack       for the producer: every commit HEAD reaches; HEAD's trees; the trees on each
+                   selected map-ordering walk's first-parent range and of its first parents; and
+                   the remaining first-parent ancestor trees below an excluded boundary other
+                   than the walk's explicit stop, so Git can read trees before exclusion settles.
+                   Whole trees with blobs cover the base, each first-parent commit of a merged
+                   range and each map's patches_base. Empty when the producer does not run.
   modules/         the go.sum files that name what a module_merge map's go mod tidy reads.
 bun, typescript, typescript_key and modules alias the pinned tools only while the producer
 applies a map, and :unused otherwise.

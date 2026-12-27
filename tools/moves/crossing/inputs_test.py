@@ -7,6 +7,7 @@ import types
 import unittest
 
 LISTS = ("packages/envoy/cmd/dispatch-modules/crossing.txt", "packages/envoy/cmd/dispatch-modules/shared-kits.txt")
+FIXTURE_DATE = "2026-12-27T00:00:00Z"
 
 
 class Location:
@@ -81,7 +82,8 @@ class CrossingInputsTest(unittest.TestCase):
         self.project = load_project()
 
     def git(self, *args, cwd=None):
-        return subprocess.check_output(["git", "-C", str(cwd or self.checkout), *args], text=True).strip()
+        env = dict(os.environ, GIT_AUTHOR_DATE=FIXTURE_DATE, GIT_COMMITTER_DATE=FIXTURE_DATE)
+        return subprocess.check_output(["git", "-C", str(cwd or self.checkout), *args], text=True, env=env).strip()
 
     def write(self, files):
         for name, content in files.items():
