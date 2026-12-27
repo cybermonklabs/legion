@@ -201,6 +201,9 @@ func (r *scopedCostRig) measure(t *testing.T, target string, trees bool, etag st
 	for _, statement := range r.sent.Statements()[statements:] {
 		if !scopedReadConnectionSetup(statement) {
 			count.Statements++
+			if strings.Contains(target, "/api/v1/search?") && pass == "cold" && !trees {
+				t.Logf("STMT %s: %s", pass, strings.Join(strings.Fields(statement.SQL), " "))
+			}
 		}
 	}
 	for _, trip := range r.sent.RoundTripsSince(trips) {
