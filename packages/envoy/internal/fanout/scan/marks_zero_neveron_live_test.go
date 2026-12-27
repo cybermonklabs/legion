@@ -49,19 +49,16 @@ func (w *zeroWorld) awaitRaised(t *testing.T, what string) {
 	})
 }
 
-// markFamilyKeys are envoy_fanout's mark-work keys that stand: wake-key, markcopy.*, markheld.*,
-// answered.* and the repair counts.
+// markFamilyKeys are envoy_fanout's mark-work keys that stand: wake-key, markcopy.*, markheld.* and
+// answered.*.
 func (w *zeroWorld) markFamilyKeys(t *testing.T) []string {
 	t.Helper()
 	var keys []string
 	if _, _, ok := w.key(t, native.FanoutBucket, native.WakeKeyKey); ok {
 		keys = append(keys, native.WakeKeyKey)
 	}
-	if _, _, ok := w.key(t, native.FanoutBucket, native.MarksRepairKey); ok {
-		keys = append(keys, native.MarksRepairKey)
-	}
 	stream := "KV_" + native.FanoutBucket
-	for _, prefix := range []string{native.MarkCopyKeyPrefix, native.MarkHeldKeyPrefix, native.AnsweredKeyPrefix, native.MarksRepairKeyPrefix} {
+	for _, prefix := range []string{native.MarkCopyKeyPrefix, native.MarkHeldKeyPrefix, native.AnsweredKeyPrefix} {
 		listing, err := w.ops.Leader(stream).ListSubjects(testnats.Context(t), stream, "$KV."+native.FanoutBucket+"."+prefix+">")
 		if err != nil {
 			t.Fatalf("list %s* of envoy_fanout: %v", prefix, err)

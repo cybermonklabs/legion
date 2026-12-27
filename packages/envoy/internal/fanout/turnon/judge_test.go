@@ -183,7 +183,7 @@ func testForms() map[string]Condition {
 
 func emptyListings() []PlantedListing {
 	listings := []PlantedListing{{Stream: marksStream, Filter: "$KV." + native.MarksBucket + "." + native.MarkRecordKeyPrefix + ">"}}
-	for _, key := range []string{native.WakeKeyKey, native.MarkCopyKeyPrefix + ">", native.MarkHeldKeyPrefix + ">", native.MarksRepairKey, native.MarksRepairKeyPrefix + ">", native.AnsweredKeyPrefix + ">"} {
+	for _, key := range []string{native.WakeKeyKey, native.MarkCopyKeyPrefix + ">", native.MarkHeldKeyPrefix + ">", native.AnsweredKeyPrefix + ">"} {
 		listings = append(listings, PlantedListing{Stream: fanoutStream, Filter: "$KV." + native.FanoutBucket + "." + key})
 	}
 	return listings
@@ -411,7 +411,7 @@ func TestJudgeFailsEachFault(t *testing.T) {
 			r.Planted[3].Err = errors.New("the stream moved while its subjects were listed")
 		}, "planted_keys", "moved"},
 	}
-	for _, key := range []string{native.WakeKeyKey, native.MarkCopyKeyPrefix + "ses_planted", native.MarkHeldKeyPrefix + "ses_planted", native.MarksRepairKey, native.MarksRepairKeyPrefix + "1", native.AnsweredKeyPrefix + testMarkOwner + ".ses_planted"} {
+	for _, key := range []string{native.WakeKeyKey, native.MarkCopyKeyPrefix + "ses_planted", native.MarkHeldKeyPrefix + "ses_planted", native.AnsweredKeyPrefix + testMarkOwner + ".ses_planted"} {
 		filter := fanoutKey(key)
 		if i := strings.LastIndexByte(key, '.'); i >= 0 {
 			filter = fanoutKey(key[:i+1] + ">")

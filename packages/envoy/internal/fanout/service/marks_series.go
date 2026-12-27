@@ -12,7 +12,6 @@ import (
 const (
 	CopyUnhandledAgeSeries     = "envoy_marks_copy_unhandled_age_seconds"
 	CopyAgeReadsPendingSeries  = "envoy_marks_copy_age_reads_pending"
-	RestoredUntouchedSeries    = "envoy_marks_restored_untouched"
 	HeldSessionsSeries         = "envoy_marks_held_sessions"
 	ReconcileHeldSeries        = "envoy_marks_reconcile_held"
 	StartGuardFailingSeries    = "envoy_marks_start_guard_failing"
@@ -31,7 +30,6 @@ func (s *Service) registerMarkSeries() {
 	s.registry.NewGaugeGroupFunc([]metrics.GaugeFamily{
 		{Name: CopyUnhandledAgeSeries, Help: "The age of the oldest unhandled copy at any marked session of the replica's partitions, a pending age read counted from its partition's activation."},
 		{Name: CopyAgeReadsPendingSeries, Help: "The copy age reads still pending after a start or a takeover."},
-		{Name: RestoredUntouchedSeries, Help: "The restored standing records no owner's mark or end has touched since the restore wake."},
 		{Name: HeldSessionsSeries, Help: "Each partition's held sessions: its markheld.<sid> keys and the sessions whose view a reconcile's write-back left pending."},
 		{Name: ReconcileHeldSeries, Help: "Each partition's reconcile holds by step, 1 while held; key names an unreadable identity record or a planted key, and is empty otherwise."},
 		{Name: StartGuardFailingSeries, Help: "1 while a partition's start guard refuses its probe, with the guards' last answer."},
@@ -45,14 +43,13 @@ func (s *Service) registerMarkSeries() {
 func (s *Service) markSamples() [][]metrics.GaugeSample {
 	stats := s.marks.ownedStats(s.arm.Owned())
 	var oldest time.Duration
-	var pending, untouched, failing int
+	var pending, failing int
 	var held, reconcile, lag []metrics.GaugeSample
 	refused, answered := false, len(stats) > 0
 	for _, p := range stats {
 		token := listenerwire.PartitionToken(p.partition)
 		oldest = max(oldest, p.OldestCopyAge)
 		pending += p.AgeReadsPending
-		untouched += p.RestoredUntouched
 		held = append(held, metrics.GaugeSample{Labels: [][2]string{{"partition", token}}, Value: int64(p.Held)})
 		reconcile = append(reconcile, reconcileSamples(token, p.ReconcileHeld)...)
 		if p.EndsLagExported {
@@ -76,7 +73,6 @@ func (s *Service) markSamples() [][]metrics.GaugeSample {
 	return [][]metrics.GaugeSample{
 		{{FloatValue: oldest.Seconds()}},
 		{{Value: int64(pending)}},
-		{{Value: int64(untouched)}},
 		held,
 		reconcile,
 		{{Labels: [][2]string{{"last_answer", string(last)}}, Value: int64(failing)}},

@@ -10,6 +10,6 @@ It must fail TestTheTurnOnReadListsBothBuckets, then TestMarksVProduction2:
  func plantedListings() []PlantedListing {
 -	listings := []PlantedListing{{Stream: marksStream, Filter: "$KV." + native.MarksBucket + "." + native.MarkRecordKeyPrefix + ">"}}
 +	var listings []PlantedListing
- 	for _, key := range []string{native.WakeKeyKey, native.MarkCopyKeyPrefix + ">", native.MarkHeldKeyPrefix + ">", native.MarksRepairKey, native.MarksRepairKeyPrefix + ">", native.AnsweredKeyPrefix + ">"} {
+ 	for _, key := range []string{native.WakeKeyKey, native.MarkCopyKeyPrefix + ">", native.MarkHeldKeyPrefix + ">", native.AnsweredKeyPrefix + ">"} {
  		listings = append(listings, PlantedListing{Stream: fanoutStream, Filter: "$KV." + native.FanoutBucket + "." + key})
  	}

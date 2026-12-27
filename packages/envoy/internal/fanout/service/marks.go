@@ -35,9 +35,6 @@ type MarksOptions struct {
 	// UnreadablePurgeAfter is how long partition 0 holds an unreadable identity record of
 	// envoy_fanout or wake-key before it purges it, scan.DefaultUnreadablePurgeAfter.
 	UnreadablePurgeAfter time.Duration
-	// RestoredRecordWindow is the restored-record window, topology.RestoredRecordWindow, and
-	// RepairReportPoll partition 0's poll of the partitions' repair counts, topology.RepairReportPoll.
-	RestoredRecordWindow, RepairReportPoll time.Duration
 }
 
 // RetireEndFunc is the retire-end hook's form (RegisterRetireEnd).
@@ -63,8 +60,6 @@ func (m *MarksOptions) check() error {
 		{"EndedStreamAge", m.EndedStreamAge},
 		{"TombstoneKeep", m.TombstoneKeep},
 		{"UnreadablePurgeAfter", m.UnreadablePurgeAfter},
-		{"RestoredRecordWindow", m.RestoredRecordWindow},
-		{"RepairReportPoll", m.RepairReportPoll},
 	} {
 		if t.value < 0 {
 			return fmt.Errorf("service: Options.Marks.%s is %s: want zero for the spec's value or a positive duration", t.name, t.value)
@@ -121,8 +116,6 @@ func (m *marks) loopConfig() *scan.MarksLoopConfig {
 		TombstoneKeep:        m.opts.TombstoneKeep,
 		MarksOnObject:        m.object,
 		UnreadablePurgeAfter: m.opts.UnreadablePurgeAfter,
-		RestoredRecordWindow: m.opts.RestoredRecordWindow,
-		RepairReportPoll:     m.opts.RepairReportPoll,
 	}
 	if h := m.opts.TestHooks; h != nil {
 		cfg.EndReaderHooks, cfg.StoreHooks = h.Ends, h.Writes

@@ -405,12 +405,6 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 		"marks-reconciled": ownKey(native.MarksReconciledKey, encoded(func() ([]byte, error) {
 			return native.EncodeMarksReconciled(native.MarksReconciled{MarksStreamID: mailboxes, FanoutStreamID: notifications, Generation: 1})
 		})),
-		"marks-repair of a partition": ownKey(native.MarksRepairKeyPrefix+"0", encoded(func() ([]byte, error) {
-			return native.EncodeMarksRepairPartition(native.MarksRepairPartition{MarksStreamID: mailboxes, WindowStart: time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC), Restored: 1})
-		})),
-		"marks-repair": ownKey(native.MarksRepairKey, encoded(func() ([]byte, error) {
-			return native.EncodeMarksRepair(native.MarksRepair{MarksStreamID: mailboxes, Restored: 1, ClosedAt: time.Date(2026, 12, 24, 11, 0, 0, 0, time.UTC)})
-		})),
 		"copy wake": laneWake(protocol.WakeCopy, func(wake protocol.Write) string {
 			return fanoutmarks.WakeID(wakeKey, wake.Session, lane, wake.Source.Seq, wake.MarkWake.OldestSeq)
 		}),

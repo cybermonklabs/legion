@@ -10,9 +10,9 @@ body: |-
   partition's mark-dependent acts behind the owner key's gate. `ENVOY_MARKS_ON_OBJECT` names the
   stack's marks-on object and `ENVOY_FANOUT_OWNER_LANES` the owners whose marks fan-out takes.
   `service.Options.Marks` registers the mark step's hooks before the first activation, and the
-  checkpoint carries the ends frontier. Fan-out serves nine mark series
+  checkpoint carries the ends frontier. Fan-out serves eight mark series
   (`envoy_marks_copy_unhandled_age_seconds`, `envoy_marks_ends_lag_seconds`,
-  `envoy_marks_held_sessions`, `envoy_marks_reconcile_held`, `envoy_marks_restored_untouched`,
+  `envoy_marks_held_sessions`, `envoy_marks_reconcile_held`,
   `envoy_marks_start_guard_failing`, `envoy_marks_copy_age_reads_pending`,
   `envoy_marks_partitions_configured`, `envoy_fanout_marks_on_object`), listed with
   `envoy_unreadable_subject_total` in `internal/fanout/service/testdata/served-series.txt`.

@@ -1,10 +1,36 @@
 package scan
 
 import (
+	"reflect"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+// A copy that an earlier process flagged restored still reads: it gives its session the view of the
+// record it holds.
+func TestACopyFlaggedRestoredGivesItsRecordsView(t *testing.T) {
+	t.Parallel()
+	rec := native.MarkRecord{
+		Owner: "legion", Actor: "actor-1", N: 1, PublicationID: strings.Repeat("a", 32),
+		Lane: native.OwnerWakePrefix + "legion", Source: native.MarkPosition{StreamID: "NOTIFY1", Seq: 1},
+		MarkedAt: time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC), Version: 1, Term: native.MarkTerm{Counter: 1, StreamID: "FANOUT1"},
+	}
+	value, err := native.EncodeMarkCopy(native.MarkCopy{Record: &rec, Restored: "MARKS2"})
+	if err != nil {
+		t.Fatalf("encode the flagged copy: %v", err)
+	}
+	c, err := native.DecodeMarkCopy(value)
+	if err != nil {
+		t.Fatalf("decode the flagged copy: %v", err)
+	}
+	if got, want := copyView(c), protocol.MarkView(protocol.Standing{Record: rec}); !reflect.DeepEqual(got, want) {
+		t.Errorf("the flagged copy gives the view %+v, want %+v", got, want)
+	}
+}
 
 func TestTheReconcileChangeDecisionTable(t *testing.T) {
 	t.Parallel()

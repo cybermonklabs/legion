@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -781,16 +780,6 @@ var (
 			}
 			return faultMust{t}.encoded(native.EncodeMarksReconciled(native.MarksReconciled{MarksStreamID: w.marksID, FanoutStreamID: w.fanoutID, Generation: gen}))
 		})
-	faultRowC17 = faultOwnKeyRow("C17",
-		"marks-repair's first write, the report of a repair of envoy_session_marks (Owner.WriteOwnKey at 0, scan's repair report)",
-		"outage under the fault: the repair's report is not written until the block reads again",
-		native.MarksRepairKey, func(t *testing.T, w *faultWorld, b bool) []byte {
-			report := native.MarksRepair{MarksStreamID: w.marksID, Restored: 3, Untouched: 1, ClosedAt: faultAt}
-			if b {
-				report = native.MarksRepair{MarksStreamID: w.marksID, Restored: 5, Untouched: 2, ClosedAt: faultAt.Add(time.Hour)}
-			}
-			return faultMust{t}.encoded(native.EncodeMarksRepair(report))
-		})
 	faultRowC18 = faultOwnKeyRow("C18",
 		"ends-identity's first write in envoy_fanout (Owner.WriteOwnKey at 0, scan's writeIdentity)",
 		"outage under the fault: the identity is not recorded, and the restore wake is stored",
@@ -822,16 +811,6 @@ var (
 				Before:  native.MarkIdentities{Marks: before, Fanout: w.fanoutID},
 				After:   native.MarkIdentities{Marks: after, Fanout: w.fanoutID},
 			}))
-		})
-	faultRowC22 = faultOwnKeyRow("C22",
-		"marks-repair.<partition>'s first write, the partition's counts after a repair of envoy_session_marks (Owner.WriteOwnKey at 0, scan's repair window)",
-		"outage under the fault; where only the leader's copy is unreadable, a write the guard's race let through replaces an earlier repair's counts",
-		native.MarksRepairKeyPrefix+listenerwire.PartitionToken(0), func(t *testing.T, w *faultWorld, b bool) []byte {
-			counts := native.MarksRepairPartition{MarksStreamID: w.marksID, WindowStart: faultAt, Restored: 2}
-			if b {
-				counts = native.MarksRepairPartition{MarksStreamID: w.marksID, WindowStart: faultAt.Add(time.Hour), Restored: 3}
-			}
-			return faultMust{t}.encoded(native.EncodeMarksRepairPartition(counts))
 		})
 	faultRowC23 = faultOwnKeyRow("C23",
 		"wake-key's first write, the key of fan-out's wake ids, created once (Owner.WriteOwnKey at 0, scan's wake-key create)",
@@ -866,9 +845,6 @@ func TestLastSeqFaultC15(t *testing.T) { lastseqfault.Run(t, faultCase(faultRowC
 func TestLastSeqFaultC16(t *testing.T) { lastseqfault.Run(t, faultCase(faultRowC16)) }
 
 //nolint:paralleltest // lastseqfault.Run makes a block file of its three servers unreadable in each trial, and its cases run one at a time
-func TestLastSeqFaultC17(t *testing.T) { lastseqfault.Run(t, faultCase(faultRowC17)) }
-
-//nolint:paralleltest // lastseqfault.Run makes a block file of its three servers unreadable in each trial, and its cases run one at a time
 func TestLastSeqFaultC18(t *testing.T) { lastseqfault.Run(t, faultCase(faultRowC18)) }
 
 //nolint:paralleltest // lastseqfault.Run makes a block file of its three servers unreadable in each trial, and its cases run one at a time
@@ -879,9 +855,6 @@ func TestLastSeqFaultC20(t *testing.T) { lastseqfault.Run(t, faultCase(faultRowC
 
 //nolint:paralleltest // lastseqfault.Run makes a block file of its three servers unreadable in each trial, and its cases run one at a time
 func TestLastSeqFaultC21(t *testing.T) { lastseqfault.Run(t, faultCase(faultRowC21)) }
-
-//nolint:paralleltest // lastseqfault.Run makes a block file of its three servers unreadable in each trial, and its cases run one at a time
-func TestLastSeqFaultC22(t *testing.T) { lastseqfault.Run(t, faultCase(faultRowC22)) }
 
 //nolint:paralleltest // lastseqfault.Run makes a block file of its three servers unreadable in each trial, and its cases run one at a time
 func TestLastSeqFaultC23(t *testing.T) { lastseqfault.Run(t, faultCase(faultRowC23)) }

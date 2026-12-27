@@ -16,23 +16,21 @@ import (
 // AgeReadsPending the age reads still pending after a start or a takeover (protocol.CopyAge);
 // GuardFailing, the start guard's series (store.StartGuard.Refusing), with GuardLastAnswer;
 // ReconcileHeld, the reconcile's holds that read 1, each by step and key; Held, the held sessions;
-// RestoredUntouched, the restored standing records no owner's mark or end has touched since the
-// restore wake; EndsLagSeconds, the lag on ends from the ends frontier (marks_frontier.go), which
-// EndsLagExported holds false until the activation has read its checkpoint record; and
-// Partitions, the configuration's partition count.
+// EndsLagSeconds, the lag on ends from the ends frontier (marks_frontier.go), which EndsLagExported
+// holds false until the activation has read its checkpoint record; and Partitions, the
+// configuration's partition count.
 type MarkStats struct {
-	Standing          []StandingMark
-	CopyAges          []protocol.CopyAge
-	OldestCopyAge     time.Duration
-	AgeReadsPending   int
-	GuardFailing      int
-	GuardLastAnswer   GuardAnswer
-	ReconcileHeld     []ReconcileHold
-	Held              int
-	RestoredUntouched int
-	EndsLagSeconds    float64
-	EndsLagExported   bool
-	Partitions        uint32
+	Standing        []StandingMark
+	CopyAges        []protocol.CopyAge
+	OldestCopyAge   time.Duration
+	AgeReadsPending int
+	GuardFailing    int
+	GuardLastAnswer GuardAnswer
+	ReconcileHeld   []ReconcileHold
+	Held            int
+	EndsLagSeconds  float64
+	EndsLagExported bool
+	Partitions      uint32
 }
 
 // StandingMark is a standing mark a partition owns: its session and its record's marked_at.
@@ -90,7 +88,6 @@ func (p *Partition) MarkStats() MarkStats {
 	now := p.clock.Now()
 	stats.EndsLagSeconds, stats.EndsLagExported = l.endsLag(now)
 	stats.Partitions = p.cfg.Partitions
-	flagged := l.restoredFlagged()
 	l.mu.Lock()
 	for sid, v := range l.views {
 		if rec, ok := standingRecord(v); ok {
@@ -98,7 +95,6 @@ func (p *Partition) MarkStats() MarkStats {
 		}
 	}
 	stats.ReconcileHeld, stats.Held = l.reconcileHoldsLocked(), l.heldCountLocked()
-	stats.RestoredUntouched = l.untouchedLocked(flagged)
 	l.mu.Unlock()
 	slices.SortFunc(stats.Standing, func(a, b StandingMark) int { return strings.Compare(a.Session, b.Session) })
 	r := &l.ages

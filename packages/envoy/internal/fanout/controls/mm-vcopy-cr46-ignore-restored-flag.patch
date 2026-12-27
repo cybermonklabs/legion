@@ -4,7 +4,7 @@ It must fail TestTheRestoreWakeFollowsOnlyANewIdentity:
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go
-@@ -367,9 +367,6 @@
+@@ -332,9 +332,6 @@
  					return err
  				}
  			}
@@ -13,8 +13,8 @@ It must fail TestTheRestoreWakeFollowsOnlyANewIdentity:
 -			}
  		}
  	}
- 	if marksChanged && l.objectPresent(ctx) {
-@@ -675,6 +672,7 @@
+ 	return nil
+@@ -609,6 +606,7 @@
  	case !own && j.neverOn:
  		l.settleNeverOn(ctx, r)
  	}
@@ -22,7 +22,7 @@ It must fail TestTheRestoreWakeFollowsOnlyANewIdentity:
  	if !own {
  		w, err := l.ensureWakeKey(ctx)
  		if err != nil {
-@@ -684,7 +682,7 @@
+@@ -618,7 +616,7 @@
  		r.wake = w
  		own = l.ownWake(w)
  	}

@@ -7,12 +7,12 @@ purge":
 
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go
-@@ -482,7 +482,7 @@
+@@ -512,7 +512,7 @@
  			return r.next()
  		}
  	}
 -	if r.changed != "" && !r.handed {
 +	if r.changed != "" && !r.handed && r.ids.recorded.Marks != "" {
- 		if err := p.restoreWake(ctx, reconcileSettled{
- 			Changed: r.changed, Before: r.ids.recorded, After: r.ids.now, Generation: r.ids.reconciled.Generation, Restored: r.restored, SettledAt: p.clock.Now(),
- 		}); err != nil {
+ 		if err := p.restoreWake(ctx, reconcileSettled{Changed: r.changed, Before: r.ids.recorded, After: r.ids.now}); err != nil {
+ 			return r.waitAfter(ctx, p, err)
+ 		}

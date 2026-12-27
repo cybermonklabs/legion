@@ -21,13 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/topology"
 )
 
-// Partition 0's tasks, beside the partition's reconcile (marks_restore.go), and every partition's
-// repair report. Partition 0's owner alone writes reconcile-gen, marks-reconciled, the four identity
-// records and wake-key, and stores every restore wake, each before the write that records the change
-// it answers, so a crash between them leaves the change visible and the step is made again.
+// Partition 0's tasks, beside the partition's reconcile (marks_restore.go). Partition 0's owner alone
+// writes reconcile-gen, marks-reconciled, the four identity records and wake-key, and stores every
+// restore wake, each before the write that records the change it answers, so a crash between them
+// leaves the change visible and the step is made again.
 //
 // Each step it reads both mark stores' identities, envoy_fanout's, its end durable and wake-key, and,
 // only while wake-key does not read as fan-out's own, the marks-on object. Before the buckets exist
@@ -49,7 +48,7 @@ import (
 // envoy_fanout or wake-key before it purges it.
 const DefaultUnreadablePurgeAfter = time.Hour
 
-// zeroEvery is the longest partition 0's tasks and the repair report wait between two steps.
+// zeroEvery is the longest partition 0's tasks wait between two steps.
 const zeroEvery = time.Second
 
 // zeroWriter names partition 0's guarded creates in envoy_session_marks (bus.CreateIfAbsent).
@@ -130,10 +129,9 @@ type keyRead struct {
 	revision          uint64
 }
 
-// zeroState is partition 0's tasks' state and every partition's repair report, under mu.
+// zeroState is partition 0's tasks' state, under mu.
 type zeroState struct {
-	mu   sync.Mutex
-	wake chan struct{}
+	mu sync.Mutex
 	// unreadableSince is when partition 0 first found each identity record of envoy_fanout or
 	// wake-key unreadable in its current hold, by key.
 	unreadableSince map[string]time.Time
@@ -147,42 +145,11 @@ type zeroState struct {
 	// purged an unreadable marks-identity whose reconcile has not yet ended.
 	flagPaid    map[[native.WakeKeyBytes]byte]bool
 	marksPurged bool
-	// repair is the partition's repair report.
-	repair repairState
 }
 
-// repairState is a partition's repair report: the settle a reconcile under a new identity of
-// envoy_session_marks handed it, waiting for its window's start (begin); the window of its
-// marks-repair.<partition> key (window); the copies flagged restored under that repair, each with
-// the version of the record it holds, as read at readAt; the marks identity marks-reconciled last
-// named (seenMarks); and, for partition 0, when it reads the partitions' counts next.
-type repairState struct {
-	loaded    bool
-	begin     *reconcileSettled
-	window    *repairWindow
-	flagged   map[string]uint64
-	readAt    time.Time
-	seenMarks string
-	pollAt    time.Time
-}
-
-// repairWindow is the value of the partition's marks-repair.<partition> key at its revision.
-type repairWindow struct {
-	value    native.MarksRepairPartition
-	revision uint64
-}
-
-// purgeAfter, restoredWindow and repairPoll are the configured times, each its default where zero.
+// purgeAfter is the configured UnreadablePurgeAfter, its default where zero.
 func (l *marksLoop) purgeAfter() time.Duration {
 	return cmp.Or(l.cfg.UnreadablePurgeAfter, DefaultUnreadablePurgeAfter)
-}
-
-func (l *marksLoop) restoredWindow() time.Duration {
-	return cmp.Or(l.cfg.RestoredRecordWindow, topology.RestoredRecordWindow)
-}
-
-func (l *marksLoop) repairPoll() time.Duration {
-	return cmp.Or(l.cfg.RepairReportPoll, topology.RepairReportPoll)
 }
 
 // atZeroStep runs MarksHooks.AtZeroStep before step.
@@ -353,9 +320,7 @@ func (l *marksLoop) markState(ctx context.Context) GateAnswer {
 // its gate. Partition 0 stores the restore wake the change owes, on each owner lane, once wake-key
 // reads: a new envoy_session_marks owes the wake of its identity, and a new envoy_fanout alone only
 // the one wake-key's first_wake_owed owes; with no wake-key and none to create no wake is owed, and
-// an unreadable wake-key answers an error, so the reconcile records no gate until its purge. Every
-// partition then begins its repair report for a new envoy_session_marks made while the marks-on
-// object reads present, off the reconcile's goroutine.
+// an unreadable wake-key answers an error, so the reconcile records no gate until its purge.
 func (p *Partition) restoreWake(ctx context.Context, s reconcileSettled) error {
 	l := p.marks
 	marksChanged := s.Changed == native.MarkHeldChangeMarks || s.Changed == native.MarkHeldChangeBoth
@@ -378,14 +343,6 @@ func (p *Partition) restoreWake(ctx context.Context, s reconcileSettled) error {
 			}
 		}
 	}
-	if marksChanged && l.objectPresent(ctx) {
-		z := &l.zero
-		z.mu.Lock()
-		settled := s
-		z.repair.begin = &settled
-		z.mu.Unlock()
-		l.signalZero()
-	}
 	return nil
 }
 
@@ -398,16 +355,6 @@ func (l *marksLoop) flagStandsIn(s reconcileSettled, w wakeKeyRead) bool {
 	z.mu.Lock()
 	defer z.mu.Unlock()
 	return s.Before.Marks == "" && !z.marksPurged && (w.value.FirstWakeOwed || z.flagPaid[w.value.Key])
-}
-
-// objectPresent reports whether the marks-on object reads present: as a wake-key fan-out takes as
-// its own shows, which it creates only then, or as a read finds it.
-func (l *marksLoop) objectPresent(ctx context.Context) bool {
-	if w, err := l.readWakeKey(ctx); err == nil && l.ownWake(w) {
-		return true
-	}
-	state, err := l.objectState(ctx)
-	return err == nil && state == marksobject.Present
 }
 
 // storeRestoreWake stores the restore wake of bucket's identity on each owner lane OwnerLanes names,
@@ -537,40 +484,27 @@ func (l *marksLoop) createWakeKey(ctx context.Context) (wakeKeyRead, error) {
 	return wakeKeyRead{state: wakeReads, value: v, revision: seq}, nil
 }
 
-// startZero starts partition 0's tasks, on partition 0, and the partition's repair report, each
-// beside the partition's steps until it halts, whatever the partition's setting.
+// startZero starts partition 0's tasks, on partition 0, beside the partition's steps until it halts,
+// whatever the partition's setting.
 func (l *marksLoop) startZero() {
-	if !l.configured {
+	if !l.configured || l.p.partition != 0 {
 		return
 	}
 	z := &l.zero
 	z.mu.Lock()
-	z.wake = make(chan struct{}, 1)
 	z.unreadableSince, z.planted, z.plantedLogged = map[string]time.Time{}, map[string]bool{}, map[string]uint64{}
 	z.flagPaid = map[[native.WakeKeyBytes]byte]bool{}
 	z.mu.Unlock()
-	if l.p.partition == 0 {
-		l.p.runs.Go(func() { l.runEvery(l.p.running, l.zeroStep) })
-	}
-	l.p.runs.Go(func() { l.runEvery(l.p.running, l.repairStep) })
+	l.p.runs.Go(func() { l.runZero(l.p.running) })
 }
 
-// signalZero wakes partition 0's tasks and the repair report.
-func (l *marksLoop) signalZero() {
-	select {
-	case l.zero.wake <- struct{}{}:
-	default:
-	}
-}
-
-// runEvery runs step until ctx ends, at least each zeroEvery of the partition's clock and of real
-// time, and at once when signalZero wakes it.
-func (l *marksLoop) runEvery(ctx context.Context, step func(context.Context)) {
+// runZero runs partition 0's tasks until ctx ends, at least each zeroEvery of the partition's clock
+// and of real time.
+func (l *marksLoop) runZero(ctx context.Context) {
 	for ctx.Err() == nil {
-		step(ctx)
+		l.zeroStep(ctx)
 		select {
 		case <-ctx.Done():
-		case <-l.zero.wake:
 		case <-l.p.clock.After(zeroEvery):
 		case <-time.After(zeroEvery):
 		}
@@ -786,13 +720,13 @@ func (l *marksLoop) judge(ctx context.Context, r zeroRead, family markFamily) (j
 
 // plantedFanoutKeys are envoy_fanout's mark-family keys with their revisions, each planted while the
 // object reads absent and no wake-key fan-out takes as its own stands: markcopy.*, markheld.*,
-// answered.*, marks-repair.<partition>, marks-repair, and wake-key where one is listed.
+// answered.*, and wake-key where one is listed.
 func (l *marksLoop) plantedFanoutKeys(ctx context.Context, r zeroRead) (map[string]uint64, error) {
 	planted := map[string]uint64{}
 	if r.wake.state != wakeAbsent {
 		planted[native.WakeKeyKey] = r.wake.revision
 	}
-	for _, prefix := range []string{native.MarkCopyKeyPrefix, native.MarkHeldKeyPrefix, native.AnsweredKeyPrefix, native.MarksRepairKeyPrefix} {
+	for _, prefix := range []string{native.MarkCopyKeyPrefix, native.MarkHeldKeyPrefix, native.AnsweredKeyPrefix} {
 		listing, err := l.p.client.ListSubjects(ctx, fanoutStateStream, fanoutSubject(prefix+">"))
 		if err != nil {
 			return nil, err
@@ -807,13 +741,6 @@ func (l *marksLoop) plantedFanoutKeys(ctx context.Context, r zeroRead) (map[stri
 				planted[key] = k.revision
 			}
 		}
-	}
-	k, err := l.readFanoutKey(ctx, native.MarksRepairKey)
-	if err != nil {
-		return nil, err
-	}
-	if k.found || k.unreadable {
-		planted[native.MarksRepairKey] = k.revision
 	}
 	return planted, nil
 }
@@ -1408,324 +1335,5 @@ func (l *marksLoop) purgeUnreadable(ctx context.Context, r zeroRead, family mark
 				l.p.log.Warn("partition 0 could not raise the generation after a purge; its reconcile raises it", "error", err)
 			}
 		}
-	}
-}
-
-// repairKey is the partition's marks-repair.<partition> key.
-func (l *marksLoop) repairKey() string {
-	return native.MarksRepairKeyPrefix + listenerwire.PartitionToken(l.p.partition)
-}
-
-// repairStep is one step of the partition's repair report: at its first step it takes the window its
-// marks-repair.<partition> key holds; a settle handed it begins a window, kept where the key already
-// names the repair, and so does a marks-reconciled that names a new marks identity with no settle
-// handed, as partition 0's never-on settle writes it with no gate and no partition's reconcile; the
-// window closes at window_start plus the restored-record window, with the copies still flagged
-// restored as untouched; and from its own window's close partition 0 reads every partition's counts
-// each RepairReportPoll until it writes marks-repair.
-func (l *marksLoop) repairStep(ctx context.Context) {
-	z := &l.zero
-	z.mu.Lock()
-	loaded := z.repair.loaded
-	z.mu.Unlock()
-	if !loaded {
-		w, err := l.readRepairWindow(ctx)
-		if err != nil {
-			return
-		}
-		z.mu.Lock()
-		z.repair.loaded, z.repair.window = true, w
-		z.mu.Unlock()
-	}
-	l.noteSettledWithNoGate(ctx)
-	z.mu.Lock()
-	begin := z.repair.begin
-	z.mu.Unlock()
-	if begin != nil {
-		if err := l.beginWindow(ctx, *begin); err != nil {
-			if ctx.Err() == nil {
-				l.p.log.Debug("the partition's repair window waits", "error", err)
-			}
-		} else {
-			z.mu.Lock()
-			if z.repair.begin == begin {
-				z.repair.begin = nil
-			}
-			z.mu.Unlock()
-		}
-	}
-	l.countFlagged(ctx, false)
-	l.closeWindow(ctx)
-	if l.p.partition == 0 {
-		l.sumRepair(ctx)
-	}
-}
-
-// noteSettledWithNoGate hands the repair report a settle where marks-reconciled names a marks
-// identity other than the one the partition last read there while no window or settle of it stands:
-// the never-on settle's, which gates no partition, so none reconciles and its settle completes when
-// marks-reconciled names it. The first read only takes the identity it names.
-func (l *marksLoop) noteSettledWithNoGate(ctx context.Context) {
-	read, err := l.readReconciled(ctx)
-	if err != nil || !read.decodes || read.value.MarksStreamID == "" {
-		return
-	}
-	m := read.value
-	z := &l.zero
-	z.mu.Lock()
-	seen := z.repair.seenMarks
-	z.repair.seenMarks = m.MarksStreamID
-	handed := z.repair.begin != nil && z.repair.begin.After.Marks == m.MarksStreamID
-	named := z.repair.window != nil && z.repair.window.value.MarksStreamID == m.MarksStreamID
-	z.mu.Unlock()
-	if seen == "" || seen == m.MarksStreamID || handed || named || !l.objectPresent(ctx) {
-		return
-	}
-	settled := reconcileSettled{
-		Changed: native.MarkHeldChangeMarks, After: native.MarkIdentities{Marks: m.MarksStreamID, Fanout: m.FanoutStreamID},
-		Generation: m.Generation, SettledAt: l.p.clock.Now(),
-	}
-	z.mu.Lock()
-	if z.repair.begin == nil {
-		z.repair.begin = &settled
-	}
-	z.mu.Unlock()
-}
-
-// readRepairWindow reads the partition's marks-repair.<partition>, nil where it holds none.
-func (l *marksLoop) readRepairWindow(ctx context.Context) (*repairWindow, error) {
-	k, err := l.readFanoutKey(ctx, l.repairKey())
-	if err != nil || !k.found {
-		return nil, err
-	}
-	v, err := native.DecodeMarksRepairPartition(k.value)
-	if err != nil {
-		return &repairWindow{revision: k.revision}, nil
-	}
-	return &repairWindow{value: v, revision: k.revision}, nil
-}
-
-// beginWindow begins the window of the repair s settled: where the partition's key already names
-// that repair's identity, its stored window stands; otherwise its window_start is when the partition
-// reads partition 0's gate recorded under the repair's identities, of whatever generation, which
-// partition 0 records only after it stored the restore wake, where wake-key reads, and the settle's
-// completion where it does not, so a repair that owes no restore wake waits for none.
-func (l *marksLoop) beginWindow(ctx context.Context, s reconcileSettled) error {
-	z := &l.zero
-	z.mu.Lock()
-	w := z.repair.window
-	z.mu.Unlock()
-	if w != nil && w.value.MarksStreamID == s.After.Marks {
-		return nil
-	}
-	start := s.SettledAt
-	wake, err := l.readWakeKey(ctx)
-	if err != nil {
-		return err
-	}
-	if l.ownWake(wake) {
-		k, err := l.readFanoutKey(ctx, store.OwnerKey(0))
-		if err != nil {
-			return err
-		}
-		owner, err := listenerwire.DecodeFanout[listenerwire.FanoutOwner](k.value)
-		if !k.found || err != nil || owner.Gate == nil || owner.Gate.MarksStreamID != s.After.Marks || owner.Gate.FanoutStreamID != s.After.Fanout || owner.Gate.Term != owner.Term {
-			return errors.New("scan: partition 0 has not yet recorded its gate after the restore wake")
-		}
-		start = l.p.clock.Now()
-	}
-	value := native.MarksRepairPartition{MarksStreamID: s.After.Marks, WindowStart: start, Restored: s.Restored}
-	var revision uint64
-	if w != nil {
-		revision = w.revision
-	}
-	data, err := native.EncodeMarksRepairPartition(value)
-	if err != nil {
-		return err
-	}
-	seq, err := l.p.owner.WriteOwnKey(ctx, l.repairKey(), data, revision)
-	if err != nil {
-		if fresh, rerr := l.readRepairWindow(ctx); rerr == nil {
-			z.mu.Lock()
-			z.repair.window = fresh
-			z.mu.Unlock()
-		}
-		return fmt.Errorf("scan: write %s: %w", l.repairKey(), err)
-	}
-	z.mu.Lock()
-	z.repair.window = &repairWindow{value: value, revision: seq}
-	z.repair.flagged = nil
-	z.mu.Unlock()
-	return nil
-}
-
-// flaggedEvery is how often the partition reads its flagged copies again for the restored-untouched
-// series; the window's close reads them at once.
-const flaggedEvery = 5 * time.Second
-
-// countFlagged takes the partition's copies flagged restored under its repair's identity: its own
-// copies, listed once the window begins, and after that only those still flagged, read again each
-// flaggedEvery, or at once where exact, since no write but the reconcile's flags a copy and any
-// later write of a copy replaces the flag.
-func (l *marksLoop) countFlagged(ctx context.Context, exact bool) {
-	z := &l.zero
-	z.mu.Lock()
-	w, flagged, readAt := z.repair.window, z.repair.flagged, z.repair.readAt
-	z.mu.Unlock()
-	if w == nil || w.value.MarksStreamID == "" || (flagged != nil && len(flagged) == 0) {
-		return
-	}
-	now := l.p.clock.Now()
-	if flagged != nil && !exact && now.Before(readAt.Add(flaggedEvery)) {
-		return
-	}
-	sids := slices.Collect(maps.Keys(flagged))
-	if flagged == nil {
-		listing, err := l.p.client.ListOwnKeys(ctx, fanoutStateStream, fanoutSubject(native.MarkCopyKeyPrefix+">"), l.p.owner.Revision())
-		if err != nil {
-			return
-		}
-		for subject := range listing.Subjects {
-			if sid := strings.TrimPrefix(subject, fanoutSubject(native.MarkCopyKeyPrefix)); native.FanoutPartition(sid, l.p.cfg.Partitions) == l.p.partition {
-				sids = append(sids, sid)
-			}
-		}
-	}
-	next := map[string]uint64{}
-	for _, sid := range sids {
-		k, err := l.readFanoutKey(ctx, native.MarkCopyKeyPrefix+sid)
-		if err != nil {
-			return
-		}
-		if !k.found {
-			continue
-		}
-		c, err := native.DecodeMarkCopy(k.value)
-		if err == nil && c.Record != nil && c.Record.Ended == nil && c.Restored == w.value.MarksStreamID {
-			next[sid] = c.Record.Version
-		}
-	}
-	z.mu.Lock()
-	if z.repair.window == w {
-		z.repair.flagged, z.repair.readAt = next, now
-	}
-	z.mu.Unlock()
-}
-
-// restoredFlagged is the partition's copies flagged restored as last read, each with the version
-// of the record it holds.
-func (l *marksLoop) restoredFlagged() map[string]uint64 {
-	z := &l.zero
-	z.mu.Lock()
-	defer z.mu.Unlock()
-	return maps.Clone(z.repair.flagged)
-}
-
-// untouchedLocked is the count of the partition's restored standing records no owner's mark or
-// end has touched since the restore wake: each flagged copy whose session's view, where the
-// partition holds one, still holds a standing record of the flagged version. A mark or an end that
-// lands changes the view at once, before the next read of the copies. l.mu is held.
-func (l *marksLoop) untouchedLocked(flagged map[string]uint64) int {
-	n := 0
-	for sid, version := range flagged {
-		if v, ok := l.views[sid]; ok {
-			if rec, standing := standingRecord(v); !standing || rec.Version != version {
-				continue
-			}
-		}
-		n++
-	}
-	return n
-}
-
-// closeWindow closes the partition's open window once window_start plus the restored-record window
-// has passed: untouched, the copies still flagged, by compare-and-set at the key's revision.
-func (l *marksLoop) closeWindow(ctx context.Context) {
-	z := &l.zero
-	z.mu.Lock()
-	w := z.repair.window
-	z.mu.Unlock()
-	if w == nil || w.value.MarksStreamID == "" || w.value.Untouched != nil {
-		return
-	}
-	if l.p.clock.Now().Before(w.value.WindowStart.Add(l.restoredWindow())) {
-		return
-	}
-	l.countFlagged(ctx, true)
-	z.mu.Lock()
-	flagged, read := z.repair.flagged, z.repair.window == w && z.repair.flagged != nil
-	z.mu.Unlock()
-	if !read {
-		return
-	}
-	value := w.value
-	untouched := uint64(len(flagged))
-	value.Untouched = &untouched
-	data, err := native.EncodeMarksRepairPartition(value)
-	if err != nil {
-		return
-	}
-	seq, err := l.p.owner.WriteOwnKey(ctx, l.repairKey(), data, w.revision)
-	if err != nil {
-		l.p.log.Warn("the partition could not close its repair window; it closes it again", "error", err)
-		return
-	}
-	z.mu.Lock()
-	if z.repair.window == w {
-		z.repair.window = &repairWindow{value: value, revision: seq}
-		z.repair.flagged = flagged
-		z.repair.pollAt = time.Time{}
-	}
-	z.mu.Unlock()
-}
-
-// sumRepair is partition 0's sum of the repair's counts: from its own window's close it reads every
-// partition's marks-repair.<partition> once each RepairReportPoll, and once every key names the
-// repair's identity with its window closed it writes marks-repair by compare-and-set, holding that
-// identity, the sums of restored and untouched and closed_at, the time of that write.
-func (l *marksLoop) sumRepair(ctx context.Context) {
-	z := &l.zero
-	z.mu.Lock()
-	w, pollAt := z.repair.window, z.repair.pollAt
-	z.mu.Unlock()
-	now := l.p.clock.Now()
-	if w == nil || w.value.Untouched == nil || now.Before(pollAt) {
-		return
-	}
-	identity := w.value.MarksStreamID
-	k, err := l.readFanoutKey(ctx, native.MarksRepairKey)
-	if err != nil {
-		return
-	}
-	if k.found {
-		if m, err := native.DecodeMarksRepair(k.value); err == nil && m.MarksStreamID == identity {
-			return
-		}
-	}
-	z.mu.Lock()
-	z.repair.pollAt = now.Add(l.repairPoll())
-	z.mu.Unlock()
-	var restored, untouched uint64
-	for partition := range l.p.cfg.Partitions {
-		pk, err := l.readFanoutKey(ctx, native.MarksRepairKeyPrefix+listenerwire.PartitionToken(partition))
-		if err != nil || !pk.found {
-			return
-		}
-		v, err := native.DecodeMarksRepairPartition(pk.value)
-		if err != nil || v.MarksStreamID != identity || v.Untouched == nil {
-			return
-		}
-		restored += v.Restored
-		untouched += *v.Untouched
-	}
-	data, err := native.EncodeMarksRepair(native.MarksRepair{MarksStreamID: identity, Restored: restored, Untouched: untouched, ClosedAt: l.p.clock.Now()})
-	if err != nil {
-		return
-	}
-	if _, err := l.p.owner.WriteOwnKey(ctx, native.MarksRepairKey, data, k.revision); err != nil {
-		l.p.log.Warn("partition 0 could not write marks-repair; it reads the counts again", "error", err)
-		z.mu.Lock()
-		z.repair.pollAt = time.Time{}
-		z.mu.Unlock()
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
-	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -26,7 +25,7 @@ func (w *marksWorld) recoverBoth(t *testing.T) {
 // marks-reconciled held once the reconcile has settled every session, and requires there that each
 // of sids' records stands with a copy from itself, ended by nothing while the gate is shut; then it
 // lets the gate open.
-func (w *marksWorld) startRestored(t *testing.T, sids ...string) *scan.Partition {
+func (w *marksWorld) startRestored(t *testing.T, sids ...string) {
 	t.Helper()
 	hold := newSeamHold(t)
 	cfg := w.marksConfig("fanout-a", marksOn())
@@ -42,17 +41,16 @@ func (w *marksWorld) startRestored(t *testing.T, sids ...string) *scan.Partition
 	}
 	hold.Release()
 	awaitGate(t, p)
-	return p
 }
 
 // Rule (1) of the spec's Decision 4: after both identities change, the reconcile gives every
 // restored standing record with no copy a copy from itself, and once the gate opens the ordinary
 // end (c) check ends it by (c) where its binding's contexts all retired by the session's own
 // retirement, after or before the mark applied, or, with no context of its binding, where every one
-// of its owner's generation-0 contexts did; it stands, counted among the restored untouched records,
-// where an owner's requested retirement retired them, by an end (b) or for absence, and where a
-// generation-0 context of its owner is live. With heads that keep Lost, which the core reads
-// unknown, the check reads them raw at the leader: the own retirement ends the mark by (c) the same.
+// of its owner's generation-0 contexts did; it stands where an owner's requested retirement retired
+// them, by an end (b) or for absence, and where a generation-0 context of its owner is live. With
+// heads that keep Lost, which the core reads unknown, the check reads them raw at the leader: the own
+// retirement ends the mark by (c) the same.
 // So it does while fan-out refuses each new mark off.
 func TestDecisionFourRuleOneAtReconcile(t *testing.T) {
 	t.Parallel()
@@ -78,16 +76,13 @@ func TestDecisionFourRuleOneAtReconcile(t *testing.T) {
 		plant(gen0Live)
 		w.recoverBoth(t)
 
-		p := w.startRestored(t, ownAfter, ownBefore, endB, absent, gen0Retired, gen0Live)
+		w.startRestored(t, ownAfter, ownBefore, endB, absent, gen0Retired, gen0Live)
 		for _, sid := range []string{ownAfter, ownBefore, gen0Retired} {
 			w.awaitEndC(t, sid, 1)
 		}
 		time.Sleep(time.Second)
 		for _, sid := range []string{endB, absent, gen0Live} {
 			w.requireStanding(t, "a second on", sid, 1)
-		}
-		if got := p.MarkStats().RestoredUntouched; got != 3 {
-			t.Errorf("the restored untouched records number %d, want the 3 that stand", got)
 		}
 	})
 

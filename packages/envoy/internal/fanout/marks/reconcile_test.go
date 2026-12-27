@@ -102,6 +102,7 @@ func TestTheReconcileDecisionTable(t *testing.T) {
 
 	runReconcileRows(t, []reconcileRow{
 		{"a plain start: a copy and its record of one write settle", reconcileIn(plain, &std, copyOf(std)), marks.ReconcileAction{}},
+		{"a plain start: a copy that an earlier process flagged restored settles with its record as any copy does", reconcileIn(plain, &std, &native.MarkCopy{Record: &std, Restored: "MARKS1"}), marks.ReconcileAction{}},
 		{"a plain start: a record newer than its copy rewrites the copy", reconcileIn(plain, &raise, copyOf(std)), marks.ReconcileAction{Copy: copyOf(raise)}},
 		{"a plain start: a record with no copy gets its copy", reconcileIn(plain, &std, nil), marks.ReconcileAction{Copy: copyOf(std)}},
 		{"a plain start: a copy of this owner's term is skipped and counts settled", reconcileIn(plain, &std, copyOf(withTerm(raise, thisTerm))), marks.ReconcileAction{}},

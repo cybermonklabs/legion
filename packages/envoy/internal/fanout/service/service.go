@@ -118,8 +118,6 @@ func ProgramOptions(values Values, pinned *store.PinnedClient, logger *slog.Logg
 			EndedStreamAge:       scan.DefaultEndedStreamAge,
 			TombstoneKeep:        scan.DefaultTombstoneKeep,
 			UnreadablePurgeAfter: scan.DefaultUnreadablePurgeAfter,
-			RestoredRecordWindow: topology.RestoredRecordWindow,
-			RepairReportPoll:     topology.RepairReportPoll,
 		},
 	}
 }

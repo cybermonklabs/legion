@@ -120,11 +120,8 @@ type MarksLoopConfig struct {
 	// (marksobject.New): nil is a failed read, as an empty setting is.
 	MarksOnObject MarksObject
 	// UnreadablePurgeAfter is how long partition 0 holds an unreadable identity record of
-	// envoy_fanout or wake-key before it purges it, RestoredRecordWindow the restored-record window
-	// and RepairReportPoll partition 0's poll of the partitions' repair counts; each zero for its
-	// default (DefaultUnreadablePurgeAfter, topology.RestoredRecordWindow,
-	// topology.RepairReportPoll).
-	UnreadablePurgeAfter, RestoredRecordWindow, RepairReportPoll time.Duration
+	// envoy_fanout or wake-key before it purges it, zero for DefaultUnreadablePurgeAfter.
+	UnreadablePurgeAfter time.Duration
 }
 
 // MarkStore is the marks store adapter as the mark step reads and writes through it (store.Marks):
@@ -303,7 +300,7 @@ type marksLoop struct {
 	ends endsState
 	// ages is the core's last reading of the marked sessions' copy ages (marks_stats.go).
 	ages copyAgesReading
-	// zero is partition 0's tasks' state and every partition's repair report (marks_zero.go).
+	// zero is partition 0's tasks' state (marks_zero.go).
 	zero zeroState
 	// restore is the reconcile's state and reconcileHolds its holds (marks_restore.go).
 	restore        reconcileState

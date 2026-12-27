@@ -224,14 +224,13 @@ func (o *Owner) judgeReadLocked(what string, err error, read bus.SubjectMessageR
 }
 
 // ownMarkKey refuses key unless it is one of the partition's mark keys of envoy_fanout: a
-// markcopy.<sid>, markheld.<sid> or answered.<owner>.<sid> key (its .op form among them), the
-// partition's marks-repair.<partition>, and partition 0's wake-key, identity records,
-// marks-reconciled and marks-repair.
+// markcopy.<sid>, markheld.<sid> or answered.<owner>.<sid> key (its .op form among them), and
+// partition 0's wake-key, identity records and marks-reconciled.
 func (o *Owner) ownMarkKey(key string) error {
-	if purgeableKey(key) == nil || key == native.MarksRepairKeyPrefix+listenerwire.PartitionToken(o.cfg.Partition) {
+	if purgeableKey(key) == nil {
 		return nil
 	}
-	if o.cfg.Partition == 0 && slices.Contains([]string{native.WakeKeyKey, native.MarksIdentityKey, native.EndsIdentityKey, native.MarksReconciledKey, native.MarksRepairKey}, key) {
+	if o.cfg.Partition == 0 && slices.Contains([]string{native.WakeKeyKey, native.MarksIdentityKey, native.EndsIdentityKey, native.MarksReconciledKey}, key) {
 		return nil
 	}
 	return fmt.Errorf("store: %q is no mark key of partition %d's in envoy_fanout", key, o.cfg.Partition)

@@ -14,10 +14,10 @@ It must fail TestTheStandingCountCountsStandingRecordsAlone:
  	"slices"
  	"strings"
  	"sync"
-@@ -91,12 +92,14 @@
+@@ -88,12 +89,14 @@
+ 	now := p.clock.Now()
  	stats.EndsLagSeconds, stats.EndsLagExported = l.endsLag(now)
  	stats.Partitions = p.cfg.Partitions
- 	flagged := l.restoredFlagged()
 -	l.mu.Lock()
 -	for sid, v := range l.views {
 -		if rec, ok := standingRecord(v); ok {
@@ -31,5 +31,5 @@ It must fail TestTheStandingCountCountsStandingRecordsAlone:
  	}
 +	l.mu.Lock()
  	stats.ReconcileHeld, stats.Held = l.reconcileHoldsLocked(), l.heldCountLocked()
- 	stats.RestoredUntouched = l.untouchedLocked(flagged)
  	l.mu.Unlock()
+ 	slices.SortFunc(stats.Standing, func(a, b StandingMark) int { return strings.Compare(a.Session, b.Session) })

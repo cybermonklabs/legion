@@ -53,17 +53,11 @@ const (
 // reconcileSettled is what a partition's reconcile under a new identity, or in the gate's other
 // cases, settled, which it hands partition 0's restore wake (Partition.restoreWake) before it
 // records its gate: which stores' identities changed (a native.MarkHeldChange word), both stores'
-// identities as the identity records named them ("" where missing) and as they are now, the
-// generation marks-reconciled names, under which the reconcile ran, the partition's restored
-// standing records whose copies it flagged restored, and when its last forward write and its
-// held.<sid> creates were done.
+// identities as the identity records named them ("" where missing) and as they are now.
 type reconcileSettled struct {
-	Changed    string
-	Before     native.MarkIdentities
-	After      native.MarkIdentities
-	Generation uint64
-	Restored   uint64
-	SettledAt  time.Time
+	Changed string
+	Before  native.MarkIdentities
+	After   native.MarkIdentities
 }
 
 // reconcileState is the reconcile's part of the marks loop. identified is closed once the first
@@ -412,7 +406,6 @@ type reconcileRun struct {
 	fence    uint64
 	gated    bool
 	handed   bool
-	restored uint64
 	recorded *listenerwire.FanoutGate
 	backoff  time.Duration
 	sweepAt  time.Time
@@ -520,9 +513,7 @@ func (l *marksLoop) reconcilePass(ctx context.Context, r *reconcileRun) time.Dur
 		}
 	}
 	if r.changed != "" && !r.handed {
-		if err := p.restoreWake(ctx, reconcileSettled{
-			Changed: r.changed, Before: r.ids.recorded, After: r.ids.now, Generation: r.ids.reconciled.Generation, Restored: r.restored, SettledAt: p.clock.Now(),
-		}); err != nil {
+		if err := p.restoreWake(ctx, reconcileSettled{Changed: r.changed, Before: r.ids.recorded, After: r.ids.now}); err != nil {
 			return r.waitAfter(ctx, p, err)
 		}
 		r.handed = true
@@ -760,7 +751,7 @@ func (l *marksLoop) reconcileAll(ctx context.Context, s MarkStore, r *reconcileR
 		r.listed = true
 		l.postRestore("", restoreChange{listed: true, listing: listed})
 	}
-	r.ids, r.fence, r.restored, r.left, r.heldKeys = ids, fence, 0, sessions, heldKeys
+	r.ids, r.fence, r.left, r.heldKeys = ids, fence, sessions, heldKeys
 	return l.settleLeft(ctx, s, r)
 }
 
@@ -1043,19 +1034,8 @@ func (l *marksLoop) settleAct(ctx context.Context, s MarkStore, r *reconcileRun,
 		}
 		return nil
 	}
-	c := act.Copy
-	restored := r.changed == native.MarkHeldChangeMarks || r.changed == native.MarkHeldChangeBoth
-	if restored && rec != nil && rec.Ended == nil && act.Pending == nil {
-		flagged := native.MarkCopy{Record: rec, Restored: r.ids.now.Marks}
-		if c == nil || (c.Record != nil && c.Record.Version == rec.Version && c.Tombstone == nil) {
-			if read.c == nil || read.c.Restored != flagged.Restored || read.c.Record == nil || read.c.Record.Version != rec.Version {
-				c = &flagged
-			}
-		}
-		r.restored++
-	}
-	if c != nil {
-		value, err := native.EncodeMarkCopy(*c)
+	if act.Copy != nil {
+		value, err := native.EncodeMarkCopy(*act.Copy)
 		if err != nil {
 			return err
 		}

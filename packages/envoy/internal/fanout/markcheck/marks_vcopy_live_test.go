@@ -627,15 +627,12 @@ func vcopyStands(t *testing.T, r *Rig, what, sid string, n uint64) {
 // session holding a live context at binding_generation 0; one whose mark applied after its binding's
 // contexts had all retired for absence while live contexts of binding_generation 0 kept the session;
 // and one whose mark applied after the session had retired its binding's contexts itself while live
-// contexts of binding_generation 0 kept it. Then the owner's marks touch every restored record that
-// stands but the end (b)'s, and the restored-record window passes. Then the last two marks run again
-// in normal running, with both stores current and no loss. The whole case runs again with the
-// retired contexts' stored heads keeping Lost, which fan-out reads raw at the leader while its core
-// holds them unknown. Pass: once the gate opens the ordinary end (c) check ends the first and the
-// last and leaves the other four standing, and the restored-record count at the window's close names
-// the end (b) record alone; in normal running the mark over the session's own retirement ends by (c)
-// at its first check, answered ended on its owner's lane, and the one over absence retirements
-// stands.
+// contexts of binding_generation 0 kept it. Then the last two marks run again in normal running, with
+// both stores current and no loss. The whole case runs again with the retired contexts' stored heads
+// keeping Lost, which fan-out reads raw at the leader while its core holds them unknown. Pass: once
+// the gate opens the ordinary end (c) check ends the first and the last and leaves the other four
+// standing; in normal running the mark over the session's own retirement ends by (c) at its first
+// check, answered ended on its owner's lane, and the one over absence retirements stands.
 func TestMarksVCopy3(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -709,25 +706,10 @@ func TestMarksVCopy3(t *testing.T) {
 				testwait.Span(t, vcopyQuiet, "an end (c) of a record that should stand would land within this span")
 			}
 			for _, sid := range standing {
-				if got, ok := vcopyCopy(t, r, sid); !ok || got.Record == nil || got.Record.Ended != nil || got.Restored == "" {
-					t.Errorf("after the reconcile %s's copy is %+v (found %t), want its restored standing record's, flagged restored", sid, got, ok)
+				if got, ok := vcopyCopy(t, r, sid); !ok || got.Record == nil || got.Record.Ended != nil {
+					t.Errorf("after the reconcile %s's copy is %+v (found %t), want its restored standing record's", sid, got, ok)
 				}
 			}
-			for _, sid := range []string{live, nobind, absentGen0} {
-				markApplied(t, r, sid, 1, 2)
-			}
-			window := testwait.Until(t, "partition 0's restored-record window to close", func() (native.MarksRepairPartition, bool) {
-				value, ok := fanoutKey(t, r, native.MarksRepairKeyPrefix+"0")
-				if !ok {
-					return native.MarksRepairPartition{}, false
-				}
-				w, err := native.DecodeMarksRepairPartition(value)
-				return w, err == nil && w.Untouched != nil
-			})
-			if *window.Untouched != 1 {
-				t.Errorf("at its window's close partition 0 counts %d restored records untouched, want 1, the end (b) record %s's: %+v", *window.Untouched, endB, window)
-			}
-			vcopyStands(t, r, "at the window's close", endB, 1)
 
 			again, kept := "ses_copy3_own_again", "ses_copy3_absent_again"
 			vcopyRetired(t, r, register(again, 1, 1), false, row.lost)
@@ -888,57 +870,6 @@ func vcopyJudge(t *testing.T, rule alertrules.Rule, hold time.Duration, samples 
 		t.Fatalf("judge %s at for %s over %d samples: %v", rule.Name, hold, len(samples), err)
 	}
 	return fired
-}
-
-// marks-v-copy (4): with the restored-record window, and with it envoy_marks_restored_untouched's for,
-// at the checks' RestoredWindow, restore a standing record that no owner's mark or end touches,
-// through a repair of envoy_session_marks alone, and read the restored-record series; then let the
-// owner's mark touch it. The rule is rendered through alertrules with its for at that window and
-// judged by JudgeRule over the series scraped from the rig through the run; the production for of
-// 60 minutes stays asserted by the rule's own promtool test in //packages/envoy/alerts:test_rules.
-// Pass: the series counts the untouched record; the rule fires after its for and not before; and it
-// is quiet once an owner's mark touches the record.
-func TestMarksVCopy4(t *testing.T) {
-	t.Parallel()
-	const sid = "ses_copy4_untouched"
-	r := StartRig(t, RigOptions{})
-	rule, hold := vcopyRule(t, service.RestoredUntouchedSeries), r.Settings.RestoredWindow
-	f := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
-	r.AwaitMarksOn(t, f)
-	scraper := startVcopyScraper(t, service.RestoredUntouchedSeries)
-	scraper.Watch(f)
-	registered(t, r, sid)
-	markApplied(t, r, sid, 1, 1)
-	backup := fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket)
-
-	restoreMarks(t, r, f, backup, fanouttest.RestoreMarksOptions{MarksAlone: true})
-	counted := testwait.Until(t, "the restored-record series to count the untouched record", func() (time.Time, bool) {
-		return time.Now(), f.Scrape(t)[service.RestoredUntouchedSeries] == 1
-	})
-	early := counted.Add(hold - 3*time.Second)
-	testwait.Until(t, "the series to have counted the record for its for and a scrape more", func() (time.Duration, bool) {
-		since := time.Since(counted)
-		return since, since > hold+3*time.Second
-	})
-	if got := f.Scrape(t)[service.RestoredUntouchedSeries]; got != 1 {
-		t.Fatalf("the restored-record series reads %v past its for, want the untouched record counted, 1", got)
-	}
-	if vcopyJudge(t, rule, hold, scraper.Before(early)) {
-		t.Errorf("%s fired over the samples before %s, %s after the series counted the record, short of its for %s", rule.Name, early.Format(time.RFC3339Nano), early.Sub(counted), hold)
-	}
-	if !vcopyJudge(t, rule, hold, scraper.Before(time.Now())) {
-		t.Errorf("%s did not fire over the samples once the series had counted the record for its for %s", rule.Name, hold)
-	}
-
-	markApplied(t, r, sid, 1, 2)
-	testwait.Until(t, "the restored-record series to stop counting the record its owner's mark touched", func() (float64, bool) {
-		got := f.Scrape(t)[service.RestoredUntouchedSeries]
-		return got, got == 0
-	})
-	testwait.Span(t, 3*vcopyScrapeEvery, "the scraper takes the series at 0 within this span")
-	if vcopyJudge(t, rule, hold, scraper.Before(time.Now())) {
-		t.Errorf("%s still fires once the owner's mark touched the restored record", rule.Name)
-	}
 }
 
 // vcopyRemovalSlack is how much earlier than its keep a removal may be read: the case reads both

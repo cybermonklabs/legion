@@ -1,15 +1,21 @@
-Control mm-vcopy-cr56-empty-waits-for-wake of marks-v-copy (CR56): an empty repair that waits for a restore wake before it starts its window.
-It must fail TestTheRepairReportSumsEachPartitionsCounts:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestTheRepairReportSumsEachPartitionsCounts' ./internal/fanout/scan/
+Control mm-vcopy-cr56-empty-waits-for-wake of marks-v-copy (CR56): partition 0 creates wake-key
+wherever the marks-on object reads present, with its setting off and no mark listed, so an empty
+repair before any marks flag is on has a wake-key and a restore wake.
+It must fail TestTheRestoreWakeFollowsOnlyANewIdentity, its row "an empty repair before any flag is on: each partition settles, with no wake-key and no wake", then TestMarksVCopy15CR56:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestTheRestoreWakeFollowsOnlyANewIdentity$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go
-@@ -1498,6 +1498,8 @@
- 			return errors.New("scan: partition 0 has not yet recorded its gate after the restore wake")
- 		}
- 		start = l.p.clock.Now()
-+	} else {
-+		return errors.New("scan: the repair's window waits for a restore wake")
+@@ -432,12 +432,6 @@
+ 	if state, err := l.objectState(ctx); err != nil || state != marksobject.Present {
+ 		return w, nil
  	}
- 	value := native.MarksRepairPartition{MarksStreamID: s.After.Marks, WindowStart: start, Restored: s.Restored}
- 	var revision uint64
+-	if !l.cfg.Setting {
+-		any, err := l.anyMark(ctx)
+-		if err != nil || !any {
+-			return w, err
+-		}
+-	}
+ 	return l.createWakeKey(ctx)
+ }
+ 

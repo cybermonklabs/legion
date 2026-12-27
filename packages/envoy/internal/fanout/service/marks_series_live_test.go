@@ -77,7 +77,6 @@ func TestTheServiceServesEveryMarkSeries(t *testing.T) {
 		for name, want := range map[string]string{
 			service.CopyUnhandledAgeSeries:                           "0",
 			service.CopyAgeReadsPendingSeries:                        "0",
-			service.RestoredUntouchedSeries:                          "0",
 			service.StartGuardFailingSeries + `{last_answer="none"}`: "0",
 			service.MarksOnObjectSeries:                              "0",
 			service.PartitionsConfiguredSeries:                       "11",

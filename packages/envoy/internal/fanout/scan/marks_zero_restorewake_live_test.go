@@ -3,6 +3,7 @@
 package scan_test
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/marks"
+	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -79,6 +81,49 @@ func TestTheRestoreWakeFollowsOnlyANewIdentity(t *testing.T) {
 		requireNever(t, 3*time.Second, "a restore wake at a plain restart", func() (string, bool) {
 			ids, sent := w.restoreWakesOn(t, nativeaccounts.RigOwner), publishedIDs(t, published)
 			return "restore wakes " + joinIDs(ids) + ", published again " + joinIDs(sent), !slices.Equal(ids, []string{want}) || len(sent) > 0
+		})
+	})
+
+	t.Run("a repair under an owner set off: it reconciles and stores the wake, and rewrites no current copy", func(t *testing.T) {
+		t.Parallel()
+		w := startZeroWorld(t, zeroOptions{marks: true, wake: true, ends: true, reconciled: true, object: http.StatusOK})
+		sid := w.sessionIn(t, "ses_restored", 0)
+		w.put(t, native.MarksBucket, native.MarkRecordKeyPrefix+sid, recordValue(t, sid, 1))
+		planted := w.plantFanout(t, native.MarkCopyKeyPrefix+sid, copyValue(t, sid, 1))
+		snap := fanouttest.SnapshotBucket(t, w.ops, native.MarksBucket)
+		r := w.start(t, 0, w.marksConfig("replica-off", w.marks(t, false)), 0, nil)
+		fanouttest.RestoreMarks(t, w.ops, snap, fanouttest.RestoreMarksOptions{Proxies: []*testnats.Proxy{r.proxy}}).Lift()
+		marksID := w.streamIdentity(t, "KV_"+native.MarksBucket)
+		w.awaitRestoreWakes(t, "the repair's restore wake from the owner set off", bucketWakeID(w.wake, native.MarksBucket, marksID))
+		testwait.Until(t, "marks-reconciled naming the repair's identity", func() (native.MarksReconciled, bool) {
+			m, _ := w.reconciled(t)
+			return m, m.MarksStreamID == marksID
+		})
+		if _, revision, ok := w.key(t, native.FanoutBucket, native.MarkCopyKeyPrefix+sid); !ok || revision != planted {
+			t.Errorf("after the repair the restored record's copy stands at %d (found %t), want it kept at %d: it was current", revision, ok, planted)
+		}
+	})
+
+	t.Run("an empty repair before any flag is on: each partition settles, with no wake-key and no wake", func(t *testing.T) {
+		t.Parallel()
+		w := startZeroWorld(t, zeroOptions{partitions: 2, marks: true, object: http.StatusOK})
+		snap := fanouttest.SnapshotBucket(t, w.ops, native.MarksBucket)
+		zero := w.start(t, 0, w.marksConfig("replica-0", w.marks(t, false)), 0, nil)
+		one := w.start(t, 1, w.marksConfig("replica-1", w.marks(t, false)), 1, nil)
+		w.requireNeverOnSettle(t, 0)
+		restore := fanouttest.RestoreMarks(t, w.ops, snap, fanouttest.RestoreMarksOptions{Proxies: []*testnats.Proxy{zero.proxy, one.proxy}})
+		restore.Lift()
+		w.requireNeverOnSettle(t, restore.Generation.Generation)
+		for p, r := range []*running{zero, one} {
+			testwait.Until(t, fmt.Sprintf("partition %d to hold nothing once the empty repair settled", p), func() (scan.MarkStats, bool) {
+				stats := r.MarkStats()
+				return stats, len(stats.ReconcileHeld) == 0 && stats.Held == 0
+			})
+		}
+		requireNever(t, 2*time.Second, "the empty repair created wake-key or stored a restore wake", func() (string, bool) {
+			_, created := w.wakeKey(t)
+			ids := w.restoreWakesOn(t, nativeaccounts.RigOwner)
+			return fmt.Sprintf("wake-key found %t, restore wakes %s", created, joinIDs(ids)), created || len(ids) > 0
 		})
 	})
 

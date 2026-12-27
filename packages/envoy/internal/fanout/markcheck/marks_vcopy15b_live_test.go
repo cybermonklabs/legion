@@ -140,7 +140,7 @@ func crcAwaitPlanted(t *testing.T, f *Fanout, what string, want ...string) {
 }
 
 // crcMarkFamily are envoy_fanout's mark-work keys that hold a value, wake-key, markcopy.*,
-// markheld.*, answered.* and the repair counts, each with its revision.
+// markheld.* and answered.*, each with its revision.
 func crcMarkFamily(t *testing.T, r *Rig) map[string]uint64 {
 	t.Helper()
 	stream := "KV_" + native.FanoutBucket
@@ -151,8 +151,8 @@ func crcMarkFamily(t *testing.T, r *Rig) map[string]uint64 {
 	out := map[string]uint64{}
 	for subject := range listing.Subjects {
 		key := strings.TrimPrefix(subject, "$KV."+native.FanoutBucket+".")
-		family := key == native.WakeKeyKey || key == native.MarksRepairKey
-		for _, prefix := range []string{native.MarkCopyKeyPrefix, native.MarkHeldKeyPrefix, native.AnsweredKeyPrefix, native.MarksRepairKeyPrefix} {
+		family := key == native.WakeKeyKey
+		for _, prefix := range []string{native.MarkCopyKeyPrefix, native.MarkHeldKeyPrefix, native.AnsweredKeyPrefix} {
 			family = family || strings.HasPrefix(key, prefix)
 		}
 		if !family {
@@ -571,7 +571,7 @@ func TestMarksVCopy15CR61(t *testing.T) {
 	const sid = "ses_cr61_ended"
 	answered := native.AnsweredKeyPrefix + nativeaccounts.RigOwner + "." + sid
 	standing := map[string]uint64{
-		native.WakeKeyKey:             r.PutFanoutValue(t, native.WakeKeyKey, crcWakeKey(t, false)),
+		native.WakeKeyKey:              r.PutFanoutValue(t, native.WakeKeyKey, crcWakeKey(t, false)),
 		native.MarkCopyKeyPrefix + sid: r.PutMarkCopy(t, sid, native.MarkCopy{Tombstone: new(crcTombstone(1, 1, native.MarkEndCaseA))}),
 		answered: r.PutFanoutValue(t, answered, encoded(t, "an answered key", native.EndAnswered{
 			AnsweredAt: time.Now().Add(-time.Minute), EndSeq: 1, EndsStreamID: r.StreamIdentity(t, "KV_"+native.EndsBucket),
@@ -3069,80 +3069,22 @@ func TestMarksVCopy15CR52(t *testing.T) {
 	})
 }
 
-// crcRepairCount is partition's marks-repair.<partition>, false where it holds none.
-func crcRepairCount(t *testing.T, r *Rig, partition uint32) (native.MarksRepairPartition, bool) {
-	t.Helper()
-	msg, ok := r.FanoutAt(t, native.MarksRepairKeyPrefix+listenerwire.PartitionToken(partition))
-	if !ok {
-		return native.MarksRepairPartition{}, false
-	}
-	return decoded(t, "marks-repair."+listenerwire.PartitionToken(partition), msg, native.DecodeMarksRepairPartition), true
-}
-
-// crcAwaitRepairCount waits until partition's count names identity, with its window closed where
-// closed, and answers it.
-func crcAwaitRepairCount(t *testing.T, r *Rig, partition uint32, identity string, closed bool) native.MarksRepairPartition {
-	t.Helper()
-	return testwait.Until(t, fmt.Sprintf("marks-repair.%d naming %s, closed %t", partition, identity, closed), func() (native.MarksRepairPartition, bool) {
-		v, ok := crcRepairCount(t, r, partition)
-		return v, ok && v.MarksStreamID == identity && (v.Untouched != nil) == closed
-	})
-}
-
-// crcAwaitRepairSum waits until marks-repair names identity and answers it.
-func crcAwaitRepairSum(t *testing.T, r *Rig, identity string) native.MarksRepair {
-	t.Helper()
-	return testwait.Until(t, "marks-repair naming "+identity, func() (native.MarksRepair, bool) {
-		msg, ok := r.FanoutAt(t, native.MarksRepairKey)
-		if !ok {
-			return native.MarksRepair{}, false
-		}
-		v := decoded(t, native.MarksRepairKey, msg, native.DecodeMarksRepair)
-		return v, v.MarksStreamID == identity
-	})
-}
-
-// crcRepairOptions are holder's options in a repair report case: the marks flag as on, and partition
-// 0's poll of the counts stated at a third of the re-wake interval, so that interval is more than
-// twice the poll.
-func crcRepairOptions(r *Rig, holder string, on bool, h CopyHooks) service.Options {
-	opts := r.HookedFanoutOptions(holder, h)
-	opts.Settings.Marks = on
-	opts.Marks.RepairReportPoll = r.Settings.ReWake / 3
-	return opts
-}
-
-// crcRequireClosedWithinPoll checks sum closed within one poll of last, the last window's close.
-func crcRequireClosedWithinPoll(t *testing.T, r *Rig, what string, sum native.MarksRepair, last time.Time) {
-	t.Helper()
-	poll := r.Settings.ReWake / 3
-	if late := sum.ClosedAt.Sub(last); late < -time.Second || late > poll+5*time.Second {
-		t.Fatalf("%s: marks-repair closed at %v, %v after the last window's close at %v, want within one poll of %v", what, sum.ClosedAt, late, last, poll)
-	}
-}
-
 // copy rules CR56: with wake-key standing, move partition 0 by a takeover onto a replica whose flag
-// is off, then repair envoy_session_marks. Repair it again with two restored standing records in
-// another partition; take that partition over midway through its window, then let the owner touch
-// one record before the original window closes. In a third run, repair an empty marks bucket after
+// is off, then repair envoy_session_marks. In a second run, repair an empty marks bucket after
 // object creation but before any marks flag turns on, with no wake-key, record or copy. Pass: in the
-// first run the new owner reconciles, stores the restore wake and writes the counts; the summed
-// report names the repair identity and the partitions' summed counts, its closed_at within one
-// RepairReportPoll of the last window's close, the re-wake interval longer than the poll. In the
-// second run the new owner preserves window_start; its untouched is 1 and the same close bound
-// holds. In the third run each partition stores its settle completion time as window_start and
-// closes a zero-count report under the same timing rules; partition 0 sums it within one poll of
-// the last close; no wake-key or restore wake is created. In the first run partition 1's read of
-// partition 0's owner key, from which it reads the restore wake, is held half a poll, so its window
-// closes after partition 0's first count read and less than one poll later. The second run states
-// the restored-record window at four minutes of a record run, so the takeover, which waits out the
-// deposed owner's liveness key, and the touch both land before the window closes.
+// first run the new owner reconciles and stores the restore wake. In the second run each partition
+// settles, marks-reconciled names the new identity, and no wake-key or restore wake is created.
 func TestMarksVCopy15CR56(t *testing.T) {
 	t.Parallel()
+	off := func(r *Rig, holder string) service.Options {
+		opts := r.FanoutOptions(holder)
+		opts.Settings.Marks = false
+		return opts
+	}
 	t.Run("partition 0 moved onto a replica whose flag is off, then a repair", func(t *testing.T) {
 		r := StartRig(t, RigOptions{Partitions: 2})
-		on := r.StartFanout(t, 0, crcRepairOptions(r, "fanout-on", true, CopyHooks{}))
-		r.AwaitMarksOn(t, on)
+		first := r.StartFanout(t, 0, r.FanoutOptions("fanout-on"))
+		r.AwaitMarksOn(t, first)
 		for p := range uint32(2) {
 			sid := r.SessionIn(t, "ses_cr56_restored", p)
 			crcContext(t, r, sid)
@@ -3150,103 +3092,42 @@ func TestMarksVCopy15CR56(t *testing.T) {
 		}
 		key, _, _ := crcWakeKeyRead(t, r)
 		snap := fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket)
-		off := r.StartFanout(t, 1, crcRepairOptions(r, "fanout-off", false, CopyHooks{}))
-		on.Proxy.Withhold(livenessSubject(0), "")
+		taker := r.StartFanout(t, 1, off(r, "fanout-off"))
+		first.Proxy.Withhold(livenessSubject(0), "")
 		testwait.Until(t, "the replica whose flag is off to take partition 0", func() (string, bool) {
-			return fmt.Sprintf("off %v, on %v", off.Owned(), on.Owned()), slices.Equal(off.Owned(), []uint32{0})
+			return fmt.Sprintf("off %v, on %v", taker.Owned(), first.Owned()), slices.Equal(taker.Owned(), []uint32{0})
 		})
-		held := on.Proxy.Withhold(fanouttest.MessageGet("KV_"+native.FanoutBucket), fanouttest.LastRead("$KV."+native.FanoutBucket+".owner.0"))
-		fanouttest.RestoreMarks(t, r.Ops, snap, fanouttest.RestoreMarksOptions{Proxies: []*testnats.Proxy{on.Proxy, off.Proxy}}).Lift()
+		fanouttest.RestoreMarks(t, r.Ops, snap, fanouttest.RestoreMarksOptions{Proxies: []*testnats.Proxy{first.Proxy, taker.Proxy}}).Lift()
 		identity := r.StreamIdentity(t, "KV_"+native.MarksBucket)
 		want := marks.RestoreWakeID(key.Key[:], nativeaccounts.RigOwner, native.MarksBucket, identity)
 		testwait.Until(t, "the repair's restore wake from the owner whose flag is off", func() ([]string, bool) {
 			ids := crcWakeIDs(crcRestoreWakes(t, r, nativeaccounts.RigOwner))
 			return ids, slices.Contains(ids, want)
 		})
-		first := crcAwaitRepairCount(t, r, 0, identity, false)
-		if first.Restored != 1 {
-			t.Fatalf("partition 0's count is %+v, want restored 1", first)
-		}
-		testwait.Pause(r.Settings.ReWake / 6)
-		held.Release()
-		second := crcAwaitRepairCount(t, r, 1, identity, false)
-		if second.Restored != 1 || !second.WindowStart.After(first.WindowStart) {
-			t.Fatalf("partition 1's count is %+v beside partition 0's %+v, want restored 1 and a later window", second, first)
-		}
-		sum := crcAwaitRepairSum(t, r, identity)
-		if sum.Restored != 2 || sum.Untouched != 2 {
-			t.Fatalf("marks-repair is %+v, want restored 2 and untouched 2", sum)
-		}
-		crcRequireClosedWithinPoll(t, r, "the first repair", sum, second.WindowStart.Add(r.Settings.RestoredWindow))
-	})
-	t.Run("a takeover midway through a window, an owner's touch before it closes", func(t *testing.T) {
-		r := StartRig(t, RigOptions{Partitions: 2})
-		window := r.AtScale(t, 4*time.Minute)
-		options := func(holder string) service.Options {
-			opts := crcRepairOptions(r, holder, true, CopyHooks{})
-			opts.Marks.RestoredRecordWindow = window
-			return opts
-		}
-		a := r.StartFanout(t, 0, options("fanout-a"))
-		r.AwaitMarksOn(t, a)
-		touched, kept := r.SessionIn(t, "ses_cr56_touched", 1), r.SessionIn(t, "ses_cr56_kept", 1)
-		for _, sid := range []string{touched, kept} {
-			crcContext(t, r, sid)
-			markApplied(t, r, sid, 1, 1)
-		}
-		snap := fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket)
-		b := r.StartFanout(t, 1, options("fanout-b"))
-		restoreMarks(t, r, a, snap, fanouttest.RestoreMarksOptions{})
-		identity := r.StreamIdentity(t, "KV_"+native.MarksBucket)
-		before := crcAwaitRepairCount(t, r, 1, identity, false)
-		zero := crcAwaitRepairCount(t, r, 0, identity, false)
-		closes := before.WindowStart.Add(window)
-		testwait.Pause(time.Until(before.WindowStart.Add(window / 2)))
-		r.TakeOver(t, a, b, 1)
-		markApplied(t, r, touched, 1, 2)
-		if !time.Now().Before(closes) {
-			t.Fatalf("the takeover and the owner's touch ended at %v, past the window's close at %v", time.Now(), closes)
-		}
-		crcRequireNever(t, crcQuiet/2, "the new owner closed or restarted the window at the takeover", func() (string, bool) {
-			v, _ := crcRepairCount(t, r, 1)
-			return fmt.Sprintf("%+v", v), (v.Untouched != nil && time.Now().Before(closes)) || !v.WindowStart.Equal(before.WindowStart)
-		})
-		after := crcAwaitRepairCount(t, r, 1, identity, true)
-		if *after.Untouched != 1 || after.Restored != 2 || !after.WindowStart.Equal(before.WindowStart) {
-			t.Fatalf("partition 1's count after the takeover is %+v (untouched %d), want the window of %v kept, restored 2 and untouched 1", after, *after.Untouched, before.WindowStart)
-		}
-		sum := crcAwaitRepairSum(t, r, identity)
-		if sum.Restored != 2 || sum.Untouched != 1 {
-			t.Fatalf("marks-repair is %+v, want restored 2 and untouched 1", sum)
-		}
-		last := before.WindowStart
-		if zero.WindowStart.After(last) {
-			last = zero.WindowStart
-		}
-		crcRequireClosedWithinPoll(t, r, "the second repair", sum, last.Add(window))
+		r.AwaitReconciled(t, "marks-reconciled naming the repair's identity "+identity, func(m native.MarksReconciled) bool { return m.MarksStreamID == identity })
 	})
 	t.Run("an empty repair before any marks flag turns on", func(t *testing.T) {
 		r := StartRig(t, RigOptions{Partitions: 2})
 		snap := fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket)
-		f := r.StartFanout(t, 0, crcRepairOptions(r, "fanout-a", false, CopyHooks{}))
+		f := r.StartFanout(t, 0, off(r, "fanout-a"))
 		crcAwaitNeverOnSettle(t, r, 0)
-		fanouttest.RestoreMarks(t, r.Ops, snap, fanouttest.RestoreMarksOptions{Proxies: []*testnats.Proxy{f.Proxy}}).Lift()
-		identity := r.StreamIdentity(t, "KV_"+native.MarksBucket)
-		counts := []native.MarksRepairPartition{crcAwaitRepairCount(t, r, 0, identity, false), crcAwaitRepairCount(t, r, 1, identity, false)}
-		last := counts[0].WindowStart
-		if counts[1].WindowStart.After(last) {
-			last = counts[1].WindowStart
+		restore := fanouttest.RestoreMarks(t, r.Ops, snap, fanouttest.RestoreMarksOptions{Proxies: []*testnats.Proxy{f.Proxy}})
+		restore.Lift()
+		crcAwaitNeverOnSettle(t, r, restore.Generation.Generation)
+		for p := range uint32(2) {
+			testwait.Until(t, fmt.Sprintf("partition %d to hold nothing once the empty repair settled", p), func() (scan.MarkStats, bool) {
+				owner := f.Owner(p)
+				if owner == nil {
+					return scan.MarkStats{}, false
+				}
+				stats := owner.MarkStats()
+				return stats, len(stats.ReconcileHeld) == 0 && stats.Held == 0
+			})
 		}
-		sum := crcAwaitRepairSum(t, r, identity)
-		if sum.Restored != 0 || sum.Untouched != 0 {
-			t.Fatalf("the empty repair's marks-repair is %+v, want zero counts", sum)
-		}
-		crcRequireClosedWithinPoll(t, r, "the empty repair", sum, last.Add(r.Settings.RestoredWindow))
-		if _, ok := r.FanoutAt(t, native.WakeKeyKey); ok {
-			t.Fatalf("the empty repair created wake-key")
-		}
-		if wakes := crcRestoreWakes(t, r, nativeaccounts.RigOwner); len(wakes) != 0 {
-			t.Fatalf("the empty repair stored the restore wakes %v, want none", crcWakeIDs(wakes))
-		}
+		crcRequireNever(t, crcQuiet, "the empty repair created wake-key or stored a restore wake", func() (string, bool) {
+			_, created := r.FanoutAt(t, native.WakeKeyKey)
+			wakes := crcWakeIDs(crcRestoreWakes(t, r, nativeaccounts.RigOwner))
+			return fmt.Sprintf("wake-key found %t, restore wakes %v", created, wakes), created || len(wakes) > 0
+		})
 	})
 }

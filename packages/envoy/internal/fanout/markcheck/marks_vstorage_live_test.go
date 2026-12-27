@@ -24,16 +24,14 @@ import (
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
 // marks-v-storage, the mark kinds of envoy_fanout: the shortest sequence that stores each mark kind
 // of envoy_fanout, since each case runs alone. A restore of envoy_session_marks with its restore wake
-// writes marks-identity, ends-identity, marks-reconciled, marks-repair.<partition> and
-// marks-repair; it comes first, since at a restore wake the owner puts again each end it made, which
-// would start an answered end key's keep again. A mark applied and answered writes markcopy.<sid> and
+// writes marks-identity, ends-identity and marks-reconciled; it comes first, since at a restore wake
+// the owner puts again each end it made, which would start an answered end key's keep again. A mark applied and answered writes markcopy.<sid> and
 // wake-key, and its owner's end (a) ends it; fan-out deletes that record at the shortened EndKeyKeep,
 // which leaves its tombstone in markcopy.<sid>. Then an end (a) answered writes
 // answered.<owner>.<sid>, an operator's end writes answered.<owner>.<sid>.op, and a record made
@@ -51,23 +49,6 @@ func TestMarksVStorageFanoutKeysHaveForms(t *testing.T) {
 
 	restored := restoreMarks(t, r, f, fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket), fanouttest.RestoreMarksOptions{})
 	awaitRestoreWake(t, r, nativeaccounts.RigOwner, restored)
-	repairKey := native.MarksRepairKeyPrefix + listenerwire.PartitionToken(0)
-	testwait.Until(t, repairKey+" to close the repair window of "+restored, func() (native.MarksRepairPartition, bool) {
-		value, ok := fanoutKey(t, r, repairKey)
-		if !ok {
-			return native.MarksRepairPartition{}, false
-		}
-		v, err := native.DecodeMarksRepairPartition(value)
-		return v, err == nil && v.MarksStreamID == restored && v.Untouched != nil
-	})
-	testwait.Until(t, native.MarksRepairKey+" to report the repair of "+restored, func() (native.MarksRepair, bool) {
-		value, ok := fanoutKey(t, r, native.MarksRepairKey)
-		if !ok {
-			return native.MarksRepair{}, false
-		}
-		v, err := native.DecodeMarksRepair(value)
-		return v, err == nil && v.MarksStreamID == restored
-	})
 
 	const tombstoned, answered, operated, undecodable = "ses_forms_tombstone", "ses_forms_answered", "ses_forms_op", "ses_forms_held"
 	registered(t, r, tombstoned)
@@ -167,8 +148,6 @@ func TestMarksVStorageFanoutKeysHaveForms(t *testing.T) {
 		{heldKey, counted(topology.FanoutPerMarkHeld), decodes(native.DecodeMarkHeld)},
 		{answeredKey, counted(topology.FanoutPerAnsweredEndKey), decodes(native.DecodeEndAnswered)},
 		{operatedKey, counted(topology.FanoutPerAnsweredEndKey), decodes(native.DecodeEndAnswered)},
-		{repairKey, counted(topology.FanoutPerPartition), decodes(native.DecodeMarksRepairPartition)},
-		{native.MarksRepairKey, counted(topology.FanoutOne), decodes(native.DecodeMarksRepair)},
 		{native.MarksIdentityKey, counted(topology.FanoutOne), decodes(native.DecodeIdentityRecord)},
 		{native.EndsIdentityKey, counted(topology.FanoutOne), decodes(native.DecodeIdentityRecord)},
 		{native.MarksReconciledKey, counted(topology.FanoutOne), decodes(native.DecodeMarksReconciled)},

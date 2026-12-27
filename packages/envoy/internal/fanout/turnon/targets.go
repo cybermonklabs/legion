@@ -48,7 +48,6 @@ func ReplicaSeries() []string {
 		listenerwire.FanoutStandingMarkOldestAgeSeries,
 		service.CopyUnhandledAgeSeries,
 		service.CopyAgeReadsPendingSeries,
-		service.RestoredUntouchedSeries,
 		service.StartGuardFailingSeries,
 		service.MarksOnObjectSeries,
 		service.PartitionsConfiguredSeries,

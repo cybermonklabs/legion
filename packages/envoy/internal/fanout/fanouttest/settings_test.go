@@ -44,7 +44,7 @@ func each(s fanouttest.MarkSettings) map[string]time.Duration {
 		"PositionKeep": s.PositionKeep, "PresenceAge": s.PresenceAge, "Heartbeat": s.Heartbeat,
 		"HandBackReap": s.HandBackReap, "AbsenceBound": s.AbsenceBound, "ReWake": s.ReWake,
 		"EndKeyKeep": s.EndKeyKeep, "UnhandledAlert": s.UnhandledAlert, "TombstoneKeep": s.TombstoneKeep,
-		"IdentityPurge": s.IdentityPurge, "ReconcileHeld": s.ReconcileHeld, "RestoredWindow": s.RestoredWindow,
+		"IdentityPurge": s.IdentityPurge, "ReconcileHeld": s.ReconcileHeld,
 	}
 }
 

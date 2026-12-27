@@ -244,7 +244,6 @@ func (r *Rig) FanoutOptions(holder string) service.Options {
 			EndedStreamAge:       r.Settings.NotificationsAge,
 			TombstoneKeep:        r.Settings.TombstoneKeep,
 			UnreadablePurgeAfter: r.Settings.IdentityPurge,
-			RestoredRecordWindow: r.Settings.RestoredWindow,
 		},
 	}
 }

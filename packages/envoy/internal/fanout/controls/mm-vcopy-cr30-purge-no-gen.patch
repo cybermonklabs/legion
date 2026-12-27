@@ -7,7 +7,7 @@ purge":
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go
-@@ -1345,18 +1345,6 @@
+@@ -1316,17 +1316,5 @@
  		}
  		z.mu.Unlock()
  		l.reconcileHold(holdReconcilePut, key, false)
@@ -25,4 +25,3 @@ purge":
 -		}
  	}
  }
- 

@@ -7,17 +7,16 @@ every hook":
 
 --- a/packages/envoy/internal/fanout/service/service.go
 +++ b/packages/envoy/internal/fanout/service/service.go
-@@ -94,14 +94,7 @@
+@@ -112,13 +112,7 @@
  		FenceRefreshEvery:     store.FenceRefreshEvery,
  		AuthorityPassEvery:    store.AuthorityPassEvery,
  		AuthorityRewriteEvery: protocol.AuthorityRewriteInterval,
 -		Marks: &MarksOptions{
 -			RewakeInterval:       protocol.RewakeInterval,
 -			EndKeyKeep:           scan.DefaultEndKeyKeep,
+-			EndedStreamAge:       scan.DefaultEndedStreamAge,
 -			TombstoneKeep:        scan.DefaultTombstoneKeep,
 -			UnreadablePurgeAfter: scan.DefaultUnreadablePurgeAfter,
--			RestoredRecordWindow: topology.RestoredRecordWindow,
--			RepairReportPoll:     topology.RepairReportPoll,
 -		},
 +		// Control mm-service-program-no-marks: the program's options wire no mark rows.
  	}
