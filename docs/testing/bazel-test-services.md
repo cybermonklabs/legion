@@ -68,6 +68,13 @@ Envoy's `tests3` accepts `TESTS3_WEED` as the runfiles path of `//bazel/seaweedf
 It also accepts the endpoint and supporting variables supplied by the `seaweedfs` service.
 Without either, `tests3.Start` starts no container: it fails the test, naming `bazel test` of its target.
 
+SeaweedFS test stores leave volume preallocation off: reserving each collection's whole logical volume size would consume blocks before the test writes data and, on tmpfs, consume memory.
+`-volume.max=0` derives the volume count from available space; without preallocation, SeaweedFS also subtracts the unused capacity of existing writable volumes.
+The logical volume-size limit therefore still affects admission even when allocated blocks are small.
+Despite its `MB` suffix, `-master.volumeSizeLimitMB=128` means `128 * 1,048,576` bytes (128 MiB).
+That gives headroom above `files.MaxObjectSize` (25 MiB) and `TestS3AgainstAnS3CompatibleServer`'s double write while keeping enough volume slots on small memory filesystems.
+Keep `one-collection.sh`'s checks before and after writes so a limit that forces automatic growth fails the test.
+
 The migrated ClickHouse services in `//bazel/clickhouse` use a cached native backup of `events` and a startup file with its role definitions, grants and migration records.
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
 `clickhouse_migrated` uses `//bazel/clickhouse:state_migrated`, and `clickhouse_before_starting_state` uses its cutoff fixture.
@@ -84,6 +91,7 @@ It keeps four endpoint ports and one interserver port for each of migration, res
 ClickHouse can bind beside the reservations; an unrelated listener cannot take a port by binding normally or requesting port zero.
 Test services still receive their ports from the test runner.
 These outputs do not contain a server's data directory, stored password hashes or Keeper log.
+On restart, the launcher replaces the private configuration files rather than writing into the old copies, which can inherit read-only modes from the declared inputs.
 Each service restores its own replicated store and Keeper state before answering its health check.
 It checks the restored rows and refreshes the snapshots that depend on the current time without rerunning the migrations or the volume fill.
 The restorer pauses default-volume merges while it loads the fixture, checks the active-part row count and refreshes snapshots.

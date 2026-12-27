@@ -55,7 +55,7 @@ require_bin() {
 }
 
 tree_key() {
-  local commit changes digest
+  local commit changes digest file
   if ! commit=$(git -C "$label" rev-parse --verify -q HEAD); then
     echo "label-texts: $label is not a git checkout with a commit" >&2
     exit 1
@@ -71,7 +71,14 @@ tree_key() {
   if ! digest=$(
     cd "$label" || exit 1
     git diff-index HEAD || exit 1
-    git diff-index -z --name-only --diff-filter=d HEAD | xargs -0 -r git hash-object -- || exit 1
+    git diff-index -z --name-only --diff-filter=d HEAD |
+      while IFS= read -r -d '' file; do
+        if [ -L "$file" ]; then
+          readlink -n -- "$file" | git hash-object --stdin || exit 1
+        else
+          git hash-object -- "$file" || exit 1
+        fi
+      done || exit 1
     git ls-files -z --others --exclude-standard | xargs -0 -r sha256sum -- || exit 1
   ) || ! digest=$(printf '%s' "$digest" | sha256sum); then
     echo "label-texts: the digest of $label's changes failed, so its tree has no key" >&2

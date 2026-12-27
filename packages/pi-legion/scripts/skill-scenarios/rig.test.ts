@@ -585,6 +585,94 @@ describe("safe_url", () => {
   });
 });
 
+test("label-texts.sh keys changed bytes and deletion with an object-id-only Git index", () => {
+  const label = freshDir("ids-tree-key");
+  const entry = "packages/pi-legion/scripts/skill-scenarios/label-texts.sh";
+  mkdirSync(path.dirname(path.join(label, entry)), { recursive: true });
+  cpSync(path.join(import.meta.dir, "label-texts.sh"), path.join(label, entry));
+  writeFileSync(path.join(label, "tracked.txt"), "first\n");
+  const result = bash(
+    [
+      "set -euo pipefail",
+      'cd "$1"',
+      "git init -q -b main",
+      `git update-index --add --info-only tracked.txt ${entry}`,
+      `git update-ref HEAD "$(git -c user.name=copy -c user.email=copy@localhost commit-tree -m 'the copy' "$(git write-tree --missing-ok)")"`,
+      `key() { bash ${entry} key "$1"; }`,
+      'git rev-parse HEAD; key "$1"',
+      'echo second >tracked.txt; key "$1"',
+      'echo third >tracked.txt; key "$1"',
+      'echo second >tracked.txt; key "$1"',
+      'rm tracked.txt; key "$1"',
+    ].join("\n"),
+    [label]
+  );
+  expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+  const [head, clean, second, third, again, gone] = result.stdout.trimEnd().split("\n");
+  expect(clean).toBe(head);
+  for (const changed of [second, third, again, gone])
+    expect(changed).toMatch(new RegExp(`^${head}-[0-9a-f]{12}$`));
+  expect(again).toBe(second);
+  expect(new Set([second, third, gone]).size).toBe(3);
+});
+
+test("label-texts.sh keys a retargeted or dangling tracked symlink by its link text", () => {
+  const label = freshDir("symlink-tree-key");
+  const entry = "packages/pi-legion/scripts/skill-scenarios/label-texts.sh";
+  mkdirSync(path.dirname(path.join(label, entry)), { recursive: true });
+  cpSync(path.join(import.meta.dir, "label-texts.sh"), path.join(label, entry));
+  for (const target of ["target-a", "target-b", "target-c"])
+    writeFileSync(path.join(label, target), "same contents\n");
+  symlinkSync("target-a", path.join(label, "tracked-link"));
+  const result = bash(
+    [
+      "set -euo pipefail",
+      'cd "$1"',
+      "git init -q -b main",
+      `git add target-a target-b target-c tracked-link ${entry}`,
+      "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'",
+      `key() { bash ${entry} key "$1"; }`,
+      'git rev-parse HEAD; key "$1"',
+      'ln -sfn target-b tracked-link; key "$1"',
+      'ln -sfn target-c tracked-link; key "$1"',
+      'ln -sfn target-b tracked-link; key "$1"',
+      'ln -sfn missing-a tracked-link; key "$1"',
+      'ln -sfn missing-b tracked-link; key "$1"',
+    ].join("\n"),
+    [label]
+  );
+  expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+  const [head, clean, linkB, linkC, linkBAgain, missingA, missingB] = result.stdout
+    .trimEnd()
+    .split("\n");
+  expect(clean).toBe(head);
+  for (const changed of [linkB, linkC, linkBAgain, missingA, missingB])
+    expect(changed).toMatch(new RegExp(`^${head}-[0-9a-f]{12}$`));
+  expect(linkBAgain).toBe(linkB);
+  expect(new Set([linkB, linkC, missingA, missingB]).size).toBe(4);
+});
+
+test("install-plugin-profile.sh names the package that a wrong tarball holds", () => {
+  const packed = freshDir("wrong-tarball-pack");
+  mkdirSync(path.join(packed, "package"));
+  writeFileSync(
+    path.join(packed, "package/package.json"),
+    '{"name":"@sjawhar/pi-envoy","version":"1.2.3"}\n'
+  );
+  const tarball = path.join(packed, "pi-envoy.tgz");
+  childSpawn({ ...RIG_STEP, part: "tar -czf" }, ["tar", "-czf", tarball, "-C", packed, "package"]);
+  const home = freshDir("wrong-tarball-home");
+  mkdirSync(path.join(home, ".omp"));
+  const refused = bash(
+    'bash "$1/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile rig-tarball --home "$2" --dest "$3" --omp-path "$(type -P true)" --tarball "$4"',
+    [root, home, path.join(freshDir("wrong-tarball-dest"), "pi-legion"), tarball]
+  );
+  expect({ code: refused.code, refusal: refused.stderr.split("\n")[0] }).toEqual({
+    code: 2,
+    refusal: `install-plugin-profile: --tarball ${tarball} holds @sjawhar/pi-envoy, not @sjawhar/pi-legion, the npm name of packages/pi-legion`,
+  });
+});
+
 describe("nats_ready", () => {
   function servers() {
     const info = Bun.listen({
