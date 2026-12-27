@@ -58,7 +58,8 @@ type Operator struct {
 }
 
 // Do is one request to the daemon: body as JSON when it is not nil, the bearer as its
-// Authorization when op carries one. It answers the status and the body the daemon served; only a
+// Authorization when op carries one, and this command's own contract in Legion-Plugin-Contract,
+// which decides the form of the claims it is answered. It answers the status and the body the daemon served; only a
 // request that got no answer is an error, which names the route and its error through
 // redact.RequestError: op.Base is LEGION_DAEMON_URL's when it is set, user name and password and
 // all, and Go's *url.Error quotes the URL with only the password masked.

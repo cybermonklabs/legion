@@ -346,23 +346,23 @@ test("a message to an agent no store knows any more is queued for it, and its ca
       key: expect.any(String),
     });
     const message = (await response.json()) as {
-      deliveries: { attempt: number; delivery: string; state: string }[];
+      deliveries: { delivery: string; state: string }[];
       id: string;
     };
     expect(message.deliveries).toEqual([
-      expect.objectContaining({ attempt: 1, delivery: "steer", state: "pending" }),
+      expect.objectContaining({ delivery: "steer", state: "pending" }),
     ]);
-    await expect
-      .poll(async () =>
-        (await listAgentMessages(planner.session_id)).find((read) => read.message.id === message.id)
-          ?.message.deliveries
-      )
-      .toEqual([expect.objectContaining({ attempt: 1, delivery: "steer", state: "queued" })]);
 
     const conversation = card.getByRole("list", { name: "Conversation with Planner" });
     await expect(conversation).toContainText(body);
     await expect(conversation.getByText(QUEUED("Planner"), { exact: true })).toBeVisible();
     await expect(conversation).not.toContainText("Failed");
+    await expect
+      .poll(async () =>
+        (await listAgentMessages(planner.session_id)).find((stored) => stored.message.id === message.id)
+          ?.message.deliveries
+      )
+      .toEqual([expect.objectContaining({ delivery: "steer", state: "queued" })]);
     expect(
       (await getSentMessages()).filter((send) => send.target_session === planner.session_id)
     ).toEqual([]);

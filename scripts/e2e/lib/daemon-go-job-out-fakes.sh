@@ -45,3 +45,66 @@ leaks() {
   local dir=$1 before=$2 out=${3:-}
   LC_ALL=C comm -13 <(sed '/^$/d' <<<"$before") <(census "$dir") | { if [ -n "$out" ]; then grep -vxF -- "$out"; else cat; fi; } || true
 }
+
+# daemon_go_sweep_fixture makes $tmp, the TMPDIR that the clients of a sweep test share, and a Bazel
+# that hold puts first on PATH: it does what the fake Bazel does, writes its PID namespace to
+# FAKE_CALLS/held-pid-ns, says "held", waits for a line of input and fails.
+daemon_go_sweep_fixture() {
+  daemon_go_out_fixture
+  tmp="$scratch/a tmp"
+  mkdir -p "$tmp" "$scratch/held"
+  cat >"$scratch/held/bazel" <<'BASH'
+#!/usr/bin/env bash
+"${0%/held/bazel}/bin/bazel" "$@" >/dev/null
+readlink /proc/self/ns/pid >"$FAKE_CALLS/held-pid-ns"
+echo held >&2
+read -r _
+exit 1
+BASH
+  chmod +x "$scratch/held/bazel"
+}
+
+# hold NAME [COMMAND...] starts a client, under COMMAND where one is given, and returns when it waits
+# in its Bazel query, with its work directory in running and its output until then in
+# $scratch/NAME.log. finish lets that Bazel fail, so a client that still runs refuses and exits, and
+# returns when no process of the client is left. ended waits for the client and sets held_status, its
+# exit status. hold fails the test where its client prints no line for 30 seconds before its Bazel
+# query, and finish where a process of the client still runs 30 seconds after the release.
+hold() {
+  local name=$1 before line=''
+  shift
+  before=$(census "$tmp")
+  coproc held {
+    [ "$#" = 0 ] || git_env=("$@" "${git_env[@]}")
+    TMPDIR=$tmp PATH="$scratch/held:$PATH" client --dry-run --step 'script:scripts/e2e/guard.sh' --out "$scratch/$name-out" 2>&1
+  }
+  held_job=$!
+  exec {release}>&"${held[1]}" {output}<&"${held[0]}"
+  while IFS= read -r -t 30 line && [ "$line" != held ]; do printf '%s\n' "$line"; done <&"$output" >"$scratch/$name.log"
+  [ "$line" = held ] || { echo "FAIL the $name client did not reach its Bazel query" >&2; cat "$scratch/$name.log" >&2; exit 1; }
+  # shellcheck disable=SC2034 # The caller reads running.
+  running=$tmp/$(leaks "$tmp" "$before")
+}
+finish() {
+  echo >&"$release"
+  timeout 30 cat <&"$output" >/dev/null || { echo 'FAIL a process of the held client still runs 30 seconds after its Bazel was released' >&2; exit 1; }
+  exec {release}>&- {output}<&-
+}
+# shellcheck disable=SC2034 # The caller reads held_status.
+ended() {
+  held_status=0
+  wait "$held_job" || held_status=$?
+}
+
+# sweep NAME runs a client that sweeps $tmp and then stops at once, because its --patch names no file.
+# Its output is in $scratch/NAME.log.
+sweep() {
+  placed "$scratch" "$1" "$tmp" --patch "$scratch/no-patch" --out "$scratch/$1-out"
+  expect "the $1 client: it gets past its sweep" "$(logged "$1" 'patch is not a file')" logged
+}
+
+# aged PATH AGO dates PATH and all it holds AGO back. there PATH says whether PATH is kept or removed.
+# logged NAME TEXT says whether $scratch/NAME.log holds TEXT.
+aged() { find "$1" -exec touch -h -d "$2 ago" {} +; }
+there() { if [ -e "$1" ] || [ -L "$1" ]; then echo kept; else echo removed; fi; }
+logged() { if grep -qF -- "$2" "$scratch/$1.log"; then echo logged; else echo 'not logged'; fi; }
