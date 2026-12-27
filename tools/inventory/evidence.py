@@ -196,7 +196,8 @@ def read_bun_report(path, directory):
 
 
 def read_report(path, directory=None):
-    """A test report, read as a Bun JUnit report where it is one, else as a rules_go report.
+    """The (case, result) pairs of a test report, and who wrote it: a Bun JUnit report where it is
+    one, else a rules_go report, or the one case of a report Bazel wrote.
 
     A Bun case's identity holds the path of its file in the repository, which is the runner's
     own directory joined to the path Bun reports. A reader given no directory for a Bun report
@@ -206,17 +207,16 @@ def read_report(path, directory=None):
     if root.tag == "testsuites" and root.get("name") == "bun test":
         if directory is None:
             raise Incomplete(f"{path}: a Bun report whose runner's directory nothing names")
-        return _bun_results(root, path, directory)
-    return _go_results(root, path)
+        return _bun_results(root, path, directory), _writer(root)
+    return _go_results(root, path), _writer(root)
 
 
-def report_writer(path):
+def _writer(root):
     """`bazel` where Bazel wrote the report because the test wrote none, `test` where the test
     wrote its own. Bazel's (`tools/test/generate-xml.sh`) is one suite of one case, the two named
     alike after the file it ran, with a run status and no class name. The shape decides and never
     the name, so a Bazel report whose case name is not the file Bazel ran is read as Bazel's and
     refused by its reader for the name."""
-    root = _tree(path)
     suites, cases = list(root.iter("testsuite")), list(root.iter("testcase"))
     if (len(suites) == 1 and len(cases) == 1 and cases[0].get("status") == "run"
             and cases[0].get("classname") is None
@@ -646,8 +646,7 @@ def read_targets(bep, testlogs, bun_directories=None):
             action = actions[claimed.pop()]
             read.add(outcomes.key(action))
             try:
-                rows = read_report(path, directories.get(label))
-                action["writer"] = report_writer(path)
+                rows, action["writer"] = read_report(path, directories.get(label))
             except Incomplete as error:
                 lines.append(f"{label}: {error}")
                 continue

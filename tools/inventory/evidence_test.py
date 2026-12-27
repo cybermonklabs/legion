@@ -1031,7 +1031,7 @@ class ReportWriterTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             path = Path(temp) / "test.xml"
             path.write_text(text)
-            return evidence.report_writer(path)
+            return evidence.read_report(path)[1]
 
     def test_bazels_own_report_is_bazels(self):
         for code in (0, 1):

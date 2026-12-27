@@ -14,6 +14,7 @@ everything, or a generator that makes nothing, would pass here.
 
 import collections
 import copy
+import itertools
 import re
 import unittest
 from pathlib import Path
@@ -32,6 +33,10 @@ FILTERS = {BUN: "^a", REST: "^(?!a)"}
 SHELL, SHARDED, LIVE = "//p:shell_test", "//p:sharded_test", "//p:live_test"
 HERE, THERE = "//p:here_test", "//p:there_test"
 RUNS = ("under", "reference", "evidence")
+# The targets a loss of one can reach: a skip looks to the target its declaration names, and a
+# case one filter leaves out to the target that expects it. Each group is judged on its own, so a
+# loss costs the reports of its group and not of the whole run.
+GROUPS = ((GO,), (SPLIT,), (BUN, REST), (SHELL,), (SHARDED,), (LIVE,), (HERE, THERE))
 
 
 def bun_report(label):
@@ -52,31 +57,37 @@ SKIPS = [{"import_path": "github.com/sjawhar/legion/p", "test": "TestNeeds", "li
           "runs_in": [THERE]}]
 
 
-def whole_run(invocation):
-    """A complete run: each test that is expected of a target ended in each of its run numbers."""
+def whole_run(invocation, labels):
+    """A complete run of these targets: each test that is expected of a target ended in each of
+    its run numbers."""
     run = Run(invocation)
+
+    def add(label, *report, **action):
+        if label in labels:
+            run.add(label, *report, **action)
+
     for number in (1, 2):
-        run.add(GO, go_report([("TestA", "pass"), ("TestA/x", "pass"), ("TestA/computed", "pass"),
+        add(GO, go_report([("TestA", "pass"), ("TestA/x", "pass"), ("TestA/computed", "pass"),
                                ("TestB", "pass"), ("TestFails", "fail")]), run=number, runs=2)
     # Bazel splits this one: each shard runs its own tests and its own cells of TestMatrix. The
     # first attempts of both shards failed, so each shard has a retry that stands.
     for shard, own in ((1, "TestOne"), (2, "TestTwo")):
         for attempt, result in ((1, "fail"), (2, "pass")):
-            run.add(SPLIT, go_report([(own, result), ("TestMatrix", "pass"),
-                                      (f"TestMatrix/cell{shard}", "pass")]),
-                    shard=shard, shards=2, attempt=attempt, attempts=2)
+            add(SPLIT, go_report([(own, result), ("TestMatrix", "pass"),
+                                  (f"TestMatrix/cell{shard}", "pass")]),
+                shard=shard, shards=2, attempt=attempt, attempts=2)
     for label in FILTERS:
-        run.add(label, bun_report(label))
-    run.add(SHELL, bazel_report("p/shell_test"))
+        add(label, bun_report(label))
+    add(SHELL, bazel_report("p/shell_test"))
     for shard in (1, 2):
-        run.add(SHARDED, bazel_report(f"p/sharded_test_shard_{shard}/2"), shard=shard, shards=2)
-    run.add(LIVE, go_report([("[chromium] a case", "pass"), ("[chromium] another", "pass")]))
-    run.add(HERE, go_report([("TestAlways", "pass"), ("TestNeeds", "skip")]))
-    run.add(THERE, go_report([("TestNeeds", "pass")]))
+        add(SHARDED, bazel_report(f"p/sharded_test_shard_{shard}/2"), shard=shard, shards=2)
+    add(LIVE, go_report([("[chromium] a case", "pass"), ("[chromium] another", "pass")]))
+    add(HERE, go_report([("TestAlways", "pass"), ("TestNeeds", "skip")]))
+    add(THERE, go_report([("TestNeeds", "pass")]))
     return run
 
 
-def plan():
+def plan(labels):
     entries = [{"label": label, "runner": "go", "binary": "//p:inner", "unknown": [],
                 "variant": {"Label": label, "Shard": 0, "Shards": 1}} for label in DECLARED]
     entries += [{"label": label, "runner": "bun", "unknown": [],
@@ -85,7 +96,8 @@ def plan():
     entries += [{"label": label, "runner": "target", "unknown": [], "shards": shards,
                  "executable": label[2:].replace(":", "/")}
                 for label, shards in ((SHELL, 0), (SHARDED, 2), (LIVE, 0))]
-    return {"targets": entries, "restricted": [], "excluded": [], "unknown": []}
+    return {"targets": [entry for entry in entries if entry["label"] in labels],
+            "restricted": [], "excluded": [], "unknown": []}
 
 
 class Files(NamedTuple):
@@ -291,16 +303,17 @@ def superseded(files):
 
 
 class Scene:
-    """The three runs of a comparison and the documents of each. A damage changes one run, so the
-    documents of the others are made once."""
+    """The three runs of a comparison of some targets and the documents of each. A damage changes
+    one run, so the documents of the others are made once."""
 
-    def __init__(self, root):
-        self.root, self.written = root, {}
+    def __init__(self, root, labels):
+        self.root, self.written, self.labels = root, {}, labels
         self.lists = root / "lists"
-        self.lists.mkdir()
-        for label, names in DECLARED.items():
+        self.lists.mkdir(parents=True)
+        self.declared = {label: names for label, names in DECLARED.items() if label in labels}
+        for label, names in self.declared.items():
             (self.lists / f"{evidence.mangle(label)}.txt").write_text("\n".join(names) + "\n")
-        self.files = {name: left_by(whole_run(f"{name}-invocation")) for name in RUNS}
+        self.files = {name: left_by(whole_run(f"{name}-invocation", labels)) for name in RUNS}
         self.documents = {name: self.document(name, files) for name, files in self.files.items()}
 
     def laid_out(self, name, files):
@@ -318,12 +331,12 @@ class Scene:
         root = self.laid_out(name, files)
         if name == "evidence":
             return build.build(
-                plan(), commit=COMMIT, bep=root / "bep.json", testlogs_dir=root / "testlogs",
+                plan(self.labels), commit=COMMIT, bep=root / "bep.json", testlogs_dir=root / "testlogs",
                 census=[{"Label": label, "Names": names, "Absent": []}
-                        for label, names in DECLARED.items()],
+                        for label, names in self.declared.items()],
                 cases=[{"Label": label, "Files": ["p/a_test.go"], "Subtests": [
                     {"Name": "TestA/x", "Test": "TestA", "File": "p/a_test.go"}]
-                    if label == GO else []} for label in DECLARED],
+                    if label == GO else []} for label in self.declared],
                 bun_rows={"b/x.test.ts": {"staticRows": [["b/x.test.ts", "adds"]]}},
                 lists_dir=self.lists, shard_lists_dir=None, run_lists_dir=None, skips=SKIPS,
                 skips_path="skips.sh", hand=[], unreadable=[])
@@ -365,10 +378,17 @@ class LossesTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.scene = Scene(Path(temp.name))
+        self.root = Path(temp.name)
+
+    def scenes(self):
+        return [Scene(self.root / str(number), labels) for number, labels in enumerate(GROUPS)]
 
     def test_the_whole_runs_pass(self):
-        verdict = self.scene.verdict()
+        every = [label for labels in GROUPS for label in labels]
+        self.assertEqual(sorted(every), sorted({GO, SPLIT, *FILTERS, SHELL, SHARDED, LIVE, HERE, THERE}))
+        for scene in self.scenes():
+            self.assertEqual(scene.verdict()["findings"], [], scene.labels)
+        verdict = Scene(self.root / "whole", every).verdict()
         self.assertEqual(verdict["findings"], [])
         self.assertEqual((verdict["verdict"], compare.code(verdict["verdict"])), ("pass", 0))
         self.assertEqual([row["ended_in"] for row in verdict["skips"]], [THERE])
@@ -376,7 +396,7 @@ class LossesTests(unittest.TestCase):
 
     def test_every_single_loss_is_named_and_none_passes(self):
         made = collections.Counter()
-        missed = list(self.scene.missed(made))
+        missed = [wrong for scene in self.scenes() for wrong in scene.missed(made)]
         by_run = collections.Counter()
         for (name, _), count in made.items():
             by_run[name] += count
@@ -392,26 +412,28 @@ class LossesTests(unittest.TestCase):
 
     def test_a_result_that_a_later_attempt_replaced_is_no_loss(self):
         made = 0
-        for name in RUNS:
-            for loss in superseded(self.scene.files[name]):
+        for scene, name in itertools.product(self.scenes(), RUNS):
+            for loss in superseded(scene.files[name]):
                 if name == "evidence" and loss.kind == "filtered case left out":
                     continue  # The list then does not hold the case, which the other run reports.
                 made += 1
                 with self.subTest(run=name, named=loss.named):
-                    self.assertEqual(self.scene.verdict(name, loss)["findings"], [])
+                    self.assertEqual(scene.verdict(name, loss)["findings"], [])
         self.assertGreater(made, 0)
 
     def test_the_cases_catch_a_comparison_that_takes_a_lost_end_for_an_end(self):
         """The control of the generator: it finds what it is there to find. Where a skip is an
         end, the whole run is refused as well, for the cases its Bun filters leave out."""
+        scenes = self.scenes()
         with mock.patch.object(outcomes, "ENDED", ("pass", "fail", outcomes.UNFINISHED)):
-            self.assertEqual(self.scene.verdict()["verdict"], "pass")
-            missed = list(self.scene.missed(collections.Counter(), damaged=("under",)))
+            self.assertEqual({scene.verdict()["verdict"] for scene in scenes}, {"pass"})
+            missed = [wrong for scene in scenes
+                      for wrong in scene.missed(collections.Counter(), damaged=("under",))]
         self.assertTrue([wrong for _, kind, wrong in missed
                          if kind == "case ended as unfinished" and wrong.endswith("passes")])
         with mock.patch.object(outcomes, "ENDED", ("pass", "fail", outcomes.SKIPPED)):
-            self.assertEqual({row["kind"] for row in self.scene.verdict()["findings"]},
-                             {"inventory-trimmed"})
+            self.assertEqual({row["kind"] for scene in scenes
+                              for row in scene.verdict()["findings"]}, {"inventory-trimmed"})
 
 
 if __name__ == "__main__":

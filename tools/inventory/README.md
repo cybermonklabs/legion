@@ -11,7 +11,6 @@ A check that reads the inventory has one of three results: pass, fail or incompl
 Only pass satisfies a check.
 
 A plan of the whole repository holds 4,314 public test targets: 2,618 whose runner enumerates no case of its own, 1,497 Go and 199 Bun, with 5 excluded (`bazel query //...` 16 s, the executables 842 s, `plan` 224 s; run `20261227T000737Z-b6aa358635ce-f7cb`).
-Of the 2,618, 2,575 have a real report saved; judged on its own report, 2,520 of them pass, 30 are incomplete, whose test failed and wrote no report, and 25 fail, each for a skip nothing declares.
 
 ## What ends a test
 
