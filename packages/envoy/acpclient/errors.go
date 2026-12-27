@@ -64,8 +64,10 @@ const (
 	reasonUnknownSession = "unknown_session"
 )
 
-// reasonKeys are the keys under which an agent states a refusal's reason in Data.
-var reasonKeys = [...]string{"reason", "errorKind", "code"}
+// reasonKeys are the keys under which an agent is seen to state a refusal's reason in Data: the
+// two cited above. A shape with another key is read by its JSON-RPC code or not at all, rather
+// than by a key no agent is known to send.
+var reasonKeys = [...]string{"reason", "errorKind"}
 
 // requestError reads the agent's answer out of err, where the agent answered one.
 func requestError(err error) (*acp.RequestError, bool) {

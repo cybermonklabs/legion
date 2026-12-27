@@ -81,15 +81,16 @@ func TestRule1ReopenNeverBecomesAnythingElse(t *testing.T) {
 			done <- err
 		}()
 		m := a.next(acp.AgentMethodSessionResume)
-		// The shape claude-agent-acp, codex-acp and Oh My Pi all answer.
-		a.replyError(m.ID, codeResourceNotFound, "Session not found: gone", `{"sessionId":"gone"}`)
+		// The shape claude-agent-acp, codex-acp and Oh My Pi all answer. The code is written
+		// out, because the agent's wire is what this holds the package to, not its own constant.
+		a.replyError(m.ID, -32002, "Session not found: gone", `{"sessionId":"gone"}`)
 
 		err := <-done
 		if !errors.Is(err, ErrNoSession) {
 			t.Fatalf("Resume of a session the agent does not hold = %v, want ErrNoSession", err)
 		}
 		var re *acp.RequestError
-		if !errors.As(err, &re) || re.Code != codeResourceNotFound {
+		if !errors.As(err, &re) || re.Code != -32002 {
 			t.Fatalf("the agent's own answer did not survive: %v", err)
 		}
 		a.quiet(200 * time.Millisecond)
@@ -137,7 +138,7 @@ func TestRule1ReopenNeverBecomesAnythingElse(t *testing.T) {
 		}()
 		m := a.next(acp.AgentMethodSessionResume)
 		// pi-acp 0.0.36 answered this to session/resume.
-		a.replyError(m.ID, codeMethodNotFound, `"Method not found": session/resume`, `{"method":"session/resume"}`)
+		a.replyError(m.ID, -32601, `"Method not found": session/resume`, `{"method":"session/resume"}`)
 		if err := <-done; !errors.Is(err, ErrNotOffered) {
 			t.Fatalf("Resume = %v, want ErrNotOffered", err)
 		}
@@ -208,7 +209,7 @@ func TestSteerRefusedAsAnUnknownMethod(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- s.Steer(t.Context(), []acp.ContentBlock{acp.TextBlock("x")}, nil) }()
 	m := a.next(legionacp.MethodSteering)
-	a.replyError(m.ID, codeMethodNotFound, "Method not found", `{"method":"_session/steering"}`)
+	a.replyError(m.ID, -32601, "Method not found", `{"method":"_session/steering"}`)
 	if err := <-done; !errors.Is(err, ErrNoSteering) {
 		t.Fatalf("Steer = %v, want ErrNoSteering", err)
 	}
@@ -362,7 +363,7 @@ func TestRule6UnknownFieldsReachTheCallerUnchanged(t *testing.T) {
 	}()
 	m := a.next(acp.AgentMethodSessionResume)
 	const data = `{"sessionId":"gone","vendor.example/why":{"tries":2},"big":9007199254740993}`
-	a.replyError(m.ID, codeResourceNotFound, "Session not found: gone", data)
+	a.replyError(m.ID, -32002, "Session not found: gone", data)
 
 	err = <-done
 	var re *acp.RequestError
