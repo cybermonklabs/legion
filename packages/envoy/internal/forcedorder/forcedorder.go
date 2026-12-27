@@ -47,8 +47,6 @@ func Start(t *testing.T, topo Topology) *Servers {
 		srv, uri := testnats.Start(t)
 		s.Servers, s.URL = []*testnats.Server{srv}, uri
 	} else {
-		// A Raft member writes its term and vote with O_SYNC before each vote it asks for or grants,
-		// so a store on disk makes every election wait on the disk.
 		s.Cluster = testnats.StartClusterOnMemoryFilesystem(t, topo.Members)
 		s.Servers, s.URL = s.Cluster.Servers, s.Cluster.URL()
 	}
