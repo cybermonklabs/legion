@@ -575,6 +575,7 @@ The old build can also resume its session relays when its link returns; it has n
 During that overlap a session message can arrive once more with the same id, within 30 s of the returning link.
 The session drops the repeat by its id.
 The two-build check still requires every durable message once, every session message present and first arrivals in stream order; an allowed same-id repeat can arrive after a later message.
+A relay restart that is cut between its delete and its create leaves the session without messages until its next registration, up to 90 s.
 
 An unreleased record stays in the bucket for 20 minutes.
 Its `subscribed` and `stale_binding` fields, rather than its expiration, identify a binding that a leased holder may have left.

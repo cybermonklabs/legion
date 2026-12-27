@@ -261,16 +261,33 @@ func (rig *receiverRig) requireReceivesWhereTheDurableDelivers(t *testing.T) str
 }
 
 type rolledSession struct {
-	id          string
-	old, next   *relayRig
-	standIn     *sessionStandIn
-	published   []contracts.Envelope
-	last        uint64
-	frames      []relayedFrame
-	arrived     []time.Time
-	overlap     bool
-	repeatUntil time.Time
-	mayRepeat   []bool
+	id           string
+	streamID     string
+	old, next    *relayRig
+	standIn      *sessionStandIn
+	published    []contracts.Envelope
+	publishedSeq []uint64
+	last         uint64
+	frames       []relayedFrame
+	arrived      []time.Time
+	overlap      bool
+	repeatUntil  time.Time
+	mayRepeat    []bool
+}
+
+func (s *rolledSession) resumeSeq() uint64 {
+	received := make(map[string]struct{}, len(s.frames))
+	for _, frame := range s.frames {
+		received[frame.item.EventID] = struct{}{}
+	}
+	var floor uint64
+	for i, item := range s.published {
+		if _, ok := received[item.EventID]; !ok {
+			break
+		}
+		floor = s.publishedSeq[i]
+	}
+	return floor
 }
 
 func startRolledSession(t *testing.T, uri, oldURI string) *rolledSession {
@@ -282,7 +299,11 @@ func startRolledSession(t *testing.T, uri, oldURI string) *rolledSession {
 	}
 	rolled.standIn = startSessionStandIn(t, uri, rolled.id, answerDone)
 	rolled.old.relays.setOwned(true)
-	rolled.old.subscribe(t, consumerRegistration(rolled.id, "epoch-1"))
+	registered := rolled.old.subscribe(t, consumerRegistration(rolled.id, "epoch-1"))
+	if registered.Delivery == nil || registered.Delivery.StreamID == "" {
+		t.Fatalf("registration answered %s, want a consumer delivery with a stream id", registered.raw)
+	}
+	rolled.streamID = registered.Delivery.StreamID
 	testwait.Until(t, "the new build's session cache to hold the session", func() (string, bool) {
 		entry, err := rolled.next.harness.sessions.Get(rolled.id)
 		if err != nil {
@@ -303,7 +324,7 @@ func (s *rolledSession) publishOne(t *testing.T, client *bus.Client, what string
 	if err != nil {
 		t.Fatalf("publish %q to the session: %v", what, err)
 	}
-	s.published, s.last = append(s.published, item), ack.Sequence
+	s.published, s.publishedSeq, s.last = append(s.published, item), append(s.publishedSeq, ack.Sequence), ack.Sequence
 	return []string{what, string(body)}
 }
 
@@ -488,8 +509,13 @@ func TestTwoBuildsTheOldBuildsLinkDropDoublesNoMessage(t *testing.T) {
 				t.Errorf("the durable still delivers to %q, the subject the old build is subscribed on", subject)
 			}
 			rolled.old.relays.setOwned(false)
+			if !rolled.old.relays.runs.wait(testwait.Context(t)) {
+				t.Fatalf("the old build's relay of %s did not exit after losing ownership", rolled.id)
+			}
+			resumeSeq := rolled.resumeSeq()
 			rolled.overlap = false
 			requireEachHandledOnceBy(t, "new", old.handled, received, rolled.publish(t, next.client, "after the old build's relays ended"))
+			rolled.next.subscribe(t, consumerResumeRegistration(rolled.id, "epoch-1", rolled.streamID, resumeSeq))
 			rolled.requireMessages(t)
 			rolled.logOrder(t)
 		})
