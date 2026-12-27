@@ -21,7 +21,7 @@ import (
 
 var campaignPreparedFiles = []string{"meaning-recall-check.md", "meaning-recall-check.sh", "api__meaning_recall_check_test.go", "meaning_recall_contract_test.go.txt"}
 
-var errRecallCustody = errors.New("prepared recall execution is held: the retained claim's existing readers and evidence lifetime are not authorized; no claim or Job was created")
+var errRecallCustody = errors.New("prepared recall execution is held; no claim or Job was created")
 
 func preparedRecallFiles(command string, inputs []string) (string, map[string]string, error) {
 	files, err := recallFileHashes(command, inputs)
@@ -370,7 +370,7 @@ func (c *campaign) recallStorageText() string {
 		return ""
 	}
 	var out strings.Builder
-	fmt.Fprintf(&out, "\n## Retained private recall claims\n\nA56 evidence size is unmeasured. Each attempt reserves %d bytes: %d GiB evidence plus 1 GiB source, executable and outcome allowance, with 30%% free, rounded up. Claims have no Job owner reference and survive every exit and ordinary teardown. Issue-pod collection is staging, not custody. Each attempt, including a failed one, remains retained until the root records last use across every consumer and the required public records are durable outside the claim. The explicit recall-dispose operator command implements exact-UID disposition and resumable receipt publication; its worker attestations do not authenticate authority or prove publication. Existing-reader authorization and review of the disposition route are still prerequisites, so real prepared execution remains held. No upload, automatic growth, expiry or acceptance-time deletion is implemented.\n", c.recallClaimBytes(), c.st.Config.RecallEvidenceGiB)
+	fmt.Fprintf(&out, "\n## Retained private recall claims\n\nA56 evidence size is unmeasured. Each attempt reserves %d bytes: %d GiB evidence plus 1 GiB source, executable and outcome allowance, with 30%% free, rounded up. Claims have no Job owner reference and survive every exit and ordinary teardown. Issue-pod collection is staging, not custody. Each attempt, including a failed one, remains retained until the root records last use across every consumer and the required public records are durable outside the claim. The explicit recall-dispose operator command implements exact-UID disposition and resumable receipt publication; its worker attestations do not authenticate authority or prove publication. Real instances run the check only in a dry run whose every dump is the seed manifest's. No upload, automatic growth, expiry or acceptance-time deletion is implemented.\n", c.recallClaimBytes(), c.st.Config.RecallEvidenceGiB)
 	for _, j := range c.st.Jobs {
 		if claim := argAfterFlag(j.Args, "--check-claim"); claim != "" {
 			fmt.Fprintf(&out, "\n- Claim `%s`: requested %s bytes; attempt recorded %s; retained with role `recall-evidence` and run `%s`.\n", claim, argAfterFlag(j.Args, "--check-claim-bytes"), stampUTC(j.CreatedAt), j.Name)
@@ -391,10 +391,7 @@ func (k *kubeCampaignCluster) bindRecallJobs(jobs []*campaignJob) {
 }
 
 func (k kubeCampaignCluster) recoverRecall(ctx context.Context, name string) error {
-	record := filepath.Join(k.recallDir(name), "root", "recall", name)
-	_, recordErr := os.Stat(filepath.Join(record, campaignRecallFile))
-	_, logErr := os.Stat(filepath.Join(record, "recall.log"))
-	if recordErr == nil && logErr == nil {
+	if k.recallRecorded(name) {
 		return nil
 	}
 	args := k.recallArgs[name]
@@ -405,7 +402,7 @@ func (k kubeCampaignCluster) recoverRecall(ctx context.Context, name string) err
 		return err
 	}
 	cmd := exec.CommandContext(ctx, k.cfg.ClusterSh, append(slices.Clone(args), "--name", name, "--image", k.cfg.Image, "--recover")...)
-	cmd.Env = append(os.Environ(), "LOADTEST_RUN_NAME="+name, "LOADTEST_CLUSTER_ROOT="+filepath.Join(k.recallDir(name), "root"), "LOADTEST_CLUSTER_LOADGEN="+k.cfg.HarnessLoadgen)
+	cmd.Env = k.recallEnv(name)
 	if err := cmd.Run(); err != nil {
 		return errors.New("recovering the existing recall attempt failed; its named claim remains retained")
 	}
@@ -443,7 +440,9 @@ func (c *campaign) provePreparedRecall(ctx context.Context) error {
 		return nil
 	}
 	if _, real := c.kube.(kubeCampaignCluster); real {
-		return errRecallCustody
+		if err := c.recallCustody(); err != nil {
+			return err
+		}
 	}
 	prover, ok := c.kube.(interface {
 		RecallContract(context.Context, string, *campaignRecallVersion, string) error
@@ -459,15 +458,19 @@ func (c *campaign) provePreparedRecall(ctx context.Context) error {
 }
 
 func (k kubeCampaignCluster) RecallContract(ctx context.Context, stage string, version *campaignRecallVersion, goarch string) error {
+	name := "recall-contract-" + version.Hash[:12]
 	args := []string{"recall", "--contract", "--namespace", k.cfg.Namespace, "--image", k.cfg.Image, "--check-stage", stage,
 		"--command-file", version.Command, "--check-version", version.ContentVersion, "--check-file-version", version.Hash,
-		"--name", "recall-contract-" + version.Hash[:12], "--deadline", "60s", "--check-goarch", goarch}
+		"--name", name, "--deadline", "60s", "--check-goarch", goarch}
 	for _, input := range version.Inputs {
 		args = append(args, "--check-input", input)
 	}
 	cmd := exec.CommandContext(ctx, k.cfg.ClusterSh, args...)
+	cmd.Env = k.recallEnv(name)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("target-image non-database recall contract: %w", err)
+		return fmt.Errorf("target-image non-database recall contract: %w: %s", err, lastLines(stderr.String(), 1))
 	}
 	return nil
 }

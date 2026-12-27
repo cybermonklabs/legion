@@ -456,7 +456,7 @@ func testDiskLimits() map[string]any {
 func specTableShapes() []map[string]any {
 	shape := func(name, c, layout, copyFrom, tier, edition, disk string) map[string]any {
 		s := map[string]any{"name": name, "case": c, "layout": layout, "copy": copyFrom, "tier": tier, "edition": edition,
-			"disk_type": disk, "storage_gb": 6426, "scope": "graphs", "dispatch_env": map[string]string{}, "restarts": []string{"restart"}}
+			"disk_type": disk, "storage_gb": 6426, "scope": "graphs", "dispatch_env": map[string]string{tableVectorArmsEnv: "on"}, "restarts": []string{"restart"}}
 		maps.Copy(s, testDiskLimits())
 		return s
 	}

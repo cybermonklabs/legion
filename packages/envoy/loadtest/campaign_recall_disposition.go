@@ -186,6 +186,11 @@ resourceVersion preconditions through the existing kubectl API transport. It rem
 creates no credentials and never deletes a same-name replacement. Claim absence does not prove
 physical disk erasure; the existing storage class controls reclamation.
 
+Where -state was restored from the campaign's records (loadgen campaign-records -out the campaign's
+own state path), the attempt's private files, which no record holds, are collected again from its own
+claim through the read-only collector, once Dispatch names the root and the claim holds the attested
+UID and resourceVersion; each must match the collection receipt's size and SHA-256.
+
 Preserve -operator-state on the existing worker's persistent storage through deletion and receipt
 publication; disposable issue-pod staging is not sufficient. It journals intent before deletion
 and confirmation before writing receipt.json. Resume with the same three inputs after an error.
@@ -198,8 +203,8 @@ Use the existing route: dispatch artifact --issue <issue> --name <unique-receipt
 supply -publication with schema recall-disposition-publication-v1, receipt_sha256, record
 {uri,version}, and worker_verified_record:true. Publication failure leaves the receipt recoverable;
 resume never deletes a replacement. Exit 0 records the worker's verified publication attestation.
-This source command neither removes the prepared-execution custody refusal nor authorizes a real
-recall, a real deletion, a new reader, a grant or a private-evidence upload.`)
+This source command neither widens the campaigns that may run the check on real instances nor
+authorizes a real deletion, a new reader, a grant or a private-evidence upload.`)
 	state := fs.String("state", "", "existing campaign state directory (required)")
 	input := fs.String("attestation", "", "strict recall-disposition-attestation-v1 JSON; see cloudsql-shapes.md (required)")
 	operator := fs.String("operator-state", "", "one persistent operator directory per claim UID; keep through publication (required)")
@@ -360,6 +365,8 @@ func (t recallDispositionTerminal) validate(i recallDispositionIdentity) error {
 }
 
 const recallDispositionTreeDepth = 32
+
+const recallDispositionBound = 2 * time.Minute
 
 type recallDispositionIssueRecord struct {
 	Key     string   `json:"key"`
@@ -578,6 +585,48 @@ func recallDispositionInputs(state string, a recallDispositionAttestation) (reca
 	return terminal, collection.Files, nil
 }
 
+func recollectRecallDisposition(ctx context.Context, state string, i recallDispositionIdentity) (bool, error) {
+	private := filepath.Join(state, "recall-private", i.Attempt)
+	if _, err := os.Stat(private); !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	st, err := readCampaignState(state)
+	if err != nil {
+		return false, errors.New("the existing campaign state cannot be read")
+	}
+	attempt := slices.IndexFunc(st.Jobs, func(j *campaignJob) bool { return j != nil && j.Name == i.Attempt })
+	if attempt < 0 {
+		return false, nil
+	}
+	receipt, err := recallEvidenceFromJob(st.Jobs[attempt].Dir)
+	if err != nil || len(receipt.Files) == 0 {
+		return false, nil
+	}
+	claim, err := readRecallDispositionClaim(ctx, i)
+	if err != nil {
+		return false, err
+	}
+	if claim == nil || claim.Metadata.UID != i.UID || claim.Metadata.ResourceVersion != i.ResourceVersion || claim.Metadata.DeletionTimestamp != "" {
+		return false, errors.New("the original claim UID/resourceVersion is absent, changed or already deleting, so its retained files cannot be collected again")
+	}
+	if err := recallDispositionUnused(ctx, i); err != nil {
+		return false, err
+	}
+	k := kubeCampaignCluster{cfg: st.Config, dir: state}
+	staging := private + ".collecting"
+	defer func() { _ = os.RemoveAll(staging) }()
+	again, err := k.collectRecall(ctx, i.Claim, staging)
+	_, goneErr := k.kubectl(ctx, "delete", "pod", i.Claim+"-collector", "--ignore-not-found", "--wait=true", "--timeout=60s")
+	if err := errors.Join(err, goneErr); err != nil {
+		return false, fmt.Errorf("collecting the attempt's retained files again from its own claim: %w", err)
+	}
+	byName := func(a, b recallCollectedFile) int { return strings.Compare(a.Name, b.Name) }
+	if !slices.Equal(slices.SortedFunc(slices.Values(again.Files), byName), slices.SortedFunc(slices.Values(receipt.Files), byName)) {
+		return false, errors.New("the claim's retained files differ from the attempt's collection receipt; preserve the volume")
+	}
+	return true, os.Rename(staging, private)
+}
+
 func verifyRecallDispositionInventory(state string, a recallDispositionAttestation, terminal recallDispositionTerminal, collection campaignRecallReceipt, files map[string]recallCollectedFile) error {
 	for _, name := range recallDispositionArtifacts {
 		_, present := files[name]
@@ -769,7 +818,8 @@ func writeRecallDispositionJSON(path string, value any) error {
 }
 
 func recallDispose(ctx context.Context, state, operator, publicationPath string, att recallDispositionAttestation) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	collecting := ctx
+	ctx, cancel := context.WithTimeout(collecting, recallDispositionBound)
 	defer cancel()
 	if err := os.MkdirAll(operator, 0o700); err != nil {
 		return errors.New("cannot create persistent operator state")
@@ -802,6 +852,15 @@ func recallDispose(ctx context.Context, state, operator, publicationPath string,
 	} else {
 		if err := recallDispositionRoot(ctx, state, att); err != nil {
 			return err
+		}
+		collected, err := recollectRecallDisposition(collecting, state, att.Identity)
+		if err != nil {
+			return err
+		}
+		if collected {
+			renewed, done := context.WithTimeout(collecting, recallDispositionBound)
+			defer done()
+			ctx = renewed
 		}
 		terminal, files, err := recallDispositionInputs(state, att)
 		if err != nil {

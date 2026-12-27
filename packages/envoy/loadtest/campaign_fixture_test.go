@@ -204,7 +204,7 @@ func testShapeTable() map[string]any {
 	}
 	pdSSD := func(name, c, tier string) map[string]any {
 		return withLimits(map[string]any{"name": name, "case": c, "layout": "A", "copy": "prepared", "tier": tier, "edition": "ENTERPRISE",
-			"disk_type": "PD_SSD", "storage_gb": 6426, "scope": "graphs", "dispatch_env": map[string]any{}, "restarts": []any{"restart"}})
+			"disk_type": "PD_SSD", "storage_gb": 6426, "scope": "graphs", "dispatch_env": map[string]any{tableVectorArmsEnv: "on"}, "restarts": []any{"restart"}})
 	}
 	n4 := pdSSD("n4-48", "alone", "db-custom-N4-48-393216")
 	n4["copy"], n4["disk_type"], n4["iops"], n4["throughput_mibps"] = "derived", "HYPERDISK_BALANCED", 70000, 1200
@@ -294,6 +294,30 @@ type fakeCampaignCluster struct {
 	storage          float64
 	claims           float64
 	otherUsed        float64
+	records          *fakeCampaignRecords
+	loseAt           func(j *campaignJob, before bool) bool
+	loseResume       bool
+}
+
+func (f *fakeCampaignCluster) loses(j *campaignJob, before bool) bool {
+	if f.loseAt == nil || !f.loseAt(j, before) {
+		return false
+	}
+	f.loseAt = nil
+	return true
+}
+
+func (f *fakeCampaignCluster) holds(act, name string, held func(*campaignJob) bool) {
+	f.t.Helper()
+	if f.records == nil {
+		return
+	}
+	if j := jobOfName(f.records.state(f.t), name); j.Name == "" || !held(j) {
+		f.t.Errorf("the campaign did %s on the Job %s before its records off the pod held it: %+v", act, name, j)
+	}
+	if lacks := f.records.lacks(f.t, f.state); len(lacks) > 0 {
+		f.t.Errorf("the campaign did %s on the Job %s while its records off the pod lacked %v", act, name, lacks)
+	}
 }
 
 func (f *fakeCampaignCluster) paused(j *fakeCampaignJob) bool {
@@ -331,6 +355,10 @@ func (f *fakeCampaignCluster) Create(_ context.Context, name string, args []stri
 		return nil
 	}
 	rec := st.Jobs[i]
+	f.holds("a create", name, func(j *campaignJob) bool { return j.State == jobCreating && slices.Equal(j.Args, args) })
+	if f.loses(rec, true) {
+		return errFakeCampaignCrash
+	}
 	if rec.Role == campaignRoleRecall {
 		if why := fakeRecallRefusal(args); why != "" {
 			f.t.Errorf("cluster.sh recall refuses %v: %s", args, why)
@@ -364,7 +392,7 @@ func (f *fakeCampaignCluster) Create(_ context.Context, name string, args []stri
 	}
 	f.attempts[who]++
 	f.jobs[name] = j
-	held := f.otherUsed
+	held := f.otherUsed + f.recordsBytes()
 	for _, other := range f.jobs {
 		if b, _ := other.claim(); !other.ended {
 			held += b
@@ -391,7 +419,7 @@ func (f *fakeCampaignCluster) Create(_ context.Context, name string, args []stri
 		}
 	}
 	f.creates = append(f.creates, name)
-	if len(f.creates) == f.crashAt || (f.crashWhen != nil && f.crashWhen(st)) {
+	if f.loses(rec, false) || len(f.creates) == f.crashAt || (f.crashWhen != nil && f.crashWhen(st)) {
 		f.crashWhen = nil
 		return errFakeCampaignCrash
 	}
@@ -455,6 +483,9 @@ func (f *fakeCampaignCluster) SwapAsked(_ context.Context, name string) (bool, e
 }
 
 func (f *fakeCampaignCluster) SwapAnswer(_ context.Context, name, answer string) error {
+	f.holds("a swap's answer", name, func(j *campaignJob) bool {
+		return j.Swap != nil && j.Swap.Answer != "" && strings.HasPrefix(answer, j.Swap.Answer)
+	})
 	if j := f.jobs[name]; j == nil || !j.swapAsked || j.swapAnswer != "" {
 		f.t.Errorf("the campaign answered the run %s's swap with %q, which it had not asked for or was answered", name, answer)
 		return nil
@@ -464,6 +495,11 @@ func (f *fakeCampaignCluster) SwapAnswer(_ context.Context, name, answer string)
 }
 
 func (f *fakeCampaignCluster) Yield(_ context.Context, name string) (string, error) {
+	f.holds("a yield", name, func(j *campaignJob) bool { return j.YieldAsked })
+	return f.end(name)
+}
+
+func (f *fakeCampaignCluster) end(name string) (string, error) {
 	j, ok := f.jobs[name]
 	if !ok || j.ended {
 		f.t.Errorf("the campaign told the Job %s, not running, to end its step", name)
@@ -486,8 +522,9 @@ func (f *fakeCampaignCluster) Yield(_ context.Context, name string) (string, err
 	return step, nil
 }
 
-func (f *fakeCampaignCluster) FixRoom(ctx context.Context, name string) (string, error) {
-	step, err := f.Yield(ctx, name)
+func (f *fakeCampaignCluster) FixRoom(_ context.Context, name string) (string, error) {
+	f.holds("a fix's room", name, func(j *campaignJob) bool { return j.FixRoomAsked })
+	step, err := f.end(name)
 	if step != "" {
 		delete(f.yields, name)
 		f.fixRooms[name] = step
@@ -500,16 +537,31 @@ func (f *fakeCampaignCluster) Paused(_ context.Context, name string) (bool, erro
 }
 
 func (f *fakeCampaignCluster) Resume(_ context.Context, name string) error {
+	f.holds("a resume", name, func(j *campaignJob) bool { return j.ResumeAsked })
 	if !f.paused(f.jobs[name]) {
 		f.t.Errorf("the campaign resumed the run %s, which was not paused", name)
 	}
 	f.jobs[name].resumed, f.resumes[name] = true, f.clock.now()
+	if f.loseResume {
+		f.loseResume = false
+		return errFakeCampaignCrash
+	}
 	return nil
+}
+
+func (f *fakeCampaignCluster) recordsBytes() float64 {
+	if f.records == nil || !f.records.made {
+		return 0
+	}
+	return campaignRecordsClaimBytes
 }
 
 func (f *fakeCampaignCluster) Room(_ context.Context, runs []string) (campaignRoom, error) {
 	room := campaignRoom{From: "the ResourceQuota example-quota", Bound: map[string]campaignClaims{}}
-	used, count := f.otherUsed, 0
+	used, count := f.otherUsed+f.recordsBytes(), 0
+	if used > f.otherUsed {
+		count++
+	}
 	for name, j := range f.jobs {
 		if j.reads == 0 || j.ended {
 			continue
@@ -918,6 +970,9 @@ func (f *fakeCampaignTools) SeedFetch(_ context.Context, clusterSh, namespace, m
 }
 
 func (f *fakeCampaignTools) SeedCarry(_ context.Context, clusterSh, namespace, job, manifest, dir, log string) error {
+	if r := f.cluster.records; r != nil && jobOfName(r.state(f.cluster.t), job).State == "" {
+		f.cluster.t.Errorf("the seed's carrier for the Job %s started before the records off the pod held it", job)
+	}
 	f.carryMu.Lock()
 	defer f.carryMu.Unlock()
 	f.carries = append(f.carries, job)
@@ -1169,6 +1224,7 @@ type testCampaign struct {
 	tools      *fakeCampaignTools
 	monitoring *fakeCampaignMonitoring
 	store      *fakeCatalogStore
+	records    *fakeCampaignRecords
 	start      []string
 	out        bytes.Buffer
 }
@@ -1178,7 +1234,7 @@ func (tc *testCampaign) runOn(kube campaignCluster, tools campaignTools, args ..
 	ctx, cancel := context.WithTimeout(context.Background(), testCampaignBound)
 	defer cancel()
 	return campaignCommand(ctx, args, campaignDeps{out: &tc.out, tools: tools, now: tc.clock.now, sleep: tc.clock.sleep, prepareRecall: tc.prepareRecall,
-		kube: func(campaignConfig) campaignCluster { return kube }, monitoring: tc.monitoring.url, storage: tc.store.url, tokens: cloudsqlTestTokens})
+		kube: func(campaignConfig) campaignCluster { return kube }, records: tc.recordsStore, monitoring: tc.monitoring.url, storage: tc.store.url, tokens: cloudsqlTestTokens})
 }
 
 func (tc *testCampaign) run(args ...string) error {
@@ -1186,7 +1242,14 @@ func (tc *testCampaign) run(args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), testCampaignBound)
 	defer cancel()
 	return campaignCommand(ctx, args, campaignDeps{out: &tc.out, tools: tc.tools, now: tc.clock.now, sleep: tc.clock.sleep, prepareRecall: tc.prepareRecall,
-		kube: func(campaignConfig) campaignCluster { return tc.cluster }, monitoring: tc.monitoring.url, storage: tc.store.url, tokens: cloudsqlTestTokens})
+		kube: func(campaignConfig) campaignCluster { return tc.cluster }, records: tc.recordsStore, monitoring: tc.monitoring.url, storage: tc.store.url, tokens: cloudsqlTestTokens})
+}
+
+func (tc *testCampaign) recordsStore(namespace, campaign string) campaignRecordsStore {
+	if namespace != "example-namespace" || campaign == "" || (tc.records.made && campaign != tc.records.owner.Campaign) {
+		tc.t.Errorf("the campaign opened the records of %q in %q, not its own", campaign, namespace)
+	}
+	return tc.records
 }
 
 const (
@@ -1479,10 +1542,16 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 	}
 	at := testCampaignSnapshot.Add(time.Hour)
 	evidence := strings.Join(append(searchAnswers(at, 2, ""), searchAnswers(at, 1, markGraphCold)...), "\n")
-	tc := &testCampaign{t: t, state: filepath.Join(root, "state"), clock: &fakeCampaignClock{at: at}}
+	tc := &testCampaign{t: t, state: filepath.Join(root, "state"), clock: &fakeCampaignClock{at: at}, records: &fakeCampaignRecords{}}
+	for _, name := range []string{"cluster.sh", "loadgen"} {
+		file(name, []byte("#!/bin/sh\n"))
+	}
+	if err := os.Mkdir(filepath.Join(root, "repository"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	tc.cluster = &fakeCampaignCluster{t: t, state: tc.state, clock: tc.clock, polls: 2, outcomes: outcomes, attempts: map[string]int{},
 		jobs: map[string]*fakeCampaignJob{}, runs: map[string]string{}, disks: map[string]string{}, atOnce: map[string]int{}, yields: map[string]string{},
-		steps: map[string]string{}, resumes: map[string]time.Time{}, storage: 100 << 40, fixRooms: map[string]string{}}
+		steps: map[string]string{}, resumes: map[string]time.Time{}, storage: 100 << 40, fixRooms: map[string]string{}, records: tc.records}
 	tc.tools = &fakeCampaignTools{cluster: tc.cluster, help: "usage: loadgen stub-embed\n\n  -query-delays string\n    \tproduction's query-embedding times\n",
 		depths: map[string]int64{testFullServerCommit: 3000}, judged: map[string]time.Time{}, migrations: map[string]string{
 			campaignMigrations + "/20261222000000_related_checks_legs.up.sql": "ALTER TABLE related_checks ADD COLUMN cross_project_ms integer, " +
@@ -1510,7 +1579,7 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 		"-cluster-sh", filepath.Join(root, "cluster.sh"), "-image", "example.invalid/loadtest" + testDigest,
 		"-dispatch-image", "example.invalid/envoy-head" + testDigest, "-base-commit", testBaseCommit,
 		"-up-args", file("up-args.json", []string{"--listener-image", "example.invalid/listener" + testDigest}),
-		"-replay-args", file("replay-args.json", []string{"--mix", "/example/mix.json", "--rate-multiple", "10", "--session-multiple", "10", "--mix-hour", "peak"}),
+		"-replay-args", file("replay-args.json", []string{"--mix", file("mix.json", map[string]any{"schema": 1}), "--rate-multiple", "10", "--session-multiple", "10", "--mix-hour", "peak"}),
 		"-prepare-args", file("prepare-args.json", []string{"--private-projects", "none"}),
 		"-aprime-sql", file("aprime.sql", []byte("select 1;\n")), "-neighbour-profile", writeTestNeighbourProfile(t, filepath.Join(root, "profile.json"), testNeighbourProfile(older, newer)),
 		"-neighbour-tier", file("neighbour-cpu.json", map[string]any{"tier": map[string]any{"name": "db-custom-8-32768"}}),
@@ -1915,7 +1984,7 @@ func (h *hookedCampaignCluster) Fetch(ctx context.Context, name string, from, to
 }
 
 func testClaimsUnderWay(f *fakeCampaignCluster) float64 {
-	held := f.otherUsed
+	held := f.otherUsed + f.recordsBytes()
 	for _, j := range f.jobs {
 		if b, _ := j.claim(); !j.ended {
 			held += b

@@ -141,7 +141,7 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 			c.tools.migrations = map[string]string{campaignMigrations + "/20261222000000_related_checks_legs.up.sql": "ALTER TABLE related_checks ADD COLUMN cross_project_ms integer;\n"}
 		}, "cross_project_dropped, cross_project_drop_reason"},
 		{"a room too small for one least store", func(c *testCampaign) { c.cluster.storage = 400 << 30 }, "ep-32-cache's first run's least store takes"},
-		{"a quota of fewer claims than one hub", func(c *testCampaign) { c.cluster.claims = 2 }, "leaves the campaign 2 claims"},
+		{"a quota of fewer claims than one hub beside the records claim", func(c *testCampaign) { c.cluster.claims = 3 }, "leaves the campaign 2 claims"},
 		{"a given time whose attempt and rerun do not fit an instance's life", func(c *testCampaign) {
 			c.start[slices.Index(c.start, "-recall-time")+1] = "16h"
 		}, "does not fit"},
@@ -405,8 +405,8 @@ func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
 		if got := pairs(args, "--production-env"); !maps.Equal(got, tc.want) {
 			t.Errorf("%s's run starts its servers with production's settings %v, want %v", tc.shape, got, tc.want)
 		}
-		if got := pairs(args, "--dispatch-env"); len(got) != 0 {
-			t.Errorf("%s's run takes --dispatch-env %v, which its table entry does not set", tc.shape, got)
+		if got, want := pairs(args, "--dispatch-env"), map[string]string{"DISPATCH_MEANING_VECTOR_ARMS": "on"}; !maps.Equal(got, want) {
+			t.Errorf("%s's run takes --dispatch-env %v, want its table entry's %v", tc.shape, got, want)
 		}
 		if got := argAfter(args, "--database-gauge-project"); got != "example-project" {
 			t.Errorf("%s's run takes --database-gauge-project %q, want -project's example-project, whose clone the gauge reads", tc.shape, got)

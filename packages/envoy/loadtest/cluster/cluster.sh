@@ -1351,6 +1351,8 @@
 #       end); down; and the tool's delete of the instance unless --keep-instance, which names its
 #       delete command. Any exit after the create runs down and that delete. calibrate takes no other
 #       SHAPE flag and no --dispatch-env: it starts no Dispatch.
+#       In a run-job Job, prepare, derive, shape and calibrate each run up's own checks of their
+#       flags before the tool's first create or clone, so flags up refuses make no instance.
 #   cluster.sh catalog --namespace NS --image REF@sha256:DIGEST --out FILE [--restore-service-account SA]
 #       Cloud SQL's SKU list from the Cloud Billing Catalog API into FILE, read by a Job of its own
 #       (manifests/catalog.yaml): one pod, backoffLimit 0, a deadline of 900 s, the copy's labels
@@ -1475,6 +1477,8 @@
 #       that hold --ci-lane, --dispatch-commit, --ci-backfill-commit or --ci-backfill-image twice:
 #       cluster.sh takes one as the flag and the other as a flag's value (--webhook-no-record
 #       --ci-lane, say), or refuses it given twice, and run-job cannot tell which it checks.
+#       The Job's pod carries the caller's session as up's pods do, and gives it to up as
+#       DISPATCH_SESSION_ID.
 #       The Job:
 #       serviceAccountName dispatch-scratch-runner (the one manifest that names a ServiceAccount)
 #       with its token mounted, backoffLimit 0, restartPolicy Never, activeDeadlineSeconds N, a pod
@@ -2102,6 +2106,7 @@ SCRATCH_SQL_MARGIN_SECONDS=900
 SCRATCH_SQL_POLL_SECONDS=10
 SCRATCH_DELETE_AFTER_MAX_HOURS=36
 SCRATCH_PART_MAX=39
+SCRATCH_CHECK_ADDRESS=192.0.2.1
 SCRATCH_SQL_IMAGE="" SCRATCH_TOOL_CONFIGMAP="" SCRATCH_TOOL_KEY="" SCRATCH_PREFIX="" SCRATCH_SQL_RECORD="" SCRATCH_SQL_NAME=""
 SCRATCH_DELETE="" SCRATCH_DELETE_WHAT="" SCRATCH_DELETE_AFTER=""
 SCRATCH_DEFAULT_FLAGS=" shared_buffers effective_cache_size "
@@ -3695,7 +3700,7 @@ hub_claims_wait() {
     have=$(kube_read get pvc -l "$RUN_LABEL=$RUN" -o name) || have=""
     missing=""
     for pod in "${HUB_PODS[@]}"; do
-      grep -qxF "persistentvolumeclaim/nats-js-$P$pod" <<<"$have" || missing+="${missing:+, }nats-js-$P$pod"
+      grep -qxF "persistentvolumeclaim/${P}nats-js-$P$pod" <<<"$have" || missing+="${missing:+, }${P}nats-js-$P$pod"
     done
     [ -n "$missing" ] || return 0
     (($(now) < deadline)) || break
@@ -6909,18 +6914,25 @@ up_exit() {
   fi
 }
 
-up_session() {
+session_opts() {
   local name
-  RUN_SESSION=""
+  RUN_SESSION="" RUN_SESSION_FROM=""
   for name in OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID; do
     [ -n "${!name:-}" ] || continue
     valid label_value "${!name}" ||
       die "up: $name '${!name}' is not a Kubernetes label value (at most 63 characters, letters, digits, '-', '_' and '.', beginning and ending with a letter or digit), and every pod of the copy names the session that runs up in its $SESSION_LABEL label; set $name to the session's id, or unset it"
-    RUN_SESSION=${!name}
-    note "the copy's pods carry $SESSION_LABEL=$RUN_SESSION ($name), so the compute spend accounting charges their cost to that session"
+    RUN_SESSION=${!name} RUN_SESSION_FROM=$name
     return 0
   done
-  note "none of OMP_SESSION_ID, DISPATCH_SESSION_ID and PI_SESSION_ID is set, so the copy's pods carry no $SESSION_LABEL label and the compute spend accounting charges their cost to no session"
+}
+
+up_session() {
+  session_opts
+  if [ -n "$RUN_SESSION" ]; then
+    note "the copy's pods carry $SESSION_LABEL=$RUN_SESSION ($RUN_SESSION_FROM), so the compute spend accounting charges their cost to that session"
+  else
+    note "none of OMP_SESSION_ID, DISPATCH_SESSION_ID and PI_SESSION_ID is set, so the copy's pods carry no $SESSION_LABEL label and the compute spend accounting charges their cost to no session"
+  fi
 }
 
 resolve_runner_pod() {
@@ -7192,6 +7204,7 @@ up_run() {
       die "all: LOADTEST_REPLAY_ISSUE is not set: set it to the issue the replay's parts are file artifacts of (the manifest names none)"
   fi
 
+  [ -z "${UP_CHECK_ONLY:-}" ] || return 0
   set_run "lt-$(date -u +%Y%m%dt%H%M%S)-$(random_hex 2)"
   kube_lock_take
   RUN_TAKEN=1
@@ -8950,8 +8963,9 @@ cmd_run_job() {
     die "run-job: could not render the ConfigMap file paths"
   local has_files=0
   ((${#found_flags[@]} > 0)) && has_files=1
+  session_opts
   local job
-  job=$(jq -n \
+  job=$(jq -n --arg sessionlabel "$SESSION_LABEL" --arg session "$RUN_SESSION" \
     --arg name "$name" --arg ns "$NS" --arg image "$image" --argjson deadline "$deadline" \
     --arg issue "$LEGION_ISSUE" --arg clustersh "$RUNJOB_CLUSTER_SH" --arg sa "$RUNJOB_SERVICE_ACCOUNT" \
     --arg cpureq "$RUNJOB_CPU_REQUEST" --arg memreq "$RUNJOB_MEM_REQUEST" \
@@ -8964,7 +8978,8 @@ cmd_run_job() {
       spec: {
         backoffLimit: 0, activeDeadlineSeconds: $deadline,
         template: {
-          metadata: {labels: {($runlabel): $name}, annotations: {"cluster-autoscaler.kubernetes.io/safe-to-evict": "false"}},
+          metadata: {labels: ({($runlabel): $name} + (if $session == "" then {} else {($sessionlabel): $session} end)),
+            annotations: {"cluster-autoscaler.kubernetes.io/safe-to-evict": "false"}},
           spec: {
             serviceAccountName: $sa, automountServiceAccountToken: true, restartPolicy: "Never",
             containers: [{
@@ -8975,7 +8990,8 @@ cmd_run_job() {
                 {name: "LOADTEST_IMAGE", value: $image},
                 {name: "LOADTEST_JOB_DEADLINE_SECONDS", value: ($deadline | tostring)},
                 {name: "POD_UID", valueFrom: {fieldRef: {fieldPath: "metadata.uid"}}}
-              ] + (if $own == "" then [] else [{name: "LOADTEST_RUN_NAME", value: $name}] end)),
+              ] + (if $own == "" then [] else [{name: "LOADTEST_RUN_NAME", value: $name}] end)
+                + (if $session == "" then [] else [{name: "DISPATCH_SESSION_ID", value: $session}] end)),
               resources: {requests: {cpu: $cpureq, memory: $memreq}, limits: {cpu: $cpulim, memory: $memlim}}
             }]
           }

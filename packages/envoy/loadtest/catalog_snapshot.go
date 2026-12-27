@@ -471,7 +471,7 @@ func readCatalogStore(ctx context.Context, client *http.Client, base string, tok
 	var picked error
 	var oldest time.Time
 	for _, name := range slices.Backward(names) {
-		b, err := store.get(ctx, client, tokens, strings.TrimSuffix(base, "/")+"/storage/v1/b/"+url.PathEscape(store.bucket)+"/o/"+url.PathEscape(name)+"?alt=media", name)
+		b, err := store.object(ctx, client, base, tokens, name)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -522,6 +522,10 @@ func (s catalogStore) list(ctx context.Context, client *http.Client, base string
 	}
 	slices.Sort(names)
 	return names, nil
+}
+
+func (s catalogStore) object(ctx context.Context, client *http.Client, base string, tokens oauth2.TokenSource, name string) ([]byte, error) {
+	return s.get(ctx, client, tokens, strings.TrimSuffix(base, "/")+"/storage/v1/b/"+url.PathEscape(s.bucket)+"/o/"+url.PathEscape(name)+"?alt=media", name)
 }
 
 func (s catalogStore) get(ctx context.Context, client *http.Client, tokens oauth2.TokenSource, endpoint, what string) ([]byte, error) {
