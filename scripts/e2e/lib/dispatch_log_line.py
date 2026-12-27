@@ -1,5 +1,6 @@
 """The one reader of the lines a Dispatch server writes that this repository's Python programs
-share: packages/envoy/scripts/card_questions.py, which reads a server's stderr, and
+share: packages/envoy/scripts/card_questions.py, which reads a server's stderr,
+scripts/e2e/dispatch-compose-credential-live.py, which reads a container's log, and
 scripts/e2e/c-server-production-route-p90.py, which reads the entries Cloud Logging stores of it.
 
 A line takes one of three forms: slog's text line (time=... level=... msg="..." key=value, a value

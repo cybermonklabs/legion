@@ -672,6 +672,12 @@ filegroup(
 )
 
 filegroup(
+    name = "dispatch_log_line_reader",
+    srcs = ["dispatch_log_line.py"],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
     name = "dispatch_credential_settings",
     srcs = ["dispatch-compose-credential.sh"],
     visibility = ["//scripts:__pkg__"],

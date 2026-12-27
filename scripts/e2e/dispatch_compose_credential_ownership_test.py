@@ -2,12 +2,14 @@
 
 from contextlib import contextmanager
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -17,6 +19,34 @@ SPEC = importlib.util.spec_from_file_location("credential_live", DIRECTORY / "di
 LIVE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(LIVE)
 REAL_RUN = subprocess.run
+
+
+LISTENING_LINES = {
+    "slog text": 'time=2026-12-27T19:00:00.000Z level=INFO msg="dispatch: listening" addr=0.0.0.0:8080',
+    "slog JSON": '{"time":"2026-12-27T19:00:00Z","level":"INFO","msg":"dispatch: listening","addr":"0.0.0.0:8080"}',
+    "Cloud": '{"time":"2026-12-27T19:00:00Z","severity":"INFO","message":"dispatch: listening","addr":"0.0.0.0:8080"}',
+}
+
+
+def container_logs(*lines):
+    proof = SimpleNamespace(environment={}, sanitize=lambda text: text)
+    process = SimpleNamespace(stdout=io.StringIO("".join(line + "\n" for line in lines)))
+    with mock.patch.object(LIVE.subprocess, "Popen", return_value=process):
+        logs = LIVE.ContainerLogs(proof, "dispatch")
+        logs.thread.join()
+    return logs
+
+
+class ContainerLogsTest(unittest.TestCase):
+    def test_reads_dispatchs_address_in_each_form_of_its_log(self):
+        for form, line in LISTENING_LINES.items():
+            with self.subTest(form=form):
+                self.assertEqual(container_logs(line).event("dispatch_address"), "0.0.0.0:8080")
+
+    def test_takes_no_address_from_another_line(self):
+        for line in LISTENING_LINES.values():
+            with self.subTest(line=line):
+                self.assertIsNone(container_logs(line.replace("dispatch: listening", "dispatch: closing")).event("dispatch_address"))
 
 
 class DockerTransport:

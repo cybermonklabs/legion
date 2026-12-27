@@ -193,6 +193,7 @@ harness_test(
         "e2e/dispatch_compose_credential_ownership_test.py",
         "//packages/envoy:deploy/compose/dispatch.compose.yml",
         "//scripts/e2e/lib:dispatch_credential_settings",
+        "//scripts/e2e/lib:dispatch_log_line_reader",
     ],
 )
 
@@ -205,6 +206,7 @@ tool_harness_test(
         "//packages/envoy:callout_binaries",
         "//packages/envoy:deploy/compose/dispatch.compose.yml",
         "//scripts/e2e/lib:dispatch_credential_settings",
+        "//scripts/e2e/lib:dispatch_log_line_reader",
     ],
     env = {
         "LEGION_CALLOUT_BIN": "$(rlocationpath //packages/envoy:callout_binaries)",

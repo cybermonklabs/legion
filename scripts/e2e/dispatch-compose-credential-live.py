@@ -18,6 +18,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+# No __pycache__ beside the shared reader, in the checkout or a test's runfiles.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
+from dispatch_log_line import line_fields  # noqa: E402
+
 
 class ProofFailure(Exception):
     pass
@@ -138,11 +143,13 @@ class ContainerLogs:
                     ("issuer_url", r"issuer listening url=(http://\S+)"),
                     ("nats_address", r"Listening for client connections on (\S+:\d+)"),
                     ("monitor_address", r"Starting http monitor on (\S+:\d+)"),
-                    ("dispatch_address", r'msg="dispatch: listening" addr=(\S+)'),
                 ):
                     match = re.search(pattern, line)
                     if match:
                         self.events.setdefault(key, match.group(1))
+                fields = line_fields(line)
+                if fields is not None and fields["message"] == "dispatch: listening":
+                    self.events.setdefault("dispatch_address", fields.get("addr"))
                 if "Server is ready" in line:
                     self.events["nats_ready"] = True
                 if "natsd: provisioned ENVOY_NOTIFICATIONS" in line:
