@@ -5,10 +5,6 @@ import (
 	"testing"
 )
 
-// A failed compaction stops its open turn with the failure's cause: history_refused when the
-// compaction was the repair of a window a provider refused for good, else context_overflow. The
-// stop writes the code, kills each call that may have a process, and ends a turn with no open call
-// at once with the same code.
 func TestAFailedCompactionStopsItsTurnWithItsCause(t *testing.T) {
 	calling := State{Seq: 5, Turn: 1, Phase: Running, Step: 1, Calling: true, Started: []int64{1},
 		Compacting: true, Method: "shake", CoversTo: 3}
