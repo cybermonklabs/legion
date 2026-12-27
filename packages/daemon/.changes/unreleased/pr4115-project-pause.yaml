@@ -5,39 +5,46 @@ body: |-
   `legion project pause --reason <text>` and `legion project resume`. While the project is paused,
   the daemon admits no issue, launches no session and hands no task to any session but the
   controller's under its own pause. Each other session stops: an idle one at once, and one in a
-  turn when that turn ends. Its conversation is kept, and its pod stays. Every task, notice, start
-  and wake that arrives meanwhile waits: in the outbox, or with its claim for a task that a claim
-  already holds. The resume releases each held launch once for each session, subject to any
-  configured wake rate. The pause holds across a restart. `legion state` and the state route show
-  the pause and the last pause, and the daemon logs each pause, stop, resume and released row. A
-  daemon that runs no workflow refuses a pause with `PAUSE_UNAVAILABLE`.
-  While paused, the operations that would start a turn of another session answer `PROJECT_PAUSED`.
+  turn at its stop's first try after that turn ends; a stop tries again every ten minutes. Its
+  conversation is kept, and its pod stays. Every task, start, wake and role message that arrives
+  meanwhile waits: in the outbox, or with its claim for a task that a claim already holds. A
+  notice to an architect waits too; the pause holds no notice to the controller. The resume
+  releases each held launch once for each session, subject to any configured wake rate. The
+  pause holds across a restart.
+  `legion state` and the state route show the pause and the last pause, and the daemon logs each
+  pause, stop, resume and released row. A daemon that runs no workflow refuses a pause with
+  `PAUSE_UNAVAILABLE`.
+  While paused, the operations that would start a turn of another session answer `PROJECT_PAUSED`,
+  or `PROJECT_RELEASED` where a project release holds them as well.
   A claim of another project's issue, which `legion claims spawn` makes under the daemon's own
   project, is paused like any other claim. The architect-stalled wake and the stalled-tree notice
   tell nothing while the project is paused, and count no time that a pause held the project. An
-  update round replaces no pod while the project is paused. The round's own ask is queued only
-  for a session that is ready. A role message of the daemon's own that the pause held for a
-  session that a pause stopped reaches that session once it is back and holds its role, across a
-  second pause too; one held for a session that no pause stopped finishes undelivered, as a role
-  message to a released session does.
+  update round replaces no pod while the project is paused. The round's own ask is queued only for
+  a session that is ready. A role message of the daemon's own that the pause held for a session
+  that a pause stopped reaches that session once it is back and holds its role, across a second
+  pause too; any other held role message goes out as at any other time, and finishes undelivered
+  where no live session holds the role.
   A production check's look that began before the pause ended counts its two hours from the
   resume, or from its session's last ready after the resume where that is later, and nothing while
   that session is still starting.
-  Three changes apply in every project, also when no pause is ever made. The architect-stalled
-  wake no longer counts an architect's wait for its launch in the wake pacing: its took-nothing
-  arm counts a task while the architect's agent is up, from that agent's last ready, and its
-  slow-before-gate arm counts from the architect's first confirmation of its entry's task where
-  that is later, and after a pause from no earlier than the pause's end and the architect's last
-  ready after it. The slow-before-gate arm still counts that wait while no turn has confirmed the
-  entry's task, so a root whose architect never takes it is still told. Every wake's `start` row
-  carries the wake's kind (`wakeKind`). On a database that other projects'
-  daemons share, the daemon reads an issue record by its key only where the record is of its own
-  project, and it writes, changes or deletes no outbox row keyed by another project's issue, since
-  only that project's daemon runs such a row. So an operator's spawn of another project's issue
-  finds no record here: its ready, a failure of it, a lost session, a session store fault, a memory
-  guard kill and an operator's retry write no row of that issue and change no record of that
-  project, and its role changes queue no role-holders publication of that project.
-  The daemon API contract is 178. Before a rollback to an earlier release, do two things in this
-  order (docs/rollbacks/20261115194357_project_pause.md, "Rolling back the project pause"). Resume
-  the project. Then, with the daemon stopped, run the three statements of the migration
-  `20261115194357_project_pause.up.sql`.
+  Three changes apply whether or not a project is ever paused. The architect-stalled wake no
+  longer counts an architect's wait for its launch in the wake pacing: its took-nothing arm counts
+  nothing while a launch of the architect is under way, and counts a task from the agent's last
+  ready where the agent is up and that ready is later than the task's queueing; and its
+  slow-before-gate arm
+  counts from the architect's first confirmation of its entry's task where that is later, and
+  after a pause from no earlier than the pause's end and the architect's last ready after it. The
+  slow-before-gate arm still counts that wait while no turn has confirmed the entry's task, so a
+  root whose architect never takes it is still told. A start queued for a message wake carries the
+  wake's kind (`wakeKind`). On a database that other projects' daemons share, the daemon takes an
+  issue record read by its key only where the record is of its own project or of an issue that
+  blocks one of its own, and it writes, changes
+  or deletes no outbox row keyed by another project's issue, since only that project's daemon runs
+  such a row. So an operator's spawn of another project's issue finds no record here: its ready, a
+  failure of it, a lost session, a session store fault, a memory guard kill and an operator's
+  retry write no row of that issue and change no record of that project, and its role changes
+  queue no role-holders publication of that project.
+  The pause came with daemon API contract 178. Before a rollback to an earlier release, do two
+  things in this order (docs/rollbacks/20261115194357_project_pause.md, "Rolling back the project
+  pause"). Resume the project. Then, with the daemon stopped, run the three statements of the
+  migration `20261115194357_project_pause.up.sql`.
