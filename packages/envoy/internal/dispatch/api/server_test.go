@@ -84,14 +84,16 @@ const apiTestParallelism = 8
 // run. Before the tests start it sets every route policy's Report to recordRoutePolicyViolation
 // (routePolicyReport). Once the tests end it removes the counted test binary that the walks of the
 // list of terms share if they built it under go test (removeCountedWalkBuild); under Bazel the
-// tests run the binary their target declares and leave it in place. It then fails the binary if
-// any request of a test wrote a refusal code its route does not declare, listing each one
-// (leftRoutePolicyViolations): a handler a server recovers, as an httptest.Server does, still fails
-// the run. It also holds the body of each /api/v2 refusal a registered route answers (a status of
-// 400 or more, or an application/problem+json answer) to the schema the committed /api/v2 document
-// declares for its operation at that status (heldV2Answers, holdV2Answers), prints how many it held
-// and for how long, and fails the binary on a body that holds to none, naming its operation, its
-// status and its code (takeHeldV2Refusals).
+// tests run the binary their target declares and leave it in place. DISPATCH_API_ISSUE_LIST_CORPORA
+// names the issue-list corpora made before the tests (eagerIssueListCorpora), whose seeds then
+// spend the target's time and not a case's. It then fails the binary if any request of a test wrote
+// a refusal code its route does not declare, listing each one (leftRoutePolicyViolations): a
+// handler a server recovers, as an httptest.Server does, still fails the run. It also holds the
+// body of each /api/v2 refusal a registered route answers (a status of 400 or more, or an
+// application/problem+json answer) to the schema the committed /api/v2 document declares for its
+// operation at that status (heldV2Answers, holdV2Answers), prints how many it held and for how
+// long, and fails the binary on a body that holds to none, naming its operation, its status and
+// its code (takeHeldV2Refusals).
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
@@ -103,7 +105,12 @@ func TestMain(m *testing.M) {
 	}
 	routePolicyReport = recordRoutePolicyViolation
 	heldV2Answers = holdV2Answers
-	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
+	filled, from, err := eagerIssueListCorpora()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
+		os.Exit(1)
+	}
+	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, from, filled...)
 	removeCountedWalkBuild()
 	if violations := leftRoutePolicyViolations(); len(violations) > 0 {
 		fmt.Fprint(os.Stderr, formatRoutePolicyViolations(violations))
@@ -597,17 +604,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.graphExcerptLogs = cmp.Or(options.graphExcerptLogs, logs)
 	served.withRelatedBound(options.relatedBound)
 	registerQuietServerUntil(atEnd, database, served, documentService, mux, relaying)
-	atEnd(func() {
-		if _, isTest := t.(*testing.T); !isTest {
-			waitBackgroundOf(t, served)
-			return
-		}
-		releaseHeld(t)
-		finishTestServerCleanup(t, "wait for the server's background work", func(context.Context) error {
-			served.waitBackground()
-			return nil
-		})
-	})
+	atEnd(func() { waitBackgroundOf(t, served) })
 	if relaying {
 		notices.runUntil(test, atEnd)
 		publisher := options.outboxPublisher
@@ -725,17 +722,10 @@ func finishTestServerCleanup(t testing.TB, what string, finish func(context.Cont
 
 func waitBackgroundOf(t testing.TB, served *server) {
 	releaseHeld(t)
-	test, ok := t.(*testing.T)
-	if !ok {
+	finishTestServerCleanup(t, "wait for the server's background work", func(context.Context) error {
 		served.waitBackground()
-		return
-	}
-	waited := make(chan struct{})
-	go func() {
-		served.waitBackground()
-		close(waited)
-	}()
-	testwait.Receive(test, "the server's background work to end", waited)
+		return nil
+	})
 }
 
 func directServer(deps Deps) *server {
@@ -1324,7 +1314,7 @@ func TestExternalIssueResolutionAndAutoCreation(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestExternalIssueReferenceResolvesBothGitHubURLShapes(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database, _ := newTestServer(t, testServerOptions{})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -1370,7 +1360,11 @@ func TestExternalIssueReferenceResolvesBothGitHubURLShapes(t *testing.T) {
 		t.Fatalf("resolved issue key = %q, want %q", got, issueLink.Key)
 	}
 
-	link(pullLink.Key, "https://github.com/owner/repo/pull/42")
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into issue_external_links (issue_key, url, kind) values ($1, 'https://github.com/owner/repo/pull/42', 'url')
+	`, pullLink.Key); err != nil {
+		t.Fatalf("store historical pull request link on %s: %v", pullLink.Key, err)
+	}
 	resolvedPull := dispatchRequest(
 		t,
 		handler,
