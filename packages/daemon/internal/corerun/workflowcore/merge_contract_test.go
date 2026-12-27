@@ -23,6 +23,7 @@ type contractTask struct {
 	id        string
 	needs     []string
 	roles     []string
+	keys      []string
 	mergeVeto bool
 }
 
@@ -39,7 +40,11 @@ func putContractPlan(ctx context.Context, tx pgx.Tx, attests bool, tasks ...cont
 			if def, ok := roles[role]; ok {
 				kind = def.Type
 			}
-			steps = append(steps, record.PlanStep{Issue: issueKey, Generation: 7, Task: task.id, Position: i + 1, Role: role, Type: kind})
+			key := ""
+			if i < len(task.keys) {
+				key = task.keys[i]
+			}
+			steps = append(steps, record.PlanStep{Issue: issueKey, Generation: 7, Task: task.id, Position: i + 1, Role: role, Type: kind, AgentKey: key})
 		}
 	}
 	if err := records.PutPlan(ctx, tx, version, rows, record.NameAgents(nil, nil, nil, steps)); err != nil {

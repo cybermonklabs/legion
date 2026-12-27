@@ -734,7 +734,18 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 	}
 	for id, saved := range queuedBeforeBoot {
 		want := textRows(t, pool, `select (jsonb_populate_record(null::outbox, $1::jsonb))::text`, saved)
-		if got := textRows(t, pool, `select o::text from outbox o where id = $1::bigint`, id); !slices.Equal(got, want) {
+		// The control for the reading itself: the saved row with payload lost, a field no migration
+		// of this boot removes. Reading the saved row through today's columns must not turn a lost
+		// value in a column that remains into a match, so this text has to differ from the true one.
+		lost := textRows(t, pool, `select (jsonb_populate_record(null::outbox, $1::jsonb - 'payload'))::text`, saved)
+		if slices.Equal(lost, want) {
+			t.Fatalf("the saved row %s reads the same with its payload lost, %q: this comparison cannot see a field that the way back drops", id, lost)
+		}
+		got := textRows(t, pool, `select o::text from outbox o where id = $1::bigint`, id)
+		if slices.Equal(got, lost) {
+			t.Fatalf("the way back restored the queued row %s as %q, the saved row with its payload lost: a field that must survive is gone", id, got)
+		}
+		if !slices.Equal(got, want) {
 			t.Fatalf("the way back restored the queued row %s as %q, want the row the fixture queued in today's columns, %q", id, got, want)
 		}
 	}
