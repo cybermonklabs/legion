@@ -244,8 +244,9 @@ A fact passes through one pipeline:
   Stopping a run does not save the working copy or change its pull request's place in the merge queue.
 
 - An admitted issue keeps its pod until a person or the controller changes its status: no pod is released for idle time.
-  The daemon closes the pod of a child that left the workflow while its tree runs on only after a workspace read finds no unpushed work, or when no path can read the pod's disk and a recorded confirmation permits its workspace to go.
-  The close deletes the pod and its volume, so durable work belongs in pushed commits or Dispatch.
+  Ordinary workflow teardown deletes the pod of a child that left the workflow after its roles stop and no retro or production check keeps it, without reading its workspace.
+  While its tree runs on, a separate cleanup pass for such a pod found still standing closes it only after a workspace read finds no unpushed work, or when no path can read its disk and a recorded confirmation permits its workspace to go.
+  Both paths delete the pod and its volume, so durable work belongs in pushed commits or Dispatch.
   Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
   A prompt's result that the store did not take can stay with the claim's machine, and a rebuild of the machine keeps it.
   The machine writes it only once the decision on that prompt's acknowledgement or refusal has run: in the same transaction as a later delivery write, which records the prompt's outcome, or alone at the end of a decision that makes no delivery write once the row holds the machine's state.
@@ -282,7 +283,6 @@ A fact passes through one pipeline:
 
 - A failed role-lane delivery starts no worker recovery task.
   `noticeAnswered` and `reholdNotice` in `internal/daemon/notice_exceptions.go` decide whether to retry a notice, leave it waiting or end it.
-  They consider the listener's delivery outcome, whether the architect can still hold its role, and whether a newer catch-up supersedes the notice.
   A failed forward or receipt timeout queues the notice again at most three times.
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
