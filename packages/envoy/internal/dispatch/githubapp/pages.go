@@ -29,7 +29,7 @@ func WithInstallationReadRetry(ctx context.Context, retry PageRetry) context.Con
 }
 
 func readInstallation[K comparable, V any](ctx context.Context, cache *ttlCache[K, V], key K, fetch func(context.Context) (V, error)) (V, error) {
-	ctx = context.WithValue(ctx, unconditionalKey{}, nil)
+	ctx = context.WithValue(ctx, unconditionalKey{}, false)
 	retry, _ := ctx.Value(installationReadRetryKey{}).(PageRetry)
 	if retry == nil {
 		return cache.get(ctx, key, installationLookupCalls, fetch)
@@ -53,7 +53,7 @@ type pageWalk struct {
 	perPage, maxPages int
 	capped            error
 	consecutive       bool
-	items             *int
+	uncountedItems    *int
 }
 
 func (c *Client) pageTarget(path string, perPage int) (*url.URL, url.Values, error) {
@@ -103,7 +103,7 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 				return errors.New("the next page link names no page number")
 			}
 			page = response.NextPage
-		case walk.items != nil && *walk.items >= walk.perPage && replayedPage(response):
+		case walk.uncountedItems != nil && *walk.uncountedItems >= walk.perPage && replayedPage(response):
 			page++
 		default:
 			return nil
@@ -122,8 +122,6 @@ func replayedPage(response *github.Response) bool {
 	call, _ := response.Request.Context().Value(restCallKey{}).(*restCall)
 	return call != nil && call.replayed
 }
-
-const numberedPerPage = 100
 
 func (c *Client) readListPage(ctx context.Context, token, target string, options restOptions, retry PageRetry) ([]byte, int, http.Header, *github.Response, error) {
 	var response *github.Response
@@ -369,7 +367,7 @@ func (c *Client) ListPullRequestFiles(ctx context.Context, owner, repo string, n
 	}
 	path := RepoPath(owner, repo) + fmt.Sprintf("/pulls/%d/files", number)
 	var items int
-	return c.walkPages(path, pageWalk{perPage: perPage, maxPages: maxPages, items: &items}, func(target string, page int) (*github.Response, bool, error) {
+	return c.walkPages(path, pageWalk{perPage: perPage, maxPages: maxPages, uncountedItems: &items}, func(target string, page int) (*github.Response, bool, error) {
 		token, err := c.RepositoryToken(ctx, owner, repo)
 		if err != nil {
 			return nil, false, fmt.Errorf("mint installation token for the files of %s/%s PR #%d (page %d): %w", owner, repo, number, page, err)
@@ -417,7 +415,7 @@ func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha st
 	}
 	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) + "/pulls"
 	var items int
-	return c.walkPages(path, pageWalk{perPage: commitPullsPerPage, maxPages: maxPages, capped: PageLimitError(maxPages), items: &items}, func(target string, page int) (*github.Response, bool, error) {
+	return c.walkPages(path, pageWalk{perPage: commitPullsPerPage, maxPages: maxPages, capped: PageLimitError(maxPages), uncountedItems: &items}, func(target string, page int) (*github.Response, bool, error) {
 		token, err := c.RepositoryToken(ctx, owner, repo)
 		if err != nil {
 			return nil, false, fmt.Errorf("mint installation token for the pull requests of %s/%s@%s (page %d): %w", owner, repo, sha, page, err)
@@ -507,7 +505,7 @@ func (c *Client) readCommits(ctx context.Context, path, what string, maxPages in
 	}
 	var list CommitList
 	var items int
-	err := c.walkPages(path, pageWalk{perPage: 100, maxPages: maxPages, items: &items}, func(target string, page int) (*github.Response, bool, error) {
+	err := c.walkPages(path, pageWalk{perPage: 100, maxPages: maxPages, uncountedItems: &items}, func(target string, page int) (*github.Response, bool, error) {
 		current, err := token()
 		if err != nil {
 			return nil, false, fmt.Errorf("mint installation token for the commits of %s page %d: %w", what, page, err)
