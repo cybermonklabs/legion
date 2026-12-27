@@ -55,7 +55,7 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtItsFirstStep(t *te
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	applyMigrationsByHand(t, st, withPlanColumns(all[:cut+1], all))
+	applyMigrationsByHand(t, st, all[:cut+1])
 	pool := st.Pool()
 
 	rt := fake.NewRuntime()
@@ -856,7 +856,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	applyMigrationsByHand(t, st, withPlanColumns(all[:cut+1], all))
+	applyMigrationsByHand(t, st, all[:cut+1])
 	pool := st.Pool()
 
 	rt := fake.NewRuntime()
@@ -933,7 +933,20 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			}
 			passed = map[string]string{"i": inputIHead, "r": inputRHead}
 		}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		given := &pgx.Batch{}
+		given.Queue(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+			values ($1, $2, $3, $4, $5, $6, $7)`, v.Issue, int64(v.Generation), v.Version, v.Source, v.ArtifactID, string(v.GivenBy), v.GivenAt)
+		for _, task := range tasks {
+			given.Queue(`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state, running_kind, position)
+				values ($1, $2, $3, $4, $5, coalesce($6::text[], '{}'), $7, $8, $9)`,
+				task.Issue, int64(task.Generation), task.Task, task.PlanVersion, task.BlockText, task.Needs, task.State, task.Place.Kind, task.Place.Position)
+		}
+		for _, step := range steps {
+			given.Queue(`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+				values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+				step.Issue, int64(step.Generation), step.Task, step.Position, step.Role, step.Type, step.AgentKey, string(step.Agent))
+		}
+		if err := tx.SendBatch(ctx, given).Close(); err != nil {
 			return err
 		}
 		if !c.inputPassed {
