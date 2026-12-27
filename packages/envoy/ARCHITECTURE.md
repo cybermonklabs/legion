@@ -55,7 +55,8 @@ The three share one module, which pins their dependency versions, and one image;
 - Only required migrations gate readiness.
   Deferred index builds run after the server starts serving, without holding the advisory lock another server needs to prepare its schema.
 
-- A lock-only wait lifts the session's default statement timeout without lifting a bound its transaction set.
+- A lock-only wait through the store's lock-wait helpers lifts the session's default statement timeout and keeps any other bound its transaction set; a bound equal to the session's default reads as none and is lifted.
+  The statements the lock-wait analyzer exempts (`lockwaits.Exemptions`) wait under the default on purpose, each for its stated reason.
   A batch prepares under that lift unless a closed scalar expression or a complete reviewed query template proves preparation relation-free; spelling a schema alone does not prove which overload PostgreSQL selects.
   A session-lock wait parses its reviewed lock statement only after executing the lift, in one unprepared extended-protocol batch whose implicit transaction restores the bound when it ends.
   The store's README defines both the preparation proof boundary and the session helper's reviewed-input boundary.

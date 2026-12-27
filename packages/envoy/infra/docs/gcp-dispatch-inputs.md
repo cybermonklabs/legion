@@ -612,7 +612,7 @@ It starts no document service or permanent listener.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 
 The instance's budget is 800 less 165 less 3, 632.
-With no backfill Job or restore/conversion operator declared the account holds 5 × `dispatchConnectionsPerPod` + 4, which this build's constant puts above 632, so at today's `max_connections` the component refuses the account until the deployment makes it fit (below).
+With no backfill Job or restore/conversion operator declared the account holds 5 × `dispatchConnectionsPerPod` + 4, which this build's constant puts above 632, so at today's `max_connections` the component refuses the account until `maxConnections` covers it (below).
 A block of this shape, with `roles.server` at 5 × `dispatchConnectionsPerPod` and a `maxConnections` that covers the account, is accepted:
 
 ```yaml
@@ -629,9 +629,9 @@ connectionBudget:
 
 With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 61 }` or `- { kind: backfill-graph-store, count: 1, connections: 61 }` adds 61 to the account, and with both 122; the preview refuses each account that passes the instance's budget, naming each kind with its count and connections, the total and the budget.
 The other databases' backends also pass 165 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which at today's 800 leaves a budget of 604.
-So the deployment either raises the instance's `max_connections` to cover the account beside the other databases' backends and PostgreSQL's 3, with each declared Job's 61 on top;
-or lowers the app's pools once `DISPATCH_POOL_SIZE_*` makes them settings, to the peaks a measurement under the deployment's own load reads for each pod's `requests` and `leases` pools (the `leases` pool opens at most `store.LeasePoolSize`);
-or keeps the daemons' pools within the 165, or each Job out of a roll and the two Jobs out of one apply.
+So the deployment raises the instance's `max_connections` to cover the account beside the other databases' backends and PostgreSQL's 3, with each declared Job's 61 on top.
+The component accepts only an account that fits the inputs it is given, and at today's `max_connections` no other input makes this 2-replica account fit: the app's pool sizes are constants of this build.
+Keeping the daemons' pools within the 165, each Job out of a roll and the two Jobs out of one apply keeps the live instance within what the inputs declare; it does not change the account.
 
 Once the account fits, the app pods render `roles.server` as `DISPATCH_CONNECTION_BUDGET`, and `DISPATCH_CONNECTION_PROCESSES=5`.
 

@@ -4235,7 +4235,7 @@ window's start and at its end; the columns are the differences.
   `pg_advisory_unlock(hashtext($n))`.
   The lock and hash function may each carry `pg_catalog.`, and the parameter may carry
   `::pg_catalog.text`, so current and comparison builds use the same counter.
-  Whitespace and a trailing semicolon do not change classification.
+  Whitespace around the parentheses, the cast and a trailing semicolon does not change classification.
   A lock on a literal, prefixed text, two keys or an extended hash is not a room's.
   A matching lock expression inside another statement's literal or comment is not room work.
 - The proxy counts every connection through it: Dispatch's, and no other, since `loadgen`'s
