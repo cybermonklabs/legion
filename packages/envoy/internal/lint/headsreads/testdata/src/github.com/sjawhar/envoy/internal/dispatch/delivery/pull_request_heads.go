@@ -25,6 +25,7 @@ const (
 	mergeInQuery         = "select merged from pull_request_heads where branch = $1"
 	landingQuery         = "select landed from pull_request_heads where sha = $1"
 	newestQuery          = "select head from pull_request_heads order by checked_at desc limit 1"
+	mergeOfIssueQuery    = "select merged from pull_request_heads where issue = $1"
 )
 
 // Attributor runs the attributed reads.
@@ -40,6 +41,11 @@ func NewAttributor() *Attributor {
 // HeadsAttributedTo runs the attributed read, through its statement field.
 func (a *Attributor) HeadsAttributedTo(answers HeadAnswers) string { // allowed: a registered read
 	return a.headsRead.query(answers)
+}
+
+// ReadCloseFacts runs the attributed read and the issue's merges inside one statement of its own.
+func ReadCloseFacts() string { // allowed: snapshotReaders names it for both statements
+	return "with heads as (" + headsAttributedQuery + "), merged as (" + mergeOfIssueQuery + ") select 1"
 }
 
 // HeadStoredAt runs its one statement.

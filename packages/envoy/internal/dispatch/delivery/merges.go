@@ -79,12 +79,10 @@ func (a *Attributor) MergeOfIssue(ctx context.Context, q store.Queryer, issueKey
 	return readMerged(ctx, q, answers, "the merged pull requests of "+issueKey, mergeOfIssueWriterRead, mergeOfIssueAnsweredRead, issueKey)
 }
 
-const mergeOfIssueSelect = `
+const mergeOfIssueQuery = `
 	select ` + mergedColumns + ` from pull_request_heads
 	where issue_key = $1 and state = 'merged' and read_via is null
 	order by ` + NewestMergeFirst
-
-const mergeOfIssueQuery = mergeOfIssueSelect
 
 const mergeOfIssueWriterRead = storedHeadsWith + mergeOfIssueQuery
 

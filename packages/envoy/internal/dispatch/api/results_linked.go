@@ -29,7 +29,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 	if repo == nil {
 		return nil, nil
 	}
-	heads, headsErr := s.deps.Attributor.HeadsAttributedTo(ctx, q, issueKey, delivery.HeadAnswers{}, nil, nil)
+	heads, headsErr := s.deps.Attributor.HeadsAttributedTo(ctx, q, issueKey, delivery.HeadAnswers{}, nil)
 	if at := slices.IndexFunc(heads, func(head delivery.AttributedHead) bool { return head.HeadSHA == sha }); at >= 0 {
 		return headRepositoryOther(heads[at], *repo), nil
 	}
@@ -314,10 +314,15 @@ func (c *comparisonReader) rowRepository(ctx context.Context, issueKey string, c
 	if !answered || own == nil {
 		return linked
 	}
-	if strings.EqualFold(linked, *own) {
-		return ""
+	ownRow := strings.EqualFold(linked, *own)
+	if !ownRow {
+		heads, err := c.attributedHeads(ctx, issueKey)
+		ownRow = err == nil && parentReadThroughOwn(heads, *own, linked)
 	}
-	if heads, err := c.attributedHeads(ctx, issueKey); err == nil && parentReadThroughOwn(heads, *own, linked) {
+	if c.closing != nil && issueKey == c.closing.issue {
+		c.closing.using.recordRowRepository(linked, ownRow)
+	}
+	if ownRow {
 		return ""
 	}
 	return linked
@@ -388,12 +393,17 @@ func (c *comparisonReader) computeLinkedBranchBases(ctx context.Context, check d
 	if !answered || ownRepo == nil {
 		return noBases(model.ReasonReadFailed), false
 	}
+	restore := c.pushCloseFacts(nil)
 	own := c.mergesIn(ctx, check.IssueKey, *ownRepo, false)
 	linked := c.linkedMergeCandidates(ctx, check.IssueKey)
+	restore()
 	if !own.read || len(own.pulls) == 0 && !linked.read {
 		return noBases(model.ReasonReadFailed), false
 	}
 	merged := len(own.pulls) > 0 || len(linked.repos) > 0
+	if c.closing != nil && check.IssueKey == c.closing.issue {
+		c.closing.using.recordMerged(check.IssueKey, merged)
+	}
 	missed := !merged && c.discoveryFailedFor(check.IssueKey, "")
 	compared := c.branchesIn(ctx, check, walked, true, merged)
 	for index := range compared.bases {

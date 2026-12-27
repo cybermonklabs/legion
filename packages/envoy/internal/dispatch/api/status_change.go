@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -80,7 +81,7 @@ type statusChange struct {
 	statusChangeOptions
 	dryRun      bool
 	expectedSeq *int64
-	closeEdit   *closeBasisEdit
+	closeEdit   *delivery.CloseBasisEdit
 }
 
 func parseStatusChange(input statusChangeInput) (statusChange, error) {

@@ -1430,7 +1430,7 @@ func (a HeadAnswers) args() []any {
 	}
 }
 
-const headsAttributedSelect = `
+var headsAttributedQuery = `
 	select repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule,
 		row_number() over (partition by is_open order by ` + NewestMergeFirst + `, pull_repo) as merge_rank,
 		pull_request_head_in_repo(coalesce(nullif(pull_repo, ''), repo), number) as in_repo, coalesce(ci_read_whole_sha, '') from (
@@ -1453,8 +1453,6 @@ const headsAttributedSelect = `
 		order by lower(repo), number, head_sha, checked_at, event_at, pull_repo, linked_repo desc
 	) heads
 	order by greatest(checked_at, event_at) desc nulls last, number desc, repo, pull_repo`
-
-var headsAttributedQuery = headsAttributedSelect
 
 // HeadWinsItsSpellings is true of the row h that wins among the rows of its pull request under
 // every case spelling of its repository: the one whose repository sorts first, the order the CI
@@ -1488,25 +1486,18 @@ var (
 // answers is what the caller's own request learned from GitHub and stored nowhere (HeadAnswers): a
 // writer's read passes none and reads the stored rows, and a read-only caller's read passes its
 // own and reads the stored rows with them laid on.
-// A proposed basis instead previews the edit against stored heads only.
 //
 // sharedCommits restricts the read to the first pull request, by repository and number, that held
 // both commits as heads. Current and former heads share one statement because a push can move a
-// commit between them. This stored-only evidence takes no request answers or proposed basis.
-func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers, proposed *ProposedHeadBasis, sharedCommits *[2]string) ([]AttributedHead, error) {
+// commit between them. This stored-only evidence takes no request answers.
+func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers, sharedCommits *[2]string) ([]AttributedHead, error) {
 	var rows pgx.Rows
 	var err error
 	switch {
-	case sharedCommits != nil && (proposed != nil || !answers.empty()):
-		return nil, fmt.Errorf("read the pull request heads of %s: shared commits are read from stored rows alone, with no answers and no proposed basis", issueKey)
+	case sharedCommits != nil && !answers.empty():
+		return nil, fmt.Errorf("read the pull request heads of %s: shared commits are read from stored rows alone, with no answers", issueKey)
 	case sharedCommits != nil:
 		rows, err = q.Query(ctx, sharedPullRequestHeadRepoQuery, issueKey, sharedCommits[0], sharedCommits[1])
-	case proposed != nil:
-		var urls []string
-		if proposed.Links != nil {
-			urls = *proposed.Links
-		}
-		rows, err = q.Query(ctx, headsAttributedAfterRead, issueKey, proposed.Repo, proposed.Links != nil, urls)
 	case answers.empty():
 		rows, err = q.Query(ctx, headsAttributedWriterRead, issueKey)
 	default:
@@ -1528,18 +1519,6 @@ var sharedPullRequestHeadRepoQuery = "with attributed as (" + headsAttributedWri
 	))
 	order by repo, number
 	limit 1`
-
-var headsAttributedAfterRead = "with recursive " + linkedPullsTerm("\n\t"+storedIssueLinkURLs+` and not $3::boolean
-	union all
-	select unnest($4::text[]) where $3::boolean`, "", "link.repo is distinct from lower($2::text)") +
-	",\n\t" + storedHeadsRelation + "\n" + headsAttributedQuery
-
-// ProposedHeadBasis previews a repository or link edit against stored pull request heads.
-// A nil Links field keeps the issue's stored links.
-type ProposedHeadBasis struct {
-	Repo  *string
-	Links *[]string
-}
 
 func scanAttributedHeads(rows pgx.Rows, err error, issueKey string) ([]AttributedHead, error) {
 	if err != nil {

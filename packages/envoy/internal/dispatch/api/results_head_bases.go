@@ -46,7 +46,7 @@ func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string)
 	if heads, held := c.issueHeads[issueKey]; held {
 		return heads, nil
 	}
-	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey, c.answers, nil, nil)
+	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey, c.answers, nil)
 	if err == nil && c.gateHeads != nil {
 		heads, err = c.gateHeads.heads(ctx, c.server, issueKey, heads)
 	}
@@ -74,20 +74,15 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 	}
 	if scope != "" {
 		heads = repositoryHeads(heads, scope)
+		if len(heads) == 0 {
+			return c.noHeadBases(ctx, issueKey, unread)
+		}
 	}
+	hadHeads := len(heads) != 0
+	heads = c.applicableHeads(issueKey, check.BlockID, heads)
 	if c.closing != nil && issueKey == c.closing.issue {
 		c.closing.using.recordHeads(scope, heads)
 	}
-	if scope != "" && len(heads) == 0 {
-		return c.noHeadBases(ctx, issueKey, unread)
-	}
-	hadHeads := len(heads) != 0
-	if scope == "" {
-		heads = slices.Clone(heads)
-	}
-	heads = slices.DeleteFunc(heads, func(head delivery.AttributedHead) bool {
-		return !slices.Contains(c.appliesTo(issueKey, head.Repo, head.ApplicabilityBranch()), check.BlockID)
-	})
 	if len(heads) == 0 && unread == "" && (len(check.Branches) != 0 || hadHeads) {
 		return noBases(model.ReasonNoPullRequestOnBranches)
 	}
@@ -102,6 +97,16 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 		return c.noHeadBases(ctx, issueKey, unread)
 	}
 	return comparison{bases: bases, unread: unread, subjects: subjects, unordered: !ordered}
+}
+
+func (c *comparisonReader) applicableHeads(issueKey, blockID string, heads []delivery.AttributedHead) []delivery.AttributedHead {
+	var applying []delivery.AttributedHead
+	for _, head := range heads {
+		if slices.Contains(c.appliesTo(issueKey, head.Repo, head.ApplicabilityBranch()), blockID) {
+			applying = append(applying, head)
+		}
+	}
+	return applying
 }
 
 func (c *comparisonReader) noHeadBases(ctx context.Context, issueKey, unread string) comparison {

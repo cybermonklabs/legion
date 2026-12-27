@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -74,15 +73,18 @@ type CloseMergeFacts struct {
 	Pulls  []MergedPullRequest `json:"pulls"`
 }
 
-// CloseFacts holds mutable close evidence read from one statement snapshot.
+// CloseFacts holds mutable close evidence read from one statement snapshot. RepoTooDeep reports
+// that the issue's parent chain passes its repository bound, so Repo is no repository the issue
+// resolves to.
 type CloseFacts struct {
-	Repo       *string
-	Heads      []AttributedHead
-	Predicates []CloseHeadFact
-	Branches   []CloseBranchFact
-	Merges     []MergedPullRequest
-	Linked     []CloseMergeFacts
-	Landings   []CloseMergeFacts
+	Repo        *string
+	RepoTooDeep bool
+	Heads       []AttributedHead
+	Predicates  []CloseHeadFact
+	Branches    []CloseBranchFact
+	Merges      []MergedPullRequest
+	Linked      []CloseMergeFacts
+	Landings    []CloseMergeFacts
 }
 
 // CloseSnapshot holds stored close facts and, when an edit is proposed, the proposed basis view
@@ -93,10 +95,15 @@ type CloseSnapshot struct {
 	Proposed *CloseFacts
 }
 
-// ReadCloseFacts reads the stored basis, optional proposed basis, and all requested mutable facts
-// in one SQL statement snapshot. Fixed-commit ancestry and the process's default-branch cache are
-// not read here.
-func ReadCloseFacts(ctx context.Context, q store.Queryer, issue string, queries CloseFactQueries) (CloseSnapshot, error) {
+// ReadCloseFacts reads the stored basis, the basis a closing write proposes, and all requested
+// mutable facts in one SQL statement snapshot. The proposed repository starts from the issue's
+// proposed repository and parent and walks the stored rows of its ancestors, so a proposed parent
+// whose chain returns to the issue reads the issue's stored parent there. answers is what a
+// read-only caller's request learned from GitHub and stored nowhere (HeadAnswers): the statement
+// reads the stored rows with them laid on, as a writer reads the rows its own read stored. A caller
+// that confirms against durable storage passes none. Fixed-commit ancestry and the process's
+// default-branch cache are not read here.
+func ReadCloseFacts(ctx context.Context, q store.Queryer, issue string, queries CloseFactQueries, answers HeadAnswers) (CloseSnapshot, error) {
 	headRepos, commits := make([]string, 0, len(queries.Heads)), make([]string, 0, len(queries.Heads))
 	seenHeads := make(map[CloseHeadQuery]bool, len(queries.Heads))
 	for _, key := range queries.Heads {
@@ -128,19 +135,29 @@ func ReadCloseFacts(ctx context.Context, q store.Queryer, issue string, queries 
 		landingRepos, landingBranches = append(landingRepos, key.Repo), append(landingBranches, key.Branch)
 	}
 
-	var rows pgx.Rows
-	var err error
+	args := []any{issue, headRepos, commits, branchRepos, branches, branchCommits, landingRepos, landingBranches}
 	if queries.Edit != nil {
 		links := []string{}
 		if queries.Edit.Links != nil {
 			links = *queries.Edit.Links
 		}
-		rows, err = q.Query(ctx, closeFactsWithProposedQuery,
-			issue, headRepos, commits, branchRepos, branches, branchCommits, landingRepos, landingBranches,
-			queries.Edit.NamesRepo, queries.Edit.Repo, queries.Edit.NamesParent, queries.Edit.Parent, queries.Edit.Links != nil, links)
-	} else {
-		rows, err = q.Query(ctx, closeFactsStoredQuery,
-			issue, headRepos, commits, branchRepos, branches, branchCommits, landingRepos, landingBranches)
+		args = append(args, queries.Edit.NamesRepo, queries.Edit.Repo, queries.Edit.NamesParent, queries.Edit.Parent, queries.Edit.Links != nil, links)
+	}
+	answered := !answers.empty()
+	if answered {
+		args = append(args, answers.args()...)
+	}
+	var rows pgx.Rows
+	var err error
+	switch {
+	case answered && queries.Edit != nil:
+		rows, err = q.Query(ctx, closeFactsAnsweredWithProposedQuery, args...)
+	case answered:
+		rows, err = q.Query(ctx, closeFactsAnsweredQuery, args...)
+	case queries.Edit != nil:
+		rows, err = q.Query(ctx, closeFactsWithProposedQuery, args...)
+	default:
+		rows, err = q.Query(ctx, closeFactsStoredQuery, args...)
 	}
 	if err != nil {
 		return CloseSnapshot{}, fmt.Errorf("read the stored facts of %s's passing checks: %w", issue, err)
@@ -149,14 +166,11 @@ func ReadCloseFacts(ctx context.Context, q store.Queryer, issue string, queries 
 
 	var snapshot CloseSnapshot
 	for rows.Next() {
-		var proposed, tooDeep bool
+		var proposed bool
 		var answer CloseFacts
-		if err := rows.Scan(&proposed, &answer.Repo, &tooDeep, &answer.Heads, &answer.Predicates,
+		if err := rows.Scan(&proposed, &answer.Repo, &answer.RepoTooDeep, &answer.Heads, &answer.Predicates,
 			&answer.Branches, &answer.Merges, &answer.Linked, &answer.Landings); err != nil {
 			return CloseSnapshot{}, fmt.Errorf("read the stored facts of %s's passing checks: %w", issue, err)
-		}
-		if tooDeep {
-			return CloseSnapshot{}, fmt.Errorf("resolve the repository of %s's passing checks: parent chain exceeds its repository bound", issue)
 		}
 		if proposed {
 			proposedFacts := answer
@@ -200,10 +214,12 @@ var closeLinkedCTE = `close_linked as (
 
 const closeHeadsJSON = `coalesce((select jsonb_agg(to_jsonb(h) order by greatest(h."CheckedAt", h."EventAt") desc nulls last, h."Number" desc, h."Repo", h."PullRepo") from close_heads h), '[]'::jsonb)`
 
-var closeFactsStoredQuery = `with recursive ` + linkedPullRequestTerms() + `,
-		` + storedHeadsRelation + `,
-		` + closeHeadsCTE + headsAttributedSelect + `
-		), close_own as (` + mergeOfIssueSelect + `),
+var closeFactsStoredHead = `with recursive ` + linkedPullRequestTerms() + `,
+		`
+
+var closeFactsStoredTail = `,
+		` + closeHeadsCTE + headsAttributedQuery + `
+		), close_own as (` + mergeOfIssueQuery + `),
 		` + closeLinkedCTE + `,
 		close_predicates as (
 			select key.repo, key.commit,
@@ -236,24 +252,36 @@ var closeFactsStoredQuery = `with recursive ` + linkedPullRequestTerms() + `,
 			coalesce((select jsonb_agg(to_jsonb(l)) from close_landings l), '[]'::jsonb)
 		from issues i ` + refs.IssueRepoJoin + ` where i.key = $1`
 
-var closeFactsProposedQuery = `with recursive issues as not materialized (
-			select key, project_key,
-				case when key = $1 and $9::boolean then $10::text else repo end as repo,
-				case when key = $1 and $11::boolean then $12::text else parent_key end as parent_key
-			from public.issues
-		), issue_external_links as not materialized (
-			select issue_key, url from public.issue_external_links where issue_key = $1 and not $13::boolean
+var closeFactsProposedHead = `with recursive projected as (
+			select key, project_key, priority,
+				case when $9::boolean then $10::text else repo end as repo,
+				case when $11::boolean then $12::text else parent_key end as parent_key
+			from issues where key = $1
+		), ` + refs.IssueChainTerm("proposed_chain", "projected i") + `,
+		` + refs.IssueRepoTermsOn("proposed_chain") + `,
+		` + linkedPullsTerm(storedIssueLinkURLs+` and not $13::boolean
 			union all
-			select $1::text, u.url from unnest($14::text[]) u(url) where $13::boolean
-		), ` + linkedPullRequestTerms() + `,
-		` + storedHeadsRelation + `,
-		` + closeHeadsCTE + headsAttributedSelect + `
+			select unnest($14::text[]) where $13::boolean`,
+	"join projected i on i.key = $1 "+refs.IssueRepoJoin, "not "+attributionHeld("link.repo")) + `,
+		`
+
+var closeFactsProposedTail = `,
+		` + closeHeadsCTE + headsAttributedQuery + `
 		), ` + closeLinkedCTE + `
 		select true, ` + refs.IssueRepoResolved + `, ` + refs.IssueRepoTooDeep + `,
 			` + closeHeadsJSON + `,
 			'[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
 			coalesce((select jsonb_agg(to_jsonb(l)) from close_linked l), '[]'::jsonb),
 			'[]'::jsonb
-		from issues i ` + refs.IssueRepoJoin + ` where i.key = $1`
+		from projected i ` + refs.IssueRepoJoin
 
-var closeFactsWithProposedQuery = "(" + closeFactsStoredQuery + ")\nunion all\n(" + closeFactsProposedQuery + ")"
+var (
+	closeFactsStoredAnswers   = answeredHeadsRelation(9, "")
+	closeFactsProposedAnswers = answeredHeadsRelation(15, "")
+
+	closeFactsStoredQuery               = closeFactsStoredHead + storedHeadsRelation + closeFactsStoredTail
+	closeFactsWithProposedQuery         = "(" + closeFactsStoredQuery + ")\nunion all\n(" + closeFactsProposedHead + storedHeadsRelation + closeFactsProposedTail + ")"
+	closeFactsAnsweredQuery             = closeFactsStoredHead + closeFactsStoredAnswers + closeFactsStoredTail
+	closeFactsAnsweredWithProposedQuery = "(" + closeFactsStoredHead + closeFactsProposedAnswers + closeFactsStoredTail + ")\nunion all\n(" +
+		closeFactsProposedHead + closeFactsProposedAnswers + closeFactsProposedTail + ")"
+)

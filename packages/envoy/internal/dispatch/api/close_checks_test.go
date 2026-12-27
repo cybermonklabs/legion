@@ -1788,7 +1788,7 @@ func TestACloseRequiresTheBranchMembershipThatPlacedItsPass(t *testing.T) {
 }
 
 type closeCheckHeadMove struct {
-	armed         atomic.Bool
+	armed, fired  atomic.Bool
 	first, second string
 	before, after func(string)
 }
@@ -1821,6 +1821,7 @@ func (m *closeCheckHeadMove) TraceQueryStart(ctx context.Context, conn *pgx.Conn
 	if sha == "" || !m.armed.CompareAndSwap(true, false) {
 		return ctx
 	}
+	m.fired.Store(true)
 	m.before(sha)
 	return context.WithValue(ctx, closeCheckHeadMoveKey{}, sha)
 }
@@ -1876,6 +1877,9 @@ func TestACloseConfirmsAllHeadExclusionsFromOneSnapshot(t *testing.T) {
 	})
 	served.afterIssueLoad = func(context.Context, string) { insert() }
 	answer := closeCheckPatch(t, handler, issue, "done")
+	if !moving.fired.Load() {
+		t.Fatal("the move hook never fired: no statement of the close's transaction read the excluded commits")
+	}
 	closeCheckStatus(t, database, issue, "triage", false)
 	if got := countRows(t, database, `
 		select count(*) from pull_request_heads
@@ -2129,5 +2133,611 @@ func TestACloseKeepsRepositoryIdentityWhenRecheckingALinkedLanding(t *testing.T)
 		if stands := checkOf(t, fresh, id).PassStands; stands.Answer != "yes" {
 			t.Fatalf("comparison after the unrelated landing of %s stands %+v, want yes", id, stands)
 		}
+	}
+}
+
+var closeCheckOverlays = []struct {
+	name       string
+	storeFails bool
+}{{"store fails", true}, {"held claim", false}}
+
+func closeCheckArmOverlay(t *testing.T, handler http.Handler, database *store.Store, served *server, storeFails bool, issue, repo, sha string, number int) func() {
+	t.Helper()
+	forgetCommitPullReads(t, served)
+	if storeFails {
+		refuseHeadWrites(t, database, number)
+		return func() {}
+	}
+	return closeCheckHoldDiscovery(t, handler, served, issue, repo, sha)
+}
+
+func closeCheckRefuseWrites(t *testing.T, database *store.Store, table, when string) {
+	t.Helper()
+	for _, statement := range []string{
+		`create function refuse_` + table + `_write() returns trigger language plpgsql as $$
+		begin
+			raise exception 'this test refuses the write';
+		end $$`,
+		`create trigger refuse_` + table + `_write before insert or update on ` + table + `
+			for each row when (` + when + `) execute function refuse_` + table + `_write()`,
+	} {
+		seedExec(t, database, "refuse the writes of "+table, statement)
+	}
+}
+
+func TestACloseRequiresTheStoredHeadsThatPlaceAResultInTheIssuesRepository(t *testing.T) {
+	t.Parallel()
+	const (
+		linked      = "acme/tools"
+		linkedURL   = "https://github.com/acme/tools/pull/70"
+		ownHead     = "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+		ownMerge    = "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
+		linkedHead  = "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3"
+		linkedMerge = "e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4"
+		discovered  = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
+		parentHead  = "e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6"
+		parentPull  = 91
+	)
+	for _, when := range []string{checkWhenAfterMerge, checkWhenDefaultBranch} {
+		for _, mode := range closeCheckOverlays {
+			t.Run(when+"/"+mode.name, func(t *testing.T) {
+				t.Parallel()
+				var armed atomic.Bool
+				var issue string
+				handler, database, served := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true, linked: true}, nil, "main",
+					func(base, head string) (int, string) {
+						if base == "main" && head == ownMerge {
+							return http.StatusOK, "behind"
+						}
+						return http.StatusOK, "diverged"
+					},
+					gitHubRoute{pattern: "GET /repos/" + closeCheckRepo, handler: func(w http.ResponseWriter, _ *http.Request) {
+						fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main","fork":true,"parent":{"full_name":%q}}`, closeCheckRepo, parityParentRepo)
+					}},
+					gitHubRoute{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", handler: func(w http.ResponseWriter, r *http.Request) {
+						if !armed.Load() || r.PathValue("owner")+"/"+r.PathValue("repo") != closeCheckRepo || r.PathValue("sha") != discovered {
+							fmt.Fprint(w, `[]`)
+							return
+						}
+						fmt.Fprint(w, parityParentPull(parentPull, parentHead, issue))
+					}},
+					gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", handler: func(w http.ResponseWriter, _ *http.Request) {
+						fmt.Fprint(w, `[]`)
+					}})
+				issue = issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A pass placed through a fork parent's pull request").Key
+				closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary+` ci_repo="`+linked+`"`)+"\n"+
+					ciCheckBlock("k2", ciCheckOrdinary+` when="`+when+`"`))
+				writeKnownMergeOnBase(t, database, closeCheckRepo, 12, ownHead, issue, "main", ownMerge)
+				writeKnownMergeOnBase(t, database, linked, 70, linkedHead, "", "main", linkedMerge)
+				linkPullRequests(t, handler, issue, linkedURL)
+				closeCheckResult(t, handler, issue, "k1", "pass", discovered)
+				closeCheckResult(t, handler, issue, "k1", "pass", linkedHead)
+				closeCheckResult(t, handler, issue, "k2", "pass", ownMerge)
+				seedExec(t, database, "k1's older pass names no repository, so its read-through asks the issue's own", `
+					update check_results set commit_repo = null where commit_sha = $1
+				`, discovered)
+				seedExec(t, database, "k1's pass is of the linked pull request's head", `
+					update check_results set commit_repo = $1 where commit_sha = $2
+				`, linked, linkedHead)
+				seedExec(t, database, "k2's pass names the fork's parent as its commit's repository", `
+					update check_results set commit_repo = $1 where commit_sha = $2
+				`, parityParentRepo, ownMerge)
+				if stands := checkOf(t, readResults(t, handler, issue), "k2").PassStands; stands.Answer == model.PassStandsYes {
+					t.Fatalf("from stored rows alone k2 stands %+v, want it placed in %s and not passing", stands, parityParentRepo)
+				}
+
+				armed.Store(true)
+				finish := closeCheckArmOverlay(t, handler, database, served, mode.storeFails, issue, closeCheckRepo, discovered, parentPull)
+				defer finish()
+				read := readResults(t, handler, issue)
+				for _, id := range []string{"k1", "k2"} {
+					if stands := checkOf(t, read, id).PassStands; stands.Answer != model.PassStandsYes {
+						t.Fatalf("ordinary read: %s stands %+v, want yes through the request's own %s#%d", id, stands, parityParentRepo, parentPull)
+					}
+				}
+				if got := countRows(t, database, `select count(*) from pull_request_heads where repo = $1 and number = $2`, parityParentRepo, parentPull); got != 0 {
+					t.Fatalf("storage holds %d rows of %s#%d, want none", got, parityParentRepo, parentPull)
+				}
+				if mode.storeFails {
+					forgetCommitPullReads(t, served)
+				}
+				answer := closeCheckPatch(t, handler, issue, "done")
+				closeCheckRefusal(t, answer, http.StatusServiceUnavailable, "ISSUE_CHECKS_CHANGED", "Retry the close")
+				closeCheckStatus(t, database, issue, "triage", false)
+			})
+		}
+	}
+}
+
+func TestAClosingPatchThatRemovesTheOnlyMergedPullRequestCloses(t *testing.T) {
+	t.Parallel()
+	const (
+		linked = "acme/gadgets"
+		url    = "https://github.com/acme/gadgets/pull/5"
+	)
+	handler, database := resultsGitHub(t, map[string]bool{closeCheckRepo: true, linked: true}, func(string, string) string { return "diverged" })
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Unlink the only merged pull request and close").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+	writePullRequestHeads(t, database, pullRequestHead{repo: linked, number: 5, state: "merged", mergedAt: &mergedHeadsAt})
+	linkPullRequests(t, handler, issue, url)
+	head := fmt.Sprintf("%040d", 5)
+	closeCheckResult(t, handler, issue, "k1", "pass", head)
+	seedExec(t, database, "the pass is of the linked pull request's head", `
+		update check_results set commit_repo = $1 where commit_sha = $2
+	`, linked, head)
+	if stands := checkOf(t, readResults(t, handler, issue), "k1").PassStands; stands.Answer != model.PassStandsYes {
+		t.Fatalf("comparison before the closing patch stands %+v, want yes", stands)
+	}
+
+	answer := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{
+		"status": "done", "external_links": []map[string]string{},
+	}, "alice")
+	requireTaken(t, "close that removes the only merged pull request", answer, http.StatusOK)
+	closeCheckStatus(t, database, issue, "done", true)
+	if got := countRows(t, database, `select count(*) from issue_external_links where issue_key = $1`, issue); got != 0 {
+		t.Fatalf("the close kept %d links, want none", got)
+	}
+}
+
+func TestAStatusChangeDryRunUnderTheIssuesOwnChildAnswersItsPreview(t *testing.T) {
+	t.Parallel()
+	handler, database := resultsGitHub(t, map[string]bool{closeCheckRepo: true}, func(string, string) string { return "diverged" })
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Preview a close under the issue's own child").Key
+	childAnswer := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "CLOSE", "title": "The issue's child", "parent": issue}, "alice")
+	requireTaken(t, "create the issue's child", childAnswer, http.StatusCreated)
+	child := decodeBody[model.Issue](t, childAnswer).Key
+	requireTaken(t, "close the child", closeCheckPatch(t, handler, child, "done"), http.StatusOK)
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+	head := closeCheckStoredMerge(t, database, issue)
+	closeCheckResult(t, handler, issue, "k1", "pass", head)
+
+	preview := dispatchRequest(t, handler, http.MethodPost, legionStatusChangePath(issue),
+		map[string]any{"status": "done", "dry_run": true, "parent": child}, "alice")
+	requireTaken(t, "preview of a close under the issue's own child", preview, http.StatusOK)
+	if got := countRows(t, database, `
+		select count(*) from issues where key = $1 and parent_key is null and closed_at is null
+	`, issue); got != 1 {
+		t.Fatal("the dry run changed the issue's parent or closed it")
+	}
+}
+
+func TestADryRunAndTheCloseWithTheSameLinksBothRefuseABasisChange(t *testing.T) {
+	t.Parallel()
+	const (
+		linked   = "acme/tools"
+		oldMerge = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+		newMerge = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+		oldURL   = "https://github.com/acme/tools/pull/70"
+		newURL   = "https://github.com/acme/tools/pull/71"
+	)
+	for _, row := range []struct {
+		name      string
+		newUnread bool
+	}{{"newly linked merge stored", false}, {"newly linked merge unread", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			for _, dryRun := range []bool{true, false} {
+				t.Run(fmt.Sprintf("dry_run=%t", dryRun), func(t *testing.T) {
+					t.Parallel()
+					github := &afterMergeGitHub{pulls: map[int]map[string]any{}, pullStatus: map[int]int{}, pullReads: map[int]int{}}
+					handler, database, _ := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true, linked: true}, nil, "main",
+						func(base, head string) (int, string) {
+							if base == "main" && (head == oldMerge || head == newMerge) {
+								return http.StatusOK, "behind"
+							}
+							return http.StatusOK, "diverged"
+						},
+						gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}", handler: github.pull},
+						gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", handler: func(w http.ResponseWriter, _ *http.Request) {
+							fmt.Fprint(w, `[]`)
+						}})
+					issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A preview and a close carry the same newer read-via merge").Key
+					closeCheckStoredMerge(t, database, issue)
+					linkPullRequests(t, handler, issue, oldURL)
+					closeCheckDocument(t, handler, issue, ciCheckBlock("k9", ciCheckOrdinary+` when="after_merge" ci_repo="`+linked+`"`))
+					writeKnownMergeOnBase(t, database, linked, 70, oldMerge, "", "main", oldMerge)
+					writeKnownMergeOnBase(t, database, linked, 71, newMerge, "", "main", newMerge)
+					seedExec(t, database, "the unlinked merge is newer and read through the issue's repository", `
+						update pull_request_heads set read_via = $1, merged_at = merged_at + interval '1 hour'
+						where repo = $2 and number = 71
+					`, closeCheckRepo, linked)
+					closeCheckResult(t, handler, issue, "k9", "pass", oldMerge)
+					if stands := checkOf(t, readResults(t, handler, issue), "k9").PassStands; stands.Answer != model.PassStandsYes {
+						t.Fatalf("comparison before the closing request stands %+v, want yes", stands)
+					}
+					pull := afterMergePull("", 70, oldMerge, "legion/work", "main", oldMerge, "2026-11-20T12:00:00Z")
+					pull["html_url"] = oldURL
+					pull["head"] = map[string]any{"ref": "legion/work", "sha": oldMerge, "repo": map[string]any{"full_name": linked}}
+					pull["base"] = map[string]any{"ref": "main", "repo": map[string]any{"full_name": linked}}
+					github.setPull(70, pull, 0)
+					seedExec(t, database, "pull request 70's merge commit is unread in storage", `
+						update pull_request_heads set merge_commit_sha = default where repo = $1 and number = 70
+					`, linked)
+					if row.newUnread {
+						newer := afterMergePull("", 71, newMerge, "legion/next", "main", newMerge, "2026-11-20T13:00:00Z")
+						newer["html_url"] = newURL
+						newer["head"] = map[string]any{"ref": "legion/next", "sha": newMerge, "repo": map[string]any{"full_name": linked}}
+						newer["base"] = map[string]any{"ref": "main", "repo": map[string]any{"full_name": linked}}
+						github.setPull(71, newer, 0)
+						seedExec(t, database, "the newly linked pull request's merge commit is unread in storage", `
+							update pull_request_heads set merge_commit_sha = default where repo = $1 and number = 71
+						`, linked)
+					}
+					heldMerge := func() int64 {
+						return countRows(t, database, `
+							select count(*) from pull_request_heads where repo = $1 and number = 70 and merge_commit_sha = $2
+						`, linked, oldMerge)
+					}
+
+					fields := map[string]any{"status": "done", "external_links": []map[string]string{{"url": oldURL}, {"url": newURL}}}
+					before, beforeNewer := github.pullReadsOf(70), github.pullReadsOf(71)
+					var answer *httptest.ResponseRecorder
+					if dryRun {
+						fields["dry_run"] = true
+						answer = dispatchRequest(t, handler, http.MethodPost, legionStatusChangePath(issue), fields, "alice")
+					} else {
+						answer = dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, fields, "alice")
+					}
+					if github.pullReadsOf(70) == before {
+						t.Fatalf("the request read %s#70 from GitHub no time; the fixture does not reach the unread merge", linked)
+					}
+					if got := github.pullReadsOf(71) - beforeNewer; got != 0 {
+						t.Errorf("the request read %s#71 from GitHub %d times, want none: a basis check replays stored facts and the read's own", linked, got)
+					}
+					closeCheckRefusal(t, answer, http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", "save the links")
+					closeCheckStatus(t, database, issue, "triage", false)
+					if got := countRows(t, database, `select count(*) from issue_external_links where issue_key = $1 and url = $2`, issue, newURL); got != 0 {
+						t.Errorf("the refused request stored %d copies of the new link, want none", got)
+					}
+					if dryRun {
+						closeCheckNoChanges(t, answer)
+						if held := heldMerge(); held != 0 {
+							t.Errorf("the dry run stored %s#70's merge commit in %d rows, want nothing stored", linked, held)
+						}
+					} else if held := heldMerge(); held != 1 {
+						t.Errorf("the close stored the merge commit it read in %d rows, want 1", held)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestADryRunRefusesABasisChangeWhileItsReadHoldsABranchAnswerUnstored(t *testing.T) {
+	t.Parallel()
+	const (
+		integration = "integration/work"
+		side        = "8181818181818181818181818181818181818181"
+		landingHead = "8282828282828282828282828282828282828282"
+		otherHead   = "8383838383838383838383838383838383838383"
+		passed      = "8484848484848484848484848484848484848484"
+		otherMerge  = "8686868686868686868686868686868686868686"
+		linkedMerge = "8787878787878787878787878787878787878787"
+		linked      = "acme/tools"
+		linkedURL   = "https://github.com/acme/tools/pull/71"
+	)
+	for _, dryRun := range []bool{true, false} {
+		t.Run(fmt.Sprintf("dry_run=%t", dryRun), func(t *testing.T) {
+			t.Parallel()
+			handler, database, _ := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true, linked: true}, nil, "main",
+				func(base, head string) (int, string) {
+					if base == "main" && head == passed || base == landingHead && head == side {
+						return http.StatusOK, "behind"
+					}
+					return http.StatusOK, "diverged"
+				})
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A preview whose pass rests on a branch answer it holds in memory").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k9", `when="default_branch"`))
+			writeKnownMergeOnBase(t, database, closeCheckRepo, 70, side, issue, integration, side)
+			closeCheckResult(t, handler, issue, "k9", "pass", passed)
+			writeKnownBranchLanding(t, database, 5, integration, "main", landingHead, passed)
+			writeKnownBranchLanding(t, database, 6, integration, "main", otherHead, otherMerge)
+			writeKnownMergeOnBase(t, database, linked, 71, linkedMerge, "", "main", linkedMerge)
+			seedExec(t, database, "the linked merge is read through the issue's repository, so it adds no head", `
+				update pull_request_heads set read_via = $1 where repo = $2 and number = 71
+			`, closeCheckRepo, linked)
+			branchRows := func() int64 {
+				return countRows(t, database, `
+					select count(*) from branch_commits where repo = lower($1) and branch = 'main' and sha = $2
+				`, closeCheckRepo, passed)
+			}
+			if got := branchRows(); got != 0 {
+				t.Fatalf("storage holds %d answers of whether %s is on main before the request, want none", got, passed)
+			}
+
+			fields := map[string]any{"status": "done", "external_links": []map[string]string{{"url": linkedURL}}}
+			var answer *httptest.ResponseRecorder
+			if dryRun {
+				fields["dry_run"] = true
+				answer = dispatchRequest(t, handler, http.MethodPost, legionStatusChangePath(issue), fields, "alice")
+			} else {
+				answer = dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, fields, "alice")
+			}
+			closeCheckRefusal(t, answer, http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", "save the links")
+			closeCheckStatus(t, database, issue, "triage", false)
+			if dryRun {
+				closeCheckNoChanges(t, answer)
+				if got := branchRows(); got != 0 {
+					t.Errorf("the dry run stored %d answers of whether %s is on main, want the read to hold it in memory", got, passed)
+				}
+			}
+		})
+	}
+}
+
+func TestACloseIgnoresRequestLocalHeadFactsNoPassingCheckUses(t *testing.T) {
+	t.Parallel()
+	const (
+		older       = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+		mergedHead  = "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2"
+		merge       = "f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3"
+		openHead    = "f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4"
+		movedHead   = "f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5"
+		toolsHead   = "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6"
+		toolsMerge  = "f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7"
+		gadgetsHead = "f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8"
+		tools       = "acme/tools"
+		gadgets     = "acme/gadgets"
+	)
+	type answered struct {
+		repo   string
+		number int
+	}
+	shapes := []struct {
+		name  string
+		repos []string
+		arm   func(t *testing.T, handler http.Handler, database *store.Store, fake *commitPullsFake, issue string) answered
+	}{
+		{
+			name: "a branch-filtered head", repos: []string{closeCheckRepo},
+			arm: func(t *testing.T, handler http.Handler, database *store.Store, fake *commitPullsFake, issue string) answered {
+				closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary+` branches="feat/a"`))
+				writeKnownMergeOnBase(t, database, closeCheckRepo, 10, mergedHead, issue, "main", merge)
+				writeHead(t, database, closeCheckRepo, 12, openHead, "open", issue)
+				seedExec(t, database, "the merged pull request is on the check's branch", `
+					update pull_request_heads set head_ref = 'feat/a' where repo = $1 and number = 10
+				`, closeCheckRepo)
+				seedExec(t, database, "the read may lay its answer on the open pull request outside the check's branch", `
+					update pull_request_heads set event_at = null where repo = $1 and number = 12
+				`, closeCheckRepo)
+				closeCheckResult(t, handler, issue, "k1", "pass", mergedHead)
+				closeCheckResult(t, handler, issue, "k1", "fail", older)
+				fake.answers(func(repo, sha string) string {
+					if repo != closeCheckRepo || sha != older {
+						return "[]"
+					}
+					return openPullAt(12, issue)(repo, movedHead)
+				})
+				return answered{repo: closeCheckRepo, number: 12}
+			},
+		},
+		{
+			name: "an older attribution rule", repos: []string{closeCheckRepo},
+			arm: func(t *testing.T, handler http.Handler, database *store.Store, fake *commitPullsFake, issue string) answered {
+				closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+				writeKnownMergeOnBase(t, database, closeCheckRepo, 10, mergedHead, issue, "main", merge)
+				seedExec(t, database, "an older rule judged the merged pull request, and the read may lay its answer on it", `
+					update pull_request_heads set attribution_rule = 0, event_at = null where repo = $1 and number = 10
+				`, closeCheckRepo)
+				closeCheckResult(t, handler, issue, "k1", "pass", mergedHead)
+				closeCheckResult(t, handler, issue, "k1", "fail", older)
+				fake.answers(func(repo, sha string) string {
+					if repo != closeCheckRepo || sha != older {
+						return "[]"
+					}
+					return fmt.Sprintf(`[{"number":10,"title":%q,"body":"","html_url":"https://github.com/%s/pull/10",
+						"state":"closed","merged":true,"merged_at":"2026-11-20T12:00:00Z","merge_commit_sha":%q,"updated_at":"2026-11-20T12:00:00Z",
+						"head":{"ref":"legion/work","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
+						issue+" the work", repo, merge, mergedHead, repo, repo)
+				})
+				return answered{repo: closeCheckRepo, number: 10}
+			},
+		},
+		{
+			name: "another linked merge", repos: []string{closeCheckRepo, tools, gadgets},
+			arm: func(t *testing.T, handler http.Handler, database *store.Store, fake *commitPullsFake, issue string) answered {
+				other := createOutcomeIssue(t, handler, "CLOSE", "Another issue owns the linked pull request")
+				closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary+` ci_repo="`+closeCheckRepo+`"`)+"\n"+
+					ciCheckBlock("k2", ciCheckOrdinary+` when="default_branch" ci_repo="`+tools+`"`))
+				own := closeCheckStoredMerge(t, database, issue)
+				writeKnownMergeOnBase(t, database, tools, 70, toolsHead, "", "main", toolsMerge)
+				writeHead(t, database, gadgets, 5, gadgetsHead, "open", other)
+				seedExec(t, database, "the read may lay its answer on the linked open pull request", `
+					update pull_request_heads set event_at = null where repo = $1 and number = 5
+				`, gadgets)
+				writeBranchAnswer(t, database, tools, "main", toolsMerge, true)
+				closeCheckResult(t, handler, issue, "k1", "pass", own)
+				closeCheckResult(t, handler, issue, "k1", "fail", older)
+				closeCheckResult(t, handler, issue, "k2", "pass", toolsMerge)
+				linkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/70", "https://github.com/acme/gadgets/pull/5")
+				seedExec(t, database, "k1's older result is of the linked open pull request's repository", `
+					update check_results set commit_repo = $1 where commit_sha = $2
+				`, gadgets, older)
+				seedExec(t, database, "k2's pass is of the linked merge's repository", `
+					update check_results set commit_repo = $1 where commit_sha = $2
+				`, tools, toolsMerge)
+				fake.answers(func(repo, sha string) string {
+					if repo != gadgets || sha != older {
+						return "[]"
+					}
+					return fmt.Sprintf(`[{"number":5,"title":%q,"body":"","html_url":"https://github.com/%s/pull/5",
+						"state":"closed","merged":true,"merged_at":"2026-11-21T12:00:00Z","merge_commit_sha":%q,"updated_at":"2026-11-21T12:00:00Z",
+						"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}]`,
+						other+" the work", repo, merge, older, repo, repo)
+				})
+				return answered{repo: gadgets, number: 5}
+			},
+		},
+	}
+	for _, shape := range shapes {
+		for _, mode := range closeCheckOverlays {
+			t.Run(shape.name+"/"+mode.name, func(t *testing.T) {
+				t.Parallel()
+				handler, database, served, fake := readThroughGitHub(t, shape.repos...)
+				issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A request-local head fact that no passing check uses").Key
+				at := shape.arm(t, handler, database, fake, issue)
+				finish := closeCheckArmOverlay(t, handler, database, served, mode.storeFails, issue, at.repo, older, at.number)
+				defer finish()
+				for _, check := range readResults(t, handler, issue).Checks {
+					if check.PassStands.Answer != model.PassStandsYes {
+						t.Fatalf("ordinary read: %s stands %+v, want yes", check.BlockID, check.PassStands)
+					}
+				}
+				if stored, unattributed, err := delivery.HeadStoredAt(t.Context(), database.Pool, at.repo, older, issue, delivery.HeadAnswers{}); err != nil || stored || unattributed {
+					t.Fatalf("durable discovery predicate at %s = %t, %t, %v; want false, false, nil", older, stored, unattributed, err)
+				}
+				if mode.storeFails {
+					forgetCommitPullReads(t, served)
+				}
+				requireTaken(t, "first close beside "+shape.name, closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+				closeCheckStatus(t, database, issue, "done", true)
+			})
+		}
+	}
+}
+
+func TestACloseRechecksALinkedMergeThatEndsADefaultBranchCheckWithoutMerges(t *testing.T) {
+	t.Parallel()
+	const (
+		tools       = "acme/tools"
+		gadgets     = "acme/gadgets"
+		parentHead  = "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6"
+		parentMerge = "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+		toolsHead   = "a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8"
+		toolsMerge  = "a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9"
+		gadgetsHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		passed      = "abababababababababababababababababababab"
+	)
+	for _, row := range []struct {
+		name, scope string
+	}{
+		{name: "issue repository"},
+		{name: "linked repository", scope: gadgets},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database, served := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true, tools: true, gadgets: true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "diverged" })
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A linked merge lands while the close reads no merge").Key
+			attributes := ciCheckOrdinary + ` when="default_branch"`
+			placed := closeCheckRepo
+			if row.scope != "" {
+				attributes += ` ci_repo="` + row.scope + `"`
+				placed = row.scope
+			}
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k1", attributes))
+			seedExec(t, database, "the issue's only merged pull request is its fork parent's, read through the issue's repository", `
+				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, read_via,
+					merge_commit_sha, merged_at, attribution_rule, event_at, checked_at)
+				values ($1, 12, $2, 'legion/work', 'main', 'merged', $3, $4, $5, '2026-11-20T12:00:00Z', $6, now(), now())
+			`, parityParentRepo, parentHead, issue, closeCheckRepo, parentMerge, delivery.AttributionRuleVersion)
+			writeHead(t, database, tools, 71, toolsHead, "closed", "")
+			seedExec(t, database, "the linked pull request is read through the issue's repository", `
+				update pull_request_heads set read_via = $1 where repo = $2 and number = 71
+			`, closeCheckRepo, tools)
+			links := []string{"https://github.com/acme/tools/pull/71"}
+			if row.scope != "" {
+				writeHead(t, database, gadgets, 5, gadgetsHead, "open", "")
+				links = append(links, "https://github.com/acme/gadgets/pull/5")
+			}
+			linkPullRequests(t, handler, issue, links...)
+			closeCheckResult(t, handler, issue, "k1", "pass", passed)
+			if row.scope != "" {
+				seedExec(t, database, "the pass is of the linked repository", `
+					update check_results set commit_repo = $1 where commit_sha = $2
+				`, row.scope, passed)
+			}
+			writeBranchAnswer(t, database, placed, "main", passed, true)
+			if stands := checkOf(t, readResults(t, handler, issue), "k1").PassStands; stands.Answer != model.PassStandsYes {
+				t.Fatalf("comparison with no merge stands %+v, want yes", stands)
+			}
+			settlement := &afterCloseSettlementDocs{API: served.deps.Docs}
+			served.deps.Docs = settlement
+			settlement.after = func() {
+				if _, err := database.Pool.Exec(context.Background(), `
+					update pull_request_heads set state = 'merged', base_ref = 'main', merge_commit_sha = $1,
+						merged_at = '2026-11-21T12:00:00Z', attribution_rule = $2
+					where repo = $3 and number = 71
+				`, toolsMerge, delivery.AttributionRuleVersion, tools); err != nil {
+					t.Errorf("merge the linked pull request while the close reads: %v", err)
+				}
+			}
+
+			closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, closeCheckNotPassing, "k1 (no")
+			closeCheckStatus(t, database, issue, "triage", false)
+		})
+	}
+}
+
+func TestACloseIgnoresARequestLocalFactOfAResultItsPassDoesNotRestOn(t *testing.T) {
+	t.Parallel()
+	const (
+		head   = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+		merge  = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
+		older  = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+		branch = "main"
+	)
+	handler, database, _ := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true}, nil, branch,
+		func(base, compared string) (int, string) {
+			if base == branch && (compared == merge || compared == older) {
+				return http.StatusOK, "behind"
+			}
+			return http.StatusOK, "diverged"
+		})
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "An older pass learns its branch only in the request").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary+` when="after_merge"`))
+	writeKnownMergeOnBase(t, database, closeCheckRepo, 12, head, issue, branch, merge)
+	writeBranchAnswer(t, database, closeCheckRepo, branch, merge, true)
+	seedExec(t, database, "the older pass holds the merge", `
+		insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at) values (lower($1), $2, $3, true, now())
+	`, closeCheckRepo, older, merge)
+	closeCheckResult(t, handler, issue, "k1", "pass", older)
+	closeCheckResult(t, handler, issue, "k1", "pass", merge)
+	closeCheckRefuseWrites(t, database, "branch_commits", "new.sha = '"+older+"'")
+
+	if stands := checkOf(t, readResults(t, handler, issue), "k1").PassStands; stands.Answer != model.PassStandsYes {
+		t.Fatalf("comparison stands %+v, want yes at the newest pass", stands)
+	}
+	if got := countRows(t, database, `select count(*) from branch_commits where sha = $1`, older); got != 0 {
+		t.Fatalf("storage holds %d branch answers for the older pass, want none", got)
+	}
+	requireTaken(t, "first close beside an older pass's request-local branch answer", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+	closeCheckStatus(t, database, issue, "done", true)
+}
+
+func TestACloseTakesTheAncestryItsReadLearnedWhenStoringItFails(t *testing.T) {
+	t.Parallel()
+	const (
+		integration = "integration/work"
+		side        = "d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7"
+		landingHead = "d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8"
+		landed      = "d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9"
+	)
+	for _, when := range []string{checkWhenAfterMerge, checkWhenDefaultBranch} {
+		t.Run(when, func(t *testing.T) {
+			t.Parallel()
+			handler, database, _ := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true}, nil, "main",
+				func(base, head string) (int, string) {
+					if base == "main" && head == landed || base == landingHead && head == side {
+						return http.StatusOK, "behind"
+					}
+					return http.StatusOK, "diverged"
+				})
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A landing whose ancestry the read learns but cannot store").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k9", `when="`+when+`"`))
+			writeKnownMergeOnBase(t, database, closeCheckRepo, 70, side, issue, integration, side)
+			writeKnownBranchLanding(t, database, 5, integration, "main", landingHead, landed)
+			closeCheckResult(t, handler, issue, "k9", "pass", landed)
+			closeCheckRefuseWrites(t, database, "commit_holds", "true")
+			if stands := checkOf(t, readResults(t, handler, issue), "k9").PassStands; stands.Answer != model.PassStandsYes {
+				t.Fatalf("comparison through the side merge's landing stands %+v, want yes", stands)
+			}
+			requireTaken(t, "first close on ancestry the read learned", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+			closeCheckStatus(t, database, issue, "done", true)
+			if got := countRows(t, database, `select count(*) from commit_holds`); got != 0 {
+				t.Fatalf("storage holds %d ancestry rows, want none", got)
+			}
+		})
 	}
 }

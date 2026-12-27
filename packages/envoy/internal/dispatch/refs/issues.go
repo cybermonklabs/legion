@@ -236,30 +236,6 @@ var issueRepositoryQuery = `
 	from issues i ` + IssueRepoJoin + `
 	where i.key = $1`
 
-var issueRepositoryAfterQuery = `
-	with recursive projected as (
-		select key, project_key,
-		       case when $2::boolean then $3::text else repo end as repo,
-		       case when $4::boolean then $5::text else parent_key end as parent_key
-		from issues where key = $1
-	), ` + issueRepoTermsFrom("projected i") + `
-	select ` + IssueRepoResolved + `, ` + IssueRepoTooDeep + `
-	from projected i ` + IssueRepoJoin
-
-// IssueRepositoryAfter resolves a proposed edit using the same repository walk as IssueRepository.
-// A named nil field clears that value instead of retaining the issue's current value.
-func IssueRepositoryAfter(ctx context.Context, q store.Queryer, key string, namesRepo bool, repo *string, namesParent bool, parent *string) (*string, error) {
-	var resolved *string
-	var tooDeep bool
-	if err := q.QueryRow(ctx, issueRepositoryAfterQuery, key, namesRepo, repo, namesParent, parent).Scan(&resolved, &tooDeep); err != nil {
-		return nil, fmt.Errorf("resolve the proposed repository of %s: %w", key, err)
-	}
-	if tooDeep {
-		return nil, errIssueRepoTooDeep(key)
-	}
-	return resolved, nil
-}
-
 func IssueRepository(ctx context.Context, q store.Queryer, key string) (*string, error) {
 	if key == "" {
 		return nil, nil
