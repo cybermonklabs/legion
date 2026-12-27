@@ -14,6 +14,8 @@ const (
 // deadLetterForms is every form, in DEAD_LETTER_FORMS's order.
 var deadLetterForms = []string{DeadLetterFormSession, DeadLetterFormRole, DeadLetterFormInherited}
 
+var deadLetterServiceKinds = []string{"dispatch", "daemon"}
+
 type DeadLetter struct {
 	Form      string                 `json:"form"`
 	Identity  DeadLetterCopyIdentity `json:"identity"`
@@ -52,7 +54,8 @@ type DeadLetterReason struct {
 }
 
 type DeadLetterSenderRouting struct {
-	SessionID string `json:"session_id"`
+	Kind      string `json:"kind,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
 	Subject   string `json:"subject"`
 }
 

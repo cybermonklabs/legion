@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The native role dead-letter decoder accepts explicit Dispatch and daemon notice
+  routing and rejects mixed session/service variants. The Go and TypeScript codecs
+  share interoperability vectors and preserve existing session record bytes and
+  refused-copy identity. This reader change enables no service writer by itself.
+time: 2026-12-27T01:10:00Z
+custom:
+    Issue: INFRA-9913

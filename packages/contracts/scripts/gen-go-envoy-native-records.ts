@@ -1,4 +1,4 @@
-import { DEAD_LETTER_FORMS } from "../src/envoy-native-dead-letter";
+import { DEAD_LETTER_FORMS, DEAD_LETTER_SERVICE_KINDS } from "../src/envoy-native-dead-letter";
 import {
   ENVOY_CAPABILITY_PATTERN,
   ENVOY_LEGACY_POSITION_TOKEN,
@@ -64,6 +64,8 @@ import "regexp"
 
 ${goWordList("DeadLetterForm", "deadLetterForms", "form", "DEAD_LETTER_FORMS", DEAD_LETTER_FORMS)}
 
+var deadLetterServiceKinds = []string{${DEAD_LETTER_SERVICE_KINDS.map((kind) => JSON.stringify(kind)).join(", ")}}
+
 type DeadLetter struct {
 	Form string \`json:"form"\`
 	Identity DeadLetterCopyIdentity \`json:"identity"\`
@@ -102,7 +104,8 @@ type DeadLetterReason struct {
 }
 
 type DeadLetterSenderRouting struct {
-	SessionID string \`json:"session_id"\`
+	Kind string \`json:"kind,omitempty"\`
+	SessionID string \`json:"session_id,omitempty"\`
 	Subject string \`json:"subject"\`
 }
 

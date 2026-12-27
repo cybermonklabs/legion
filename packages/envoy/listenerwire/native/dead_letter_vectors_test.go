@@ -159,6 +159,47 @@ func TestRoleDeadLetterVectors(t *testing.T) {
 	}
 }
 
+func TestDeadLetterRoutingVectors(t *testing.T) {
+	type refusal struct{ Name, Form, Routing, Reason string }
+	var vectors struct {
+		Routing struct {
+			Records    map[string]string
+			Raw, Typed []refusal
+		}
+	}
+	readVectors(t, "dead-letter", &vectors)
+	routing := vectors.Routing
+	body := func(t *testing.T, row refusal) []byte {
+		t.Helper()
+		before, after, found := strings.Cut(routing.Records[row.Form], "ROUTING")
+		if !found {
+			t.Fatalf("the shared dead-letter vectors hold no %q record that takes a routing", row.Form)
+		}
+		return []byte(before + row.Routing + after)
+	}
+	for _, row := range slices.Concat(routing.Raw, routing.Typed) {
+		t.Run("decode "+row.Name, func(t *testing.T) {
+			if got, err := native.DecodeDeadLetter(body(t, row)); !refusedFor(err, row.Reason) {
+				t.Fatalf("DecodeDeadLetter = %+v, %v; want a refusal %s", got, err, row.Reason)
+			}
+		})
+	}
+	for _, row := range routing.Typed {
+		t.Run("encode "+row.Name, func(t *testing.T) {
+			var value native.DeadLetter
+			if err := json.Unmarshal(body(t, row), &value); err != nil {
+				t.Fatal(err)
+			}
+			if encoded, err := native.EncodeDeadLetter(value); !refusedFor(err, row.Reason) {
+				t.Errorf("EncodeDeadLetter = %s, %v; want a refusal %s", encoded, err, row.Reason)
+			}
+			if identity, err := native.DeadLetterIdentity(value); !refusedFor(err, row.Reason) {
+				t.Errorf("DeadLetterIdentity = %s, %v; want a refusal %s", identity, err, row.Reason)
+			}
+		})
+	}
+}
+
 func TestDeadLetterGrantPatternsRefuseTheOtherForm(t *testing.T) {
 	const (
 		sessionPattern = "notifications.envoy.deadletter.*.*"
