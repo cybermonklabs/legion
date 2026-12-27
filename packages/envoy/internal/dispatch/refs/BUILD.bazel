@@ -9,6 +9,19 @@ MEASUREMENTS = [
     "TestStatementTimings",
 ]
 
+# The references page's and count's access guards, in parts of size small, since CI runs only
+# small tests before a merge; refs_test skips them.
+# keep
+COUNT_DOCUMENT_PROJECT = [
+    "TestEverySourceKindOfTheListAnswersTheAccessRule",
+    "TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead",
+]
+
+# keep
+COUNT_DELETED_DOCUMENT = [
+    "TestReferencedByCountOfEveryArmAndOfRowsANodeReadDecidesIsTheRowsItsPagesHold",
+]
+
 go_library(
     name = "refs",
     srcs = [
@@ -17,7 +30,6 @@ go_library(
         "backlink_counts.go",
         "block_containers.go",
         "block_nodes.go",
-        "block_scope.go",
         "block_stand.go",
         "block_texts.go",
         "blocks.go",
@@ -50,11 +62,9 @@ go_library(
         "pull_request_lock.go",
         "question_blocks_cache.go",
         "question_map.go",
-        "reader_access.go",
         "reasoning_nodes.go",
         "rebuild.go",
         "referenced_by.go",
-        "referenced_by_names.go",
         "refs.go",
         "reply_blocks.go",
         "repos.go",
@@ -114,8 +124,6 @@ go_test(
         "backlink_reasoning_test.go",
         "base_attribute_event_test.go",
         "block_changed_version_test.go",
-        "block_holder_order_test.go",
-        "block_loader_moved_test.go",
         "block_parent_test.go",
         "block_ref_target_bound_test.go",
         "block_stale_links_test.go",
@@ -163,15 +171,11 @@ go_test(
         "kept_counts_test.go",
         "kept_counts_worker_test.go",
         "loader_read_cost_test.go",
-        "loader_scope_batch_test.go",
         "lock_waits_test.go",
         "moment_seams_test.go",
-        "moved_placement_main_test.go",
         "one_hop_fixture_test.go",
         "outgoing_rows_test.go",
         "owner_lock_test.go",
-        "placement_holder_access_test.go",
-        "placement_target_access_test.go",
         "prefix_test.go",
         "preview_tuple_count_test.go",
         "project_repositories_test.go",
@@ -179,22 +183,15 @@ go_test(
         "reader_access_test.go",
         "rebuild_race_test.go",
         "referenced_by_access_test.go",
-        "referenced_by_block_observation_test.go",
         "referenced_by_builders_test.go",
         "referenced_by_check_test.go",
         "referenced_by_count_probe_test.go",
         "referenced_by_count_test.go",
         "referenced_by_fixture_test.go",
-        "referenced_by_held_test.go",
         "referenced_by_kinds_test.go",
-        "referenced_by_moved_test.go",
         "referenced_by_oracle_test.go",
-        "referenced_by_parts_test.go",
         "referenced_by_risk_evidence_test.go",
-        "referenced_by_risk_observation_test.go",
-        "referenced_by_session_test.go",
         "referenced_by_test.go",
-        "referenced_by_writer_test.go",
         "refs_decisions_forms_owed_test.go",
         "refs_forms_owed_test.go",
         "refs_grammar_owed_test.go",
@@ -205,8 +202,6 @@ go_test(
         "refs_result_forms_owed_test.go",
         "refs_store_forms_owed_test.go",
         "refs_test.go",
-        "removed_excerpt_access_test.go",
-        "removed_pin_access_test.go",
         "repos_test.go",
         "resolver_test.go",
         "restated_block_state_test.go",
@@ -226,10 +221,9 @@ go_test(
         "visibility_comparison_test.go",
         "windows_owed_backfill_test.go",
     ],
-    # Every test but MEASUREMENTS, which refs_measurements_test runs by hand.
     args = [
         "-test.skip",
-        anchored(MEASUREMENTS),
+        anchored(MEASUREMENTS + COUNT_DOCUMENT_PROJECT + COUNT_DELETED_DOCUMENT),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/refs/refs_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -306,6 +300,34 @@ go_test_part(
         "ci-excluded",
         "manual",
     ],
+)
+
+# keep
+go_test_part(
+    name = "refs_count_document_project_test",
+    size = "small",
+    timeout = "short",
+    of = "refs_test",
+    args = [
+        "-test.run",
+        anchored(COUNT_DOCUMENT_PROJECT),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+)
+
+# keep
+go_test_part(
+    name = "refs_count_deleted_document_test",
+    size = "small",
+    timeout = "short",
+    of = "refs_test",
+    args = [
+        "-test.run",
+        anchored(COUNT_DELETED_DOCUMENT),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
 )
 
 # The file the Bun tests of //packages/contracts read by relative path

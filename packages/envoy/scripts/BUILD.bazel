@@ -742,6 +742,7 @@ sh_binary(
         "//packages/envoy/internal/dispatch/githubapi:__pkg__",
         "//packages/envoy/internal/dispatch/inbox:__pkg__",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",
+        "//packages/envoy/internal/dispatch/refs:__pkg__",
         "//packages/envoy/internal/holdrecord:__pkg__",
     ],
 )
