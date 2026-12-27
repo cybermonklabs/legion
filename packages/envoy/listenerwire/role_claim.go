@@ -40,20 +40,10 @@ func DecodeRoleClaimAnswer(raw []byte) (RoleClaimAnswer, error) {
 	return answer, nil
 }
 
-// decodeRoleClaim reads raw into value, a pointer to one of the generated role claim types, as
-// JSON.parse and the zod schema the type was generated from read it, where encoding/json reads it
-// otherwise: it refuses an absent required key, which encoding/json leaves at its zero value; a
-// null, which it reads as the zero value too; and a key the type does not name, which it drops,
-// or takes for a field whose name differs only in case. It reads an integer by its value, which
-// encoding/json refuses in a spelling such as 1.0 or 1e0 (roleClaimInteger). A field whose tag
-// has no omitempty is required, which is how gen-go.ts writes the schema's required keys.
 func decodeRoleClaim(raw []byte, value any) error {
 	return roleClaimValue(raw, reflect.ValueOf(value).Elem(), "")
 }
 
-// roleClaimValue reads raw, the JSON at path, into value. It refuses a struct's object or a map's
-// that holds a null, and a struct's that lacks a required key or holds a key no field's tag names
-// exactly. roleClaimInteger reads an integer, and encoding/json every other value.
 func roleClaimValue(raw json.RawMessage, value reflect.Value, path string) error {
 	switch {
 	case value.Kind() == reflect.Struct:
@@ -105,7 +95,6 @@ func roleClaimValue(raw json.RawMessage, value reflect.Value, path string) error
 	return nil
 }
 
-// roleClaimMember refuses a null member at path and reads a present one into value.
 func roleClaimMember(raw json.RawMessage, value reflect.Value, path string) error {
 	if bytes.Equal(raw, []byte("null")) {
 		return fmt.Errorf("%s is null", path)
@@ -113,12 +102,6 @@ func roleClaimMember(raw json.RawMessage, value reflect.Value, path string) erro
 	return roleClaimValue(raw, value, path)
 }
 
-// roleClaimInteger reads raw, the JSON at path, into value, an integer, as JSON.parse and zod read
-// it: JSON.parse reads a number as the double nearest it, so 1.0, 1e0 and 10E-1 are each 1, and
-// zod refuses a double with a fraction. encoding/json reads an integer's text with
-// strconv.ParseInt or ParseUint, which refuse each of those spellings; its float64 is the double
-// JSON.parse reads, and it refuses a number past the largest double, which JSON.parse reads as
-// Infinity and zod refuses too. The generated validate holds the value to the schema's bounds.
 func roleClaimInteger(raw json.RawMessage, value reflect.Value, path string) error {
 	var number float64
 	if err := json.Unmarshal(raw, &number); err != nil {
@@ -137,8 +120,6 @@ func roleClaimInteger(raw json.RawMessage, value reflect.Value, path string) err
 	return nil
 }
 
-// roleClaimPath is the dotted path of key below path, as a refusal names it; the whole body is
-// "the body".
 func roleClaimPath(path, key string) string {
 	switch {
 	case path == "" && key == "":

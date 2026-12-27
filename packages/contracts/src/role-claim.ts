@@ -57,23 +57,36 @@ export const RoleClaimProjectSchema = z.strictObject({
 
 export type RoleClaimProject = z.infer<typeof RoleClaimProjectSchema>;
 
+const HOLDER_PAIR = ["holder_generation", "holder_epoch"] as const;
+
 /**
  * The answer to a granted claim, every value from the revision the claim committed: the holder,
  * the pair (`holder_generation`, `holder_epoch`) that orders the role's holders, compared in that
  * order, and each project of the claimant's scope by its project token. An empty `projects` is a
  * claimant with no project in its scope.
  *
+ * At generation 0 `holder_epoch` is a clock reading and at least 1. A lease's generation is at
+ * least 1, and its count starts at 0: the holder that the role's first lease took over. So a pair
+ * of two zeros is refused, and a zero in one half alone is read. The refinement checks that here,
+ * and the metadata beside it carries the same rule into the JSON Schema, since the conversion drops
+ * a refinement.
+ *
  * Every field is required, and a key the shape does not name is refused, at every level.
  * `scripts/gen-go.ts` renders the shape as `schemas/role-claim.schema.json` and as the Go type
  * `listenerwire.RoleClaimAnswer`, which `listenerwire.DecodeRoleClaimAnswer` reads with the same
  * refusals; `fixtures/role-claim.json` holds the two readers to one verdict per body.
  */
-export const RoleClaimAnswerSchema = z.strictObject({
-  protocol: z.literal(ROLE_CLAIM_PROTOCOL),
-  holder: RoleClaimHolderSchema,
-  holder_generation: z.number().int().nonnegative(),
-  holder_epoch: z.number().int().positive(),
-  projects: z.record(z.string().min(1), RoleClaimProjectSchema),
-});
+export const RoleClaimAnswerSchema = z
+  .strictObject({
+    protocol: z.literal(ROLE_CLAIM_PROTOCOL),
+    holder: RoleClaimHolderSchema,
+    holder_generation: z.number().int().nonnegative(),
+    holder_epoch: z.number().int().nonnegative(),
+    projects: z.record(z.string().min(1), RoleClaimProjectSchema),
+  })
+  .refine((answer) => HOLDER_PAIR.some((half) => answer[half] >= 1), {
+    error: `${HOLDER_PAIR.join(" or ")} must be at least 1`,
+  })
+  .meta({ anyOf: HOLDER_PAIR.map((half) => ({ properties: { [half]: { minimum: 1 } } })) });
 
 export type RoleClaimAnswer = z.infer<typeof RoleClaimAnswerSchema>;

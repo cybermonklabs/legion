@@ -56,8 +56,8 @@ import {
   type Minter,
   PRESENCE,
   PROJECT,
-  readPosition,
   positionWhen,
+  readPosition,
   requestsAnswered,
   requestsWaiting,
   SOURCE_STREAM,
@@ -104,6 +104,7 @@ const THREE = sessionUser("sess-roles-three");
 const THREE_AT_FORTY = sessionUser("sess-roles-three-at-forty");
 const FOUR = sessionUser("sess-roles-four");
 const FIVE = sessionUser("sess-roles-five");
+const FIRST_HOLDER = sessionUser("sess-roles-first-holder");
 /** The session that takes case 5's role from FIVE; it never connects. */
 const FIVE_OTHER = sessionUser("sess-roles-five-other");
 /** The sessions of case 5's runs whose pair a new claim changes: the old message's receipt waits
@@ -231,6 +232,8 @@ const UNAVAILABLE_STAGED = sessionUser("sess-roles-unavailable-staged");
 
 /** The epoch pair every case's lease starts at. */
 const PAIR: RoleEpochPair = { holder_generation: 1n, holder_epoch: 1n };
+/** The pair of the holder that a role's first lease took over: a lease's count starts at 0. */
+const FIRST_LEASE: RoleEpochPair = { holder_generation: 1n, holder_epoch: 0n };
 /** The `Retry-After` the stand-in answers a retried receipt with. */
 const RETRY_MS = 2_000;
 
@@ -327,6 +330,7 @@ function receiptLog(standIn: RoleStandIn) {
         THREE_AT_FORTY,
         FOUR,
         FIVE,
+        FIRST_HOLDER,
         ...Object.values(FIVE_CLAIMED),
         ...Object.values(UNOPENED),
         ...Object.values(ROLE_LAST),
@@ -784,6 +788,35 @@ function receiptLog(standIn: RoleStandIn) {
       expect(standIn.catchupReads.slice(1).map((read) => read.after)).toEqual([c10.sequence]);
       await expectOneGapFor20(run, standIn, ONE, { c20, c30, c40 }, "expired");
       expectRetriedThenCommitted(standIn, c30, c40);
+    });
+
+    test("a grant at epoch 0 of a lease's generation, the holder the role's first lease took over, holds the role: its owed read and its live copy reach the host, each receipt commits under that pair, and a claim at epoch 1 is newer", async () => {
+      const standIn = await standInFor(FIRST_HOLDER, "case-first-lease");
+      const lease = { kind: "held", ...FIRST_HOLDER, generation: 1n } as const;
+      standIn.setLease({ ...lease, epoch: 0n });
+      const c10 = await roleCopy(standIn, "10");
+      const run = await begin(FIRST_HOLDER, standIn);
+      hold(run.session, standIn, FIRST_LEASE);
+      await until("receipt 10", () => run.session.counters().receipts.completed === 1);
+      const c20 = await roleCopy(standIn, "20");
+      await standIn.sendFrame(c20.sequence);
+      await until("receipt 20", () => run.session.counters().receipts.completed === 2);
+      expect(run.log.map((handed) => handed.key)).toEqual([c10.digest, c20.digest]);
+      expect(standIn.receipts.map(({ request }) => request)).toEqual(
+        [c10, c20].map(({ sequence }) =>
+          expect.objectContaining({ receipt_seq: sequence, ...FIRST_LEASE })
+        )
+      );
+      standIn.setLease({ ...lease, epoch: 1n });
+      hold(run.session, standIn);
+      const c30 = await roleCopy(standIn, "30");
+      await standIn.sendFrame(c30.sequence);
+      await until("receipt 30", () => run.session.counters().receipts.completed === 3);
+      expect(standIn.receipts.at(-1)?.request).toMatchObject({
+        receipt_seq: c30.sequence,
+        ...PAIR,
+      });
+      expect(run.session.counters().roles.older_claim).toBe(0);
     });
 
     for (const kind of ["expired", "lost", "retention"] as const) {

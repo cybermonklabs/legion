@@ -6,17 +6,6 @@ import {
   RoleClaimRequestSchema,
 } from "../src/role-claim";
 
-// gen-go's role claim outputs: the JSON Schema of a role claim's request and answer, rendered
-// from the zod schemas of src/role-claim.ts, and the Go types listenerwire reads them by, rendered
-// from that JSON Schema. Each object shape is one $defs entry named for its Go type, and a member
-// that holds another shape refers to its entry, so each Go type is written once.
-//
-// The Go side decodes in two steps, as encoding/json leaves two things to its caller: the
-// hand-written listenerwire.DecodeRoleClaimRequest and DecodeRoleClaimAnswer refuse an absent
-// required key, a null and a key the type does not name, reading which keys are required from the
-// generated tags (a tag without omitempty), and then call each type's generated validate, which
-// refuses the values the schema refuses: a constant, an empty string, a bound.
-
 const ROLE_CLAIM_SHAPES = {
   RoleClaimRequest: RoleClaimRequestSchema,
   RoleClaimAnswer: RoleClaimAnswerSchema,
@@ -26,8 +15,6 @@ const ROLE_CLAIM_SHAPES = {
 
 const DEFS = "#/$defs/";
 
-// The slice of JSON Schema z.toJSONSchema writes for the shapes above; a keyword the renderer
-// below does not read throws there rather than generating Go that does not say it.
 type ClaimProp = {
   type?: "object" | "string" | "integer" | "number" | "boolean";
   const?: unknown;
@@ -40,7 +27,29 @@ type ClaimProp = {
   required?: string[];
   additionalProperties?: ClaimProp | false;
   propertyNames?: ClaimProp;
+  anyOf?: ClaimProp[];
 };
+
+const READ_KEYWORDS: Record<string, true> = {
+  type: true,
+  const: true,
+  minLength: true,
+  minimum: true,
+  exclusiveMinimum: true,
+  maximum: true,
+  $ref: true,
+  properties: true,
+  required: true,
+  additionalProperties: true,
+  propertyNames: true,
+};
+
+function requireReadKeywords(prop: ClaimProp, where: string) {
+  const unread = Object.keys(prop).filter((keyword) => !Object.hasOwn(READ_KEYWORDS, keyword));
+  if (unread.length > 0) {
+    throw new Error(`${where} has ${unread.join(", ")}, which the renderer does not read`);
+  }
+}
 
 type ClaimSchemaDocument = { $defs: Record<string, ClaimProp> };
 
@@ -85,9 +94,8 @@ function refName(ref: string | undefined, where: string) {
 }
 
 function goType(prop: ClaimProp, optional: boolean, where: string): string {
+  requireReadKeywords(prop, where);
   if (optional) {
-    // An optional string is a pointer, so a present value - the empty one included - is kept
-    // apart from an absent key, and validate refuses an empty one the schema refuses.
     if (prop.type !== "string") throw new Error(`${where} is optional and not a string`);
     return "*string";
   }
@@ -102,8 +110,6 @@ function goType(prop: ClaimProp, optional: boolean, where: string): string {
     case "boolean":
       return "bool";
     case "integer":
-      // An unsigned Go integer holds a value the schema bounds below at 0 or above; the schema
-      // bounds every integer of these shapes so.
       if ((prop.minimum ?? -1) < 0 && (prop.exclusiveMinimum ?? -1) < 0) {
         throw new Error(`${where} is an integer with no lower bound of 0`);
       }
@@ -113,6 +119,7 @@ function goType(prop: ClaimProp, optional: boolean, where: string): string {
       if (prop.properties !== undefined || values === undefined || values === false) {
         throw new Error(`${where} is an object that is no map of one shape`);
       }
+      requireReadKeywords(values, `${where}'s values`);
       return `map[string]${refName(values.$ref, `${where}'s values`)}`;
     }
     default:
@@ -120,8 +127,6 @@ function goType(prop: ClaimProp, optional: boolean, where: string): string {
   }
 }
 
-// The checks validate makes of one value, access, at path, a string or a pointer to one where
-// optional: what the schema refuses that encoding/json decodes.
 function valueChecks(access: string, path: string, prop: ClaimProp, optional: boolean) {
   const fail = (message: string) => `\t\treturn fmt.Errorf(${JSON.stringify(message)})`;
   const checks: string[] = [];
@@ -153,6 +158,7 @@ function valueChecks(access: string, path: string, prop: ClaimProp, optional: bo
   }
   if (prop.type === "object") {
     const keys = prop.propertyNames;
+    if (keys !== undefined) requireReadKeywords(keys, `${path}'s keys`);
     const entry: string[] = [];
     if (keys !== undefined && (keys.minLength ?? 0) > 0) {
       if (keys.minLength !== 1) throw new Error(`${path}'s key minLength is not 1`);
@@ -166,10 +172,29 @@ function valueChecks(access: string, path: string, prop: ClaimProp, optional: bo
   return checks;
 }
 
+function anyOfCheck(name: string, { anyOf, properties, required }: ClaimProp) {
+  if (anyOf === undefined) return [];
+  const keys = anyOf.map((branch) => {
+    const key = Object.keys(branch.properties ?? {})[0] ?? "";
+    if (!Bun.deepEquals(branch, { properties: { [key]: { minimum: 1 } } })) {
+      throw new Error(`${name} has an anyOf branch that is more than one field's minimum of 1`);
+    }
+    if (properties?.[key]?.type !== "integer" || !required?.includes(key)) {
+      throw new Error(`${name}'s anyOf names ${key}, which is no required integer`);
+    }
+    return key;
+  });
+  const zeros = keys.map((key) => `v.${goName(key)} == 0`).join(" && ");
+  const message = JSON.stringify(`${keys.join(" or ")} must be at least 1`);
+  return [`\tif ${zeros} {\n\t\treturn fmt.Errorf(${message})\n\t}`];
+}
+
 function renderShape(name: string, shape: ClaimProp) {
   if (shape.type !== "object" || shape.properties === undefined) {
     throw new Error(`${name} is no object shape`);
   }
+  const { anyOf: _anyOf, ...object } = shape;
+  requireReadKeywords(object, name);
   if (shape.additionalProperties !== false) {
     throw new Error(`${name} takes keys it does not name, which no reader of it refuses`);
   }
@@ -189,9 +214,8 @@ type ${name} struct {
 ${fields.join("\n")}
 }
 
-// validate refuses a ${name} whose values ${name}Schema refuses.
 func (v ${name}) validate() error {
-${[...checks, "\treturn nil"].join("\n")}
+${[...checks, ...anyOfCheck(name, shape), "\treturn nil"].join("\n")}
 }`;
 }
 

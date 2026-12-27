@@ -16,7 +16,6 @@ type RoleClaimRequest struct {
 	PreviousSessionID *string `json:"previous_session_id,omitempty"`
 }
 
-// validate refuses a RoleClaimRequest whose values RoleClaimRequestSchema refuses.
 func (v RoleClaimRequest) validate() error {
 	if v.Protocol != 1 {
 		return fmt.Errorf("protocol must be 1")
@@ -40,7 +39,6 @@ type RoleClaimAnswer struct {
 	Projects         map[string]RoleClaimProject `json:"projects"`
 }
 
-// validate refuses a RoleClaimAnswer whose values RoleClaimAnswerSchema refuses.
 func (v RoleClaimAnswer) validate() error {
 	if v.Protocol != 1 {
 		return fmt.Errorf("protocol must be 1")
@@ -50,9 +48,6 @@ func (v RoleClaimAnswer) validate() error {
 	}
 	if v.HolderGeneration > 9007199254740991 {
 		return fmt.Errorf("holder_generation must be at most 9007199254740991")
-	}
-	if v.HolderEpoch == 0 {
-		return fmt.Errorf("holder_epoch must be at least 1")
 	}
 	if v.HolderEpoch > 9007199254740991 {
 		return fmt.Errorf("holder_epoch must be at most 9007199254740991")
@@ -65,6 +60,9 @@ func (v RoleClaimAnswer) validate() error {
 			return fmt.Errorf("projects.%s: %w", key, err)
 		}
 	}
+	if v.HolderGeneration == 0 && v.HolderEpoch == 0 {
+		return fmt.Errorf("holder_generation or holder_epoch must be at least 1")
+	}
 	return nil
 }
 
@@ -75,7 +73,6 @@ type RoleClaimHolder struct {
 	ClientInstanceID string `json:"client_instance_id"`
 }
 
-// validate refuses a RoleClaimHolder whose values RoleClaimHolderSchema refuses.
 func (v RoleClaimHolder) validate() error {
 	if v.Session == "" {
 		return fmt.Errorf("session must not be empty")
@@ -90,7 +87,6 @@ type RoleClaimProject struct {
 	ExpiryFloor     uint64 `json:"expiry_floor"`
 }
 
-// validate refuses a RoleClaimProject whose values RoleClaimProjectSchema refuses.
 func (v RoleClaimProject) validate() error {
 	if v.HandledPosition > 9007199254740991 {
 		return fmt.Errorf("handled_position must be at most 9007199254740991")
