@@ -25,14 +25,7 @@ tool_harness_test(
         ".github/actions/private-names-release-notes/action.yml",
         ".github/scripts/shell_commands.py",
         ".github/scripts/workflow_conditions.py",
-        ".github/workflows/aws-provider.yaml",
-        ".github/workflows/dispatch-ci-inputs.yaml",
-        ".github/workflows/dispatch-grant-backfill.yaml",
-        ".github/workflows/release.yaml",
-        ".github/workflows/release-envoy-infra.yaml",
-        ".github/workflows/release-envoy-listener.yaml",
-        ".github/workflows/worker-image.yaml",
-    ],
+    ] + glob([".github/workflows/*.y*ml"]),
     tools = ["pyyaml"],
 )
 
@@ -426,16 +419,48 @@ tool_harness_test(
     src = ".github/scripts/release-plan.test.sh",
     data = [
         ".github/scripts/release-bump.sh",
+        ".github/scripts/release-current-source.sh",
         ".github/scripts/release-plan.sh",
-        ".github/scripts/release-readers.sh",
-        "//packages/dispatch:release_readers",
-        "//packages/envoy/scripts:release_readers",
-        "//scripts:e2e/dispatch-live-stop.sh",
-        "//scripts/e2e/lib:release_readers",
     ],
     tools = [
-        "bun",
         "changie",
+        "git",
+        "jq",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "release_reservation_test",
+    size = "small",
+    src = ".github/scripts/release-publish.test.sh",
+    args = ["reservation"],
+    data = [
+        ".github/private-names.toml",
+        ".github/scripts/release-create.sh",
+        ".github/scripts/release-push.sh",
+    ],
+    tools = [
+        "git",
+        "jq",
+        "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "release_publication_test",
+    size = "small",
+    src = ".github/scripts/release-publish.test.sh",
+    args = ["publication"],
+    data = [
+        ".github/private-names.toml",
+        ".github/scripts/release-create.sh",
+        ".github/scripts/release-current-source.sh",
+        ".github/scripts/release-publish-npm.sh",
+        ".github/scripts/release-push.sh",
+    ],
+    tools = [
         "git",
         "jq",
         "tar",
@@ -446,21 +471,27 @@ tool_harness_test(
 tool_harness_test(
     name = "release_publish_test",
     size = "small",
-    src = ".github/scripts/release-publish.test.sh",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "release_workflows_test",
+    ],
     data = [
         ".github/envoy-infra-targets.json",
-        ".github/private-names.toml",
-        ".github/scripts/check-private-names.sh",
+        ".github/scripts/release-current-source.sh",
         ".github/scripts/release-create.sh",
+        ".github/scripts/release-plan.sh",
         ".github/scripts/release-plan-envoy-infra.sh",
-        ".github/scripts/release-publish-npm.sh",
         ".github/scripts/release-push.sh",
+        ".github/scripts/release_workflows_test.py",
         ".github/workflows/aws-provider.yaml",
         ".github/workflows/release.yaml",
         ".github/workflows/release-envoy-infra.yaml",
         ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/release-plan-reserve.yaml",
         ".github/workflows/worker-image.yaml",
     ],
+    tags = ["block-network"],
     tools = [
         "git",
         "jq",

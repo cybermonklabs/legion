@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root=$(cd -- "${1:?usage: public-release-selectors.sh <repository root>}" && pwd -P)
-work=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/public-release-selectors.XXXXXXXX")
+if (($# > 1)); then
+  printf 'usage: newest-public-release.test.sh [repository-root]\n' >&2
+  exit 2
+fi
+if (($# == 1)); then
+  root=$(cd -- "$1" && pwd -P)
+else
+  root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd -P)
+fi
+work=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/newest-public-release-test.XXXXXXXX")
 work=$(cd -- "$work" && pwd -P)
 trap 'rm -rf -- "$work"' EXIT
 
@@ -31,6 +39,10 @@ case $(awk -v tag="$tag" '$1 == tag { print $2 }' "$RELEASES") in
   malformed) draft=null prerelease=null ;;
   forbidden) echo 'gh: Resource not accessible by integration (HTTP 403)' >&2; exit 1 ;;
   unavailable) echo 'gh: Bad Gateway (HTTP 502)' >&2; exit 1 ;;
+  spoofed-502) echo 'gh: proxy got (HTTP 404) upstream (HTTP 502)' >&2; exit 1 ;;
+  spoofed-bare) echo 'upstream error mentioning (HTTP 404)' >&2; exit 1 ;;
+  spoofed-multiline) printf 'gh: upstream (HTTP 404)\ngh: Bad Gateway (HTTP 502)\n' >&2; exit 1 ;;
+  spoofed-no-parens) echo 'gh: HTTP 404' >&2; exit 1 ;;
   *) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
 esac
 jq -n --arg tag "$tag" --argjson draft "$draft" --argjson prerelease "$prerelease" \
@@ -72,8 +84,10 @@ cd "$repo"
 git remote add origin "$work/origin.git"
 mkdir -p packages/envoy/{cmd/cipherd/testdata/released-scalar-client,scripts/lib} \
   packages/dispatch/e2e/tools scripts/e2e/lib
-cp "$root/packages/envoy/scripts/"*.sh packages/envoy/scripts/
-cp "$root/packages/envoy/scripts/lib/"*.sh packages/envoy/scripts/lib/
+cp "$root/packages/envoy/scripts/"{build-dispatch-build,build-released-scalar-client,newest-public-release,proxy-chain-check}.sh \
+  packages/envoy/scripts/
+cp "$root/packages/envoy/scripts/lib/"{await,check-stack,exec-env,rig-banner}.sh \
+  packages/envoy/scripts/lib/
 cp "$root/packages/dispatch/e2e/"{harness-processes,two-builds-pair}.ts packages/dispatch/e2e/
 cp "$root/packages/dispatch/e2e/tools/retention-pair.ts" packages/dispatch/e2e/tools/
 cp "$root/scripts/e2e/dispatch-live-stop.sh" scripts/e2e/
@@ -182,6 +196,7 @@ claude-envoy-v1.0.0 public
 claude-envoy-v1.1.0 prerelease
 claude-envoy-v1.2.0 draft
 claude-envoy-v2.0.0-rc.1 public
+envoy-infra-aws-v1.2.3-infra8591.1 public
 EOF
 run envoy_script build-dispatch-build.sh --previous-release --resolve
 expect 'previous build: the newest public release in the merge base history' "$status $out" "0 $published"
@@ -199,6 +214,8 @@ expect 'retention pair: builds only the first public release' "$(cat "$BUILDER_C
 expect 'retention pair: names the build it chose' "$(readlink "$work/retention/retention")" "$published"
 run live_stop claude-released-plugin
 expect 'live stop: the newest public stable release and its peeled commit' "$status $out" "0 claude-envoy-v1.0.0 $published token=unset"
+run bash -c 'printf "%s\n" envoy-infra-aws-v1.2.3-infra8591.1 | bash "$1"' _ "$repo/packages/envoy/scripts/newest-public-release.sh"
+expect 'provider tag: accepted as a valid full release version tag' "$status $out" '0 envoy-infra-aws-v1.2.3-infra8591.1'
 
 : >"$GO_CALLS"
 run envoy_script proxy-chain-check.sh compat
@@ -222,7 +239,7 @@ refuses 'proxy chain with no public release' envoy_script proxy-chain-check.sh c
 expect 'proxy chain with no public release: builds none' "$(cat "$GO_CALLS")" ''
 refuses 'live stop with no public release' live_stop claude-released-plugin
 
-for state in forbidden unavailable malformed; do
+for state in forbidden unavailable malformed spoofed-502 spoofed-bare spoofed-multiline spoofed-no-parens; do
   releases <<EOF
 legion-envoy-v31.0.0 public
 legion-envoy-v34.0.0 $state
@@ -238,6 +255,18 @@ EOF
   refuses "proxy chain, $state read" envoy_script proxy-chain-check.sh compat
   refuses "live stop, $state read" live_stop claude-released-plugin
   expect "$state read: no older release is built" "$(cat "$GO_CALLS" "$BUILDER_CALLS")" ''
+done
+
+for bad_tag in 'legion-envoy-v40.0.0#x' '../foo' 'legion-envoy-v40.0.0?x=1' 'legion-envoy-v01.0.0' \
+  'claude-envoy-v2.0.0-rc.1' 'envoy-infra-aws-v1.0.0-infra8591.0' 'widget-v1.0.0'; do
+  releases <<'EOF'
+legion-envoy-v40.0.0 public
+legion-envoy-v31.0.0 public
+EOF
+  refuses "malformed tag $bad_tag" bash -c 'printf "%s\n%s\n" "$2" legion-envoy-v31.0.0 | bash "$1"' _ \
+    "$repo/packages/envoy/scripts/newest-public-release.sh" "$bad_tag"
+  expect "malformed tag $bad_tag: prints nothing" "$out" ''
+  expect "malformed tag $bad_tag: calls no gh api" "$(cat "$GH_CALLS")" ''
 done
 
 releases <<'EOF'

@@ -233,9 +233,9 @@ Set these inputs beside the existing database, production-dashboard and Oh My Pi
 - `LIVE_STOP_CLAUDE_KIND`: `bridge` or `tmux` for `claude-delayed-browser-stop`.
   Defaults to `bridge`.
 
-For `claude-released-plugin`, the launcher selects the newest stable remote `claude-envoy-vX.Y.Z` tag that has a public GitHub release, before setup clears its environment.
-It passes over a tag whose release is absent, a draft or a prerelease, and stops on any other failed read.
-That read uses the caller's `gh` and its credentials, which no build or service receives.
+For `claude-released-plugin`, the launcher selects the newest stable remote `claude-envoy-vX.Y.Z` tag with a public GitHub release before setup clears its environment.
+It skips absent releases, drafts and prereleases, and stops on any other failed read.
+That read uses the caller's `gh` credentials, which no build or service receives.
 It downloads that release's published `sjawhar-claude-envoy-X.Y.Z.tgz` asset, not a source archive.
 `claude-release.txt` records the exact tag, source commit and download URL.
 `claude-released-package.sha256` records the SHA-256 of the downloaded archive.
@@ -309,7 +309,7 @@ Use each other check name in the same `LIVE_STOP_ONLY` form.
 - `claude-base-plugin-tmux`: Actual pre-change plugin in interactive tmux takes a Send that asks for a long plain answer.
   This is the tmux negative control for `c-claude-live`.
 
-- `claude-released-plugin`: The published package for the newest public stable remote release, selected before setup, behind the head bridge.
+- `claude-released-plugin`: The published package for the newest stable remote release, selected during setup, behind the head bridge.
   While its native turn runs, the page shows no Stop and says the session does not report its turns.
   The released handler's interrupt-ignored test remains a separate `c-bridge-sign` prerequisite.
 

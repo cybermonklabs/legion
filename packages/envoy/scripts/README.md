@@ -1060,6 +1060,8 @@ for a module with no workspace, on a copy of the
 module's `go.mod`. A workspace that does not use the module, or that replaces a module with a
 directory, is refused.
 Replacements whose targets are module versions remain in the copied workspace.
+The workspace and sum copies are writable inside the build, even when Bazel stages the original files read-only.
+`-prepare <dir>` requires an empty existing directory and refuses it before writing if it already holds files or links.
 A module whose `go.mod` replaces nats-server is refused because the hooked copy would take
 the replacement's place. It reads go's JSON with `jq`. Nothing else of nats-server
 changes, the repository's own files are never written, and no other build sees a hook.
@@ -2171,14 +2173,14 @@ packages/envoy/scripts/build-dispatch-build.sh (--commit <sha|tag> | --previous-
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve-tag
 ```
 
-`--previous-release` builds the newest public `legion-envoy-v*` release whose tag is an ancestor of
-the merge base of `HEAD` and `origin/main`. `newest-public-release.sh` reads each tag's GitHub
-release with `gh`, newest first, and passes over a tag whose release is absent, a draft or a
-prerelease; any other failed read ends the script, which never takes an older release in its place.
-`GITHUB_REPOSITORY` names the repository it reads, `cybermonklabs/legion` when unset.
-`--commit` reads no release. `DISPATCH_RELEASE_BASE`, when set, names another commit or ref in place
-of `origin/main`; `dispatch-build-prepare.sh` sets it to CI's pinned change base or to its own
-private main ref. `--commit HEAD` builds the current branch the same way.
+`--previous-release` builds the newest public `legion-envoy-v*` release whose tag is an ancestor of the merge base of `HEAD` and `origin/main`.
+`newest-public-release.sh` reads each tag's GitHub release with `gh`, newest first, and skips absent releases, drafts and prereleases.
+Any other failed read ends the script rather than selecting an older release.
+Bare reservation tags therefore never become comparison builds.
+`GITHUB_REPOSITORY` names the repository to read, or `cybermonklabs/legion` when unset.
+`--commit` reads no release.
+`DISPATCH_RELEASE_BASE`, when set, names another commit or ref in place of `origin/main`; `dispatch-build-prepare.sh` sets it to CI's pinned change base or its private main ref.
+`--commit HEAD` builds the current branch the same way.
 Without `--repo` or `--archive`, the script refuses a commit that is not an ancestor of `HEAD`.
 A full build also refuses a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
 can run as the earlier side: that release carries migration 0117, from which two builds share one
@@ -2227,7 +2229,7 @@ Without `--receipt` it writes neither a receipt file nor a snapshot, since calle
 
 `--resolve` in place of `--out <dir>` builds nothing.
 It applies the same validation and prints the full commit that it would build.
-`--resolve-tag`, with `--previous-release` alone, prints the chosen release tag in place of the commit.
+`--resolve-tag`, with `--previous-release` alone, prints the selected public release tag instead.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
@@ -2287,9 +2289,11 @@ include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_r
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
 N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the
 edits written by `//packages/envoy/cmd/dispatch/nextrelease`.
-`.github/workflows/release-envoy-listener.yaml` moves `PREVIOUS_RELEASE_COMMIT` to each release it
-tags, on the branch `release-pin` (`release-push.sh push-pin`, with the deploy key, in the step that
-pushes the tag); INFRA's controller opens or updates the one pull request from that branch.
+`.github/workflows/release-envoy-listener.yaml` moves `PREVIOUS_RELEASE_COMMIT` to each published
+release's commit on the branch `release-pin` (`release-push.sh push-pin`, with the deploy key).
+When checkout lacks the release tag, the helper fetches its exact remote object and verifies its
+commit before creating the pin-push key; INFRA's controller opens or updates the one pull request
+from that branch.
 
 `dispatch_build_test` (`defs.bzl`) starts the target's services and runs `dispatch-build-test.sh`.
 The script exports each build's runfiles path and runs the inner Go test binary through
@@ -2348,10 +2352,8 @@ They never use a session-store database.
 
 The script takes one of two selections:
 
-- `--previous-release` takes the newest public `legion-envoy-v*` release in the history of
-  `git merge-base HEAD origin/main`, through `build-dispatch-build.sh --previous-release --resolve-tag`
-  and its ancestry rule.
-  `RELEASE` records that tag, even where a newer tag points at the same commit.
+- `--previous-release` takes the newest public `legion-envoy-v*` release in the history of `git merge-base HEAD origin/main`, through `build-dispatch-build.sh --previous-release --resolve-tag` and its ancestry rule.
+  `RELEASE` records that exact tag even when a newer bare tag points at the same commit.
 
 - `--commit <release-tag-or-sha>` takes an explicit release: a commit that at least one
   `legion-envoy-v*` tag points at.

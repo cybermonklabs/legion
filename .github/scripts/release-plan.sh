@@ -27,6 +27,7 @@ if $paths_only; then
   if [ "$#" -gt 0 ]; then printf '%s\0' "$@"; fi
   exit 0
 fi
+plugin_count=${#npm_packages[@]}
 repo=${GITHUB_REPOSITORY:?repository}
 root=$(dirname -- "${BASH_SOURCE[0]}")
 number='(0|[1-9][0-9]*)'
@@ -39,30 +40,47 @@ is_ancestor() {
   return "$status"
 }
 
+gh_http_status() {
+  local err pattern='^gh: .* \(HTTP ([0-9]{3})\)$'
+  err=$(<"$1")
+  if [[ $err != *$'\n'* && $err =~ $pattern ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+  fi
+}
+
 skip_release() {
-  printf 'skip=true\nversion=\nprevious=%s\ntag=\nnotes=false\n' "$previous"
+  local superseded=$1
+  printf 'skip=true\nsuperseded=%s\nversion=\nprevious=%s\nnotes=false\n' "$superseded" "$previous"
+  if (( plugin_count )); then
+    if [ "$superseded" = true ]; then
+      printf 'resolved_version=\n'
+    else
+      printf 'resolved_version=%s\n' "$previous"
+    fi
+  fi
   exit 0
 }
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 commit=$(git rev-parse --verify 'HEAD^{commit}')
+# A historical bare tag can reserve a name but never decides which changes shipped.
 remote_tags=$(git ls-remote --tags --refs origin "refs/tags/$prefix*")
 declare -A tag_objects=()
-while read -r object ref; do
+while IFS=$'\t' read -r object ref; do
+  [[ $ref == "refs/tags/$prefix"* ]] || continue
   candidate=${ref#"refs/tags/$prefix"}
   [[ $candidate =~ $semver ]] || continue
   tag_objects[$candidate]=$object
 done <<< "$remote_tags"
 versions=$(printf '%s\n' "${!tag_objects[@]}" | sort -rV)
-base='' previous=0.0.0 reservation='' shipped=false
+base='' previous=0.0.0 reservation='' highest_merged='' shipped=false
 for candidate in $versions; do
   tag=$prefix$candidate object=${tag_objects[$candidate]}
   if ! tag_commit=$(git rev-parse --quiet --verify "$object^{commit}"); then
     git fetch -q --no-tags --no-write-fetch-head origin "$object"
     tag_commit=$(git rev-parse --verify "$object^{commit}")
   fi
-  if [ "$tag_commit" = "$commit" ] && [ -z "$reservation" ]; then reservation=$candidate; fi
   if visibility=$(gh api "repos/$repo/releases/tags/$tag" --jq \
     'if .draft == false and .prerelease == false then "public"
      elif .draft == true or .prerelease == true then "unpublished"
@@ -76,15 +94,26 @@ for candidate in $versions; do
           shipped=true
         fi
         ;;
-      unpublished) continue ;;
+      unpublished)
+        if [ -z "$highest_merged" ] && is_ancestor "$tag_commit" "$commit"; then
+          highest_merged=$candidate
+        fi
+        continue ;;
       *) printf 'Could not determine whether %s is a public release.\n' "$tag" >&2; exit 1 ;;
     esac
-  elif ! grep -qF '(HTTP 404)' "$work/github-error"; then
+  elif [[ $(gh_http_status "$work/github-error") == 404 ]]; then
+    if [ "$tag_commit" = "$commit" ] && [ -z "$reservation" ]; then
+      reservation=$candidate
+    fi
+    if [ -z "$highest_merged" ] && is_ancestor "$tag_commit" "$commit"; then
+      highest_merged=$candidate
+    fi
+  else
     cat "$work/github-error" >&2
     exit 1
   fi
 done
-if $shipped; then skip_release; fi
+if $shipped; then skip_release true; fi
 
 unreleased="$package/.changes/unreleased"
 mkdir -p "$work/.changes/unreleased"
@@ -117,11 +146,17 @@ if [ -s "$work/fragments" ] || [ "$#" -gt 0 ]; then
     fi
   fi
 fi
-if [ -z "$version" ]; then skip_release; fi
+if [ -z "$version" ]; then skip_release false; fi
 [[ $version =~ $semver ]]
 if [ -n "$reservation" ]; then
   version=$reservation
 else
+  if [ -n "$highest_merged" ] &&
+    [[ $highest_merged != "$version" && $(printf '%s\n' "$highest_merged" "$version" | sort -V | tail -n 1) == "$highest_merged" ]]; then
+    version=${highest_merged%.*}.$((${highest_merged##*.} + 1))
+  fi
+  # An interrupted publish may reserve an npm version without publishing a GitHub
+  # release. Leave the notes boundary alone, but never assign that version to new bytes.
   for name in "${npm_packages[@]}"; do
     if latest=$(npm view --json --prefer-online "$name" version); then
       latest=$(jq -er 'strings' <<< "$latest")
@@ -131,6 +166,7 @@ else
         version=${latest%.*}.$((${latest##*.} + 1))
       fi
     elif ! jq -e '.error.code == "E404"' >/dev/null <<< "$latest"; then
+      printf 'Could not read npm version for %s.\n' "$name" >&2
       exit 1
     fi
   done
@@ -146,4 +182,6 @@ if [ -s "$work/fragments" ]; then
   } > "$notes"
   has_notes=true
 fi
-printf 'skip=false\nversion=%s\nprevious=%s\ntag=%s\nnotes=%s\n' "$version" "$previous" "$prefix$version" "$has_notes"
+printf 'skip=false\nsuperseded=false\nversion=%s\nprevious=%s\ntag=%s\nnotes=%s\n' \
+  "$version" "$previous" "$prefix$version" "$has_notes"
+if (( plugin_count )); then printf 'resolved_version=%s\n' "$version"; fi

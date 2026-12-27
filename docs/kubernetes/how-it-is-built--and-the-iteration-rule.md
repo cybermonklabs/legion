@@ -1,11 +1,14 @@
 # How it is built — and the iteration rule
 
 Production builds run in `release.yaml` on pushes to `main`.
-The first read-only job allocates the six automatic-version families together from one checkout.
+The reusable `release-plan-reserve.yaml` workflow holds `release-production` with `queue: max` and `cancel-in-progress: false`.
+Its read-only job allocates the six automatic-version families together from one checkout.
 It freezes their versions, public previous releases, notes and embedded plugin versions before any production build.
 The next job reserves each planned tag at the run's exact source commit with its own GitHub token, without dependency setup or a deploy key.
+Production builds start after that workflow finishes and run outside the shared lock.
 A production build or publisher requires its family's reservation and any new plugin versions it embeds to be reserved.
 Skipped plugin plans use their previous public versions.
+A superseded plugin has no resolved version and cannot be embedded.
 Manual branch image builds skip production planning and reservation.
 They create no production release tag.
 
@@ -14,7 +17,11 @@ If tag creation returns 403 and authenticated reads prove that difference, the f
 The next eligible push includes its unreleased changes.
 An unproved 403, a read failure or another reservation failure stops the job.
 An existing lightweight or annotated tag at the same source is accepted unchanged; a different source is refused.
-Publication rechecks that exact tag, never recreates it, and creates the release without naming a target commit.
+Each versioned publisher reacquires `release-production` with the same queue settings before its first public write.
+It rechecks the exact remote tag and refuses a missing or moved tag.
+For an automatic-version family, a higher public release or a public release containing this source also stops publication.
+The fixed-version AWS provider checks only its exact tag.
+Publication never recreates the tag and creates the release without naming a target commit.
 An interrupted publication can reuse its same-source reservation without advancing the notes boundary.
 
 Only the Listener's isolated comparison-pin writer receives the deploy key, after release publication.
@@ -63,11 +70,10 @@ inside the namespace it runs as root, so it does not prove a launch as the built
 Pin deployments only to an attested digest from `main`.
 Read a failed build's log before you retry it.
 Only retry the newest push-triggered production release after the cutover with `gh run rerun <run-id> --failed`.
-GitHub reruns use the original workflow and trigger, and an older rerun can replace the newest pending release.
-The release concurrency group keeps one running release and one waiter.
-A new push replaces the waiter without cancelling the running release, but GitHub does not guarantee start order.
-An older run whose source is already contained in a public release publishes nothing for that family.
-If an older event replaces a newer pending run, the newer changes await another eligible push.
+GitHub reruns use the original workflow and trigger, so an older rerun can attempt an obsolete release.
+The `release-production` queue retains pending runs without cancelling a running publisher.
+The read-only source check runs again inside that lock because GitHub does not guarantee start order.
+Bare reservations never stop an in-flight publisher, but a newer public release stops an obsolete versioned publication.
 Versioned packages compare their release inputs and fragments with their last public GitHub release.
 Bare reservations, drafts and prereleases do not advance that comparison.
 

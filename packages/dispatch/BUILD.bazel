@@ -601,7 +601,6 @@ filegroup(
     ],
 )
 
-# keep
 filegroup(
     name = "release_readers",
     testonly = True,
@@ -610,7 +609,7 @@ filegroup(
         "e2e/tools/retention-pair.ts",
         "e2e/two-builds-pair.ts",
     ],
-    visibility = ["//:__pkg__"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
 filegroup(

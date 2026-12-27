@@ -5,7 +5,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":hooked_binaries.bzl", "hooked_test_binaries")
@@ -250,6 +250,14 @@ _FORCED_ORDER_V2_10_29_SOURCES = [
     "//:go_work",
     "//packages/envoy/internal/testnats:forced_order_v2_10_29_hooks",
 ]
+
+# keep
+harness_test(
+    name = "forced_order_prepare_test",
+    size = "small",
+    src = "forced-order-prepare.test.sh",
+    data = ["forced-order.sh"],
+)
 
 # keep
 go_source_tree(
@@ -646,23 +654,6 @@ filegroup(
     ],
 )
 
-# keep
-filegroup(
-    name = "release_readers",
-    testonly = True,
-    srcs = [
-        "build-dispatch-build.sh",
-        "build-released-scalar-client.sh",
-        "lib/await.sh",
-        "lib/check-stack.sh",
-        "lib/exec-env.sh",
-        "lib/rig-banner.sh",
-        "newest-public-release.sh",
-        "proxy-chain-check.sh",
-    ],
-    visibility = ["//:__pkg__"],
-)
-
 exports_files(
     ["dispatch-build-test.sh"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
@@ -763,5 +754,47 @@ harness_test(
         "squawk-migrations.sh",
         "//bazel:change-base.sh",
         "//bazel/sh:test-lib.sh",
+    ],
+)
+
+exports_files(
+    ["newest-public-release.sh"],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//scripts:__pkg__",
+    ],
+)
+
+filegroup(
+    name = "release_readers",
+    testonly = True,
+    srcs = [
+        "build-dispatch-build.sh",
+        "build-released-scalar-client.sh",
+        "lib/await.sh",
+        "lib/check-stack.sh",
+        "lib/exec-env.sh",
+        "lib/rig-banner.sh",
+        "newest-public-release.sh",
+        "proxy-chain-check.sh",
+    ],
+)
+
+tool_harness_test(
+    name = "newest_public_release_test",
+    size = "small",
+    src = "newest-public-release.test.sh",
+    data = [
+        ":release_readers",
+        "//packages/dispatch:release_readers",
+        "//scripts:e2e/dispatch-live-stop.sh",
+        "//scripts/e2e/lib:release_readers",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "bun",
+        "git",
+        "jq",
+        "tar",
     ],
 )

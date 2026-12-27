@@ -9,10 +9,7 @@ on:
         type: string
 
 permissions: {}
-
-concurrency:
-  group: ${{ github.event_name == 'push' && 'release-production' || format('release-test-{0}', github.run_id) }}
-  cancel-in-progress: false
+cache-mode: read
 
 env:
   RELEASE_SHA: ${{ github.sha }}
@@ -56,15 +53,6 @@ env:
     skills/legion-goal-check/
     scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh
     patches/
-  CLAUDE_ENVOY_VERSION_ARGS: >-
-    --npm @sjawhar/claude-envoy --npm @sjawhar/codex-envoy
-    --patch-path packages/pi-shared/ --patch-path packages/envoy-client/
-    --patch-path packages/contracts/ --patch-path packages/cipher-client/
-    --patch-path packages/pi-legion/agents/ --patch-path skills/
-    --patch-path scripts/third-party-notices.ts --patch-path patches/
-    -- packages/claude-envoy/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
-    packages/cipher-client/ packages/pi-legion/agents/ skills/
-    scripts/third-party-notices.ts patches/
   LEGION_VERSION_ARGS: >-
     --patch-path packages/daemon/internal/prompts/roles/
     --patch-path packages/pi-shared/src/role-skills.json
@@ -105,213 +93,26 @@ env:
     tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum
 
   GOPROXY: https://proxy.golang.org|direct
-  LEGION_ENVOY_VERSION_ARGS: >-
-    --patch-path scripts/third-party-notices.ts --patch-path scripts/go-third-party-notices.sh
-    --patch-path tools/pinned/go-licenses/go.mod --patch-path tools/pinned/go-licenses/go.sum
-    --patch-path scripts/assemble-third-party-notices.sh --patch-path .github/go-release-targets.json
-    --patch-path .github/agent-secrets-client-targets.json
-    -- :(exclude)packages/envoy/infra packages/envoy/ packages/contracts/ scripts/third-party-notices.ts
-    scripts/go-third-party-notices.sh tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum
-    scripts/assemble-third-party-notices.sh
-    .github/go-release-targets.json .github/agent-secrets-client-targets.json
 
 jobs:
-  plan_releases:
-    if: github.event_name == 'push'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    outputs:
-      legion_version: ${{ steps.plan.outputs.legion_version }}
-      legion_previous: ${{ steps.plan.outputs.legion_previous }}
-      legion_skip: ${{ steps.plan.outputs.legion_skip }}
-      legion_notes: ${{ steps.plan.outputs.legion_notes }}
-      legion_tag: ${{ steps.plan.outputs.legion_tag }}
-      legion_envoy_version: ${{ steps.plan.outputs.legion_envoy_version }}
-      legion_envoy_previous: ${{ steps.plan.outputs.legion_envoy_previous }}
-      legion_envoy_skip: ${{ steps.plan.outputs.legion_envoy_skip }}
-      legion_envoy_notes: ${{ steps.plan.outputs.legion_envoy_notes }}
-      legion_envoy_tag: ${{ steps.plan.outputs.legion_envoy_tag }}
-      pi_envoy_version: ${{ steps.plan.outputs.pi_envoy_version }}
-      pi_envoy_previous: ${{ steps.plan.outputs.pi_envoy_previous }}
-      pi_envoy_skip: ${{ steps.plan.outputs.pi_envoy_skip }}
-      pi_envoy_notes: ${{ steps.plan.outputs.pi_envoy_notes }}
-      pi_envoy_tag: ${{ steps.plan.outputs.pi_envoy_tag }}
-      pi_envoy_resolved_version: ${{ steps.plan.outputs.pi_envoy_version || steps.plan.outputs.pi_envoy_previous }}
-      pi_legion_version: ${{ steps.plan.outputs.pi_legion_version }}
-      pi_legion_previous: ${{ steps.plan.outputs.pi_legion_previous }}
-      pi_legion_skip: ${{ steps.plan.outputs.pi_legion_skip }}
-      pi_legion_notes: ${{ steps.plan.outputs.pi_legion_notes }}
-      pi_legion_tag: ${{ steps.plan.outputs.pi_legion_tag }}
-      pi_legion_resolved_version: ${{ steps.plan.outputs.pi_legion_version || steps.plan.outputs.pi_legion_previous }}
-      claude_envoy_version: ${{ steps.plan.outputs.claude_envoy_version }}
-      claude_envoy_previous: ${{ steps.plan.outputs.claude_envoy_previous }}
-      claude_envoy_skip: ${{ steps.plan.outputs.claude_envoy_skip }}
-      claude_envoy_notes: ${{ steps.plan.outputs.claude_envoy_notes }}
-      claude_envoy_tag: ${{ steps.plan.outputs.claude_envoy_tag }}
-      envoy_infra_version: ${{ steps.plan.outputs.envoy_infra_version }}
-      envoy_infra_previous: ${{ steps.plan.outputs.envoy_infra_previous }}
-      envoy_infra_skip: ${{ steps.plan.outputs.envoy_infra_skip }}
-      envoy_infra_notes: ${{ steps.plan.outputs.envoy_infra_notes }}
-      envoy_infra_tag: ${{ steps.plan.outputs.envoy_infra_tag }}
-    steps:
-      # GitHub's expression equality ignores case.
-      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          filter: blob:none
-          persist-credentials: false
-      - uses: ./.github/actions/install-changie
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/infra/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      - name: Plan every release
-        id: plan
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          notes="$RUNNER_TEMP/release-notes"
-          plan() {
-            local family=$1 result
-            shift
-            mkdir -p "$notes/$family"
-            result=$("$@")
-            sed "s/^/${family}_/" <<< "$result" | tee -a "$GITHUB_OUTPUT"
-          }
-          # shellcheck disable=SC2086
-          plan legion .github/scripts/release-plan.sh legion-v packages/daemon "$notes/legion/release-notes.md" $LEGION_VERSION_ARGS
-          # shellcheck disable=SC2086
-          plan legion_envoy .github/scripts/release-plan.sh legion-envoy-v packages/envoy "$notes/legion_envoy/release-notes.md" $LEGION_ENVOY_VERSION_ARGS
-          # shellcheck disable=SC2086
-          plan pi_envoy .github/scripts/release-plan.sh pi-envoy-v packages/pi-envoy "$notes/pi_envoy/release-notes.md" $PI_ENVOY_VERSION_ARGS
-          # shellcheck disable=SC2086
-          plan pi_legion .github/scripts/release-plan.sh pi-legion-v packages/pi-legion "$notes/pi_legion/release-notes.md" $PI_LEGION_VERSION_ARGS
-          # shellcheck disable=SC2086
-          plan claude_envoy .github/scripts/release-plan.sh claude-envoy-v packages/claude-envoy "$notes/claude_envoy/release-notes.md" $CLAUDE_ENVOY_VERSION_ARGS
-          plan envoy_infra env RUNNER_TEMP="$notes/envoy_infra" .github/scripts/release-plan-envoy-infra.sh
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: steps.plan.outputs.legion_notes == 'true'
-        with:
-          name: legion-notes
-          path: ${{ runner.temp }}/release-notes/legion/release-notes.md
-          if-no-files-found: error
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: steps.plan.outputs.legion_envoy_notes == 'true'
-        with:
-          name: envoy-release-notes
-          path: ${{ runner.temp }}/release-notes/legion_envoy/release-notes.md
-          if-no-files-found: error
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: steps.plan.outputs.pi_envoy_notes == 'true'
-        with:
-          name: pi-envoy-notes
-          path: ${{ runner.temp }}/release-notes/pi_envoy/release-notes.md
-          if-no-files-found: error
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: steps.plan.outputs.pi_legion_notes == 'true'
-        with:
-          name: pi-legion-notes
-          path: ${{ runner.temp }}/release-notes/pi_legion/release-notes.md
-          if-no-files-found: error
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: steps.plan.outputs.claude_envoy_notes == 'true'
-        with:
-          name: claude-envoy-notes
-          path: ${{ runner.temp }}/release-notes/claude_envoy/release-notes.md
-          if-no-files-found: error
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: steps.plan.outputs.envoy_infra_notes == 'true'
-        with:
-          name: envoy-infra-notes
-          path: ${{ runner.temp }}/release-notes/envoy_infra/release-notes.md
-          if-no-files-found: error
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
-
-  reserve_releases:
-    needs: plan_releases
-    if: always() && !cancelled() && github.event_name == 'push' && needs.plan_releases.result == 'success'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    cache-mode: none
+  plan_and_reserve:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/release-plan-reserve.yaml
     permissions:
       contents: write
-    outputs:
-      legion: ${{ steps.reserve.outputs.legion }}
-      legion_envoy: ${{ steps.reserve.outputs.legion_envoy }}
-      pi_envoy: ${{ steps.reserve.outputs.pi_envoy }}
-      pi_legion: ${{ steps.reserve.outputs.pi_legion }}
-      claude_envoy: ${{ steps.reserve.outputs.claude_envoy }}
-      envoy_infra: ${{ steps.reserve.outputs.envoy_infra }}
-    steps:
-      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-          sparse-checkout: .github
-      - name: Reserve the planned tags
-        id: reserve
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PLANS: |-
-            legion ${{ needs.plan_releases.outputs.legion_skip }} ${{ needs.plan_releases.outputs.legion_tag }}
-            legion_envoy ${{ needs.plan_releases.outputs.legion_envoy_skip }} ${{ needs.plan_releases.outputs.legion_envoy_tag }}
-            pi_envoy ${{ needs.plan_releases.outputs.pi_envoy_skip }} ${{ needs.plan_releases.outputs.pi_envoy_tag }}
-            pi_legion ${{ needs.plan_releases.outputs.pi_legion_skip }} ${{ needs.plan_releases.outputs.pi_legion_tag }}
-            claude_envoy ${{ needs.plan_releases.outputs.claude_envoy_skip }} ${{ needs.plan_releases.outputs.claude_envoy_tag }}
-            envoy_infra ${{ needs.plan_releases.outputs.envoy_infra_skip }} ${{ needs.plan_releases.outputs.envoy_infra_tag }}
-        run: |
-          deferred=false
-          while read -r family skip tag; do
-            state=''
-            if [ "$skip" = true ] && [ -z "$tag" ]; then
-              state=skipped
-            elif [ "$skip" = false ]; then
-              reservation=$("$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "$tag" < /dev/null)
-              if [ "$reservation" = state=reserved ] || [ "$reservation" = state=deferred ]; then
-                state=${reservation#state=}
-              fi
-            fi
-            if [ -z "$state" ]; then
-              printf '::error::%s has no recognized reservation state.\n' "$family" >&2
-              exit 1
-            fi
-            printf '%s=%s\n' "$family" "$state" >> "$GITHUB_OUTPUT"
-            if [ "$state" = deferred ]; then
-              deferred=true
-              printf '### %s\n\n%s\n\n' "${tag%-v*}" 'Release deferred: workflow files on main changed before tag reservation. No package or version image was published for this family. Its changes remain unreleased for the next eligible main push.' >> "$GITHUB_STEP_SUMMARY"
-            fi
-          done <<< "$PLANS"
-          if [ "$deferred" = true ]; then
-            order='GitHub does not guarantee the order in which release runs start. If an older event replaced the pending run of a newer change, that change waits for another push to main.'
-            printf '%s\n' "$order" >> "$GITHUB_STEP_SUMMARY"
-            printf '::warning::%s\n' "$order"
-          fi
 
   legion_build:
-    needs: [plan_releases, reserve_releases]
+    needs: plan_and_reserve
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
-      needs.plan_releases.result == 'success' && needs.reserve_releases.result == 'success' &&
-      needs.reserve_releases.outputs.legion == 'reserved' &&
-      (needs.reserve_releases.outputs.pi_envoy == 'reserved' || needs.reserve_releases.outputs.pi_envoy == 'skipped') &&
-      (needs.reserve_releases.outputs.pi_legion == 'reserved' || needs.reserve_releases.outputs.pi_legion == 'skipped') &&
-      (needs.reserve_releases.outputs.claude_envoy == 'reserved' || needs.reserve_releases.outputs.claude_envoy == 'skipped')
+      needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.legion_state == 'reserved' &&
+      fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
-    outputs:
-      pi_legion_version: ${{ needs.plan_releases.outputs.pi_legion_resolved_version }}
-      pi_envoy_version: ${{ needs.plan_releases.outputs.pi_envoy_resolved_version }}
     steps:
+      # GitHub's expression equality ignores case.
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -332,17 +133,17 @@ jobs:
           cache: false
       - name: Build legion
         env:
-          VERSION: ${{ needs.plan_releases.outputs.legion_version }}
-          PI_LEGION_VERSION: ${{ needs.plan_releases.outputs.pi_legion_resolved_version }}
-          PI_ENVOY_VERSION: ${{ needs.plan_releases.outputs.pi_envoy_resolved_version }}
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion.version }}
+          PI_LEGION_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_legion.resolved_version }}
+          PI_ENVOY_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_envoy.resolved_version }}
           LEGION_CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
         run: .github/scripts/release-build-legion.sh
 
       - name: Smoke test
         env:
-          VERSION: ${{ needs.plan_releases.outputs.legion_version }}
-          PI_LEGION_VERSION: ${{ needs.plan_releases.outputs.pi_legion_resolved_version }}
-          PI_ENVOY_VERSION: ${{ needs.plan_releases.outputs.pi_envoy_resolved_version }}
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion.version }}
+          PI_LEGION_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_legion.resolved_version }}
+          PI_ENVOY_VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_envoy.resolved_version }}
           LEGION_CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
         run: .github/scripts/release-smoke-legion.sh
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -355,11 +156,10 @@ jobs:
 
 
   pi_envoy_build:
-    needs: [plan_releases, reserve_releases]
+    needs: plan_and_reserve
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
-      needs.plan_releases.result == 'success' && needs.reserve_releases.result == 'success' &&
-      needs.reserve_releases.outputs.pi_envoy == 'reserved'
+      needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.pi_envoy_state == 'reserved'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -378,7 +178,7 @@ jobs:
 
       - name: Set release version
         env:
-          VERSION: ${{ needs.plan_releases.outputs.pi_envoy_version }}
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_envoy.version }}
         run: .github/scripts/release-pi-envoy-version.sh
 
       - name: Point extensions at the packed bundle
@@ -404,11 +204,10 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   pi_legion_build:
-    needs: [plan_releases, reserve_releases]
+    needs: plan_and_reserve
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
-      needs.plan_releases.result == 'success' && needs.reserve_releases.result == 'success' &&
-      needs.reserve_releases.outputs.pi_legion == 'reserved'
+      needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.pi_legion_state == 'reserved'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -427,7 +226,7 @@ jobs:
 
       - name: Set release version
         env:
-          VERSION: ${{ needs.plan_releases.outputs.pi_legion_version }}
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_legion.version }}
         run: .github/scripts/release-pi-legion-version.sh
 
       - name: Point extensions at the packed bundle
@@ -454,11 +253,10 @@ jobs:
 
 
   claude_envoy_build:
-    needs: [plan_releases, reserve_releases]
+    needs: plan_and_reserve
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
-      needs.plan_releases.result == 'success' && needs.reserve_releases.result == 'success' &&
-      needs.reserve_releases.outputs.claude_envoy == 'reserved'
+      needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.claude_envoy_state == 'reserved'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -477,7 +275,7 @@ jobs:
 
       - name: Set release version
         env:
-          VERSION: ${{ needs.plan_releases.outputs.claude_envoy_version }}
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).claude_envoy.version }}
         run: .github/scripts/release-claude-envoy-version.sh
 
       - name: Point the manifest at the publishing repository
@@ -496,7 +294,7 @@ jobs:
 
       - name: Check the packed tarball names the publishing repository and the release, and holds the build and the skills
         env:
-          VERSION: ${{ needs.plan_releases.outputs.claude_envoy_version }}
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).claude_envoy.version }}
         run: .github/scripts/release-claude-envoy-check-packed.sh
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -514,7 +312,7 @@ jobs:
 
       - name: Check the packed Codex tarball names the publishing repository and the release, and holds the build and the skills
         env:
-          VERSION: ${{ needs.plan_releases.outputs.claude_envoy_version }}
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).claude_envoy.version }}
         run: .github/scripts/release-codex-envoy-check-packed.sh
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -531,16 +329,13 @@ jobs:
 
 
   worker_image:
-    needs: [plan_releases, reserve_releases]
+    needs: plan_and_reserve
     if: >-
       always() && !cancelled() &&
       ((github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main') ||
-      (github.event_name == 'push' &&
-      needs.plan_releases.result == 'success' && needs.reserve_releases.result == 'success' &&
-      (needs.reserve_releases.outputs.legion == 'reserved' || needs.reserve_releases.outputs.legion == 'skipped') &&
-      (needs.reserve_releases.outputs.pi_envoy == 'reserved' || needs.reserve_releases.outputs.pi_envoy == 'skipped') &&
-      (needs.reserve_releases.outputs.pi_legion == 'reserved' || needs.reserve_releases.outputs.pi_legion == 'skipped') &&
-      (needs.reserve_releases.outputs.claude_envoy == 'reserved' || needs.reserve_releases.outputs.claude_envoy == 'skipped')))
+      (github.event_name == 'push' && needs.plan_and_reserve.result == 'success' &&
+      (needs.plan_and_reserve.outputs.legion_state == 'reserved' || needs.plan_and_reserve.outputs.legion_state == 'skipped') &&
+      fromJSON(needs.plan_and_reserve.outputs.plan).legion_embed_ready))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -548,8 +343,6 @@ jobs:
     outputs:
       image: ${{ steps.image.outputs.name }}
       digest: ${{ steps.archive.outputs.digest }}
-      pi_legion_version: ${{ steps.image.outputs.pi_legion }}
-      pi_envoy_version: ${{ steps.image.outputs.pi_envoy }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -586,9 +379,9 @@ jobs:
       - name: Read the worker image versions
         id: image
         env:
-          VERSION: ${{ needs.plan_releases.outputs.legion_version || steps.version.outputs.version }}
-          PI_LEGION: ${{ needs.plan_releases.outputs.pi_legion_resolved_version || steps.plugins.outputs.pi_legion }}
-          PI_ENVOY: ${{ needs.plan_releases.outputs.pi_envoy_resolved_version || steps.plugins.outputs.pi_envoy }}
+          VERSION: ${{ github.event_name == 'push' && fromJSON(needs.plan_and_reserve.outputs.plan).legion.version || steps.version.outputs.version }}
+          PI_LEGION: ${{ github.event_name == 'push' && fromJSON(needs.plan_and_reserve.outputs.plan).pi_legion.resolved_version || steps.plugins.outputs.pi_legion }}
+          PI_ENVOY: ${{ github.event_name == 'push' && fromJSON(needs.plan_and_reserve.outputs.plan).pi_envoy.resolved_version || steps.plugins.outputs.pi_envoy }}
         run: |
           image=$(.github/scripts/repo-paths.sh worker_image)
           omp_pin=$(<.omp-pin)
@@ -639,13 +432,12 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   envoy_image_build:
-    needs: [plan_releases, reserve_releases]
+    needs: plan_and_reserve
     if: >-
       always() && !cancelled() &&
       ((github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main') ||
-      (github.event_name == 'push' &&
-      needs.plan_releases.result == 'success' && needs.reserve_releases.result == 'success' &&
-      (needs.reserve_releases.outputs.legion_envoy == 'reserved' || needs.reserve_releases.outputs.legion_envoy == 'skipped')))
+      (github.event_name == 'push' && needs.plan_and_reserve.result == 'success' &&
+      (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' || needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped')))
     name: Listener binary and image (${{ matrix.arch }})
     strategy: &image_platforms
       fail-fast: true
@@ -774,11 +566,11 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   merge_window_docker:
-    needs: [plan_releases, reserve_releases]
+    needs: plan_and_reserve
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
-      needs.plan_releases.result == 'success' && needs.reserve_releases.result == 'success' &&
-      (needs.reserve_releases.outputs.legion_envoy == 'reserved' || needs.reserve_releases.outputs.legion_envoy == 'skipped')
+      needs.plan_and_reserve.result == 'success' &&
+      (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' || needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped')
     name: merge window docker (${{ matrix.arch }})
     strategy: *image_platforms
     runs-on: ${{ matrix.runner }}
@@ -807,11 +599,11 @@ jobs:
       - *image_credential_tripwire
 
   intake_receiver_docker:
-    needs: [plan_releases, reserve_releases]
+    needs: plan_and_reserve
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
-      needs.plan_releases.result == 'success' && needs.reserve_releases.result == 'success' &&
-      (needs.reserve_releases.outputs.legion_envoy == 'reserved' || needs.reserve_releases.outputs.legion_envoy == 'skipped')
+      needs.plan_and_reserve.result == 'success' &&
+      (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' || needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped')
     name: intake receiver docker (${{ matrix.arch }})
     strategy: *image_platforms
     runs-on: ${{ matrix.runner }}
@@ -873,11 +665,10 @@ jobs:
       - *image_credential_tripwire
 
   envoy_archive_build:
-    needs: [plan_releases, reserve_releases]
+    needs: plan_and_reserve
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
-      needs.plan_releases.result == 'success' && needs.reserve_releases.result == 'success' &&
-      needs.reserve_releases.outputs.legion_envoy == 'reserved'
+      needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -895,7 +686,7 @@ jobs:
           cache: false
       - name: Build agent-secrets binaries
         env:
-          TAG: ${{ needs.plan_releases.outputs.legion_envoy_tag }}
+          TAG: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion_envoy.tag }}
         run: .github/scripts/release-build-agent-secrets.sh
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -914,11 +705,10 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   infra_build:
-    needs: [plan_releases, reserve_releases]
+    needs: plan_and_reserve
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
-      needs.plan_releases.result == 'success' && needs.reserve_releases.result == 'success' &&
-      needs.reserve_releases.outputs.envoy_infra == 'reserved'
+      needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -947,7 +737,7 @@ jobs:
       - uses: ./.github/actions/install-pulumi
       - name: Build and smoke-test the infrastructure archives
         env:
-          VERSION: ${{ needs.plan_releases.outputs.envoy_infra_version }}
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version }}
         run: .github/scripts/release-build-envoy-infra.sh
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -958,10 +748,10 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   nats_hub_build:
-    needs: [plan_releases, reserve_releases]
+    needs: plan_and_reserve
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
-      needs.plan_releases.result == 'success' && needs.reserve_releases.result == 'success'
+      needs.plan_and_reserve.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -1037,14 +827,14 @@ jobs:
 
 
   envoy_publish:
-    needs: [plan_releases, reserve_releases, envoy_image_build, merge_window_docker, intake_receiver_docker, envoy_archive_build]
+    needs: [plan_and_reserve, envoy_image_build, merge_window_docker, intake_receiver_docker, envoy_archive_build]
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
-      needs.plan_releases.result == 'success' && needs.reserve_releases.result == 'success' &&
+      needs.plan_and_reserve.result == 'success' &&
       needs.envoy_image_build.result == 'success' && needs.merge_window_docker.result == 'success' &&
       needs.intake_receiver_docker.result == 'success' &&
-      (needs.reserve_releases.outputs.legion_envoy == 'skipped' ||
-      (needs.reserve_releases.outputs.legion_envoy == 'reserved' && needs.envoy_archive_build.result == 'success'))
+      (needs.plan_and_reserve.outputs.legion_envoy_state == 'skipped' ||
+      (needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved' && needs.envoy_archive_build.result == 'success'))
     uses: ./.github/workflows/release-envoy-listener.yaml
     secrets:
       PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
@@ -1056,17 +846,17 @@ jobs:
       attestations: write
       id-token: write
     with:
-      version: ${{ needs.plan_releases.outputs.legion_envoy_version }}
-      notes: ${{ needs.plan_releases.outputs.legion_envoy_notes == 'true' }}
+      version: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion_envoy.version }}
+      notes: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion_envoy.notes == 'true' }}
 
 
   infra_publish:
-    needs: [plan_releases, reserve_releases, infra_build, nats_hub_build]
+    needs: [plan_and_reserve, infra_build, nats_hub_build]
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
-      needs.plan_releases.result == 'success' && needs.reserve_releases.result == 'success' &&
+      needs.plan_and_reserve.result == 'success' &&
       (needs.nats_hub_build.result == 'success' ||
-      (needs.reserve_releases.outputs.envoy_infra == 'reserved' && needs.infra_build.result == 'success'))
+      (needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_build.result == 'success'))
     uses: ./.github/workflows/release-envoy-infra.yaml
     permissions:
       contents: write
@@ -1074,17 +864,18 @@ jobs:
       attestations: write
       id-token: write
     with:
-      infra_version: ${{ needs.reserve_releases.outputs.envoy_infra == 'reserved' && needs.infra_build.result == 'success' && needs.plan_releases.outputs.envoy_infra_version || '' }}
-      infra_notes: ${{ needs.reserve_releases.outputs.envoy_infra == 'reserved' && needs.infra_build.result == 'success' && needs.plan_releases.outputs.envoy_infra_notes == 'true' }}
+      infra_version: ${{ needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_build.result == 'success' && fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version || '' }}
+      infra_notes: ${{ needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_build.result == 'success' && fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.notes == 'true' }}
       provider_version: ${{ needs.infra_build.outputs.provider_version }}
       nats_digest: ${{ needs.nats_hub_build.result == 'success' && needs.nats_hub_build.outputs.digest || '' }}
 
 
   publish:
-    needs: [plan_releases, reserve_releases, legion_build, pi_envoy_build, pi_legion_build, claude_envoy_build, worker_image]
+    needs: [plan_and_reserve, legion_build, pi_envoy_build, pi_legion_build, claude_envoy_build, worker_image]
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
-      needs.plan_releases.result == 'success' && needs.reserve_releases.result == 'success'
+      needs.plan_and_reserve.result == 'success' &&
+      (needs.plan_and_reserve.outputs.worker_any_reserved == 'true' || needs.worker_image.result == 'success')
     uses: ./.github/workflows/worker-image.yaml
     permissions:
       contents: write

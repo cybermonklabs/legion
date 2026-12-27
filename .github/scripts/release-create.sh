@@ -6,11 +6,20 @@ refuse() {
   exit 1
 }
 
-provider=false reserve=false
-case ${1:-} in
-  --provider) provider=true; shift ;;
-  --reserve) reserve=true; shift ;;
-esac
+gh_http_status() {
+  local err pattern='^gh: .* \(HTTP ([0-9]{3})\)$'
+  err=$(<"$1")
+  if [[ $err != *$'\n'* && $err =~ $pattern ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+  fi
+}
+
+reserve=false
+if [ "${1:-}" = --reserve ]; then
+  reserve=true
+  shift
+fi
+[[ ${1:-} != -* ]] || refuse "Unknown option: $1"
 tag=${1:?release tag}
 repo=${GITHUB_REPOSITORY:?repository}
 sha=${GITHUB_SHA:?source commit}
@@ -20,6 +29,12 @@ number='(0|[1-9][0-9]*)'
 semver="$number\\.$number\\.$number"
 automatic_tag="^(legion|legion-envoy|pi-envoy|pi-legion|claude-envoy|envoy-infra)-v$semver$"
 provider_tag="^envoy-infra-aws-v$semver-infra8591\\.[1-9][0-9]*$"
+provider=false
+if [[ $tag =~ $provider_tag ]]; then
+  provider=true
+elif ! [[ $tag =~ $automatic_tag ]]; then
+  refuse "Tag $tag belongs to no release family."
+fi
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
@@ -52,18 +67,13 @@ workflow_tree() {
 
 if $reserve; then
   [ "$#" -eq 1 ] || refuse 'Reserve exactly one tag.'
-  if [[ $tag =~ $provider_tag ]]; then
-    provider=true
-  elif ! [[ $tag =~ $automatic_tag ]]; then
-    refuse "Tag $tag belongs to no release family."
-  fi
   read_tag
   if [ -z "$commit" ]; then
     status=201
     if ! response=$(gh api "repos/$repo/git/refs" --method POST -f "ref=refs/tags/$tag" -f "sha=$sha" \
       2>"$work/github-error"); then
       cat "$work/github-error" >&2
-      status=$(sed -nE 's/^gh: .* \(HTTP ([0-9]{3})\)$/\1/p' "$work/github-error")
+      status=$(gh_http_status "$work/github-error")
     fi
     case $status in
       201 | 403 | 422) read_tag ;;
@@ -100,7 +110,6 @@ fi
 notes=${2:?notes file}
 shift 2
 if $provider; then
-  [[ $tag =~ $provider_tag ]] || refuse "Tag $tag is not a pinned provider tag."
   for asset in "$@"; do
     name=${asset##*/}
     [[ $name =~ ^[A-Za-z0-9._-]+$ && $name != SHA256SUMS && -f $asset && ! -L $asset ]]
@@ -177,7 +186,7 @@ if release=$(gh api "repos/$repo/releases/tags/$tag" 2>"$work/github-error"); th
   fi
   refuse "Release $tag is a draft or has no asset list."
 fi
-if ! grep -qF '(HTTP 404)' "$work/github-error"; then
+if [[ $(gh_http_status "$work/github-error") != 404 ]]; then
   cat "$work/github-error" >&2
   exit 1
 fi

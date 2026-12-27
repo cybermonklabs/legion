@@ -566,7 +566,8 @@ Any `DISPATCH_E2E_PROCESSES` other than `1`, `2` or unset is refused.
 
 A B of its own comes from `packages/envoy/scripts/build-dispatch-build.sh`, which builds a release of this repository into one directory: the server as `envoy-dispatch`, its web dist as `web/`, and the commit it built as `COMMIT`.
 For a local comparison, `--previous-release` builds the newest public `legion-envoy-v*` release in the history of `git merge-base HEAD origin/main`, and `--commit <sha|tag>` builds any release from `legion-envoy-v30.11.0` on.
-It passes over a tag whose GitHub release is absent, a draft or a prerelease, so it needs a `gh` that can read this repository.
+It skips tags with absent releases, drafts and prereleases, so bare reservation tags are never comparison builds.
+It needs `gh` access to this repository and stops on any other failed release read.
 It reads `origin/main` and the release tags, which a clone may have to fetch first, from the repository root:
 
 ```bash
@@ -632,10 +633,10 @@ The walk and focus rows run either kind.
 The roll rows stop every process of one build under a tab of that build, and the tab then loads each of its lazy files from the process left.
 The Bazel shards require a lazy file unique to each build and fail before running Playwright if either is missing.
 Outside Bazel, where the pair lacks a witness in either direction, the retention rows use
-`DISPATCH_E2E_RETENTION_BUILD` or run `e2e/tools/retention-pair.ts` to find an earlier release with
-witnesses both ways. The tool prints the pair's verdict and builds candidate public releases from newest
-to oldest with `build-dispatch-build.sh`, and stops when `gh` cannot say whether one is public. Its last line is the selected build directory, or empty
-when the supplied pair already qualifies.
+`DISPATCH_E2E_RETENTION_BUILD` or run `e2e/tools/retention-pair.ts` to find an earlier release with witnesses both ways.
+The tool prints the pair's verdict and builds candidate public releases from newest to oldest with `build-dispatch-build.sh`.
+It stops when `gh` cannot establish whether a candidate is public.
+Its last line is the selected build directory, or empty when the supplied pair already qualifies.
 
 The walk rows also check browser RUM where the run serves it.
 While B runs this tree's server (no `DISPATCH_E2E_BINARY_B`), the harness gives both servers fixture RUM settings that forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog.

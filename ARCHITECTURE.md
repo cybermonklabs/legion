@@ -112,11 +112,13 @@ Each package below belongs to one part or is shared by several; its line names t
   `.github/workflows/release.yaml` releases the `legion` binary, which embeds the role prompts, the Oh My Pi and Claude Code plugins on npm, and the worker image with the pair of Oh My Pi plugins that `legion` links.
   `.github/workflows/release-envoy-listener.yaml` releases the Envoy image, which holds the listener, the Dispatch server with the web app's build, the broker and `agent-secrets`.
   `.github/workflows/release-envoy-infra.yaml` releases the Pulumi plugin of `packages/envoy/infra`.
-  A read-only job freezes the six automatic-version release plans before a dependency-free job reserves their source tags with the run token.
-  GitHub can refuse a new tag when the source's workflow files differ from `main`, so reservation precedes builds and publication accepts only an existing tag at that source.
-  A proved workflow-drift refusal defers that family to a later eligible push; an unreadable comparison or other refusal fails.
-  The fixed-version AWS provider reserves its tag in its own workflow and treats every reservation refusal as fatal.
-  Builds remain credential-free; the deploy key reaches only the Listener's comparison-pin writer.
+  `.github/workflows/release-plan-reserve.yaml` holds `release-production` with `queue: max` while a read-only job freezes the six automatic-version plans and a dependency-free job reserves their exact source tags.
+  Builds run concurrently outside that shared lock; each versioned publisher reacquires it and revalidates its exact tag and public-release coverage before its first public write.
+  A skipped plugin supplies its previous public version; a superseded or deferred plugin cannot be embedded in a Legion release or worker image.
+  Bare tags, drafts and prereleases reserve names but never establish that changes shipped.
+  Proven workflow drift defers an automatic family; other reservation refusals fail.
+  The fixed-version AWS provider reserves before preparing its source and treats every refusal as fatal.
+  Only the Listener's comparison-pin writer receives the deploy key.
 
 - Each project runs one daemon: on a shared box, with its tmux server (`docs/deployment.md`), or on Kubernetes, with one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
   A host runs one Envoy listener for its sessions (`packages/envoy/docs/architecture.md`); a pod reaches the listener at the deployment's `envoy_url`.

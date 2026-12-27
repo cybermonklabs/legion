@@ -4,44 +4,45 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-origin=$work/origin.git
-export GIT_CONFIG_GLOBAL=$work/gitconfig GIT_CONFIG_NOSYSTEM=1
-git config --global user.name Release
-git config --global user.email release@example.invalid
-mkdir -p "$work/bin" "$work/repo/widget/.changes/unreleased"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+mkdir -p "$work/bin" "$work/seed/widget/.changes/unreleased"
+
 cat > "$work/bin/gh" <<'SH'
 #!/usr/bin/env bash
-set -euo pipefail
 [[ "$#" -eq 4 && "$1" == api && "$2" == repos/example/project/releases/tags/* && "$3" == --jq ]] || exit 2
 tag=${2##*/}
 case $(awk -v tag="$tag" '$1 == tag { print $2 }' "$RELEASE_TAGS") in
-  public) draft=false prerelease=false ;;
-  draft) draft=true prerelease=false ;;
-  prerelease) draft=false prerelease=true ;;
-  invalid) draft=null prerelease=null ;;
-  unreadable) echo 'gh: Server Error (HTTP 502)' >&2; exit 1 ;;
+  public) echo public ;;
+  draft | prerelease) echo unpublished ;;
+  invalid) echo unexpected ;;
+  unreadable) echo 'gh: Service Unavailable (HTTP 503)' >&2; exit 1 ;;
+  spoofed-502) echo 'gh: proxy got (HTTP 404) upstream (HTTP 502)' >&2; exit 1 ;;
+  spoofed-bare) echo 'upstream error mentioning (HTTP 404)' >&2; exit 1 ;;
+  spoofed-multiline) printf 'gh: upstream (HTTP 404)\ngh: Bad Gateway (HTTP 502)\n' >&2; exit 1 ;;
   *) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
 esac
-printf '{"tag_name":"%s","target_commitish":"main","draft":%s,"prerelease":%s,"assets":[]}\n' \
-  "$tag" "$draft" "$prerelease" | jq -r "$4"
 SH
 cat > "$work/bin/npm" <<'SH'
 #!/usr/bin/env bash
-[[ "$*" = 'view --json --prefer-online example version' ]] || exit 2
-if [ "$NPM_LATEST" = unreadable ]; then
-  echo 'npm error code E503' >&2
-  echo '{"error":{"code":"E503"}}'
-  exit 1
-fi
-printf '"%s"\n' "$NPM_LATEST"
+[[ "$*" == 'view --json --prefer-online example version' ]] || exit 2
+printf '%s\n' "$*" >> "$NPM_CALLS"
+case "${NPM_LATEST:-}" in
+  missing) echo '{"error":{"code":"E404"}}'; exit 1 ;;
+  unreadable) echo '{"error":{"code":"E503"}}'; exit 1 ;;
+  *) printf '"%s"\n' "$NPM_LATEST" ;;
+esac
 SH
 chmod +x "$work/bin/gh" "$work/bin/npm"
 
+origin=$work/origin.git
 git init -q --bare -b main "$origin"
-cd "$work/repo"
-git init -q -b main
-git remote add origin "$origin"
-cat > widget/.changie.yaml <<'YAML'
+git init -q -b main "$work/seed"
+git -C "$work/seed" config user.name Release
+git -C "$work/seed" config user.email release@example.invalid
+git -C "$work/seed" config commit.gpgsign false
+git -C "$work/seed" config tag.gpgSign false
+git -C "$work/seed" remote add origin "$origin"
+cat > "$work/seed/widget/.changie.yaml" <<'YAML'
 changesDir: .changes
 unreleasedDir: unreleased
 changelogPath: CHANGELOG.md
@@ -53,57 +54,64 @@ kinds:
   - label: Fixed
     auto: patch
 YAML
-git add widget
-git commit -qm initial
-initial=$(git rev-parse HEAD)
 
 push() {
-  local name=$1 kind=$2 type=$3
-  printf 'kind: %s\nbody: %s\n' "$kind" "$name" > "widget/.changes/unreleased/$name.yaml"
-  git add widget
-  git commit -qm "$type: $name"
-  git push -q origin HEAD
+  local name=$1 kind=$2 message=$3
+  printf 'kind: %s\nbody: %s\n' "$kind" "$name" > "$work/seed/widget/.changes/unreleased/$name.yaml"
+  git -C "$work/seed" add widget
+  git -C "$work/seed" commit -qm "$message"
+  git -C "$work/seed" rev-parse HEAD
 }
-push older Fixed fix
-older=$(git rev-parse HEAD)
-push newer Added feat
-newer=$(git rev-parse HEAD)
-push next Fixed fix
-next=$(git rev-parse HEAD)
-git checkout -q -b side "$older"
-push side Fixed fix
-side=$(git rev-parse HEAD)
-git checkout -q main
+
+git -C "$work/seed" add widget
+git -C "$work/seed" commit -qm initial
+initial=$(git -C "$work/seed" rev-parse HEAD)
+older=$(push older Fixed 'fix: first push')
+newer=$(push newer Added 'feat: second push')
+next=$(push next Fixed 'fix: third push')
+git -C "$work/seed" checkout -q -b side "$older"
+side=$(push side Fixed 'fix: side branch')
+git -C "$work/seed" checkout -q main
+git -C "$work/seed" push -q origin main side
+
+git clone -q "$origin" "$work/run"
+git -C "$work/run" config user.name Release
+git -C "$work/run" config user.email release@example.invalid
 
 remote() {
-  local entry version source state
+  local spec version target state
   git -C "$origin" for-each-ref --format='delete %(refname)' refs/tags | git -C "$origin" update-ref --stdin
   : > "$work/releases"
-  for entry in "$@"; do
-    IFS=: read -r version source state <<< "$entry"
-    git -C "$origin" tag "widget-v$version" "$source"
-    printf 'widget-v%s %s\n' "$version" "$state" >> "$work/releases"
+  for spec in "$@"; do
+    IFS=: read -r version target state <<< "$spec"
+    git -C "$origin" update-ref "refs/tags/widget-v$version" "$(git -C "$origin" rev-parse "$target")"
+    [ "$state" = bare ] || printf 'widget-v%s %s\n' "$version" "$state" >> "$work/releases"
   done
 }
 
 annotate() {
-  git -C "$origin" tag -f -a -m "$1" "widget-v$1" "widget-v$1^{commit}" >/dev/null
+  local tag="widget-v$1" target
+  target=$(git -C "$origin" rev-parse "refs/tags/$tag^{commit}")
+  git -C "$origin" -c user.name=Release -c user.email=release@example.invalid -c tag.gpgSign=false \
+    tag -af "$tag" -m "annotated $tag" "$target"
 }
 
 checkout() {
-  rm -rf -- "$work/run"
-  git clone -q "$origin" "$work/run"
   git -C "$work/run" checkout -q --detach "$1"
 }
 
 npm_latest=1.1.0
+status=0
+result=''
+scenario=''
 plan() {
   rm -f -- "$work/notes.md"
+  : > "$work/npm-calls"
   status=0
   result=$(
     cd "$work/run" &&
       env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
-        NPM_LATEST="$npm_latest" \
+        NPM_LATEST="$npm_latest" NPM_CALLS="$work/npm-calls" \
         bash "$root/release-plan.sh" widget-v widget "$work/notes.md" "$@" -- widget 2> "$work/error"
   ) || status=$?
 }
@@ -128,15 +136,29 @@ outputs() {
 expect_release() {
   local version=$1 previous=$2
   shift 2
-  outputs skip=false "version=$version" "previous=$previous" "tag=widget-v$version" notes=true ||
+  outputs skip=false superseded=false "version=$version" "previous=$previous" "tag=widget-v$version" notes=true ||
     fail "expected version $version after $previous"
   [ "$(sed -n 's/^- //p' "$work/notes.md" | sort)" = "$(printf '%s\n' "$@" | sort)" ] ||
     fail "expected exactly these changes in the notes: $*"
 }
 
+expect_plugin_release() {
+  local version=$1 previous=$2
+  shift 2
+  outputs skip=false superseded=false "version=$version" "previous=$previous" "tag=widget-v$version" notes=true "resolved_version=$version" ||
+    fail "expected plugin version $version after $previous"
+  [ "$(sed -n 's/^- //p' "$work/notes.md" | sort)" = "$(printf '%s\n' "$@" | sort)" ] ||
+    fail "expected exactly these changes in the notes: $*"
+}
+
 expect_skip() {
-  outputs skip=true 'version=' "previous=$1" 'tag=' notes=false || fail "expected a skip after $1"
+  outputs skip=true superseded=false 'version=' "previous=$1" notes=false || fail "expected a skip after $1"
   [ ! -e "$work/notes.md" ] || fail 'a skipped plan wrote notes'
+}
+
+expect_superseded() {
+  outputs skip=true superseded=true 'version=' "previous=$1" notes=false || fail "expected superseded after $1"
+  [ ! -e "$work/notes.md" ] || fail 'a superseded plan wrote notes'
 }
 
 expect_failure() {
@@ -167,11 +189,22 @@ only_a_public_release_ships_an_older_source() {
   done
   remote "1.0.1:$older:public" "1.1.0:$newer:bare" "1.1.1:$next:public"
   plan_at "$newer"
-  expect_skip 1.0.1
+  expect_superseded 1.0.1
   plan_at "$next"
   expect_skip 1.1.1
   plan_at "$side"
   expect_release 1.0.2 1.0.1 side
+}
+
+superseded_plugin_has_no_resolved_version() {
+  remote "1.0.1:$older:public" "1.1.0:$next:public"
+  plan_at "$newer" --npm example
+  outputs skip=true superseded=true 'version=' 'previous=1.0.1' notes=false 'resolved_version=' ||
+    fail 'expected superseded plugin to emit empty resolved_version'
+  [ ! -e "$work/notes.md" ] || fail 'a superseded plugin plan wrote notes'
+  plan_at "$next" --npm example
+  outputs skip=true superseded=false 'version=' 'previous=1.1.0' notes=false 'resolved_version=1.1.0' ||
+    fail 'expected unchanged plugin to keep previous as resolved_version'
 }
 
 unrelated_release_reads_are_required() {
@@ -181,7 +214,7 @@ unrelated_release_reads_are_required() {
   expect_release 1.1.0 1.0.1 newer
   remote "1.0.1:$older:public" "1.1.0:$next:public" "1.2.0:$side:public"
   plan_at "$newer"
-  expect_skip 1.0.1
+  expect_superseded 1.0.1
   for state in unreadable invalid; do
     remote "1.0.1:$older:public" "1.2.0:$side:$state"
     plan_at "$newer"
@@ -195,33 +228,60 @@ coalesced_and_reordered_pushes_lose_no_change() {
   expect_release 1.1.0 1.0.0 older newer next
   remote "1.0.0:$initial:public" "1.1.0:$next:public"
   plan_at "$newer"
-  expect_skip 1.0.0
+  expect_superseded 1.0.0
   plan_at "$older"
-  expect_skip 1.0.0
+  expect_superseded 1.0.0
   remote "1.0.0:$initial:public" "1.1.0:$next:bare" "1.1.1:$newer:public"
   plan_at "$next"
   expect_release 1.1.2 1.1.1 next
 }
 
 a_reservation_belongs_to_its_source() {
+  npm_latest=1.1.0
   remote "1.0.1:$older:public"
   plan_at "$newer" --npm example
-  expect_release 1.1.1 1.0.1 newer
+  expect_plugin_release 1.1.1 1.0.1 newer
   remote "1.0.1:$older:public" "1.1.0:$newer:bare"
   plan_at "$newer"
   expect_release 1.1.0 1.0.1 newer
   plan_at "$newer" --npm example
-  expect_release 1.1.0 1.0.1 newer
+  expect_plugin_release 1.1.0 1.0.1 newer
   plan_at "$next"
   expect_release 1.1.1 1.0.1 newer next
   plan_at "$next" --npm example
-  expect_release 1.1.1 1.0.1 newer next
+  expect_plugin_release 1.1.1 1.0.1 newer next
   annotate 1.1.0
   plan_at "$newer" --npm example
-  expect_release 1.1.0 1.0.1 newer
+  expect_plugin_release 1.1.0 1.0.1 newer
   remote "1.0.1:$older:public" "1.1.0:$newer:bare" "1.1.1:$newer:bare"
   plan_at "$newer" --npm example
-  expect_release 1.1.1 1.0.1 newer
+  expect_plugin_release 1.1.1 1.0.1 newer
+}
+
+draft_or_prerelease_not_adopted_as_reservation() {
+  local state
+  npm_latest=missing
+  for state in draft prerelease; do
+    remote "1.0.1:$older:public" "1.1.0:$newer:$state"
+    plan_at "$newer"
+    expect_release 1.1.1 1.0.1 newer
+    plan_at "$newer" --npm example
+    expect_plugin_release 1.1.1 1.0.1 newer
+  done
+  npm_latest=1.1.0
+}
+
+npm_orphan_without_tag_bumps_past_published_version() {
+  npm_latest=33.0.0
+  remote "32.0.0:$older:public"
+  plan_at "$newer" --npm example
+  expect_plugin_release 33.0.1 32.0.0 newer
+  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example version' ] || fail 'the npm orphan was not read'
+  remote
+  plan_at "$newer" --npm example
+  expect_plugin_release 33.0.1 0.0.0 older newer
+  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example version' ] || fail 'npm was not read without any release tag'
+  npm_latest=1.1.0
 }
 
 exact_remote_tags_identify_releases() {
@@ -229,16 +289,21 @@ exact_remote_tags_identify_releases() {
   git -C "$origin" tag archive/refs/tags/widget-v1.1.0 "$older"
   plan_at "$newer"
   expect_release 1.1.0 1.0.1 newer
-  push later Fixed fix
-  remote "1.0.1:$older:public" "1.2.0:$(git rev-parse HEAD):public"
+  local later
+  later=$(push later Fixed 'fix: later')
+  git -C "$work/seed" push -q origin main
+  git -C "$work/run" fetch -q origin main
+  remote "1.0.1:$older:public" "1.2.0:$later:public"
   annotate 1.2.0
-  plan
-  expect_skip 1.0.1
+  plan_at "$later"
+  expect_skip 1.2.0
+  plan_at "$newer"
+  expect_superseded 1.0.1
 }
 
 unreadable_state_plans_nothing() {
   local state
-  for state in unreadable invalid; do
+  for state in unreadable invalid spoofed-502 spoofed-bare spoofed-multiline; do
     remote "1.0.1:$older:public" "1.1.0:$next:$state"
     plan_at "$newer"
     expect_failure
@@ -250,9 +315,11 @@ unreadable_state_plans_nothing() {
   npm_latest=unreadable
   plan_at "$newer" --npm example
   expect_failure
+  npm_latest=1.1.0
   git -C "$work/run" remote set-url origin "$work/absent.git"
   plan
   expect_failure
+  git -C "$work/run" remote set-url origin "$origin"
 }
 
 scenarios=("$@")
@@ -260,9 +327,12 @@ if [ "$#" -eq 0 ]; then
   scenarios=(
     only_public_releases_bound_the_notes
     only_a_public_release_ships_an_older_source
+    superseded_plugin_has_no_resolved_version
     unrelated_release_reads_are_required
     coalesced_and_reordered_pushes_lose_no_change
     a_reservation_belongs_to_its_source
+    draft_or_prerelease_not_adopted_as_reservation
+    npm_orphan_without_tag_bumps_past_published_version
     exact_remote_tags_identify_releases
     unreadable_state_plans_nothing
   )
@@ -271,6 +341,3 @@ for scenario in "${scenarios[@]}"; do
   "$scenario"
   printf 'PASS: %s\n' "$scenario"
 done
-if [ "$#" -eq 0 ]; then
-  bash "$root/release-readers.sh" "$root/../.."
-fi

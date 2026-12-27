@@ -24,6 +24,10 @@ jobs:
   publish:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    concurrency:
+      group: release-production
+      cancel-in-progress: false
+      queue: max
     environment:
       name: release
       deployment: false
@@ -52,6 +56,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 1
           persist-credentials: false
           sparse-checkout: .github
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
@@ -96,6 +101,21 @@ jobs:
         with:
           subject-name: ${{ env.NATS_IMAGE }}
           subject-digest: ${{ inputs.nats_digest }}
+      - name: Check the release source before publishing
+        id: source
+        if: inputs.infra_version != '' || inputs.provider_identity != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -n "$VERSION" ]; then
+            result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" envoy-infra-v --tag "envoy-infra-v$VERSION")
+          else
+            result=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" envoy-infra-aws-v --tag "envoy-infra-aws-v$AWS_VERSION")
+          fi
+          case "$result" in
+            current=true|current=false) printf '%s\n' "$result" >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac
       - name: Check that the pinned AWS provider was published
         if: inputs.infra_version != ''
         env:
@@ -112,7 +132,7 @@ jobs:
           name: envoy-infra-assets
           path: infra-assets
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: inputs.infra_version != ''
+        if: inputs.infra_version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         with:
           subject-path: infra-assets/*.tar.gz
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -121,7 +141,7 @@ jobs:
           name: envoy-infra-notes
           path: ${{ runner.temp }}/infra-notes
       - name: Publish the Pulumi component
-        if: inputs.infra_version != ''
+        if: inputs.infra_version != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           HAS_NOTES: ${{ inputs.infra_notes }}
@@ -146,13 +166,13 @@ jobs:
         if: inputs.provider_identity != ''
         run: test "$(jq -er .identity "provider-assets/pulumi-resource-aws-v$AWS_VERSION-build.json")" = "$AWS_IDENTITY"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: inputs.provider_identity != ''
+        if: inputs.provider_identity != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         with:
           subject-path: provider-assets/*
       - name: Publish the pinned AWS provider
-        if: inputs.provider_identity != ''
+        if: inputs.provider_identity != '' && steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           printf 'Patched Pulumi AWS provider `%s`.\n' "$AWS_VERSION" > notes.md
-          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --provider "envoy-infra-aws-v$AWS_VERSION" "$GITHUB_WORKSPACE/notes.md" provider-assets/*
+          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "envoy-infra-aws-v$AWS_VERSION" "$GITHUB_WORKSPACE/notes.md" provider-assets/*

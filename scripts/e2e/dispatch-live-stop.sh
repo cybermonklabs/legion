@@ -7,7 +7,7 @@ newest_claude_release() {
   local checkout rows tags tag commit
   checkout=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P) || return 1
   rows=$(git -C "$checkout" ls-remote --tags origin 'refs/tags/claude-envoy-v*') || return 1
-  tags=$(jq -Rr 'split("\t")[1] // empty | select(test("^refs/tags/claude-envoy-v[0-9]+\\.[0-9]+\\.[0-9]+$")) | ltrimstr("refs/tags/")' \
+  tags=$(jq -Rr 'split("\t")[1] // empty | select(test("^refs/tags/claude-envoy-v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")) | ltrimstr("refs/tags/")' \
     <<<"$rows" | sort -rV) || return 1
   tag=$(GITHUB_REPOSITORY=cybermonklabs/legion \
     bash "$checkout/packages/envoy/scripts/newest-public-release.sh" <<<"$tags") || return 1
