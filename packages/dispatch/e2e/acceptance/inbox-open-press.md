@@ -566,14 +566,17 @@ Run the same spec and fixture at the frozen base, the commit `DISPATCH_E2E_THREA
 The branch carrying this check must be present in both checkouts; it changes no product code.
 Set `DISPATCH_E2E_THREAD_PARITY_BUILD=base` for the frozen base recording and `DISPATCH_E2E_THREAD_PARITY_BUILD=candidate` for the candidate.
 The base records only completed results, while the candidate records both open stages.
-From `packages/dispatch`, after installing dependencies, run the base first and keep its output directory, then the candidate with that directory and the frozen base's commit:
+From `packages/dispatch`, after installing dependencies, run the base first and keep its output directory, then the candidate with that directory and the frozen base's commit.
+The browser and PostgreSQL come from `e2e/acceptance/browser-stack.sh`, as for the press and the old-client commands below:
 
 ```bash
-bun run build:contracts && NODE_OPTIONS=--max-old-space-size=6144 bun run build:web &&
+bash e2e/acceptance/browser-stack.sh "${TMPDIR:-/work/tmp}/browser-stack.env" &&
+  . "${TMPDIR:-/work/tmp}/browser-stack.env" &&
+  bun run build:contracts && NODE_OPTIONS=--max-old-space-size=6144 bun run build:web &&
   DISPATCH_E2E_THREAD_PARITY_BUILD=candidate \
   DISPATCH_E2E_THREAD_PARITY_BASE_RESULTS=<the base run's output directory> \
   DISPATCH_E2E_THREAD_PARITY_FROZEN_BASE=<the commit the base run's checkout stood at> \
-  DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin bunx playwright test \
+  bunx playwright test \
     --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 \
     --output /work/out/results e2e/inbox-thread-parity.e2e.ts
 ```
