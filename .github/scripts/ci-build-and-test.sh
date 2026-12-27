@@ -22,12 +22,10 @@ ci_bazel_run() {
     timeout --verbose --kill-after=5s "${remaining}s" \
       bash -c 'exec "$0" "$@" 2>&3 3>&-' "$ci_bazel_binary" "$@" 3>&2 2> "$signals" || status=$?
     cat -- "$signals" >&2
-    if (( SECONDS >= ci_bazel_deadline )); then
-      case $status in
-        124) if grep -q 'sending signal TERM' "$signals"; then deadline=true; fi ;;
-        137) if grep -q 'sending signal KILL' "$signals"; then deadline=true; fi ;;
-      esac
-    fi
+    case $status in
+      124) if (( SECONDS >= ci_bazel_deadline )) && grep -q 'sending signal TERM' "$signals"; then deadline=true; fi ;;
+      137) if (( SECONDS >= ci_bazel_deadline + 5 )) && grep -q 'sending signal KILL' "$signals"; then deadline=true; fi ;;
+    esac
   else
     status=124
     deadline=true

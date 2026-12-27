@@ -22,8 +22,7 @@ case $CASE in
     while :; do sleep 0.1; done
     ;;
   killed-after-the-deadline)
-    trap '' TERM
-    (sleep 6; kill -KILL $$) &
+    trap 'kill -KILL $$' TERM
     while :; do sleep 0.1; done
     ;;
   returns-*) exit "${CASE#returns-}" ;;
@@ -48,7 +47,7 @@ want=(
   'stops-on-term 4 timed_out 124'
   'ignores-term 4 timed_out 137'
   'killed-before-the-deadline 60 interrupted 137'
-  'timeout-terminated-before-the-deadline 60 interrupted 137'
+  'timeout-terminated-before-the-deadline 4 interrupted 137'
   'killed-after-the-deadline 4 interrupted 137'
   'returns-124 60 interrupted 124'
   'returns-137 60 interrupted 137'
@@ -81,8 +80,9 @@ for index in "${!want[@]}"; do
     echo "FAIL $name: Bazel's own standard error is not in the log"
     failed=1
   fi
-  if grep -q 'from bazel' "$scratch/$name/ci-build-and-test/deadline-signals"; then
-    echo "FAIL $name: Bazel's own standard error is read as the timeout's"
+  signals=$scratch/$name/ci-build-and-test/deadline-signals
+  if [[ ! -f $signals ]] || grep -q 'from bazel' "$signals"; then
+    echo "FAIL $name: the timeout's signals are not in a file of their own"
     failed=1
   fi
 done
