@@ -47,7 +47,7 @@ func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed
 
 const recordedKeptEndsQuery = `
 	select k.envelope_id, k.role, k.post_kind, k.post_id::text from kept_delivery_expiries k
-	where k.post_kind = 'comment' and exists (select 1 from comment_deliveries d where ` + store.KeptAttemptQueuedSQL + `)
+	where exists (select 1 from comment_deliveries d where ` + store.KeptAttemptQueuedSQL + `)
 	order by k.recorded_at, k.envelope_id, k.role, k.post_id
 	limit $1`
 
