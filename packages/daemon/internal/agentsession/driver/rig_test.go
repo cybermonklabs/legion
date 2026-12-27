@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"math"
 	"os"
@@ -148,11 +149,31 @@ func newRig(t *testing.T, opts rigOptions) *rig {
 		Grace: 300 * time.Millisecond, Poll: opts.poll, Logf: t.Logf,
 	}
 	r.openExecutor()
+	r.reportToolRecords()
 	t.Cleanup(func() { _ = r.exec.Close() })
 	if !opts.deferRegistration {
 		r.registerExecutor("http://127.0.0.1:1", "token")
 	}
 	return r
+}
+
+// reportToolRecords writes what the executor's helpers left behind when a test failed. A tool
+// that never answers leaves its own error in the log file the executor hands it, and that file
+// goes with the temporary directory the moment the test ends.
+func (r *rig) reportToolRecords() {
+	r.t.Cleanup(func() {
+		if !r.t.Failed() {
+			return
+		}
+		_ = filepath.WalkDir(r.execDir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			body, readErr := os.ReadFile(path)
+			r.t.Logf("executor record %s (%d bytes, %v): %s", path, len(body), readErr, body)
+			return nil
+		})
+	})
 }
 
 func (r *rig) openExecutor() {
