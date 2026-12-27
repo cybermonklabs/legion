@@ -1,6 +1,5 @@
 import {
   getDocument,
-  GlobalWorkerOptions,
   type PDFDocumentLoadingTask,
   type PDFDocumentProxy,
   type PDFPageProxy,
@@ -17,11 +16,7 @@ import { loading, unreadablePdf } from "./file-words";
 import { readFailedLine, useFileBytes } from "./useFileBytes";
 import "./pdf-text-layer.css";
 
-const worker = PDFWorker.create({
-  port: (GlobalWorkerOptions.workerPort = new Worker(new URL("./pdf-reader.worker.ts", import.meta.url), {
-    type: "module",
-  })),
-});
+const readerUrl = new URL("./pdf-reader.worker.ts", import.meta.url);
 
 export function PdfView({ artifact, version }: { artifact: Artifact; version: Version }): ReactNode {
   const bytes = useFileBytes(artifact, version, { enabled: true });
@@ -37,15 +32,34 @@ export function PdfView({ artifact, version }: { artifact: Artifact; version: Ve
   useEffect(() => {
     if (blob === undefined) return;
     let active = true;
+    const fail = () => {
+      if (active) setFailed(true);
+    };
+    const port = new Worker(readerUrl, { type: "module" });
+    port.addEventListener("error", fail);
+    port.addEventListener("messageerror", fail);
+    const worker = PDFWorker.create({ port });
     let task: PDFDocumentLoadingTask | undefined;
-    void blob.arrayBuffer().then((buffer) => {
-      if (!active) return;
-      task = getDocument({ data: new Uint8Array(buffer), useWasm: false, useSystemFonts: true, worker });
-      return task.promise.then((value) => { if (active) setDocument(value); });
-    }).catch(() => { if (active) setFailed(true); });
+    void blob
+      .arrayBuffer()
+      .then((buffer) => {
+        if (!active) return;
+        task = getDocument({
+          data: new Uint8Array(buffer),
+          useSystemFonts: true,
+          useWasm: false,
+          worker,
+        });
+        return task.promise.then((value) => {
+          if (active) setDocument(value);
+        });
+      })
+      .catch(fail);
     return () => {
       active = false;
       if (task !== undefined) void task.destroy();
+      worker.destroy();
+      port.terminate();
     };
   }, [blob]);
 

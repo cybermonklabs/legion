@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  The skill-scenario rig sets one deadline, `LEGION_PROOF_DEADLINE_MS` (epoch milliseconds), where each of its limits starts: at the start of each `rig.sh run` and of each turn of a spec run, now plus `SKILL_SCENARIOS_TIMEOUT`, since each turn has that limit of its own, so each spec turn's seed processes get a deadline that starts at that turn; and at the launch of each owner-cases session, now plus that session's own bound (`SKILL_SCENARIOS_TURN_TIMEOUT` or `SKILL_SCENARIOS_TIMEOUT`). A caller that sets `LEGION_PROOF_DEADLINE_MS` itself keeps its own for the whole run, its owner-cases sessions included. `rpc.sh`'s wait for the session's `claims/ready`, the seeds' wait for a spec's settled version before its approval, and spec-rewrite's wait for the asks of the old spec's ask blocks wait until that deadline and then fail naming what they waited for, in place of their own 300 s and 30 s. `rpc.sh` no longer reads `rpc_ready_bound`; `forward_ready` in `rig.sh` keeps its fixed 300 s.
-time: 2026-12-18T23:06:44Z
-custom:
-  Issue: INFRA-8090
