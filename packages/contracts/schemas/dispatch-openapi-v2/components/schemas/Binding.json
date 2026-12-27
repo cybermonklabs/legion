@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "binding_id": {
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    },
+    "start": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "session",
+    "start",
+    "binding_id"
+  ],
+  "type": "object"
+}

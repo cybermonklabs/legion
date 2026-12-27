@@ -63,9 +63,7 @@
 ["TestAKeptCopyEndDoesNotReportAnotherListenersCursor"]	270
 ["TestAKeptCopyEndReportsAStoredCursorAfterItsAckIsLost"]	270
 ["TestAKeptCopyItsDrainNeverForwardedStillReachesTheRolesHolder"]	270
-["TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey"]	270
 ["TestAKeptCopyReachesTheHolderThatClaimedTheRoleUnderTheKeep"]	270
-["TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey"]	270
 ["TestAKeptCopyThatEndsTellingNoOneIsLoggedAtError"]	270
 ["TestAKeptLaneGuardStopsWaitingWhenTheHandoversContextEnds"]	270
 ["TestAKeptRoleCopyIsForwardedOrReturned"]	270
@@ -322,7 +320,6 @@
 ["TestDependencyHealthStatus"]	270
 ["TestDescribeListenerAPIAuth"]	270
 ["TestDispatchClientSendUsesListenerWireContract"]	270
-["TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer"]	270
 ["TestDurableConsumerRestart"]	270
 ["TestDuringTheMoveTwoListenersStoreOneWakeOnEachSubject"]	270
 ["TestEachActReadsTheRecordInBothDirections"]	270
@@ -459,7 +456,6 @@
 ["TestSessionConsumerResumePointBelowTheStreamsFirstSequenceIsAnsweredAGap"]	270
 ["TestSessionConsumerResumePointOfTheCurrentStreamSeedsTheNewConsumer"]	270
 ["TestSessionConsumerRoleClaimKeepsConsumerDelivery"]	270
-["TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff"]	270
 ["TestSessionConsumerWithoutTheGrantProbesItOncePerTenMinutes"]	270
 ["TestSessionEntryFromSubscribe_CarriesHost"]	270
 ["TestSessionEntryFromSubscribe_CarriesSelfSubscribedFlag"]	270

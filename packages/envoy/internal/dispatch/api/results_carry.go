@@ -21,6 +21,7 @@ const resultCarryDescription = "Record a pass carried from an earlier commit. Se
 	"The earlier commit must have a standing pass at the current check revision (409 CARRY_SOURCE_HAS_NO_PASS). " +
 	"A CI job check is 409 CHECK_PROVED_BY_CI, and a live check is 409 CHECK_CANNOT_BE_CARRIED. " +
 	"Unlike a fresh result, a carry uses only Dispatch's stored pull request and result records, not GitHub, and copies the earlier pass's run, surface and negative control. " +
+	"The copied negative_control must be nonblank (400 NEGATIVE_CONTROL_REQUIRED). " +
 	"Dispatch records an ordinary pass at commit, with carried_from and the observed text carried from <earlier commit>: <reason>."
 
 type carryCheckResultInput struct {
@@ -84,6 +85,7 @@ func carryResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
 		{Condition: apicode.CheckRefAmbiguous, Code: apicode.CheckAmbiguous},
 		{Condition: apicode.ResultOfCICheck, Code: apicode.CheckProvedByCI},
+		{Condition: apicode.ResultPassWithoutNegativeControl, Code: apicode.NegativeControlRequired},
 		{Condition: apicode.CarrySourceWithoutStandingPass, Code: apicode.CarrySourceHasNoPass},
 		{Condition: apicode.CarryCommitsNotOnSamePullRequest, Code: apicode.CarrySourceNotInPullRequest},
 		{Condition: apicode.CarryOfLiveCheck, Code: apicode.CheckCannotBeCarried},

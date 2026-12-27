@@ -717,11 +717,18 @@ func TestCallerKeyLaterCopiesKeepTheirScope(t *testing.T) {
 			return count, count == 0
 		})
 		queued, ack := callerKeyPublishQueued(t, harness.client, target, key, false)
-		callerKeyAwaitHandoffs(t, harness.client, target, 2)
-		if answer := acks.answer(t, run.consumer, ack.Sequence, 2); !answer.acknowledged() {
-			t.Fatalf("Dispatch delivery answered %s, want acknowledgement", answer)
-		}
 		awaitDurableState(t, harness.client, run.consumer, 0, ack.Sequence)
+		testwait.Until(t, "the Dispatch delivery handler to return", func() (int64, bool) {
+			count := inFlight.Load()
+			return count, count == 0
+		})
+		testwait.Until(t, "the Dispatch sequence's acknowledgement", func() ([]ackRecord, bool) {
+			answers := acks.of(run.consumer, ack.Sequence)
+			return answers, slices.ContainsFunc(answers, ackRecord.acknowledged)
+		})
+		if count, _ := handoffs(t, harness.client, target); count != 2 {
+			t.Errorf("durable stored %d hand-offs, want two", count)
+		}
 		for _, eventID := range []string{item.EventID, queued.EventID} {
 			count := 0
 			for _, record := range recordsFor(deliveryRecords(t, harness.logs.String(), "listener agent handed off to its legion daemon"), target) {

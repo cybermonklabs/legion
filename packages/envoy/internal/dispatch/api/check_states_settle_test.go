@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -570,6 +571,29 @@ func TestTheSettlerReadsNoCIRecordWithoutAMark(t *testing.T) {
 	rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
 	counting := &countingCIReader{reader: cievents.StoreReader{Queryer: rig.database.Pool}}
 	rig.settler.evidence = counting
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	wantEventSet(t, "#70 at H1", settleOwed(t, rig),
+		stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"}, stateWant{"k3", eachHeadH1, "yes", ""})
+	if reads := counting.reads.Load(); reads == 0 {
+		t.Fatal("the settle of #70 read no CI record, want the record of H1")
+	}
+	counting.reads.Store(0)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	for range 10 {
+		rig.settler.pass(ctx)
+	}
+	if reads := counting.reads.Load(); reads != 0 {
+		t.Fatalf("ten passes with no mark read %d CI records, want none", reads)
+	}
+}
+
+func TestTheSettlerReadsNoCIRecordWithoutAMarkInLegacyMode(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{})
+	owner, name, _ := strings.Cut(ciJobRepository, "/")
+	rig.listener.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", "success", time.Now().UTC().Format(time.RFC3339))
+	counting := &countingCIRecords{records: rig.listener.reader}
+	rig.settler.ciRecords = counting
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	wantEventSet(t, "#70 at H1", settleOwed(t, rig),
 		stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"}, stateWant{"k3", eachHeadH1, "yes", ""})

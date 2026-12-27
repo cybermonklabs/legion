@@ -75,6 +75,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",

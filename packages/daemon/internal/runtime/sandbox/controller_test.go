@@ -154,7 +154,6 @@ func TestTheControllersAgentIsToldItIsTheControllerAndNothingOfATree(t *testing.
 	opts := goldenOptions()
 	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
 	opts.DispatchURL, opts.Dispatch = brokerDispatchFor(opts.AgentSecrets)
-	opts.ControllerSlackChannels = []string{"C00000000", "G00000001"}
 	r, err := configure(opts)
 	if err != nil {
 		t.Fatal(err)
@@ -171,7 +170,7 @@ func TestTheControllersAgentIsToldItIsTheControllerAndNothingOfATree(t *testing.
 		"GH_CONFIG_DIR": GHConfigDir + "/sjawhar", "GH_TOKEN": "", "GITHUB_TOKEN": "", "GH_HOST": "",
 		"LEGION_GH_OWNERS_DIR": GHConfigDir, "LEGION_GH_PATH": opts.Tools.GH,
 		"AGENT_SECRETS_URL": opts.AgentSecrets.URL, "AGENT_SECRETS_KEY_DIR": AgentSecretsKeyDir,
-		"LEGION_SLACK_CHANNELS": "C00000000,G00000001", "OMP_SESSION_EXCLUSIVE": "1",
+		"OMP_SESSION_EXCLUSIVE": "1",
 	} {
 		if env[name] != want {
 			t.Errorf("%s = %q, want %q", name, env[name], want)
@@ -192,7 +191,7 @@ func TestTheControllersAgentIsToldItIsTheControllerAndNothingOfATree(t *testing.
 		"GIT_CONFIG_VALUE_0", "GIT_CONFIG_VALUE_1", "GIT_CONFIG_VALUE_2", "GIT_CONFIG_VALUE_3", "GIT_CONFIG_VALUE_4",
 		"GIT_CONFIG_VALUE_5", "GIT_CONFIG_VALUE_6", "GIT_CONFIG_VALUE_7", "GIT_CONFIG_VALUE_8", "GIT_TERMINAL_PROMPT", "GOCACHE", "GOMODCACHE",
 		"LEGION_BOOT_TOKEN_FILE", "LEGION_CONTROLLER", "LEGION_DAEMON_URL",
-		"LEGION_GENERATION", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH", "LEGION_LEAK_CHECKER_MANIFEST_SHA256", "LEGION_PROJECT", "LEGION_ROLE", "LEGION_SLACK_CHANNELS", "LEGION_STATE_DIR",
+		"LEGION_GENERATION", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH", "LEGION_LEAK_CHECKER_MANIFEST_SHA256", "LEGION_PROJECT", "LEGION_ROLE", "LEGION_STATE_DIR",
 		"OMP_SESSION_EXCLUSIVE", "OMP_SESSION_SQL_DSN_FILE", "OMP_SESSION_STORAGE", "PATH", "PI_SHELL_PREFIX", "POD_UID", "PUBLIC_LEAK_CHECK", "TMPDIR",
 		"XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
 	}; !slices.Equal(told, want) {
@@ -383,42 +382,14 @@ func TestAControllerPodIsNotStaleWhileTheBrokersAddressHolds(t *testing.T) {
 	}
 }
 
-func TestAChangedSlackChannelListMakesOnlyTheControllerStale(t *testing.T) {
-	t.Parallel()
-	channels := func(list ...string) func(*Options) {
-		return func(o *Options) { o.ControllerSlackChannels = list }
-	}
-	g := newRig(t, nil, withOptions(channels()))
-	loc := g.spawn(controllerSpec(t))
-	issue := g.spawn(workerSpec(t))
-	r2 := secondRuntime(t, g, channels("C00000000"))()
-	g.connectRunning(controllerToken, loc.Sandbox.Generation)
-	g.connectRunning(workerToken, issue.Sandbox.Generation)
-	g.eventually("both launchers to report their children to the restarted daemon", func() bool {
-		controller, connected := r2.launchers.state(controllerToken, loc.Sandbox.PodUID)
-		worker, workerConnected := r2.launchers.state(workerToken, issue.Sandbox.PodUID)
-		return connected && controller.Child != nil && workerConnected && worker.Child != nil
-	})
-	observed := map[runtime.Locator]runtime.Observation{}
-	for _, obs := range readopt(t, g.ctx, r2, loc, issue) {
-		observed[obs.Locator] = obs
-	}
-	if obs, want := observed[loc], "LEGION_SLACK_CHANNELS (none), now C00000000"; obs.Kind != runtime.StaleAddress || !strings.Contains(obs.Detail, want) {
-		t.Fatalf("a daemon restarted with another channel list re-adopts the controller as %s (%s), want StaleAddress naming %q", obs.Kind, obs.Detail, want)
-	}
-	if worker := observed[issue]; worker.Kind != runtime.Alive {
-		t.Fatalf("the issue pod's role, whose addresses did not move, is re-adopted as %s (%s), want Alive", worker.Kind, worker.Detail)
-	}
-}
-
-func TestARecordedWatchedWorkflowsEntryMovesNoController(t *testing.T) {
+func TestARecordedSlackChannelsEntryMovesNoController(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
 	loc := g.spawn(controllerSpec(t))
-	const list = "acme/gadgets/y.yml@schedule acme/widgets/x.yaml@push,schedule"
+	const channels = "C00000000,G00000001"
 	rewriteRecord(t, g, loc, func(record map[string]any) {
 		addresses, _ := record["addresses"].([]any)
-		record["addresses"] = append(addresses, map[string]any{"variable": "watched_workflows", "name": list, "sha256": addressDigest(list)})
+		record["addresses"] = append(addresses, map[string]any{"variable": "LEGION_SLACK_CHANNELS", "name": channels, "sha256": addressDigest(channels)})
 	})
 	r2 := secondRuntime(t, g, func(*Options) {})()
 	g.connectRunning(controllerToken, loc.Sandbox.Generation)
@@ -427,7 +398,7 @@ func TestARecordedWatchedWorkflowsEntryMovesNoController(t *testing.T) {
 		return connected && state.Child != nil
 	})
 	if obs := readopt(t, g.ctx, r2, loc)[0]; obs.Kind != runtime.Alive || obs.Locator != loc {
-		t.Fatalf("a daemon restarted over a record holding watched_workflows re-adopts the controller as %s (%s), want Alive", obs.Kind, obs.Detail)
+		t.Fatalf("a daemon restarted over a record holding LEGION_SLACK_CHANNELS re-adopts the controller as %s (%s), want Alive", obs.Kind, obs.Detail)
 	}
 }
 

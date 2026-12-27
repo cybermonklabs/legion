@@ -2,7 +2,6 @@ import {
   controllerToken,
   legionControllerNoticeSubject,
   legionProjectToken,
-  slackMentionTopic,
 } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { scrub } from "@legion/contracts/held-secrets";
@@ -38,8 +37,8 @@ import {
   requiredEnvironment,
   requiredSecret,
 } from "./classify";
+import { daemonLaunchedController } from "./controller-process";
 import { exitAfterHostStop, type HostStopExit } from "./host-stop";
-import { daemonControllerSlackChannels, daemonLaunchedController } from "./slack-channels";
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
 
@@ -179,7 +178,6 @@ export function createControllerSession(
     if (launched) recordBootstrappedSession(sessionFile);
 
     const project = requiredEnvironment(process.env, "LEGION_PROJECT");
-    const slackChannels = supervised ? daemonControllerSlackChannels(process.env) : [];
     const client = daemon();
     const served = await client.health();
     const servedRole = controllerToken(legionProjectToken(served.project, "the daemon's project"));
@@ -327,14 +325,6 @@ export function createControllerSession(
       envoyContext,
       registration.claimToken
     ).catch(heardStop);
-    for (const channel of slackChannels) {
-      await subscribeLegionNotice(
-        sessionID,
-        slackMentionTopic(channel),
-        envoyContext,
-        registration.claimToken
-      ).catch(heardStop);
-    }
     if (supervised) {
       markStartupTurnSent(sessionID);
       startTurnSession = sessionID;

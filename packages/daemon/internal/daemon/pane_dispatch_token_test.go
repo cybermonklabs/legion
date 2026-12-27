@@ -2,11 +2,14 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -75,6 +78,66 @@ func TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken(t *testing.T) {
 	}
 	if _, ok := pane["AGENT_SECRETS_URL"]; !ok {
 		t.Errorf("a pane inherits no AGENT_SECRETS_URL from %q: the environment read is not the daemon's", o.environ)
+	}
+}
+
+func TestPrepareTmuxOnlyCopiesTheSharedDispatchBearerForLegacyOrClaude(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		backends       map[claim.Role]runtime.Backend
+		existing, want string
+	}{
+		{"Codex and Oh My Pi", map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendCodex}, "", ""},
+		{"Codex and Oh My Pi with an existing file", map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendCodex}, "existing-fixture", "existing-fixture"},
+		{"Codex and Claude", map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendCodex, claim.RoleReviewer: runtime.BackendClaude}, "", "fixture-bearer"},
+		{"legacy Oh My Pi", nil, "", "fixture-bearer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfig(t)
+			cfg.DispatchURL, cfg.DispatchTokenBroker, cfg.WorkerBackends = "https://dispatch.example", true, tc.backends
+			path := runtime.SecretFilePath(cfg.StateDir, runtime.DispatchTokenFileName)
+			if tc.existing != "" {
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(tc.existing), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reads := tmuxReads{launches: map[runtime.Backend]launchReads{}}
+			for _, backend := range cfg.Backends() {
+				reads.launches[backend] = launchReads{launcher: tmux.NewOmpLauncher(nil, "omp")}
+			}
+			o := fakeRuntime(fake.NewRuntime(), &built{})
+			if err := prepareTmux(cfg, quietLogger(), o, "fixture-bearer", reads, &plan{}); err != nil {
+				t.Fatal(err)
+			}
+			body, err := os.ReadFile(path)
+			if tc.want == "" && !errors.Is(err, os.ErrNotExist) || tc.want != "" && (err != nil || string(body) != tc.want) {
+				t.Fatalf("shared Dispatch bearer fixture did not have the expected state: %v", err)
+			}
+		})
+	}
+}
+
+func TestBrokerOnlyTmuxBootDoesNotReadTheConfiguredSharedDispatchBearer(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.DispatchURL, cfg.DispatchTokenBroker = "https://dispatch.example", true
+	cfg.DispatchTokenFile = filepath.Join(t.TempDir(), "absent-shared-bearer")
+	cfg.Runtime.Tmux = &config.Tmux{PaneEnv: map[string]string{
+		"LEGION_CODEX_BASE_URL": "https://models.example/v1", "LEGION_CODEX_MODEL": "codex-example",
+		"LEGION_CODEX_TOKEN_FILE": filepath.Join(t.TempDir(), "gateway-token"),
+	}}
+	cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendCodex}
+	environ := tmuxBootEnviron(cfg.StateDir, "LEGION_CODEX_PATH="+filepath.Join(t.TempDir(), "absent-codex"))
+	_, err := readBoot(cfg, environ, func(string) string { return "" }, false, thisHost(), "", quietLogger())
+	if err == nil || !strings.Contains(err.Error(), "LEGION_CODEX_PATH") {
+		t.Fatalf("broker-only boot should reach launcher resolution with its legacy file missing: %v", err)
+	}
+	cfg.WorkerBackends[claim.RoleReviewer] = runtime.BackendClaude
+	_, err = readBoot(cfg, environ, func(string) string { return "" }, false, thisHost(), "", quietLogger())
+	if err == nil || !strings.Contains(err.Error(), "dispatch_token_file") {
+		t.Fatalf("mixed boot should require the Claude bearer before launcher resolution: %v", err)
 	}
 }
 

@@ -230,6 +230,7 @@ test("the entry's request and answer files parse, and a request with an unknown 
     "world answer": [WorldAnswer, WORLD_ANSWER],
     "launch request": [LaunchRequest, LAUNCH_REQUEST],
     "launch answer": [LaunchAnswer, LAUNCH_ANSWER],
+    "launch answer of a controller": [LaunchAnswer, { ...LAUNCH_ANSWER, start: "Start." }],
     "plan request": [PlanRequest, PLAN_REQUEST],
     "plan answer": [PlanAnswer, PLAN_ANSWER],
   } as const;

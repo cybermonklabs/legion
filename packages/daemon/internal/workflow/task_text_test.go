@@ -928,6 +928,21 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 	}
 }
 
+func TestOwnerAcceptanceInstructionsPreserveLaterPlanText(t *testing.T) {
+	t.Parallel()
+	const lead, old, current, merged = "Accept the tested change.", "Old task decision.", "Current task decision.", "Merged child #42."
+	task := lead + ownersText(old) + merged
+	withGuidance := WithOwnerAcceptanceGuidance(task)
+	want := lead + ownerAcceptanceGuidance + ownersText(current) + merged
+	got := WithOwnerAcceptanceGuidance(WithTaskText(withGuidance, current))
+	if got != want {
+		t.Fatalf("redelivered acceptance = %q; want %q", got, want)
+	}
+	if malformed := task + ownerAcceptanceGuidance; WithTaskText(malformed, current) != malformed {
+		t.Fatal("control: a task with guidance appended after the fence unexpectedly accepts new plan text")
+	}
+}
+
 func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 	t.Parallel()
 	const was = "Build the widget.\n````\nThe owner's own fence.\n````"

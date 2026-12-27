@@ -3113,20 +3113,16 @@ wait_dispatch_quiet() {
 }
 
 wait_block_index() {
-  local db=$1 parts=() sql pending started=$EPOCHSECONDS logged=$EPOCHSECONDS
-  if pg_has_table "$db" document_block_versions; then parts+=("(select count(*) from document_block_versions where version is null)"); fi
-  if pg_has_table "$db" block_grammar_owed; then parts+=("(select count(*) from block_grammar_owed)"); fi
-  if ((${#parts[@]} == 0)); then
+  local db=$1 counts='' pending started=$EPOCHSECONDS logged=$EPOCHSECONDS
+  if pg_has_table "$db" document_block_versions; then counts="(select count(*) from document_block_versions where version is null)"; fi
+  if pg_has_table "$db" block_grammar_owed; then counts="${counts:+$counts+}(select count(*) from block_grammar_owed)"; fi
+  if [ -z "$counts" ]; then
     note "database $db has no block-index backfill tables"
     return 0
   fi
-  sql="select $(
-    IFS=+
-    printf '%s' "${parts[*]}"
-  )"
   note "waiting for Dispatch's block-index backfill in $db (at most 3600 s)"
   while :; do
-    pending=$(psql_at "$db" "$sql") || die "counting the block-index entries owed in $db failed"
+    pending=$(psql_at "$db" "select $counts") || die "counting the block-index entries owed in $db failed"
     [ "$pending" != 0 ] || break
     ((EPOCHSECONDS - started < 3600)) || die "Dispatch still owes $pending block-index entries after 3600 s"
     if ((EPOCHSECONDS - logged >= 30)); then

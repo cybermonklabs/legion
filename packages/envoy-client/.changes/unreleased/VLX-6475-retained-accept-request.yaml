@@ -1,0 +1,6 @@
+kind: Added
+body: |
+  `DispatchClient.acceptMessageDelivery` accepts a retained request key so the managed Codex session can recover its original accepted response after a restart.
+time: 2026-12-26T14:18:39Z
+custom:
+  Issue: VLX-6475

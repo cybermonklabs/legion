@@ -615,7 +615,7 @@ pushTest(
           "Settings is opened again in the same document"
         ).toBe(true);
         await expect(toggle).toHaveAccessibleDescription("Turning on…");
-        await tabTo(page, toggle, "the box opened again", 40, "Shift+Tab");
+        await tabTo(page, toggle, "the box opened again", 64, "Shift+Tab");
         await page.keyboard.press("Space");
         await afterPress(page);
         expect(await changesStarted(), "Space on the box opened again starts no change").toBe(1);

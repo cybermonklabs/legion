@@ -136,7 +136,8 @@ export interface LegionDaemonClient {
   ) => Promise<z.output<typeof LegionWaitNewsResponse>>;
   readonly exit: (input: ExitInput) => Promise<void>;
   readonly turnOutcome: (
-    input: z.input<typeof LegionTurnOutcomeRequest>
+    input: z.input<typeof LegionTurnOutcomeRequest>,
+    options?: { readonly signal?: AbortSignal }
   ) => Promise<z.output<typeof LegionTurnOutcomeResponse> | undefined>;
   readonly activity: (
     input: ActivityInput,
@@ -724,13 +725,14 @@ export function createLegionDaemonClient(
     ready: (input, options) => acknowledge("/legion/v1/claims/ready", input, options?.signal),
     readyForUpdate: (input) => acknowledge("/legion/v1/claims/ready-for-update", input),
     exit: (input) => acknowledge("/legion/v1/claims/exit", input),
-    turnOutcome: async (input) => {
+    turnOutcome: async (input, options) => {
       try {
         return await post(
           "/legion/v1/claims/turn-outcome",
           LegionTurnOutcomeRequest,
           LegionTurnOutcomeResponse,
-          input
+          input,
+          options?.signal
         );
       } catch (error) {
         if (retiredClaimRefusal(error)) return undefined;
