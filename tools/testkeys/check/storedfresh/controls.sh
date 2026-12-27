@@ -79,12 +79,17 @@ build_tool() { # name sed-expression
 	# Two statements: bash expands every word of one `local` before it assigns any of them, so a
 	# second name on the same line reads the first as unset, and `set -u` ends the run there.
 	local name=$1 expr=$2
-	local copy=$D/$name-tools
+	local tree=$D/$name-tree
+	local copy=$tree/tools
 	if [ -x "$D/$name/testkeys-traced" ]; then
 		say "$name: already built"
 		return 0
 	fi
-	rm -rf "$copy"
+	# The checkout with a copy of tools/ in it: tools/ imports packages/envoy and builds under the
+	# repository's go.work, so the copy stands among links to everything else the checkout holds.
+	rm -rf "$tree"
+	mkdir -p "$tree" || return 1
+	find "$root" -mindepth 1 -maxdepth 1 ! -name tools ! -name .git -exec ln -s -t "$tree" {} + || return 1
 	cp -a "$root/tools" "$copy" || return 1
 	if [ -n "$expr" ]; then
 		local before after
