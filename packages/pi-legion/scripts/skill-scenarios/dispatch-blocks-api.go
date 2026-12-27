@@ -123,15 +123,12 @@ func SkillScenariosReadUpload(contentType string, body []byte, query string) (*S
 	request := httptest.NewRequest(http.MethodPost, "/api/v1?"+query, bytes.NewReader(body))
 	request.Header.Set("Content-Type", contentType)
 	answer := httptest.NewRecorder()
-	request.Body = http.MaxBytesReader(answer, request.Body, maxArtifactBlobSize+(1<<20))
 	var input artifactUploadInput
 	read, multipart := false, false
 	switch requestType, _, err := mime.ParseMediaType(contentType); {
-	case err == nil && requestType == "application/json":
-		input, read = (&server{}).jsonArtifactUpload(answer, request)
-	case err == nil && requestType == "multipart/form-data":
-		multipart = true
-		input, read = (&server{}).multipartArtifactUpload(answer, request)
+	case err == nil && (requestType == "application/json" || requestType == "multipart/form-data"):
+		multipart = requestType == "multipart/form-data"
+		input, read = skillScenariosUploadInput(answer, request, multipart)
 	default:
 		(&server{}).uploadArtifactFor(answer, request, artifactTarget{})
 	}

@@ -13,7 +13,8 @@ import (
 
 const (
 	projectPrivacyStatePattern = "/projects/{key}/privacy-state"
-	projectPrivacyAckPattern   = projectPrivacyStatePattern + "/acks/{store}"
+	projectPrivacyStorePath    = "store"
+	projectPrivacyAckPattern   = projectPrivacyStatePattern + "/acks/{" + projectPrivacyStorePath + "}"
 )
 
 var privacyStoreRoutes = []string{
@@ -90,15 +91,7 @@ func (s *server) getProjectPrivacyState(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) putProjectPrivacyAck(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.admittedCaller(w, r)
-	if !ok {
-		return
-	}
-	storeName := r.PathValue("store")
-	if s.privacyStoreOf(caller) != storeName {
-		writeError(w, r, apicode.PrivacyStoreRequired, privacyStoreMessage)
-		return
-	}
+	storeName := r.PathValue(projectPrivacyStorePath)
 	input := v2Body[projectPrivacyAckInput](r)
 	key := r.PathValue("key")
 	if input.Held != "held" && input.Held != "none" {

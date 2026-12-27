@@ -217,7 +217,10 @@ func (kind callerKind) facts() callerKindFacts {
 			}}
 	case callerPrivacyStore:
 		return callerKindFacts{name: "callerPrivacyStore", auth: "any", code: apicode.PrivacyStoreRequired, message: privacyStoreMessage,
-			lateRefuses: func(s *server, _ *http.Request, actor model.Actor, _ bool) bool { return s.privacyStoreOf(actor) == "" }}
+			lateRefuses: func(s *server, r *http.Request, actor model.Actor, _ bool) bool {
+				listed, named := s.privacyStoreOf(actor), r.PathValue(projectPrivacyStorePath)
+				return listed == "" || (named != "" && named != listed)
+			}}
 	}
 	return callerKindFacts{}
 }

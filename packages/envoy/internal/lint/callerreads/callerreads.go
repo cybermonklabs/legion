@@ -197,7 +197,7 @@ var RuleDecisions = []Entry{
 	{Function: "provesBoxSession", CalledBy: []string{"callerKind.facts"}, Reason: "callerBoxSession (a session's own box sign-in token)"},
 	{Function: "provesServiceAlone", CalledBy: []string{"callerKind.facts"}, Reason: "callerServiceAlone (a verified service-account token, or the broker token of an account entry that names no person and no project)"},
 	{Function: "readsExclusionRoster", CalledBy: []string{"callerKind.facts"}, Reason: "callerExclusionRosterReader (the read-only broker token of the service DISPATCH_EXCLUSION_ROSTER_READERS names for the project)"},
-	{Function: "server.privacyStoreOf", CalledBy: []string{"callerKind.facts", "server.holdToSightClass", "server.putProjectPrivacyAck"}, Reason: "callerPrivacyStore (a service account DISPATCH_PRIVACY_STORES lists), the sight gate's reach of a privacy store, and the acknowledgement's match of its {store} path value"},
+	{Function: "server.privacyStoreOf", CalledBy: []string{"callerKind.facts", "server.holdToSightClass"}, Reason: "callerPrivacyStore (a service account DISPATCH_PRIVACY_STORES lists, on an acknowledgement for the {store} it names), and the sight gate's reach of a privacy store"},
 	{Function: "refusesAllButAnAdmin", CalledBy: []string{"callerKind.facts"}, Reason: "callerAdmin and callerAdminApprove (an administrator on their own sign-in)"},
 }
 

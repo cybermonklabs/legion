@@ -173,9 +173,12 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 	},
 	callerPrivacyStore: func(w *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		credential := call.credential()
-		store := call.actor.Service != nil && call.actor.Owner == nil && credential.ServiceAccount &&
-			w.deps.PrivacyStores[ServiceSubject{Issuer: credential.ServiceAccountIssuer, Subject: *call.actor.Service}] != ""
-		return callerExpect(store, true)
+		if call.actor.Service == nil || call.actor.Owner != nil || !credential.ServiceAccount {
+			return callerRefusesLate
+		}
+		listed := w.deps.PrivacyStores[ServiceSubject{Issuer: credential.ServiceAccountIssuer, Subject: *call.actor.Service}]
+		named, names := call.path["store"]
+		return callerExpect(listed != "" && (!names || named == listed), true)
 	},
 	callerProvenSession: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		return callerExpect(call.dpop && call.actor.Kind == "session" && call.actor.Proven && call.actor.ID != "", true)

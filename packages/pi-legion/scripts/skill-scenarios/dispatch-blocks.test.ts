@@ -23,7 +23,9 @@ import {
   documentTextGlue,
   LAYOUT_GLUE,
   layoutGlue,
+  PREPARED_UPLOAD_GLUE,
   parserDeclarations,
+  preparedUploadGlue,
   READ_BACK_GLUE,
   readBackGlue,
   UPLOAD_PRECONDITION_GLUE_SOURCES,
@@ -933,6 +935,60 @@ test("the admitted-caller glue selects buildable forms that carry a caller on ea
   const mismatched = probe(admittedCallerModule(), declared.source);
   expect(mismatched.exitCode).not.toBe(0);
   expect(mismatched.stderr).toContain("undefined: admittedCallerKey");
+});
+
+const PREPARED_UPLOAD_DECLARATIONS = {
+  prepare:
+    "func (s *server) prepareArtifactUpload(w http.ResponseWriter, r *http.Request, prepared *artifactUploadPreparation, media artifactUploadMedia) {}",
+  read: "func (s *server) readPreparedArtifactUpload(w http.ResponseWriter, r *http.Request, prepared *artifactUploadPreparation) (artifactUploadInput, bool) { return artifactUploadInput{}, true }",
+  other:
+    "func (s *server) prepareArtifactUpload(r *http.Request) *artifactUploadPreparation { return nil }",
+} as const;
+
+test("the prepared-upload glue takes the form whose upload readers the api package declares, and refuses another signature or one reader alone", () => {
+  const commit = "5".repeat(40);
+  const { declared, undeclared } = PREPARED_UPLOAD_GLUE.forms;
+  const { prepare, read, other } = PREPARED_UPLOAD_DECLARATIONS;
+  const module = (...declarations: string[]) =>
+    plantedModule({ "internal/dispatch/api/artifacts.go": ["package api", "", ...declarations] });
+  expect(preparedUploadGlue(ENVOY_MODULE, commit)).toBe(declared.source);
+  expect(preparedUploadGlue(module(prepare, read), commit)).toBe(declared.source);
+  expect(preparedUploadGlue(module(), commit)).toBe(undeclared.source);
+  for (const declarations of [[other, read], [prepare]]) {
+    expect(() => preparedUploadGlue(module(...declarations), commit)).toThrow(
+      `declares of prepareArtifactUpload, readPreparedArtifactUpload: ${declarations.join("; ")}`
+    );
+  }
+});
+
+test("an upload's read answers the file's bytes, and a refusal with its status and code", () => {
+  const parser = built.under(caseBlockSchema(JSON.parse(built.embeddedSchema())).staged);
+  const text = "# Plan\n\nThe naïve reader dropped this file.\n";
+  const form = (part: string) =>
+    Buffer.from(`--fixture\r\nContent-Disposition: form-data; ${part}\r\n--fixture--\r\n`);
+  const contentType = "multipart/form-data; boundary=fixture";
+  const file = parser.readUpload(
+    contentType,
+    form(`name="file"; filename="plan.md"\r\nContent-Type: text/markdown\r\n\r\n${text}`),
+    ""
+  );
+  expect(file.multipart).toBe(true);
+  expect(file.upload).toMatchObject({ content: Buffer.from(text).toString("base64") });
+  const inline = parser.readUpload(
+    "application/json",
+    Buffer.from(JSON.stringify({ name: "plan.md", content: text })),
+    ""
+  );
+  expect(inline.multipart).toBe(false);
+  expect(inline.upload).toMatchObject({ content: Buffer.from(text).toString("base64") });
+  expect(parser.readUpload(contentType, form('name="name"\r\n\r\nplan.md'), "").upload).toEqual({
+    status: 400,
+    body: { code: "INVALID_ARTIFACT", error: expect.any(String) },
+  });
+  expect(parser.readUpload("application/json", Buffer.from("{"), "").upload).toEqual({
+    status: 400,
+    body: { code: "INVALID_JSON", error: expect.any(String) },
+  });
 });
 
 test("a quote in a plan task that holds a stored size is anchored, not refused", () => {
