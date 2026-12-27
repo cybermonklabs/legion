@@ -81,7 +81,7 @@ func TestEachTextReadNamesItsDocument(t *testing.T) {
 					} else if read.asOf && read.route == "/api/v2/me/inbox" {
 						requireScopedInboxAtCut(t, reader, answers[reader.login])
 					}
-					if trees && read.route == "/api/v1/issues/{key}/references" && read.form == "incoming disclosure" {
+					if trees && read.route == "/api/v1/issues/{key}/references" && read.form == "paged incoming links" {
 						requireScopedReferenceNameTrees(t, reader, answers[reader.login])
 					}
 				}

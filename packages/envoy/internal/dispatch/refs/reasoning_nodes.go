@@ -467,6 +467,7 @@ func placedOnBlock(gone string) string {
 }
 
 func loadPlacedReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, ids []string, placement *placedParents, reader *model.Viewer, nodes map[[2]string]resolvedNode) error {
+	kind = registeredKind(kind)
 	args := []any{StoredKindOf(kind), ids, graphstore.StateGone, VisibilityArg(who)}
 	viewer, err := readerArgument(binder(&args), who)
 	if err != nil {

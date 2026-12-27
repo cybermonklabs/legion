@@ -661,7 +661,8 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 	if _, err := readerAccess(who); err != nil {
 		return nil, err
 	}
-	if !slices.Contains(nodeKinds, query.Kind) {
+	known := slices.Index(nodeKinds, query.Kind)
+	if known < 0 {
 		// A kind no loader resolves is the address of no node this build knows, and the
 		// arms answer nothing for it, which is what the read answered while the kind was
 		// bound: every arm of the view states a kind of its own. The route reaches this
@@ -669,6 +670,7 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		// is what keeps a kind out of the statement rather than a case a caller meets.
 		return []edgeRow{}, nil
 	}
+	query.Kind = nodeKinds[known]
 	statement, args, _, _, err := edgeRowsStatement(who, query)
 	if err != nil {
 		return nil, err
