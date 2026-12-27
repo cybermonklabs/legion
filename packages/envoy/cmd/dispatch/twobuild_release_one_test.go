@@ -956,14 +956,18 @@ func TestTheHeadsDirectReplyAnswersAreTheFixture(t *testing.T) {
 
 // ───── (15) a base repeat of a release-1 keyed message write is retryable ───
 
-// releaseOneKeyedDigest is the digest of the tables a keyed message write fills, by table.
+// releaseOneKeyedDigest is the digest of the tables a keyed message write fills, by table: the
+// attempts by their keys alone, since release 1's own first try can write its attempt after the
+// write has answered.
 func releaseOneKeyedDigest(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	all := releaseOneTableDigests(t, database)
 	digest := map[string]string{}
-	for _, table := range []string{"comments", "comment_deliveries", "comment_mentions", "broadcasts", "messages", "message_deliveries", "delivery_intents", "events"} {
+	for _, table := range []string{"comments", "comment_mentions", "broadcasts", "messages", "message_deliveries", "delivery_intents", "events"} {
 		digest[table] = all[table]
 	}
+	digest["comment_deliveries"] = strings.Join(releaseOneStrings(t, database, "list the attempts",
+		`select comment_id::text || ' ' || target || ' ' || attempt from comment_deliveries order by 1`), "\n")
 	return digest
 }
 
@@ -995,12 +999,6 @@ func TestABaseRepeatOfAReleaseOneKeyedMessageWriteIsRetryable(t *testing.T) {
 		t.Run(row.what, func(t *testing.T) {
 			key := uuid.NewString()
 			first := requireReleaseOneStatus(t, "release 1's keyed write", releaseOneCall(t, head, http.MethodPost, row.path, row.body, asReleaseOneKeyed(key)), http.StatusCreated)
-			testwait.Until(t, "release 1's own sends to end, whose outcome is no write of the base's", func() (int, bool) {
-				pending := releaseOneCount(t, roll.database, "count release 1's pending attempts", `
-					select count(*) from comment_deliveries d join comments c on c.id = d.comment_id
-					where not c.moved and d.state = 'pending'`)
-				return pending, pending == 0
-			})
 			before := releaseOneKeyedDigest(t, roll.database)
 			repeat := releaseOneCall(t, base, http.MethodPost, row.path, row.body, asReleaseOneKeyed(key))
 			if repeat.status != http.StatusServiceUnavailable || repeat.code() != "RECOVERY_UNREADABLE" || repeat.header.Get("Idempotency-Replayed") != "" {
