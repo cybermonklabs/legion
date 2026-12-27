@@ -1,4 +1,3 @@
 # Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
 check_test.go 1 timing-as-subject TestASharedCheckKilledByACancelSaysSoWithItsTime: The row checks how long the check ran, which Guard measures on the wall clock (check.go:506 started := time.Now() around a real bash subprocess), against a 2 s floor (stoppedByACancel), so the 2 s before the cancel is a real time span; check.go takes no clock.Clock, and a real child rules out synctest.
 prepush_census_test.go 1 pending
-progress_test.go 1 convertible INFRA-7828: a whole pack's quiet span: the answer row sleeps 1.5 s, inside the 2 s bound, to see the watch keep the read after the pack is whole and before git answers; check that read.Err() stays nil over the same span with testwait.Holds.
