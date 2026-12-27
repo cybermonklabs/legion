@@ -41,14 +41,14 @@ func TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound(t *testing.T
 		t.Run(row.cache, func(t *testing.T) {
 			t.Parallel()
 			const consumer = "listener-healthz-incomplete-read"
-			client := setupTestNATS(t)
+			client := setupPublishTestClient(t)
 			bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
-			registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+			registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 			if err != nil {
 				t.Fatalf("open interest registry: %v", err)
 			}
 			t.Cleanup(registry.StopWatch)
-			sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+			sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 			if err != nil {
 				t.Fatalf("open session registry: %v", err)
 			}
@@ -71,7 +71,7 @@ func TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound(t *testing.T
 				}
 			}
 			var state atomic.Pointer[listenerDeps]
-			state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: caches, consumer: consumer})
+			state.Store(holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: caches, consumer: consumer}))
 			get := func(when string) (int, map[string]any) {
 				t.Helper()
 				recorder := httptest.NewRecorder()
@@ -83,7 +83,10 @@ func TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound(t *testing.T
 			}
 
 			incomplete.Start()
-			waitFor(t, "the first read that could not complete", func() bool { return waits.Rereads() > 0 })
+			testwait.Until(t, "the first read that could not complete", func() (int, bool) {
+				rereads := waits.Rereads()
+				return rereads, rereads > 0
+			})
 			if code, body := get("after the first failed read"); code != http.StatusOK || body["status"] != "healthy" {
 				t.Fatalf("/healthz within the stale bound = %d %v, want 200 healthy", code, body)
 			}

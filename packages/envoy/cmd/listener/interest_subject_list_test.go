@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -59,9 +60,9 @@ func TestTheInterestListAnswersTheRowsThatFollowASubject(t *testing.T) {
 			t.Fatalf("store %s: %v", row.SessionID, err)
 		}
 	}
-	testwait.Eventually(t, "the watcher to reach the last interest write", func() bool {
+	testwait.Until(t, "the watcher to reach the last interest write", func() (store.Interest, bool) {
 		row, ok := rig.registry.Cached(stoppedSession)
-		return ok && row.Stopped
+		return row, ok && row.Stopped
 	})
 
 	read := func(path string) []listenerwire.InterestRow {

@@ -59,7 +59,10 @@ func TestTheSessionsQueryAnswersOnlyTheNamedSessions(t *testing.T) {
 			if test.ready == "session" {
 				servable = rig.sessions.Servable
 			}
-			testwait.Eventually(t, "the "+test.ready+" copy to finish reading", func() bool { return servable() == nil })
+			testwait.Until(t, "the "+test.ready+" copy to finish reading", func() (error, bool) {
+				err := servable()
+				return err, err == nil
+			})
 			assertListRefilling(t, rig.get(path))
 		})
 	}
