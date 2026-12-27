@@ -13,16 +13,17 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-const withheldProjectNotHeld = "project_not_held"
+const withheldProjectNotHeld = listenerwire.ReportProjectNotHeld
 
-const withheldAmbiguousKey = "ambiguous_key"
+const withheldAmbiguousKey = listenerwire.ReportAmbiguousKey
 
-const withheldPrototypeKey = "prototype_key"
+const withheldPrototypeKey = listenerwire.ReportPrototypeKey
 
-const withheldDispatchProjectUnread = "dispatch_project_unread"
+const withheldDispatchProjectUnread = listenerwire.ReportDispatchProjectUnread
 
 func frameKeyWithheld(err error) frameVerdict {
 	if errors.Is(err, errPrototypeFrameKey) {

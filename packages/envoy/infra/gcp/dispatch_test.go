@@ -830,6 +830,10 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "other="+dispatchOidcIssuer
 			a.SessionMoveConsumers = []string{"system:serviceaccount:watch:" + lower + "=other"}
 		}},
+		{"a seed inside a listener account", "listenerAccounts", func(a *gcp.DispatchArgs) {
+			a.OidcAudience = dispatchOidcAudience
+			a.ListenerAccounts = []string{"hub/system:serviceaccount:envoy:" + lower}
+		}},
 		{"a seed inside the project owner fallback", "projectOwnerFallback", func(a *gcp.DispatchArgs) { a.ProjectOwnerFallback = lower + "@example.com" }},
 		{"a seed as the app client ID", "appClientId", func(a *gcp.DispatchArgs) { a.AppClientId = seed }},
 		{"a seed as the app ID", "appId", func(a *gcp.DispatchArgs) { a.AppId = seed }},

@@ -6,8 +6,9 @@
 // /v1/registry/<session_id>, GET /v1/interests/, GET /v1/roles/<role>, the GET routes of
 // /v1/legion/agents and DELETE /v1/sessions/<session_id>, GET /healthz's answer, the hand-off the
 // listener publishes for a stopped Legion agent's daemon (LegionHandoff) and the subject it
-// publishes it on (LegionHandoffSubject), and the envelope and the states they carry. The
-// listener (cmd/listener) writes and reads these types, and so does
+// publishes it on (LegionHandoffSubject), and the envelope and the states they carry. It also holds
+// the one body that the listener sends as a client, its report of a delivery to Dispatch
+// (DeliveryReport). The listener (cmd/listener) writes and reads these types, and so does
 // each of its Go clients: the broker's wake (internal/cipher/wake), Dispatch's client
 // (internal/dispatch/envoy), the load-test harness's listener client (loadtest/listenerclient), the
 // refill rig (internal/testnats/cmd/refillrig), the delivery probe (cmd/envoy-probe/probe), and the
@@ -227,6 +228,7 @@ type SessionInfo struct {
 	LastSeen         int64        `json:"last_seen"`
 	Plugin           string       `json:"plugin,omitempty"`
 	PluginVersion    string       `json:"plugin_version,omitempty"`
+	HostRules        []string     `json:"host_rules,omitempty"`
 	Delivery         string       `json:"delivery"`
 	ClientInstanceID string       `json:"client_instance_id,omitempty"`
 }
@@ -275,6 +277,7 @@ type SessionSuccessors struct {
 	SessionID   string   `json:"session_id"`
 	Principal   string   `json:"principal"`
 	Successors  []string `json:"successors"`
+	Replaced    []string `json:"replaced,omitempty"`
 	ReadPending bool     `json:"read_pending,omitempty"`
 }
 
@@ -306,6 +309,7 @@ type SubscribeRequest struct {
 	TmuxPlace         *TmuxPlace         `json:"tmux_place,omitempty"`
 	Plugin            string             `json:"plugin,omitempty"`
 	PluginVersion     string             `json:"plugin_version,omitempty"`
+	HostRules         []string           `json:"host_rules,omitempty"`
 	ClientInstanceID  string             `json:"client_instance_id,omitempty"`
 	Delivery          *SubscribeDelivery `json:"delivery,omitempty"`
 	HolderEpochs      map[string]uint64  `json:"holder_epochs,omitempty"`
@@ -509,6 +513,7 @@ type Health struct {
 	ConsumerNames        string   `json:"consumer_names,omitempty"`
 	ConsumerNamesUnknown string   `json:"consumer_names_unknown,omitempty"`
 	Cutover              *string  `json:"cutover,omitempty"`
+	DeliveryReports      *bool    `json:"delivery_reports,omitempty"`
 	Error                string   `json:"error,omitempty"`
 	Google               *bool    `json:"google"`
 	Key                  string   `json:"key,omitempty"`

@@ -159,6 +159,9 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"sessionMoveConsumers", func(a *gcp.DispatchArgs) {
 			a.SessionMoveConsumers = []string{"system:serviceaccount:watch:agent-session-watch=other"}
 		}},
+		{"listenerAccounts", func(a *gcp.DispatchArgs) {
+			a.ListenerAccounts = []string{"hub/system:serviceaccount:envoy:hub-listener"}
+		}},
 		{"projectOwnerFallback", func(a *gcp.DispatchArgs) { a.ProjectOwnerFallback = "owner@example.com" }},
 		{"appClientId", func(a *gcp.DispatchArgs) { a.AppClientId = "example-app-client-id" }},
 		{"appId", func(a *gcp.DispatchArgs) { a.AppId = "123456" }},

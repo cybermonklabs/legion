@@ -1,27 +1,16 @@
 package api
 
 import (
-	"archive/tar"
-	"bytes"
-	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path"
 	"reflect"
 	"slices"
-	"sync"
 	"testing"
-	"testing/fstest"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -30,139 +19,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const (
-	enterPostAttemptArchive    = "testdata/release1-mapping/release1-mapping-migrations-34daf9c6.tar.gz"
-	enterPostAttemptArchiveSum = "2aeb7f5e15fde443ed380005f9175c07c7cd56ad5220e542572a7983f71c10b3"
-	enterPostAttemptArmVersion = 20261224170109
-
-	enterPostAttemptValidators = `
-		create trigger test_comment_attempt_pair before insert or update on public.comment_deliveries
-		  for each row execute function public.validate_comment_attempt_pair();
-		create trigger test_message_attempt_pair before insert or update on public.message_deliveries
-		  for each row execute function public.validate_message_attempt_pair()`
-)
-
-var enterPostAttemptRelease = sync.OnceValues(func() (fs.FS, error) {
-	archive, err := os.ReadFile(enterPostAttemptArchive)
-	if err != nil {
-		return nil, err
-	}
-	sum := sha256.Sum256(archive)
-	if got := hex.EncodeToString(sum[:]); got != enterPostAttemptArchiveSum {
-		return nil, fmt.Errorf("%s has sha256 %s, want %s", enterPostAttemptArchive, got, enterPostAttemptArchiveSum)
-	}
-	unzipped, err := gzip.NewReader(bytes.NewReader(archive))
-	if err != nil {
-		return nil, fmt.Errorf("unzip %s: %w", enterPostAttemptArchive, err)
-	}
-	set := fstest.MapFS{}
-	for files := tar.NewReader(unzipped); ; {
-		header, err := files.Next()
-		if errors.Is(err, io.EOF) {
-			return set, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", enterPostAttemptArchive, err)
-		}
-		if header.Typeflag != tar.TypeReg {
-			continue
-		}
-		text, err := io.ReadAll(files)
-		if err != nil {
-			return nil, fmt.Errorf("read %s of %s: %w", header.Name, enterPostAttemptArchive, err)
-		}
-		set[path.Base(header.Name)] = &fstest.MapFile{Data: text}
-	}
-})
-
-func enterPostAttemptUnarmed(t testing.TB) *store.Store {
-	t.Helper()
-	return storetest.OpenFilled(t, storetest.Filled{
-		Key: "release 1's mapping migrations before their arm",
-		Fill: func(ctx context.Context, database *store.Store) error {
-			set, err := enterPostAttemptRelease()
-			if err != nil {
-				return err
-			}
-			migrations, err := pgmigrate.LoadBuilt(set, ".")
-			if err != nil {
-				return err
-			}
-			var versions []int
-			for _, migration := range migrations {
-				if migration.Version != enterPostAttemptArmVersion {
-					versions = append(versions, migration.Version)
-				}
-			}
-			if err := database.MigrateVersions(ctx, set, versions); err != nil {
-				return err
-			}
-			if _, err := database.Pool.Exec(ctx, enterPostAttemptValidators); err != nil {
-				return fmt.Errorf("attach release 1's two attempt checks: %w", err)
-			}
-			return nil
-		},
-	})
-}
-
-func enterPostAttemptArm(t *testing.T, database *store.Store) {
-	t.Helper()
-	set, err := enterPostAttemptRelease()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := database.MigrateVersions(testwait.Context(t), set, []int{enterPostAttemptArmVersion}); err != nil {
-		t.Fatalf("run release 1's arm migration: %v", err)
-	}
-}
-
-func enterPostAttemptCopy(t *testing.T, database *store.Store, posts ...string) {
-	t.Helper()
-	ctx := testwait.Context(t)
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		active, err := store.EnterPostAttemptWrite(ctx, tx, posts)
-		if err != nil || !active {
-			return fmt.Errorf("enter the copy's transaction: active %t: %w", active, err)
-		}
-		var mirroring string
-		if err := tx.QueryRow(ctx, `select public.mirror_enter()`).Scan(&mirroring); err != nil {
-			return err
-		}
-		for _, post := range posts {
-			if _, err := tx.Exec(ctx, `select public.mirror_carry_message($1)`, post); err != nil {
-				return fmt.Errorf("carry %s: %w", post, err)
-			}
-			if _, err := tx.Exec(ctx, `
-				select public.assign_comment_attempt_alias(comment_id, target, attempt)
-				from (select comment_id, target, attempt from comment_deliveries
-				      where comment_id = $1 and post_attempt is null
-				      order by target, attempt offset 0) unassigned
-			`, post); err != nil {
-				return fmt.Errorf("number the attempts of %s: %w", post, err)
-			}
-		}
-		_, err = tx.Exec(ctx, `select public.mirror_leave($1)`, mirroring)
-		return err
-	}); err != nil {
-		t.Fatalf("copy %v as release 1 does: %v", posts, err)
-	}
-}
 
 func enterPostAttemptRig(t *testing.T, opened *store.Store) *inventoryRig {
 	t.Helper()
 	database := storetest.Reopened(t, opened, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams[model.DeliveryClaimLapseSetting] = "1 hour"
 	})
-	steer := []string{"steer"}
+	modes := []string{"aside", "btw", "steer"}
 	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-		"s-alpha": {title: "alpha", capabilities: steer},
-		"s-beta":  {title: "beta", capabilities: steer},
-		"s-gamma": {title: "gamma", capabilities: steer},
+		"s-alpha": {title: "alpha", capabilities: modes},
+		"s-beta":  {title: "beta", capabilities: modes},
+		"s-gamma": {title: "gamma", capabilities: modes},
 	}, map[string]string{"r-alpha": "s-alpha"})
 	rig := &inventoryRig{
 		intentRig: newIntentRig(t, "PAIR", listener, nil, testServerOptions{store: database}),
@@ -331,6 +201,7 @@ func enterPostAttemptRetries(rig *inventoryRig) []enterPostAttemptSite {
 			read: func(_ *testing.T, post string, response *httptest.ResponseRecorder) enterPostAttemptOutcome {
 				opened := enterPostAttemptCommentOpened(post, target, 2, response.Body.Bytes())
 				opened.row["requested_by"] = map[string]any{"kind": "user", "id": "alice", "proven": true}
+				opened.row["person_retry"] = true
 				return enterPostAttemptOutcome{
 					intents: inventoryExpectation{postKind: model.IntentPostComment, postID: post, intents: []wantIntent{
 						mentionIntent(post, target, 2, "comment.created", "issue:"+rig.issue),
@@ -503,6 +374,7 @@ func enterPostAttemptRequireSite(t *testing.T, rig *inventoryRig, site enterPost
 		answer := maps.Clone(opened.row)
 		if opened.comment {
 			delete(answer, "requested_by")
+			delete(answer, "person_retry")
 		}
 		maps.Copy(answer, opened.envelope)
 		if got := enterPostAttemptObject(t, opened.answered); !reflect.DeepEqual(got, answer) {
@@ -599,7 +471,7 @@ func enterPostAttemptRequireUncopied(t *testing.T, database *store.Store, post s
 
 func TestEnterPostAttemptSitesStoreTheReservedPair(t *testing.T) {
 	t.Parallel()
-	rig := enterPostAttemptRig(t, enterPostAttemptUnarmed(t))
+	rig := enterPostAttemptRig(t, storetest.OpenRelease1Mapping(t))
 	bystander := enterPostAttemptDirectMessage(t, rig)
 	sites := enterPostAttemptSites(rig)
 	posts := make([]string, len(sites))
@@ -609,8 +481,8 @@ func TestEnterPostAttemptSitesStoreTheReservedPair(t *testing.T) {
 			existing = append(existing, posts[index])
 		}
 	}
-	enterPostAttemptArm(t, rig.database)
-	enterPostAttemptCopy(t, rig.database, existing...)
+	storetest.ArmRelease1Mapping(t, rig.database)
+	storetest.CarryRelease1Posts(t, rig.database, existing...)
 	for index, site := range sites {
 		t.Run(site.name, func(t *testing.T) {
 			enterPostAttemptRequireSite(t, rig, site, posts[index], true)
@@ -626,7 +498,7 @@ func TestEnterPostAttemptSitesStayAsTheyAreWhileInactive(t *testing.T) {
 		open func(testing.TB) *store.Store
 	}{
 		{"without release 1's migrations", storetest.Open},
-		{"with release 1's migrations before the arm", enterPostAttemptUnarmed},
+		{"with release 1's migrations before the arm", storetest.OpenRelease1Mapping},
 	} {
 		t.Run(schema.name, func(t *testing.T) {
 			t.Parallel()
@@ -689,10 +561,10 @@ func TestEnterPostAttemptSitesEnterAfterTheOwnerAndBeforeThePost(t *testing.T) {
 
 func TestEnterPostAttemptMessageRetryCarriesAnUncopiedOriginal(t *testing.T) {
 	t.Parallel()
-	rig := enterPostAttemptRig(t, enterPostAttemptUnarmed(t))
+	rig := enterPostAttemptRig(t, storetest.OpenRelease1Mapping(t))
 	claimed, stranded := enterPostAttemptDirectMessage(t, rig), enterPostAttemptDirectMessage(t, rig)
 	enterPostAttemptStrand(t, rig.database, stranded, "")
-	enterPostAttemptArm(t, rig.database)
+	storetest.ArmRelease1Mapping(t, rig.database)
 	for _, retry := range []struct {
 		name, post string
 		attempt    int
@@ -717,15 +589,15 @@ func TestEnterPostAttemptMessageRetryCarriesAnUncopiedOriginal(t *testing.T) {
 
 func TestEnterPostAttemptRetryOfARoleMessageThatReachedASessionStaysUnderTheRole(t *testing.T) {
 	t.Parallel()
-	rig := enterPostAttemptRig(t, enterPostAttemptUnarmed(t))
+	rig := enterPostAttemptRig(t, storetest.OpenRelease1Mapping(t))
 	message := func() string {
 		post := enterPostAttemptRoleMessage(t, rig)
 		enterPostAttemptStrand(t, rig.database, post, "s-alpha")
 		return post
 	}
 	copied, uncopied := message(), message()
-	enterPostAttemptArm(t, rig.database)
-	enterPostAttemptCopy(t, rig.database, copied)
+	storetest.ArmRelease1Mapping(t, rig.database)
+	storetest.CarryRelease1Posts(t, rig.database, copied)
 	for _, original := range []struct{ name, post string }{{"copied", copied}, {"not copied", uncopied}} {
 		t.Run(original.name, func(t *testing.T) {
 			response := enterPostAttemptMessageRetry(t, rig.handler, original.post, "btw")
@@ -749,12 +621,12 @@ func TestEnterPostAttemptRetryOfARoleMessageThatReachedASessionStaysUnderTheRole
 
 func TestEnterPostAttemptResumedRetryKeepsItsPair(t *testing.T) {
 	t.Parallel()
-	rig := enterPostAttemptRig(t, enterPostAttemptUnarmed(t))
+	rig := enterPostAttemptRig(t, storetest.OpenRelease1Mapping(t))
 	message, comment := enterPostAttemptDirectMessage(t, rig), enterPostAttemptComment(t, rig, "session:s-alpha")
 	enterPostAttemptStrand(t, rig.database, message, "")
 	enterPostAttemptStrand(t, rig.database, comment, "")
-	enterPostAttemptArm(t, rig.database)
-	enterPostAttemptCopy(t, rig.database, message, comment)
+	storetest.ArmRelease1Mapping(t, rig.database)
+	storetest.CarryRelease1Posts(t, rig.database, message, comment)
 	for index, site := range enterPostAttemptRetries(rig) {
 		post := []string{message, comment}[index]
 		require := []func(*testing.T, *store.Store, string, ...string){enterPostAttemptRequireMessage, enterPostAttemptRequireComment}[index]
@@ -792,10 +664,10 @@ func TestEnterPostAttemptResumedRetryKeepsItsPair(t *testing.T) {
 
 func TestEnterPostAttemptAbortedRetryLeavesNoNumber(t *testing.T) {
 	t.Parallel()
-	rig := enterPostAttemptRig(t, enterPostAttemptUnarmed(t))
+	rig := enterPostAttemptRig(t, storetest.OpenRelease1Mapping(t))
 	message, comment := enterPostAttemptDirectMessage(t, rig), enterPostAttemptComment(t, rig, "session:s-alpha")
-	enterPostAttemptArm(t, rig.database)
-	enterPostAttemptCopy(t, rig.database, message, comment)
+	storetest.ArmRelease1Mapping(t, rig.database)
+	storetest.CarryRelease1Posts(t, rig.database, message, comment)
 	for index, site := range enterPostAttemptRetries(rig) {
 		post := []string{message, comment}[index]
 		require := []func(*testing.T, *store.Store, string, ...string){enterPostAttemptRequireMessage, enterPostAttemptRequireComment}[index]
@@ -817,11 +689,11 @@ func TestEnterPostAttemptAbortedRetryLeavesNoNumber(t *testing.T) {
 
 func TestEnterPostAttemptConcurrentRetriesTakeSeparateNumbers(t *testing.T) {
 	t.Parallel()
-	rig := enterPostAttemptRig(t, enterPostAttemptUnarmed(t))
+	rig := enterPostAttemptRig(t, storetest.OpenRelease1Mapping(t))
 	message := enterPostAttemptDirectMessage(t, rig)
 	comment := enterPostAttemptComment(t, rig, "session:s-alpha", "session:s-beta")
-	enterPostAttemptArm(t, rig.database)
-	enterPostAttemptCopy(t, rig.database, message, comment)
+	storetest.ArmRelease1Mapping(t, rig.database)
+	storetest.CarryRelease1Posts(t, rig.database, message, comment)
 	for _, race := range []struct {
 		name          string
 		first, second func(http.Handler) *httptest.ResponseRecorder
@@ -899,10 +771,10 @@ func TestEnterPostAttemptConcurrentRetriesTakeSeparateNumbers(t *testing.T) {
 
 func TestEnterPostAttemptReleaseRefusesAnAttemptWithoutItsPair(t *testing.T) {
 	t.Parallel()
-	rig := enterPostAttemptRig(t, enterPostAttemptUnarmed(t))
+	rig := enterPostAttemptRig(t, storetest.OpenRelease1Mapping(t))
 	message, comment := enterPostAttemptDirectMessage(t, rig), enterPostAttemptComment(t, rig, "session:s-alpha")
-	enterPostAttemptArm(t, rig.database)
-	enterPostAttemptCopy(t, rig.database, message, comment)
+	storetest.ArmRelease1Mapping(t, rig.database)
+	storetest.CarryRelease1Posts(t, rig.database, message, comment)
 	for _, write := range []struct{ name, statement, post, code string }{
 		{"a message attempt", `insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at)
 			values ($1, 2, 'steer', '', 'pending', now())`, message, "23514"},

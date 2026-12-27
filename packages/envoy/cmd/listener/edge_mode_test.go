@@ -394,6 +394,8 @@ func TestEdgeRefusesToStartBesideSharedCredentials(t *testing.T) {
 		"ENVOY_AGENT_SECRETS_URL=http://broker.example",
 		"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=/var/run/secrets/broker/token",
 		"ENVOY_PUBLIC_URL=https://edge.example",
+		"ENVOY_DISPATCH_URL=https://dispatch.example",
+		"ENVOY_DISPATCH_ACCOUNT_TOKEN_FILE=/var/run/secrets/dispatch/token",
 	}
 	for _, tc := range []struct {
 		extra []string
@@ -437,6 +439,8 @@ func TestAnEdgeRefusesToStartBesideDispatchsPrincipal(t *testing.T) {
 		"ENVOY_AGENT_SECRETS_URL=http://broker.example",
 		"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=/var/run/secrets/broker/token",
 		"ENVOY_PUBLIC_URL=https://edge.example",
+		"ENVOY_DISPATCH_URL=https://dispatch.example",
+		"ENVOY_DISPATCH_ACCOUNT_TOKEN_FILE=/var/run/secrets/dispatch/token",
 	}
 	for _, principal := range []string{"system:serviceaccount:dispatch:example-dispatch", "dispatch@example.iam.gserviceaccount.com"} {
 		env := append(slices.Clone(broker), "ENVOY_DISPATCH_PRINCIPAL="+principal)

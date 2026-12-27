@@ -364,20 +364,25 @@ const (
 )
 
 func recordedPrincipal(ctx context.Context, clk clock.Timeouts, known *session.KnownSessions, sessionID string) (string, principalRecord, error) {
+	record, state, err := recordedRegistration(ctx, clk, known, sessionID)
+	return record.Principal, state, err
+}
+
+func recordedRegistration(ctx context.Context, clk clock.Timeouts, known *session.KnownSessions, sessionID string) (session.KnownSession, principalRecord, error) {
 	readCtx, cancel := clock.WithShownTimeout(clk, ctx, sendRequestBound(handoverReadBound))
 	defer cancel()
 	record, found, err := known.Read(readCtx, sessionID)
 	switch {
 	case errors.Is(err, session.ErrKnownSessionsUnavailable):
-		return "", principalUnavailable, nil
+		return session.KnownSession{}, principalUnavailable, nil
 	case err != nil:
-		return "", principalUnavailable, fmt.Errorf("read the principal %s last registered as: %w", sessionID, err)
+		return session.KnownSession{}, principalUnavailable, fmt.Errorf("read the principal %s last registered as: %w", sessionID, err)
 	case !found:
-		return "", principalAbsent, nil
+		return session.KnownSession{}, principalAbsent, nil
 	case !record.PrincipalRecorded:
-		return "", principalUnrecorded, nil
+		return session.KnownSession{}, principalUnrecorded, nil
 	}
-	return record.Principal, principalRecorded, nil
+	return record, principalRecorded, nil
 }
 
 func sessionLiveNow(ctx context.Context, cfg listenerDeliveryHandlerConfig, sessionID string) (bool, error) {
@@ -407,7 +412,7 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	if handed.EventID == "" {
 		handed.EventID = handedOverEventID(previous, seq)
 	}
-	msgID := handedOverMsgID(successor, handed.EventID)
+	msgID := bus.CommentSendKey(item, handedOverMsgID(successor, handed.EventID))
 	if _, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
 		return cfg.keepPublish(ctx, handed.Topic, handed, msgID, bus.Keep{})
 	}); err != nil {

@@ -279,16 +279,7 @@ func (q *laterQueuedBehind) read(
 
 const laterAdoptionRead = "order by 11"
 
-// TestTheMessageRelayLeavesAnAttemptALaterReleasesCommentIntentCameToName: a message of this
-// build on T-1 to s-raced, its attempt 1 sent, has a Retry of this build in aside whose message
-// intent of attempt 2 is due, and the later release mirrored the message into comments, with its
-// comment.created and both attempts in step. When that release's comment Retry in aside takes its
-// mirror of attempt 2, its claim lapsed on both sides, and commits a comment intent over it under the
-// message's own key, between the relay pass's due read and the message relay's locked read, the
-// relay reaches the message intent once and neither claims nor sends it: the intent keeps its claim,
-// with no try, no back-off and no error, and the post's rows read as they did. With no comment Retry
-// the message intent is sent once, under its own key.
-func TestTheMessageRelayLeavesAnAttemptALaterReleasesCommentIntentCameToName(t *testing.T) {
+func TestTheMessageRelaySendsAnAttemptALaterReleasesCommentIntentCameToName(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
@@ -304,13 +295,6 @@ func TestTheMessageRelayLeavesAnAttemptALaterReleasesCommentIntentCameToName(t *
 	}
 }
 
-// TestTheIntentPassSendsTheIntentBehindALaterReleasesIntentInItsNextPass: behind the later
-// release's comment intent of the mirrored attempt that TestTheOutboxLeavesARelease1PostAlone's
-// race relays, on its lane (T-1's, to s-raced), goes a comment of this build that mentions s-raced,
-// its event published. A Retry of this build commits its message intent over that attempt between
-// the relay pass's due read and the relay, so that pass neither claims nor sends the comment intent
-// and sends nothing of the comment behind it. The next pass leaves the later release's intent out
-// and sends the comment once, under its own key.
 func TestTheIntentPassSendsTheIntentBehindALaterReleasesIntentInItsNextPass(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -340,9 +324,9 @@ func TestTheIntentPassSendsTheIntentBehindALaterReleasesIntentInItsNextPass(t *t
 			"the stand-in taking %v under its key, want it sent once by that pass", now, now.LastError, sends)
 	}
 	if relayed, sends := run.relays.of(run.read.ID), run.rig.listener.sendsUnder(run.read.DedupeID); len(relayed) != 1 ||
-		len(sends) > 0 {
-		t.Errorf("the later release's comment intent was relayed %+v over the two passes, the stand-in taking %v under its "+
-			"key, want it reached by the first pass alone and nothing sent: the next pass's due read leaves it out",
+		relayed[0].sends > 0 || len(sends) != 1 {
+		t.Errorf("the later release's comment intent was relayed %+v over the two passes, the stand-in taking %v under the "+
+			"key it shares with this build's Retry, want it reached by the first pass alone and the Retry sent once by the next",
 			relayed, sends)
 	}
 }
@@ -410,17 +394,8 @@ func TestTheAdoptionTakesNoAttemptAnIntentComesToNameAfterItsRead(t *testing.T) 
 func laterMessageIntentOfAMirroredRetry(t *testing.T, rig *relayRig) (string, model.DeliveryIntent) {
 	t.Helper()
 	db := rig.database
-	target := "session:" + laterRaced
-	author := laterJSON(t, laterAuthor)
 	body := "s-raced, a message of this build retried, which the later release mirrored into comments."
-	post := laterString(t, db, "the message of this build", `
-		insert into messages (issue_key, author, body, target) values ($1, $2, $3, $4) returning id::text
-	`, relayIssue, author, body, target)
-	laterExec(t, db, "the message's attempt, sent", `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, envelope_id, claimed_at, created_at,
-		                                requested_by)
-		values ($1, 1, 'steer', $2, 'sent', 'envelope-raced', now() - interval '20 minutes', now() - interval '20 minutes', $3)
-	`, post, laterRaced, author)
+	post := seedLaterSentMessage(t, db, body)
 	what := "the Retry of this build in aside of the message"
 	if attempt := createdAttempt(t, what, dispatchAs(t, rig.handler, http.MethodPost,
 		"/api/v1/messages/"+post+"/deliveries", map[string]any{"delivery": "aside"})); attempt != 2 {
@@ -431,21 +406,7 @@ func laterMessageIntentOfAMirroredRetry(t *testing.T, rig *relayRig) (string, mo
 		read.DedupeID != key {
 		t.Fatalf("%s committed the intent %+v, want a message intent of attempt 2 under %s", what, read, key)
 	}
-	laterExec(t, db, "the later release's mirror of the message as a comment", `
-		insert into comments (id, issue_key, author, body) select id, issue_key, author, body from messages where id = $1
-	`, post)
-	laterExec(t, db, "the mirrored comment's mention", `
-		insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')
-	`, post, target)
-	created := appendEvent(t, db, rig.broker, model.Event{
-		IssueKey: new(relayIssue), Type: "comment.created", Actor: laterAuthor,
-		Payload: model.CommentEventPayload{Comment: model.Comment{
-			ID: post, IssueKey: new(relayIssue), Author: laterAuthor, Body: body,
-			Mentions: []model.Mention{{Target: target, Delivery: "steer", SessionID: new(laterRaced)}},
-		}},
-	})
-	laterExec(t, db, "the mirror's comment.created, published", `update events set published_at = now() where id = $1`, created.ID)
-	laterCopyAttempts(t, db, post, target)
+	mirrorLaterMessage(t, db, rig, post, body)
 	return post, read
 }
 
@@ -460,8 +421,7 @@ func laterCommentRetryCommits(_ context.Context, t *testing.T, run *laterRaceRun
 		returning id::text
 	`, run.post, target, relayIssue, laterRaced, model.MessageIdempotencyKey(run.post, "aside"), claim)
 	requireLaterInStep(t, db, "the attempt 2 the comment Retry took", run.post, target, 2, intent)
-	run.before = run.rows(t)
-	return func() { laterNeitherClaimedNorSent(t, run) }
+	return func() { laterSentOnce(t, run) }
 }
 
 func laterCommentIntentOfTheOwedCopy(t *testing.T, rig *relayRig, post string) {

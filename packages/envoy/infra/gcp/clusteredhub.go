@@ -140,10 +140,14 @@ type ClusteredHubListenerArgs struct {
 	Memory                  *string  `pulumi:"memory,optional"`
 	ConsumerNames           string   `pulumi:"consumerNames,optional"`
 	ReplaceUnderHold        bool     `pulumi:"replaceUnderHold,optional"`
+	DispatchUrl             string   `pulumi:"dispatchUrl,optional"`
+	DispatchAudience        string   `pulumi:"dispatchAudience,optional"`
 }
 
 func (l *ClusteredHubListenerArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "ClusteredHubListener")
+	a.Describe(&l.DispatchUrl, "Base http(s) URL of Dispatch for delivery reports (ENVOY_DISPATCH_URL); set together with dispatchAudience.")
+	a.Describe(&l.DispatchAudience, "Audience of the projected ServiceAccount token the listener presents to Dispatch (ENVOY_DISPATCH_ACCOUNT_TOKEN_FILE); set together with dispatchUrl and distinct from natsAudience, oidcAudience and oidcIssuer.")
 }
 
 type ClusteredHubRouteAuthorizationArgs struct {
@@ -260,6 +264,7 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 		fields = append(fields, field{path + ".oidcIssuer", l.OidcIssuer}, field{path + ".oidcAudience", l.OidcAudience})
 		list(path+".oidcAccounts", l.OidcAccounts)
 		fields = append(fields, field{path + ".consumerNames", l.ConsumerNames})
+		fields = append(fields, field{path + ".dispatchUrl", l.DispatchUrl}, field{path + ".dispatchAudience", l.DispatchAudience})
 	}
 	listener("listener", args.Listener)
 	if t := args.Tailnet; t != nil {

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -559,6 +560,8 @@ func TestConditionalRetryAcceptsPredecessorButRefusesAThirdSession(t *testing.T)
 	t.Parallel()
 	const role, predecessor, claimant, third = "conditional-predecessor", "ses_predecessor", "ses_claimant", "ses_third"
 	rig := newConditionalClaimRig(t, predecessor, claimant, third)
+	rig.deps.known = openKnownSessionsOn(t, rig.deps.client.Conn, time.Now)
+	registerAs(t, rig.deps.known, "", claimant)
 	hard := func(session string) *httptest.ResponseRecorder {
 		return rig.claim(fmt.Sprintf(`{"session_id":%q,"role":%q}`, session, role))
 	}

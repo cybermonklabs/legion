@@ -104,6 +104,7 @@ type Admission struct {
 	scoped        bool
 	keyThumbprint string
 	proofHash     string
+	replaced      []string
 	notOpen       bool
 	clearTried    bool
 }
@@ -176,7 +177,7 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 	held := leaderRegistration(stored)
 	admission := Admission{
 		revision: stored.Revision, streamCreated: streamCreated,
-		keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
+		keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash, replaced: held.Replaced,
 	}
 	if !held.PrincipalRecorded || held.Principal == principal {
 		admission.holds = held.PrincipalRecorded

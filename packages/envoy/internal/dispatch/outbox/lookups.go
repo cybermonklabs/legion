@@ -267,7 +267,7 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 // copies that own a destination of one (loadMentionDeliveries, two statements), comment recipients
 // (loadCommentRecipients), primary document authors (loadPrimaryDocumentAuthors), the leaves of
 // the batch's threads (loadThreadLeaves) and the delivery intents of the batch's events
-// (loadEventIntents, dispatch://INFRA-7343). Each read is
+// (loadEventIntents, dispatch://INFRA-7343), which one read of the catalog precedes (readWitness). Each read is
 // the per-id read the outbox made before, over a set of ids: the same rows, in the same order for
 // each id. Every kind but the issues' is a uuid, read and answered in its canonical form
 // (validIDs, canonicalID); an id that is no uuid is never sent to Postgres, which would refuse the
@@ -293,7 +293,7 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 // credit list jsonb_array_elements refuses - backs off the events that read it and holds back
 // their owners' later session copies, and nothing else. A recipient read that fails for the stop
 // or for the connection fails every event that asked it, as each run alone would.
-func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups, error) {
+func loadLookups(ctx context.Context, database *store.Store, db store.Queryer, want *wanted) (*lookups, error) {
 	found := &lookups{
 		asks: map[string][]string{}, roots: map[string]json.RawMessage{},
 		messages: map[string]json.RawMessage{}, documents: map[string][]string{},
@@ -328,7 +328,7 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 	_ = loadRecipients(ctx, db, loadThreadLeaves, leaves, "leave", found.leaves, found.failed)
 	_ = loadRecipients(ctx, db, loadCommentRecipients, threads, "thread", found.threads, found.failed)
 	_ = loadRecipients(ctx, db, loadPrimaryDocumentAuthors, issues, "issue", found.primaries, found.failed)
-	if err := loadEventIntents(ctx, db, slices.Sorted(maps.Keys(want.events)), found); err != nil {
+	if err := loadEventIntents(ctx, database, db, slices.Sorted(maps.Keys(want.events)), found); err != nil {
 		return nil, err
 	}
 	return found, nil
@@ -570,15 +570,13 @@ var mentionDeliveryQuery = `
 	       d.target,
 	       coalesce(min(m.delivery), min(d.delivery)),
 	       bool_or(d.state in ` + model.DeliveryTakenStatesSQL + `),
-	       bool_or(d.state = 'pending' and not later.alone and ` + model.MentionResumedSQL("d") + `),
-	       bool_or(d.state = 'pending' and not later.alone and ` + model.MentionLiveSQL("d") + `),
-	       bool_or(d.state = 'pending' and not later.alone and ` + model.MentionAbandonedSQL("d") + `),
-	       bool_or(d.state = 'failed' or (d.state = 'pending' and not later.alone and ` + model.MentionAbandonedSQL("d") + `)),
-	       bool_or(d.state = 'pending' and not later.alone and ` + model.MentionResumedSQL("d") +
-	` and d.created_at < now() - ` + unnamedForwardBoundInterval + `),
-	       bool_or(later.alone)
+	       bool_or(d.state = 'pending' and ` + model.MentionResumedSQL("d") + `),
+	       bool_or(d.state = 'pending' and ` + model.MentionLiveSQL("d") + `),
+	       bool_or(d.state = 'pending' and ` + model.MentionAbandonedSQL("d") + `),
+	       bool_or(d.state = 'failed' or (d.state = 'pending' and ` + model.MentionAbandonedSQL("d") + `)),
+	       bool_or(d.state = 'pending' and ` + model.MentionResumedSQL("d") +
+	` and d.created_at < now() - ` + unnamedForwardBoundInterval + `)
 	from comment_deliveries d
-	cross join lateral (select ` + model.LaterReleaseSendsAloneSQL("d") + ` as alone) later
 	left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
 	where d.comment_id = any($1::text[]::uuid[])
 	group by 1, 2, 3
@@ -660,15 +658,15 @@ func loadMentionDeliveries(ctx context.Context, db store.Queryer, ids []string, 
 	}
 	var commentID, target, mode string
 	var sessionID *string
-	var sent, resending, sending, abandoned, failedSend, pastForwardBound, laterAlone bool
+	var sent, resending, sending, abandoned, failedSend, pastForwardBound bool
 	chosen := map[string]*fallbackChoice{}
 	_, err = pgx.ForEachRow(rows,
 		[]any{&commentID, &sessionID, &target, &mode, &sent, &resending, &sending, &abandoned, &failedSend,
-			&pastForwardBound, &laterAlone},
+			&pastForwardBound},
 		func() error {
 			deliveries := of(commentID)
-			state := mentionStateOf(sent, resending, sending, abandoned, laterAlone)
-			if sessionID == nil && (state == mentionSending || state == mentionResending || state == mentionLaterRelease) {
+			state := mentionStateOf(sent, resending, sending, abandoned)
+			if sessionID == nil && (state == mentionSending || state == mentionResending) {
 				deliveries.unpinned.record(commentID, target, mode, state, pastForwardBound)
 			}
 			if sessionID != nil {

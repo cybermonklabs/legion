@@ -731,6 +731,8 @@ async function main(): Promise<number> {
         ENVOY_AGENT_SECRETS_URL: `http://127.0.0.1:${broker.port}`,
         ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: accountToken,
         ENVOY_PUBLIC_URL: origin,
+        ENVOY_DISPATCH_URL: `http://127.0.0.1:${broker.port}`,
+        ENVOY_DISPATCH_ACCOUNT_TOKEN_FILE: accountToken,
       },
       stdin: "ignore",
       stdout: logFd,

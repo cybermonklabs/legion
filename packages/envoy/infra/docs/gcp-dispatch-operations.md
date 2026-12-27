@@ -54,7 +54,10 @@ and there is no seed and no `seed-stat`. With
 `agentSecretsUrl` set, the `envoy-dispatch` container alone also mounts its projected
 ServiceAccount token, read-only, at `/var/run/secrets/dispatch/agent-secrets-account-token`; with
 `azureEmbedKeySecret`, the Azure key at `/var/run/secrets/azure-embed/key`; and with the keyless
-Azure form, the projected token at `/var/run/secrets/azure-federation/token`.
+Azure form, the projected token at `/var/run/secrets/azure-federation/token`. With `oidcAudience`,
+and an `oidcIssuer` that is unset or holds this component's cluster, the `envoy-listener` container
+alone also mounts the token that it reports deliveries to Dispatch with, read-only at
+`/var/run/secrets/dispatch/token` ([Inputs](gcp-dispatch-inputs.md#inputs), `oidcAudience`).
 
 With `replaceUnderHold` unset or false, each Deployment takes its update strategy from its own
 replica count. At one pod it is recreated, stopping the old pod before the new one starts: a roll
