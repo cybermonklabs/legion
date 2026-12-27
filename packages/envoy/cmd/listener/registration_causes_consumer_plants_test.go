@@ -116,6 +116,7 @@ func (c *heldPullCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, 
 			c.register(t, s, "the heartbeat kept before the second listener deletes the consumer", wantUnchangedPath)
 			heard, paused = c.a.logCount(causeRelayPullEnded, s.id), c.a.logCount(causeRelayPaused, s.id)
 			beforeDelete = c.wire.syncRig(t, c.a.sessionConsumerRig)
+			c.holdRelayLoop(t)
 		}
 	})
 	b.hooks.beforeDeleteRepair.set(func(sessionID string) {
@@ -286,6 +287,7 @@ func plantConsumerDeletedAndCreated(t *testing.T) {
 		t.Fatalf("B recreated the consumer at %d, want a new start past %d", info.Config.OptStartSeq, before.Config.OptStartSeq)
 	}
 	answer := c.register(t, s, "the registration after a second listener deleted the consumer and created it again", wantFullPath)
+	c.resumeRelayLoop()
 	if answer.Delivery == nil || answer.Delivery.ConsumerStart != info.Config.OptStartSeq {
 		t.Errorf("the full registration after the repair answered %s, want the consumer's start %d", answer.raw, info.Config.OptStartSeq)
 	}
