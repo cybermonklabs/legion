@@ -168,12 +168,12 @@ func TestEachEpochCarrierKeepsTheHolderGenerationBesideItsEpoch(t *testing.T) {
 
 		holder := roundTrip[listenerwire.RoleHolder](t, "the live holder carrying "+form.name,
 			`{"capabilities":[],"claim_revision":7,"claimed_at":1794992400000,"dir":"/work","holder":"ses_holder",`+form.fields+
-				`"holder_state":"live","host":"host-a","last_seen":1794992460000,"machine_id":"machine-a","role":"legion-infra-infra-12-architect","title":"Architect"}`)
+				`"holder_record":"lease","holder_state":"live","host":"host-a","last_seen":1794992460000,"machine_id":"machine-a","role":"legion-infra-infra-12-architect","title":"Architect"}`)
 		requireGeneration(t, "the live holder carrying "+form.name, holder.HolderGeneration, form.generation)
 
 		refusal := roundTrip[listenerwire.RoleRefusal](t, "the lapsed holder carrying "+form.name,
 			`{"error":"role legion-infra-infra-12-architect has no live holder","reason":"holder_lapsed","holder":"ses_holder",`+form.fields+
-				`"holder_state":"unresponsive","claim_revision":7,"claimed_at":1794992400000,"last_seen":1794992460000,"claim_released":false}`)
+				`"holder_record":"claim","holder_state":"unresponsive","claim_revision":7,"claimed_at":1794992400000,"last_seen":1794992460000,"claim_released":false}`)
 		requireGeneration(t, "the lapsed holder carrying "+form.name, refusal.HolderGeneration, form.generation)
 	}
 }

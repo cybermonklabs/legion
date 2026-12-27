@@ -378,6 +378,17 @@ type RoleSetRequest struct {
 	ClientInstanceID  string          `json:"client_instance_id,omitempty"`
 }
 
+// HolderRecord says which record of a role the listener read for GET /v1/roles/<role>. A lease can be
+// vacant, so an answer that names no holder carries it too. Absent, the listener read no record or is
+// older than the field.
+type HolderRecord string
+
+// The records that a role read can be of: a lease, or a claim of the old path.
+const (
+	HolderRecordLease HolderRecord = "lease"
+	HolderRecordClaim HolderRecord = "claim"
+)
+
 type RoleHolder struct {
 	Capabilities     []string     `json:"capabilities"`
 	ClaimRevision    uint64       `json:"claim_revision"`
@@ -388,6 +399,7 @@ type RoleHolder struct {
 	Holder           string       `json:"holder"`
 	HolderEpoch      uint64       `json:"holder_epoch,omitempty"`
 	HolderGeneration *uint64      `json:"holder_generation,omitempty"`
+	HolderRecord     HolderRecord `json:"holder_record,omitempty"`
 	HolderState      SessionState `json:"holder_state"`
 	Host             string       `json:"host"`
 	LastSeen         *int64       `json:"last_seen"`
@@ -403,6 +415,7 @@ type RoleRefusal struct {
 	Holder           string       `json:"holder,omitempty"`
 	HolderEpoch      uint64       `json:"holder_epoch,omitempty"`
 	HolderGeneration *uint64      `json:"holder_generation,omitempty"`
+	HolderRecord     HolderRecord `json:"holder_record,omitempty"`
 	HolderState      SessionState `json:"holder_state,omitempty"`
 	ClientInstanceID string       `json:"client_instance_id,omitempty"`
 	HandedBack       bool         `json:"handed_back,omitempty"`

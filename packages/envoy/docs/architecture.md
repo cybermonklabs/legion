@@ -439,16 +439,19 @@ core `rolelease` on its fakes (the tests whose names begin with
 
 Beside `holder_epoch`, the envelope, `RoleHolder` and `RoleRefusal` carry an optional
 `holder_generation` (`listenerwire.Envelope.HolderGeneration`, `RoleHolder.HolderGeneration`,
-`RoleRefusal.HolderGeneration`): a lease's epoch is the pair (`holder_generation`,
-`holder_epoch`), compared in that order, and only a recovery that can lose a lease's writes raises
-the generation. A claim is no lease, so the listener writes none: a role frame it stamps gets the
-claim's epoch and no generation (`stampClaimEpoch`, `cmd/listener/role_lane.go`), and a copy on a
-kept lane and an answer that names no holder leave both out (`dropEpoch`), so no envelope carries
+`RoleRefusal.HolderGeneration`): a lease's epoch is the pair (`holder_generation`, `holder_epoch`),
+compared in that order, and only a recovery that can lose a lease's writes raises the generation.
+An answer about a role says in `holder_record` which record the listener read, a `lease` or a
+`claim` of the old path (`listenerwire.HolderRecord`), and `rolelease.Reader` goes by it: a lease
+can be vacant, and a claim can carry a generation too, so neither the holder nor the generation
+tells the two apart. A claim is no lease, so the listener writes none: a role frame it stamps gets
+the claim's epoch and no generation (`stampClaimEpoch`, `cmd/listener/role_lane.go`), and a copy on
+a kept lane and an answer that names no holder leave both out (`dropEpoch`), so no envelope carries
 a generation another writer gave it beside an epoch of the listener's. A reader that passes an
-envelope or an answer on keeps the field as it came, and a reader that interprets an epoch reads
-an absent generation as 0, below the generation of every lease. The envelope declares the field
-in `packages/contracts/schemas/envelope.schema.json` and `src/envelope.ts` (`EnvelopeSchema`) as
-an optional whole number from 0 (`HolderGeneration *int64` in `listenerwire/envelope_generated.go`).
+envelope or an answer on keeps the field as it came, and a reader that interprets an epoch reads an
+absent generation as 0, below the generation of every lease. The envelope declares the field in
+`packages/contracts/schemas/envelope.schema.json` and `src/envelope.ts` (`EnvelopeSchema`) as an
+optional whole number from 0 (`HolderGeneration *int64` in `listenerwire/envelope_generated.go`).
 
 A role claim's request and the answer to a granted claim are declared once, in
 `packages/contracts/src/role-claim.ts` (`RoleClaimRequestSchema`, `RoleClaimAnswerSchema`), which

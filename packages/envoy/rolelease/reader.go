@@ -21,9 +21,9 @@ const ReadTryLimit = 2 * time.Second
 
 // ErrReadUnavailable is a role read that tells nothing of the role: ServiceRead or ListenerRead
 // failed, a request that got no answer and NATS's no-responders answer among the failures; an
-// answer is none that the shared lease-read wire or the listener's role route gives; or the role
-// service's read that follows a listener answer with holder_generation answers no lease, or one
-// whose pair is behind the listener's. It is no
+// answer is none that the shared lease-read wire or the listener's role route gives; the listener
+// names a record that is neither a lease nor a claim; or the role service's read that follows a
+// listener answer of a lease answers no lease, or one whose pair is behind the listener's. It is no
 // absence, no no_lease, no holder and no answer that the stack runs no role service, and it
 // permits no effect.
 var ErrReadUnavailable = errors.New("rolelease: the role read is unavailable")
@@ -41,12 +41,12 @@ const (
 
 // RoleRead is a Reader's answer for one role. A ReadLeased answer carries the lease's pair, whose
 // generation is at least 1, and its serving side, with Holder for a held lease and nil for a
-// vacant one. A ReadLegacy answer carries generation 0 with the holder epoch of today's claim, 0 where
-// the claim is from before claims had one, the
-// side listener, and Holder with the holder state that the route gives, nil for a role that no
-// claim holds. No answer permits a mutation: the role service gates each new mutation on its own
-// leader read of the lease (RoleRecord.Mutation), so an Activating lease, which reads no_lease,
-// leaves every new mutation unavailable.
+// vacant one. A ReadLegacy answer carries the pair of the old path's claim, whose generation is 0 for
+// a claim that names none and whose count is 0 where the claim is from before claims had one, the side
+// listener, and Holder with the holder state that the route gives, nil for a role that no claim holds.
+// So the generation tells no lease from a claim: Authority does. No answer permits a mutation: the role
+// service gates each new mutation on its own leader read of the lease (RoleRecord.Mutation), so an
+// Activating lease, which reads no_lease, leaves every new mutation unavailable.
 type RoleRead struct {
 	Authority   ReadAuthority
 	Holder      *native.RoleLeaseHolder
@@ -80,9 +80,11 @@ type Reader struct {
 
 // Read reads role, a role claim key such as <project>.<role>. The role service's lease answer,
 // held or vacant on either adapter side, is the answer. Only its explicit no_lease answer makes
-// Read call ListenerRead: a listener answer that carries holder_generation shows that the role's
-// lease was acquired between the reads, so Read reads the role service again and answers its
-// lease unless that is behind the listener's, and any other listener answer gives today's claim. Every other outcome is
+// Read call ListenerRead. A listener answer of a lease, held or vacant (holder_record), shows that the
+// role's lease was acquired between the reads, so Read reads the role service again and answers its
+// lease unless that is behind the listener's. An answer of a claim is that claim. A listener older than
+// holder_record names no record: beside a generation above 0 its answer is taken for a lease's, since
+// that listener writes none with a claim, and otherwise it gives the claim. Every other outcome is
 // ErrReadUnavailable, wrapping its cause, and so is a read whose caller's deadline ends with no
 // answer. A role that names no role mailbox is ErrInvalidRequest, and Read sends nothing for it.
 func (r Reader) Read(ctx context.Context, role string) (RoleRead, error) {
@@ -105,17 +107,23 @@ func (r Reader) Read(ctx context.Context, role string) (RoleRead, error) {
 	if err != nil {
 		return RoleRead{}, fmt.Errorf("%w: the listener's role route: %w", ErrReadUnavailable, err)
 	}
-	read, generation, err := answer.claim()
-	if err != nil || generation == nil {
-		return read, err
+	read, record, err := answer.claim()
+	if err != nil {
+		return RoleRead{}, err
 	}
-	named := Pair{Generation: *generation, Count: read.Pair.Count}
+	named := read.Pair
+	switch {
+	case record == listenerwire.HolderRecordClaim, record == "" && named.Generation == 0:
+		return read, nil
+	case record != "" && record != listenerwire.HolderRecordLease:
+		return RoleRead{}, fmt.Errorf("%w: the listener read a record %q of the role, which is neither a lease nor a claim", ErrReadUnavailable, record)
+	}
 	lease, err = r.serviceRead(ctx, request)
 	switch {
 	case err != nil:
 		return RoleRead{}, err
 	case lease.Result != native.LeaseResultLease:
-		return RoleRead{}, fmt.Errorf("%w: the listener names holder generation %d, and the role service's next read answers %s", ErrReadUnavailable, *generation, lease.Result)
+		return RoleRead{}, fmt.Errorf("%w: the listener names the pair %+v of a record %q, and the role service's next read answers %s", ErrReadUnavailable, named, record, lease.Result)
 	}
 	leased, err := leasedRead(lease)
 	if err != nil {
@@ -175,38 +183,42 @@ func leasedRead(lease native.RoleLeaseRead) (RoleRead, error) {
 	}, nil
 }
 
-func (a ListenerAnswer) claim() (RoleRead, *uint64, error) {
+func (a ListenerAnswer) claim() (RoleRead, listenerwire.HolderRecord, error) {
 	var (
 		holder, instance string
 		state            listenerwire.SessionState
+		record           listenerwire.HolderRecord
 		epoch            uint64
 		generation       *uint64
 	)
 	switch {
 	case a.Holder != nil && a.Refusal == nil && a.Holder.Holder != "":
 		h := a.Holder
-		holder, instance, state, epoch, generation = h.Holder, h.ClientInstanceID, h.HolderState, h.HolderEpoch, h.HolderGeneration
+		holder, instance, state, record, epoch, generation = h.Holder, h.ClientInstanceID, h.HolderState, h.HolderRecord, h.HolderEpoch, h.HolderGeneration
 	case a.Refusal != nil && a.Holder == nil && roleholder.IsNoHolderReason(string(a.Refusal.Reason)):
 		f := a.Refusal
-		holder, instance, state, epoch, generation = f.Holder, f.ClientInstanceID, f.HolderState, f.HolderEpoch, f.HolderGeneration
+		holder, instance, state, record, epoch, generation = f.Holder, f.ClientInstanceID, f.HolderState, f.HolderRecord, f.HolderEpoch, f.HolderGeneration
 	default:
-		return RoleRead{}, nil, fmt.Errorf("%w: the listener's role route answers neither a holder nor a role that no live session holds", ErrReadUnavailable)
+		return RoleRead{}, "", fmt.Errorf("%w: the listener's role route answers neither a holder nor a role that no live session holds", ErrReadUnavailable)
 	}
 	read := RoleRead{Authority: ReadLegacy, Pair: Pair{Count: epoch}, ServingSide: native.ServingListener}
-	if generation == nil && epoch != 0 {
-		pair, err := LegacyPair(1, epoch)
+	if generation != nil {
+		read.Pair.Generation = *generation
+	}
+	if claimed := record == listenerwire.HolderRecordClaim || record == "" && read.Pair.Generation == 0; claimed && epoch != 0 {
+		pair, err := LegacyPair(read.Pair.Generation+1, epoch)
 		if err != nil {
-			return RoleRead{}, nil, fmt.Errorf("%w: the listener's claim: %w", ErrReadUnavailable, err)
+			return RoleRead{}, "", fmt.Errorf("%w: the listener's claim: %w", ErrReadUnavailable, err)
 		}
 		read.Pair = pair
 	}
 	if holder == "" {
-		return read, generation, nil
+		return read, record, nil
 	}
 	switch s := native.HolderState(state); s {
 	case native.HolderLive, native.HolderUnresponsive, native.HolderGone:
 		read.Holder = &native.RoleLeaseHolder{Session: holder, ClientInstanceID: instance, HolderState: s}
-		return read, generation, nil
+		return read, record, nil
 	}
-	return RoleRead{}, nil, fmt.Errorf("%w: the listener names holder %s in state %q, which is no holder state", ErrReadUnavailable, holder, state)
+	return RoleRead{}, "", fmt.Errorf("%w: the listener names holder %s in state %q, which is no holder state", ErrReadUnavailable, holder, state)
 }

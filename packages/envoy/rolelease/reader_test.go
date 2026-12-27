@@ -720,6 +720,166 @@ func TestAReaderPausedAcrossAFirstLeaseAnswersTheLease(t *testing.T) {
 	recRunRows(t, rdReal(), rows, faults)
 }
 
+func rdOf(answer rolelease.ListenerAnswer, record listenerwire.HolderRecord, generation *uint64) rolelease.ListenerAnswer {
+	if h := answer.Holder; h != nil {
+		h.HolderRecord, h.HolderGeneration = record, generation
+	}
+	if f := answer.Refusal; f != nil {
+		f.HolderRecord, f.HolderGeneration = record, generation
+	}
+	return answer
+}
+
+func rdChanged(change func(record *listenerwire.HolderRecord, generation **uint64, holder string)) rdImpl {
+	return rdWith(func(i *rdImpl) {
+		i.read = func(ctx context.Context, r rolelease.Reader, role string) (rolelease.RoleRead, error) {
+			listener := r.ListenerRead
+			r.ListenerRead = func(ctx context.Context, role string) (rolelease.ListenerAnswer, error) {
+				answer, err := listener(ctx, role)
+				if h := answer.Holder; h != nil {
+					change(&h.HolderRecord, &h.HolderGeneration, h.Holder)
+				}
+				if f := answer.Refusal; f != nil {
+					change(&f.HolderRecord, &f.HolderGeneration, f.Holder)
+				}
+				return answer, err
+			}
+			return r.Read(ctx, role)
+		}
+	})
+}
+
+func TestAReaderGoesByTheRecordThatTheListenerRead(t *testing.T) {
+	ctx := context.Background()
+	old := func(generation uint64) *uint64 { return &generation }
+	claimOf := func(read rolelease.RoleRead, generation uint64) rolelease.RoleRead {
+		read.Pair.Generation = generation
+		return read
+	}
+	claims := func(impl rdImpl, runs map[string]struct {
+		answer rolelease.ListenerAnswer
+		want   rolelease.RoleRead
+	}) error {
+		for name, run := range runs {
+			w := newRDWorld(impl)
+			w.listener = run.answer
+			read, err := w.read(ctx)
+			if err := errors.Join(rdWant(name, read, err, run.want), w.reads(1, 1)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	type claimRuns = map[string]struct {
+		answer rolelease.ListenerAnswer
+		want   rolelease.RoleRead
+	}
+	vacant := func(count uint64) rolelease.ListenerAnswer {
+		answer := rdOf(rdUnclaimed(), listenerwire.HolderRecordLease, old(rdGeneration))
+		answer.Refusal.HolderEpoch = count
+		return answer
+	}
+	rows := []recRow[rdImpl]{
+		{"claim", func(impl rdImpl) error {
+			none := rolelease.RoleRead{Authority: rolelease.ReadLegacy, Pair: rolelease.Pair{Generation: 2}, ServingSide: native.ServingListener}
+			return claims(impl, claimRuns{
+				"a live holder's claim of generation 2":   {rdOf(rdLive(), listenerwire.HolderRecordClaim, old(2)), claimOf(rdLegacy(native.HolderLive), 2)},
+				"a lapsed holder's claim of generation 2": {rdOf(rdLapsed(), listenerwire.HolderRecordClaim, old(2)), claimOf(rdLegacy(native.HolderUnresponsive), 2)},
+				"a claim that counts for no holder":       {rdOf(rdUnclaimed(), listenerwire.HolderRecordClaim, old(2)), none},
+				"a claim that names no generation":        {rdOf(rdLive(), listenerwire.HolderRecordClaim, nil), rdLegacy(native.HolderLive)},
+			})
+		}},
+		{"claim-of-a-generation-with-no-count-of-its-own", func(impl rdImpl) error {
+			for name, refused := range map[string]struct{ generation, count uint64 }{
+				"a lease's count":                  {2, leasetest.Count(2, 1)},
+				"the count below the least":        {2, rolelease.MinLegacyCount - 1},
+				"the generation above every claim": {rolelease.MaxGeneration, rdLegacyEpoch},
+			} {
+				w := newRDWorld(impl)
+				w.listener = rdOf(rdLive(), listenerwire.HolderRecordClaim, old(refused.generation))
+				w.listener.Holder.HolderEpoch = refused.count
+				read, err := w.read(ctx)
+				if err := errors.Join(rdUnavailable("a claim with "+name, read, err), w.reads(1, 1)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
+		{"no-record-named-and-no-generation", func(impl rdImpl) error {
+			return claims(impl, claimRuns{
+				"an answer with neither":      {rdOf(rdLive(), "", nil), rdLegacy(native.HolderLive)},
+				"an answer with generation 0": {rdOf(rdLive(), "", old(0)), rdLegacy(native.HolderLive)},
+			})
+		}},
+		{"no-record-named-beside-a-generation", func(impl rdImpl) error {
+			w := newRDWorld(impl)
+			w.listener = rdOf(rdLive(), "", old(2))
+			read, err := w.read(ctx)
+			return errors.Join(rdUnavailable("a generation beside no record, and a reread with no lease", read, err), w.reads(2, 1))
+		}},
+		{"vacant-lease", func(impl rdImpl) error {
+			key, value, err := rdEncoded(rdLease(nil, rdVacant(2, rolelease.SideListener)))
+			if err != nil {
+				return err
+			}
+			for name, run := range map[string]struct {
+				named uint64
+				want  *rolelease.RoleRead
+			}{
+				"a lease that was taken and left between the reads": {leasetest.Count(rdGeneration, 2), &rolelease.RoleRead{Authority: rolelease.ReadLeased, Pair: leasetest.Pair(rdGeneration, 2), ServingSide: native.ServingListener}},
+				"a reread behind the vacant lease":                  {leasetest.Count(rdGeneration, 3), nil},
+			} {
+				w := newRDWorld(impl)
+				read, err := w.pausedRead(ctx, func() {
+					w.bucket.Put(key, value)
+					w.listener = vacant(run.named)
+				})
+				got := rdUnavailable(name, read, err)
+				if run.want != nil {
+					got = rdWant(name, read, err, *run.want)
+				}
+				if err := errors.Join(got, w.reads(2, 1)); err != nil {
+					return err
+				}
+			}
+			w := newRDWorld(impl)
+			w.listener = vacant(leasetest.Count(rdGeneration, 2))
+			read, err := w.read(ctx)
+			return errors.Join(rdUnavailable("a vacant lease whose reread answers no lease", read, err), w.reads(2, 1))
+		}},
+		{"unknown-record", func(impl rdImpl) error {
+			for _, answer := range []rolelease.ListenerAnswer{rdLive(), rdLapsed(), rdUnclaimed()} {
+				w := newRDWorld(impl)
+				w.listener = rdOf(answer, "grant", nil)
+				read, err := w.read(ctx)
+				if err := errors.Join(rdUnavailable("an answer of the record \"grant\"", read, err), w.reads(1, 1)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
+	}
+	recRunRows(t, rdReal(), rows, []recFault[rdImpl]{
+		{"take any count of a claim that names its generation", "claim-of-a-generation-with-no-count-of-its-own", rdWith(func(i *rdImpl) { i.read = rdAnyClaimCount })},
+		{"go by the generation alone", "claim", rdChanged(func(record *listenerwire.HolderRecord, _ **uint64, _ string) { *record = "" })},
+		{"take an answer with no holder for a role with no record", "vacant-lease", rdChanged(func(record *listenerwire.HolderRecord, generation **uint64, holder string) {
+			if holder == "" {
+				*record, *generation = "", nil
+			}
+		})},
+		{"take an unknown record for none", "unknown-record", rdChanged(func(record *listenerwire.HolderRecord, _ **uint64, _ string) {
+			if *record != listenerwire.HolderRecordLease && *record != listenerwire.HolderRecordClaim {
+				*record = ""
+			}
+		})},
+		{"take a generation beside no record for a claim's", "no-record-named-beside-a-generation", rdChanged(func(record *listenerwire.HolderRecord, _ **uint64, _ string) {
+			if *record == "" {
+				*record = listenerwire.HolderRecordClaim
+			}
+		})},
+	})
+}
+
 func TestAReaderOnAStackWithNoRoleServiceAnswersUnavailable(t *testing.T) {
 	unavailable := func(what string, w *rdWorld, tries int, read rolelease.RoleRead, err, cause error) error {
 		if err := w.reads(tries, 0); err != nil {
