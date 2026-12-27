@@ -14,12 +14,14 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/pprof/profile"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var profilePaths = []string{
@@ -170,7 +172,12 @@ func TestTheProxyPortServesNoProfile(t *testing.T) {
 		}
 		return readProxyTestResponse(t, conn)
 	}
-	if status, body := viaProxy("/healthz"); status != http.StatusOK {
+	var status int
+	var body string
+	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+		status, body = viaProxy("/healthz")
+		return status == http.StatusOK
+	}) {
 		t.Fatalf("control: the PROXY port answered /healthz with %d, want the API's 200: %s", status, body)
 	}
 	if status, body := callListener(t, profiled, http.MethodGet, "/debug/pprof/heap", ""); status != http.StatusOK {

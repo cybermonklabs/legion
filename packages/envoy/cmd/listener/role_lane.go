@@ -182,22 +182,24 @@ type roleLane struct {
 	stopWatch func()
 }
 
-func startRoleLane(cfg config.Service, edge *edgeGrant, handler nats.MsgHandler, forwards *roleForwarder, met *metrics.Registry, logger *logging.Logger, start *natsStart) (roleLane, error) {
+func startRoleLane(cfg config.Service, edge *edgeGrant, handler nats.MsgHandler, forwards *roleForwarder, met *metrics.Registry, logger *logging.Logger, start *natsStart) roleLane {
 	if edge != nil {
 		logger.Info("role lane not subscribed: an edge listener takes no role message; a shared listener forwards each to its holder's agent subject")
-		return roleLane{forwards: forwards}, nil
+		return roleLane{forwards: forwards}
 	}
-	client, queue, err := bus.ConnectRoleLane(cfg.NATSURLs, cfg.MachineID, handler, start.options()...)
-	if err != nil {
-		return roleLane{}, err
-	}
+	var queue string
+	client := openStartConnection(logger, start, "role lane connection failed; retrying", "core role subscription failed", roleLaneRefusedLine, func() (*bus.Client, error) {
+		laneClient, laneQueue, err := bus.ConnectRoleLane(cfg.NATSURLs, cfg.MachineID, handler, start.options()...)
+		queue = laneQueue
+		return laneClient, err
+	})
 	logger.Info("role lane subscribed", slog.String("subject", contracts.RoleTopicPrefix+">"), slog.String("queue", queue))
 	met.NewGaugeFunc("envoy_role_lane_slow_consumers", "Slow-consumer errors the role lane's connection has reported", func() int64 {
 		return int64(client.SlowConsumers())
 	})
 	watchCtx, stopWatch := context.WithCancel(context.Background())
 	go watchRoleLaneSlowConsumers(watchCtx, client, logger, roleLaneSlowConsumerInterval)
-	return roleLane{client: client, forwards: forwards, stopWatch: stopWatch}, nil
+	return roleLane{client: client, forwards: forwards, stopWatch: stopWatch}
 }
 
 func (l roleLane) drain(logger *logging.Logger, timeout time.Duration) {

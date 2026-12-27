@@ -72,7 +72,7 @@ func termWriteTotal(writes [3]int64) int64 { return writes[0] + writes[1] + writ
 
 func termCounter(t *testing.T, met *metrics.Registry, name, labels string) int64 {
 	t.Helper()
-	value, err := readTermCounter(metricsScrape(t, met.Handler()), name, labels)
+	value, err := readTermCounter(registryBody(t, met), name, labels)
 	if err != nil {
 		t.Fatal(err)
 	}
