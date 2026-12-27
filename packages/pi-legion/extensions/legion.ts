@@ -67,7 +67,6 @@ import {
 import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
 import { subagentSessionCheck } from "@legion/pi-shared/subagent-session";
 import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
-import * as host from "@oh-my-pi/pi-coding-agent";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
 import {
@@ -92,6 +91,7 @@ import {
 } from "../src/capability-schedule";
 import { createClaimSession } from "../src/claim-session";
 import { classifySession, type LegionSessionKind, requiredEnvironment } from "../src/classify";
+import { controllerProcess } from "../src/controller-process";
 import { createControllerSession } from "../src/controller-session";
 import { ompHostStop, quitOmpHost } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
@@ -99,7 +99,6 @@ import { RepositorySkills } from "../src/repository-skills";
 import { SkillCollections, sessionSkills } from "../src/role-skills";
 import { sessionActivityPeriodMs } from "../src/session-activity-period";
 import { applySessionTitle, legionSessionTitle } from "../src/session-title";
-import { controllerProcess, daemonLaunchedController } from "../src/slack-channels";
 import { createStallAborter } from "../src/stall-abort";
 import { createStallTeller } from "../src/stall-evidence";
 import { createStallExits } from "../src/stall-exits";
@@ -121,6 +120,12 @@ import {
   workspaceRecreatedMessage,
   workspaceRecreatedNotice,
 } from "../src/workspace-recreated";
+
+// Static import would fail plugin loading on hosts without this optional registry module.
+const hostAgentRegistry = await import("@oh-my-pi/pi-coding-agent/registry/agent-registry").then(
+  (module) => module.AgentRegistry,
+  () => undefined
+);
 
 const PI_LEGION_USER_AGENT = `pi-legion/${pkg.version}`;
 
@@ -214,9 +219,6 @@ export default function legionExtension(pi: PiApi, recordSocket = RECORD_SOCKET)
       return {};
     }
   });
-  if (daemonLaunchedController(process.env)) {
-    legionRoleClaimBridge().slackRoleOwned = true;
-  }
   if (controllerProcess(process.env)) {
     legionRoleClaimBridge().controllerProcess = true;
   }
@@ -550,7 +552,7 @@ export default function legionExtension(pi: PiApi, recordSocket = RECORD_SOCKET)
     if (trialHost?.sessionID === sessionID) return;
     trialHost?.lineage.forget(trialHost.sessionID);
     trialHost = undefined;
-    const roster = host.AgentRegistry?.global();
+    const roster = hostAgentRegistry?.global();
     if (!roster || !sessionID) return;
     const lineage = trialLineageFor(roster);
     lineage.attach(sessionID);
@@ -670,7 +672,7 @@ export default function legionExtension(pi: PiApi, recordSocket = RECORD_SOCKET)
       const passages = rootTrial.arms.map(({ live }) => live.intendedText).filter(Boolean);
       return { systemPrompt: [...base, ...passages, marker], replaceSystemPromptPrefix: true };
     }
-    const roster = host.AgentRegistry?.global();
+    const roster = hostAgentRegistry?.global();
     if (!roster) return ordinary();
     const lineage = trialLineageFor(roster);
     const answer = await lineage.resolveChild(sessionID);
