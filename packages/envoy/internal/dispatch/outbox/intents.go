@@ -688,10 +688,11 @@ func (o *Outbox) nextIntentPass(ctx context.Context, failed bool, adoptedSince t
 //
 // The adoption runs in the pass of this hold's first turn, where what an older build left is
 // already there to be found, and in the pass its own timer starts - the moment an attempt
-// becomes one it can take, or retry.BaseDelay after an ordinary pass read one already waiting -
-// and in no other. A pass a notice or a batch woke runs it not at all: its read goes over the
-// pending rows of both attempt tables and the posts behind them, and a write of this build
-// leaves nothing for it to find (relayDueIntents, adoptOldBuildAttempts, nextIntentPass).
+// becomes one it can take, or retry.BaseDelay after an ordinary pass first read one already
+// waiting - or in the first pass a wake starts after that moment. A pass woken before it runs it
+// not at all: its read goes over the pending rows of both attempt tables and the posts behind
+// them, and a write of this build leaves nothing for it to find (relayDueIntents,
+// adoptOldBuildAttempts, nextIntentPass).
 //
 // A pass whose fence was refused closes lost, which the holder's loop answers by giving the hold
 // up (serve, serveRelayOnly).
@@ -717,8 +718,17 @@ func (o *Outbox) intentPasses(ctx context.Context, hold *duty.Hold, lost chan<- 
 	}
 	defer stopTimers()
 	due, adopt := true, true
+	// adoptAt outlives the timers, which every pass arms again: a pass woken at or after it adopts,
+	// so wakes that come faster than the timer runs out cannot put the adoption off for ever.
+	var adoptAt time.Time
 	for {
 		if due {
+			if !adoptAt.IsZero() && !o.clock.Now().Before(adoptAt) {
+				adopt = true
+			}
+			if adopt {
+				adoptAt = time.Time{}
+			}
 			full, failedPass, fenced, adoption := o.relayDueIntents(ctx, hold, adopt)
 			if ctx.Err() != nil {
 				return
@@ -744,8 +754,15 @@ func (o *Outbox) intentPasses(ctx context.Context, hold *duty.Hold, lost chan<- 
 					o.afterIntentPassArmed(next.relay)
 				}
 			}
-			if next.adopting {
-				adoptTimer = o.clock.NewTimer(next.adopt)
+			now := o.clock.Now()
+			switch at := now.Add(next.adopt); {
+			case next.adopting && (adoptAt.IsZero() || at.Before(adoptAt)):
+				adoptAt = at
+			case !next.adopting && !failedPass:
+				adoptAt = time.Time{}
+			}
+			if !adoptAt.IsZero() {
+				adoptTimer = o.clock.NewTimer(adoptAt.Sub(now))
 				adoptDue = adoptTimer.C()
 			}
 			continue
