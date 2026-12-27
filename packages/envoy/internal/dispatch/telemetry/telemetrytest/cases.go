@@ -467,7 +467,7 @@ func (s *Store) storedSince(t testing.TB, name string, subjects []string, before
 	for _, subject := range subjects {
 		want := uint64(onSubject(messages, subject))
 		if got := after[subject] - before[subject]; got != want {
-			t.Errorf("%s: the stream stored %d messages on %s since its last count, want the %d the publish stored", name, got, subject, want)
+			t.Errorf("%s: the stream stored %d messages on %s since its last count, want %d", name, got, subject, want)
 		}
 	}
 	return after
@@ -526,8 +526,13 @@ func (s *Store) insertTimes(t testing.TB, views map[string]string, name, began s
 func (c Case) publishAgain(t testing.TB, s *Store, views map[string]string, subjects []string, send Sender, first []Message, afterFirst CaseCounts) []Message {
 	t.Helper()
 	name := filepath.Base(c.Dir)
+	var planted []Message
 	stored := s.storedOn(t, subjects)
-	var held []Message
+	copies := map[string]int{}
+	for _, message := range first {
+		copies[copiesOf(message)] = s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message))
+	}
+	var held, read []Message
 	for _, publish := range c.Publishes {
 		sent := send(t, s, publish)
 		anew := sent.Messages
@@ -539,10 +544,26 @@ func (c Case) publishAgain(t testing.TB, s *Store, views map[string]string, subj
 		}
 		stored = s.storedSince(t, c.publishName(publish)+": second way", subjects, stored, anew)
 		t.Logf("%s: second way: the route stored %d of %d messages (duplicate %t)", c.publishName(publish), sent.Stored, len(sent.Messages), sent.Duplicate)
-		held = append(held, s.read(sent.Messages)...)
+		planted = append(planted, s.read(anew)...)
+		held, read = append(held, s.read(sent.Messages)...), append(read, s.read(anew)...)
 	}
 	s.Settle(t)
 	s.storedSince(t, name+": second way, after the last publish", subjects, stored, nil)
+	if len(planted) > 0 {
+		last := planted[len(planted)-1]
+		newest := s.Query(t, Admin, "SELECT max(written_at) FROM events.bus WHERE "+copiesOf(last))
+		before := s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(last))
+		s.exec(t, "ALTER TABLE events.bus DELETE WHERE "+copiesOf(last)+" AND written_at = toDateTime64('"+newest+"', 3, 'UTC') SETTINGS mutations_sync = 2")
+		t.Logf("PLANTED %s: the newest of %d copies of the message on %s is taken out of events.bus, %d are left", name, before, last.Subject, s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(last)))
+	}
+	for _, message := range read {
+		copies[copiesOf(message)]++
+	}
+	for _, message := range read {
+		if got, want := s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message)), copies[copiesOf(message)]; got < want {
+			t.Errorf("%s: second way: events.bus holds %d copies of the message on %s, want at least %d: one that the route stored did not reach it", name, got, message.Subject, want)
+		}
+	}
 	hashes := bodyHashes(first)
 	for _, table := range slices.Sorted(maps.Keys(afterFirst)) {
 		final := s.final(t, views, table, hashes)
@@ -792,7 +813,7 @@ func (s *Store) awaitEveryDelivery(t testing.TB, name string, subjects []string,
 			}
 		}
 		if short != "" && time.Now().After(deadline) {
-			t.Fatalf("%s: first way: %s %s after the hold ended, so the copies the reader took are not all in the store\n%s", name, short, redeliveryDeadline, s.readerState(t, subjects))
+			t.Fatalf("%s: first way: %s after a wait of %s, so the copies the reader took are not all in the store\n%s", name, short, redeliveryDeadline, s.readerState(t, subjects))
 		}
 		return short, short == ""
 	})
