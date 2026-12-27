@@ -805,7 +805,7 @@ impl<'a> Engine<'a> {
             return None;
         }
         let notes = record.notes.iter().map(|list| {
-            let with = || with_for_all(&self.today, &mut self.store.facts, list, |_| true);
+            let with = || with_for_all(&self.today, &mut self.store.facts, list);
             lists.entry(list.as_ptr()).or_insert_with(with).clone()
         });
         let notes: Vec<Notes> = notes.collect();
@@ -1540,9 +1540,10 @@ impl<'a> Engine<'a> {
 
     /// Adds the answer for all to each note whose answer depends on the asker, where the asker has a standpoint. It is asked
     /// later than the run, and the two belong together only if the asker would get the same answer now as in its run. A unit
-    /// that ended since then can make another one of it only for a unit that needs it. So the answer for all is left out in
-    /// a record of which anything else is not the same now, and where the unit needs one now that was not settled before it
-    /// was decided, as after an edit since the units were listed. The asker is then asked the next time.
+    /// that ended since then can make another one of it only for a unit that needs it. So the answer for all is left out where
+    /// the unit needs one now that was not settled before it was decided, as after an edit since the units were listed. What it
+    /// needs now says what it needed then only if its run would ask the same now, so it is also left out of a record of which
+    /// anything else is not surely the same. The asker is then asked the next time.
     fn add_for_all(&mut self, records: &mut [Record]) -> Result<()> {
         let lacks = |record: &&mut Record| record.standpoint.is_some() && record.of.is_none();
         let mut records: Vec<&mut Record> = records.iter_mut().filter(lacks).collect();
@@ -1563,32 +1564,33 @@ impl<'a> Engine<'a> {
         self.find(None, &[&questions[..], &[listed]].concat())?;
         let units: Vec<Unit> = self.read(listed)?.unwrap_or_default();
         let needs = self.needs_settled(&units);
-        let others: Set<NoteNo> = notes.into_iter().filter(|note| !self.is_the_same_now(*note)).collect();
+        let mut seen = Map::default();
+        let (today, from) = self.sources();
+        questions.retain(|question| today.since(&from, (None, *question), at, Made::All, &mut seen) == Since::Same);
+        let steady: Set<QuestionNo> = questions.into_iter().collect();
+        let others: Set<NoteNo> = notes.into_iter().filter(|note| !self.is_the_same_now(*note, &steady)).collect();
         records.retain(|record| {
             let turn = self.held.get(&record.unit).map(|held| held.turn);
             let needs = needs.get(record.unit.as_str()).copied().flatten();
             needs.zip(turn).is_some_and(|(needs, turn)| needs < turn)
                 && !record.notes.iter().flat_map(|list| list.iter()).any(|note| others.contains(note))
         });
-        let mut seen = Map::default();
-        let (today, from) = self.sources();
-        questions.retain(|question| today.since(&from, (None, *question), at, Made::All, &mut seen) == Since::Same);
-        let steady: Set<QuestionNo> = questions.into_iter().collect();
         let mut with: Map<*const NoteNo, Notes> = Map::default();
         for list in records.iter_mut().flat_map(|record| &mut record.notes) {
-            let with = with.entry(list.as_ptr()).or_insert_with(|| {
-                with_for_all(&self.today, &mut self.store.facts, list, |question| steady.contains(&question))
-            });
+            let with =
+                with.entry(list.as_ptr()).or_insert_with(|| with_for_all(&self.today, &mut self.store.facts, list));
             *list = with.clone();
         }
         Ok(())
     }
 
-    /// Whether this note is what is found now, for all. Of an answer that depends on the asker it says nothing.
-    fn is_the_same_now(&self, note: NoteNo) -> bool {
+    /// Whether this note is what is found now. For one that depends on the asker that is known where what it rests on is the
+    /// same since the run, as for these.
+    fn is_the_same_now(&self, note: NoteNo, steady: &Set<QuestionNo>) -> bool {
         let note = self.store.facts.notes.get(note);
         match self.today.for_all(note.question) {
-            Some(found) => found.by_asker || found.answer == note.answer,
+            Some(found) if found.by_asker => steady.contains(&note.question),
+            Some(found) => found.answer == note.answer,
             None => self.answer_now(note.question).is_ok_and(|now| now == note.answer),
         }
     }
@@ -1620,10 +1622,10 @@ impl<'a> Engine<'a> {
 
 /// These notes, each with today's answer for all where its answer depends on the asker and this says that the two belong
 /// together.
-fn with_for_all(today: &Today, facts: &mut Facts, list: &Notes, belongs: impl Fn(QuestionNo) -> bool) -> Notes {
+fn with_for_all(today: &Today, facts: &mut Facts, list: &Notes) -> Notes {
     let with = |note: &NoteNo| {
         let old = facts.notes.get(*note);
-        if old.answer == Answer::Unknown || !belongs(old.question) {
+        if old.answer == Answer::Unknown {
             return *note;
         }
         let now = today.for_all(old.question).filter(|found| found.by_asker);
