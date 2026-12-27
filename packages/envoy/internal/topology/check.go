@@ -336,8 +336,8 @@ func lowers[N number](declared, deployed N) bool {
 }
 
 const (
-	loweredBytes           = "Apply never lowers a byte limit: the server deletes the stored messages past a lower one"
-	loweredMessages        = "Apply never lowers a message limit: the server deletes the stored messages past a lower one"
+	loweredBytes           = "Apply never lowers a byte limit: past a lower one a store that discards new messages refuses every write, and one that discards old messages deletes them"
+	loweredMessages        = "Apply never lowers a message limit: past a lower one a store that discards new messages refuses every write, and one that discards old messages deletes them"
 	loweredPerSubject      = "Apply never lowers a per-subject message limit, a bucket's history: the server deletes the stored messages past a lower one at once"
 	loweredAge             = "Apply never lowers an age: the server deletes the stored messages older than a lower one"
 	loweredReplicas        = "Apply never lowers a replica count: the hub would keep fewer copies of what it stores"
