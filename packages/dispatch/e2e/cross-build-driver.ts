@@ -33,6 +33,7 @@ export async function runWithPrivateStack(
     stdio: ["ignore", "inherit", "inherit", "ipc"],
   });
   const exit = once(browser, "close") as Promise<[number | null, NodeJS.Signals | null]>;
+  // The child can fail first, including before Playwright sends its request.
   void exit.catch(() => {});
   const pid = browser.pid;
   const birth = startTimeOf(pid);
@@ -62,6 +63,7 @@ export async function runWithPrivateStack(
   const terminate = () => {
     cancellation.abort();
     if (killTimer !== undefined || browser.exitCode !== null || browser.signalCode !== null) return;
+    // Playwright workers belong to this process group. Give them the usual interrupt first.
     signalGroup("SIGINT");
     killTimer = setTimeout(() => signalGroup("SIGKILL"), browserStopGraceMs);
     killTimer.unref();
@@ -80,6 +82,7 @@ export async function runWithPrivateStack(
   });
   const stopStack = (keepLogs: boolean): Promise<void> => {
     cleanup ??= started.then(() => stop(keepLogs || process.env.DISPATCH_E2E_KEEP_LOGS === "1"));
+    // A signal can start cleanup before the finally block awaits it.
     void cleanup.catch(() => {});
     return cleanup;
   };
@@ -87,6 +90,7 @@ export async function runWithPrivateStack(
     clearTimeout(cleanupTimer);
     cleanupTimer = setTimeout(() => {
       console.error("cross-build-run: cleanup exceeded its grace; the reaper will finish it");
+      // Keep the process group and server cleanup entries armed for the reaper.
       process.exit(exitStatus);
     }, grace);
   };
@@ -192,6 +196,7 @@ if (import.meta.main) {
     const [code] = (await once(listing, "exit")) as [number | null];
     process.exitCode = code ?? 1;
   } else {
+    // Bazel's Bun runner removes its TMPDIR at exit, possibly before the reaper reads its list.
     void reaperStarted("/tmp");
     let stopPool: ((keepLogs: boolean) => Promise<void>) | undefined;
     process.exitCode = await runWithPrivateStack(
