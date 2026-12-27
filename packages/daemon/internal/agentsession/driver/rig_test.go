@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -118,6 +119,7 @@ type rig struct {
 
 	incarnation uuid.UUID
 	recordDirID uuid.UUID
+	evidence    string
 	made        []uuid.UUID
 	model       *model
 	dsn         string
@@ -126,6 +128,9 @@ type rig struct {
 }
 
 type rigOptions struct {
+	// evidence is the mode the rig's incarnations register, "reaper" when empty. A deployment
+	// with no delegated cgroup subtree can collect none, and registers "fence_only".
+	evidence             string
 	lease                time.Duration
 	operators            []string
 	maxActiveDescendants int
@@ -150,6 +155,7 @@ func newRig(t *testing.T, opts rigOptions) *rig {
 	r := &rig{t: t, log: l, execDir: t.TempDir(), model: &model{}, dsn: dsn, agents: map[string][]byte{},
 		hostRef:     "host:" + strings.ReplaceAll(t.Name(), "/", "-") + ":boot-1",
 		recordDirID: uuid.New(),
+		evidence:    cmp.Or(opts.evidence, "reaper"),
 		ws:          &event.WorkspaceRef{ExecutorID: "driver-test", Dir: t.TempDir()}}
 	registry, err := tools.NewRegistry()
 	if err != nil {
@@ -301,7 +307,7 @@ func (r *rig) registerExecutorOn(url, token, hostRef string) uuid.UUID {
 	incarnation, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Registration{
 		Executor:    sessionlog.Executor{ID: r.ws.ExecutorID, URL: url, Token: token, Incarnation: uuid.New()},
 		HostRef:     hostRef,
-		Evidence:    "fence_only",
+		Evidence:    r.evidence,
 		RecordDirID: r.recordDirID,
 	})
 	if err != nil {

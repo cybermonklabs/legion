@@ -33,7 +33,8 @@ import (
 // own outside the session to prove the stop killed the session's tool and nothing else.
 func TestOnlyANewBootFencesAStopWhoseEvidenceCannotBeCollected(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r := newRig(t, rigOptions{lease: 2 * time.Second, evidence: "fence_only"})
+
 	r.agent("coder", "You code.")
 	r.model.script = func(context.Context, request) (agentloop.CallResult, error) {
 		return calls(toolCall{"call", "bash", `{"command":"sleep 300"}`}), nil
