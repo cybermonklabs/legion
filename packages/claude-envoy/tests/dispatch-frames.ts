@@ -7,6 +7,7 @@ export function personSendFrame(send: {
   readonly eventId: string
   readonly messageId: string
   readonly body: string
+  readonly attempt?: number
 }): string {
   const topic = legacyAgentSubject(send.session)
   return JSON.stringify({
@@ -33,7 +34,7 @@ export function personSendFrame(send: {
         },
         type: "message.created",
       },
-      delivery: { attempt: 1, mode: "steer" },
+      delivery: { attempt: send.attempt ?? 1, mode: "steer" },
     }),
     trace_id: `trace-${send.eventId}`,
   })
@@ -51,6 +52,7 @@ export function personPostFrame(post: {
   readonly postId: string
   readonly body: string
   readonly mode?: "steer" | "aside" | "btw"
+  readonly attempt?: number
   readonly target?: string
   readonly owner?: CommentOwner
   readonly broadcastId?: string
@@ -102,7 +104,7 @@ export function personPostFrame(post: {
           reply_block: null,
         },
       },
-      delivery: { attempt: 1, mode, comment_id: post.postId, target },
+      delivery: { attempt: post.attempt ?? 1, mode, comment_id: post.postId, target },
     }),
     trace_id: `trace-${post.eventId}`,
   })

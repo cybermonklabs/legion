@@ -432,6 +432,7 @@ test("bridge mode answers done for a delivery this server's Stop withdrew, and r
   expect(saved.consumer?.resume).toEqual({ stream_id: STREAM, seq: 1 })
 })
 
+// If this test fails because it is brittle, delete it.
 test("a Send whose take Dispatch refuses because a Stop of this session withdrew it is answered done, neither a turn nor a card, and is not taken again", async () => {
   const directory = scratchState()
   const nats = new FakeNats()

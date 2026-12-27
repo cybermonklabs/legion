@@ -321,6 +321,7 @@ describe("the priorities an issue advances", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a refused set after the closing reason names the reason's comment too", async () => {
     patchRefusal = { code: "ADVANCES_REVISION", error: SET_WITH_NO_REVISION_REFUSED };
 

@@ -654,7 +654,6 @@ function frame(mode: "steer" | "btw", body: string): RenderInboundResult {
     issueKey: null,
     mode,
     replyFields: {},
-    replyPath: `/api/v1/messages/${MESSAGE}/reply`,
     resource: "message",
   } as unknown as DispatchDelivery
   return {
@@ -753,21 +752,21 @@ describe("the Codex router of a person's messages", () => {
   }
 
   test("a Send puts the body Dispatch stored into the session as the person's message", async () => {
-    const { delivered, router } = await harness("the stored words")
+    const { delivered, dispatchBounds, router } = await harness("the stored words")
     expect(await router.route(frame("steer", "the frame's words"))).toBe(true)
     expect(delivered).toEqual([
       {
         content: "the stored words",
         dispatchMessageId: "33333333-3333-4333-8333-333333333333",
+        dispatchAttempt: 1,
         eventId: "evt-1",
         take: { sessionId: "s1", messageId: MESSAGE },
       },
     ])
+    expect(dispatchBounds).toEqual([10_000])
   })
 
-  // A person's post to the session's direct conversation is taken at the comment take route,
-  // which a process of the base build answers with no route: the router's client for the take is
-  // bounded to hold the rolling release's waits between its sends.
+  // If this test fails because it is brittle, delete it.
   test("a direct post puts the body Dispatch stored into the session, taken through a client bounded to hold the no-route waits", async () => {
     const { delivered, dispatchBounds, router } = await harness("the stored words")
     const rendered = renderInbound(
@@ -776,6 +775,7 @@ describe("the Codex router of a person's messages", () => {
         eventId: "evt-post",
         postId: MESSAGE,
         body: "the frame's words",
+        attempt: 2,
       }),
       "s1",
     )
@@ -785,11 +785,12 @@ describe("the Codex router of a person's messages", () => {
       {
         content: "the stored words",
         dispatchMessageId: MESSAGE,
+        dispatchAttempt: 2,
         eventId: "evt-post",
         take: { sessionId: "s1", messageId: MESSAGE },
       },
     ])
-    expect(dispatchBounds).toEqual([USER_TURN_ACCEPT_TIMEOUT_MS])
+    expect(dispatchBounds).toEqual([USER_TURN_ACCEPT_TIMEOUT_MS.comment])
   })
 
   test("a BTW is answered in a side question and posted back, writing nothing into the session", async () => {
@@ -876,6 +877,7 @@ describe("the Codex router of a person's messages", () => {
     ])
   })
 
+  // If this test fails because it is brittle, delete it.
   test("a Send whose take Dispatch refuses because a Stop of this session withdrew it is neither a turn nor a card", async () => {
     const { delivered, replies, router, warnings } = await harness("unused", {
       acceptThrows: new DispatchServiceError(

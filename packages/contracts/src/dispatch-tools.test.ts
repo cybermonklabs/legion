@@ -745,16 +745,26 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
+  test("dispatch_comment takes the delivery mode its mentions are sent in", () => {
+    const schema = schemaFor("dispatch_comment");
+    const comment = { issue: "DSP-1", body: "Over to you.", mentions: ["role:architect"] };
+
+    for (const delivery of ["btw", "aside", "steer"]) {
+      expect(schema.safeParse({ ...comment, delivery }).success, delivery).toBe(true);
+    }
+    expect(schema.safeParse({ ...comment, delivery: "shout" }).success).toBe(false);
+  });
+
   test("dispatch_comment takes a bare reply_to as its owner", () => {
     const schema = schemaFor("dispatch_comment");
     const reply = { reply_to: "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c", body: "On it." };
 
     expect(schema.safeParse(reply).success).toBe(true);
-    expect(schema.safeParse({ ...reply, delivery: "aside" }).success).toBe(true);
     expect(schema.safeParse({ ...reply, issue: "DSP-1" }).success).toBe(true);
     for (const call of [
       { ...reply, artifact: "spec" },
       { ...reply, quote: "the dashboard" },
+      { ...reply, project: "CORE" },
       { reply_to_ask: "ask-1", body: "On it." },
     ]) {
       const refused = schema.safeParse(call);
@@ -764,16 +774,6 @@ describe("dispatchToolSpecs", () => {
         JSON.stringify(call)
       ).toEqual([COMMENT_OWNER_RULE]);
     }
-  });
-
-  test("dispatch_comment takes the delivery mode its mentions are sent in", () => {
-    const schema = schemaFor("dispatch_comment");
-    const comment = { issue: "DSP-1", body: "Over to you.", mentions: ["role:architect"] };
-
-    for (const delivery of ["btw", "aside", "steer"]) {
-      expect(schema.safeParse({ ...comment, delivery }).success, delivery).toBe(true);
-    }
-    expect(schema.safeParse({ ...comment, delivery: "shout" }).success).toBe(false);
   });
 
   test("dispatch_read reads a comment's conversation by comment id alone", () => {

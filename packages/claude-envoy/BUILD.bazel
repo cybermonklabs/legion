@@ -160,10 +160,7 @@ _CODEX_SHARED_TESTS = [
     "tests/codex-shared.test.ts",
 ]
 
-_CODEX_NO_PROC_TESTS = [
-    "tests/codex-no-proc.test.ts",
-    "tests/codex-no-proc-start-record.test.ts",
-]
+_CODEX_NO_PROC_TEST = "tests/codex-no-proc.test.ts"
 
 _CODEX_WORKING_COPY_TEST = "tests/codex-working-copy-git-boundary.test.ts"
 
@@ -192,12 +189,13 @@ _CODEX_ROLE_TESTS = {
     ],
 }
 
-_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_NO_PROC_TESTS + _CODEX_SHARED_TESTS + _CODEX_PARTITIONS.values() + [
+_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _CODEX_PARTITIONS.values() + [
     test_file
     for test_files in _CODEX_ROLE_TESTS.values()
     for test_file in test_files
 ] + [
     _BUILD_INPUTS_TEST,
+    _CODEX_NO_PROC_TEST,
     _CODEX_WORKING_COPY_TEST,
     _CODEX_HANDOFF_BOUNDARY_TEST,
     "tests/codex-shared-real.test.ts",
@@ -355,7 +353,7 @@ bun_test(
 bun_test(
     name = "bun_test_codex_no_proc",
     size = "small",
-    srcs = _CODEX_NO_PROC_TESTS,
+    srcs = [_CODEX_NO_PROC_TEST],
     data = _TEST_DATA,
     script = "test:main",
     tags = ["cpu:4"],

@@ -112,8 +112,6 @@ import {
   isTargetedPost,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
-  recordsTake,
-  withAnswerRoute,
 } from "@legion/pi-shared/dispatch-user-turn"
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
@@ -224,7 +222,7 @@ import {
 import { type SessionTitle, sessionTitle, tmuxPaneInput } from "./session-title"
 import { shorterInterval } from "./shorter-interval"
 import { gatedStderr } from "./stop-gates"
-import { recordReceivedDelivery, recordTakenMessage, type TakenMessage } from "./taken-messages"
+import { recordTakenMessage, type TakenMessage } from "./taken-messages"
 import {
   type ClaudeUserTurnRouterOptions,
   COMMAND_WAITING_MS,
@@ -572,7 +570,6 @@ export function createChannelDelivery(input: {
   readonly routing?: () => UserTurnRouting | undefined
   readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
   readonly taken?: (take: TakenMessage) => void
-  readonly received?: (delivery: TakenMessage) => void
   readonly dispatch?: ((ms: number) => Promise<DispatchClient | undefined>) | undefined
   readonly bridgeQueue?: boolean
   readonly unreadPersonMessages?: () => Promise<readonly string[]>
@@ -641,7 +638,7 @@ export function createChannelDelivery(input: {
       content,
       ...(rendered.envelope?.event_id === undefined ? {} : { eventId: rendered.envelope.event_id }),
       ...(delivered === undefined ? {} : { dispatchMessageId: delivered }),
-      ...(recordsTake(rendered.delivery)
+      ...(rendered.delivery !== undefined
         ? { take: { sessionId: input.identity.id, messageId: rendered.delivery.id } }
         : {}),
     }
@@ -656,7 +653,7 @@ export function createChannelDelivery(input: {
     input.dispatch === undefined
       ? rendered
       : renderWithWholeBody(rendered, recipient, input.dispatch, (whole) =>
-          withAnswerRoute(renderInbound(raw, recipient, subject, whole)),
+          renderInbound(raw, recipient, subject, whole),
         )
 
   const passOverLateBtw = (rendered: RenderInboundResult): boolean => {
@@ -796,8 +793,7 @@ export function createChannelDelivery(input: {
   return {
     enqueue({ subject, raw, late, frame, deliveryKey }, lifetime) {
       const recipient = input.identity.id
-      // A comment's delivery carries the route its answer goes to (`withAnswerRoute`).
-      const rendered = withAnswerRoute(renderInbound(raw, recipient, subject))
+      const rendered = renderInbound(raw, recipient, subject)
       if (rendered.skip) return tail.then(() => false)
       if (rendered.rejectedDelivery !== undefined) {
         const rejected = rendered.rejectedDelivery
@@ -824,9 +820,6 @@ export function createChannelDelivery(input: {
           "envoy-channel: dropping malformed Dispatch targeted delivery without a reply address\n",
         )
         return tail.then(() => false)
-      }
-      if (rendered.delivery !== undefined) {
-        input.received?.({ sessionId: recipient, messageId: rendered.delivery.id })
       }
       if (late === true && passOverLateBtw(rendered)) return tail.then(() => "passed over" as const)
       const checkSession = (): void => {
@@ -994,7 +987,7 @@ export function createChannelDelivery(input: {
         }
         if (outcome === "withdrawn" || outcome === "refused") return outcome
         checkSession()
-        if (write === undefined && outcome === "taken" && recordsTake(rendered.delivery)) {
+        if (write === undefined && outcome === "taken" && rendered.delivery !== undefined) {
           input.taken?.({ sessionId: recipient, messageId: rendered.delivery.id })
         }
         list(rendered)
@@ -1203,19 +1196,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         sessionStderr(`envoy-channel: could not record message take — ${messageFor(error)}\n`)
       }),
     )
-  const received = (receipt: TakenMessage): Promise<void> =>
-    landing.track(
-      recordReceivedDelivery(options.stateDirectory, receipt).catch((error: unknown) => {
-        sessionStderr(
-          `envoy-channel: could not record a received delivery — ${messageFor(error)}\n`,
-        )
-      }),
-    )
   const delivery = createChannelDelivery({
     identity,
     notifier: options.notifier,
     taken,
-    received,
     reply: (target, result, recipient) =>
       postDispatchReply(
         { id: recipient, directory: identity.directory },

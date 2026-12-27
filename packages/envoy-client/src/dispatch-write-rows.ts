@@ -436,14 +436,6 @@ export const WRITE_ROWS = {
         .nullish(),
     })
   ),
-  messageReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.messageReply", () =>
-    writeObject({
-      id: messageFields.id,
-      body: messageFields.body,
-      in_reply_to: messageFields.in_reply_to.optional(),
-      duplicate: z.boolean().optional(),
-    })
-  ),
   agentComment: /* @__PURE__ */ lazySchema("WRITE_ROWS.agentComment", () =>
     writeObject({
       id: commentFields.id,
@@ -458,7 +450,16 @@ export const WRITE_ROWS = {
     writeObject({
       id: commentFields.id,
       body: commentFields.body,
+      reply_to: commentFields.reply_to,
       answers: commentFields.answers,
+      duplicate: z.boolean().optional(),
+    })
+  ),
+  messageReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.messageReply", () =>
+    writeObject({
+      id: messageFields.id,
+      body: messageFields.body,
+      in_reply_to: messageFields.in_reply_to.optional(),
       duplicate: z.boolean().optional(),
     })
   ),
@@ -466,6 +467,13 @@ export const WRITE_ROWS = {
   acceptMessageDelivery: /* @__PURE__ */ lazySchema("WRITE_ROWS.acceptMessageDelivery", () =>
     writeObject({
       message_id: z.string(),
+      body: z.string(),
+      delivery: z.string(),
+    })
+  ),
+  acceptCommentDelivery: /* @__PURE__ */ lazySchema("WRITE_ROWS.acceptCommentDelivery", () =>
+    writeObject({
+      comment_id: z.string(),
       body: z.string(),
       delivery: z.string(),
     })

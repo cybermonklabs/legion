@@ -2204,7 +2204,6 @@ async function clientWrites(): Promise<ClientWrite[]> {
   return [...writes.values()];
 }
 
-// null: a write outside /api/v1, which no dispatch command sends.
 const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   issue: "issue",
   updateIssue: "issue-update",
@@ -2237,8 +2236,6 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   editMessage: "edit-message",
   deleteMessage: "delete-message",
   agentMessage: "send-to-agent",
-  // `dispatch comment --session`, and a bare `--reply-to` to a direct post: a person's post at
-  // `POST /api/v1/agents/{session}/comments`, a session's answer at its direct-reply route.
   agentComment: "comment",
   directReply: "comment",
   artifact: "artifact",

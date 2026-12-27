@@ -202,7 +202,6 @@ export interface ProxiedRequest {
   readonly method: string;
   readonly path: string;
   readonly body: string;
-  readonly userAgent: string;
 }
 
 /** Where a proxy keeps a request back. Each answers undefined to let the request pass. */
@@ -210,59 +209,6 @@ export interface ProxyHolds {
   /** Holds a request before it is forwarded until the promise settles: `drop` then answers 503
    *  and forwards nothing. */
   readonly before?: (request: ProxiedRequest) => Promise<"forward" | "drop"> | undefined;
-}
-
-/** A read of one post by id, at either version: a comment, a message, or a message of an issue. */
-const POST_READ = /^\/api\/v[12]\/(?:comments|messages|issues\/[^/]+\/messages)\/[0-9a-f-]{36}$/;
-
-/** The user agents of the sessions' plugins, each followed by its version. */
-const PLUGIN_AGENTS = ["pi-envoy/", "claude-envoy/"] as const;
-
-/** The reads a session's plugin makes of a post's whole body, held at a recording proxy. */
-export interface BodyReadHold {
-  readonly holds: ProxyHolds;
-  /** The paths of the reads held so far, oldest first. */
-  readonly held: readonly string[];
-  /** Holds each such read from now on. */
-  arm(): void;
-  /** Lets each held read go on, and holds no later one. */
-  release(): void;
-}
-
-/**
- * A hold on the reads of one post by id that a session's plugin (pi-envoy or claude-envoy) sends,
- * which it sends for a post whose frame carried only the head of its body before it shows the post
- * (`renderWithWholeBody`, envoy-client/src/delivery.ts). While such a read waits, the session has
- * received the post and shown it in no request: every card it receives after waits behind that
- * one. A plugin gives such a read up after `WHOLE_BODY_TIMEOUT_MS` (10 s) and shows the head.
- */
-export function bodyReadHold(): BodyReadHold {
-  const held: string[] = [];
-  let gate: { readonly promise: Promise<void>; resolve(): void } | undefined;
-  return {
-    holds: {
-      before: (request) => {
-        if (
-          gate === undefined ||
-          request.method !== "GET" ||
-          !PLUGIN_AGENTS.some((agent) => request.userAgent.startsWith(agent)) ||
-          !POST_READ.test(request.path)
-        ) {
-          return undefined;
-        }
-        held.push(request.path);
-        return gate.promise.then(() => "forward" as const);
-      },
-    },
-    held,
-    arm: () => {
-      gate ??= Promise.withResolvers<void>();
-    },
-    release: () => {
-      gate?.resolve();
-      gate = undefined;
-    },
-  };
 }
 
 /**
@@ -290,7 +236,6 @@ export function startRecordingProxy(
         method: request.method,
         path: url.pathname,
         body,
-        userAgent: request.headers.get("user-agent") ?? "",
       };
       const record = (status: number): void => {
         requests.push({
@@ -471,9 +416,12 @@ export function bringsAsOwnTurn(turn: ModelTurn, post: string, body: string): bo
       return false;
     }
     const text = messageText(message);
+    const [, ...quoted] = text.split(
+      new RegExp(`Dispatch message ${post}(?:, attempt \\d+)?, the person's own words:\\n`)
+    );
     return (
       text.replace(INTERJECTION_NOTICE, "").trim() === words ||
-      text.includes(`Dispatch message ${post}, the person's own words:\n${words}`)
+      quoted.some((quote) => quote.startsWith(words))
     );
   });
 }
@@ -882,20 +830,6 @@ export async function startClaudeSession(
       await child.exited;
     },
   };
-}
-
-/**
- * Whether Claude Code session `session`'s claude-envoy recorded that it received the delivery of
- * post `post`: its marker under the plugin's data (`recordReceivedDelivery`, claude-envoy
- * src/taken-messages.ts), the record its session-start list reads to hold back an item that a list
- * of a build before `targeted_comments` leaves unmarked.
- */
-export async function recordedReceived(session: ClaudeSession, post: string): Promise<boolean> {
-  const marker = `claude/plugins/data/*/turns/${encodeURIComponent(session.sid)}.received/${encodeURIComponent(post)}.received`;
-  const found = await Array.fromAsync(
-    new Bun.Glob(marker).scan({ cwd: session.root, onlyFiles: true })
-  );
-  return found.length > 0;
 }
 
 /** One frame stored on a session's own subject. */

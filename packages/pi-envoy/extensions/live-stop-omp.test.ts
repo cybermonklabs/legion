@@ -245,6 +245,7 @@ test.skipIf(skip)(
   }
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a person's direct post is taken as the turn, and a real host Stop withdraws a second queued post",
   async () => {

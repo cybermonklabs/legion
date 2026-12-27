@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeAll, describe, expect, test } from "bun:test"
 import {
   closeSync,
   constants,
@@ -9,7 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
-import { basename, join } from "node:path"
+import { basename, join, resolve } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { processRunning } from "@legion/test-fixtures/process-end"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
@@ -33,10 +33,13 @@ import {
   writeCodexSessionRecord,
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
+import { codexStandbyLogFile } from "../src/codex/codex-standby"
 import { shellWord } from "../src/send-arguments"
 import { processReads } from "../src/session-identity"
-import { noProcFixture, packageRoot } from "./codex-no-proc-fixture"
+import { noProcFixture } from "./codex-no-proc-fixture"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
+
+const packageRoot = resolve(import.meta.dir, "..")
 
 const PS_ARGS: {
   readonly captures: Readonly<
@@ -45,8 +48,7 @@ const PS_ARGS: {
 } = JSON.parse(
   readFileSync(join(import.meta.dir, "fixtures", "ps", "procps-ng-4.0.4-args.json"), "utf8"),
 )
-const { root, moduleRoot, standInPs, answering, hanging, slow, own, noProcPreload, runCodexHook } =
-  noProcFixture()
+const { root, moduleRoot, standInPs, noProcPreload, runCodexHook } = noProcFixture()
 const socketDirectory = temporaryDirectories("codex-stop-sock", {
   root: socketRoot("codex-no-proc.test.ts's shared-owner socket", (parent) =>
     socketPathRefusal(join(parent, "codex-stop-sock-XXXXXX", "codex-envoy-XXXXXX", "tools.sock")),
@@ -54,6 +56,27 @@ const socketDirectory = temporaryDirectories("codex-stop-sock", {
 })
 const saved = { ...processReads }
 const savedPs = { ...psReads }
+
+const answering = join(root, "ps-answers")
+const hanging = join(root, "ps-hangs")
+const slow = join(root, "ps-slow")
+const own = join(root, "ps-own")
+
+beforeAll(() => {
+  standInPs(
+    "ps-answers",
+    'case "$2" in lstart=) echo "Sat Nov 21 22:00:00 2026" ;; args=) echo "codex app-server --listen x" ;; esac',
+  )
+  standInPs("ps-hangs", "exec sleep 60")
+  standInPs(
+    "ps-slow",
+    'sleep 0.7\ncase "$2" in lstart=) echo "Sat Nov 21 22:00:00 2026" ;; args=) echo "codex app-server --listen x" ;; esac',
+  )
+  standInPs(
+    "ps-own",
+    'case "$2" in lstart=) echo "Sat Nov 21 22:00:00 2026" ;; args=) echo "codex" ;; esac',
+  )
+})
 
 function noProc(ps: string): void {
   processReads.hasProc = false
@@ -239,6 +262,25 @@ describe("the SessionEnd hook with no /proc", () => {
     const valid = await runCodexHook("session-end", { session_id: session }, answering, data)
     expect(valid.exitCode).toBe(0)
     expect(existsSync(sharedCodexEndedFile(file, "load-1"))).toBe(true)
+  })
+})
+
+describe("the SessionStart hook with no /proc in a shared app server", () => {
+  test("takes no owner whose pid answers but whose recorded start is not the one ps gives, and starts the standby", async () => {
+    const data = join(root, "owner-pid-reused")
+    const session = "s-owner-pid-reused"
+    const servers = codexServersDirectory(data, process.pid)
+    await registerServer(servers, process.pid, "ps:Fri Nov 20 21:00:00 2026")
+    const { exitCode, stderr } = await runCodexHook(
+      "session-start",
+      { cwd: root, session_id: session, source: "startup", transcript_path: join(root, "t.jsonl") },
+      answering,
+      data,
+    )
+    expect(exitCode).toBe(0)
+    expect(stderr).not.toContain("was not recorded")
+    expect(existsSync(sharedCodexRecordFile(data, process.pid, session))).toBe(true)
+    expect(existsSync(codexStandbyLogFile(servers))).toBe(true)
   })
 })
 

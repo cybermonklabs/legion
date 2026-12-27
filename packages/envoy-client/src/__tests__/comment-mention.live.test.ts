@@ -119,6 +119,45 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(attempts[0]).toMatchObject({ comment_id: id, target: TARGET, attempt: 1 });
     }, 120_000);
 
+    test("a bare --reply-to to an issue's comment is stored as its reply on that issue", async () => {
+      const issue = await createIssue(PROJECT, "Choose the branch that ships");
+      const root = await comment(issue.key, "Which branch ships?", TARGET);
+
+      const run = await runAs(SESSION, "comment", ["--reply-to", root, "--body", "main."]);
+
+      expect(run.code, run.stdout + run.stderr).toBe(0);
+      const { replies } = await asPerson<CommentRead>("GET", `/api/v1/comments/${root}`);
+      expect(replies).toMatchObject([
+        {
+          issue_key: issue.key,
+          reply_to: root,
+          body: "main.",
+          author: { kind: "session", id: SESSION },
+        },
+      ]);
+    });
+
+    test("dispatch read --comment prints an issue comment's thread", async () => {
+      const issue = await createIssue(PROJECT, "Say when the deploy is done");
+      const root = await comment(issue.key, "Is the deploy done?", TARGET);
+      const answered = await runAs(SESSION, "comment", [
+        "--issue",
+        issue.key,
+        "--reply-to",
+        root,
+        "--body",
+        "Done at noon.",
+      ]);
+      expect(answered.code, answered.stdout + answered.stderr).toBe(0);
+
+      const read = await runAs(SESSION, "read", ["--comment", root]);
+
+      expect(read.code, read.stdout + read.stderr).toBe(0);
+      expect(read.stdout).toContain("Body: Is the deploy done?");
+      expect(read.stdout).toContain(`· session ${SESSION}`);
+      expect(read.stdout).toContain("Body: Done at noon.");
+    });
+
     /** What `read` answers of the stack's database. */
     function database<T>(read: (db: SQL) => Promise<T>): Promise<T> {
       if (stack === undefined) throw new Error("the Dispatch stack did not start");

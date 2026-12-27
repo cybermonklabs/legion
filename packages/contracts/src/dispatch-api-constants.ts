@@ -980,11 +980,18 @@ export const sleep: Sleep = (ms, signal) => {
   return promise;
 };
 
+const JITTER = 0.25;
+
 /** `ms` jittered by ±25 %: a wait of `NO_ROUTE_RETRY_DELAYS_MS`, as a client waits it
  *  (`retryNoRoute`, and the Dispatch write client's own loop). */
 export function jitteredDelay(ms: number): number {
-  return ms * (0.75 + Math.random() * 0.5);
+  return ms * (1 - JITTER + Math.random() * 2 * JITTER);
 }
+
+/** The longest that the waits of `NO_ROUTE_RETRY_DELAYS_MS` take together, each jittered to its
+ *  longest: what a caller's own deadline adds so that every attempt fits in it. */
+export const NO_ROUTE_RETRY_LONGEST_MS =
+  NO_ROUTE_RETRY_DELAYS_MS.reduce((total, delay) => total + delay, 0) * (1 + JITTER);
 
 /**
  * Runs `attempt` until a Dispatch process that serves the route answers. An attempt `isNoRoute`

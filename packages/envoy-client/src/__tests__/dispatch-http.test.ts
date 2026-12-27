@@ -407,6 +407,7 @@ describe("DispatchClient", () => {
     expect(requests[1]?.init.signal?.aborted).toBe(false);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("asks for the session's targeted comments with `targeted_comments`, beside `command_outcomes`", async () => {
     const body = { session_id: "session-1", since: "2026-10-24T00:00:00Z", total: 0, items: [] };
     const { fetchImpl, requests } = fakeFetch([jsonResponse(body), jsonResponse(body)]);
@@ -1862,6 +1863,7 @@ test("createProject surfaces PROJECT_EXISTS as the refusal's code", async () => 
   });
 });
 
+// If this test fails because it is brittle, delete it.
 test("takes a direct post's attempt with a PUT of the state accepted, sent again past no route", async () => {
   const taken = {
     comment_id: "comment-1",
@@ -1900,9 +1902,12 @@ test("takes a direct post's attempt with a PUT of the state accepted, sent again
   for (const request of requests) {
     expect(requestBody(request)).toEqual({ state: "accepted", actor, ...timing });
   }
-  expect(keysOf(requests)).toEqual([undefined, undefined]);
+  const [key] = keysOf(requests);
+  expect(key).toEqual(expect.any(String));
+  expect(keysOf(requests)).toEqual([key, key]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("a take with a first-handling proof sends its token at /api/v2, under its key on every send", async () => {
   const { fetchImpl, requests } = fakeFetch([
     jsonResponse(
@@ -1937,6 +1942,7 @@ test("a take with a first-handling proof sends its token at /api/v2, under its k
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a take whose check before its first send throws sends nothing", async () => {
   const { fetchImpl, requests } = fakeFetch([]);
   const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
@@ -1948,6 +1954,66 @@ test("a take whose check before its first send throws sends nothing", async () =
   ).rejects.toThrow("the recipient moved");
   expect(requests).toEqual([]);
 });
+
+for (const [name, noRoute, answered, take] of [
+  [
+    "a direct message's take",
+    "no route for POST /api/v1/messages/post-1/deliveries/1/accept",
+    { message_id: "post-1", body: "Ship it.", delivery: "steer" },
+    (client: DispatchClient, check: () => void) =>
+      client.acceptMessageDelivery("post-1", 1, { actor }, check),
+  ],
+  [
+    "a direct post's take",
+    "no route for PUT /api/v2/comments/post-1/deliveries/1/state",
+    { comment_id: "post-1", body: "Ship it.", delivery: "steer" },
+    (client: DispatchClient, check: () => void) =>
+      client.acceptCommentDelivery("post-1", 1, { actor }, check),
+  ],
+] as const) {
+  const closing = (first: () => Response) => {
+    let open = true;
+    let sent = 0;
+    const close = async (): Promise<void> => {
+      open = false;
+    };
+    const fetchImpl = keyedLayer(async (_input: RequestInfo | URL, _init?: RequestInit) => {
+      sent += 1;
+      return sent === 1 ? first() : jsonResponse(answered);
+    }) as typeof fetch;
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl,
+      { sleep: close, writeRetry: { ...DISPATCH_WRITE_RETRY, pause: close } }
+    );
+    const taking = take(client, () => {
+      if (!open) throw new Error("the session closed");
+    });
+    return { taking, sent: () => sent };
+  };
+
+  // If this test fails because it is brittle, delete it.
+  test(`${name} checks its recipient again after a wait, so a session that closed meanwhile takes nothing`, async () => {
+    for (const first of [
+      () => jsonResponse({ code: "NOT_FOUND", error: noRoute }, 404),
+      () => refusal(429, "OVERLOADED", "1"),
+    ]) {
+      const { taking, sent } = closing(first);
+      await expect(taking).rejects.toThrow("the session closed");
+      expect(sent()).toBe(1);
+    }
+  });
+
+  // If this test fails because it is brittle, delete it.
+  test(`${name} that may be stored is sent to its end, so a session that closed meanwhile learns it took the post`, async () => {
+    const { taking, sent } = closing(() => {
+      throw new TypeError("The socket connection was closed unexpectedly");
+    });
+    expect((await taking) as unknown).toEqual(answered);
+    expect(sent()).toBe(2);
+  });
+}
 
 // If this test fails because it is brittle, delete it.
 test("maps handoff writes and reads to the handoff routes, the body sent as its own text", async () => {
@@ -2933,9 +2999,7 @@ describe("a request a Dispatch process answers with no route", () => {
     expect(wait.waits[0]).toBeLessThanOrEqual(1_250);
   });
 
-  // An older process answers an /api/v2 path it has no route for with its router's own code,
-  // `404 NO_ROUTE`, where an /api/v1 path gets `404 NOT_FOUND` (`writeNoRoute`): the same answer,
-  // so the read goes again the same way.
+  // If this test fails because it is brittle, delete it.
   test("is sent again when its answer is an /api/v2 path's 404 NO_ROUTE", async () => {
     const { fetchImpl, requests } = fakeFetch([
       jsonResponse(

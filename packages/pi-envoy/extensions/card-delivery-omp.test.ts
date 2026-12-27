@@ -141,6 +141,7 @@ test.skipIf(skip)(
   }
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a person's direct post sent after five cards is taken as the turn with its stored body, ahead of all five",
   async () => {

@@ -41,7 +41,6 @@ Link from the work record to the answer that settled the ask: the person's or th
 
 A comment reaches each agent session or role it mentions in the mode that `dispatch comment --delivery btw|aside|steer` names; Dispatch steers when the call names none.
 To write to one agent session in its own conversation, which belongs to no issue, use `dispatch comment --session <id>`: it needs a credential holding the person scope, and it mentions that session alone.
-`dispatch comment --reply-to <id>`, a whole comment id with no issue, project or ref, posts in the conversation of the comment it names, a direct conversation's included.
 
 To read a plan task's thread or comments for your role, use `dispatch api --path /api/v1/issues/KEY/comments`.
 For a plan task, find its quoted text in `anchor.quote` and read the replies.

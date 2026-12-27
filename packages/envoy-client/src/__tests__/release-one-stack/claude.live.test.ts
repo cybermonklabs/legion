@@ -4,7 +4,6 @@ import { until } from "@legion/test-fixtures/wait";
 import type { Cleanup } from "../../../../pi-shared/test/omp-harness";
 import {
   listenerGet,
-  recordedReceived,
   sessionStartList,
   startClaudeSession,
   startRecordingProxy,
@@ -15,7 +14,6 @@ import {
   answerOf,
   createStackHarness,
   LEGION_TEST_CLAUDE,
-  longBody,
   type Post,
   running,
   stackEnabled,
@@ -31,7 +29,6 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
     answerOfAttempt,
     answersOf,
     baseBinary,
-    bodyReads,
     expectTaken,
     attemptsOf,
     claude,
@@ -160,7 +157,7 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
   );
 
   row(
-    "c-rollout: S2's session-start list, read on a base process, holds a post whose delivery S2 received and shows one S2 has not received as a mention",
+    "c-rollout: S2's session-start list, read on a base process, shows a post whose delivery S2 has not received as a mention",
     async () => {
       const s2 = running(claude.get("S2"), "Claude Code session S2");
       const dispatch = running(harness.stack, "the Dispatch stack");
@@ -174,45 +171,21 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
         local.push(() => serving.stop());
         const atBase = signedInAt(serving.url);
 
-        // S2's read of a long post's whole body waits at the proxy, so a short post that S2
-        // receives after it waits behind it unshown. S2 ends before its plugin gives that read up
-        // (`WHOLE_BODY_TIMEOUT_MS`), so it never shows the short post. The listener's relay frames
-        // of a third post do not reach S2 past its NATS proxy, so the listener takes the post's
-        // send, the base lists it, and S2 has not received it, also once S2 starts again. Held
-        // before the listener, the send would leave the post's attempt unsent, which the base does
-        // not list; and a paused consumer would not keep the post from S2, since the listener
-        // makes the consumer of a session that comes back with frames unacknowledged again at its
-        // floor.
-        const receivedBody = `The canary alert cleared ${randomUUID()}`;
+        // The listener's relay frames of the post do not reach S2 past its NATS proxy, so the
+        // listener takes the post's send, the base lists it, and S2 has not received it, also once
+        // S2 starts again. Held before the listener, the send would leave the post's attempt
+        // unsent, which the base does not list; and a paused consumer would not keep the post from
+        // S2, since the listener makes the consumer of a session that comes back with frames
+        // unacknowledged again at its floor.
         const unreceivedBody = `The canary alert fired again ${marker}`;
-        bodyReads.arm();
-        try {
-          const held = await mentionOf(
-            `session:${s2.sid}`,
-            longBody(`A long note on the canary ${randomUUID()}`)
-          );
-          await until("S2's read of the long post's whole body", () =>
-            bodyReads.held.some((read) => read.endsWith(held.id))
-          );
-          const received = await mentionOf(`session:${s2.sid}`, receivedBody);
-          await until("S2's own record of the short post's delivery", () =>
-            recordedReceived(s2, received.id)
-          );
-          heldFrames.add(marker);
-          const unreceived = await mentionOf(`session:${s2.sid}`, unreceivedBody);
-          await until(
-            "the base's listing of the post S2 received and of the post S2 has not",
-            async () => {
-              const listed = (
-                await answersOf(atBase, s2.sid, "command_outcomes=true&targeted_comments=true")
-              ).map((item) => item.id);
-              return listed.includes(received.id) && listed.includes(unreceived.id);
-            }
-          );
-          await s2.end();
-        } finally {
-          bodyReads.release();
-        }
+        heldFrames.add(marker);
+        const unreceived = await mentionOf(`session:${s2.sid}`, unreceivedBody);
+        await until("the base's listing of the post S2 has not received", async () =>
+          (await answersOf(atBase, s2.sid, "command_outcomes=true&targeted_comments=true")).some(
+            (item) => item.id === unreceived.id
+          )
+        );
+        await s2.end();
         await until("S2 to leave the listener", async () => {
           const answer = await listenerGet(listening, `/v1/registry/${encodeURIComponent(s2.sid)}`);
           return answer.status === 404;
@@ -253,10 +226,6 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
           ).length,
           "S2's answers reads the base process answered"
         ).toBeGreaterThan(0);
-        expect(
-          timesIn(list, receivedBody),
-          `the post whose delivery S2 received and has not taken, in its session-start list:\n${list}`
-        ).toBe(0);
         expect(
           list
             .split("\n\n")
