@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { askOpenerLines } from "@legion/contracts/dispatch-block-ref";
+import { goBlankPattern } from "@legion/contracts/go-blank";
 import type { CredentialVerdict } from "./controller-credential-usage";
 import { dispatchTextExclusion, UPLOAD_METADATA_FIELDS } from "./controller-dispatch-fields";
 import type { PodMatchingCap } from "./controller-p0-pod-matching";
@@ -63,7 +64,7 @@ function bodyMemberProblem(value: Json): DispatchWriteLine["bodyIncomplete"] {
 }
 
 const isText = (value: unknown): value is string =>
-  typeof value === "string" && /\P{White_Space}/u.test(value);
+  typeof value === "string" && !goBlankPattern.test(value);
 
 const EDIT_READBACK_CUT = /(?:^|\n\n)(cut [0-9]+ characters in [0-9]+ blocks)$/;
 
