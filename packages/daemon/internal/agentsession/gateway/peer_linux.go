@@ -180,6 +180,28 @@ func (p peerProbe) processCgroup(pid int) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read the peer's cgroup: %w", err)
 	}
+	cgroup, err := unifiedCgroup(data)
+	if err != nil {
+		return "", fmt.Errorf("the peer's cgroup: %w", err)
+	}
+	return cgroup, nil
+}
+
+// SelfCgroup is this process's cgroup v2 path. The host's service reads it at start, before it
+// moves itself into its own leaf, as the root of the subtree systemd delegates to it.
+func SelfCgroup() (string, error) {
+	data, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		return "", fmt.Errorf("read this process's cgroup: %w", err)
+	}
+	cgroup, err := unifiedCgroup(data)
+	if err != nil {
+		return "", fmt.Errorf("this process's cgroup: %w", err)
+	}
+	return cgroup, nil
+}
+
+func unifiedCgroup(data []byte) (string, error) {
 	var found string
 	for _, line := range strings.Split(string(data), "\n") {
 		parts := strings.SplitN(line, ":", 3)
@@ -187,12 +209,12 @@ func (p peerProbe) processCgroup(pid int) (string, error) {
 			continue
 		}
 		if found != "" || !strings.HasPrefix(parts[2], "/") || path.Clean(parts[2]) != parts[2] {
-			return "", errors.New("the peer's unified cgroup is not one clean path")
+			return "", errors.New("the unified cgroup is not one clean path")
 		}
 		found = parts[2]
 	}
 	if found == "" {
-		return "", errors.New("the peer has no unified cgroup")
+		return "", errors.New("there is no unified cgroup (cgroup v2)")
 	}
 	return found, nil
 }

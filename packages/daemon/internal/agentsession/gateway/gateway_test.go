@@ -766,7 +766,7 @@ func TestDeltasComeBeforeTheReplyAndAreNotRepeated(t *testing.T) {
 	r.reply(sid, 1, 1, "Let me look.")
 	r.write(sid, mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: "call-1", Name: "bash", Args: json.RawMessage(`{"command":"ls"}`), Placement: event.PlacementExecutor}))
 	r.write(sid, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{
-		CallID: "call-1", ExecutorID: ws.ExecutorID, WorkspaceDir: ws.Dir, ExecutorIncarnation: incarnation.String(), PID: 7, PGID: 7,
+		CallID: "call-1", ExecutorID: ws.ExecutorID, WorkspaceDir: ws.Dir, ExecutorIncarnation: incarnation.String(), PID: 7, PGID: 7, Generation: 1, CgroupID: 1,
 	}))
 	r.write(sid, mustEvent(t, event.KindToolResult, event.AuthorExecutor, event.ToolResult{CallID: "call-1", Status: event.StatusOK, Result: event.TextResult("a.txt\n", false)}))
 	r.endTurn(sid, 1, event.CodeDone, seq)
@@ -1141,7 +1141,7 @@ func TestFirstLivePieceDoesNotWaitForBatch(t *testing.T) {
 		c := &conn{ctx: ctx, ready: make(chan struct{})}
 		c.side = acp.NewAgentSideConnection(c, agent, agent)
 		close(c.ready)
-		s := &stream{c: c, sid: uuid.New(), lived: make(chan struct{}, 1), streamed: map[step]bool{}}
+		s := &stream{c: c, sid: uuid.New(), lived: make(chan struct{}, 1), halt: make(chan struct{}), stopped: make(chan struct{}), streamed: map[step]bool{}}
 		go s.pump()
 		before := time.Now()
 		s.offerLive(live{turn: 1, step: 1, text: "first π"})

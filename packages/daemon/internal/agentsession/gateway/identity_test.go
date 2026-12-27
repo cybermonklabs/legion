@@ -45,11 +45,15 @@ func TestTokenCallerToolUserFollowsToken(t *testing.T) {
 		c := r.dial(addr)
 		c.token = tc.token
 		c.initialize()
-		request := acp.NewSessionRequest{Cwd: "/work", McpServers: []acp.McpServer{}}
-		if err := request.Meta.Set(legionacp.Namespace+"/toolUser", "mallory"); err != nil {
+		spoofed := acp.NewSessionRequest{Cwd: "/work", McpServers: []acp.McpServer{}}
+		if err := spoofed.Meta.Set(legionacp.Namespace+"/toolUser", "mallory"); err != nil {
 			t.Fatal(err)
 		}
-		result, err := c.conn.NewSession(c.ctx, request)
+		// The connection's token names its tool user, so a request that names one at all is refused.
+		if _, err := c.conn.NewSession(c.ctx, spoofed); err == nil {
+			t.Fatalf("token %q created a session naming its own tool user", tc.token)
+		}
+		result, err := c.conn.NewSession(c.ctx, acp.NewSessionRequest{Cwd: "/work", McpServers: []acp.McpServer{}})
 		if err != nil {
 			t.Fatal(err)
 		}
