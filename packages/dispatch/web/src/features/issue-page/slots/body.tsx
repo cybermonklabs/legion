@@ -122,28 +122,22 @@ export function BodySlot({
   const isClosed = issue.closed_at !== null;
   return (
     <NoTooltips>
-      <ChildBranchOwner.Provider value={key}>
-        {}
-        <div
-          className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto"
-          data-issue-body=""
-          ref={box}
-        >
-          {fallback?.kind === "landing" ? (
-            <ItemFallback
-              fallback={fallback}
-              key={following}
-              retry={retry}
-              takesFocus={takesFocus}
-            />
-          ) : fallback?.kind === "absent" ? (
-            <NotFoundLine
-              {...ADDRESS_FALLBACK_WORDS[fallback.target.kind]}
-              issueKey={key}
-              key={following}
-              takesFocus={takesFocus}
-            />
-          ) : (
+      <div
+        className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto"
+        data-issue-body=""
+        ref={box}
+      >
+        {fallback?.kind === "landing" ? (
+          <ItemFallback fallback={fallback} key={following} retry={retry} takesFocus={takesFocus} />
+        ) : fallback?.kind === "absent" ? (
+          <NotFoundLine
+            {...ADDRESS_FALLBACK_WORDS[fallback.target.kind]}
+            issueKey={key}
+            key={following}
+            takesFocus={takesFocus}
+          />
+        ) : (
+          <ChildBranchOwner.Provider value={key}>
             <IssueTree
               addressActs={acts}
               addressKey={following}
@@ -173,10 +167,10 @@ export function BodySlot({
               root={view.root}
               rootRow={view.rootRow}
             />
-          )}
-        </div>
-        {panels}
-      </ChildBranchOwner.Provider>
+          </ChildBranchOwner.Provider>
+        )}
+      </div>
+      {panels}
     </NoTooltips>
   );
 }
