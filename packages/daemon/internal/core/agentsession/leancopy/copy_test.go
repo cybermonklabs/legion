@@ -154,8 +154,6 @@ func testFuncs(t *testing.T) []string {
 	return names
 }
 
-// Every test the entry names is a test function of this package. The same check fails on an entry
-// that names a test nobody wrote.
 func TestEntryNamesOnlyTestsThatExist(t *testing.T) {
 	funcs := testFuncs(t)
 	if len(funcs) == 0 {
@@ -221,8 +219,6 @@ func declared(t *testing.T) (theorems []string, sorries []string) {
 	return theorems, sorries
 }
 
-// The Lean copy holds no sorry, every theorem it declares is registered in its entry (so its
-// TestLean_ test holds it to Lean's standard axioms), and every registered name is declared.
 func TestCopyHoldsNoSorryAndRegistersEveryTheorem(t *testing.T) {
 	theorems, sorries := declared(t)
 	for _, file := range sorries {

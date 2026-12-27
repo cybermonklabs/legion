@@ -154,10 +154,6 @@ var stepTypes = []any{
 
 const stoppedByRefusedRepair = "CompactFailed{HistoryRefused} stopping a turn"
 
-// The Go step and its Lean copy (Cores/AgentSession/Step.lean) agree on the whole next state and
-// every effect after each event of the fixed seeds' runs and of each saved schedule, which between
-// them reach every event and effect type; the planted fault in the Go step makes them differ first
-// at the first event where the fault answers otherwise than the step.
 func TestStepAgreesWithLean(t *testing.T) {
 	requireLean(t)
 	if os.Getenv("LEANCOPY_SEED") != "" || os.Getenv("LEANCOPY_COUNT") != "" ||
@@ -355,8 +351,6 @@ func firstChange(t *testing.T, all []run, step stepFunc) (run, int) {
 	return run{}, 0
 }
 
-// Accept and Admit agree with the copy's accept and admit on heads, writes and clock values at
-// and around each edge, and a planted Accept that ignores expiry differs from the copy.
 func TestRulesAgreeWithLean(t *testing.T) {
 	requireLean(t)
 	edges := []int64{-1 << 63, -1, 0, 1, 2, 999, 1000, 1001, 1<<63 - 1}
@@ -414,10 +408,6 @@ func TestRulesAgreeWithLean(t *testing.T) {
 	})
 }
 
-// Each value of the core's types that the fixed runs reach crosses to the copy and back marked as
-// Cores/AgentSessionCodec.lean marks it, so the Go encoding and the copy's agree field by field; and each state
-// reached encodes as agentsession.EncodeState writes a checkpoint's core_state, so the copy loads a
-// checkpoint's own bytes.
 func TestCodecAgreesWithLean(t *testing.T) {
 	requireLean(t)
 	var (
@@ -496,9 +486,6 @@ func residentBytes(t *testing.T) int64 {
 	return pages * int64(os.Getpagesize())
 }
 
-// Lean 4.35 leaks the string if the wire writer calls String.toByteArray instead of
-// String.toUTF8. Each round trip decodes, marks and re-encodes a 16 KiB ID, so a leak
-// retains at least 64 MiB of marked IDs over 4,096 calls.
 func TestLeanEncodeFreesStrings(t *testing.T) {
 	requireLean(t)
 	const size, calls, bound = 16 << 10, 4096, 16 << 20

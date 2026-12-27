@@ -14,37 +14,44 @@ import (
 )
 
 var proofs = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs",
-	"AgentSession.noSecondRun", "AgentSession.noEffectAfterLeaseLost", "AgentSession.checkpointKeepsPairs",
-	"AgentSession.cancelKillsRunning", "AgentSession.ackAfterCommit", "AgentSession.noStaleWrite",
+	"AgentSession.noSecondRun", "AgentSession.checkpointKeepsPairs", "AgentSession.cancelKillsRunning",
 	"AgentSession.endsTurnAfterAllResults", "AgentSession.limitKillsRunning", "AgentSession.noLostInput",
-	"AgentSession.stopInv", "AgentSession.stopAfterWork", "AgentSession.refusedStopRetries",
-	"AgentSession.noStaleEvidence", "AgentSession.noWorkWhileStopping", "AgentSession.noCompactWhileStopping",
-	"AgentSession.inputStartsIdleSession", "AgentSession.continuesAfterStop")
+	"AgentSession.stopAfterWork",
+	"AgentSession.noWorkWhileStopping", "AgentSession.noCompactWhileStopping")
+
+var refusalProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.Refusal", "AgentSession.refusedStopRetries")
+var invariantProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.Invariant", "AgentSession.stopInv")
+var evidenceProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.Evidence", "AgentSession.noStaleEvidence")
+var inputProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.Input", "AgentSession.inputStartsIdleSession")
+var leaseProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.Lease", "AgentSession.noEffectAfterLeaseLost")
+var acknowledgementProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.Acknowledgement", "AgentSession.ackAfterCommit")
+var fencingProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.Fencing", "AgentSession.noStaleWrite")
+var continuationProof = leanlink.NewTheorems("../lean", "Cores.AgentSession.Proofs.Continuation", "AgentSession.continuesAfterStop")
 
 func TestLean_noSecondRun(t *testing.T) { proofs.Check(t, "AgentSession.noSecondRun") }
 func TestLean_noEffectAfterLeaseLost(t *testing.T) {
-	proofs.Check(t, "AgentSession.noEffectAfterLeaseLost")
+	leaseProof.Check(t, "AgentSession.noEffectAfterLeaseLost")
 }
 func TestLean_checkpointKeepsPairs(t *testing.T) {
 	proofs.Check(t, "AgentSession.checkpointKeepsPairs")
 }
 func TestLean_cancelKillsRunning(t *testing.T) { proofs.Check(t, "AgentSession.cancelKillsRunning") }
-func TestLean_ackAfterCommit(t *testing.T)     { proofs.Check(t, "AgentSession.ackAfterCommit") }
-func TestLean_noStaleWrite(t *testing.T)       { proofs.Check(t, "AgentSession.noStaleWrite") }
+func TestLean_ackAfterCommit(t *testing.T)     { acknowledgementProof.Check(t, "AgentSession.ackAfterCommit") }
+func TestLean_noStaleWrite(t *testing.T)       { fencingProof.Check(t, "AgentSession.noStaleWrite") }
 func TestLean_endsTurnAfterAllResults(t *testing.T) {
 	proofs.Check(t, "AgentSession.endsTurnAfterAllResults")
 }
 func TestLean_limitKillsRunning(t *testing.T) { proofs.Check(t, "AgentSession.limitKillsRunning") }
 func TestLean_noLostInput(t *testing.T)       { proofs.Check(t, "AgentSession.noLostInput") }
 
-func TestLean_stopInv(t *testing.T)                { proofs.Check(t, "AgentSession.stopInv") }
+func TestLean_stopInv(t *testing.T)                { invariantProof.Check(t, "AgentSession.stopInv") }
 func TestLean_stopAfterWork(t *testing.T)          { proofs.Check(t, "AgentSession.stopAfterWork") }
-func TestLean_refusedStopRetries(t *testing.T)     { proofs.Check(t, "AgentSession.refusedStopRetries") }
-func TestLean_noStaleEvidence(t *testing.T)        { proofs.Check(t, "AgentSession.noStaleEvidence") }
+func TestLean_refusedStopRetries(t *testing.T)     { refusalProof.Check(t, "AgentSession.refusedStopRetries") }
+func TestLean_noStaleEvidence(t *testing.T)        { evidenceProof.Check(t, "AgentSession.noStaleEvidence") }
 func TestLean_noWorkWhileStopping(t *testing.T)    { proofs.Check(t, "AgentSession.noWorkWhileStopping") }
 func TestLean_noCompactWhileStopping(t *testing.T) { proofs.Check(t, "AgentSession.noCompactWhileStopping") }
-func TestLean_inputStartsIdleSession(t *testing.T) { proofs.Check(t, "AgentSession.inputStartsIdleSession") }
-func TestLean_continuesAfterStop(t *testing.T)      { proofs.Check(t, "AgentSession.continuesAfterStop") }
+func TestLean_inputStartsIdleSession(t *testing.T) { inputProof.Check(t, "AgentSession.inputStartsIdleSession") }
+func TestLean_continuesAfterStop(t *testing.T)      { continuationProof.Check(t, "AgentSession.continuesAfterStop") }
 
 func TestAxiomOutputRequiresEachTheorem(t *testing.T) {
 	const first = "AgentSession.stopInv"
@@ -63,7 +70,6 @@ func TestAxiomOutputRequiresEachTheorem(t *testing.T) {
 			if err := os.MkdirAll(bin, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			// The executable supplies the print output, including the duplicated listing in the control.
 			if err := os.WriteFile(filepath.Join(bin, "lean"), []byte("#!/bin/sh\nprintf '%b' "+strconv.Quote(tc.output)+"\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}

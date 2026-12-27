@@ -1,4 +1,3 @@
-# A recovery re-emits a completion while the stop is still completing.
 stop_requested 1
 children_stopping 2 1
 recovered live exited missing

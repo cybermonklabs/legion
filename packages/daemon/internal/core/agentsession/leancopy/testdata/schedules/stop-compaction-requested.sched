@@ -1,4 +1,3 @@
-# A new compaction request is skipped while a hold exists.
 hold_set 1 "root"
 context_full "shake"
 hold_released 2 "root"

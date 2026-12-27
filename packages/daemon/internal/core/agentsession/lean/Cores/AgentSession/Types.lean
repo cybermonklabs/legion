@@ -1,11 +1,3 @@
-/-!
-# `AgentSession.Types`: the types of `internal/core/agentsession/types.go`
-
-Each enum is its Go constants in their order; each structure is its Go struct's fields in their
-order. An `Event` and an `Effect` are the Go structs of the same name, one constructor each, in the
-order `leancopy` numbers them.
--/
-
 namespace AgentSession
 
 inductive Phase where
@@ -39,7 +31,6 @@ inductive Fault where
   | stepLimit | historyRefused
 deriving DecidableEq, Repr, Inhabited
 
-/-- Go's `Fault.Code`: the turn code a failed model call ends its turn with. -/
 def Fault.code : Fault → TurnCode
   | .costLimit => .costLimit
   | .contextOverflow => .contextOverflow

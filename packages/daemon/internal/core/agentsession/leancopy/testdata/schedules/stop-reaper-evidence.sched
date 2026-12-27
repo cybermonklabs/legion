@@ -1,4 +1,3 @@
-# A terminal tool result does not replace evidence from the session reaper.
 input 1 wake
 turn_started 2 1
 reply 3 1 1 2 more none "call" executor

@@ -6,6 +6,9 @@ go_library(
     name = "leancopy",
     srcs = [
         "codec.go",
+        "codec_effect.go",
+        "codec_event.go",
+        "codec_state.go",
         "link.go",
         "schedule.go",
         "stub.go",
@@ -28,7 +31,9 @@ go_test(
         "compact_inputs_test.go",
         "compact_pairs_test.go",
         "compact_unseen_test.go",
+        "compaction_order_test.go",
         "copy_test.go",
+        "gen_compaction_test.go",
         "gen_test.go",
         "inputs_test.go",
         "lean_test.go",
@@ -36,7 +41,9 @@ go_test(
         "replay_test.go",
         "schedule_test.go",
         "step_lean_test.go",
+        "stop_accounting_test.go",
         "stop_faults_test.go",
+        "stop_lean_test.go",
     ],
     data = glob(["testdata/**"]) + ["//packages/daemon/internal/core/agentsession/lean:all_files"],  # keep
     visibility = [

@@ -1,4 +1,3 @@
-# Completing a stop does not remove its origin hold; its release resumes waiting work.
 stop_requested 1 "root"
 children_stopping 2 1 "child" 11
 child_stopped 3 "child" 11

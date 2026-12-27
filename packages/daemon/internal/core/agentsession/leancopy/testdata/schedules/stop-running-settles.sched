@@ -1,4 +1,3 @@
-# A stop cancels a running turn; an input after the request waits for a new turn.
 input 1 wake
 turn_started 2 1
 stop_requested 3

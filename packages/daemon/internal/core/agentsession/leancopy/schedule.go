@@ -11,7 +11,6 @@ import (
 
 var newSession = string(agentsession.EncodeState(agentsession.State{}))
 
-// FormatSchedule writes a start state and the events after it as a saved schedule.
 func FormatSchedule(start agentsession.State, events []agentsession.Event) string {
 	var b strings.Builder
 	if state := agentsession.EncodeState(start); string(state) != newSession {
@@ -24,7 +23,6 @@ func FormatSchedule(start agentsession.State, events []agentsession.Event) strin
 	return b.String()
 }
 
-// FormatEvent writes one line of a saved schedule.
 func FormatEvent(e agentsession.Event) string {
 	q := strconv.Quote
 	switch e := e.(type) {
@@ -129,7 +127,6 @@ func FormatEvent(e agentsession.Event) string {
 	panic(fmt.Sprintf("leancopy: no schedule line for the event %T", e))
 }
 
-// ParseSchedule reads a saved schedule: its start state and its events.
 func ParseSchedule(text string) (agentsession.State, []agentsession.Event, error) {
 	var (
 		start  agentsession.State
@@ -162,7 +159,6 @@ func ParseSchedule(text string) (agentsession.State, []agentsession.Event, error
 	return start, events, nil
 }
 
-// ParseEvent reads one line of a saved schedule.
 func ParseEvent(line string) (agentsession.Event, error) {
 	toks, err := tokens(line)
 	if err != nil {

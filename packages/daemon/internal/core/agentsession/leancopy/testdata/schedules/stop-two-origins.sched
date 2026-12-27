@@ -1,4 +1,3 @@
-# Releasing one of two distinct holds does not start the waiting input.
 hold_set 1 "a" "b"
 input 2 wake
 hold_released 3 "a"

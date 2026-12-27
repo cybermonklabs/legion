@@ -1,7 +1,3 @@
-# A call that ends the turn: once both calls of the step have their results, the turn ends done
-# by that call with no further model call. The next turn reaches its cost limit while a call runs:
-# the limit writes cancel_applied with cost_limit, the running call is killed, the planned one never
-# starts, and the turn ends cost_limit once the killed call's result is in. An idle stop follows.
 input 1 wake
 turn_started 2 1
 reply 3 1 1 2 more none "call-1" executor "call-2" driver

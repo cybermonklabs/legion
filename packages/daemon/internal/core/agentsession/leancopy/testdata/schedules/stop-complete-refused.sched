@@ -1,4 +1,3 @@
-# A refused completion restores its inputs; RetryStops retries as a separate driver event.
 hold_set 1 "root"
 input 2 wake
 stop_requested 3

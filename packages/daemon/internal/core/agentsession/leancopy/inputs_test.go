@@ -55,7 +55,7 @@ func auditInputs(step stepFn, name string, r run) inputAudit {
 					out.listed++
 					if listedAt[seq] > 1 {
 						out.faults = append(out.faults, fmt.Sprintf(
-							"%s, events[%d] %s: input %d is listed by %d turn_ended records",
+							"%s, events[%d] %s: input %d is listed by %d terminal records",
 							name, i, leancopy.FormatEvent(e), seq, listedAt[seq]))
 					}
 					if !slices.Contains(admitted, seq) {
@@ -154,10 +154,6 @@ func stepRecomputesAtRecord(s agentsession.State, e agentsession.Event) (agentse
 	return next, effects
 }
 
-// Every committed wake input of the generated valid runs and of the saved schedules is listed by
-// exactly one turn_ended record or still held by the session, and no record lists an input the
-// session still holds. The same check fails on a step that drops a cancelled turn's joined inputs
-// from its record, and on one that splits the turn's inputs again at the record.
 func TestNoInputLost(t *testing.T) {
 	var real inputAudit
 	planted := map[string][]string{}
@@ -193,7 +189,7 @@ func TestNoInputLost(t *testing.T) {
 		t.Logf("the planted step (%s) broke the rule %d times, first: %s", control,
 			len(planted[control]), planted[control][0])
 	}
-	t.Logf("followed %d wake inputs, %d listed by a turn_ended record", real.admitted, real.listed)
+	t.Logf("followed %d wake inputs, %d listed by terminal records", real.admitted, real.listed)
 }
 
 func TestAReplyConsumesWaitingInputsItsRequestIncluded(t *testing.T) {

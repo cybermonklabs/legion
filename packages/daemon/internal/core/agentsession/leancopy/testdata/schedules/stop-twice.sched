@@ -1,4 +1,3 @@
-# The two stops settle disjoint inputs in request order.
 hold_set 1 "parent"
 input 2 wake
 stop_requested 3
