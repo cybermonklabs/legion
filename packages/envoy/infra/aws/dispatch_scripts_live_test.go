@@ -36,6 +36,8 @@ const PostgresClientImage = "postgres:17.12-alpine@sha256:84962f84a57fd2e6333de0
 
 const AWSCLIImage = "ghcr.io/cybermonklabs/legion/ci@sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4"
 
+// A managed server's master is not a superuser; trusted pgvector lets it install the extension.
+// The two connectRoles stand in for the people's logins.
 const (
 	masterRole   = "exampledb"
 	masterSecret = "master"
@@ -45,6 +47,8 @@ var connectRoles = []string{"exampledb_admin_iam", "exampledb_readonly"}
 
 var loadsPgTextsearch = []string{"shared_preload_libraries=pg_textsearch", "pg_textsearch.compress_segments=off"}
 
+// requireRenderedImage checks the digest, including when the bootstrap and restore name
+// only the tag whose digest the backup's dump container pins.
 func requireRenderedImage(t *testing.T, children map[string]pulumitest.Registration, c renderedContainer, copy string) {
 	t.Helper()
 	_, digest, _ := strings.Cut(copy, "@")
@@ -59,6 +63,8 @@ type rig struct {
 	paths                   *strings.Replacer
 }
 
+// testCA is a certificate authority of the test's own and the server certificate it issued for
+// the host name pg, each as PEM.
 type testCA struct{ ca, cert, key string }
 
 func newTestCA(t *testing.T) testCA {
@@ -166,6 +172,11 @@ func (r *rig) pg(t *testing.T, name string, args ...string) string {
 	return string(out)
 }
 
+// verifiedThroughTestCA is a stand-in for name, a client the rendered script runs, that records
+// how the script asked it to verify the server (its PGSSLMODE, and a copy of the root certificate
+// file PGSSLROOTCERT or the conninfo names) and then runs the real client with every argument and
+// variable as the script gave them but that root file, which it points at the test's CA: the
+// server is still verified, against a root the test's server chains to.
 func verifiedThroughTestCA(name string) string {
 	return `printf '%s\n' "$@" > /work/` + name + `-args
 printf '%s' "${PGSSLMODE-}" > /work/` + name + `-sslmode
@@ -248,11 +259,13 @@ func (r *rig) scriptEntry(rendered renderedContainer) []string {
 	}
 }
 
+// stub writes an executable stand-in for a command under /work/bin.
 func (r *rig) stub(t *testing.T, name, body string) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(filepath.Join(r.root, "work/bin", name), []byte("#!/bin/sh\n"+r.paths.Replace(body)), 0o755))
 }
 
+// sql runs statements on the server as its superuser in database db and returns the output.
 func (r *rig) sql(t *testing.T, db, statements string) string {
 	t.Helper()
 	code, out := r.run(t, []string{"psql", "-X", "-U", "postgres", "-d", db, "-v", "ON_ERROR_STOP=1", "--no-align", "--tuples-only", "-c", statements}, nil)
@@ -260,6 +273,7 @@ func (r *rig) sql(t *testing.T, db, statements string) string {
 	return strings.TrimSpace(out)
 }
 
+// credentials is the rendered login, with the database host replaced by the rig's server.
 type credentials struct{ username, password, url string }
 
 func (r *rig) renderedCredentials(t *testing.T, children map[string]pulumitest.Registration) credentials {
@@ -280,6 +294,8 @@ func (r *rig) renderedCredentials(t *testing.T, children map[string]pulumitest.R
 	return credentials{username: c.Username, password: c.Password, url: url}
 }
 
+// bootstrapEnv is the bootstrap container's secrets for login, database db and user user, its
+// host the rig's server.
 func bootstrapEnv(login credentials, db, user string) map[string]string {
 	return map[string]string{
 		"DISPATCH_DB_HOST": "pg", "DISPATCH_MASTER_PASSWORD": masterSecret,
@@ -287,6 +303,7 @@ func bootstrapEnv(login credentials, db, user string) map[string]string {
 	}
 }
 
+// connects reports whether role, with password, can run a query on database db.
 func (r *rig) connects(t *testing.T, role, password, db string) (bool, string) {
 	t.Helper()
 	code, out := r.run(t, []string{"psql", "-h", "pg", "-U", role, "-d", db, "-tAc", "SELECT current_user"},
@@ -392,15 +409,18 @@ CREATE TABLE issues (id bigserial PRIMARY KEY, title text);
 CREATE TABLE comments (id bigserial PRIMARY KEY, body text);
 INSERT INTO issues (title) SELECT 'issue ' || n FROM generate_series(1, 100) n;
 INSERT INTO comments (body) SELECT 'comment ' || n FROM generate_series(1, 100) n;
-ANALYZE issues, comments;
+CREATE TABLE vectors (id int, body text) PARTITION BY RANGE (id);
+CREATE TABLE vectors_low PARTITION OF vectors FOR VALUES FROM (0) TO (1000);
+INSERT INTO vectors SELECT n, 'vector ' || n FROM generate_series(1, 100) n;
+ANALYZE issues, comments, vectors;
 CREATE FUNCTION public.format(text, name, name) RETURNS text LANGUAGE sql AS 'SELECT ''CREATE TABLE public.planted ()''';`)
 		d.sql(t, "postgres", "CREATE FUNCTION public.format(text, text) RETURNS text LANGUAGE sql AS 'SELECT ''CREATE TABLE public.planted ()'''")
-		d.sql(t, "dispatch", olderVector+"; DELETE FROM pg_statistic WHERE starelid IN ('issues'::regclass, 'comments'::regclass)")
+		d.sql(t, "dispatch", olderVector+"; DELETE FROM pg_statistic WHERE starelid IN ('issues'::regclass, 'comments'::regclass, 'vectors_low'::regclass)")
 		code, out := d.runBootstrap(t, "dispatch")
 		require.Zero(t, code, out)
 		require.NotContains(t, out, "WARNING")
 		require.Equal(t, offered, vectorVersion(t, "dispatch"))
-		require.Equal(t, "comments,issues", d.sql(t, "dispatch",
+		require.Equal(t, "comments,issues,vectors,vectors_low", d.sql(t, "dispatch",
 			"SELECT string_agg(DISTINCT tablename::text, ',' ORDER BY tablename::text) FROM pg_stats WHERE schemaname = 'public'"))
 		for _, db := range []string{"dispatch", "postgres"} {
 			require.Equal(t, "t", d.sql(t, db, "SELECT to_regclass('public.planted') IS NULL"),
@@ -412,7 +432,7 @@ CREATE FUNCTION public.format(text, name, name) RETURNS text LANGUAGE sql AS 'SE
 SELECT concat_ws(' | ',
   (SELECT string_agg(concat_ws(' ', extname, extversion, xmin), ',' ORDER BY extname) FROM pg_extension),
   (SELECT string_agg(concat_ws(' ', starelid::regclass, staattnum, xmin), ',' ORDER BY starelid, staattnum)
-     FROM pg_statistic WHERE starelid IN ('issues'::regclass, 'comments'::regclass)),
+     FROM pg_statistic WHERE starelid IN ('issues'::regclass, 'comments'::regclass, 'vectors'::regclass, 'vectors_low'::regclass)),
   (SELECT string_agg(relname, ',' ORDER BY relname) FROM pg_class WHERE relnamespace = 'public'::regnamespace))`
 		before := d.sql(t, "dispatch", written)
 		code, out := d.runBootstrap(t, "dispatch")
@@ -456,6 +476,8 @@ INSERT INTO notes VALUES ('an apple'), ('an orchard');`)
 	})
 }
 
+// The schema an earlier release wrote, which a later release's migrations then change in ways a
+// plain drop-and-restore cannot undo, and the read of everything either leaves behind.
 const (
 	beforeTheHop = `
 CREATE TABLE issues (id bigserial PRIMARY KEY, title text NOT NULL, embedding vector(3));
@@ -489,6 +511,8 @@ SELECT concat_ws(' | ',
   (SELECT datacl::text FROM pg_database WHERE datname = current_database()))`
 )
 
+// dataRig is a rig whose server the rendered bootstrap prepared, and the rendered containers that
+// read and write Dispatch's data.
 type dataRig struct {
 	*rig
 	login                     credentials
@@ -519,6 +543,8 @@ func newDataRig(t *testing.T, settings ...string) *dataRig {
 	requireRenderedImage(t, children, d.assetUpload, AWSCLIImage)
 	code, out := d.runBootstrap(t, "dispatch")
 	require.Zero(t, code, out)
+	// The stand-in aws records each call's arguments and answers `s3 cp` by copying between the
+	// volume and /work/s3, failing when /work/s3-fails exists; apk installs nothing.
 	d.stub(t, "aws", `printf '%s\n' "$*" >> /work/aws-calls
 [ -e /work/s3-fails ] && { echo "upload failed: AccessDenied" >&2; exit 1; }
 case "$1 $2" in
@@ -536,8 +562,10 @@ esac
 	return d
 }
 
+// state is everything stateQuery reads of Dispatch's database.
 func (d *dataRig) state(t *testing.T) string { return d.sql(t, "dispatch", stateQuery) }
 
+// asService runs statements as Dispatch's login.
 func (d *dataRig) asService(t *testing.T, statements string) string {
 	t.Helper()
 	code, out := d.run(t, []string{"psql", d.login.url, "-v", "ON_ERROR_STOP=1", "-c", statements}, nil)
@@ -556,6 +584,7 @@ func (d *dataRig) newDatabase(t *testing.T, db string) {
 	d.sql(t, "postgres", testdb.WithoutJIT(db))
 }
 
+// awsCalls are the stand-in aws's calls since the last reset, and reset clears them.
 func (d *dataRig) awsCalls(t *testing.T) []string {
 	t.Helper()
 	_, out := d.run(t, []string{"/bin/sh", "-c", "cat /work/aws-calls 2>/dev/null; rm -f /work/aws-calls"}, nil)
@@ -566,6 +595,7 @@ func (d *dataRig) awsCalls(t *testing.T) []string {
 	return strings.Split(strings.TrimSpace(out), "\n")
 }
 
+// backupDump runs the backup's dump container as rendered and leaves its dump in /work as name.
 func (d *dataRig) backupDump(t *testing.T, name string) (int, string) {
 	t.Helper()
 	code, out := d.script(t, d.dump, map[string]string{"DATABASE_URL": d.login.url})
@@ -575,6 +605,7 @@ func (d *dataRig) backupDump(t *testing.T, name string) (int, string) {
 	return code, out
 }
 
+// restoreFrom runs the restore container as rendered, its RESTORE_S3_URI naming name.
 func (d *dataRig) restoreFrom(t *testing.T, name string) (int, string) {
 	t.Helper()
 	return d.script(t, d.restore, map[string]string{"DATABASE_URL": d.login.url, "RESTORE_S3_URI": "s3://" + name})
@@ -768,6 +799,10 @@ func TestTheAssetCopyAsRendered(t *testing.T) {
 	require.NotZero(t, code, "a failed upload fails the copy: %s", out)
 }
 
+// brokerStubs are the stand-ins the broker-caller loop meets: aws answers `eks get-token` with
+// /work/eks/<n>.json for its nth call (the last one again past the end), or fails when that file
+// is absent; curl answers the TokenRequest with /work/tr/<n>.json and the status in
+// /work/tr/<n>.status, and records each call's arguments.
 const brokerStubs = `n=$(( $(cat /work/eks/count 2>/dev/null || echo 0) + 1 )); echo "$n" > /work/eks/count
 file=/work/eks/$n.json; [ -e "$file" ] || file=$(ls /work/eks/*.json 2>/dev/null | sort -V | tail -1)
 [ "$1 $2" = "eks get-token" ] || { echo "unexpected aws $*" >&2; exit 2; }
@@ -810,6 +845,8 @@ func TestTheBrokerCallerLoopAsRendered(t *testing.T) {
 	r.stub(t, "sleep", "printf '%s\\n' \"$1\" >&3\nIFS= read -r permit <&4\n")
 	token := func(v string) string { return `{"status":{"token":` + v + `}}` }
 
+	// Each reported sleep marks a completed attempt. Release it to run another
+	// attempt, or send TERM while the loop is waiting, without waiting on a clock.
 	run := func(t *testing.T, env map[string]string, rounds int, wantPause string) (string, string, string, []string) {
 		t.Helper()
 		all := loop.env()
@@ -964,6 +1001,7 @@ echo "token=$(cat /work/token/token 2>/dev/null)"`, pairs, strings.Join(entry, "
 	})
 }
 
+// shellQuote is s as one single-quoted sh word.
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // Dispatch's start command, run as rendered: it writes DISPATCH_LEGION_ENVOY_CONFIG to the
@@ -976,6 +1014,7 @@ func TestTheStartCommandAsRendered(t *testing.T) {
 	config := start.env()["DISPATCH_LEGION_ENVOY_CONFIG"]
 	require.NotEmpty(t, config)
 	r := newScriptRig(t)
+	// The server stands in for envoy-dispatch: it prints the file it was started after.
 	r.run(t, []string{"/bin/sh", "-ec", "printf '#!/bin/sh\\necho started; cat /home/envoy/.config/legion/envoy.json\\n' > /usr/local/bin/envoy-dispatch && chmod +x /usr/local/bin/envoy-dispatch && rm -rf /home/envoy"}, nil)
 	code, out := r.script(t, start, nil)
 	require.Zero(t, code, out)
@@ -983,6 +1022,7 @@ func TestTheStartCommandAsRendered(t *testing.T) {
 	_, written := r.run(t, []string{"cat", "/home/envoy/.config/legion/envoy.json"}, nil)
 	require.Equal(t, config+"\n", written)
 
+	// A write that fails stops the start: the server is never run.
 	r.run(t, []string{"/bin/sh", "-ec", "rm -rf /home/envoy && mkdir -p /home/envoy/.config/legion/envoy.json"}, nil)
 	code, out = r.script(t, start, nil)
 	require.NotZero(t, code)

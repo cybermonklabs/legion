@@ -232,9 +232,9 @@ func TestAnExistingClusterUpgradesInPlaceAtTheNextUpdate(t *testing.T) {
 			require.Contains(t, children["dispatch-database-bootstrap"].Inputs["triggers"].Mappable(), trigger)
 		})
 	}
-	for _, task := range []string{"dispatch-backup-task", "dispatch-restore-task"} {
-		t.Run(task+" changes after the bootstrap", func(t *testing.T) {
-			requireWaitsFor(t, children, task, "dispatch-database-bootstrap")
+	for _, dependent := range []string{"dispatch-service", "dispatch-backup-task", "dispatch-restore-task"} {
+		t.Run(dependent+" changes after the bootstrap", func(t *testing.T) {
+			requireWaitsFor(t, children, dependent, "dispatch-database-bootstrap")
 		})
 	}
 }

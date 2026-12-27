@@ -100,11 +100,11 @@ Dispatch's database bootstrap and restore run `postgres:17.12-alpine`, and the b
 tag to a digest only for a service, so a task run once by a tag runs whatever the tag names when it
 starts. `databaseClientImage` takes another image for the bootstrap and the restore, a tag
 included; the dumps keep their digests. For Dispatch the image must be Alpine-based: the restore
-runs `apk add aws-cli`, and its installed package is not pinned by the image digest.
-Dispatch also refuses the official `postgres` image below 17, whose `pg_restore` cannot read the dumps that its backup writes.
-The first update upgrades a component-managed Aurora cluster to PostgreSQL 17.12 in place, with downtime, and runs the bootstrap before changing the service, backup and restore tasks.
-An existing server must be upgraded separately.
-Read [The PostgreSQL version](aws-dispatch.md#the-postgresql-version) before applying.
+runs `apk add aws-cli`, and its installed package is not pinned by the image digest. Dispatch also
+refuses the official `postgres` image below 17, whose `pg_restore` cannot read the dumps that its
+backup writes ([The PostgreSQL version](aws-dispatch.md#the-postgresql-version)). At the first
+apply of this version each bootstrap runs once more, and the restore's task definition takes a new
+revision; no service restarts.
 
 Schema-migration checks assume the PostgreSQL tools shipped with Dispatch.
 If you use a custom image or a wrapper, these checks do not protect it from schema changes.

@@ -201,7 +201,8 @@ func (b *dispatchBuild) newBootstrap() error {
 	if b.args.ExistingDatabaseServer == nil {
 		triggers = append(triggers, pulumi.String(auroraEngineVersion))
 	}
-	b.bootstrap, err = b.runOnce("database-bootstrap", task, logs, onceTask{containerName: container}, "15m", triggers,
+	b.bootstrap, err = b.runOnce("database-bootstrap", task, logs,
+		onceTask{containerName: container, waitMinutes: databaseTaskWaitMinutes}, databaseTaskTimeout, triggers,
 		pulumi.DependsOn(append([]pulumi.Resource{task, version}, b.secretPolicies...)), b.keptPolicies())
 	return err
 }

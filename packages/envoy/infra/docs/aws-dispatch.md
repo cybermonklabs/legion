@@ -204,7 +204,7 @@ the next task that starts (the nightly backup, a replacement, a restore) cannot 
 
 ### The PostgreSQL version
 
-The AWS database bootstrap requires PostgreSQL 17 or later.
+Dispatch needs PostgreSQL 17 or later.
 The component makes an Aurora PostgreSQL 17.12 cluster, and it upgrades the cluster that an earlier release of the component made.
 Each change that an update makes to the cluster takes effect at once, not in the next maintenance window.
 
@@ -258,12 +258,21 @@ AWS writes the reason to the log files of the writer whose names start with `pg_
 Remove the cause, run `pulumi refresh`, and apply again.
 See AWS's guide to a [major version upgrade](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/USER_UpgradeDBInstance.PostgreSQL.MajorVersion.html) for its other conditions.
 
+The update waits up to 30 minutes for `<N>-database-bootstrap`.
+On a large database the task can take longer, and the update then stops with `Max attempts exceeded` while the task still runs.
+No data is lost, and the service, the backup and the restore keep the tasks that they have.
+Until an apply succeeds, each nightly backup fails, because the old task's `pg_dump` 16 refuses a PostgreSQL 17 server.
+Wait until `aws ecs list-tasks --cluster <cluster> --family <namePrefix><N>-bootstrap` lists no task, then apply again.
+The bootstrap then analyzes only the tables that still have no statistics, and the update continues.
+
 If the server refuses the update of `vector`, for example because another role owns the extension, the bootstrap writes the server's error to the log group `/ecs/<namePrefix><N>-bootstrap` and the update continues.
 Dispatch then runs on the `vector` that is there.
+The database must hold version 0.7.0 or later, and the pgvector installed on the server must be 0.8.0 or later.
 
 ### Loading `pg_textsearch`
 
-The bootstrap creates `pg_textsearch` in `public` only where the server already loads its library.
+Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not, or is still moving to BM25.
+Dispatch starts and searches without it.
 AWS offers `pg_textsearch` for no Aurora release, so the component's cluster runs without it.
 If AWS offers it later, load it by hand:
 
@@ -276,13 +285,14 @@ If AWS offers it later, load it by hand:
 
 3. Apply the next Dispatch `image`.
    A new `image` runs the bootstrap again, and the bootstrap creates the extension before the service starts that image.
-   To create the extension sooner, run `CREATE EXTENSION IF NOT EXISTS pg_textsearch WITH SCHEMA public` as the master login in Dispatch's database.
+   To move to BM25 sooner, run `CREATE EXTENSION pg_textsearch` as the master login in Dispatch's database once the writer has restarted, then restart Dispatch.
+   A restart of Dispatch before that statement only logs it, and Dispatch ranks with the built-in search until the restart after it.
 
-If the server refuses to create the extension, the bootstrap writes the server's error to `/ecs/<namePrefix><N>-bootstrap` and the update continues.
+If the server refuses to create the extension, the bootstrap writes the server's error to `/ecs/<namePrefix><N>-bootstrap` and the update continues without it.
 Before a later major upgrade, stop all Dispatch processes.
 While the server still loads the library, run `DROP EXTENSION pg_textsearch CASCADE` in Dispatch's database.
 Only then attach the default parameter group and perform the required restart and upgrade.
-After the upgrade, repeat the loading procedure above with the new PostgreSQL family's parameter group, including `pg_textsearch.compress_segments=off` below version 1.6.0 and creation of the extension.
+After the upgrade, repeat the loading procedure above with the new PostgreSQL family's parameter group to return to BM25, including `pg_textsearch.compress_segments=off` below version 1.6.0 and creation of the extension.
 
 ### Moving an existing deployment onto it
 

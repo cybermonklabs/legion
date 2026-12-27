@@ -246,8 +246,12 @@ func officialPostgresBelow17(image string) bool {
 	if !ok {
 		return false
 	}
+	host, port, explicit := strings.Cut(strings.ToLower(reference.Domain(ref)), ":")
+	if number, err := strconv.Atoi(port); explicit && (err != nil || number != 443) {
+		return false
+	}
 	path := reference.Path(ref)
-	switch strings.TrimSuffix(strings.ToLower(reference.Domain(ref)), ":443") {
+	switch host {
 	case "docker.io", "index.docker.io", "registry-1.docker.io", "registry.hub.docker.com":
 		if path != "postgres" && path != "library/postgres" {
 			return false
