@@ -23,6 +23,13 @@ func promptRetryDelay(attempt int) time.Duration {
 	return min(promptRetryFirst<<min(max(attempt-1, 0), 5), promptRetryMax)
 }
 
+// applyUnpromptedTurnOutcome is the entry the committed turn outcome uses: the window decides the
+// take-back, and the clean-turn test is made here rather than by the caller.
+func (m *Machine) applyUnpromptedTurnOutcome(ctx context.Context, r RequestTurnOutcome, back askBack) error {
+	beforeClean := m.cleanTurnAfter(TurnOutcome{Generation: r.Generation, Sequence: r.Sequence})
+	return m.unpromptedTurnEnded(ctx, r, beforeClean, back)
+}
+
 func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome, beforeClean bool, back askBack) error {
 	turn := providerErrorTurn{
 		status: r.HTTPStatus, code: r.Code, beforeCleanTurn: beforeClean,
