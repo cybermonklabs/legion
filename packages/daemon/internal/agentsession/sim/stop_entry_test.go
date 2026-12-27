@@ -11,13 +11,14 @@ import (
 // stopSchedules is the exact list TestSimulationStop must run, in order. The outer verifier,
 // //packages/daemon/internal/agentsession/credentialtest:stop_test, requires the same names as
 // leaves directly beneath TestSimulationStop.
-var stopSchedules = []string{"stop-reaper-no-tool", "stop-replayed-report", "stop-after-lost-generation"}
+var stopSchedules = []string{"stop-reaper-no-tool", "stop-replayed-report", "stop-after-lost-generation",
+	"stop-second-generation-no-start"}
 
 // TestSimulationStop runs the Stop schedules (stopPlans). It is compiled only with the simstop tag,
 // into //packages/daemon/internal/agentsession/sim:stop_guest, because the schedules complete only
 // where the executor has a delegated cgroup root.
 //
-// It refuses, before it opens anything, every way it could pass on less than the three schedules:
+// It refuses, before it opens anything, every way it could pass on less than every schedule:
 // a schedule omitted, duplicated or renamed; a missing cgroup root, database or reaper (the shared
 // openDatabase skips without a database, and a skipped guest exits 0); and a sharded run, over
 // which a complete list cannot be checked.
