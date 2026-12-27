@@ -138,6 +138,10 @@ The three share one module, which pins their dependency versions, and one image;
   Only deliveries matching a durably registered `ci` follower also produce a reference and receipt on the notification stream.
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
 
+- For a moment after a durable's create is sent, and again as its leader is elected, no NATS server answers a request about that durable.
+  So a listener that starts beside another sends an unanswered read of the ClickHouse or retention durable again, within the start's own limits.
+  It also sends an unanswered create of the retention durable again, because with `action=create` the server changes no durable that exists.
+
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.
   A child subject confers no subscription to siblings or to a parent that did not register it.
