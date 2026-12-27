@@ -2506,10 +2506,12 @@ On tmux, preparation and verified reads use the same compiled Git executable.
 If the daemon's workspace Git is a wrapper, the review uses the first compiled Git on the daemon's absolute `PATH` entries.
 If none is available, the review role's launch stops and names `LEGION_GIT_PATH`.
 
-Review evidence identifies the recorded head in `LEGION_REVIEW_HEAD`, the base tip in `LEGION_REVIEW_BASE`, and the exact range.
-Before the reviewer starts, the current launcher checks the exact snapshots at those two commits and fetches any missing snapshot with depth one.
-The reviewer can read recorded files with `git show "$LEGION_REVIEW_HEAD:<path>"` and the full change with `git diff "$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD"`.
-It reads the repository rules at the recorded base, for example with `git show "$LEGION_REVIEW_BASE:<path>"`.
+`LEGION_REVIEW_HEAD` names the recorded head, and `LEGION_REVIEW_BASE` names the exact base commit when it is known.
+For a task review, confirmation freezes the base observed for that pull request revision, including its absence, so a retry cannot pick up a newer base.
+The current launcher checks the recorded snapshots and fetches missing snapshots with depth one without walking the range at startup.
+The reviewer can read recorded files with `git show "$LEGION_REVIEW_HEAD:<path>"`.
+When an exact base is available, `git show "$LEGION_REVIEW_BASE:<path>"` reads its repository rules and `git diff "$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD"` reads the full change.
+A base branch name alone does not establish an exact review range.
 For each build, test or debug run, it records the command, output, source commit and tracked or untracked local edits.
 Output from a locally edited checkout is not evidence from the untouched recorded commit.
 Shared writes require coordination, and a kept session does not preserve uncommitted files or running jobs.

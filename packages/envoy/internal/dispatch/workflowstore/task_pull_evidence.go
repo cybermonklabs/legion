@@ -153,6 +153,8 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	}
 	var repositories []string
 	var numbers []int
+	var issueRepositories []string
+	var issueNumbers []int
 	opening := w.OpeningGitHubReference
 	if opening != nil && opening.Kind == "pull_request" && w.Plan.Source == "default" &&
 		w.Repository != nil && strings.EqualFold(*w.Repository, opening.Repository) &&
@@ -162,6 +164,10 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	}
 	for i := range w.Attempts {
 		attempt := &w.Attempts[i]
+		if p := attempt.PreparedPlacement; p != nil {
+			issueRepositories = append(issueRepositories, strings.ToLower(p.Repository))
+			issueNumbers = append(issueNumbers, p.PullRequest)
+		}
 		if attempt.Definition.ProducesWork() {
 			if pull := attempt.ResultPullRequest(); pull != nil {
 				repositories = append(repositories, strings.ToLower(pull.Repository))
@@ -175,15 +181,13 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			numbers = append(numbers, launch.Placement.PullRequest)
 		}
 	}
-	var assignedMergerRepos []string
-	var assignedMergerPulls []int
 	for _, task := range w.Plan.Tasks {
 		if task.Role == "merger" && task.Repository != "" && task.PullRequest > 0 {
-			assignedMergerRepos = append(assignedMergerRepos, strings.ToLower(task.Repository))
-			assignedMergerPulls = append(assignedMergerPulls, task.PullRequest)
+			issueRepositories = append(issueRepositories, strings.ToLower(task.Repository))
+			issueNumbers = append(issueNumbers, task.PullRequest)
 		}
 	}
-	rows, err := q.Query(ctx, taskPullEvidenceQuery, w.Issue, repositories, numbers, assignedMergerRepos, assignedMergerPulls)
+	rows, err := q.Query(ctx, taskPullEvidenceQuery, w.Issue, repositories, numbers, issueRepositories, issueNumbers)
 	if err != nil {
 		return err
 	}

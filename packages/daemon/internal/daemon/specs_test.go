@@ -652,27 +652,28 @@ func TestAnExactReviewLaunchUsesItsAssignedBase(t *testing.T) {
 	}
 	worker := supervise.Claim{Token: token, Project: "s1", Issue: issue, Tree: issue, Role: claim.RoleReviewer}
 	for _, tc := range []struct {
-		name, assigned, pullBase, want string
+		name, want string
+		confirmed  *string
 	}{
-		{"assigned commit", base, later, base},
-		{"legacy commit", "", later, later},
-		{"legacy branch name", "", "main", ""},
+		{name: "frozen observed commit", want: base, confirmed: new(base)},
+		{name: "frozen absence", confirmed: new("")},
+		{name: "exact snapshot observation before confirmation", want: later},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			launch := taskLaunchSpec{
-				Definition: dispatch.WorkflowTask{Role: string(claim.RoleReviewer)},
-				Placement:  report.Placement{Repository: repo, Revision: head, PullRequest: 17},
-				ReviewBase: tc.assigned,
+				Definition:          dispatch.WorkflowTask{Role: string(claim.RoleReviewer)},
+				Placement:           report.Placement{Repository: repo, Revision: head, PullRequest: 17},
+				ConfirmedReviewBase: tc.confirmed,
 				Snapshot: dispatch.WorkflowSnapshot{Issue: issue,
-					PullRequests: []dispatch.WorkflowPull{{Repository: repo, Number: 17, Head: head, Base: tc.pullBase}}},
+					PullRequests: []dispatch.WorkflowPull{{Repository: repo, Number: 17, Head: head, Base: "main", BaseCommit: later}}},
 			}
 			got, err := s.SpawnSpec(withTaskLaunch(t.Context(), launch), worker)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.ReviewHead != head || got.ReviewBase != tc.want || got.Env[workspace.ReviewBaseEnv] != tc.want {
-				t.Fatalf("review range %s to %s (environment base %q), want %s to %s",
-					got.ReviewBase, got.ReviewHead, got.Env[workspace.ReviewBaseEnv], tc.want, head)
+			if got.ReviewHead != head || got.ReviewBase != tc.want || got.Env[workspace.ReviewBaseEnv] != tc.want || got.ReviewBaseRef != "main" {
+				t.Fatalf("review range %s to %s (environment base %q; branch %q), want %s to %s and branch main",
+					got.ReviewBase, got.ReviewHead, got.Env[workspace.ReviewBaseEnv], got.ReviewBaseRef, tc.want, head)
 			}
 		})
 	}
