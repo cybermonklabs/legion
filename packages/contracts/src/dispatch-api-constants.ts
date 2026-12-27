@@ -149,7 +149,11 @@ export const ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS = 20 * 60 * 1000;
  */
 export const ISSUE_TITLE_MAX = 1000;
 
-/** Maximum entries in an issue's blocked_by input, before duplicate keys are removed. */
+/**
+ * The most blockers that the writer of an issue sees once a write has added one. A create names at
+ * most this many, before duplicate keys are removed, and a patch names more only where its writer
+ * sees each key among the issue's blockers.
+ */
 export const MAX_ISSUE_BLOCKERS = 20;
 
 /**

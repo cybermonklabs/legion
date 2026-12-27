@@ -299,6 +299,10 @@ ISSUE_SURFACE_GROUPS = {
         "TestUnprovenArchitectRefusalUsesStoredProjectVisibility",
     ],
     "api_issue_needs_prechecks_test": [
+        "TestABlockerWriteThatAddsNoneIsNeverRefusedForTheLimit",
+        "TestALongBlockerListIsRefusedFirstWhereNoIssueHoldsMore",
+        "TestAFullBlockerListKeepsAHiddenBlockerWithoutASign",
+        "TestAHeldHiddenBlockerInAListAnswersAsAMissingOne",
         "TestHiddenNeedsRemovalsCannotMakeRoomPastTwenty",
         "TestHiddenNeedsRemovalsMatchMissingTargets",
         "TestListedAskCreateChecksItsAdmittedProject",

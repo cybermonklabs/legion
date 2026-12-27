@@ -263,26 +263,36 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
 		return framePasses()
 	}
 	originalBody := payload["body"]
-	projected, err := projection.Apply(payload, sees, seesUnknownReplySource)
+	projected, err := projection.Apply(frame.event["payload"], payload, sees, seesUnknownReplySource)
 	if err != nil {
 		return frameDrops(withheldDispatchProjectUnread)
 	}
 	if projected == nil {
 		return framePasses()
 	}
-	frame.event["payload"] = projected
-	event, err := json.Marshal(frame.event)
-	if err == nil && frame.delivery != nil {
-		event, err = json.Marshal(map[string]json.RawMessage{"event": event, "delivery": frame.delivery})
-	}
-	if err != nil {
-		return frameDrops(withheldDispatchProjectUnread)
-	}
-	envelope, err := exactJSONObject(roleframe.TrimBOM(data))
+	document := roleframe.TrimBOM(data)
+	envelope, err := exactJSONObject(document)
 	if err != nil {
 		return frameKeyWithheld(err)
 	}
 	if envelope == nil {
+		return frameDrops(withheldDispatchProjectUnread)
+	}
+	stored := []byte(jsonText(envelope["payload"]))
+	storedEvent := stored
+	if frame.delivery != nil {
+		targeted, err := exactJSONObject(stored)
+		if err != nil {
+			return frameKeyWithheld(err)
+		}
+		storedEvent = targeted["event"]
+	}
+	frame.event["payload"] = projected
+	event, err := contracts.EncodeInStoredOrder(storedEvent, frame.event)
+	if err == nil && frame.delivery != nil {
+		event, err = contracts.EncodeInStoredOrder(stored, map[string]json.RawMessage{"event": event, "delivery": frame.delivery})
+	}
+	if err != nil {
 		return frameDrops(withheldDispatchProjectUnread)
 	}
 	envelope["payload"], _ = json.Marshal(string(event))
@@ -294,12 +304,11 @@ func (frame dispatchProjectableFrame) project(data []byte, sees func(string) boo
 		summary := contracts.DispatchPayloadSummary(owner, jsonText(frame.event["type"]), jsonText(body))
 		envelope["payload_summary"], _ = json.Marshal(summary)
 	}
-	encoded, err := json.Marshal(envelope)
+	encoded, err := contracts.EncodeInStoredOrder(document, envelope)
 	if err != nil {
 		return frameDrops(withheldDispatchProjectUnread)
 	}
-	raw := json.RawMessage(encoded)
-	return frameVerdict{action: framePass, projected: &raw}
+	return frameVerdict{action: framePass, projected: &encoded}
 }
 
 func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery json.RawMessage, err error) {
