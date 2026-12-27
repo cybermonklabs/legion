@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The test that has the previous Dispatch build read stored references waits for that build's
-  keyword fill to write its first row. It failed when it looked before the row was there.
-time: 2026-12-27T07:06:00Z
-custom:
-    Issue: INFRA-7393

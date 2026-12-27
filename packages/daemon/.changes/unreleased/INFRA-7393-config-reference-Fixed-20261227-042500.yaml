@@ -2,7 +2,8 @@ kind: Fixed
 body: |-
     The docs site builds again: `legion config reference` says when `dispatch_token_file` is
     required in the form that the site's generator reads. A test of the daemon's configuration
-    now refuses a key that says it in another form.
+    now refuses a key that says it in another form. The reference also says that, with
+    `dispatch_url` set, a tmux deployment with Oh My Pi alone needs the file.
 time: 2026-12-27T04:25:00Z
 custom:
     Issue: INFRA-7393
