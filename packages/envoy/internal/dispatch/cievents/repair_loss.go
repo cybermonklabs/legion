@@ -155,7 +155,7 @@ const rangeReceipts = `with page as materialized (
 	order by r.raw_seq, coalesce(r.receipt_seq,0), r.delivery_guid limit $7
 )
 select p.repo, p.head_sha, p.kind, p.object_id, p.context, p.attempt, p.stream_epoch, p.raw_seq, p.delivery_guid,
-	coalesce(p.receipt_seq,0), not exists (select 1 from ci_receipt_uncovered u where
+	coalesce(p.receipt_seq,0), p.status_created_at, p.status_id, not exists (select 1 from ci_receipt_uncovered u where
 		(u.repo,u.head_sha,u.kind,u.object_id,u.context,u.attempt,u.stream_epoch,u.delivery_guid) =
 		(p.repo,p.head_sha,p.kind,p.object_id,p.context,p.attempt,p.stream_epoch,p.delivery_guid))
 	or exists (select 1 from ci_event_parked x where x.delivery = p.delivery_guid and x.kind = p.kind and x.reason = 'no_handler')
@@ -163,13 +163,14 @@ select p.repo, p.head_sha, p.kind, p.object_id, p.context, p.attempt, p.stream_e
 		where prior.stream_epoch=p.stream_epoch and prior.raw_stream=p.raw_stream and prior.repo=p.repo and prior.kind=p.kind
 			and (p.kind <> 'status' or prior.head_sha=p.head_sha) and prior.object_id=p.object_id
 			and prior.context=p.context and prior.attempt=p.attempt
+			and (prior.status_created_at, coalesce(prior.status_id,0)) is not distinct from (p.status_created_at, coalesce(p.status_id,0))
 			and prior.claimed_through > 0 and prior.claimed_through >= p.raw_seq)
 from page p order by p.raw_seq, coalesce(p.receipt_seq,0), p.delivery_guid`
 
 func (s *RepairStep) receiptPage(ctx context.Context, epoch, first, last int64, after lossPosition, limit int) ([]lossReceipt, error) {
 	return collect(ctx, s.Pool, rangeReceipts, func(r *lossReceipt) []any {
 		return []any{&r.object.Repo, &r.object.HeadSHA, &r.object.Kind, &r.object.ID, &r.object.Name, &r.object.Attempt,
-			&r.epoch, &r.rawSeq, &r.delivery, &r.receiptSeq, &r.skippable}
+			&r.epoch, &r.rawSeq, &r.delivery, &r.receiptSeq, &r.statusCreated, &r.statusID, &r.skippable}
 	}, epoch, first, last, after.raw, after.receipt, after.guid, limit, s.Publisher.CopyStream())
 }
 
@@ -269,10 +270,19 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 			}
 			applied := c.watermark <= c.last || stream.FirstSeq > uint64(c.watermark)
 			if !applied {
-				if err := s.Pool.QueryRow(ctx, `select exists (select 1 from ci_event_positions
-					where durable=$1 and worker=0 and stream_epoch=$2 and last_applied_seq >= $3)`,
-					copyPositionKey(s.Publisher.CopyStream()), c.epoch, c.watermark).Scan(&applied); err != nil {
+				copies, err := s.Publisher.Bus.CIConsumerInfoOn(ctx, s.Publisher.CopyStream(), bus.DispatchCIDurable)
+				if err != nil {
 					return err
+				}
+				if copies.Exists && copies.AckFloorStreamSeq >= uint64(c.watermark) &&
+					copies.Config.FilterSubject == cievidence.CopiesSubjects && len(copies.Config.FilterSubjects) == 0 &&
+					copies.Config.DeliverPolicy == nats.DeliverAllPolicy && copies.Config.AckPolicy == nats.AckExplicitPolicy &&
+					copies.Config.MaxDeliver <= 0 {
+					if err := s.Pool.QueryRow(ctx, `select exists (select 1 from ci_event_positions
+						where durable=$1 and worker=0 and stream_epoch=$2 and consumer_created=$3 and last_applied_seq >= $4)`,
+						copyPositionKey(s.Publisher.CopyStream()), c.epoch, copies.Created, c.watermark).Scan(&applied); err != nil {
+						return err
+					}
 				}
 			}
 			if !applied {

@@ -289,7 +289,8 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 	for _, gap := range finding.gaps {
 		var id int64
 		var updated bool
-		unmeasured := gap.reason == ciGapConsumerRecreated || gap.reason == ciGapStreamRecreated
+		// Only a retention prefix names the lost sequences; the age alarm's fetched_seq+1 is a guess.
+		unmeasured := gap.reason != ciGapRetentionPrefix
 		// Once a lost prefix is recorded, observing the same range again does not
 		// change its time or invalidate status reads made after it.
 		err := tx.QueryRow(ctx, `with prior as materialized (

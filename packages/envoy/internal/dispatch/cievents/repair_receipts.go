@@ -83,19 +83,20 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 					and o.context = $6 and o.attempt = $7 and o.delivery_guid = $8 and o.stream_epoch <> $9
 					and o.raw_seq <= o.answered_through)
 		on conflict (repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid) do update
-			set raw_seq = case when ci_receipt_debts.raw_seq > greatest(ci_receipt_debts.answered_through, ci_receipt_debts.claimed_through)
-					and excluded.raw_seq < ci_receipt_debts.raw_seq then excluded.raw_seq else ci_receipt_debts.raw_seq end,
-				receipt_seq = case when ci_receipt_debts.raw_seq > greatest(ci_receipt_debts.answered_through, ci_receipt_debts.claimed_through)
-					and excluded.raw_seq < ci_receipt_debts.raw_seq then excluded.receipt_seq else ci_receipt_debts.receipt_seq end,
+			set raw_seq = least(ci_receipt_debts.raw_seq, excluded.raw_seq),
+				receipt_seq = case when excluded.raw_seq < ci_receipt_debts.raw_seq then excluded.receipt_seq else ci_receipt_debts.receipt_seq end,
 				status_created_at = coalesce(ci_receipt_debts.status_created_at, excluded.status_created_at),
 				status_id = coalesce(ci_receipt_debts.status_id, excluded.status_id),
 				answered_through = case when ci_receipt_debts.status_created_at is null and excluded.status_created_at is not null
 					then 0 else ci_receipt_debts.answered_through end,
 				claimed_through = case when ci_receipt_debts.status_created_at is null and excluded.status_created_at is not null
-					then 0 else ci_receipt_debts.claimed_through end
+					then 0 else ci_receipt_debts.claimed_through end,
+				recovery_checked = ci_receipt_debts.recovery_checked and not (ci_receipt_debts.status_created_at is null
+					and excluded.status_created_at is not null),
+				read_attempts = case when ci_receipt_debts.status_created_at is null and excluded.status_created_at is not null
+					then 0 else ci_receipt_debts.read_attempts end
 			where $14 and ci_receipt_debts.raw_stream = excluded.raw_stream
-				and ((ci_receipt_debts.raw_seq > greatest(ci_receipt_debts.answered_through, ci_receipt_debts.claimed_through)
-					and excluded.raw_seq < ci_receipt_debts.raw_seq)
+				and (excluded.raw_seq < ci_receipt_debts.raw_seq
 					or (ci_receipt_debts.status_created_at is null and excluded.status_created_at is not null))`,
 		strings.ToLower(r.Repository.FullName), int64(r.Repository.ID), r.HeadSHA, r.Kind, int64(r.ObjectID),
 		r.Context, attempt, r.DeliveryGUID, r.RawEpoch, int64(r.RawSequence), msg.PublishedAt, int64(msg.StreamSeq), rawStream,
@@ -124,12 +125,16 @@ func recordCopyFirstReceipt(ctx context.Context, tx pgx.Tx, publishedAt time.Tim
 }
 
 type receiptDebt struct {
-	object     lanerepair.Object
-	epoch      int64
-	rawSeq     int64
-	receiptSeq int64
-	delivery   string
+	object        lanerepair.Object
+	epoch         int64
+	rawSeq        int64
+	receiptSeq    int64
+	delivery      string
+	statusCreated *time.Time
+	statusID      *int64
 }
+
+const receiptReadsPerVersion = 3
 
 func (h *Head) readReceiptGaps(ctx context.Context, q store.Queryer, repo, sha string) error {
 	gaps, err := collect(ctx, q, `select context, bool_and(kind = 'status') from ci_receipt_uncovered
@@ -168,11 +173,14 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 	if !matches {
 		return nil
 	}
+	if err := SettleReceiptsByStatusVersion(ctx, tx); err != nil {
+		return err
+	}
 	tag, err := tx.Exec(ctx, `update ci_receipt_debts set answered_through = greatest(answered_through, $8)
 		where repo = lower($1) and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
 			and stream_epoch = $7 and answered_through < $8 and raw_seq <= $8
 			and (status_created_at is null or ($15::timestamptz is not null and (status_created_at < $15 or
-				(status_created_at = $15 and ($16::bigint is null or coalesce(status_id, 0) <= $16)))))
+				(status_created_at = $15 and $16::bigint is not null and coalesce(status_id, 0) <= $16))))
 			and ((raw_stream = $9 and $10) or (raw_stream = $11 and $14) or
 				(raw_stream = $11 and $12 and claimed_through = $8 and exists (select 1 from ci_event_positions
 					where durable = $13 and worker = 0 and stream_epoch = $7)))`,
@@ -184,13 +192,35 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 	return err
 }
 
+// SettleReceiptsByStatusVersion marks tx as one that settles a status receipt only by its status
+// version. The database refuses to move the answer of a receipt row that names a status version
+// in any other transaction, so a Dispatch rolled back past this release cannot settle it.
+func SettleReceiptsByStatusVersion(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `select set_config('dispatch.ci_receipt_rule', 'status_version', true)`)
+	return err
+}
+
+func answerSettlesStatus(created *time.Time, id *int64, newest *time.Time, newestID *int64) bool {
+	if created == nil {
+		return true
+	}
+	if newest == nil {
+		return false
+	}
+	if !created.Equal(*newest) {
+		return created.Before(*newest)
+	}
+	return newestID != nil && (id == nil || *id <= *newestID)
+}
+
 // receiptAnswerMatches reports whether the answer holds the receipt's object, and for a commit
 // status the creation time of the newest status of that context the answer holds, with its GitHub
-// id where the answer names one. A REST list (cold start, statuses-only backfill) names an id for
-// each status, and the newest is taken by (created_at, id). GitHub's GraphQL status context (the
-// loss repair) names only the context's current status and no numeric id, so its newest carries a
-// nil id, which settles any receipt whose status GitHub created no later, since the current status
-// is the receipt's status or a newer one.
+// id where the answer names one. A REST list (cold start, statuses-only backfill, the loss repair's
+// tie read) names an id for each status, and the newest is taken by (created_at, id). GitHub's
+// GraphQL status context (the loss repair's first read) names only the context's current status
+// and no numeric id: it settles a receipt whose status GitHub created in an earlier second, and no
+// receipt of its own second, since nothing GitHub documents says which status of that second it
+// names.
 func receiptAnswerMatches(kind string, id int64, attempt int, name, sha string, body json.RawMessage) (bool, *time.Time, *int64) {
 	if kind == contracts.GithubStatusKind {
 		a, err := contracts.DecodeStatusListAnswer(body)
@@ -246,13 +276,7 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		return claimed, err
 	})
 	if !sent && claimedTo != 0 {
-		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-		defer cancel()
-		_, releaseErr := s.Pool.Exec(release, `update ci_receipt_debts set claimed_through = 0
-			where repo = $1 and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
-				and stream_epoch = $7 and claimed_through = $8 and raw_stream = $9`,
-			o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, claimedTo, s.Publisher.CopyStream())
-		err = errors.Join(err, releaseErr)
+		err = errors.Join(err, s.releaseReceiptClaim(ctx, d, claimedTo, false))
 	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", unreadReceiptResult(0, err), err)
@@ -263,16 +287,58 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 	if answer.BoundaryEpoch != d.epoch || answer.Boundary < uint64(d.rawSeq) || len(answer.Answers) != 1 {
 		return fmt.Errorf("CI receipt repair cannot prove the read's boundary or object")
 	}
-	a := answer.Answers[0]
-	if a.Status == http.StatusOK && !a.TooLarge {
-		if matches, _, _ := receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, a.Body); !matches {
-			return fmt.Errorf("unreadable: GitHub answer does not contain the receipted object")
+	a := &answer.Answers[0]
+	var tieErr error
+	if a.Status == http.StatusOK && !a.TooLarge && o.Kind == contracts.GithubStatusKind && d.statusCreated != nil {
+		if _, newest, newestID := receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, a.Body); newest != nil &&
+			newestID == nil && newest.Equal(*d.statusCreated) {
+			body, err := s.Publisher.ReadStatusList(ctx, o, RepairCaller)
+			if err == nil {
+				a.Body = body
+			}
+			tieErr = err
 		}
 	}
+	settled := false
+	if a.Status == http.StatusOK && !a.TooLarge {
+		matches, newest, newestID := receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, a.Body)
+		if !matches {
+			return errors.Join(fmt.Errorf("unreadable: GitHub answer does not contain the receipted object"), tieErr,
+				s.releaseReceiptClaim(ctx, d, claimedTo, true))
+		}
+		settled = o.Kind != contracts.GithubStatusKind || answerSettlesStatus(d.statusCreated, d.statusID, newest, newestID)
+	}
 	_, err = s.Publisher.PublishRead(ctx, answer, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed})
+	err = errors.Join(err, tieErr)
+	if !settled {
+		err = errors.Join(err, s.releaseReceiptClaim(ctx, d, claimedTo, true))
+	}
 	if a.Status != http.StatusOK || a.TooLarge {
 		return errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
 	}
+	return err
+}
+
+func (s *RepairStep) releaseReceiptClaim(ctx context.Context, d receiptDebt, claimedTo int64, read bool) error {
+	o := d.object
+	release, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	tag, err := s.Pool.Exec(release, `update ci_receipt_debts set claimed_through = 0,
+			read_attempts = read_attempts + case when $10 then 1 else 0 end
+		where repo = $1 and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
+			and stream_epoch = $7 and claimed_through = $8 and raw_stream = $9
+			and (status_created_at, coalesce(status_id, 0)) is not distinct from ($11::timestamptz, coalesce($12::bigint, 0))
+			and (not $10 or (answered_through < raw_seq and read_attempts + 1 < $13))`,
+		o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, claimedTo, s.Publisher.CopyStream(), read,
+		d.statusCreated, d.statusID, receiptReadsPerVersion)
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	_, err = s.Pool.Exec(release, `update ci_receipt_debts set recovery_checked = false
+		where repo = $1 and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
+			and stream_epoch = $7 and raw_stream = $8 and recovery_checked and answered_through < raw_seq
+			and (status_created_at, coalesce(status_id, 0)) is not distinct from ($9::timestamptz, coalesce($10::bigint, 0))`,
+		o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, s.Publisher.CopyStream(), d.statusCreated, d.statusID)
 	return err
 }
 
@@ -304,6 +370,7 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 		where d.repo = $1 and d.head_sha = $2 and d.kind = $3 and d.object_id = $4
 			and d.context = $5 and d.attempt = $6 and d.stream_epoch = $7 and d.claimed_through < d.raw_seq and d.raw_seq <= $9
 			and d.raw_stream = $14
+			and (d.status_created_at, coalesce(d.status_id, 0)) is not distinct from ($16::timestamptz, coalesce($17::bigint, 0))
 			and exists (select 1 from ci_event_positions p where p.durable = $13 and p.worker = 0 and p.stream_epoch = $7)
 			and ($11 or exists (select 1 from ci_loss_recovery l where l.stream_epoch = $7 and l.phase = 'ready'
 				and $8 <= l.last_seq and ($8 >= l.first_seq or $14 = $15)))
@@ -311,6 +378,7 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 				and (prior.kind <> 'status' or prior.head_sha = $2) and prior.kind = $3 and prior.object_id = $4
 				and prior.context = $5 and prior.attempt = $6 and prior.stream_epoch = $7
 				and prior.raw_stream = $14
+				and (prior.status_created_at, coalesce(prior.status_id, 0)) is not distinct from ($16::timestamptz, coalesce($17::bigint, 0))
 				and prior.claimed_through > 0 and prior.claimed_through >= $8)
 			and not exists (select 1 from ci_event_parked p where p.delivery = $10 and p.kind = $3 and p.reason = 'no_handler')
 			and exists (select 1 from ci_receipt_uncovered u where
@@ -320,7 +388,8 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 				and u.raw_stream = $14
 				and (not $11 or (u.receipt_seq = $12 and u.receipt_seq > u.raw_seq)))`,
 		o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, d.rawSeq, through, d.delivery, interior,
-		d.receiptSeq, copyPositionKey(s.Publisher.CopyStream()), s.Publisher.CopyStream(), cievidence.CopiesStream)
+		d.receiptSeq, copyPositionKey(s.Publisher.CopyStream()), s.Publisher.CopyStream(), cievidence.CopiesStream,
+		d.statusCreated, d.statusID)
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
 	}

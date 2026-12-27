@@ -356,7 +356,11 @@ func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
 		order := cievidence.CompareStatus(held.status(in.context), newest.status(in.context))
 		if in.read != nil && newest.StatusID == nil && held.CreatedAt != nil && newest.CreatedAt != nil &&
 			newest.CreatedAt.Equal(*held.CreatedAt) && in.readsAfterMarker(held.rowFacts) {
-			newest.StatusID, order = held.StatusID, cievidence.Newer
+			order = cievidence.Older
+			if newest.State != nil && held.State != nil && *newest.State == *held.State &&
+				newest.TargetURL == held.TargetURL && newest.Description == held.Description {
+				order = cievidence.Equal
+			}
 		}
 		switch order {
 		case cievidence.Newer:
