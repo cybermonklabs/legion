@@ -40,7 +40,7 @@ envoy-audit-reader \
 - `--digest`: print the digest of the makers given and exit, without a connection.
   The digest is `sha256:` and the SHA-256 of the makers, each once, sorted by their bytes, each followed by a line feed.
 
-`/readyz` answers 200 while the reader reads and its latest heartbeat counts a whole minute since its start or its latest gap, and 503 with the reason otherwise.
+`/readyz` answers 200 while the reader reads, has read an event in the last minute, and its latest heartbeat counts a whole minute since its start or its latest gap, and 503 with the reason otherwise.
 A reader whose output takes no line answers 503 too.
 The readiness reply checks for a connection close again after writing any heartbeat, since output can block while the connection ends.
 
@@ -105,7 +105,7 @@ The reader reads its buffer's count of drops several times a second.
 This includes a subscription whose confirmation or adoption is pending: its available events and drops are accounted before a minute is decided or the subscription is closed, even when confirmation fails.
 Its first drop interval starts before local subscription delivery can begin, not at confirmation.
 Waiting for a replacement's confirmation does not block the healthy current connection's readiness.
-Where it could not, as while its output takes no line, it cannot tell which of the minutes since its last look lost the events.
+Where it cannot read that count, as while its output takes no line, it cannot tell which of the minutes since its last look lost the events.
 Then it shares them out over those minutes, at least one to each, so none of them counts as read.
 When several subscriptions contribute to one minute's loss, its gap spans the earliest lower bound and latest upper bound, regardless of sampling order.
 
