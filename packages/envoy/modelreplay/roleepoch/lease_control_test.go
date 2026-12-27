@@ -401,6 +401,7 @@ type lcWorld struct {
 	acts     map[int64]int64
 	ready    map[int64]bool
 	moves    map[int64]rolelease.Activating
+	reported map[string]uint64
 }
 
 func (w *lcWorld) timeOf(tick int64) time.Time {
@@ -419,7 +420,7 @@ func lcReplay(states []lcTraceState, impl lcImpl) error {
 	if err != nil {
 		return err
 	}
-	w := lcWorld{lrWorld: base, impl: impl, controls: controlStates, acts: map[int64]int64{}, ready: map[int64]bool{}, moves: map[int64]rolelease.Activating{}}
+	w := lcWorld{lrWorld: base, impl: impl, controls: controlStates, acts: map[int64]int64{}, ready: map[int64]bool{}, moves: map[int64]rolelease.Activating{}, reported: map[string]uint64{}}
 	if err := w.fixtureControls(); err != nil {
 		return err
 	}
@@ -473,11 +474,18 @@ func (w *lcWorld) codeHead(h lcHead) rolelease.ControlHead {
 	}
 	return out
 }
-func lcCodeOperation(id int64, op lcOperation) rolelease.ControlOperation {
+func lcAttempt(id int64, e lcExecutor) string {
 	if id == 3 {
-		return rolelease.ControlOperation{ID: fmt.Sprintf("%032x", id), Kind: rolelease.ControlOperationClearingReset, Executor: "reset-connection", Clears: rolelease.ControlKeyHash(lcID(op.Clears))}
+		return "reset-connection"
 	}
-	return rolelease.ControlOperation{ID: rolelease.ControlKeyHash(lcID(id)), Kind: rolelease.ControlOperationCaller, Executor: op.Executor.Instance}
+	return e.Instance
+}
+func lcCodeOperation(id int64, op lcOperation) rolelease.ControlOperation {
+	code := rolelease.ControlOperation{ID: rolelease.ControlKeyHash(lcID(id)), Kind: rolelease.ControlOperationCaller, Executor: lcAttempt(id, op.Executor), StartedBy: lcIdentity(op.Executor)}
+	if id == 3 {
+		code.ID, code.Kind, code.Clears = fmt.Sprintf("%032x", id), rolelease.ControlOperationClearingReset, rolelease.ControlKeyHash(lcID(op.Clears))
+	}
+	return code
 }
 func (w *lcWorld) fixtureControls() error {
 	s := w.controls[0]
@@ -563,14 +571,14 @@ func (w *lcWorld) startInput(id int64, executor lcExecutor, reset bool) (rolelea
 		}
 	}
 	if reset {
-		in.Operation = rolelease.ControlOperation{ID: fmt.Sprintf("%032x", 3), Kind: rolelease.ControlOperationClearingReset, Executor: "reset-connection", Clears: rolelease.ControlKeyHash(lcID(id))}
+		in.Operation = rolelease.ControlOperation{ID: fmt.Sprintf("%032x", 3), Kind: rolelease.ControlOperationClearingReset, Executor: lcAttempt(3, executor), Clears: rolelease.ControlKeyHash(lcID(id))}
 	} else {
 		_, entry, err := w.control(id)
 		if err != nil {
 			return in, err
 		}
 		in.Claim = &rolelease.ControlClaim{Key: entry.Key, Read: entry, At: w.now()}
-		in.Operation = rolelease.ControlOperation{ID: rolelease.ControlKeyHash(lcID(id)), Kind: rolelease.ControlOperationCaller, Executor: executor.Instance}
+		in.Operation = rolelease.ControlOperation{ID: rolelease.ControlKeyHash(lcID(id)), Kind: rolelease.ControlOperationCaller, Executor: lcAttempt(id, executor)}
 	}
 	return in, nil
 }
@@ -684,9 +692,7 @@ func (w *lcWorld) controlStep(e lcEvent) (string, string, bool, error) {
 		}
 		return "lost", "", false, nil
 	case "end":
-		w.endAttempt(lcOpKey(int64(w.gen), e.ID))
-		delete(w.ready, e.ID)
-		return "ended", "", false, nil
+		return w.controlEnd(e.ID)
 	case "uncertain":
 		_, entry, readErr := w.control(e.ID)
 		if readErr != nil {
@@ -809,7 +815,7 @@ func (w *lcWorld) controlResult(e lcEvent) (string, string, bool, error) {
 		Executor: e.Executor.Instance, Caller: lcCaller(e.Executor), Instance: e.Executor.Instance,
 		Attempt: rolelease.ControlAttempt{ID: fmt.Sprintf("attempt-%d", e.Attempt), Executor: lcIdentity(e.Carried)}, Result: lcResult(e.Result)}
 	if e.Name == "resetResult" {
-		in.Executor = "reset-connection"
+		in.Executor = lcAttempt(id, e.Executor)
 		in.Cleared, err = w.operation(e.ID)
 	} else {
 		_, entry, readErr := w.control(e.ID)
@@ -836,6 +842,38 @@ func (w *lcWorld) controlResult(e lcEvent) (string, string, bool, error) {
 		answer = "stale"
 	}
 	return answer, "", decision.Stale, nil
+}
+
+// controlEnd ends the attempt of operation id. An executor that crashed before its act reports nothing, so
+// the service's verdict from the server's times ends that attempt; every other one reports its own end,
+// which the key keeps.
+func (w *lcWorld) controlEnd(id int64) (string, string, bool, error) {
+	key := lcOpKey(int64(w.gen), id)
+	if w.ready[id] {
+		delete(w.ready, id)
+		w.endAttempt(key)
+		return "ended", "", false, nil
+	}
+	op, err := w.operation(id)
+	if err != nil {
+		return "", "", false, err
+	}
+	executor := w.controls[w.k-1].Keys[int64(w.gen)].Operations[id].Executor
+	decision, err := rolelease.DecideControlEnd(rolelease.ControlEndInput{
+		Generation: w.gen, Role: lrRole, Operation: op, Executor: lcAttempt(id, executor), Caller: lcCaller(executor), Instance: executor.Instance,
+	})
+	switch {
+	case err != nil:
+		return "", "", false, err
+	case decision.Batch == nil:
+		return "unended", "", decision.Stale, nil
+	}
+	if err := w.apply(decision.Batch); err != nil {
+		return "", "", false, err
+	}
+	entry, _ := w.leases.Peek(key)
+	w.reported[key] = entry.Revision
+	return "ended", "", false, nil
 }
 
 // route reads what an admission needs to know that the role still takes its old path.
@@ -947,8 +985,10 @@ func (w *lcWorld) compareControl() error {
 			if err != nil {
 				return err
 			}
-			diff.wantAll("operation "+key, reflect.ValueOf(code), reflect.ValueOf(lcCodeOperation(id, model)))
-			diff.want("the end of the attempt of "+key, w.attemptEnded(key), model.Ended)
+			want := lcCodeOperation(id, model)
+			want.Ended = w.reported[key] == entry.Revision
+			diff.wantAll("operation "+key, reflect.ValueOf(code), reflect.ValueOf(want))
+			diff.want("the end of the attempt of "+key, code.Ended || w.attemptEnded(key), model.Ended)
 		}
 		for id, model := range keys.Stages {
 			key := lcStageKey(generation, id)

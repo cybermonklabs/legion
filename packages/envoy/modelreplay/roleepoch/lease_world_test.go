@@ -59,8 +59,12 @@ func lrProcess(p string) string {
 	return "proc-" + strings.TrimPrefix(p, "p")
 }
 
-func lrContext(s string) string {
-	return fmt.Sprintf("%064x", len(s)*1000+int(s[len(s)-1]))
+func lrSees(who string) []string {
+	var projects []string
+	for _, p := range sees[who] {
+		projects = append(projects, lrProject(p))
+	}
+	return projects
 }
 
 var lrPubs = func() []string {
@@ -118,11 +122,7 @@ func lrDeadLetterSubject(project string) string {
 }
 
 func lrScope(who string) rolelease.ReadScope {
-	var projects []string
-	for _, p := range sees[who] {
-		projects = append(projects, lrProject(p))
-	}
-	scope, err := rolelease.ReadCaller{Projects: projects}.Scope()
+	scope, err := rolelease.ReadCaller{Projects: lrSees(who)}.Scope()
 	if err != nil {
 		panic(err)
 	}
@@ -258,8 +258,14 @@ type lrWorld struct {
 }
 
 type lrHeld struct {
-	push string
-	at   time.Time
+	push  string
+	scope *rolelease.HolderScope
+	at    time.Time
+}
+
+func lrHold(who string, at time.Time) lrHeld {
+	id, scope := leasetest.Context(lrSession(who), lrSees(who)...)
+	return lrHeld{push: id, scope: &scope, at: at}
 }
 
 type lrFacts struct {
@@ -365,7 +371,7 @@ func newLRWorld(states []decodedState, impl lrImpl) (*lrWorld, error) {
 	}
 	if s.Lease.Holder != "" {
 		for g := range s.Bucket.Generations {
-			w.facts.held[uint64(g)] = lrHeld{push: lrContext(s.Lease.Holder), at: times.claimed}
+			w.facts.held[uint64(g)] = lrHold(s.Lease.Holder, times.claimed)
 		}
 	}
 	if err := w.fixtureCompletes(); err != nil {
@@ -701,7 +707,7 @@ func (w *lrWorld) codeLease(generation uint64, l lease) (rolelease.Lease, error)
 	}
 	if held := w.facts.held[generation]; l.Holder != "" {
 		a.Holder = &rolelease.Holder{
-			Session: lrSession(l.Holder), ClientInstanceID: lrProcess(l.Process), LivePushContext: held.push, ClaimedAt: rolelease.RecordTime(held.at),
+			Session: lrSession(l.Holder), ClientInstanceID: lrProcess(l.Process), LivePushContext: held.push, Context: held.scope, ClaimedAt: rolelease.RecordTime(held.at),
 		}
 		if l.Marked {
 			a.Holder.HandBack = &rolelease.HandBack{AgeBase: a.Holder.ClaimedAt}
@@ -916,7 +922,7 @@ func (w *lrWorld) fixtureLookup(pub int64) rolelease.SendLookup {
 		Step: rolelease.LookupNew, Key: lrAdmissionKey(w.gen, pub),
 		Lease: rolelease.RoleRecord{Key: w.leaseKey(), State: rolelease.RecordActive, Lease: rolelease.Lease{
 			Generation: w.gen, Role: lrRole,
-			Active: &rolelease.Active{Pair: rolelease.Pair{Generation: w.gen}, Side: rolelease.SideRoleService, Projects: map[string]rolelease.ProjectState{}},
+			Active: &rolelease.Active{Pair: leasetest.Pair(w.gen, 0), Side: rolelease.SideRoleService, Projects: map[string]rolelease.ProjectState{}},
 		}},
 	}
 }

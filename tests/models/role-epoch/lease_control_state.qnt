@@ -17,8 +17,8 @@ module lease_control_state {
   // operation keys other than a clearing reset's, the clearing reset that holds the reserved place,
   // and the step of the last abort.
   type ControlHead = { present: bool, closed: int, open: int, clearing: int, reopened: int }
-  // An operation key: the executor that started it, whether its attempt ended, which its connection
-  // shows and the key does not record, and the id that a clearing reset clears.
+  // An operation key: the executor that started it, whether its attempt ended, which that executor reports
+  // or the server's times show, and the id that a clearing reset clears.
   type ControlOperation = { executor: ControlExecutor, ended: bool, clears: int }
   // A move's stored decision to close an open id: the activation, the close, and the admission of the
   // id that it was decided for, which the stored value does not tell from a later one of the same request.

@@ -100,8 +100,16 @@ func lrRequester(who string) string {
 	return lrSession(who)
 }
 
+// lrGenerationCounts is the model's COUNTS.
+const lrGenerationCounts = 100
+
+// lrPair is the core's pair of the model's lease pair p: as many holder changes after the start of its
+// generation's counts.
 func lrPair(p pair) rolelease.Pair {
-	return rolelease.Pair{Generation: uint64(p.Generation), Count: uint64(p.Count)}
+	if p == (pair{}) {
+		return rolelease.Pair{}
+	}
+	return leasetest.Pair(uint64(p.Generation), uint64(p.Count-p.Generation*lrGenerationCounts))
 }
 
 func lrIsMarker(c rolelease.MailboxCopy) bool {
@@ -348,12 +356,9 @@ func (w *lrWorld) cancelReceiptStep(o outcome) (string, error) {
 }
 
 func (w *lrWorld) claimRequest(who string) rolelease.ClaimRequest {
-	var projects []string
-	for _, p := range sees[who] {
-		projects = append(projects, lrProject(p))
-	}
+	context, scope := leasetest.Context(lrSession(who), lrSees(who)...)
 	return rolelease.ClaimRequest{
-		Session: lrSession(who), ClientInstanceID: lrProcess(lrHolderProcess), Context: lrContext(who), Projects: projects,
+		Session: lrSession(who), ClientInstanceID: lrProcess(lrHolderProcess), Context: context, Scope: scope, Projects: lrSees(who),
 		Mode: rolelease.ClaimHard, NativeSession: true, Coordinator: true,
 	}
 }
@@ -365,7 +370,7 @@ func (w *lrWorld) claimStep(o outcome) (string, error) {
 	}
 	switch {
 	case d.Outcome == rolelease.ClaimGranted:
-		w.facts.held[w.gen] = lrHeld{push: lrContext(o.Who), at: w.now()}
+		w.facts.held[w.gen] = lrHold(o.Who, w.now())
 		return "granted", w.apply(d.Write)
 	case d.Outcome == rolelease.ClaimUnavailable, d.Outcome == rolelease.ClaimNoLease && d.NoLease.Directive == rolelease.NoLeaseUnavailable:
 		return "unavailable", nil
@@ -1054,7 +1059,11 @@ func (w *lrWorld) commitStep(outcome) (string, error) {
 	legacy, at := w.before().Store[leaseRole], w.now()
 	var holder *rolelease.ClaimHolder
 	if legacy.Kind == "claim" {
-		holder = &rolelease.ClaimHolder{Session: lrSession(legacy.Session), ClientInstanceID: lrProcess(legacy.Process)}
+		pair, err := rolelease.LegacyPair(w.gen, replayEpoch(legacy.Epoch))
+		if err != nil {
+			return "", err
+		}
+		holder = &rolelease.ClaimHolder{Session: lrSession(legacy.Session), ClientInstanceID: lrProcess(legacy.Process), Pair: pair}
 		w.facts.held[w.gen] = lrHeld{push: rolelease.UnknownContext, at: at}
 	}
 	activation, scan := lrActivationID(w.before().Lease.Activation.ID), fmt.Sprintf("%032x", 0x5ca0000+w.k)

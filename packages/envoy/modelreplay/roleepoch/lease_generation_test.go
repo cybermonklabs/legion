@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/rolelease/leasetest"
 )
 
 type lrAttempt struct {
@@ -405,9 +406,10 @@ func (w *lrWorld) attemptStartStep(outcome) (string, error) {
 	}
 	a := &lrAttempt{started: w.started, gen: gen}
 	if h := r.Lease.Active.Holder; h != nil {
-		a.held = lrHeld{push: fmt.Sprintf("%064x", 0xa77e0000+w.k), at: w.now()}
+		context, scope := leasetest.Context(h.Session, lrProject("a"), fmt.Sprintf("ATTEMPT%d", w.k))
+		a.held = lrHeld{push: context, scope: &scope, at: w.now()}
 		d, err := rolelease.DecideClaim(w.ctx, read, rolelease.ClaimRequest{
-			Session: h.Session, ClientInstanceID: h.ClientInstanceID, Context: a.held.push,
+			Session: h.Session, ClientInstanceID: h.ClientInstanceID, Context: context, Scope: scope,
 			Projects: []string{lrProject("a"), lrProject("b")}, Mode: rolelease.ClaimHard, NativeSession: true, Coordinator: true,
 		}, w.presence, rolelease.MarkEvidence{}, w.now(), false)
 		if err != nil {

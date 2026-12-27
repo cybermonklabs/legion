@@ -363,7 +363,7 @@ module lease_control {
       not(lost) or lease.state == "active",
       controls' = moved,
       if (leased)
-        grant({ ...now, lease: { ...lease, pair: { ...lease.pair, generation: g }, rev: 1 }, world: { ...world, object: object }, outcome: NO_OUTCOME })
+        grant({ ...now, lease: { ...takenOver(lease, g), rev: 1 }, world: { ...world, object: object }, outcome: NO_OUTCOME })
       else
         commit({ ...now, lease: { ...ABSENT_LEASE, activation: { ...NO_ACTIVATION, id: activation } }, world: { ...world, object: object, listener: "open" }, outcome: NO_OUTCOME }),
     }

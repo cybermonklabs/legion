@@ -203,7 +203,7 @@ module lease_recovery {
     val n = {
       ...now,
       mailbox: m,
-      lease: if (lease.state == "active") { ...l, pair: { ...l.pair, generation: g } } else l,
+      lease: if (lease.state == "active") takenOver(l, g) else l,
       bucket: leftBehind(bucket, l),
       world: { ...advanced(world, g), host: clampedHost(world.host, t) },
       ledger: { ...ledger, older: liveDecisions(ledger) },
@@ -220,7 +220,7 @@ module lease_recovery {
 
   // The lease bucket is made again, empty, while the stream stays; a removed copy leaves no trace of
   // the decision that let the sweep remove it. A role whose streams prove an earlier lease, also
-  // with no mail left, gets a vacant lease of the next generation at count 0, on the listener side,
+  // with no mail left, gets a vacant lease of the next generation, on the listener side,
   // legacy conservative, with zero project states; any other gets no lease. Every decision the
   // bucket held is lost with it, so a publication's copy can be decided again.
   action recreateLeaseBucket: bool = {
@@ -258,7 +258,7 @@ module lease_recovery {
       t < mailbox.tail,
       grant({
         ...now,
-        lease: { ...l, pair: { generation: g, count: back.lease.pair.count }, rev: lease.rev + 1 },
+        lease: { ...takenOver(l, g), rev: lease.rev + 1 },
         bucket: leftBehind({ ...bucket, purged: back.bucket.purged, records: back.bucket.records.keys().mapBy(pub => {
           val r = back.bucket.records.get(pub)
           { ...r, uncertain: r.uncertain or not(r.ended) }
