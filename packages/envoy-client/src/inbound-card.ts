@@ -44,28 +44,23 @@ export function readInboundCard(text: string): InboundCard | undefined {
   const envoy = fieldOf(decoded, "envoy");
   const printedId = fieldOf(envoy, "id") ?? fieldOf(envoy, "event_id");
   const from = fieldOf(envoy, "from");
-  const sourceSession = fieldOf(envoy, "source_session");
   const reply = fieldOf(envoy, "reply_with");
   const replySession =
     fieldOf(reply, "tool") === "envoy_send"
       ? fieldOf(fieldOf(reply, "args"), "session_id")
       : undefined;
-  const legacySession =
+  const printedSession =
     typeof from === "string"
       ? /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?: \([\s\S]*\))?$/i.exec(
           from
         )?.[1]
       : undefined;
   const sessionId =
-    typeof sourceSession === "string" && sourceSession !== ""
-      ? sourceSession
-      : typeof replySession === "string" &&
-          (from === replySession ||
-            (typeof from === "string" &&
-              from.startsWith(`${replySession} (`) &&
-              from.endsWith(")")))
-        ? replySession
-        : legacySession;
+    typeof replySession === "string" &&
+    (from === replySession ||
+      (typeof from === "string" && from.startsWith(`${replySession} (`) && from.endsWith(")")))
+      ? replySession
+      : printedSession;
   const dispatch = fieldOf(envoy, "dispatch");
   const wordsAt = (depth: number, key: string, value: unknown): InboundCard["words"] => {
     if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") {

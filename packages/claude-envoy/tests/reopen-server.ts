@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
@@ -28,8 +28,11 @@ export async function startSessionMod(
   sessionId: string,
 ): Promise<FakeMod> {
   const socketPath = sessionModSocket(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
+  const conversations = join(run.stateDirectory, ".claude", "projects", "workspace")
+  await mkdir(conversations, { recursive: true })
   return await startFakeMod(socketPath, {
     sessionId,
+    transcript: join(conversations, `${sessionId}.jsonl`),
     exited: run.server.exited,
     wrote: run.stderr,
   })

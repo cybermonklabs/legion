@@ -111,10 +111,20 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
     socket.on("data", (chunk: string) => {
       buffered += chunk
       for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
-        const line = JSON.parse(buffered.slice(0, end)) as { id: string; content: string }
+        const line = JSON.parse(buffered.slice(0, end)) as {
+          id: string
+          kind?: string
+          content: string
+        }
         buffered = buffered.slice(end + 1)
+        const answer = { id: line.id, ok: true }
+        if (line.kind === "capabilities") {
+          const capabilities = { inputUuid: true, correlatedAnswers: true }
+          socket.write(`${JSON.stringify({ ...answer, capabilities })}\n`)
+          continue
+        }
         inboxLines.push(line)
-        socket.write(`${JSON.stringify({ id: line.id, ok: true })}\n`)
+        socket.write(`${JSON.stringify(answer)}\n`)
       }
     })
   })

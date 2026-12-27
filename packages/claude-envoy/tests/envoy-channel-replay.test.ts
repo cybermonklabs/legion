@@ -620,15 +620,19 @@ test("the delivery state file is private to its user and replaced whole by each 
     }),
   )
   const file = replayStateFile(directory, SESSION)
+  const holds = async (topic: string): Promise<boolean> => {
+    const state = await stateOf(directory, SESSION).catch(() => undefined)
+    return state?.state?.topics?.includes(topic) === true && topic in (state.consumer?.follows ?? {})
+  }
   try {
     await session.follow([ISSUE_TOPIC])
-    await waitFor(async () => (await stat(file).catch(() => undefined)) !== undefined, "the file")
+    await waitFor(async () => await holds(ISSUE_TOPIC), "the file")
     expect((await stat(file)).mode & 0o777).toBe(0o600)
     const firstText = await readFile(file, "utf8")
     const held = await open(file, "r")
     try {
       await session.follow(["notifications.team.deploy"])
-      await waitFor(async () => (await readFile(file, "utf8")) !== firstText, "the next write")
+      await waitFor(async () => await holds("notifications.team.deploy"), "the next write")
       expect((await stat(file)).mode & 0o777).toBe(0o600)
       expect(await held.readFile("utf8")).toBe(firstText)
     } finally {
@@ -732,18 +736,6 @@ test("a /clear handoff to a new session id starts a fresh delivery state in a fi
     )
 
     expect([...nats.subscriptions.keys()]).toEqual(["notifications.envoy.deliver.ses_new"])
-    await waitFor(
-      async () =>
-        (await stat(replayStateFile(directory, "ses_new")).catch(() => undefined)) !== undefined,
-      "the new id's state file",
-    )
-    expect((await stateOf(directory, "ses_new")).ledger).toEqual([])
-    const old = await stateOf(directory, "ses_old")
-    expect(old.ledger.map((entry) => entry.event_id)).toEqual([before.eventId])
-    expect(old.state?.topics).toEqual(
-      expect.arrayContaining([legacyAgentSubject("ses_old"), ISSUE_TOPIC]),
-    )
-
     const taken = peerMessage("ses_new", "taken")
     nats.emitRelay("ses_new", {
       subject: legacyAgentSubject("ses_new"),
@@ -752,6 +744,17 @@ test("a /clear handoff to a new session id starts a fresh delivery state in a fi
       reply: "_INBOX.new",
     })
     await waitFor(async () => cards(sink.shown, taken.eventId).length === 1, "the new id's frame")
+    const recorded = async (id: string): Promise<readonly (string | undefined)[]> =>
+      (await stateOf(directory, id)).ledger.map((entry) => entry.event_id)
+    await waitFor(
+      async () => (await recorded("ses_new").catch(() => [])).length > 0,
+      "the new id's record",
+    )
+    expect(await recorded("ses_new")).toEqual([taken.eventId])
+    expect(await recorded("ses_old")).toEqual([before.eventId])
+    expect((await stateOf(directory, "ses_old")).state?.topics).toEqual(
+      expect.arrayContaining([legacyAgentSubject("ses_old"), ISSUE_TOPIC]),
+    )
   } finally {
     await session.shutdown()
   }
