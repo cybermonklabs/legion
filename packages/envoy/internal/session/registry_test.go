@@ -582,6 +582,7 @@ func openRegistryForInstanceDelete(t *testing.T) *SessionRegistry {
 	t.Helper()
 	reg := givenUpRegistry(t, setupNATS(t))
 	cacheReady(t, "the session cache's first read to end", reg)
+	waitFollowing(t, reg)
 	return reg
 }
 
@@ -616,6 +617,7 @@ func TestSessionRegistry_RewatchRestartsStoppedWatcher(t *testing.T) {
 	client := setupNATS(t)
 	registry := givenUpRegistry(t, client)
 	cacheReady(t, "the session cache's first read to end", registry)
+	waitFollowing(t, registry)
 
 	url := client.Conn.ConnectedUrl()
 	client.Close()
@@ -661,6 +663,7 @@ func TestSessionRegistryWatcherEvictsMalformedValue(t *testing.T) {
 	client := setupNATS(t)
 	reg := givenUpRegistry(t, client, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	cacheReady(t, "the session cache's first read to end", reg)
+	waitFollowing(t, reg)
 
 	const sessionID = "ses_malformed"
 	if err := reg.Put(sessionID, SessionEntry{Port: 13381, MachineID: "example-host", Dir: "/example"}); err != nil {
