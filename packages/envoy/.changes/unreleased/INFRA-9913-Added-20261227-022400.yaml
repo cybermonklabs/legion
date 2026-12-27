@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Shared envelope readers preserve and validate optional original DATA coordinates
+  on sender notices. Role dead-letter readers accept an imported unknown sender
+  without a notification destination; session and inherited forms stay unchanged.
+time: 2026-12-27T02:24:00Z
+custom:
+    Issue: INFRA-9913

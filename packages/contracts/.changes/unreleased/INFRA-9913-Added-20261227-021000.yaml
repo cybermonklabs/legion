@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Sender notices can carry the original DATA copy's stream identity and sequence.
+  Shared envelope readers reject malformed coordinates and retain the unchanged
+  envelope format. Role dead letters support an imported unknown sender without
+  a notification subject, while session and inherited routing stay unchanged.
+time: 2026-12-27T02:10:00Z
+custom:
+    Issue: INFRA-9913

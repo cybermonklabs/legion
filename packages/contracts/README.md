@@ -114,8 +114,16 @@ An invalid format or supported body throws a malformed-body error.
 A higher format throws `UnsupportedEnvelopeFormatError`, whose `format` tells the caller which reader it needs.
 Supported delivered envelopes still ignore unknown keys, including keys nested in `sender`.
 The Go twins, `DecodeEnvelope` and `UnsupportedEnvelopeFormatError`, are generated into `listenerwire`.
-`listenerwire.Envelope` takes `format` only by that exact key, leaves case variants as unknown fields, and still encodes the lowercase field when it is set.
+`listenerwire.Envelope` takes `format` and `original_copy` only by those exact keys, leaves case variants as unknown fields, and still encodes the lowercase field when it is set.
 `EnvelopeSchema` and its inferred TypeScript type come from the same schema; no handwritten envelope validator remains.
+
+An envelope's optional `original_copy` is `{stream_id, sequence}`, where the copy of the message that a sender notice reports on was first stored.
+It names the stream as it was then, also after a restore, and is never the notice's own position or a marker's.
+Both members are required and named exactly: `stream_id` is a stream identity (`isStreamId`, `native.ValidStreamID`), and `sequence` is any JSON spelling of a whole number from 1 to `JSON_SEQUENCE_MAX`.
+`decodeEnvelope` and `DecodeEnvelope` refuse an envelope whose `original_copy` is null, partial or outside those forms, and `StatedSender` reads no sender from one.
+An envelope without the field reads and encodes as before, and the field changes no `format`.
+Go's `Envelope.OriginalCopy` is a value whose zero means absent (`x-zero-is-absent` in the schema), so `encoding/json` refuses a null or partial object when it decodes a whole `Envelope`, and leaves a zero one out when it encodes.
+The schema marks both members with `x-native-form`, from which the generators take the syntax and bounds of `src/envoy-native-frames.ts`.
 
 `statedSender(body)` and `native.StatedSender(body)` return `sender.session_id`, unchanged, only from a supported envelope as the generated `EnvelopeSchema` reads it.
 They return the empty string for any other body and for an envelope with no sender.
@@ -140,10 +148,12 @@ A role-form record also carries the holder pair of its refusal, `holder` (a sess
 A session or inherited recipient names `session_id` and `context`; a role recipient names `project` and `role`, which both codecs hold to `roleDeadLetterSubject` (`notifications.envoy.deadletter.r.<project>.<role>`).
 `reason.kind` is the refusal reason, with a required `case` for `agent_input_refused` and no case for other reasons.
 Session and inherited sender routing is exactly `{session_id, subject}`, with a nonempty `session_id`; its encoded bytes are unchanged.
-A role record accepts that routing or exactly `{kind, subject}`, with `kind` equal to `dispatch` or `daemon` and no `session_id` key, even an empty or null one.
-Session routing refuses any `kind` key; both variants refuse missing, extra or mixed keys.
-The concrete notification `subject` is where the sender's notice goes, not proof of a caller or a grant to publish; the same subject syntax and byte limits apply to both variants.
-Every dead-letter reader must run a release with both routing decoders before any writer emits a service variant.
+A role record accepts that routing, exactly `{kind, subject}` with `kind` equal to `dispatch` or `daemon`, or exactly `{kind}` with `kind` equal to `unknown`.
+No routing with a `kind` carries a `session_id` key, and `unknown` carries no `subject` key either, even an empty or null one.
+`unknown` is for an imported record whose sender is not known; it names nowhere to send a notice, and the codecs do not check that the record was imported.
+Session routing refuses any `kind` key; every variant refuses missing, extra or mixed keys.
+The concrete notification `subject` is where the sender's notice goes, not proof of a caller or a grant to publish; the same subject syntax and byte limits apply to both variants that carry one.
+Every dead-letter reader must run a release with all three routing decoders before any writer emits a service or unknown variant.
 `deadLetterIdentity` and `DeadLetterIdentity` validate the complete record before returning the canonical JSON identity of the refused copy; routing is not part of that identity.
 A session or inherited form's is the refusing context with `mailbox_subject` and `mailbox_seq`, so two predecessor mailboxes at one sequence remain distinct, while a repeated report retains its identity.
 A role form's is `mailbox_stream_id`, `mailbox_subject` and `mailbox_seq`, with no part of the holder pair, so a record stored after a holder change names the same copy, and a reused subject and sequence under another stream identity names another.

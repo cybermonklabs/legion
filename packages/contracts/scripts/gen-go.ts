@@ -290,6 +290,8 @@ type Prop = {
   additionalProperties?: Prop | false;
   "x-go-type"?: string;
   "x-empty-is-present"?: boolean;
+  "x-zero-is-absent"?: boolean;
+  "x-native-form"?: "stream_id" | "sequence";
 };
 
 type Schema = {
@@ -1647,7 +1649,7 @@ function envelopeKind(prop: Prop, req: Set<string>, key: string) {
       return "map[string]string";
     }
     if (!prop.properties) throw new Error(`missing object properties for ${key}`);
-    return `*Envelope${name(key)}`;
+    return `${prop["x-zero-is-absent"] ? "" : "*"}Envelope${name(key)}`;
   }
   if (prop.type === "array") {
     if (prop.items?.type !== "string") {
@@ -1664,12 +1666,19 @@ function envelopeKind(prop: Prop, req: Set<string>, key: string) {
 function envelopeField(key: string, prop: Prop, req: Set<string>, wide: number, types: number) {
   const n = name(key);
   const t = envelopeKind(prop, req, key);
-  const tag = req.has(key) ? key : `${key},omitempty`;
+  const omit = prop["x-zero-is-absent"] ? "omitzero" : "omitempty";
+  const tag = req.has(key) ? key : `${key},${omit}`;
   return `\t${n.padEnd(wide)} ${t.padEnd(types)} \`json:"${tag}"\``;
 }
 
 function check(access: string, path: string, prop: Prop, depth = 1) {
   const indent = "\t".repeat(depth);
+  if (prop["x-native-form"] === "stream_id") {
+    return `${indent}if !native.ValidStreamID(${access}) {\n${indent}\treturn fmt.Errorf("${path} must be a native stream identity")\n${indent}}`;
+  }
+  if (prop["x-native-form"] === "sequence") {
+    return `${indent}if ${access} < ${prop.minimum} || ${access} > native.JSONSequenceMax {\n${indent}\treturn fmt.Errorf("${path} must be from ${prop.minimum} to %d", int64(native.JSONSequenceMax))\n${indent}}`;
+  }
   if (prop.type === "string") {
     return `${indent}if strings.TrimSpace(${access}) == "" {\n${indent}\treturn fmt.Errorf("${path} is required")\n${indent}}`;
   }
@@ -1716,7 +1725,8 @@ function objectChecks(key: string, prop: Prop) {
     return check(`${access}.${name(nestedKey)}`, `${key}.${nestedKey}`, nestedProp, 2);
   });
   if (!checks.length) return "";
-  return `\tif ${access} != nil {\n${checks.join("\n")}\n\t}`;
+  const absent = prop["x-zero-is-absent"] ? `(Envelope${name(key)}{})` : "nil";
+  return `\tif ${access} != ${absent} {\n${checks.join("\n")}\n\t}`;
 }
 
 function renderEnvelopeObject(key: string, prop: Prop) {
@@ -1748,8 +1758,8 @@ function renderEnvelope(schema: Schema) {
   );
   const body = keys
     .flatMap((key) => [
-      ...(key === "format"
-        ? ['\tIgnoredFormat ignoredEnvelopeFormat `json:"FORMAT,omitzero"`']
+      ...(key === "format" || key === "original_copy"
+        ? [`\tIgnored${name(key)} ignoredEnvelopeField \`json:"${key.toUpperCase()},omitzero"\``]
         : []),
       envelopeField(key, schema.properties[key], req, wide, types),
     ])
@@ -1884,6 +1894,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 ${renderEnvelope(envelope)}

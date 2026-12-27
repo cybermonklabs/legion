@@ -37,6 +37,12 @@
       "status": "unsupported"
     },
     {
+      "name": "future format with a malformed original copy",
+      "body": "{\"format\":2,\"original_copy\":null}",
+      "format": 2,
+      "status": "unsupported"
+    },
+    {
       "name": "malformed supported",
       "body": "{\"format\":1,\"sender\":{\"session_id\":\"ses_a\"}}",
       "status": "malformed"
@@ -1161,6 +1167,275 @@
         "depth": 10000
       },
       "sender": ""
+    }
+  ],
+  "original_copies": [
+    {
+      "name": "absent",
+      "with": {},
+      "status": "supported"
+    },
+    {
+      "name": "coordinate beside generation and read state",
+      "with": {
+        "original_copy": "{\"stream_id\":\"original.DATA-stream_1\",\"sequence\":42}",
+        "holder_generation": "3",
+        "holder_epoch": "9",
+        "read_state": "\"unknown\"",
+        "kept_at": "1700000000000"
+      },
+      "status": "supported"
+    },
+    {
+      "name": "first sequence and shortest stream identity",
+      "with": {
+        "original_copy": "{\"stream_id\":\"s\",\"sequence\":1}"
+      },
+      "status": "supported"
+    },
+    {
+      "name": "sequence 1.0",
+      "with": {
+        "original_copy": "{\"stream_id\":\"original\",\"sequence\":1.0}"
+      },
+      "status": "supported"
+    },
+    {
+      "name": "sequence 1e0",
+      "with": {
+        "original_copy": "{\"stream_id\":\"original\",\"sequence\":1e0}"
+      },
+      "status": "supported"
+    },
+    {
+      "name": "largest sequence spelled with a fraction part",
+      "with": {
+        "original_copy": "{\"stream_id\":\"original\",\"sequence\":9007199254740991.0}"
+      },
+      "status": "supported"
+    },
+    {
+      "name": "unknown outer field beside the coordinate",
+      "with": {
+        "original_copy": "{\"stream_id\":\"original\",\"sequence\":42}",
+        "future_copy_metadata": "{\"restored\":true}"
+      },
+      "carried": {
+        "original_copy": "{\"stream_id\":\"original\",\"sequence\":42}"
+      },
+      "status": "supported"
+    },
+    {
+      "name": "unknown members inside the coordinate, one a case variant",
+      "with": {
+        "original_copy": "{\"stream_id\":\"original\",\"sequence\":42,\"Sequence\":7,\"later\":true}"
+      },
+      "carried": {
+        "original_copy": "{\"stream_id\":\"original\",\"sequence\":42}"
+      },
+      "status": "supported"
+    },
+    {
+      "name": "a coordinate under a case variant of the key, which names none",
+      "with": {
+        "Original_Copy": "{\"stream_id\":\"original\",\"sequence\":42}"
+      },
+      "carried": {},
+      "status": "supported"
+    },
+    {
+      "name": "a partial coordinate under a case variant of the key beside a whole one",
+      "with": {
+        "ORIGINAL_COPY": "{\"sequence\":7}",
+        "Original_Copy": "null",
+        "original_copy": "{\"stream_id\":\"original\",\"sequence\":42}"
+      },
+      "carried": {
+        "original_copy": "{\"stream_id\":\"original\",\"sequence\":42}"
+      },
+      "status": "supported"
+    },
+    {
+      "name": "largest sequence and longest stream identity",
+      "with": {
+        "original_copy": "{\"stream_id\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"sequence\":9007199254740991}"
+      },
+      "status": "supported"
+    },
+    {
+      "name": "null object",
+      "with": {
+        "original_copy": "null"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "empty object",
+      "with": {
+        "original_copy": "{}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "array",
+      "with": {
+        "original_copy": "[]"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "string",
+      "with": {
+        "original_copy": "\"original:42\""
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "no stream identity",
+      "with": {
+        "original_copy": "{\"sequence\":42}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "no sequence",
+      "with": {
+        "original_copy": "{\"stream_id\":\"original\"}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "null stream identity",
+      "with": {
+        "original_copy": "{\"stream_id\":null,\"sequence\":42}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "null sequence",
+      "with": {
+        "original_copy": "{\"stream_id\":\"original\",\"sequence\":null}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "stream identity under a case variant of its name",
+      "with": {
+        "original_copy": "{\"Stream_ID\":\"original\",\"sequence\":42}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "sequence under a case variant of its name",
+      "with": {
+        "original_copy": "{\"stream_id\":\"original\",\"Sequence\":42}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "sequence repeated, null the last time",
+      "with": {
+        "original_copy": "{\"stream_id\":\"original\",\"sequence\":42,\"sequence\":null}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "number stream identity",
+      "with": {
+        "original_copy": "{\"stream_id\":42,\"sequence\":42}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "empty stream identity",
+      "with": {
+        "original_copy": "{\"stream_id\":\"\",\"sequence\":42}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "stream identity of 65 bytes",
+      "with": {
+        "original_copy": "{\"stream_id\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0\",\"sequence\":42}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "stream identity with a slash",
+      "with": {
+        "original_copy": "{\"stream_id\":\"original/stream\",\"sequence\":42}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "stream identity with a space",
+      "with": {
+        "original_copy": "{\"stream_id\":\"original stream\",\"sequence\":42}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "stream identity that ends in a newline",
+      "with": {
+        "original_copy": "{\"stream_id\":\"original\\n\",\"sequence\":42}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "stream identity outside ASCII",
+      "with": {
+        "original_copy": "{\"stream_id\":\"original-é\",\"sequence\":42}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "sequence 0",
+      "with": {
+        "original_copy": "{\"stream_id\":\"original\",\"sequence\":0}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "negative sequence",
+      "with": {
+        "original_copy": "{\"stream_id\":\"original\",\"sequence\":-1}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "fractional sequence",
+      "with": {
+        "original_copy": "{\"stream_id\":\"original\",\"sequence\":1.5}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "string sequence",
+      "with": {
+        "original_copy": "{\"stream_id\":\"original\",\"sequence\":\"42\"}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "boolean sequence",
+      "with": {
+        "original_copy": "{\"stream_id\":\"original\",\"sequence\":true}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "sequence one past the largest",
+      "with": {
+        "original_copy": "{\"stream_id\":\"original\",\"sequence\":9007199254740992}"
+      },
+      "status": "malformed"
+    },
+    {
+      "name": "sequence one past int64",
+      "with": {
+        "original_copy": "{\"stream_id\":\"original\",\"sequence\":9223372036854775808}"
+      },
+      "status": "malformed"
     }
   ],
   "refused_ids": [

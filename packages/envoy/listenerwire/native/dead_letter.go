@@ -8,8 +8,9 @@ import (
 )
 
 var (
-	deadLetterKeys = []string{"form", "identity", "recipient", "mailbox_stream_id", "reason", "sender_routing"}
-	holderKeys     = []string{"holder", "holder_generation", "holder_epoch"}
+	deadLetterKeys  = []string{"form", "identity", "recipient", "mailbox_stream_id", "reason", "sender_routing"}
+	holderKeys      = []string{"holder", "holder_generation", "holder_epoch"}
+	roleSenderKinds = slices.Concat(deadLetterServiceKinds, []string{DeadLetterUnknownKind})
 )
 
 func DecodeDeadLetter(body []byte) (DeadLetter, error) {
@@ -77,13 +78,20 @@ func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 	}
 	routing := r.object("sender_routing", r.fields["sender_routing"])
 	if d.Form == DeadLetterFormRole && routing.has("kind") {
-		routing.keys([]string{"kind", "subject"})
-		d.SenderRouting.Kind = routing.word("kind", deadLetterServiceKinds)
+		routing.keys([]string{"kind"}, "subject")
+		d.SenderRouting.Kind = routing.word("kind", roleSenderKinds)
+		if d.SenderRouting.Kind == DeadLetterUnknownKind {
+			routing.keys([]string{"kind"})
+		} else {
+			routing.keys([]string{"kind", "subject"})
+		}
 	} else {
 		routing.keys([]string{"session_id", "subject"})
 		d.SenderRouting.SessionID = routing.matching("session_id", nonempty, "a sender session id")
 	}
-	d.SenderRouting.Subject = routing.matching("subject", validOriginSubject, "a sender routing subject")
+	if d.SenderRouting.Kind != DeadLetterUnknownKind {
+		d.SenderRouting.Subject = routing.matching("subject", validOriginSubject, "a sender routing subject")
+	}
 	if err := r.failed(); err != nil {
 		return DeadLetter{}, err
 	}
