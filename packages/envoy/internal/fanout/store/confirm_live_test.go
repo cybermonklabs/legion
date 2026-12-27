@@ -225,14 +225,14 @@ func witnessWrite(t *testing.T, w *world, proxy *testnats.Proxy) (map[string]hea
 func syncWrite(t *testing.T, w *world, proxy *testnats.Proxy) (map[string]headKeyCondition, error) {
 	t.Helper()
 	l := headLandingOn(t, w, proxy)
-	l.pauseSource(t, true)
+	l.heads.PauseSource(true)
 	revision := l.create(t, "ses_landing_b", ctxN(2))
 	done := l.await(t, []store.HeadKey{{Session: "ses_landing_b", Context: ctxN(2), Revision: revision}})
 	untilSyncBound(t, "the owner's put of h.sync", func() bool {
 		_, err := l.bucket.Get(testnats.Context(t), native.ContextSyncKey)
 		return err == nil
 	})
-	l.pauseSource(t, false)
+	l.heads.PauseSource(false)
 	err := testwait.Receive(t, "the landing once the sync is stored", done)
 	requireOwnersSync(t, l)
 	return map[string]headKeyCondition{native.ContextSyncKeySubject: {}}, err

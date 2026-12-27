@@ -1,0 +1,20 @@
+Control heads-pause-not-in-force of the tests' pause of the bucket's source: the pause request
+names a pause_until a minute in the past, which nats-server accepts and answers as not paused, so
+the consumer's leader never reports the source paused. fanouttest.Heads.PauseSource must fail at
+its wait for that report instead of going on with the source running.
+It must fail both rows of TestAnActivationCommitsEachSecondWhileItsBoundaryWaits at "the bucket's
+source of epoch 1 to report paused true":
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAnActivationCommitsEachSecondWhileItsBoundaryWaits$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/fanouttest/heads.go
++++ b/packages/envoy/internal/fanout/fanouttest/heads.go
+@@ -268,7 +268,8 @@
+ 	consumer := store.ContextHeadsConsumer(h.epoch)
+ 	body := map[string]any{}
+ 	if paused {
+-		body["pause_until"] = time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
++		// Control heads-pause-not-in-force: the pause ends before it is applied.
++		body["pause_until"] = time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano)
+ 	}
+ 	var answer struct{}
+ 	if err := apiCall(ctx, h.records.Conn, "$JS.API.CONSUMER.PAUSE."+store.ContextRecordsStream+"."+consumer, body, &answer); err != nil {

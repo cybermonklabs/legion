@@ -1002,8 +1002,8 @@ func (a *HeadAttempt) PartitionHeads(ctx context.Context, partition, partitions 
 	return keys, nil
 }
 
-// headLandingPoll is how long an owner waits before it reads again a landing no read proves yet.
-const headLandingPoll = 100 * time.Millisecond
+// HeadLandingPoll is how long an owner waits before it reads again a landing no read proves yet.
+const HeadLandingPoll = 100 * time.Millisecond
 
 // HeadLanding decides whether the head values an owner's attempt read have landed in
 // ENVOY_NOTIFICATIONS, by the landing rule, from one reading of envoy_context_records' recovery
@@ -1025,14 +1025,18 @@ type HeadLanding struct {
 	// nonce is the sync record's, and synced the revision of h.sync that stored it, 0 before.
 	nonce  string
 	synced uint64
-	last   uint64
+	// last is the newest head key's revision, 0 where the bucket holds none. Only whether it is 0
+	// decides anything: with none, the boundary passes at once (landed).
+	last uint64
 }
 
 // Landing reads the state the landing of the attempt's head values is decided under (HeadLanding):
 // the bucket's recovery records, ENVOY_NOTIFICATIONS' sources and the newest message of the bucket's
-// head keys, each at its stream's leader, the three reads sent together. The landing waits for that
-// head message's revision alone: the bucket's other keys, the texts, authority parts and budgets,
-// reach no subject the source lands, so the bucket's last sequence is most often no head's.
+// head keys, each at its stream's leader, the three reads sent together. A "no message" answer to
+// the newest message counts as no head only where the stream's information lists no head key; a
+// listed key that answers "no message" twice decides nothing (ErrUndecided). That message decides
+// only whether the bucket holds a head key: the boundary's wait then waits for its own sync record
+// (landed), and the start's wait for each key's own revision (StartHeads.Landed).
 func (a *HeadAttempt) Landing(ctx context.Context) (*HeadLanding, error) {
 	l := &HeadLanding{a: a, nonce: id.New()}
 	last, err := l.read(ctx)
@@ -1046,11 +1050,14 @@ func (a *HeadAttempt) Landing(ctx context.Context) (*HeadLanding, error) {
 func (l *HeadLanding) read(ctx context.Context) (uint64, error) {
 	var bucket, notifications bus.StreamStatus
 	var head bus.SubjectMessage
+	var found bool
 	var bucketErr, notificationsErr, headErr error
 	var reads sync.WaitGroup
 	reads.Go(func() { bucket, bucketErr = l.a.h.client.StreamStatus(ctx, ContextRecordsStream, "") })
 	reads.Go(func() { notifications, notificationsErr = l.a.h.client.StreamStatus(ctx, bus.Stream, "") })
-	reads.Go(func() { head, headErr = l.a.h.client.LastBySubject(ctx, ContextRecordsStream, headKeysFilter) })
+	reads.Go(func() {
+		head, found, headErr = newestOrNone(ctx, l.a.h.client, l.a.h.api.Unreadable, ContextRecordsStream, headKeysFilter)
+	})
 	reads.Wait()
 	if bucketErr != nil {
 		return 0, fmt.Errorf("store: read %s's recovery records: %w", ContextRecordsStream, bucketErr)
@@ -1059,10 +1066,12 @@ func (l *HeadLanding) read(ctx context.Context) (uint64, error) {
 		return 0, fmt.Errorf("store: read the source of %s: %w", bus.Stream, notificationsErr)
 	}
 	switch {
-	case errors.Is(headErr, bus.ErrNoMessage):
-		head = bus.SubjectMessage{}
+	case errors.Is(headErr, bus.ErrUnreadableSubject):
+		return 0, fmt.Errorf("store: %w: read the newest head key of %s: %w", ErrUndecided, ContextRecordsStream, headErr)
 	case headErr != nil:
 		return 0, fmt.Errorf("store: read the newest head key of %s: %w", ContextRecordsStream, headErr)
+	case !found:
+		head = bus.SubjectMessage{}
 	}
 	chain, err := listenerwire.DecodeRecoveryChain(ContextRecordsStream, bucket.ID, bucket.Metadata)
 	if err != nil {
@@ -1104,7 +1113,7 @@ func (l *HeadLanding) Await(ctx context.Context, keys []HeadKey) error {
 		if landed, err := l.check(ctx, need); err != nil || landed {
 			return err
 		}
-		if err := l.a.o.clock.Sleep(ctx, headLandingPoll); err != nil {
+		if err := l.a.o.clock.Sleep(ctx, HeadLandingPoll); err != nil {
 			return err
 		}
 	}
@@ -1193,28 +1202,29 @@ func (s *StartHeads) Landed(ctx context.Context) error {
 	return nil
 }
 
+// landed reports whether every head value the bucket held when the landing was read has landed in
+// ENVOY_NOTIFICATIONS. Where the bucket holds a head key, it puts its own sync record (sync) and
+// waits until notifications.envoy.context.sync holds a counted record of that revision or a later
+// one. A stream leader that lost its quorum answers the newest-head read from an older prefix,
+// which can lack a head committed meanwhile, and no later read it answers bounds that; the sync
+// record is a quorum write, ordered after every head committed before it, so its landing bounds
+// them all.
 func (l *HeadLanding) landed(ctx context.Context) (bool, error) {
-	if l.last == 0 || l.restored && l.last <= l.restoredThrough {
+	if l.last == 0 {
 		return true, nil
 	}
 	if err := l.a.o.Err(); err != nil {
 		return false, err
 	}
-	newest, counted, err := l.sourced(ctx, native.ContextPrefix+">")
-	if err == nil && !counted {
-		if _, err = l.read(ctx); err == nil {
-			newest, counted, err = l.sourced(ctx, native.ContextPrefix+">")
-		}
-	}
-	switch {
-	case err != nil:
-		return false, err
-	case counted && newest >= l.last:
-		return true, nil
-	case l.synced == 0:
+	if l.synced == 0 {
 		return false, l.sync(ctx)
 	}
 	synced, counted, err := l.sourced(ctx, native.ContextSyncSubject)
+	if err == nil && !counted {
+		if _, err = l.read(ctx); err == nil {
+			synced, counted, err = l.sourced(ctx, native.ContextSyncSubject)
+		}
+	}
 	return err == nil && counted && synced >= l.synced, err
 }
 

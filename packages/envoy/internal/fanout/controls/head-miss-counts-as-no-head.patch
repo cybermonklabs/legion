@@ -1,0 +1,42 @@
+Control head-miss-counts-as-no-head of the head landing: a "no message" answer to the read of the
+newest head key counts as no head even where the bucket stream's leader lists head keys, so the
+start's read takes a head key its leader cannot load as absent, and the restore boundary passes at
+once.
+It must fail the "a listed head answers no message" rows of
+TestAStartReadDoesNotPassAnUnprovedNewestHead and TestARebuildBoundaryDoesNotPassAnUnprovedNewestHead:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^(TestAStartReadDoesNotPassAnUnprovedNewestHead|TestARebuildBoundaryDoesNotPassAnUnprovedNewestHead)$/^a_listed_head_answers_no_message$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/heads.go
++++ b/packages/envoy/internal/fanout/store/heads.go
+@@ -1048,14 +1048,12 @@
+ func (l *HeadLanding) read(ctx context.Context) (uint64, error) {
+ 	var bucket, notifications bus.StreamStatus
+ 	var head bus.SubjectMessage
+-	var found bool
++	// Control head-miss-counts-as-no-head: a "no message" answer to the newest head key is no head.
+ 	var bucketErr, notificationsErr, headErr error
+ 	var reads sync.WaitGroup
+ 	reads.Go(func() { bucket, bucketErr = l.a.h.client.StreamStatus(ctx, ContextRecordsStream, "") })
+ 	reads.Go(func() { notifications, notificationsErr = l.a.h.client.StreamStatus(ctx, bus.Stream, "") })
+-	reads.Go(func() {
+-		head, found, headErr = newestOrNone(ctx, l.a.h.client, l.a.h.api.Unreadable, ContextRecordsStream, headKeysFilter)
+-	})
++	reads.Go(func() { head, headErr = l.a.h.client.LastBySubject(ctx, ContextRecordsStream, headKeysFilter) })
+ 	reads.Wait()
+ 	if bucketErr != nil {
+ 		return 0, fmt.Errorf("store: read %s's recovery records: %w", ContextRecordsStream, bucketErr)
+@@ -1064,12 +1062,10 @@
+ 		return 0, fmt.Errorf("store: read the source of %s: %w", bus.Stream, notificationsErr)
+ 	}
+ 	switch {
+-	case errors.Is(headErr, bus.ErrUnreadableSubject):
+-		return 0, fmt.Errorf("store: %w: read the newest head key of %s: %w", ErrUndecided, ContextRecordsStream, headErr)
++	case errors.Is(headErr, bus.ErrNoMessage):
++		head = bus.SubjectMessage{}
+ 	case headErr != nil:
+ 		return 0, fmt.Errorf("store: read the newest head key of %s: %w", ContextRecordsStream, headErr)
+-	case !found:
+-		head = bus.SubjectMessage{}
+ 	}
+ 	chain, err := listenerwire.DecodeRecoveryChain(ContextRecordsStream, bucket.ID, bucket.Metadata)
+ 	if err != nil {

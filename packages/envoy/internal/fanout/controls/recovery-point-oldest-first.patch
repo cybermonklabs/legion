@@ -1,0 +1,25 @@
+Control recovery-point-oldest-first: a mailbox restore takes the oldest recovery point whose
+coverage the restored stream holds, not the newest, so a recovery in place starts at the point its
+owner stored at its activation, before the registration, not at the point stored after it.
+It must fail each in-place rebuild that requires the point stored at the source its owner committed
+before the snapshot:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARebuildAfterAMailboxRestoreDecidesALaneSourceOnItsRawHeaderBlock$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARebuiltCopyStoredAgainUnderANonceSettlesPastTheRebuildInPlace$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/point_recovery.go
++++ b/packages/envoy/internal/fanout/store/point_recovery.go
+@@ -118,10 +118,11 @@
+ 		}
+ 	}
+ 	slices.SortFunc(candidates, func(a, b pointCandidate) int {
+-		if a.minute > b.minute {
++		// Control recovery-point-oldest-first: the oldest qualifying point sorts first.
++		if a.minute < b.minute {
+ 			return -1
+ 		}
+-		if a.minute < b.minute {
++		if a.minute > b.minute {
+ 			return 1
+ 		}
+ 		if a.covered > b.covered {

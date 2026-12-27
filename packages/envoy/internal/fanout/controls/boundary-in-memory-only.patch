@@ -7,7 +7,7 @@ It must fail TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -501,6 +501,10 @@
+@@ -581,6 +581,10 @@
  }
  
  func (p *Partition) storeOpenRebuild(ctx context.Context, rec *store.Recovery) error {
@@ -18,6 +18,12 @@ It must fail TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers:
  	open := rec.OpenRebuild()
  	if open == nil || rec.Checkpoint != nil && rec.Checkpoint.OpenRebuild == open {
  		p.storedOpen = open
-@@ -1309,1 +1313,1 @@
+@@ -1363,7 +1367,7 @@
+ 	}
+ 	positions := p.positions.Position()
+ 	checkpoint.PositionsStreamID, checkpoint.PositionsSeq = positions.StreamID, &positions.Seq
 -	checkpoint.OpenRebuild = open
 +	_ = open
+ 	checkpoint.LowestHeldStreamID, checkpoint.LowestHeldSeq = held.StreamID, heldSeq
+ 	checkpoint.CoveredCopySeq = p.coverage(mailboxes)
+ 	if k := p.kept; k != nil && k.covered != nil && (checkpoint.CoveredCopySeq == nil || *checkpoint.CoveredCopySeq < *k.covered) {

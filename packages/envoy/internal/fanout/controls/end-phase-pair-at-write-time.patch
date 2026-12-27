@@ -9,8 +9,8 @@ TestAReplacingRegistrationAboveTheBoundaryDoesNotReplaceTheHeldEndPhaseMarker:
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
-@@ -805,17 +805,16 @@
- 			}
+@@ -910,17 +910,16 @@
+ 			r.startBoundary()
  		}
  	}
 -	if !r.rec.bounded() || r.next <= r.rec.Through {
@@ -31,7 +31,7 @@ TestAReplacingRegistrationAboveTheBoundaryDoesNotReplaceTheHeldEndPhaseMarker:
  				StoredAt: msg.Time, Header: msg.Header, Data: msg.Data,
 --- a/packages/envoy/internal/fanout/scan/hold.go
 +++ b/packages/envoy/internal/fanout/scan/hold.go
-@@ -286,7 +286,7 @@
+@@ -347,7 +347,7 @@
  		}
  		mailboxes = append(mailboxes, mailbox)
  		cut, registered := e.cuts[cid]
@@ -40,7 +40,9 @@ TestAReplacingRegistrationAboveTheBoundaryDoesNotReplaceTheHeldEndPhaseMarker:
  			continue
  		}
  		m, has := store.RegistrationMarker(st, mailbox, e.end.RecoveryIDs)
-@@ -862,7 +862,4 @@
+@@ -861,9 +861,6 @@
+ 			break
+ 		}
  		d.blocked = nil
 -		if h.end != nil && !h.endQueued && src.Seq > h.end.Boundary.Seq {
 -			p.queueEnd(sid, h, d)

@@ -1,0 +1,45 @@
+Control boundary-passes-on-a-landed-newest-head of the head landing: the restore boundary passes
+with no sync record of its own once a landed record names the revision of the newest head its first
+read found, or where that head is at or below the bucket's restored_through, so a leader that
+answers that read from an older prefix lets the boundary pass before a newer head lands.
+It must fail the "an older head answers while a newer head waits" row of
+TestARebuildBoundaryDoesNotPassAnUnprovedNewestHead:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestARebuildBoundaryDoesNotPassAnUnprovedNewestHead$/^an_older_head_answers_while_a_newer_head_waits$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/heads.go
++++ b/packages/envoy/internal/fanout/store/heads.go
+@@ -1208,21 +1208,28 @@
+ // record is a quorum write, ordered after every head committed before it, so its landing bounds
+ // them all.
+ func (l *HeadLanding) landed(ctx context.Context) (bool, error) {
+-	if l.last == 0 {
++	// Control boundary-passes-on-a-landed-newest-head: the first head read alone can pass the boundary.
++	if l.last == 0 || l.restored && l.last <= l.restoredThrough {
+ 		return true, nil
+ 	}
+ 	if err := l.a.o.Err(); err != nil {
+ 		return false, err
+ 	}
+-	if l.synced == 0 {
+-		return false, l.sync(ctx)
+-	}
+-	synced, counted, err := l.sourced(ctx, native.ContextSyncSubject)
++	newest, counted, err := l.sourced(ctx, native.ContextPrefix+">")
+ 	if err == nil && !counted {
+ 		if _, err = l.read(ctx); err == nil {
+-			synced, counted, err = l.sourced(ctx, native.ContextSyncSubject)
++			newest, counted, err = l.sourced(ctx, native.ContextPrefix+">")
+ 		}
+ 	}
++	switch {
++	case err != nil:
++		return false, err
++	case counted && newest >= l.last:
++		return true, nil
++	case l.synced == 0:
++		return false, l.sync(ctx)
++	}
++	synced, counted, err := l.sourced(ctx, native.ContextSyncSubject)
+ 	return err == nil && counted && synced >= l.synced, err
+ }
+ 

@@ -1,0 +1,22 @@
+Control recovery-start-ignores-point: a mailbox restore reads its recovery points for the mailbox
+walk's floor but drops the selected point's start, so a restarted owner's rebuild starts after its
+checkpoint, newer than the restored stream, and never rebuilds the copies the restore lost below it.
+It must fail TestARestartedOwnerRebuildsThroughTheStreamsTailBeforeRebuildComplete at its check of
+the selected recovery point:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARestartedOwnerRebuildsThroughTheStreamsTailBeforeRebuildComplete$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -574,10 +574,10 @@
+ 			gap.Gap.Seq = links[0].RestoredThrough + 1
+ 			rec.above = links[0].RestoredThrough
+ 			rec.start = &recoveryStart{log: w.owner.log, partition: w.owner.cfg.Partition, restoredThrough: links[0].RestoredThrough}
+-			start, walkFloor, err := w.recoveryPoint(ctx, source, links, floor, rec.start)
++			// Control recovery-start-ignores-point: the selected point's start is dropped.
++			_, walkFloor, err := w.recoveryPoint(ctx, source, links, floor, rec.start)
+ 			if err != nil {
+ 				return false, err
+ 			}
+ 			rec.mailbox = &mailboxRecovery{floor: walkFloor, through: links[0].RestoredThrough, identity: mailboxes.Identity, links: links}
+-			after = min(after, start)
+ 		}

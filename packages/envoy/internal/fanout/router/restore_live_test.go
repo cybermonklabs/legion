@@ -44,10 +44,11 @@ func reconnect(t *testing.T, ops fanouttest.Operators, conn *natsgo.Conn, proxy 
 // The router and an owner retain their terms across a notifications restore whose snapshot keeps
 // their fences. Their writer holds make both read the recovery chain before routing or copying
 // again; the router maps its checkpoint and routing positions, and new sources at reused sequences
-// are routed under the new identity instead of refused by the recovered owner. The router drops
-// the delivery of s4, which it routed and had not committed before the restore: held as the
-// replaced stream's it would keep every later delivery unacknowledged, so the recreated durable's
-// acknowledgement floor reaches the restored stream's last source once the router commits it.
+// are routed under the new identity instead of refused by the recovered owner. The owner's rebuild
+// in place copies those sources too, so their copies show no routing. The router drops the delivery
+// of s4, which it routed and had not committed before the restore: held as the replaced stream's it
+// would keep every later delivery unacknowledged, so the recreated durable's acknowledgement floor
+// reaches the restored stream's last source once the router commits it.
 // It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestALiveRouterRoutesUnderTheRestoredNotificationsIdentity(t *testing.T) {
 	w := startWorld(t, 2, snapshotWorld)
@@ -133,7 +134,14 @@ func TestALiveRouterRoutesUnderTheRestoredNotificationsIdentity(t *testing.T) {
 	if n1 != s2 || n2 != s3 {
 		t.Fatalf("restore reused %d and %d, want %d and %d after %d", n1, n2, s2, s3, s1)
 	}
-	copyThrough(6)
+	for _, seq := range []uint64{n1, n2} {
+		if err := r.CopyStep(ctx); err != nil {
+			t.Fatalf("route the source at %d: %v", seq, err)
+		}
+	}
+	if err := r.CommitStep(ctx); err != nil {
+		t.Fatalf("commit the routed sources: %v", err)
+	}
 	for _, seq := range []uint64{n1, n2} {
 		found := false
 		for _, msg := range w.messagesOn(t, native.MailboxStream, mailbox) {

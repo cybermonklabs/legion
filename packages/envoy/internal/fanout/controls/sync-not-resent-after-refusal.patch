@@ -6,15 +6,17 @@ It must fail TestAHeadValueLandsOnlyByTheLandingRule and TestARefusedSyncPutHold
 
 --- a/packages/envoy/internal/fanout/store/heads.go
 +++ b/packages/envoy/internal/fanout/store/heads.go
-@@ -817,6 +817,7 @@
- 	nonce  string
+@@ -1027,7 +1027,8 @@ type HeadLanding struct {
  	synced uint64
- 	last   uint64
+ 	// last is the newest head key's revision, 0 where the bucket holds none. Only whether it is 0
+ 	// decides anything: with none, the boundary passes at once (landed).
+-	last uint64
++	last    uint64
 +	refused bool
  }
  
  // Landing reads the state the landing of the attempt's head values is decided under (HeadLanding):
-@@ -981,6 +982,12 @@
+@@ -1259,6 +1260,12 @@ func (l *HeadLanding) sync(ctx context.Context) error {
  	if err != nil {
  		return err
  	}
