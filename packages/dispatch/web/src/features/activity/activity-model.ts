@@ -357,6 +357,8 @@ function describe(
         ? `${head}: it was kept ${keeps} time${keeps === 1 ? "" : "s"} for an hour and no session took it`
         : `${head}: Envoy no longer held it after ${keeps} keep${keeps === 1 ? "" : "s"}`;
     }
+    case "workflow.report.accepted":
+      return "submitted a run report";
     case "step.recorded":
     case "plan.recorded":
       return `recorded event ${event.type}`;
