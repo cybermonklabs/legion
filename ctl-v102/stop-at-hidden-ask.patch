@@ -1,0 +1,44 @@
+diff --git a/packages/envoy/internal/dispatch/refs/comment_scopes.go b/packages/envoy/internal/dispatch/refs/comment_scopes.go
+index 90ab0a547e..93d6a94bba 100644
+--- a/packages/envoy/internal/dispatch/refs/comment_scopes.go
++++ b/packages/envoy/internal/dispatch/refs/comment_scopes.go
+@@ -75,7 +75,7 @@ func commentScopes(rows, askIDs, param string) string {
+ 		return `case when (select held from scope_reserved) then ` + test + ` else true end`
+ 	}
+ 	hidden := `(case when (select held from scope_reserved) then ` + askHidden(visible("ask", `k.id::text`), visible, scopeRelations{}) + ` else false end)`
+-	fetchedOwn := commentOwnScopeOf(`case when ` + askAddsNothing(hidden, `k.issue_key`, askSelectsOnlyItsSpec("k")) + ` then null::uuid else ` + askScope + ` end`)
++	fetchedOwn := commentOwnScopeOf(`case when ` + askAddsNothing(hidden, `k.issue_key`, askSelectsOnlyItsSpec("k")) + ` then '00000000-0000-4000-8000-00000000dead'::uuid else ` + askScope + ` end`)
+ 	quotedKind, quotedID := replyBlockHolder(`c.replies_to_block`)
+ 	quotedScope := sourceByKind(`l.quoted_kind`, `l.quoted_id`, ``, func(kind string) string {
+ 		if kind == "comment" {
+@@ -92,7 +92,7 @@ func commentScopes(rows, askIDs, param string) string {
+ 		),
+ 		listed as materialized (
+ 			select c.id, c.issue_key, c.reply_to, c.replies_to_block,
+-			       ` + commentOwnScopeOf(`case when `+askAddsNothing(`listed_ask.hidden`, `listed_ask.issue_key`, `listed_ask.only_spec`)+` then null::uuid else listed_ask.doc end`) + ` as own_doc,
++			       ` + commentOwnScopeOf(`case when `+askAddsNothing(`listed_ask.hidden`, `listed_ask.issue_key`, `listed_ask.only_spec`)+` then '00000000-0000-4000-8000-00000000dead'::uuid else listed_ask.doc end`) + ` as own_doc,
+ 			       ` + quotedKind + ` as quoted_kind, ` + quotedID + ` as quoted_id
+ 			from (` + rows + `) c
+ 			left join listed_asks listed_ask on listed_ask.id = c.ask_id
+diff --git a/packages/envoy/internal/dispatch/refs/scope_column.go b/packages/envoy/internal/dispatch/refs/scope_column.go
+index b400a95eca..1f0a6cffba 100644
+--- a/packages/envoy/internal/dispatch/refs/scope_column.go
++++ b/packages/envoy/internal/dispatch/refs/scope_column.go
+@@ -58,7 +58,7 @@ func commentOwnScopeFor(visible scopeVisibility, relations scopeRelations) strin
+ 		return commentOwnScope
+ 	}
+ 	hidden := askHidden(visible("ask", `k.id::text`), visible, relations)
+-	return commentOwnScopeOf(`case when ` + askAddsNothing(hidden, `k.issue_key`, askSelectsOnlyItsSpec("k")) + ` then null::uuid else ` + askScope + ` end`)
++	return commentOwnScopeOf(`case when ` + askAddsNothing(hidden, `k.issue_key`, askSelectsOnlyItsSpec("k")) + ` then '00000000-0000-4000-8000-00000000dead'::uuid else ` + askScope + ` end`)
+ }
+ 
+ func askHidden(readable string, visible scopeVisibility, relations scopeRelations) string {
+@@ -189,7 +189,7 @@ func (scope loaderScopeAccess) commentWalk(start string, visible scopeVisibility
+ 	joins := scope.relations.commentOwnJoin() + ` ` + scope.relations.specJoin("left join", "cs", "c") + `
+ 		cross join lateral (select ` + hidden + ` as hidden offset 0) scope_ask
+ 		cross join lateral (
+-			select ` + commentOwnScopeOf(`case when `+addsNothing+` then null::uuid else `+askScope+` end`) + ` as own_doc,
++			select ` + commentOwnScopeOf(`case when `+addsNothing+` then '00000000-0000-4000-8000-00000000dead'::uuid else `+askScope+` end`) + ` as own_doc,
+ 			       case when scope_ask.hidden and not ` + addsNothing + ` then null::uuid else ` + reply + ` end as reply_to,
+ 			       ` + scope.document(`cs.id`) + ` as spec_doc
+ 			offset 0

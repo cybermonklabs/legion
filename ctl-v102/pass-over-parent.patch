@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/refs/scope_column.go b/packages/envoy/internal/dispatch/refs/scope_column.go
+index b400a95eca..7614ff6188 100644
+--- a/packages/envoy/internal/dispatch/refs/scope_column.go
++++ b/packages/envoy/internal/dispatch/refs/scope_column.go
+@@ -190,7 +190,7 @@ func (scope loaderScopeAccess) commentWalk(start string, visible scopeVisibility
+ 		cross join lateral (select ` + hidden + ` as hidden offset 0) scope_ask
+ 		cross join lateral (
+ 			select ` + commentOwnScopeOf(`case when `+addsNothing+` then null::uuid else `+askScope+` end`) + ` as own_doc,
+-			       case when scope_ask.hidden and not ` + addsNothing + ` then null::uuid else ` + reply + ` end as reply_to,
++			       case when scope_ask.hidden then null::uuid else ` + reply + ` end as reply_to,
+ 			       ` + scope.document(`cs.id`) + ` as spec_doc
+ 			offset 0
+ 		) scope_step

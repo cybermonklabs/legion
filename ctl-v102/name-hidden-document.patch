@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/refs/scope_column.go b/packages/envoy/internal/dispatch/refs/scope_column.go
+index b400a95eca..bed7bb7dd6 100644
+--- a/packages/envoy/internal/dispatch/refs/scope_column.go
++++ b/packages/envoy/internal/dispatch/refs/scope_column.go
+@@ -67,7 +67,7 @@ func askHidden(readable string, visible scopeVisibility, relations scopeRelation
+ }
+ 
+ func askAddsNothing(hidden, askIssue, onlySpec string) string {
+-	return `(` + hidden + ` and not (` + askIssue + ` = c.issue_key and ` + onlySpec + `))`
++	return `(false and ` + hidden + ` and not (` + askIssue + ` = c.issue_key and ` + onlySpec + `))`
+ }
+ 
+ func commentStepJoins(visible scopeVisibility, relations scopeRelations) string {

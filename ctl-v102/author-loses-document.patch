@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/refs/scope_column.go b/packages/envoy/internal/dispatch/refs/scope_column.go
+index b400a95eca..f887a09688 100644
+--- a/packages/envoy/internal/dispatch/refs/scope_column.go
++++ b/packages/envoy/internal/dispatch/refs/scope_column.go
+@@ -62,7 +62,7 @@ func commentOwnScopeFor(visible scopeVisibility, relations scopeRelations) strin
+ }
+ 
+ func askHidden(readable string, visible scopeVisibility, relations scopeRelations) string {
+-	return `(k.id is not null and not (` + readable + `)
++	return `(k.id is not null and not (false and ` + readable + `)
+ 		and ` + visible.of("artifact", `(select scope_ask_document.ref_key from `+relations.documentFrom("scope_ask_document", askScope)+`)`) + `)`
+ }
+ 
