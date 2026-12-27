@@ -248,13 +248,17 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	wantAboveAccessRead["20261227170016_comments_moved"] = map[string][]string{
 		"comments": {"AccessExclusiveLock"},
 	}
+	// The bridge puts a trigger on each of these, and takes them all in SHARE ROW EXCLUSIVE before it
+	// makes one, so a write that began before the triggers ends first. Its lock_timeout of 500 ms
+	// bounds the wait, which holds back other writes of the tables and no read.
 	wantAboveAccessRead["20261227170104_message_bridge"] = map[string][]string{
-		"comment_deliveries":  {"ShareRowExclusiveLock"},
-		"comments":            {"ShareRowExclusiveLock"},
-		"going_request_posts": {"ShareRowExclusiveLock"},
-		"message_deliveries":  {"ShareRowExclusiveLock"},
-		"messages":            {"ShareRowExclusiveLock"},
-		"post_body_history":   {"ShareRowExclusiveLock"},
+		"comment_deliveries":          {"ShareRowExclusiveLock"},
+		"comments":                    {"ShareRowExclusiveLock"},
+		"going_request_posts":         {"ShareRowExclusiveLock"},
+		"message_deliveries":          {"ShareRowExclusiveLock"},
+		"messages":                    {"ShareRowExclusiveLock"},
+		"post_body_history":           {"ShareRowExclusiveLock"},
+		"user_agent_thread_dismissed": {"ShareRowExclusiveLock"},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

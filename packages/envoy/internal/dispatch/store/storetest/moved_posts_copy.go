@@ -10,9 +10,9 @@ import (
 // CopyMovedPosts runs release 1's copy of the moved posts on database to its end
 // (store.CopyMovedPosts) and marks it done (store.MarkMovedPostsCopyDone), as the release pass
 // moved-posts-copy does after the migrations, failing t on an error. It drains none of the block
-// texts the copy queued, which the pass drains before it marks the copy done: they stay queued for
-// release 1's texts arm. A test that writes the base's rows and then migrates calls it where it
-// reads what the copy carried.
+// texts the copy queued, which the pass drains before it marks the copy done: they stay queued
+// (docs.DrainCopiedBlockTexts). A test that writes the base's rows and then migrates calls it where
+// it reads what the copy carried.
 func CopyMovedPosts(t testing.TB, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
