@@ -1,13 +1,11 @@
 package api
 
-import (
-	"net/http"
-)
+import "net/http"
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues", Auth: authAny, Versions: onlyV2,
-		Sight: sightUntilPrivate,
+		Sight: sightFiltered,
 		Read:  declaredRead("GET /api/v1/issues"),
 		Description: "List the issues, filtered. project=<key>, repeatable, keeps those projects' " +
 			"issues, with no default project; GET /api/v2/projects/{key}/issues lists one project's. ref=<KEY or " +
@@ -18,7 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "issues", Kind: kindCollection, Key: "{key}",
 		TimeFields: v2IssueTimes, CrossProject: true,
 		Query:       issueListV2Query{},
-		Shape:       routeShape{Status: http.StatusOK, Response: page[issueSummaryV2]{}},
+		Shape:       routeShape{Status: http.StatusOK, Response: issueListPageV2{}},
 		List:        v2IssueList,
 		Authorities: []authorityRule{issuePinnedAuthority, issueUnreadAuthority},
 		Refusals:    issueListRefusals(issueRefInvalidRefusal),

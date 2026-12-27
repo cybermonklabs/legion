@@ -65,7 +65,12 @@ func TestIssueListIncludeStepsCarriesEachIssuesRuns(t *testing.T) {
 		t.Fatalf("%s answered %d runs, want the 2 written", ownPath, len(runs.Items))
 	}
 
-	for _, path := range []string{"/api/v2/projects/LEG/issues?include=steps", "/api/v2/issues?project=LEG&include=steps"} {
+	for _, path := range []string{
+		"/api/v2/projects/LEG/issues?include=steps",
+		"/api/v2/issues?project=LEG&include=steps",
+		"/api/v2/issues?key=" + ran + "&key=" + idle + "&include=steps",
+		"/api/v2/projects/LEG/issues?changed_after=0&include=steps",
+	} {
 		rows := listedRows(t, handler, path)
 		switch row, listed := rows[ran]; {
 		case !listed:

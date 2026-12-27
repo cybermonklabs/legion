@@ -489,7 +489,7 @@ func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 // TestTheIssueBodiesDescribeTheDueDateAsANullableDay holds both committed OpenAPI documents to
 // describing due_date on the create and PATCH request bodies of v1 and v2 as the openAPIDay
 // fragment beside null (never {}), and on Issue and the issue list's row (IssueSummary in v1,
-// IssueSummaryV2 in v2) as a nullable string listed in required.
+// IssueListItemV2 in v2) as a nullable string listed in required.
 // If this test fails because it is brittle, delete it.
 func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 	t.Parallel()
@@ -542,11 +542,11 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 			}
 		}
 
-		summary := "IssueSummary"
+		issueSchemas := []string{"Issue", "IssueSummary"}
 		if version == apiV2 {
-			summary = "IssueSummaryV2"
+			issueSchemas = []string{"Issue", "IssueListItemV2"}
 		}
-		for _, name := range []string{"Issue", summary} {
+		for _, name := range issueSchemas {
 			schema := openAPIAt(document, "components", "schemas", name)
 			if schema == nil {
 				t.Errorf("components.schemas has no %s", name)
@@ -562,6 +562,21 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 			}
 			if required := openAPIRequiredOf(t, name, schema); !slices.Contains(required, "due_date") {
 				t.Errorf("components.schemas.%s.required does not list due_date: %v", name, required)
+			}
+		}
+		if version == apiV2 {
+			itemSchema := openAPIAt(document, "components", "schemas", "IssueListItemV2")
+			lastEventID := openAPIAt(itemSchema, "properties", "last_event_id")
+			if lastEventID == nil || !openAPITypeHolds(lastEventID["type"], "integer") || !openAPITypeHolds(lastEventID["type"], "null") {
+				t.Errorf("components.schemas.IssueListItemV2.properties.last_event_id = %v, want nullable integer", lastEventID)
+			}
+			if required := openAPIRequiredOf(t, "IssueListItemV2", itemSchema); !slices.Contains(required, "last_event_id") {
+				t.Errorf("components.schemas.IssueListItemV2.required does not list last_event_id: %v", required)
+			}
+			pageSchema := openAPIAt(document, "components", "schemas", "IssueListPageV2")
+			total := openAPIAt(pageSchema, "properties", "total")
+			if total == nil || !openAPITypeHolds(total["type"], "integer") || !openAPITypeHolds(total["type"], "null") {
+				t.Errorf("components.schemas.IssueListPageV2.properties.total = %v, want nullable integer", total)
 			}
 		}
 	})
@@ -698,4 +713,32 @@ func TestALaterRootRefersToWhatAnEarlierRootDeclared(t *testing.T) {
 			t.Errorf("the two roots reflected by one emitter declare %v, want what each declares alone: %v", both, apart)
 		}
 	})
+}
+
+func TestSignedRetroRatingOpenAPI(t *testing.T) {
+	t.Parallel()
+	_, legacy := readOpenAPI(t, apiV1)
+	for _, name := range []string{"Submission", "Receipt"} {
+		if _, exists := legacy.Components.Schemas[name]; exists {
+			t.Errorf("v1 unexpectedly advertises a signed report %s", name)
+		}
+	}
+	_, signed := readOpenAPI(t, apiV2)
+	for _, name := range []string{"Submission", "Receipt"} {
+		var schema struct {
+			Properties map[string]struct {
+				Type any `json:"type"`
+			} `json:"properties"`
+			Required []string `json:"required"`
+		}
+		if err := json.Unmarshal(signed.Components.Schemas[name], &schema); err != nil {
+			t.Fatalf("v2 %s: %v", name, err)
+		}
+		for field, kind := range map[string]string{"rating": "integer", "rating_reason": "string"} {
+			value := schema.Properties[field].Type
+			if !openAPITypeHolds(value, kind) || !openAPITypeHolds(value, "null") || slices.Contains(schema.Required, field) {
+				t.Errorf("v2 %s.%s type = %v, required = %v, want optional %s or null", name, field, value, schema.Required, kind)
+			}
+		}
+	}
 }

@@ -1,12 +1,13 @@
 kind: Changed
 body: |-
-  The `/api/v2` OpenAPI document (`schemas/dispatch-openapi-v2/`) names the row of
-  `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` `IssueSummaryV2` and their page
-  `PageOfIssueSummaryV2`, so `@legion/contracts/dispatch-api-v2` exports `IssueSummaryV2` and
-  `PageOfIssueSummaryV2` in place of `IssueSummary` and `PageOfIssueSummary`.
-  `IssueSummaryV2` is the issue summary with two optional members, which a list answers with
-  `include=steps`: `steps`, at most 200 `StepRecord`s, and `step_count`, an integer, the count of
-  every run of the issue.
+  The `/api/v2` document (`schemas/dispatch-openapi-v2/`) gives `GET /api/v2/issues` and
+  `GET /api/v2/projects/{key}/issues` the query parameter `include`, a comma list whose one member
+  is `steps`, and says on their `limit` that a page read with `include=steps` holds 1 to 20 rows
+  (default 20). `IssueListItemV2`, the row of both lists, gains two optional members, which a list
+  answers with `include=steps`: `steps`, at most 200 `StepRecord`s, and `step_count`, an integer,
+  the count of every run of the issue. The two routes' descriptions say what `steps` and
+  `step_count` hold. `@legion/contracts/dispatch-api-v2` exports the same names as before, its
+  `IssueListItemV2` with the optional `steps` and `step_count`.
 time: 2026-12-27T14:08:16Z
 custom:
     Issue: INFRA-9398
