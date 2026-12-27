@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -1806,10 +1805,8 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("ask", "k.id::text", "$1::uuid[]::text[]", "$2")
 	args := []any{itemIDs(ids), VisibilityArg(who)}
 	viewer := scopes.reader(&args)
-	scope := scopes.column(askNodeScope, func() string {
-		return loaderScopeColumn("ask", "k.id", "$2", viewer)
-	})
-	rows, err := q.Query(ctx, storedWith+`
+	list := newLoaderScopeList(scopes, "ask", "$1::uuid[]", "$2", viewer)
+	rows, err := q.Query(ctx, list.withScopes(storedWith)+`
 		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), k.question,
 		       k.author, k.created_at, k.edited_at, edit.edited_by, `+documentColumns("doc")+`,
 		       case
@@ -1817,16 +1814,16 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 		         when k.block_artifact_id is not null then case when first.known then first.version end
 		         else k.written_version
 		       end,
-		       `+scope+`, `+storedColumns+`
+		       `+list.column("ask", "k.id")+`, `+storedColumns+`
 		from asks k
 		left join lateral (select i.project_key from issues i where i.key = k.issue_key limit 1) i on true
-		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = k.artifact_id limit 1) a on true
-		left join artifacts doc on doc.id = case
+		left join lateral (select a.project_key, a.slug, a.name from `+list.relations.documentFrom("a", "k.artifact_id")+` limit 1) a on true
+		`+list.relations.documentJoin("left join", "doc", `case
 		  when `+anchorArtifact+` is not null then `+anchorArtifact+`
 		  when k.block_artifact_id is not null then k.block_artifact_id
 		  when k.kind = 'approval' then (k.approval->>'artifact_id')::uuid
 		  else k.artifact_id
-		end
+		end`, "")+`
 		left join lateral (
 			select e.payload->'edited_by' as edited_by from events e
 			where e.type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited') and e.type = 'ask.edited'
@@ -1874,26 +1871,17 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("comment", "c.id::text", "$1::uuid[]::text[]", "$2")
 	args := []any{itemIDs(ids), VisibilityArg(who)}
 	viewer := scopes.reader(&args)
-	scope := scopes.column(commentNodeScope, func() string {
-		return loaderScopeColumn("comment", "c.id", "$2", viewer)
-	})
-	parentScope := scopes.column(commentParentScope, func() string {
-		return `case
-			when c.replies_to_block is not null then ` + loaderReplyBlockScopeColumn("c.replies_to_block", "$2", viewer) + `
-			when c.reply_to is not null then ` + loaderScopeColumn("comment", "c.reply_to", "$2", viewer) + `
-			when c.ask_id is not null then ` + loaderScopeColumn("ask", "c.ask_id", "$2", viewer) + `
-		end`
-	})
-	rows, err := q.Query(ctx, storedWith+`
+	list := newLoaderScopeList(scopes, "comment", "$1::uuid[]", "$2", viewer)
+	rows, err := q.Query(ctx, list.withScopes(storedWith)+`
 		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), c.body,
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
 		       case when c.anchor->>'artifact_id' is not null then `+anchorVersion("c")+` else c.written_version end,
-		       `+scope+`, `+parentScope+`,
+		       `+list.column("comment", "c.id")+`, `+list.commentParent("c")+`,
 		       `+storedColumns+`
 		from comments c
 		left join lateral (select i.project_key from issues i where i.key = c.issue_key limit 1) i on true
-		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = c.artifact_id limit 1) a on true
-		left join artifacts doc on doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id)
+		left join lateral (select a.project_key, a.slug, a.name from `+list.relations.documentFrom("a", "c.artifact_id")+` limit 1) a on true
+		`+list.relations.documentJoin("left join", "doc", "coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id)", "")+`
 		`+storedJoin+`
 		where c.id = any($1::uuid[]) and `+seen, args...)
 	if err != nil {
@@ -1946,16 +1934,11 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("message", "m.id::text", "$1::uuid[]::text[]", "$2")
 	args := []any{itemIDs(ids), VisibilityArg(who)}
 	viewer := scopes.reader(&args)
-	scope := scopes.column(messageNodeScope, func() string {
-		return loaderScopeColumn("message", "m.id", "$2", viewer)
-	})
-	parentScope := scopes.column(messageParentScope, func() string {
-		return `case when m.in_reply_to is not null then ` + loaderScopeColumn("message", "m.in_reply_to", "$2", viewer) + ` end`
-	})
-	rows, err := q.Query(ctx, storedWith+`
+	list := newLoaderScopeList(scopes, "message", "$1::uuid[]", "$2", viewer)
+	rows, err := q.Query(ctx, list.withScopes(storedWith)+`
 		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.edited_at,
 		       m.deleted_at, m.deleted_by, m.in_reply_to::text, m.replies_to_block,
-		       `+scope+`, `+parentScope+`, `+storedColumns+`
+		       `+list.column("message", "m.id")+`, `+list.messageParent("m")+`, `+storedColumns+`
 		from messages m
 		left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true
 		`+storedJoin+`
@@ -2057,22 +2040,6 @@ func issueParent(key *string) *model.NodeParent {
 func itemParentNamed(kind string, issueKey *string, project, slug, id string, named model.NamedDocument) *model.NodeParent {
 	return &model.NodeParent{Kind: kind, ID: id, Ref: itemRef(kind, issueKey, project, slug, id), NamedDocument: named}
 }
-
-var (
-	askNodeScope       = sync.OnceValue(func() string { return ScopeColumn("ask", "k.id", "$2") })
-	commentNodeScope   = sync.OnceValue(func() string { return ScopeColumn("comment", "c.id", "$2") })
-	commentParentScope = sync.OnceValue(func() string {
-		return `case
-		         when c.replies_to_block is not null then ` + ReplyBlockScopeColumn("c.replies_to_block", "$2") + `
-		         when c.reply_to is not null then ` + ScopeColumn("comment", "c.reply_to", "$2") + `
-		         when c.ask_id is not null then ` + ScopeColumn("ask", "c.ask_id", "$2") + `
-		       end`
-	})
-	messageNodeScope   = sync.OnceValue(func() string { return ScopeColumn("message", "m.id", "$2") })
-	messageParentScope = sync.OnceValue(func() string {
-		return `case when m.in_reply_to is not null then ` + ScopeColumn("message", "m.in_reply_to", "$2") + ` end`
-	})
-)
 
 func noParentDocument() model.NamedDocument {
 	return model.NamedDocumentOf(model.TextScope{Named: true})

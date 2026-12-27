@@ -19,7 +19,7 @@ var (
 
 var (
 	commentOwnScope     = commentOwnScopeOf(askScope)
-	commentOwnScopeJoin = `left join asks k on k.id = c.ask_id ` + askScopeJoin
+	commentOwnScopeJoin = (scopeRelations{}).commentOwnJoin()
 )
 
 func commentOwnScopeOf(askDocument string) string {
@@ -57,11 +57,11 @@ func AskScopeJoin(ask, spec string) string {
 }
 
 func issueSpecJoin(join, spec, holder string) string {
-	return join + ` artifacts ` + spec + ` on ` + spec + `.id = ` + issueSpecID(holder+`.issue_key`)
+	return (scopeRelations{}).specJoin(join, spec, holder)
 }
 
 func issueSpecID(issueKey string) string {
-	return `(select issue_spec.id from artifacts issue_spec where issue_spec.issue_key = ` + issueKey + ` and issue_spec.is_primary)`
+	return (scopeRelations{}).specID(issueKey)
 }
 
 func IssueSpec(issueKey string) string {
@@ -147,7 +147,7 @@ func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id str
 	var args queryArgs
 	key := args.param(id)
 	visible := scopeVisibleTo(&args, who)
-	own, joins := commentOwnScopeFor(visible), commentStepJoins(visible)
+	own, joins := commentOwnScopeFor(visible, scopeRelations{}), commentStepJoins(visible, scopeRelations{})
 	ownVisible, specVisible, commentVisible := commentStepTests(visible)
 	var (
 		doc, ownerIssue, ownerArtifact *string
