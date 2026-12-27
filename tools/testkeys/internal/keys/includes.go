@@ -20,14 +20,20 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
+	"github.com/sjawhar/legion/tools/testkeys/internal/store"
 )
 
 var asmReadsFile = regexp.MustCompile(`\.inc(?:bin|lude)\b`)
 
 var generated = map[string]bool{"go_asm.h": true, "_cgo_export.h": true}
 
-func preamble(name string, src []byte) ([]byte, error) {
-	f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.ImportsOnly|parser.ParseComments)
+// preamble is the C code of a cgo file: the comment before its import of "C", without the #cgo
+// lines, which the build carries in its own flags. It is a function of the file's bytes and of
+// this tool's build and of nothing else: no path, no setting of the go command, no file beside
+// it. The parser is given one fixed name for that reason, and a caller that wants the file's
+// name in an error puts it there.
+func preamble(src []byte) ([]byte, error) {
+	f, err := parser.ParseFile(token.NewFileSet(), "cgo.go", src, parser.ImportsOnly|parser.ParseComments)
 	if err != nil {
 		return nil, err
 	}
@@ -72,6 +78,31 @@ func preamble(name string, src []byte) ([]byte, error) {
 	return bytes.Join(lines, []byte("\n")), nil
 }
 
+const preambleFormat = "preamble/v2"
+
+type preambleRecord struct {
+	Format string `json:"format"`
+	Text   []byte `json:"text"`
+}
+
+// storedPreamble is preamble, made once for one file's bytes and kept under them. Nothing the C
+// compiler says is kept: the compiler is asked on every run, so a header that changes, appears or
+// shadows another reaches the key through a dependency list made now. What is kept is this, which
+// cannot go stale, since its key holds the only thing it is made from.
+func (r *run) storedPreamble(ctx context.Context, src []byte) ([]byte, error) {
+	key := store.Key(preambleFormat, r.e.Analyser, hashBytes(src))
+	var rec preambleRecord
+	if r.readRecord(ctx, key, &rec) && rec.Format == preambleFormat {
+		return rec.Text, nil
+	}
+	text, err := preamble(src)
+	if err != nil {
+		return nil, err
+	}
+	r.keepRecord(ctx, key, preambleRecord{Format: preambleFormat, Text: text})
+	return text, nil
+}
+
 type compiler struct {
 	bin    *golist.Binary
 	system []string
@@ -103,7 +134,7 @@ func newCompiler(bin *golist.Binary) (*compiler, error) {
 	return c, nil
 }
 
-func (c *compiler) reads(pkg *golist.Package, file string) ([]string, error) {
+func (r *run) reads(ctx context.Context, c *compiler, pkg *golist.Package, file string) ([]string, error) {
 	command, language, flags := c.bin.Env["CC"], "c", slices.Concat(strings.Fields(c.bin.Env["CGO_CPPFLAGS"]), pkg.CPPFlags,
 		strings.Fields(c.bin.Env["CGO_CFLAGS"]), pkg.CFlags)
 	switch strings.ToLower(filepath.Ext(file)) {
@@ -128,8 +159,8 @@ func (c *compiler) reads(pkg *golist.Package, file string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if src, err = preamble(file, src); err != nil {
-			return nil, err
+		if src, err = r.storedPreamble(ctx, src); err != nil {
+			return nil, fmt.Errorf("%s: %w", filepath.Base(file), err)
 		}
 		dir, err := os.MkdirTemp("", "testkeys-")
 		if err != nil {
@@ -258,7 +289,7 @@ func (r *run) preprocess(ctx context.Context) error {
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			u.reads, u.err = c.reads(u.st.pkg, u.file)
+			u.reads, u.err = r.reads(ctx, c, u.st.pkg, u.file)
 		})
 	}
 	wg.Wait()
@@ -304,5 +335,36 @@ func (r *run) preprocess(ctx context.Context) error {
 		slices.Sort(st.reads)
 		slices.Sort(st.outside)
 	}
+	// Each compiled file is named with the headers it reads, in the order the compiler listed
+	// them. One list for the whole binary would not do: a file can move to a header that another
+	// file of the package reads already, and two files can trade headers with no list changing.
+	for _, u := range units {
+		if u.err != nil {
+			continue
+		}
+		r.compiled = append(r.compiled, compiledKey(u.st.pkg, u.file, u.reads))
+	}
 	return nil
+}
+
+// compiledKey names one compiled file of a dependency with the headers it reads: a header of the
+// file's own module by its path inside the module, never by this machine's path, so that two
+// machines make one key, and any other by the path it was read at, whose bytes are in the key
+// beside this. The parts are hashed rather than joined, since a file name may hold any character
+// that a join would use to part them, and two lists that read as one would hide a change.
+func compiledKey(pkg *golist.Package, file string, reads []string) string {
+	inModule := func(path string) (string, bool) {
+		rel, ok := strings.CutPrefix(filepath.Clean(path), pkg.Root+string(filepath.Separator))
+		return filepath.ToSlash(rel), ok
+	}
+	name, _ := inModule(file)
+	parts := []string{"reads/v1", pkg.Module, pkg.ID, name}
+	for _, read := range reads {
+		if name, ok := inModule(read); ok {
+			parts = append(parts, "module", name)
+		} else if filepath.IsAbs(read) {
+			parts = append(parts, "read", filepath.Clean(read))
+		}
+	}
+	return store.Key(parts...)
 }

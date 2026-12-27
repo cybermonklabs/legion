@@ -643,10 +643,13 @@ describe("a shared owner's standby startup failures", () => {
           const shutdownClock = new AsyncLocalStorage()
           const wallNow = Date.now
           if (${freezeShutdownClock}) {
-            spyOn(Date, "now").mockImplementation(() => shutdownClock.getStore() ?? wallNow())
+            spyOn(Date, "now").mockImplementation(() => shutdownClock.getStore()?.now ?? wallNow())
           }
-          const requestShutdown = () =>
-            shutdownClock.run(wallNow(), () => process.emit("SIGTERM"))
+          const shutdownTime = { began: 0, now: 0 }
+          const requestShutdown = () => {
+            shutdownTime.began = shutdownTime.now = wallNow()
+            shutdownClock.run(shutdownTime, () => process.emit("SIGTERM"))
+          }
           const write = process.stderr.write.bind(process.stderr)
           spyOn(process.stderr, "write").mockImplementation((chunk, ...args) => {
             const text = String(chunk)
@@ -681,6 +684,7 @@ describe("a shared owner's standby startup failures", () => {
           const spawn = standbys.spawnCodexEnvoyStandby
           spyOn(standbys, "spawnCodexEnvoyStandby").mockImplementation((...args) => {
             attempts.push(now)
+            if (shuttingDown) process.send({ attempts, published, warnings })
             if (mode === "throw") throw new Error("synchronous spawn failure")
             if (mode === "recover") {
               child = spawn(...args)
@@ -722,6 +726,10 @@ describe("a shared owner's standby startup failures", () => {
             return value
           })
           process.on("message", async (command) => {
+            if (command.shutdownElapsed !== undefined) {
+              shutdownTime.now = shutdownTime.began + command.shutdownElapsed
+              return
+            }
             now = command.time
             mode = command.mode ?? mode
             if (command.shutdown) {
@@ -869,6 +877,12 @@ describe("a shared owner's standby startup failures", () => {
         await wait.settled("the owner's exit after its stopped snapshot", owner.exited)
         await wait.settled("the end of the owner's stderr", readStderr)
         return seen
+      },
+      reachShutdownDeadline: async () => {
+        await report("the shutdown to try a standby, which it does with its deadline set", () =>
+          snapshots.find((each) => each.attempts.includes(250)),
+        )
+        if (snapshots.at(-1)?.stopped !== true) owner.send({ shutdownElapsed: 5_000 })
       },
       whoami: () =>
         callSharedCodexTool(
@@ -1030,7 +1044,9 @@ describe("a shared owner's standby startup failures", () => {
 
   test("shutdown bounds a live standby that never publishes and reports the failed handoff", async () => {
     useRowGuard(30_000)
-    const run = await ownerFixture("shutdown-never-publishes", "throw")
+    const run = await ownerFixture("shutdown-never-publishes", "throw", {
+      freezeShutdownClock: true,
+    })
     await waitFor(
       () =>
         run.whoami().then(
@@ -1042,9 +1058,7 @@ describe("a shared owner's standby startup failures", () => {
     )
     const firstInstance = run.registeredInstance()
     if (firstInstance === undefined) throw new Error("the original thread has no registration")
-    const before = performance.now()
-    const stopped = await run.shutdown(false, "hold")
-    expect(performance.now() - before).toBeLessThan(10_000)
+    const [stopped] = await Promise.all([run.shutdown(false, "hold"), run.reachShutdownDeadline()])
     expect(stopped.stopped).toBe(true)
     expect(stopped.attempts).toEqual([0, 250])
     expect(stopped.published).toBe(false)
@@ -1064,7 +1078,9 @@ describe("a shared owner's standby startup failures", () => {
 
   test("an ended thread deregisters before a loaded sibling's unpublished successor reaches its deadline", async () => {
     useRowGuard(30_000)
-    const run = await ownerFixture("shutdown-ended-before-deadline", "throw")
+    const run = await ownerFixture("shutdown-ended-before-deadline", "throw", {
+      freezeShutdownClock: true,
+    })
     await waitFor(
       () =>
         run.whoami().then(
@@ -1081,15 +1097,15 @@ describe("a shared owner's standby startup failures", () => {
     const stopping = run.shutdown(false, "hold").finally(() => {
       settled = true
     })
+    // Read below: Bun reports a rejection that nothing has handled yet, ahead of the thread's own.
+    stopping.catch(() => {})
+    const failures: unknown[] = []
     try {
-      const shuttingDown = performance.now()
       await waitFor(
         async () => settled || run.deregistrations.some(({ deleted }) => deleted),
         "the ended thread to leave, or the shutdown held on its sibling's successor to settle",
         () => JSON.stringify(run.registryHistory),
       )
-      expect(performance.now() - shuttingDown).toBeLessThan(2_000)
-      expect(settled).toBe(false)
       expect(run.deregistrations).toEqual([
         {
           session: run.thread,
@@ -1098,9 +1114,14 @@ describe("a shared owner's standby startup failures", () => {
           registeredInstance: null,
         },
       ])
-    } finally {
-      await stopping
+      expect(settled).toBe(false)
+    } catch (error) {
+      failures.push(error)
     }
+    for (const ended of await Promise.allSettled([run.reachShutdownDeadline(), stopping])) {
+      if (ended.status === "rejected") failures.push(ended.reason)
+    }
+    throwFirst(failures)
     expect(run.stderr()).toContain("shutdown startup deadline")
   }, 30_000)
 })
