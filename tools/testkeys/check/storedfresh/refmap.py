@@ -149,12 +149,20 @@ def main(argv=None):
     out_dir = os.path.join(args.workdir, "inventory", args.commit)
     os.makedirs(out_dir, exist_ok=True)
     rows = [row for row in rows_of(args.labels) if row[4] == args.kind]
-    incomplete = 0
+    incomplete = untouched = 0
     for program, variant, labels, import_path, _ in rows:
         base = os.path.join(out_dir, "%s.%s" % (slug(program), variant))
         events, froms, missing = [], [], list(of_run)
         if not labels:
-            missing.append("this program names no target at this commit")
+            # No target of this commit runs this program, so this run says nothing about it and
+            # writes nothing: `gotestref.sh` answers the two programs of the window that no test
+            # target runs, into these same files, and a `missing` written here would take its
+            # events away. A program nothing answers has no .run.jsonl at all, which compare.py
+            # reports as no executed reference run.
+            print("%s %s: %s %s is of no target here, so this leaves it to another reader"
+                  % (args.commit, args.kind, program, variant), file=sys.stderr)
+            untouched += 1
+            continue
         if args.kind == "script" and not import_path:
             missing.append("no import path, so no name of these logs can be tied to this program")
             labels = []
@@ -206,8 +214,8 @@ def main(argv=None):
         else:
             with open(base + ".run.status", "w") as handle:
                 handle.write("0\n")
-    print("%s %s: %d row(s), %d without a complete reference"
-          % (args.commit, args.kind, len(rows), incomplete))
+    print("%s %s: %d row(s), %d without a complete reference, %d left to another reader"
+          % (args.commit, args.kind, len(rows), incomplete, untouched))
     return 1 if incomplete else 0
 
 
