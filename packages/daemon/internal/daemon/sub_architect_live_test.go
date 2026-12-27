@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -48,6 +49,7 @@ type subArchitectLive struct {
 	rt                                                              *subArchitectRuntime
 	clock                                                           *hourClock
 	built                                                           *built
+	sup                                                             *supervisor
 	logged                                                          *recordingLog
 	links                                                           *linkedDispatch
 	tree, child, sibling, grandchild, todoChild, heldChild, blocker string
@@ -89,8 +91,11 @@ func newSubArchitectLive(t *testing.T) *subArchitectLive {
 	o.clock = r.clock
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = childAdoptionGitHub(t)
+	booted := make(chan *supervisor, 1)
+	o.bootSupervisor = func(s *supervisor) { booted <- s }
 	r.logged = newRecordingLog(r.log())
 	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.logged))
+	r.sup = testwait.Receive(t, "the booted daemon's supervisor", booted)
 	r.root = r.register(r.tree, claim.RoleArchitect, "ses_root_architect", 0)
 	r.note("registered and readied %s's architect as session %s", r.tree, r.root.session)
 	return r
@@ -303,19 +308,38 @@ func (r *subArchitectLive) failureStep() {
 	if !(claimHeldIn(booted, supervise.StateReady, nil) || claimHeldIn(booted, supervise.StateIdle, nil)) || booted.Locator == nil {
 		t.Fatalf("%s is %s (inTurn %t) with locator %v before the failure, want ready on a process", architect, booted.State, booted.InTurn, booted.Locator)
 	}
-	r.rt.refuseResumes(architect, &runtime.PromptTooLarge{Role: claim.RoleArchitect, Bytes: 1 << 24, Frame: 1 << 24})
+	r.rt.refuseResumes(architect, errors.New("the pod did not start"))
 	r.childArchitect.end()
 	r.rt.Emit(runtime.Observation{Locator: *booted.Locator, Kind: runtime.Gone, Detail: "the driver ended the process"})
-	r.note("drove the end of %s's process: its shim's connection closed and the runtime's report of it gone, with its relaunch refused for a system prompt its launcher cannot carry", architect)
+	r.note("drove the end of %s's process: its shim's connection closed and the runtime's report of it gone, with every relaunch of it refused", architect)
+	r.waitClaim(architect, fmt.Sprintf("its relaunches refused up to the launch-failure limit %d", r.cfg.LaunchFailureLimit), func(held api.OperatorClaim) bool {
+		return held.Budgets.LaunchFailures >= r.cfg.LaunchFailureLimit
+	})
+	held := r.d.claim(architect)
+	if !claimHeldIn(held, supervise.StateLaunching, nil) {
+		t.Fatalf("%s is %s with %d launch failures, the limit %d a worker fails at; want it still launching: architects do not exhaust while the issue runs (R49)",
+			architect, held.State, held.Budgets.LaunchFailures, r.cfg.LaunchFailureLimit)
+	}
+	r.note("read back: %s is still %s after %d refused relaunches, %d launch failures, the limit %d a worker fails at (R49)",
+		architect, held.State, r.rt.refused(architect), held.Budgets.LaunchFailures, r.cfg.LaunchFailureLimit)
+	reason := fmt.Sprintf("session name not its own: session %s", booted.Session)
+	m, supervised := r.sup.Machine(architect)
+	if !supervised {
+		t.Fatalf("the daemon supervises no %s", architect)
+	}
+	if err := m.Handle(context.Background(), supervise.SessionConflict{Claim: architect, Reason: reason}); err != nil {
+		t.Fatalf("fail %s over the session name it records: %v", architect, err)
+	}
+	r.note("drove on %s the failure the daemon's boot drives on a claim recording a session name it does not hold (%q)", architect, reason)
 	r.waitClaim(architect, "failed", func(held api.OperatorClaim) bool { return claimHeldIn(held, supervise.StateFailed, nil) })
 	failed := r.d.claim(architect)
-	if failed.Session != booted.Session || failed.SessionFile != booted.SessionFile || failed.Budgets.LaunchFailures != booted.Budgets.LaunchFailures {
-		t.Fatalf("%s failed as %+v, want its session %s kept and no launch failure charged beyond the %d it had: an architect spends no launch budget (R49), so only a refused prompt fails it",
-			architect, failed, booted.Session, booted.Budgets.LaunchFailures)
+	if failed.Session != booted.Session || failed.SessionFile != booted.SessionFile || failed.Budgets.LaunchFailures != held.Budgets.LaunchFailures {
+		t.Fatalf("%s failed as %+v, want its session %s kept and no launch failure charged beyond the %d its refused relaunches charged",
+			architect, failed, booted.Session, held.Budgets.LaunchFailures)
 	}
 	r.rt.allowResumes(architect)
-	r.note("read back: %s is failed after %d relaunch refused for its prompt, its launch failures still %d, session %s kept",
-		architect, r.rt.refused(architect), failed.Budgets.LaunchFailures, failed.Session)
+	r.note("read back: %s is failed over its session conflict, its launch failures still %d, session %s kept",
+		architect, failed.Budgets.LaunchFailures, failed.Session)
 	diedReason := c + "'s own architect failed"
 	died := r.waitTold(r.tree, "the worker-died of "+c+"'s architect", func(n record.Notice) bool {
 		return n.Kind == "worker-died" && n.Role == claim.RoleArchitect && strings.HasPrefix(n.Reason, diedReason)
