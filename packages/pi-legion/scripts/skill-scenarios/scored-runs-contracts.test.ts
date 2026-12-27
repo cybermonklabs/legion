@@ -436,27 +436,40 @@ test("a judgment with a verdict other than pass or fail does not parse", () => {
   ).toEqual([]);
 });
 
-test("a controller judgment accepts optional browserEvidence without changing other judgment contracts", () => {
-  expect(
-    parsing({
-      "legacy judgment": [Judgment, JUDGMENT],
-      "legacy controller judgment": [ControllerP0Judgment, JUDGMENT],
-      "bound controller judgment": [ControllerP0Judgment, { ...JUDGMENT, browserEvidence: SHA256 }],
-    })
-  ).toEqual(["legacy judgment", "legacy controller judgment", "bound controller judgment"]);
-  expect(
-    parsing({
-      "another scenario": [Judgment, { ...JUDGMENT, browserEvidence: SHA256 }],
-      empty: [ControllerP0Judgment, { ...JUDGMENT, browserEvidence: "" }],
-      short: [ControllerP0Judgment, { ...JUDGMENT, browserEvidence: SHA256.slice(0, 63) }],
-      long: [ControllerP0Judgment, { ...JUDGMENT, browserEvidence: `${SHA256}0` }],
-      uppercase: [ControllerP0Judgment, { ...JUDGMENT, browserEvidence: SHA256.toUpperCase() }],
-      "non-hex": [ControllerP0Judgment, { ...JUDGMENT, browserEvidence: "g".repeat(64) }],
-      null: [ControllerP0Judgment, { ...JUDGMENT, browserEvidence: null }],
-      "unknown field": [ControllerP0Judgment, { ...JUDGMENT, evidenceSha256: SHA256 }],
-    })
-  ).toEqual([]);
-});
+test.each(["browserEvidence", "credentialEvidence"] as const)(
+  "a controller judgment accepts optional %s without changing other judgment contracts",
+  (member) => {
+    expect(
+      parsing({
+        "legacy judgment": [Judgment, JUDGMENT],
+        "legacy controller judgment": [ControllerP0Judgment, JUDGMENT],
+        "bound controller judgment": [ControllerP0Judgment, { ...JUDGMENT, [member]: SHA256 }],
+        "both bindings": [
+          ControllerP0Judgment,
+          { ...JUDGMENT, browserEvidence: SHA256, credentialEvidence: "a".repeat(64) },
+        ],
+      })
+    ).toEqual([
+      "legacy judgment",
+      "legacy controller judgment",
+      "bound controller judgment",
+      "both bindings",
+    ]);
+    expect(
+      parsing({
+        "another scenario": [Judgment, { ...JUDGMENT, [member]: SHA256 }],
+        empty: [ControllerP0Judgment, { ...JUDGMENT, [member]: "" }],
+        short: [ControllerP0Judgment, { ...JUDGMENT, [member]: SHA256.slice(0, 63) }],
+        long: [ControllerP0Judgment, { ...JUDGMENT, [member]: `${SHA256}0` }],
+        uppercase: [ControllerP0Judgment, { ...JUDGMENT, [member]: SHA256.toUpperCase() }],
+        "non-hex": [ControllerP0Judgment, { ...JUDGMENT, [member]: "g".repeat(64) }],
+        null: [ControllerP0Judgment, { ...JUDGMENT, [member]: null }],
+        number: [ControllerP0Judgment, { ...JUDGMENT, [member]: 0 }],
+        "unknown field": [ControllerP0Judgment, { ...JUDGMENT, evidenceSha256: SHA256 }],
+      })
+    ).toEqual([]);
+  }
+);
 
 function clause(id: string, pass: ClausePass) {
   return {
