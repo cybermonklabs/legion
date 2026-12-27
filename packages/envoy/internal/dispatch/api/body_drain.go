@@ -78,6 +78,10 @@ func (s *server) bodyBoundOf(route *apiRoute) (limit int64, tooLarge *apiError) 
 	return route.BodyLimit.Bytes, tooLarge
 }
 
+func bodyBoundKeepsStatus(status int) bool {
+	return status == http.StatusUnauthorized
+}
+
 type drainedBody struct {
 	io.ReadCloser
 	read    int64
@@ -125,7 +129,7 @@ func (w *drainingWriter) begin(status int) {
 	case err != nil:
 		w.ResponseWriter.Header().Set("Connection", "close")
 		return
-	case status == http.StatusUnauthorized:
+	case bodyBoundKeepsStatus(status):
 		return
 	}
 	header := w.ResponseWriter.Header()

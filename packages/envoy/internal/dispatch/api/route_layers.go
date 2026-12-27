@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -145,8 +146,19 @@ func (*server) judgesNothing(context.Context, queryer, ruleCaller, *ruleStep, []
 	return layerJudgement{}, nil
 }
 
-func (s *server) judgeBodyDrain(_ context.Context, _ queryer, _ ruleCaller, step *ruleStep, body []byte) (layerJudgement, error) {
+func (s *server) judgeBodyDrain(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep, body []byte) (layerJudgement, error) {
 	if limit, tooLarge := s.bodyBoundOf(step.route); int64(len(body)) > limit {
+		judged, err := s.judgeLimitedToken(ctx, q, caller, step, body)
+		if err != nil {
+			return layerJudgement{}, err
+		}
+		var refusal *apiError
+		if errors.As(judged.refusal, &refusal) {
+			_, status := renderCode(step.route.Version, refusal.code, refusal.statusOverride)
+			if bodyBoundKeepsStatus(status) {
+				return judged, nil
+			}
+		}
 		return layerJudgement{inputRefusal: tooLarge}, nil
 	}
 	return layerJudgement{}, nil

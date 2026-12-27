@@ -240,15 +240,25 @@ func TestADeploysTokenGetsAdviceWithoutExecutingItsWrite(t *testing.T) {
 func TestABodyPastItsRoutesBoundIsJudgedAsItsCall(t *testing.T) {
 	t.Parallel()
 	rig := newCapabilityRig(t, testServerOptions{})
+	f := newJudgeDispatchFixture(t)
+	serviceRig := capabilityRig{check: f.rig.brokerTokenRig, call: f.rig.brokerTokenRig}
+	serviceIssue := f.rig.issue(t, brokerTestProject, "A service token's oversized title update", nil)
 	title := strings.Repeat("<", int(maxJSONRequestBytes)/len(`\u003c`)+1)
-	want := matrixWant{verdict: "at-call", reason: "INPUT_REFUSED", code: "REQUEST_TOO_LARGE", status: http.StatusRequestEntityTooLarge}
-	for _, row := range []struct{ class, issue string }{
-		{"person-broker", capabilityTitled},
-		{"read-only-broker", capabilityTitled},
-		{"project-scoped", capabilityPrivateIssue},
+	tooLarge := matrixWant{verdict: "at-call", reason: "INPUT_REFUSED", code: "REQUEST_TOO_LARGE", status: http.StatusRequestEntityTooLarge}
+	for _, row := range []struct {
+		rig   capabilityRig
+		class credentialClass
+		issue string
+		want  matrixWant
+	}{
+		{rig, rig.class(t, "person-broker"), capabilityTitled, tooLarge},
+		{rig, rig.class(t, "read-only-broker"), capabilityTitled, tooLarge},
+		{rig, rig.class(t, "project-scoped"), capabilityPrivateIssue, tooLarge},
+		{serviceRig, f.class(judgeFixtureService), serviceIssue, matrixWant{verdict: "denied", code: "UNAUTHORIZED", status: http.StatusUnauthorized}},
+		{serviceRig, f.class(publisherFixtureService), serviceIssue, tooLarge},
 	} {
-		t.Run(row.class, func(t *testing.T) {
-			class := rig.class(t, row.class)
+		t.Run(row.class.name, func(t *testing.T) {
+			class, want := row.class, row.want
 			targets, policy := titleUpdate(row.issue, title)
 			var unescaped bytes.Buffer
 			encoder := json.NewEncoder(&unescaped)
@@ -259,17 +269,18 @@ func TestABodyPastItsRoutesBoundIsJudgedAsItsCall(t *testing.T) {
 			request := class.request(t, http.MethodPost, capabilityChecksPath, nil)
 			request.Body, request.ContentLength = io.NopCloser(&unescaped), int64(unescaped.Len())
 			request.Header.Set("Content-Type", "application/json")
-			response := rig.check.serve(request)
+			response := row.rig.check.serve(request)
 			if response.Code != http.StatusOK {
 				t.Fatalf("the check answered %d %s, want 200", response.Code, response.Body)
 			}
-			what := row.class + "'s title past the bound on " + row.issue
-			step := oneStep(t, what, decodeBody[capabilityAnswerForTest](t, response))
-			call := rig.makeCall(t, class, "dispatch_issue_update", callArguments(targets, policy), nil)
+			what := row.class.name + "'s title past the bound on " + row.issue
+			answer := decodeBody[capabilityAnswerForTest](t, response)
+			step := oneStep(t, what, answer)
+			call := row.rig.makeCall(t, class, "dispatch_issue_update", callArguments(targets, policy), nil)
 			var refusal refusalAnswer
 			_ = json.Unmarshal([]byte(call.body), &refusal)
-			if step.Verdict != want.verdict || step.Reason != want.reason || step.Code != want.code || step.Message != refusal.Error {
-				t.Errorf("%s: the step is %+v, want %s in its call's words; its call answered %d %s", what, step, want, call.status, call.body)
+			if answer.Decision != want.verdict || step.Verdict != want.verdict || step.Reason != want.reason || step.Code != want.code || step.Message != refusal.Error {
+				t.Errorf("%s: advice %+v, want %s in its call's words; its call answered %d %s", what, answer, want, call.status, call.body)
 			}
 			requireStepAsCall(t, what, step, call, want)
 		})
