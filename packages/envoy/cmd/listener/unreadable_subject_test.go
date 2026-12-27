@@ -72,7 +72,9 @@ func (r *unreadableTakeover) agent() string { return contracts.LegacyAgentSubjec
 func (r *unreadableTakeover) write(t *testing.T, record bus.TakeoverRecord) bus.StoredTakeoverRecord {
 	t.Helper()
 	record.Role, record.Previous = r.role, r.previous
-	record.ClaimedAt = time.Now().Add(-takeoverRecordLife - 10*time.Minute).UnixMilli()
+	if record.ClaimedAt == 0 {
+		record.ClaimedAt = time.Now().Add(-takeoverRecordLife - 10*time.Minute).UnixMilli()
+	}
 	if err := r.harness.client.WriteTakeoverRecord(testwait.Context(t), bus.TakeoverSubject(r.role, r.previous, id.New()), record); err != nil {
 		t.Fatalf("write the takeover record of %s: %v", r.role, err)
 	}
@@ -98,6 +100,9 @@ func (r *unreadableTakeover) requireNotFinishedOnTheMiss(t *testing.T, stored bu
 	if !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Fatalf("the pass answered %v; want bus.ErrUnreadableSubject", err)
 	}
+	if next := r.record(t).Record.Next; next != stored.Record.Next {
+		t.Fatalf("the takeover record of %s goes on from %d after the miss; want %d, before the message", r.role, next, stored.Record.Next)
+	}
 	r.reads.Heal()
 	if _, err := runTakeoverPasses(testwait.Context(t), r.harness.config, []bus.StoredTakeoverRecord{r.record(t)}); err != nil {
 		t.Fatalf("run the record's passes once the leader reads %s again: %v", r.agent(), err)
@@ -105,8 +110,9 @@ func (r *unreadableTakeover) requireNotFinishedOnTheMiss(t *testing.T, stored bu
 	if copies := copiesOf(storedEnvelopes(t, r.harness.client, bus.KeptRoleSubject(r.role)), r.eventID); copies != 1 {
 		t.Fatalf("role %s's kept lane holds %d copies of message %s once the leader reads %s again; want 1:\n%s", r.role, copies, r.eventID, r.agent(), r.harness.logs.String())
 	}
-	if !r.record(t).Record.Finished {
-		t.Fatalf("the takeover record of %s is unfinished after the pass that copied its last message", r.role)
+	past := time.Since(time.UnixMilli(stored.Record.ClaimedAt)) > takeoverRecordLife
+	if finished := r.record(t).Record.Finished; finished != past {
+		t.Fatalf("the takeover record of %s is finished=%t after the pass that copied its last message; want %t, whether its life is over", r.role, finished, past)
 	}
 }
 
@@ -152,7 +158,9 @@ func TestATakeoverPassDoesNotFinishOnAFormsMessageItCannotRead(t *testing.T) {
 			record func(first uint64) bus.TakeoverRecord
 		}{
 			{"the next message", bustest.NextRead, "next", false, func(first uint64) bus.TakeoverRecord { return bus.TakeoverRecord{Next: first} }},
-			{"the next message of a listed form", bustest.NextRead, "next", true, func(first uint64) bus.TakeoverRecord { return bus.TakeoverRecord{Next: first} }},
+			{"the next message of a listed form", bustest.NextRead, "next", true, func(first uint64) bus.TakeoverRecord {
+				return bus.TakeoverRecord{Next: first, ClaimedAt: time.Now().UnixMilli()}
+			}},
 			{"the end", bustest.LastRead, "end", false, func(first uint64) bus.TakeoverRecord { return bus.TakeoverRecord{Next: first} }},
 			{"the first message since the claim", bustest.SinceRead, "since", false, func(uint64) bus.TakeoverRecord { return bus.TakeoverRecord{FloorMissed: true} }},
 		} {
@@ -163,14 +171,18 @@ func TestATakeoverPassDoesNotFinishOnAFormsMessageItCannotRead(t *testing.T) {
 				stored, filter := fmt.Sprintf(form.stored, r.previous), fmt.Sprintf(form.filter, r.previous)
 				r.storeRoleMessage(t, stored, "unread-form")
 				record := r.write(t, miss.record(r.first))
+				reads.Fail(miss.kind, filter, -1)
 				if miss.listed {
 					mail, err := listFormMail(testwait.Context(t), harness.client)
 					if err != nil || mail.leavesOut(r.previous, filter) {
 						t.Fatalf("UNKNOWN: the list of the forms that hold a message = %+v, %v; want it to name %s", mail, err, stored)
 					}
+					r.harness.config.formMail = &formMail{last: mail.last}
+					if _, err := runTakeoverPass(testwait.Context(t), r.harness.config, record); err != nil {
+						t.Fatalf("UNKNOWN: a pass whose list leaves %s out answered %v; want nil, since it reads no form that its list leaves out", stored, err)
+					}
 					r.harness.config.formMail = mail
 				}
-				reads.Fail(miss.kind, filter, -1)
 				r.requireNotFinishedOnTheMiss(t, record)
 				lines := linesIn(logs.String(), "envoy nats the stream's leader lists a message on the subject but cannot read it", nil)
 				if len(lines) != 1 {
