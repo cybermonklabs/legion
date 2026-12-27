@@ -754,33 +754,33 @@ async function lateDirectSend({ main, page, S, services }: Context): Promise<voi
     const prior = await storedIds(services, S);
     await idle(main);
     if (delayed) main.signal("SIGSTOP");
-    let sent: StoredRead;
+    let sent: StoredThread;
     try {
       await page.send(body);
-      sent = await newMessage(services, S, body, prior);
+      sent = await newPost(services, S, body, prior);
       if (delayed) {
-        const storedAt = Date.parse(sent.message.created_at);
+        const storedAt = Date.parse(sent.created_at);
         const hold = storedAt + 65_000 - Date.now();
         if (hold > 0) await sleep(hold);
         expect(
-          !userMessages(file).some((entry) => entry.message?.tag === sent.message.id),
+          !userMessages(file).some((entry) => entry.message?.tag === sent.id),
           "the session wrote the delayed Send before it resumed"
         );
         note(
-          `held the session for ${Date.now() - storedAt} ms after Dispatch stored ${sent.message.id}`
+          `held the session for ${Date.now() - storedAt} ms after Dispatch stored ${sent.id}`
         );
       }
     } finally {
       if (delayed) main.signal("SIGCONT");
     }
-    const id = sent.message.id;
+    const id = sent.id;
     await until(`Send ${id} to reach the session as a user turn`, 120_000, () => {
       if (cards(entries(file), body).length > 0) fail(`Send ${id} arrived as a card`);
       return userMessages(file).find((entry) => entry.message?.tag === id);
     });
     await idle(main);
-    const delivered = (await services.thread(S)).find((read) => read.message.id === id);
-    const accepted = delivered?.message.deliveries.filter((row) => row.accepted_as === "user_turn");
+    const delivered = (await services.thread(S)).find((post) => post.id === id);
+    const accepted = delivered?.deliveries.filter((row) => row.accepted_as === "user_turn");
     const turns = userMessages(file).filter((entry) => entry.message?.tag === id);
     expect(
       accepted?.length === 1,
