@@ -45,6 +45,7 @@ _GO_NAME_LISTS_PARTS = [
     "wrappers",
     "names",
     "duplicate-runs",
+    "tagged-runs",
     "builds-and-resources",
 ]
 

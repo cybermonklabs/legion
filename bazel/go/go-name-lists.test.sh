@@ -2,7 +2,7 @@
 set -euo pipefail
 shopt -s inherit_errexit
 
-parts=(query-graph coverage wrappers names duplicate-runs builds-and-resources)
+parts=(query-graph coverage wrappers names duplicate-runs tagged-runs builds-and-resources)
 group=${1-all}
 if [ "$#" -gt 1 ]; then
   echo "usage: ${0##*/} [PART]" >&2
@@ -1905,6 +1905,131 @@ check "exits 0 once the skip takes TestB too" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
 extra=
 
+echo "case: rule 5 exempts only TestRegistryMoves across the three registry map targets"
+reg_dir=tools/moves/registry
+reg_pkg="//$reg_dir"
+mkdir -p "$root/$reg_dir"
+printf 'module example.com/tools\n\ngo 1.21\n' > "$root/tools/go.mod"
+printf 'package registry_test\n\nimport "testing"\n\nfunc TestRegistryMoves(t *testing.T) {}\n\nfunc TestOrdinary(t *testing.T) {}\n\nfunc TestFold(t *testing.T) {}\n\nfunc TestFormat(t *testing.T) {}\n\nfunc TestFixture(t *testing.T) {}\n' \
+  > "$root/$reg_dir/registry_test.go"
+registry_rules() {
+  rule "$reg_pkg:registry_test" sh_test - "deadline:30" "$reg_pkg:registry_test_inner" 30 '$(rootpath :registry_test_inner)' -test.skip "$1"
+  rule "$reg_pkg:registry_fold_test" sh_test - "deadline:30" "$reg_pkg:registry_test_inner" 30 '$(rootpath :registry_test_inner)' -test.run "$2"
+  rule "$reg_pkg:registry_format_test" sh_test - "deadline:60" "$reg_pkg:registry_test_inner" 60 '$(rootpath :registry_test_inner)' -test.run "$3"
+  rule "$reg_pkg:registry_fixtures_test" sh_test - "deadline:30" "$reg_pkg:registry_test_inner" 30 '$(rootpath :registry_test_inner)' -test.run "$4"
+  rule "$reg_pkg:registry_test_inner" go_test auto "ci-inner,manual" "$reg_pkg:all_files"
+}
+defaults
+extra="$(registry_rules '^(TestFold|TestFormat|TestFixture)$$' '^(TestRegistryMoves|TestFold)$$' '^(TestRegistryMoves|TestFormat)$$' '^(TestFixture)$$')"$'\n'
+run_check registry_map_targets_ok
+check "three map targets sharing TestRegistryMoves with disjoint fixtures: exits 0" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+extra="$(registry_rules '^(TestFold|TestFormat|TestFixture)$$' '^(TestRegistryMoves|TestFold)$$' '^(TestRegistryMoves|TestFormat)$$' '^(TestRegistryMoves|TestFixture)$$')"$'\n'
+run_check registry_fixtures_moves_refused
+check "registry_fixtures_test running TestRegistryMoves: exits 1" "$(is "$status" 1)"
+check "refuses registry_test vs registry_fixtures_test" \
+  "$(contains "$out" "^$reg_pkg:registry_test: its -test.skip does not take TestRegistryMoves, which $reg_pkg:registry_fixtures_test runs by its -test.run in the same build")"
+check "refuses registry_fixtures_test vs registry_fold_test" \
+  "$(contains "$out" "^//$reg_dir: TestRegistryMoves is in the -test.run of both $reg_pkg:registry_fixtures_test and $reg_pkg:registry_fold_test")"
+check "refuses registry_fixtures_test vs registry_format_test" \
+  "$(contains "$out" "^//$reg_dir: TestRegistryMoves is in the -test.run of both $reg_pkg:registry_fixtures_test and $reg_pkg:registry_format_test")"
+check "names those three pairs and nothing else" "$(is "$(grep -c . <<<"$out")" 3)"
+extra="$(registry_rules '^(TestFold|TestFormat|TestFixture)$$' '^(TestRegistryMoves|TestFold)$$' '^(TestRegistryMoves|TestFormat|TestFold)$$' '^(TestFixture)$$')"$'\n'
+run_check registry_other_test_duplicated
+check "another test duplicated across registry_fold_test and registry_format_test: exits 1" "$(is "$status" 1)"
+check "names TestFold on both parts" \
+  "$(contains "$out" "^//$reg_dir: TestFold is in the -test.run of both $reg_pkg:registry_fold_test and $reg_pkg:registry_format_test")"
+check "names no other finding" "$(is "$(grep -c . <<<"$out")" 1)"
+extra="$(registry_rules '^(TestFormat|TestFixture)$$' '^(TestRegistryMoves|TestFold)$$' '^(TestRegistryMoves|TestFormat)$$' '^(TestFixture)$$')"$'\n'
+run_check registry_other_test_unskipped
+check "another test missing from registry_test skip: exits 1" "$(is "$status" 1)"
+check "names registry_test skip missing TestFold" \
+  "$(contains "$out" "^$reg_pkg:registry_test: its -test.skip does not take TestFold, which $reg_pkg:registry_fold_test runs by its -test.run in the same build")"
+check "names no other finding" "$(is "$(grep -c . <<<"$out")" 1)"
+foreign_dir=tools/foreign
+foreign_inner="//$foreign_dir:registry_test_inner"
+mkdir -p "$root/$foreign_dir"
+cp "$root/$reg_dir/registry_test.go" "$root/$foreign_dir/registry_test.go"
+extra=$(
+  rule "$reg_pkg:registry_test" sh_test - "deadline:30" "$foreign_inner" 30 "\$(rootpath $foreign_inner)" \
+    -test.skip '^(TestFold|TestFormat|TestFixture)$$'
+  rule "$reg_pkg:registry_fold_test" sh_test - "deadline:30" "$foreign_inner" 30 "\$(rootpath $foreign_inner)" \
+    -test.run '^(TestRegistryMoves|TestFold)$$'
+  rule "$reg_pkg:registry_format_test" sh_test - "deadline:60" "$foreign_inner" 60 "\$(rootpath $foreign_inner)" \
+    -test.run '^(TestRegistryMoves|TestFormat)$$'
+  rule "$reg_pkg:registry_fixtures_test" sh_test - "deadline:30" "$foreign_inner" 30 "\$(rootpath $foreign_inner)" \
+    -test.run '^(TestFixture)$$'
+  rule "$foreign_inner" go_test auto "ci-inner,manual" "//$foreign_dir:all_files"
+)$'\n'
+run_check registry_labels_foreign_inner
+check "approved registry labels wrapping another package are not exempt: exits 1" "$(is "$status" 1)"
+check "names registry_test skip missing the foreign fold part's TestRegistryMoves" \
+  "$(contains "$out" "^$reg_pkg:registry_test: its -test.skip does not take TestRegistryMoves, which $reg_pkg:registry_fold_test runs by its -test.run in the same build")"
+check "names registry_test skip missing the foreign format part's TestRegistryMoves" \
+  "$(contains "$out" "^$reg_pkg:registry_test: its -test.skip does not take TestRegistryMoves, which $reg_pkg:registry_format_test runs by its -test.run in the same build")"
+check "names the foreign package and both registry parts" \
+  "$(contains "$out" "^//$foreign_dir: TestRegistryMoves is in the -test.run of both $reg_pkg:registry_fold_test and $reg_pkg:registry_format_test")"
+check "names all three foreign-package duplicates and nothing else" "$(is "$(grep -c . <<<"$out")" 3)"
+
+rm -rf "$root/tools"
+printf 'package daemon\n\nimport "testing"\n\nfunc TestRegistryMoves(t *testing.T) {}\n' > "$root/$dir/other_pkg_moves_test.go"
+defaults
+extra=$(
+  part daemon_group2_test on '^(TestRegistryMoves)$$'
+  part daemon_group3_test on '^(TestRegistryMoves)$$'
+)$'\n'
+run_check other_pkg_registry_moves
+check "TestRegistryMoves in another package is not exempt: exits 1" "$(is "$status" 1)"
+check "names both parts in the other package" \
+  "$(contains "$out" "^//$dir: TestRegistryMoves is in the -test.run of both $pkg:daemon_group2_test and $pkg:daemon_group3_test")"
+check "names the wrapper skip in the other package" \
+  "$(contains "$out" "^$pkg:daemon_test: its -test.skip does not take TestRegistryMoves, which $pkg:daemon_group2_test runs by its -test.run in the same build")"
+rm "$root/$dir/other_pkg_moves_test.go"
+extra=
+
+echo "case: rule 5 reads a test on two servers as two runs only where each part starts a server the other does not"
+two_servers() {
+  extra="$(timed_service_part daemon_pg17_test "$1" -test.run '^(TestB)$$'; service_part daemon_pg18_test "$2" -test.run '^(TestB)$$')"$'\n'
+}
+both_run_it="^//$dir: TestB is in the -test.run of both $pkg:daemon_pg17_test and $pkg:daemon_pg18_test, which run it in the same build"
+defaults
+skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
+two_servers //bazel/postgres:server17 //bazel/postgres:server
+run_check other_server
+check "exits 0 while one part starts PostgreSQL 17 and the other PostgreSQL 18" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+two_servers //bazel/postgres:server //bazel/postgres:server
+run_check same_server
+check "exits 1 where both parts start one server" "$(is "$status" 1)"
+check "names the test and both parts" "$(contains "$out" "$both_run_it")"
+two_servers //bazel/postgres:server //bazel/postgres:server,//bazel/nats:server
+run_check added_server
+check "exits 1 where one part only adds a server to the other's" "$(is "$status" 1)"
+check "names the test and both parts" "$(contains "$out" "$both_run_it")"
+check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
+
+echo "case: rule 5 holds a skip to a part's tests whatever server the part starts"
+defaults
+skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
+whole_and_part() {
+  extra="$(timed_service_part daemon_pg17_test //bazel/postgres:server17 -test.run '^(TestB)$$'; service_part daemon_pg18_test //bazel/postgres:server -test.skip "$1")"$'\n'
+}
+whole_and_part '^(TestA|TestPackOne|TestPackTwo)$$'
+run_check skip_other_server
+check "exits 1 while the skip does not take the part's TestB" "$(is "$status" 1)"
+check "names the target, the test and the part" \
+  "$(contains "$out" "^$pkg:daemon_pg18_test: its -test.skip does not take TestB, which $pkg:daemon_pg17_test runs by its -test.run in the same build")"
+check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
+whole_and_part "$skip"
+run_check skip_other_server_control
+check "the control: exits 0 once the skip takes TestB" "$(is "$status" 0)"
+check "the control says nothing" "$(is "$out" "")"
+extra=
+
+fi
+
+if [[ $group == all || $group == tagged-runs ]]; then
+
 echo "case: rule 5 holds a tagged wrapper's skip to the parts that share its binary"
 defaults
 printf '//go:build smoke\n// +build smoke\n\npackage daemon\n\nimport "testing"\n\nfunc TestSmokeLong(t *testing.T) {}\n\nfunc TestSmokeWide(t *testing.T) {}\n' \
@@ -2123,127 +2248,6 @@ run_check whole_with_the_tag
 check "the control: exits 0 once the whole plain target is built with it" "$(is "$status" 0)"
 check "the control says nothing" "$(is "$out" "")"
 rm "$root/$dir/smoke_long_test.go"
-extra=
-
-echo "case: rule 5 exempts only TestRegistryMoves across the three registry map targets"
-reg_dir=tools/moves/registry
-reg_pkg="//$reg_dir"
-mkdir -p "$root/$reg_dir"
-printf 'module example.com/tools\n\ngo 1.21\n' > "$root/tools/go.mod"
-printf 'package registry_test\n\nimport "testing"\n\nfunc TestRegistryMoves(t *testing.T) {}\n\nfunc TestOrdinary(t *testing.T) {}\n\nfunc TestFold(t *testing.T) {}\n\nfunc TestFormat(t *testing.T) {}\n\nfunc TestFixture(t *testing.T) {}\n' \
-  > "$root/$reg_dir/registry_test.go"
-registry_rules() {
-  rule "$reg_pkg:registry_test" sh_test - "deadline:30" "$reg_pkg:registry_test_inner" 30 '$(rootpath :registry_test_inner)' -test.skip "$1"
-  rule "$reg_pkg:registry_fold_test" sh_test - "deadline:30" "$reg_pkg:registry_test_inner" 30 '$(rootpath :registry_test_inner)' -test.run "$2"
-  rule "$reg_pkg:registry_format_test" sh_test - "deadline:60" "$reg_pkg:registry_test_inner" 60 '$(rootpath :registry_test_inner)' -test.run "$3"
-  rule "$reg_pkg:registry_fixtures_test" sh_test - "deadline:30" "$reg_pkg:registry_test_inner" 30 '$(rootpath :registry_test_inner)' -test.run "$4"
-  rule "$reg_pkg:registry_test_inner" go_test auto "ci-inner,manual" "$reg_pkg:all_files"
-}
-defaults
-extra="$(registry_rules '^(TestFold|TestFormat|TestFixture)$$' '^(TestRegistryMoves|TestFold)$$' '^(TestRegistryMoves|TestFormat)$$' '^(TestFixture)$$')"$'\n'
-run_check registry_map_targets_ok
-check "three map targets sharing TestRegistryMoves with disjoint fixtures: exits 0" "$(is "$status" 0)"
-check "says nothing" "$(is "$out" "")"
-extra="$(registry_rules '^(TestFold|TestFormat|TestFixture)$$' '^(TestRegistryMoves|TestFold)$$' '^(TestRegistryMoves|TestFormat)$$' '^(TestRegistryMoves|TestFixture)$$')"$'\n'
-run_check registry_fixtures_moves_refused
-check "registry_fixtures_test running TestRegistryMoves: exits 1" "$(is "$status" 1)"
-check "refuses registry_test vs registry_fixtures_test" \
-  "$(contains "$out" "^$reg_pkg:registry_test: its -test.skip does not take TestRegistryMoves, which $reg_pkg:registry_fixtures_test runs by its -test.run in the same build")"
-check "refuses registry_fixtures_test vs registry_fold_test" \
-  "$(contains "$out" "^//$reg_dir: TestRegistryMoves is in the -test.run of both $reg_pkg:registry_fixtures_test and $reg_pkg:registry_fold_test")"
-check "refuses registry_fixtures_test vs registry_format_test" \
-  "$(contains "$out" "^//$reg_dir: TestRegistryMoves is in the -test.run of both $reg_pkg:registry_fixtures_test and $reg_pkg:registry_format_test")"
-check "names those three pairs and nothing else" "$(is "$(grep -c . <<<"$out")" 3)"
-extra="$(registry_rules '^(TestFold|TestFormat|TestFixture)$$' '^(TestRegistryMoves|TestFold)$$' '^(TestRegistryMoves|TestFormat|TestFold)$$' '^(TestFixture)$$')"$'\n'
-run_check registry_other_test_duplicated
-check "another test duplicated across registry_fold_test and registry_format_test: exits 1" "$(is "$status" 1)"
-check "names TestFold on both parts" \
-  "$(contains "$out" "^//$reg_dir: TestFold is in the -test.run of both $reg_pkg:registry_fold_test and $reg_pkg:registry_format_test")"
-check "names no other finding" "$(is "$(grep -c . <<<"$out")" 1)"
-extra="$(registry_rules '^(TestFormat|TestFixture)$$' '^(TestRegistryMoves|TestFold)$$' '^(TestRegistryMoves|TestFormat)$$' '^(TestFixture)$$')"$'\n'
-run_check registry_other_test_unskipped
-check "another test missing from registry_test skip: exits 1" "$(is "$status" 1)"
-check "names registry_test skip missing TestFold" \
-  "$(contains "$out" "^$reg_pkg:registry_test: its -test.skip does not take TestFold, which $reg_pkg:registry_fold_test runs by its -test.run in the same build")"
-check "names no other finding" "$(is "$(grep -c . <<<"$out")" 1)"
-foreign_dir=tools/foreign
-foreign_inner="//$foreign_dir:registry_test_inner"
-mkdir -p "$root/$foreign_dir"
-cp "$root/$reg_dir/registry_test.go" "$root/$foreign_dir/registry_test.go"
-extra=$(
-  rule "$reg_pkg:registry_test" sh_test - "deadline:30" "$foreign_inner" 30 "\$(rootpath $foreign_inner)" \
-    -test.skip '^(TestFold|TestFormat|TestFixture)$$'
-  rule "$reg_pkg:registry_fold_test" sh_test - "deadline:30" "$foreign_inner" 30 "\$(rootpath $foreign_inner)" \
-    -test.run '^(TestRegistryMoves|TestFold)$$'
-  rule "$reg_pkg:registry_format_test" sh_test - "deadline:60" "$foreign_inner" 60 "\$(rootpath $foreign_inner)" \
-    -test.run '^(TestRegistryMoves|TestFormat)$$'
-  rule "$reg_pkg:registry_fixtures_test" sh_test - "deadline:30" "$foreign_inner" 30 "\$(rootpath $foreign_inner)" \
-    -test.run '^(TestFixture)$$'
-  rule "$foreign_inner" go_test auto "ci-inner,manual" "//$foreign_dir:all_files"
-)$'\n'
-run_check registry_labels_foreign_inner
-check "approved registry labels wrapping another package are not exempt: exits 1" "$(is "$status" 1)"
-check "names registry_test skip missing the foreign fold part's TestRegistryMoves" \
-  "$(contains "$out" "^$reg_pkg:registry_test: its -test.skip does not take TestRegistryMoves, which $reg_pkg:registry_fold_test runs by its -test.run in the same build")"
-check "names registry_test skip missing the foreign format part's TestRegistryMoves" \
-  "$(contains "$out" "^$reg_pkg:registry_test: its -test.skip does not take TestRegistryMoves, which $reg_pkg:registry_format_test runs by its -test.run in the same build")"
-check "names the foreign package and both registry parts" \
-  "$(contains "$out" "^//$foreign_dir: TestRegistryMoves is in the -test.run of both $reg_pkg:registry_fold_test and $reg_pkg:registry_format_test")"
-check "names all three foreign-package duplicates and nothing else" "$(is "$(grep -c . <<<"$out")" 3)"
-
-rm -rf "$root/tools"
-printf 'package daemon\n\nimport "testing"\n\nfunc TestRegistryMoves(t *testing.T) {}\n' > "$root/$dir/other_pkg_moves_test.go"
-defaults
-extra=$(
-  part daemon_group2_test on '^(TestRegistryMoves)$$'
-  part daemon_group3_test on '^(TestRegistryMoves)$$'
-)$'\n'
-run_check other_pkg_registry_moves
-check "TestRegistryMoves in another package is not exempt: exits 1" "$(is "$status" 1)"
-check "names both parts in the other package" \
-  "$(contains "$out" "^//$dir: TestRegistryMoves is in the -test.run of both $pkg:daemon_group2_test and $pkg:daemon_group3_test")"
-check "names the wrapper skip in the other package" \
-  "$(contains "$out" "^$pkg:daemon_test: its -test.skip does not take TestRegistryMoves, which $pkg:daemon_group2_test runs by its -test.run in the same build")"
-rm "$root/$dir/other_pkg_moves_test.go"
-extra=
-
-echo "case: rule 5 reads a test on two servers as two runs only where each part starts a server the other does not"
-two_servers() {
-  extra="$(timed_service_part daemon_pg17_test "$1" -test.run '^(TestB)$$'; service_part daemon_pg18_test "$2" -test.run '^(TestB)$$')"$'\n'
-}
-both_run_it="^//$dir: TestB is in the -test.run of both $pkg:daemon_pg17_test and $pkg:daemon_pg18_test, which run it in the same build"
-defaults
-skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
-two_servers //bazel/postgres:server17 //bazel/postgres:server
-run_check other_server
-check "exits 0 while one part starts PostgreSQL 17 and the other PostgreSQL 18" "$(is "$status" 0)"
-check "says nothing" "$(is "$out" "")"
-two_servers //bazel/postgres:server //bazel/postgres:server
-run_check same_server
-check "exits 1 where both parts start one server" "$(is "$status" 1)"
-check "names the test and both parts" "$(contains "$out" "$both_run_it")"
-two_servers //bazel/postgres:server //bazel/postgres:server,//bazel/nats:server
-run_check added_server
-check "exits 1 where one part only adds a server to the other's" "$(is "$status" 1)"
-check "names the test and both parts" "$(contains "$out" "$both_run_it")"
-check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
-
-echo "case: rule 5 holds a skip to a part's tests whatever server the part starts"
-defaults
-skip='^(TestA|TestB|TestPackOne|TestPackTwo)$$'
-whole_and_part() {
-  extra="$(timed_service_part daemon_pg17_test //bazel/postgres:server17 -test.run '^(TestB)$$'; service_part daemon_pg18_test //bazel/postgres:server -test.skip "$1")"$'\n'
-}
-whole_and_part '^(TestA|TestPackOne|TestPackTwo)$$'
-run_check skip_other_server
-check "exits 1 while the skip does not take the part's TestB" "$(is "$status" 1)"
-check "names the target, the test and the part" \
-  "$(contains "$out" "^$pkg:daemon_pg18_test: its -test.skip does not take TestB, which $pkg:daemon_pg17_test runs by its -test.run in the same build")"
-check "names no other test" "$(is "$(grep -c . <<<"$out")" 1)"
-whole_and_part "$skip"
-run_check skip_other_server_control
-check "the control: exits 0 once the skip takes TestB" "$(is "$status" 0)"
-check "the control says nothing" "$(is "$out" "")"
 extra=
 
 fi
