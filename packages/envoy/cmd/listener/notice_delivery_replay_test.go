@@ -31,6 +31,11 @@ const (
 	noticeReplayText  = "A notice for the role's holder"
 )
 
+func TestKeptDaemonOutboxReceiptDoesNotNameAWorkerSender(t *testing.T) {
+	t.Parallel()
+	checkKeptDaemonOutboxReceiptDoesNotNameAWorkerSender(t)
+}
+
 func TestNoticeDeliveryModelReplay(t *testing.T) {
 	runner := modelreplay.Quint(t)
 	for _, row := range []struct {

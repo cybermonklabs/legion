@@ -104,8 +104,8 @@ func TestADaemonsRolePublishToALiveHolderOwesItsReceiptInTheForward(t *testing.T
 	}
 }
 
-func TestKeptDaemonOutboxReceiptDoesNotNameAWorkerSender(t *testing.T) {
-	t.Parallel()
+func checkKeptDaemonOutboxReceiptDoesNotNameAWorkerSender(t *testing.T) {
+	t.Helper()
 	rig := newBrokerRig(t)
 	rig.deps.confirmed = newConfirmedRecord(t)
 	url := testnats.URL(t)
