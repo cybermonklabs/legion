@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -18,7 +17,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/alertrules"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/marks"
@@ -1028,85 +1026,22 @@ func TestMarksVCopy15CR46(t *testing.T) {
 	}
 }
 
-// crcReconcileHeldRule is envoy_marks_reconcile_held's rule as the alert rules file states it.
-func crcReconcileHeldRule(t *testing.T) alertrules.Rule {
-	t.Helper()
-	file, err := alertrules.Load(filepath.Join("..", "..", "..", "alerts", "delivery.rules.yaml"))
-	if err != nil {
-		t.Fatalf("load the alert rules: %v", err)
-	}
-	for _, rule := range file.Rules {
-		if rule.Name == service.ReconcileHeldSeries {
-			return rule
-		}
-	}
-	t.Fatalf("the alert rules hold no rule %s", service.ReconcileHeldSeries)
-	return alertrules.Rule{}
-}
-
-// crcScrapeHeld appends f's samples of the two series envoy_marks_reconcile_held reads to samples.
-func crcScrapeHeld(t *testing.T, f *Fanout, samples *[]Sample) {
-	t.Helper()
-	now := time.Now()
-	for series, value := range f.Scrape(t) {
-		name, _, _ := strings.Cut(series, "{")
-		if name == service.ReconcileHeldSeries || name == service.HeldSessionsSeries {
-			*samples = append(*samples, Sample{Series: series, At: now, Value: value})
-		}
-	}
-}
-
-// crcJudgeHeld scrapes f each half second until hold has passed since the first scrape that found
-// envoy_marks_reconcile_held of partition 0 at step naming key, and answers whether the rule,
-// rendered at the for hold, fires at the last scrape.
-func crcJudgeHeld(t *testing.T, f *Fanout, step, key string, hold time.Duration) bool {
-	t.Helper()
-	var samples []Sample
-	var since time.Time
-	end, bounded := testwait.GiveUpAt(t)
-	for {
-		crcScrapeHeld(t, f, &samples)
-		if f.ReconcileHeld(t, 0, step, key) == 1 {
-			if since.IsZero() {
-				since = time.Now()
-			}
-		} else if !since.IsZero() {
-			t.Fatalf("envoy_marks_reconcile_held{step=%q,key=%q} fell back after %s held, before the alert's for %s", step, key, time.Since(since), hold)
-		}
-		if !since.IsZero() && time.Since(since) > hold+5*time.Second {
-			break
-		}
-		if bounded && time.Now().After(end) {
-			t.Fatalf("gave up waiting for envoy_marks_reconcile_held{step=%q,key=%q} to hold past %s", step, key, hold)
-		}
-		testwait.Pause(500 * time.Millisecond)
-	}
-	fired, err := JudgeRule(crcReconcileHeldRule(t), hold, samples)
-	if err != nil {
-		t.Fatalf("judge %s over %d samples: %v", service.ReconcileHeldSeries, len(samples), err)
-	}
-	return fired
-}
-
 // copy rules CR48: make wake-key listed but unreadable while the setting names the marks-on object;
-// then again under none. Pass: row 15's hour alert names it. With the object named, fan-out purges it
+// then again under none. Pass: the hold series names it. With the object named, fan-out purges it
 // after the hour and partition 0 creates it again with first_wake_owed set. Under none, fan-out
-// removes nothing, raises planted_key, and holds as for a listed wake-key under none. The purge's
-// hour is stated here at twice the alert's, so the alert, judged by markcheck.JudgeRule at the
-// checks' ReconcileHeld, fires before the purge clears its hold.
+// removes nothing, raises planted_key, and holds as for a listed wake-key under none.
 func TestMarksVCopy15CR48(t *testing.T) {
 	t.Parallel()
 	t.Run("the setting names the marks-on object", func(t *testing.T) {
 		r := StartRig(t, RigOptions{})
 		r.PutFanoutValue(t, native.WakeKeyKey, []byte("not a wake-key"))
 		hold := newCRCStepHold("restore-wake")
-		opts := r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{AtZeroStep: hold.hook}})
-		opts.Marks.UnreadablePurgeAfter = 2 * r.Settings.ReconcileHeld
-		f := r.StartFanout(t, 0, opts)
+		f := r.StartFanout(t, 0, r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{AtZeroStep: hold.hook}}))
 		t.Cleanup(hold.Release)
-		if !crcJudgeHeld(t, f, "reconcile_put", native.WakeKeyKey, r.Settings.ReconcileHeld) {
-			t.Fatalf("%s, its series naming the unreadable wake-key past the rule's for %s, does not fire", service.ReconcileHeldSeries, r.Settings.ReconcileHeld)
-		}
+		testwait.Until(t, "the hold series to name the unreadable wake-key", func() (float64, bool) {
+			held := f.ReconcileHeld(t, 0, "reconcile_put", native.WakeKeyKey)
+			return held, held == 1
+		})
 		testwait.Receive(t, "partition 0 to purge the unreadable wake-key after its hour and create it again", hold.reached)
 		if v, _, ok := crcWakeKeyRead(t, r); !ok || !v.FirstWakeOwed {
 			t.Fatalf("after the purge wake-key reads %+v (found %t), want it created again with first_wake_owed set", v, ok)
@@ -1117,18 +1052,16 @@ func TestMarksVCopy15CR48(t *testing.T) {
 	t.Run("under none", func(t *testing.T) {
 		r := StartRig(t, RigOptions{})
 		rev := r.PutFanoutValue(t, native.WakeKeyKey, []byte("not a wake-key"))
-		opts := crcNoneOptions(t, r, "fanout-a", CopyHooks{})
-		opts.Marks.UnreadablePurgeAfter = 2 * r.Settings.ReconcileHeld
-		f := r.StartFanout(t, 0, opts)
+		f := r.StartFanout(t, 0, crcNoneOptions(t, r, "fanout-a", CopyHooks{}))
 		crcAwaitPlanted(t, f, "planted_key naming the unreadable wake-key under none", native.WakeKeyKey)
 		crcAwaitNeverOnSettle(t, r, 0)
-		if !crcJudgeHeld(t, f, "planted_key", native.WakeKeyKey, r.Settings.ReconcileHeld) {
-			t.Fatalf("%s, its series naming the unreadable wake-key under none past the rule's for %s, does not fire", service.ReconcileHeldSeries, r.Settings.ReconcileHeld)
-		}
-		testwait.Pause(time.Until(time.Now().Add(r.Settings.ReconcileHeld)))
+		testwait.Span(t, r.Settings.IdentityPurge, "a purge under none would come within this span")
 		crcRequireKept(t, r, "the unreadable wake-key under none past its purge's hour", map[string]uint64{native.WakeKeyKey: rev})
 		if got := f.ReconcileHeld(t, 0, "reconcile_put", native.WakeKeyKey); got != 0 {
 			t.Fatalf("under none the unreadable wake-key is held at the purge's step (%v), want it held as planted alone", got)
+		}
+		if got := crcPlanted(t, f, 0); !slices.Equal(got, []string{native.WakeKeyKey}) {
+			t.Fatalf("under none past the purge's hour planted_key names %q, want the unreadable wake-key still", got)
 		}
 	})
 }

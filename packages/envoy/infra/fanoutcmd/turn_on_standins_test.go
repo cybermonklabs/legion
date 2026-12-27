@@ -326,9 +326,9 @@ func declaredPolicies(t *testing.T, template map[string]any) map[string]map[stri
 		}}
 		return body
 	}
-	up := fmt.Sprintf(`up{project_id=%q,cluster=%q,namespace=%q,job=%q}`, standInProject, stackCluster, standInNamespace, turnon.FanoutJob(testRelease))
+	targetDown := fmt.Sprintf(`up{project_id=%q,cluster=%q,namespace=%q,job=%q} == 0`, standInProject, stackCluster, standInNamespace, turnon.FanoutJob(testRelease))
 	policies := map[string]map[string]any{
-		turnon.FanoutTargetDownPolicy: policy(turnon.FanoutTargetDownPolicy, up+" == 0 or (absent_over_time("+up+"[5m]) and on () (count_over_time("+up+"[20h]) > 0))", 300*time.Second),
+		turnon.FanoutTargetDownPolicy: policy(turnon.FanoutTargetDownPolicy, targetDown, 300*time.Second),
 	}
 	for _, rule := range group.Rules {
 		if rule.Annotations["owner"] != "marks" {

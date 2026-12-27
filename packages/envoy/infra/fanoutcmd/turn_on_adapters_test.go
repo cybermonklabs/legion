@@ -151,7 +151,7 @@ func TestThePolicyReaderReadsPoliciesAndChannels(t *testing.T) {
 	})
 	t.Run("a display name no policy has", func(t *testing.T) {
 		reader, _ := start(t, policies, channels, http.StatusOK)
-		if got, err := reader.Policies(t.Context(), "envoy_marks_guard_failing"); err != nil || len(got) != 0 {
+		if got, err := reader.Policies(t.Context(), "envoy_marks_fanout_lag"); err != nil || len(got) != 0 {
 			t.Errorf("Policies = %+v, %v; want none", got, err)
 		}
 	})

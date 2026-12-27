@@ -20,11 +20,9 @@ import (
 // (INFRA-9520's declared form): one for each rule of the rules file at rulesFile that the owner
 // marks answers, under its alert name, with one PromQL condition whose query is its expression
 // rendered by alertrules for the stack, whose duration is its for and whose evaluation interval is
-// 30 seconds; and one for turnon.FanoutTargetDownPolicy, whose query is
-// T == 0 or (absent_over_time(T[5m]) and on () (count_over_time(T[20h]) > 0)) for T fan-out's up
-// within the stack, with a duration of 300 seconds. Each is enabled, of severity ERROR, with one
-// enabled channel of a type that needs no verification. A test changes or removes a policy to plant
-// a fault.
+// 30 seconds; and one for turnon.FanoutTargetDownPolicy, whose query is fan-out's up within the
+// stack == 0, with a duration of 300 seconds. Each is enabled, of severity ERROR, with one enabled
+// channel of a type that needs no verification. A test changes or removes a policy to plant a fault.
 type PolicyStore struct {
 	mu       sync.Mutex
 	policies map[string]turnon.Policy
@@ -42,9 +40,8 @@ func NewPolicyStore(t testing.TB, rulesFile string, stack turnon.Stack, release 
 	if err != nil {
 		t.Fatalf("render the rules file for the stack: %v", err)
 	}
-	up := fmt.Sprintf(`up{project_id=%q,cluster=%q,namespace=%q,job=%q}`, stack.ProjectID, stack.Cluster, stack.Namespace, turnon.FanoutJob(release))
 	conditions := map[string]turnon.Condition{turnon.FanoutTargetDownPolicy: {
-		Query:              up + " == 0 or (absent_over_time(" + up + "[5m]) and on () (count_over_time(" + up + "[20h]) > 0))",
+		Query:              fmt.Sprintf(`up{project_id=%q,cluster=%q,namespace=%q,job=%q} == 0`, stack.ProjectID, stack.Cluster, stack.Namespace, turnon.FanoutJob(release)),
 		Duration:           300 * time.Second,
 		EvaluationInterval: 30 * time.Second,
 	}}

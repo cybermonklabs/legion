@@ -37,4 +37,4 @@ packages/envoy/alerts, then TestMarksVMail6:
 +        value: 0
          reason: Fan-out wakes a marked session's owner when a copy waits and again each re-wake interval, and a running owner resumes the agent that handles it, so a copy unhandled for an hour, or a copy age read still pending an hour after its partition's activation, is an owner that is stopped or that reads its wakes and does not resume its agent (spec component 7, the unhandled-copy alert at one hour).
  
-   - name: envoy_marks_restored_untouched
+   - name: envoy_marks_fanout_lag

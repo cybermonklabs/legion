@@ -760,22 +760,20 @@ func (f *Fanout) scrapeNow() (map[string]float64, error) {
 	return out, nil
 }
 
-// SeriesScrapeEvery is how often a SeriesScraper scrapes: promtool's step for JudgeRule.
+// SeriesScrapeEvery is how often a SeriesScraper scrapes.
 const SeriesScrapeEvery = time.Second
 
-// SeriesScraper scrapes the samples of one series from a replica each SeriesScrapeEvery, as
-// Prometheus scrapes the rig, until the test ends, for JudgeRule.
+// SeriesScraper keeps the samples of one series of a replica, scraped each SeriesScrapeEvery until
+// the test ends.
 type SeriesScraper struct {
-	name string
-	mu   sync.Mutex
-	f    *Fanout
-	out  []Sample
+	mu  sync.Mutex
+	out []Sample
 }
 
-// StartSeriesScraper scrapes name from the replica Watch names until the test ends.
-func StartSeriesScraper(t *testing.T, name string) *SeriesScraper {
+// StartSeriesScraper scrapes f's series name from now until the test ends.
+func StartSeriesScraper(t *testing.T, f *Fanout, name string) *SeriesScraper {
 	t.Helper()
-	s := &SeriesScraper{name: name}
+	s := &SeriesScraper{}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -787,7 +785,7 @@ func StartSeriesScraper(t *testing.T, name string) *SeriesScraper {
 			case <-ctx.Done():
 				return
 			case now := <-tick.C:
-				s.scrape(now)
+				s.scrape(f, name, now)
 			}
 		}
 	}()
@@ -798,20 +796,7 @@ func StartSeriesScraper(t *testing.T, name string) *SeriesScraper {
 	return s
 }
 
-// Watch scrapes f from now on.
-func (s *SeriesScraper) Watch(f *Fanout) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.f = f
-}
-
-func (s *SeriesScraper) scrape(now time.Time) {
-	s.mu.Lock()
-	f := s.f
-	s.mu.Unlock()
-	if f == nil {
-		return
-	}
+func (s *SeriesScraper) scrape(f *Fanout, name string, now time.Time) {
 	values, err := f.scrapeNow()
 	if err != nil {
 		return
@@ -819,7 +804,7 @@ func (s *SeriesScraper) scrape(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for key, value := range values {
-		if series, _, _ := strings.Cut(key, "{"); series == s.name {
+		if series, _, _ := strings.Cut(key, "{"); series == name {
 			s.out = append(s.out, Sample{Series: key, At: now, Value: value})
 		}
 	}

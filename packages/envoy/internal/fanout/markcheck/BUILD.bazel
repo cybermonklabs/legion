@@ -4,7 +4,7 @@ go_library(
     name = "markcheck",
     srcs = [
         "firingat.go",
-        "judgerule.go",
+        "promtool.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/markcheck",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -18,7 +18,6 @@ go_test(
     name = "markcheck_test",
     srcs = [
         "firingat_test.go",
-        "judgerule_test.go",
         "receiptwaits_test.go",
     ],
     data = [

@@ -492,11 +492,9 @@ func policyForms(in Inputs) (map[string]Condition, error) {
 	return forms, nil
 }
 
-// targetDownQuery is envoy-fanout-target-down's query: T == 0, or T absent for 5 minutes where it
-// was written in the 20 hours before, T being up of fan-out's job within the stack.
+// targetDownQuery is envoy-fanout-target-down's query: up of fan-out's job within the stack == 0.
 func targetDownQuery(stack Stack, release string) string {
-	t := fmt.Sprintf(`up{project_id=%q,cluster=%q,namespace=%q,job=%q}`, stack.ProjectID, stack.Cluster, stack.Namespace, FanoutJob(release))
-	return t + " == 0 or (absent_over_time(" + t + "[5m]) and on () (count_over_time(" + t + "[20h]) > 0))"
+	return fmt.Sprintf(`up{project_id=%q,cluster=%q,namespace=%q,job=%q} == 0`, stack.ProjectID, stack.Cluster, stack.Namespace, FanoutJob(release))
 }
 
 // owners checks each expected owner's Deployment's owner-serves label, the key --owner-serves-label

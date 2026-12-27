@@ -165,9 +165,8 @@ func testForms() map[string]Condition {
 	if err != nil {
 		panic(err)
 	}
-	up := `up{project_id="example-project",cluster="example-cluster",namespace="example-ns",job="hub-a-fanout"}`
 	forms := map[string]Condition{FanoutTargetDownPolicy: {
-		Query:              up + " == 0 or (absent_over_time(" + up + "[5m]) and on () (count_over_time(" + up + "[20h]) > 0))",
+		Query:              `up{project_id="example-project",cluster="example-cluster",namespace="example-ns",job="hub-a-fanout"} == 0`,
 		Duration:           5 * time.Minute,
 		EvaluationInterval: 30 * time.Second,
 	}}
@@ -299,22 +298,22 @@ func TestJudgeFailsEachFault(t *testing.T) {
 			r.answer("up", fanoutJob)
 		}, "fanout_targets", ""},
 		{"a missing policy", func(r *Reading) {
-			r.Policies[2].Policies = nil
-		}, "policy.envoy_marks_reconcile_held", ""},
+			r.Policies[1].Policies = nil
+		}, "policy.envoy_marks_fanout_lag", ""},
 		{"a disabled policy", func(r *Reading) {
 			r.Policies[0].Policies[0].Enabled = false
 		}, "policy.envoy_marks_copy_unhandled_hour", ""},
 		{"a policy with a validity error", func(r *Reading) {
-			r.Policies[5].Policies[0].Validity = "the condition's query does not parse"
+			r.Policies[2].Policies[0].Validity = "the condition's query does not parse"
 		}, "policy." + FanoutTargetDownPolicy, "does not parse"},
 		{"a policy with no channel", func(r *Reading) {
 			r.Policies[1].Policies[0].Channels = nil
-		}, "policy.envoy_marks_restored_untouched", ""},
+		}, "policy.envoy_marks_fanout_lag", ""},
 		{"a policy whose channel is disabled", func(r *Reading) {
-			r.Policies[3].Policies[0].Channels[0].Enabled = false
-		}, "policy.envoy_marks_guard_failing", "notificationChannels/1"},
+			r.Policies[0].Policies[0].Channels[0].Enabled = false
+		}, "policy.envoy_marks_copy_unhandled_hour", "notificationChannels/1"},
 		{"a policy whose channel is unverified", func(r *Reading) {
-			r.Policies[4].Policies[0].Channels[1].Verification = "UNVERIFIED"
+			r.Policies[1].Policies[0].Channels[1].Verification = "UNVERIFIED"
 		}, "policy.envoy_marks_fanout_lag", "notificationChannels/2"},
 		{"a policy with two conditions", func(r *Reading) {
 			p := &r.Policies[0].Policies[0]
@@ -322,42 +321,42 @@ func TestJudgeFailsEachFault(t *testing.T) {
 		}, "policy.envoy_marks_copy_unhandled_hour", "2 conditions"},
 		{"a policy whose one condition is not PromQL", func(r *Reading) {
 			r.Policies[1].Policies[0].Conditions = []Condition{{}}
-		}, "policy.envoy_marks_restored_untouched", "PromQL"},
+		}, "policy.envoy_marks_fanout_lag", "PromQL"},
 		{"a policy whose query differs from the rule's", func(r *Reading) {
-			r.Policies[2].Policies[0].Conditions[0].Query += " > 1"
-		}, "policy.envoy_marks_reconcile_held", "query"},
+			r.Policies[0].Policies[0].Conditions[0].Query += " > 1"
+		}, "policy.envoy_marks_copy_unhandled_hour", "query"},
 		{"a policy whose duration differs from the rule's for", func(r *Reading) {
-			r.Policies[3].Policies[0].Conditions[0].Duration += time.Minute
-		}, "policy.envoy_marks_guard_failing", "duration"},
+			r.Policies[1].Policies[0].Conditions[0].Duration += time.Minute
+		}, "policy.envoy_marks_fanout_lag", "duration"},
 		{"a policy whose evaluation interval differs", func(r *Reading) {
-			r.Policies[4].Policies[0].Conditions[0].EvaluationInterval = time.Minute
+			r.Policies[1].Policies[0].Conditions[0].EvaluationInterval = time.Minute
 		}, "policy.envoy_marks_fanout_lag", "evaluation interval"},
 		{"a policy whose selector answers no series", func(r *Reading) {
 			selectors, _ := querySelectors(r.Policies[0].Policies[0].Conditions[0].Query)
 			r.PolicySelectors[selectors[0].withStack(testStack)] = SeriesAnswer{}
 		}, "policy.envoy_marks_copy_unhandled_hour", "no series"},
 		{"a policy whose selector's read fails", func(r *Reading) {
-			selectors, _ := querySelectors(r.Policies[3].Policies[0].Conditions[0].Query)
+			selectors, _ := querySelectors(r.Policies[1].Policies[0].Conditions[0].Query)
 			r.PolicySelectors[selectors[0].withStack(testStack)] = SeriesAnswer{Err: errors.New("query answered 400")}
-		}, "policy.envoy_marks_guard_failing", "400"},
+		}, "policy.envoy_marks_fanout_lag", "400"},
 		{"a policy whose query does not parse", func(r *Reading) {
-			r.Policies[5].Policies[0].Conditions[0].Query = `up{job="hub-a-fanout"`
+			r.Policies[2].Policies[0].Conditions[0].Query = `up{job="hub-a-fanout"`
 		}, "policy." + FanoutTargetDownPolicy, "does not parse"},
 		{"a policy of another severity", func(r *Reading) {
-			r.Policies[2].Policies[0].Severity = "WARNING"
-		}, "policy.envoy_marks_reconcile_held", "severity"},
+			r.Policies[0].Policies[0].Severity = "WARNING"
+		}, "policy.envoy_marks_copy_unhandled_hour", "severity"},
 		{"the target-down policy with another query", func(r *Reading) {
-			c := &r.Policies[5].Policies[0].Conditions[0]
-			c.Query = `up{project_id="example-project",cluster="example-cluster",namespace="example-ns",job="hub-a-fanout"} == 0`
+			up := `up{project_id="example-project",cluster="example-cluster",namespace="example-ns",job="hub-a-fanout"}`
+			r.Policies[2].Policies[0].Conditions[0].Query = up + " == 0 or absent_over_time(" + up + "[5m])"
 		}, "policy." + FanoutTargetDownPolicy, "query"},
 		{"the target-down policy with another duration", func(r *Reading) {
-			r.Policies[5].Policies[0].Conditions[0].Duration = 0
+			r.Policies[2].Policies[0].Conditions[0].Duration = 0
 		}, "policy." + FanoutTargetDownPolicy, "duration"},
 		{"the target-down policy disabled", func(r *Reading) {
-			r.Policies[5].Policies[0].Enabled = false
+			r.Policies[2].Policies[0].Enabled = false
 		}, "policy." + FanoutTargetDownPolicy, "disabled"},
 		{"a policy that cannot be read", func(r *Reading) {
-			r.Policies[4] = PolicyReading{DisplayName: r.Policies[4].DisplayName, Err: errors.New("403 PERMISSION_DENIED")}
+			r.Policies[1] = PolicyReading{DisplayName: r.Policies[1].DisplayName, Err: errors.New("403 PERMISSION_DENIED")}
 		}, "policy.envoy_marks_fanout_lag", "PERMISSION_DENIED"},
 		{"an owner without the label", func(r *Reading) {
 			delete(r.Owners[0].Labels, testLabel)

@@ -6,10 +6,10 @@ promtool 3.16.0 from packages/envoy/alerts, then TestMarksVLongStop1:
 
 --- a/packages/envoy/alerts/delivery.rules.rendered.yaml
 +++ b/packages/envoy/alerts/delivery.rules.rendered.yaml
-@@ -50,9 +50,3 @@ groups:
+@@ -32,9 +32,3 @@ groups:
          annotations:
            owner: marks
-           summary: A fan-out partition's start guard has refused its probe of envoy_session_marks for 5 minutes, or fan-out's series of it has gone.
+           summary: A copy at a marked session, or a pending copy age read, has waited an hour unhandled, or fan-out's series of that age has gone.
 -      - alert: envoy_marks_fanout_lag
 -        expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"})[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"})[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"})[24h55m:1m])))) > 172800 or max by (partition) (last_over_time(envoy_marks_ends_lag_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[24h55m]) + time() - max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"})[24h55m:1m]) and (max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"})[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"})[24h55m:1m])))) > 172800 or count(count by (partition) (last_over_time(envoy_fanout_partition_lag_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[24h]))) < max(last_over_time(envoy_marks_partitions_configured{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[24h])) or absent_over_time(envoy_fanout_partition_lag_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[24h])
 -        for: 0s
@@ -18,10 +18,10 @@ promtool 3.16.0 from packages/envoy/alerts, then TestMarksVLongStop1:
 -          summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.
 --- a/packages/envoy/alerts/delivery.rules.test-stack.yaml
 +++ b/packages/envoy/alerts/delivery.rules.test-stack.yaml
-@@ -50,9 +50,3 @@ groups:
+@@ -32,9 +32,3 @@ groups:
          annotations:
            owner: marks
-           summary: A fan-out partition's start guard has refused its probe of envoy_session_marks for 5 minutes, or fan-out's series of it has gone.
+           summary: A copy at a marked session, or a pending copy age read, has waited an hour unhandled, or fan-out's series of that age has gone.
 -      - alert: envoy_marks_fanout_lag
 -        expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m])))) > 172800 or max by (partition) (last_over_time(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h55m]) + time() - max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) and (max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m])))) > 172800 or count(count by (partition) (last_over_time(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h]))) < max(last_over_time(envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h])) or absent_over_time(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h])
 -        for: 0s
@@ -30,10 +30,10 @@ promtool 3.16.0 from packages/envoy/alerts, then TestMarksVLongStop1:
 -          summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.
 --- a/packages/envoy/alerts/delivery.rules.yaml
 +++ b/packages/envoy/alerts/delivery.rules.yaml
-@@ -89,13 +89,3 @@ rules:
-       failing:
-         value: 0
-         reason: The series is 1 while a partition's start guard has its probe of envoy_session_marks refused, and the partition applies no mark meanwhile, so any partition refused for the 5 minutes of the rule's for needs an operator (spec component 7, the start guard's alert after 5 minutes).
+@@ -59,13 +59,3 @@ rules:
+       seconds:
+         value: 3600
+         reason: Fan-out wakes a marked session's owner when a copy waits and again each re-wake interval, and a running owner resumes the agent that handles it, so a copy unhandled for an hour, or a copy age read still pending an hour after its partition's activation, is an owner that is stopped or that reads its wakes and does not resume its agent (spec component 7, the unhandled-copy alert at one hour).
 -
 -  - name: envoy_marks_fanout_lag
 -    summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.

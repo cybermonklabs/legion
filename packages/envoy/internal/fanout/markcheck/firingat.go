@@ -70,7 +70,7 @@ func FiringAt(rule alertrules.Rule, samples []Sample, at []time.Time) ([]bool, e
 			start = s.At
 		}
 	}
-	series, _ := inputSeries(samples)
+	series := inputSeries(samples)
 	test := ruleTest{Interval: judgeStep.String()}
 	for _, name := range slices.Sorted(maps.Keys(series)) {
 		test.InputSeries = append(test.InputSeries, inputSerie{Series: name, Values: series[name]})
@@ -81,7 +81,7 @@ func FiringAt(rule alertrules.Rule, samples []Sample, at []time.Time) ([]bool, e
 			return nil, fmt.Errorf("markcheck: %s is before the first sample, at %s", when, start)
 		}
 		steps[i] = when.Sub(start).Round(judgeStep)
-		test.AlertRuleTest = append(test.AlertRuleTest, alertRuleTest{EvalTime: steps[i].String(), Alertname: rule.Name, ExpAlerts: []expAlert{}})
+		test.AlertRuleTest = append(test.AlertRuleTest, alertRuleTest{EvalTime: steps[i].String(), Alertname: rule.Name, ExpAlerts: []struct{}{}})
 	}
 	data, err := yaml.Marshal(ruleTestFile{RuleFiles: []string{"rules.yaml"}, EvaluationInterval: judgeStep.String(), Tests: []ruleTest{test}})
 	if err != nil {

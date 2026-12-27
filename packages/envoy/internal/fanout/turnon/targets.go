@@ -65,15 +65,12 @@ func PartitionSeries() []string {
 	}
 }
 
-// PolicyNames are the display names of the alert policies the read requires: the five rules of
+// PolicyNames are the display names of the alert policies the read requires: the two rules of
 // delivery.rules.yaml that the owner marks answers, as alertrules renders their alert names, and
 // INFRA-8633's envoy-fanout-target-down.
 func PolicyNames() []string {
 	return []string{
 		"envoy_marks_copy_unhandled_hour",
-		"envoy_marks_restored_untouched",
-		"envoy_marks_reconcile_held",
-		"envoy_marks_guard_failing",
 		"envoy_marks_fanout_lag",
 		FanoutTargetDownPolicy,
 	}

@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/alertrules"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/marks"
@@ -1026,68 +1024,8 @@ func craFillAfterRestore(t *testing.T, r *Rig) []uint64 {
 	return r.FillMarks(t)
 }
 
-// craRule is the alert rule name of the alert rules file, read through alertrules as the
-// deployment's alert policies read it.
-func craRule(t *testing.T, name string) alertrules.Rule {
-	t.Helper()
-	file, err := alertrules.Load(filepath.Join("..", "..", "..", "alerts", "delivery.rules.yaml"))
-	if err != nil {
-		t.Fatalf("load the alert rules: %v", err)
-	}
-	for _, rule := range file.Rules {
-		if rule.Name == name {
-			return rule
-		}
-	}
-	t.Fatalf("the alert rules hold no rule %s", name)
-	return alertrules.Rule{}
-}
-
-// craJudge is JudgeRule of rule at hold over samples, failing the test where promtool cannot judge.
-func craJudge(t *testing.T, rule alertrules.Rule, hold time.Duration, samples []Sample) bool {
-	t.Helper()
-	fired, err := JudgeRule(rule, hold, samples)
-	if err != nil {
-		t.Fatalf("judge %s at for %s over %d samples: %v", rule.Name, hold, len(samples), err)
-	}
-	return fired
-}
-
-// craHeldFrom is the time of the first of samples, envoy_marks_reconcile_held's, that holds
-// partition 0 at step with key, false for none.
-func craHeldFrom(samples []Sample, step, key string) (time.Time, bool) {
-	want := []string{`partition="0"`, `step="` + step + `"`, `key="` + key + `"`}
-	for _, s := range samples {
-		matches := s.Value == 1
-		for _, label := range want {
-			matches = matches && strings.Contains(s.Series, label)
-		}
-		if matches {
-			return s.At, true
-		}
-	}
-	return time.Time{}, false
-}
-
-// craJudgeHeld waits until envoy_marks_reconcile_held of partition 0 at step with key has stood its
-// for, hold, and a few scrapes more, and fails the test unless rule, rendered at that for, is quiet
-// over the samples short of it and fires over them all.
-func craJudgeHeld(t *testing.T, scraper *SeriesScraper, rule alertrules.Rule, hold time.Duration, step, key string) {
-	t.Helper()
-	from := testwait.Until(t, "the scraped series to hold "+step+" "+key, func() (time.Time, bool) {
-		return craHeldFrom(scraper.Before(time.Now()), step, key)
-	})
-	testwait.Until(t, "the held series to stand its for and a few scrapes more", func() (time.Duration, bool) {
-		since := time.Since(from)
-		return since, since > hold+3*SeriesScrapeEvery
-	})
-	if early := from.Add(hold - 3*SeriesScrapeEvery); craJudge(t, rule, hold, scraper.Before(early)) {
-		t.Errorf("%s fired over the samples before %s, short of its for %s", rule.Name, early.Format(time.RFC3339Nano), hold)
-	}
-	if !craJudge(t, rule, hold, scraper.Before(time.Now())) {
-		t.Errorf("%s did not fire once %s %s had stood its for %s", rule.Name, step, key, hold)
-	}
-}
+// craHoldStands is how long the hold series must have read 1 before CR16 raises the byte limit.
+const craHoldStands = 30 * time.Second
 
 // craProjectKeys are 64 project keys, a record's most.
 func craProjectKeys() []string {
@@ -1114,29 +1052,26 @@ func craRefusals(answers []TimedAnswer) []time.Time {
 
 // marks-v-copy (15), CR16, a forward write that the full bucket refuses: repair envoy_session_marks
 // so that one copy is newer than its restored record and one restored record must be deleted, with
-// the re-wake interval at three minutes, under a test byte limit at which the repair's reconcile-gen
-// put and the reconcile's fanout-fence and reconcile-gen puts land but the record it writes forward
-// does not, even once the delete has freed the deleted record's bytes: the record written forward
-// holds 64 project keys and a 256-byte title, and the deleted record neither; once the held-reconcile
-// alert has fired, its for at Settings.ReconcileHeld, raise the limit right after a refused put of
-// the forward write. Pass: the reconcile makes the delete first, then the forward write; the full
-// bucket refuses it; it is put again, with a backoff from one second up to one minute, until the
-// raise frees room, and then lands within a minute of the raise; meanwhile the gate holds, copies go
-// on, and the held-reconcile alert fires after its for. The deleted record is one whose owner ended
+// the re-wake interval set to at least three minutes, and raise the limit right after a refused put
+// of the forward write, once the hold series has read 1 for at least 30 seconds, under a test byte
+// limit at which the repair's reconcile-gen put and the reconcile's fanout-fence and reconcile-gen
+// puts land but the record that it writes forward does not, even once the delete has freed the
+// deleted record's bytes: the record written forward holds 64 project keys and a 256-byte title, and
+// the deleted record neither. Pass: the reconcile makes the delete first, then the forward write; the
+// full bucket refuses it; it is put again, with a backoff from one second up to one minute, until the
+// raise frees room, and then lands within a minute of the raise. Meanwhile the gate holds, copies go
+// on, and the hold series reads 1 until that write lands. The deleted record is one whose owner ended
 // it after the backup and which fan-out deleted at its keep, leaving its tombstone.
 func TestMarksVCopy15CR16(t *testing.T) {
 	t.Parallel()
 	r := StartRig(t, RigOptions{MarksMaxBytes: craFullMarksBytes})
 	ctx := testnats.Context(t)
-	rule, hold := craRule(t, service.ReconcileHeldSeries), r.Settings.ReconcileHeld
 	fence := NewFenceHold()
 	opts := r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{MarkStore: fence.Wrap}})
 	opts.Marks.RewakeInterval = max(opts.Marks.RewakeInterval, craRewakeFloor)
 	f := r.StartFanout(t, 0, opts)
 	t.Cleanup(fence.Release)
 	r.AwaitMarksOn(t, f)
-	scraper := StartSeriesScraper(t, service.ReconcileHeldSeries)
-	scraper.Watch(f)
 
 	const gone, raised, other = "ses_cr16_gone", "ses_cr16_raised", "ses_cr16_other"
 	big := r.Heads.ContextOf(raised, native.NewContextAuthority(native.ProjectScopePerson, false, craProjectKeys(), nativeaccounts.RigOwner, 1))
@@ -1177,6 +1112,7 @@ func TestMarksVCopy15CR16(t *testing.T) {
 		refused := len(craRefusals(puts.Answers()))
 		return fmt.Sprintf("%s's record kept %t, reconcile_put %v, %d refused puts", gone, kept, held, refused), !kept && held == 1 && refused > 0
 	})
+	scraper, heldAt := StartSeriesScraper(t, f, service.ReconcileHeldSeries), time.Now()
 	if ds, ps := deletes.Answers(), puts.Answers(); len(ds) == 0 || !ds[0].At.Before(ps[0].At) {
 		t.Errorf("the reconcile's delete was answered %+v and its first forward put at %s, want the delete first", ds, ps[0].At)
 	}
@@ -1199,7 +1135,7 @@ func TestMarksVCopy15CR16(t *testing.T) {
 	})
 	r.AwaitCheckpointPast(t, 0, mail)
 
-	craJudgeHeld(t, scraper, rule, hold, "reconcile_put", "")
+	testwait.Span(t, time.Until(heldAt.Add(r.AtScale(t, craHoldStands))), "the hold series reads 1 for this span before the raise")
 	before := len(craRefusals(puts.Answers()))
 	testwait.Until(t, "the next refused put of the forward write", func() (int, bool) {
 		n := len(craRefusals(puts.Answers()))
@@ -1228,6 +1164,25 @@ func TestMarksVCopy15CR16(t *testing.T) {
 		t.Errorf("the refused forward write was put again after %v, want a backoff from one second up to one minute", gaps)
 	}
 	r.AwaitMarksOn(t, f)
+	answers := puts.Answers()
+	landing := slices.IndexFunc(answers, func(a TimedAnswer) bool { return ErrCode(a.Answer) == 0 })
+	if landing < 0 {
+		t.Fatalf("the proxy passed on %d answers to the forward write, want one that stored it", len(answers))
+	}
+	held := 0
+	for _, s := range scraper.Before(answers[landing].At.Add(-SeriesScrapeEvery)) {
+		if !strings.Contains(s.Series, `partition="0"`) || !strings.Contains(s.Series, `step="reconcile_put"`) || !strings.Contains(s.Series, `key=""`) {
+			continue
+		}
+		held++
+		if s.Value != 1 {
+			t.Errorf("%s read %v at %s, want 1 until the forward write landed at %s", s.Series, s.Value, s.At.Format(time.RFC3339Nano), answers[landing].At.Format(time.RFC3339Nano))
+			break
+		}
+	}
+	if held == 0 {
+		t.Errorf("no scrape read partition 0's %s at reconcile_put before the forward write landed", service.ReconcileHeldSeries)
+	}
 }
 
 // marks-v-copy (15), CR17, a recovery that leaves envoy_session_marks empty: with copies standing
@@ -2029,20 +1984,16 @@ const craHeldPurge = 5 * time.Minute
 // holding a record whose owner ended it after the backup and whose record fan-out deleted at its
 // keep, and a record older than its copy; then it reads. Pass: it answers unavailable, never
 // changed or unchanged; the reconcile takes no branch, deletes and writes forward nothing, reads it
-// again once a minute, exports 1 on that key's series, and the hour rule fires, its for at
-// Settings.ReconcileHeld; once it reads, the reconcile settles every session and writes
-// marks-reconciled.
+// again once a minute and exports 1 on that key's series; once it reads, the reconcile settles
+// every session and writes marks-reconciled.
 func TestMarksVCopy15CR29(t *testing.T) {
 	t.Parallel()
 	r := StartRig(t, RigOptions{})
-	rule, hold := craRule(t, service.ReconcileHeldSeries), r.Settings.ReconcileHeld
 	keys := NewUnreadableKeys()
 	opts := r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{MarkStore: keys.Wrap}})
 	opts.Marks.UnreadablePurgeAfter = craHeldPurge
 	f := r.StartFanout(t, 0, opts)
 	r.AwaitMarksOn(t, f)
-	scraper := StartSeriesScraper(t, service.ReconcileHeldSeries)
-	scraper.Watch(f)
 	const gone, raised = "ses_cr29_gone", "ses_cr29_raised"
 	for _, sid := range []string{gone, raised} {
 		r.RegisteredContext(t, sid, 1)
@@ -2065,13 +2016,15 @@ func TestMarksVCopy15CR29(t *testing.T) {
 		held := f.ReconcileHeld(t, 0, "reconcile_put", native.MarksIdentityKey)
 		return held, held == 1
 	})
-	craJudgeHeld(t, scraper, rule, hold, "reconcile_put", native.MarksIdentityKey)
 	reads := testwait.Until(t, "the reconcile to read marks-identity again", func() ([]time.Time, bool) {
 		reads := keys.Reads(native.MarksIdentityKey)
 		return reads, len(reads) >= 2
 	})
 	if gap := reads[1].Sub(reads[0]); gap < 50*time.Second || gap > 75*time.Second {
 		t.Errorf("the reconcile read the unreadable marks-identity again %s after its first read, want once a minute", gap)
+	}
+	if held := f.ReconcileHeld(t, 0, "reconcile_put", native.MarksIdentityKey); held != 1 {
+		t.Errorf("while marks-identity cannot be read %s reads %v on its key, want 1", service.ReconcileHeldSeries, held)
 	}
 	if _, _, ok := r.RecordAt(t, gone); !ok {
 		t.Errorf("while marks-identity cannot be read the restored record of %s was deleted, want no branch taken", gone)

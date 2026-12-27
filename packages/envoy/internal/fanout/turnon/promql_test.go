@@ -73,8 +73,8 @@ func TestQuerySelectorsFindsEverySelector(t *testing.T) {
 			}
 		}
 	}
-	if rules != 5 {
-		t.Errorf("the rules file holds %d rules the owner marks answers, want 5", rules)
+	if rules != 2 {
+		t.Errorf("the rules file holds %d rules the owner marks answers, want 2", rules)
 	}
 
 	for _, row := range []struct {

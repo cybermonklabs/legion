@@ -5,7 +5,6 @@ package markcheck
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,81 +29,9 @@ const guardProbe = "$JS.API.STREAM.INFO.KV_" + native.MarksBucket
 // ahead of every hold.
 const answerBound = time.Minute
 
-// guardScraper scrapes envoy_marks_start_guard_failing from the replica it watches once a second.
-type guardScraper struct {
-	mu      sync.Mutex
-	f       *Fanout
-	samples []Sample
-	stop    chan struct{}
-	done    chan struct{}
-}
-
-// startGuardScraper scrapes f until the case stops it or ends.
-func startGuardScraper(t *testing.T, f *Fanout) *guardScraper {
-	s := &guardScraper{f: f, stop: make(chan struct{}), done: make(chan struct{})}
-	go func() {
-		defer close(s.done)
-		tick := time.NewTicker(time.Second)
-		defer tick.Stop()
-		for {
-			s.scrape()
-			select {
-			case <-s.stop:
-				return
-			case <-tick.C:
-			}
-		}
-	}()
-	t.Cleanup(s.halt)
-	return s
-}
-
-func (s *guardScraper) scrape() {
-	s.mu.Lock()
-	f := s.f
-	s.mu.Unlock()
-	values, err := f.scrapeValues()
-	if err != nil {
-		return
-	}
-	at := time.Now()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for series, v := range values {
-		if series == service.StartGuardFailingSeries || strings.HasPrefix(series, service.StartGuardFailingSeries+"{") {
-			s.samples = append(s.samples, Sample{Series: series, At: at, Value: v})
-		}
-	}
-}
-
-// watch moves the scraper to f, a replica that took the place of the one it watched.
-func (s *guardScraper) watch(f *Fanout) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.f = f
-}
-
-func (s *guardScraper) halt() {
-	select {
-	case <-s.stop:
-	default:
-		close(s.stop)
-	}
-	<-s.done
-}
-
-// between are the samples scraped from from up to to.
-func (s *guardScraper) between(from, to time.Time) []Sample {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []Sample
-	for _, sample := range s.samples {
-		if !sample.At.Before(from) && sample.At.Before(to) {
-			out = append(out, sample)
-		}
-	}
-	return out
-}
+// guardOffFor is how long the case keeps ENVOY_FANOUT_MARKS off while it reads the start guard's
+// series.
+const guardOffFor = 30 * time.Second
 
 // answeredWithin waits up to answerBound for owner's answer to sid's mark under id on its lane.
 func answeredWithin(t *testing.T, r *Rig, what, owner, sid, id string) LaneAnswer {
@@ -157,25 +84,21 @@ func ownerMark(t *testing.T, o *fanouttest.Owner, owner, sid string, binding, n 
 
 // marks-v-mail (10): with fan-out's grant lacking only its import of
 // $JS.API.STREAM.INFO.KV_envoy_session_marks, while its context head read, the owner stand-in's mark
-// publish and fan-out's owner-lane publish stay granted, keep ENVOY_FANOUT_MARKS off for more than
-// the guard rule's for and mark a session; turn it on, so the start guard's leader STREAM.INFO of
-// KV_envoy_session_marks is refused, mark again, and keep that import withheld for more than the
-// rule's for; grant that import, and mark again once one minute has passed and marks-reconciled
-// names the current identities; the rig's marks-on object exists throughout. Then let a second
-// owner, whose token is not in ENVOY_FANOUT_OWNER_LANES, mark, through an account of its own that
-// imports its mark subject, a session whose live contexts all name that second owner; then the same
-// while the reconcile's gate holds after a new identity of envoy_session_marks. Pass: the first two
-// marks are answered refused: off and apply nothing, while the setting is off the start guard's
-// series reads 0 and its rule stays quiet, once the setting is on the series reads 1 with its last
-// answer while the probe is refused and its rule fires after its for, and the third mark is
-// applied, and the second owner's mark is answered refused: off and applies nothing, also while
-// the gate holds.
+// publish and fan-out's owner-lane publish stay granted, keep ENVOY_FANOUT_MARKS off for at least 30
+// seconds and mark a session; turn it on, so the start guard's leader STREAM.INFO of
+// KV_envoy_session_marks is refused, and mark again; grant that import, and mark again once one
+// minute has passed and marks-reconciled names the current identities; the rig's marks-on object
+// exists throughout. Then let a second owner, whose token is not in ENVOY_FANOUT_OWNER_LANES, mark,
+// through an account of its own that imports its mark subject, a session whose live contexts all name
+// that second owner; then the same while the reconcile's gate holds after a new identity of
+// envoy_session_marks. Pass: the first two marks are answered refused: off and apply nothing, while
+// the setting is off the start guard's series reads 0, once the setting is on it reads 1 with its
+// last answer while the probe is refused, and the third mark is applied, and the second owner's mark
+// is answered refused: off and applies nothing, also while the gate holds.
 func TestMarksVMail10(t *testing.T) {
 	t.Parallel()
 	const undeclared, sid, other = "undeclared", "ses_guarded", "ses_undeclared_owner"
 	r := StartRig(t, RigOptions{Owners: []string{undeclared}})
-	rule := vcopyRule(t, "envoy_marks_guard_failing")
-	hold := r.AtScale(t, 5*time.Minute)
 	declared := func(opts service.Options) service.Options {
 		opts.Settings.OwnerLanes = slices.DeleteFunc(slices.Clone(opts.Settings.OwnerLanes), func(o string) bool { return o == undeclared })
 		return opts
@@ -187,7 +110,6 @@ func TestMarksVMail10(t *testing.T) {
 	offOpts.Settings.Marks = false
 	off := r.StartFanout(t, 0, offOpts, withhold)
 	awaitOwns(t, r, off)
-	scraper := startGuardScraper(t, off)
 	c := r.Context(sid, 1, 1)
 	c.Register()
 	r.AwaitItems(t, "the registration", c, native.MarkerRegistration)
@@ -195,25 +117,20 @@ func TestMarksVMail10(t *testing.T) {
 	offAt := time.Now()
 	id, _ := r.Mark(t, sid, 1, 1)
 	requireRefusedOff(t, r, "with ENVOY_FANOUT_MARKS off", sid, answeredWithin(t, r, "with ENVOY_FANOUT_MARKS off", nativeaccounts.RigOwner, sid, id))
-	testwait.Span(t, time.Until(offAt.Add(hold+guardSlack)), "the setting stays off past the guard rule's for")
-	offSamples := scraper.between(offAt, time.Now())
-	for _, s := range offSamples {
-		if s.Value != 0 {
-			t.Errorf("with ENVOY_FANOUT_MARKS off, %s read %v at %s, want 0", s.Series, s.Value, s.At.Format(time.RFC3339))
-			break
+	for until := offAt.Add(r.AtScale(t, guardOffFor)); time.Now().Before(until); testwait.Pause(time.Second) {
+		samples := off.Series(t, service.StartGuardFailingSeries)
+		if len(samples) == 0 {
+			t.Fatalf("with ENVOY_FANOUT_MARKS off, fan-out serves no %s", service.StartGuardFailingSeries)
 		}
-	}
-	if len(offSamples) == 0 {
-		t.Fatalf("no sample of %s was scraped while the setting was off", service.StartGuardFailingSeries)
-	}
-	if fired := vcopyJudge(t, rule, hold, offSamples); fired {
-		t.Errorf("with ENVOY_FANOUT_MARKS off for %s, %s fires, want it quiet", time.Since(offAt), rule.Name)
+		for _, s := range samples {
+			if s.Value != 0 {
+				t.Fatalf("with ENVOY_FANOUT_MARKS off, %s%v reads %v, want 0", service.StartGuardFailingSeries, s.Labels, s.Value)
+			}
+		}
 	}
 
 	off.Stop(t)
 	on := r.StartFanout(t, 0, declared(r.FanoutOptions("fanout-on")), withhold)
-	scraper.watch(on)
-	onAt := time.Now()
 	testwait.Until(t, "the start guard's probe, refused", func() (int, bool) {
 		n := withheld.Requests()
 		return n, n >= 1
@@ -225,14 +142,6 @@ func TestMarksVMail10(t *testing.T) {
 		values := on.Scrape(t)
 		return values, values[refusing] == 1
 	})
-	testwait.Span(t, time.Until(onAt.Add(hold-guardSlack)), "the probe stays refused short of the guard rule's for")
-	if fired := vcopyJudge(t, rule, hold, scraper.between(offAt, time.Now())); fired {
-		t.Errorf("%s fires %s after the setting went on, before its for %s", rule.Name, time.Since(onAt), hold)
-	}
-	testwait.Span(t, time.Until(onAt.Add(hold+guardSlack)), "the probe stays refused past the guard rule's for")
-	if fired := vcopyJudge(t, rule, hold, scraper.between(offAt, time.Now())); !fired {
-		t.Errorf("%s is quiet %s after the setting went on with the probe refused throughout, want it firing past its for %s", rule.Name, time.Since(onAt), hold)
-	}
 	if rec, ok := r.Record(t, sid); ok {
 		t.Errorf("while the probe was refused %s came to hold the record %+v, want none", sid, rec)
 	}
@@ -278,7 +187,3 @@ func TestMarksVMail10(t *testing.T) {
 	}
 	once.Do(func() { close(release) })
 }
-
-// guardSlack is how far around the guard rule's for the case reads its judgement: a second's step
-// of the judge's input series and the scrape's own pace.
-const guardSlack = 15 * time.Second

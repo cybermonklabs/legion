@@ -33,7 +33,7 @@ The file holds one list, `rules`, and each rule has every one of these fields bu
 
 The file is one YAML document.
 `alertrules` refuses unknown placeholders, unused parameters, reserved stack names used as parameters, empty parameter reasons, and content after the one document.
-It also refuses a parameter named `for` and an `owner` that is present but blank.
+It also refuses an `owner` that is present but blank.
 
 Every expression except `EnvoySessionHoldOver15Minutes` aggregates away the scrape's `pod` and `instance` labels.
 That session-hold rule checks each fan-out replica alone so one stalled replica cannot be hidden by another.
@@ -47,8 +47,7 @@ A rule on the probe reads a stopped probe in a way that holds with staleness, as
 
 `alertrules` renders the file as one Prometheus rule group, `envoy_delivery`, each rule an alerting rule: `alert` is the rule's `name`, `expr` its expression with each parameter placeholder replaced by its parameter's value, `for` its `for`, `summary` an annotation, and `owner`, where the rule names one, an annotation too.
 It renders with the production values, or with a caller's values for some parameters, `alertrules.Values` keyed by rule name and then by parameter name, since two rules name a parameter `count`.
-A caller's `Values` also sets a rule's `for` under the key `alertrules.For`, in seconds, so a test configuration shortens a rule's hour as it shortens a threshold; it renders as a Prometheus duration in hours, minutes, seconds and milliseconds, and no parameter may be named `for`.
-It refuses a value for a rule or a parameter the file does not have, so a value for one rule's parameter never sets another's, and a `for` that is negative or no whole number of milliseconds.
+It refuses a value for a rule or a parameter the file does not have, so a value for one rule's parameter never sets another's.
 `File.Render(alertrules.Values)` substitutes threshold values and preserves all four stack placeholders.
 `File.RenderForStack(alertrules.Values, alertrules.Stack)` also fills those placeholders.
 Stack values must be nonempty literal quoted label values, without quotes, backslashes, controls or placeholder syntax.
@@ -72,9 +71,6 @@ go -C packages/envoy test -count=1 -run '^TestTheCommittedRenderIsAFreshRender$'
 | `envoy_probe_delivery_overdue` | `sum by (path) (increase(envoy_probe_overdue_messages_total[2m])) > ${messages}` | `0s` | `messages`: 0 | One probe message with no receipt 60 s after its send, by the probe's own clock, is a stop of delivery; the counter keeps a message whose receipt came at 62 s, which the gauge `envoy_probe_overdue_messages` would lower between two 10-second scrapes, and the probe serves it at 0 for each path from its start, so the first overdue message is an increase |
 | `envoy_probe_stopped` | `time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role"}[10m])` | `0s` | `seconds`: 120 | The 2 minutes in which the probe may send nothing; the 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too |
 | `envoy_marks_copy_unhandled_hour` | `max(envoy_marks_copy_unhandled_age_seconds) > ${seconds}` or its guard | `0s` | `seconds`: 3600 | Fan-out wakes a marked session's owner when a copy waits and again each re-wake interval, and a running owner resumes the agent that handles it, so a copy unhandled for an hour, or a copy age read still pending an hour after its partition's activation, is an owner that is stopped or that reads its wakes and does not resume its agent |
-| `envoy_marks_restored_untouched` | `sum(envoy_marks_restored_untouched) > ${records}` or its guard | `60m` | `records`: 0 | A running owner reads the restore wake within seconds, so any restored standing record untouched by an owner's mark or end for the restored-record window, the 60 minutes of the `for`, belongs to an owner that is down or gone, or is a record whose end (b) or move back a loss of both stores lost (the spec's Decision 4, rule (3)); a Cloud Monitoring PromQL condition takes its duration in whole minutes |
-| `envoy_marks_reconcile_held` | `sum(envoy_marks_reconcile_held) > ${held} or sum(envoy_marks_held_sessions) > ${held}` or the guard of either | `1h` | `held`: 0 | While a reconcile hold or a held session stands, fan-out takes no end that it holds, so any one that has stood an hour needs an operator; the copy rules have one rule for both, and either series fires it where the other is absent |
-| `envoy_marks_guard_failing` | `max(envoy_marks_start_guard_failing) > ${failing}` or its guard | `5m` | `failing`: 0 | The series is 1 while a partition's start guard has its probe of `envoy_session_marks` refused, and the partition applies no mark meanwhile |
 | `envoy_marks_fanout_lag` | `L(X) > ${seconds} or L(E) > ${seconds} or count(count by (partition) (last_over_time(X[24h]))) < max(last_over_time(envoy_marks_partitions_configured[24h])) or absent_over_time(X[24h])`, with X, E and L below | `0s` | `seconds`: 172800 | 48 hours, so that an operator can act before catch-up's keep of a retired context's head, 72 to 74 hours, runs out, after which an own-retirement end (c) that fan-out has not reached will not apply and its mark stands (R5, R18) |
 
 The table gives each expression for reading; the rules file holds its exact text.
@@ -93,12 +89,11 @@ The other probe rule needs no selector: `other`'s overdue counter stays at 0, so
 ### The mark rules
 
 Each mark rule carries the annotation `owner: marks`, and its runbook is below ("Runbooks of the mark rules").
-Every selector of each mark rule, each guard's and each of `envoy_marks_fanout_lag`'s terms included, selects `project_id="${project_id}"`, `cluster="${cluster}"` and `namespace="${namespace}"` by `=`, and the rules name no other stack placeholder.
-So a stack's policy reads its own fan-out's series alone: another namespace's or project's series neither fire it nor keep a guard of it quiet.
+Every selector of each mark rule, the guard's and each of `envoy_marks_fanout_lag`'s terms included, selects `project_id="${project_id}"`, `cluster="${cluster}"` and `namespace="${namespace}"` by `=`, and the rules name no other stack placeholder.
+So a stack's policy reads its own fan-out's series alone: another namespace's or project's series neither fire it nor keep the guard quiet.
 The forms in the table above and below leave these matchers out for reading.
-Each rule but `envoy_marks_fanout_lag` reads each of its series X with its own guard term, `max(absent_over_time(X[10m]) and on () count_over_time(X[20h]))`: it fires where X has had no sample for 10 minutes, twenty of fan-out's 30-second scrapes, and stood within the last 20 hours, since an absent series is unknown, never 0, and stays quiet where X never stood.
+`envoy_marks_copy_unhandled_hour` reads its series X with a guard term, `max(absent_over_time(X[10m]) and on () count_over_time(X[20h]))`: it fires where X has had no sample for 10 minutes, twenty of fan-out's 30-second scrapes, and stood within the last 20 hours, since an absent series is unknown, never 0, and stays quiet where X never stood.
 The guard has no number to compare, and its `and` is under an aggregation, as `TestEveryRuleAggregatesAwayTargetLabels` requires.
-The guard holds for the rule's `for` as its comparison does.
 
 `envoy_marks_fanout_lag` takes no guard.
 X is INFRA-8633's `envoy_fanout_partition_lag_seconds` and E fan-out's `envoy_marks_ends_lag_seconds`, both labelled `partition` in one form.
@@ -121,39 +116,16 @@ A copy has waited an hour at a marked session with no handling, or a copy age re
 3. An owner that runs and reads its wakes, but does not resume the agent that handles the copy, is the owner's fault: ask its owner. The copy keeps its 72 hours from its own storage, so act before they pass.
 4. A copy age read still pending after a start or a takeover reads as the time since that activation: look at the partition's activation in fan-out's log.
 
-### envoy_marks_restored_untouched
-
-Restored standing records that no owner's mark or end has touched since the restore wake have stood for the restored-record window, 60 minutes, or fan-out has served no count for 10 minutes. A running owner reads the restore wake within seconds, so a record still untouched after the window is one of these (the spec's Decision 4, rule (3)):
-
-1. Its owner is down: start the owner again, and it reads the restore wake and marks or ends the record.
-2. Its owner is gone: an operator ends its marks by (b).
-3. It is a record whose end (b) or move back a loss of both stores lost: ask its owner to end it; where the owner is gone, an operator ends it by (b) through the end command's compare-and-set put, which a plain put cannot replace.
-
-### envoy_marks_reconcile_held
-
-A reconcile hold, by identity key or by partition and step (`reconcile_put`, `planted_key` or `fence`), or a held session, has stood for an hour, or fan-out has served neither series for 10 minutes.
-While the reconcile's gate holds, fan-out takes no end, so an own-retirement end (c) whose retired heads catch-up collects before the gate opens will not apply. INFRA-8633's lag gauge reads 0 meanwhile, since copies go on, while `envoy_marks_fanout_lag` rises from the partition's lag on ends.
-
-1. For a view that a reconcile's write-back left pending, or that a later start or takeover set again from `pending`: start the owner again so that it retries the same N, or, where the owner is gone, end that N by the operator's `.op` key. Fan-out logs each such view's session, owner, actor UID, binding generation and N when it first counts it; the end command takes that N as `--mark <N>`, with the logged actor UID and binding generation.
-2. For a session held because its `mark.<sid>` does not decode, or a hold that names an identity record of `envoy_session_marks`, ask INFRA-7052 for its repair of `envoy_session_marks`.
-3. For `planted_key`, a mark-family key that reached `envoy_fanout` before INFRA-7057's containment cut, a setting of `none` that meets a `mark.*` record, or a failed marks-on read: INFRA-7052's held purge is the only remover of a planted key; fan-out removes none.
-4. For `fence`, a refused `fanout-fence` put: read the refusal in fan-out's log.
-
-### envoy_marks_guard_failing
-
-A partition's start guard has had its `STREAM.INFO` of `KV_envoy_session_marks` refused for 5 minutes, and the partition applies no mark meanwhile, or fan-out has served no guard series for 10 minutes. The series' `last_answer` label names the guards' last answer.
-
-1. Read the refusal in fan-out's log, and check that `envoy_session_marks` exists with its fixed settings and that fan-out's account holds INFRA-7057's grant of that read.
-2. Once the guard's probe is answered, the partition applies the marks it held.
-
 ### envoy_marks_fanout_lag
 
 A partition's lag, or its lag on ends, counted from its newest report plus the time since, has passed 48 hours, or a partition, or the whole of fan-out, has not reported for 24 hours.
 An own-retirement end (c) that fan-out has not reached before catch-up collects the retired heads will not apply, and such a mark then stands.
 
-1. Find why the partition does not move: a stopped fan-out, a held source, or, where the lag on ends rises while INFRA-8633's lag gauge reads 0, a hold on ends (`envoy_marks_reconcile_held`).
-2. Where catch-up's keep may run out first, ask each owner to end the marks of its agents that no longer exist, since only the owner knows that.
-3. An operator ends a mark by its `.op` key only where its owner is gone, as for any operator's end (R5).
+1. Find why the partition does not move: a stopped fan-out, a held source, or, where the lag on ends rises while INFRA-8633's lag gauge reads 0, a hold on ends. The series `envoy_marks_reconcile_held` names each of the reconcile's holds, by identity key or by partition and step, and `envoy_marks_held_sessions` counts each partition's held sessions.
+2. For a view that a reconcile's write-back left pending, or that a later start or takeover set again from `pending`: start the owner again so that it retries the same N, or, where the owner is gone, end that N by the operator's `.op` key. Fan-out logs each such view's session, owner, actor UID, binding generation and N when it first counts it; the end command takes that N as `--mark <N>`, with the logged actor UID and binding generation.
+3. For a session held because its `mark.<sid>` does not decode, or a hold that names an identity record of `envoy_session_marks`, ask INFRA-7052 for its repair of `envoy_session_marks`.
+4. Where catch-up's keep may run out first, ask each owner to end the marks of its agents that no longer exist, since only the owner knows that.
+5. An operator ends a mark by its `.op` key only where its owner is gone, as for any operator's end (R5).
 
 ## The rule tests
 
@@ -169,10 +141,9 @@ Each alert that fires is listed at the evaluation it fires at, and an empty aler
 For the probe it gives a message with no receipt 60 s after its send, on one path and on both, with the stop just after a receipt, which fires 104 s after the stop; receipts that come 62 s after each send, which fire, since the overdue counter keeps each such message while the overdue gauge reads 0 at every scrape; a probe that stops sending while it runs, with the stop just after a send, which fires 150 s after the stop; a probe whose series go stale, which fires in the same 150 s; a probe whose series end with no staleness marker, which the last-send clause fires for until the 10-minute range holds no sample of its paths, and only the absent clause after that, so a rule without the absent clause fails that case alone; and receipts that come 58 s after each send, which fire nothing.
 That last group also serves `other` at 0 beside the two healthy paths, and requires no stopped-probe alert.
 
-For each of the four guarded mark rules it gives an input past the threshold, which fires, and one at it, which does not; a series that stood and went, whose guard fires the alert 10 minutes after its last sample and the rule's `for` later; and, in one group, series that never stood, which fire nothing.
-For `envoy_marks_reconcile_held` it fires on each series alone, with the other absent, and stays quiet for a hold and a held session under the hour.
-For each of them it also gives our series that stood and went beside another namespace's series past the threshold, and beside another project's: the other stack's series neither fire the alert before our guard does nor keep our guard quiet, so the alert fires when it fires for ours alone.
-Two groups give another namespace's and another project's series of all four rules, past each threshold and then gone, beside ours that never stood: neither their values nor their history within 20 hours fire an alert.
+For `envoy_marks_copy_unhandled_hour`, the guarded mark rule, it gives an input past the threshold, which fires, and one at it, which does not; a series that stood and went, whose guard fires the alert 10 minutes after its last sample; and a series that never stood, which fires nothing.
+It also gives our series that stood and went beside another namespace's series past the threshold, and beside another project's: the other stack's series neither fires the alert before our guard does nor keeps our guard quiet, so the alert fires when it fires for ours alone.
+Two groups give another namespace's and another project's series past the threshold and then gone, beside ours that never stood: neither its values nor its history within 20 hours fire an alert.
 `envoy_marks_fanout_lag`'s groups are the rule tests at production values that `marks-v-long-stop` states, each its own group, and the groups of ours beside another stack, after the comment line that opens them.
 `TestTheLagRuleTestsAreAFreshGeneration` (`packages/envoy/alertrules`) writes them from its table under `-update` and holds them equal to a fresh generation without it, as `TestTheCommittedRenderIsAFreshRender` holds the render: `go test -run '^TestTheLagRuleTestsAreAFreshGeneration$' ./alertrules/ -update`, from `packages/envoy`.
 A group that fires lists an empty alert list at every 30-second evaluation before it, 2,181 of them for a fan-out stopped 18 hours and 2,900 for one stopped 24 hours.
@@ -190,7 +161,7 @@ The groups at exactly 48 hours of a reporting partition list whole minutes, wher
 
 promtool evaluates the rules every 30 s from 0 to a group's last evaluation, and each evaluation of `envoy_marks_fanout_lag` runs its six subqueries of 24 hours 55 minutes, so a lag group's time follows its span, from under a second for one of 10 minutes to the most for the groups that run to 48 hours.
 So the rule tests run in parts, each a Bazel target of its own: `rule-test-parts.txt` names each part, its rule-test file, and the regular expression of promtool's `--run` (promtool 3.16.0) that selects its groups of that file by name.
-Part `rules`, every group of the listener, the probe and the four guarded mark rules but those of ours beside another stack, runs in `//packages/envoy/alerts:test_rules`, and each other part in `:test_rules_<part>`, its name in `BUILD.bazel`'s `RULE_TEST_PARTS`: the lag rule's groups, and `guarded_beside_other_stack`, the four guarded rules' groups whose case starts "our", ours beside another stack's series, which run up to 80 minutes each and would add about half again to `test_rules`' promtool time.
+Part `rules`, every group of the listener, the probe and the guarded mark rule but those of ours beside another stack, runs in `//packages/envoy/alerts:test_rules`, and each other part in `:test_rules_<part>`, its name in `BUILD.bazel`'s `RULE_TEST_PARTS`: the lag rule's groups, and `guarded_beside_other_stack`, the guarded rule's groups whose case starts "our", ours beside another stack's series, so a guarded rule that reads another stack fails a target of its own.
 `TestEveryRuleTestGroupRunsInOnePart` holds each group to exactly one part, and `test_rules` fails where `RULE_TEST_PARTS` and the file name other parts, so a new group or part needs its line, and a new part its target.
 
 ## promtool

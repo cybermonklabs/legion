@@ -130,29 +130,28 @@ func TestPolicyStoreHoldsTheRules(t *testing.T) {
 			t.Errorf("Policies(%s)'s conditions are %+v, want one PromQL condition rendered for the stack, evaluated each 30s", name, conditions)
 		}
 	}
-	up := `up{project_id="example-project",cluster="example-cluster",namespace="example-ns",job="hub-a-fanout"}`
 	want := turnon.Condition{
-		Query:              up + " == 0 or (absent_over_time(" + up + "[5m]) and on () (count_over_time(" + up + "[20h]) > 0))",
+		Query:              `up{project_id="example-project",cluster="example-cluster",namespace="example-ns",job="hub-a-fanout"} == 0`,
 		Duration:           300 * time.Second,
 		EvaluationInterval: 30 * time.Second,
 	}
 	if policies, _ := store.Policies(t.Context(), turnon.FanoutTargetDownPolicy); len(policies) != 1 || !reflect.DeepEqual(policies[0].Conditions, []turnon.Condition{want}) {
 		t.Errorf("the target-down policy is %+v, want the condition %+v", policies, want)
 	}
-	if policies, _ := store.Policies(t.Context(), "envoy_marks_guard_failing"); len(policies) != 1 || len(policies[0].Conditions) != 1 || policies[0].Conditions[0].Duration != 5*time.Minute {
-		t.Errorf("the guard policy is %+v, want its rule's for of 5m as its duration", policies)
+	if policies, _ := store.Policies(t.Context(), "envoy_marks_copy_unhandled_hour"); len(policies) != 1 || len(policies[0].Conditions) != 1 || policies[0].Conditions[0].Duration != 0 {
+		t.Errorf("the unhandled-copy policy is %+v, want its rule's for of 0s as its duration", policies)
 	}
 	if policies, _ := store.Policies(t.Context(), "envoy_registration_refused"); len(policies) != 0 {
 		t.Errorf("a rule the owner marks does not answer has the policies %+v", policies)
 	}
-	store.Change("envoy_marks_guard_failing", func(p *turnon.Policy) { p.Enabled = false; p.Conditions[0].Duration = 0 })
+	store.Change("envoy_marks_copy_unhandled_hour", func(p *turnon.Policy) { p.Enabled = false; p.Conditions[0].Duration = time.Minute })
 	store.Remove("envoy_marks_fanout_lag")
-	if policies, _ := store.Policies(t.Context(), "envoy_marks_guard_failing"); len(policies) != 1 || policies[0].Enabled || policies[0].Conditions[0].Duration != 0 {
-		t.Errorf("the changed policy is %+v, want disabled with no duration", policies)
+	if policies, _ := store.Policies(t.Context(), "envoy_marks_copy_unhandled_hour"); len(policies) != 1 || policies[0].Enabled || policies[0].Conditions[0].Duration != time.Minute {
+		t.Errorf("the changed policy is %+v, want disabled with a duration of 1m", policies)
 	}
-	answered, _ := store.Policies(t.Context(), "envoy_marks_guard_failing")
+	answered, _ := store.Policies(t.Context(), "envoy_marks_copy_unhandled_hour")
 	answered[0].Conditions[0].Duration = time.Hour
-	if policies, _ := store.Policies(t.Context(), "envoy_marks_guard_failing"); policies[0].Conditions[0].Duration != 0 {
+	if policies, _ := store.Policies(t.Context(), "envoy_marks_copy_unhandled_hour"); policies[0].Conditions[0].Duration != time.Minute {
 		t.Errorf("a change to a policy Policies answered reached the store: %+v", policies)
 	}
 	if policies, _ := store.Policies(t.Context(), "envoy_marks_fanout_lag"); len(policies) != 0 {

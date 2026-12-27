@@ -10,19 +10,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-
-	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/alertrules"
 )
@@ -44,75 +40,23 @@ const (
 )
 
 // judgeStep is the step of a judge's input series and of promtool's rule evaluation: each sample
-// goes to the step nearest its scrape, and the rule's for is judged to the step.
+// goes to the step nearest its scrape.
 const judgeStep = time.Second
 
 // JudgeStackName is the one name JudgeStack gives the project, the cluster, the namespace and
 // catch-up's deployment.
 const JudgeStackName = "markcheck"
 
-// JudgeStack is the stack JudgeRule renders a rule for, and every judge of the rules over the
-// rig's series renders for: the rules select a deployment's series by the project_id, cluster and
-// namespace labels its scraper adds, which a scrape of the rig lacks, so each input series carries
-// this stack's labels, as the deployment's scraper adds them.
+// JudgeStack is the stack every judge of the rules over the rig's series renders for: the rules
+// select a deployment's series by the project_id, cluster and namespace labels its scraper adds,
+// which a scrape of the rig lacks, so each input series carries this stack's labels, as the
+// deployment's scraper adds them.
 var JudgeStack = alertrules.Stack{ProjectID: JudgeStackName, Cluster: JudgeStackName, Namespace: JudgeStackName, CatchupDeployment: JudgeStackName}
-
-// JudgeRule reports whether rule, rendered through alertrules for JudgeStack with its for set to
-// hold, fires at the last of samples, the series a case scraped from the rig through its run: it
-// writes the rendered rule and a promtool rule test whose input series are the samples, each with
-// JudgeStack's labels, at the step nearest its scrape and absent at each step no scrape reached, and
-// runs the pinned promtool on two tests at that time, one that expects no alert and one that expects
-// the rule's alert alone. It answers false where the first passes, true where the second passes,
-// and an error where neither does or promtool cannot run. Promtool's path is PROMTOOL_RUNFILE's, as
-// alerts/test-rules.sh reads it: a path relative to TEST_SRCDIR, as Bazel gives a runfile, or an
-// absolute path as it is; where PROMTOOL_RUNFILE is unset, the pinned archive is fetched once for
-// the process, its SHA-256 checked, and promtool kept in a temporary directory of its own.
-func JudgeRule(rule alertrules.Rule, hold time.Duration, samples []Sample) (bool, error) {
-	if len(samples) == 0 {
-		return false, errors.New("markcheck: no sample to judge the rule over")
-	}
-	group, err := alertrules.File{Rules: []alertrules.Rule{rule}}.RenderForStack(alertrules.Values{rule.Name: {alertrules.For: hold.Seconds()}}, JudgeStack)
-	if err != nil {
-		return false, fmt.Errorf("markcheck: render %s at for %s: %w", rule.Name, hold, err)
-	}
-	rendered, err := group.Marshal()
-	if err != nil {
-		return false, fmt.Errorf("markcheck: write the render of %s: %w", rule.Name, err)
-	}
-	promtool, err := promtoolPath()
-	if err != nil {
-		return false, err
-	}
-	dir, err := os.MkdirTemp("", "markcheck-judge-")
-	if err != nil {
-		return false, err
-	}
-	defer os.RemoveAll(dir)
-	if err := os.WriteFile(filepath.Join(dir, "rules.yaml"), rendered, 0o600); err != nil {
-		return false, err
-	}
-	series, end := inputSeries(samples)
-	quiet, err := runRuleTest(promtool, dir, series, end, rule.Name, nil)
-	if err != nil {
-		return false, err
-	}
-	if quiet.passed {
-		return false, nil
-	}
-	fired, err := runRuleTest(promtool, dir, series, end, rule.Name, group.Rules[0].Annotations)
-	if err != nil {
-		return false, err
-	}
-	if fired.passed {
-		return true, nil
-	}
-	return false, fmt.Errorf("markcheck: promtool passed neither the test that %s is quiet at %s nor the test that it fires then:\n%s\n%s", rule.Name, end, quiet.output, fired.output)
-}
 
 // inputSeries are samples as promtool's input series, by series with JudgeStack's labels: each
 // sample's value at the step nearest its scrape counted from the first sample's, the later of two at
-// one step, and _ at each step no sample reached; and the step of the last sample.
-func inputSeries(samples []Sample) (map[string]string, time.Duration) {
+// one step, and _ at each step no sample reached.
+func inputSeries(samples []Sample) map[string]string {
 	start := samples[0].At
 	for _, s := range samples {
 		if s.At.Before(start) {
@@ -140,7 +84,7 @@ func inputSeries(samples []Sample) (map[string]string, time.Duration) {
 		}
 		out[stackLabelled(name)] = strings.Join(fields, " ")
 	}
-	return out, time.Duration(last) * judgeStep
+	return out
 }
 
 // stackLabelled is series, `name` or `name{label="value",...}`, with JudgeStack's project_id,
@@ -152,11 +96,6 @@ func stackLabelled(series string) string {
 		return name + "{" + labels + "}"
 	}
 	return name + "{" + labels + "," + rest
-}
-
-type ruleTestRun struct {
-	passed bool
-	output string
 }
 
 type (
@@ -177,43 +116,9 @@ type (
 	alertRuleTest struct {
 		EvalTime  string     `yaml:"eval_time"`
 		Alertname string     `yaml:"alertname"`
-		ExpAlerts []expAlert `yaml:"exp_alerts"`
-	}
-	expAlert struct {
-		ExpAnnotations map[string]string `yaml:"exp_annotations"`
+		ExpAlerts []struct{} `yaml:"exp_alerts"`
 	}
 )
-
-// runRuleTest runs promtool on one rule test of rules.yaml in dir over series at end: it expects
-// alert to fire there with annotations where they are given, and no alert where they are nil.
-func runRuleTest(promtool, dir string, series map[string]string, end time.Duration, alert string, annotations map[string]string) (ruleTestRun, error) {
-	expected := []expAlert{}
-	if annotations != nil {
-		expected = []expAlert{{ExpAnnotations: annotations}}
-	}
-	test := ruleTest{Interval: judgeStep.String(), AlertRuleTest: []alertRuleTest{{EvalTime: end.String(), Alertname: alert, ExpAlerts: expected}}}
-	for _, name := range slices.Sorted(maps.Keys(series)) {
-		test.InputSeries = append(test.InputSeries, inputSerie{Series: name, Values: series[name]})
-	}
-	data, err := yaml.Marshal(ruleTestFile{RuleFiles: []string{"rules.yaml"}, EvaluationInterval: judgeStep.String(), Tests: []ruleTest{test}})
-	if err != nil {
-		return ruleTestRun{}, fmt.Errorf("markcheck: write the rule test of %s: %w", alert, err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "test.yaml"), data, 0o600); err != nil {
-		return ruleTestRun{}, err
-	}
-	cmd := exec.Command(promtool, "test", "rules", "test.yaml")
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
-		return ruleTestRun{passed: true, output: string(out)}, nil
-	case errors.As(err, &exit):
-		return ruleTestRun{output: string(out)}, nil
-	}
-	return ruleTestRun{}, fmt.Errorf("markcheck: run %s: %w", promtool, err)
-}
 
 var fetched struct {
 	once sync.Once
@@ -221,8 +126,10 @@ var fetched struct {
 	err  error
 }
 
-// promtoolPath is the promtool JudgeRule runs: PROMTOOL_RUNFILE's, or the pinned archive's, fetched
-// once for the process, where PROMTOOL_RUNFILE is unset; either must answer the pinned version.
+// promtoolPath is the promtool FiringAt runs: PROMTOOL_RUNFILE's, as alerts/test-rules.sh reads it, a
+// path relative to TEST_SRCDIR, as Bazel gives a runfile, or an absolute path as it is; or, where
+// PROMTOOL_RUNFILE is unset, the pinned archive's, fetched once for the process. Either must answer
+// the pinned version.
 func promtoolPath() (string, error) {
 	path := os.Getenv("PROMTOOL_RUNFILE")
 	switch {

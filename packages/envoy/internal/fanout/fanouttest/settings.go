@@ -35,10 +35,9 @@ type MarkSettings struct {
 	ReWake time.Duration
 	// EndKeyKeep and TombstoneKeep are each 96 hours in production, above the stream's age.
 	EndKeyKeep, TombstoneKeep time.Duration
-	// UnhandledAlert is the unhandled-copy alert's hour, IdentityPurge the hour before fan-out
-	// purges an unreadable identity record or wake-key, and ReconcileHeld envoy_marks_reconcile_held's
-	// for: each an hour in production.
-	UnhandledAlert, IdentityPurge, ReconcileHeld time.Duration
+	// UnhandledAlert is the unhandled-copy alert's hour and IdentityPurge the hour before fan-out
+	// purges an unreadable identity record or wake-key: each an hour in production.
+	UnhandledAlert, IdentityPurge time.Duration
 }
 
 // recordSettings are the record settings, the zero scale's.
@@ -56,7 +55,6 @@ var recordSettings = MarkSettings{
 	TombstoneKeep:    15 * time.Minute,
 	UnhandledAlert:   time.Minute,
 	IdentityPurge:    time.Minute,
-	ReconcileHeld:    time.Minute,
 }
 
 // Settings are the checks' settings at scale: the record settings for the zero scale, and each
@@ -94,6 +92,6 @@ func (s *MarkSettings) all() []*time.Duration {
 	return []*time.Duration{
 		&s.NotificationsAge, &s.CopyTTL, &s.RoleDeadline, &s.PositionKeep, &s.PresenceAge, &s.Heartbeat,
 		&s.HandBackReap, &s.AbsenceBound, &s.ReWake, &s.EndKeyKeep, &s.TombstoneKeep, &s.UnhandledAlert,
-		&s.IdentityPurge, &s.ReconcileHeld,
+		&s.IdentityPurge,
 	}
 }

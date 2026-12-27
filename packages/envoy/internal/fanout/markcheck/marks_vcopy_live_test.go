@@ -10,8 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -727,123 +725,6 @@ func TestMarksVCopy3(t *testing.T) {
 	}
 }
 
-// vcopyScrapeEvery is how often a case's scraper reads fan-out's /metrics.
-const vcopyScrapeEvery = 500 * time.Millisecond
-
-// vcopyScraper scrapes the fan-out it watches each vcopyScrapeEvery until the test ends, keeping
-// each sample of the series it is given; while it watches none it keeps none, as a stopped fan-out
-// exports nothing.
-type vcopyScraper struct {
-	names []string
-
-	mu      sync.Mutex
-	f       *Fanout
-	samples []Sample
-	failed  error
-}
-
-// startVcopyScraper starts a scraper of the series names, watching no fan-out yet.
-func startVcopyScraper(t *testing.T, names ...string) *vcopyScraper {
-	s := &vcopyScraper{names: names}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(vcopyScrapeEvery)
-		defer ticker.Stop()
-		for {
-			s.scrape()
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
-		}
-	}()
-	t.Cleanup(func() {
-		cancel()
-		<-done
-		if err := s.err(); err != nil {
-			t.Errorf("the scraper of %v: %v", names, err)
-		}
-	})
-	return s
-}
-
-// Watch has the scraper read f from now on; nil for none.
-func (s *vcopyScraper) Watch(f *Fanout) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.f = f
-}
-
-func (s *vcopyScraper) err() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.failed
-}
-
-// scrape reads the watched fan-out's /metrics once and keeps the samples of the scraper's series.
-func (s *vcopyScraper) scrape() {
-	s.mu.Lock()
-	f := s.f
-	s.mu.Unlock()
-	if f == nil {
-		return
-	}
-	at := time.Now()
-	values, err := f.scrapeValues()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err != nil {
-		s.failed = err
-		return
-	}
-	for key, value := range values {
-		for _, name := range s.names {
-			if key == name || strings.HasPrefix(key, name+"{") {
-				s.samples = append(s.samples, Sample{Series: key, At: at, Value: value})
-			}
-		}
-	}
-}
-
-// Before are the samples scraped before at.
-func (s *vcopyScraper) Before(at time.Time) []Sample {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []Sample
-	for _, sample := range s.samples {
-		if sample.At.Before(at) {
-			out = append(out, sample)
-		}
-	}
-	return out
-}
-
-// scrapeValues is f's /metrics as Scrape reads it, with an error in place of a failed test, for a
-// scraper's own goroutine.
-func (f *Fanout) scrapeValues() (map[string]float64, error) {
-	recorder := httptest.NewRecorder()
-	f.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if recorder.Code != http.StatusOK {
-		return nil, fmt.Errorf("%s's /metrics answered %d", f.Holder, recorder.Code)
-	}
-	out := map[string]float64{}
-	for line := range strings.Lines(recorder.Body.String()) {
-		fields := strings.Fields(line)
-		if len(fields) < 2 || strings.HasPrefix(fields[0], "#") {
-			continue
-		}
-		value, err := strconv.ParseFloat(fields[1], 64)
-		if err != nil {
-			return nil, fmt.Errorf("%s's /metrics line %q holds no value: %w", f.Holder, line, err)
-		}
-		out[fields[0]] = value
-	}
-	return out, nil
-}
-
 // vcopyRule is the rule name of the alert rules file, read through alertrules as the deployment's
 // alert policies read it.
 func vcopyRule(t *testing.T, name string) alertrules.Rule {
@@ -859,17 +740,6 @@ func vcopyRule(t *testing.T, name string) alertrules.Rule {
 	}
 	t.Fatalf("the alert rules hold no rule %s", name)
 	return alertrules.Rule{}
-}
-
-// vcopyJudge is JudgeRule of rule at hold over samples, failing the test where promtool cannot
-// judge it.
-func vcopyJudge(t *testing.T, rule alertrules.Rule, hold time.Duration, samples []Sample) bool {
-	t.Helper()
-	fired, err := JudgeRule(rule, hold, samples)
-	if err != nil {
-		t.Fatalf("judge %s at for %s over %d samples: %v", rule.Name, hold, len(samples), err)
-	}
-	return fired
 }
 
 // vcopyRemovalSlack is how much earlier than its keep a removal may be read: the case reads both
@@ -2367,9 +2237,9 @@ func vcopyWriteBackLine(logs *logtest.Recorder, sid string) (map[string]string, 
 // tombstone; the aged-out run is as the fifth with ENVOY_NOTIFICATIONS' age passed after the restart.
 // The lost-write runs are as run 4 for a create, a retake of a record an end (a) ended, and a create
 // with the new owner's process restarted after its write-back, with the owner kept stopped and the
-// deposed write dropped; once envoy_marks_reconcile_held's hour, the checks' ReconcileHeld, has passed,
-// judged by JudgeRule over the series scraped from the rig, the operator's stand-in puts the .op end of
-// the N, actor UID and binding generation that fan-out's log line names, taken from that line alone.
+// deposed write dropped; once the held-session count has counted the session, the operator's stand-in
+// puts the .op end of the N, actor UID and binding generation that fan-out's log line names, taken
+// from that line alone.
 // Pass: in run 1 the copy equals the record the deposed create wrote and the mark is answered applied
 // once; in run 2 the record reads ended by that end (a) and the deposed create is refused; in run 3
 // the put is settled lost, the stored end (a) applies to the deposed record, which reads ended by it,
@@ -2379,9 +2249,9 @@ func vcopyWriteBackLine(logs *logtest.Recorder, sid string) (map[string]string, 
 // by it; the fifth runs hold the same after the restart; in the aged-out run the record reads ended by
 // that end (a) with the mark's actor, publication id and marked_at; in the lost-write runs the
 // held-session count counts the session from the write-back, and in the restart variant again from the
-// restarted reconcile, whose log line names that N again, envoy_marks_reconcile_held fires after its
-// hour and not before, and the operator's end ends the pending view and is answered, each record
-// reading ended by that end at that N with the actor UID and binding generation the line named.
+// restarted process's reconcile, whose log line names that N again, and the operator's end of that N
+// ends the pending view and is answered, each record reading ended by that end at that N with the
+// actor UID and binding generation the line named.
 func TestMarksVCopy11(t *testing.T) {
 	t.Parallel()
 
@@ -2623,40 +2493,27 @@ func TestMarksVCopy11(t *testing.T) {
 			d := vcopyDeposedCreate(t, r, sid, n, true, before)
 			r.Owner.Stop()
 			vcopyCrash(t, d.a, d.create.Drop)
-			scraper := startVcopyScraper(t, service.ReconcileHeldSeries, service.HeldSessionsSeries)
 			logs := &logtest.Recorder{}
 			settled := newVcopySignal(sid)
 			opts := r.FanoutOptions("fanout-b")
 			opts.Logger = slog.New(logs)
 			opts.LagReadHooks.ReconcileSettled = settled.see
 			b := r.StartFanout(t, 1, opts)
-			scraper.Watch(b)
 			testwait.Receive(t, "the takeover's reconcile to write the deposed copy back", settled.seen)
-			writtenBack := time.Now()
-			testwait.Until(t, "the held-session count to count the written-back session", func() (int, bool) {
-				p := b.Owner(0)
-				if p == nil {
-					return -1, false
-				}
-				n := p.MarkStats().Held
+			testwait.Until(t, "the held-session count to count the written-back session", func() (float64, bool) {
+				n := b.HeldSessions(t, 0)
 				return n, n == 1
 			})
 			line := testwait.Until(t, "fan-out's write-back pending line of "+sid, func() (map[string]string, bool) { return vcopyWriteBackLine(logs, sid) })
 			if row.restarts {
-				scraper.Watch(nil)
 				b.Stop(t)
 				logs = &logtest.Recorder{}
 				restart := r.FanoutOptions("fanout-b")
 				restart.Logger = slog.New(logs)
 				b = r.StartFanout(t, 1, restart)
-				scraper.Watch(b)
 				r.AwaitRuns(t, b, 0)
-				testwait.Until(t, "the restarted process's held-session count to count the session again", func() (int, bool) {
-					p := b.Owner(0)
-					if p == nil {
-						return -1, false
-					}
-					n := p.MarkStats().Held
+				testwait.Until(t, "the restarted process's held-session count to count the session again", func() (float64, bool) {
+					n := b.HeldSessions(t, 0)
 					return n, n == 1
 				})
 				again := testwait.Until(t, "the restarted process's write-back pending line of "+sid, func() (map[string]string, bool) { return vcopyWriteBackLine(logs, sid) })
@@ -2664,22 +2521,6 @@ func TestMarksVCopy11(t *testing.T) {
 					t.Errorf("the restarted process's line names N %q, want the N %q again", again["n"], line["n"])
 				}
 				line = again
-			}
-			hold := r.Settings.ReconcileHeld
-			rule := vcopyRule(t, service.ReconcileHeldSeries)
-			early := writtenBack.Add(hold - 3*time.Second)
-			testwait.Until(t, "envoy_marks_reconcile_held's hour, the checks' ReconcileHeld, to pass since the write-back", func() (time.Duration, bool) {
-				left := time.Until(writtenBack.Add(hold + 3*time.Second))
-				return left, left <= 0
-			})
-			if !row.restarts && vcopyJudge(t, rule, hold, scraper.Before(early)) {
-				t.Errorf("%s fired over the samples before %s, short of its for %s after the write-back", rule.Name, early.Format(time.RFC3339Nano), hold)
-			}
-			if !vcopyJudge(t, rule, hold, scraper.Before(time.Now())) {
-				t.Errorf("%s did not fire once the session had stood held for its for %s", rule.Name, hold)
-			}
-			if n := b.Owner(0).MarkStats().Held; n != 1 {
-				t.Errorf("past the hold the held-session count reads %d, want the session", n)
 			}
 
 			mark, err1 := strconv.ParseUint(line["n"], 10, 64)
