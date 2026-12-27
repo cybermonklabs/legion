@@ -213,7 +213,7 @@ func (r *run) plan(ctx context.Context) {
 	}
 }
 
-func (st *pkgState) exportsKey() string { return store.Key("exports/v1", st.key) }
+func (st *pkgState) exportsKey() string { return store.Key("exports/v2", st.key) }
 
 func (r *run) storedExports(ctx context.Context, st *pkgState) *exportsRecord {
 	b, ok := r.get(ctx, st.exportsKey())
@@ -317,7 +317,6 @@ func (r *run) typeCheck(ctx context.Context, fset *token.FileSet, st *pkgState) 
 			Types:      map[ast.Expr]types.TypeAndValue{},
 			Defs:       map[*ast.Ident]types.Object{},
 			Uses:       map[*ast.Ident]types.Object{},
-			Implicits:  map[ast.Node]types.Object{},
 			Selections: map[*ast.SelectorExpr]*types.Selection{},
 		}
 	}
@@ -328,8 +327,9 @@ func (r *run) typeCheck(ctx context.Context, fset *token.FileSet, st *pkgState) 
 	} else {
 		st.exports.Data = data
 	}
-	if !p.Own && summary.TakesTest(pkg) {
-		st.exports.Handed = st.handed(conf, fset, files, asts)
+	st.exports.Registrars = st.registrars()
+	if !p.Own && p.Path != "testing" && r.tests[p.Path] {
+		maps.Copy(st.exports.Registrars, st.ownRegistrars(conf, fset, files, asts))
 	}
 	if b, err := encode(st.exports); err == nil {
 		r.put(ctx, st.exportsKey(), b)
@@ -341,46 +341,39 @@ func (r *run) typeCheck(ctx context.Context, fset *token.FileSet, st *pkgState) 
 	if unknown == "" && broken != nil {
 		unknown = fmt.Sprintf("%s does not type-check: %v", p.Path, broken)
 	}
-	st.sum = summary.Analyze(&summary.Package{Path: p.Path, Name: p.Name, Language: p.GoVersion, Fset: fset, Files: files, Types: pkg, Info: info,
-		Embeds: st.embeds, Own: func(path string) bool { return r.own[path] }, Tests: func(path string) bool { return r.tests[path] },
-		Handed: st.handedBy, Unknown: unknown})
+	st.sum = summary.Analyze(&summary.Package{Path: p.Path, Name: p.Name, Language: p.GoVersion, Fset: fset, Files: files, Info: info,
+		Embeds: st.embeds, Own: func(path string) bool { return r.own[path] }, Registrars: st.registrars(), Unknown: unknown})
 	if b, err := encode(&record{Format: recordFormat, Shape: st.shape, Summary: st.sum}); err == nil {
 		r.put(ctx, st.key, b)
 	}
 }
 
-// handed reads the function bodies of a package outside the repository's own modules, for what its
-// functions do with a test that they are given (summary.Handed). conf type-checks the package,
-// which is not read where that fails.
-func (st *pkgState) handed(conf types.Config, fset *token.FileSet, files []summary.File, asts []*ast.File) map[string]summary.Handing {
+// registrars are those of every package that this one imports, itself or through another. The shape
+// of this package holds the versions of them all, so they are the same whatever the store holds.
+func (st *pkgState) registrars() map[string]summary.Registrar {
+	out := map[string]summary.Registrar{}
+	for _, d := range st.deps {
+		if d.exports != nil {
+			maps.Copy(out, d.exports.Registrars)
+		}
+	}
+	return out
+}
+
+// ownRegistrars reads the function bodies of a package outside the repository's own modules. conf
+// type-checks the package, and where that fails nothing is known of what it registers.
+func (st *pkgState) ownRegistrars(conf types.Config, fset *token.FileSet, files []summary.File, asts []*ast.File) map[string]summary.Registrar {
 	info := &types.Info{
 		Types:      map[ast.Expr]types.TypeAndValue{},
 		Defs:       map[*ast.Ident]types.Object{},
 		Uses:       map[*ast.Ident]types.Object{},
-		Implicits:  map[ast.Node]types.Object{},
 		Selections: map[*ast.SelectorExpr]*types.Selection{},
 	}
 	conf.IgnoreFuncBodies = false
 	if _, err := conf.Check(st.pkg.Path, fset, asts, info); err != nil {
-		return nil
+		return summary.Unread(st.pkg.Path, fmt.Sprintf("does not type-check: %v", err))
 	}
-	return summary.Handed(&summary.Package{Path: st.pkg.Path, Fset: fset, Files: files, Info: info, Handed: st.handedBy})
-}
-
-// handedBy is what summary.Handed says of a parameter of a function of a package that this one
-// imports. The shape of this package holds the version of that one, so it is the same whatever the
-// store holds.
-func (st *pkgState) handedBy(fn *types.Func, param int) summary.Handing {
-	for _, d := range st.deps {
-		if d.pkg.Path != fn.Pkg().Path() {
-			continue
-		}
-		if h, read := d.exports.Handed[summary.HandedKey(fn, param)]; read {
-			return h
-		}
-		return summary.Handing{Why: "the analysis does not read"}
-	}
-	return summary.Handing{Why: "the package that calls it does not import"}
+	return summary.Registrars(&summary.Package{Path: st.pkg.Path, Fset: fset, Files: files, Info: info, Registrars: st.registrars()})
 }
 
 // exportData recovers because gcexportdata panics on a package it cannot write.

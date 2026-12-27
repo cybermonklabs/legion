@@ -6,10 +6,12 @@ import (
 	"go/types"
 )
 
+// mentions is what a part of a declaration names. registrar is its first use of a Registrar.
 type mentions struct {
 	own        func(path string) bool
 	refs       map[string]bool
 	names      map[token.Pos]string
+	registrar  string
 	unresolved string
 }
 
@@ -30,6 +32,10 @@ func (a *analysis) mention(m *mentions, root ast.Node, skip map[ast.Node]bool, u
 	ast.Inspect(root, func(n ast.Node) bool {
 		if skip[n] {
 			return false
+		}
+		// A package that is not analysed whole gives no test a key, and its types may be missing.
+		if m.registrar == "" && n != nil && a.p.Unknown == "" {
+			m.registrar = a.registrarAt(n)
 		}
 		id, ok := n.(*ast.Ident)
 		if !ok {

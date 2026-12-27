@@ -21,17 +21,9 @@ import (
 // such code of the repository's own modules does is in the body or in what the body mentions, and
 // a module's version fixes what its code does, so each name of the scope then holds every closure
 // of it.
-//
-// Unfollowed is why those names have no key all the same: what the code does with the test, or with
-// a value that holds it, by which code of another module can register a subtest with it (gifts).
-// Shared says that code of our own outside the declaration gets the test, so that what this code
-// does with a test counts as well (Decl's Unfollowed and Gives). Both are said of the test in the
-// whole declaration around the scope.
 type Scope struct {
-	Items      []Item `json:"items,omitempty"`
-	Escaping   bool   `json:"escaping,omitempty"`
-	Shared     bool   `json:"shared,omitempty"`
-	Unfollowed string `json:"unfollowed,omitempty"`
+	Items    []Item `json:"items,omitempty"`
+	Escaping bool   `json:"escaping,omitempty"`
 }
 
 // Item is one registration that a scope makes with its own *testing.T: of the constant Name, on
@@ -188,7 +180,6 @@ func (a *analysis) scope(sc scope) Scope {
 	if len(parts) > 0 && !sc.dry {
 		a.self(sc, cut, callees, writers)
 	}
-	out.Shared, out.Unfollowed = a.given[sc.t].shared, a.given[sc.t].why
 	return out
 }
 
@@ -460,12 +451,11 @@ func (a *analysis) registeredBy(call *ast.CallExpr, t *ast.Ident) []Item {
 	if call == nil {
 		return nil
 	}
-	at := slices.Index(call.Args, ast.Expr(t))
 	fn, ok := a.p.Info.Uses[calleeIdent(call.Fun)].(*types.Func)
-	if at < 0 || !ok || !a.outside(fn) {
+	if !slices.Contains(call.Args, ast.Expr(t)) || !ok || !a.outside(fn) {
 		return nil
 	}
-	items := slices.Clone(a.p.Handed(fn, min(at, fn.Signature().Params().Len()-1)).Items)
+	items := slices.Clone(a.p.Registrars[declID(fn)].Items)
 	for i := range items {
 		items[i].Line, items[i].Refused = a.line(call), fn.FullName()+", a function of another module, registers it"
 	}

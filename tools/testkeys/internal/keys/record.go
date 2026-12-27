@@ -20,15 +20,14 @@ type record struct {
 	Summary *summary.Summary `json:"summary"`
 }
 
-// exportsRecord is what the importers of a package need of it: its types, as export data, and what
-// its functions do with a test that they are given, where it is not one of the repository's own
-// (summary.Handed).
+// exportsRecord is what the importers of a package need of it: its types, as export data, and the
+// Registrars of all that it imports and of itself, where it is not one of the repository's own.
 type exportsRecord struct {
-	Format int                        `json:"format"`
-	Path   string                     `json:"path"`
-	Data   []byte                     `json:"data,omitempty"`
-	Handed map[string]summary.Handing `json:"handed,omitempty"`
-	Failed string                     `json:"failed,omitempty"`
+	Format     int                          `json:"format"`
+	Path       string                       `json:"path"`
+	Data       []byte                       `json:"data,omitempty"`
+	Registrars map[string]summary.Registrar `json:"registrars,omitempty"`
+	Failed     string                       `json:"failed,omitempty"`
 }
 
 type keysetRecord struct {

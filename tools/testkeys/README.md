@@ -39,26 +39,16 @@ A number that `testing` cannot reach costs nothing: only the 4,558th subtest nam
 Code of our own modules can keep a test in a value, take it as another interface, or register with it from a function literal.
 All of that code is in the function that registers the subtests or in what it mentions, so each of those subtests holds all of it, with every closure beside its own.
 
-**Code of another module that gets the test.**
-A function of another module is in the keys by its version alone, so `testkeys` reads what that version of it does with the test.
-The names beside the call have a key where the function never calls `Run` on the test, keeps it in nothing that outlives the call but its own cleanups and goroutines, does not return it, and gives it only to functions of which the same holds, as `require.NoError(t, err)` does.
-The type of its parameter is no evidence: an interface without `Run` can hold a `*testing.T`, and an assertion takes it back out, so the test is followed through assertions and assignments.
-Otherwise those names have no key, and the reason says what the function does, as for a conformance suite, which calls `Run`.
-`testing/synctest.Test` leaves the names their keys: `Run` panics on the test that it gives its function.
+**Code of another module.**
+Code of another module is in the keys by its version alone, so `testkeys` reads at that version which of its declarations can register a subtest: those whose code uses a value of the type of `Run`, or uses another such declaration.
+A type is one where a method of it is, and a package's initialization is one where it uses one.
+A package that neither imports `testing` nor any package that does has none: it has no name for the type of the function that `Run` takes.
 
-Another module can also get the test without being given it as an argument, and then those names have no key either.
-`internal/summary/given.go` follows the test through our own code for that:
-
-- inside another value: a struct, a slice, a map, a channel, an `any`, or a function of ours that returns it or gives it to its argument;
-- through a helper, a field or a method of ours, in this package or another, where that code gives a test away;
-- from a variable of ours that any code of the binary gives away, such as an `init` function or another test;
-- where our code calls the other module's function by a value or an interface of ours. Where the code takes such a function, or a value with such a method, out of an `any`, the source does not say whose it is, and it counts as the other module's.
-
-A struct of ours with the test in an unexported field, and no method that gives it out, may go anywhere: other modules can only call its methods, which are our code.
-A package that neither imports `testing` nor any package that does has no name for the type of the function that `Run` takes, so it cannot register a subtest.
-It can keep the test and give it back, as `sync.Map` and `reflect` do, and the test is followed out of it again.
-
-Between two packages of ours the test must be visible in the type of what holds it. Where it goes as an `any`, the names have no key.
+The names of a scope have no key where code that runs for the scope uses such a declaration, with the reason, as for a conformance suite.
+What gives that code a test does not matter: it registers a subtest only where code of ours that runs for the test leads to it, and a key holds all of that code.
+Two more uses count, because there generic code can call `Run` without a name for its type: our code gives generic code of another module, or code that the source does not name, a function of the type of `Run`, as `maps.DeleteFunc(m, t.Run)` does; or it uses generic code whose type parameter has a method `Run`.
+A module whose initialization uses such a declaration can give it to any code before a test runs, so no name of the binary has a key then.
+`require.NoError(t, err)` leaves the names their keys, and so does `testing/synctest.Test`: `Run` panics on the test that it gives its function.
 
 ## Which subtests share a key
 
@@ -211,13 +201,13 @@ The command:
 - the list of tests and examples that `testing.M` holds, which a `TestMain` could read only by reflection into private fields;
 - the state that another test left behind (below);
 - whether a subtest ends the test binary by a panic, after which the tests of its run never run at all;
-- a subtest that another module registers with a test that it read with `unsafe` out of an unexported field of our struct;
+- a subtest that code registers without a name for `Run` in the source: by reflection on the test, or by a template that names `Run` in a string;
 - the state a subtest leaves to a later subtest of the same test in a place that both reach by themselves: a package-level variable, the environment, a file, a server. A closure that uses a variable the code around it declares is in the key of every subtest of that scope; code that uses such a place is not, and the report of tests that share state is over top-level tests alone (below).
 
 The store keeps the analysis of each package under the hashes of its files and the shapes of what it imports: their source without function bodies.
 A run parses or type-checks the packages it has no stored analysis of, which are the changed packages and those that depend on them, and no others.
 For every other package it reads the shape and the summary, and the types its importers need come from the export data the record holds, so an unchanged package is only hashed.
-The record of a package outside our own modules also holds what its functions do with a test that they are given (above), so its function bodies are read once for each version.
+The record of a package outside our own modules that imports `testing` also holds which of its declarations lead to a use of `Run` (above), so its function bodies are read once for each version.
 An importer takes its imports' types from export data also when the same run type-checked them, so that one package is one set of types in a run, whatever the store held.
 A record is named by the build as well: another build tag, or the race detector, reads none of a plain build's records.
 `keys -analysed FILE` writes the ID of every package a run parsed or type-checked, and `keys -json` holds the same list.

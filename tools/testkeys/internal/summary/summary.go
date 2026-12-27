@@ -58,6 +58,9 @@ type Summary struct {
 	TestMain string   `json:"test_main,omitempty"`
 	Task     bool     `json:"task,omitempty"`
 	Unknown  string   `json:"unknown,omitempty"`
+	// Registrar is why another module can register a subtest with any test of a binary that links
+	// the package, whatever the test uses.
+	Registrar string `json:"registrar,omitempty"`
 }
 
 // Decl is one top-level declaration: a function, a method, an init function, a type, a constant or
@@ -96,10 +99,7 @@ type Summary struct {
 //
 // Scope is what a declaration that takes a test registers with it. Sites are the registrations of
 // constant names in the declaration's source that are in no scope of it, since the source does not
-// say which test makes them. Gives is what the declaration does with a test that is the parameter of
-// none of its scopes, or with a function of another module that takes one, by which code of another
-// module can register a subtest with a test of ours. Finds says that it gives such a test to other
-// code of ours, and Keeps that a variable can hold one.
+// say which test makes them.
 type Decl struct {
 	ID      string   `json:"id"`
 	Kind    string   `json:"kind"`
@@ -113,9 +113,9 @@ type Decl struct {
 	Mutates bool     `json:"mutates,omitempty"`
 	Calls   []string `json:"calls,omitempty"`
 	Sites   []Site   `json:"sites,omitempty"`
-	Gives   string   `json:"gives,omitempty"`
-	Finds   bool     `json:"finds,omitempty"`
-	Keeps   bool     `json:"keeps,omitempty"`
+	// Registrar is the first use that the declaration makes of another module's code that can
+	// register a subtest (Registrar), or of one that can call the method Run it is given.
+	Registrar string `json:"registrar,omitempty"`
 	Scope
 }
 

@@ -34,8 +34,8 @@ type testNode struct {
 // test run reports it. The report of tests that share state is over top-level tests alone, since
 // a subtest leaves its state to the tests after it as its parent does. refused holds, by the name
 // that the source gives it, each constant-named subtest that has no key, and walked the scopes that
-// the walk over the registrations read. passes is what passing gives. paths are the packages of
-// decls, and packages those that hold the binary's tests.
+// the walk over the registrations read. paths are the packages of decls, and packages those that
+// hold the binary's tests.
 type Graph struct {
 	decls    []*summary.Decl
 	paths    []string
@@ -48,11 +48,14 @@ type Graph struct {
 	subIndex map[string]int
 	refused  map[string][]refusal
 	walked   map[int32]bool
-	passes   map[int32]string
-	settings []string
-	order    []string
-	base     bitset
-	unknown  string
+	// registrars is what leads gives, and registrar why another module can register a subtest with
+	// any test of the binary.
+	registrars map[int32]string
+	registrar  string
+	settings   []string
+	order      []string
+	base       bitset
+	unknown    string
 }
 
 // Package is one package of a test binary as the initialization order sees it: the go command's
@@ -72,6 +75,7 @@ func NewGraph(sums []*summary.Summary, settings []string, pkgs []Package, tests 
 	byPath, path := map[string]*summary.Summary{}, map[*summary.Decl]string{}
 	for _, s := range sums {
 		byPath[s.Path] = s
+		g.registrar = cmp.Or(g.registrar, s.Registrar)
 		if s.Unknown != "" && g.unknown == "" {
 			g.unknown = s.Unknown
 		}
@@ -111,19 +115,21 @@ func NewGraph(sums []*summary.Summary, settings []string, pkgs []Package, tests 
 			g.walk(g.base, g.refs, int32(i))
 		}
 	}
-	g.passes = g.passing()
+	for _, path := range tests {
+		if s := byPath[path]; s == nil {
+			return nil, fmt.Errorf("the binary has no summary of its test package %s", path)
+		} else if main, ok := g.byID[s.TestMain]; ok {
+			g.walk(g.base, g.refs, main)
+		}
+	}
+	g.registrars = g.leads()
+	g.base.each(func(d int32) { g.registrar = cmp.Or(g.registrar, g.registrars[d]) })
 	// Several packages of a binary may hold a test of one name, as a package and its external test
 	// package do. testing runs each of them under that name and numbers the names below them
 	// against each other, so the walk reads them as one.
 	registered := map[string][]registration{}
 	for _, path := range tests {
 		s := byPath[path]
-		if s == nil {
-			return nil, fmt.Errorf("the binary has no summary of its test package %s", path)
-		}
-		if main, ok := g.byID[s.TestMain]; ok {
-			g.walk(g.base, g.refs, main)
-		}
 		for _, name := range s.Tests {
 			root, ok := g.byID[path+"."+name]
 			if !ok {
@@ -386,21 +392,19 @@ func (g *Graph) Decl(id string) *summary.Decl {
 	return nil
 }
 
-// passing says, for each node, which code of our own that it reaches gives a test to another module
-// that can register a subtest with it, or gives it to code that the analysis does not follow. A
-// scope whose test other code of ours gets has a name for no subtest beside that code then. The
-// closure of a subtest does not count for the scope that registers it: it has a test of its own.
-func (g *Graph) passing() map[int32]string {
-	passes := map[int32]string{}
+// leads says, for each node whose code or whose reach has a use of another module's code that can
+// register a subtest, which use that is.
+func (g *Graph) leads() map[int32]string {
+	leads := map[int32]string{}
 	var queue []int32
 	for i, d := range g.decls {
-		if why := cmp.Or(d.Gives, d.Unfollowed); why != "" {
-			passes[int32(i)] = d.ID + " " + why
+		if d.Registrar != "" {
+			leads[int32(i)] = "code that runs beside it " + d.Registrar
 			queue = append(queue, int32(i))
 		}
 	}
 	if len(queue) == 0 {
-		return passes
+		return leads
 	}
 	users := make([][]int32, len(g.decls))
 	for i, refs := range g.refs {
@@ -408,34 +412,17 @@ func (g *Graph) passing() map[int32]string {
 			users[ref] = append(users[ref], int32(i))
 		}
 	}
-	reach := func(d int32, why string) {
-		if _, seen := passes[d]; !seen {
-			passes[d] = why
-			queue = append(queue, d)
-		}
-	}
 	for len(queue) > 0 {
 		d := queue[0]
 		queue = queue[1:]
-		if g.decls[d].Kind == "sub" {
-			continue
-		}
 		for _, user := range users[d] {
-			reach(user, passes[d])
-		}
-		if g.decls[d].Gives == "" && !g.decls[d].Finds {
-			continue
-		}
-		// The code can have the test from a variable, and then it runs for every test that the
-		// variable gets, also where nothing that puts it there mentions the code: an init function
-		// or another test can have given the variable away.
-		for _, ref := range g.refs[d] {
-			if g.decls[ref].Keeps {
-				reach(ref, passes[d])
+			if _, seen := leads[user]; !seen {
+				leads[user] = leads[d]
+				queue = append(queue, user)
 			}
 		}
 	}
-	return passes
+	return leads
 }
 
 // subtestScope is one body that registers subtests, as the walk over the registrations reads it:
@@ -454,28 +441,28 @@ func (g *Graph) scope(id string, node int32, registers summary.Scope) subtestSco
 	if i, ok := g.byID[id+"#self"]; ok {
 		sc.self = i
 	}
-	if sc.Unfollowed == "" && sc.Shared {
-		if why := g.passedOn(sc); why != "" {
-			sc.Unfollowed = "gives its test to code of ours, and " + why
-		}
-	}
-	if sc.Unfollowed != "" {
-		sc.Unfollowed = "the code that registers it " + sc.Unfollowed
-	}
 	return sc
 }
 
-// passedOn is what passing says of the code that a scope gives its test to: the declaration around
-// it, what its own code mentions and the functions that it hands the test to.
-func (g *Graph) passedOn(sc subtestScope) string {
-	around, _, _ := strings.Cut(sc.id, "#run#")
-	if i, ok := g.byID[around]; ok && g.decls[i].Gives != "" {
-		return g.passes[i]
+// registrarBeside is why another module can register a subtest beside those of a scope: code that
+// runs for the scope leads to such code. The closure of a subtest is none of it where nothing else
+// of the scope can see that closure, as it has a test of its own then.
+func (g *Graph) registrarBeside(sc subtestScope, stack []int32) string {
+	if g.registrar != "" || len(g.registrars) == 0 {
+		return g.registrar
 	}
-	why := g.passes[sc.runs()]
+	why := ""
+	if node := sc.runs(); node >= 0 {
+		why = g.registrars[node]
+	}
 	for _, item := range sc.Items {
-		if i, ok := g.byID[item.Call]; ok && why == "" {
-			why = g.passes[i]
+		node, ok := g.byID[cmp.Or(item.Call, item.Sub)]
+		switch {
+		case !ok || why != "":
+		case sc.Escaping:
+			why = g.registrars[node]
+		case item.Call != "" && !slices.Contains(stack, node):
+			why = g.registrarBeside(g.scope(item.Call, node, g.decls[node].Scope), append(slices.Clone(stack), node))
 		}
 	}
 	return why
@@ -623,7 +610,7 @@ func (g *Graph) collect(sc subtestScope, stack []int32) ([]registration, []int32
 		g.walked[sc.node] = true
 	}
 	var regs []registration
-	chain := []int32{sc.runs()}
+	chain, why := []int32{sc.runs()}, g.registrarBeside(sc, stack)
 	for _, item := range sc.Items {
 		id := cmp.Or(item.Sub, item.Call)
 		node, ok := g.byID[id]
@@ -641,7 +628,7 @@ func (g *Graph) collect(sc subtestScope, stack []int32) ([]registration, []int32
 			}
 			into, from := g.collect(g.scope(id, node, g.decls[node].Scope), append(slices.Clone(stack), node))
 			for i := range into {
-				into[i].why = cmp.Or(into[i].why, item.Refused, sc.Unfollowed)
+				into[i].why = cmp.Or(into[i].why, item.Refused, why)
 			}
 			regs = append(regs, into...)
 			if item.Refused == "" && !sc.Escaping {
@@ -650,7 +637,7 @@ func (g *Graph) collect(sc subtestScope, stack []int32) ([]registration, []int32
 			continue
 		}
 		// The code of a closure that has no node is in this scope's own file.
-		r := registration{name: rewriteSubtestName(item.Name), empty: item.Name == "", why: cmp.Or(item.Refused, sc.Unfollowed),
+		r := registration{name: rewriteSubtestName(item.Name), empty: item.Name == "", why: cmp.Or(item.Refused, why),
 			at: g.place(sc.id, item.Line, item.Name), owner: sc.self, stack: stack, scope: subtestScope{id: sc.id, node: -1, self: -1, Scope: item.Scope}}
 		switch {
 		case id == "":

@@ -21,37 +21,29 @@ import (
 // Package is one package as a test binary compiles it, parsed with comments and type-checked with
 // the bodies of its functions. Language is its Go language version. Embeds maps each file it
 // embeds to the hash of its bytes. Own reports whether the package of a path is one of the
-// repository's own modules, and Tests whether it is testing or imports it, also through another
-// package. Handed is what the function Handed says of a parameter of a function of another package.
-// Types is the package itself, and nil for one of another module. Unknown, when set, says why the
-// analysis cannot be trusted.
+// repository's own modules. Registrars are those of every package that this one imports, itself or
+// through another, by ID. Unknown, when set, says why the analysis cannot be trusted.
 type Package struct {
-	Path     string
-	Name     string
-	Language string
-	Fset     *token.FileSet
-	Files    []File
-	Types    *types.Package
-	Info     *types.Info
-	Embeds   map[string]string
-	Own      func(path string) bool
-	Tests    func(path string) bool
-	Handed   func(fn *types.Func, param int) Handing
-	Unknown  string
+	Path       string
+	Name       string
+	Language   string
+	Fset       *token.FileSet
+	Files      []File
+	Info       *types.Info
+	Embeds     map[string]string
+	Own        func(path string) bool
+	Registrars map[string]Registrar
+	Unknown    string
 }
 
 func newAnalysis(p *Package) *analysis {
-	return &analysis{p: p, s: &Summary{Format: Format, Path: p.Path, Unknown: p.Unknown}, vars: map[types.Object]string{},
-		named: map[*ast.CallExpr]bool{}, given: map[types.Object]gift{}, gives: map[ast.Node]gift{}, tests: map[types.Object]bool{},
-		loose: map[types.Object]bool{}, methods: map[types.Type]string{}}
+	return &analysis{p: p, s: &Summary{Format: Format, Path: p.Path, Unknown: p.Unknown, Registrar: initRegistrar(p.Registrars)},
+		vars: map[types.Object]string{}, named: map[*ast.CallExpr]bool{}}
 }
 
 // Analyze summarizes p.
 func Analyze(p *Package) *Summary {
 	a := newAnalysis(p)
-	if p.Unknown == "" {
-		a.follows()
-	}
 	var inits []string
 	for _, f := range p.Files {
 		inits = append(inits, a.file(f)...)
@@ -69,27 +61,11 @@ func Analyze(p *Package) *Summary {
 }
 
 // analysis reads one package. named holds each call of Run that some scope has as an Item.
-//
-// The rest is what follows found. given holds what is done with the test of each scope, by the
-// parameter that it is, and gives what each declaration does with any other test (Decl's Gives and
-// Finds). tests holds those parameters and each variable that holds such a test, and loose what
-// else holds a test although its type does not say so. test, noTest, shown, carried, holding and
-// methods keep the answers of testType, shows, carries, holders and methodTakes.
 type analysis struct {
-	p       *Package
-	s       *Summary
-	vars    map[types.Object]string
-	named   map[*ast.CallExpr]bool
-	given   map[types.Object]gift
-	gives   map[ast.Node]gift
-	tests   map[types.Object]bool
-	loose   map[types.Object]bool
-	test    types.Type
-	noTest  bool
-	shown   memo
-	carried memo
-	holding []types.Type
-	methods map[types.Type]string
+	p     *Package
+	s     *Summary
+	vars  map[types.Object]string
+	named map[*ast.CallExpr]bool
 }
 
 type fileScan struct {
@@ -167,7 +143,7 @@ func (a *analysis) file(f File) (inits []string) {
 func (a *analysis) add(d Decl, h hash.Hash, m *mentions) {
 	d.Local = hex.EncodeToString(h.Sum(nil))
 	delete(m.refs, d.ID)
-	d.Refs = sorted(m.refs)
+	d.Refs, d.Registrar = sorted(m.refs), m.registrar
 	if m.unresolved != "" && a.s.Unknown == "" {
 		a.s.Unknown = d.ID + " uses the name " + m.unresolved + ", which the type checker did not resolve"
 	}
@@ -238,7 +214,7 @@ func (a *analysis) funcDecl(fs *fileScan, from token.Pos, d *ast.FuncDecl, nInit
 	decl.Writes, decl.Through = writtenVars(a.p.Info, d, false)
 	decl.Mutates, decl.Calls = receiverWrites(a.p.Info, d)
 	decl.Scope = a.subtests(fs, from, d, decl.ID)
-	decl.Sites, decl.Gives, decl.Finds = a.sites(d), a.gives[d].why, a.gives[d].shared
+	decl.Sites = a.sites(d)
 	a.add(decl, h, m)
 	return initID
 }
@@ -337,8 +313,6 @@ func (a *analysis) varSpec(fs *fileScan, from token.Pos, s *ast.ValueSpec, nBlan
 		a.source(fs, h, s, m)
 		decl.Writes, decl.Through = writtenVars(a.p.Info, s, true)
 		decl.Sites, sites = sites, nil
-		decl.Gives, decl.Finds = a.gives[s].why, a.gives[s].shared
-		decl.Keeps = obj != nil && (a.shows(obj.Type()) || a.loose[obj])
 		a.add(decl, h, m)
 	}
 }

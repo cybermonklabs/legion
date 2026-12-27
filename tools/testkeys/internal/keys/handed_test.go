@@ -122,8 +122,7 @@ func TestConforms(t *testing.T) { third.Conformance(t) }
 }
 
 // A test that is given to a function of another module leaves the names beside the call a key only
-// where the code of that function, at the version the binary links, registers no subtest with it and
-// keeps it for no code that could.
+// where the code of that function, at the version the binary links, leads to no use of the method Run.
 func TestAFunctionOfAnotherModuleThatGetsATestIsReadForWhatItDoesWithIt(t *testing.T) {
 	t.Parallel()
 	proxy := t.TempDir()
@@ -142,18 +141,14 @@ func Stop(t interface{ FailNow() }) {
 `
 	module(t, proxy, "v1.1.0", changed)
 	c := newUser(t, proxy, handedUser)
-	const (
-		gives    = "the code that registers it gives its test to example.com/third."
-		conforms = "example.com/third.Conformance, a function of another module, registers it"
-	)
+	const conforms = "example.com/third.Conformance, a function of another module, registers it"
 	refused := map[string]string{
-		"TestSuite/own":            gives + "Suite, which calls its method Run",
-		"TestKeeps/own":            gives + "New, which keeps it in a value",
-		"TestGives/own":            "the code that registers it gives the method Run of its test to example.com/third.Each, which can call it",
+		"TestSuite/own":            "code that runs beside it uses example.com/third.Suite, which uses the method Run of a test",
+		"TestGives/own":            "code that runs beside it gives third.Each the method Run of a test, which it can call",
 		"TestConforms/reads":       conforms,
 		"TestConforms/reads/again": "the subtest around it has no key: " + conforms,
 	}
-	last := c.steps([]string{"TestConforms", "TestGives", "TestKeeps", "TestLater", "TestLater/own", "TestPart", "TestPart/own", "TestReports",
+	last := c.steps([]string{"TestConforms", "TestGives", "TestKeeps", "TestKeeps/own", "TestLater", "TestLater/own", "TestPart", "TestPart/own", "TestReports",
 		"TestReports/next", "TestReports/next/deep", "TestReports/own", "TestSuite"}, []step{
 		// The function holds the test at a time the source does not say, so each name of the scope
 		// that gave it the test holds every closure of the scope.
@@ -172,16 +167,67 @@ func Stop(t interface{ FailNow() }) {
 	}
 	c.edit("go.mod", "v1.0.0", "v1.1.0")
 	moved := c.run(engine())
-	const deeper = "the code that registers it gives its test to example.com/third.Equal, which gives it to example.com/third/deeper.Stop, which calls its method Run"
+	const deeper = "code that runs beside it uses example.com/third.Equal, which uses example.com/third/deeper.Stop, which uses the method Run of a test"
 	want := maps.Clone(refused)
 	for _, name := range []string{"TestLater/own", "TestReports/own", "TestReports/next", "TestReports/next/deep"} {
 		want[name] = deeper
 	}
+	want["TestKeeps/own"] = "code that runs beside it uses example.com/third.New, which uses example.com/third.Assertions, which uses example.com/third.(Assertions).Equal, " +
+		"which uses example.com/third.Equal, which uses example.com/third/deeper.Stop, which uses the method Run of a test"
 	if got := withoutKey(moved); !maps.Equal(got, want) {
 		t.Errorf("at a version whose code registers a subtest the names without a key are %v, want %v", got, want)
 	}
 	if got := changedTests(last, moved); len(got) != len(moved.Tests)-len(refused) {
 		t.Errorf("another version of the module moved the keys of %v, want those of every test", got)
+	}
+}
+
+// A module whose initialization gives its code away can run it for any test of a binary that links
+// the module, also for one that uses nothing of it.
+func TestAModuleWhoseInitializationGivesItsCodeAwayLeavesNoNameOfTheBinaryAKey(t *testing.T) {
+	t.Parallel()
+	proxy := t.TempDir()
+	quiet := map[string]string{"third.go": "package third\n\nfunc N() int { return 1 }\n\nvar Take func(v any)\n", "driver/driver.go": `package driver
+
+import "testing"
+
+func take(v any) {
+	if t, ok := v.(*testing.T); ok {
+		t.Run("taken", func(t *testing.T) {})
+	}
+}
+`}
+	module(t, proxy, "v1.0.0", quiet)
+	gives := maps.Clone(quiet)
+	gives["driver/driver.go"] = strings.Replace(quiet["driver/driver.go"], "import \"testing\"\n", "import (\n\t\"testing\"\n\n\t\"example.com/third\"\n)\n\nfunc init() { third.Take = take }\n", 1)
+	module(t, proxy, "v1.1.0", gives)
+	c := newUser(t, proxy, map[string]string{"use/use.go": "package use\n", "use/use_test.go": `package use
+
+import (
+	"testing"
+
+	"example.com/third"
+	_ "example.com/third/driver"
+)
+
+func TestTakes(t *testing.T) {
+	if third.Take != nil {
+		third.Take(t)
+	}
+	t.Run("own", func(t *testing.T) {})
+}
+`})
+	before := c.run(engine())
+	if got, want := keyedNames(before), []string{"TestTakes", "TestTakes/own"}; !slices.Equal(got, want) {
+		t.Errorf("without the initialization the names with a key are %v, want %v", got, want)
+	}
+	c.edit("go.mod", "v1.0.0", "v1.1.0")
+	const why = "the binary runs the initialization of example.com/third/driver, which uses example.com/third/driver.take, which uses the method Run of a test"
+	if got, want := withoutKey(c.run(engine())), map[string]string{"TestTakes/own": why}; !maps.Equal(got, want) {
+		t.Errorf("with the initialization the names without a key are %v, want %v", got, want)
+	}
+	if got := ranNames(t, c); !slices.Contains(got, "TestTakes/taken") {
+		t.Errorf("the run reports %v, so the module registers nothing and the case shows nothing", got)
 	}
 }
 
@@ -212,7 +258,7 @@ func TestReports(t *testing.T) {
 	if got, want := analysed(kept), []string{"example.com/fixture/use [example.com/fixture/use.test]"}; !slices.Equal(got, want) {
 		t.Errorf("a run after an edit that gives the test to another function of the module analysed %v, want %v", got, want)
 	}
-	if got := withoutKey(kept)["TestReports/own"]; !strings.HasSuffix(got, "third.Suite, which calls its method Run") {
+	if got := withoutKey(kept)["TestReports/own"]; !strings.HasSuffix(got, "third.Suite, which uses the method Run of a test") {
 		t.Errorf("TestReports/own has no key because %q, want what the stored reading of the module says", got)
 	}
 	fresh := *e

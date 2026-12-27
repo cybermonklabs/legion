@@ -9,7 +9,11 @@ import (
 
 const taker = `package third
 
-import "testing"
+import (
+	"context"
+	"reflect"
+	"testing"
+)
 
 type TestingT interface {
 	Errorf(format string, args ...any)
@@ -130,6 +134,55 @@ var kept *Ring
 func Keep(r *Ring) { kept = r }
 
 func DrainKept() { take(kept.T) }
+
+func Maker() any { return Make }
+
+type getter struct{}
+
+func (getter) Get() func(*testing.T) { return take }
+
+func Getter() any { return getter{} }
+
+func PtrFunc() any { f := take; return &f }
+
+type setupError struct{}
+
+func (setupError) Error() string { return "" }
+
+func (setupError) Setup(t *testing.T) { take(t) }
+
+func Err() error { return setupError{} }
+
+type Key struct{}
+
+func FromContext(ctx context.Context) { take(ctx.Value(Key{}).(*testing.T)) }
+
+func Dig(v any) { take(*(**testing.T)(reflect.ValueOf(v).UnsafePointer())) }
+`
+
+// plainPackage is code of another module that does not import testing, so it can call Run by a type
+// parameter alone.
+const plainPackage = `package plain
+
+type Pair[K, V any] struct {
+	k K
+	v V
+	F func(K, V) bool
+}
+
+func Of[K, V any](k K, v V) Pair[K, V] { return Pair[K, V]{k: k, v: v} }
+
+func (p Pair[K, V]) Do(k K, v V) { p.F(k, v) }
+
+func (p Pair[K, V]) Each(f func(K, V) bool) { f(p.k, p.v) }
+
+func Call[R interface{ Run(string, F) bool }, F any](r R, f F) { r.Run("taken", f) }
+
+func All[K, V any](fs []func(K, V) bool, k K, v V) {
+	for _, f := range fs {
+		f(k, v)
+	}
+}
 `
 
 // takers holds the ways in which a test can reach the code of another module. The body of each is
@@ -215,9 +268,26 @@ var takers = map[string]string{
 	"FromTest":      `fromTest <- func() *testing.T { return t }; third.Drain("test")`,
 	"FromVar":       `fromVar <- func() *testing.T { return t }; third.Drain("var")`,
 	"FromKept":      `filled.T = t; third.DrainKept()`,
+	"FromField":     `inField.ch <- func() *testing.T { return t }; third.Drain("field")`,
+	"Maker":         `third.Maker().(func() func(*testing.T))()(t)`,
+	"Getter":        `third.Getter().(interface{ Get() func(*testing.T) }).Get()(t)`,
+	"PointerToFunc": `(*third.PtrFunc().(*func(*testing.T)))(t)`,
+	"GenericPair":   `f, _ := asPair[func(*testing.T)](third.FuncAny()); f(t)`,
+	"GenericInto":   `var f func(*testing.T); intoFunc(third.FuncAny(), &f); f(t)`,
+	"ErrorsAs":      `var s interface { error; Setup(t *testing.T) }; if errors.As(third.Err(), &s) { s.Setup(t) }`,
+	"ReflectSet":    `var f func(*testing.T); reflect.ValueOf(&f).Elem().Set(reflect.ValueOf(third.FuncAny())); f(t)`,
+	"InContext":     `ctx := context.WithValue(context.Background(), third.Key{}, t); third.FromContext(ctx)`,
+	"Unsafe":        `third.Dig(&hiddenTest{t})`,
+	"GenericStd":    `maps.DeleteFunc(map[string]func(*testing.T){"taken": none}, t.Run)`,
+	"GenericKept":   `del := maps.DeleteFunc[map[string]func(*testing.T)]; del(map[string]func(*testing.T){"taken": none}, t.Run)`,
+	"GenericPairs":  `slices.EqualFunc([]string{"taken"}, []func(*testing.T){none}, t.Run)`,
+	"GenericMethod": `plain.Pair[string, func(*testing.T)]{F: t.Run}.Do("taken", none)`,
+	"GenericEach":   `plain.Of("taken", none).Each(t.Run)`,
+	"GenericCaller": `plain.Call(t, none)`,
+	"GenericList":   `plain.All([]func(string, func(*testing.T)) bool{t.Run}, "taken", none)`,
 }
 
-// keepers are uses beside another module's code that give it no test: it can only call code of ours.
+// keepers are uses beside another module's code that cannot register a subtest, whatever it gets.
 var keepers = map[string]string{
 	"Reports":     `third.Equal(t, 1, 1)`,
 	"Alias":       `u := t; third.Equal(u, 1, 1)`,
@@ -225,20 +295,20 @@ var keepers = map[string]string{
 	"Method":      `third.Eventually(func() bool { t.Log("x"); return !t.Failed() })`,
 	"LogValue":    `log := t.Log; third.Eventually(func() bool { log("x"); return true })`,
 	"Server":      `third.Serve(&server{t})`,
-	"NoTest":      `_ = third.Cfg{}.Name()`,
-	"ItsName":     `third.ByAny(t.Name())`,
 	"Quiet":       `quiet(t)`,
 	"QuietHeld":   `h := quietHolder{t}; h.quiet()`,
 	"QuietByType": `quietHolder.quiet(quietHolder{t: t})`,
 	"Bubble":      `synctest.Test(t, func(t *testing.T) { third.Equal(t, 1, 1) })`,
 	"BubbleBelow": `bubble(t)`,
-	"QuietShared": `h := holder{t: t}; third.Equal(h.t, 1, 1)`,
-	"Counted":     `third.ByAny(len([]*testing.T{t}))`,
+	"QuietShared": `h := quietHolder{t: t}; third.Equal(h.t, 1, 1)`,
+	"Asked":       `var f any = ownChecker{}; if c, ok := f.(checker); ok { c.Check(t) }`,
+	"AskedAs":     `as[checker](ownChecker{}).Check(t)`,
+	"ItsFuncs":    `for f := range slices.Values([]func(*testing.T){none}) { f(t) }`,
+	"ItsValue":    `ctx := context.WithValue(context.Background(), third.Key{}, t); quiet(ctx.Value(third.Key{}).(*testing.T))`,
 	"InnerOnly":   `t.Run("inner", func(t *testing.T) { third.Suite(t) })`,
-	"InnerTable":  `for _, name := range []string{"inner"} { t.Run(name, func(t *testing.T) { c := third.Cfg{T: t}; third.ByStruct(c) }) }; quiet(t)`,
 	"Forgotten":   `forget(t)`,
 	"Reflected":   `if reflect.ValueOf(t).IsValid() { t.Log("valid") }`,
-	"Printed":     `third.ByAny(len(fmt.Sprintf("%p", t)))`,
+	"Printed":     `third.Equal(t, 1, min(1, len(fmt.Sprintf("%p", t))))`,
 	"OwnChecker":  `var c checker = ownChecker{}; c.Check(t)`,
 	"Compared":    `var u any = t; if u == any(t) { t.Log("same") }`,
 	"LogsApart":   `apart.Logs(t)`,
@@ -270,6 +340,8 @@ func (h quietHolder) quiet() { third.Equal(h.t, 1, 1) }
 type embedded struct{ *testing.T }
 
 type server struct{ t *testing.T }
+
+type hiddenTest struct{ t *testing.T }
 
 func (s *server) Serve() { s.t.Log("served") }
 
@@ -363,6 +435,21 @@ func register(c chan func() *testing.T) bool {
 	third.Register("var", c)
 	return true
 }
+
+func intoFunc[T any](v any, out *T) { *out = v.(T) }
+
+func asPair[T any](v any) (T, bool) {
+	out, ok := v.(T)
+	return out, ok
+}
+
+type hidden struct{ ch chan func() *testing.T }
+
+var inField = hidden{ch: make(chan func() *testing.T, 1)}
+
+func init() { third.Register("field", inField.ch) }
+
+func none(t *testing.T) {}
 `
 
 // apartPackage is a second package of the repository's own.
@@ -375,15 +462,15 @@ func Func() any { return third.FuncAny() }
 func Logs(l interface{ Logf(format string, args ...any) }) { l.Logf("logged") }
 `
 
-// A test can reach the code of another module in many ways beside being the argument of a call. The
-// names beside each have no key, unless that code was read and leaves the test as it was. A run of
-// the package judges which case is which: only the code of the other module registers "taken".
+// The names beside a use of another module's code that can register a subtest have no key, whatever
+// gives that code the test. A run of the package judges which case is which: only the code of the
+// other module registers "taken".
 func TestATestThatReachesAnotherModuleInAnyWayLeavesNoKeyBesideIt(t *testing.T) {
 	t.Parallel()
 	proxy := t.TempDir()
-	module(t, proxy, "v1.0.0", map[string]string{"third.go": taker})
+	module(t, proxy, "v1.0.0", map[string]string{"third.go": taker, "plain/plain.go": plainPackage})
 	var src strings.Builder
-	src.WriteString("package use\n\nimport (\n\t\"container/heap\"\n\t\"fmt\"\n\t\"reflect\"\n\t\"slices\"\n\t\"sync\"\n\t\"testing\"\n\t\"testing/synctest\"\n\n\t\"example.com/fixture/apart\"\n\t\"example.com/third\"\n)\n")
+	src.WriteString("package use\n\nimport (\n\t\"container/heap\"\n\t\"context\"\n\t\"errors\"\n\t\"fmt\"\n\t\"maps\"\n\t\"reflect\"\n\t\"slices\"\n\t\"sync\"\n\t\"testing\"\n\t\"testing/synctest\"\n\n\t\"example.com/fixture/apart\"\n\t\"example.com/third\"\n\t\"example.com/third/plain\"\n)\n")
 	cases := maps.Clone(takers)
 	maps.Copy(cases, keepers)
 	for _, name := range slices.Sorted(maps.Keys(cases)) {
@@ -400,7 +487,7 @@ func TestATestThatReachesAnotherModuleInAnyWayLeavesNoKeyBesideIt(t *testing.T) 
 		if got := slices.Contains(keyed, own); got == taken {
 			t.Errorf("%s: the name beside it has a key: %t, and the other module registers a subtest there: %t", body, got, taken)
 		}
-		if why := without[own]; taken && !strings.HasPrefix(why, "the code that registers it ") {
+		if why := without[own]; taken && !strings.HasPrefix(why, "code that runs beside it ") {
 			t.Errorf("%s: the name beside it has no key because %q", body, why)
 		}
 	}
