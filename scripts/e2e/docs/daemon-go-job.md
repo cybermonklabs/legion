@@ -254,8 +254,9 @@ For that, each client writes its process id, start time, boot id and PID namespa
 The next client removes a directory whose recorded process no longer runs, or ran under another boot id, as after a restart of the machine or a move to a new pod.
 It cannot look up a process of another PID namespace, so it removes a directory that records one, or a client's directory without a record, only when nothing in it has changed for 12 hours.
 It keeps a symbolic link, another user's directory, and a directory that holds neither a record nor the client's Git index (`tree.index`), such as another run's `--out`.
+It keeps every directory in which anything has changed in the last 60 minutes, or whose files it cannot list, whatever the record says.
 When it cannot remove a directory, it prints a warning and runs on.
-Clients on two machines must not share the place where they make these directories: each would take the other's running client for one of an earlier boot.
+Clients on two machines must not share the place where they make these directories: each takes the other's running client for one of an earlier boot, and only those 60 minutes then protect its directory.
 The output directory holds the Job manifest, `config.json` (the configuration the Job reads), `run.json`, `step-<n>.log`, `step-<n>.stderr.log`, `verdict.tsv`, and `artifacts/`, which holds `step-<n>/evidence.tgz` for each script step.
 The same run data, except the manifest, is copied to the run's bucket.
 The Job copies a step's `step-<n>.log` and `step-<n>.stderr.log` to the bucket once the step, and for an Envoy step the `database-skips.sh` checker below, have written them, before it reads the step's results.

@@ -131,8 +131,12 @@ if { read -r boot_id </proc/sys/kernel/random/boot_id && read -r client_pid _ </
   pid_ns=$(readlink /proc/self/ns/pid) && daemon_go_process "$client_pid"; then
   client_record="$client_pid ${stat_fields[19]} $boot_id $pid_ns"
 fi
+daemon_go_unchanged() {
+  local changed
+  changed=$(find -P "$1" -mmin "-$2" -print -quit 2>/dev/null) && [ -z "$changed" ]
+}
 daemon_go_left_by_dead_client() {
-  local dir=$1 old_pid old_start old_boot old_ns recent
+  local dir=$1 old_pid old_start old_boot old_ns
   [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ] || return 1
   if { read -r old_pid old_start old_boot old_ns <"$dir/client"; } 2>/dev/null &&
     [[ $old_pid =~ ^[0-9]+$ && $old_start =~ ^[0-9]+$ && $old_boot =~ ^[0-9a-f-]{36}$ && -n $old_ns ]]; then
@@ -146,10 +150,11 @@ daemon_go_left_by_dead_client() {
   elif [ ! -f "$dir/tree.index" ]; then
     return 1
   fi
-  recent=$(find "$dir" -mmin -720 -print -quit 2>/dev/null) && [ -z "$recent" ]
+  daemon_go_unchanged "$dir" 720
 }
 for left in "$work_root"/daemon-go-job.*; do
   daemon_go_left_by_dead_client "$left" || continue
+  daemon_go_unchanged "$left" 60 || continue
   chmod -R u+w -- "$left" 2>/dev/null || true
   if why=$(rm -rf -- "$left" 2>&1); then
     echo "daemon-go-job: removed $left, which a client that no longer runs left" >&2

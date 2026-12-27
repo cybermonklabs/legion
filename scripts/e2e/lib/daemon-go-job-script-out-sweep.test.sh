@@ -30,7 +30,7 @@ left() {
   : >"$tmp/daemon-go-job.$1/tree.index"
   [ -z "${2:-}" ] || printf '%s\n' "$2" >"$tmp/daemon-go-job.$1/client"
 }
-aged() { find "$1" -exec touch -d '13 hours ago' {} +; }
+aged() { find "$1" -exec touch -h -d "$2 ago" {} +; }
 there() { if [ -e "$1" ] || [ -L "$1" ]; then echo kept; else echo removed; fi; }
 
 coproc held { TMPDIR=$tmp PATH="$scratch/held:$PATH" client --dry-run --ref HEAD~1 --step 'script:scripts/e2e/guard.sh' --out "$scratch/killed" 2>&1; }
@@ -47,6 +47,9 @@ while [ -e "/proc/$unreaped_pid" ] && ! grep -qF ') Z ' "/proc/$unreaped_pid/sta
 left reused "$pid $((start + 1)) $boot $pid_ns"
 left unreaped "$unreaped_pid $unreaped_start $boot $pid_ns"
 left rebooted "$pid $start 00000000-0000-0000-0000-000000000000 $pid_ns"
+left rebooted-recent "$pid $start 00000000-0000-0000-0000-000000000000 $pid_ns"
+left unreadable "$pid $((start + 1)) $boot $pid_ns"
+mkdir "$tmp/daemon-go-job.unreadable/closed"
 left elsewhere "$pid $((start + 1)) $boot pid:[1]"
 left elsewhere-old "$pid $((start + 1)) $boot pid:[1]"
 left unrecorded
@@ -56,19 +59,24 @@ mkdir "$tmp/daemon-go-job.evidence"
 : >"$tmp/daemon-go-job.evidence/verdict.tsv"
 cp -r "$tmp/daemon-go-job.rebooted/." "$scratch/linked"
 ln -s "$scratch/linked" "$tmp/daemon-go-job.x"
-for old in "$tmp/daemon-go-job.elsewhere-old" "$tmp/daemon-go-job.unrecorded-old" "$tmp/daemon-go-job.torn-old" "$tmp/daemon-go-job.evidence"; do
-  aged "$old"
-done
+for name in elsewhere-old unrecorded-old torn-old evidence; do aged "$tmp/daemon-go-job.$name" '13 hours'; done
+for name in reused unreaped rebooted rebooted-recent unreadable elsewhere unrecorded x; do aged "$tmp/daemon-go-job.$name" '61 minutes'; done
+aged "$scratch/linked" '61 minutes'
+aged "$running" '13 hours'
+aged "$tmp/daemon-go-job.rebooted-recent/tree.index" '10 minutes'
+chmod 000 "$tmp/daemon-go-job.unreadable/closed"
 
 placed "$scratch" beside-running "$tmp" --out "$scratch/beside-running-out"
 expect 'a client beside the directories of others: it renders the Job' "$status" 0
-expect "a running client's directory stays" "$(there "$running")" kept
+expect "a running client's directory, unchanged for 13 hours: it stays" "$(there "$running")" kept
 expect 'a recorded process id that another process has now: the directory is removed' "$(there "$tmp/daemon-go-job.reused")" removed
 expect 'a recorded process that ended and that its parent has not reaped: the directory is removed' "$(there "$tmp/daemon-go-job.unreaped")" removed
 expect 'a record of another boot: the directory is removed' "$(there "$tmp/daemon-go-job.rebooted")" removed
-expect 'a record of another PID namespace, changed within 12 hours: the directory stays' "$(there "$tmp/daemon-go-job.elsewhere")" kept
+expect 'a record of another boot, one file changed 10 minutes ago: the directory stays' "$(there "$tmp/daemon-go-job.rebooted-recent")" kept
+expect 'a record of an ended process, a directory in it that cannot be read: the directory stays' "$(there "$tmp/daemon-go-job.unreadable")" kept
+expect 'a record of another PID namespace, unchanged for 61 minutes: the directory stays' "$(there "$tmp/daemon-go-job.elsewhere")" kept
 expect 'a record of another PID namespace, unchanged for 13 hours: the directory is removed' "$(there "$tmp/daemon-go-job.elsewhere-old")" removed
-expect 'no record, changed within 12 hours: the directory stays' "$(there "$tmp/daemon-go-job.unrecorded")" kept
+expect 'no record, unchanged for 61 minutes: the directory stays' "$(there "$tmp/daemon-go-job.unrecorded")" kept
 expect 'no record, unchanged for 13 hours: the directory is removed' "$(there "$tmp/daemon-go-job.unrecorded-old")" removed
 expect 'half a record, unchanged for 13 hours: the directory is removed' "$(there "$tmp/daemon-go-job.torn-old")" removed
 expect "an old directory that holds nothing of a client's: it stays" "$(there "$tmp/daemon-go-job.evidence/verdict.tsv")" kept
@@ -77,19 +85,28 @@ expect 'a symbolic link to a directory with a record of another boot: what it na
 expect 'the client names a directory it removed' \
   "$(grep -qF -- "removed $tmp/daemon-go-job.reused," "$scratch/beside-running.log" && echo named || echo 'not named')" named
 
+[ ! -d "$tmp/daemon-go-job.unreadable/closed" ] || chmod 700 "$tmp/daemon-go-job.unreadable/closed"
+
 kill "$unreaped_parent"
 kill -KILL "$pid"
 killed=0
 wait "$held_job" || killed=$?
 exec {release}>&-
 expect 'the running client is killed' "$killed" 137
-expect "a killed client's directory is still there" "$(there "$running")" kept
 left stuck "$pid $start $boot $pid_ns"
+aged "$tmp/daemon-go-job.stuck" '61 minutes'
+aged "$running" '61 minutes'
+aged "$running/tree.index" '10 minutes'
 
 PATH="$scratch/unremovable:$PATH" placed "$scratch" after-kill "$tmp" --out "$scratch/after-kill-out"
 expect 'a client after the kill: it renders the Job' "$status" 0
-expect "a killed client's directory is removed" "$(there "$running")" removed
+expect "a killed client's directory, one file changed 10 minutes ago: it stays" "$(there "$running")" kept
 expect 'a directory the client cannot remove: the client warns of it' \
   "$(grep -F 'warning: cannot remove' "$scratch/after-kill.log" | grep -cF -- "$tmp/daemon-go-job.stuck,")" 1
+
+aged "$running" '61 minutes'
+placed "$scratch" hour-after-kill "$tmp" --out "$scratch/hour-after-kill-out"
+expect 'a client an hour after the kill: it renders the Job' "$status" 0
+expect "a killed client's directory, unchanged for 61 minutes: it is removed" "$(there "$running")" removed
 
 exit "$failed"
