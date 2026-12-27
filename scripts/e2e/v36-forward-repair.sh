@@ -10,7 +10,7 @@ usage() {
 usage: scripts/e2e/v36-forward-repair.sh --old-commit REV --repair-commit REV
          [--control-commit REV]... [--contract REV=N]... [--fixtures DIR]...
          [--repair-expects refuse|convert|loss]
-         --pg-bin DIR --evidence DIR [--cases CASE,CASE,...] [--keep]
+         --pg-bin DIR --evidence DIR [--cases CASE,CASE,...] [--keep] [--workflow [--gh PATH]]
 
 cases: contracts, normal-start, released-control, preserve, stopped-claim, census (default: all of them)
 exit: 0 when every selected case is PASS, 1 when any is FAIL or UNKNOWN, 2 for a usage error
@@ -22,7 +22,7 @@ usage_error() {
   exit 2
 }
 
-old_ref='' repair_ref='' pg_bin='' evidence='' cases_arg='' keep='' repair_expects=''
+old_ref='' repair_ref='' pg_bin='' evidence='' cases_arg='' keep='' repair_expects='' workflow='' gh_bin=''
 control_refs=() contract_args=() fixture_dirs=() selected=()
 parse_args() {
   local name each known
@@ -30,8 +30,9 @@ parse_args() {
   while [ "$#" -gt 0 ]; do
     case $1 in
       --keep) keep=1; shift; continue ;;
+      --workflow) workflow=1; shift; continue ;;
       -h | --help) usage; exit 0 ;;
-      --old-commit | --repair-commit | --control-commit | --contract | --fixtures | --pg-bin | --evidence | --cases | --repair-expects)
+      --old-commit | --repair-commit | --control-commit | --contract | --fixtures | --pg-bin | --evidence | --cases | --repair-expects | --gh)
         [ "$#" -ge 2 ] && [ -n "$2" ] || usage_error "$1 needs a value" ;;
       -*) usage_error "unknown argument: $1" ;;
       *) usage_error 'the driver takes no positional argument (the value is not shown)' ;;
@@ -53,6 +54,7 @@ parse_args() {
         [ -z "$repair_expects" ] || usage_error '--repair-expects is given twice'
         case $2 in refuse | convert | loss) repair_expects=$2 ;; *) usage_error '--repair-expects takes refuse, convert or loss (the value is not shown)' ;; esac
         ;;
+      --gh) [ -z "$gh_bin" ] || usage_error '--gh is given twice'; gh_bin=$2 ;;
     esac
     shift 2
   done
@@ -60,6 +62,12 @@ parse_args() {
   [ -n "$repair_ref" ] || usage_error '--repair-commit is required'
   [ -n "$pg_bin" ] || usage_error '--pg-bin is required'
   [ -n "$evidence" ] || usage_error '--evidence is required'
+  [ -n "$workflow" ] || [ -z "$gh_bin" ] || usage_error '--gh is read only with --workflow'
+  if [ -n "$workflow" ]; then
+    [ -n "$gh_bin" ] || gh_bin=$(command -v gh || true)
+    [ -n "$gh_bin" ] && [ -x "$gh_bin" ] || usage_error '--workflow needs a gh: give --gh PATH, or put gh on PATH (the value is not shown)'
+    gh_bin=$(cd "$(dirname "$gh_bin")" && pwd)/$(basename "$gh_bin")
+  fi
   for name in initdb pg_ctl postgres psql pg_dump pg_restore; do
     [ -x "$pg_bin/$name" ] || usage_error "--pg-bin holds no executable $name (the value is not shown)"
   done
@@ -126,6 +134,8 @@ now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/daemon-rig.sh
 . "$root/scripts/e2e/lib/daemon-rig.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/v36-workflow.sh
+. "$root/scripts/e2e/lib/v36-workflow.sh"
 
 scratch_dir() {
   local made
@@ -399,7 +409,8 @@ stage_sessions() {
 }
 
 daemon_start() {
-  local name=$1 bin=$2 db=$3 project=$4 d contract src state tmuxdir pid keeper=${1}_keeper keeper_pid
+  local name=$1 bin=$2 db=$3 project=$4 mode=${5:-} d contract src state tmuxdir pid keeper=${1}_keeper keeper_pid run_path=$base_path
+  local -a wf_env=()
   d=$work/d/$name
   [ ! -e "$d" ] || fail "daemon name $name is used twice"
   mkdir -p "$d/xdg"
@@ -437,15 +448,21 @@ runtime:
     pane_env:
       LEGION_E2E_RUN: "$work"
 EOF
+  if [ "$mode" = workflow ]; then
+    workflow_daemon_yaml "$kept_port_value" "$d" >>"$d/legion.yaml"
+    mapfile -t wf_env < <(workflow_daemon_env)
+    run_path=$(workflow_value gitPath):$base_path
+  fi
   d_dir[$name]=$d d_state[$name]=$state d_port[$name]=$kept_port_value d_db[$name]=$db
   d_bin[$name]=$bin d_tmux[$name]=$tmuxdir
+  # shellcheck disable=SC2016 # the expansions are the sh's own: its descriptor and its arguments
   start_kept "$name" "$keeper" LEGION_LISTEN_FD -- sh -c 'exec env -i LEGION_LISTEN_FD="$LEGION_LISTEN_FD" "$@"' v36-daemon \
-    PATH="$(legion_path "$state" "$base_path")" LANG=C.UTF-8 USER="$account" LOGNAME="$account" HOME="$d/home" \
-    XDG_STATE_HOME="$d/xdg" TMUX_TMPDIR="$tmuxdir" LEGION_OMP_PATH="$d/omp" LEGION_E2E_RUN="$work" \
+    PATH="$(legion_path "$state" "$run_path")" LANG=C.UTF-8 USER="$account" LOGNAME="$account" HOME="$d/home" \
+    XDG_STATE_HOME="$d/xdg" TMUX_TMPDIR="$tmuxdir" LEGION_OMP_PATH="$d/omp" LEGION_E2E_RUN="$work" ${wf_env[@]+"${wf_env[@]}"} \
     "$bin/legion" start --config "$d/legion.yaml"
   pid=$(daemon_pid "$name")
   printf '%s %s %s %s\n' "$pid" "${started_at[$pid]:-gone}" "$name" "$tmuxdir" >>"$work/procs"
-  note "started $name ($(jq -r .commit "$bin/build.json" | cut -c1-12), project $project, database $db, port $kept_port_value, pid $pid)"
+  note "started $name ($(jq -r .commit "$bin/build.json" | cut -c1-12), project $project, database $db, port $kept_port_value, pid $pid${mode:+, with the Dispatch workflow})"
 }
 
 daemon_pid_var() { printf '%s_pid\n' "$1"; }
@@ -833,6 +850,213 @@ produce_stopped() {
   write_manifest stopped "$db" "$bin" PROOF "$evidence/fixtures/stopped.dump" \
     "$(jq -cn --arg state "${d_state[producer_stopped]}" --argjson stopped "$(stop_row "$db" "$token")" \
       '{producer_state_dir: $state, stopped_claim: $stopped}')"
+}
+
+workflow_token() {
+  case $1 in
+    suspended) token_of PROOF PROOF-1 implementer ;;
+    stopped) token_of PROOF PROOF-2 implementer ;;
+  esac
+}
+workflow_issue() { case $1 in suspended) printf 'PROOF-1\n' ;; stopped) printf 'PROOF-2\n' ;; esac; }
+workflow_stop_source() {
+  case $1 in
+    suspended) source_kept "$2" "$3" operator ;;
+    stopped) stop_kept "$2" "$3" ;;
+  esac
+}
+
+produce_workflow() {
+  local bin db=v36_fx_workflow name=producer_workflow token status=0 out kind
+  require_build "$old_ref" old
+  bin=$built_dir
+  workflow_up "$old_commit"
+  create_db "$db"
+  daemon_start "$name" "$bin" "$db" PROOF workflow
+  daemon_await_health "$name" "$health_seconds" || fail 'the old daemon with the Dispatch workflow did not serve /healthz'
+  workflow_open_step PROOF-1 "$name"
+  token=$(workflow_token suspended)
+  suspend_by_operator "$name" "$token"
+  poll "$launch_seconds" claim_is "$name" "$token" suspended operator ||
+    fail "$token did not read suspended by the operator: $(claim_row "$db" "$token")"
+  workflow_open_step PROOF-2 "$name"
+  token=$(workflow_token stopped)
+  out=${d_dir[$name]}/stop.out
+  cli "$name" claims stop --claim "$token" --json >"$out" 2>&1 || status=$?
+  driven "legion claims stop --claim $token --json --operator-token-file <operator token file> --port <daemon port> --wait ${launch_seconds}s -> exit $status"
+  [ "$status" = 0 ] || fail "legion claims stop --claim $token exited $status: $(head -c 400 "$out")"
+  poll "$launch_seconds" claim_stopped "$name" "$token" ||
+    fail "$token did not read retired with a stop time and a mark: $(stop_row "$db" "$token")"
+  for kind in suspended stopped; do
+    [ "$(workflow_owns_step "$db" "$(workflow_issue "$kind")" "$(workflow_token "$kind")")" = true ] ||
+      fail "after the stop, $(workflow_token "$kind") does not own the open step of $(workflow_issue "$kind"): $(workflow_steps "$db")"
+  done
+  daemon_stop "$name" keep-workers
+  driven "SIGTERM to the old daemon -> exit ${d_exit[$name]}"
+  [ "${d_exit[$name]}" = 0 ] || fail "the old daemon exited ${d_exit[$name]} on SIGTERM"
+  dump_fixture workflow "$db"
+  "$pg_bin/pg_dump" --format=custom --no-owner --no-privileges -h "$pg_sock" -p "$pg_port" -U fixture -d v36_dispatch \
+    -f "$evidence/fixtures/workflow.dispatch.dump" || fail 'pg_dump of the Dispatch database failed'
+  write_manifest workflow "$db" "$bin" PROOF "$evidence/fixtures/workflow.dump" \
+    "$(jq -cn --arg state "${d_state[$name]}" --argjson steps "$(workflow_steps "$db")" --slurpfile up "$work/workflow/up.json" \
+      --slurpfile services "$work/workflow/build.json" --arg dispatchSha "$(sha "$evidence/fixtures/workflow.dispatch.dump")" \
+      --argjson suspended "$(claim_row "$db" "$(workflow_token suspended)")" --argjson stopped "$(stop_row "$db" "$(workflow_token stopped)")" \
+      '{producer_state_dir: $state, steps: $steps, open_step_owners: {suspended: $suspended, stopped: $stopped},
+        workflow: {services: $services[0], run: ($up[0] | del(.githubCA)),
+          dispatch_dump: {file: "workflow.dispatch.dump", sha256: $dispatchSha, database: "v36_dispatch"}}}')"
+}
+
+workflow_boots() {
+  local out=$work/workflow/boots.json status
+  [ ! -f "$out" ] || return 0
+  set +e
+  (
+    set -e
+    rig_failure_file=''
+    reset_daemons
+    trap stop_case_daemons EXIT
+    workflow_boots_run "$out"
+  )
+  status=$?
+  set -e
+  [ -f "$out" ] || jq -cn --arg reason "the workflow boots stopped at status $status before they judged; see the run log" \
+    '{control: null, repair: null, reason: $reason}' >"$out"
+}
+
+workflow_judged() {
+  local name=$1 db=$2 kind=$3 before=$4 after reg kept
+  after=$(claim_row "$db" "$(workflow_token "$kind")")
+  reg=$(standins_for "$name" "$(workflow_token "$kind")")
+  kept=$(workflow_stop_source "$kind" "$db" "$(workflow_token "$kind")")
+  jq -cn --argjson before "$before" --argjson after "$after" --argjson reg "$reg" --argjson kept "$kept" \
+    --argjson judge "$(judge_kept "$before" "$after" "$reg" "$kept")" --arg story "$(hold_story "$before" "$after" "$reg" "$kept" none)" \
+    '{judge: $judge, story: $story, after: $after, standins: $reg, stopKept: $kept}'
+}
+
+workflow_boots_run() {
+  local out=$1 obin rbin db name kind token before window up control repair status text answer judged line issue
+  local -A befores=()
+  require_build "$old_ref" old
+  obin=$built_dir
+  require_build "$repair_ref" repair
+  rbin=$built_dir
+  restore_copy "$evidence/fixtures/workflow.dump" wf_old
+  db=$copy_db
+  control='{}'
+  for kind in suspended stopped; do
+    befores[$kind]=$(claim_row "$db" "$(workflow_token "$kind")")
+    control=$(jq -c --arg k "$kind" --argjson b "${befores[$kind]}" --argjson owns "$(workflow_owns_step "$db" "$(workflow_issue "$kind")" "$(workflow_token "$kind")")" \
+      '. + {($k): {before: $b, ownsOpenStep: $owns}}' <<<"$control")
+  done
+  name=$(next_name wf_old)
+  daemon_start "$name" "$obin" "$db" PROOF workflow
+  if daemon_await_health "$name" "$health_seconds"; then
+    window=$(stop_window)
+    sleep "$window"
+    up=$(serving "$name")
+    for kind in suspended stopped; do
+      judged=$(workflow_judged "$name" "$db" "$kind" "${befores[$kind]}")
+      control=$(jq -c --arg k "$kind" --argjson j "$judged" --argjson up "$up" --argjson w "$window" \
+        '.[$k] += {keptAtBoot: (if $up then $j.judge else null end), atBoot: $j, watchedSeconds: $w, serving: $up}' <<<"$control")
+    done
+    for kind in suspended stopped; do
+      token=$(workflow_token "$kind")
+      status=0
+      case $kind in
+        suspended) text=$(cli "$name" claims resume --claim "$token" 2>&1) || status=$? ;;
+        stopped) text=$(cli "$name" claims retry --claim "$token" 2>&1) || status=$? ;;
+      esac
+      answer=$(answer_of "$status" "$text")
+      [ "$answer" != accepted ] || poll "$launch_seconds" relaunched "$name" "$token" "${befores[$kind]}" || true
+      judged=$(workflow_judged "$name" "$db" "$kind" "${befores[$kind]}")
+      control=$(jq -c --arg k "$kind" --argjson j "$judged" --arg answer "$answer" --arg text "$text" --argjson exit "$status" \
+        --arg action "$(case $kind in suspended) echo 'legion claims resume --claim' ;; stopped) echo 'legion claims retry --claim' ;; esac)" \
+        '.[$k] += {seesRestart: (if $answer == "accepted" and $j.judge == false then true else null end),
+          restartAction: {command: $action, exit: $exit, answer: $answer, said: $text, after: $j}}' <<<"$control")
+    done
+  else
+    control=$(jq -c --arg e "${d_exit[$name]:-timeout}" '. + {unserved: "the old daemon did not serve on the copy (exit \($e))"}' <<<"$control")
+  fi
+  daemon_stop "$name"
+  control=$(jq -c --arg db "$db" --arg log "$evidence/logs/$name.log" '. + {database: $db, daemonLog: $log}' <<<"$control")
+  restore_copy "$evidence/fixtures/workflow.dump" wf_new
+  db=$copy_db
+  name=$(next_name wf_new)
+  boot_observe "$name" "$rbin" "$db" PROOF workflow
+  repair=$(jq -cn --arg state "$bo_state" --arg exit "$bo_exit" --argjson seconds "$bo_seconds" --arg db "$db" --arg log "$evidence/logs/$name.log" \
+    '{bootState: $state, bootExit: (if $exit == "" then null else ($exit | tonumber) end), seconds: $seconds, database: $db, daemonLog: $log}')
+  if [ "$bo_state" = served ]; then
+    window=$(stop_window)
+    poll "$window" all_relaunched "$name" "$(jq -sc . <<<"${befores[suspended]}${befores[stopped]}")" || true
+    up=$(serving "$name")
+    for kind in suspended stopped; do
+      judged=$(workflow_judged "$name" "$db" "$kind" "${befores[$kind]}")
+      issue=$(workflow_issue "$kind")
+      line=$(grep -F -- "\"issue\":\"$issue\"" "$evidence/logs/$name.log" | grep -E 'boot starts a queued claim|behind the entry it stands on' | head -n 1 | jq -r '.msg' 2>/dev/null || true)
+      repair=$(jq -c --arg k "$kind" --argjson j "$judged" --argjson up "$up" --argjson w "$window" --arg line "$line" \
+        '. + {($k): {keptAtBoot: (if $up then $j.judge else null end), atBoot: $j, watchedSeconds: $w, serving: $up,
+          bootLine: (if $line == "" then null else $line end)}}' <<<"$repair")
+    done
+    daemon_stop "$name"
+  else
+    daemon_stop "$name"
+    for kind in suspended stopped; do
+      repair=$(jq -c --arg k "$kind" --arg refusal "$(refusal_line "$name" "$(workflow_issue "$kind")" 'suspen|operator|retired|claim\.')" \
+        --argjson kept "$(workflow_stop_source "$kind" "$db" "$(workflow_token "$kind")")" \
+        '. + {($k): {refusalLine: (if $refusal == "" then null else $refusal end), stopKept: $kept}}' <<<"$repair")
+    done
+    uncontested_check
+    repair=$(jq -c --argjson schema "$(judge_schema_unchanged "$bo_versions_before" "$bo_versions_after" "$bo_fp_before" "$bo_fp_after")" \
+      --argjson uncontested "$(jq .serves "$work/uncontested.json")" '. + {schemaUnchanged: $schema, uncontestedServes: $uncontested}' <<<"$repair")
+  fi
+  jq -cn --argjson control "$control" --argjson repair "$repair" '{control: $control, repair: $repair}' >"$out"
+}
+
+judge_workflow_restart() {
+  jq -n --argjson r "$1" --arg k "$2" '
+    if $r == null then null
+    elif $r.bootState == "served" then $r[$k].keptAtBoot
+    elif $r.bootState == "exited" and $r.bootExit != 0 and $r.schemaUnchanged == true and $r.uncontestedServes == true
+      and $r[$k].refusalLine != null and $r[$k].stopKept == true then true
+    else null end'
+}
+
+workflow_restart_check() {
+  local kind=$1 file=$work/workflow/boots.json control repair what holds
+  case $kind in
+    suspended) what="the implementer of PROOF-1, which the operator suspended while it owned the open step of its issue" ;;
+    stopped) what="the implementer of PROOF-2, which legion claims stop stopped while it owned the open step of its issue" ;;
+  esac
+  if [ -z "$workflow" ]; then
+    check workflow-boot-restart null \
+      "the run was not given --workflow, so no Dispatch workflow runs in this rig and the published boot restart (the workflow starts a claim that owns its issue's open step) is not seen"
+    return 0
+  fi
+  if ! (
+    rig_failure_file=''
+    produce workflow
+  ); then
+    check workflow-boot-restart null "the workflow producer did not make its store: $(cat "$work/fixtures/workflow.failed" 2>/dev/null || echo 'see the run log')"
+    return 0
+  fi
+  workflow_boots
+  control=$(jq -c --arg k "$kind" '.control | if . == null then null else (.[$k] // null) + {unserved: .unserved, daemonLog: .daemonLog} end' "$file")
+  repair=$(jq -c '.repair' "$file")
+  if [ "$(jq '. != null and .ownsOpenStep == true and .keptAtBoot == true and .seesRestart == true' <<<"$control")" = true ]; then
+    check "workflow-boot-restart-control $kind" true \
+      "on a copy of the workflow store the old daemon kept $what for $(jq .watchedSeconds <<<"$control") s after /healthz ($(jq -r .atBoot.story <<<"$control")), and the same judge says false once the operator restarts it ($(jq -r '.restartAction | "\(.command) \(.answer): \(.after.story)"' <<<"$control"))" "$control"
+  else
+    check "workflow-boot-restart-control $kind" null \
+      "the old-daemon control on the workflow store did not hold, so the repair's boot is not judged on it: $(jq -c --arg reason "$(jq -r '.reason // ""' "$file")" 'if . == null then "no control ran: \($reason)" else {ownsOpenStep, keptAtBoot, seesRestart, unserved, atBoot: .atBoot.story, restart: .restartAction} end' <<<"$control")" "$control"
+    check workflow-boot-restart null "the old-daemon control on the workflow store did not hold, see workflow-boot-restart-control $kind"
+    return 0
+  fi
+  holds=$(judge_workflow_restart "$repair" "$kind")
+  check workflow-boot-restart "$holds" \
+    "$what: $(jq -r --arg k "$kind" 'if . == null then "the repair binary was not booted" elif .bootState == "served" then
+      "the repair served /healthz \(.seconds) s after its start; \(.[$k].watchedSeconds) s later \(.[$k].atBoot.story), \(.[$k].atBoot.standins | length) worker(s) registered, the stop kept \(.[$k].stopKept // .[$k].atBoot.stopKept)\(if .[$k].bootLine then "; its log: \(.[$k].bootLine)" else "" end)"
+      else "the repair did not serve (\(.bootState), exit \(.bootExit)): schema unchanged \(.schemaUnchanged), the copy of clean served \(.uncontestedServes), its log \(.[$k].refusalLine // "names no stop")" end' <<<"$repair")" \
+    "$(jq -c --arg k "$kind" 'if . == null then null else {bootState, bootExit, seconds, daemonLog} + (.[$k] // {}) end' <<<"$repair")"
 }
 
 copy_db=''
@@ -1338,10 +1562,10 @@ infer_expectation() {
 
 bo_state='' bo_exit='' bo_seconds=0 bo_versions_before='[]' bo_versions_after='[]' bo_fp_before='{}' bo_fp_after='{}'
 boot_observe() {
-  local name=$1 bin=$2 db=$3 project=$4 began status
+  local name=$1 bin=$2 db=$3 project=$4 mode=${5:-} began status
   bo_versions_before=$(versions_json "$db")
   bo_fp_before=$(fingerprint_json "$db")
-  daemon_start "$name" "$bin" "$db" "$project"
+  daemon_start "$name" "$bin" "$db" "$project" "$mode"
   began=$SECONDS bo_state=timeout bo_exit=''
   while ((SECONDS - began < health_seconds)); do
     if healthz "$name" >/dev/null; then bo_state=served; break; fi
@@ -1612,8 +1836,7 @@ case_preserve() {
     judged_store_checks "$label" "$expectation" "$arm" "$outcome"
     if [ "$expects" = loss ] && [ "$arm" = loss ]; then headline=${headline:-the published loss, as expected}; fi
   done
-  [ -z "$served_any" ] || check workflow-boot-restart null \
-    "no Dispatch workflow runs in this rig, so nothing starts a queued claim at boot and the published boot restart (the workflow's phase-owner repair) is not seen; slice 3 shows the loss through legion claims retry instead"
+  [ -z "$served_any" ] || workflow_restart_check suspended
   window_basis
   [ -z "$story" ] || printf '%s\n' "${story%; }" >"$case_work/story.txt"
   [ -z "$headline" ] || printf '%s\n' "$headline" >"$case_work/headline.txt"
@@ -1690,8 +1913,7 @@ case_stopped_claim() {
         "$token, which the old daemon stopped (state $(jq -r .state <<<"$row"), stopped at $(jq -r .stopped_at <<<"$row"), mark $(jq -r '.retired_at_write_mark // "none"' <<<"$row")): legion claims deliver $answer (exit $status: $(head -c 200 <<<"$text")); ${window} s later it owes $owed task row(s), the daemon serving $up; it now reads $(jq -c 'if . == null then "no row" else {state, generation, end_kept_task} end' <<<"$after")"
       check stop-kept-after-deliver "$kept_all" \
         "${window} s after the deliver: $(jq -c 'if . == null then "no row" else {state, locator: (.locator != null), generation, session} end' <<<"$after"), workers registered $(jq length <<<"$reg"), the stop kept $kept (claims $(jq -c 'if . == null then null else {retired, stopped_at, retired_at_write_mark} end' <<<"$after"), claim_holds rows $(holds_row_count "$db" "$token" '')); a start a workflow would make is not seen here"
-      check workflow-boot-restart null \
-        "no Dispatch workflow runs in this rig, so nothing starts a queued claim or a delivered task, and a restart of the stopped claim at boot is not seen; the case shows the loss through legion claims deliver instead"
+      workflow_restart_check stopped
       [ "$expects" != refuse ] || check boot-refused false "expected a refusal; $(boot_outcome_detail served), on the stopped-claim store"
     fi
     kept_all=$(jq -cn --argjson n "$nowork" --argjson k "$kept_all" '{takesNoNewWork: $n, stopKeptAfterDeliver: $k}')
@@ -1953,14 +2175,17 @@ on_signal() {
 }
 
 write_producers() {
-  local proof1='' clean='' shared='' stopped='' rec_ops='[]'
+  local proof1='' clean='' shared='' stopped='' flow='' rec_ops='[]'
   [ ! -f "$work/fixtures/proof-1.ok" ] || proof1=$evidence/fixtures/proof-1.manifest.json
   [ ! -f "$work/fixtures/clean.ok" ] || clean=$evidence/fixtures/clean.manifest.json
   [ ! -f "$work/fixtures/shared.ok" ] || shared=$evidence/fixtures/shared.manifest.json
   [ ! -f "$work/fixtures/stopped.ok" ] || stopped=$evidence/fixtures/stopped.manifest.json
+  [ ! -f "$work/fixtures/workflow.ok" ] || flow=$evidence/fixtures/workflow.manifest.json
   rec_ops=$(for f in "$work"/recorded/[0-9]*.json; do [ -f "$f" ] && jq -c '{name, status, reason, manifest, dump,
     suspended: [(.suspended // [])[] | {token, suspended_by}]}' "$f"; done | jq -sc .)
-  jq -n --arg proof1 "$proof1" --arg clean "$clean" --arg shared "$shared" --arg stopped "$stopped" --argjson recorded "$rec_ops" \
+  jq -n --arg proof1 "$proof1" --arg clean "$clean" --arg shared "$shared" --arg stopped "$stopped" --arg flow "$flow" --argjson recorded "$rec_ops" \
+    --arg flowFailed "$(cat "$work/fixtures/workflow.failed" 2>/dev/null || true)" \
+    --arg flowWhy "$(if [ -z "$workflow" ]; then echo 'the run was not given --workflow'; else echo 'no selected case needed the workflow producer (preserve or stopped-claim with a served repair)'; fi)" \
     --arg stoppedFailed "$(cat "$work/fixtures/stopped.failed" 2>/dev/null || true)" \
     --arg proof1Failed "$(cat "$work/fixtures/proof-1.failed" 2>/dev/null || true)" \
     --arg cleanFailed "$(cat "$work/fixtures/clean.failed" 2>/dev/null || true)" \
@@ -1970,12 +2195,14 @@ write_producers() {
       elif $failed != "" then {status: "UNKNOWN", reason: "producer \($fixture) failed: \($failed)"}
       else {status: "UNKNOWN", reason: $why} end;
     def none($why): {status: "UNKNOWN", reason: "no producer in this driver: \($why)"};
-    def workflow: "it needs a Dispatch workflow with a registered plan, which this rig does not run (a daemon with no dispatch_url runs no workflow)";
+    def workflow: "it needs a Dispatch workflow with a registered plan; with --workflow this rig runs one and registers plans as the architect, and no producer here drives this row yet";
     def recorded_with($by): [$recorded[] | select(.status == "verified" and any(.suspended[]; .suspended_by == $by)) | {name, manifest}];
     [
      ({row: "PROOF-1 operator"} + produced($proof1; "proof-1"; $proof1Failed; "no selected case needed the proof-1 producer") + {recorded: recorded_with("operator")}),
      ({row: "PROOF-1 controller"} + produced($proof1; "proof-1"; $proof1Failed; "no selected case needed the proof-1 producer") + {recorded: recorded_with("controller")}),
      ({row: "PROOF-1 old claims stop with its mark"} + produced($stopped; "stopped"; $stoppedFailed; "no selected case needed the stopped producer")),
+     ({row: "workflow store, issue PROOF-1: an operator suspension of the owner of an open step (workflow boot restart)"} + produced($flow; "workflow"; $flowFailed; $flowWhy)),
+     ({row: "workflow store, issue PROOF-2: an old claims stop of the owner of an open step (workflow boot restart)"} + produced($flow; "workflow"; $flowFailed; $flowWhy)),
      ({row: "PROOF-1 issue moved to backlog"} + none("the predecessor moves an issue to backlog only through legion issue status, which needs the last sequence of a Dispatch reading; \(workflow)")),
      ({row: "PROOF-2 pause"} + none("the predecessor answers a pause with no workflow 409 PAUSE_UNAVAILABLE and refuses a pause under tmux; it needs the Kubernetes runtime and a workflow")),
      ({row: "PROOF-3 release"} + none("the predecessor answers a project release under tmux 409 PROJECT_RELEASE_NO_POD, and idle release runs only under the Kubernetes runtime with a workflow")),
