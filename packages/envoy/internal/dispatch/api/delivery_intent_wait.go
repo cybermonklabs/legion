@@ -14,13 +14,14 @@ import (
 const relayOutcomeBound = time.Second
 
 type settleNotices struct {
+	bound   time.Duration
 	mu      sync.Mutex
 	next    uint64
 	waiting map[string]map[uint64]chan struct{}
 }
 
 func newSettleNotices() *settleNotices {
-	return &settleNotices{waiting: map[string]map[uint64]chan struct{}{}}
+	return &settleNotices{bound: relayOutcomeBound, waiting: map[string]map[uint64]chan struct{}{}}
 }
 
 func (n *settleNotices) waitFor(intents []string) (<-chan struct{}, func()) {
@@ -82,7 +83,7 @@ func (s *server) awaitRelayOutcome(
 	}
 	signal, forget := s.settleNotices.waitFor(intents)
 	defer forget()
-	bound := s.clock().NewTimer(relayOutcomeBound)
+	bound := s.clock().NewTimer(s.settleNotices.bound)
 	defer bound.Stop()
 	answered := func() bool {
 		settled, err := read(ctx)

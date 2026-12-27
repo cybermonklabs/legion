@@ -90,6 +90,8 @@ func goroutinesParkedIn(state string, frames ...string) int {
 
 const pastTheRun = 24 * time.Hour
 
+const testRelayWait = 20 * time.Second
+
 func runLeft(t *testing.T) time.Duration {
 	t.Helper()
 	if deadline, ok := t.Deadline(); ok {
