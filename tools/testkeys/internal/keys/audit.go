@@ -68,13 +68,12 @@ func (r *run) audit(ctx context.Context, st *pkgState) (string, error) {
 	if !slices.Contains(auditedC, st.pkg.Module) {
 		return built + st.pkg.Module + " is not a version testkeys has audited", nil
 	}
-	// Under the go command an audited module is read from the files of the package that the
-	// binary compiles: the go command names them, and the assembler it runs reads an include
-	// from the package's own directory. Under Bazel there is no such list, so the whole module
-	// is read, and the names a build could reach are refused wherever they are.
+	// Under the go command the audit starts from the files that the package compiles, as the go
+	// command lists them, and the assembler runs in the package's directory. In ci it reads the
+	// whole module. A package with a cgo file comes here only in ci (preprocess).
 	var start, rel []string
 	base := ""
-	if r.e.BazelRoot == "" && len(st.pkg.CgoFiles) == 0 {
+	if r.e.BazelRoot == "" {
 		base = st.pkg.Dir
 		for _, file := range st.pkg.Others {
 			if isCompiled(file) {
@@ -232,13 +231,15 @@ func auditC(root string, start []string, base string) (audit, error) {
 			case slices.Contains(strings.Split(name, "/"), ".."):
 				// The go command runs the assembler in the package's directory, and the assembler
 				// opens an include from there before it searches anywhere else, so a name that
-				// climbs can still name a file of this module. Bazel runs it from the execution
-				// root, where the same name leaves the tree.
-				target := ""
+				// climbs can still name a file of this module. rules_go runs it in the execution
+				// root, which such a name climbs out of first, so ci refuses it.
+				target, inside := "", false
 				if base != "" && assembly[file] {
 					target = filepath.Join(base, filepath.FromSlash(name))
+					_, err := os.Stat(target)
+					inside = err == nil && within(target, root)
 				}
-				if _, err := os.Stat(target); target == "" || !within(target, root) || err != nil {
+				if !inside {
 					found.Why = fmt.Sprintf("%s includes %s, a climbing path", filepath.ToSlash(rel), name)
 					break
 				}
