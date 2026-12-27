@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 )
 
 var rpAt = time.Date(2026, 10, 26, 22, 55, 0, 0, time.UTC)
@@ -482,11 +482,11 @@ func TestReplayFileWrites(t *testing.T) {
 func TestReplayFileUnderARoleName(t *testing.T) {
 	declared := "text/plain"
 	for i, file := range []struct{ recorded, role string }{
-		{"plan.md", model.ArtifactRolePlan},
-		{"Verification.MD", model.ArtifactRoleVerification},
+		{"plan.md", documentwire.ArtifactRolePlan},
+		{"Verification.MD", documentwire.ArtifactRoleVerification},
 		{"notes.txt", ""},
 	} {
-		if role := model.RoleOfDocumentSlug(model.ArtifactSlug(file.recorded)); role != file.role {
+		if role := documentwire.RoleOfDocumentSlug(documentwire.ArtifactSlug(file.recorded)); role != file.role {
 			t.Fatalf("%q names the role %q, want %q", file.recorded, role, file.role)
 		}
 		id := "F" + strconv.Itoa(10+i)
@@ -507,7 +507,7 @@ func TestReplayFileUnderARoleName(t *testing.T) {
 			t.Errorf("%q names no role document and is sent as %q, want its recorded name", file.recorded, sent)
 		}
 		if file.role != "" {
-			if slug := model.ArtifactSlug(sent); sent == file.recorded || model.RoleOfDocumentSlug(slug) != "" {
+			if slug := documentwire.ArtifactSlug(sent); sent == file.recorded || documentwire.RoleOfDocumentSlug(slug) != "" {
 				t.Errorf("%q, the issue's %s document's name, is sent as %q (slug %s), want a name whose slug names no role",
 					file.recorded, file.role, sent, slug)
 			}
