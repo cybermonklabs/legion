@@ -26,6 +26,24 @@ def rerun():
     return module
 
 
+def setUpModule():
+    import rerun_jobs
+
+    replay = rerun()
+    interval = replay._interval
+    intervals = {}
+
+    def cached_interval(counts, other=None):
+        key = tuple(counts), None if other is None else tuple(other)
+        if key not in intervals:
+            intervals[key] = interval(counts, other)
+        result = intervals[key]
+        return None if result is None else result.copy()
+
+    unittest.enterModuleContext(patch.object(replay, '_interval', cached_interval))
+    unittest.enterModuleContext(patch.object(rerun_jobs, '_interval', cached_interval))
+
+
 def sha(body):
     return hashlib.sha256(body).hexdigest()
 
