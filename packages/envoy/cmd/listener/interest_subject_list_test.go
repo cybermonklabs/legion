@@ -35,7 +35,7 @@ func TestTheInterestListAnswersTheRowsThatFollowASubject(t *testing.T) {
 
 	for _, path := range []string{route, pathFor(legacy + ".marker")} {
 		response := httptest.NewRecorder()
-		request := httptest.NewRequestWithContext(withEdgeHold(t.Context(), logging.New("test")), http.MethodGet, path, nil)
+		request := httptest.NewRequestWithContext(withEdgeHold(testwait.Context(t), logging.New("test")), http.MethodGet, path, nil)
 		rig.handler.ServeHTTP(response, request)
 		requireEdgeRefusal(t, response, http.StatusForbidden, "session_not_in_project", "GET "+path)
 	}

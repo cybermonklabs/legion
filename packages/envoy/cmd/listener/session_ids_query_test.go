@@ -21,7 +21,7 @@ import (
 func filteredQueryAtEdge(t *testing.T, handler http.Handler, path, sessionID, project string) *httptest.ResponseRecorder {
 	t.Helper()
 	caller := ciphertoken.Caller{Session: sessionID, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{project}}
-	ctx := withEdgeHold(withBrokerCaller(t.Context(), caller), logging.New("test"))
+	ctx := withEdgeHold(withBrokerCaller(testwait.Context(t), caller), logging.New("test"))
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
 	return response

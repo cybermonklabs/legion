@@ -501,7 +501,7 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 			fake.AwaitArmed(t, "the held stored read's budget deadline", 1)
 
 			fake.Set(deadline.Add(tc.fromDeadline))
-			if !tc.wantBounded {
+			if tc.fromDeadline < 0 {
 				select {
 				case got := <-reaped:
 					t.Fatalf("the reaper pass ended before the original budget deadline (reaped %d)", got)

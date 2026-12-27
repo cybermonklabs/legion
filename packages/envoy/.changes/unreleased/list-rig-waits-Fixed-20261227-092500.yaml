@@ -2,10 +2,12 @@ kind: Fixed
 body: |-
   The tests that use the listener's list rig, and its health test of a cache whose reads cannot
   complete, no longer fail when a healthy NATS server gives one slow answer: they wait for it until
-  the test's give-up, instead of ending at the default limits or after a minute. One request keeps
-  the product's 2 s, the session query test's last, which confirms a session for an edge caller. The
-  session registry's late-write test fails as soon as the refused write is made again. The reaper's
-  read-budget test again looks whether a pass ended before its budget did.
+  the test's give-up, instead of ending at the default limits or after a minute, and a request that
+  is never answered fails its test by name. One request keeps the product's 2 s, the session query
+  test's last, which confirms a session for an edge caller. The stalled lists' test no longer counts
+  the role watcher's own read, and two health tests no longer depend on when the role claims were
+  last read. The session registry's late-write test fails as soon as the refused write is answered
+  again. The reaper's read-budget test again looks whether a pass ended before its budget did.
 time: 2026-12-27T09:25:00Z
 custom:
     Issue: INFRA-8445

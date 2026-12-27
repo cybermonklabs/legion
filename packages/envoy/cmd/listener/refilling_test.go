@@ -152,6 +152,7 @@ func (noLock) Unlock() {}
 func unwrappedKV(kv jetstream.KeyValue) jetstream.KeyValue { return kv }
 
 type listRig struct {
+	ctx          context.Context
 	server       *testnats.Server
 	relay        *subjectStallRelay
 	client       *bus.Client
@@ -185,7 +186,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	}
 	openOptions := []store.OpenOption{store.WithReplicas(1), store.WithRequestWait(wait)}
 	if options.stallRelay {
-		openOptions = append(openOptions, store.WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0)))
+		openOptions = append(openOptions, store.WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(0)))
 	}
 	client, err := bus.ConnectOwningStream([]string{uri}, connectOptions...)
 	if err != nil {
@@ -203,6 +204,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 		t.Fatalf("open the session store: %v", err)
 	}
 	rig := &listRig{
+		ctx:          ctx,
 		server:       server,
 		relay:        relay,
 		client:       client,
@@ -261,7 +263,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 
 func (rig *listRig) get(path string) *http.Response {
 	recorder := httptest.NewRecorder()
-	rig.handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+	rig.handler.ServeHTTP(recorder, httptest.NewRequestWithContext(rig.ctx, http.MethodGet, path, nil))
 	return recorder.Result()
 }
 
