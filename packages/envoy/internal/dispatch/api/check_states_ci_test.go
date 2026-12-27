@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
@@ -322,6 +323,43 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 		}
 	}
 	t.Run("what a settle does with the marks it read", ciRecordCasesSettle)
+}
+
+func TestCheckStateReadFailureDetailsKeepTheirRuneBound(t *testing.T) {
+	t.Parallel()
+	readErr := errors.New(strings.Repeat("界", ciUnreadDetailRunes))
+	head := checkStateHead{repo: "acme/widgets", sha: headCommit,
+		checks:       []displaymodel.CheckBlock{stateCheckBlock("k3", ciCheckRun)},
+		pullRequests: []checkStatePullRequest{{number: 70}}}
+	for _, legacy := range []bool{false, true} {
+		name := "Dispatch record"
+		if legacy {
+			name = "listener record"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var answers map[string]checkStateCI
+			var err error
+			if legacy {
+				records := &listenerBridgeFixture{err: readErr}
+				answers, _, _, err = checkStatesListenerCIAt(t.Context(), records, head)
+			} else {
+				answers, err = checkStatesCIAt(t.Context(), failingCIReader{err: readErr}, cievents.DispatchChecks{}, head)
+			}
+			if !errors.Is(err, readErr) {
+				t.Fatalf("read returned %v, want the original failure", err)
+			}
+			answer := answers["k3"]
+			if answer.ci == nil || answer.ci.State != model.CIStateUnread || answer.ci.Case != ciCaseReadFailed || answer.result != nil {
+				t.Fatalf("failed read answered %+v with result %+v, want unread without a result", answer.ci, answer.result)
+			}
+			detail := answer.ci.Detail
+			if !strings.Contains(detail, strings.Repeat("界", 32)) || !utf8.ValidString(detail) || utf8.RuneCountInString(detail) != ciUnreadDetailRunes {
+				t.Fatalf("read failure has %d runes and valid UTF-8 %t, want %d valid runes of the failure",
+					utf8.RuneCountInString(detail), utf8.ValidString(detail), ciUnreadDetailRunes)
+			}
+		})
+	}
 }
 
 func countProved(want map[string]ciStateWant) int {

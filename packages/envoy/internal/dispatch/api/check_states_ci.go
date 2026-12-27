@@ -119,8 +119,8 @@ func checkStatesReadOf(head checkStateHead) (checkStatesRead, map[string]checkSt
 func (r checkStatesRead) unread(detail string) map[string]checkStateCI {
 	answers := make(map[string]checkStateCI, len(r.proved))
 	for _, p := range r.proved {
-		answers[p.check.BlockID] = checkStateCI{ci: ciUnconcluded(p.check, p.name, &r.at, model.CIStateUnread, ciCaseReadFailed,
-			text.HeadRunes(detail, ciUnreadDetailRunes), lineWords{})}
+		ci, _ := ciAnswerOfSelection(p.check, p.name, r.at, cichecks.Answer{Case: cichecks.CaseReadFailed, Detail: detail}, nil, lineWords{}, ciCaseReadFailed)
+		answers[p.check.BlockID] = checkStateCI{ci: ci}
 	}
 	return answers
 }
@@ -260,7 +260,7 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 	}
 	recorded, err := evidence.Read(ctx, head.repo, head.sha)
 	if err != nil {
-		return read.unread(ciRecordUnreadDetail(read.subject, head.sha, err)), err
+		return read.unread(text.HeadRunes(ciRecordUnreadDetail(read.subject, head.sha, err), ciUnreadDetailRunes)), err
 	}
 	names := read.names()
 	selected, byID := ciSelect(recorded, dispatch, head.ciMap, names, read.current, read.at)

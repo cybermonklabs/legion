@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -262,6 +263,22 @@ func TestAHeadThatGitHubCouldNotBeReadForReadsUnread(t *testing.T) {
 	assertDerived(t, checkOf(t, read, "c1"), 21, ciCheckRun, "success", model.CIStatePass, headCommit)
 	if mapped := checkOf(t, read, "c2"); mapped.CI == nil || mapped.CI.State != model.CIStatePass || mapped.CI.Result != "ci-run:22+23" {
 		t.Fatalf("once GitHub answers, c2's ci = %+v, want a pass through ci-run:22+23", mapped.CI)
+	}
+}
+
+func TestGitHubUnreadDetailKeepsItsRuneBound(t *testing.T) {
+	t.Parallel()
+	handler, database, fake := resultsGitHubCheckRuns(t)
+	issue := issueInRepository(t, handler, "RESRB", "acme/widgets", "Bounded GitHub read failure")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept))
+	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
+	fake.failWithBody(http.StatusInternalServerError, `{"message":"`+strings.Repeat("界", ciUnreadDetailRunes)+`"}`)
+
+	check := checkOf(t, readResults(t, handler, issue.Key), "c1")
+	assertUnread(t, check, "status 500", strings.Repeat("界", 32))
+	if detail := check.CI.Detail; !utf8.ValidString(detail) || utf8.RuneCountInString(detail) != ciUnreadDetailRunes {
+		t.Fatalf("GitHub read failure has %d runes and valid UTF-8 %t, want %d valid runes",
+			utf8.RuneCountInString(detail), utf8.ValidString(detail), ciUnreadDetailRunes)
 	}
 }
 

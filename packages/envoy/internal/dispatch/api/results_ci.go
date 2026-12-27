@@ -331,7 +331,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 					ciMapUnreadDetail(head, at.mapErr), words)
 			case at.read.err != nil:
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseUnreadable,
-					ciUnreadDetail(head, at.read.err), words)
+					text.HeadRunes(ciUnreadDetail(head, at.read.err), ciUnreadDetailRunes), words)
 			case at.recordErr != nil:
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
 					text.HeadRunes(ciRecordUnreadDetail(head.Repo+"#"+strconv.Itoa(head.Number), head.HeadSHA, at.recordErr), ciUnreadDetailRunes), words)
@@ -954,8 +954,8 @@ func (s *server) readCIRunPages(ctx context.Context, owner, repo, sha string, na
 }
 
 func ciUnreadDetail(head delivery.NewestHead, err error) string {
-	return text.HeadRunes(fmt.Sprintf("GitHub could not be read for the check runs of %s at %s: %s.",
-		head.Repo, head.HeadSHA, gitHubErrorText(err, false)), ciUnreadDetailRunes)
+	return fmt.Sprintf("GitHub could not be read for the check runs of %s at %s: %s.",
+		head.Repo, head.HeadSHA, gitHubErrorText(err, false))
 }
 
 func gitHubErrorText(err error, keepPage bool) string {
