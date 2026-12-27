@@ -23,6 +23,7 @@ go_test(
         "decide_test.go",
         "record_test.go",
         "report_test.go",
+        "sequence_test.go",
         "store_test.go",
     ],
     embed = [":reuse"],

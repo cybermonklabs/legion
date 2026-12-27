@@ -576,6 +576,49 @@ func callerEdits(field string) []func(records []Record, target reflect.Value) {
 	return edits
 }
 
+type orderedCaller struct {
+	world AnswerMap
+	asked []string
+}
+
+func (o *orderedCaller) Answer(q Question) Answer {
+	o.asked = append(o.asked, "question "+q.Kind+" "+q.Name)
+	return o.world.Answer(q)
+}
+
+func (o *orderedCaller) Trusted(writer string) bool {
+	o.asked = append(o.asked, "writer "+writer)
+	return true
+}
+
+// TestDecideAsksItsCallerInTheOrderOfTheRecords holds a decision to the calls its comment
+// promises: each writer once, in the order of the records and before any question, and then each
+// question once, in the order the records it judges read them. A caller whose answer to one call
+// follows from an earlier one is decided by that order.
+func TestDecideAsksItsCallerInTheOrderOfTheRecords(t *testing.T) {
+	t.Parallel()
+	third := Question{Kind: "env", Name: "HOME"}
+	read := func(q Question, hash string) Read { return Read{Question: q, Answer: Answer{Hash: hash}} }
+	req := baseRequest(
+		passRecord([]Read{read(qDecl, "d1"), read(qFile, "gone")}, "zeta", true, "r1"),
+		passRecord([]Read{read(qFile, "gone")}, "alpha", true, "r2"),
+		passRecord([]Read{read(qFile, "f1"), read(third, "here"), read(qDecl, "d1")}, "zeta", true, "r3"),
+		passRecord([]Read{read(third, "here")}, "middle", true, "r4"),
+	)
+	caller := &orderedCaller{world: AnswerMap{qFile: {Hash: "f1"}, qDecl: {Hash: "d1"}, third: {Hash: "here"}}}
+	req.Answers, req.Trust = caller, caller
+	if dec := Decide(req); !dec.Reuse || dec.Record.Run != "r3" {
+		t.Fatalf("the fixture decides %s, want the third record reused", decisionText(dec))
+	}
+	want := []string{
+		"writer zeta", "writer alpha", "writer middle",
+		"question declaration pkg.Fn", "question file data.json", "question env HOME",
+	}
+	if !slices.Equal(caller.asked, want) {
+		t.Fatalf("the decision asks its caller\n%q, want\n%q", caller.asked, want)
+	}
+}
+
 func firstReturn(req Request, _ Record) Request { return req }
 
 type mutatingAnswers struct {

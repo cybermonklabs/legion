@@ -370,11 +370,13 @@ func (vs Values) Add(path string, v reflect.Value) {
 // Edits returns the inputs that differ from the given one in one place. A field takes every other
 // value the values hold for its path, and the values its kind is given here, so a field added to
 // the type later is changed with no edit to this package. A list loses each element, holds each
-// one twice, holds each beside a changed copy of itself on either side, takes one element more and
-// swaps each two neighbours. A map loses each entry, takes one more, and has each key and each
-// element changed. An interface is emptied, and the value it holds is changed. A string becomes
-// each text a loose comparison takes for it: longer at either end, with a space behind it, in the
-// other case, empty, and with a byte that is no UTF-8.
+// one twice, holds each beside a changed copy of itself on either side, swaps each two neighbours
+// and takes one element more, of each value the element has anywhere and of the zero one. A map
+// loses each entry, takes one more in the same way, and has each key and each element changed. An
+// element that is not one value is also emptied whole. An interface is emptied, and the value it
+// holds is changed. A string becomes each text a loose comparison takes for it: longer at either
+// end, with a space behind it, in the other case, empty, with a byte that is no UTF-8 and with the
+// character that stands in for one.
 //
 // The inputs share what they do not change with the one given, so none of them may be written to.
 func Edits[T any](input T, values Values) []T {
@@ -465,7 +467,7 @@ func near(text string) []string {
 		}
 		return unicode.ToUpper(r)
 	}, text)
-	return []string{"", text + "~", "~" + text, text + " ", otherCase, text + "\xff", "absent"}
+	return []string{"", text + "~", "~" + text, text + " ", otherCase, text + "\xff", text + "\ufffd", "absent"}
 }
 
 func listEdits(v reflect.Value, path string, values Values) []reflect.Value {
@@ -482,26 +484,31 @@ func listEdits(v reflect.Value, path string, values Values) []reflect.Value {
 		return list(slices.Replace(slices.Clone(elements), at, at+drop, put...)...)
 	}
 	var all []reflect.Value
-	for _, more := range append(slices.Clone(values[path+"[]"]), another(v.Type().Elem(), path+"[]", values)) {
-		all = append(all, with(n, 0, more))
+	for _, extra := range more(v.Type().Elem(), path+"[]", values) {
+		all = append(all, with(n, 0, extra))
 	}
 	for i, element := range elements {
 		all = append(all, with(i, 1), with(i, 0, element))
 		if i+1 < n && !same(element, elements[i+1]) {
 			all = append(all, with(i, 2, elements[i+1], element))
 		}
-		for _, edited := range edits(element, path+"[]", values) {
+		for _, edited := range elementEdits(element, path+"[]", values) {
 			all = append(all, with(i, 1, edited), with(i, 0, edited), with(i+1, 0, edited))
 		}
 	}
 	return all
 }
 
-func another(t reflect.Type, path string, values Values) reflect.Value {
-	if given := values[path]; len(given) > 0 {
-		return given[0]
+func elementEdits(v reflect.Value, path string, values Values) []reflect.Value {
+	all := edits(v, path, values)
+	if empty := reflect.Zero(v.Type()); !leaf(v.Type()) && !same(v, empty) {
+		all = append(all, empty)
 	}
-	return reflect.Zero(t)
+	return all
+}
+
+func more(t reflect.Type, path string, values Values) []reflect.Value {
+	return append(slices.Clone(values[path]), reflect.Zero(t))
 }
 
 func mapEdits(v reflect.Value, path string, values Values) []reflect.Value {
@@ -515,14 +522,15 @@ func mapEdits(v reflect.Value, path string, values Values) []reflect.Value {
 		return made
 	}
 	var all []reflect.Value
-	given := append(slices.Clone(values[path+"{key}"]), reflect.Zero(v.Type().Key()))
-	for _, key := range given {
+	for _, key := range more(v.Type().Key(), path+"{key}", values) {
 		if v.Len() > 0 && v.MapIndex(key).IsValid() {
 			continue
 		}
-		made := without(reflect.Value{})
-		made.SetMapIndex(key, another(v.Type().Elem(), path+"{}", values))
-		all = append(all, made)
+		for _, element := range more(v.Type().Elem(), path+"{}", values) {
+			made := without(reflect.Value{})
+			made.SetMapIndex(key, element)
+			all = append(all, made)
+		}
 	}
 	for _, key := range sortedKeys(v) {
 		all = append(all, without(key))
@@ -534,7 +542,7 @@ func mapEdits(v reflect.Value, path string, values Values) []reflect.Value {
 			made.SetMapIndex(edited, v.MapIndex(key))
 			all = append(all, made)
 		}
-		for _, edited := range edits(held(v.MapIndex(key)), path+"{}", values) {
+		for _, edited := range elementEdits(held(v.MapIndex(key)), path+"{}", values) {
 			made := without(key)
 			made.SetMapIndex(key, edited)
 			all = append(all, made)
@@ -552,11 +560,15 @@ func Sizes[T any](v T) map[string][]int {
 	return all
 }
 
-// Repeats returns how many elements of the lists of a value are equal to the element before them.
+// Repeats returns how many elements of the lists of a value are equal to the element before them,
+// in the lists whose elements hold fields of their own.
 func Repeats[T any](v T) int {
 	repeats := 0
 	containers(held(reflect.ValueOf(&v).Elem()), "", func(_ string, container reflect.Value) {
-		for i := 1; container.Kind() == reflect.Slice && i < container.Len(); i++ {
+		if container.Kind() != reflect.Slice || leaf(container.Type().Elem()) {
+			return
+		}
+		for i := 1; i < container.Len(); i++ {
 			if same(container.Index(i-1), container.Index(i)) {
 				repeats++
 			}

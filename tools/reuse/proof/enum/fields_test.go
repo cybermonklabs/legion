@@ -174,7 +174,7 @@ func TestEveryFieldOfARequestChangesADecision(t *testing.T) {
 		if strings.HasPrefix(field, ".Records.records[].") && !seen.beside[field] {
 			t.Errorf("no two requests that hold a record or a read twice, and differ in %s of one copy, are decided differently, so a memo that takes the two for one passes", field)
 		}
-		for place := range 3 {
+		for place := range 5 {
 			if strings.Contains(field, "[]") && neverDecides[field] == "" && !seen.places[field][place] {
 				t.Errorf("no two requests that differ in %s alone, at place %d of its list, are decided differently", field, place)
 			}

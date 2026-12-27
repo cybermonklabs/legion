@@ -45,18 +45,20 @@ func holdsIn(reads []Read, world AnswerMap) bool {
 }
 
 // TestInvalidateWithdrawsExactlyTheRecordsThatHold gives each store the records of every list of
-// up to two reads, over two questions of one name and two kinds and five answers, and invalidates
-// at every pair of answers to the two. The records withdrawn and named must be those whose every
-// read has the answer of now, the one that read nothing among them, once with every record in one
-// unit and once with each record alone, and the decision that reads the store afterwards must
-// reuse exactly where it did before and the record was left.
+// up to two reads, over two questions of one name and two kinds and five answers, all of one run
+// and with each kind of result in turn, and invalidates at every pair of answers to the two. The
+// records withdrawn and named must be those whose every read has the answer of now, the one that
+// read nothing among them, once with every record in one unit and once with each record alone,
+// and the decision that reads the store afterwards must reuse exactly where it did before and the
+// record was left.
 func TestInvalidateWithdrawsExactlyTheRecordsThatHold(t *testing.T) {
 	t.Parallel()
 	lists := listsOfReads()
 	records := make([]Record, 0, len(lists))
 	groups := [][]Record{nil}
 	for i, reads := range lists {
-		rec := NewRecord(testUnit(), Result{Kind: ResultPass}, fmt.Sprintf("run-%d", i), "commit", "full-suite", reads, true)
+		kind := []ResultKind{ResultPass, ResultFailure, ResultValue}[i%3]
+		rec := NewRecord(testUnit(), Result{Kind: kind}, "one-run", "commit", "full-suite", reads, true)
 		records = append(records, rec)
 		groups = append(groups, []Record{rec})
 	}
@@ -159,8 +161,8 @@ func storedRecordOf() Record {
 
 // TestAStoreKeepsEveryFieldOfARecord changes each field of a record alone, by its type, and holds
 // each store to handing back the changed record whole beside the one it was made from, where both
-// are of one unit. A field a record gains that its identity does not cover, or its stored form
-// leaves out, fails here by name.
+// are of one unit, and to withdrawing each of the two that holds. A field a record gains that its
+// identity does not cover, or its stored form leaves out, fails here by name.
 func TestAStoreKeepsEveryFieldOfARecord(t *testing.T) {
 	t.Parallel()
 	base, values := storedRecordOf(), fields.Values{}
@@ -186,6 +188,23 @@ func TestAStoreKeepsEveryFieldOfARecord(t *testing.T) {
 				if !held {
 					t.Fatalf("two records that differ in %s alone are stored, and the store hands back %s, without %s",
 						field, fields.Text(set.Records()), fields.Text(want))
+				}
+			}
+			for _, unit := range []Unit{base.Unit, changed.Unit} {
+				world, want := AnswerMap{fileQ: {Hash: "h"}}, []RecordID{}
+				for _, rec := range []Record{base, changed} {
+					if unit.String() == rec.Unit.String() && holdsIn(rec.Reads, world) {
+						want = append(want, rec.ID)
+					}
+				}
+				marked, err := store.Invalidate(t.Context(), unit, world, laterCause)
+				if err != nil {
+					t.Fatalf("Invalidate: %v", err)
+				}
+				slices.Sort(want)
+				slices.Sort(marked)
+				if !slices.Equal(marked, want) {
+					t.Fatalf("of two records that differ in %s alone Invalidate withdraws %v, want each that holds, %v", field, marked, want)
 				}
 			}
 			seen.shown[field] = true

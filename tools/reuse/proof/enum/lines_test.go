@@ -8,20 +8,23 @@ import (
 	"github.com/sjawhar/legion/tools/reuse/internal/fields"
 )
 
-const lineAlphabet = delimiters + escapes + "#a0b\x00\r\xff\xfe"
+func lineAlphabet() []string {
+	alphabet := strings.Split(delimiters+escapes+"#a0b\x00\ré\ufffd\u2028", "")
+	return append(alphabet, "\xff", "\xfe", "\xef")
+}
 
 func shortStrings(longest int) []string {
 	all, grown := []string{""}, []string{""}
 	for range longest {
 		var next []string
 		for _, text := range grown {
-			for i := range len(lineAlphabet) {
-				next = append(next, text+lineAlphabet[i:i+1])
+			for _, character := range lineAlphabet() {
+				next = append(next, text+character)
 			}
 		}
 		all, grown = append(all, next...), next
 	}
-	return append(all, absentAnswer, presentAnswer+absentAnswer, "é", "\u2028", "%b", "%bff")
+	return append(all, absentAnswer, presentAnswer+absentAnswer, "%bff")
 }
 
 type lineFixture struct {

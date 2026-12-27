@@ -40,6 +40,25 @@ func (w *Walker) startingRequests() []reuse.Request {
 	stillAbsent := record(module, reuse.Result{Kind: reuse.ResultValue}, "run-f5", trustedWriter, true,
 		reuse.Read{Question: questions[1], Answer: reuse.Answer{Absent: true}})
 
+	subtest := reuse.Unit{Kind: reuse.UnitTest, Name: []string{"u", "here", "TestX", "sub", "case"}}
+	wide, readsFive := reuse.AnswerMap{}, []reuse.Read{}
+	for i := range 5 {
+		one := reuse.Read{Question: reuse.Question{Kind: "env", Name: fmt.Sprintf("e%d", i)}, Answer: reuse.Answer{Hash: fmt.Sprintf("v%d", i)}}
+		wide[one.Question] = one.Answer
+		readsFive = append(readsFive, one)
+	}
+	reads := record(subtest, results[0], "run-f6", trustedWriter, true, readsFive...)
+	var several []reuse.Record
+	var writers reuse.TrustedWriters
+	for i := range 5 {
+		hash := "moved"
+		if i == 4 {
+			hash = "h0"
+		}
+		writers = append(writers, fmt.Sprintf("writer-%d", i))
+		several = append(several, record(short, results[0], "run-f7", writers[i], true, read(0, hash)))
+	}
+
 	of := func(unit reuse.Unit, records []reuse.Record, unreadable []string, answers reuse.AnswerMap, trust reuse.TrustedWriters, invalid reuse.Invalidations) reuse.Request {
 		return reuse.Request{
 			Unit: unit, Records: reuse.RecordSetFrom(records, unreadable), Answers: answers,
@@ -55,6 +74,8 @@ func (w *Walker) startingRequests() []reuse.Request {
 			reuse.TrustedWriters{otherWriter, thirdWriter, trustedWriter}, reuse.Invalidations{"another": cause, "a third": cause}),
 		of(test, []reuse.Record{holds}, []string{"unreadable.json"}, world, reuse.TrustedWriters{trustedWriter}, nil),
 		of(asked(reuse.UnitAnalysisStep), nil, nil, reuse.AnswerMap{}, reuse.TrustedWriters{}, reuse.Invalidations{}),
+		of(subtest, []reuse.Record{reads}, nil, wide, reuse.TrustedWriters{trustedWriter}, nil),
+		of(short, several, nil, reuse.AnswerMap{questions[0]: {Hash: "h0"}}, writers, nil),
 	}
 }
 

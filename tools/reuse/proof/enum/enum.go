@@ -5,7 +5,8 @@
 // from the axes themselves: a walk that loses a value of an axis visits another number and fails.
 // New holds each axis to more than its size, because a value replaced by a copy of its neighbour
 // leaves the size alone: the values of an axis must all differ, and the freshness axis must hold
-// two values one nanosecond apart that R12 puts on opposite sides of its limit.
+// two values one nanosecond apart that R12 puts on opposite sides of its limit. A decision is made
+// one nanosecond past a whole hour, so a limit read in any coarser unit takes the two for one.
 //
 // Each record the bound names is built once and held to what was asked for it, so an axis cannot
 // leave the bound by collapsing into another: a constructor that always completes, drops a read
@@ -78,7 +79,7 @@ const (
 	// request, so the count moves with the types, and a type that gains a field moves it. A record
 	// whose content was changed is sent under the identity it had, which it left and which makes
 	// it unreadable, and under the identity of its new content.
-	Fields = 12046
+	Fields = 31423
 	// Joined holds, for no text at all and for each ASCII character that is no letter and no
 	// digit, the requests whose names are one text once that is written between their parts: two
 	// units, each asked about over a record of the other, and two questions that one decision
@@ -131,7 +132,7 @@ var (
 		{Kind: reuse.ResultValue, Hash: "r0"},
 	}
 
-	decided = time.Unix(1_800_000_000, 0).UTC()
+	decided = time.Unix(1_800_000_000, 1).UTC()
 	noTime  = time.Time{}
 
 	oneRun = freshness{value: reuse.Freshness{Newest: decided, Complete: true, Now: decided}, inside: true}

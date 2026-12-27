@@ -2,6 +2,7 @@ package reuse
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -263,6 +264,43 @@ func TestEncodeRecordRoundTripsWithTheMomentItWasAdded(t *testing.T) {
 	}
 	if head.Version != RecordFormat {
 		t.Fatalf("the stored form says version %d, want %d", head.Version, RecordFormat)
+	}
+}
+
+// TestDecodeRecordReadsAWholeFormOrNothing cuts the stored form of a record at every length, puts
+// each character that JSON gives a meaning, and a letter, at every place of it and behind it, and
+// takes each byte of it out, and holds the reader to refusing the damaged form or giving back the
+// very record; what stands behind a whole form always refuses it.
+func TestDecodeRecordReadsAWholeFormOrNothing(t *testing.T) {
+	t.Parallel()
+	rec := baseArgs().record()
+	form, err := EncodeRecord(rec, time.Now())
+	if err != nil {
+		t.Fatalf("EncodeRecord: %v", err)
+	}
+	reads := func(damaged string) bool {
+		got, _, err := DecodeRecord([]byte(damaged))
+		if err == nil && !reflect.DeepEqual(got, rec) {
+			t.Errorf("the damaged form %s reads as another record, %+v", damaged, got)
+		}
+		return err == nil
+	}
+	for at := range form {
+		if reads(string(form[:at])) {
+			t.Errorf("the form cut to %d of %d bytes reads as a record", at, len(form))
+		}
+		reads(string(form[:at]) + string(form[at+1:]))
+		for _, extra := range `{}[]:,"\0x` {
+			reads(string(form[:at]) + string(extra) + string(form[at:]))
+		}
+	}
+	for _, extra := range []string{"{", "}", "[", "]", ":", ",", `"`, "0", "x", "null", "{}", string(form)} {
+		if reads(string(form) + extra) {
+			t.Errorf("the form with %q behind it reads as a record", extra)
+		}
+	}
+	if !reads(string(form)) {
+		t.Error("the whole form does not read")
 	}
 }
 
