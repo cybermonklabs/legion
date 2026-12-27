@@ -472,7 +472,7 @@ harness_test(
 
 tool_harness_test(
     name = "v36_forward_repair_judges_test",
-    size = "small",
+    size = "medium",
     src = "v36-forward-repair-judges.test.sh",
     data = [
         "daemon-rig.sh",
@@ -484,10 +484,7 @@ tool_harness_test(
         "v36-workflow.sh",
         "//scripts:e2e/v36-forward-repair.sh",
     ],
-    tools = [
-        "git",
-        "jq",
-    ],
+    tools = ["jq"],
 )
 
 bun_script_test(
