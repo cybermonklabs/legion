@@ -23,31 +23,46 @@ type ConversationReader struct {
 type projectionKey struct{ issue, kind, credential, viewer string }
 
 type heldProjection struct {
-	stamp string
+	stamp projectionVersion
 	nodes []ConversationProjectionNode
 	bytes int
 }
 
 const projectionBytes = 8 << 20
 
-// Compare the complete sorted identity list, not a maximum sequence. A later
-// transaction can commit before an earlier one. An unversioned row, hidden
-// project or missing head prevents reuse, rather than silently omitting a row.
-func projectionStamp(ctx context.Context, q store.Queryer, issue, kind string, viewer []byte) (string, int, error) {
+type projectionVersion struct{ snapshot, facts string }
+
+const projectionSnapshotSQL = `pg_postmaster_start_time()::text || '/' || pg_current_snapshot()::text`
+
+// A compatibility write can append a tuple without updating the head. Check
+// every member's immutable tuple identities after a commit, including earlier
+// sequence numbers that committed late. In the same snapshot we still check
+// membership and grants, but need not collect the same tuples again.
+func projectionStamp(ctx context.Context, q store.Queryer, issue, kind string, viewer []byte, prior projectionVersion) (projectionVersion, int, error) {
 	var count int
-	var stamp string
+	var facts *string
+	var stamp projectionVersion
 	err := q.QueryRow(ctx, `with members as (`+graphstore.CurrentTupleRead(
 		`t.from_kind,t.from_id`, `t.from_kind,t.from_id,t.asserted`,
 		`t.to_kind='issue' and t.to_id=$1 and t.kind='of_issue' and t.from_kind in ('requirement','check')
 		 and (t.from_kind='requirement' or t.from_kind=$2)`)+`)
 		select case when count(*)=count(h.last_transaction_id)
 			and bool_and(n.project_key is not null and `+access.ProjectClause("n.project_key", "$3")+`)
-			then string_agg(row(m.from_kind,m.from_id,h.last_transaction_id,n.xmin)::text, '' order by m.from_kind,m.from_id collate "C")
-			else '' end, count(*) filter (where m.from_kind=$2 and n.state<>'gone')
+			then string_agg(row(m.from_kind,m.from_id,h.last_transaction_id,n.xmin,array(
+				select t.seq from graph_tuples t
+				where t.from_kind=m.from_kind and t.from_id=m.from_id order by t.seq
+			))::text, '' order by m.from_kind,m.from_id collate "C")
+				filter (where (select `+projectionSnapshotSQL+` <> $4))
+			else '' end, count(*) filter (where m.from_kind=$2 and n.state<>'gone'), `+projectionSnapshotSQL+`
 		from members m
 		left join graph_nodes n on n.kind=m.from_kind and n.id=m.from_id
 		left join graph_node_heads h on h.kind=m.from_kind and h.id=m.from_id
-		where m.asserted`, issue, kind, viewer).Scan(&stamp, &count)
+		where m.asserted`, issue, kind, viewer, prior.snapshot).Scan(&facts, &count, &stamp.snapshot)
+	if facts != nil {
+		stamp.facts = *facts
+	} else if stamp.snapshot == prior.snapshot {
+		stamp.facts = prior.facts
+	}
 	return stamp, count, err
 }
 
@@ -65,29 +80,36 @@ func (c *ConversationReader) Projection(ctx context.Context, q store.Queryer, wh
 	viewer := access.VisibilityArgument(*who.Viewer)
 	credential, _ := graphstore.ActingCredentialBytes(who)
 	key := projectionKey{issue, kind, string(credential), string(viewer)}
-	stamp, count, err := projectionStamp(ctx, q, issue, kind, viewer)
-	if err != nil {
-		return nil, err
-	}
 	c.mu.Lock()
 	prior := c.views[key]
 	c.mu.Unlock()
+	stamp, count, err := projectionStamp(ctx, q, issue, kind, viewer, prior.stamp)
+	if err != nil {
+		return nil, err
+	}
 	var nodes []ConversationProjectionNode
-	if stamp != "" && prior.stamp == stamp {
+	if stamp.facts != "" && prior.stamp.facts == stamp.facts {
+		if prior.stamp.snapshot != stamp.snapshot {
+			prior.bytes += len(stamp.snapshot) - len(prior.stamp.snapshot)
+			if prior.bytes <= projectionBytes {
+				prior.stamp = stamp
+				c.keep(key, prior)
+			}
+		}
 		nodes = slices.Clone(prior.nodes)
 	} else {
 		nodes, err = readConversationProjection(ctx, q, who, issue, kind)
 		if err != nil || len(nodes) == 0 {
 			return nodes, err
 		}
-		if size := projectionSize(key, stamp, nodes); count == len(nodes) && size > 0 && size <= projectionBytes {
+		if size := projectionSize(key, stamp.facts, nodes); count == len(nodes) && size > 0 && size+len(stamp.snapshot) <= projectionBytes {
 			// Do not associate a projection with an earlier or later revision.
-			current, _, err := projectionStamp(ctx, q, issue, kind, viewer)
+			current, _, err := projectionStamp(ctx, q, issue, kind, viewer, stamp)
 			if err != nil {
 				return nil, err
 			}
 			if current == stamp {
-				c.keep(key, heldProjection{stamp, slices.Clone(nodes), size})
+				c.keep(key, heldProjection{stamp, slices.Clone(nodes), size + len(stamp.snapshot)})
 			}
 		}
 	}

@@ -302,7 +302,7 @@ func TestMixedPlanCoversBothStorageKinds(t *testing.T) {
 	uploadDocument(t, handler, path, "verification.md", checkServing("stored", legacy))
 	check := writeAuthoredCheck(t, handler, issue.Key, nil)
 	before := readCoverage(t, handler, issue.Key)
-	if len(before.Requirements) != 3 || !slices.Equal(before.Gaps, []string{"r2 has no check"}) {
+	if before.HasPlan || len(before.Requirements) != 3 || !slices.Equal(before.Gaps, []string{"r2 has no check", before.Requirements[2].Ref + " has no plan task"}) {
 		t.Fatalf("coverage before the plan: %+v", before)
 	}
 	answer := requestSpecApproval(t, handler, issue.PrimaryArtifactID)

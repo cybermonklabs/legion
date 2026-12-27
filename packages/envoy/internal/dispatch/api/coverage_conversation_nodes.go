@@ -36,7 +36,7 @@ func (s *server) appendConversationCoverage(ctx context.Context, q queryer, who 
 			if requirement.Checks == 0 {
 				requirement.Gaps = append(requirement.Gaps, noCheckReason)
 			}
-			if coverage.HasPlan && requirement.PlanTasks == 0 {
+			if requirement.PlanTasks == 0 {
 				requirement.Gaps = append(requirement.Gaps, noPlanTaskReason)
 			}
 		}
@@ -174,7 +174,11 @@ const coverageStampSQL = `
 		not exists(select from settled where last_transaction_id is null)
 		and not exists(select from plan_links where to_kind<>'requirement' or not(to_id=any($1)))
 	then row(
-		(select string_agg(row(id,written,last_transaction_id)::text,'' order by id collate "C")
+		(select string_agg(row(id,written,last_transaction_id,array(
+			select t.seq from graph_tuples t
+			where t.from_kind='check' and t.from_id=settled.id and t.kind in ('part_of','serves')
+			order by t.seq
+		))::text,'' order by id collate "C")
 		 from settled),
 		(select string_agg(row(artifact_id,block_id,position,own_plan)::text,''
 		 order by artifact_id,block_id collate "C") from plan_tasks),
@@ -182,10 +186,9 @@ const coverageStampSQL = `
 		 order by artifact_id,block_id collate "C",to_id collate "C") from plan_links)
 	)::text else '' end`
 
-// Every change to a check's outgoing edges, including serves and part_of,
-// advances its head. Recheck all settled checks in scope, even ones that
-// did not serve a displayed requirement before. Do not plan the parent
-// walks and orphan counts until one of the inputs actually differs.
+// A compatibility writer may append an edge without advancing the source
+// head. Compare all placement and serving tuples, including retractions and
+// checks that did not previously serve a displayed requirement.
 var coverageUnchangedSQL = `with ` + coverageInputsSQL + ` select (` + coverageStampSQL + `)=$6, ` + coverageSnapshotSQL
 
 var coverageCountsSQL = `
@@ -202,6 +205,7 @@ var coverageCountsSQL = `
 			select n.kind,n.id,n.visibility,n.made_by
 			from (select distinct to_id from plan_links where own_plan and to_kind='requirement' and not (to_id=any($1))) ids
 			join graph_nodes n on n.kind='requirement' and n.id=ids.to_id and n.state<>'gone'
+			where ` + access.ProjectClause("n.project_key", "$6") + `
 		),
 		requirement_parents as (` + refs.CurrentConversationParentsSQL("linked_requirements") + `),
 		visible_targets as (
@@ -214,6 +218,7 @@ var coverageCountsSQL = `
 			from (select distinct to_id from plan_links where own_plan and to_kind='block') ids
 			join graph_nodes n on n.kind='block' and n.id=ids.to_id and n.state<>'gone'
 			where ` + refs.VisibleKindRow(refs.BlockNodeKind, "n", "$3") + `
+			  and ` + access.ProjectClause("n.project_key", "$6") + `
 			  and exists(select 1 from document_blocks held where held.node_id=n.id and held.type='requirement')
 		),
 		served_plans as materialized (
@@ -243,7 +248,11 @@ var coverageCountsSQL = `
 		) result order by position nulls last,id`
 
 func conversationServingCounts(ctx context.Context, q queryer, who model.Actor, targets, issues []string, hasPlan bool) (map[string]servingCounts, []string, string, error) {
-	rows, err := q.Query(ctx, coverageCountsSQL, targets, issues, refs.VisibilityArg(who), hasPlan, issues[0])
+	var viewer model.Viewer
+	if who.Viewer != nil {
+		viewer = *who.Viewer
+	}
+	rows, err := q.Query(ctx, coverageCountsSQL, targets, issues, refs.VisibilityArg(who), hasPlan, issues[0], access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("read what serves the requirement nodes: %w", err)
 	}
