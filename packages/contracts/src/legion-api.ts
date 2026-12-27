@@ -15,6 +15,8 @@ import {
 export {
   LegionClaimRequest,
   LegionCompactResponse,
+  LegionForgetSessionRequest,
+  LegionForgetSessionResponse,
   LegionFreshSessionResponse,
 } from "./legion-claim-recovery";
 

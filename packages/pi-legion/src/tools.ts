@@ -118,6 +118,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "replace_pod",
     "confirm_pod_release",
     ...AGENT_ACTIONS,
+    "forget_session",
     "pause",
     "resume",
     "set_p0_bound",
@@ -144,6 +145,7 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   replace_pod: ["issue"],
   confirm_pod_release: ["issue", "pod_uid", "reason", "confirmed_by", "source"],
   ...Object.fromEntries(AGENT_ACTIONS.map((operation) => [operation, AGENT_FIELDS])),
+  forget_session: ["claim", "expected_session"],
   pause: ["reason"],
   resume: [],
   set_p0_bound: ["bound", "unbounded", "reason"],
@@ -550,6 +552,12 @@ function toolSchema(pi: PiApi): unknown {
     claim: z
       .string()
       .describe("The agent token from `read_state`, required for an agent action")
+      .optional(),
+    expected_session: z
+      .string()
+      .describe(
+        "For forget_session, give the exact session ID you expect the claim to record. Legion refuses any other."
+      )
       .optional(),
     giveUp: z
       .number()
@@ -1046,12 +1054,19 @@ export function createLegionTool(deps: {
         "An empty result means the launch started or was queued, not that the agent is running. " +
         "If `phaseNotRestarted` names an admission wait, a claim that failed to start keeps that state until a slot opens. " +
         "If it reports a refusal after Legion ended the old session, read the resulting claim state in `read_state`.\n" +
+        "- `forget_session (claim, expected_session)`: Clear the recorded session of an agent that runs nothing, without starting it. " +
+        "The agent's next start begins a new session, and no later registration takes over the old session's unread messages. " +
+        "Use it only when that session must not run again and its messages must not reach the agent that replaces it. " +
+        "To replace a session and start the agent at once, use `fresh_session`, which keeps the message handover.\n" +
+        "  - Legion keeps the old session's transcript and names. It refuses, with `FORGET_REFUSED`, a claim that runs, starts, holds a task or records another session.\n" +
+        "  - On `FORGET_UNCONFIRMED`, send the same call again until it returns `handoverSuppressed`. A repeat returns the same receipt and leaves a newer session alone.\n" +
+        "  - If the daemon has no such operation, it is older than the tool. Stop there: no other action clears the session without starting the agent.\n" +
         "- On `CLAIM_IN_A_TURN` or `CLAIM_UNSETTLED`, check `read_state` and let the indicated turn, compaction or launch settle. " +
         "A missing or unreadable process record is not proof that the process is gone.\n\n" +
         "\n#### Project controls\n\n" +
         "- `pause (reason)`: Pause the project without naming an issue. Legion stops admitting issues and retains agents' conversations and pods. " +
         "Roles other than the controller stop at turn end, or immediately if idle. Their queued tasks, wakes and notices wait for `resume`. " +
-        "`stop` still works during a pause. `fresh_session`, `compact`, `retry` and `replace_pod` are refused. " +
+        "`stop` still works during a pause. `fresh_session`, `forget_session`, `compact`, `retry` and `replace_pod` are refused. " +
         "A release in progress can prevent a pause. A second pause does not replace the current one.\n" +
         "- `resume`: End the project's pause, including one the operator started. " +
         "Legion starts the roles the pause stopped whose issues are still in the workflow and outside `backlog`. " +
@@ -1124,6 +1139,12 @@ export function createLegionTool(deps: {
             const claim = requiredString(parameters, operation, "claim");
             const { grantId } = await controllerGrant(active.sessionID);
             return await agentAction(client, operation, { grantId, claim });
+          }
+          if (operation === "forget_session") {
+            const claim = requiredString(parameters, operation, "claim");
+            const expectedSession = requiredString(parameters, operation, "expected_session");
+            const { grantId } = await controllerGrant(active.sessionID);
+            return jsonSuccess(await client.forgetSession({ grantId, claim, expectedSession }));
           }
           if (operation === "pause") {
             const reason = requiredString(parameters, operation, "reason");

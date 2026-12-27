@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The project's controller can clear the recorded session of an agent that runs nothing without starting it:
+  `POST /legion/v1/claims/forget-session` takes the claim and the session the caller expects it to record.
+  The agent's next start begins a new session, and its registration names no session to take unread
+  messages over from. The daemon keeps the old session's transcript and the claim's session names, and
+  refuses a claim that runs, starts, holds a task or records another session. A release before this one
+  drops the mark that turns the handover off the next time it writes the claim, so do not rely on an earlier
+  forget after a rollback.
+time: 2026-12-27T07:35:00Z
+custom:
+    Issue: LINUX-2496

@@ -17,6 +17,18 @@ export const LegionFreshSessionResponse = z.object({
   phaseNotRestarted: nonEmptyString.optional(),
 });
 
+export const LegionForgetSessionRequest = z.strictObject({
+  grantId: nonEmptyString,
+  claim: nonEmptyString,
+  expectedSession: nonEmptyString,
+});
+
+export const LegionForgetSessionResponse = z.object({
+  claim: nonEmptyString,
+  forgottenSession: nonEmptyString,
+  handoverSuppressed: z.literal(true),
+});
+
 export const LegionCompactResponse = z.object({
   compacted: z.boolean().optional(),
   reason: z.string().optional(),

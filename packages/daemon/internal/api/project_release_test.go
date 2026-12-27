@@ -286,7 +286,19 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		}
 	}
 
+	refusals["forget"] = func(t *testing.T) {
+		h, released := projectReleaseHarness(t)
+		token := h.endedTester("ses_tester")
+		grant := controllerGrant(t, h).GrantID
+		released.Store(true)
+		wantReleaseRefusal(t, h.forget(grant, token, "ses_tester"), "forget-session")
+		h.wantRecords(token, supervise.StateQueued, "ses_tester")
+		released.Store(false)
+		h.wantForgetReceipt(h.forget(grant, token, "ses_tester"), token, "ses_tester")
+	}
+
 	refusedBy := map[string][]string{
+		"POST /legion/v1/claims/forget-session":           {"forget"},
 		"POST /legion/v1/operator/claims":                 {"spawn"},
 		"POST /legion/v1/operator/claims/{token}/deliver": {"deliver"},
 		"POST /legion/v1/operator/claims/{token}/retry":   {"retry", "fresh session: the operator's retry --fresh-session"},

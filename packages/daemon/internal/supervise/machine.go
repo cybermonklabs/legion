@@ -2871,6 +2871,7 @@ type AbandonedSession struct {
 	ToldBy      string       `json:"toldBy,omitempty"`
 	Released    time.Time    `json:"released,omitzero"`
 	ReadyNamed  bool         `json:"readyNamed,omitempty"`
+	NoHandover  bool         `json:"noHandover,omitempty"`
 }
 
 func (a AbandonedSession) Tells() bool { return a.Session != "" && !a.Told }

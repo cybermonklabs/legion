@@ -463,6 +463,7 @@ func TestPauseRoutes(t *testing.T) {
 		}{
 			{"the controller's compact", "/legion/v1/claims/compact", ClaimRequest{GrantID: grant, Issue: "LEGION-208", Role: string(claim.RoleImplementer)}, nil},
 			{"the controller's fresh_session", "/legion/v1/claims/fresh-session", ClaimRequest{GrantID: grant, Issue: "LEGION-208", Role: string(claim.RoleImplementer)}, nil},
+			{"the controller's forget_session", forgetRoute, ForgetSessionRequest{GrantID: grant, Claim: string(implementer), ExpectedSession: "ses_implementer"}, nil},
 			{"legion claims retry", route(implementer, "retry"), nil, bearer},
 			{"legion claims compact", route(implementer, "compact"), nil, bearer},
 			{"legion claims spawn", "/legion/v1/operator/claims", SpawnRequest{Tree: "LEGION-212", Issue: "LEGION-212", Role: claim.RoleArchitect, Task: "Plan it."}, bearer},

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `LegionForgetSessionRequest` and `LegionForgetSessionResponse`, the bodies of the daemon's
+  `POST /legion/v1/claims/forget-session`: a strict request of a grant, a claim and the session it expects,
+  and a receipt that says the handover of the old session's messages is off.
+time: 2026-12-27T07:35:00Z
+custom:
+    Issue: LINUX-2496

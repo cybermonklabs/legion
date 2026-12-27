@@ -206,7 +206,7 @@ func (s *server) refusedPlanRole(w http.ResponseWriter, r *http.Request, c super
 }
 
 func replacedSession(c supervise.Claim, session string) string {
-	if a := c.Abandoned; a.Session != session && a.Released.IsZero() && !a.OfAnotherAgent(c.SessionAgent) {
+	if a := c.Abandoned; a.Session != session && a.Released.IsZero() && !a.NoHandover && !a.OfAnotherAgent(c.SessionAgent) {
 		return a.Session
 	}
 	return ""

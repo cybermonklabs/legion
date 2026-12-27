@@ -538,6 +538,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly handoffComplete: (body: object) => Promise<unknown>;
     readonly issueStatus: (body: object) => Promise<unknown>;
     readonly freshSession: (body: object) => Promise<unknown>;
+    readonly forgetSession: (body: object) => Promise<unknown>;
     readonly compact: (body: object) => Promise<unknown>;
     readonly stopAgent: (body: object) => Promise<unknown>;
     readonly retryAgent: (body: object) => Promise<unknown>;
@@ -599,6 +600,16 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "/legion/v1/claims/fresh-session",
       { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
       "fresh-session.json",
+    ],
+    [
+      "forgetSession",
+      "/legion/v1/claims/forget-session",
+      {
+        grantId: "grant-208",
+        claim: "legion-legion-legion-209-tester",
+        expectedSession: "ses_tester",
+      },
+      "forget-session.json",
     ],
     [
       "compact",

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The controller's `legion` tool has `forget_session (claim, expected_session)`: it clears the recorded
+  session of an agent that runs nothing, starts nothing, and keeps the old session's unread messages from
+  the agent that replaces it. On a daemon without the operation the call fails and does nothing else.
+time: 2026-12-27T07:35:00Z
+custom:
+    Issue: LINUX-2496

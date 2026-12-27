@@ -160,6 +160,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/reviews/submit":                         reads("body"),
 		"POST /legion/v1/issues/status":                          reads("status"),
 		"POST /legion/v1/claims/fresh-session":                   reads("issue"),
+		"POST /legion/v1/claims/forget-session":                  reads("expectedSession"),
 		"POST /legion/v1/claims/compact":                         reads("issue"),
 		"POST /legion/v1/agents/stop":                            reads("issue"),
 		"POST /legion/v1/agents/retry":                           reads("issue"),

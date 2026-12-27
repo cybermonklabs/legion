@@ -46,6 +46,10 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 		!s.requireFailureFields(w, r, field{"grantId", req.GrantID}) {
 		return claimTarget{}, false
 	}
+	return s.openAgentDoor(w, r, op, req)
+}
+
+func (s *server) openAgentDoor(w http.ResponseWriter, r *http.Request, op agentAction, req ClaimRequest) (claimTarget, bool) {
 	claimOnly := req.Claim != "" && req.Issue == "" && req.Role == "" && req.PlanTask == ""
 	role := claim.Role(req.Role)
 	if !claimOnly && !s.validateLegacyAgentRequest(w, r, op, req, role) {

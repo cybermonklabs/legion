@@ -131,6 +131,7 @@ function recordingDaemon(options: {
     "taskStop",
     "issueStatus",
     "freshSession",
+    "forgetSession",
     "compact",
     "stopAgent",
     "retryAgent",
@@ -3586,6 +3587,7 @@ test("an architect's operation set is the tree's operations and none of the agen
     "compact",
     "stop",
     "retry",
+    "forget_session",
     "pause",
     "resume",
     "set_p0_bound",
@@ -3593,6 +3595,59 @@ test("an architect's operation set is the tree's operations and none of the agen
     "replay_give_up",
     "discard_give_up",
   ]);
+});
+
+test("forget_session names its agent and session, and a daemon without it gets no other action", async () => {
+  const claim = "legion-legion-legion-209-tester";
+  const { posted, daemon } = goldenDaemon({
+    "/legion/v1/claims/forget-session": "forget-session.json",
+  });
+  const minted: string[] = [];
+  const tool = controllerTool(daemon, minted);
+  const run = (parameters: Record<string, unknown>) =>
+    tool.execute("", parameters, undefined, undefined, context("ses_controller"));
+  for (const [parameters, message] of [
+    [{ op: "forget_session", expected_session: "ses_tester" }, "forget_session requires claim"],
+    [{ op: "forget_session", claim }, "forget_session requires expected_session"],
+    [
+      { op: "forget_session", claim, expected_session: "" },
+      "forget_session requires expected_session",
+    ],
+    [
+      { op: "forget_session", claim, expected_session: "ses_tester", issue: "LEGION-209" },
+      'forget_session does not accept field "issue"',
+    ],
+  ] as const) {
+    const refused = await run(parameters);
+    expect(refused.isError).toBe(true);
+    expect(refused.content).toEqual([{ type: "text", text: expect.stringContaining(message) }]);
+  }
+  expect(minted).toEqual([]);
+  expect(posted).toEqual([]);
+
+  const receipt = await run({ op: "forget_session", claim, expected_session: "ses_tester" });
+  expect(receipt.details).toEqual({
+    claim,
+    forgottenSession: "ses_tester",
+    handoverSuppressed: true,
+  });
+  expect(posted).toEqual([
+    [
+      "/legion/v1/claims/forget-session",
+      { grantId: "controller-grant-1", claim, expectedSession: "ses_tester" },
+    ],
+  ]);
+
+  const older = goldenDaemon({});
+  const refused = await controllerTool(older.daemon, []).execute(
+    "",
+    { op: "forget_session", claim, expected_session: "ses_tester" },
+    undefined,
+    undefined,
+    context("ses_controller")
+  );
+  expect(refused.isError).toBe(true);
+  expect(older.posted.map(([route]) => route)).toEqual(["/legion/v1/claims/forget-session"]);
 });
 
 test("an architect's agent action is refused as unavailable before any grant", async () => {
@@ -3608,7 +3663,7 @@ test("an architect's agent action is refused as unavailable before any grant", a
       dispatch: noDispatch,
       session: () => architect,
     });
-    for (const op of ["fresh_session", "compact", "stop", "retry"]) {
+    for (const op of ["fresh_session", "forget_session", "compact", "stop", "retry"]) {
       await expect(
         tool.execute(
           "",

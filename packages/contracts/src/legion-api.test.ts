@@ -39,6 +39,8 @@ import {
   LegionEmptyResponse,
   LegionErrorResponse,
   LegionEscalateRequest,
+  LegionForgetSessionRequest,
+  LegionForgetSessionResponse,
   LegionFreshSessionResponse,
   LegionGateRegisterRequest,
   LegionGrantRequest,
@@ -310,6 +312,7 @@ const schemas: Record<string, z.ZodType> = {
   "review-submit.json": LegionReviewSubmitResponse,
   "issue-status.json": LegionEmptyResponse,
   "fresh-session.json": LegionFreshSessionResponse,
+  "forget-session.json": LegionForgetSessionResponse,
   "compact.json": LegionCompactResponse,
   "agent-stop.json": LegionAgentActionResponse,
   "agent-retry.json": LegionAgentActionResponse,
@@ -583,6 +586,7 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "review-submit": [LegionReviewSubmitResponse],
   "empty-object": [LegionEmptyResponse],
   "fresh-session": [LegionFreshSessionResponse],
+  "forget-session": [LegionForgetSessionResponse],
   compact: [LegionCompactResponse],
   "turn-outcome": [LegionTurnOutcomeResponse],
   "wave-release": [LegionWaveReleaseResponse],
@@ -2572,6 +2576,37 @@ test("sign_off and request_backward_move take an optional non-empty task", () =>
     expect(schema.parse({ ...base, task: "a" }), `${name} with task`).toMatchObject({ task: "a" });
     expect(schema.safeParse({ ...base, task: "" }).success, `${name} empty task`).toBeFalse();
     expect(schema.safeParse({ ...base, task: 7 }).success, `${name} non-string task`).toBeFalse();
+  }
+});
+
+test("a forget names its claim and the session it expects, and its receipt says the handover is off", () => {
+  const request = {
+    grantId: "grant-208",
+    claim: "legion-legion-legion-209-tester",
+    expectedSession: "ses_tester",
+  };
+  expect(LegionForgetSessionRequest.parse(request)).toEqual(request);
+  for (const body of [
+    { grantId: request.grantId, claim: request.claim },
+    { ...request, expectedSession: "" },
+    { ...request, claim: "" },
+    { ...request, issue: "LEGION-209" },
+    { ...request, launch: false },
+  ]) {
+    expect(LegionForgetSessionRequest.safeParse(body).success).toBeFalse();
+  }
+  const receipt = {
+    claim: request.claim,
+    forgottenSession: "ses_tester",
+    handoverSuppressed: true,
+  };
+  expect(LegionForgetSessionResponse.safeParse(receipt).success).toBeTrue();
+  for (const body of [
+    {},
+    { claim: receipt.claim, forgottenSession: receipt.forgottenSession },
+    { ...receipt, handoverSuppressed: false },
+  ]) {
+    expect(LegionForgetSessionResponse.safeParse(body).success).toBeFalse();
   }
 });
 

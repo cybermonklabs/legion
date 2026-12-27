@@ -92,4 +92,17 @@ The controller's compaction and fresh session have the operator's effect, codes 
 The controller's own agent is a case of its own: a fresh session of it is refused whatever state its claim is in, because the daemon's controller keeper is what starts the controller — it launches a queued one, retries one that failed, and ends a turn that stays open longer than `controller_turn_bound_minutes` (90 by default, `0` off) — where a compaction of it is not refused, since the session, its process and everything the controller holds stay and only the transcript gets shorter.
 The controller cannot target its own claim through these actions.
 So the operator's `--claim` is the one way onto that claim.
+The controller's `forget_session` clears a session without starting anything.
+Use it when an old session must not run again and its unread messages must not reach the agent that takes its place.
+It names the claim and the exact session it expects, and it takes only a claim that runs nothing: queued or failed, with no process, no start on its way, no task held and no stop left unconfirmed.
+The daemon then records the session as left behind and marks its message handover off (`noHandover` in `claims.abandoned_session`), so the claim's next start begins a new session and no registration of the claim names the old one in `replaces`.
+A fresh session always starts the agent, and its registration takes over the old session's unread messages.
+A forget keeps the old session's transcript, the claim's session names and its launch budgets, asks the secrets broker nothing, and is not a release of names: `legion claims release-names` still does that, with its own checks.
+The daemon answers only once the change is stored.
+Where the store took no write, it answers `FORGET_FAILED` and nothing changed.
+Where the store does not say whether the write landed, it answers `FORGET_UNCONFIRMED` and settles that itself: it makes the write again, or reads the claim's row again where the store refused one.
+The same request sent again answers the receipt once the change is stored, and not before.
+A request sent again after the claim runs a newer session answers the same receipt and leaves that session alone, until an ordinary fresh session replaces the record.
+A daemon from before this operation answers `404`, and the tool does nothing else in its place.
+An earlier release than the one that added this operation does not know the mark, and drops it the next time it writes the claim, so a rollback turns the handover on again: read the claim after a rollback and do not rely on an earlier forget.
 A relaunch the daemon makes of a controller whose session is older than `controller_session_max_age_hours` (72 by default, `0` off) starts a fresh session instead of resuming it, and the daemon stops no live controller for its age.
