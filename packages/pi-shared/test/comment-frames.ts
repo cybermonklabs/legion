@@ -19,7 +19,6 @@ export interface CommentFrameOptions {
 
 /** A targeted `comment.created` frame as the listener publishes it to `session`: a person's post
  *  to that session's direct conversation, unless `owner` names another owner. */
-
 export function commentFrame(options: CommentFrameOptions): string {
   const mode = options.mode ?? "steer";
   const attempt = options.attempt ?? 1;

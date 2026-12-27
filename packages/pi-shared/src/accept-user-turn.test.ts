@@ -14,7 +14,7 @@ import {
 } from "@legion/envoy-client/dispatch-http";
 import { settledInRealTime, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { settled } from "@legion/test-fixtures/wait";
-import { commentFrame } from "../test/comment-frames";
+import { type CommentOwner, commentFrame } from "../test/comment-frames";
 import {
   ACCEPT_WITHDRAWN,
   type AcceptedUserTurnDelivery,
@@ -74,19 +74,10 @@ function personPosts(
     readonly broadcastId?: string;
     readonly author?: { readonly id: string; readonly kind: string };
     readonly target?: string;
-    readonly issueKey?: string;
+    readonly owner?: CommentOwner;
   } = {}
 ): string {
-  const { issueKey, ...rest } = overrides;
-  return commentFrame({
-    session: SESSION,
-    id: MESSAGE,
-    body,
-    ...rest,
-    ...(issueKey === undefined
-      ? {}
-      : { owner: { direct_session_id: null, issue_key: issueKey, artifact_id: null } }),
-  });
+  return commentFrame({ session: SESSION, id: MESSAGE, body, ...overrides });
 }
 
 type AcceptArgs = Parameters<DispatchClient["acceptMessageDelivery"]>;
@@ -470,7 +461,16 @@ describe("a person's direct post", () => {
     for (const frame of [
       personPosts("Ship it?", { mode: "btw" }),
       personPosts("Ship it?", { broadcastId: "66666666-6666-4666-8666-666666666666" }),
-      personPosts("Ship it?", { issueKey: "INFRA-7" }),
+      personPosts("Ship it?", {
+        owner: { direct_session_id: null, issue_key: "INFRA-7", artifact_id: null },
+      }),
+      personPosts("Ship it?", {
+        owner: {
+          direct_session_id: null,
+          issue_key: null,
+          artifact_id: "77777777-7777-4777-8777-777777777777",
+        },
+      }),
       personPosts("Ship it?", { author: { id: "ses_other", kind: "session" } }),
       personPosts("Ship it?", { target: "role:controller" }),
     ]) {
