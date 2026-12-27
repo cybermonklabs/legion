@@ -78,7 +78,7 @@ function expectRefusalVisible(text: string, guard: string) {
   expect(
     others.filter(
       (arg) =>
-        !/^--(?:unshare-user|unshare-pid|die-with-parent|chdir|perms|size|overlay-src)( |$)/.test(
+        !/^--(?:unshare-user|unshare-pid|die-with-parent|chdir|perms|size|overlay-src|setenv)( |$)/.test(
           arg
         )
     )
@@ -92,6 +92,10 @@ test("the ordered mount reading includes source-less and file-producing Bubblewr
   expect(
     mountsOf(
       [
+        // A setting's value is no option, even one spelled as a mount.
+        "--setenv",
+        "NAME",
+        "--tmpfs",
         "--bind",
         "/a",
         "/b",
@@ -2075,8 +2079,21 @@ printf '%s\\n' "$$" >bwrap-pid
 groups=(${JSON.stringify(parent)}/judge-*)
 cp -r -- "\${groups[0]}" control
 : >"\${groups[0]}/cgroup.procs"
-tr '\\0' '\\n' <&"$2" >view
-shift 3
+# Read the options as Bubblewrap does: argv up to --, each --args N from descriptor N where it stands.
+options=()
+while [ $# -gt 0 ] && [ "$1" != -- ]; do
+  if [ "$1" = --args ]; then
+    mapfile -d '' -t listed <&"$2"
+    options+=("\${listed[@]}")
+    shift 2
+  else
+    options+=("$1")
+    shift
+  fi
+done
+if [ "\${1:-}" != -- ]; then echo 'bwrap stand-in: no -- before the command' >&2; exit 2; fi
+shift
+printf '%s\\n' "\${options[@]}" >view
 printf '%s\\n' "$@" >sandbox-command
 argv=("$@")
 for at in "\${!argv[@]}"; do
@@ -2440,6 +2457,9 @@ describe("launch", () => {
       `#!/bin/bash\nscope=()\nwhile [ "$1" != -- ]; do scope+=("$1"); shift; done\nshift\necho "\${scope[*]}" >"${run}/scope"\nexec "$@"\n`,
       { mode: 0o755 }
     );
+    // The stand-in reads its options as Bubblewrap does: argv up to `--`, each `--args N` read
+    // from descriptor N where it stands. `view` keeps descriptor 3 alone; `bwrap-options` holds
+    // every option in Bubblewrap's order. A call it cannot read leaves `bwrap-refused` and exits 2.
     writeFileSync(
       path.join(bin, "bwrap"),
       [
@@ -2447,14 +2467,31 @@ describe("launch", () => {
         `tr '\\0' '\\n' </proc/$$/environ >"${run}/bwrap-env"`,
         `readlink /proc/$$/fd/1 >"${run}/bwrap-out-fd"`,
         `if [ -f "${run}/before-view" ]; then source "${run}/before-view"; fi`,
-        `tr '\\0' '\\n' <&"$2" >"${run}/view"; shift 2`,
+        `refuse() { printf '%s\\n' "$*" >"${run}/bwrap-refused"; exit 2; }`,
+        "options=()",
+        'while [ $# -gt 0 ] && [ "$1" != -- ]; do',
+        '  if [ "$1" = --args ]; then',
+        '    [ $# -ge 2 ] || refuse "--args names no descriptor"',
+        '    mapfile -d "" -t listed <&"$2" || refuse "descriptor $2 could not be read"',
+        `    if [ "$2" = 3 ]; then printf '%s\\n' "\${listed[@]}" >"${run}/view"; fi`,
+        '    options+=("${listed[@]}")',
+        "    shift 2",
+        "  else",
+        '    options+=("$1")',
+        "    shift",
+        "  fi",
+        "done",
+        '[ "${1:-}" = -- ] || refuse "no -- before the command"',
+        "shift",
+        `printf '%s\\n' "\${options[@]}" >"${run}/bwrap-options"`,
         "vars=()",
-        `while read -r -d '' flag && read -r -d '' key && read -r -d '' value; do`,
-        '  [ "$flag" = --setenv ] || exit 2',
-        '  vars+=("$key=$value")',
-        `  printf '%s=%s\\n' "$key" "$value" >>"${run}/pane-vars"`,
-        'done <&"$2"; shift 2',
-        '[ "$1" = -- ] || exit 2; shift',
+        "for ((at = 0; at < ${#options[@]}; at++)); do",
+        '  [ "${options[at]}" = --setenv ] || continue',
+        '  ((at + 2 < ${#options[@]})) || refuse "--setenv without its name and value"',
+        '  vars+=("${options[at + 1]}=${options[at + 2]}")',
+        `  printf '%s=%s\\n' "\${options[at + 1]}" "\${options[at + 2]}" >>"${run}/pane-vars"`,
+        "  at=$((at + 2))",
+        "done",
         `exec /usr/bin/env -i "\${vars[@]}" "$@"`,
         "",
       ].join("\n"),
@@ -2521,6 +2558,11 @@ sleep() { open_gate; command sleep 0.05; }`;
       }
     );
     if (code !== 0) throw Error(`pane did not reach Bubblewrap: ${stdout}\n${stderr}`);
+    // A refusal of the stand-in would end the pane before its command: name it, never pass it.
+    expect({
+      refused: existsSync(path.join(run, "bwrap-refused")) ? read("bwrap-refused") : null,
+      ended: read("seen").endsWith("\nexit=0\n"),
+    }).toEqual({ refused: null, ended: true });
     const panePath = read("pane-vars")
       .split("\n")
       .find((line) => line.startsWith("PATH="));
@@ -2581,7 +2623,8 @@ sleep() { open_gate; command sleep 0.05; }`;
         }
       }
     }
-    expectRefusalVisible(read("view"), guard);
+    // Bubblewrap applies descriptor 3, then descriptor 4, then its command line: read them all.
+    expectRefusalVisible(read("bwrap-options"), guard);
   });
 
   test("launch still refuses a bind taken from the label checkout", () => {

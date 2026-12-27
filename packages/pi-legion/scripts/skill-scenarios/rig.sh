@@ -1189,7 +1189,7 @@ docker_refusal_view() {
   local staged=$1 target=${2:-${LEGION_E2E_DOCKER_GUARD:-}}
   [ -n "${LEGION_E2E_DOCKER_GUARD:-}" ] || return 0
   # Call after every other mount: a later parent mount can hide the refusal.
-  # The run-file audit flags binds from inside the run directory, and
+  # visible-world.ts's rigBinds flags binds from inside the run directory, and
   # view_check_checkouts rejects binds from any checkout under test.
   install -d -m 0700 -- "$staged" &&
     install -m 0555 -- "$LEGION_E2E_DOCKER_GUARD"/{docker,docker-compose} "$staged/" ||
@@ -1308,8 +1308,6 @@ agent_view() {
   pane_path=$(sed -n 's/^PATH=//p' "$R/pane.env" | tail -n 1)
   data=$(sed -n 's/^MISE_DATA_DIR=//p' "$R/pane.env" | tail -n 1)
   for tool in "${agent_tools[@]}"; do view_tool "$tool" "$pane_path" "$data"; done
-  docker_refusal_view "$commands/docker-path"
-  view_check_checkouts agent
 }
 
 view_check_checkouts() {
@@ -1404,6 +1402,10 @@ launch() {
   agent_view "$omp" "$mise"
   pid_view
   view+=(--chdir "$R/cwd")
+  # Mount the refusal after every other mount: a later mount over a parent directory hides it.
+  # launch-pane.sh adds only --setenv options to Bubblewrap after this view.
+  docker_refusal_view "$commands/docker-path"
+  view_check_checkouts agent
   mkdir -p "$work/views"
   printf '%s\0' "${view[@]}" >"$work/views/${R##*/}"
   : >"$R/out.txt"

@@ -977,6 +977,7 @@ export function mountsOf(
         : bind ||
             mode === "--symlink" ||
             mode === "--file" ||
+            mode === "--setenv" ||
             (place && /^--(?:(?:ro-)?bind-fd|chmod)$/.test(mode))
           ? 2
           : Number(
