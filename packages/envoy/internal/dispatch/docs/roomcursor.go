@@ -15,6 +15,7 @@ import (
 type roomInstance struct {
 	hold      roomHold
 	cursor    roomCursor
+	committed roomHeadWatermark
 	catchUp   sync.Mutex
 	resident  *residentLoad
 	retired   map[crdt.ClientID]struct{}
@@ -30,14 +31,23 @@ type roomInstance struct {
 }
 
 type roomLoad struct {
-	mu       sync.Mutex
-	head     int64
-	state    []byte
-	guarded  []byte
-	appended []int64
-	instance *roomInstance
-	size     int
-	rendered admissionRendering
+	mu           sync.Mutex
+	head         int64
+	generation   int64
+	state        []byte
+	guarded      []byte
+	reservations []*loadReservation
+	instance     *roomInstance
+	size         int
+	rendered     admissionRendering
+}
+
+type loadReservation struct {
+	generation int64
+	versions   []persistence.Version
+	cursor     *roomCursor
+	resolved   bool
+	stored     bool
 }
 
 func (s *Service) beginRoomLoad(room string) *roomLoad {
@@ -49,7 +59,7 @@ func (s *Service) beginRoomLoad(room string) *roomLoad {
 func (load *roomLoad) read(loaded guardedLoadResult, rendered admissionRendering) {
 	load.mu.Lock()
 	defer load.mu.Unlock()
-	load.head = int64(loaded.Version)
+	load.head, load.generation = int64(loaded.Version), loaded.Generation
 	load.state, load.size, load.rendered = loaded.Update, len(loaded.Update), rendered
 	load.guarded = loaded.guarded
 }
@@ -85,34 +95,65 @@ func (s *Service) takeLoadedState(room string) []byte {
 	return nil
 }
 
-func (load *roomLoad) took(version persistence.Version) {
+func (load *roomLoad) took(runs []inFlightRun, generation int64, versions []persistence.Version) []inFlightRun {
 	load.mu.Lock()
 	defer load.mu.Unlock()
 	if load.instance != nil {
-		advanceRoomCursor(&load.instance.cursor, version)
-		return
+		if load.instance.cursor.historyGeneration() == generation {
+			return recordInFlightRun(runs, &load.instance.cursor, versions)
+		}
+		return runs
 	}
-	load.appended = append(load.appended, int64(version))
+	reservation := &loadReservation{generation: generation, versions: versions}
+	load.reservations = append(load.reservations, reservation)
+	return append(runs, inFlightRun{load: load, reservation: reservation})
+}
+
+func (load *roomLoad) resolve(reservation *loadReservation, stored bool) {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	reservation.resolved, reservation.stored = true, stored
+	resolveInFlight(reservation.cursor, reservation.versions, stored)
 }
 
 func (load *roomLoad) start(deletes int64) *roomInstance {
 	load.mu.Lock()
 	defer load.mu.Unlock()
-	load.instance = &roomInstance{hold: roomHold{loaded: load.head}, cursor: roomCursor{through: load.head, deletes: deletes}}
-	for _, version := range load.appended {
-		advanceRoomCursor(&load.instance.cursor, persistence.Version(version))
+	load.instance = &roomInstance{
+		hold:      roomHold{loaded: load.head},
+		cursor:    roomCursor{through: load.head, generation: load.generation, deletes: deletes},
+		committed: roomHeadWatermark{generation: load.generation, head: load.head},
 	}
-	load.appended = nil
+	for _, reservation := range load.reservations {
+		if reservation.generation != load.generation {
+			continue
+		}
+		if !reservation.resolved {
+			reservation.cursor = &load.instance.cursor
+			recordInFlight(reservation.cursor, reservation.versions)
+		} else if reservation.stored {
+			for _, version := range reservation.versions {
+				advanceRoomCursor(&load.instance.cursor, version)
+			}
+		}
+	}
+	load.reservations = nil
 	return load.instance
 }
 
-func (s *Service) tookResidentVersion(room string, version persistence.Version) {
+func (s *Service) tookResidentVersions(room string, generation int64, versions []persistence.Version) []inFlightRun {
+	if len(versions) == 0 {
+		return nil
+	}
+	var runs []inFlightRun
 	if loading, ok := s.roomLoads.Load(room); ok {
-		loading.(*roomLoad).took(version)
+		load := loading.(*roomLoad)
+		runs = load.took(runs, generation, versions)
 	}
-	if live := s.srv.GetDoc(room); live != nil {
-		advanceRoomCursor(s.cursorOf(live), version)
+	if live := s.srv.GetDoc(room); live != nil && s.roomAtGeneration(room, live, generation) {
+		runs = recordInFlightRun(runs, s.cursorOf(live), versions)
 	}
+	return runs
 }
 
 func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoad, retired map[crdt.ClientID]struct{}, refused map[crdt.ClientID]uint64, deletes int64) *roomInstance {
@@ -149,10 +190,23 @@ func (s *Service) cursorOf(live *crdt.Doc) *roomCursor {
 	return nil
 }
 
+func (s *Service) residentCursorResolved(ctx context.Context, room string) error {
+	live := s.srv.GetDoc(room)
+	if live == nil {
+		return nil
+	}
+	return s.cursorOf(live).resolved(ctx)
+}
+
 type roomCursor struct {
+	generation int64
+
 	mu                   sync.Mutex
 	through              int64
 	above                []int64
+	inFlight             []int64
+	waiting              int
+	settled              wakeSignal
 	replaced, closeTaken bool
 	refusalDropped       atomic.Bool
 	deletes              int64
@@ -178,7 +232,10 @@ func advanceRoomCursor(cursor *roomCursor, version persistence.Version) {
 	}
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()
-	at := int64(version)
+	cursor.advanceLocked(int64(version))
+}
+
+func (cursor *roomCursor) advanceLocked(at int64) {
 	if at <= cursor.through {
 		return
 	}
@@ -194,10 +251,109 @@ func advanceRoomCursor(cursor *roomCursor, version persistence.Version) {
 	cursor.above = slices.Delete(cursor.above, 0, folded)
 }
 
-func advanceRoomCursorThrough(cursor *roomCursor, versions []persistence.Version) {
-	for _, version := range versions {
-		advanceRoomCursor(cursor, version)
+func recordInFlight(cursor *roomCursor, versions []persistence.Version) {
+	if cursor == nil || len(versions) == 0 {
+		return
 	}
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	for _, version := range versions {
+		at := int64(version)
+		index, _ := slices.BinarySearch(cursor.inFlight, at)
+		cursor.inFlight = slices.Insert(cursor.inFlight, index, at)
+	}
+}
+
+func recordInFlightRun(runs []inFlightRun, cursor *roomCursor, versions []persistence.Version) []inFlightRun {
+	if cursor == nil || len(versions) == 0 {
+		return runs
+	}
+	recordInFlight(cursor, versions)
+	return append(runs, inFlightRun{cursor: cursor, versions: versions})
+}
+
+func landInFlight(cursor *roomCursor, versions []persistence.Version) {
+	resolveInFlight(cursor, versions, true)
+}
+
+func dropInFlight(cursor *roomCursor, versions []persistence.Version) {
+	resolveInFlight(cursor, versions, false)
+}
+
+func resolveInFlight(cursor *roomCursor, versions []persistence.Version, stored bool) {
+	if cursor == nil || len(versions) == 0 {
+		return
+	}
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	for place := len(versions) - 1; place >= 0; place-- {
+		if index, found := slices.BinarySearch(cursor.inFlight, int64(versions[place])); found {
+			cursor.inFlight = slices.Delete(cursor.inFlight, index, index+1)
+		}
+	}
+	if stored {
+		for _, version := range versions {
+			cursor.advanceLocked(int64(version))
+		}
+	}
+	if len(cursor.inFlight) == 0 {
+		cursor.settled.wake()
+	}
+}
+
+type inFlightRun struct {
+	cursor      *roomCursor
+	load        *roomLoad
+	reservation *loadReservation
+	versions    []persistence.Version
+}
+
+func resolveInFlightRuns(runs []inFlightRun, stored bool) {
+	for _, run := range runs {
+		if run.load != nil {
+			run.load.resolve(run.reservation, stored)
+			continue
+		}
+		resolveInFlight(run.cursor, run.versions, stored)
+	}
+}
+
+func (cursor *roomCursor) resolved(ctx context.Context) error {
+	if cursor == nil {
+		return nil
+	}
+	for {
+		cursor.mu.Lock()
+		if len(cursor.inFlight) == 0 {
+			cursor.mu.Unlock()
+			return nil
+		}
+		settled := cursor.settled.wait()
+		cursor.waiting++
+		cursor.mu.Unlock()
+		select {
+		case <-settled:
+		case <-ctx.Done():
+			cursor.endWait()
+			return ctx.Err()
+		}
+		cursor.endWait()
+	}
+}
+
+func (cursor *roomCursor) endWait() {
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	cursor.waiting--
+}
+
+func (cursor *roomCursor) resolutionWaiters() int {
+	if cursor == nil {
+		return 0
+	}
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	return cursor.waiting
 }
 
 func (cursor *roomCursor) heldThrough() int64 {
@@ -210,6 +366,18 @@ func (cursor *roomCursor) held() (through int64, above []int64) {
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()
 	return cursor.through, slices.Clone(cursor.above)
+}
+
+func (cursor *roomCursor) historyGeneration() int64 {
+	return cursor.generation
+}
+
+func standOf(c documentCursor) roomStand {
+	return roomStand{through: c.heldThrough(), generation: c.historyGeneration()}
+}
+
+func (cursor *roomCursor) stand() roomStand {
+	return standOf(cursor)
 }
 
 func (cursor *roomCursor) markReplaced() {
@@ -255,4 +423,20 @@ func appendingCursor(ctx context.Context, room string, flush *RoomFlush) documen
 		return transactionCursor(ctx, room, cursor)
 	}
 	return nil
+}
+
+type roomStand struct {
+	through    int64
+	generation int64
+}
+
+func resolvedAppendingCursor(ctx context.Context, room string, flush *RoomFlush) (documentCursor, error) {
+	cursor := appendingCursor(ctx, room, flush)
+	if cursor == nil {
+		return nil, nil
+	}
+	if err := cursor.resolved(ctx); err != nil {
+		return nil, err
+	}
+	return cursor, nil
 }
