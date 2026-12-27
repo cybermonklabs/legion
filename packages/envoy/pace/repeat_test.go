@@ -1,16 +1,17 @@
-package clock_test
+package pace_test
 
 import (
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/pace"
 )
 
 func TestARepeatLeavesNoGapLongerThanEveryUnlessThePassesDo(t *testing.T) {
 	t.Parallel()
 	const second = time.Second
+	start := time.Date(2026, 9, 22, 12, 0, 50, 0, time.UTC)
 	for _, row := range []struct {
 		name   string
 		passes []time.Duration
@@ -22,7 +23,7 @@ func TestARepeatLeavesNoGapLongerThanEveryUnlessThePassesDo(t *testing.T) {
 		{name: "passes longer than Every", passes: []time.Duration{0, 120 * second, 240 * second}, want: []time.Duration{0, 120 * second, 240 * second}},
 		{name: "a state that ends and begins again", passes: []time.Duration{0, 20 * second, 40 * second}, ends: 20 * second, want: []time.Duration{0, 40 * second}},
 	} {
-		repeat := clock.Repeat{Every: time.Minute}
+		repeat := pace.Repeat{Every: time.Minute}
 		var written []time.Duration
 		for i, pass := range row.passes {
 			if row.ends > 0 && pass == row.ends {
@@ -33,7 +34,7 @@ func TestARepeatLeavesNoGapLongerThanEveryUnlessThePassesDo(t *testing.T) {
 			if i+1 < len(row.passes) {
 				next = row.passes[i+1] - pass
 			}
-			if repeat.Due(gridStart.Add(pass), next) {
+			if repeat.Due(start.Add(pass), next) {
 				written = append(written, pass)
 			}
 		}

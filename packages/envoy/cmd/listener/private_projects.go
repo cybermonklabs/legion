@@ -13,13 +13,13 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/pace"
 )
 
 // dropRefusedStored holds sessionID's stored interests and role claims to hold's private rule for
@@ -215,12 +215,12 @@ type privateProjects struct {
 	unknownLogged time.Time
 	unknownEvery  time.Duration
 	every         time.Duration
-	missing       clock.Repeat
+	missing       pace.Repeat
 }
 
 func newPrivateProjects(conn func() *nats.Conn, logger *logging.Logger) *privateProjects {
 	return &privateProjects{conn: conn, logger: logger, now: time.Now, stale: privateProjectsStale, every: privateProjectsRefresh,
-		unknownEvery: privateProjectsUnknownLogEvery, missing: clock.Repeat{Every: missingStoreLogEvery}}
+		unknownEvery: privateProjectsUnknownLogEvery, missing: pace.Repeat{Every: missingStoreLogEvery}}
 }
 
 func (p *privateProjects) fresh() *privateProjectsView {

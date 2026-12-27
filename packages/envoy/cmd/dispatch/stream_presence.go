@@ -9,6 +9,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/pace"
 )
 
 const (
@@ -62,7 +63,7 @@ type streamPresenceReader interface {
 type streamPresence struct {
 	current atomic.Uint32
 	missing error
-	line    clock.Repeat
+	line    pace.Repeat
 }
 
 func newStreamPresence(state streamState, missing error) *streamPresence {

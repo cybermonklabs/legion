@@ -259,7 +259,7 @@ The three share one module, which pins their dependency versions, and one image;
   The `ci` job runs the code rule, generated fixture proofs, the audit's tests that run no process and nine untagged per-merge process runs.
   Other process runs carry `manual`, so those fast runs alone are not the whole audit.
   A store that a later release adds to such a process is opened after the process is ready, so a release whose row the topology Job has not applied yet still serves and waits for that store.
-  A wait of a ready process for a store that is no copied bucket writes the line that names the store again at least every minute, or at each pass where the wait's own period is longer (`clock.Repeat`), since an alert finds a store that stays missing by that line.
+  A wait of a ready process for a store that is no copied bucket writes the line that names the store again at least every minute, or at each pass where the wait's own period is longer (`pace.Repeat`), since an alert finds a store that stays missing by that line.
 
 - A session reads every message through its own durable consumer on `ENVOY_NOTIFICATIONS`, which keeps its place while it is away and acks only what it took: add no plain NATS subscription and no fallback.
   Delivery is at least once, and topics are not ordered against each other.

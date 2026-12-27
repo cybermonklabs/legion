@@ -9,12 +9,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/pace"
 )
 
 const windowRepairReads = 40
@@ -226,7 +226,7 @@ func (r *WindowReconcile) windowColdStartOwed(ctx context.Context, full string) 
 }
 
 func (r *WindowReconcile) passesOver(periods int) int {
-	return clock.PassesOver(periods, WindowReconcileInterval, r.period)
+	return pace.PassesOver(periods, WindowReconcileInterval, r.period)
 }
 
 func (r *WindowReconcile) startWindowEvents(ctx context.Context) (*windowEventsThrough, WindowStream, error) {

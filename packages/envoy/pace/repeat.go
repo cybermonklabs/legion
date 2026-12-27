@@ -1,4 +1,4 @@
-package clock
+package pace
 
 import "time"
 

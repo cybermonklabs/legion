@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/pace"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -345,8 +346,8 @@ func runSelfHealthMonitor(
 	window time.Duration,
 	threshold int,
 ) {
-	terminalBound := clock.PassesOver(threshold, window, interval)
-	disconnectedBound := clock.PassesOver(disconnectedFailureThreshold, window, interval)
+	terminalBound := pace.PassesOver(threshold, window, interval)
+	disconnectedBound := pace.PassesOver(disconnectedFailureThreshold, window, interval)
 	ticks := clock.NewTicker(clk, interval, false)
 	logger.Info("self-health monitor started")
 	defer ticks.Stop()

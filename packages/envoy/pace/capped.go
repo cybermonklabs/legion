@@ -1,4 +1,6 @@
-package clock
+// Package pace times what a program repeats: a period under the program's period cap, a limit that
+// a loop counts in its passes, and a line that a loop writes again while a state lasts.
+package pace
 
 import "time"
 

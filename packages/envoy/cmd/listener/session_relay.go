@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/pace"
 )
 
 const (
@@ -217,7 +218,7 @@ type sessionRelays struct {
 	nakDelay          time.Duration
 	copyNakDelayMax   time.Duration
 	missingCopiesMu   sync.Mutex
-	missingCopies     clock.Repeat
+	missingCopies     pace.Repeat
 	handOverWait      time.Duration
 	handOverCtx       context.Context
 	handOverEnd       context.CancelCauseFunc
@@ -832,7 +833,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		pauseFirst:        relayPauseFirst,
 		nakDelay:          relayNakDelay,
 		copyNakDelayMax:   cfg.relayCopyNakDelayMax,
-		missingCopies:     clock.Repeat{Every: cmp.Or(cfg.missingStoreLog, missingStoreLogEvery)},
+		missingCopies:     pace.Repeat{Every: cmp.Or(cfg.missingStoreLog, missingStoreLogEvery)},
 		pauseMax:          relayPauseMax,
 		receiptWait:       relayReceiptWait,
 		doneRangesBound:   relayDoneRangesBound,
