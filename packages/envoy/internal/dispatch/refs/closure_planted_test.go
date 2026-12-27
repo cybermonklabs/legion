@@ -12,7 +12,7 @@ import (
 )
 
 const referencesPlantsSQL = `
-insert into people (email, member_kind) values ('alice', 'full'), ('bob', 'full'), ('carol', 'full'), ('frank', 'restricted'), ('other-author', 'full')
+insert into people (email, member_kind) values ('alice', 'full'), ('bob', 'full'), ('carol', 'full'), ('frank', 'restricted')
   on conflict (email) do update set member_kind = excluded.member_kind;
 insert into projects (key, name, default_assignee) values ('HIDE', 'HIDE', 'alice') on conflict do nothing;
 update projects set owner = 'alice', visibility = 'private' where key = 'HIDE';
@@ -21,49 +21,28 @@ insert into project_access (project_key, principal_kind, principal, added_by) va
 insert into issues (key, project_key, number, title, created_by, rank)
   values ('HIDE-1', 'HIDE', 1, 'The hidden issue', '{"kind":"user","id":"alice"}', 'U') on conflict do nothing;
 insert into comments (id, issue_key, author, body) values
-  (md5('{key}-plant-reserved-comment')::uuid, 'NEAR-1', '{"kind":"user","id":"other-author"}', 'A reserved comment that cites {key}'),
-  (md5('{key}-plant-reserved-block-comment')::uuid, 'NEAR-2', '{"kind":"user","id":"bob"}', 'A public comment whose reserved block cites {key}'),
   (md5('{key}-plant-hidden-comment')::uuid, 'HIDE-1', '{"kind":"user","id":"alice"}', 'A hidden comment that cites {key}');
 insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
-  select md5('{key}-plant-' || c)::uuid, 'b0', 'comment/' || md5('{key}-plant-' || c)::uuid || '#b0', 0, 'paragraph', 'sha', 'Planted block', 1, now()
-  from unnest(array['reserved-comment', 'reserved-block-comment', 'hidden-comment']) c;
+  values (md5('{key}-plant-hidden-comment')::uuid, 'b0', 'comment/' || md5('{key}-plant-hidden-comment')::uuid || '#b0', 0, 'paragraph', 'sha', 'Planted block', 1, now());
 insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind) values
-  (md5('{key}-plant-reserved-comment')::uuid, 'b0', 'comment/' || md5('{key}-plant-reserved-comment')::uuid || '#b0', 'issue', '{key}', 'mentions'),
-  (md5('{key}-plant-reserved-block-comment')::uuid, 'b0', 'comment/' || md5('{key}-plant-reserved-block-comment')::uuid || '#b0', 'comment_block',
-   'comment/' || md5('{key}-own-comment-1')::uuid || '#b1', 'mentions'),
   (md5('{key}-plant-hidden-comment')::uuid, 'b0', 'comment/' || md5('{key}-plant-hidden-comment')::uuid || '#b0', 'issue', '{key}', 'mentions');
 insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by) values
-  (md5('{key}-plant-reserved-doc')::uuid, 'NEAR-1', 'NEAR', '{key}-plant-reserved', 'A reserved document', 'doc', '{"kind":"user","id":"other-author"}'),
-  (md5('{key}-plant-reserved-block-doc')::uuid, 'NEAR-3', 'NEAR', '{key}-plant-reserved-block', 'A public document with a reserved block', 'doc', '{"kind":"user","id":"bob"}'),
   (md5('{key}-plant-hidden-doc')::uuid, 'HIDE-1', 'HIDE', '{key}-hidden', 'A hidden document', 'doc', '{"kind":"user","id":"alice"}');
 insert into artifact_versions (artifact_id, number, authors)
-  select md5('{key}-plant-' || d)::uuid, 1, '[{"kind":"user","id":"alice"}]'
-  from unnest(array['reserved-doc', 'reserved-block-doc', 'hidden-doc']) d;
+  values (md5('{key}-plant-hidden-doc')::uuid, 1, '[{"kind":"user","id":"alice"}]');
 insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
   select a.id, 'c0', a.ref_key || '#c0', 'paragraph', 'sha', 'Planted document block', 1, now()
-  from artifacts a where a.id in (md5('{key}-plant-reserved-doc')::uuid, md5('{key}-plant-reserved-block-doc')::uuid, md5('{key}-plant-hidden-doc')::uuid);
+  from artifacts a where a.id = md5('{key}-plant-hidden-doc')::uuid;
 insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
   select a.id, 'c0', a.ref_key || '#c0', 'block', '{key}/d1#b1', 'mentions', 1
-  from artifacts a where a.id in (md5('{key}-plant-reserved-doc')::uuid, md5('{key}-plant-reserved-block-doc')::uuid, md5('{key}-plant-hidden-doc')::uuid);
+  from artifacts a where a.id = md5('{key}-plant-hidden-doc')::uuid;
 insert into refs (from_kind, from_id, to_kind, to_id, kind) values
-  ('comment', md5('{key}-plant-reserved-comment')::uuid::text, 'issue', '{key}', 'mentions'),
   ('comment', md5('{key}-plant-hidden-comment')::uuid::text, 'issue', '{key}', 'mentions'),
-  ('artifact', md5('{key}-plant-reserved-doc')::uuid::text, 'issue', '{key}', 'mentions'),
   ('artifact', md5('{key}-plant-hidden-doc')::uuid::text, 'issue', '{key}', 'mentions');
-insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-  select 'comment', md5('{key}-plant-reserved-comment')::uuid::text, 'comment', 'author', 'live', now(), '{"kind":"user","id":"other-author"}'::jsonb, 0
-  union all
-  select 'artifact', a.ref_key, 'doc', 'author', 'live', now(), '{"kind":"user","id":"other-author"}'::jsonb, 0
-  from artifacts a where a.id = md5('{key}-plant-reserved-doc')::uuid
-  union all
-  select 'comment_block', 'comment/' || md5('{key}-plant-reserved-block-comment')::uuid || '#b0', 'paragraph', 'author', 'live', now(), '{"kind":"user","id":"other-author"}'::jsonb, 0
-  union all
-  select 'block', a.ref_key || '#c0', 'paragraph', 'author', 'live', now(), '{"kind":"user","id":"other-author"}'::jsonb, 0
-  from artifacts a where a.id = md5('{key}-plant-reserved-block-doc')::uuid;
 `
 
 type referencesPlants struct {
-	reserved, private []plantedSource
+	private []plantedSource
 }
 
 type plantedSource struct {
@@ -85,12 +64,6 @@ func seedReferencesPlants(t *testing.T, pool *store.Pool, key string) references
 		return uuid
 	}
 	return referencesPlants{
-		reserved: []plantedSource{
-			{"comment", id("reserved-comment"), "a comment reserved for other-author"},
-			{"artifact", id("reserved-doc"), "a document reserved for other-author"},
-			{"comment", id("reserved-block-comment"), "a public comment whose one link is from a block reserved for other-author"},
-			{"artifact", id("reserved-block-doc"), "a public document whose one link is from a block reserved for other-author"},
-		},
 		private: []plantedSource{
 			{"comment", id("hidden-comment"), "a comment of the private project HIDE"},
 			{"artifact", id("hidden-doc"), "a document of the private project HIDE"},
@@ -133,34 +106,6 @@ func plantedReads(t *testing.T, readers []model.Actor) (referencesPlants, map[st
 		reads[edgeReaderName(who)] = [2]References{main, head}
 	}
 	return plants, reads
-}
-
-// No reader of the matrix (edgeReaders) reads a link from a node reserved for another author,
-// in the read (Closure) or in main 2847aebb's (main2847aebbClosure), and the two answer alike:
-// referencesPlantsSQL plants four such links into SHAPE-1's content, from a reserved comment, a
-// reserved document, and a reserved block of a public comment and of a public document, whose
-// comment and document link into SHAPE-1's content by that block alone. Each would be a row of
-// linked_from for a read that did not hold the source to its author.
-//
-// The plants' control: other-author, who wrote the reserved nodes, reads every one of the four
-// sources in both reads, so a plant that put no link in the read's way fails here.
-func TestNoReaderOfTheMatrixReadsALinkFromANodeReservedForAnotherAuthor(t *testing.T) {
-	t.Parallel()
-	plants, reads := plantedReads(t, append(slices.Clone(edgeReaders), edgePlantAuthor))
-	for _, who := range edgeReaders {
-		for side, references := range reads[edgeReaderName(who)] {
-			for _, source := range linkedFrom(references, plants.reserved) {
-				t.Errorf("%s's read of SHAPE-1 (%s) answers a linked_from row for %s (%s %s)",
-					[2]string{"main 2847aebb", "this build"}[side], edgeReaderName(who), source.what, source.kind, source.id)
-			}
-		}
-	}
-	for side, references := range reads[edgeReaderName(edgePlantAuthor)] {
-		if named := linkedFrom(references, plants.reserved); len(named) != len(plants.reserved) {
-			t.Errorf("%s's read of SHAPE-1 for other-author, the author of the reserved nodes, names %d of the %d planted sources, so a plant holds no link the read must hide",
-				[2]string{"main 2847aebb", "this build"}[side], len(named), len(plants.reserved))
-		}
-	}
 }
 
 // A link from a node of a private project reaches, in the read (Closure), exactly the readers of

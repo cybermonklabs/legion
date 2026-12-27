@@ -185,9 +185,7 @@ func TestReferencedByCountReadsTheIssuesRowAndNotItsNode(t *testing.T) {
 				{"ACME-1", "bob", http.StatusOK},
 				{"ACME-404", "bob", http.StatusNotFound},
 				{"PRIV-1", "bob", http.StatusNotFound},
-				{"ACME-4", "bob", http.StatusNotFound},
 				{"PRIV-1", "alice", http.StatusOK},
-				{"ACME-4", "alice", http.StatusOK},
 			} {
 				target := prefix + "/reference-row-count?" + referenceRowsQuery("dispatch://"+read.issue, surface).Encode()
 				statements, status, body := traced(target, read.login)

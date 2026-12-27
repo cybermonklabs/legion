@@ -9,11 +9,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -151,31 +149,28 @@ type listRead struct {
 	mode   edgeReadMode
 	viewer model.Viewer
 	keys   []inEdgeKey
-	scope  *listScope
 }
 
 func countRead(viewer model.Viewer) listRead {
 	return listRead{mode: countedEdgeRead, viewer: viewer}
 }
 
-func checkRead(viewer model.Viewer, keys []inEdgeKey, scope *listScope) listRead {
-	return listRead{mode: checkedEdgeRead, viewer: viewer, keys: keys, scope: scope}
+func checkRead(viewer model.Viewer, keys []inEdgeKey) listRead {
+	return listRead{mode: checkedEdgeRead, viewer: viewer, keys: keys}
+}
+
+func (query ReferencedByQuery) reading(who model.Actor) model.Actor {
+	who.Viewer = &query.Viewer
+	return who
 }
 
 // ReferencedByRows is the page of limit rows at offset of the surface's list of query's issue,
 // for who. A surface that is neither ReferencedByHeader nor ReferencedByDetails, a query that
 // names no issue, a negative offset and a limit below one are refused. The issue is read first
 // (ReferencedByIssue), and an issue the list has none of answers a page with no node and no row
-// having read none of its links. A document block's links are the reader's (blockLinkRows): a
-// node's link stands at the newest of its tuples whose writer the reader may read (the block at
-// the tuple's address of the document its event names, else the writer rows its time and
-// sequence match), or that nothing attributes, and a row is the reader's when the reader may read
-// one of its writers (the block_refs rows behind it). Rows no column tells apart are one row, and
-// the block a row shows is its address's block among those the reader may read
-// (loadBlockNodesIn), so a row whose address holds none of them answers as one whose address names
-// no block. No node of the page names a node the reader may not read: a block parent and an issue
-// key read through an item resolve only among the items the reader may read, and
-// withholdUnreadNames withholds every other parent and issue key the reader may not read.
+// having read none of its links. A row is the reader's where the reader may read its source, by
+// the access rule of the source's kind (edgeSourceReadable): a document block's is its document's
+// (readableBlock). Every node it reads is read with query.Viewer as who's viewer.
 func ReferencedByRows(ctx context.Context, q BatchQueryer, who model.Actor, query ReferencedByQuery, offset, limit int) (ReferencedByPage, error) {
 	if offset < 0 || limit < 1 {
 		return ReferencedByPage{}, fmt.Errorf("read the referenced by rows of %s: offset %d and limit %d must be at least 0 and 1", query.Issue, offset, limit)
@@ -183,6 +178,7 @@ func ReferencedByRows(ctx context.Context, q BatchQueryer, who model.Actor, quer
 	if err := query.valid(); err != nil {
 		return ReferencedByPage{}, err
 	}
+	who = query.reading(who)
 	page := ReferencedByPage{Edges: []Edge{}, Sources: []ReferencedBySource{}}
 	node, found, err := ReferencedByIssue(ctx, q, who, query)
 	if err != nil || !found {
@@ -216,9 +212,6 @@ func ReferencedByRows(ctx context.Context, q BatchQueryer, who model.Actor, quer
 			at++
 		}
 	}
-	if err := withholdUnreadNames(ctx, q, who, query.Viewer, &page); err != nil {
-		return ReferencedByPage{}, err
-	}
 	return page, nil
 }
 
@@ -226,14 +219,12 @@ func ReferencedByRows(ctx context.Context, q BatchQueryer, who model.Actor, quer
 // its pages hold joined, for an issue ReferencedByIssue finds. It neither reads nor tests the issue
 // itself, so a caller tests it first (ReferencedByIssueReadable); for an issue it does not find,
 // the count is of rows no page holds. It is one statement, which reads no node
-// (referencedByCountStatement): the distinct rows of the whole read's own statement that the
-// surface lists, its document blocks' rows read as the reader's (blockLinkRows) in their place,
-// held to the reader's access rule, counted, each decided from the row's kind and its source's
-// kind and id where a page decides it
-// from the node the row resolves to (resolveEdges, ReferencedByQuery.lists), and a document block's
-// row from its writers and from its address's blocks the reader may read. It reads those rows
-// once, for the count and for the scope of the blocks they name (block_scope). Every row of that
-// statement is a candidate of the walk the pages take, so the count reads no candidates.
+// (referencedByCountStatement): the rows of the whole read's own statement that the surface
+// lists, held to the reader's access rule, counted, each decided from the row's kind and its
+// source's kind and id where a page decides it from the node the row resolves to (resolveEdges,
+// ReferencedByQuery.lists), a document block's from its document's project (referencedByBlockTest).
+// Every row of that statement is a candidate of the walk the pages take, so the count reads no
+// candidates.
 //
 // q is a pool, one connection or the caller's transaction. On a pool or a connection the count
 // reads in a read-only transaction of its own, which opens, sets its plan, counts and rolls back in
@@ -250,7 +241,7 @@ func ReferencedByCount(ctx context.Context, q BatchQueryer, who model.Actor, que
 	if err := query.valid(); err != nil {
 		return 0, err
 	}
-	statement, args, err := referencedByCountStatement(who, query)
+	statement, args, err := referencedByCountStatement(query.reading(who), query)
 	if err != nil {
 		return 0, err
 	}
@@ -278,19 +269,13 @@ func ReferencedByCount(ctx context.Context, q BatchQueryer, who model.Actor, que
 }
 
 func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (string, []any, error) {
-	rows, args, seen, viewer, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue, list: countRead(query.Viewer)})
+	rows, args, seen, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue, list: countRead(query.Viewer)})
 	if err != nil {
 		return "", nil, err
 	}
-	counted := query.counted()
-	condition := counted.condition(binder(&args), seen, viewer)
-	scope := ``
-	if slices.Contains(counted.sourceKinds, BlockNodeKind) {
-		scope = `,
-		block_scope (blocks, documents) as (` + blockScopeSelect(`select * from e`, linkReadable("b", seen, viewer)) + `)`
-	}
-	return `with e as (` + rows + `)` + scope + `
-		select count(*) from e where ` + condition, args, nil
+	bind := binder(&args)
+	condition := query.counted().condition(bind, seen, readerArgument(bind, query.Viewer))
+	return `select count(*) from (` + rows + `) as e where ` + condition, args, nil
 }
 
 // ReferencedByFootnoteDocuments is the uuids of the first max documents, in today's order, among
@@ -298,13 +283,11 @@ func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (strin
 // query.Issue}: every kind, whatever the surface and the kinds the page draws) held to the
 // reader's access rule, whose excerpt is cut from a document's block and calls a footnote
 // (FootnotedDocumentBlock): a block node whose parent is a document, and a document's own
-// mention whose stored excerpt names a block the reader may read (SetPageMentionExcerpts). These
+// mention whose stored excerpt names a block the reader may see (SetDocumentMentionExcerpts). These
 // are the documents today's whole read gives footnotes to (api's readGraphFootnotes and
 // footnoteDocumentsMax), each counted at the first such edge of it, but for a document of a source
-// the reader may not read, a block the reader may not read, and a stored excerpt of a block the
-// reader may not read, which take no place. It reads only the candidates whose stored excerpt
-// calls a footnote (footnoteCandidatesStatement), checks them as a page's rows are checked, its
-// blocks answered as a page answers them (readMovedBlocks, readBlockScope, loadBlockNodesIn), and
+// the reader may not read, which takes no place. It reads only the candidates whose stored excerpt
+// calls a footnote (footnoteCandidatesStatement), checks them as a page's rows are checked, and
 // stops at max documents.
 func ReferencedByFootnoteDocuments(ctx context.Context, q BatchQueryer, who model.Actor, query ReferencedByQuery, max int) ([]string, error) {
 	documents := []string{}
@@ -314,23 +297,10 @@ func ReferencedByFootnoteDocuments(ctx context.Context, q BatchQueryer, who mode
 	if query.Issue == "" {
 		return nil, errors.New("read the footnote documents of an issue: no issue named")
 	}
-	candidates, err := readReferencedByCandidates(ctx, q, footnoteCandidatesStatement(), query.Issue, candidateReader(who, query.Viewer))
+	who = query.reading(who)
+	candidates, err := readReferencedByCandidates(ctx, q, footnoteCandidatesStatement(), query.Issue)
 	if err != nil {
 		return nil, err
-	}
-	moved, err := readMovedBlocks(ctx, q, query.Issue, referencedByBlockKeys(candidates))
-	if err != nil {
-		return nil, err
-	}
-	var scope *blockScope
-	if len(moved) > 0 {
-		every, err := readReferencedByCandidates(ctx, q, candidatesStatement(), query.Issue, candidateReader(who, query.Viewer))
-		if err != nil {
-			return nil, err
-		}
-		if scope, err = readBlockScope(ctx, q, who, query.Viewer, query.Issue, referencedByBlockKeys(every), moved); err != nil {
-			return nil, err
-		}
 	}
 	whole := Query{Origins: query.Origins, Direction: "in", Kind: "issue", ID: query.Issue}
 	batch := referencedByFirstChecks
@@ -342,12 +312,12 @@ func ReferencedByFootnoteDocuments(ctx context.Context, q BatchQueryer, who mode
 		}
 		start, batch = end, min(2*batch, referencedByMostChecks)
 		checked := whole
-		checked.list = checkRead(query.Viewer, only, &listScope{viewer: &query.Viewer, moved: scope})
+		checked.list = checkRead(query.Viewer, only)
 		edges, err := Edges(ctx, q, who, checked)
 		if err != nil {
 			return nil, err
 		}
-		if err := SetPageMentionExcerpts(ctx, q, who, query, edges); err != nil {
+		if err := SetDocumentMentionExcerpts(ctx, q, who, whole, edges); err != nil {
 			return nil, err
 		}
 		for _, edge := range edges {
@@ -385,14 +355,13 @@ func footnoteCandidate(arm referencedByArm) (string, bool) {
 
 type referencedByArm struct {
 	kind, fromKind, fromID, literalKind string
-	seq, artifactIDs, blockIDs          string
 }
 
 func referencedByCandidatesStatement(test func(referencedByArm) (string, bool)) string {
-	return `select kind, from_kind, from_id, ref_key, created_at, seq, artifact_ids, block_ids from (` + strings.Join(referencedByCandidateArms(test), `
+	return `select kind, from_kind, from_id, ref_key from (` + strings.Join(referencedByCandidateArms(test), `
 		union all
-		`) + `) as c (kind, from_kind, from_id, created_at, ref_key, seq, artifact_ids, block_ids)
-		order by created_at desc, kind, from_kind, from_id, seq`
+		`) + `) as c (kind, from_kind, from_id, created_at, ref_key)
+		order by created_at desc, kind, from_kind, from_id`
 }
 
 func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []string {
@@ -405,14 +374,7 @@ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []stri
 		if condition != "" {
 			where += ` and ` + condition
 		}
-		if arm.seq == "" {
-			arm.seq, arm.artifactIDs, arm.blockIDs = `null::bigint`, `null::text[]`, `null::text[]`
-		}
-		arms = append(arms, `select `+arm.kind+`, `+arm.fromKind+`, `+arm.fromID+`, `+at+`, `+refKey+`, `+arm.seq+`, `+arm.artifactIDs+`, `+arm.blockIDs+` from `+from+` where `+where)
-	}
-	currentTuples := func(narrow string) string {
-		return `(` + graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.kind, t.from_kind, t.from_id, t.at, t.legacy_source_seq, t.asserted`,
-			`t.to_kind = 'issue' and t.to_id = `+nodeIDParam+` and `+narrow) + `) r`
+		arms = append(arms, `select `+arm.kind+`, `+arm.fromKind+`, `+arm.fromID+`, `+at+`, `+refKey+` from `+from+` where `+where)
 	}
 	for _, structural := range backlinkArms["issue"] {
 		if len(structural.storedFrom) > 0 {
@@ -433,12 +395,12 @@ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []stri
 	add(referencedByArm{kind: `r.kind`, fromKind: `r.from_kind`, fromID: `r.from_id`},
 		`r.created_at`, `coalesce(case when r.from_kind = 'artifact' then `+artifactStoreAddress(`r.from_id`)+` end, '')`,
 		`refs r`, `r.to_kind = 'issue' and r.to_id = `+nodeIDParam)
-	add(referencedByArm{kind: `w.kind`, fromKind: `'` + BlockNodeKind + `'`, fromID: `w.from_id`, literalKind: BlockNodeKind,
-		seq: `w.seq`, artifactIDs: `w.artifact_ids::text[]`, blockIDs: `w.block_ids`},
-		`w.at`, `''`, `(select `+candidateSeenParam+`::jsonb as seen, `+candidateViewerParam+`::jsonb as viewer) candidate_reader cross join lateral (`+
-			blockLinkRows(`'issue'`, nodeIDParam, `candidate_reader.seen`, func() string { return `candidate_reader.viewer` })+`) w`, `true`)
+	add(referencedByArm{kind: `r.kind`, fromKind: `'` + BlockNodeKind + `'`, fromID: `r.from_node`, literalKind: BlockNodeKind},
+		`r.created_at`, `''`, `block_refs r`, `r.to_kind = 'issue' and r.to_id = `+nodeIDParam+` and `+rowNamesNoNode(`r.node_kind`)+`
+			and `+blockRefListed("r", "r.to_id"))
 	add(referencedByArm{kind: `r.kind`, fromKind: graphstore.AddressKindSQL(`r.from_kind`, `r.from_id`), fromID: edgeFrom("r")},
-		`r.at`, `''`, currentTuples(`(t.from_kind <> '`+BlockNodeKind+`' or `+graphstore.FindingIDSQL(`t.from_id`)+`)`), `r.asserted`)
+		`r.at`, `''`, `(`+graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.kind, t.from_kind, t.from_id, t.at, t.legacy_source_seq, t.asserted`,
+			`t.to_kind = 'issue' and t.to_id = `+nodeIDParam)+`) r`, `r.asserted`)
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		add(referencedByArm{kind: `r.kind`, fromKind: `'` + item.BlockKind() + `'`, fromID: `r.from_node`, literalKind: item.BlockKind()},
@@ -452,59 +414,30 @@ type referencedByCandidate struct {
 	source string
 }
 
-const (
-	candidateSeenParam   = "$2"
-	candidateViewerParam = "$3"
-)
-
-func candidateReader(who model.Actor, viewer model.Viewer) []any {
-	return []any{VisibilityArg(who), access.VisibilityArgument(viewer)}
-}
-
-func readReferencedByCandidates(ctx context.Context, q store.Queryer, statement, issue string, reader []any) ([]referencedByCandidate, error) {
-	rows, err := q.Query(ctx, statement, append([]any{issue}, reader...)...)
+func readReferencedByCandidates(ctx context.Context, q store.Queryer, statement, issue string) ([]referencedByCandidate, error) {
+	rows, err := q.Query(ctx, statement, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the candidate links of %s: %w", issue, err)
 	}
 	defer rows.Close()
 	candidates := []referencedByCandidate{}
-	seen := map[edgeRowKey]bool{}
+	seen := map[inEdgeKey]bool{}
 	for rows.Next() {
 		var key inEdgeKey
 		var refKey string
-		var at time.Time
-		var seq *int64
-		var artifactIDs, blockIDs []string
-		if err := rows.Scan(&key.kind, &key.fromKind, &key.fromID, &refKey, &at, &seq, &artifactIDs, &blockIDs); err != nil {
+		if err := rows.Scan(&key.kind, &key.fromKind, &key.fromID, &refKey); err != nil {
 			return nil, fmt.Errorf("scan a candidate link of %s: %w", issue, err)
 		}
-		if artifactIDs != nil {
-			key.link = &blockLinkRow{at: at, seq: seq, artifactIDs: artifactIDs, blockIDs: blockIDs}
-		} else if named := (edgeRowKey{kind: key.kind, fromKind: key.fromKind, fromID: key.fromID}); seen[named] {
+		if seen[key] {
 			continue
-		} else {
-			seen[named] = true
 		}
+		seen[key] = true
 		candidates = append(candidates, referencedByCandidate{key: key, source: referencedByCandidateKey(key.fromKind, key.fromID, refKey)})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the candidate links of %s: %w", issue, err)
 	}
 	return candidates, nil
-}
-
-type edgeRowKey struct {
-	kind, fromKind, fromID string
-	at, seq                int64
-	sequenced, link        bool
-}
-
-func linkRowKey(kind, fromKind, fromID string, at time.Time, seq *int64) edgeRowKey {
-	key := edgeRowKey{kind: kind, fromKind: fromKind, fromID: fromID, at: at.UnixMicro(), link: true}
-	if seq != nil {
-		key.seq, key.sequenced = *seq, true
-	}
-	return key
 }
 
 func referencedByCandidateKey(fromKind, fromID, refKey string) string {
@@ -625,8 +558,6 @@ type referencedByWalk struct {
 	checked        []bool
 	rows           [][]referencedByRow
 	ofSource       map[string][]int
-	scope          listScope
-	placedKeys     map[string][]inEdgeKey
 }
 
 type referencedByRow struct {
@@ -651,7 +582,7 @@ func (query ReferencedByQuery) valid() error {
 }
 
 func newReferencedByWalk(ctx context.Context, q BatchQueryer, who model.Actor, query ReferencedByQuery) (*referencedByWalk, error) {
-	candidates, err := readReferencedByCandidates(ctx, q, candidatesStatement(), query.Issue, candidateReader(who, query.Viewer))
+	candidates, err := readReferencedByCandidates(ctx, q, candidatesStatement(), query.Issue)
 	if err != nil {
 		return nil, err
 	}
@@ -661,87 +592,19 @@ func newReferencedByWalk(ctx context.Context, q BatchQueryer, who model.Actor, q
 		checked:        make([]bool, len(candidates)),
 		rows:           make([][]referencedByRow, len(candidates)),
 		ofSource:       map[string][]int{},
-		scope:          listScope{viewer: &query.Viewer},
 	}
 	drawnSourceKinds := map[string]bool{}
 	for _, kind := range query.counted().sourceKinds {
 		drawnSourceKinds[kind] = true
 	}
-	var checkable []inEdgeKey
 	for at, candidate := range candidates {
 		if !query.EdgeKinds.held[candidate.key.kind] || !drawnSourceKinds[candidate.key.fromKind] {
 			walk.checked[at] = true
 			continue
 		}
-		if candidate.key.fromKind == BlockNodeKind {
-			checkable = append(checkable, candidate.key)
-		}
-	}
-	moved, err := readMovedBlocks(ctx, q, query.Issue, checkable)
-	if err != nil {
-		return nil, err
-	}
-	if len(moved) > 0 {
-		if walk.scope.moved, err = readBlockScope(ctx, q, who, query.Viewer, query.Issue, referencedByBlockKeys(candidates), moved); err != nil {
-			return nil, err
-		}
-	}
-	walk.placedKeys = placedCandidateKeys(candidates)
-	aliases := referencedByKeyAliases(moved)
-	for at := range candidates {
-		if walk.checked[at] {
-			continue
-		}
-		if alias, found := aliases[candidates[at].source]; found {
-			candidates[at].source = alias
-		}
-		walk.ofCandidateKey[candidates[at].source] = append(walk.ofCandidateKey[candidates[at].source], at)
+		walk.ofCandidateKey[candidate.source] = append(walk.ofCandidateKey[candidate.source], at)
 	}
 	return walk, nil
-}
-
-func placedCandidateKeys(candidates []referencedByCandidate) map[string][]inEdgeKey {
-	nodes := map[string]map[string]bool{}
-	for _, candidate := range candidates {
-		if kind := candidate.key.fromKind; slices.Contains(placedReasoningKinds, kind) {
-			if nodes[kind] == nil {
-				nodes[kind] = map[string]bool{}
-			}
-			nodes[kind][candidate.key.fromID] = true
-		}
-	}
-	keys := map[string][]inEdgeKey{}
-	for _, candidate := range candidates {
-		if kind := candidate.key.fromKind; len(nodes[kind]) > 1 {
-			keys[kind] = append(keys[kind], candidate.key)
-		}
-	}
-	return keys
-}
-
-func (w *referencedByWalk) readPlacedParentsOf(places []int) error {
-	var kinds []string
-	var keys []inEdgeKey
-	for _, at := range places {
-		kind := w.candidates[at].key.fromKind
-		if _, read := w.scope.placed[kind]; read || len(w.placedKeys[kind]) == 0 || slices.Contains(kinds, kind) {
-			continue
-		}
-		kinds = append(kinds, kind)
-		keys = append(keys, w.placedKeys[kind]...)
-	}
-	if len(kinds) == 0 {
-		return nil
-	}
-	parents, err := readPlacedParents(w.ctx, w.q, w.who, w.query.Viewer, w.query.Issue, keys, kinds)
-	if err != nil {
-		return err
-	}
-	if w.scope.placed == nil {
-		w.scope.placed = map[string]placedParents{}
-	}
-	maps.Copy(w.scope.placed, parents)
-	return nil
 }
 
 func (w *referencedByWalk) place(need int) ([]placedSource, error) {
@@ -842,31 +705,21 @@ func (w *referencedByWalk) check(places []int) error {
 		return nil
 	}
 	only := make([]inEdgeKey, len(places))
-	back := make(map[edgeRowKey]int, len(places))
+	back := make(map[inEdgeKey]int, len(places))
 	for index, at := range places {
 		key := w.candidates[at].key
 		only[index] = key
-		row := edgeRowKey{kind: key.kind, fromKind: resolvedNodeKind(key.fromKind), fromID: key.fromID}
-		if key.link != nil {
-			row = linkRowKey(row.kind, row.fromKind, row.fromID, key.link.at, key.link.seq)
-		}
-		back[row] = at
+		back[inEdgeKey{kind: key.kind, fromKind: resolvedNodeKind(key.fromKind), fromID: key.fromID}] = at
 		w.checked[at] = true
 	}
-	if err := w.readPlacedParentsOf(places); err != nil {
-		return err
-	}
 	edges, err := resolveEdges(w.ctx, w.q, w.who, Query{
-		Origins: w.query.Origins, Direction: "in", Kind: "issue", ID: w.query.Issue, list: checkRead(w.query.Viewer, only, &w.scope),
+		Origins: w.query.Origins, Direction: "in", Kind: "issue", ID: w.query.Issue, list: checkRead(w.query.Viewer, only),
 	})
 	if err != nil {
 		return err
 	}
 	for _, edge := range edges {
-		at, found := back[linkRowKey(edge.Kind, edge.Node.Kind, edge.Node.ID, edge.CreatedAt, edge.SourceSeq)]
-		if !found {
-			at, found = back[edgeRowKey{kind: edge.Kind, fromKind: edge.Node.Kind, fromID: edge.Node.ID}]
-		}
+		at, found := back[inEdgeKey{kind: edge.Kind, fromKind: edge.Node.Kind, fromID: edge.Node.ID}]
 		if !found {
 			return fmt.Errorf("check the referenced by candidates of %s: the read answered %s from %s %s, which the batch did not name",
 				w.query.Issue, edge.Kind, edge.Node.Kind, edge.Node.ID)

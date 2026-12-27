@@ -48,10 +48,6 @@ func askDocuments(ask string) string {
 	return ask + `.block_artifact_id, ` + store.CastableUUID(ask+`.anchor->>'artifact_id'`) + `, ` + ask + `.artifact_id`
 }
 
-func askSelectsOnlyItsSpec(ask string) string {
-	return `coalesce(` + askDocuments(ask) + `) is null`
-}
-
 func AskScopeColumn(ask, spec string) string {
 	return `coalesce(` + askDocuments(ask) + `, ` + spec + `.id)`
 }
@@ -101,7 +97,7 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 	case "ask":
 		askFrom := askScopeFrom(key, scopeVisibleTo(&args, who))
 		row = q.QueryRow(ctx, `
-			select s.id::text,
+			select (`+askScope+`)::text,
 			       k.issue_key,
 			       k.artifact_id::text,
 			       `+ownerRevisionSQL(`k.issue_key`, `k.artifact_id`)+`
@@ -150,9 +146,8 @@ func scopeMetaOf(doc, ownerIssue, ownerArtifact *string, ownerRev int64) ScopeMe
 func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id string) (ScopeMeta, error) {
 	var args queryArgs
 	key := args.param(id)
-	visible := scopeVisibleTo(&args, who)
-	own, joins := commentOwnScopeFor(visible, scopeRelations{}), commentStepJoins(visible, scopeRelations{})
-	ownVisible, specVisible, commentVisible := commentStepTests(visible)
+	ownVisible, specVisible, commentVisible := commentStepTests(scopeVisibleTo(&args, who))
+	joins := commentStepJoins(scopeRelations{})
 	var (
 		doc, ownerIssue, ownerArtifact *string
 		ownerRev                       int64
@@ -163,12 +158,12 @@ func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id str
 			depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible,
 			issue_key, artifact_id, ask_present, ask_issue_key, ask_artifact_id, path
 		) as (
-			select 1, c.id, `+own+`, `+ownVisible+`, c.reply_to, cs.id, `+specVisible+`,
+			select 1, c.id, `+commentOwnScope+`, `+ownVisible+`, c.reply_to, cs.id, `+specVisible+`,
 			       c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id, array[c.id]
 			from comments c `+joins+`
 			where c.id = `+key+commentVisible+`
 			union all
-			select w.depth + 1, c.id, `+own+`, `+ownVisible+`, c.reply_to, cs.id, `+specVisible+`,
+			select w.depth + 1, c.id, `+commentOwnScope+`, `+ownVisible+`, c.reply_to, cs.id, `+specVisible+`,
 			       c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id, w.path || c.id
 			from walk w
 			join comments c on c.id = w.reply_to `+joins+`

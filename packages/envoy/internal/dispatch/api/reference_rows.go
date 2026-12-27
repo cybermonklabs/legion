@@ -64,7 +64,7 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 		if page, err = refs.ReferencedByRows(ctx, tx, who, listing, query.Offset, query.Limit); err != nil || page.Node.Kind == "" {
 			return err
 		}
-		if err = refs.SetPageMentionExcerpts(ctx, tx, who, listing, page.Edges); err != nil {
+		if err = refs.SetDocumentMentionExcerpts(ctx, tx, who, refs.Query{Kind: "issue", ID: listing.Issue}, page.Edges); err != nil {
 			return err
 		}
 		list.edges, footnoted = page.Edges, page.Edges
@@ -79,7 +79,7 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 		if footnoted, err = footnotedEdges(ctx, tx, who, listing, page.Edges); err != nil {
 			return err
 		}
-		list.texts, err = pageExcerptBlockTexts(ctx, tx, page.Edges)
+		list.texts, err = graphExcerptBlockTexts(ctx, tx, who, page.Edges)
 		return err
 	})
 	if err != nil {

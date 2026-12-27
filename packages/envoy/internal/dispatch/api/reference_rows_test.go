@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -285,16 +284,12 @@ func requireReferenceRowsRefused(t *testing.T, reader referenceRowsReader, targe
 // The two routes, read over HTTP as two persons and two sessions the broker proved, with the
 // page's kinds, at offsets 0, 20, 40 and on to the end of each surface's list, join to the
 // surface's rows of the reader's own GET /api/v1/references answer with Dispatch-Trees: 1, less
-// the rows whose source is in the private project PRIV for a reader who may not read it and, for
-// every reader but alice, the rows of the comment reserved for her, its block's included, every
+// the rows whose source is in the private project PRIV for a reader who may not read it, every
 // byte of each row, its excerpt and its trees included; each page names the sources its rows are
 // of, says that a row follows it on every page but the last, and answers the whole read's node;
-// the pages of 40 at /api/v1 read the same; and the count is the rows the pages hold. A reply to
-// the reserved comment is a row of every reader's pages, which names the reserved comment as its
-// parent to alice alone: every other reader's row of it is the whole read's with no parent. A
-// session whose list names PRIV reads the rows alice, who owns PRIV, reads but her own reserved
-// comment, and a session whose list names no private project the rows bob, who may not read PRIV,
-// reads.
+// the pages of 40 at /api/v1 read the same; and the count is the rows the pages hold. A session
+// whose list names PRIV reads the rows alice, who owns PRIV, reads, and a session whose list names
+// no private project the rows bob, who may not read PRIV, reads.
 // An issue of PRIV is 404 NOT_FOUND to a reader who may not read PRIV, as an issue that does not
 // exist is to every reader, and the page answers it so having sent none of its statements over
 // the links into the issue (pageStatement); each route answers it 200 to a reader of PRIV. A target
@@ -305,11 +300,9 @@ func requireReferenceRowsRefused(t *testing.T, reader referenceRowsReader, targe
 // left unindexed so that the document itself is listed with the excerpt its index stored, which
 // calls a footnote, a comment of an issue of PRIV among the ten, an issue of PRIV that is a child
 // of it, three children of ACME, an issue it blocks, the issue's own two comments, ask and
-// message, which the new page leaves out, two messages and an ask of the other issue, a comment
-// reserved for its author, alice, whose block the whole read answers every reader, and a reply of
-// alice's to it, its blocks left unindexed so that the reply itself is listed, which the whole read
-// answers every reader with the reserved comment as its parent; the issue's spec is attached to it.
-// PRIV is made private, owned by alice, once its issue and comment are written.
+// message, which the new page leaves out, and two messages and an ask of the other issue; the
+// issue's spec is attached to it. PRIV is made private, owned by alice, once its issue and comment
+// are written.
 func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -350,17 +343,13 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 		createAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Child %d", index+1), "parent": issue}, "alice")
 	}
 	createAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Waits on it", "blocked_by": []string{issue}}, "alice")
-	createReferenceAPIComment(t, handler, issue, "This issue, "+reference+", holds the plan.")
+	own := createReferenceAPIComment(t, handler, issue, "This issue, "+reference+", holds the plan.")
 	createReferenceAPIComment(t, handler, issue, "And "+reference+" holds the risk.")
 	createReferenceAPIAsk(t, handler, issue, "Should "+reference+" land first?")
 	createSessionIssueMessage(t, handler, issue, "Decided in "+reference+".")
 	createSessionIssueMessage(t, handler, other, "Blocked on "+reference+".")
 	createSessionIssueMessage(t, handler, other, "Still blocked on "+reference+".")
 	createReferenceAPIAsk(t, handler, other, "Does "+reference+" need a review?")
-	reserved := createReferenceAPIComment(t, handler, other, "Alice keeps "+reference+" to herself.")
-	reply := createThreadComment(t, handler, other, map[string]any{"body": "Bob reads " + reference + " all the same.", "reply_to": reserved.ID}, "alice")
-	seedExec(t, rig.database, "leave the reply's blocks unindexed", `delete from comment_block_refs where comment_id = $1`, reply.ID)
-	reserveForItsAuthor(t, rig.database, graphstore.KindComment, reserved.ID)
 	statusComment := uuid.NewString()
 	seedExec(t, rig.database, "a generated status comment that names "+privateIssue,
 		`insert into comments (id, issue_key, author, body) values ($1::uuid, $2, jsonb_build_object('kind', 'system', 'id', $3::text), $4)`,
@@ -375,59 +364,27 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 		_, id, _, ok := edge.blockItem()
 		return ok && id == privateComment.ID
 	}
-	ofReserved := func(edge referenceRowsEdge) bool {
-		_, id, _, ok := edge.blockItem()
-		return ok && id == reserved.ID
-	}
-	ofReply := func(edge referenceRowsEdge) bool { return edge.Node.Kind == "comment" && edge.Node.ID == reply.ID }
-	withoutParent := func(t *testing.T, edge referenceRowsEdge) referenceRowsEdge {
-		t.Helper()
-		parent, err := json.Marshal(edge.Node.Parent)
-		if err != nil {
-			t.Fatalf("encode the parent of %s: %v", edge.name(), err)
-		}
-		named := append([]byte(`"parent":`), parent...)
-		if held := bytes.Count(edge.raw, named); held != 1 {
-			t.Fatalf("the row of %s holds %s %d times, want once: %s", edge.name(), named, held, edge.raw)
-		}
-		edge.raw = bytes.Replace(edge.raw, named, []byte(`"parent":null`), 1)
-		edge.Node.Parent = nil
-		return edge
-	}
 	alice, bob := referenceRowsPerson(handler, "alice", true), referenceRowsPerson(handler, "bob", false)
 	listsPrivate := referenceRowsSession(t, rig, "a session whose list names PRIV", "PRIV")
 	listsNone := referenceRowsSession(t, rig, "a session whose list names no private project")
 	joined := map[string][]referenceRowsEdge{}
 	for _, reader := range []referenceRowsReader{alice, bob, listsPrivate, listsNone} {
 		node, whole := referenceRowsWhole(t, reader, reference)
-		if !slices.ContainsFunc(whole, ofReserved) {
-			t.Fatalf("the whole read as %s lists no block of the comment reserved for alice", reader.name)
-		}
 		if !slices.ContainsFunc(whole, func(edge referenceRowsEdge) bool {
 			return edge.Kind == "mentions" && edge.Node.Kind == "artifact" && edge.Excerpt != nil && strings.Contains(edge.Excerpt.Text, "[^draft]")
 		}) {
 			t.Fatalf("the whole read as %s lists no document's own mention with the excerpt its index stored", reader.name)
-		}
-		if at := slices.IndexFunc(whole, ofReply); at < 0 || whole[at].Node.Parent == nil || whole[at].Node.Parent.ID != reserved.ID {
-			t.Fatalf("the whole read as %s lists no row of the reply that names the comment reserved for alice as its parent", reader.name)
 		}
 		if at := slices.IndexFunc(whole, func(edge referenceRowsEdge) bool { return edge.Node.Kind == "comment" && edge.Node.ID == statusComment }); at < 0 ||
 			bytes.Contains(whole[at].raw, []byte(privateIssue)) != reader.readsPrivate {
 			t.Fatalf("the whole read as %s lists no row of the status comment that names %s only to a reader of PRIV", reader.name, privateIssue)
 		}
 		withheld := func(edge referenceRowsEdge) bool {
-			return !reader.readsPrivate && (ofPrivateChild(edge) || ofPrivateComment(edge)) || reader.name != "alice" && ofReserved(edge)
+			return !reader.readsPrivate && (ofPrivateChild(edge) || ofPrivateComment(edge))
 		}
 		for _, surface := range []string{"header", "details"} {
 			t.Run(reader.name+"/"+surface, func(t *testing.T) {
 				want := referenceRowsOracle(whole, issue, surface, withheld)
-				if reader.name != "alice" {
-					for index, edge := range want.edges {
-						if ofReply(edge) {
-							want.edges[index] = withoutParent(t, edge)
-						}
-					}
-				}
 				if len(want.edges) <= 40 {
 					t.Fatalf("the seed lists %d rows on %s, want more than 40, so a page at 40 holds some", len(want.edges), surface)
 				}
@@ -440,17 +397,6 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 				}
 				query := referenceRowsQuery(reference, surface)
 				pages := readReferenceRowsPages(t, reader, "/api/v2", query, 0)
-				var rows []referenceRowsEdge
-				for _, page := range pages {
-					rows = append(rows, decodeReferenceRowsEdges(t, page.Items)...)
-				}
-				if at := slices.IndexFunc(rows, ofReply); at < 0 {
-					t.Errorf("the %s pages as %s hold no row of the reply to the comment reserved for alice", surface, reader.name)
-				} else if parent := rows[at].Node.Parent; reader.name == "alice" && (parent == nil || parent.Kind != "comment" || parent.ID != reserved.ID) ||
-					reader.name != "alice" && parent != nil {
-					t.Errorf("the %s row of the reply as %s names the parent %+v; want the comment reserved for alice, %s, to alice alone and no parent to any other reader",
-						surface, reader.name, parent, reserved.ID)
-				}
 				joined[reader.name+"/"+surface] = requireReferenceRowsPages(t, pages, node, want, 20)
 
 				byForty := readReferenceRowsPages(t, reader, "/api/v1", query, 40)
@@ -475,9 +421,8 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 		for _, pair := range []struct {
 			session, person referenceRowsReader
 		}{{listsPrivate, alice}, {listsNone, bob}} {
-			person := slices.DeleteFunc(slices.Clone(joined[pair.person.name+"/"+surface]), ofReserved)
-			if got, want := referenceRowsNames(joined[pair.session.name+"/"+surface]), referenceRowsNames(person); got != want {
-				t.Errorf("%s reads the %s rows\n  %s\nand %s, but her reserved comment, reads\n  %s", pair.session.name, surface, got, pair.person.name, want)
+			if got, want := referenceRowsNames(joined[pair.session.name+"/"+surface]), referenceRowsNames(joined[pair.person.name+"/"+surface]); got != want {
+				t.Errorf("%s reads the %s rows\n  %s\nand %s reads\n  %s", pair.session.name, surface, got, pair.person.name, want)
 			}
 		}
 	}
@@ -494,7 +439,7 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 			t.Errorf("GET %s as bob, who may not read PRIV: status=%d body=%s, want 404", refused, response.Code, response.Body.String())
 		}
 		pageStatement := func(sql string) bool {
-			return strings.HasPrefix(sql, "select kind, from_kind, from_id, ref_key, ") || strings.HasPrefix(sql, "select "+refs.EdgesTag)
+			return strings.HasPrefix(sql, "select kind, from_kind, from_id, ref_key from (") || strings.HasPrefix(sql, "select "+refs.EdgesTag)
 		}
 		if walked := slices.IndexFunc(statements, pageStatement); walked >= 0 {
 			t.Errorf("GET %s as bob, who may not read PRIV, sent %.120q, a statement of the page over the links into the issue, before its 404",
@@ -513,7 +458,7 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 	})
 
 	t.Run("a target that is no issue", func(t *testing.T) {
-		for _, target := range []string{"dispatch://ACME/artifact/" + design.Slug, "dispatch://" + issue + "/comment/" + reserved.ID, "no reference"} {
+		for _, target := range []string{"dispatch://ACME/artifact/" + design.Slug, "dispatch://" + issue + "/comment/" + own.ID, "no reference"} {
 			requireReferenceRowsRefused(t, alice, target, http.StatusBadRequest, "INVALID_REFERENCE")
 		}
 	})
@@ -574,113 +519,6 @@ func TestReferencedByPagesGiveFootnotesToTheExcerptsTheWholeReadGivesThem(t *tes
 	}
 }
 
-// A person, a session and a role that each mention the issue in their own text are rows of the
-// pages and of the count only for a reader whom access's own rule of that kind lets read the
-// source, though the whole read lists each of them for every reader: dave, a restricted member on
-// no project, for alice and bob, who are open members, and not for carol, a restricted member whom
-// ACME's access list names (access.PersonClause); a session that acted in the private project PRIV
-// for alice, who reads PRIV, and for neither bob nor carol (access.SessionClause); and a role of
-// PRIV that no session holds for alice alone, since bob does not read PRIV and carol, who is not
-// open, reads a role only through a session that holds it (access.RoleClause). A command-bar run
-// of alice's, an interaction of going_runs that mentions the issue, is a row of her pages and her
-// count, as the whole read lists it to her alone: it is read by its author's credential when that
-// credential holds the person scope (refs' comparesCredential), and by no other reader. The whole
-// read answers no restricted member, and it lists each of these sources but the run for every
-// reader it answers, so carol's rows are the rows it answers alice, less those carol may not read.
-func TestReferencedByRouteHoldsAPersonASessionAndARoleToAccessRuleOfEach(t *testing.T) {
-	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
-	createReferenceAPIProject(t, handler, "ACME")
-	createReferenceAPIProject(t, handler, "PRIV")
-	issue := createAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue a person, a session and a role cite"}, "alice").Key
-	reference := "dispatch://" + issue
-	const carol, dave = "carol@example.com", "dave@example.com"
-	seedExec(t, database, "carol and dave, restricted members",
-		`insert into people (email, member_kind) values ($1, 'restricted'), ($2, 'restricted')`, carol, dave)
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		_, _, err := access.AddPrincipal(t.Context(), tx, deps.Events, "ACME", access.PrincipalPerson, carol, model.Actor{Kind: "user", ID: "alice"})
-		return err
-	}); err != nil {
-		t.Fatalf("name carol on ACME's access list: %v", err)
-	}
-	seedExec(t, database, "PRIV made private to alice", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
-	seedExec(t, database, "the sessions' projects filled", `insert into session_projects_filled default values`)
-	seedExec(t, database, "a session that acted in PRIV", `insert into session_projects (session_id, project_key) values ('session-in-priv', 'PRIV')`)
-
-	run := startCommandBarRun(t, handler, "alice")
-	sources := []struct {
-		kind, id, author string
-		readers          map[string]bool
-	}{
-		{graphstore.KindPerson, dave, "", map[string]bool{"alice": true, "bob": true}},
-		{graphstore.KindSession, "session-in-priv", "", map[string]bool{"alice": true}},
-		{graphstore.KindRole, "legion-priv-planner", "", map[string]bool{"alice": true}},
-		{graphstore.KindInteraction, run, "alice", map[string]bool{"alice": true}},
-	}
-	for index, source := range sources {
-		if source.kind != graphstore.KindInteraction {
-			seedExec(t, database, "the "+source.kind+" "+source.id, `
-				insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-				values ($1, $2, $1, 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)`, source.kind, source.id)
-		}
-		seedExec(t, database, "the "+source.kind+" "+source.id+"'s mention of the issue", `
-			insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at)
-			values ($1, $2, 'issue', $3, 'mentions', now() + make_interval(secs => $4))`, source.kind, source.id, issue, index)
-	}
-	alice := referenceRowsPerson(handler, "alice", true)
-	aliceNode, aliceWhole := referenceRowsWhole(t, alice, reference)
-	for _, reader := range []referenceRowsReader{alice, referenceRowsPerson(handler, "bob", false), referenceRowsPerson(handler, carol, false)} {
-		t.Run(reader.name, func(t *testing.T) {
-			node, whole, wholeAs := aliceNode, aliceWhole, "alice"
-			if reader.name != carol {
-				node, whole = referenceRowsWhole(t, reader, reference)
-				wholeAs = reader.name
-			}
-			cites := func(kind, id string) func(referenceRowsEdge) bool {
-				return func(edge referenceRowsEdge) bool { return edge.Node.Kind == kind && edge.Node.ID == id }
-			}
-			withheld := func(edge referenceRowsEdge) bool {
-				for _, source := range sources {
-					if cites(source.kind, source.id)(edge) {
-						return !source.readers[reader.name]
-					}
-				}
-				return false
-			}
-			for _, source := range sources {
-				if listed, want := slices.ContainsFunc(whole, cites(source.kind, source.id)), source.author == "" || source.author == wholeAs; listed != want {
-					t.Fatalf("the whole read as %s lists a row of the %s %s: %v, want %v", wholeAs, source.kind, source.id, listed, want)
-				}
-			}
-			for _, surface := range []string{"header", "details"} {
-				query := referenceRowsQuery(reference, surface)
-				pages := readReferenceRowsPages(t, reader, "/api/v2", query, 0)
-				var rows []referenceRowsEdge
-				for _, page := range pages {
-					rows = append(rows, decodeReferenceRowsEdges(t, page.Items)...)
-				}
-				for _, source := range sources {
-					if listed, want := slices.ContainsFunc(rows, cites(source.kind, source.id)), source.readers[reader.name]; listed != want {
-						t.Errorf("the %s pages as %s hold a row of the %s %s: %v, want %v", surface, reader.name, source.kind, source.id, listed, want)
-					}
-				}
-				want := referenceRowsOracle(whole, issue, surface, withheld)
-				requireReferenceRowsPages(t, pages, node, want, 20)
-				target := "/api/v2/reference-row-count?" + query.Encode()
-				response := reader.get(t, target)
-				if response.Code != http.StatusOK {
-					t.Fatalf("GET %s as %s: status=%d body=%s", target, reader.name, response.Code, response.Body.String())
-				}
-				if count := decodeBody[struct {
-					Count *int `json:"count"`
-				}](t, response).Count; count == nil || *count != len(want.edges) {
-					t.Errorf("GET %s as %s answers %s; the pages hold %d rows", target, reader.name, response.Body.String(), len(want.edges))
-				}
-			}
-		})
-	}
-}
-
 func referenceRowsParentFixture(t *testing.T, options testServerOptions) (http.Handler, *store.Store, Deps, string) {
 	t.Helper()
 	options.settle = time.Hour
@@ -697,7 +535,6 @@ func referenceRowsParentFixture(t *testing.T, options testServerOptions) (http.H
 		createAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Issue %d of ACME", index)}, "alice")
 	}
 	seedExec(t, database, "ACME-3's parent ACME-4", `update issues set parent_key = 'ACME-4' where key = 'ACME-3'`)
-	reserveForItsAuthor(t, database, graphstore.KindIssue, "ACME-4")
 	seedExec(t, database, "ACME-2's and ACME-3's mentions of ACME-1",
 		`insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values
 			('issue', 'ACME-2', 'issue', 'ACME-1', 'mentions', now()), ('issue', 'ACME-3', 'issue', 'ACME-1', 'mentions', now())`)
@@ -714,20 +551,20 @@ func referenceRowsParentFixture(t *testing.T, options testServerOptions) (http.H
 
 // A page names no issue its reader may not read: the listed issue's parent and a citing issue's
 // parent, both in PRIV, are answered to alice, who reads PRIV, and to neither bob, an open member
-// who does not, nor carol, a restricted member on ACME alone; nor is ACME-4, the parent reserved for
-// alice, answered to either; and no node of the page names one of those issues as a parent or as
-// the issue it belongs to.
+// who does not, nor carol, a restricted member on ACME alone, while ACME-4, a citing issue's parent
+// in ACME, is answered to each of them; and no node of the page names PRIV-1 or PRIV-2 as a parent
+// or as the issue it belongs to for a reader who may not read PRIV.
 func TestReferencedByRouteNamesNoIssueItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	handler, _, _, reference := referenceRowsParentFixture(t, testServerOptions{})
-	unread := []string{"PRIV-1", "PRIV-2", "ACME-4"}
+	unread := []string{"PRIV-1", "PRIV-2"}
 	for _, reader := range []struct {
 		login   string
 		parents map[string]string
 	}{
 		{"alice", map[string]string{"ACME-1": "PRIV-1", "ACME-2": "PRIV-2", "ACME-3": "ACME-4"}},
-		{"bob", map[string]string{}},
-		{"carol@example.com", map[string]string{}},
+		{"bob", map[string]string{"ACME-3": "ACME-4"}},
+		{"carol@example.com", map[string]string{"ACME-3": "ACME-4"}},
 	} {
 		read := referenceRowsPerson(handler, reader.login, false)
 		for _, surface := range []string{"header", "details"} {
@@ -781,13 +618,10 @@ func TestReferencedByRouteNamesNoIssueItsReaderMayNotRead(t *testing.T) {
 // A source in PRIV that cites ACME-1 adds one to the count of alice, who reads PRIV, on each surface
 // at /api/v1 and /api/v2, and nothing to the count of bob, an open member who does not, nor of
 // carol, a restricted member on ACME alone; and an issue of PRIV is 404 NOT_FOUND to carol on both
-// routes, as an issue that does not exist is, and 200 to alice. A person that cites ACME-1 next,
-// dana, a restricted member on PRIV alone, is a row of alice's and bob's pages, who are open, and
-// adds one to their counts, and is neither on carol's pages nor in her count, as access's person
-// clause holds a person to a reader that is not open by a project both see.
+// routes, as an issue that does not exist is, and 200 to alice.
 func TestReferencedByCountLeavesOutASourceItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, reference := referenceRowsParentFixture(t, testServerOptions{})
+	handler, database, _, reference := referenceRowsParentFixture(t, testServerOptions{})
 	const carol = "carol@example.com"
 	var targets []string
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
@@ -831,39 +665,6 @@ func TestReferencedByCountLeavesOutASourceItsReaderMayNotRead(t *testing.T) {
 			counted := before[reader.login+" "+target]
 			if got, want := count(reader.login, target), counted+reader.grows; got != want {
 				t.Errorf("GET %s as %s counts %d once %s, an issue of PRIV, cites ACME-1, and %d before, want %d", target, reader.login, got, source, counted, want)
-			}
-			before[reader.login+" "+target] = counted + reader.grows
-		}
-	}
-	const dana = "dana@example.com"
-	seedMember(t, database, deps, dana, "restricted", "PRIV")
-	seedExec(t, database, "dana's node", `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('person', $1, 'person', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)`, dana)
-	seedExec(t, database, "dana's mention of ACME-1",
-		`insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values ('person', $1, 'issue', 'ACME-1', 'mentions', now())`, dana)
-	reads := map[string]bool{"alice": true, "bob": true, carol: false}
-	for _, reader := range readers {
-		grows := 0
-		if reads[reader.login] {
-			grows = 1
-		}
-		for _, target := range targets {
-			counted := before[reader.login+" "+target]
-			if got, want := count(reader.login, target), counted+grows; got != want {
-				t.Errorf("GET %s as %s counts %d once dana, a person on PRIV alone, cites ACME-1, and %d before, want %d", target, reader.login, got, counted, want)
-			}
-		}
-		for _, prefix := range []string{"/api/v1", "/api/v2"} {
-			for _, surface := range []string{"header", "details"} {
-				held := false
-				for _, page := range readReferenceRowsPages(t, referenceRowsPerson(handler, reader.login, false), prefix, referenceRowsQuery(reference, surface), 0) {
-					held = held || slices.ContainsFunc(decodeReferenceRowsEdges(t, page.Items), func(edge referenceRowsEdge) bool {
-						return edge.Node.Kind == "person" && edge.Node.ID == dana
-					})
-				}
-				if held != reads[reader.login] {
-					t.Errorf("%s's %s pages at %s hold dana, a person on PRIV alone, %t; want %t", reader.login, surface, prefix, held, reads[reader.login])
-				}
 			}
 		}
 	}

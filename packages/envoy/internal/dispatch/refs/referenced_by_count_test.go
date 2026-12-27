@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -16,13 +17,11 @@ import (
 // proven session whose list does not name PRIV, and bob whose viewer reads every row) and a read
 // of every kind the page draws, of fewer edge kinds, of no depends_on, of fewer node kinds and of
 // no node kind an ask, a comment, a message or a block of one resolves to (referencedByCountDrawn)
-// are counted over the main seed (newReferencedByFixture), less the rows of the blocks reserved for
+// are counted over the main seed (newReferencedByFixture), less the rows of the nodes reserved for
 // alice for every other reader. TestReferencedByCountOfTheOtherReadersIsTheRowsItsPagesHold counts
-// the same seed for referencedByOtherReaders,
+// the same seed for referencedByOtherReaders, and
 // TestReferencedByCountOfEveryArmAndOfRowsANodeReadDecidesIsTheRowsItsPagesHold the arms' seed and
-// the rows a node read decides alike, and
-// TestReferencedByCountOfAListWithAMovedDocumentIsTheRowsItsPagesHold the lists with a document
-// that moved.
+// the rows a node read decides alike.
 func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -41,10 +40,13 @@ func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 			}
 		}
 	})
-	t.Run("a test for each kind the registry resolves", func(t *testing.T) {
-		if tested := registryKinds(func(entry nodeKind) bool { return entry.countTest != nil }); !slices.Equal(tested, nodeKinds) {
-			t.Errorf("the count tests that a source resolves to a node for the kinds %v, and nodeRegistry resolves %v: "+
-				"give each resolved kind's entry the test of its loader (asSource)", tested, nodeKinds)
+	t.Run("a test for each kind the registry resolves that writes a link to an issue", func(t *testing.T) {
+		writesNoLink := []string{"component", graphstore.KindInteraction, graphstore.KindLensBlock, graphstore.KindLensKind, graphstore.KindPage,
+			graphstore.KindPerson, graphstore.KindRisk, graphstore.KindRole, graphstore.KindSession}
+		want := slices.DeleteFunc(slices.Clone(nodeKinds), func(kind string) bool { return slices.Contains(writesNoLink, kind) })
+		if tested := registryKinds(func(entry nodeKind) bool { return entry.countTest != nil }); !slices.Equal(tested, want) {
+			t.Errorf("the count tests that a source resolves to a node for the kinds %v; want %v, the kinds nodeRegistry resolves but %v: "+
+				"give each of them the test of its loader (asSource)", tested, want, writesNoLink)
 		}
 	})
 }
@@ -148,6 +150,11 @@ var (
 		}},
 	}
 )
+
+func withoutDependsOn(query ReferencedByQuery) ReferencedByQuery {
+	query.EdgeKinds = drawnKinds(ReferencedByEdgeKinds, referencedByDrawnEdgeKinds, "depends_on")
+	return query
+}
 
 func requireCountIsTheRowsItsPagesHold(t *testing.T, database *store.Store, who model.Actor, query ReferencedByQuery, want referencedByList) {
 	t.Helper()

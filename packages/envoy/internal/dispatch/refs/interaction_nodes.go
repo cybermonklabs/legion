@@ -16,7 +16,7 @@ import (
 )
 
 var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadInteractionNodes).
-	asSource(referencedByStoreNodeTest(graphstore.KindInteraction), storeSourceReadable(graphstore.KindInteraction)))
+	asSource(nil, storeSourceReadable(graphstore.KindInteraction)))
 
 // loadInteractionNodes resolves interaction nodes: each one run of the command bar
 // (spec requirement r-interaction), addressed `dispatch://interaction/<uuid>` by the

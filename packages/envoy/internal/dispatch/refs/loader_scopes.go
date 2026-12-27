@@ -3,51 +3,25 @@ package refs
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-type loaderScopeRules bool
-
-const (
-	ordinaryLoaderScopes   loaderScopeRules = false
-	accessibleLoaderScopes loaderScopeRules = true
-)
-
-func loaderScopeRulesFor(viewer *model.Viewer) loaderScopeRules {
-	if viewer == nil {
-		return ordinaryLoaderScopes
-	}
-	return accessibleLoaderScopes
-}
-
-func (rules loaderScopeRules) rows(kind, start, seen string, viewer func() string, visible scopeVisibility, relations scopeRelations) string {
-	if rules == accessibleLoaderScopes {
-		return (loaderScopeAccess{seen: seen, viewer: viewer, visible: visible, relations: relations}).sourceRows(kind, start)
-	}
-	return sourceScopeRows(kind, start, visible, relations)
-}
 
 type loaderScopeList struct {
 	with      string
 	relations scopeRelations
 }
 
-func newLoaderScopeList(scopes nodeScopes, kind, ids, seen string, viewer func() string) loaderScopeList {
-	if !scopes.include {
+func newLoaderScopeList(scopes nodeScopes, kind, ids string) loaderScopeList {
+	if scopes == noScopes {
 		return loaderScopeList{}
 	}
 	relations := scopeRelations{
 		documents: `(select documents from loader_scope_documents)`,
 		specs:     `(select specs from loader_scope_documents)`,
 	}
-	visible := scopeVisibility(func(kind, address string) string {
-		return `not coalesce((select nodes from loader_scope_hidden) ? ('` + StoredKindOf(kind) + ` ' || ` + address + `), false)`
-	})
-	rules := loaderScopeRulesFor(scopes.viewer)
 	var values []string
 	for _, scoped := range []string{"ask", "comment", "message"} {
-		rows := rules.rows(scoped, `any(array(select id from loader_scope_sources where kind = '`+scoped+`'))`, seen, viewer, visible, relations)
+		rows := sourceScopeRows(scoped, `any(array(select id from loader_scope_sources where kind = '`+scoped+`'))`, nil, relations)
 		values = append(values, `select '`+scoped+`' as kind, jsonb_object_agg(scope_result.source_id::text, scope_result.doc_id::text) as documents
 				from (`+rows+`) scope_result`)
 	}
@@ -93,10 +67,6 @@ func newLoaderScopeList(scopes nodeScopes, kind, ids, seen string, viewer func()
 				union select issue_key from loader_scope_asks
 				union select issue_key from loader_scope_messages)))
 		),
-		loader_scope_hidden as materialized (
-			select jsonb_object_agg(hidden.kind || ' ' || hidden.id, true) filter (where not hidden.seen) as nodes
-			from (` + loaderScopeHidden(seen) + `) hidden
-		),
 		loader_scope_values as materialized (
 			select jsonb_object_agg(scoped.kind, scoped.documents) as scopes
 			from (` + strings.Join(values, `
@@ -127,25 +97,6 @@ func loaderScopeSources(kind string) string {
 	return `select distinct source.kind, source.id from loader_scope_listed c
 			cross join lateral (values ('comment'::text, c.id), ('comment', c.reply_to), ('ask', c.ask_id), (` + quotedKind + `, ` + quotedID + `)) source (kind, id)
 			where source.id is not null and source.kind in ('ask', 'comment', 'message')`
-}
-
-func loaderScopeHidden(seen string) string {
-	ids := map[string]string{
-		"artifact": `select document.value->>'ref_key' from loader_scope_documents held cross join lateral jsonb_each(held.documents) document`,
-		"ask":      `select id::text from loader_scope_asks`,
-		"comment":  `select id::text from loader_scope_comments`,
-		"message":  `select id::text from loader_scope_messages`,
-	}
-	const alias = "scope_node"
-	arms := make([]string, 0, len(scopedKinds))
-	for _, kind := range scopedKinds {
-		arms = append(arms, `select `+alias+`.kind, `+alias+`.id, `+VisibleKindRow(kind, alias, seen)+` as seen from graph_nodes `+alias+`
-				where `+alias+`.kind = '`+StoredKindOf(kind)+`' and `+alias+`.id = any(array(`+ids[kind]+`))
-				  and `+unlikeAbsentRow(kind, alias))
-	}
-	return strings.Join(arms, `
-				union all
-				`)
 }
 
 func (list loaderScopeList) withScopes(with string) string {

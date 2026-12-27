@@ -178,12 +178,7 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader, err := s.graphReader(ctx, proving)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	reader = reader.Reader()
+	reader := proving.Recorded()
 	found, end, err := findWrittenNode(ctx, tx, reader, key, id)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -366,10 +361,6 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-	}
-	if reader, err = s.graphReader(ctx, reader); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
 	}
 	resolved, err := refs.ExcerptedNodes(ctx, pool, reader, targets, s.deps.Origins)
 	if err != nil {

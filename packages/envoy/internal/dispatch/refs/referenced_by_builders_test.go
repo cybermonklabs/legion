@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -147,6 +148,10 @@ type referencedByRemoval struct {
 type referencedByTuples struct{ after, through int64 }
 
 func reservedForAlice(reader referencedByReader) bool { return reader.who != privateAuthor }
+
+func readsPRIVNot(reader referencedByReader) bool {
+	return !reader.viewer.All && !slices.Contains(reader.viewer.Sees, "PRIV")
+}
 
 func referencedByHiddenDocument(name string, hidden func(referencedByReader) bool, document string, written ...referencedByTuples) referencedByItem {
 	item := referencedByItem{name: name, hidden: hidden}

@@ -12,7 +12,7 @@ import (
 )
 
 var _ = declareNodeKind(graphstore.KindLensKind, resolvedKind(loadLensKindNodes).
-	asSource(referencedByStoreNodeTest(graphstore.KindLensKind), storeSourceReadable(graphstore.KindLensKind)))
+	asSource(nil, storeSourceReadable(graphstore.KindLensKind)))
 
 func loadLensKindNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `

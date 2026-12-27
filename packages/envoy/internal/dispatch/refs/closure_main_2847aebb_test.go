@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
+
+func withLoaders(loaders map[string]nodeLoader) map[string]nodeKind {
+	registry := maps.Clone(nodeRegistry)
+	for kind, load := range loaders {
+		entry := registry[kind]
+		entry.load = load
+		registry[kind] = entry
+	}
+	return registry
+}
 
 func main2847aebbClosure(t testing.TB, ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins) (References, error) {
 	t.Helper()

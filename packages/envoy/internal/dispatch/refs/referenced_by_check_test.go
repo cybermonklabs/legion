@@ -30,7 +30,7 @@ func TestTheCheckOfEverySourceKindAnswersTheWholeReadsRows(t *testing.T) {
 	seed.commit()
 	ctx := context.Background()
 	query := referencedByQueryFor(fixture.issue, ReferencedByDetails, referencedByBob)
-	candidates, err := readReferencedByCandidates(ctx, fixture.database.Pool, candidatesStatement(), fixture.issue, candidateReader(referencedByBob.who, query.Viewer))
+	candidates, err := readReferencedByCandidates(ctx, fixture.database.Pool, candidatesStatement(), fixture.issue)
 	if err != nil {
 		t.Fatalf("read the candidates: %v", err)
 	}
@@ -51,7 +51,7 @@ func TestTheCheckOfEverySourceKindAnswersTheWholeReadsRows(t *testing.T) {
 func checkedRows(t *testing.T, ctx context.Context, fixture referencedByArmsFixture, query ReferencedByQuery, only []inEdgeKey) []string {
 	t.Helper()
 	edges, err := resolveEdges(ctx, fixture.database.Pool, referencedByBob.actor(), Query{
-		Origins: query.Origins, Direction: "in", Kind: "issue", ID: query.Issue, list: checkRead(query.Viewer, only, nil),
+		Origins: query.Origins, Direction: "in", Kind: "issue", ID: query.Issue, list: checkRead(query.Viewer, only),
 	})
 	if err != nil {
 		t.Fatalf("read the rows of %d named edges: %v", len(only), err)
@@ -67,16 +67,15 @@ func checkedRows(t *testing.T, ctx context.Context, fixture referencedByArmsFixt
 // The check of a batch reads at most one of the store's tuples for each source it names: over the
 // probe fixture (seedBlockRefProbe), whose issue 1,700 blocks mention by a tuple of the store each,
 // the scans of graph_tuples in the check of a batch of 32 of those blocks answer at most 32 tuples,
-// none where the check takes the blocks' rows from the rows the batch carries, in the plan Postgres
-// builds for the statement's values and in its generic plan. A check that reads the issue's whole
-// tuple arm answers all 1,700.
+// in the plan Postgres builds for the statement's values and in its generic plan. A check that
+// reads the issue's whole tuple arm answers all 1,700.
 func TestTheCheckReadsTheTuplesOfTheSourcesItNames(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedBlockRefProbe(t, ctx, database.Pool)
 	viewer := model.Viewer{Person: "alice", Open: true, Sees: []string{"PROBE"}}
-	candidates, err := readReferencedByCandidates(ctx, database.Pool, candidatesStatement(), "PROBE-1", candidateReader(model.Actor{Kind: "user", ID: "alice"}, viewer))
+	candidates, err := readReferencedByCandidates(ctx, database.Pool, candidatesStatement(), "PROBE-1")
 	if err != nil {
 		t.Fatalf("read the candidates: %v", err)
 	}
@@ -86,7 +85,7 @@ func TestTheCheckReadsTheTuplesOfTheSourcesItNames(t *testing.T) {
 			keys = append(keys, candidate.key)
 		}
 	}
-	sql, args, _, _, err := edgeRowsStatement(model.Actor{Kind: "user", ID: "alice"}, Query{Direction: "in", Kind: "issue", ID: "PROBE-1", list: checkRead(viewer, keys, nil)})
+	sql, args, _, err := edgeRowsStatement(model.Actor{Kind: "user", ID: "alice"}, Query{Direction: "in", Kind: "issue", ID: "PROBE-1", list: checkRead(viewer, keys)})
 	if err != nil {
 		t.Fatalf("write the check's statement: %v", err)
 	}

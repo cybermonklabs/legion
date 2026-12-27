@@ -156,27 +156,6 @@ insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, 
 insert into refs (from_kind, from_id, to_kind, to_id, kind)
   select 'artifact', md5('{key}-own-doc-' || n)::uuid::text, 'artifact', 'NEAR-' || ((n % greatest({citedocs}, 1) + 1) % {near} + 1) || '/{key}-cite' || (n % greatest({citedocs}, 1) + 1), 'mentions'
   from generate_series(1, {docs}) n where {citedocs} > 0;
-insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-  select 'comment_block', 'comment/' || md5('{key}-own-comment-' || n)::uuid || '#b1', 'paragraph', 'author', 'live', now(), '{"kind":"user","id":"alice"}'::jsonb, 0
-  from generate_series(17, {comments}, 17) n where {cblocks} > 1
-  union all
-  select 'comment', md5('{key}-citing-comment-' || n)::uuid::text, 'comment', 'author', 'live', now(), '{"kind":"user","id":"alice"}'::jsonb, 0
-  from generate_series(19, {citers}, 19) n
-  union all
-  select 'block', 'NEAR-' || (n % {near} + 1) || '/{key}-cite' || n || '#c0', 'paragraph', 'author', 'live', now(), '{"kind":"user","id":"alice"}'::jsonb, 0
-  from generate_series(23, {citedocs}, 23) n
-  union all
-  select 'artifact', '{key}/d' || n, 'doc', 'author', 'live', now(), '{"kind":"user","id":"alice"}'::jsonb, 0
-  from generate_series(29, {docs}, 29) n
-  union all
-  select 'message', md5('{key}-citing-message-' || n)::uuid::text, 'message', 'author', 'live', now(), '{"kind":"user","id":"alice"}'::jsonb, 0
-  from generate_series(1, {citers} / 40, 2) n
-  union all
-  select 'ask', md5('{key}-citing-ask-' || n)::uuid::text, 'ask', 'author', 'live', now(), '{"kind":"user","id":"alice"}'::jsonb, 0
-  from generate_series(1, {citers} / 60, 2) n
-  union all
-  select 'issue', 'NEAR-' || n, 'issue', 'author', 'live', now(), '{"kind":"user","id":"alice"}'::jsonb, 0
-  from generate_series(4, {near}, 5) n;
 `
 
 func seedReferencesShape(t *testing.T, pool *store.Pool, key string, number int, shape referencesShape) {

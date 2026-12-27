@@ -28,67 +28,20 @@ var closureOrigins = text.NewOrigins("https://dispatch.example")
 // The comparison runs on the three shapes of issue (seedReferencesShape: the issue with the 2nd
 // most 503s on production, about 12,000 links in and 8,000 comments linking it; a sparse issue; an
 // issue whose blocks far outnumber the links into its content), each with links planted into it
-// from nodes reserved for another author and from a private project (seedReferencesPlants), each
+// from a private project (seedReferencesPlants), each
 // shape tested on its own (TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfThe2ndMost503s and
 // the tests beside it); and here on the one-hop fixture, whose content holds every kind of link the
 // read reads (newOneHopFixture), and on 50 random graphs (loadRandomGraphs), whose links reach
-// documents, blocks and blocks no version holds. A separate fixture puts direct block-source rows
-// in refs, including a block whose document moved, so the inbound statement sends both block ids
-// to the frozen and current block loaders.
+// documents, blocks and blocks no version holds.
 //
 // It is not vacuous: on each shape the answers hold rows of each list, of documents, comments,
-// asks and messages linking in, and alice's answer differs from bob's, since the shapes reserve
-// nodes for alice, among them citing asks and messages and near issues the issue's comments
-// mention, which the read leaves to their loaders' visibility alone: with the visibility test of
-// the issue, the ask or the message loader taken out, the comparison fails. Its control: main's in
+// asks and messages linking in. Its control: main's in
 // statement with its test that a link read by a range ends at a current block of the issue's
 // content taken out, which then answers the links into the blocks no row holds, fails the
-// comparison with main on the shapes. The block-source fixture compares the two loaders through
-// Closure itself and fails when the sparse-list document filter is removed; the edge-read oracle
-// TestTheEdgeReadResolvesBlocksAsMain2847aebb exercises the same moved document through refs.Edges.
+// comparison with main on the shapes.
 func TestTheReferencesReadAnswersAsMain2847aebb(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	t.Run("direct references from blocks after a document moves", func(t *testing.T) {
-		database := storetest.Open(t)
-		seedMovedDocument(t, database.Pool)
-		seedInOneTransaction(t, ctx, database.Pool, "direct block references", []struct{ what, statement string }{
-			{"create an outside document", `
-				insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
-				values (md5('mov-outside')::uuid, 'MOV-2', 'MOV', 'outside', 'Outside', 'doc', '{"kind":"user","id":"alice"}')`},
-			{"version the outside document", `
-				insert into artifact_versions (artifact_id, number, authors)
-				values (md5('mov-outside')::uuid, 1, '[{"kind":"user","id":"alice"}]')`},
-			{"write its block", `
-				insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
-				values (md5('mov-outside')::uuid, 'b1', 'MOV-2/outside#b1', 'paragraph', 'sha', 'Outside block', 1, now())`},
-			{"link the issue directly from both blocks", `
-				insert into refs (from_kind, from_id, to_kind, to_id, kind) values
-				('block', 'MOV-1/moved#b1', 'issue', 'MOV-1', 'mentions'),
-				('block', 'MOV-2/outside#b1', 'issue', 'MOV-1', 'mentions')`},
-		})
-		sources := []plantedSource{
-			{BlockNodeKind, "MOV-1/moved#b1", "a block whose document moved"},
-			{BlockNodeKind, "MOV-2/outside#b1", "a block whose document stayed"},
-		}
-		for _, who := range edgeReaders {
-			want, err := main2847aebbClosure(t, ctx, database.Pool, who, "MOV-1", closureOrigins)
-			if err != nil {
-				t.Fatalf("main's read for %s: %v", edgeReaderName(who), err)
-			}
-			named := linkedFrom(want, sources)
-			if len(named) != 1 || named[0].id != "MOV-2/outside#b1" {
-				t.Fatalf("main's read for %s names %v; want only the outside block, so the comparison exercises the moved block", edgeReaderName(who), named)
-			}
-			got, err := Closure(ctx, database.Pool, who, "MOV-1", closureOrigins)
-			if err != nil {
-				t.Fatalf("the read for %s: %v", edgeReaderName(who), err)
-			}
-			if marshalReferences(t, got) != marshalReferences(t, want) {
-				t.Errorf("the references of MOV-1 for %s differ from main's:\n%s", edgeReaderName(who), referencesDiff(t, got, want))
-			}
-		}
-	})
 	t.Run("the one-hop fixture", func(t *testing.T) {
 		fixture := newOneHopFixture(t)
 		for _, who := range edgeReaders {
@@ -120,9 +73,7 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 	}
 	spec := insertScopeDocument(t, tx, "ACME-2", "spec", true)
 	notes := insertScopeDocument(t, tx, "ACME-2", "notes", false)
-	secret := insertScopeDocument(t, tx, "ACME-2", "secret", false)
 	project, _ := createReferenceArtifact(t, tx, "", "ACME", "handbook")
-	reserveForAuthor(t, tx, "artifact", documentAddress(t, tx, secret))
 	documentBlock := documentAddress(t, tx, notes) + "#b1"
 	insertDocumentBlock(t, tx, notes, "b1", documentBlock)
 
@@ -138,10 +89,6 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 	bare := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-3"})
-	reserved := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-2", anchor: secret})
-	privateRoot := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-2", anchor: notes})
-	reserveForAuthor(t, tx, "comment", privateRoot)
-	privateReply := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-2", replyTo: privateRoot})
 	loop := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-2"})
 	if _, err := tx.Exec(ctx, `update comments set reply_to = id where id = $1`, loop); err != nil {
 		t.Fatal(err)
@@ -188,8 +135,6 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 		{"comment", inherited, inNotes, "comment", root, inNotes},
 		{"comment", quoted, inSpec, "block", commentBlock, inNotes},
 		{"comment", bare, none, "issue", "ACME-3", none},
-		{"comment", reserved, none, "artifact", secret, model.TextScope{Named: true, Document: secret}},
-		{"comment", privateReply, none, "comment", privateRoot, none},
 		{"comment", loop, none, "comment", loop, none},
 		{"comment", askReply, inSpec, "ask", ask.ID, inNotes},
 		{"comment_block", commentBlock, absent, "comment", root, inNotes},
@@ -218,12 +163,6 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 			node := want.LinkedFrom[index].Node
 			scope := source.scope
 			parentScope := source.parentScope
-			if source.id == reserved && who.Kind == "user" && who.ID == "alice" {
-				scope = model.TextScope{Named: true, Document: secret}
-			}
-			if source.id == privateReply && who.Kind == "user" && who.ID == "alice" {
-				scope, parentScope = inNotes, inNotes
-			}
 			if node.QuestionDocument != scope {
 				t.Errorf("%s %s for %s names scope %#v, want %#v", source.kind, source.id, edgeReaderName(who), node.QuestionDocument, scope)
 			}
@@ -256,9 +195,6 @@ func requireShapeAnswersAsMain2847aebb(t *testing.T, shape referencesShape, read
 		answers[edgeReaderName(who)] = requireMainsAnswer(t, ctx, database.Pool, who, "SHAPE-1")
 	}
 	if alice, held := answers[edgeReaderName(model.Actor{Kind: "user", ID: "alice"})]; held {
-		if alice == answers[edgeReaderName(model.Actor{Kind: "user", ID: "bob"})] {
-			t.Errorf("alice and bob read the same references of %s, so the comparison holds no node reserved for an author", shape.name)
-		}
 		var references References
 		if err := json.Unmarshal([]byte(alice), &references); err != nil {
 			t.Fatal(err)

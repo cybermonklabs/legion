@@ -101,7 +101,7 @@ func TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks(t *testing
 	}
 }
 
-var linkedIntoReader = model.Actor{Kind: "user", ID: "alice", Proven: true, Viewer: model.ServerViewer}
+var linkedIntoReader = model.Actor{Kind: "user", ID: "alice", Proven: true}
 
 func closureWork(t *testing.T, issue linkedIntoIssue) map[string][]float64 {
 	t.Helper()

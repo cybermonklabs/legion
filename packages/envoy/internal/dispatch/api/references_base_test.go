@@ -77,24 +77,19 @@ func stampSeedWrite(t *testing.T, database *store.Store, what string, at time.Ti
 // the excerpt the index stored and a footnote call in it, a comment of the issue's own, from its
 // block, a comment of another issue, its blocks left unindexed so that the comment itself is
 // listed, an ask's part (its question) and an ask, its parts left unindexed, and a message, from
-// its block. One more comment, unindexed too, cites the issue and the first document and is
-// reserved for its author, alice (reserveForItsAuthor). The message cites the document as well,
-// so the document's lists hold a link either reader sees. Last, the design notes cite the issue
-// again, in a block added after every other link, so one source's links stand apart in the
-// routes' order, as a list grouped by source would not answer them. Each route is read as alice
-// and as bob, who may not see the reserved comment, so the two readers' answers differ by that
-// comment: in the issue's edges and in the document's referenced_by.
+// its block, which cites the document as well, so the document's lists hold a link. Last, the
+// design notes cite the issue again, in a block added after every other link, so one source's
+// links stand apart in the routes' order, as a list grouped by source would not answer them. Each
+// route is read as alice.
 //
 // Beside them stand reasoning nodes whose parent, pin and issue key refs' reasoning-node loader
 // (loadReasoningNodes) reads, each mentioning the issue but the lens placed on it: a lens and a
 // risk on a block of the pinned notes, a document of ACME-3 whose second version removes that
-// block, so each names it at version 1; a risk on the block of the moved notes, which moved to
-// ACME-2 after the index stored the block, so the moved document's row holds the block's old
-// address and no document stands at it; a risk on the finding of a lens since taken gone, whose
+// block, so each names it at version 1; a risk on the finding of a lens since taken gone, whose
 // node is gone and which no version pins; and a lens on the issue, listed by its part_of, with a
 // risk under it, whose parent is that lens. The routes write the documents, the lenses, the gone
-// state and the last risk; the test writes each mention, each other risk and the move, which no
-// route writes.
+// state and the last risk; the test writes each mention and each other risk, which no route
+// writes.
 //
 // The seed fixes what a test can fix: the issue keys, which the test's own database numbers; each
 // document's block ids, which a counter of the test's own mints while that document is written
@@ -163,12 +158,6 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 	})
 	write("the unindexed comment", func() {
 		unindexed("the comment", "comment_block_refs", "comment_id", createReferenceAPIComment(t, handler, blocked, "Waiting on "+reference+" to land.").ID)
-	})
-	var private model.Comment
-	write("the reserved comment", func() {
-		private = createReferenceAPIComment(t, handler, blocked, "Alice keeps "+reference+" and "+designRef+" to herself.")
-		unindexed("the reserved comment", "comment_block_refs", "comment_id", private.ID)
-		reserveForItsAuthor(t, database, graphstore.KindComment, private.ID)
 	})
 	write("the ask", func() { createReferenceAPIAsk(t, handler, child, "Should "+reference+" land first?") })
 	write("the unindexed ask", func() {
@@ -242,13 +231,6 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		editIssueDocumentAs(t, handler, blocked, pinned.Slug, "alice", []map[string]any{{"op": "delete", "block": pinnedBlock}})
 	})
 	write("the risk on the removed note", func() { placedRisk("The removed note comes back.", pinnedNode) })
-	var movedNode string
-	write("the moved notes", func() {
-		moved := issueDocument(blocked, "Moved notes", "The note the notes keep as they move.\n")
-		_, movedNode = blockOf(moved, "The note the notes keep as they move.")
-		seedExec(t, database, "move the moved notes to "+child, `update artifacts set issue_key = $2 where id = $1::uuid`, moved.ID, child)
-	})
-	write("the risk on the moved note", func() { placedRisk("The moved note goes stale.", movedNode) })
 	var goneFinding string
 	write("the gone lens and its finding", func() {
 		gone := invoke(blocked, "dispatch://"+blocked, "The import stalls.")
@@ -280,57 +262,49 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 			t.Fatalf("add a block to the design notes: status=%d body=%s", response.Code, response.Body.String())
 		}
 	})
-	var findingGone, movedHeld, movedAddressed, removedHeld bool
+	var findingGone, removedHeld bool
 	if err := database.Pool.QueryRow(t.Context(), `
 		select exists (select 1 from graph_nodes where kind = 'block' and id = $1 and state = 'gone'),
-		       exists (select 1 from document_blocks where node_id = $2),
-		       exists (select 1 from artifacts where ref_key = split_part($2, '#', 1)),
-		       exists (select 1 from document_blocks where node_id = $3)`,
-		goneFinding, movedNode, pinnedNode).Scan(&findingGone, &movedHeld, &movedAddressed, &removedHeld); err != nil {
+		       exists (select 1 from document_blocks where node_id = $2)`,
+		goneFinding, pinnedNode).Scan(&findingGone, &removedHeld); err != nil {
 		t.Fatalf("read the seed's reasoning-node parents: %v", err)
 	}
-	if !findingGone || !movedHeld || movedAddressed || removedHeld {
-		t.Fatalf("the finding %s is gone: %t; a block row holds the moved note's address %s: %t, a document stands at it: %t; "+
-			"a block row holds the removed note's address %s: %t; want gone, held, none and none", goneFinding, findingGone,
-			movedNode, movedHeld, movedAddressed, pinnedNode, removedHeld)
+	if !findingGone || removedHeld {
+		t.Fatalf("the finding %s is gone: %t; a block row holds the removed note's address %s: %t; want gone and none",
+			goneFinding, findingGone, pinnedNode, removedHeld)
 	}
 
 	type read struct {
-		name, target, login string
-		trees               bool
+		name, target string
+		trees        bool
 	}
 	to := url.Values{"to": {reference}}.Encode()
 	var reads []read
-	for _, login := range []string{"alice", "bob"} {
-		for _, trees := range []bool{false, true} {
-			suffix := ""
-			if trees {
-				suffix = "-trees"
-			}
-			reads = append(reads,
-				read{"v1-references-" + login + suffix + ".json", "/api/v1/references?" + to, login, trees},
-				read{"v2-references-" + login + suffix + ".json", "/api/v2/references?" + to, login, trees})
+	for _, trees := range []bool{false, true} {
+		suffix := ""
+		if trees {
+			suffix = "-trees"
 		}
 		reads = append(reads,
-			read{"v1-artifact-references-" + login + ".json", "/api/v1/artifacts/" + design.ID + "/references", login, false},
-			read{"v2-artifact-references-" + login + ".json", "/api/v2/artifacts/" + design.ID + "/references", login, false})
+			read{"v1-references-alice" + suffix + ".json", "/api/v1/references?" + to, trees},
+			read{"v2-references-alice" + suffix + ".json", "/api/v2/references?" + to, trees})
 	}
+	reads = append(reads,
+		read{"v1-artifact-references-alice.json", "/api/v1/artifacts/" + design.ID + "/references", false},
+		read{"v2-artifact-references-alice.json", "/api/v2/artifacts/" + design.ID + "/references", false})
 	uuids := map[string]string{}
 	for _, read := range reads {
 		request := httptest.NewRequest(http.MethodGet, read.target, nil)
-		request.Header.Set("X-Dispatch-User", read.login)
+		request.Header.Set("X-Dispatch-User", "alice")
 		if read.trees {
 			request.Header.Set(displayTreesHeader, "1")
 		}
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
 		if response.Code != http.StatusOK {
-			t.Fatalf("%s: GET %s as %s: status=%d body=%s", read.name, read.target, read.login, response.Code, response.Body.String())
+			t.Fatalf("%s: GET %s as alice: status=%d body=%s", read.name, read.target, response.Code, response.Body.String())
 		}
 		body := response.Body.Bytes()
-		if shown := bytes.Contains(body, []byte(private.ID)); shown != (read.login == "alice") {
-			t.Errorf("%s: GET %s as %s shows the comment reserved for alice: %v, want %v", read.name, read.target, read.login, shown, read.login == "alice")
-		}
 		for _, stamp := range keywordTime.FindAll(body, -1) {
 			if at, err := time.Parse(time.RFC3339Nano, string(stamp)); err != nil || at.After(referencesBaseUnstamped) {
 				t.Errorf("%s answers the time %s, which no seed write fixed: add the column it is read from to seedWriteTimes", read.name, stamp)
@@ -362,7 +336,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		}
 		want, err := os.ReadFile(path)
 		if err != nil {
-			t.Errorf("%s: GET %s as %s has no committed answer: %v; %s", read.name, read.target, read.login, err, referencesBaseCapture)
+			t.Errorf("%s: GET %s as alice has no committed answer: %v; %s", read.name, read.target, err, referencesBaseCapture)
 			continue
 		}
 		var compacted bytes.Buffer

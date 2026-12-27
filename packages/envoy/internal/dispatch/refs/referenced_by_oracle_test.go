@@ -44,9 +44,7 @@ func referencedByR3(t *testing.T, pool *store.Pool, reader referencedByReader, q
 			throughs = append(throughs, edgeRow{otherKind: graphstore.KindIssue, otherID: *edge.Node.IssueKey})
 		}
 	}
-	observation := newReferencedByRiskObservation(t, reader, query, before, throughs)
-	taken := referencedByResolved(t, tx, recordedReader(t, tx, privateAuthor), throughs, observation, "author-before-removal")
-	observation.taken("taken-before-subtraction", taken)
+	taken := referencedByResolved(t, tx, recordedReader(t, tx, privateAuthor), throughs)
 	for _, item := range items {
 		if !item.hidden(reader) {
 			continue
@@ -57,14 +55,10 @@ func referencedByR3(t *testing.T, pool *store.Pool, reader referencedByReader, q
 			}
 		}
 	}
-	requireReferencedByBlockMainHolders(t, tx, reader, query)
-	observation.fixture(ctx, tx)
-	resolvedAfter := referencedByResolved(t, tx, who, throughs, observation, "reader-after-removal")
-	for key := range resolvedAfter {
+	for key := range referencedByResolved(t, tx, who, throughs) {
 		delete(taken, key)
 	}
-	observation.taken("taken-after-subtraction", taken)
-	riskEvidence := readR3RiskBlockParentEvidence(ctx, t, tx, who, query, throughs)
+	riskEvidence := readR3RiskBlockParentEvidence(ctx, t, tx, who, query)
 	whole := referencedByOracleWithout(t, tx, who, query, parts, taken, riskEvidence)
 	list := referencedByList{edges: []Edge{}}
 	for at, edge := range whole.edges {
@@ -91,13 +85,12 @@ func referencedByR3(t *testing.T, pool *store.Pool, reader referencedByReader, q
 	return answer
 }
 
-func referencedByResolved(t *testing.T, q store.Queryer, who model.Actor, rows []edgeRow, observation *referencedByRiskObservation, stage string) map[[2]string]bool {
+func referencedByResolved(t *testing.T, q store.Queryer, who model.Actor, rows []edgeRow) map[[2]string]bool {
 	t.Helper()
 	nodes, err := resolveNodes(context.Background(), q, who, false, allScopes, rows)
 	if err != nil {
 		t.Fatalf("resolve the items the rows are read through as %s: %v", who.ID, err)
 	}
-	observation.resolved(stage, who, rows, nodes)
 	resolved := map[[2]string]bool{}
 	for key := range nodes {
 		resolved[key] = true
@@ -122,7 +115,7 @@ func requireR3(t *testing.T, ctx context.Context, pool *store.Pool, reader refer
 		t.Errorf("the footnote documents are %v; the deterministic head oracle's for %s are %v", footnotes, reader.name, want.footnotes)
 	}
 	joined, pages := joinPages(t, ctx, pool, reader.actor(), query, size)
-	if err := SetPageMentionExcerpts(ctx, pool, reader.actor(), query, joined); err != nil {
+	if err := SetDocumentMentionExcerpts(ctx, pool, reader.actor(), Query{Kind: "issue", ID: query.Issue}, joined); err != nil {
 		t.Fatalf("read the stored excerpts of the joined pages: %v", err)
 	}
 	requireJoinedPages(t, joined, pages, size, referencedByList{edges: want.excerpted, sources: want.list.sources})
