@@ -13,6 +13,7 @@ unmodified inputs do not pass, so no fault was tried.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import re
 import shutil
@@ -38,6 +39,9 @@ def main() -> int:
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--later", type=Path, required=True, help="the package at a commit that adds a file")
     parser.add_argument("--gomodcache", type=Path, required=True, help="the module cache the build resolved")
+    parser.add_argument("--perennial", type=Path, required=True, help="a checkout of the lock's Perennial, unmodified")
+    parser.add_argument("--perennial-tools", required=True,
+                        help="directories, as in PATH, with the Go that Perennial uses and generators built by it")
     args = parser.parse_args()
     args.work.mkdir(parents=True, exist_ok=True)
     text = (HERE / "translation.lock").read_text()
@@ -50,7 +54,7 @@ def main() -> int:
     failed = 0
 
     def arm(name: str, code: int, lines: list[str], lock_text: str = text, module: Path | None = None,
-            project: Path | None = None, gomodcache: Path | None = None) -> None:
+            project: Path | None = None, gomodcache: Path | None = None, perennial: Path | None = None) -> None:
         """`lines` are the starts of the lines the check must print, all of them, in order."""
         nonlocal failed
         path = args.work / f"{name}.lock"
@@ -58,9 +62,13 @@ def main() -> int:
         argv = [sys.executable, str(HERE / "translation-check.py"), "--lock", str(path)]
         if project is not None:
             argv += ["consumed", "--project", str(project)]
+        elif perennial is not None:
+            argv += ["patch", "--work", str(args.work / name), "--perennial", str(perennial)]
         else:
             argv += ["generate", "--work", str(args.work / name), "--module", str(module or args.module)]
         env = dict(os.environ, GOMODCACHE=str(gomodcache or args.gomodcache))
+        if perennial is not None:
+            env["PATH"] = f"{args.perennial_tools}{os.pathsep}{env['PATH']}"
         done = subprocess.run(argv, capture_output=True, text=True, env=env)
         printed = done.stdout.splitlines()
         good = done.returncode == code and len(printed) == len(lines) and all(map(str.startswith, printed, lines))
@@ -93,6 +101,9 @@ def main() -> int:
         substitute(text, r'^go = "[^"]+"', 'go = "1.26.11"'))
     arm("generator-revision-changed", 1, ["DIFFERS goose revision:", "DIFFERS proofgen revision:"],
         substitute(text, r'^perennial = "[^"]+"', f'perennial = "{ZERO[:40]}"'))
+    # Without it Goose gives schemaText no initial value and says nothing.
+    arm("embed-not-named", 1, ["DIFFERS generated Perennial/Code/github_com/sjawhar/envoy/internal/cipher/cedarpolicy.lean: recorded"],
+        substitute(text, r"^embeds = [^\n]*\n", ""))
 
     # cedar-go: the version, the checksum, a replacement, and the bytes on disk, one arm each.
     arm("cedar-go-version-changed", 1, ["DIFFERS cedar-go version: recorded v0.0.1"],
@@ -148,6 +159,39 @@ def main() -> int:
     finally:
         target.write_text(original)
         extra.unlink(missing_ok=True)
+
+    # The patch of Perennial. It is read beside the lock, so each arm has its own copy.
+    recorded = lock["perennial_patch"]
+    config = "Perennial/Code/time.toml"
+    original_patch = (HERE / recorded["file"]).read_text()
+
+    def patch_arm(name: str, code: int, lines: list[str], patch: str | None = original_patch,
+                  record: bool = False, lock_text: str = text) -> None:
+        file = f"{name}.patch"
+        if patch is not None:
+            (args.work / file).write_text(patch)
+        lock_text = substitute(lock_text, rf'^file = "{re.escape(recorded["file"])}"', f'file = "{file}"')
+        if record:
+            digest = hashlib.sha256(patch.encode()).hexdigest()
+            lock_text = substitute(lock_text, rf'^sha256 = "{recorded["sha256"]}"', f'sha256 = "{digest}"')
+        arm(name, code, lines, lock_text, perennial=args.perennial)
+
+    patch_arm("patch-unmodified", 0, ["MATCHES patch"])
+    patch_arm("patch-missing", 2, ["UNKNOWN Unknown: no patch at patch-missing.patch"], patch=None)
+    patch_arm("patch-altered", 1, ["DIFFERS patch: recorded"], original_patch.replace('"norm", ', "", 1))
+    # The digest of the altered patch is recorded too, so only what it produces can give it away.
+    patch_arm("patch-altered-and-recorded", 1,
+              [f"DIFFERS patched {config}: recorded", "DIFFERS patched Perennial/Code/time.lean: recorded"],
+              original_patch.replace('"norm", ', "", 1), record=True)
+    patch_arm("patch-other-go", 1, ["DIFFERS go: recorded go1.27.3", "DIFFERS goose go:", "DIFFERS proofgen go:"],
+              lock_text=substitute(text, r'^generator_go = "[^"]+"', 'generator_go = "1.27.3"'))
+    # A project that has everything but the patch: Lean read Perennial's own time.
+    config_file, patched_config = root / config, (root / config).read_text()
+    try:
+        config_file.write_text((args.perennial / config).read_text())
+        arm("patch-not-in-the-project", 1, [f"DIFFERS consumed {config}: recorded"], project=args.project)
+    finally:
+        config_file.write_text(patched_config)
 
     print(f"{'every arm did what it must' if not failed else f'{failed} arms did not do what they must'}")
     return 1 if failed else 0

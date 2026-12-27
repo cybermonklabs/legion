@@ -28,3 +28,53 @@ Perennial.CipherBridge.wp_scopeCanMatch_resource
 Perennial.CipherBridge.wp_scopeCanMatch_eq
 Perennial.CipherBridge.wp_scopeCanMatch_other
 Perennial.CipherBridge.wp_scopeCanMatch_nil
+Perennial.CipherBridge.scopeTypeEq_inj
+Perennial.CipherBridge.wp_scopeCanMatch_go
+
+# The loop of compile over the views, for one row. wp_view_loop assumes its body's step, and
+# wp_view_body proves it for the body that stands in compile.
+Perennial.CipherBridge.intoValInj_entityUID
+Perennial.CipherBridge.intoValInj_resourceKey
+Perennial.CipherBridge.wp_view_loop
+Perennial.CipherBridge.wp_Policy_AST
+Perennial.CipherBridge.wp_Policy_tree
+Perennial.CipherBridge.wp_view_body
+Perennial.CipherBridge.wp_compile_view_loop
+Perennial.CipherBridge.policiesAreRows_empty
+Perennial.CipherBridge.policiesAreRows_step
+Perennial.CipherBridge.retains_empty
+Perennial.CipherBridge.retains_step
+Perennial.CipherBridge.retains_step_needs_hnew
+Perennial.CipherBridge.wp_compile_view_loop_retains
+Perennial.CipherBridge.ownViews_agree
+Perennial.CipherBridge.ownViews_contents
+Perennial.CipherBridge.ownViews_retains
+
+# Functions that compile calls for each row.
+Perennial.CipherBridge.wp_NewEntityUID
+Perennial.CipherBridge.wp_uid
+Perennial.CipherBridge.wp_Policy_Effect
+Perennial.CipherBridge.wp_scopedEntity
+
+# One pass of the loop over the credentials, for a row whose name is not empty and is new. The loop
+# and the rows that make compile return an error are not proved.
+Perennial.CipherBridge.wp_slice_for_range
+CipherProof.Controls.count_three
+CipherProof.Controls.return_first
+Perennial.CipherBridge.credKey_inj
+Perennial.CipherBridge.credKey_ne_profKey
+Perennial.CipherBridge.profKey_inj
+Perennial.CipherBridge.wp_credential_body_notApp_freshName
+Perennial.CipherBridge.wp_credential_body_app_freshName
+
+# Package initialisation. The second is given fmt's initialiser, and the third is given types'.
+# Neither of those is proved.
+Perennial.CipherBridge.wp_Errorf_plain
+Perennial.CipherBridge.cedarGoInternal_wp_initialize'
+Perennial.CipherBridge.ast_wp_initialize'
+Perennial.time.wp_initialize'
+Perennial.CipherBridge.wp_time_norm
+Perennial.CipherBridge.wp_time_dateToAbsDays
+Perennial.CipherBridge.wp_time_get_utc
+Perennial.CipherBridge.wp_time_lookup_utc
+Perennial.CipherBridge.wp_time_Date_utc

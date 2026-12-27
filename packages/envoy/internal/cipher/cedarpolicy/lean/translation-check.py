@@ -3,8 +3,11 @@
 
 generate  Check the inputs, run the lock's generators into a new directory, and compare every file
           they write. --install then copies those files into a Lake project.
-consumed  Compare the generated files in a Lake project, and its Lean and Perennial, with the lock.
-          Run it after the build: it is what ties the files Lean read to the lock.
+patch     Check perennial-time.patch, apply it to a copy of a Perennial checkout, and generate the
+          package it changes again, with the Go that Perennial uses. Without the patch that must give
+          Perennial's own files, and with it the lock's. --install copies the patched files.
+consumed  Compare the generated and the patched files in a Lake project, and its Lean and Perennial,
+          with the lock. Run it after the build: it is what ties the files Lean read to the lock.
 
 Exit 0: everything matches. Exit 1: a difference, one line for each. Exit 2: unknown, because an
 input is missing, a generator failed, or the lock lacks a table.
@@ -75,8 +78,8 @@ def module_hash(root: Path, prefix: str) -> str:
     return "h1:" + base64.b64encode(hashlib.sha256(lines.encode()).digest()).decode()
 
 
-def check_tools(lock: dict) -> list[str]:
-    go, perennial = get(lock, "generators", "go"), get(lock, "generators", "perennial")
+def check_tools(lock: dict, go: str) -> list[str]:
+    perennial = get(lock, "generators", "perennial")
     found = compare("go", f"go{go}", output(["go", "env", "GOVERSION"]).strip())
     for tool in KINDS:
         path = shutil.which(tool)
@@ -137,24 +140,29 @@ def describe(sha: str, sorries: int) -> str:
     return f'sha256 = "{sha}", sorry = {sorries}'
 
 
-def check_generated(kind: str, lock: dict, root: Path) -> list[str]:
-    """`root` holds Perennial/Code and Perennial/GeneratedProof. Only the lock's modules are read:
-    a Lake project also holds Perennial's own generated files there."""
+def check_generated(kind: str, lock: dict, root: Path, fresh: bool = False) -> list[str]:
+    """`root` holds Perennial/Code and Perennial/GeneratedProof. In a fresh one every file is read. A
+    Lake project also holds Perennial's own generated files, so there only the files of the lock's Go
+    modules are, and of the standard library those the lock records."""
     recorded = {}
     for name, row in get(lock, "generated").items():
         if not isinstance(row, dict) or row.keys() != {"sha256", "sorry"}:
             raise Unknown(f"generated {name}: a row is a sha256 and a sorry count")
         recorded[name] = describe(row["sha256"], row["sorry"])
-    present = {}
-    for packages in get(lock, "generators", "packages").values():
-        for spec in packages.values():
-            base = lean_path(spec["module"])
+    files = {root / name for name in recorded}
+    if fresh:
+        files |= set((root / "Perennial").rglob("*.lean"))
+    else:
+        packages = get(lock, "generators", "packages").values()
+        for module in {spec["module"] for tree in packages for spec in tree.values()} - {""}:
             for directory in KINDS.values():
-                at = root / "Perennial" / directory / base
-                for p in [at.with_name(at.name + ".lean"), *at.rglob("*.lean")]:
-                    if p.is_file():
-                        count = len(re.findall(r"\bsorry\b", p.read_text()))
-                        present[p.relative_to(root).as_posix()] = describe(sha256(p), count)
+                at = root / "Perennial" / directory / lean_path(module)
+                files |= {at.with_name(at.name + ".lean"), *at.rglob("*.lean")}
+    present = {}
+    for p in files:
+        if p.is_file():
+            count = len(re.findall(r"\bsorry\b", p.read_text()))
+            present[p.relative_to(root).as_posix()] = describe(sha256(p), count)
     return census(kind, recorded, present)
 
 
@@ -162,17 +170,42 @@ def lean_path(go_path: str) -> str:
     return go_path.replace(".", "_").replace("-", "_")
 
 
+def model_embeds(embeds: dict[str, str], package: Path, models: Path, directory: str) -> str:
+    """Goose has no model of //go:embed: it gives the variable no initial value and does not say so. For
+    the translation alone, declare each variable in Go with the bytes of its file. The program that
+    ships is not changed, and what it holds is checked by reading it (embedcheck)."""
+    sources = "".join(p.read_text() for p in sorted(package.glob("*.go")) if not p.name.endswith("_test.go"))
+    (models / directory).mkdir(parents=True)
+    for variable, file in embeds.items():
+        directive = f"//go:embed {file}\nvar {variable} []byte\n"
+        if sources.count(directive) != 1:
+            raise Unknown(f"{package.name} does not embed {file} in {variable} exactly once")
+        data = (package / file).read_bytes()
+        if not data:
+            raise Unknown(f"{file} is empty")
+        named = {10: "\\n", 9: "\\t", 34: '\\"', 92: "\\\\"}
+        text = "".join(named.get(b) or (chr(b) if 32 <= b < 127 else f"\\x{b:02x}") for b in data)
+        (models / directory / f"{variable}.go").write_text(f'package {package.name}\n\nvar {variable} = []byte("{text}")\n')
+    return f"\n[model]\ndir = {json.dumps(directory)}\nreplaces = {json.dumps(list(embeds))}\n"
+
+
 def generate(lock: dict, trees: dict[str, Path], work: Path) -> Path:
     out = Path(tempfile.mkdtemp(prefix="generated-", dir=work))
     for tree, packages in get(lock, "generators", "packages").items():
-        config = out / f"config-{tree}"
+        config, models = out / f"config-{tree}", out / f"models-{tree}"
+        models.mkdir()
         for path, spec in packages.items():
-            target = config / (lean_path(spec["module"] + path.removeprefix(".")) + ".toml")
+            name = lean_path((spec["module"] + path.removeprefix(".")).lstrip("/"))
+            target = config / (name + ".toml")
             target.parent.mkdir(parents=True, exist_ok=True)
             # TOML and JSON write a list of strings and a boolean the same way.
-            target.write_text("".join(f"{k} = {json.dumps(v)}\n" for k, v in spec.items() if k != "module"))
+            text = "".join(f"{k} = {json.dumps(v)}\n" for k, v in spec.items() if k not in {"module", "embeds"})
+            if "embeds" in spec:
+                text += model_embeds(spec["embeds"], trees[tree] / path, models, f"model-{len(list(models.iterdir()))}")
+            target.write_text(text)
         for tool, directory in KINDS.items():
-            argv = [tool, "-out", str(out / "Perennial" / directory), "-configdir", str(config), "-dir", str(trees[tree])]
+            argv = [tool, "-out", str(out / "Perennial" / directory), "-configdir", str(config),
+                    "-model-root", str(models), "-dir", str(trees[tree])]
             done = subprocess.run([*argv, *packages], cwd=trees[tree], capture_output=True, text=True)
             if done.returncode != 0:
                 raise Unknown(f"{tool} on {tree} exited {done.returncode}: {(done.stdout + done.stderr).strip()[-600:]}")
@@ -187,19 +220,87 @@ def check_project(lock: dict, project: Path) -> list[str]:
     return found
 
 
+def patched_files(lock: dict) -> dict[str, dict[str, str]]:
+    """Every file the patch changes, or changes the generation of: its digest before and after."""
+    return get(lock, "perennial_patch", "files") | get(lock, "perennial_patch", "generated")
+
+
+def check_patched(kind: str, lock: dict, root: Path, side: str, table: str | None = None) -> list[str]:
+    rows = get(lock, "perennial_patch", table) if table else patched_files(lock)
+    found = []
+    for name, row in rows.items():
+        if row.keys() != {"from", "to"} or row["from"] == row["to"]:
+            raise Unknown(f"perennial_patch {name}: a row is two different digests, from and to")
+        found += compare(f"{kind} {name}", row[side], sha256(root / name) if (root / name).is_file() else "no file")
+    return found
+
+
+def generate_library(lock: dict, checkout: Path, out: Path) -> None:
+    """Write the patched package's modules as Perennial's etc/update-goose-new.py does."""
+    package, tags = get(lock, "perennial_patch", "package"), get(lock, "perennial_patch", "tags")
+    for tool, directory in KINDS.items():
+        argv = [tool, "-out", str(out / "Perennial" / directory), "-configdir", str(checkout / "Perennial/Code"),
+                "-dir", str(checkout / "goose"), "-tags", tags, package]
+        done = subprocess.run(argv, cwd=checkout, capture_output=True, text=True)
+        if done.returncode != 0:
+            raise Unknown(f"{tool} on {package} exited {done.returncode}: {(done.stdout + done.stderr).strip()[-600:]}")
+
+
+def apply_patch(lock: dict, lock_path: Path, perennial: Path, work: Path) -> tuple[Path, list[str]]:
+    """Apply the patch to a copy of the checkout and generate its package again. The package is first
+    generated without the patch. That must give Perennial's own files, or a difference made by the
+    patch could not be told from one made by the generation."""
+    patch = lock_path.resolve().with_name(get(lock, "perennial_patch", "file"))
+    if not patch.is_file():
+        raise Unknown(f"no patch at {patch.name}")
+    found = compare("patch", get(lock, "perennial_patch", "sha256"), sha256(patch))
+    found += compare("perennial checkout", get(lock, "generators", "perennial"),
+                     output(["git", "rev-parse", "HEAD"], cwd=perennial).strip())
+    found += check_patched("pinned", lock, perennial, "from")
+    if found:
+        return perennial, found
+    plain = Path(tempfile.mkdtemp(prefix="plain-", dir=work))
+    generate_library(lock, perennial, plain)
+    found = check_patched("generated without the patch", lock, plain, "from", "generated")
+    if found:
+        return perennial, found
+    patched = Path(tempfile.mkdtemp(prefix="patched-", dir=work)) / "perennial"
+    shutil.copytree(perennial, patched, ignore=shutil.ignore_patterns(".git", ".lake"))
+    # Outside any repository: inside one, `git apply` skips a path it takes to be elsewhere, and exits 0.
+    done = subprocess.run(["git", "apply", str(patch)], cwd=patched, capture_output=True, text=True,
+                          env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(patched.parent)))
+    if done.returncode != 0:
+        raise Unknown(f"the patch does not apply: {done.stderr.strip()[-300:]}")
+    generate_library(lock, patched, patched)
+    return patched, check_patched("patched", lock, patched, "to")
+
+
 def run(args: argparse.Namespace) -> list[str]:
     lock = tomllib.loads(args.lock.read_text())
     get(lock, "generated")
     if args.mode == "consumed":
-        return check_project(lock, args.project) + check_generated("consumed", lock, args.project / ".lake/packages/perennial")
-    found = check_tools(lock)
+        perennial = args.project / ".lake/packages/perennial"
+        return (check_project(lock, args.project) + check_generated("consumed", lock, perennial)
+                + check_patched("consumed", lock, perennial, "to"))
+    if args.mode == "patch":
+        found = check_tools(lock, get(lock, "perennial_patch", "generator_go"))
+        if found:
+            return found
+        args.work.mkdir(parents=True, exist_ok=True)
+        patched, found = apply_patch(lock, args.lock, args.perennial.resolve(), args.work.resolve())
+        if not found and args.install:
+            for name in patched_files(lock):
+                shutil.copyfile(patched / name, args.install / ".lake/packages/perennial" / name)
+        return found
+    found = check_tools(lock, get(lock, "generators", "go"))
     cedargo, inputs = check_inputs(lock, args.module)
     found += inputs
     if found:
         return found
     args.work.mkdir(parents=True, exist_ok=True)
-    out = generate(lock, {"cedargo": cedargo, "envoy": args.module}, args.work)
-    found = check_generated("generated", lock, out)
+    library = Path(output(["go", "env", "GOROOT"]).strip()) / "src"
+    out = generate(lock, {"cedargo": cedargo, "envoy": args.module, "library": library}, args.work)
+    found = check_generated("generated", lock, out, fresh=True)
     if not found and args.install:
         shutil.copytree(out / "Perennial", args.install / ".lake/packages/perennial/Perennial", dirs_exist_ok=True)
     return found
@@ -213,6 +314,10 @@ def main() -> int:
     g.add_argument("--module", type=Path, required=True, help="the Go module that holds the package")
     g.add_argument("--work", type=Path, required=True)
     g.add_argument("--install", type=Path, help="a Lake project to copy the checked files into")
+    p = modes.add_parser("patch")
+    p.add_argument("--perennial", type=Path, required=True, help="a checkout of the lock's Perennial, unmodified")
+    p.add_argument("--work", type=Path, required=True)
+    p.add_argument("--install", type=Path, help="a Lake project to copy the checked files into")
     c = modes.add_parser("consumed")
     c.add_argument("--project", type=Path, required=True)
     args = parser.parse_args()

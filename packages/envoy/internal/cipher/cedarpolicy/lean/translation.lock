@@ -30,18 +30,57 @@ h1 = "h1:bNt3ecaB4LIp8mah4Gq15WaIimggjxqC6p+FFqsFWvs="
 [generators]
 go = "1.27.3"
 lean = "leanprover/lean4:v4.37.0"
-# Perennial's own model of the standard library is of Go 1.26.11. scopeCanMatch calls no library
-# function, so no theorem here depends on it. A theorem about a function that does would.
 perennial = "24604b5c9a029cf90b704f82d77e6d650a203e43"
 
-# The packages to translate, with Goose's filter for each. `translate = ["!*"]` keeps no function: an
-# empty list would keep every one. `imports` lists the packages a generated module may refer to.
+# Perennial models the standard library of Go 1.26.11, and the binary is built with 1.27.3. What the
+# translated code uses of cmp, errors, math/bits, slices, sync and time is the same Go in both, so
+# those stay Perennial's own modules. The packages below are translated from the binary's Go.
 
-[generators.packages.cedargo."./types"]
-module = "github.com/cedar-policy/cedar-go"
+# The packages to translate, with Goose's filter for each. `translate = ["!*"]` keeps no function: an
+# empty list would keep every one. "_" keeps the initial value of a blank variable, which is an axiom
+# otherwise. `imports` lists the packages a generated module may refer to.
+
+[generators.packages.library."./fmt"]
+module = ""
+translate = ["Errorf", "errorf"]
+translate_types = true
+imports = ["errors", "internal/stringslite", "slices"]
+
+[generators.packages.library."./regexp"]
+module = ""
 translate = ["!*"]
 translate_types = true
 imports = ["!*"]
+
+[generators.packages.cedargo."."]
+module = "github.com/cedar-policy/cedar-go"
+translate = ["Policy.AST"]
+translate_types = true
+imports = ["github.com/cedar-policy/cedar-go/ast", "github.com/cedar-policy/cedar-go/internal/eval", "github.com/cedar-policy/cedar-go/x/exp/ast"]
+
+[generators.packages.cedargo."./ast"]
+module = "github.com/cedar-policy/cedar-go"
+translate = ["!*"]
+translate_types = true
+imports = ["github.com/cedar-policy/cedar-go/x/exp/ast"]
+
+[generators.packages.cedargo."./internal"]
+module = "github.com/cedar-policy/cedar-go"
+translate = ["Err*"]
+translate_types = true
+imports = ["fmt"]
+
+[generators.packages.cedargo."./types"]
+module = "github.com/cedar-policy/cedar-go"
+translate = ["_", "NewEntityUID", "err*", "maxDatetime", "minDatetime", "unitToMillis", "unitOrder", "reservedKeys"]
+translate_types = true
+imports = ["errors", "fmt", "time", "github.com/cedar-policy/cedar-go/internal"]
+
+[generators.packages.cedargo."./internal/eval"]
+module = "github.com/cedar-policy/cedar-go"
+translate = ["err*", "Err*"]
+translate_types = true
+imports = ["fmt", "github.com/cedar-policy/cedar-go/types"]
 
 [generators.packages.cedargo."./x/exp/ast"]
 module = "github.com/cedar-policy/cedar-go"
@@ -49,35 +88,203 @@ translate = ["!*"]
 translate_types = true
 imports = ["github.com/cedar-policy/cedar-go/types"]
 
-[generators.packages.envoy."./internal/cipher/cedarpolicy"]
-module = "github.com/sjawhar/envoy"
-translate = ["scopeCanMatch"]
+[generators.packages.cedargo."./x/exp/schema"]
+module = "github.com/cedar-policy/cedar-go"
+translate = ["!*"]
 translate_types = true
 imports = ["github.com/cedar-policy/cedar-go/types", "github.com/cedar-policy/cedar-go/x/exp/ast"]
+
+[generators.packages.cedargo."./x/exp/schema/ast"]
+module = "github.com/cedar-policy/cedar-go"
+translate = ["!*"]
+translate_types = true
+imports = ["github.com/cedar-policy/cedar-go/types", "github.com/cedar-policy/cedar-go/x/exp/ast"]
+
+[generators.packages.cedargo."./x/exp/schema/resolved"]
+module = "github.com/cedar-policy/cedar-go"
+translate = ["!*"]
+translate_types = true
+imports = ["github.com/cedar-policy/cedar-go/types", "github.com/cedar-policy/cedar-go/x/exp/ast"]
+
+[generators.packages.cedargo."./x/exp/schema/validate"]
+module = "github.com/cedar-policy/cedar-go"
+translate = ["!*"]
+translate_types = true
+imports = ["github.com/cedar-policy/cedar-go/types", "github.com/cedar-policy/cedar-go/x/exp/ast"]
+
+# `embeds` names each //go:embed variable and its file. The file's digest is in source.sha256.
+[generators.packages.envoy."./internal/cipher/cedarpolicy"]
+module = "github.com/sjawhar/envoy"
+translate = ["_", "scopeCanMatch", "compile", "Policy.tree", "Policy.Effect", "scopedEntity", "uid", "literal", "variable", "attribute", "scopeCovers", "Compiled.addBounds", "principalIdentityNames", "policyID", "schemaText", "loadSchema", "loadValidator", "ParsePolicy", "parsePolicy"]
+translate_types = true
+imports = ["github.com/cedar-policy/cedar-go/types", "github.com/cedar-policy/cedar-go/x/exp/ast", "github.com/cedar-policy/cedar-go/x/exp/schema/resolved", "github.com/cedar-policy/cedar-go/x/exp/schema/validate", "github.com/cedar-policy/cedar-go", "github.com/sjawhar/envoy/internal/cipher/policyrev", "github.com/sjawhar/envoy/internal/cipher/policy", "github.com/sjawhar/envoy/internal/cipher/record", "cmp", "fmt", "regexp", "slices", "sync", "time"]
+embeds = { schemaText = "schema.cedarschema" }
+
+[generators.packages.envoy."./internal/cipher/policyrev"]
+module = "github.com/sjawhar/envoy"
+translate = ["Err*"]
+translate_types = true
+imports = ["errors"]
+
+[generators.packages.envoy."./internal/cipher/policy"]
+module = "github.com/sjawhar/envoy"
+translate = ["!*"]
+translate_types = true
+imports = ["!*"]
+
+[generators.packages.envoy."./internal/cipher/record"]
+module = "github.com/sjawhar/envoy"
+translate = ["!*"]
+translate_types = true
+imports = ["!*"]
+
+# Perennial's time has no body for Date, which cedar-go's types calls in its initialiser. The patch
+# adds it and says why. The package is then generated again as Perennial generates it, with its own Go
+# and build tags. `from` is Perennial's file at the revision above, and `to` the file after the patch.
+[perennial_patch]
+file = "perennial-time.patch"
+sha256 = "df2fc449fa43c14934b54977ce3e40c4d12d4df5f10d67e2f5b9b8347d5883d1"
+package = "time"
+generator_go = "1.26.11"
+tags = "purego,math_big_pure_go"
+
+[perennial_patch.files]
+"Perennial/Code/time.toml" = { from = "9d562ff7e609a9c5dedf32afde9a1374617b93e986f3dba097fa8cb515197e10", to = "148e443fb400a4b2ef2f9121706cad4a260cdd03f6b2d6d848d6c8775768ddc8" }
+"Perennial/Proof/time/Base.lean" = { from = "3e30a255bf922763ff3f8a0720f612e1f159fdcb0ade0e3f59a1853d1efe43fe", to = "e3c930f7c9d27dc70804a9804f439ea916b40136d65e865d29cbe00cbe483be8" }
+"Perennial/Proof/time/Link.lean" = { from = "61ff65b8df975546ca8ca861981b072dc31d4aa248cc8da0acfc07b0f0d7afcc", to = "12736292f1b46abcb6c3619971f21bfacd798fe1beaaa5a6937619d8df7c8371" }
+"Perennial/Proof/time/initialize.lean" = { from = "d02544f945bcc30ba5fd420bdbb00139d5f530db164a5f9a66337914802a6d3a", to = "42f471a6e9f185ef0097481e9bbad89250fe9e8e19965b4adaeb044161b17d05" }
+
+[perennial_patch.generated]
+"Perennial/Code/time.lean" = { from = "2d4a9a1818576826e8c8bcdebc4fb6a86844c4e22b717ac94eb3ba9bad1138a0", to = "d9aa1fb4a367ba7e486c045b2f95a2ff804f07c630313f57437949c354590a22" }
+"Perennial/GeneratedProof/time.lean" = { from = "04ee2a3212be12b35422081f5fb3acf122d0e5c9c2192a8f131fbbc4d9af0e11", to = "89f0ce7727b4ec96980b3919968eb7d1ff490cdf2508c1cc6dd2f7ec74b6deb6" }
 
 # Each file the generators write. `sorry` counts the holes proofgen leaves: AxiomCheckBridge.lean
 # shows that no theorem of this project rests on one.
 
+[generated."Perennial/Code/fmt.lean"]
+sha256 = "95a7dccd1a61703a769bb369c08e99263763c7fa07b708903e22fae9b3d330a2"
+sorry = 0
+
+[generated."Perennial/Code/github_com/cedar_policy/cedar_go.lean"]
+sha256 = "567b8c43cfd5e7c4dbb14e0ed2de09b6cd78a55dae6f43e3916732041cb636fd"
+sorry = 0
+
+[generated."Perennial/Code/github_com/cedar_policy/cedar_go/ast.lean"]
+sha256 = "3f08014d8bd1fada1c186fd9c1e4a95c1d964392676c63684d050eb854b4bcfe"
+sorry = 0
+
+[generated."Perennial/Code/github_com/cedar_policy/cedar_go/internal.lean"]
+sha256 = "620f11d82ab17e268eb3fab5b7248879c7ac20b6ca671ce0bed04723c1c744ae"
+sorry = 0
+
+[generated."Perennial/Code/github_com/cedar_policy/cedar_go/internal/eval.lean"]
+sha256 = "781acf70b036a70f3b61bbdc32a0abfa36de92e95e7d5f5387a0eb4a16daab51"
+sorry = 0
+
 [generated."Perennial/Code/github_com/cedar_policy/cedar_go/types.lean"]
-sha256 = "e1ad9a767a3c452adaafd777b981937fc99033c403e56dbb1eec32eff6d78ef3"
+sha256 = "0f482a810bcafbe6b33ea2cc7a38ddba5cbd03554d06984e33de5c3e6262fed1"
 sorry = 0
 
 [generated."Perennial/Code/github_com/cedar_policy/cedar_go/x/exp/ast.lean"]
 sha256 = "92dab40e795fe2540d2b0bf668c29b4dea38e91825c76004bd538c1040844e3b"
 sorry = 0
 
+[generated."Perennial/Code/github_com/cedar_policy/cedar_go/x/exp/schema.lean"]
+sha256 = "77dec429f54b1fb23a35e0eb8486534811d1b1171790ae0c2967d6ef7c574f1d"
+sorry = 0
+
+[generated."Perennial/Code/github_com/cedar_policy/cedar_go/x/exp/schema/ast.lean"]
+sha256 = "b4ff9b3b0dd27a1befbc2535006a45252809984d6981f59e3efc5ceb40b8a7d0"
+sorry = 0
+
+[generated."Perennial/Code/github_com/cedar_policy/cedar_go/x/exp/schema/resolved.lean"]
+sha256 = "1cda5a558938f2bd914e990f930fc9f8857b01fd99a60d8e22e4646d2a8f2cfc"
+sorry = 0
+
+[generated."Perennial/Code/github_com/cedar_policy/cedar_go/x/exp/schema/validate.lean"]
+sha256 = "62e75e909fb875f88ee9ab1f41d7176a3d3725b68bd7026cbe856b6d5d50016c"
+sorry = 0
+
 [generated."Perennial/Code/github_com/sjawhar/envoy/internal/cipher/cedarpolicy.lean"]
-sha256 = "d216ea71604aa7143498e31a45f8603036687650c405d26cc0d74579e02e485f"
+sha256 = "3a29146a3351f1f033e9ff2779985ab77f95ded50d372e34c107e29f4e18215f"
+sorry = 0
+
+[generated."Perennial/Code/github_com/sjawhar/envoy/internal/cipher/policy.lean"]
+sha256 = "aa650adeda730cbbe77cafaf8a61695d1b09bb8590daf359e47a98bb1e7c5c49"
+sorry = 0
+
+[generated."Perennial/Code/github_com/sjawhar/envoy/internal/cipher/policyrev.lean"]
+sha256 = "7a1aca08c2cd8975db0f860877b0e7ab25f931753276664667d394f33ca8bf20"
+sorry = 0
+
+[generated."Perennial/Code/github_com/sjawhar/envoy/internal/cipher/record.lean"]
+sha256 = "b1cf9719cbc3b76d978d466dc3d70836b6d4009d1ec19f7a7f639db03edba374"
+sorry = 0
+
+[generated."Perennial/Code/regexp.lean"]
+sha256 = "a2a37338ae9d6e858309475fdf3ed4e691b8cc3c40572889b4600441abb924bb"
+sorry = 0
+
+[generated."Perennial/GeneratedProof/fmt.lean"]
+sha256 = "794f8c6f2574f0e9cc503fbf72c1cdc1cc7267ff94a308a9b86c79099ed2d987"
+sorry = 4
+
+[generated."Perennial/GeneratedProof/github_com/cedar_policy/cedar_go.lean"]
+sha256 = "c8d197405b36dc775d82ac997a65f418a0801d11bbbc4d24c906503717990d06"
+sorry = 6
+
+[generated."Perennial/GeneratedProof/github_com/cedar_policy/cedar_go/ast.lean"]
+sha256 = "cfb994b7910464191caf6f7ad113730dea80a2b208662e345adbd897983e0da5"
+sorry = 2
+
+[generated."Perennial/GeneratedProof/github_com/cedar_policy/cedar_go/internal.lean"]
+sha256 = "54cb757724e6d881ae273ccebaae3376683b932a10896007e35ec8f8de8defc2"
+sorry = 0
+
+[generated."Perennial/GeneratedProof/github_com/cedar_policy/cedar_go/internal/eval.lean"]
+sha256 = "81d9a7fe5543b2bb00d46dfba2db6514b08f9183a6fa467879ed3023bde5c486"
 sorry = 0
 
 [generated."Perennial/GeneratedProof/github_com/cedar_policy/cedar_go/types.lean"]
-sha256 = "8f7eaa681dd8e30234eebecd5acfb65eb3803b37d2e223548445466a19376b81"
-sorry = 8
+sha256 = "e467714fb8d13720c3dfeda35248ae0e1809796a40c037cbbcaec3dac521f647"
+sorry = 6
 
 [generated."Perennial/GeneratedProof/github_com/cedar_policy/cedar_go/x/exp/ast.lean"]
 sha256 = "e774c4b50447b64622fa5d21236e255d1ec46f580f2debff072e5c2231bfcc65"
 sorry = 0
 
+[generated."Perennial/GeneratedProof/github_com/cedar_policy/cedar_go/x/exp/schema.lean"]
+sha256 = "72a784d6bd5489fe6dde1a64859dc2cda74cbe13eb4d07241e83c1fa0e76fad8"
+sorry = 2
+
+[generated."Perennial/GeneratedProof/github_com/cedar_policy/cedar_go/x/exp/schema/ast.lean"]
+sha256 = "ffee6e7ae9dec8455ce8a3d94d08b5c2f3ceb0f189764ea5940c96f61c85b306"
+sorry = 0
+
+[generated."Perennial/GeneratedProof/github_com/cedar_policy/cedar_go/x/exp/schema/resolved.lean"]
+sha256 = "b9562e9900b798594ffbfcc966c980b1e635a8232d398143d40d6a34e84e9fae"
+sorry = 4
+
+[generated."Perennial/GeneratedProof/github_com/cedar_policy/cedar_go/x/exp/schema/validate.lean"]
+sha256 = "dbd0acda5ffad1ea6b9c4bda52e34e5faa3fa6146a191e0fc692fa9a0d1866f0"
+sorry = 4
+
 [generated."Perennial/GeneratedProof/github_com/sjawhar/envoy/internal/cipher/cedarpolicy.lean"]
-sha256 = "7486c1c039c2d07c4e87f0ac7839fc571816abb17b8b3a52131c0b7a680ea80e"
-sorry = 12
+sha256 = "b1d96ec7d6737dd93062b2be5cc8033fc01fbac4ec84ecc65219fa00c4ea59ef"
+sorry = 0
+
+[generated."Perennial/GeneratedProof/github_com/sjawhar/envoy/internal/cipher/policy.lean"]
+sha256 = "be24bc162404bb1108bf0bc30cc670c7cdf173a07e541e45d12407cad1d5bba7"
+sorry = 36
+
+[generated."Perennial/GeneratedProof/github_com/sjawhar/envoy/internal/cipher/policyrev.lean"]
+sha256 = "7f9399f1f77d89b7cdc4ce13c682082e60f65f3d866b30f66ecc597c1e40f58d"
+sorry = 6
+
+[generated."Perennial/GeneratedProof/github_com/sjawhar/envoy/internal/cipher/record.lean"]
+sha256 = "4ab1174c12703101d23bd92f64eccec21e13dc1a581b838a16548c1e9c0fc213"
+sorry = 6
+
+[generated."Perennial/GeneratedProof/regexp.lean"]
+sha256 = "02d085f018e54e9b63b218206adfd87f631be5355f6e39de482f737d8f2f3941"
+sorry = 10
