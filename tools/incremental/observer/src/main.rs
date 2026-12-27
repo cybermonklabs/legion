@@ -190,6 +190,7 @@ fn check(file: &str) -> Result<i32, String> {
             Ask::File(path) => answer::now(&Ask::File(at(path).display().to_string())),
             Ask::Link(path) => answer::now(&Ask::Link(at(path).display().to_string())),
             Ask::Dir(path, without) => answer::now(&Ask::Dir(at(path).display().to_string(), without.clone())),
+            Ask::Others(path, own) => answer::now(&Ask::Others(at(path).display().to_string(), own.clone())),
             other => answer::now(other),
         };
         if now != *got {
@@ -217,6 +218,7 @@ fn short_ask(ask: &Ask) -> String {
         Ask::File(path) => format!("file {path}"),
         Ask::Link(path) => format!("link {path}"),
         Ask::Dir(path, _) => format!("the names in {path}"),
+        Ask::Others(path, _) => format!("what others have in {path}"),
         Ask::Variable(name) => format!("variable {name}"),
         Ask::Host(what) => format!("the machine's {what}"),
     }

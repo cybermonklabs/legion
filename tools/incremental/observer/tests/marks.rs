@@ -400,3 +400,32 @@ fn a_file_that_the_client_does_not_want_compared_is_named_as_in_the_record() {
     assert_eq!(one.gaps, Vec::<String>::new());
     worker.end();
 }
+
+#[test]
+fn a_unit_that_lists_the_directory_that_it_made_for_its_result_has_a_question_for_the_others_there() {
+    let (scratch, settings) = ready("own-result-dir");
+    let mut worker = start(&settings, &scratch.at);
+    for order in ["begin one", "read out", "dir out", "make out/a", "list out", "end one"] {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    let one = worker.watched.seen("one", &[scratch.at.join("out/a")], &[]);
+    // Its result is there after the run, so that `out` was absent is no question. What anybody else puts there is one.
+    assert!(!files(&one.asked).contains(&"out".to_owned()), "{:?}", one.asked);
+    let ask = Ask::Others("out".to_owned(), vec!["a".to_owned()]);
+    assert_eq!(asked(&one.asked, &ask), Some(Got::Found(answer::list(&[]))), "{:?}", one.asked);
+    worker.end();
+}
+
+#[test]
+fn what_others_have_beside_the_own_is_nothing_where_nothing_is() {
+    let scratch = Scratch::new("others");
+    let ask = |path: &str| answer::now(&Ask::Others(scratch.at.join(path).display().to_string(), vec!["a".to_owned()]));
+    let nobody = Got::Found(answer::list(&[]));
+    assert_eq!(ask("out"), nobody);
+    scratch.write("out/a", "");
+    assert_eq!(ask("out"), nobody);
+    scratch.write("out/b", "");
+    assert_eq!(ask("out"), Got::Found(answer::list(&[(b"b".to_vec(), libc::S_IFREG)])));
+    // A file is there, or on the way there: that is no empty directory.
+    assert_eq!((ask("out/a"), ask("out/a/x")), (Got::Absent, Got::Absent));
+}

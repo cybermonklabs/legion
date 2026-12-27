@@ -81,6 +81,11 @@ pub fn absolute(tid: i32, dir: i32, path: &[u8]) -> Vec<u8> {
 
 /// Drops empty and `.` names. A `..` stays: over a link it is not the name before it.
 fn clean(p: &[u8]) -> Vec<u8> {
+    // Nearly every path is clean already.
+    let is_odd = |pair: &[u8]| pair[0] == b'/' && (pair[1] == b'/' || pair[1] == b'.');
+    if p.len() > 1 && !p.ends_with(b"/") && !p.windows(2).any(is_odd) {
+        return p.to_vec();
+    }
     let mut out = Vec::with_capacity(p.len());
     for name in p.split(|b| *b == b'/') {
         if !name.is_empty() && name != b"." {
@@ -349,4 +354,28 @@ pub fn age_ms(t: (i64, i64)) -> i64 {
     let mut now: timespec = unsafe { std::mem::zeroed() };
     unsafe { clock_gettime(CLOCK_REALTIME, &mut now) };
     (now.tv_sec - t.0) * 1000 + (now.tv_nsec - t.1) / 1_000_000
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean;
+
+    #[test]
+    fn a_path_is_the_same_however_it_is_written() {
+        for (written, path) in [
+            ("/a/b.c", "/a/b.c"),
+            ("/a/.b/..c", "/a/.b/..c"),
+            ("/a//b", "/a/b"),
+            ("/a/./b/.", "/a/b"),
+            ("//a/b/", "/a/b"),
+            ("/", "/"),
+            ("//", "/"),
+            ("/.", "/"),
+            // What `..` leads to depends on the links before it, so it stays.
+            ("/a/../b", "/a/../b"),
+            ("/a/..", "/a/.."),
+        ] {
+            assert_eq!(String::from_utf8(clean(written.as_bytes())).unwrap(), path, "{written}");
+        }
+    }
 }

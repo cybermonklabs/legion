@@ -418,7 +418,11 @@ impl World {
             return false;
         }
         match state.owner(path, kind != LINK, target) {
-            Owner::Own if kind != NAMES || state.is_alone_in(path, target) => return false,
+            Owner::Own if kind != NAMES => return false,
+            Owner::Own if state.is_alone_in(path, target) => {
+                state.spans.targets[target].own_listed.insert(path.to_vec());
+                return false;
+            }
             Owner::Via(to) => {
                 drop(state);
                 return self.ask(tid, &to, kind, look);
@@ -1479,6 +1483,24 @@ impl World {
         })
     }
 
+    /// What others have beside the unit's own in the directories that it made for its results and listed.
+    ///
+    /// That such a directory was not there before is no question ([`World::facts`]). So without this, nothing would say that
+    /// nobody else had put a name there before the unit listed it.
+    fn others(&self, target: usize, results: &[PathBuf]) -> Vec<Fact> {
+        let state = self.state();
+        let results = self.results(results);
+        let has_result = |dir: &&Vec<u8>| results.iter().any(|at| at != dir && below(at, dir));
+        let listed = state.spans.targets[target].own_listed.iter().filter(has_result).map(Vec::as_slice);
+        let listed: HashSet<&[u8]> = listed.collect();
+        let own = state.own_names(&listed, target);
+        let question = |dir: &&[u8]| {
+            let names = own.get(*dir).map_or(&[][..], Vec::as_slice).iter().map(|name| answer::text(name));
+            (Ask::Others(self.named(dir), names.collect()), Got::Found(answer::list(&[])))
+        };
+        listed.iter().map(question).collect()
+    }
+
     /// Where the results of a unit are, with those that the client named for all.
     fn results<'a>(&'a self, results: &'a [PathBuf]) -> Vec<&'a [u8]> {
         results.iter().chain(&self.settings.results).map(|at| at.as_os_str().as_encoded_bytes()).collect()
@@ -1529,6 +1551,7 @@ impl World {
         let own = if target == SHARED { Vec::new() } else { self.state().spans.targets[target].items.clone() };
         let (facts, moved) = self.facts(&own, target, results);
         seen.asked = facts;
+        seen.asked.extend(self.others(target, results));
         let state = self.state();
         let results = self.results(results);
         let parts: Vec<&[u8]> = parts.iter().map(|at| at.as_os_str().as_encoded_bytes()).collect();

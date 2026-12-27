@@ -113,6 +113,8 @@ pub struct Target {
     /// Each thing once, in the order in which it was asked first.
     pub items: Vec<Item>,
     noted: HashSet<Item>,
+    /// The directories that it made and listed itself, where all that was in them was its own.
+    pub own_listed: BTreeSet<Vec<u8>>,
     /// The facts of the machine among them.
     pub hosts: BTreeSet<&'static str>,
     /// What was not seen, and how often.
@@ -165,6 +167,8 @@ struct Line {
     /// Its family, and the families above.
     root: Option<Root>,
     above: Vec<Root>,
+    /// Whose use it is what it does. That changes only at a mark or where a program starts, and then the line is forgotten.
+    target: Option<usize>,
 }
 
 /// A list of uses that is new: whose it is, its name, and the uses.
@@ -297,7 +301,18 @@ impl Spans {
         if !self.by_family && self.open.values().all(Vec::is_empty) {
             return SHARED;
         }
-        let Line { chain, root, above } = self.line(tid).clone();
+        if let Some(target) = self.lines.get(&tid).and_then(|line| line.target) {
+            return target;
+        }
+        let target = self.find_target(tid);
+        if let Some(line) = self.lines.get_mut(&tid) {
+            line.target = Some(target);
+        }
+        target
+    }
+
+    fn find_target(&mut self, tid: i32) -> usize {
+        let Line { chain, root, above, .. } = self.line(tid).clone();
         let mut open = chain.iter().filter_map(|who| self.open.get(who)).flatten();
         match (open.next(), open.next()) {
             (Some(one), None) => return *one,

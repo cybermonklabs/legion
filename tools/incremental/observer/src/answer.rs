@@ -344,6 +344,16 @@ pub fn now(ask: &Ask) -> Got {
         Ask::Dir(path, without) => {
             dir(path.as_bytes(), &without.iter().map(|name| name.as_bytes().to_vec()).collect::<Vec<_>>())
         }
+        Ask::Others(path, own) => {
+            let own: Vec<Vec<u8>> = own.iter().map(|name| name.as_bytes().to_vec()).collect();
+            // Where something on the way is no directory, that is no empty list.
+            match stat(path.as_bytes(), true) {
+                Err(ENOENT) => Got::Found(list(&[])),
+                Err(error) => from(error),
+                Ok(there) if there.st_mode & S_IFMT != S_IFDIR => Got::Absent,
+                Ok(_) => dir(path.as_bytes(), &own),
+            }
+        }
         Ask::Variable(name) => variable(name),
         Ask::Host(what) => host(what),
     }

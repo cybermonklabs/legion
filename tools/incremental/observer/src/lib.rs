@@ -70,6 +70,8 @@ pub enum Ask {
     Link(String),
     /// The names in a directory with what each is, without the names that the work itself made there.
     Dir(String, Vec<String>),
+    /// The names in a directory without these, and none where nothing is there: what others have put beside the work's own.
+    Others(String, Vec<String>),
     /// An environment variable.
     Variable(String),
     /// A fact of the machine: one of [`answer::HOST`].
