@@ -25,7 +25,7 @@ const startRetry = 2 * time.Second
 
 var loopRetry = map[string]time.Duration{
 	"merge-state-open":        2 * time.Second,
-	"intake-takeover":         2 * time.Second,
+	"intake-takeover":         min(30*time.Second, PeriodCap),
 	"ci-intake-bind":          2 * time.Second,
 	"ci-record-revisions":     min(30*time.Second, PeriodCap),
 	"merge-state-reader":      min(5*time.Second, PeriodCap),

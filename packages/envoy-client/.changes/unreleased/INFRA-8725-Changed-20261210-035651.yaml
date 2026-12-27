@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The Dispatch write rows, the delivery, transport and tool contract schemas no start reads are
+  built on their first use (`lazySchema` of `@legion/contracts/lazy-schema`), and the tool
+  schema API passes zod's builders by name (`zod-schema-api`), so a bundle no longer keeps all
+  of zod. New exports for the Dispatch helpers a plugin imports without the CLI's command table:
+  `dispatch-commands/check`, `dispatch-commands/context`, `dispatch-commands/decision-blocks`,
+  `dispatch-commands/document-targets`, `dispatch-commands/links` and `dispatch-owner`.
+time: 2026-12-10T03:56:51Z
+custom:
+    Issue: INFRA-8725

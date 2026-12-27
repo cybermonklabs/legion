@@ -64,7 +64,7 @@ type revisionAt struct {
 type RevisionsOption func(*RecordRevisions)
 
 // WithRevisionsLastRetry sets the longest RecordRevisions.Run waits before it tries again to
-// attach, a positive wait (RevisionsLastRetry by default).
+// attach, at least one second (RevisionsLastRetry by default).
 func WithRevisionsLastRetry(wait time.Duration) RevisionsOption {
 	return func(r *RecordRevisions) { r.lastRetry = wait }
 }

@@ -49,7 +49,7 @@ import {
   rmSync,
   statSync,
 } from "node:fs";
-import { availableParallelism, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 const declaredShelltree = "LEGION_TEST_SHELLTREE";
@@ -380,60 +380,37 @@ const parsed = new Map<string, Parsed>();
 /** Each parse by its text: scripts repeat the text of a trap or a command string many times. */
 const parsedTexts = new Map<string, Parsed>();
 
-/** The syntax tree of `text`, kept under `key`. */
-function parseText(key: string, text: string): Parsed {
-  const cached = parsedTexts.get(text);
-  if (cached !== undefined) {
-    parsed.set(key, cached);
-    return cached;
-  }
+/** Parses every text of `texts` that no call has parsed yet, in one run of shelltree. */
+function parseTexts(texts: readonly string[]): void {
+  const unread = [...new Set(texts)].filter((text) => !parsedTexts.has(text));
+  if (unread.length === 0) return;
   const run = spawnSync(shelltree(), [], {
-    input: text,
+    input: JSON.stringify(unread),
     encoding: "utf8",
     maxBuffer: 1 << 30,
   });
-  const result: Parsed =
-    run.status === 0
-      ? { tree: JSON.parse(run.stdout) as Node, text }
-      : {
-          error: `shelltree cannot parse it as bash: ${(run.stderr || String(run.error)).trim().split("\n")[0]}`,
-        };
-  parsed.set(key, result);
-  parsedTexts.set(text, result);
-  return result;
+  const answers = run.stdout?.trimEnd().split("\n") ?? [];
+  if (run.status !== 0 || answers.length !== unread.length)
+    throw new Error(
+      `the source scan cannot parse shell: shelltree answered ${answers.length} of ${unread.length} texts: ${(run.stderr || String(run.error)).trim()}`
+    );
+  unread.forEach((text, at) => {
+    const answer = JSON.parse(answers[at] as string) as { tree: Node } | { error: string };
+    parsedTexts.set(
+      text,
+      "tree" in answer
+        ? { tree: answer.tree, text }
+        : { error: `shelltree cannot parse it as bash: ${answer.error.split("\n")[0]}` }
+    );
+  });
 }
 
-/** Parses the scripts at `paths` as many at once as the machine has CPUs. A script that this cannot
- *  parse is left for `parse`, which says why, and so are a few scripts, which it parses sooner. */
-function parseTogether(paths: readonly string[]): void {
-  if (paths.length <= 8) return;
-  const out = mkdtempSync(join(tmpdir(), "source-scan-trees-"));
-  try {
-    spawnSync(
-      "xargs",
-      [
-        "-0",
-        "-n",
-        "2",
-        "-P",
-        String(availableParallelism()),
-        "sh",
-        "-c",
-        'exec "$0" <"$3" >"$1/$2"',
-        shelltree(),
-        out,
-      ],
-      { input: paths.map((path, at) => `${at}\0${path}\0`).join("") }
-    );
-    paths.forEach((path, at) => {
-      try {
-        const tree = JSON.parse(readFileSync(join(out, String(at)), "utf8")) as Node;
-        parsed.set(path, { tree, text: readFileSync(path, "utf8") });
-      } catch {}
-    });
-  } finally {
-    rmSync(out, { recursive: true, force: true });
-  }
+/** The syntax tree of `text`, kept under `key`. */
+function parseText(key: string, text: string): Parsed {
+  parseTexts([text]);
+  const result = parsedTexts.get(text) as Parsed;
+  parsed.set(key, result);
+  return result;
 }
 
 /** The syntax tree of the script at `path`, or why there is none. */
@@ -443,7 +420,12 @@ function parse(path: string): Parsed {
 
 /** The same cached parser for readers that inspect shell syntax rather than execute the source
  *  walk. A parse error is a refusal, never an empty syntax tree. */
-export { type Node as ShellNode, parse as parseShellFile, parseText as parseShellText };
+export {
+  type Node as ShellNode,
+  parse as parseShellFile,
+  parseText as parseShellText,
+  parseTexts as parseShellTexts,
+};
 
 /** Whether `path` names a regular file, or a link to one. */
 function regularFile(path: string): boolean {
@@ -2134,7 +2116,7 @@ export function scanSources(
   assumptions: ScanAssumptions = {}
 ): SourceScan {
   shelltree();
-  parseTogether(scripts.filter((path) => !parsed.has(path)));
+  parseTexts(scripts.filter((path) => !parsed.has(path)).map((path) => readFileSync(path, "utf8")));
   const unset = new Set(assumptions.unset ?? []);
   const programs = new Set(assumptions.programs ?? []);
   const walk: Walk = {

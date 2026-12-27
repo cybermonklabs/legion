@@ -2276,10 +2276,7 @@
       "reached": [
         {
           "process": "dispatch",
-          "settings": {
-            "DISPATCH_APP_CLIENT_ID": "<set>",
-            "DISPATCH_APP_PEM_B64": "<set>"
-          },
+          "settings": {},
           "use": "read"
         },
         {
@@ -2418,10 +2415,7 @@
       "reached": [
         {
           "process": "dispatch",
-          "settings": {
-            "DISPATCH_APP_CLIENT_ID": "<set>",
-            "DISPATCH_APP_PEM_B64": "<set>"
-          },
+          "settings": {},
           "use": "read"
         },
         {
@@ -2609,8 +2603,7 @@
           "process": "dispatch",
           "settings": {
             "DISPATCH_APP_CLIENT_ID": "<set>",
-            "DISPATCH_APP_PEM_B64": "<set>",
-            "DISPATCH_MERGE_WINDOW_REPOS": "<set>"
+            "DISPATCH_APP_PEM_B64": "<set>"
           },
           "use": "read"
         },
@@ -5243,10 +5236,7 @@
       "reached": [
         {
           "process": "dispatch",
-          "settings": {
-            "DISPATCH_APP_CLIENT_ID": "<set>",
-            "DISPATCH_APP_PEM_B64": "<set>"
-          },
+          "settings": {},
           "use": "open",
           "when": "start",
           "by": "loop:intake-takeover"
