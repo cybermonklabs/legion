@@ -88,9 +88,6 @@ func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *test
 	settings.Services = services
 	startServiceWith(t, settings, Deps{ServiceToken: tokens.Verify}, Decide)
 	token := mint(t, audience)
-	// The callout waits for a first key read only within its decision budget (decideBudget), inside
-	// the hub's authorization timeout, and the arm moves neither: the keys are read here first,
-	// through the verifier the callout uses, so its decision finds them cached.
 	_, err = tokens.Verify(t.Context(), token)
 	require.NoError(t, err)
 	reader := connectWith(t, url, nats.UserInfo(natscred.ServiceUser, token), natsgrant.ProofFrontierInbox)
