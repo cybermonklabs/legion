@@ -22,14 +22,32 @@
 //	env -u DISPATCH_TEST_DATABASE_URL -u DISPATCH_TEST_DATABASE_URL_FROM go -C packages/envoy run ./internal/headadds -test.v -test.run '^TestShutdownCensusStateIsRejected$' -test.timeout=2m
 //
 // For each program the test makes three runs, each on a NATS server of its own and each driving
-// the same traffic, among it the listener's and Dispatch's send to a role that no session holds:
-// one at the base with ENVOY_ABSENCE_CENSUS=gke,envoy-hub, the setting that turns the absence
-// census on there, one at the base with it unset, and one at the head with it set. The intake
-// receiver refuses to start with a setting it does not read, so none of its runs is given it. The
-// kept-lane sweep passes at a fixed phase of the wall clock's five-minute interval, so each
+// the same traffic, among it a send to a role that no session holds, which the listener and
+// Dispatch make themselves and a companion listener makes in the intake receiver's and the
+// daemon's runs: one at the base with ENVOY_ABSENCE_CENSUS=gke,envoy-hub, the setting that turns
+// the absence census on there, one at the base with it unset, and one at the head with it set. The
+// intake receiver refuses to start with a setting it does not read, so none of its runs is given
+// it. The kept-lane sweep passes at a fixed phase of the wall clock's five-minute interval, so each
 // listener run lasts 5m20s, which holds a pass however the run's start falls, and then until the
 // listener has counted a pass on envoy_role_kept_sweep_passes_total, for at most another 5m20s: a
 // listener that has counted none by then fails the run.
+//
+// The companion listener is test support, not a compared program. It is built once at the head for
+// each program that runs it, as the daemon's Dispatch is, and runs with the same settings in each
+// of the three runs, never the census setting. It connects to the run's server directly, not
+// through the proxy that records the compared program's requests, and its log and status are its
+// own. It starts, and the session that later claims the role gets its consumer, before the
+// before-state snapshot. A run fails where that snapshot does not hold everything the companion
+// made, or where its kept send, the claim of the role and the delivery of the kept message make a
+// consumer, bucket or stream, since the comparison could not tell those from the program's. Its
+// session's stand-in answers every frame at once, as the listener run's do, and a run in which the
+// companion paused a relay or its stand-in got a probe fails.
+//
+// The daemon serves /metrics only on its GitHub quota exporter. Each daemon run sets
+// LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR=127.0.0.1:0, reads the address the daemon logs, a port
+// apart from its API's, and waits there for a quota sample. The daemon's stand-in GitHub answers
+// every request with the same quota headers in each run, so the exporter serves samples for the
+// installation its token command names, and a daemon run whose /metrics holds no sample fails.
 //
 // Each run's process stops as a clean stop does, or the run fails: at the run's end the test sends
 // it SIGTERM, and it exits within 30 seconds with status 0 or by that SIGTERM. The listener's
@@ -40,8 +58,8 @@
 // same isolated server. They detect surviving writes, not a transient write later deleted.
 //
 // The head passes when:
-//   - it serves /metrics where the first run does, with the first run's series names less every
-//     envoy_absence_census_ name, and with none added;
+//   - every run's /metrics answers 200, and the head's serves the first run's series names less
+//     every envoy_absence_census_ name, with none added;
 //   - before stop and after exit, it makes no consumer, bucket or stream the first run does not,
 //     each made-up name replaced by its kind, and holds no envoy-stream-census consumer or
 //     envoy_census bucket; it sends no JetStream API request the first run does not;
@@ -156,11 +174,11 @@ func (p program) observe(t *testing.T, kind runKind, binary string) observation 
 	}
 	r := newRun(t, kind, p.sessions...)
 	p.provision(t, r)
-	before := r.state(t)
+	r.before = r.state(t)
 	process, metrics := p.drive(t, r, binary)
-	o := r.observe(t, p, process, metrics, before, started)
-	t.Logf("%s, %s: %s; %d series; made %q; %d request subjects, %d stored-message gets of the stream by sequence alone, %d direct gets of it; census keys %q; %d marks",
-		p.name, kind.label, o.took.Round(time.Second), len(o.series), o.made, len(o.requests), o.sequenceGets, o.directGets, o.censusKeys, len(o.marks))
+	o := r.observe(t, p, process, metrics, r.before, started)
+	t.Logf("%s, %s: %s; %d series; made %q; %d request subjects, %d stored-message gets of the stream by sequence alone, %d direct gets of it; census keys %q; %d marks; /metrics answered %d",
+		p.name, kind.label, o.took.Round(time.Second), len(o.series), o.made, len(o.requests), o.sequenceGets, o.directGets, o.censusKeys, len(o.marks), o.status)
 	t.Logf("%s, %s: after exit, made %q; held %q; census keys %q",
 		p.name, kind.label, o.madeAfterExit, o.heldAfterExit, o.censusKeysAfterExit)
 	t.Logf("%s, %s: the requests it sent:\n%s", p.name, kind.label, counted(o.requests))
@@ -169,9 +187,6 @@ func (p program) observe(t *testing.T, kind runKind, binary string) observation 
 
 func compare(t *testing.T, program string, first, second, head observation) {
 	t.Helper()
-	if head.served != first.served {
-		t.Errorf("%s: the first run serves /metrics %t, the head %t", program, first.served, head.served)
-	}
 	want := slices.DeleteFunc(slices.Clone(first.series), absenceSeries)
 	if census := slices.DeleteFunc(slices.Clone(head.series), func(name string) bool { return !absenceSeries(name) }); len(census) > 0 {
 		t.Errorf("%s: the head serves the absence census's series %q", program, census)

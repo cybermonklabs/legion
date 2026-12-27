@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,14 +32,12 @@ import (
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
-	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -52,8 +51,15 @@ const daemonWakes = "notifications.legion.wake"
 
 const daemonRunAtLeast = 30 * time.Second
 
+const (
+	quotaListenSetting = "LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR=127.0.0.1:0"
+	quotaListening     = "github quota metrics listening"
+	quotaSamples       = "github_api_rate_limit_used"
+)
+
 type daemonTools struct {
 	dispatch, standin string
+	companion         companionBuild
 }
 
 func daemonProgram() program {
@@ -66,11 +72,13 @@ func daemonProgram() program {
 			build(t, filepath.Join(root, "packages/envoy"), "./cmd/dispatch", tools.dispatch)
 			tools.standin = filepath.Join(dir, "omp-standin")
 			build(t, filepath.Join(root, "packages/daemon"), "./internal/runtime/tmux/testdata/omp-standin.go", tools.standin)
+			tools.companion.build(t, root)
 		},
 		provision: func(t *testing.T, r *run) {
-			bustest.ProvisionStream(t, []string{r.uri}, testnatsstream.Settings{})
+			tools.companion.start(t, r)
 		},
 		drive: func(t *testing.T, r *run, binary string) (*process, string) { return tools.drive(t, r, binary) },
+		check: checkDaemon,
 	}
 }
 
@@ -133,11 +141,14 @@ func (d *daemonTools) drive(t *testing.T, r *run, binary string) (*process, stri
 		"TMUX_TMPDIR="+home, "TMUX=", "OMP_PROFILE=", "PI_PROFILE=",
 		"HTTPS_PROXY="+proxy, "https_proxy="+proxy, "NO_PROXY=127.0.0.0/8,localhost,::1", "SSL_CERT_FILE="+ca,
 		"AGENT_SECRETS_URL="+broker.url, "AGENT_SECRETS_MACHINE_IDENTITY=kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE="+broker.machineTokenFile,
+		quotaListenSetting,
 	)
 	held.Pass(cmd, "LEGION_LISTEN_FD")
 	p := startProcess(t, "the daemon", cmd)
 	p.awaitHealthy(t, base+"/healthz", "")
 	started := time.Now()
+	metrics := "http://" + quotaAddress(t, r, p, held.Port) + "/metrics"
+	p.awaitSeries(t, metrics, quotaSamples, daemonRunAtLeast)
 
 	ack, err := r.js.Publish(daemonWakes, []byte(fmt.Sprintf(`{"kind":"headadds","at":%d}`, time.Now().UnixMilli())), natsgo.Context(testwait.Context(t)))
 	if err != nil {
@@ -153,8 +164,45 @@ func (d *daemonTools) drive(t *testing.T, r *run, binary string) (*process, stri
 		return fmt.Sprintf("acknowledged through %d, pending %d", info.AckFloor.Stream, info.NumAckPending), info.AckFloor.Stream >= ack.Sequence
 	})
 
+	r.companion.drive(t, r)
 	p.holdUntil(t, started.Add(daemonRunAtLeast))
-	return p, base + "/metrics"
+	r.companion.finish(t, r)
+	return p, metrics
+}
+
+func quotaAddress(t *testing.T, r *run, p *process, apiPort int) string {
+	t.Helper()
+	address := testwait.Until(t, p.name+" to log the address of its GitHub quota exporter", func() (string, bool) {
+		p.running(t)
+		for line := range strings.Lines(p.stderr.String()) {
+			var entry struct {
+				Msg     string `json:"msg"`
+				Address string `json:"address"`
+			}
+			if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == quotaListening && entry.Address != "" {
+				return entry.Address, true
+			}
+		}
+		return "no " + quotaListening + " line", false
+	})
+	host, port, err := net.SplitHostPort(address)
+	if err != nil || host != "127.0.0.1" || port == "0" || port == strconv.Itoa(apiPort) {
+		t.Fatalf("%s: the daemon's GitHub quota exporter listens on %q, want a loopback port the kernel chose apart from its API's %d (%v)", r.kind.label, address, apiPort, err)
+	}
+	t.Logf("%s: the daemon's GitHub quota exporter listens on %s, its API on port %d", r.kind.label, address, apiPort)
+	return address
+}
+
+func checkDaemon(t *testing.T, first, second, head observation) {
+	t.Helper()
+	for _, leg := range []struct {
+		label string
+		o     observation
+	}{{censusOn.label, first}, {censusOff.label, second}, {headRun.label, head}} {
+		if !slices.Contains(leg.o.series, quotaSamples) {
+			t.Errorf("daemon, %s: its GitHub quota exporter's /metrics answered %d with no %s sample, so the comparison compared no quota series: %q", leg.label, leg.o.status, quotaSamples, leg.o.series)
+		}
+	}
 }
 
 func shortDir(t *testing.T, prefix string) string {
@@ -298,7 +346,17 @@ func startGitHub(t *testing.T, home string) (proxy, ca string) {
 	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	reset := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		resource := "core"
+		if r.URL.Path == "/graphql" {
+			resource = "graphql"
+		}
+		w.Header().Set("X-RateLimit-Resource", resource)
+		w.Header().Set("X-RateLimit-Limit", "5000")
+		w.Header().Set("X-RateLimit-Used", "1")
+		w.Header().Set("X-RateLimit-Remaining", "4999")
+		w.Header().Set("X-RateLimit-Reset", reset)
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/graphql":
