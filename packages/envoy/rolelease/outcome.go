@@ -53,7 +53,7 @@ type outcomeWire struct {
 }
 
 var sendRefusals = []string{
-	SendUnclaimed, SendHolderLapsed, SendSessionStopped, SendForbiddenCaller, SendForbiddenMode, SendNoSourceSession, SendTooLarge,
+	SendUnclaimed, SendHolderLapsed, SendSessionStopped, SendNotInProject, SendForbiddenMode, SendNoSourceSession, SendTooLarge,
 }
 
 func (o Outcome) check() error {

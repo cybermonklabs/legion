@@ -128,7 +128,7 @@ func TestWhatElseDecidesASend(t *testing.T) {
 		{"it is too large", sending(t, atWork, fromSession, func(in *rolelease.SendInput) { in.TooLarge = true }), "refused", "too_large", false, true},
 		{"it is too large, and the holder is away", sending(t, away, fromDaemon, func(in *rolelease.SendInput) { in.TooLarge = true }), "refused", "holder_lapsed", false, true},
 		{"no such mode", sending(t, atWork, fromSession, func(in *rolelease.SendInput) { in.Mode = "later" }), "refused", "forbidden_mode", false, true},
-		{"the sender does not see the role's project", sending(t, atWork, fromSession, func(in *rolelease.SendInput) { in.By.Projects = nil }), "refused", "forbidden_caller", false, true},
+		{"the sender does not see the role's project", sending(t, atWork, fromSession, func(in *rolelease.SendInput) { in.By.Projects = nil }), "refused", "topic_not_in_project", false, true},
 		{"nobody can say whether it does", sending(t, atWork, fromSession, func(in *rolelease.SendInput) { in.By.Projects, in.Public = nil, nobodyKnows }), "unavailable", "", false, false},
 		{"the holder does not see a project that it names", sending(t, atWork, fromSession, names("ACME", "CORE")), "stored", "", true, true},
 		{"nobody can say whether the holder sees it", sending(t, atWork, fromSession, names("ACME", "CORE"), func(in *rolelease.SendInput) { in.Public = nobodyKnows }), "stored", "", true, true},
@@ -138,7 +138,7 @@ func TestWhatElseDecidesASend(t *testing.T) {
 		{"it was refused before", sending(t, atWork, fromDaemon, recorded(rolelease.Outcome{Answer: unclaimed, Mailbox: "stream-1"})), "refused", "unclaimed", false, false},
 		{"it was answered for a mailbox that is gone", sending(t, away, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-0"})), "stored", "", true, true},
 		{"it expired", sending(t, atWork, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-1", Ended: rolelease.EndExpired})), "ended", "expired", false, false},
-		{"it was answered before, and the sender lost the project", sending(t, atWork, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-1"}), func(in *rolelease.SendInput) { in.By.Projects = nil }), "refused", "forbidden_caller", false, false},
+		{"it was answered before, and the sender lost the project", sending(t, atWork, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-1"}), func(in *rolelease.SendInput) { in.By.Projects = nil }), "refused", "topic_not_in_project", false, false},
 	} {
 		d := rolelease.Send(row.in)
 		if d.Answer.Result != row.result || d.Answer.Reason != row.reason || d.Store != row.store || (d.Record != nil) != row.record {
@@ -147,7 +147,7 @@ func TestWhatElseDecidesASend(t *testing.T) {
 		if d.Record != nil && d.Record.Mailbox != "stream-1" {
 			t.Errorf("%s: records %+v", row.what, d.Record)
 		}
-		if row.reason == "forbidden_caller" && d.Answer.Holder != nil {
+		if row.reason == "topic_not_in_project" && d.Answer.Holder != nil {
 			t.Errorf("%s: names %+v", row.what, d.Answer.Holder)
 		}
 	}

@@ -23,7 +23,7 @@ const (
 	SendUnclaimed       = "unclaimed"
 	SendHolderLapsed    = "holder_lapsed"
 	SendSessionStopped  = "session_stopped"
-	SendForbiddenCaller = "forbidden_caller"
+	SendNotInProject    = "topic_not_in_project"
 	SendForbiddenMode   = "forbidden_mode"
 	SendNoSourceSession = "no_source_session"
 	SendTooLarge        = "too_large"
@@ -87,7 +87,7 @@ func Send(in SendInput) SendDecision {
 	case Unknown:
 		return SendDecision{Answer: sendLater()}
 	case No:
-		answer = refuseSend(SendForbiddenCaller, nil)
+		answer = refuseSend(SendNotInProject, nil)
 	default:
 		if recorded {
 			return SendDecision{Answer: in.Recorded.repeat()}
