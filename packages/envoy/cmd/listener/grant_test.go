@@ -226,9 +226,17 @@ func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t 
 // refused subject and the server's own text, and from the first refused try on /healthz answers
 // 503 and /livez 204: unready while the refusal lasts, and never restarted for it, so it recovers
 // at its next try once the grant is fixed. The row watches those answers from the first refusal
-// to the third, two tries the backoff (1 s, then 2 s) brings again. It catches a start that exits
-// 1 at the refusal, and a holder that answers 200 "degraded" while it retries, which keeps it
-// ready.
+// to the third, two tries the backoff (1 s, then 2 s) brings again.
+//
+// A bus that answers nothing for the lease's validity ends the term, on a loaded runner too. The
+// pod is then a standby, which is ready, until it holds the lease again and its next try is
+// refused; a holder whose last try went unanswered is ready too, since it knows of no refusal. So
+// a 200 is right only as a degraded standby, after the log line of the lost lease or with an
+// error that names a try the server did not refuse. The row then stalls the bus until the lease
+// is lost, and wants it taken back and the refusal's 503 again.
+//
+// It catches a start that exits 1 at the refusal, a holder that answers 200 "degraded" while it
+// retries, which keeps it ready, and a pod that never takes back the lease it lost.
 func TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready(t *testing.T) {
 	t.Parallel()
 	const (
@@ -256,14 +264,30 @@ func TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready(t *testi
 				!strings.Contains(fmt.Sprint(record["error"]), `Permissions Violation for Publish to "`+fmt.Sprint(record["subject"])+`"`)
 		})
 	}
+	const lapsedLine = "listener lease lapsed"
+	lapses := func() int { return strings.Count(listener.Output.String(), lapsedLine) }
+	leaseLost := func() bool {
+		output := listener.Output.String()
+		return strings.LastIndex(output, lapsedLine) > strings.LastIndex(output, durableGrantRefusedLine)
+	}
 	check := func() {
 		select {
 		case <-listener.Exited:
 			t.Fatalf("the listener exited at its refused durable create:\n%s", listener.Output.String())
 		default:
 		}
-		if status, body := callListener(t, listener.port, http.MethodGet, "/healthz", ""); status != http.StatusServiceUnavailable {
-			t.Fatalf("/healthz answered %d %s while the grant refused the durable's create, want 503:\n%s", status, body, listener.Output.String())
+		lostBefore, lapsesBefore := leaseLost(), lapses()
+		status, body := callListener(t, listener.port, http.MethodGet, "/healthz", "")
+		if status != http.StatusServiceUnavailable {
+			var health listenerwire.Health
+			if err := json.Unmarshal([]byte(body), &health); err != nil || status != http.StatusOK ||
+				health.Status != listenerwire.HealthDegraded || health.Role != listenerwire.RoleStandby {
+				t.Fatalf("/healthz answered %d %s (%v), want 503 for the refusal or 200 as a degraded standby:\n%s", status, body, err, listener.Output.String())
+			}
+			unanswered := strings.Contains(health.Error, "the durable consumer: ") && !strings.Contains(health.Error, "Permissions Violation")
+			if !unanswered && !lostBefore && !testwait.Holds(5*time.Second, testwait.Poll, func() bool { return lapses() > lapsesBefore }) {
+				t.Fatalf("/healthz answered %d %s while the pod held the lease and the grant refused the durable's create, want 503:\n%s", status, body, listener.Output.String())
+			}
 		}
 		if status, body := callListener(t, listener.port, http.MethodGet, "/livez", ""); status != http.StatusNoContent {
 			t.Fatalf("/livez answered %d %s while the grant refused the durable's create, want 204:\n%s", status, body, listener.Output.String())
@@ -277,9 +301,25 @@ func TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready(t *testi
 	if *startWatch > 0 {
 		watchListenerStart(recordTime(t, refusals()[0], "ts"), check)
 	}
+
+	lapsed := lapses()
+	thaw := granted.Freeze(t)
+	testwait.WithinPolling(t, 30*time.Second, 200*time.Millisecond, "the listener to lose its lease while the bus answers nothing", func() bool {
+		check()
+		return lapses() > lapsed
+	})
+	thaw()
+	testwait.WithinPolling(t, 30*time.Second, 200*time.Millisecond, "the listener to take its lease back and answer 503 for the refusal again", func() bool {
+		check()
+		status, body := callListener(t, listener.port, http.MethodGet, "/healthz", "")
+		return !leaseLost() && status == http.StatusServiceUnavailable && strings.Contains(body, "Permissions Violation")
+	})
+
 	for _, line := range []string{durableRefusedLine, "durable consumer read failed; retrying"} {
-		if strings.Contains(listener.Output.String(), line) {
-			t.Fatalf("the listener logged %q for a refusal of its grant, want only %q:\n%s", line, durableGrantRefusedLine, listener.Output.String())
+		for _, record := range linesIn(listener.Output.String(), line, nil) {
+			if strings.Contains(fmt.Sprint(record["error"]), "Permissions Violation") {
+				t.Fatalf("the listener logged %q for a refusal of its grant, want only %q:\n%s", line, durableGrantRefusedLine, listener.Output.String())
+			}
 		}
 	}
 }
