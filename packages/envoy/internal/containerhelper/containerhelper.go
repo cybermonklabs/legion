@@ -25,21 +25,11 @@ type Reply interface {
 
 type Starter[A Args, R Reply] func(ctx context.Context, args A, log *os.File) (R, func() error, error)
 
-type Actor[A Args, R Reply] func(ctx context.Context, args A) (R, error)
-
 func Run[A Args, R Reply](command string, start Starter[A, R]) int {
-	return run(command, start, nil, nil)
-}
-
-func RunActing[A Args, R Reply](command string, start Starter[A, R], act Actor[A, R]) int {
-	return run(command, start, act, nil)
-}
-
-func run[A Args, R Reply](command string, start Starter[A, R], act Actor[A, R], closed func()) int {
 	signal.Ignore(syscall.SIGPIPE)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	h := &Helper[A, R]{ctx: ctx, start: start, act: act, closedHook: closed, running: map[string]*running{}}
+	h := &Helper[A, R]{ctx: ctx, start: start, running: map[string]*running{}}
 	server := rpc.NewServer()
 	if err := server.RegisterName("Helper", h); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: register the service: %v\n", command, err)
@@ -70,10 +60,8 @@ func (stdio) Close() error                { return errors.Join(os.Stdin.Close(),
 var _ io.ReadWriteCloser = stdio{}
 
 type Helper[A Args, R Reply] struct {
-	ctx        context.Context
-	start      Starter[A, R]
-	act        Actor[A, R]
-	closedHook func()
+	ctx   context.Context
+	start Starter[A, R]
 
 	mu       sync.Mutex
 	running  map[string]*running
@@ -123,26 +111,6 @@ func (h *Helper[A, R]) Start(args A, reply *R) error {
 	return nil
 }
 
-func (h *Helper[A, R]) Act(args A, reply *R) error {
-	if h.act == nil {
-		return fmt.Errorf("this helper does no action, so it does not act on %s", args.What())
-	}
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		return errors.New("the helper is ending, so it acts on nothing")
-	}
-	h.starting.Add(1)
-	h.mu.Unlock()
-	defer h.starting.Done()
-	acted, err := h.act(h.ctx, args)
-	if err != nil {
-		return err
-	}
-	*reply = acted
-	return nil
-}
-
 func (h *Helper[A, R]) Stop(id string, removed *bool) error {
 	h.mu.Lock()
 	r, ok := h.running[id]
@@ -162,9 +130,6 @@ func (h *Helper[A, R]) removeAll() error {
 	h.mu.Lock()
 	h.closed = true
 	h.mu.Unlock()
-	if h.closedHook != nil {
-		h.closedHook()
-	}
 	h.starting.Wait()
 	h.mu.Lock()
 	all := maps.Clone(h.running)

@@ -170,7 +170,7 @@ func startWeedServer(t testing.TB) server {
 	}
 	sockets := testtmp.Dir(t, "seaweedfs-filer.sock")
 	args := []string{"server", "-dir=" + data, "-ip=127.0.0.1", "-s3",
-		"-volume.max=0", "-master.volumePreallocate", "-master.volumeSizeLimitMB=1024",
+		"-volume.max=0", "-master.volumeSizeLimitMB=128",
 		"-master.raftHashicorp", "-master.raftBootstrap", "-filer.collection=" + s.collection,
 		"-filer.localSocket=" + filepath.Join(sockets, "seaweedfs-filer.sock"), "-s3.localSocket=" + filepath.Join(sockets, "seaweedfs-s3.sock"),
 	}
