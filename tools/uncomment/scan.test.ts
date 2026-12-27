@@ -91,6 +91,69 @@ let x = 4;
 `,
   },
   {
+    path: "tags.ts",
+    source: `/** @import { Shape } from "./shape" */
+export const first = 1;
+
+/** Adds two numbers. */
+export function add(a: number, b: number): number {
+  return a + b;
+}
+
+/** @internal */
+export function hidden(): number {
+  return 0;
+}
+
+export interface Box {
+  /** @internal */
+  size: number;
+  /** The box's name. */
+  name: string;
+}
+
+/** @deprecated Use \`add\`. */
+export function plus(a: number, b: number): number {
+  return a + b;
+}
+
+/** @overload */
+export function pick(value: string): string;
+export function pick(value: string): string {
+  return value;
+}
+`,
+    want: `/** @import { Shape } from "./shape" */
+export const first = 1;
+
+export function add(a: number, b: number): number {
+  return a + b;
+}
+
+/** @internal */
+export function hidden(): number {
+  return 0;
+}
+
+export interface Box {
+  /** @internal */
+  size: number;
+  name: string;
+}
+
+/** @deprecated Use \`add\`. */
+export function plus(a: number, b: number): number {
+  return a + b;
+}
+
+/** @overload */
+export function pick(value: string): string;
+export function pick(value: string): string {
+  return value;
+}
+`,
+  },
+  {
     path: "generated.ts",
     source: "// @generated\n// Leave this alone.\nexport const a = 1;\n",
     want: "// @generated\n// Leave this alone.\nexport const a = 1;\n",
