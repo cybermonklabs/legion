@@ -2,6 +2,7 @@ package topology_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -102,42 +103,91 @@ func applyMakesAReservedRowsAbsentStreamNothingWithholds(t *testing.T, h *hub) {
 	}
 }
 
-// ENVOY_MAILBOXES' row, at a fixture capacity in place of the counts its owners owe and at a fixture
-// max_msg_size of its own, since the role service's growth term of it is owed too, so that
-// ENVOY_NOTIFICATIONS' fixture value would not give it one, takes the same first creation where
-// nothing withholds its one capture: the stream is made with its republish, its per-message TTLs and
-// its denied purge, and Check then finds no difference. The table's own row,
-// whose byte limit and max_msg_size wait for those inputs, is never made and never asked about:
-// Apply owes it as unresolved. The breaks it catches are a first creation that asks nothing, a
-// republish Check cannot match, and an unresolved reserved row made.
-func applyMakesTheMailboxStreamAtAFixtureCapacity(t *testing.T, h *hub) {
-	row := rowNamed(t, topology.MailboxStream)
+// Both mailbox streams' rows, each at a fixture max_msg_size, take the same first creation on one
+// hub where nothing withholds their captures, each asked about by its own: ENVOY_MAILBOXES is made
+// with its message limit, its republish, its per-message TTLs and its 72-hour window,
+// ENVOY_ROLE_MAILBOXES with none of them and with purges allowed, each with an identity of its own,
+// and Check then finds no difference. Each stores its own mail: a role copy that expects its subject
+// empty is stored once, a second is refused until a purge of its subject and sequence ends the
+// first, and the purge leaves another role's copy stored. The table's own rows, whose max_msg_size
+// waits for the source limit, are never made and never asked about: Apply owes them as unresolved.
+// The breaks it catches are a first creation that asks nothing, two rows whose captures overlap, a
+// republish Check cannot match, a denied purge, and an unresolved reserved row made.
+func applyMakesTheTwoMailboxStreamsAtAFixtureMsgSize(t *testing.T, h *hub) {
+	rows := []topology.Store{rowNamed(t, topology.MailboxStream), rowNamed(t, topology.RoleMailboxStream)}
+	read := &single{admin: h.admin}
 	var asked withholding
-	changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{Hold: true, BeforeCut: true, Withheld: asked.why})
-	if err != nil || len(changes) != 1 || changes[0].Owing != reconcile.OwedUnresolved || len(asked.asked) != 0 {
-		t.Fatalf("apply of the unresolved row returned %v (%v), asking Withheld about %v; want it owed as unresolved and Withheld asked nothing", changes, err, asked.asked)
+	options := reconcile.Options{Hold: true, BeforeCut: true, Withheld: asked.why}
+	changes, err := reconcile.Apply(testwait.Context(t), h.api, rows, options)
+	unresolved := map[changeKey]reconcile.Owing{{topology.MailboxStream, "", ""}: reconcile.OwedUnresolved, {topology.RoleMailboxStream, "", ""}: reconcile.OwedUnresolved}
+	if err != nil || len(changes) != 2 || !maps.Equal(owings(changes), unresolved) || len(asked.asked) != 0 {
+		t.Fatalf("apply of the unresolved rows returned %v (%v), asking Withheld about %v; want both owed as unresolved and Withheld asked nothing", changes, err, asked.asked)
 	}
-	if _, there := (&single{admin: h.admin}).streamConfig(t, topology.MailboxStream); there {
-		t.Fatal("apply made ENVOY_MAILBOXES while its byte limit waits")
+	for _, row := range rows {
+		if _, there := read.streamConfig(t, row.Name()); there {
+			t.Fatalf("apply made %s while a limit of it waits", row.Name())
+		}
 	}
-	fixture := atFixtureMsgSize(row)
-	stream := *fixture.Stream
-	stream.MaxBytes = 64 << 20
-	fixture.Stream = &stream
-	changes, err = reconcile.Apply(testwait.Context(t), h.api, []topology.Store{fixture}, reconcile.Options{Hold: true, BeforeCut: true, Withheld: asked.why})
-	if err != nil || !slices.Equal(changes, []reconcile.Change{{Stream: topology.MailboxStream}}) {
-		t.Fatalf("apply returned %v (%v), want ENVOY_MAILBOXES made", changes, err)
+
+	fixtures := []topology.Store{atFixtureMsgSize(rows[0]), atFixtureMsgSize(rows[1])}
+	changes, err = reconcile.Apply(testwait.Context(t), h.api, fixtures, options)
+	if err != nil || !slices.Equal(changes, []reconcile.Change{{Stream: topology.MailboxStream}, {Stream: topology.RoleMailboxStream}}) {
+		t.Fatalf("apply returned %v (%v), want both mailbox streams made", changes, err)
 	}
-	if len(asked.asked) != 1 || !slices.Equal(asked.asked[0], []string{"notifications.envoy.mailbox.>"}) {
-		t.Fatalf("Withheld was asked about %v, want ENVOY_MAILBOXES' one capture once", asked.asked)
+	captures := [][]string{
+		{"notifications.envoy.mailbox.session.>", "notifications.envoy.mailbox.fence.>", "notifications.envoy.mailbox.hold.barrier"},
+		{"notifications.envoy.mailbox.role.>"},
 	}
-	config, _ := (&single{admin: h.admin}).streamConfig(t, topology.MailboxStream)
-	if config.RePublish == nil || config.RePublish.Source != "notifications.envoy.mailbox.session.>" || config.RePublish.Destination != "envoy.live.session.>" ||
-		!config.AllowMsgTTL || !config.DenyPurge || config.Duplicates != 72*time.Hour {
-		t.Fatalf("ENVOY_MAILBOXES was made as %+v, want its row's republish, per-message TTLs, denied purge and 72-hour window", config)
+	if !slices.EqualFunc(asked.asked, captures, slices.Equal[[]string]) {
+		t.Fatalf("Withheld was asked about %v, want each mailbox stream's captures once, %v", asked.asked, captures)
 	}
-	if differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{fixture}, nil); err != nil || len(differences) != 0 {
+	session, _ := read.streamConfig(t, topology.MailboxStream)
+	if session.RePublish == nil || session.RePublish.Source != "notifications.envoy.mailbox.session.>" || session.RePublish.Destination != "envoy.live.session.>" ||
+		session.MaxMsgs != 4_000_000 || !session.AllowMsgTTL || session.DenyPurge || session.Duplicates != 72*time.Hour {
+		t.Fatalf("ENVOY_MAILBOXES was made as %+v, want its row's 4,000,000 messages, republish, per-message TTLs, allowed purge and 72-hour window", session)
+	}
+	role, _ := read.streamConfig(t, topology.RoleMailboxStream)
+	if role.RePublish != nil || role.AllowMsgTTL || role.DenyDelete || role.DenyPurge || role.MaxAge != 0 || role.Duplicates != 2*time.Minute {
+		t.Fatalf("ENVOY_ROLE_MAILBOXES was made as %+v, want no republish, message TTL, denied delete or purge or age, and the server's 2-minute window", role)
+	}
+	sessionID, roleID := session.Metadata[topology.StreamIDMetadataKey], role.Metadata[topology.StreamIDMetadataKey]
+	if !streamID.MatchString(sessionID) || !streamID.MatchString(roleID) || sessionID == roleID {
+		t.Fatalf("the mailbox streams were made with the identities %q and %q, want a fresh one each", sessionID, roleID)
+	}
+	if differences, err := reconcile.Check(testwait.Context(t), h.api, fixtures, nil); err != nil || len(differences) != 0 {
 		t.Fatalf("after the first creation Check finds %v (%v), want nothing", differences, err)
+	}
+
+	h.settle(t, fixtures)
+	const (
+		sessionCopy = "notifications.envoy.mailbox.session.ses_a.ctx_a"
+		roleCopy    = "notifications.envoy.mailbox.role.INFRA.reviewer.c1"
+		otherCopy   = "notifications.envoy.mailbox.role.INFRA.planner.c2"
+	)
+	publish := func(subject string) (*nats.PubAck, error) {
+		return h.admin.Publish(subject, []byte("copy"), nats.ExpectLastSequencePerSubject(0), nats.Context(testwait.Context(t)))
+	}
+	stored := map[string]*nats.PubAck{}
+	for subject, want := range map[string]string{sessionCopy: topology.MailboxStream, roleCopy: topology.RoleMailboxStream, otherCopy: topology.RoleMailboxStream} {
+		ack, err := publish(subject)
+		if err != nil || ack.Stream != want {
+			t.Fatalf("the publish of %s returned %+v (%v), want it stored in %s", subject, ack, err, want)
+		}
+		stored[subject] = ack
+	}
+	var refused *nats.APIError
+	if ack, err := publish(roleCopy); !errors.As(err, &refused) {
+		t.Fatalf("a second copy on %s while the first is unread returned %+v (%v), want the server's refusal", roleCopy, ack, err)
+	}
+	purge := &nats.StreamPurgeRequest{Subject: roleCopy, Sequence: stored[roleCopy].Sequence + 1}
+	if err := h.admin.PurgeStream(topology.RoleMailboxStream, purge, nats.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("purge the role copy: %v", err)
+	}
+	if left := h.streamInfo(t, topology.RoleMailboxStream).State.Msgs; left != 1 {
+		t.Fatalf("the purge of one of two role copies left %d messages, want the other copy alone", left)
+	}
+	if _, err := publish(roleCopy); err != nil {
+		t.Fatalf("a copy on the purged subject: %v", err)
 	}
 }
 

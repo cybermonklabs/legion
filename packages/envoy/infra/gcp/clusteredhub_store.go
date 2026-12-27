@@ -10,11 +10,11 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The held raise (spec R7) may lift ENVOY_NOTIFICATIONS' or ENVOY_MAILBOXES' byte limit by a
-// hold's W + P_src, and what it admitted stays stored above the declared limit until it ages out,
-// so each server keeps room for the n_r lossy recoveries in 72 hours (R1) and for the barriers of
-// every other hold in that time, nats-server's reservation check counting one replica on each
-// server.
+// The held raise (spec R7) may lift the byte limit of ENVOY_NOTIFICATIONS or of either mailbox
+// stream by a hold's W + P_src, and what it admitted stays stored above the declared limit until it
+// ages out, so each server keeps room for the n_r lossy recoveries in 72 hours (R1) and for the
+// barriers of every other hold in that time, nats-server's reservation check counting one replica on
+// each server.
 const (
 	clusteredHubLossyRecoveries = 3
 	clusteredHubBarriersPerHold = 2
@@ -67,7 +67,7 @@ var readClusteredHubTable = sync.OnceValues(func() (clusteredHubTable, error) {
 				table.owed = append(table.owed, owedLimit(name, limit, owners))
 			}
 		}
-		if name != topology.Stream && name != topology.MailboxStream {
+		if name != topology.Stream && name != topology.MailboxStream && name != topology.RoleMailboxStream {
 			continue
 		}
 		barriers, err := otherHoldsBarriers(store)

@@ -1,0 +1,16 @@
+# nats-role-mailboxes-left-out: the store table names no ENVOY_ROLE_MAILBOXES, so the topology table's default places it in STORE and gives today's clients its reads at containment.
+# package: ./natslayout/
+# must fail: TestTheMarkStoresAndRoleMailHaveNoOrdinaryCLIENTSImportsAtContainment/ENVOY_ROLE_MAILBOXES
+# must fail: TestOnlyStoreAccountsHoldJetStream/containment
+# package: ./infra/core/
+# must fail: TestEachStepRendersItsGolden/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -64,7 +64,6 @@
+ 		{bus.Stream, JetStreamAccount, true},
+ 		{natsgrant.HoldBarrierStream, JetStreamAccount, false},
+ 		{native.MailboxStream, MailboxesAccount, false},
+-		{topology.RoleMailboxStream, MailboxesAccount, false},
+ 	}
+ 	bucket := func(name, account string, today bool) {
+ 		rows = append(rows, store{kvStream + name, account, today})

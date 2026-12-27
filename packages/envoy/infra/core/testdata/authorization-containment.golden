@@ -68,7 +68,7 @@ accounts {
       {"accounts": ["CLIENTS"], "stream": "_INBOX_envoy.listener.*.notifications.>"}
     ]
   }
-  # The mailbox stream alone, so no consumer creator of another store can aim a delivery at a subject it captures.
+  # The two mailbox streams alone, so no consumer creator of another store can aim a delivery at a subject they capture.
   MAILBOXES {
     jetstream: enabled
     exports: [

@@ -11,7 +11,9 @@ import (
 // row states, ten times the measured count or the rate's messages where larger, and for a new store
 // its byte limit ÷ its mean message size; a row whose input is owed counts at its stated terms where
 // its byte limit is a placeholder below them, and names what it waits for. The breaks it catches:
-// ENVOY_CI_EVENTS at one subject per message, a rate ignored, a placeholder floor taken as a bound.
+// ENVOY_CI_EVENTS at one subject per message, a rate ignored, a placeholder floor taken as a bound,
+// ENVOY_MAILBOXES counted below its message limit, and ENVOY_ROLE_MAILBOXES counted at its byte
+// limit, twice the 2.75 million copies it holds.
 func TestEachStoreTakesItsR2SubjectCount(t *testing.T) {
 	t.Parallel()
 	want := map[string]struct {
@@ -19,7 +21,8 @@ func TestEachStoreTakesItsR2SubjectCount(t *testing.T) {
 		owed        bool
 	}{
 		topology.Stream:                          {"1496200", "ten times", false},
-		topology.MailboxStream:                   {"806", "stated terms count", true},
+		topology.MailboxStream:                   {"4000000", "message-count limit", false},
+		topology.RoleMailboxStream:               {"2750000", "2.75 million copies at the most", false},
 		topology.ControlStream:                   {"5760", "stated terms count", true},
 		"KV_" + topology.DPoPProofBucket:         {"92310", "rates write in their hold", false},
 		"KV_" + topology.LegionAgentBucket:       {"0", "ten times", false},

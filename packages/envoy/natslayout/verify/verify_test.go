@@ -335,7 +335,6 @@ var (
 	contextReset         = fixtureServices[1]
 	contextFlowFirst     = fixtureServices[2]
 	contextFlowSecond    = fixtureServices[3]
-	mailboxCapture       = []string{"notifications.envoy.mailbox.>"}
 	readerPresenceReset  = "$JS.API.CONSUMER.RESET.KV_envoy_presence.fanout-presence-0"
 	readerPresenceCreate = "$JS.API.CONSUMER.CREATE.KV_envoy_presence.fanout-presence-0"
 	dispatchOccupant     = natslayout.Occupant{Kind: natsgrant.KindDispatch, User: natscred.ServiceUser}
@@ -509,7 +508,6 @@ func verifierRows() []verifierRow {
 			importStream(t, &in.Layout, natslayout.JetStreamAccount, natslayout.ClientsAccount, "ordinary.*.>", natslayout.MapTo("notifications.envoy.$1.session"))
 		}, RuleImportMapping, "notifications.envoy.$1.session", false},
 		{"map-mailbox-fence-after-cut", containment, func(t *testing.T, in *Input) {
-			in.Captures["ENVOY_MAILBOXES"] = mailboxCapture
 			importStream(t, &in.Layout, natslayout.MailboxesAccount, natslayout.ClientsAccount, "ordinary.x", natslayout.MapTo("notifications.envoy.mailbox.fence.p1"))
 		}, RuleProtectedStreamImport, "notifications.envoy.mailbox.fence.p1", false},
 		{"map-context-head", containment, func(t *testing.T, in *Input) {
@@ -644,9 +642,11 @@ func verifierRows() []verifierRow {
 			moveStream(t, &in.Layout, "KV_envoy_webhook_redelivery", natslayout.LegacyAccount)
 		}, RuleContainmentAccount, "$KV.envoy_webhook_redelivery.>", false},
 		{"mailboxes-in-notifications", containment, func(t *testing.T, in *Input) {
-			in.Captures["ENVOY_MAILBOXES"] = mailboxCapture
 			moveStream(t, &in.Layout, "ENVOY_MAILBOXES", natslayout.JetStreamAccount)
-		}, RuleContainmentAccount, "notifications.envoy.mailbox.>", false},
+		}, RuleContainmentAccount, "notifications.envoy.mailbox.session.>", false},
+		{"role-mailboxes-in-notifications", containment, func(t *testing.T, in *Input) {
+			moveStream(t, &in.Layout, "ENVOY_ROLE_MAILBOXES", natslayout.JetStreamAccount)
+		}, RuleContainmentAccount, "notifications.envoy.mailbox.role.>", false},
 		{"leases-and-succession-together", containment, func(t *testing.T, in *Input) {
 			moveStream(t, &in.Layout, "KV_envoy_role_succession", natslayout.RoleLeasesAccount)
 			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.RoleLeasesAccount, "$JS.API.CONSUMER.CREATE.KV_envoy_role_succession.role-markers.>", "")
@@ -1001,19 +1001,20 @@ func verifierRows() []verifierRow {
 }
 
 var rowReaches = map[string]struct{ creator, stream, capture string }{
-	"context-records-in-legacy":      {natslayout.ClientsAccount, "KV_envoy_interests", "$KV.envoy_context_records.>"},
-	"roles-in-legacy":                {natslayout.ClientsAccount, "KV_envoy_interests", "$KV.envoy_roles.>"},
-	"ci-state-in-legacy":             {natslayout.ClientsAccount, "KV_envoy_interests", "$KV.envoy_ci_state.>"},
-	"redelivery-in-legacy":           {natslayout.ClientsAccount, "KV_envoy_interests", "$KV.envoy_webhook_redelivery.>"},
-	"mailboxes-in-notifications":     {natslayout.ClientsAccount, "ENVOY_NOTIFICATIONS", "notifications.envoy.mailbox.>"},
-	"leases-and-succession-together": {natslayout.RoleAccount, "KV_envoy_role_succession", "$KV.envoy_role_leases.>"},
-	"shared-delivery-prefix":         {natslayout.ClientsAccount, "KV_envoy_ci_state", "_INBOX_envoy.listener.*.legacy.>"},
-	"imported-deliver-over-capture":  {natslayout.ClientsAccount, "KV_envoy_interests", "notifications.team.>"},
-	"five-token-create":              {"listener/service", "ENVOY_NOTIFICATIONS", ""},
-	"durable-create":                 {"listener/service", "ENVOY_NOTIFICATIONS", ""},
-	"free-name-without-deny":         {"listener/service", "ENVOY_NOTIFICATIONS", ""},
-	"webhook-ci-creates-kept":        {"webhook-listener/service", "ENVOY_CI_EVENTS", ""},
-	"listener-bucket-update-kept":    {"listener/service", "KV_envoy_consumer_repairs", ""},
+	"context-records-in-legacy":       {natslayout.ClientsAccount, "KV_envoy_interests", "$KV.envoy_context_records.>"},
+	"roles-in-legacy":                 {natslayout.ClientsAccount, "KV_envoy_interests", "$KV.envoy_roles.>"},
+	"ci-state-in-legacy":              {natslayout.ClientsAccount, "KV_envoy_interests", "$KV.envoy_ci_state.>"},
+	"redelivery-in-legacy":            {natslayout.ClientsAccount, "KV_envoy_interests", "$KV.envoy_webhook_redelivery.>"},
+	"mailboxes-in-notifications":      {natslayout.ClientsAccount, "ENVOY_NOTIFICATIONS", "notifications.envoy.mailbox.session.>"},
+	"role-mailboxes-in-notifications": {natslayout.ClientsAccount, "ENVOY_NOTIFICATIONS", "notifications.envoy.mailbox.role.>"},
+	"leases-and-succession-together":  {natslayout.RoleAccount, "KV_envoy_role_succession", "$KV.envoy_role_leases.>"},
+	"shared-delivery-prefix":          {natslayout.ClientsAccount, "KV_envoy_ci_state", "_INBOX_envoy.listener.*.legacy.>"},
+	"imported-deliver-over-capture":   {natslayout.ClientsAccount, "KV_envoy_interests", "notifications.team.>"},
+	"five-token-create":               {"listener/service", "ENVOY_NOTIFICATIONS", ""},
+	"durable-create":                  {"listener/service", "ENVOY_NOTIFICATIONS", ""},
+	"free-name-without-deny":          {"listener/service", "ENVOY_NOTIFICATIONS", ""},
+	"webhook-ci-creates-kept":         {"webhook-listener/service", "ENVOY_CI_EVENTS", ""},
+	"listener-bucket-update-kept":     {"listener/service", "KV_envoy_consumer_repairs", ""},
 }
 
 func TestTheVerifierRefuses(t *testing.T) {

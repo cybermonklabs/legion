@@ -7244,9 +7244,9 @@
                   "jetstream": {
                     "enabled": true,
                     "fileStore": {
-                      "maxSize": "2292Gi",
+                      "maxSize": "2338Gi",
                       "pvc": {
-                        "size": "2547Gi"
+                        "size": "2598Gi"
                       }
                     },
                     "memoryStore": {
@@ -7293,7 +7293,7 @@
                 },
                 "container": {
                   "env": {
-                    "GOMEMLIMIT": "58657MiB"
+                    "GOMEMLIMIT": "60807MiB"
                   },
                   "image": {
                     "fullImageName": "example.invalid/nats:2.0.0-alpine@sha256:5555555555555555555555555555555555555555555555555555555555555555"
@@ -7301,11 +7301,11 @@
                   "resources": {
                     "limits": {
                       "cpu": "14",
-                      "memory": "85Gi"
+                      "memory": "88Gi"
                     },
                     "requests": {
                       "cpu": "14",
-                      "memory": "85Gi"
+                      "memory": "88Gi"
                     }
                   }
                 },
@@ -7322,7 +7322,7 @@
                     "metadata": {
                       "annotations": {
                         "envoy-infra.sjawhar.dev/deny-render": "e3c52b49222f05485867bd8c5bb6e66c9de7fddb985eed1ef3cf6414355a08cd",
-                        "envoy-infra.sjawhar.dev/max-file-store": "2292Gi",
+                        "envoy-infra.sjawhar.dev/max-file-store": "2338Gi",
                         "envoy-infra.sjawhar.dev/no-auth-user": "UCNPQVMRWOOJWCD7XDVLH6MEOVFBMTV4LAQSKZYROSETYJVFAWDMNKVA"
                       }
                     },
@@ -8740,9 +8740,9 @@
                   "jetstream": {
                     "enabled": true,
                     "fileStore": {
-                      "maxSize": "2292Gi",
+                      "maxSize": "2338Gi",
                       "pvc": {
-                        "size": "2547Gi"
+                        "size": "2598Gi"
                       }
                     },
                     "memoryStore": {
@@ -8791,7 +8791,7 @@
                 },
                 "container": {
                   "env": {
-                    "GOMEMLIMIT": "58657MiB"
+                    "GOMEMLIMIT": "60807MiB"
                   },
                   "image": {
                     "fullImageName": "example.invalid/nats:2.0.0-alpine@sha256:5555555555555555555555555555555555555555555555555555555555555555"
@@ -8799,11 +8799,11 @@
                   "resources": {
                     "limits": {
                       "cpu": "14",
-                      "memory": "85Gi"
+                      "memory": "88Gi"
                     },
                     "requests": {
                       "cpu": "14",
-                      "memory": "85Gi"
+                      "memory": "88Gi"
                     }
                   }
                 },
@@ -8820,7 +8820,7 @@
                     "metadata": {
                       "annotations": {
                         "envoy-infra.sjawhar.dev/deny-render": "ae3e2607da74e13a25057063eaf8ba98aa33be002570ed27e1acd1195e6503de",
-                        "envoy-infra.sjawhar.dev/max-file-store": "2292Gi",
+                        "envoy-infra.sjawhar.dev/max-file-store": "2338Gi",
                         "envoy-infra.sjawhar.dev/no-auth-user": "UCNPQVMRWOOJWCD7XDVLH6MEOVFBMTV4LAQSKZYROSETYJVFAWDMNKVA"
                       }
                     },
@@ -11108,9 +11108,9 @@
                   "jetstream": {
                     "enabled": true,
                     "fileStore": {
-                      "maxSize": "2292Gi",
+                      "maxSize": "2338Gi",
                       "pvc": {
-                        "size": "2547Gi"
+                        "size": "2598Gi"
                       }
                     },
                     "memoryStore": {
@@ -11159,7 +11159,7 @@
                 },
                 "container": {
                   "env": {
-                    "GOMEMLIMIT": "58657MiB"
+                    "GOMEMLIMIT": "60807MiB"
                   },
                   "image": {
                     "fullImageName": "example.invalid/nats:2.0.0-alpine@sha256:5555555555555555555555555555555555555555555555555555555555555555"
@@ -11167,11 +11167,11 @@
                   "resources": {
                     "limits": {
                       "cpu": "14",
-                      "memory": "85Gi"
+                      "memory": "88Gi"
                     },
                     "requests": {
                       "cpu": "14",
-                      "memory": "85Gi"
+                      "memory": "88Gi"
                     }
                   }
                 },
@@ -11188,7 +11188,7 @@
                     "metadata": {
                       "annotations": {
                         "envoy-infra.sjawhar.dev/deny-render": "ae3e2607da74e13a25057063eaf8ba98aa33be002570ed27e1acd1195e6503de",
-                        "envoy-infra.sjawhar.dev/max-file-store": "2292Gi",
+                        "envoy-infra.sjawhar.dev/max-file-store": "2338Gi",
                         "envoy-infra.sjawhar.dev/no-auth-user": "UCNPQVMRWOOJWCD7XDVLH6MEOVFBMTV4LAQSKZYROSETYJVFAWDMNKVA"
                       }
                     },

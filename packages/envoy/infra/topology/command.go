@@ -59,16 +59,16 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
   A bucket a listener copies is never made: apply updates one the hub holds, names a missing one
     with its repair, applies every other store and exits 1.
   apply and deny-check read their pod input from the environment, and a malformed value exits 2:
-    ENVOY_TOPOLOGY_HOLD unset or reserved holds the reserved rows, ENVOY_NOTIFICATIONS' and
-      ENVOY_MAILBOXES'. For a reserved stream the hub holds, apply prints a held line, sends no
-      create or update of the stream or its consumers, makes each declared consumer it lacks, and
-      refuses every other difference. A reserved stream the hub lacks it makes only on a stack that
-      has not cut, which the pre-cut grant the run expects shows, and only where its create
-      captures no protected family: its first creation, one create of the complete row but its
-      keyed lanes, which the hub refuses where the stream exists, a read back compared with the
-      row, then its declared consumers. After the cut it refuses the missing stream. Under the
-      hold a refusal, an update the hub has no file-store room for included, exits 0. off holds
-      nothing, makes no missing reserved stream and refuses it, and a refusal exits 1.
+    ENVOY_TOPOLOGY_HOLD unset or reserved holds the reserved rows, ENVOY_NOTIFICATIONS',
+      ENVOY_MAILBOXES' and ENVOY_ROLE_MAILBOXES'. For a reserved stream the hub holds, apply prints
+      a held line, sends no create or update of the stream or its consumers, makes each declared
+      consumer it lacks, and refuses every other difference. A reserved stream the hub lacks it
+      makes only on a stack that has not cut, which the pre-cut grant the run expects shows, and
+      only where its create captures no protected family: its first creation, one create of the
+      complete row but its keyed lanes, which the hub refuses where the stream exists, a read back
+      compared with the row, then its declared consumers. After the cut it refuses the missing
+      stream. Under the hold a refusal, an update the hub has no file-store room for included, exits
+      0. off holds nothing, makes no missing reserved stream and refuses it, and a refusal exits 1.
     A protected family is a capture production does not hold, such as
       notifications.envoy.mailbox.> or notifications.envoy.control.>. This release cannot read
       that the auth service denies one, so it withholds each row that adds one to its stream.

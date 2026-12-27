@@ -28,6 +28,12 @@ const measureSubjects = "envoy-measure.>"
 
 const measureMaxBytes = 1 << 20
 
+const mailboxMaxMsgs = 4_000_000
+
+const mailboxMaxBytes = 30_518 << 20
+
+const roleMailboxMaxBytes = 12_065 << 20
+
 const catchupSource = `dispatch://INFRA-8632/spec@v36, "Limits, sizes and times", as dispatch://INFRA-7052/spec, "Behavioral contract of the shared stream rows", carries it`
 
 const catchupRecordBytes = 512
@@ -41,6 +47,11 @@ const (
 	markOwnerCaptures    = "notifications.envoy.mark.owner.>"
 	ownerWakeCaptures    = "notifications.envoy.ownerwake.>"
 	notificationsBarrier = "notifications.envoy.hold.barrier"
+	sessionMailboxes     = "notifications.envoy.mailbox.session.>"
+	mailboxFences        = "notifications.envoy.mailbox.fence.>"
+	mailboxBarrier       = "notifications.envoy.mailbox.hold.barrier"
+	roleMailboxes        = "notifications.envoy.mailbox.role.>"
+	roleMailboxBarrier   = "notifications.envoy.mailbox.role.hold.barrier"
 )
 
 func notificationSubjects() []string {
@@ -189,7 +200,7 @@ func streamHoldBarriers(stream, subject string, header []string) Term {
 		},
 		Count: &Number{
 			Value:  strconv.Itoa(2 * holdsIn72Hours),
-			Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1): the stream keeps at most two barrier messages of each hold for 72 hours, two for each hold the schedule and R7 can run in 72 hours: the backup every 30 minutes (R7), 144, and the n_r = 3 lossy recoveries in 72 hours that R1's file-store headroom counts (INFRA-7055 v50 review, item 3)",
+			Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1): each stream's input counts two barrier messages for each hold the schedule and R7 can run in 72 hours: the backup every 30 minutes (R7), 144, and the n_r = 3 lossy recoveries in 72 hours that R1's file-store headroom counts (INFRA-7055 v50 review, item 3)",
 		},
 	}
 }
@@ -210,10 +221,49 @@ func controlSizing() *Sizing {
 
 func mailboxSizing() *Sizing {
 	return &Sizing{
-		Terms: append(fanoutRowTerms(MailboxStream),
-			streamHoldBarriers(MailboxStream, "notifications.envoy.mailbox.hold.barrier", []string{"Nats-TTL: " + (72 * time.Hour).String()}),
-		),
-		Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1): fan-out's sourced upper bound, its marker part 10 × (R_reg + R_ctx + R_rebuild + R_term + R_gap) × (6,843 + 65 × cap) bytes over 72 hours beside its session-copy part, at dispatch://INFRA-8633's rows (legion/INFRA-8633.storage-rows at 77eb8dfd), and the hold barriers; the role service's copies are no input of this stream; the row declares no byte limit while a count of it is owed, so no apply makes the stream",
+		Terms: []Term{
+			fanoutMailboxFences().term,
+			{
+				What: "unread session copies and their markers `notifications.envoy.mailbox.session.>`",
+				Size: Number{
+					Value:  "4000",
+					Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1): INFRA-8632's mean stored session copy, about 4,000 B, where the largest is ENVOY_NOTIFICATIONS' source limit plus 5,323 B of header (Envoy 2026-12-27: 89bcf21b)",
+				},
+				Count: &Number{
+					Value:  "500000",
+					Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1): about 500,000 unread copies at ten times today's load, INFRA-8632's estimate from production's metrics of 2026-12-27: 400,000 still owed when their session ended and kept 72 hours, and 110,000 stored for silent sessions (dispatch://INFRA-8632/comment/69f0e208-bf2a-4fce-95b9-c3f297281f07)",
+					Owed:   "INFRA-8633: the copies and markers that fan-out's deciding run leaves unread at ten times",
+				},
+			},
+			streamHoldBarriers(MailboxStream, mailboxBarrier, []string{"Nats-TTL: " + (72 * time.Hour).String()}),
+		},
+		Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1): max_msgs 4,000,000, and a byte limit that holds that many copies at twice their mean stored size, ⌈2 × 4,000 B × 4,000,000⌉ rounded up to a MiB, so that the count is reached before the bytes; each is more than twice the input at ten times",
+	}
+}
+
+func roleMailboxCopies() *Number {
+	return &Number{
+		Value:  "2750000",
+		Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1): every role send of 72 hours at ten times today's load, all of them unread, since a full stream refuses role mail: 2.75 million copies at the most, each on a subject of its own (dispatch://INFRA-7052/comment/ec4aa969-9a8d-4489-896b-799f2be5fe43)",
+	}
+}
+
+func roleMailboxSizing() *Sizing {
+	return &Sizing{
+		Terms: []Term{
+			{
+				What: "role copies `notifications.envoy.mailbox.role.<project>.<role>.<copy id>`",
+				Size: Number{
+					Value: "2300",
+					Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1): about 2.3 KB a stored copy until INFRA-8535 gives the mean; beside its body a copy holds its subject and the role service's header value, " +
+						"139 + 500 B for a usual role and 304 + 1,215 B for a large one, without the header names and what the server adds (dispatch://INFRA-7052/comment/fce8d446-363f-4ff9-9f4e-b12632c001ca)",
+					Owed: "INFRA-8535: the mean stored size of a role copy, subject and headers included",
+				},
+				Count: roleMailboxCopies(),
+			},
+			streamHoldBarriers(RoleMailboxStream, roleMailboxBarrier, nil),
+		},
+		Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1): the role copies of 72 hours at ten times and the hold barriers of 72 hours; the stream has no age limit and no per-message TTL, so it keeps each barrier past them",
 	}
 }
 
@@ -296,28 +346,50 @@ func rowsINFRA7052() []Store {
 		{
 			Stream: &nats.StreamConfig{
 				Name:        MailboxStream,
-				Subjects:    []string{"notifications.envoy.mailbox.>"},
+				Subjects:    []string{sessionMailboxes, mailboxFences, mailboxBarrier},
 				Retention:   nats.LimitsPolicy,
+				MaxMsgs:     mailboxMaxMsgs,
+				MaxBytes:    mailboxMaxBytes,
 				MaxMsgSize:  mailboxMsgSize,
 				Discard:     nats.DiscardNew,
 				Storage:     nats.FileStorage,
 				Replicas:    Replicas,
 				Duplicates:  72 * time.Hour,
 				AllowMsgTTL: true,
-				DenyPurge:   true,
 				RePublish: &nats.RePublish{
-					Source:      "notifications.envoy.mailbox.session.>",
+					Source:      sessionMailboxes,
 					Destination: "envoy.live.session.>",
 				},
 			},
 			Reserved:       true,
 			Owner:          "INFRA-7052",
-			Writer:         "native fan-out and role-mail services",
-			WriteRule:      "session and role mailbox copies and writer fences; Nats-TTL controls expiry, the role service deletes settled or compacted role copies and old writer-fence versions, and fan-out deletes older mailbox-fence versions",
+			Writer:         "fan-out alone, by single publishes; under a writer hold the held operator puts the hold's barrier",
+			WriteRule:      "session copies, their markers and mailbox fences; Nats-TTL controls a copy's and a marker's expiry, and fan-out deletes older mailbox-fence versions",
 			BackedUp:       true,
 			Sizing:         mailboxSizing(),
 			MaxMsgSizeOwed: mailboxMsgSizeOwed,
-			Source:         "dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\": ENVOY_MAILBOXES' duplicate window of exactly 72 hours and the republish of notifications.envoy.mailbox.session.> to envoy.live.session.>; dispatch://INFRA-7053/spec v39 (Shared identities/subjects, Fan-out storage and recovery, Role mail); direct reads off, purge denied and backup from dispatch://INFRA-7053/comment/1b2b81a3-51de-4b23-91b5-35a44c74c8a8; max_msg_size the source limit plus the growth of fan-out's copy",
+			Source:         "dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\": ENVOY_MAILBOXES' three captures, max_msgs 4,000,000 beside its byte limit, its duplicate window of exactly 72 hours, the republish of notifications.envoy.mailbox.session.> to envoy.live.session.> and deny_purge false, which nats-server lets an update turn on and never back off; dispatch://INFRA-7053/spec v39 (Shared identities/subjects, Fan-out storage and recovery); direct reads off and backup from dispatch://INFRA-7053/comment/1b2b81a3-51de-4b23-91b5-35a44c74c8a8; max_msg_size the source limit plus the growth of fan-out's copy",
+		},
+		{
+			Stream: &nats.StreamConfig{
+				Name:       RoleMailboxStream,
+				Subjects:   []string{roleMailboxes},
+				Retention:  nats.LimitsPolicy,
+				MaxBytes:   roleMailboxMaxBytes,
+				MaxMsgSize: mailboxMsgSize,
+				Discard:    nats.DiscardNew,
+				Storage:    nats.FileStorage,
+				Replicas:   Replicas,
+			},
+			Reserved:       true,
+			Owner:          "INFRA-7052",
+			Writer:         "the role service alone; under a writer hold the held operator puts the hold's barrier",
+			WriteRule:      "one copy on a subject of its own, stored only where that subject holds none (Nats-Expected-Last-Subject-Sequence 0); the role service ends a settled copy by one purge of its subject up to its sequence, no copy leaves by age, and a full stream refuses a new one (discard new)",
+			BackedUp:       true,
+			Sizing:         roleMailboxSizing(),
+			Subjects:       roleMailboxCopies(),
+			MaxMsgSizeOwed: mailboxMsgSizeOwed,
+			Source:         "dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\": ENVOY_ROLE_MAILBOXES captures notifications.envoy.mailbox.role.> alone, with no age limit, message TTL, republish, atomic batch or direct read, deletes and purges allowed, and the server's default duplicate window; in R7's backup set; max_msg_size as ENVOY_MAILBOXES', which leaves no room for the role copy's wrapper, since the role service refuses a copy that does not fit",
 		},
 		{
 			Stream: &nats.StreamConfig{

@@ -22,6 +22,7 @@ var containmentHolders = map[string]string{
 	"ENVOY_NOTIFICATIONS":         "JETSTREAM",
 	"ENVOY_HOLD_BARRIER":          "JETSTREAM",
 	"ENVOY_MAILBOXES":             "MAILBOXES",
+	"ENVOY_ROLE_MAILBOXES":        "MAILBOXES",
 	"KV_envoy_interests":          "LEGACY",
 	"KV_envoy_sessions":           "LEGACY",
 	"KV_envoy_known_sessions":     "LEGACY",
@@ -1101,7 +1102,7 @@ var writerFamilyRows = []struct {
 	{"notifications.envoy.fanout.>", "ENVOY_NOTIFICATIONS", []string{"FANOUT"}},
 	{"notifications.envoy.authority.>", "ENVOY_NOTIFICATIONS", []string{"FANOUT"}},
 	{"notifications.envoy.retire.>", "ENVOY_NOTIFICATIONS", []string{"FANOUT"}},
-	{"notifications.envoy.mailbox.role.>", "ENVOY_MAILBOXES", []string{"ROLE"}},
+	{"notifications.envoy.mailbox.role.>", "ENVOY_ROLE_MAILBOXES", []string{"ROLE"}},
 	{"notifications.envoy.kept.session.>", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 	{"notifications.envoy.kept.daemon.>", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 	{"notifications.envoy.deadletter.r.*.*", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
@@ -1463,18 +1464,27 @@ func TestTheControlStoreCrossesIntoCLIENTSAsDispatchsTwoReadsAlone(t *testing.T)
 	}
 }
 
-func TestTheMarkStoresHaveNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {
+// The two mark stores and the role mailboxes sit in JETSTREAM at the first hold, where CLIENTS'
+// whole JetStream imports carry every store, and in their own accounts at the containment cut,
+// where no import of CLIENTS reaches a call, an acknowledgement, a flow-control reply or a subject
+// of one, so no grant of a client there reads it. The break it catches is one of them left to the
+// topology table's default, which places it in STORE and crosses its reads into CLIENTS.
+func TestTheMarkStoresAndRoleMailHaveNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {
 	t.Parallel()
 	first := declared(t, StepFirstHold, Inputs{})
 	contained := declared(t, StepContainment, Inputs{})
-	for _, bucket := range []string{"envoy_session_marks", "envoy_session_ends"} {
-		t.Run(bucket, func(t *testing.T) {
+	for _, row := range []struct{ name, stream, account, subjects string }{
+		{"envoy_session_marks", "KV_envoy_session_marks", "STORE", "$KV.envoy_session_marks.>"},
+		{"envoy_session_ends", "KV_envoy_session_ends", "STORE", "$KV.envoy_session_ends.>"},
+		{"ENVOY_ROLE_MAILBOXES", "ENVOY_ROLE_MAILBOXES", "MAILBOXES", "notifications.envoy.mailbox.role.>"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			stream := "KV_" + bucket
+			stream := row.stream
 			require.Equal(t, "JETSTREAM", holderOf(first, stream))
-			require.Equal(t, "STORE", holderOf(contained, stream))
+			require.Equal(t, row.account, holderOf(contained, stream))
 			require.Contains(t, first.Moves, Move{Store: stream, From: "$G", To: "JETSTREAM"})
-			require.Contains(t, contained.Moves, Move{Store: stream, From: "JETSTREAM", To: "STORE"})
+			require.Contains(t, contained.Moves, Move{Store: stream, From: "JETSTREAM", To: row.account})
 			for _, subject := range []string{"$JS.API.>", "$JS.ACK.>", "$JS.FC.>"} {
 				require.Contains(t, mustAccount(t, first, "CLIENTS").ServiceImports, ServiceImport{Subject: subject, From: "JETSTREAM"})
 			}
@@ -1485,7 +1495,7 @@ func TestTheMarkStoresHaveNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {
 				"$JS.API.CONSUMER.MSG.NEXT." + stream + ".>", "$JS.API.CONSUMER.DURABLE.CREATE." + stream + ".>",
 				"$JS.ACK." + stream + ".>", "$JS.ACK._.*." + stream + ".>",
 				"$JS.FC." + stream + ".>", "$JS.FC._.*." + stream + ".>",
-				"$KV." + bucket + ".>",
+				row.subjects,
 			}
 			clients := mustAccount(t, contained, "CLIENTS")
 			for _, form := range forms {

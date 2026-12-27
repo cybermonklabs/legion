@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/staticcensus"
@@ -147,7 +146,9 @@ func TestTheDenyReadFindsAFaultByEachRule(t *testing.T) {
 		{name: "a capture of no protected family, under the empty table and no input", captures: []string{"$KV.envoy_ci_state.>", "notifications.agent.>"},
 			table: &empty, env: map[string]string{}, want: map[string][]string{}},
 		{name: "a writer that can publish on its family", captures: []string{"notifications.envoy.mailbox.>"}, env: passingEnv(nil), maps: harmlessUsers(),
-			want: map[string][]string{"notifications.envoy.mailbox.>": nil, "notifications.envoy.mailbox.hold.barrier": nil}},
+			want: map[string][]string{"notifications.envoy.mailbox.>": nil, "notifications.envoy.mailbox.hold.barrier": nil, "notifications.envoy.mailbox.role.hold.barrier": nil}},
+		{name: "the role mailbox stream's capture", captures: []string{"notifications.envoy.mailbox.role.>"}, env: passingEnv(nil), maps: harmlessUsers(),
+			want: map[string][]string{"notifications.envoy.mailbox.>": nil, "notifications.envoy.mailbox.role.hold.barrier": nil}},
 		{name: "a builder whose deny covers the family", captures: []string{"notifications.envoy.control.>"}, env: passingEnv(nil), maps: harmlessUsers(),
 			want: map[string][]string{"notifications.envoy.control.>": nil}},
 		{name: "a static user no writer of the family that can publish on it", captures: barrier, env: passingEnv(nil),
@@ -258,17 +259,23 @@ func TestTheRecordWritesOnlyTheAgreedOwedReasons(t *testing.T) {
 	}
 }
 
-// Each protected family the deny read gates is a capture of a row of the table. The break it
-// catches is a family spelt so that no capture ever meets it, which would gate nothing.
-func TestEachGatedFamilyIsACaptureOfTheTable(t *testing.T) {
+// Each protected family the deny read gates meets a capture of a row of the table, and each
+// mailbox stream's captures meet the mailbox family, so no run makes either stream while it waits.
+// The breaks it catches are a family spelt so that no capture ever meets it, which would gate
+// nothing, and a mailbox stream the family does not gate.
+func TestEachGatedFamilyMeetsACaptureOfTheTable(t *testing.T) {
 	t.Parallel()
 	var captures []string
 	for _, store := range topology.Declared() {
-		captures = append(captures, store.Config().Subjects...)
+		subjects := store.Config().Subjects
+		captures = append(captures, subjects...)
+		if name := store.Name(); (name == topology.MailboxStream || name == topology.RoleMailboxStream) && !slices.Contains(gatedBy(subjects), "notifications.envoy.mailbox.>") {
+			t.Errorf("%s's captures %v are gated by %v, not by the mailbox family", name, subjects, gatedBy(subjects))
+		}
 	}
 	for _, family := range gatedFamilies {
-		if !slices.ContainsFunc(captures, func(capture string) bool { return contracts.FilterCovers(capture, family) }) {
-			t.Errorf("no row of the table captures the gated family %s", family)
+		if !slices.ContainsFunc(captures, func(capture string) bool { return topology.SubjectsOverlap(capture, family) }) {
+			t.Errorf("no row of the table captures a subject of the gated family %s", family)
 		}
 	}
 }

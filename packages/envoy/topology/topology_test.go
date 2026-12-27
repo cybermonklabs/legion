@@ -365,8 +365,8 @@ func TestEveryStoreHasAByteLimitOrNamesTheInputsItWaitsFor(t *testing.T) {
 			unresolved = append(unresolved, store.Name())
 		}
 	}
-	if !slices.Equal(unresolved, []string{topology.Stream, topology.MailboxStream, topology.ControlStream}) {
-		t.Errorf("the unresolved rows are %v, want ENVOY_NOTIFICATIONS', ENVOY_MAILBOXES' and ENVOY_CONTROL's", unresolved)
+	if !slices.Equal(unresolved, []string{topology.Stream, topology.MailboxStream, topology.RoleMailboxStream, topology.ControlStream}) {
+		t.Errorf("the unresolved rows are %v, want ENVOY_NOTIFICATIONS', both mailbox streams' and ENVOY_CONTROL's", unresolved)
 	}
 	faulted := topology.Declared()
 	i := rowIndex(t, faulted, "KV_"+topology.InterestBucket)
@@ -378,17 +378,17 @@ func TestEveryStoreHasAByteLimitOrNamesTheInputsItWaitsFor(t *testing.T) {
 
 // ENVOY_NOTIFICATIONS' max_msg_size waits for production's measurement of its largest retained
 // source, at least the 87,791-byte context-head floor, and holds the header an import adds to a
-// fast batch's message beside it. ENVOY_MAILBOXES' follows from the source limit alone: that limit
-// plus fan-out's rebuilt copy header at the context cap of 8, 4,803 + 65 × 8 = 5,323 B, and the
-// header the copy's import adds. A raised source limit raises the mailbox limit by as much. Neither
-// row declares a max_msg_size while the source limit is owed, and both are unresolved; once it is
-// measured, the mailbox row declares its own and owes nothing. The breaks it catches are a mailbox
+// fast batch's message beside it. Both mailbox streams' follow from the source limit alone: that
+// limit plus fan-out's rebuilt copy header at the context cap of 8, 4,803 + 65 × 8 = 5,323 B, and
+// the header the copy's import adds. A raised source limit raises the mailbox limit by as much. No
+// row declares a max_msg_size while the source limit is owed, and each is unresolved; once it is
+// measured, the mailbox rows declare their own and owe nothing. The breaks it catches are a mailbox
 // limit that does not follow the source limit or counts the source's own import header, a guessed
 // max_msg_size in an owed one's place, an owed limit that names no owner, and a limit still owed,
 // to nobody, once its one input is there.
 func TestTheMailboxMessageSizeFollowsTheSourceLimit(t *testing.T) {
 	t.Parallel()
-	notifications, mailboxes := rowNamed(t, topology.Stream), rowNamed(t, topology.MailboxStream)
+	notifications, mailboxes, roleMailboxes := rowNamed(t, topology.Stream), rowNamed(t, topology.MailboxStream), rowNamed(t, topology.RoleMailboxStream)
 	for _, row := range []struct {
 		store  topology.Store
 		floor  int32
@@ -396,6 +396,7 @@ func TestTheMailboxMessageSizeFollowsTheSourceLimit(t *testing.T) {
 	}{
 		{notifications, 87_791 + int32(topology.FastBatchRequestInfoHeaderMaxBytes), []string{"INFRA-7052"}},
 		{mailboxes, 93_114 + int32(topology.RequestInfoHeaderMaxBytes), []string{"INFRA-7052"}},
+		{roleMailboxes, 93_114 + int32(topology.RequestInfoHeaderMaxBytes), []string{"INFRA-7052"}},
 	} {
 		name, owed := row.store.Name(), row.store.MaxMsgSizeOwed
 		if owed == nil {
@@ -426,21 +427,16 @@ func TestTheMailboxMessageSizeFollowsTheSourceLimit(t *testing.T) {
 	}
 }
 
-const intakeQueueMessages = 1_600_000
-
-func TestEveryStoreDiscardsNewAndOnlyIntakesQueueHasACountLimit(t *testing.T) {
+func TestEveryStoreDiscardsNewAndOnlyTwoStreamsHaveACountLimit(t *testing.T) {
 	t.Parallel()
+	counts := map[string]int64{topology.IntakeDeliveriesStream: 1_600_000, topology.MailboxStream: 4_000_000}
 	for _, store := range topology.Declared() {
 		config := store.Config()
 		if config.Discard != nats.DiscardNew {
 			t.Errorf("%s discards %s, want %s", store.Name(), config.Discard, nats.DiscardNew)
 		}
-		count := int64(0)
-		if store.Name() == topology.IntakeDeliveriesStream {
-			count = intakeQueueMessages
-		}
-		if got := max(config.MaxMsgs, 0); got != count {
-			t.Errorf("%s has a count limit of %d, want %d", store.Name(), got, count)
+		if got, want := max(config.MaxMsgs, 0), counts[store.Name()]; got != want {
+			t.Errorf("%s has a count limit of %d, want %d", store.Name(), got, want)
 		}
 	}
 }
@@ -510,7 +506,7 @@ func TestOnlyTheDeclaredInterestStreamsHaveInterestRetentionAndNoAge(t *testing.
 
 const notificationsAll = bus.NotificationTopicPrefix + ">"
 
-func notificationStreamFaults(stores []topology.Store, exceptions map[string]string) []string {
+func notificationStreamFaults(stores []topology.Store, exceptions map[string][]string) []string {
 	var found []string
 	for _, store := range stores {
 		config := store.Config()
@@ -519,7 +515,7 @@ func notificationStreamFaults(stores []topology.Store, exceptions map[string]str
 		}
 		under := slices.ContainsFunc(config.Subjects, func(subject string) bool { return topology.SubjectsOverlap(subject, notificationsAll) })
 		if want, excepted := exceptions[config.Name]; excepted {
-			if !slices.Equal(config.Subjects, []string{want}) {
+			if !slices.Equal(config.Subjects, want) {
 				found = append(found, config.Name)
 			}
 			continue
@@ -531,25 +527,51 @@ func notificationStreamFaults(stores []topology.Store, exceptions map[string]str
 	return found
 }
 
-func declaredExceptions(t *testing.T) map[string]string {
+func declaredExceptions(t *testing.T) map[string][]string {
 	t.Helper()
-	exceptions := map[string]string{}
-	for _, name := range []string{topology.CIEventsStream, topology.ControlStream, topology.MailboxStream} {
-		subjects := rowNamed(t, name).Stream.Subjects
-		if len(subjects) != 1 {
-			t.Fatalf("%s's declared row holds %v, want one subject", name, subjects)
-		}
-		exceptions[name] = subjects[0]
+	exceptions := map[string][]string{}
+	for _, name := range []string{topology.CIEventsStream, topology.ControlStream, topology.MailboxStream, topology.RoleMailboxStream} {
+		exceptions[name] = slices.Clone(rowNamed(t, name).Stream.Subjects)
 	}
 	return exceptions
+}
+
+// Each subject under notifications.envoy.mailbox. that a program writes is captured by one of the
+// two mailbox streams, once, and by no other row: a session's copies, the mailbox fences and the
+// session barrier by ENVOY_MAILBOXES, a role copy on its own subject and the role barrier by
+// ENVOY_ROLE_MAILBOXES. A subject there that nobody writes is captured by none. The breaks it
+// catches are a mailbox subject left out of both rows, one that both capture, which nats-server
+// refuses in one account, and a role capture too short for a copy's subject.
+func TestEachMailboxSubjectHasOneStream(t *testing.T) {
+	t.Parallel()
+	for topic, want := range map[string][]string{
+		"notifications.envoy.mailbox.session.ses_a.ctx_a":                             {"ENVOY_MAILBOXES"},
+		"notifications.envoy.mailbox.fence.0":                                         {"ENVOY_MAILBOXES"},
+		"notifications.envoy.mailbox.hold.barrier":                                    {"ENVOY_MAILBOXES"},
+		"notifications.envoy.mailbox.role.INFRA.reviewer." + strings.Repeat("0f", 32): {"ENVOY_ROLE_MAILBOXES"},
+		"notifications.envoy.mailbox.role.hold.barrier":                               {"ENVOY_ROLE_MAILBOXES"},
+		"notifications.envoy.mailbox.other.x":                                         nil,
+	} {
+		var got []string
+		for _, store := range topology.Declared() {
+			for _, capture := range store.Config().Subjects {
+				if bus.SubjectContains(capture, topic) {
+					got = append(got, store.Name())
+				}
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s is captured by %v, want %v", topic, got, want)
+		}
+	}
 }
 
 func TestTheTopologyHoldsOneNotificationStream(t *testing.T) {
 	t.Parallel()
 	stores := topology.Declared()
 	exceptions := declaredExceptions(t)
-	if got := exceptions[topology.ControlStream]; got != "notifications.envoy.control.>" {
-		t.Fatalf("ENVOY_CONTROL's declared row holds %q, want notifications.envoy.control.>", got)
+	if got := exceptions[topology.ControlStream]; !slices.Equal(got, []string{"notifications.envoy.control.>"}) {
+		t.Fatalf("ENVOY_CONTROL's declared row holds %q, want notifications.envoy.control.> alone", got)
 	}
 	if found := notificationStreamFaults(stores, exceptions); len(found) > 0 {
 		t.Fatalf("the streams %v hold subjects under notifications.", found)
@@ -655,10 +677,10 @@ func TestTheTopologyHoldsOneNotificationStream(t *testing.T) {
 	if got := notificationStreamFaults(widened, exceptions); !slices.Equal(got, []string{topology.ControlStream}) {
 		t.Fatalf("control: a second subject on ENVOY_CONTROL is named %v", got)
 	}
-	undeclared := map[string]string{}
-	for name, subject := range exceptions {
+	undeclared := map[string][]string{}
+	for name, subjects := range exceptions {
 		if name != topology.ControlStream {
-			undeclared[name] = subject
+			undeclared[name] = subjects
 		}
 	}
 	if got := notificationStreamFaults(stores, undeclared); !slices.Equal(got, []string{topology.ControlStream}) {
@@ -910,7 +932,7 @@ func TestFanoutReadersArePullDurablesOfEveryPartition(t *testing.T) {
 	}
 }
 
-func TestOnlyTheReadersBucketsAndTheNotificationStreamCarryAStreamID(t *testing.T) {
+func TestOnlyTheReadersBucketsAndTheNotificationAndMailboxStreamsCarryAStreamID(t *testing.T) {
 	t.Parallel()
 	var carrying []string
 	stores := append(topology.Declared(),
@@ -921,7 +943,7 @@ func TestOnlyTheReadersBucketsAndTheNotificationStreamCarryAStreamID(t *testing.
 			carrying = append(carrying, store.Name())
 		}
 	}
-	if want := []string{topology.Stream, "KV_" + topology.PresenceBucket, "KV_" + topology.PositionsBucket}; !slices.Equal(carrying, want) {
+	if want := []string{topology.Stream, topology.MailboxStream, topology.RoleMailboxStream, "KV_" + topology.PresenceBucket, "KV_" + topology.PositionsBucket}; !slices.Equal(carrying, want) {
 		t.Fatalf("the stores that carry a stream id are %v, want %v", carrying, want)
 	}
 }
@@ -1322,13 +1344,13 @@ func TestTheCopiedRowsAreTheBucketsAListenerCopies(t *testing.T) {
 	}
 }
 
-// The rows marked Reserved are ENVOY_MAILBOXES' and ENVOY_NOTIFICATIONS', the two that the topology
-// Job holds until its stack's cut, and no other. The controls unmark the notification stream and
-// mark the control stream.
+// The rows marked Reserved are both mailbox streams' and ENVOY_NOTIFICATIONS', the three that the
+// topology Job holds until its stack's cut, and no other. The controls unmark the notification
+// stream and the role mailbox stream and mark the control stream.
 func TestTheReservedRowsAreTheMailboxAndNotificationStreams(t *testing.T) {
 	t.Parallel()
 	reserved := func(store topology.Store) bool { return store.Reserved }
-	want := []string{"ENVOY_MAILBOXES", "ENVOY_NOTIFICATIONS"}
+	want := []string{"ENVOY_MAILBOXES", "ENVOY_NOTIFICATIONS", "ENVOY_ROLE_MAILBOXES"}
 	rows := topology.Declared
 	if got := markedRows(rows(), reserved); !slices.Equal(got, want) {
 		t.Fatalf("the rows marked Reserved are %v, want %v", got, want)
@@ -1338,6 +1360,7 @@ func TestTheReservedRowsAreTheMailboxAndNotificationStreams(t *testing.T) {
 		change    func(*topology.Store)
 	}{
 		{"the notification stream unmarked", topology.Stream, func(row *topology.Store) { row.Reserved = false }},
+		{"the role mailbox stream unmarked", topology.RoleMailboxStream, func(row *topology.Store) { row.Reserved = false }},
 		{"the control stream marked", topology.ControlStream, func(row *topology.Store) { row.Reserved = true }},
 	} {
 		changed := rows()
@@ -1348,15 +1371,15 @@ func TestTheReservedRowsAreTheMailboxAndNotificationStreams(t *testing.T) {
 	}
 }
 
-// ENVOY_NOTIFICATIONS and ENVOY_MAILBOXES each count the barrier messages of the writer holds of
-// 72 hours: two for each of the 147 holds the backup schedule and R7's lossy recoveries can run,
-// each a put of the 22-character hold id, 84 B on ENVOY_NOTIFICATIONS' subject and 127 B on
-// ENVOY_MAILBOXES', whose put carries Nats-TTL 72h. The role service's copies are no input of
-// ENVOY_MAILBOXES. The breaks it catches are a reserved row that leaves the barriers out of its
-// input, and one that waits for the role service's copies.
+// Each reserved row counts the barrier messages of the writer holds of 72 hours: two for each of
+// the 147 holds the backup schedule and R7's lossy recoveries can run, each a put of the
+// 22-character hold id, 84 B on ENVOY_NOTIFICATIONS' subject, 127 B on ENVOY_MAILBOXES', whose put
+// carries Nats-TTL 72h, and 97 B on ENVOY_ROLE_MAILBOXES', whose put carries no header. The role
+// service's copies are no input of ENVOY_MAILBOXES. The breaks it catches are a reserved row that
+// leaves the barriers out of its input, and ENVOY_MAILBOXES waiting for the role service's copies.
 func TestTheReservedRowsCountTheHoldBarriers(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ stream, size string }{{topology.Stream, "84"}, {topology.MailboxStream, "127"}} {
+	for _, row := range []struct{ stream, size string }{{topology.Stream, "84"}, {topology.MailboxStream, "127"}, {topology.RoleMailboxStream, "97"}} {
 		store := rowNamed(t, row.stream)
 		if !slices.ContainsFunc(store.Sizing.Terms, func(term topology.Term) bool {
 			return strings.HasPrefix(term.What, "the hold barriers ") && term.Size.Value == row.size && term.Count != nil && term.Count.Value == "294"
@@ -1364,8 +1387,8 @@ func TestTheReservedRowsCountTheHoldBarriers(t *testing.T) {
 			t.Errorf("%s's input holds no term of 294 hold barriers of %s B", row.stream, row.size)
 		}
 	}
-	if owed := rowNamed(t, topology.MailboxStream).Owed(); slices.ContainsFunc(owed, func(input string) bool { return strings.Contains(input, "role service's retained copies") }) {
-		t.Errorf("ENVOY_MAILBOXES waits for the role service's copies: %v", owed)
+	if owed := rowNamed(t, topology.MailboxStream).Sizing.Terms; slices.ContainsFunc(owed, func(term topology.Term) bool { return strings.Contains(term.What, "role copies") }) {
+		t.Errorf("ENVOY_MAILBOXES counts the role service's copies: %v", owed)
 	}
 }
 

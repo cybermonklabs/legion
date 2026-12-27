@@ -239,8 +239,8 @@ func fanoutPurgeMarkers() Number {
 }
 
 // fanoutSessionCopies is a session copy's stored size and Σ_f κ_f. The size is the mean, not the
-// largest, since β_f weighs each body by its recipients: that mean times the copies is ENVOY_MAILBOXES'
-// session-copy part.
+// largest, since β_f weighs each body by its recipients: that mean times the copies is the
+// session-copy part of fan-out's bound on ENVOY_MAILBOXES.
 func fanoutSessionCopies() (size Number, copies string) {
 	var n, bytes int64
 	var families []string
@@ -258,6 +258,13 @@ func fanoutSessionCopies() (size Number, copies string) {
 			record, bytes, n, record, n, day, record, fanoutMailboxRecordSource()),
 	}
 	return size, fmt.Sprintf("Σ_f κ_f = %d ÷ %d session copies a second, the %s", n, fanoutDaySeconds, day)
+}
+
+func fanoutMailboxFences() fanoutTerm {
+	return partitioned(fanoutMailbox, Term{
+		What: "mailbox-fence versions `notifications.envoy.mailbox.fence.<partition>`",
+		Size: fanoutRecord("notifications.envoy.mailbox.fence.<partition>", len("notifications.envoy.mailbox.fence."+fanoutPartitionMax), fanoutConditional(fanoutMailbox, ""), fanoutFence),
+	}, Number{Value: "2", Source: "one version, and two while its owner replaces it, since the owner deletes the older version (store's install)"})
 }
 
 func fanoutTerms() []fanoutTerm {
@@ -416,10 +423,7 @@ func fanoutTerms() []fanoutTerm {
 			Count: &Number{Owed: owedPerSession + "; with " + fanoutAbsent + ": the contexts of A's sessions each take one request once absent past the 72-hour bound, and one more each hour no retirement lands while the session stays absent"},
 		}},
 
-		partitioned(fanoutMailbox, Term{
-			What: "mailbox-fence versions `notifications.envoy.mailbox.fence.<partition>`",
-			Size: fanoutRecord("notifications.envoy.mailbox.fence.<partition>", len("notifications.envoy.mailbox.fence."+fanoutPartitionMax), fanoutConditional(fanoutMailbox, ""), fanoutFence),
-		}, Number{Value: "2", Source: "one version, and two while its owner replaces it, since the owner deletes the older version (store's install)"}),
+		fanoutMailboxFences(),
 		{stream: fanoutMailbox, term: Term{
 			What:  "session copies `notifications.envoy.mailbox.session.<sid>.<ctx>`",
 			Size:  copySize,
@@ -452,7 +456,9 @@ func fanoutRowTerms(stream string) []Term {
 // ENVOY_NOTIFICATIONS and ENVOY_MAILBOXES, by stream, with the count of each term that grows with
 // the partition count evaluated at partitions: that many times its count on one partition, or owed
 // still where that is. The rows' own counts of such terms are at the bound of 256 partitions, and
-// this states them at each count fan-out can run.
+// this states them at each count fan-out can run. ENVOY_MAILBOXES' row takes the fences alone of
+// fan-out's part: it counts the unread session copies and markers at INFRA-8632's estimate, not at
+// this bound.
 func FanoutTermsAt(partitions int) map[string][]Term {
 	terms := map[string][]Term{}
 	for _, f := range fanoutTerms() {

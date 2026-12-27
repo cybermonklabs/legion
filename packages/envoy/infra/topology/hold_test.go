@@ -83,8 +83,9 @@ func readRecordOf(t *testing.T, record *command.FakeRecord) readRecord {
 // the owed reasons waiting for the auth service and topology job.
 // Once the operator has made the stream, as production holds it with no max_msg_size, the held
 // apply makes the declared consumer it lacks, sends nothing for the stream, owes its keyed lanes,
-// fast batches and max_msg_size, the last unresolved in its record, and refuses a raise it would
-// make without the hold, exiting 0. Under off it makes the raise. The breaks it catches are a
+// fast batches and max_msg_size, the last unresolved in its record, beside the max_msg_size of both
+// mailbox streams, which the hub holds too, and refuses a raise it would make without the hold,
+// exiting 0. Under off it makes the raise. The breaks it catches are a
 // reserved stream made with its protected captures or changed under the hold, a missing declared
 // consumer left unmade, an owed max_msg_size left out of the record, and a non-zero exit for the
 // hold's skip.
@@ -132,6 +133,8 @@ func applyHoldsTheReservedRows(t *testing.T, h *commandHub) {
 		`ENVOY_NOTIFICATIONS subjects "notifications.envoy.brokerwake.>"`,
 		`ENVOY_NOTIFICATIONS subjects "notifications.envoy.notice.>"`,
 		fmt.Sprintf("ENVOY_NOTIFICATIONS max_msg_size at least %d", 87_791+topology.FastBatchRequestInfoHeaderMaxBytes),
+		fmt.Sprintf("ENVOY_MAILBOXES max_msg_size at least %d", 93_114+topology.RequestInfoHeaderMaxBytes),
+		fmt.Sprintf("ENVOY_ROLE_MAILBOXES max_msg_size at least %d", 93_114+topology.RequestInfoHeaderMaxBytes),
 	}, owedFields(stdout.String()))
 	read = readRecordOf(t, record)
 	require.Equal(t, "passed", read.result)

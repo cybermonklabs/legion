@@ -7,7 +7,7 @@ existing stores with their declared settings.
 The table holds one row for every stream and bucket of the hub, each in its owner's file
 (`topology/rows_<owner>.go`, intake's in `topology/intake.go`) with its owner, its writer and write
 rule, whether the backup takes it and the source of its byte limit.
-Its streams are `ENVOY_NOTIFICATIONS` with ClickHouse's `clickhouse-notifications`, `ENVOY_MAILBOXES`, `ENVOY_CONTROL`,
+Its streams are `ENVOY_NOTIFICATIONS` with ClickHouse's `clickhouse-notifications`, `ENVOY_MAILBOXES`, `ENVOY_ROLE_MAILBOXES`, `ENVOY_CONTROL`,
 `ENVOY_MEASURE`, `ENVOY_CI_EVENTS` with `clickhouse-ci`, `ENVOY_CI_COPIES` with `dispatch-ci`,
 `ENVOY_CI_RECEIPTS` with `dispatch-ci-receipts`, and `ENVOY_INTAKE_DELIVERIES` with
 `envoy-intake-github` and `envoy-intake-slack`; its object store is `envoy_intake_bodies`; and its
@@ -31,19 +31,33 @@ store missing as owed. On a fixture hub, `apply --fixture-capacity ENVOY_CONTROL
 it at that byte limit with the row's other settings; the flag takes only a stream whose byte limit
 is owed and is never for production.
 
-`ENVOY_MAILBOXES` captures `notifications.envoy.mailbox.>` for 72 hours of duplicates, with
-per-message TTL, purges denied and the republish of
-`notifications.envoy.mailbox.session.>` to `envoy.live.session.>`. Its byte limit waits for counts
-that INFRA-7049 and INFRA-8633 owe, so the row is unresolved: `apply` makes no such store, under
-the hold too, and prints it as `left stream ENVOY_MAILBOXES unmade: ...`; `check` prints it missing
-as owed.
+`ENVOY_MAILBOXES` holds session mail: it captures `notifications.envoy.mailbox.session.>`,
+`notifications.envoy.mailbox.fence.>` and `notifications.envoy.mailbox.hold.barrier`, with a
+72-hour duplicate window, per-message TTL and the republish of
+`notifications.envoy.mailbox.session.>` to `envoy.live.session.>`. It denies no purge, since
+nats-server refuses an update that takes `deny_purge` back. It takes 4,000,000 messages, one
+subject for each copy, and 30,518 MiB, that many copies at twice their mean stored size of about
+4,000 B, so the count is reached before the bytes and a full stream refuses a copy. Ten times
+today's load leaves about 500,000 copies unread, an estimate until fan-out's deciding run
+(INFRA-8633) measures the count.
+
+`ENVOY_ROLE_MAILBOXES` holds role mail apart from it, since a wildcard search skips no block of a
+stream of more than 65,536 subjects. It captures `notifications.envoy.mailbox.role.>`, which holds
+the subject of each copy and the stream's own hold barrier,
+`notifications.envoy.mailbox.role.hold.barrier`; no subject of the two streams overlaps, since
+nats-server refuses that in one account. It has no age limit, per-message TTL or republish, and
+allows deletes and purges: a copy leaves only when the role service purges it.
+Its byte limit is 12,065 MiB, twice the 2.75 million copies that ten times today's role sends store
+in 72 hours, at about 2.3 KB each until INFRA-8535 gives their mean stored size.
 
 The `max_msg_size` of `ENVOY_NOTIFICATIONS`, owed to production's measurement of its largest
 retained source and at least 87,791 B plus the header an import adds to a fast batch's message
-(`topology.FastBatchRequestInfoHeaderMaxBytes`), and of `ENVOY_MAILBOXES`, that source limit plus
+(`topology.FastBatchRequestInfoHeaderMaxBytes`), and of both mailbox streams, that source limit plus
 the growth of fan-out's copy and the header its own import adds
-(`topology.RequestInfoHeaderMaxBytes`), makes both rows unresolved until it is measured:
-`apply` makes neither, keeps the `max_msg_size` of one the hub holds and prints it owed, as
+(`topology.RequestInfoHeaderMaxBytes`), makes the three rows unresolved until it is measured. The
+role service refuses a copy that does not fit, so the limit leaves no room for its wrapper.
+`apply` makes none of them, prints a missing one as `left stream <name> unmade: ...`, under the hold
+too, keeps the `max_msg_size` of one the hub holds and prints it owed, as
 `check` does, `list --json` names it under `maxMsgSizeOwed` with its floor and the issues that owe
 it, the record owes it as `unresolved`, and on a fixture hub `apply` and `deny-check` take
 `--fixture-msg-size <stream>=<bytes>` for such a stream, as they take `--fixture-capacity`.
@@ -136,7 +150,7 @@ It changes nothing when the hub matches the table and never deletes a store or c
 It never adds a keyed lane or an owner capture to a stream that exists, nor turns on fast batch
 publishes, which only the held streams update sets, and keeps each one a stream holds; it prints a
 `left stream <name>: <key> is <held>, declared <row>: owed, <reason>` line for each owed key.
-It gives `ENVOY_NOTIFICATIONS`, `KV_envoy_presence` and `KV_envoy_session_positions` a fresh
+It gives `ENVOY_NOTIFICATIONS`, both mailbox streams, `KV_envoy_presence` and `KV_envoy_session_positions` a fresh
 `envoy_stream_id` where it makes them, and once, in place, where such a store holds none,
 before it makes the store's consumers; the store keeps its other settings and stored keys.
 Before it makes a consumer of more than one copy, it waits until its stream's assignment has a
@@ -161,7 +175,7 @@ usage error.
 Under `create` or `restore`, a missing `envoy_roles` names the held
 `envoy-infra buckets recreate envoy_roles` instead.
 
-The rows of `ENVOY_NOTIFICATIONS` and `ENVOY_MAILBOXES` are reserved.
+The rows of `ENVOY_NOTIFICATIONS`, `ENVOY_MAILBOXES` and `ENVOY_ROLE_MAILBOXES` are reserved.
 `ENVOY_TOPOLOGY_HOLD` unset or `reserved` holds them.
 For a reserved stream the hub holds, `apply` prints `held stream <name>: ...`, sends no create or
 update of the stream or its consumers, makes each declared consumer the stream lacks
@@ -176,9 +190,10 @@ After the cut it refuses the missing stream and its declared consumers, naming h
 `off` holds nothing, makes no missing reserved stream and refuses it. Any other value is a usage
 error.
 
-A protected family is a capture production does not hold: `notifications.envoy.mailbox.>`, the
-private wake capture, each `notifications.envoy.` family the table adds to `ENVOY_NOTIFICATIONS`,
-the old catch-up pair, `notifications.envoy.control.>` and both hold barriers.
+A protected family is a capture production does not hold: `notifications.envoy.mailbox.>`, which both
+mailbox streams' captures lie under, the private wake capture, each `notifications.envoy.` family the
+table adds to `ENVOY_NOTIFICATIONS`, the old catch-up pair, `notifications.envoy.control.>` and the
+three hold barriers.
 This release cannot read that the auth service denies one, so it withholds each row that adds one to
 its stream, by making the stream or by widening its subjects, whatever the inputs.
 For a withheld row `apply` sends no create and no update of the stream, under the hold, after the cut

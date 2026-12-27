@@ -66,6 +66,28 @@ func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
 	}
 }
 
+// No grant reaches a call that reads a stored message of ENVOY_ROLE_MAILBOXES, so on a hub with no
+// account layout, where one account holds every store, no client reads role mail out of the stream.
+// The break it catches is a grant that gains a read with a wildcard over the stream token.
+func TestNoGrantReadsRoleMail(t *testing.T) {
+	const stream = "ENVOY_ROLE_MAILBOXES"
+	for name, grant := range grantTable(t) {
+		for _, read := range []string{
+			"$JS.API.STREAM.MSG.GET." + stream,
+			"$JS.API.DIRECT.GET." + stream,
+			"$JS.API.DIRECT.GET." + stream + ".>",
+			"$JS.API.CONSUMER.CREATE." + stream,
+			"$JS.API.CONSUMER.CREATE." + stream + ".>",
+			"$JS.API.CONSUMER.DURABLE.CREATE." + stream + ".*",
+			"$JS.API.CONSUMER.MSG.NEXT." + stream + ".*",
+			"$JS.API.STREAM.SNAPSHOT." + stream,
+		} {
+			require.False(t, allowsSomeOf(grant, read), "%s publishes a subject of %s", name, read)
+		}
+	}
+	require.True(t, allowsSomeOf(natsgrant.Permissions{Publish: []string{"$JS.API.STREAM.MSG.GET.*"}}, "$JS.API.STREAM.MSG.GET."+stream), "control: a read of every stream reaches no role mail")
+}
+
 // If this test fails because it is brittle, delete it.
 func TestOnlyTheListenerSetsPurgeTheMergeStateBucket(t *testing.T) {
 	for name, grant := range map[string]natsgrant.Permissions{

@@ -206,7 +206,7 @@ func TestTheMailboxMarkerCountStatesItsSourcedBoundsAndStaysOwed(t *testing.T) {
 	const restores = "dispatch://INFRA-7052/comment/2dfd7dc7-4b7b-4b35-9375-488b98cf7ec9"
 	const markers = "mailbox markers `notifications.envoy.mailbox.session.<sid>.<ctx>`"
 	var count *topology.Number
-	for _, term := range rowNamed(t, topology.MailboxStream).Sizing.Terms {
+	for _, term := range topology.FanoutTermsAt(searchedPartitions)[topology.MailboxStream] {
 		if term.What == markers {
 			count = term.Count
 		}
@@ -227,6 +227,18 @@ func TestTheMailboxMarkerCountStatesItsSourcedBoundsAndStaysOwed(t *testing.T) {
 			t.Errorf("the %s count owes %q, which lacks %q", markers, count.Owed, part)
 		}
 	}
+}
+
+// fanoutInputs is the table with ENVOY_MAILBOXES' input as fan-out bounds it, since the row counts
+// its session copies and markers at an estimate in that bound's place.
+func fanoutInputs() []topology.Store {
+	stores := topology.Declared()
+	for i := range stores {
+		if stores[i].Name() == topology.MailboxStream {
+			stores[i].Sizing = &topology.Sizing{Terms: topology.FanoutTermsAt(searchedPartitions)[topology.MailboxStream]}
+		}
+	}
+	return stores
 }
 
 func fanoutTermOf(stores []topology.Store, stream, what string) *topology.Term {
@@ -326,7 +338,7 @@ func landedInputFaults(stores []topology.Store) []string {
 // input left owed or unsourced, and a count still owed to INFRA-8286.
 func TestTheFanoutCountsStateTheirLandedInputs(t *testing.T) {
 	t.Parallel()
-	if found := landedInputFaults(topology.Declared()); len(found) > 0 {
+	if found := landedInputFaults(fanoutInputs()); len(found) > 0 {
 		t.Errorf("the fan-out counts state their landed inputs otherwise:\n%s", strings.Join(found, "\n"))
 	}
 	for _, control := range []struct {
@@ -338,7 +350,7 @@ func TestTheFanoutCountsStateTheirLandedInputs(t *testing.T) {
 		{"a session copy's size owed again", topology.MailboxStream, sessionCopies, topology.Number{Owed: "INFRA-8286: β_f, each subject family's body bytes copied to session recipients a second"}},
 		{"F owed again in the copy-fence versions", topology.Stream, copyFences, topology.Number{Owed: "INFRA-8633: n, the envoy-listener Deployment's pod starts in its busiest 72 hours of the last 30 days, and F, the largest count of a partition's copy-fence stores other than refreshes and takeovers in one run, divided by that run's length in hours, which the deciding run's report measures at each tested count"}},
 	} {
-		stores := topology.Declared()
+		stores := fanoutInputs()
 		term := fanoutTermOf(stores, control.stream, control.term)
 		if control.term == sessionCopies {
 			term.Size = control.owed

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // No push consumer reaches another account at the containment cut, on one server started from the
@@ -115,7 +116,7 @@ func TestARefusedPlacementLetsAPushConsumerLand(t *testing.T) {
 		{"roles-in-legacy", moved(kvStream(bus.RoleClaimBucket), natslayout.LegacyAccount), "role-claim"},
 		{"redelivery-in-legacy", moved(kvStream(bus.WebhookRedeliveryBucket), natslayout.LegacyAccount), "redelivery-pending"},
 		{"ci-state-in-legacy", moved(kvStream(bus.CIStateBucket), natslayout.LegacyAccount), "ci-state"},
-		{"mailboxes-in-notifications", moved(native.MailboxStream, natslayout.JetStreamAccount), "role-mailbox"},
+		{"role-mailboxes-in-notifications", moved(topology.RoleMailboxStream, natslayout.JetStreamAccount), "role-mailbox"},
 		{"leases-and-succession-together", moved(kvStream(bus.RoleSuccessionBucket), natslayout.RoleLeasesAccount), "role-lease"},
 		{"shared-delivery-prefix", func(t *testing.T, l *natslayout.Layout) {
 			layoutStreamImport(t, l, natslayout.ClientsAccount, natslayout.CIStateAccount, natsgrant.ListenerAccountReplyPattern(natslayout.AccountWord(natslayout.LegacyAccount)), natslayout.SameName())
@@ -164,18 +165,15 @@ func subjectIn(stream, key string) string {
 	if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
 		return "$KV." + bucket + "." + key
 	}
-	if stream == native.MailboxStream {
-		return strings.TrimSuffix(mailboxTestFamily, ">") + "role." + key
+	if stream == topology.RoleMailboxStream {
+		return native.RoleMailboxPrefix + key
 	}
 	return "notifications.agent.p1." + key
 }
 
 func subjectsOf(stream string) []string {
-	switch stream {
-	case bus.Stream:
+	if stream == bus.Stream {
 		return bus.StreamCarriedSubjects()
-	case native.MailboxStream:
-		return []string{mailboxTestFamily}
 	}
 	return []string{subjectIn(stream, ">")}
 }
@@ -193,7 +191,7 @@ func pushTargets(t *testing.T, declared natslayout.Layout) []pushTarget {
 	for _, row := range []struct{ name, stream, key string }{
 		{"context-record", kvStream(native.ContextRecordsBucket), "head.c1"},
 		{"role-claim", kvStream(bus.RoleClaimBucket), "r1"},
-		{"role-mailbox", native.MailboxStream, "r1"},
+		{"role-mailbox", topology.RoleMailboxStream, "r1"},
 		{"role-lease", kvStream(bus.RoleLeasesBucket), "r1"},
 		{"redelivery-pending", kvStream(bus.WebhookRedeliveryBucket), "pending.20261221.10.00.d1"},
 		{"ci-state", kvStream(bus.CIStateBucket), "c1"},

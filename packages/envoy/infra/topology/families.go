@@ -19,6 +19,7 @@ import (
 var gatedFamilies = []string{
 	"notifications.envoy.mailbox.>",
 	"notifications.envoy.mailbox.hold.barrier",
+	"notifications.envoy.mailbox.role.hold.barrier",
 	"private.*.notifications.legion.*.wake",
 	"notifications.envoy.agentinput.cut",
 	"notifications.envoy.context.>",

@@ -11,5 +11,5 @@
  		{FanoutAccount, bus.Stream, bus.FanoutTopicPrefix + ">"},
 -		{FanoutAccount, bus.Stream, bus.AuthorityTopicPrefix + ">"},
  		{FanoutAccount, bus.Stream, native.RetirePrefix + ">"},
- 		{RoleAccount, native.MailboxStream, native.RoleMailboxPrefix + ">"},
+ 		{RoleAccount, topology.RoleMailboxStream, native.RoleMailboxPrefix + ">"},
  		{RoleAccount, bus.Stream, bus.KeptSessionPrefix + ">"},

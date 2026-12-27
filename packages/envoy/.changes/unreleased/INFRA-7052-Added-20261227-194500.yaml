@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  The topology table declares `ENVOY_ROLE_MAILBOXES`, a stream of its own for role mail:
+  `notifications.envoy.mailbox.role.>`, with no age limit, per-message TTL or republish, deletes and
+  purges allowed, three copies and a 12,065 MiB limit, twice the 2.75 million copies that ten times
+  today's role sends store in 72 hours, at about 2.3 KB each until INFRA-8535 gives their mean stored
+  size. `ENVOY_MAILBOXES` now captures `notifications.envoy.mailbox.session.>`,
+  `notifications.envoy.mailbox.fence.>` and `notifications.envoy.mailbox.hold.barrier` in place of
+  `notifications.envoy.mailbox.>`, since nats-server refuses two streams whose subjects overlap; it
+  no longer denies purges, and it declares a limit of 4,000,000 messages and 30,518 MiB, that many
+  session copies at twice their mean size, in place of a byte limit that waited for fan-out's counts.
+  No stack has either stream yet. The new row is reserved as
+  `ENVOY_MAILBOXES`' is, `topology apply` gives both streams an `envoy_stream_id` when it makes them,
+  and it makes neither while its `max_msg_size` is owed or the auth service's deny cannot be read;
+  `deny-check` also judges `notifications.envoy.mailbox.role.hold.barrier`. The account layout places
+  the stream in `MAILBOXES`, where no client of `CLIENTS` reaches it from the containment cut. The
+  table's version is now 3. `gcp:ClusteredNatsHub`'s store need at today's table is 2,337.34 GiB, in
+  place of 2,291.59, and its memory floor at INFRA-546's `streamMaxBytes` 87.58 GiB, in place of
+  84.71, so `natsMemory` defaults to 88Gi there, which Autopilot runs only with `natsCpu` of at least
+  `13468m`.
+time: 2026-12-27T19:45:00Z
+custom:
+  Issue: INFRA-7052

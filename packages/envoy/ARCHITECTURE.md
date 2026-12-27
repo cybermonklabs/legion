@@ -314,6 +314,11 @@ The three share one module, which pins their dependency versions, and one image;
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach them, as they reach every store there.
   No layout step creates either store.
 
+- Role mail has a stream of its own, ENVOY_ROLE_MAILBOXES, beside ENVOY_MAILBOXES, which holds session mail and its fences: a wildcard search in nats-server skips no block of a stream of more than 65,536 subjects, so role mail beside one subject for each session copy would hold up every write.
+  The two sit in `JETSTREAM` at the first hold and in `MAILBOXES` at the containment cut, so their captures never overlap, which nats-server refuses in one account, and a release that moves a subject between them changes both rows.
+  From the containment cut `CLIENTS` imports none of ENVOY_ROLE_MAILBOXES' API, acknowledgement, flow-control or subject routes; at the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach it, as they reach every store there.
+  A stream of the topology table with no row of its own in `natslayout` sits in `STORE`, where today's clients read it, so a store they must not read takes its row there in the change that declares it.
+
 - Catch-up, fan-out and the role service each serve only while `bus.HubGate` passes the build of the server each of their connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum; until that rule names a build, it passes every hub.
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.
   The rule lives in `natsversion`, a root package, so the daemon's module can read it too.

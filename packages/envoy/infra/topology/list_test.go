@@ -56,8 +56,8 @@ func (l listing) store(t *testing.T, name string) listedStore {
 // `list --json` prints, with no hub, the file store a hub member needs for every row's byte limit
 // with its Raft room, and every row in order with its kind, owner, limits, copies and durables;
 // the CI events row comes out with its 72-hour age, three copies, its byte limit and ClickHouse's
-// durable. Every row carries its maxMsgsPerSubject. ENVOY_NOTIFICATIONS and ENVOY_MAILBOXES, and
-// no other row, list their owed max_msg_size with its floor and the issues that owe it.
+// durable. Every row carries its maxMsgsPerSubject. ENVOY_NOTIFICATIONS and both mailbox streams,
+// and no other row, list their owed max_msg_size with its floor and the issues that owe it.
 func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -110,7 +110,9 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	notifications := listed.store(t, topology.Stream)
 	require.Equal(t, []string{topology.ClickHouseNotificationsDurable}, notifications.Consumers)
 	require.Equal(t, int64(-1), *notifications.MaxMsgsPerSubject, "a stream that declares -1")
-	require.Equal(t, int64(-1), *listed.store(t, topology.MailboxStream).MaxMsgsPerSubject, "a stream that sets none")
+	mailboxes := listed.store(t, topology.MailboxStream)
+	require.Equal(t, int64(-1), *mailboxes.MaxMsgsPerSubject, "a stream that sets none")
+	require.EqualValues(t, 4_000_000, mailboxes.MaxMsgs)
 	control := listed.store(t, topology.ControlStream)
 	require.Equal(t, "48h0m0s", control.MaxAge)
 	require.LessOrEqual(t, control.MaxBytes, int64(0), "an unresolved row lists no byte limit")
@@ -121,8 +123,9 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 		}
 	}
 	require.Equal(t, map[string]listedOwed{
-		topology.Stream:        {Floor: 87_791 + int32(topology.FastBatchRequestInfoHeaderMaxBytes), OwedBy: []string{"INFRA-7052"}},
-		topology.MailboxStream: {Floor: 93_114 + int32(topology.RequestInfoHeaderMaxBytes), OwedBy: []string{"INFRA-7052"}},
+		topology.Stream:            {Floor: 87_791 + int32(topology.FastBatchRequestInfoHeaderMaxBytes), OwedBy: []string{"INFRA-7052"}},
+		topology.MailboxStream:     {Floor: 93_114 + int32(topology.RequestInfoHeaderMaxBytes), OwedBy: []string{"INFRA-7052"}},
+		topology.RoleMailboxStream: {Floor: 93_114 + int32(topology.RequestInfoHeaderMaxBytes), OwedBy: []string{"INFRA-7052"}},
 	}, owedSizes, "the owed max_msg_sizes the listing names, each with its floor and owners")
 }
 

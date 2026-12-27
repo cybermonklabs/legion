@@ -3,6 +3,8 @@ package topology_test
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,8 +34,13 @@ func mailboxRow(t *testing.T) topology.Store {
 	return topology.Store{}
 }
 
-// ENVOY_MAILBOXES' row keeps the native fixed settings, is reserved, takes atomic batch publishes,
-// and declares no byte limit while a count of fan-out's part of its input is owed.
+// ENVOY_MAILBOXES' row keeps the native fixed settings, captures session mail, its fences and its
+// barrier alone, denies no purge and is reserved. It takes 4,000,000 messages, and the bytes of that
+// many copies at twice the 4,000 B of their mean, so that the count is reached first; each limit is
+// at least twice the 500,000 unread copies of ten times today's load, an estimate that the row owes
+// to fan-out's deciding run. The breaks it catches are a count limit left out, a byte limit that
+// fills before the count, an input above half of either, and an estimate that names no one who owes
+// the measured count.
 func TestTheMailboxRowKeepsItsFixedSettings(t *testing.T) {
 	t.Parallel()
 	store := mailboxRow(t)
@@ -42,14 +49,15 @@ func TestTheMailboxRowKeepsItsFixedSettings(t *testing.T) {
 	}
 	want := nats.StreamConfig{
 		Name:        "ENVOY_MAILBOXES",
-		Subjects:    []string{"notifications.envoy.mailbox.>"},
+		Subjects:    []string{"notifications.envoy.mailbox.session.>", "notifications.envoy.mailbox.fence.>", "notifications.envoy.mailbox.hold.barrier"},
 		Retention:   nats.LimitsPolicy,
+		MaxMsgs:     4_000_000,
+		MaxBytes:    30_518 << 20,
 		Discard:     nats.DiscardNew,
 		Storage:     nats.FileStorage,
 		Replicas:    3,
 		Duplicates:  72 * time.Hour,
 		AllowMsgTTL: true,
-		DenyPurge:   true,
 		RePublish: &nats.RePublish{
 			Source:      "notifications.envoy.mailbox.session.>",
 			Destination: "envoy.live.session.>",
@@ -63,8 +71,49 @@ func TestTheMailboxRowKeepsItsFixedSettings(t *testing.T) {
 	if got := store.CreateConfig(); !reflect.DeepEqual(got, wire) {
 		t.Fatalf("mailbox create = %+v, want %+v", got, wire)
 	}
-	if !store.Unresolved() || len(store.Owed()) == 0 || store.Sizing == nil {
-		t.Fatalf("the mailbox row reads resolved (%t) owing %v, want it unresolved while fan-out's counts are owed", !store.Unresolved(), store.Owed())
+	if copies, bytes := int64(4_000_000), store.Stream.MaxBytes; bytes < 2*4_000*copies || bytes-1<<20 >= 2*4_000*copies {
+		t.Errorf("the mailbox row's byte limit is %d, want twice 4,000,000 copies of 4,000 B, %d, rounded up to a MiB", bytes, 2*4_000*copies)
+	}
+	unread := slices.IndexFunc(store.Sizing.Terms, func(term topology.Term) bool { return strings.HasPrefix(term.What, "unread session copies ") })
+	if unread < 0 || store.Sizing.Terms[unread].Count.Value != "500000" || store.Sizing.Terms[unread].Size.Value != "4000" {
+		t.Errorf("the mailbox row's input is %+v, want a term of 500,000 unread copies of 4,000 B", store.Sizing.Terms)
+	}
+	if owedBy := store.OwedBy(); !slices.Equal(owedBy, []string{"INFRA-8633"}) || !store.Unresolved() {
+		t.Errorf("the mailbox row owes its input to %v and reads resolved (%t), want it owed to INFRA-8633 and unresolved", owedBy, !store.Unresolved())
+	}
+}
+
+// ENVOY_ROLE_MAILBOXES' row has role mail's own settings, no age, message TTL, republish or denied
+// delete or purge, and is reserved. Its byte limit holds twice the 2.75 million copies of 72 hours
+// at ten times today's sends at about 2.3 KB each, the stand-in until INFRA-8535 gives the mean
+// size, which the row names as owed, and it is unresolved while its max_msg_size is owed. The
+// breaks it catches are a purge the role service needs denied, a copy that expires unread, a limit
+// sized from today's sends, and a stand-in size that names no one who owes the measured one.
+func TestTheRoleMailboxRowHoldsTenTimesTheRoleSendsOf72Hours(t *testing.T) {
+	t.Parallel()
+	store := rowNamed(t, topology.RoleMailboxStream)
+	if store.Owner != "INFRA-7052" || store.Source == "" || store.Writer == "" || store.WriteRule == "" || !store.BackedUp || !store.Reserved || len(store.Consumers) != 0 {
+		t.Fatalf("incomplete role mailbox row: %+v", store)
+	}
+	limit := store.Stream.MaxBytes
+	want := topology.WireConfig{StreamConfig: nats.StreamConfig{
+		Name:      "ENVOY_ROLE_MAILBOXES",
+		Subjects:  []string{"notifications.envoy.mailbox.role.>"},
+		Retention: nats.LimitsPolicy,
+		MaxBytes:  limit,
+		Discard:   nats.DiscardNew,
+		Storage:   nats.FileStorage,
+		Replicas:  3,
+		Metadata:  map[string]string{topology.VersionMetadataKey: topology.Version, topology.InputsMetadataKey: topology.InputsDigest(topology.DefaultInputs())},
+	}}
+	if got := store.CreateConfig(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("role mailbox create = %+v, want %+v", got, want)
+	}
+	if least := int64(2 * 2_750_000 * 2_300); limit < least {
+		t.Errorf("the role mailbox row's byte limit is %d, below twice 2.75 million copies of 2,300 B, %d", limit, least)
+	}
+	if owedBy := store.OwedBy(); !slices.Equal(owedBy, []string{"INFRA-8535"}) || !store.Unresolved() {
+		t.Errorf("the role mailbox row owes its input to %v and reads resolved (%t), want it owed to INFRA-8535 and unresolved", owedBy, !store.Unresolved())
 	}
 }
 

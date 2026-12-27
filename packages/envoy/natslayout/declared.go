@@ -54,16 +54,17 @@ type store struct {
 // stores are every stream and bucket that bus, topology's table and names, consumernames,
 // natsgrant's hold barrier and listenerwire/native name, in the order the store accounts list
 // them. The intake receiver's two stores are no ordinary principal's: only INTAKE's crossings reach
-// them; nor are catch-up's three, which only CATCHUP_STORE's reach; nor are the two mark stores or
-// the control store, from which CLIENTS takes Dispatch's two reads alone. Topology's table comes
-// last and adds only a stream that has no row yet, since each row it adds is one that today's
-// clients reach. It never adds an intake store, so an intake store without its own row is missing
-// from the layout rather than reached by them.
+// them; nor are catch-up's three, which only CATCHUP_STORE's reach; nor are the two mark stores,
+// the role mailboxes or the control store, from which CLIENTS takes Dispatch's two reads alone.
+// Topology's table comes last and adds only a stream that has no row yet, since each row it adds is
+// one that today's clients reach. It never adds an intake store, so an intake store without its own
+// row is missing from the layout rather than reached by them.
 func stores() []store {
 	rows := []store{
 		{bus.Stream, JetStreamAccount, true},
 		{natsgrant.HoldBarrierStream, JetStreamAccount, false},
 		{native.MailboxStream, MailboxesAccount, false},
+		{topology.RoleMailboxStream, MailboxesAccount, false},
 	}
 	bucket := func(name, account string, today bool) {
 		rows = append(rows, store{kvStream + name, account, today})
@@ -157,7 +158,7 @@ var whys = map[string]string{
 		"and from CLIENTS, and serve catch-up's session and live subjects to CLIENTS.",
 	IntakeAccount: "The intake receiver alone, the only account its deliveries and bodies cross from: a forged delivery or body " +
 		"would skip the receiver's webhook verification, so no other identity reaches its stores.",
-	MailboxesAccount:      "The mailbox stream alone, so no consumer creator of another store can aim a delivery at a subject it captures.",
+	MailboxesAccount:      "The two mailbox streams alone, so no consumer creator of another store can aim a delivery at a subject they capture.",
 	LegacyAccount:         "The interest, session, known-session, Legion agent and spent-proof buckets, whose consumer creators, the listeners, write every family they capture.",
 	RoleClaimsAccount:     "The role claims alone, which decide each role's holder, so no consumer creator of another store reaches a subject they capture.",
 	CIStateAccount:        "The CI state, merge-state and private-projects buckets, apart from the listeners' session stores, so a consumer created on a session store reaches no subject of them.",
@@ -260,7 +261,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(JetStreamAccount, ClientsAccount, subject, readResponse)
 		}
 		withoutClientFlow := append(catchupStores(), contextStream, deliveries, bodies, topology.ControlStream,
-			kvStream+native.MarksBucket, kvStream+native.EndsBucket)
+			topology.RoleMailboxStream, kvStream+native.MarksBucket, kvStream+native.EndsBucket)
 		for _, st := range table {
 			if !slices.Contains(withoutClientFlow, st.stream) {
 				b.service(holder(st.stream), ClientsAccount, jsFlow+st.stream+".>", Response{})
@@ -557,7 +558,7 @@ func writerFamilies() []writerFamily {
 		{FanoutAccount, bus.Stream, bus.FanoutTopicPrefix + ">"},
 		{FanoutAccount, bus.Stream, bus.AuthorityTopicPrefix + ">"},
 		{FanoutAccount, bus.Stream, native.RetirePrefix + ">"},
-		{RoleAccount, native.MailboxStream, native.RoleMailboxPrefix + ">"},
+		{RoleAccount, topology.RoleMailboxStream, native.RoleMailboxPrefix + ">"},
 		{RoleAccount, bus.Stream, bus.KeptSessionPrefix + ">"},
 		{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
 		{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},

@@ -1,5 +1,5 @@
 {
-  "version": "2",
+  "version": "3",
   "inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
   "stores": [
     {
@@ -55,7 +55,7 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": false
       },
@@ -96,19 +96,20 @@
       "config": {
         "name": "ENVOY_MAILBOXES",
         "subjects": [
-          "notifications.envoy.mailbox.\u003e"
+          "notifications.envoy.mailbox.session.\u003e",
+          "notifications.envoy.mailbox.fence.\u003e",
+          "notifications.envoy.mailbox.hold.barrier"
         ],
         "retention": "limits",
         "max_consumers": 0,
-        "max_msgs": 0,
-        "max_bytes": 0,
+        "max_msgs": 4000000,
+        "max_bytes": 32000442368,
         "discard": "new",
         "max_age": 0,
         "max_msgs_per_subject": 0,
         "storage": "file",
         "num_replicas": 3,
         "duplicate_window": 259200000000000,
-        "deny_purge": true,
         "compression": "none",
         "republish": {
           "src": "notifications.envoy.mailbox.session.\u003e",
@@ -119,9 +120,38 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": true
+      },
+      "reserved": true
+    },
+    {
+      "name": "ENVOY_ROLE_MAILBOXES",
+      "backed_up": true,
+      "config": {
+        "name": "ENVOY_ROLE_MAILBOXES",
+        "subjects": [
+          "notifications.envoy.mailbox.role.\u003e"
+        ],
+        "retention": "limits",
+        "max_consumers": 0,
+        "max_msgs": 0,
+        "max_bytes": 12651069440,
+        "discard": "new",
+        "max_age": 0,
+        "max_msgs_per_subject": 0,
+        "storage": "file",
+        "num_replicas": 3,
+        "compression": "none",
+        "allow_direct": false,
+        "mirror_direct": false,
+        "consumer_limits": {},
+        "metadata": {
+          "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
+          "envoy.topology.version": "3"
+        },
+        "allow_msg_ttl": false
       },
       "reserved": true
     },
@@ -150,7 +180,7 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": false
       }
@@ -181,7 +211,7 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": false
       }
@@ -212,7 +242,7 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": false
       }
@@ -243,7 +273,7 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": false
       }
@@ -271,7 +301,7 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": false
       }
@@ -300,7 +330,7 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": false
       },
@@ -342,7 +372,7 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": false
       },
@@ -384,7 +414,7 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": false
       },
@@ -429,7 +459,7 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": false
       },
@@ -462,7 +492,7 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": false
       },
@@ -495,7 +525,7 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": false
       },
@@ -528,7 +558,7 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": false
       },
@@ -561,7 +591,7 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": false
       },
@@ -594,7 +624,7 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": false
       }
@@ -625,7 +655,7 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": false
       },
@@ -678,7 +708,7 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": false
       }
@@ -709,7 +739,7 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": false
       }
@@ -740,7 +770,7 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": false
       }
@@ -771,7 +801,7 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": false
       }
@@ -803,7 +833,7 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": false
       }
@@ -835,7 +865,7 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": true
       },
@@ -867,7 +897,7 @@
         "consumer_limits": {},
         "metadata": {
           "envoy.topology.inputs": "sha256:c5c93203a541efb79866a4c3f60c32bbad6dae1b86a305327380eabd5310226f",
-          "envoy.topology.version": "2"
+          "envoy.topology.version": "3"
         },
         "allow_msg_ttl": false
       }

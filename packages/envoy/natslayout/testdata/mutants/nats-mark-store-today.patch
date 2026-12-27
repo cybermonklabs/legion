@@ -1,6 +1,6 @@
 # nats-mark-store-today: the store table gives today's clients the future mark store's API and acknowledgement routes at containment.
 # package: ./natslayout/
-# must fail: TestTheMarkStoresHaveNoOrdinaryCLIENTSImportsAtContainment/envoy_session_marks
+# must fail: TestTheMarkStoresAndRoleMailHaveNoOrdinaryCLIENTSImportsAtContainment/envoy_session_marks
 # package: ./infra/core/
 # must fail: TestEachStepRendersItsGolden/containment
 --- a/packages/envoy/natslayout/declared.go

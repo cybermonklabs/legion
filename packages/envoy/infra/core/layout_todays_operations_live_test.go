@@ -317,9 +317,6 @@ func todaySubjects(t *testing.T, stream string) []string {
 	if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
 		return []string{"$KV." + bucket + ".>"}
 	}
-	if stream == native.MailboxStream {
-		return []string{mailboxTestFamily}
-	}
 	if subjects, ok := todayCaptures()[stream]; ok {
 		return subjects
 	}

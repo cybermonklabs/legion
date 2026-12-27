@@ -155,11 +155,11 @@ func CutWriters(step natslayout.Step) Grants {
 // InputFor is l's input with grants: the captures of the notification stream (its carried
 // subjects), each bucket (its keys), each topology stream (its subjects), the intake receiver's
 // delivery stream (its subjects) and object store (its chunks and metadata) and the control store
-// (controlCaptures) that l places, and of no other stream l places, the hold barrier, the
-// mailboxes and catch-up's requests among them; each account's consumers that topology and the
-// intake stores declare on the streams l places there; and the writer sets each planned cut leaves
-// at l's step. It names no consumer of the context source, those come from the tests, and no
-// static user's kind, which the render sets.
+// (controlCaptures) that l places, and of no other stream l places, the hold barrier and catch-up's
+// requests among them; each account's consumers that topology and the intake stores declare on the
+// streams l places there; and the writer sets each planned cut leaves at l's step. It names no
+// consumer of the context source, those come from the tests, and no static user's kind, which the
+// render sets.
 func InputFor(l natslayout.Layout, grants Grants) Input {
 	declared := map[string]topology.Store{}
 	for _, s := range topology.Declared() {

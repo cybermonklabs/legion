@@ -11,8 +11,9 @@
 // MiB (Measured), or 64 MiB where that maximum is 0; every other row takes at least ⌈its stated
 // input at ten times ÷ 0.5⌉, rounded up to a MiB (Sizing), or its owner's recorded bound (Bound).
 // A keyed bucket keeps 64 MiB where its input ÷ 0.5 is smaller, or while a number of it is owed. A
-// stream whose input waits for its owners declares no byte limit at all, and one whose max_msg_size
-// waits for its owners declares no max_msg_size (Store.MaxMsgSizeOwed): either is unresolved
+// stream whose input waits for its owners declares no byte limit at all, unless a stand-in gives
+// each number it waits for (Number), and one whose max_msg_size waits for its owners declares no
+// max_msg_size (Store.MaxMsgSizeOwed). A row that lacks either limit so is unresolved
 // (Store.Unresolved), and no apply makes it.
 //
 // The hub grant is built from this table; keep the stream declarations independent of bus and
@@ -66,8 +67,13 @@ const (
 	// ClickHouseNotificationsDurable is ClickHouse's durable pull consumer of Stream, which Stream's
 	// row declares with the configuration internal/bus.ClickHouseDurableConfig gives it.
 	ClickHouseNotificationsDurable = "clickhouse-notifications"
-	// MailboxStream is the stream of native mailbox copies and fences, a reserved row of the table.
+	// MailboxStream is the stream of native session copies, their markers and fan-out's mailbox
+	// fences, a reserved row of the table.
 	MailboxStream = "ENVOY_MAILBOXES"
+	// RoleMailboxStream is the stream of the copies in each role's mailbox, a reserved row of the
+	// table. Role mail has a stream of its own because a wildcard search skips no block of a stream
+	// of more than 65,536 subjects, which one subject for each session copy gives MailboxStream.
+	RoleMailboxStream = "ENVOY_ROLE_MAILBOXES"
 
 	// InterestBucket holds each session's interests (internal/store).
 	InterestBucket = "envoy_interests"
@@ -128,7 +134,7 @@ const (
 // Version is the version of the table's rules, which every store's rendered configuration carries
 // under VersionMetadataKey. Each change of a row takes a new version and a new pinned rendering,
 // testdata/version-<Version>.json.
-const Version = "2"
+const Version = "3"
 
 // Replicas is the copies the table keeps of every store, on file storage.
 const Replicas = 3
@@ -215,8 +221,9 @@ type Store struct {
 	// difference.
 	CreateOnlySubjects []string
 	// Reserved is whether the row is one the topology Job holds until its stack's cut,
-	// ENVOY_MAILBOXES' or ENVOY_NOTIFICATIONS': under the hold, an apply sends no create or update
-	// of its store or of its consumers, and makes only each declared consumer the store lacks.
+	// ENVOY_MAILBOXES', ENVOY_ROLE_MAILBOXES' or ENVOY_NOTIFICATIONS': under the hold, an apply sends
+	// no create or update of its store or of its consumers, and makes only each declared consumer the
+	// store lacks.
 	Reserved bool
 	// Copied is whether the row's bucket is one a listener copies (internal/bus.CopiedBuckets): no
 	// apply makes it, since a bucket made again empty loses each write a listener acknowledged; an
@@ -303,7 +310,8 @@ const (
 
 // Number is one number of a row's stated input, with its source. Value is the number with every
 // digit, a decimal or a fraction a/b, and empty while it is not known, when Owed names the issue
-// that owes it and the read that gives it.
+// that owes it and the read that gives it. Where both are set, Value is the stand-in the input
+// counts, as its source gives it, until the issue Owed names gives the number.
 type Number struct {
 	Value       string
 	Source      string
@@ -421,11 +429,11 @@ func (s Store) Owed() []string {
 	var owed []string
 	for _, term := range s.Sizing.Terms {
 		for _, number := range []*Number{&term.Size, term.Hold, term.Count, term.History} {
-			if number != nil && number.Value == "" && number.Owed != "" {
+			if number != nil && number.Owed != "" {
 				owed = append(owed, term.What+": "+number.Owed)
 			}
 		}
-		if term.Rate != nil && term.Rate.Value == "" && term.Rate.Owed != "" {
+		if term.Rate != nil && term.Rate.Owed != "" {
 			owed = append(owed, term.What+": "+term.Rate.Owed)
 		}
 	}
@@ -433,7 +441,7 @@ func (s Store) Owed() []string {
 }
 
 // OwedBy lists, sorted and once each, the owners whose capacity bound the row's byte limit waits
-// for: the issue key that begins each owed number of its Sizing (Number.Owed).
+// for or stands in for: the issue key that begins each owed number of its Sizing (Number.Owed).
 func (s Store) OwedBy() []string {
 	if s.Sizing == nil {
 		return nil
@@ -441,11 +449,11 @@ func (s Store) OwedBy() []string {
 	var owed []string
 	for _, term := range s.Sizing.Terms {
 		for _, number := range []*Number{&term.Size, term.Hold, term.Count, term.History} {
-			if number != nil && number.Value == "" {
+			if number != nil && number.Owed != "" {
 				owed = append(owed, number.Owed)
 			}
 		}
-		if term.Rate != nil && term.Rate.Value == "" {
+		if term.Rate != nil && term.Rate.Owed != "" {
 			owed = append(owed, term.Rate.Owed)
 		}
 	}
@@ -464,10 +472,11 @@ func owners(owed []string) []string {
 }
 
 // CarriesStreamID reports whether the row's store carries its identity in StreamIDMetadataKey,
-// which a reader records positions against: Stream, PresenceBucket's and PositionsBucket's.
+// which a reader records positions against: Stream, MailboxStream, RoleMailboxStream,
+// PresenceBucket's and PositionsBucket's.
 func (s Store) CarriesStreamID() bool {
 	switch s.Name() {
-	case Stream, "KV_" + PresenceBucket, "KV_" + PositionsBucket:
+	case Stream, MailboxStream, RoleMailboxStream, "KV_" + PresenceBucket, "KV_" + PositionsBucket:
 		return true
 	}
 	return false
