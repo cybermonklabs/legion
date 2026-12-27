@@ -120,8 +120,12 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 		writeAPIRefusal(w, req, apicode.OriginRefused, "invalid request origin")
 		return
 	}
+	session, ok := auth.SessionFromRequest(req, r.ctx.SigningKey)
+	if !ok {
+		writeAPIRefusal(w, req, apicode.BrowserSignInRequired, "linking a GitHub account needs a verified browser sign-in")
+		return
+	}
 	nonce := auth.RandomToken("", 24)
-	generation := r.sourceGeneration(req)
 	exp := r.now().Add(githubLinkTTL).Unix()
 	state, err := signValue(r.ctx.SigningKey, githubLinkStateFormat, githubLinkStatePurpose, githubLinkState{
 		Nonce: nonce, Origin: origin, Exp: exp,
@@ -133,7 +137,7 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	verifier := oauth2.GenerateVerifier()
 	flow, err := signValue(r.ctx.SigningKey, githubLinkFlowFormat, githubLinkFlowPurpose, githubLinkFlow{
 		Nonce: nonce, Verifier: verifier, Email: email, Issuer: principal.Issuer, Subject: principal.Subject,
-		Generation: generation, Origin: origin, Exp: exp,
+		Generation: &session.Generation, Origin: origin, Exp: exp,
 	})
 	if err != nil {
 		writeCodeError(w, http.StatusInternalServerError, "flow", codeGitHubLinkStartFailed)
@@ -282,8 +286,9 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusBadRequest, "no GitHub link this browser started at this address matches the completion; start again in Settings", codeGitHubLinkStateInvalid)
 		return
 	}
-	generation := r.sourceGeneration(req)
-	if flow.Email != email || flow.Issuer != principal.Issuer || flow.Subject != principal.Subject || !sameGeneration(flow.Generation, generation) {
+	session, ok := auth.SessionFromRequest(req, r.ctx.SigningKey)
+	if !ok || flow.Generation == nil || *flow.Generation != session.Generation ||
+		flow.Email != email || flow.Issuer != principal.Issuer || flow.Subject != principal.Subject {
 		slog.Warn("dispatch: a GitHub account link was completed by another person or session than started it", "email", email)
 		writeCodeError(w, http.StatusForbidden, "this GitHub link was started by another person or session; start again in Settings", codeGitHubLinkPersonChanged)
 		return
@@ -347,13 +352,6 @@ func (r *router) githubLinkInFlight(req *http.Request, signed string) (githubLin
 	return flow, true
 }
 
-func sameGeneration(a, b *int64) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	return *a == *b
-}
-
 func writeGitHubLinkFailure(w http.ResponseWriter, email, what string, err error) {
 	if errors.Is(err, githuboauth.ErrRefused) {
 		slog.Warn("dispatch: GitHub refused a GitHub account link", "email", email, "step", what, "error", err)
@@ -388,17 +386,6 @@ func (r *router) principalOf(req *http.Request, email string) (auth.Principal, b
 		return auth.Principal{}, false, nil
 	}
 	return principals.Principal(req, email)
-}
-
-func (r *router) sourceGeneration(req *http.Request) *int64 {
-	if _, cookie := r.ctx.Identity.(identity.CookieIdentity); !cookie {
-		return nil
-	}
-	session, ok := auth.SessionFromRequest(req, r.ctx.SigningKey)
-	if !ok {
-		return nil
-	}
-	return &session.Generation
 }
 
 func githubLinkCookieFor(value string, maxAge int, secure bool) *http.Cookie {

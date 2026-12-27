@@ -52,7 +52,7 @@ func TestBrowserPrincipalTheSignInEpochCountsEverySignInWriteAndNeverMovesBack(t
 		t.Fatal(err)
 	}
 	requireEpoch("after a confirmation, an end and a record", 3)
-	if err := people.SignInSubject(ctx, email, "subject-1", "refresh-3", ""); err != nil {
+	if _, err := people.SignInSubject(ctx, email, "subject-1", "refresh-3", "", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	requireEpoch("after a domain sign-in", 4)
@@ -76,7 +76,7 @@ func TestBrowserPrincipalABindingStandsUntilAnotherSignInWritesTheAddress(t *tes
 	}
 	signIn := func(subject string, principal auth.Principal) string {
 		t.Helper()
-		run, err := people.SignInSubjectPrincipal(ctx, email, subject, "refresh-"+subject, "", principal)
+		run, _, err := people.SignInSubjectPrincipal(ctx, email, subject, "refresh-"+subject, "", "", nil, principal)
 		if err != nil || run == "" {
 			t.Fatalf("a verified domain sign-in as %+v: run %q, %v", principal, run, err)
 		}
@@ -98,7 +98,7 @@ func TestBrowserPrincipalABindingStandsUntilAnotherSignInWritesTheAddress(t *tes
 		t.Fatalf("a second verified sign-in of the same account moved the session generation from %d to %d", generation, got)
 	}
 
-	if err := people.SignInSubject(ctx, email, "subject-1", "refresh-legacy", ""); err != nil {
+	if _, err := people.SignInSubject(ctx, email, "subject-1", "refresh-legacy", "", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if got, found := bound(first); found {
@@ -128,7 +128,7 @@ func TestBrowserPrincipalABindingStandsUntilAnotherSignInWritesTheAddress(t *tes
 	}
 
 	moved := auth.Principal{Issuer: "https://issuer.example/pool", Subject: bob.Subject}
-	fifth, err := people.SignInPrincipal(ctx, email, "refresh-moved", "", moved)
+	fifth, err := people.SignInPrincipal(ctx, email, "refresh-moved", "", "", moved)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestBrowserPrincipalABindingStandsUntilAnotherSignInWritesTheAddress(t *tes
 		t.Fatalf("the membership after a group sign-in: %#v %v, want the Workspace subject kept", membership, err)
 	}
 
-	if _, err := people.SignInPrincipal(ctx, email, "refresh-none", "", auth.Principal{Issuer: moved.Issuer}); err == nil {
+	if _, err := people.SignInPrincipal(ctx, email, "refresh-none", "", "", auth.Principal{Issuer: moved.Issuer}); err == nil {
 		t.Error("a verified sign-in whose principal names no subject was recorded, want a refusal")
 	}
 	if got, found := bound(fifth); !found || got != moved {

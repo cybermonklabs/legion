@@ -63,13 +63,16 @@ Set `ENVOY_STREAM_MAX_BYTES` on the listener alone.
 Dispatch ignores the setting and warns at startup if it is set.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
-names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
-assertion Google Cloud's Identity-Aware Proxy signs instead
-([Behind Identity-Aware Proxy](#behind-identity-aware-proxy)).
+names each person by their lowercase email.
 `DISPATCH_IDENTITY=header:X-Dispatch-User` names people by the `X-Dispatch-User` header; it is for
 tests and local harnesses only, needs `DISPATCH_IDENTITY_HEADER_TRUSTED=1`, and refuses every
 `DISPATCH_SIGNIN_*` setting. Serve Dispatch over HTTPS. `DISPATCH_INSECURE_COOKIE=1` is only for
 trying it over plain HTTP on your own machine.
+
+Dispatch does not start with `DISPATCH_IDENTITY=iap` (Identity-Aware Proxy): it would have no Google refresh token with which to detect a refused sign-in.
+Use `DISPATCH_IDENTITY=cookie` with `DISPATCH_SIGNIN_DOMAIN` instead.
+Remove `DISPATCH_IAP_AUDIENCE`; Dispatch also refuses to start if that setting is present under another identity.
+See [`TestDispatchRefusesToStartUnderIAP`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/iap_refused_test.go).
 
 ## Signing people in
 
@@ -163,6 +166,133 @@ return to domain mode unprotected: the same Google account signing in again find
 in again under the new issuer; a refresh token left from the old one would be refused at the
 first hourly confirmation, and is still redeemable at the old issuer until it is revoked there.
 
+### When Google refuses a person's refresh
+
+When Google refuses a refresh under domain sign-in, Dispatch ends the person's browser sessions and records a hold without revoking their credentials.
+Dispatch refuses their held personal tokens, and the broker applies the hold when it is [configured and can read the hold answer](/legion/broker/operate/#how-the-broker-reads-whether-dispatch-holds-a-persons-credentials).
+The Dispatch process that records the hold drops the person's cached identity entries immediately after the write.
+Other processes keep an earlier credential answer for at most five seconds from its read.
+Tell the person to sign in again using the same Google account; any credential still live on its own can then work again after the caches refresh.
+The Cognito group rule does not hold credentials.
+See [`Membership.refresh`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/identity/membership.go).
+
+Dispatch's own hold check answers `401 MEMBERSHIP_HELD` for a hold or `503 IDENTITY_UNAVAILABLE` if it cannot read the hold.
+Revoked personal tokens, inactive broker tokens and invalid proofs get their own refusals before the hold check.
+If the broker cannot be reached for token introspection or answers introspection with `HOLD_UNCHECKABLE`, Dispatch instead returns `503 BROKER_UNAVAILABLE`.
+A decision Dispatch relays to the broker is a different call: a `503 HOLD_UNCHECKABLE` decision response becomes `503 IDENTITY_UNAVAILABLE` at Dispatch.
+See [`brokerTokenRefusal`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/broker_token.go), [`heldRefusal`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/held_credentials.go) and [`refuseDecisionRelay`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/credential_requests.go).
+
+An otherwise valid personal token can wait up to two seconds for a refresh after an hour.
+If Google cannot be reached, Dispatch holds the person's credentials from 24 hours after the last confirmation until a refresh confirms them.
+While Dispatch can still answer the broker, a broker or listener can serve a cached answer for up to 40 seconds after that threshold.
+If Dispatch itself is unreachable, the broker can continue to serve its last saved not-held answer beyond that window, subject to any deadline in that answer.
+See [`Standing`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/identity/standing.go) and [`Gate.unasked`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/cipher/hold/hold.go).
+
+Under domain sign-in, if Dispatch has a recorded Google account for the person but cannot open their stored refresh token, it holds their credentials once the last confirmation is 24 hours old.
+This can happen if `DISPATCH_SIGNING_KEY` no longer includes the key used to seal the token.
+Keep the previous key during rotation.
+If it was removed by mistake and is safe to use, restore it on every replica and let Dispatch confirm the person again.
+If the key cannot be restored, ask the person to sign in again.
+
+This rule does not hold a person with no recorded Google account.
+Ask that person to sign in so Dispatch can check them.
+
+Signing out ends browser sessions but does not revoke personal tokens or broker credentials.
+Dispatch keeps the refresh token only for membership checks while the person has an unrevoked personal token, a live broker credential, an exchange entry or a pod-account mapping, or when it cannot check whether the access is gone.
+An unrevoked personal token counts even after it expires.
+A stored [actor binding](/legion/broker/operate/#bind-the-actor-pilot) counts while it can issue for the person or one of its issued tokens is still active and unexpired.
+It does not use the kept token to start another browser session.
+See [`authLogout`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/routes/router.go).
+
+### What Dispatch checks before writing a credential
+
+For both API versions, Dispatch checks again after reading the request body before it mints a personal token, changes its scopes (even to narrow them), or approves or denies a machine login or a sign-in code.
+A revocation, retirement or dismissal that only removes access is not subject to this check.
+Before opening a database transaction, Dispatch checks the browser sign-in or the personal token owner's membership and refreshes with Google if due, or asks the broker for fresh introspection if the caller presented a broker token.
+No network call runs under the person's row lock.
+Under the lock, Dispatch rereads the hold and the presenting credential's state.
+For a browser cookie it checks the session generation.
+For a personal token it checks revocation, expiry, and every scope the route and requested state require.
+Dispatch holds the lock through a token write, but commits the local check before it relays a decision to the broker.
+See [`beginPersonCredentialWrite`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/person_credential_write.go).
+
+For a broker token, each check has five seconds from before the fresh introspection through the transaction or the relayed decision.
+Admission does not let broker tokens mint personal tokens or change their scopes, so the limit affects relayed decisions.
+A deadline returns `500 INTERNAL`; if Dispatch already sent the decision, the broker may have decided.
+A broker token revoked after introspection read it as live can still take that one action within the same budget.
+If a personal token or broker token is revoked, or a browser session ends, after the local check commits, that does not stop a decision Dispatch has already sent.
+The broker rechecks the approver's hold, not the presenting credential; a hold recorded before a live recheck stops the decision, but a cached or saved answer only stops a hold it already records.
+See [`checkCredentialDecision`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/credential_requests.go) and [how the broker checks a relayed decision](/legion/broker/operate/#how-the-broker-reads-whether-dispatch-holds-a-persons-credentials).
+
+### Checking the domain at deploy time
+
+Under `DISPATCH_SIGNIN_DOMAIN`, Dispatch refuses to start if it cannot read the people rows.
+If at least one full member's row has a refresh token and a recorded Workspace domain, Dispatch also refuses to start unless one of those domains matches the setting byte for byte.
+A database read failure and a domain mismatch both log `dispatch: check DISPATCH_SIGNIN_DOMAIN against the people rows` at error level.
+On a mismatch, correct the setting to the domain named by the error.
+For an intended domain change, stop every Dispatch process; once Google returns the new Workspace domain in `hd`, run `envoy-dispatch forget-hosted-domains` once, then start every process with the new setting.
+If a process checks membership under the old domain after Google switches, affected members must sign in again.
+If addresses changed too, issue credentials for the new addresses; signing in under a new address does not release credentials of the old address.
+See [`checkSignInDomain`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/boot_domain.go) and [`TestBootRefusesASignInDomainNoFullMemberRecords`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/boot_domain_test.go).
+
+After deploying, read `dispatch: people census`.
+`checkable` counts people rows with a recorded Google account and a stored refresh token, and `held` counts rows with a recorded hold.
+A row can count in both; `uncheckable` counts rows in neither group.
+An exchange entry with no people row adds nothing to those counts.
+See [`BootPeople`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/peoplestore/people.go) and [`TestBootPeopleCountsEachRowAndTheDomainsFullMembersRecord`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/peoplestore/people_hold_test.go).
+
+The maintenance sweep checks signed-out rows for remaining access and tries each due refresh about once an hour while it keeps up.
+For a pass that claims a row, `dispatch: membership pass` reports `confirmed`, `held`, `kept`, `forgot` and `could_not_ask`.
+See [`TestMembershipPassChecksEveryStoredToken`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/membership_pass_test.go).
+
+To use a local issuer in a test, set `DISPATCH_SIGNIN_ISSUER` to its URL and set `DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER=1`.
+Dispatch refuses that override at startup unless the runtime setting `DISPATCH_TEST_HOOKS=1` enables test hooks.
+Leave the override and the hooks unset in deployments.
+See [`testHookBool`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/boot_config_testing.go) and the `DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER` case in [`settings_identity_test.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_identity_test.go).
+
+### When another Google account takes an address
+
+The new Google account can sign in, but Dispatch holds the address's personal tokens and broker credentials if the earlier account still has access or Dispatch cannot check it.
+A broker outage or a broker version without `GET /v1/person-access` can cause this hold even when no earlier credentials remain.
+The new browser session can still remove access, but creating a personal token, changing its scopes, or approving or denying a machine login or machine sign-in code returns `401 MEMBERSHIP_HELD`.
+See [`TestAnotherAccountAtAnAddressHoldsItWhileTheEarlierAccessLasts`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/another_account_test.go).
+
+Ask the person who now owns the address to use their new browser session for the first three steps.
+The old account's browser session no longer works, and the self-service controls use the signed-in address, not an unrelated operator's address.
+
+1. In **Settings → Agent tokens**, revoke the earlier person's live personal tokens, including read-only tokens.
+   Expiry does not count as revocation, and Settings offers no **Revoke** button for expired tokens.
+   In the same signed-in browser session, use `GET /api/v1/me/agent-tokens` to find any expired token with `revoked_at` still unset, then send a same-origin `DELETE /api/v1/me/agent-tokens/{id}` for each one.
+   See [`AgentTokensSection`](https://github.com/cybermonklabs/legion/blob/main/packages/dispatch/web/src/features/settings/AgentTokensSection.tsx) and [`cipher.Outliving`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cipher/outliving.go).
+
+2. On **Machine login → Machine logins**, revoke the earlier person's machine logins for the address.
+   See [`MachineLoginPage`](https://github.com/cybermonklabs/legion/blob/main/packages/dispatch/web/src/features/credentials/MachineLoginPage.tsx).
+
+3. In **Settings → Sign-ins**, revoke each of the earlier person's sign-ins on machines.
+   Dispatch relays these revocations to the broker's `POST /v1/person-signins/{id}/revoke` as an authorized relay.
+   See [`SignInsSection`](https://github.com/cybermonklabs/legion/blob/main/packages/dispatch/web/src/features/credentials/SignInsSection.tsx) and [`revokePersonSignIn` in the route table](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/cipher/api/routes_table.go).
+
+4. As the broker operator, remove every token-exchange entry and pod-operator mapping that names the address, then redeploy the broker.
+   Check `BROKER_EXCHANGE_ACCOUNTS`, `BROKER_EXCHANGE_WORKFLOWS`, `BROKER_EXCHANGE_RESULT_WORKFLOWS`, `BROKER_VM_EXCHANGE_ACCOUNTS` and `BROKER_POD_OPERATORS`.
+   These entries can keep the address held even if no machine login is active.
+   Have the registrar end any actor binding that names the address before you change the pilot settings. Ending the binding also ends its issued tokens.
+   See [`personAccess`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/cipher/api/handlers_person_access.go) and [`TestPersonAccessCountsLiveCredentials`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/cipher/api/person_access_test.go).
+
+5. Have the person sign in again with the new Google account.
+   Dispatch releases the hold only after it can confirm the earlier access is gone.
+
+If the broker cannot confirm the cleanup, restore the connection and relay access, then have the person sign in again.
+Do not unset `DISPATCH_AGENT_SECRETS_URL` to release the address: with no broker configured, Dispatch checks only its own personal tokens.
+See [`cipher.Outliving`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cipher/outliving.go) and the broker-unavailable case in [`TestAnotherAccountAtAnAddressHoldsItWhileTheEarlierAccessLasts`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/another_account_test.go).
+
+## Kubernetes service accounts
+
+Dispatch verifies projected Kubernetes service-account tokens with `DISPATCH_OIDC_ISSUER` and `DISPATCH_OIDC_AUDIENCE`.
+List the broker's subject in `DISPATCH_ACCESS_ACCOUNTS` for the person and project membership routes.
+List repository readers separately in `DISPATCH_PROJECT_REPOSITORY_READERS` for `GET /api/v2/access/projects/{key}/repositories`.
+An account missing from a route's list receives that route's `403`; every verified service-account token receives `401 UNAUTHORIZED` on routes without a list, even public routes, the browser telemetry forwarder (`POST /api/v2/rum/forward`) and the live socket.
+See [`TestOnlyAListedServiceAccountIsACaller`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/service_accounts_test.go).
+
 ## More than one address
 
 Dispatch serves a list of addresses.
@@ -193,10 +323,10 @@ At a former address, at any port:
 
 - `/auth/start` and `/auth/callback` answer `404`.
 
-- Every write that carries a session cookie or an Identity-Aware Proxy assertion, and no `Authorization` header, other than a browser's CSP report (`POST /api/csp-reports`), answers `403` "invalid request origin", whatever its `Origin`.
+- Every write that carries a session cookie and no `Authorization` header, other than a browser's Content Security Policy report (`POST /api/csp-reports`), answers `403` "invalid request origin", whatever its `Origin`.
   So does such a `POST` to `/api/v2/rum/forward`, `/auth/github/start` or `/auth/github/complete` that carries an `Authorization` header, since those routes read only a person's identity.
 
-- A document socket (`GET /ws/doc/<id>`) opened with a session cookie or an Identity-Aware Proxy assertion answers the same `403`, because it carries edits as the person.
+- A document socket (`GET /ws/doc/<id>`) opened with a session cookie answers the same `403`, because it carries edits as the person.
 
 - A signed agent request that names the address is refused.
 
@@ -251,49 +381,6 @@ That page then carries `frame-ancestors` with those origins alone and no `X-Fram
 Unset or empty, the conversation page carries no frame protection, as it did before any page carried one, and every other page still refuses every frame.
 Dispatch refuses to start on an entry that is not an `https` origin written as a browser writes it, or that is on the host name, at any port, of one of its own addresses (`DISPATCH_SERVER_URL`, a served or a former address, a `DISPATCH_PROOF_ORIGINS` entry).
 On `gcp:Dispatch`, the input `conversationFrameOrigins` sets it (`packages/envoy/infra/README.md`).
-
-## Behind Identity-Aware Proxy
-
-A Dispatch served behind a Google Cloud load balancer with Identity-Aware Proxy (IAP) turned on
-lets IAP sign people in: `DISPATCH_IDENTITY=iap`. On each request it lets through, IAP adds an
-assertion it signs, the `X-Goog-IAP-JWT-Assertion` header, and Dispatch names the person from that
-assertion alone. It never reads IAP's unsigned `X-Goog-Authenticated-User-Email` or
-`X-Goog-Authenticated-User-Id`, which a request that reached Dispatch around IAP can carry.
-
-Dispatch checks each assertion as Google documents
-([Securing your app with signed headers](https://cloud.google.com/iap/docs/signed-headers-howto)):
-an ES256 signature by one of IAP's keys, which it reads from
-`https://www.gstatic.com/iap/verify/public_key-jwk` on the first request and caches; the issuer
-`https://cloud.google.com/iap`; the audience `DISPATCH_IAP_AUDIENCE`; and the expiry and issue
-times, each with 30 seconds of clock skew. Set `DISPATCH_IAP_AUDIENCE` to the audience IAP shows as
-the **Signed Header JWT Audience** of the load balancer's backend service,
-`/projects/<project number>/global/backendServices/<backend service id>`.
-
-Who may use Dispatch is the same rule as Google sign-in's: set `DISPATCH_SIGNIN_DOMAIN` to the
-organization's primary Workspace domain, and a person is admitted when the assertion's `hd` is that
-domain and it names a Google account, named by the assertion's `email`, lowercased. The other
-`DISPATCH_SIGNIN_*` settings are refused: Dispatch runs no sign-in of its own, so `/auth/start`
-answers `503 SIGNIN_UNCONFIGURED`. Grant IAP access to the people who should reach Dispatch as
-well; Dispatch's own check stands behind IAP's, so a request that bypasses IAP, or carries an
-assertion for another backend service, is refused.
-
-IAP signs a fresh assertion for every request, so Dispatch keeps no session for it: a person IAP or
-the domain stops admitting is refused from their next request, and Dispatch's logout signs nobody
-out of IAP. A request with no valid assertion, or whose person the domain does not admit, is
-answered `401 NO_IDENTITY`; one that finds IAP's key set unreadable is answered
-`503 SIGNIN_UNAVAILABLE`, and the next one after the keys can be read goes through. A write from a
-page of another origin is refused, as it is for a session cookie, since a browser sends IAP's own
-cookie with it.
-
-A page's live connections, its live socket and each open document's socket, are the one place an
-assertion ages: they re-check the assertion they opened with every second, and IAP gives an
-assertion about ten minutes. When it expires, Dispatch closes the socket with a code on which the
-page reopens it at once (`4001` for the live socket, `4412` for a document's), and the reopened
-socket carries IAP's next assertion, which is checked again. So each of an IAP user's sockets
-reopens about every ten minutes: the live socket shows nothing of it, and a document reconnects
-as it does after any close the server makes, its sync restoring whatever was in flight. Only an
-assertion IAP signed counts as expired: one IAP's keys no longer verify, or whose person the domain
-no longer admits, is refused, and the socket closes as it does when its person signs out.
 
 ## Changing the session key
 
@@ -773,7 +860,7 @@ the whole installation, so a rise can include points another server or program s
 of `304 Not Modified` and a call to `GET /rate_limit` cost nothing and are in none of the three.
 No label holds a repository, a path or a token.
 
-`envoy_dispatch_auth_duration_seconds` is a histogram, labelled `credential` (`cookie`, `iap`,
+`envoy_dispatch_auth_duration_seconds` is a histogram, labelled `credential` (`cookie`,
 `header`, `personal_token`, `broker_token`, `shared_token`, `service_token` or `none`), of the time
 each request and each socket upgrade spends resolving its credential and in the limited-token and
 scope gates, summed over every place it does so without counting handler work between them, with

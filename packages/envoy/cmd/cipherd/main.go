@@ -396,7 +396,7 @@ func main() {
 	var holdGate *hold.Gate
 	if projectAccess != nil {
 		exchangeConfig.Projects = projectAccess
-		holdGate = hold.New(hold.Config{Access: projectClient, Log: slog.Default(), Metrics: registry, RequireDeadline: cfg.HoldRequiresDeadline})
+		holdGate = hold.New(hold.Config{Access: projectClient, Log: slog.Default(), Metrics: registry})
 		exchangeConfig.Hold = holdGate
 		slog.Info("project access check", "state", "on", "url", redact.URL(cfg.ProjectAccessURL))
 	} else {
@@ -1708,7 +1708,7 @@ func logIntrospectors(cfg config.Config) {
 // listed caller its entry does not name. A token bound to none is read as before.
 func natsIntrospect(provider *oauth.Provider) func(context.Context, string) (oauthwire.Introspection, error) {
 	return func(ctx context.Context, token string) (oauthwire.Introspection, error) {
-		return provider.IntrospectAs(ctx, token, config.NATSAuthReader())
+		return provider.IntrospectForNATS(ctx, token, config.NATSAuthReader())
 	}
 }
 

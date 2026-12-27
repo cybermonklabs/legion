@@ -281,11 +281,11 @@ func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
 
 	lock, err := database.Pool.Begin(context.Background())
 	if err != nil {
-		t.Fatalf("begin the row lock: %v", err)
+		t.Fatalf("begin the lookup lock: %v", err)
 	}
 	defer func() { _ = lock.Rollback(context.Background()) }()
-	if _, err := lock.Exec(context.Background(), `select 1 from `+kind.table+` where id = $1 for update`, minted.ID); err != nil {
-		t.Fatalf("lock the token's row: %v", err)
+	if _, err := lock.Exec(context.Background(), `lock table `+kind.table+` in access exclusive mode`); err != nil {
+		t.Fatalf("lock the token's table: %v", err)
 	}
 	whoami := func() <-chan *httptest.ResponseRecorder {
 		answer := make(chan *httptest.ResponseRecorder, 1)
@@ -293,17 +293,17 @@ func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
 		return answer
 	}
 	answers := []<-chan *httptest.ResponseRecorder{whoami()}
-	waitUntil(t, "the first request's write of the token's use to wait on the row lock", func() bool {
+	waitUntil(t, "the first request's token lookup to wait on the table lock", func() bool {
 		var waiting int
 		err := database.Pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and query like 'update `+kind.table+` set last_used_at%'`).Scan(&waiting)
+			where datname = current_database() and wait_event_type = 'Lock' and query like '%select token.id::text%from `+kind.table+`%'`).Scan(&waiting)
 		return err == nil && waiting > 0
 	})
 	fake.Advance(left + time.Second)
 	answers = append(answers, whoami())
 	waitUntil(t, "both requests to wait on the first one's lookup", func() bool { return requestsWaitingOnATokenFlight() == 2 })
 	if err := lock.Rollback(context.Background()); err != nil {
-		t.Fatalf("let the row lock go: %v", err)
+		t.Fatalf("let the lookup lock go: %v", err)
 	}
 	for n, answer := range answers {
 		response := testwait.Receive(t, fmt.Sprintf("request %d's answer", n+1), answer)

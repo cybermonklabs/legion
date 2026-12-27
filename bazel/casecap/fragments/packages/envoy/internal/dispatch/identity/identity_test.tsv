@@ -10,7 +10,6 @@
 ["TestAnEntryLivesFiveSecondsFromItsRead"]	300
 ["TestAnEntryNeverOutlivesTheConfirmationOrTheTokensExpiry"]	300
 ["TestBrowserPrincipalAVerifiedTokenNamesItsAccountUnderTheCanonicalIssuer"]	300
-["TestBrowserPrincipalAnIAPAssertionNamesItsPrincipalForItsOwnPersonAndRecordsNobody"]	300
 ["TestCookieIdentityNamesThePersonOfAValidCookie"]	300
 ["TestCookieIdentityReadsGenerationWithoutWriting"]	300
 ["TestCookieIdentityRejectsCookieWithoutSessionRow"]	300
@@ -25,10 +24,6 @@
 ["TestForgetDropsTheLoginsAndTheTokensEntries"]	300
 ["TestHeaderIdentityNamesThePersonLowercasedAndRecordsThem"]	300
 ["TestHeaderIdentityRejectsAMissingHeader"]	300
-["TestIAPIdentityAdmitsAMemberAndRecordsThem"]	300
-["TestIAPIdentityAnswersAnUnreadableKeySetAsSignInUnavailable"]	300
-["TestIAPIdentityLogsARefusalsClassAndNoneOfItsText"]	300
-["TestIAPIdentityRefusesAllButAVerifiedMember"]	300
 ["TestMembershipAgesAConfirmationByTheDatabasesClock"]	300
 ["TestMembershipConfirmedWithinTheHourAsksTheIssuerNothing"]	300
 ["TestMembershipEndsTheSessionWhenThePersonLeavesTheGroup"]	300

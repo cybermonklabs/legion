@@ -4192,41 +4192,12 @@ func TestProjectAccessSettingsComeTogether(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestHoldRequiresDeadlineIsAnOnOffSetting(t *testing.T) {
-	withHold := func() map[string]string {
-		e := validEnv()
-		e["BROKER_PROJECT_ACCESS_URL"] = "http://dispatch.internal.example:8766"
-		e["BROKER_PROJECT_ACCESS_TOKEN_FILE"] = "/var/run/secrets/dispatch-access/token"
-		return e
-	}
-	for _, c := range []struct {
-		value string
-		want  bool
-	}{{"", false}, {"  ", false}, {"false", false}, {"0", false}, {"true", true}, {" TRUE ", true}, {"1", true}} {
-		e := withHold()
-		if c.value != "" {
-			e["BROKER_HOLD_REQUIRES_DEADLINE"] = c.value
-		}
-		cfg, err := Load(env(e))
-		if err != nil || cfg.HoldRequiresDeadline != c.want {
-			t.Errorf("Load(BROKER_HOLD_REQUIRES_DEADLINE=%q) = (%t, %v); want %t", c.value, cfg.HoldRequiresDeadline, err, c.want)
-		}
-	}
-	e := withHold()
-	e["BROKER_HOLD_REQUIRES_DEADLINE"] = "required"
-	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_HOLD_REQUIRES_DEADLINE") || !strings.Contains(err.Error(), "must be true or false") {
-		t.Errorf("Load(BROKER_HOLD_REQUIRES_DEADLINE=%q) = %v; want a refusal naming the setting", "required", err)
-	}
-
-	e = validEnv()
-	e["BROKER_HOLD_REQUIRES_DEADLINE"] = "true"
-	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_HOLD_REQUIRES_DEADLINE") || !strings.Contains(err.Error(), "BROKER_PROJECT_ACCESS_URL") {
-		t.Errorf("Load(BROKER_HOLD_REQUIRES_DEADLINE=true with no BROKER_PROJECT_ACCESS_URL) = %v; want a refusal naming both settings: that broker holds nobody", err)
-	}
+func TestBrokerRefusesTheRemovedHoldDeadlineSetting(t *testing.T) {
+	e := validEnv()
 	e["BROKER_HOLD_REQUIRES_DEADLINE"] = "false"
-	if cfg, err := Load(env(e)); err != nil || cfg.HoldRequiresDeadline {
-		t.Errorf("Load(BROKER_HOLD_REQUIRES_DEADLINE=false with no BROKER_PROJECT_ACCESS_URL) = (%t, %v); want the start to go on with it off", cfg.HoldRequiresDeadline, err)
+	_, err := Load(env(e))
+	if err == nil || !strings.Contains(err.Error(), "BROKER_HOLD_REQUIRES_DEADLINE") || !strings.Contains(err.Error(), "unset") {
+		t.Fatalf("Load with the removed hold deadline setting: %v, want a refusal telling the operator to unset it", err)
 	}
 }
 

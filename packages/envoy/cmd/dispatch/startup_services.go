@@ -51,13 +51,14 @@ func (startup *startupState) prepareServices() {
 		slog.Error("dispatch: load signing key", "error", err)
 		startup.exitBoot()
 	}
+	if err := checkSignInDomain(startup.ctx, people, boot.SignInDomain); err != nil {
+		slog.Error("dispatch: check DISPATCH_SIGNIN_DOMAIN against the people rows", "error", err)
+		startup.exitBoot()
+	}
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
 
 	if boot.IdentityHeader != "" {
 		slog.Warn("dispatch: using test/local header identity", "header", boot.IdentityHeader)
-	}
-	if boot.IAPAudience != "" {
-		slog.Info("dispatch: naming people from Identity-Aware Proxy's signed assertion", "audience", boot.IAPAudience, "keys", boot.IAPKeySetURL, "domain", boot.SignInDomain)
 	}
 	identityCache := identity.NewCache(clock.Real())
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
@@ -245,6 +246,9 @@ type bootClock interface {
 func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.AppContextOptions {
 	built.Decider = newDecider(boot.Decision)
 	built.SignInRule = signInRule(boot)
+	if cookie, ok := built.Identity.(identity.CookieIdentity); ok && cookie.Membership != nil {
+		built.Standing = cookie.Membership
+	}
 	built.AgentTokens = boot.AgentTokens
 	built.Admins = boot.Admins
 	built.AccessAccounts = boot.AccessAccounts

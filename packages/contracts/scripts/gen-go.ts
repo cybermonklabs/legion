@@ -1095,8 +1095,7 @@ const DocumentNewerContentCloseReason = ${JSON.stringify(DOCUMENT_NEWER_CONTENT_
 
 // DocumentAdmissionRevokedCloseCode and DocumentAdmissionRevokedCloseReason close an open writable
 // document socket whose page the live server processes no longer admit, once the message in flight
-// on it is out, an open document socket whose upgrade's Identity-Aware Proxy assertion has
-// expired, every document socket of a room whose store failed, or did not hold within the
+// on it is out, every document socket of a room whose store failed, or did not hold within the
 // delivery limit, an edit the socket was to receive, and an earlier page's socket whose document
 // was deleted since its admission. The Hocuspocus provider reconnects on the code, and the
 // reconnect is admitted again and reads the document the store holds.
@@ -1107,9 +1106,8 @@ const DocumentAdmissionRevokedCloseCode = ${DOCUMENT_ADMISSION_REVOKED_CLOSE_COD
 const DocumentAdmissionRevokedCloseReason = ${JSON.stringify(DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON)}
 
 // LiveSocketMaxAgeClose is the close code Dispatch ends a live socket with once the socket reaches
-// its age, a random point in [LiveSocketMinAge, LiveSocketMaxAge), or once its upgrade's
-// Identity-Aware Proxy assertion expires, and LiveSocketMaxSubscriptions the most subscriptions one
-// live socket holds. Generated from LIVE_SOCKET_MAX_AGE_CLOSE, LIVE_SOCKET_MIN_AGE_MS,
+// its age, a random point in [LiveSocketMinAge, LiveSocketMaxAge). LiveSocketMaxSubscriptions is the
+// most subscriptions one live socket holds. Generated from LIVE_SOCKET_MAX_AGE_CLOSE, LIVE_SOCKET_MIN_AGE_MS,
 // LIVE_SOCKET_MAX_AGE_MS and LIVE_SOCKET_MAX_SUBSCRIPTIONS in packages/contracts so the server's
 // close and limit and the dashboard's reading of them cannot drift apart.
 const LiveSocketMaxAgeClose = ${LIVE_SOCKET_MAX_AGE_CLOSE}

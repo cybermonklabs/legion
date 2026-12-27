@@ -743,7 +743,7 @@ var callerCodes = []apicode.Code{
 	apicode.Unauthorized, apicode.TokenRevoked, apicode.TokenExpired, apicode.OIDCTokenInvalid, apicode.OIDCIssuerUnavailable,
 	apicode.BrokerTokenNotActive, apicode.BrokerTokenKeyMismatch, apicode.BrokerTokenProofInvalid,
 	apicode.BrokerTokenNotASession, apicode.BrokerTokenRateLimited, apicode.BrokerUnavailable,
-	apicode.ProofStoreUnavailable,
+	apicode.ProofStoreUnavailable, apicode.MembershipHeld, apicode.IdentityUnavailable,
 	apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
 }
 

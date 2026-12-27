@@ -29,47 +29,20 @@ type ServiceSubject struct {
 	Issuer, Subject string
 }
 
-type serviceSubjectList struct {
-	entries []ServiceSubject
-	stores  PrivacyStores
-	routes  []string
-}
-
-var projectRepositoriesRoutes = []string{projectRepositoriesRoute}
-
-func (s *server) serviceSubjectLists() [4]serviceSubjectList {
-	return [...]serviceSubjectList{
-		{entries: s.deps.ProjectRepositoryReaders, routes: projectRepositoriesRoutes},
-		{entries: s.deps.AccessAccounts, routes: accessAnswerRoutes},
-		{stores: s.deps.PrivacyStores, routes: privacyStoreRoutes},
-		{entries: s.deps.SessionMoveConsumers, routes: sessionMoveWatchRoutes},
-	}
-}
-
-func listsAnySubject(lists []serviceSubjectList) bool {
-	return slices.ContainsFunc(lists, func(list serviceSubjectList) bool { return len(list.entries) > 0 || len(list.stores) > 0 })
-}
-
-func servesServiceToken(ctx context.Context, lists []serviceSubjectList, issuer, subject string) bool {
+func servesServiceToken(ctx context.Context) bool {
 	route := routeName(ctx)
-	if !listsAnySubject(lists) && !slices.Contains(privacyStoreRoutes, route) {
-		return issuer == ""
-	}
+	return route == projectRepositoriesRoute || slices.Contains(accessAnswerRoutes, route)
+}
+
+func (s *server) listsServiceToken(ctx context.Context, issuer, subject string) bool {
 	pair := ServiceSubject{Issuer: issuer, Subject: subject}
-	for _, list := range lists {
-		if slices.Contains(list.routes, route) && (slices.Contains(list.entries, pair) || list.stores[pair] != "") {
-			return true
-		}
-	}
-	return false
+	route := routeName(ctx)
+	return slices.Contains(sessionMoveWatchRoutes, route) && slices.Contains(s.deps.SessionMoveConsumers, pair) ||
+		slices.Contains(privacyStoreRoutes, route) && s.deps.PrivacyStores[pair] != ""
 }
 
 func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if lists := s.serviceSubjectLists(); !listsAnySubject(lists[:]) && !slices.Contains(privacyStoreRoutes, routeName(r.Context())) {
-			handler(w, r)
-			return
-		}
 		if token, present := auth.BearerToken(r); !present || !oidc.LooksLikeJWT(token) {
 			handler(w, r)
 			return

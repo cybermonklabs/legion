@@ -29,7 +29,6 @@ func TestDispatchRendersTheConversationFrameOrigins(t *testing.T) {
 		{"set beside the trusted proxy ranges", withRanges, sites, joined, "DISPATCH_TRUSTED_PROXY_RANGES"},
 		{"set beside the front door and publicOrigin", dispatchFrontDoorPublicOriginArgs, sites, joined, "DISPATCH_SERVED_ORIGINS"},
 		{"set beside publicOrigin", dispatchPublicOriginArgs, sites, joined, "DISPATCH_SERVER_URL"},
-		{"set behind the IAP door", dispatchIAPArgs, sites, joined, "DISPATCH_SERVER_URL"},
 		{"set in the sandbox", dispatchSandboxArgs, sites, joined, "DISPATCH_SERVER_URL"},
 		{"one site", dispatchArgs, []string{"https://evals.example"}, "https://evals.example", "DISPATCH_SERVER_URL"},
 		{"unset beside the front door", dispatchArgs, nil, "", ""},

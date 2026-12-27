@@ -14,7 +14,6 @@ export const verifiedPeople = {
   alice: { email: "alice@example.com", subject: "e2e-subject-alice-1" },
   aliceReassigned: { email: "alice@example.com", subject: "e2e-subject-alice-2" },
   bob: { email: "bob@example.com", subject: "e2e-subject-bob-1" },
-  iapTwin: { email: "a.person@example.com", subject: "accounts.google.com:118000000000000000001" },
 } as const satisfies Record<string, VerifiedPerson>;
 
 export function verifiedPersonOf(login: string): VerifiedPerson {

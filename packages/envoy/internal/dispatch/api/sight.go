@@ -429,6 +429,13 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				next(w, r)
 				return
 			}
+			if route.AccessAccountsReach {
+				r = s.withResolvedCaller(r)
+				if caller, _, err := s.optionalActor(r); err == nil && caller.Credential != nil && caller.Credential.ServiceAccount {
+					next(w, r)
+					return
+				}
+			}
 			r, viewer, resolved, err := s.requestViewerOf(r)
 			if err != nil {
 				s.writeAuthenticationError(w, r, err)
@@ -445,8 +452,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 					return
 				}
 			}
-			if !resolved || viewerSeesEveryRow(viewer) || route.AdminsReach && s.adminReaches(r, viewer, r.PathValue("key")) ||
-				route.AccessAccountsReach && s.isAccessAccount(r) {
+			if !resolved || viewerSeesEveryRow(viewer) || route.AdminsReach && s.adminReaches(r, viewer, r.PathValue("key")) {
 				next(w, r)
 				return
 			}

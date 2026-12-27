@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -20,8 +20,6 @@ import (
 )
 
 const googleIssuer = "https://accounts.google.com"
-
-var iapAudienceShape = regexp.MustCompile(`^/projects/[0-9]+/\S+$`)
 
 func signInClientSettings(boot bootConfig) []struct{ name, value string } {
 	return []struct{ name, value string }{
@@ -68,10 +66,6 @@ func checkSignInSettings(boot bootConfig, identityMode string, problems *setting
 		problems.group("conflict", fmt.Errorf("%s must be unset because header identity and Google sign-in cannot share a deployment: header identity is only for tests and local harnesses", strings.Join(set, ", ")), set...)
 		return
 	}
-	if identityMode == "iap" {
-		checkIAPSignInSettings(boot, problems)
-		return
-	}
 	if boot.SignInGroup != "" && boot.SignInDomain != "" {
 		err := errors.New("DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN are both set; set one: a Cognito pool's group, or a Google Workspace domain")
 		if checkDomainShape(boot.SignInDomain) == nil {
@@ -102,7 +96,7 @@ func checkSignInSettings(boot bootConfig, identityMode string, problems *setting
 		}
 	}
 	if boot.SignInDomain != "" {
-		if !problems.has(issuer) && boot.SignInIssuer != googleIssuer {
+		if !problems.has(issuer) && boot.SignInIssuer != googleIssuer && !boot.TestSignInDomainIssuer {
 			problems.add(domain, "conflict", fmt.Errorf("DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER %s, since only Google's tokens carry hd; DISPATCH_SIGNIN_ISSUER is %s", googleIssuer, redact.URL(boot.SignInIssuer)))
 		}
 		problems.invalid(domain, checkDomainShape(boot.SignInDomain))
@@ -120,24 +114,7 @@ func checkSignInSettingsBesideRefusedIdentity(boot bootConfig, problems *setting
 		domainTaken = err == nil
 	}
 	if boot.SignInGroup != "" && (domainTaken || boot.SignInIssuer == googleIssuer) {
-		problems.add("DISPATCH_SIGNIN_GROUP", "conflict", fmt.Errorf("DISPATCH_SIGNIN_GROUP is refused by every DISPATCH_IDENTITY beside DISPATCH_SIGNIN_DOMAIN or %s: cookie identity takes a Cognito pool's group alone, with no domain and from no Google token, and iap and header identity take no group", googleIssuer))
-	}
-}
-
-func checkIAPSignInSettings(boot bootConfig, problems *settingProblems) {
-	var refused []string
-	for _, setting := range append(signInClientSettings(boot), struct{ name, value string }{"DISPATCH_SIGNIN_GROUP", boot.SignInGroup}) {
-		if setting.value != "" {
-			refused = append(refused, setting.name)
-		}
-	}
-	if len(refused) > 0 {
-		problems.group("conflict", fmt.Errorf("%s must be unset under DISPATCH_IDENTITY=iap: Identity-Aware Proxy signs people in, so Dispatch runs no sign-in of its own and admits the people of DISPATCH_SIGNIN_DOMAIN", strings.Join(refused, ", ")), refused...)
-	}
-	if boot.SignInDomain == "" {
-		problems.add("DISPATCH_SIGNIN_DOMAIN", "required", errors.New("DISPATCH_IDENTITY=iap needs DISPATCH_SIGNIN_DOMAIN: the Google Workspace domain whose accounts may use Dispatch, which each assertion's hd must name"))
-	} else {
-		problems.invalid("DISPATCH_SIGNIN_DOMAIN", checkDomainShape(boot.SignInDomain))
+		problems.add("DISPATCH_SIGNIN_GROUP", "conflict", fmt.Errorf("DISPATCH_SIGNIN_GROUP is refused by every DISPATCH_IDENTITY beside DISPATCH_SIGNIN_DOMAIN or %s: cookie identity takes a Cognito pool's group alone, with no domain and from no Google token, and header identity takes no group", googleIssuer))
 	}
 }
 
@@ -266,8 +243,14 @@ func signInFlowOn(boot bootConfig, c clock.Clock, options ...oidc.LazyOption) *o
 	if boot.SignInIssuer == "" {
 		return nil
 	}
+	flowOptions := oidcOptions(boot)
+	if scale := boot.HoldTimingScale; scale > 1 && boot.OIDCGiveUp.IsZero() {
+		flowOptions = append(flowOptions, oidc.WithWaitArm(func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+			return c.WithTimeout(ctx, scale.Duration(bound))
+		}))
+	}
 	return oidc.NewCodeFlowOn(boot.SignInIssuer, boot.SignInClientID, boot.SignInClientSecret, boot.SignInDomain, c,
-		append(oidcOptions(boot), options...)...)
+		append(flowOptions, options...)...)
 }
 
 func openPeople(boot bootConfig, dataDir string, pool *store.Pool, signIn *oidc.CodeFlow) (*peoplestore.PgPeopleStore, auth.SigningKeys, error) {
@@ -286,14 +269,6 @@ func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people aut
 	if boot.IdentityHeader != "" {
 		return identity.HeaderIdentity{People: people, Cache: cache}
 	}
-	if boot.IAPAudience != "" {
-		return identity.IAPIdentity{
-			Verifier: oidc.NewIAPVerifier(boot.IAPAudience, oidc.NewKeysAt(boot.IAPKeySetURL, oidcGiveUp(boot.OIDCGiveUp))),
-			Rule:     signInRule(boot),
-			People:   people,
-			Cache:    cache,
-		}
-	}
 	if boot.SignInIssuer == "" && !boot.DevSignIn {
 		return identity.NoBrowserIdentity{}
 	}
@@ -302,7 +277,10 @@ func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people aut
 		cookieIdentity.Principals = principals
 	}
 	if signIn != nil {
-		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: signInRule(boot), Cache: cache}
+		cookieIdentity.Membership = &identity.Membership{
+			People: people, Sessions: sessions, SignIn: signIn, Rule: signInRule(boot), Cache: cache,
+			TimingScale: boot.HoldTimingScale,
+		}
 	} else if recorded, ok := people.(interface {
 		RecordRequest(context.Context, string) error
 	}); ok {

@@ -76,6 +76,8 @@ type AppContext struct {
 	principals                     auth.PrincipalStore
 	InsecureCookie                 bool
 	apiDeps                        api.Deps
+	outliving                      auth.OutlivingAsk
+	signInOutliving                auth.SignInOutlivingAsk
 	lifetime                       context.Context
 	devSignInHost, devSignInOrigin string
 	hosts                          hostOrigins
@@ -108,6 +110,7 @@ type AppContextOptions struct {
 	GitHubLink                   GitHubLink
 	Store                        *store.Store
 	AgentTokens                  *auth.SharedAgentTokens
+	Standing                     identity.StandingReader
 	CIStamps                     api.CIStamps
 	Admins                       []string
 	AccessAccounts               []api.ServiceSubject
@@ -163,6 +166,7 @@ type AppContextOptions struct {
 	LargeFileStorage             string
 	TestHooksEnabled             bool
 	BeforeDeliveryCommit         func(ctx context.Context, postKind, postID string) error
+	BrokerTokenAdmitted          func(ctx context.Context)
 	RouteRosterTTL               time.Duration
 	CredentialCheck              time.Duration
 	ListenerTakeoverWindow       time.Duration
@@ -236,11 +240,14 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	if link := opts.GitHubLink; link.ClientID != "" && link.ClientSecret != "" && link.WebOrigin != "" {
 		githubOAuth = githuboauth.New(link.ClientID, link.ClientSecret, link.WebOrigin, opts.GitHubAPIBase)
 	}
+	peopleLocks, _ := opts.People.(api.PeopleLocks)
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                        opts.Store,
 		Identity:                     opts.Identity,
 		IdentityCache:                opts.IdentityCache,
 		AgentTokens:                  opts.AgentTokens,
+		Standing:                     opts.Standing,
+		People:                       peopleLocks,
 		CIStamps:                     opts.CIStamps,
 		Admins:                       opts.Admins,
 		AccessAccounts:               opts.AccessAccounts,
@@ -298,6 +305,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		LargeFileStorage:             opts.LargeFileStorage,
 		TestHooksEnabled:             opts.TestHooksEnabled,
 		BeforeDeliveryCommit:         opts.BeforeDeliveryCommit,
+		BrokerTokenAdmitted:          opts.BrokerTokenAdmitted,
 		RouteRosterTTL:               opts.RouteRosterTTL,
 		CredentialCheck:              opts.CredentialCheck,
 		ListenerTakeoverWindow:       opts.ListenerTakeoverWindow,
@@ -363,6 +371,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		hosts:             hosts,
 		trustedProxies:    opts.TrustedProxyRanges,
 		apiDeps:           apiDeps,
+		outliving:         api.OutlivingAsk(&apiDeps),
+		signInOutliving:   api.SignInOutlivingAsk(&apiDeps),
 		eventHead:         eventHead,
 		lifetime:          opts.Lifetime,
 		apiV1End:          opts.APIV1End,
@@ -486,7 +496,7 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	githubLinkCompleteRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete, shares)))
 	authWhoamiPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares)))
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
-	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares)))
+	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), background.DecideServiceToken(r.forwardRUM), shares)))
 	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest), shares)))
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
@@ -578,9 +588,9 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 func (r *router) writeSignIn(ctx context.Context, email, subject string, session oidc.Session) (string, error) {
 	principal, verified := identity.VerifiedPrincipal(session.Claims)
 	if r.ctx.principals == nil || !verified {
-		return "", r.ctx.SignInRule.WriteSignIn(ctx, r.ctx.People, email, subject, session.RefreshToken, session.Claims.Name)
+		return "", r.ctx.SignInRule.WriteSignIn(ctx, r.ctx.People, email, subject, session.RefreshToken, session.Claims.Name, session.Claims.HostedDomain, r.ctx.signInOutliving)
 	}
-	return r.ctx.SignInRule.WriteVerifiedSignIn(ctx, r.ctx.principals, email, subject, session.RefreshToken, session.Claims.Name, principal)
+	return r.ctx.SignInRule.WriteVerifiedSignIn(ctx, r.ctx.principals, email, subject, session.RefreshToken, session.Claims.Name, session.Claims.HostedDomain, r.ctx.signInOutliving, principal)
 }
 
 func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, subject, run string) bool {
@@ -621,6 +631,12 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	if !ok {
 		return
 	}
+	holds := r.ctx.SignInRule != nil && r.ctx.SignInRule.Holds()
+	var signedIn auth.PersonMembership
+	var readErr error
+	if holds {
+		signedIn, _, readErr = r.ctx.People.Membership(req.Context(), email)
+	}
 	if r.ctx.Sessions != nil {
 		if err := r.ctx.Sessions.RevokeSessions(req.Context(), email); err != nil {
 			r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
@@ -629,13 +645,40 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 	}
-	if err := r.ctx.People.End(req.Context(), email); err != nil {
-		slog.Warn("dispatch: forget the sign-in's refresh token failed", "email", email, "error", err)
+	switch {
+	case !holds:
+		if err := r.ctx.People.End(req.Context(), email); err != nil {
+			slog.Warn("dispatch: forget the sign-in's refresh token failed", "email", email, "error", err)
+		}
+	case readErr != nil:
+		slog.Warn("dispatch: a sign-out could not read the person's sign-in, so their refresh token is kept as it was", "email", email, "error", readErr)
+	default:
+		r.keepOrForgetAfterSignOut(context.WithoutCancel(req.Context()), email, signedIn.SignedInAt)
 	}
 	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	w.Header().Add("Set-Cookie", auth.ClearSessionCookie(!r.ctx.InsecureCookie))
 	w.Header().Add("Set-Cookie", auth.ClearPrincipalCookie(!r.ctx.InsecureCookie))
 	api.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (r *router) keepOrForgetAfterSignOut(ctx context.Context, email string, signedInAt time.Time) {
+	outlives := false
+	if r.ctx.outliving != nil {
+		var err error
+		if outlives, err = r.ctx.outliving(ctx, email); err != nil {
+			slog.Warn("dispatch: a sign-out could not ask whether the person has access that outlives the browser, so their refresh token is kept", "email", email, "error", err)
+			outlives = true
+		}
+	}
+	if outlives {
+		if _, err := r.ctx.People.KeepAfterSignOut(ctx, email, signedInAt); err != nil {
+			slog.Warn("dispatch: keep a signed-out person's refresh token failed", "email", email, "error", err)
+		}
+		return
+	}
+	if _, err := r.ctx.People.ForgetAfterSignOut(ctx, email, signedInAt); err != nil {
+		slog.Warn("dispatch: forget the sign-in's refresh token failed", "email", email, "error", err)
+	}
 }
 
 type whoamiAnswer struct {
@@ -1103,7 +1146,7 @@ func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 		personRoute := docSocket || (req.Method == http.MethodPost &&
 			(req.URL.Path == rumForwardPath || req.URL.Path == githubLinkStartPath || req.URL.Path == githubLinkCompletePath))
 		if (!personRoute && (!unsafeMethod(req.Method) || strings.TrimSpace(req.Header.Get("Authorization")) != "" || takesCSPReport(req))) ||
-			(!auth.HasSessionCookie(req) && !identity.HasIAPAssertion(req)) {
+			!auth.HasSessionCookie(req) {
 			next.ServeHTTP(w, req)
 			return
 		}

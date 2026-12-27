@@ -576,6 +576,12 @@ func speedLiterals(t *testing.T, arguments []any) string {
 		switch value := argument.(type) {
 		case string:
 			literals = append(literals, quote(value))
+		case *string:
+			if value == nil {
+				literals = append(literals, "null")
+				continue
+			}
+			literals = append(literals, quote(*value))
 		case bool:
 			literals = append(literals, strconv.FormatBool(value))
 		case int:
@@ -599,12 +605,6 @@ func speedLiterals(t *testing.T, arguments []any) string {
 				t.Fatalf("write %v as a literal: only the empty list is written", value)
 			}
 			literals = append(literals, "'{}'")
-		case *string:
-			if value == nil {
-				literals = append(literals, "null")
-				continue
-			}
-			literals = append(literals, quote(*value))
 		case []byte:
 			if !json.Valid(value) {
 				t.Fatalf("write %q as a literal: only a JSON document is written", value)

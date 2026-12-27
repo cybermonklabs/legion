@@ -87,7 +87,14 @@ var brokerAccountRefusals = []brokerAccountRefusal{
 type brokerCall struct {
 	Routes   []string
 	Refusals []apicode.Refusal
+	Mapped   []brokerMappedRefusal
 	Missing  apicode.Refusal
+}
+
+type brokerMappedRefusal struct {
+	status int
+	name   string
+	code   apicode.Code
 }
 
 const brokerNotFoundCode = "NOT_FOUND"
@@ -95,6 +102,11 @@ const brokerNotFoundCode = "NOT_FOUND"
 func (call brokerCall) code(status int, name string) (code apicode.Code, declared bool) {
 	if status == http.StatusNotFound && name == brokerNotFoundCode && !call.Missing.Code.IsZero() {
 		return call.Missing.Code, true
+	}
+	for _, refusal := range call.Mapped {
+		if refusal.status == status && refusal.name == name {
+			return refusal.code, true
+		}
 	}
 	for _, refusal := range call.Refusals {
 		if refusal.Code.Name() == name && refusal.Code.Status() == status {
@@ -148,6 +160,10 @@ var (
 			brokerRecordIDInputRefusal, brokerRecordTerminalRefusal, brokerRequestTooLargeRefusal, brokerScopeNotAskedRefusal,
 			brokerScopeNotConsentableRefusal, brokerScopesOnDenialRefusal, brokerScopesRequiredRefusal,
 			brokerServiceLogsInWithTokenRefusal,
+		},
+		Mapped: []brokerMappedRefusal{
+			{http.StatusForbidden, "MEMBERSHIP_HELD", apicode.MembershipHeld},
+			{http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", apicode.IdentityUnavailable},
 		},
 		Missing: credentialRequestMissingRefusal,
 	}
@@ -350,6 +366,11 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 	browser := brokerApproverAtBrowser(r)
 	var standing json.RawMessage
 	if input.Code != nil {
+		early, ok := s.checkCredentialDecision(w, r, actor)
+		if !ok {
+			return
+		}
+		early.stop()
 		record, raw, err := lookupMachineRecord(r.Context(), client, *input.Code, browser)
 		if err != nil {
 			s.writeBrokerLookupError(w, r, err)
@@ -367,11 +388,19 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
+	write, ok := s.checkCredentialDecision(w, r, actor)
+	if !ok {
+		return
+	}
+	defer write.stop()
 	decide := client.Deny
 	if input.State == "approved" {
 		decide = client.Approve
 	}
-	decided, err := decide(r.Context(), id, cipher.Decision{Approver: login, Code: input.Code}, browser)
+	decided, err := decide(write.ctx, id, cipher.Decision{Approver: login, Code: input.Code}, browser)
+	if s.refuseDecisionDeadline(w, r, write, err) {
+		return
+	}
 	if err != nil {
 		var brokerErr *cipher.Error
 		if standing != nil && errors.As(err, &brokerErr) &&

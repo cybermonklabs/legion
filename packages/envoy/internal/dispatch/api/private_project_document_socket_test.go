@@ -323,7 +323,7 @@ func TestADocumentSocketClosesAtProjectReadWhenItsMemberBecomesRestricted(t *tes
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("restrict the project owner: %v (%s)", err, tag)
 	}
-	next := driveHeartbeats(t, fake, opened.Add(time.Second), int(roomReadInterval/time.Second)-1, time.Second, 1)
+	next := driveHeartbeats(t, rig.served, fake, opened.Add(time.Second), int(roomReadInterval/time.Second)-1, time.Second, 1)
 	requireRoomOpen(t, "the restricted member's socket before its project read", peer)
 	fake.Set(next)
 	select {
@@ -482,53 +482,5 @@ func TestAHiddenRoomsRefusalNamesItsCallerAsAMissingRoomsDoes(t *testing.T) {
 	}
 	if owner := callerOf(rig.private.document, brokerTestPerson); owner != "caller_kind=user caller="+brokerTestPerson {
 		t.Errorf("the owner's socket of the private project's room logs %q, want the owner", owner)
-	}
-}
-
-// TestADocumentSocketBehindIAPOpensOnlyForAPersonWhoReadsTheProject: behind IAP, where the
-// assertion IAP signed names the person, the document socket of a project's document opens for
-// that person while they read the project - while it is public, and once it is private and its
-// access list names them - and the document service is handed each of those sockets (the rig
-// counts them, servedDocuments). Once the project is private and its list does not name them, the
-// room is refused as a room no document has - the same status, process header, content type and
-// body - and the service is not handed it; a room no document has is the service's to refuse.
-func TestADocumentSocketBehindIAPOpensOnlyForAPersonWhoReadsTheProject(t *testing.T) {
-	t.Parallel()
-	rig := newIAPDocumentRig(t, time.Second, clocktest.New(time.Now()), clocktest.New(time.Now()))
-	socket := "ws" + strings.TrimPrefix(rig.server.URL, "http") + "/ws/doc/"
-	open := func(t *testing.T, room string) (int, string, int) {
-		t.Helper()
-		before := rig.documents.handed()
-		header := rig.iap.assertion(t, rig.iap.clock.Now().Add(9*time.Minute))
-		connection, response, err := dialLive(t, gws.DefaultDialer, socket+room, header)
-		if connection != nil {
-			_ = connection.Close()
-			return response.StatusCode, "", rig.documents.handed() - before
-		}
-		if response == nil {
-			t.Fatalf("open the socket of %s: %v", room, err)
-		}
-		body, _ := io.ReadAll(response.Body)
-		_ = response.Body.Close()
-		return response.StatusCode, fmt.Sprintf("%s=%q Content-Type=%q %q", docs.ProcessHeader,
-			response.Header.Get(docs.ProcessHeader), response.Header.Get("Content-Type"), body), rig.documents.handed() - before
-	}
-	if status, body, handed := open(t, rig.artifactID); status != http.StatusSwitchingProtocols || handed != 1 {
-		t.Fatalf("the person IAP names opens the public project's document socket %d %q, the service handed %d sockets, want 101 and one", status, body, handed)
-	}
-	seedExec(t, rig.database, "make TEST private, owned by another person, its list naming nobody",
-		`with owner as (insert into people (email, member_kind) values ('owner@example.com', 'full') returning email)
-		update projects set owner = (select email from owner), visibility = 'private' where key = 'TEST'`)
-	hiddenStatus, hidden, handed := open(t, rig.artifactID)
-	missingStatus, missing, _ := open(t, missingDocument)
-	if hiddenStatus != http.StatusNotFound || hiddenStatus != missingStatus || hidden != missing || handed != 0 {
-		t.Errorf("the private project's document socket answers the person IAP names %d %s, handing the service %d sockets, and a room no document has %d %s, want one 404 and none handed",
-			hiddenStatus, hidden, handed, missingStatus, missing)
-	}
-	seedExec(t, rig.database, "list the person IAP names on TEST",
-		`insert into project_access (project_key, principal_kind, principal, added_by)
-		values ('TEST', 'person', 'a.person@example.com', '{"kind":"user","id":"owner@example.com"}')`)
-	if status, body, handed := open(t, rig.artifactID); status != http.StatusSwitchingProtocols || handed != 1 {
-		t.Errorf("the person IAP names, on the private project's list, opens its document socket %d %q, the service handed %d sockets, want 101 and one", status, body, handed)
 	}
 }

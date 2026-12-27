@@ -138,12 +138,23 @@ func TestForgetDropsTheLoginsAndTheTokensEntries(t *testing.T) {
 	cache := NewCache(fake)
 	revoked, revokedToken := keptToken("dsp_revoked")
 	kept, keptAnswer := keptToken("dsp_kept")
+	owned, ownedAnswer := keptToken("dsp_alice")
+	revokedToken.Owner, keptAnswer.Owner = "bob@d.example", "bob@d.example"
 	read := cache.startRead()
 	cache.KeepSession("alice@d.example", 0, read, IdentityCacheTTL)
 	cache.KeepRecorded("alice@d.example", read)
 	cache.KeepSession("bob@d.example", 0, read, IdentityCacheTTL)
 	cache.KeepToken(revoked, revokedToken, read, IdentityCacheTTL)
 	cache.KeepToken(kept, keptAnswer, read, IdentityCacheTTL)
+	cache.KeepToken(owned, ownedAnswer, read, IdentityCacheTTL)
+	readHold := func(held bool) (Standing, error) {
+		return cache.JoinHold(t.Context(), "alice@d.example", func(context.Context) (Standing, error) {
+			return Standing{Held: held}, nil
+		})
+	}
+	if hold, err := readHold(true); err != nil || !hold.Held {
+		t.Fatalf("warm the recorded hold: %+v, %v", hold, err)
+	}
 
 	cache.ForgetLogin("alice@d.example")
 	if _, held := cache.Session("alice@d.example"); held {
@@ -151,6 +162,12 @@ func TestForgetDropsTheLoginsAndTheTokensEntries(t *testing.T) {
 	}
 	if cache.Recorded("alice@d.example") {
 		t.Error("ForgetLogin left the login's record")
+	}
+	if hold, err := readHold(false); err != nil || hold.Held {
+		t.Errorf("ForgetLogin left the recorded hold: %+v, %v", hold, err)
+	}
+	if _, held := cache.Token(owned); held {
+		t.Error("ForgetLogin left the owner's token")
 	}
 	if _, held := cache.Session("bob@d.example"); !held {
 		t.Error("ForgetLogin dropped another login's cookie entry")
@@ -177,6 +194,45 @@ func TestForgetDropsTheLoginsAndTheTokensEntries(t *testing.T) {
 	cache.KeepToken(revoked, revokedToken, after, IdentityCacheTTL)
 	if _, held := cache.Token(revoked); !held {
 		t.Error("a read that began after the drop was not kept")
+	}
+}
+
+func TestForgettingALoginDropsCredentialsOfItsOwner(t *testing.T) {
+	fake := clocktest.New(cacheStart)
+	cache := NewCache(fake)
+	const owner = "alice@d.example"
+	first, token := keptToken("dsp_first")
+	second, spelled := keptToken("dsp_second")
+	spelled.Owner = " Alice@D.Example "
+	other, outsider := keptToken("dsp_other")
+	outsider.Owner = "bob@d.example"
+	before := cache.startRead()
+	cache.KeepSession(owner, 1, before, IdentityCacheTTL)
+	cache.KeepRecorded(owner, before)
+	cache.KeepToken(first, token, before, IdentityCacheTTL)
+	cache.KeepToken(second, spelled, before, IdentityCacheTTL)
+	cache.KeepToken(other, outsider, before, IdentityCacheTTL)
+
+	cache.ForgetLogin(owner)
+	if _, kept := cache.Session(owner); kept || cache.Recorded(owner) {
+		t.Fatal("the forgotten owner kept a cookie or person record")
+	}
+	if _, kept := cache.Token(first); kept {
+		t.Error("the forgotten owner kept the first personal token")
+	}
+	if _, kept := cache.Token(second); kept {
+		t.Error("the forgotten owner kept the token with a noncanonical owner")
+	}
+	if _, kept := cache.Token(other); !kept {
+		t.Error("forgetting a login dropped another person's token")
+	}
+	cache.KeepToken(first, token, before, IdentityCacheTTL)
+	cache.KeepSession(owner, 1, before, IdentityCacheTTL)
+	if _, kept := cache.Token(first); kept {
+		t.Error("the cache kept a personal-token read that began before the drop")
+	}
+	if _, kept := cache.Session(owner); kept {
+		t.Error("the cache kept a cookie read that began before the drop")
 	}
 }
 

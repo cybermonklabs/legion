@@ -3853,7 +3853,8 @@ export const dispatchToolSpecs = byOrderThenName([
       "Move one proposed node to settled under your identity. Use dispatch proposed to find candidates. " +
       "A person can settle any visible proposal. An agent needs a credential that proves the proposal's author. " +
       "Use a personal token or a broker token that names the author. " +
-      "If the author is a session or workload, use the matching broker session token or service-account token. " +
+      "If the author is a session, use the matching broker session token. " +
+      "A projected Kubernetes service-account token is refused with 401 UNAUTHORIZED before any node is read. " +
       "For a document block, match the author of the version that introduced it. " +
       "The shared agent token proves no author. Use a credential that does if Dispatch reports SETTLE_NOT_PERMITTED. " +
       "For NODE_NOT_PROPOSED or NODE_GONE, use dispatch proposed to choose a current proposal. " +
