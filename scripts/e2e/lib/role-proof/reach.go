@@ -137,9 +137,6 @@ func (s *state) onRealConnection(srcs []source) bool {
 	return false
 }
 
-// socketCall is the label of a socket operation that a call of fn at site is, or "". A method of
-// the NATS client is one on a connection that is not in-process: the receiver a method value holds
-// where the call is of one, and else the call's own receiver.
 func (s *state) socketCall(site *callSite, fn *types.Func, bound *node) string {
 	if label := s.p.socketOp(fn); label != "" {
 		return label

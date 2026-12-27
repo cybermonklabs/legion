@@ -244,7 +244,6 @@ func requireCompleteNoticeIDs(t *testing.T, cases []roleNoticeCase, listenerIDs 
 // reason - original_topic, payload_summary, the whole payload and the outbox key as its
 // dedupe_key - and its read state beside its reason, never inside that payload.
 func TestWriteTheKeptDaemonNoticeFixture(t *testing.T) {
-	// Not parallel: under -update it rewrites role-notices/daemon.json, which TestRoleExpiryReadStateIsOptionalAndOpen reads.
 	written := daemonNoticeCases()
 	cases := make([]roleNoticeCase, len(written))
 	for i, c := range written {
@@ -280,7 +279,6 @@ func TestWriteTheKeptDaemonNoticeFixture(t *testing.T) {
 // copy's message id (KeptExpiryMsgID) - with the body encoded whole. The committed expiry.json is
 // these bytes, so a producer change or a hand edit is red here until it is written again.
 func TestWriteTheRoleExpiryNoticeFixtures(t *testing.T) {
-	// Not parallel: under -update it rewrites role-notices/expiry.json, which TestAKeptCopyExpiryWithAFinalReasonOrNoneDecodes and TestRoleExpiryReadStateIsOptionalAndOpen read.
 	written := expiryNoticeCases()
 	cases := make([]roleNoticeCase, len(written))
 	for i, c := range written {

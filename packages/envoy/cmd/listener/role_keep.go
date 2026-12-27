@@ -178,17 +178,12 @@ func (c *roleKeepLaneCursor) confirm(ctx context.Context, cursor bus.KeptRoleCur
 	return true, fmt.Errorf("role %s's kept-lane cursor went on from kept %d, which this walk wrote: %w", c.role, cursor.Kept, bus.ErrCursorMoved)
 }
 
-// keptCursorReadTry bounds one try of the read-back of a kept lane's cursor after a cursor write
-// whose answer was lost. A read sent while the stream has no leader gets no answer, and the bus
-// client sends a read again only where it sent nothing, so one try would wait out the whole walk.
 const keptCursorReadTry = 5 * time.Second
 
 type keptCursorReader interface {
 	ReadKeptRoleCursorAt(ctx context.Context, role, subject string) (bus.StoredKeptRoleCursor, error)
 }
 
-// readBackKeptCursor reads a kept lane's cursor, again after each try that ended at its limit, while
-// ctx lasts. A try that ended so is no answer, never a cursor that is not there.
 func readBackKeptCursor(ctx context.Context, reader keptCursorReader, role, subject string) (bus.StoredKeptRoleCursor, error) {
 	for {
 		try, cancel := context.WithTimeout(ctx, keptCursorReadTry)

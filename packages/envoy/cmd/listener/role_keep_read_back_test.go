@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// silentCursorReader answers no read of a kept lane's cursor before its silent ones are spent, as a
-// stream with no leader answers none, and then the cursor it holds.
 type silentCursorReader struct {
 	silent int
 	reads  int

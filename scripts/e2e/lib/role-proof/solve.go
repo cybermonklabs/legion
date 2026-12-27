@@ -44,9 +44,7 @@ type state struct {
 	calleeless map[*callSite]bool
 	emptied    map[*callSite]string
 	unseenCbs  map[*callSite]string
-	// placed is the seed's binary.placedObjects; a state above the seed reads its root's.
-	placed map[place][]*object
-	// flowedInto is each location a flow of this state moves a value into, whatever it holds.
+	placed     map[place][]*object
 	flowedInto map[*node]bool
 	work       []pending
 	track      *consulted
@@ -259,10 +257,6 @@ func (s *state) sourceObjects(srcs []source) []*object {
 	return out
 }
 
-// add puts o in n's location. A location the walk follows for its socket values alone takes
-// socket values and NATS connections alone, and a type's tag, which tells an interface value's
-// dynamic type, stays in locations of an interface type: a method of a function type entered
-// through an interface takes the function as its receiver, not the tag.
 func (s *state) add(n *node, o *object) {
 	if n == nil || (n.socketOnly && !o.socketLike()) || (o.kind == objType && !types.IsInterface(n.typ)) || s.has(n, o) {
 		return
@@ -502,12 +496,6 @@ func dispatchable(o *object) bool {
 	return false
 }
 
-// settle solves the flows, then records, in every state, the reason of each role of a reached call
-// that does not resolve: a call whose callee holds no value, or whose receiver of a method of an
-// interface the repository declares holds no dynamic type the walk can see, is emptied, which makes
-// its results unknown, and a synctest start whose callback the walk cannot see records that. A
-// state with candidates also files each such call and callback, and each call through an unknown,
-// with the values of its signature, and solves again until no round adds one.
 func (s *state) settle() {
 	for {
 		s.solve()
@@ -568,11 +556,6 @@ func (s *state) settle() {
 	}
 }
 
-// checkRoles is the guard after settling. It reads each role of each reached call again, apart from
-// settling's own rounds: a callee and a receiver of a method of an interface the repository
-// declares that hold no value the walk enters, follows outside the repository or names an unknown
-// for, and a synctest start's callback the walk cannot see, each have the reason settling recorded
-// for them. A type tag is never a callee. An unexplained absence is a runner defect.
 func (s *state) checkRoles() {
 	for _, fn := range s.reachable() {
 		for _, site := range s.p.template(fn).calls {
@@ -1037,10 +1020,6 @@ func (s *state) addQuiet(q *quietEdge) {
 	}
 }
 
-// quietObject is what a value of error, context.Context or fmt.Stringer that holds o carries into
-// a location the walk follows for its socket values alone: a socket value as itself, nothing for
-// a value code outside the repository made or a dynamic type that carries nothing, and otherwise a
-// value the walk cannot see.
 func (s *state) quietObject(o *object, q *quietEdge) {
 	var why string
 	switch {
@@ -1174,16 +1153,13 @@ func (s *state) solve() {
 }
 
 type heldTypes struct {
-	p      *program
-	seen   map[types.Type]bool
-	fields []*types.Var
-	elems  []types.Type
-	ifaces map[types.Type]bool
-	// all is each interface type a shared location has, with no methods or with some.
-	all []types.Type
-	// referred is each location an object at a shared location refers to (program.referred).
+	p        *program
+	seen     map[types.Type]bool
+	fields   []*types.Var
+	elems    []types.Type
+	ifaces   map[types.Type]bool
+	all      []types.Type
 	referred []*node
-	// pointers is the place of each pointer type a shared location has.
 	pointers []place
 }
 
@@ -1244,8 +1220,6 @@ func (h *heldTypes) addElem(t types.Type) {
 
 func (h *heldTypes) holdsInterface(t types.Type) bool { return h.ifaces[h.p.intern(t)] }
 
-// assignableTo is whether a value of the interface type t can be assigned to one of ifaces, so that
-// a value converted to t can reach a location of that type, widened on its way or not.
 func assignableTo(t types.Type, ifaces []types.Type) bool {
 	return slices.ContainsFunc(ifaces, func(i types.Type) bool { return types.AssignableTo(t, i) })
 }

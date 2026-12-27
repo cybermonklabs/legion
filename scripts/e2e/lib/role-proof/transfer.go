@@ -29,9 +29,6 @@ func newGenerator(p *program, fn *ssa.Function, n *funcNode) *generator {
 
 func (g *generator) t() *template { return g.node.tmpl }
 
-// flowAll records each write of the walk. A value with sources always has a location to go to, and
-// a write into a variable or field of a package outside the repository hands the value to code
-// outside too, so a function value code outside holds there is one the walk has entered.
 func (g *generator) flowAll(from []source, to *node) {
 	if to == nil {
 		g.noLocation(from)
@@ -196,8 +193,6 @@ func (g *generator) blankValue(n *funcNode, e ast.Expr) {
 	n.tmpl.uses = append(n.tmpl.uses, valueUse{source{obj: g.p.funcObj(fn)}, sig})
 }
 
-// methodExpr is the value of a method expression assigned to the blank identifier, which SSA
-// drops: the method SSA gives the receiver type, entered with its first argument as the receiver.
 func (g *generator) methodExpr(e *ast.SelectorExpr, sel *types.Selection) []source {
 	m := sel.Obj().(*types.Func)
 	if types.IsInterface(sel.Recv()) {
@@ -209,8 +204,6 @@ func (g *generator) methodExpr(e *ast.SelectorExpr, sel *types.Selection) []sour
 	return nil
 }
 
-// useValue files a function used as a value as a candidate of its signature, and a synctest
-// starter used as a value as a start too.
 func (g *generator) useValue(instr ssa.Instruction, fn *ssa.Function) {
 	if obj, ok := fn.Object().(*types.Func); ok && isSynctestStart(obj) {
 		g.t().starts = append(g.t().starts, obj)
@@ -390,17 +383,6 @@ func (g *generator) posOr(pos token.Pos, v ssa.Value) token.Pos {
 	return v.Pos()
 }
 
-// changed is the one rule for a value that changes type: a conversion, a change of interface, a
-// value put in an interface, a type assertion or a slicing. Each part the walk follows reaches the
-// new value. A value the walk follows on both sides keeps its sources; a struct's fields, located
-// by field, are copied field by field, both ways through a pointer; an interface value that enters
-// an interface the repository does not declare has its dynamic types converted to it; a value
-// that leaves for a type the walk does not follow is handed to code outside the repository; a
-// value that comes from a type the walk does not follow, or out of an interface by an assertion, is
-// a value the walk cannot see; and a value of error, context.Context or fmt.Stringer that enters a
-// type the walk follows for its socket values alone carries what quietValue says. The parts of any
-// other value keep their locations, which are keyed by field, element, map key or channel element
-// type, variable or pointee, so the new value reads them where the old one did.
 func (g *generator) changed(v ssa.Value) []source {
 	x := changedFrom(v)
 	from, to := x.Type(), v.Type()
@@ -438,18 +420,12 @@ func (g *generator) changed(v ssa.Value) []source {
 	return nil
 }
 
-// quietValue is a value of error, context.Context or fmt.Stringer that enters a type the walk
-// follows for its socket values alone. Such a value is never a socket value, so it carries nothing
-// there unless the fixpoint holds for it a value the walk cannot see or a dynamic type that
-// carries: then it is a value the walk cannot see. A value code outside the repository made
-// carries nothing the walk could follow.
 func (g *generator) quietValue(src []source, from, to types.Type, pos token.Pos, v ssa.Value) []source {
 	n := g.p.readNode(to)
 	g.t().quiets = append(g.t().quiets, quietEdge{from: src, to: n, pos: pos, text: fmt.Sprintf("a value of %s converted to %s (SSA %s)", types.TypeString(from, nil), types.TypeString(to, nil), ssaShape(v))})
 	return nodeSource(n)
 }
 
-// changedFrom is the operand of a value that changes type, and nil for any other value.
 func changedFrom(v ssa.Value) ssa.Value {
 	switch c := v.(type) {
 	case *ssa.ChangeType:
@@ -472,9 +448,6 @@ func changedFrom(v ssa.Value) ssa.Value {
 	return nil
 }
 
-// leaves hands a value whose new type the walk does not follow to code outside the repository:
-// an interface the walk does not follow takes the methods of each dynamic type the value holds,
-// as a conversion to it does, and any other type takes the value itself.
 func (g *generator) leaves(src []source, to types.Type) {
 	if types.IsInterface(to) {
 		g.retype(src, to)
@@ -483,8 +456,6 @@ func (g *generator) leaves(src []source, to types.Type) {
 	g.t().escapes = append(g.t().escapes, src...)
 }
 
-// retype converts each dynamic type an interface value holds to to, an interface the repository
-// does not declare that the value enters, since code outside may call its methods there.
 func (g *generator) retype(src []source, to types.Type) {
 	for _, s := range src {
 		g.t().retypes = append(g.t().retypes, retype{src: s, iface: to})
@@ -685,10 +656,6 @@ func (g *generator) closure(mc *ssa.MakeClosure) []source {
 	return []source{{obj: g.bound(m, mc.Bindings[0].Type(), recv)}}
 }
 
-// bound is the method value of m on a receiver of type t, whose sources are recv. A receiver with
-// no source is a value made from none, such as &nats.Msg{}, not one the walk cannot see, which has
-// a source of its own, so the method value keeps its empty receiver and a call of it is judged by
-// that receiver, as a call of the method on the receiver itself is.
 func (g *generator) bound(m *types.Func, t types.Type, recv []source) *object {
 	rn := g.p.newNode(t)
 	g.flowAll(recv, rn)

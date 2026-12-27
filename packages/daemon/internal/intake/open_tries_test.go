@@ -10,9 +10,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// silentStream is a stream whose first silentGets reads of a consumer and first silentUpdates
-// updates get no answer, as requests sent while a stream has no leader get none. An update that
-// gets no answer lands where updateLands says so.
 type silentStream struct {
 	jetstream.Stream
 	stored                    *jetstream.ConsumerInfo

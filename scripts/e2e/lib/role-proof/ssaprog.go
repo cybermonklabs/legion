@@ -255,10 +255,6 @@ func (p *program) specAt(t *typedPkg, pos token.Pos) *funcNode {
 	return nil
 }
 
-// bodyNode is the body that a function value, a callee or a method of the program enters: a
-// declaration or a function literal of the repository, an instance of a repository generic
-// function, or SSA's wrapper, thunk or bound method of a method; nil where the function is outside
-// the repository or has no body. holder is the package whose code names fn.
 func (p *program) bodyNode(fn *ssa.Function, holder *typedPkg) *funcNode {
 	switch {
 	case fn.Parent() != nil:
@@ -301,10 +297,6 @@ type synthKey struct {
 	pkg *typedPkg
 }
 
-// syntheticNode is SSA's wrapper of a promoted method, thunk of a method expression or bound
-// method of a method value, under the package that declares its receiver's named type, or under
-// holder where that type is an interface or has no name; nil where the receiver's named type is
-// declared outside the repository, whose method is then classified as a function outside it.
 func (p *program) syntheticNode(fn *ssa.Function, holder *typedPkg) *funcNode {
 	if len(fn.Blocks) == 0 {
 		return nil
@@ -329,9 +321,6 @@ func (p *program) syntheticNode(fn *ssa.Function, holder *typedPkg) *funcNode {
 	return n
 }
 
-// typePkgs is the repository package of each named type that ts name: the types themselves, their
-// type arguments, elements, fields, parameters and results. A named type's own declaration needs
-// no walk, since a binary that links the type's package links each package that declaration names.
 func (p *program) typePkgs(ts ...types.Type) []*typedPkg {
 	seen := map[*typedPkg]bool{}
 	var walk func(t types.Type)
@@ -407,10 +396,6 @@ type methodTarget struct {
 	fn   *types.Func
 }
 
-// methodBody is what a call of m on a value of dynamic type t enters, by the method set SSA gives
-// t: a repository method or instance, or SSA's wrapper of a promoted method; fn is the method a
-// call outside the repository is classified as. The fixpoints read the targets the templates
-// resolved, so a type converted to an interface has each of its methods resolved before them.
 func (p *program) methodBody(t types.Type, m *types.Func, holder *typedPkg) methodTarget {
 	key := methodKey{p.intern(t), nil, m.Name()}
 	if !m.Exported() {
@@ -460,10 +445,6 @@ type instVarKey struct {
 	i  int
 }
 
-// instVar is the variable of an instance's or a wrapper's body for v, a variable of the generic
-// declaration whose type there is a type parameter, or for the i-th parameter of a body that has
-// no variable for it: the SSA form of an instance names its generic declaration's variables, so
-// each instance gets one of its own, typed by the instance.
 func (p *program) instVar(fn *ssa.Function, v *types.Var, i int, name string, pos token.Pos, t types.Type) *types.Var {
 	key := instVarKey{fn, v, i}
 	p.memoMu.RLock()
@@ -485,7 +466,6 @@ func (p *program) instVar(fn *ssa.Function, v *types.Var, i int, name string, po
 	return iv
 }
 
-// paramVar is the variable of the i-th parameter of fn's body, the receiver first.
 func (p *program) paramVar(fn *ssa.Function, i int) *types.Var {
 	prm := fn.Params[i]
 	v, _ := prm.Object().(*types.Var)
@@ -495,8 +475,6 @@ func (p *program) paramVar(fn *ssa.Function, i int) *types.Var {
 	return p.instVar(fn, nil, i, prm.Name(), prm.Pos(), prm.Type())
 }
 
-// freeVarVar is the variable of a bound method's receiver, the one free variable of SSA's bound
-// wrapper, which holds the receiver's value rather than an address.
 func (p *program) freeVarVar(fn *ssa.Function, i int) *types.Var {
 	fv := fn.FreeVars[i]
 	return p.instVar(fn, nil, -1-i, fv.Name(), fv.Pos(), fv.Type())

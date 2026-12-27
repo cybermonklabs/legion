@@ -39,10 +39,7 @@ type binary struct {
 
 	originalWrites *originalWriteView
 
-	// zero holds what zeroVar reads, once the binary's fixpoint is solved (findZero).
-	zero *zeroLocations
-	// wide is the binary's fixpoint with each candidate of its calls with no callee entered
-	// (candidateState), whose locations held, the seed and its check read; the seed drops it.
+	zero        *zeroLocations
 	wide        *state
 	statePlaces map[place]bool
 	hidden      sync.Mutex
@@ -183,9 +180,6 @@ func isRoot(fn *ast.FuncDecl) bool {
 	return false
 }
 
-// setupMain reads a TestMain as cmd/go's isTestFunc does: one whose single parameter is *T, or
-// *<name>.T, since the file's name for testing is not known there, is a test; any other runs the
-// binary's tests.
 func setupMain(fn *ast.FuncDecl) bool {
 	if fn.Name.Name != "TestMain" {
 		return false
@@ -595,10 +589,6 @@ func hiddenBySig(sigs []bubbleSig, site *callSite) string {
 	return ""
 }
 
-// unlinked is a package of fn that the binary does not link, or nil: fn's own, or one whose types
-// fn, or the instance fn is nested in, takes. The program holds a package's test variant
-// beside the package, so an instance of a generic function of a package every binary links can
-// take a type of a variant that this binary does not link.
 func (b *binary) unlinked(fn *funcNode) *typedPkg {
 	for n := fn; n != nil; n = n.outer {
 		if !b.linked[n.pkg] {
@@ -613,8 +603,6 @@ func (b *binary) unlinked(fn *funcNode) *typedPkg {
 	return nil
 }
 
-// conversions is each conversion to an interface in a body the binary's widened fixpoint (wide)
-// reaches, and each conversion it made of a dynamic type to an interface outside the repository.
 func (b *binary) conversions() []conversion {
 	var convs []conversion
 	for _, fn := range b.wide.reachable() {
@@ -629,8 +617,6 @@ type convertedGroup struct {
 	taken bool
 }
 
-// convertedTo groups the types of convs by the interface each is converted to, in the order convs
-// first names each interface.
 func convertedTo(convs []conversion) []*convertedGroup {
 	var byIface typeutil.Map
 	byIface.SetHasher(typeutil.MakeHasher())
@@ -711,14 +697,6 @@ func (b *binary) seed() *state {
 	return seed
 }
 
-// checkSeed stops the run where the seed lacks an object that the binary's fixpoint holds at a
-// shared location: a package-level variable of a repository package the binary links, and each
-// field, element, map key and channel element of a type that a value in a shared location can
-// have, through its declared type, through each dynamic type the binary's fixpoint holds there,
-// and through each dynamic type a body it reaches converts to an interface assignable to one found
-// so.
-// It finds those locations by its own walk, not by held's, so a location held misses is caught. A
-// test's or a layer's state starts on the seed and only adds to it, so it holds them too.
 func (b *binary) checkSeed(seed *state) {
 	p := b.p
 	seenType := map[types.Type]bool{}
@@ -824,12 +802,6 @@ func (b *binary) checkSeed(seed *state) {
 	}
 }
 
-// held is the shared package state of the binary: the types of the package-level variables of
-// the repository packages it links, their fields and elements, and the fields and elements of each
-// dynamic type the binary's fixpoint holds in one of those locations or converts, in a body it
-// reaches, to an interface assignable to one those locations have, closed over. A conversion to an interface
-// the repository does not declare, such as any, leaves no type tag in the location the value
-// enters, so only the conversion names that dynamic type.
 func (b *binary) held() *heldTypes {
 	if b.heldState != nil {
 		return b.heldState
@@ -896,8 +868,6 @@ func (b *binary) held() *heldTypes {
 	return h
 }
 
-// takenAt is each location of the binary whose address is taken that a read of pl can read: a
-// variable or an element of pl's own, or, for a pointer, each one of the pointer's element type.
 func (b *binary) takenAt(pl place) []*node {
 	var out []*node
 	for _, v := range b.takenVars() {
@@ -913,11 +883,6 @@ func (b *binary) takenAt(pl place) []*node {
 	return out
 }
 
-// placedObjects is, for each place of shared package state a read through an address the walk
-// cannot follow can read, the objects the binary's fixpoint holds in the locations whose address is
-// taken there: an address-taken variable, field or element of the shared state (sharedState), and
-// the target of a pointer of a type a shared location has. A test's own fixpoint reads them at
-// such a read, since another test can have written them there.
 func (b *binary) placedObjects() map[place][]*object {
 	want := maps.Clone(b.sharedState())
 	for _, pl := range b.held().pointers {
@@ -974,9 +939,6 @@ func (b *binary) sharedPlaces(places map[place]bool) map[place]bool {
 	return shared
 }
 
-// sharedState is each address-taken place of the binary's shared package state: a package-level
-// variable of a package it links, a field and an element of a type held there, and a variable a
-// closure held there captured.
 func (b *binary) sharedState() map[place]bool {
 	if b.statePlaces == nil {
 		held := b.held()
@@ -1036,9 +998,6 @@ func (b *binary) noCallee() int {
 	return n
 }
 
-// refines is whether a test's own fixpoint follows its walk: where the walk starts a bubble, gives a
-// finding or reaches a call that does not resolve, or reaches a call that a candidate could make
-// start a bubble or reach NATS.
 func (b *binary) refines(found reached, finding bool, bodies []*funcNode, logicNATS bool) bool {
 	return found.bubbles || finding || len(found.unresolved) > 0 || b.needsOwnFixpoint(bodies, logicNATS)
 }
@@ -1278,19 +1237,11 @@ func (c *startClosure) methodStarts(iface types.Type, m *types.Func) bool {
 	return starts
 }
 
-// zeroLocations is what decides which repository fields and package-level variables hold only their
-// zero value in every run of the binary: the locations some body writes, and the fields a value
-// that leaves the walk can reach.
 type zeroLocations struct {
 	written map[*node]bool
 	escaped map[*types.Var]bool
 }
 
-// findZero reads, before the binary's fixpoint settles, which locations a run of the binary can
-// write: each body the solved fixpoint reaches, and each body a candidate by signature of a call it
-// holds with no callee, or one the walk cannot see, reaches, closed over their calls. Its state
-// files those candidates before any call is known to call nothing, so it holds every writer, and
-// is dropped.
 func (b *binary) findZero() {
 	ws := b.candidateState()
 	z := &zeroLocations{written: map[*node]bool{}, escaped: map[*types.Var]bool{}}
@@ -1309,11 +1260,6 @@ func (b *binary) findZero() {
 	b.zero = z
 }
 
-// escapes calls leave with the type of each value fn's body hands where the walk cannot follow what
-// is done to it: a value converted to an interface, which reflection or code outside the
-// repository can take apart; a value converted to or from unsafe.Pointer; and each argument of a
-// call of code outside the repository, of a method of an interface the repository does not
-// declare, or of a function value.
 func (b *binary) escapes(fn *funcNode, leave func(types.Type)) {
 	if fn.fn == nil {
 		return
@@ -1353,8 +1299,6 @@ func unsafePointer(t types.Type) bool {
 	return ok && basic.Kind() == types.UnsafePointer
 }
 
-// reachedFields adds to out each field of a struct a value of t holds, through pointers, struct
-// fields and containers.
 func (b *binary) reachedFields(t types.Type, seen map[types.Type]bool, out map[*types.Var]bool) {
 	if t == nil {
 		return
@@ -1384,9 +1328,6 @@ func (b *binary) reachedFields(t types.Type, seen map[types.Type]bool, out map[*
 	}
 }
 
-// zeroVar is whether v, a field or package-level variable of a repository package, holds only its
-// zero value in every run of the binary: no body a run can reach writes it, its address is not
-// taken, and, for a field, no value that leaves the walk reaches it.
 func (b *binary) zeroVar(v *types.Var) bool {
 	if b.zero == nil || !b.p.inRepo(v.Pkg()) || b.taken.vars[v] {
 		return false
@@ -1395,8 +1336,6 @@ func (b *binary) zeroVar(v *types.Var) bool {
 	return n != nil && !b.zero.written[n] && (!v.IsField() || !b.zero.escaped[v])
 }
 
-// zeroCallee is whether each value site's callee can hold is read from a location zeroVar finds
-// holds only its zero value, so the call calls nothing.
 func (b *binary) zeroCallee(site *callSite) bool {
 	if b.zero == nil || site.iface != nil || len(site.callee) == 0 {
 		return false
@@ -1413,11 +1352,6 @@ func (b *binary) zeroCallee(site *callSite) bool {
 	return true
 }
 
-// candidateState is a state on the binary's fixpoint that files a candidate for each call it holds
-// with no callee, or with one the walk cannot see, from the values each body it reaches uses, enters
-// each with the call's arguments, and settles, closed over their calls: what a run of the binary can
-// leave in a location, where the binary's own fixpoint, which takes no candidates, enters no such
-// writer.
 func (b *binary) candidateState() *state {
 	s := newState(b, b.state)
 	s.candidates = true

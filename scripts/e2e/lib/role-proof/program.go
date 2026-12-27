@@ -31,8 +31,7 @@ type funcNode struct {
 	outer   *funcNode
 	results []*node
 	tmpl    *template
-	// takes is each repository package, beside pkg, whose types an instance or a wrapper takes.
-	takes []*typedPkg
+	takes   []*typedPkg
 }
 
 func (n *funcNode) holder() *ast.FuncDecl {
@@ -85,9 +84,6 @@ func (n *funcNode) name(fset *token.FileSet) string {
 	return n.describe(fset)
 }
 
-// syntheticPos places a call in SSA's thunk, bound method or promotion wrapper, which has no syntax,
-// at the declaration of the named type it is a method of, which both ends of a range hold while
-// they hold that type, and else at the declaration of the method it wraps.
 func syntheticPos(fn *ssa.Function) token.Pos {
 	if named, ok := types.Unalias(derefType(receiverOf(fn))).(*types.Named); ok && named.Obj().Pos().IsValid() {
 		return named.Obj().Pos()
@@ -95,8 +91,6 @@ func syntheticPos(fn *ssa.Function) token.Pos {
 	return fn.Pos()
 }
 
-// syntheticName names SSA's thunk, bound method or promotion wrapper by the type it is a method
-// of, so a method expression W.Error of error's Error promoted onto W reads as W's.
 func syntheticName(fn *ssa.Function) string {
 	recv := "?"
 	switch t := types.Unalias(derefType(receiverOf(fn))).(type) {
@@ -151,24 +145,17 @@ type object struct {
 	typ    types.Type
 	why    string
 	places []place
-	// at is the place an unknown value was read from.
-	at   place
-	recv *node
+	at     place
+	recv   *node
 }
 
 func (o *object) socketLike() bool { return o.kind == objSocket || o.kind == objConn }
 
-// reference is a location an object refers to: its node, nil where the walk tracks no value of its
-// type, and its type, whose fields, elements and keys the object reaches too.
 type reference struct {
 	n *node
 	t types.Type
 }
 
-// referred is each location an object refers to, which the body that made the object wrote: the
-// variables a closure captured, and the receiver a method value bound, whether SSA's bound wrapper
-// holds it or the object does. A value carries no other content outside a node, so the seed closes
-// over these to hold what a shared object refers to.
 func (p *program) referred(o *object) []reference {
 	switch {
 	case o.kind == objLit && o.lit.fn != nil:
@@ -284,8 +271,6 @@ type template struct {
 	stores    []*node
 }
 
-// quietEdge is a value of error, context.Context or fmt.Stringer that enters to, a location of a
-// type the walk follows for its socket values alone.
 type quietEdge struct {
 	from []source
 	to   *node
@@ -293,7 +278,6 @@ type quietEdge struct {
 	text string
 }
 
-// retype is an interface value that enters an interface the walk does not follow.
 type retype struct {
 	src   source
 	iface types.Type
@@ -362,7 +346,6 @@ type addresses struct {
 }
 
 type program struct {
-	// readVars maps the location of each read of a field or a variable to that field or variable.
 	readVars  sync.Map
 	l         *listing
 	fset      *token.FileSet
@@ -441,8 +424,6 @@ func socketTypes(l *listing) []socketDecl {
 
 func (p *program) inRepo(pkg *types.Package) bool { return pkg != nil && p.repo[pkg] != nil }
 
-// inRepoFunc is whether fn is a function of a repository package: a declaration, an instance of
-// one, a function literal in one, or SSA's wrapper of a method one declares.
 func (p *program) inRepoFunc(fn *ssa.Function) bool {
 	for fn.Parent() != nil {
 		fn = fn.Parent()
@@ -454,8 +435,6 @@ func (p *program) inRepoFunc(fn *ssa.Function) bool {
 	return obj != nil && p.inRepo(obj.Pkg())
 }
 
-// readVar is the field or variable whose read gives n, a location a body reads such a variable
-// into, or nil.
 func (p *program) readVar(n *node) *types.Var {
 	v, _ := p.readVars.Load(n)
 	vr, _ := v.(*types.Var)
@@ -514,8 +493,6 @@ func (p *program) buildTemplates() {
 	p.built = true
 }
 
-// generic reports a generic declaration's own body, or a function literal in one: SSA builds it,
-// but only its instances run, so no fixpoint enters it.
 func generic(fn *ssa.Function) bool {
 	root := rootOf(fn)
 	return root.TypeParams().Len() > 0 && len(root.TypeArgs()) == 0
@@ -670,8 +647,6 @@ func (p *program) funcObj(fn *types.Func) *object {
 }
 func (p *program) litObj(n *funcNode) *object { return p.obj(objKey{kind: objLit, lit: n}) }
 
-// bodyObj is a body's value: a declaration by its function, so a call of it reads as a call of
-// that function, and a function literal, an instance or a wrapper by its body.
 func (p *program) bodyObj(n *funcNode) *object {
 	if n.decl != nil && n.fn.Origin() == nil && n.fn.Synthetic == "" {
 		if obj, ok := n.fn.Object().(*types.Func); ok && p.decls[obj] == n {
@@ -947,9 +922,6 @@ func (p *program) repoInterface(t types.Type) bool {
 	return true
 }
 
-// follows is whether a location of t holds every value the walk can see: a function, a NATS value,
-// a repository interface, and error, context.Context or fmt.Stringer, whose locations hold the
-// dynamic types their values have so that a conversion out of one can tell what it carries.
 func (p *program) follows(t types.Type) bool {
 	return isFunc(t) || isNATS(t) || p.repoInterface(t) || quiet(t)
 }
@@ -986,9 +958,6 @@ func (p *program) carriesSocket(t types.Type) bool {
 	return carries
 }
 
-// carries is whether a value of t can hold, as itself or in its fields, elements, map keys, channel
-// elements or pointees, a function, a NATS value or a socket. A value of an interface can have any
-// dynamic type, so an interface carries.
 func (p *program) carries(t types.Type) bool {
 	return cached(&p.memoMu, p.carry, p.intern(t), func() bool { return p.carriesIn(t, map[types.Type]bool{}) })
 }

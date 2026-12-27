@@ -364,14 +364,8 @@ func (c *Consumers) Records() Records {
 	return Records{Pool: c.pool, Spec: c.spec, Repositories: c.repositories, links: c.links, created: c.created}
 }
 
-// jetStreamTry bounds one try of a JetStream request of a durable's open. A request sent while the
-// stream has no leader gets no answer, and nats.go's own 5 s default does not apply under a context
-// that has a deadline, as the boot step's has, so one try would otherwise wait out the whole step.
 const jetStreamTry = 5 * time.Second
 
-// tryOnce runs call under a context that ends at jetStreamTry, and reports whether the try ended
-// only because that limit passed while ctx lasts. A ctx with no deadline would never end the tries
-// after it, so under one the first try's end is the answer.
 func tryOnce[T any](ctx context.Context, call func(context.Context) (T, error)) (T, bool, error) {
 	_, ends := ctx.Deadline()
 	try, cancel := context.WithTimeout(ctx, jetStreamTry)
@@ -380,9 +374,6 @@ func tryOnce[T any](ctx context.Context, call func(context.Context) (T, error)) 
 	return value, ends && err != nil && try.Err() != nil && ctx.Err() == nil, err
 }
 
-// readEachTry runs a JetStream read again after each try that ended at its limit, while ctx lasts.
-// A try that ended so is no answer: only the stream's own answer that the consumer is not found
-// means it is absent.
 func readEachTry[T any](ctx context.Context, call func(context.Context) (T, error)) (T, error) {
 	for {
 		value, unanswered, err := tryOnce(ctx, call)
@@ -392,9 +383,6 @@ func readEachTry[T any](ctx context.Context, call func(context.Context) (T, erro
 	}
 }
 
-// writeEachTry runs a JetStream write of the consumer config, and after a try that ended at its
-// limit, whose write may have landed, reads the consumer: it sends the write again only where the
-// read shows it did not land, and never otherwise.
 func writeEachTry(ctx context.Context, stream jetstream.Stream, config jetstream.ConsumerConfig, call func(context.Context) (jetstream.Consumer, error)) (jetstream.Consumer, error) {
 	for {
 		consumer, unanswered, err := tryOnce(ctx, call)
@@ -412,8 +400,6 @@ func writeEachTry(ctx context.Context, stream jetstream.Stream, config jetstream
 	}
 }
 
-// consumerHolds reports whether a stored consumer's config holds each field a durable's open writes.
-// Filters compare as one set of subjects, whichever of the two fields holds them.
 func consumerHolds(stored, written jetstream.ConsumerConfig) bool {
 	return stored.Durable == written.Durable && slices.Equal(filtersOf(stored), filtersOf(written)) &&
 		stored.AckPolicy == written.AckPolicy && stored.AckWait == written.AckWait &&

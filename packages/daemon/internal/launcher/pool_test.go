@@ -382,8 +382,6 @@ func TestPoolLauncherIsReadyOnlyOnceItsAnswerIsRead(t *testing.T) {
 	}
 }
 
-// received is the next frame of frames. The test fails, naming what it waited for, where the
-// launcher's Run returned or the test's context ended first.
 func received[T any](ctx context.Context, t *testing.T, frames <-chan T, done <-chan error, what string) T {
 	t.Helper()
 	select {

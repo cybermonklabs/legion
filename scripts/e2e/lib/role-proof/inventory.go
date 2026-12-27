@@ -205,9 +205,6 @@ func (a *activity) end() {
 	}
 }
 
-// memoryLimit is the limit of the cgroup the run is in, as cgroup v2's memory.max or cgroup v1's
-// memory.limit_in_bytes gives it, so a run's peak resident memory can be read beside the limit of
-// the Job it ran in.
 func memoryLimit() string {
 	for _, file := range []string{"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"} {
 		data, err := os.ReadFile(file)
