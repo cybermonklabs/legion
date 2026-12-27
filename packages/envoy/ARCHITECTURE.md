@@ -136,13 +136,11 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A post is a comment whose owner is an issue, a document or one session (`comments_one_owner_or_session`); a post owned by a session is a direct post of that session's conversation (`comments.direct_session_id`).
   Every stored message is the comment of the same id, and the message routes are adapters over comments, so an older caller loses no write.
-  While a build that reads messages may still serve on the database, triggers of the migrations keep each moved post's two sides equal; they make no twin until the arm, after every trigger, sets `mirror_carry_armed`.
-  The copy of the moved posts (`store.CopyMovedPosts`) is the first release pass after the migrations: it carries every message and each row that names one to the comment side in batches that each commit, so it holds no base row past one batch, and this build serves only once it is done.
-  No Go code of this build reads or writes a message table, but that copy, until the message tables are deleted (`internal/lint/messagetables`); the store's README, "Every stored message is a comment with the same id", has the mirror's rules and the copy's.
-  A comment attempt keeps its target-local address `(post,target,n)` and an immutable post-wide legacy alias `k`; its message twin carries an independent `(target,n)` witness, so a current mention or reached session cannot redirect a historical callback.
-  A transaction that writes attempts enters through `store.EnterPostAttemptWrite` before it locks a post, mention or attempt row, naming every post it opens an attempt of; the armed database refuses an attempt whose address was not reserved, so this build rolls out only over a build whose writers reserve.
-  Frozen import metadata reserves both original numbering ranges while the copy is incomplete.
-  Exact legacy-address lookups read comment-side identity only, which remains available after message storage is removed.
+  While the build before this one, which writes messages, may still serve on the database, triggers carry each act of it from a message to the comment.
+  Only a delete and an attempt at the message's own target go from the comment to the message.
+  An attempt has one number, whichever build opened it.
+  The copy of the moved posts (`store.CopyMovedPosts`) is the first release pass after the migrations: it makes the comment of every message in batches that each commit, and this build serves only once it is done.
+  No Go code of this build reads or writes a message table, but that copy, until the message tables are deleted (`internal/lint/messagetables`); the store's README, "Every stored message is a comment with the same id", has the bridge's rules and the copy's.
   An attempt can hold a message-kind intent and a comment-kind intent while the two builds serve; only the first-committed intent sends, under its own key, and the other settles with its outcome.
   Both the event batch and the intent pass use the outbox's one relay guard, including a relay that reaches the first intent through its twin, rather than relying on the listener's duplicate response, which carries no stored envelope.
   When the pass reads both intents of a pair, it relays only the first-committed intent and settles the other on the following pass, since a refused relay takes no back-off and can otherwise stop the lane without arming a retry.

@@ -607,7 +607,7 @@ A claim keeps every other batch off the row for a minute, with `for update skip 
 **An ask's inbound count is kept across requests, and a read answers it only where it is exact.**
 Migration `20261221015400_backlink_counts` creates `backlink_counts`, `backlink_marks`, `backlink_pending` and `backlink_count_epochs`, and `20261221015401` to `20261221015412` put four marking triggers on each of the twelve tables the count reads, one migration per table; its header gives the design.
 This release's count reads ten of the twelve tables, all but `message_block_refs` and `message_blocks`.
-Every stored message is a comment with the same id, and the mirror keeps that comment's blocks and links, so the count reads a moved post's citation once, from its comment, and reads no `refs` row from a message (`refs.askCountedItems`); the triggers of those two tables mark for the count of a build before this release, and this build's storage identity and manifest leave them out.
+Every stored message is a comment with the same id, whose blocks and links come from its own text, so the count reads a moved post's citation once, from its comment, and reads no `refs` row from a message (`refs.askCountedItems`); the triggers of those two tables mark for the count of a build before this release, and this build's storage identity and manifest leave them out.
 A write marks, in its own transaction, each ask whose links its rows name (`backlink_marks`), and leaves a pending row for a change found only through other rows (`backlink_pending`), which the worker turns into marks after the commit.
 Every process runs the worker (`refs.KeptCounts`), which counts each marked ask again under REPEATABLE READ and stores its parts, and the read of an ask (`refs.QueueAskBacklinkCounts`) answers them only where its own snapshot holds no mark of the ask and no pending row that reaches it, which the read expands itself as the worker will, under this build's definition and the storage identity it reads (`store.StorageIdentity`); otherwise it counts live, as before.
 Every transaction of the worker, each unit and its read of the asks left to fill, begins in one message whose statements after BEGIN set, without taking a snapshot, a 4.5 s `transaction_timeout`, set to 0 first, and a 3.5 s `statement_timeout` (`refs.keptCountBegin`), so no unit holds a migration's concurrent index build, which waits for every older snapshot up to its 5-minute `lock_timeout`, for long.
@@ -693,92 +693,70 @@ The index builder resolves `search_items_bm25_config()` into a schema-qualified 
 After changing the parser, configuration or dictionaries, rebuild the BM25 indexes; the next boot reopens the count fill for the changed fingerprint.
 Migration 20261217064910 dropped `search_items_bm25_counts`, the per-chunk vectors of cybermonklabs/legion#9412, which no read took; migration 20261218160046 counts each long text again in the form the read takes.
 
-**Every stored message is a comment with the same id, and the mirror keeps the two sides of a moved post equal while both builds serve.**
-A moved post is a message of the build before release 1 together with the comment of the same id, which the copy or the mirror carried to the comment side and marked `comments.moved`, or a reply or an answer this build writes in the thread of one, which `comments_moved_mark` marks at its insert and the mirror carries to the message side.
-A comment that starts a conversation in this build is not marked, and nothing writes a message side for it.
-`comments.send_key_form` says which keys the sends of a comment's attempts go under, so both builds key a send from the row alone: `message` on each comment with a message side, each one a message route wrote and each one with no issue and no document, `comment` by default on every other comment written since the column stands, and null on one written before it.
-Each writer names the form in its insert, `comments_moved_mark` gives a reply in a moved thread the message form whichever build writes it, `comments_send_key_form_check` refuses the comment form on a comment with no issue and no document, and no write changes a form that is set.
-The mirror triggers come one table to a migration, each committed before the copy, and call the functions of `20261227170020_mirror_functions` and, for the one-source queues and the people named on a post, `20261227170104_mirror_functions_one_source_person_mentions`, each before the triggers that call it.
-`storetest.MovedPairs` names every pair they keep equal, and `TestEveryWriteToAMovedPostReachesTheOtherSide` writes each of them.
-A trigger carries a write of one side to the other in the writer's transaction, by the pair's key and only where a mapped column differs, so a mirrored write that changes nothing writes nothing.
-It returns at once while the transaction-local setting `dispatch.mirroring` is `on`, which the mirror and the copy set around their own writes, so a write the mirror makes fires no further mirror.
-A base write to a message the copy has not reached carries that message whole first (`mirror_carry_message`), so no comment-side foreign key fails.
+**Every stored message is a comment with the same id, and a bridge carries what the build before release 1 writes to a message.**
+The build before release 1 writes messages, beside release 1 during a rollout and after a rollback.
+Release 1 reads and writes comments alone.
+Migration `20261227170104_message_bridge` holds every function and trigger that knows both.
+`message_comments_make` makes the comment of a message, whole and with its thread, under the message's id, and marks it `comments.moved`.
+The copy calls it for the messages already stored, and each trigger calls it for a message that has no comment yet.
 
-An attempt has two stable addresses: the comment's `(post,target,n)` and the legacy `(post,k)`.
-The literal target and its local number never follow a role's resolved session or the message's current target.
-`comment_deliveries.post_attempt` stores `k`; a unique index on `(comment_id,post_attempt)` prevents one legacy address from naming two comment attempts.
-`message_deliveries.comment_target` and `comment_attempt` record the independent full-address witness without changing its `(message_id,attempt)` primary key.
-`store.LegacyAttempt` and `store.CommentAttempt` resolve exact addresses from comment storage and return `pgx.ErrNoRows` for a missing or unassigned association.
-These aliases remain available to historical receipt readers after message storage is removed.
+After that a trigger carries the act, and only what the statement changed.
+An edit puts the comment's own text in its history and takes the message's new text, a delete leaves no text of the comment, and an answer never replaces the answer an attempt has.
+A session's reply brings back a direct conversation that a person dismissed.
+The blocks, references, search and windows of a comment come from its own text, so no later index of the message reaches it.
+A row that names a message and is written once names the comment too: a person named in the text, a dismissal, the key of a send, the source of a side question and the question of a rewrite.
 
-`comments.attempt_import_target` and `attempt_import_through` freeze the original message's literal target and greatest exposed legacy number at the comment's insertion.
-A comment-first post starts at `(null,0)`, even when a moved-thread mirror later creates its message twin.
-Original attempts import with `n=k` within that range; new legacy aliases stay above it, and new attempts of the original target also stay above its reserved local range.
-An insert that loses a same-id race uses the winner's frozen metadata rather than its proposed range.
-Neither a mention change nor a later copy batch changes an assigned address.
+Two things go from the comment to the message: a delete, and an attempt at the message's own target with its state, its take and its withdrawal.
+So the build before release 1 shows no deleted text and runs no taken command again.
+Every other write of release 1 stays on the comment, so the two records differ on purpose.
+An attempt has one number: `message_deliveries.attempt` is `comment_deliveries.attempt` at the message's target.
+Where both builds open an attempt under one number at one moment, the unique key refuses the later writer, whose caller gets an error, and nothing of that write is stored.
+`comment_acceptances` lets a post be taken once, whichever build's attempt carried it.
 
-Comment-only alias backfill selects at most 32 distinct posts in UUID order per committed batch.
-Both sides of its join seek past the saved UUID before the result is converted to text, so selecting a small batch does not sort every remaining candidate or rescan earlier posts.
-Within each post, aliases follow `(created_at,target,attempt)` order while target-local numbers stay unchanged.
+The bridge sets the transaction-local setting `dispatch.mirroring` to `on` while it makes a comment, so the comment's triggers owe nothing the message did not owe (`20261227170021`) and count no reply twice (`20261227170022`), and while it writes an attempt, so the other side's trigger writes nothing back.
+Each function names every table, function and type by its schema, since a data-only restore runs the triggers of the rows it writes with an empty `search_path`.
+`comments.send_key_form` says which keys the sends of a comment's attempts go under: `message` on a comment made from a message, on one a message route wrote and on one with no issue and no document, `comment` by default on every other comment written since the column stands, and null on one written before it.
+`comments_send_key_form_check` refuses the comment form on a comment with no issue and no document, and no write changes a form that is set.
 
-A transaction that writes attempts enters through `store.EnterPostAttemptWrite`, after its owner locks and before it locks or changes a post, mention or attempt row.
-It names there, in one call, every post it opens an attempt of, so a broadcast and an alias batch name all of theirs; a transaction that changes delivery data alone names none.
-Once the mirror is armed, the call takes each named post's transaction advisory key `(x'50415454'::int, hashtext(post::text))` (`PATT`) in key order, and records the posts for the transaction.
-`public.reserve_post_attempt` reserves one pair, which its writer inserts before requesting another pair for the same post.
-`public.assign_comment_attempt_alias` preserves an existing local number while assigning its legacy alias; `public.import_post_attempt` materializes a fixed original pair without allocating.
-Reservation evidence is transaction-local, so a rollback preserves no returned identity.
-
-The triggers `comment_deliveries_attempt_pair` and `message_deliveries_attempt_pair` check every inserted attempt and every changed address, the mirror's and the copy's own writes among them.
-Once the mirror is armed, each refuses with `23514` an attempt whose address no reservation, fixed original pair or stored twin gives, and a change of an assigned address.
-A check reads the PATT hold and the exact reservation, not the mirror's echo guard alone, and never acquires PATT late.
-So a build whose writers do not reserve is refused each new attempt on an armed database, and release 1 rolls out only over a build whose writers do.
-The comment-side reservation, alias assignment and check read no message table, so the same address rules survive contraction.
-A test's fixture rows take their addresses through `storetest.AttemptHistory`, which writes them unarmed and then assigns them as the copy does.
-
-The functions that write the comment side from the message side make no twin until the arm, `mirror_carry_arm`, sets the one row of `mirror_carry_armed`, after every trigger migration.
-A writer whose trigger reads the row unarmed takes the arm's key, the advisory lock `(x'41524d44'::int, 0)` (`ARMD`), shared until its transaction ends, and reads the row again.
-The arm takes the key alone under a 500 ms `lock_timeout` before it sets the row, so it commits only after every transaction that wrote while unarmed, and every batch of the copy reads every write the mirror skipped.
-
-The copy of the moved posts (`store.CopyMovedPosts`, `moved_posts_copy.go`) then carries each message, its attempts and every side record to the comment side, as the release pass `moved-posts-copy`, the first that `envoy-dispatch migrate` or a step-off boot runs after every migration.
-Its steps run in order, each to its end before the next: the messages, by depth in their threads, roots first, since `reply_to` and `answers` are foreign keys that cannot be deferred; then each other pair, the block states before the blocks.
-Each step reads its source rows in key order, in batches that commit on their own, `for share` (or `for update`, where it writes them), and writes a row only where a mapped column differs, so a row a trigger carried first is made equal, an equal one is left, and a batch that runs again changes nothing.
-A base write to a row that a batch holds waits for that batch's commit and then reaches the comment side through the mirror; a base write to a row no batch has reached yet is carried by the mirror, a message whole with its thread first.
-Each batch runs under the mirroring guard, takes the copy's one record, `moved_posts_copy`, `for update` before any base row, and records its last key there in its own transaction, so two runs take turns and a stopped run goes on from the last commit.
-The record holds the step and the keys of the last row carried, never a post's content, so the release that drops the message tables keeps it.
-A batch's `lock_timeout` is 500 ms, below `deadlock_timeout`, so a lock cycle with a base transaction ends the batch with a lock timeout (55P03) or a deadlock (40P01); the batch rolls back and runs again from the last commit, up to `copyBatchRetries` (10) times, and any other error fails the pass, so the release fails and the build before serves on.
-Each step's batch size (`movedPostsCopySteps`) is the size measured to hold its rows for 500 ms (`movedPostsCopyHold`) over 100,000 messages and 250,000 other comments.
-That size is each step's first batch and its ceiling: a later batch is half the one before after a hold past 500 ms (`movedPostsCopyHold`), never below a sixteenth of the step's size, and up to double after a hold under 250 ms, never above that size (`nextMovedPostsCopyBatch`); each step logs its batch count, its smallest and largest batch and its longest hold.
-Once every step has ended, the pass records the texts of the block revisions the copy queued (`docs.DrainCopiedBlockTexts`, for at most 5 minutes, logging a failure and going on) and then marks the copy done (`store.MarkMovedPostsCopyDone`).
-Readiness holds this build until then (`readiness.PassMovedPostsCopy`), so no process of this build serves before every message is a comment.
+The copy of the moved posts (`store.CopyMovedPosts`, `moved_posts_copy.go`) is the release pass `moved-posts-copy`, the first that `envoy-dispatch migrate` or a step-off boot runs after every migration.
+It makes the comment of each message in id order, then has each shared record that names a message name its comment: the posts of a going request, the question of a rewrite and the answer of a word question.
+It locks no message.
+A write of the build before release 1 to a message whose comment a batch has made waits for that batch's commit, then reaches the comment; a write to a message no batch has reached makes the comment itself.
+A batch takes the copy's one record, `moved_posts_copy`, `for update` before any other row, and records its last key there in its own transaction, so two runs take turns and a stopped run goes on from the last commit.
+The record holds the step and the last key, never a post's content.
+A batch's `lock_timeout` is 500 ms, below `deadlock_timeout`, so a lock cycle ends the batch with a lock timeout (55P03) or a deadlock (40P01); the batch rolls back and runs again from the last commit, up to `copyBatchRetries` (10) times, and any other error fails the pass, so the release fails and the build before serves on.
+A step's first batch and largest batch is its size in `movedPostsCopySteps`: 200 messages, which took about 3 ms each on 2 CPUs.
+A later batch is half the one before after a hold past 500 ms (`movedPostsCopyHold`), never below a sixteenth of the step's size, and up to double after a hold under 250 ms (`nextMovedPostsCopyBatch`); each step logs its batch count, its smallest and largest batch and its longest hold.
+Once every step has ended, the pass records the block texts the copy queued (below) and marks the copy done (`store.MarkMovedPostsCopyDone`), which refuses while a message has no comment.
+Readiness holds this build until then (`readiness.PassMovedPostsCopy`).
 A run after the copy is done reads that record alone and sends no statement to a message table, so a process of this build still boots after the message tables are dropped.
 
 The two builds can lock one moved post's two rows in either order, since the base locks the message row first on its message routes and the comment row first on its comment routes; Postgres aborts one transaction of such a cycle with no change, and its writer's retry applies it once.
-This build's Go code reads and writes no message table and no column that names a message, but the copy of the moved posts, which ends before any process of this build serves; otherwise only the triggers touch them (`internal/lint/messagetables`).
+This build's Go code reads and writes no message table and no column that names a message, but the copy, which ends before any process of this build serves (`internal/lint/messagetables`).
 Each build records that in its fleet announcement (`server_build_announcements.reads_no_message_table`), which the release that drops the message tables reads.
-[The post mirror model](postmirror/README.md) holds the mirror's rules against a model of its two directions and replays its traces on Postgres.
 
-**The graph census's comment pass states the nodes the copy and the mirror leave.**
-A trigger writes no graph node, since every graph write goes on a write phase's batch (`graphstore/write.go`), so the copy and the mirror write each comment with no node and no facts.
+**The graph census's comment pass states the nodes the bridge leaves.**
+A trigger writes no graph node, since every graph write goes on a write phase's batch (`graphstore/write.go`), so the bridge makes each comment with no node and no facts.
 The block-index tick's object pass (`graphcensus.WriteOwedObjectNodes`) runs a comment pass on every tick (`writeCommentPass`), which reads rows, not events, and writes at most four batches of 200 comments a run, so a first deploy's backlog spreads over ticks.
 It states the node, the facts and the author of each comment that names no node.
-It restates the parties of each comment whose owner the mirror moved for a base write, which the trigger records in `comment_owner_moves`.
+It restates the parties of each comment whose owner the bridge moved for a base write, which the trigger records in `comment_owner_moves`.
 And it gives the node of a direct post that a build before this one stated with no parties the parties of its conversation (`graphstore.ThreadParties`), walking the direct posts from a cursor of its own (`comment_parties_cursor`).
 Until the pass states a post's node, the post resolves by its owner row's read rule and lacks its node's facts: its author, its state and its project or parties.
 
-**A moved post's windows are its comment's own, and its block texts are recorded after the migrations.**
-The copy and the mirror carry no embedding window: each side's windows (`embeddings`, `embedding_window_states`) are written from that side's own blocks, the message's by the build before release 1 and the comment's by the block-index tick of either build, so `windows_owed_at` is no carried column.
-A side owes its windows from its first carry, but for a post the copy carried, and again from each carried change of its text, while the post stands on an issue (`mirror_message_block_state_to_comment`, `mirror_comment_block_state_to_message`).
-The statement that carries a delete deletes the other side's windows of the post and their stamp, so no window of either side keeps a deleted text.
+**A moved post's windows are its comment's own.**
+A comment made from a message written during the rollout owes its windows at once, as a new comment does, and one the copy makes owes none.
+A delete that crosses the bridge deletes the other record's windows of the post and their stamp (`embeddings`, `embedding_window_states`), so neither keeps a deleted text.
 A comment with no issue and no document owes no windows: `comment_block_state_owner` clears the mark whichever writer sets it, so such a comment, whose text its conversation alone may read, gets no window and no vector from either build.
-The moved posts' tick (`docs.Service.ReconcileMovedPosts`), which the block-index loop runs at the block index's pace, has two arms, the marks of the copied posts' windows and the texts arm.
-It runs under a lease of its own, `moved-posts`, that the release before never takes: under the shared `block-index` lease, a process of that release that served each period first would hold both arms back for as long as it serves.
-The first marks the copied posts owed their windows once the copy is done, 32 posts at a time in id order under their owners' locks (`oweMovedWindows`), only while no embedding waits and fewer than 32 comments wait for windows, so the text written now waits behind one group at most; `moved_posts_copy.windows_cursor` holds the last post it reached, and null once it has reached every one.
+The moved posts' tick (`docs.Service.ReconcileMovedPosts`), which the block-index loop runs at the block index's pace, marks the copied posts owed their windows once the copy is done, 32 posts at a time in id order under their owners' locks (`oweMovedWindows`).
+It marks only while no embedding waits and fewer than 32 comments wait for windows, so the text written now waits behind one group at most; `moved_posts_copy.windows_cursor` holds the last post it reached, and null once it has reached every one.
+It runs under a lease of its own, `moved-posts`, that the release before never takes: under the shared `block-index` lease, a process of that release that served each period first would hold the marks back for as long as it serves.
 
-SQL cannot split a body as `itemblocks.Split` does, so the copy and the mirror queue each revision they make of a moved post's blocks in `comment_block_texts_owed`, and the texts arm records the texts of those blocks in `comment_block_texts` from the body of that revision: the comment's current body, or a body that `post_body_history` keeps.
-The arm reads the queue only while the catalog holds it, and reads an `undefined_table` error as an empty queue, since the deletion build drops the queue once it is empty.
-It drains at most 200 posts and for at most 2 s a tick, each post in one transaction under its owner lock.
-It deletes the queued rows of a deleted post and records no text for them, and it deletes a revision whose body matches none and logs it at WARN.
-Until the arm drains a revision, the readers fall back to the body.
+**A copied post's block texts are recorded before this build serves.**
+SQL cannot split a body as `itemblocks.Split` does, so a comment made from an indexed message queues its blocks in `comment_block_texts_owed`.
+The release pass records their texts in `comment_block_texts` from the body they were indexed from, the comment's current body or one that `post_body_history` keeps (`docs.DrainCopiedBlockTexts`), up to 200 posts in one transaction under their owner locks.
+A deleted post's row is deleted with no text recorded, and so is one whose body matches none, which it logs at WARN.
+A drain that fails fails the pass, and the next run goes on from the posts still queued.
+No later write queues a row, since every message has its comment by then.
 
 ## Retired indexes
 

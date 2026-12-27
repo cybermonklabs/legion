@@ -750,11 +750,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
   [Expand and then contract across two releases](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md).
 
 - **Posts beside the build before this one.**
-  Every stored message is a comment with the same id, and the mirror keeps a moved post's two sides equal while the build before this one, which still reads and writes messages, serves beside it ([store README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md), "Every stored message is a comment with the same id").
-  Each process of this build registers at admission as one that writes every plain-text post as a comment (`server_process_comment_posts`), so a live process with no such row is one of the earlier build (`processes.EarlierCommentPosts`).
+  Every stored message is a comment with the same id, and triggers carry each act of the build before this one, which still reads and writes messages, from a message to its comment ([store README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md), "Every stored message is a comment with the same id").
   Nothing that either build stores is lost, since the comments keep every post.
   This build serves only once the copy of the moved posts is done: `envoy-dispatch migrate`, or a step-off boot before it listens, runs it after every migration as its first release pass (`moved-posts-copy`, `store.CopyMovedPosts`), and `/readyz` and `migrate wait` name `pass moved-posts-copy` until then.
-  It rolls out only over an earlier build whose writers reserve each new attempt's address (`store.EnterPostAttemptWrite` and `public.reserve_post_attempt`): once the migrations arm the mirror, the database refuses an attempt written without one (`23514`), so any other earlier build answers an error to each new message, mention and Retry.
+  Each delete, and each attempt at an old message's own recipient, goes back to the message, so the earlier build shows no deleted text and does not run a taken command again.
+  A rollback starts the earlier build and runs no down script.
   While the two serve, or after a rollback, each sees the other's posts with these costs:
 
   - A page of the earlier build lists each moved issue post twice, once from its message list and once from its comment list, until it reloads.
@@ -767,18 +767,20 @@ So for each surface the two builds share, this is what build N+1 may change whil
   - A comment that a process of the earlier build answers names no key form, so its card on a page of this build offers Retry in the attempt's own mode alone.
     A person sends it in another mode once a process of this build answers the page, or mentions the session in a new comment; after a rollback, only the new comment is left until this build serves again.
 
-  - A message or a broadcast copy that the earlier build writes waits for its delivery while a process of this build holds the relay, as long as a process of the earlier build is live, and for at most 48 hours after its commit (`earlierBuildHold` and `leftToEarlierBuildOf` in `internal/dispatch/outbox/intents.go`); past that, this build sends it itself.
-    A comment mention that the earlier build writes is relayed at once, since its intent is on the comment side.
+  - A message, a broadcast copy or a comment mention that the earlier build writes while a process of this build holds the relay is sent by this build at once, under the key the earlier build gave it.
 
   - While a process of the earlier build holds the relay, a direct post of this build, and a retry or a new mention that this build writes for a carried post, waits for its delivery until a process of this build holds the relay.
     So does a mention that an edit on the earlier build adds to a carried issue post (`PATCH /api/v1/comments/{id}`), since the earlier build relays no intent of a carried post.
     After a rollback each waits until this build serves again, and an intent that no build relays before its bound (`model.IntentBoundSQL`) is recorded `failed`, which its author can retry.
 
-  - The earlier build's message readers, such as its Agents page, do not show a post this build writes new, but an answer to a moved post or a reply in a moved post's thread, which the mirror carries to the message side.
+  - The earlier build's message readers, such as its Agents page, show no post, reply, answer, edit or dismissal that this build writes.
+    Each of those stays on the comment, and the earlier build shows a message as it was last written there, or as deleted.
+
+  - Where both builds open an attempt at one old message at the same moment, the database refuses the later one, nothing of it is stored, and its caller sends it again.
 
   - Every route of the earlier build that takes a comment id refuses a direct post, moved or new, for every caller with `403 THREAD_FORBIDDEN`, so a read of one that reaches the earlier build fails where the same read on this build succeeds.
 
-  - While the copy runs, a write of the earlier build to a row that a batch of the copy holds (a message, an attempt or another row that names a message) waits for that batch to commit; each batch is sized to hold its rows for about half a second, and a batch after a slower one is half its size ([store README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md), "Every stored message is a comment with the same id").
+  - While the copy runs, a write of the earlier build to a message whose comment a batch of the copy is making waits for that batch to commit; each batch is sized to take about half a second, and a batch after a slower one is half its size ([store README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md), "Every stored message is a comment with the same id").
 
   - A write that Postgres aborts on a lock cycle between the two builds over one moved post answers an error and changes nothing, and its writer's retry applies it once.
 
@@ -789,24 +791,18 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
   - A page of the earlier build shows its update banner, unless the person dismissed it, on each `comment.*` event of a direct post and on each event type this build adds (`comment.accepted`, `comment.withdrawn`), and refetches nothing for a direct post's event, which names no issue, document or project.
 
-  - After a rollback, a role's holder that answers an attempt of a post of this build with several mentions, which the mirror carried to the message side with no target, is refused by the earlier build (`REPLY_FORBIDDEN`).
-
   - A post that the earlier build writes, and a carried post that no pass has stated yet, resolves on this build by its owner row's read rule alone, with no author, state, project or parties on its node, until the next tick of the graph census's comment pass states its node.
 
   - A page of this build that reads the agents' threads with no person (`person=none`) from a process of the earlier build gets `400 INVALID_QUERY` and writes nothing; the Agents list shows its failure line, whose Retry, or the next refresh, reads again once a request reaches a process of this build.
 
   - While a process of the earlier build holds the keyword fill, the fill stops at this build's first direct-post event, which names no project, and writes no keyword version of a later item until a process of this build holds the fill and writes them from that cursor.
 
-  - Each side of a moved post has embedding windows of its own: the earlier build alone writes the message's, the block-index tick of either build writes the comment's, and either build's embedding queue embeds any window that waits, so the earlier build's search keeps finding its messages by meaning during the roll and after a rollback, except a post this build edits, whose message windows hold the old text until a process of the earlier build renews them.
+  - A message and its comment have embedding windows of their own: the earlier build alone writes the message's, the block-index tick of either build writes the comment's, and either build's embedding queue embeds any window that waits, so the earlier build's search keeps finding its messages by meaning during the roll and after a rollback, by the text the message holds.
     The message-side windows and their copies in `meaning_vectors` stand until the release that drops the message tables, so both builds' coverage reports count them.
     A delete on either side removes the windows of both in its own transaction.
 
-  - Until the texts arm drains a revision of a moved post that the mirror makes (an edit on the earlier build's message route, or that build's index of the message side changing its blocks), a read pinned at or after that revision and before the post's current revision gives each block whose latest change at or before the pin the arm has not drained yet its latest recorded text before that change.
-    Until the arm records a removal such a revision makes, a read pinned at or after the removing revision and before the current one reports the block removed with its last recorded text and no removing revision (version 0, and no parent version); once the removal is recorded it answers that the revision does not hold the block (`pinnedItemBlockNode` in `internal/dispatch/api/references.go`).
-
   - The earlier build reads the text of a moved post's block, by the comment's address, from what this build recorded in `comment_block_texts` alone, and refuses a quoted reply whose quote that text does not hold.
-    The copy's release pass records the text of each block the copy carried before it marks the copy done, so before any process of this build serves (`docs.DrainCopiedBlockTexts`, for at most 5 minutes); a post it did not reach, because it failed or ran out of time and logged `dispatch: record the block texts the copy queued; the moved posts' tick records the ones left`, reads with empty blocks on the earlier build until the texts arm records it.
-    A block that an edit after the copy changes reads with its last recorded text, and a block the edit adds reads empty, until the arm drains the edit's revision.
+    The copy's release pass records the text of each block the copy carried before it marks the copy done, so before any process of this build serves (`docs.DrainCopiedBlockTexts`).
 
   - This build finds a moved post by its words alone, as it finds every comment, where the earlier build still finds it by meaning as a message, so what one search answers depends on which build serves it.
     Until the ticks have written the windows of a copied post ([Backfills](/legion/dispatch/server/backfills/)), it ranks here on its words alone.

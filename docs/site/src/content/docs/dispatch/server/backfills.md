@@ -166,23 +166,20 @@ So a build of rule 1 that drains a document a build of rule 2 marked, during a r
 The tick's `owed_documents` and the sizing's backlog count only the documents the build lists (`TestABuildsBacklogCountsOnlyTheDocumentsItLists`).
 Migration `20261120122600`'s column defaults are constants kept in the catalog, so it rewrites no row, and every row that stands reads rule 1.
 
-Release 1, which makes every stored message a comment with the same id, gives its block-index loop a second tick, the moved posts' tick (`docs.Service.ReconcileMovedPosts`), with two arms that do what the copy of the moved posts and the mirror cannot.
-That tick runs under a lease of its own, `moved-posts`, which the release before never takes, so a process of that release that serves each period of the shared `block-index` lease first does not hold it back: a moved post's block texts wait at most one interval (30 s) for a process of release 1.
-A tick that did either logs `dispatch: moved posts` with `block_texts=`, the revisions it recorded, and `windows_owed=`, the copied posts it marked.
-The first records the block texts of each revision the copy and the mirror queue in `comment_block_texts_owed` (`drainMovedBlockTexts`), splitting that revision's body as the comment's own index does, at most 200 posts and for at most 2 s a tick, and reads a queue that is gone as empty.
-A tick that leaves rows of the queue is full, so the next tick comes 2 s later.
-The second marks the copied posts owed their embedding windows (`oweMovedWindows`), 32 at a time in id order from the cursor `moved_posts_copy.windows_cursor`, which is null once every post has been reached.
+Release 1, which makes every stored message a comment with the same id, gives its block-index loop a second tick, the moved posts' tick (`docs.Service.ReconcileMovedPosts`).
+It marks the copied posts owed their embedding windows (`oweMovedWindows`), 32 at a time in id order from the cursor `moved_posts_copy.windows_cursor`, which is null once every post has been reached.
+That tick runs under a lease of its own, `moved-posts`, which the release before never takes, so a process of that release that serves each period of the shared `block-index` lease first does not hold it back.
+A tick that marked any logs `dispatch: moved posts` with `windows_owed=`, the copied posts it marked.
 The block-index tick's window arm and the embedding queue then window and embed an old post as they do any comment.
 It marks a group only while no embedding waits and fewer than 32 comments wait for windows, so an issue, document or comment written now waits behind one group at most, and the old posts, which nobody waits for, are done at about one group a minute, some 15 hours for 30,000.
 A group is 32 since a post holds about two windows, so a group's fit in one call of the embedder (96 texts).
 A comment whose windows fail each time stays owed, and 32 of those hold the old posts back until they are repaired.
 A post whose windows were written since the copy, a deleted post and a post with no issue are passed over.
 A deployment with no embedder never empties the queue, so its old posts wait until it has one.
-Before any process of release 1 serves, the release pass that copies the moved posts (`moved-posts-copy`) records, once every step of the copy has ended and before it marks the copy done, the texts of the revisions the copy queued, revision 1 of each indexed moved post (`docs.DrainCopiedBlockTexts`), for at most 5 minutes (`copiedBlockTextsBudget` in `cmd/dispatch/migrate.go`).
-It takes up to 200 posts at a time, in one transaction under the owner locks of all of them: one query reads their bodies, each body is split as the arm splits it, one insert writes every text and one delete removes their rows.
-A later revision of a post, which an edit on the release before queues, stays for the arm.
-Where the drain fails or runs out of time, the pass logs `dispatch: record the block texts the copy queued; the moved posts' tick records the ones left` and still marks the copy done, and the arm records what it left.
-Neither the block-index tick's drains nor its window arm list a `message` row: the comment owes an index where the message does, and the mirror carries each settle of it to the message side, which owes its own windows to the release before.
+Before any process of release 1 serves, the release pass that copies the moved posts (`moved-posts-copy`) records, once every step of the copy has ended and before it marks the copy done, the block texts of each post that the release before had indexed (`docs.DrainCopiedBlockTexts`).
+It takes up to 200 posts at a time, in one transaction under the owner locks of all of them: one query reads their bodies, each body is split as the comment's own index splits it, one insert writes every text and one delete removes their rows of `comment_block_texts_owed`.
+Where the drain fails, the pass fails and leaves the copy not done, and its next run goes on from the posts still queued.
+Neither the block-index tick's drains nor its window arm list a `message` row: the comment owes an index of its own text.
 The store's [rolling-release notes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases) give the locks and the record in full.
 
 A row the release before this one deleted is nothing the run reads.
