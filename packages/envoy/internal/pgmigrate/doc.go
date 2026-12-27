@@ -127,7 +127,7 @@
 // baseline. Dispatch's runner reads the table again under its advisory lock before it runs a
 // baseline, and, once the baseline's transaction commits, vacuums each table it rewrote under that
 // lock ([Locking.RetryTableLockTimeouts], dispatch's store.applyPending). [Exec] refuses a
-// baseline, so the broker's runner, which plans none, applies none.
+// baseline, and the broker's runner refuses a set that holds one.
 //
 // # Recording versions and identities
 //

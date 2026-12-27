@@ -870,7 +870,7 @@ Release N+1, which the two next-release rows boot (`nextRelease`), is declared t
 With no such variable, a native Go test run builds N+1 itself with `go build -overlay` in the checkout, leaving out the same baselines.
 The two rows that plant a migration of their own (`candidateWithLaneMigration`) are declared the same way: `DISPATCH_PLANTED_MIGRATION_BUILDS` names `dispatch_planted_migration_builds`, this tree's `envoy-dispatch` built offline with each planted file added to the store's migrations, beside the file, which the row compares with its own SQL before it runs the binary, and with no such variable the row builds it with `go build -overlay` in the checkout.
 
-The superseding-migration rows of `dispatch_twobuild_previous_test` use that same offline action with `fixture_sets`, a label list of SQL files grouped by parent directory.
+The two serving superseding-migration rows of `dispatch_twobuild_previous_test` use that same offline action with `fixture_sets`, a label list of SQL files grouped by parent directory.
 For `testdata/supersede-release/*.sql`, it produces `dispatch_planted_migration_builds/supersede-release/envoy-dispatch` beside byte-identical copies of the crafted L and N files.
 The action declares those SQL files, `dispatch_go_sources`, the pinned Go SDK and the offline module proxy as inputs.
 `ENVOY_TEST_BINARIES` maps the command `envoy-dispatch-supersede` with exactly `["-tags", "testhooks"]` to that executable.

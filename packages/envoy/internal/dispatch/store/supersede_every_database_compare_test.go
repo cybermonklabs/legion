@@ -541,10 +541,12 @@ func runSupersedeHistory(t *testing.T, ctx context.Context, copies *supersedeCop
 			}
 			if pair.proof.oldReader != nil || len(pair.entry.Changes) > 0 {
 				if err := runSupersedeOldReaders(t, ctx, copies, preN, pair, "pre-N", result); err != nil {
+					result.fail(err)
 					supersedeDiscard(t, preN)
 					return history, err
 				}
 				if err := runSupersedeOldReaders(t, ctx, copies, store, pair, "post-N", result); err != nil {
+					result.fail(err)
 					supersedeDiscard(t, preN)
 					return history, err
 				}
@@ -699,13 +701,17 @@ func runSupersedeOldReaders(t *testing.T, ctx context.Context, copies *supersede
 			return err
 		}
 		err = pair.proof.oldReader(ctx, probe.Pool.pool)
-		supersedeDiscard(t, probe)
 		if err != nil {
 			when := "before N"
 			if phase == "post-N" {
 				when = "after N"
 			}
-			return fmt.Errorf("%s (%s) older-release statements for L %s N %s: %w", phase, when, pair.old.Name, pair.next.Name, err)
+			err = fmt.Errorf("%s (%s) older-release statements for L %s N %s: %w", phase, when, pair.old.Name, pair.next.Name, err)
+			result.fail(err)
+		}
+		supersedeDiscard(t, probe)
+		if err != nil {
+			return err
 		}
 	}
 	for _, change := range pair.entry.Changes {
@@ -714,13 +720,17 @@ func runSupersedeOldReaders(t *testing.T, ctx context.Context, copies *supersede
 			return err
 		}
 		err = pair.proof.changes[change.Name](ctx, probe.Pool.pool)
-		supersedeDiscard(t, probe)
 		if err != nil {
 			when := "before N"
 			if phase == "post-N" {
 				when = "after N"
 			}
-			return fmt.Errorf("%s (%s) older-release statement for L %s N %s object %s: %w", phase, when, pair.old.Name, pair.next.Name, change.Name, err)
+			err = fmt.Errorf("%s (%s) older-release statement for L %s N %s object %s: %w", phase, when, pair.old.Name, pair.next.Name, change.Name, err)
+			result.fail(err)
+		}
+		supersedeDiscard(t, probe)
+		if err != nil {
+			return err
 		}
 	}
 	return nil

@@ -1414,8 +1414,9 @@ files and configuration that its servers will use:
    consumer. To check the database prerequisites without starting a server, run
    `envoy-dispatch migrate wait` with the same image and configuration. It reads the
    prerequisites every two seconds without running them, exits 0 once they are complete, and
-   exits nonzero listing what is still missing on timeout (30 minutes by default; set `--timeout`
-   to change it). It does not wait for server registration.
+   exits nonzero listing unmet prerequisites on timeout (30 minutes by default; set `--timeout`
+   to change it). A failed database read or refused migration row is reported as `database`;
+   run `envoy-dispatch versions` for the migration refusal. It does not wait for server registration.
 
 With the step off or unset, a server runs migrations and release passes before it listens.
 Concurrent migration runners take turns so a migration applies once.
@@ -1597,8 +1598,8 @@ reach the other version. At one replica the Deployment's `Recreate` already stop
 first; above one replica, scale to zero before the new version starts. Releases after it roll
 again. Rolling it back brings the hazard back the other way: a tab still open, and every
 `dispatch` client, which sends a failed write again under its key and asks nothing first, retry a
-write whose answer was lost against the earlier server, which runs it again. So fix it forward,
-as above; if you must roll back, stop this version first, knowing a write in flight at that
+write whose answer was lost against the earlier server, which runs it again. So fix it forward;
+if you must roll back, stop this version first, knowing a write in flight at that
 moment may land twice. Rolling back to a build whose keyed layer passes a caller it cannot
 resolve on to the handler, rather than answering that caller itself, brings the double write back
 too, for as long as that build serves: a `dispatch` command that sends a failed write again

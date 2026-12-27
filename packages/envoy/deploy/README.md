@@ -306,7 +306,7 @@ the stop or the read fails, or the value differs from the record, it starts
 nothing, logs `refusing to roll back to <previous>` with both values, each as
 `<max> (<count> applied)`, and exits 1. Recovery is then forward: deploy an image
 that fixes the failure, or start the failed one by hand once its failure is
-understood. Never start the previous tag against the newer schema.
+understood. Before a manual rollback, check the deployment's release record and the skipped-migration recovery rule; the previous tag is not safe merely because it ran before.
 
 A record the deployer before this one wrote is `<tag>:<version>`, a bare
 `max(version)`. While the tag that wrote it is still deployed it is compared the

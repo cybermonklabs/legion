@@ -204,12 +204,12 @@ Where N has a down script, the comparison runs it right after N on a disposable 
 The schema from before N must be back, and every version row but N's must be unchanged, its `applied_at` included.
 The comparison then deletes N's version row if the script left it, and applies N again with Dispatch's runner.
 
-The upgrade half of `baseline prove` removes the same listed objects from the databases that it compares.
-Both comparisons use the same dependency-ordered removal and catalog audit.
-Before removing anything, the baseline proof requires each listed object to stand in exactly one of the upgraded and fresh databases.
+Where the pinned release records L but not N and the baseline's source commit lacks N, the upgrade half of `baseline prove` uses N's entry.
+It removes the listed objects from the databases that it compares, using the same dependency-ordered removal and catalog audit as the store comparison.
+Before removing anything, it requires each listed object to stand in exactly one of the upgraded and fresh databases.
 On the upgraded database, each object removed with a listed leftover must stand in the catalog recorded after the pinned release migrated it, before the head's migrations.
 On the fresh databases, that audit checks ownership alone: it has no earlier catalog from a skipped L.
-Where the release that it migrates first holds L and the baseline's source commit does not hold N, the entry's `Baseline` states each remaining difference:
+The entry's `Baseline` states each remaining difference:
 
 - `Rows` holds a `RowDifference` for each row or value that L destroyed or overwrote by mistake, with its `Reason`.
   It names the schema, the table and the `Key`: the values of the primary key as text, in the key's column order.
@@ -225,7 +225,7 @@ Where the release that it migrates first holds L and the baseline's source commi
 The entry states values, never a condition that selects rows.
 A difference that it does not state, a wrong value and a stated difference that is not there each fail.
 A value that differs between the two fresh databases stays out of the match, and the assertion of its kind holds it in each compared database.
-Where that release does not hold L, both compared databases skipped L, and `Baseline` changes nothing.
+Where that release does not hold L, both compared databases skipped L, so neither `Objects` nor `Baseline` changes the proof.
 A broker migration that supersedes another brings its own test of these requirements.
 
 The pull request also gives evidence that N obeys the lock test on both histories and leaves the release this database ran before N able to read and write.

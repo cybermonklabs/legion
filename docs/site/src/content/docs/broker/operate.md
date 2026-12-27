@@ -5122,6 +5122,8 @@ The refusal names the version, what the database records and what the image's fi
 migrations refused, none applied: version 32 is recorded as 0032_another_branch.up.sql sha256:<recorded>, and this build's file of version 32 is 0032_oauth_pod_sessions_binding.up.sql sha256:<file>: if this database ran another branch's or an earlier commit's migration, or an edited schema migration, reset it (drop it, create it empty and let the server migrate it); if the edit is intended (a replaces line accepts this database as it is, so it is safe only when the edit changes no schema (a comment, say) or every later release supports both schema histories, as the edited file's header says and its tests show; otherwise a database that ran an edited schema migration is reset instead), add this line to 0032_oauth_pod_sessions_binding.up.sql, after the replaces lines it has (its first replaces line names the identity version 32 first shipped with): -- replaces: 0032_another_branch.up.sql sha256:<recorded>
 ```
 
+Here L is the landed migration and N is the migration that supersedes it.
+
 A refusal of an unaccepted applied text reads `records applied text sha256:…` instead (adding
 `by <name> (version <N>)` while another recorded row matches that checksum).
 Every unaccepted applied-text refusal asks for the compatible releases below and offers neither a
