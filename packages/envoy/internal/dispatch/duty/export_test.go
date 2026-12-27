@@ -24,8 +24,6 @@ var PeriodBoundary = periodBoundary
 
 var JitterN = &jitterN
 
-var ExclusiveOn = exclusiveOn
-
 func RunLeasedUnderGate(ctx context.Context, name string, interval time.Duration, first FirstTick, exclusive ExclusiveFunc, pass func(context.Context)) {
 	runLeased(ctx, clock.Real(), nil, nil, name, interval, first, exclusive, pass)
 }
