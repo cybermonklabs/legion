@@ -230,9 +230,7 @@ func readPresenceOnce(t *testing.T, rig *causeRig) heldStreamFront {
 func TestAnUnchangedHeartbeatTellsAResumePointGapFromTheHeldFirstSequence(t *testing.T) {
 	t.Parallel()
 	second := newCauseSession(t, "held_gap_remade", "notifications.team.held-gap-remade")
-	url := testnats.URL(t)
-	shortPulls := testnats.StartPublishRewriteRelayOn(t, url, causePullSubject(second.consumer), shortenRepairPull)
-	c := newCauseCaseOn(t, url, causeRigConfig{deliveryURL: shortPulls.URL()})
+	c := newHeldPullCase(t, second)
 	met := metrics.New()
 	c.a.deps.consumers.outcomes = newDeliveryOutcomes(met)
 	const other = "notifications.team.held-gap-other"
