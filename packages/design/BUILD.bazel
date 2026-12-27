@@ -110,12 +110,19 @@ bun_build(
 )
 
 _CONSUMER_SHARDS = [
-    (project, "%d/%d" % (shard, total), cpus)
+    (
+        project,
+        "%d/%d" % (shard, total),
+        cpus,
+    )
     for project, total, cpus in [
         ("chromium", 4, 7),
         ("webkit", 8, 8),
     ]
-    for shard in range(1, total + 1)
+    for shard in range(
+        1,
+        total + 1,
+    )
 ]
 
 [
