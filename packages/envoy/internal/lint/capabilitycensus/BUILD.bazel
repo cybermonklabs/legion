@@ -50,6 +50,12 @@ _PINS = [
     "TestAReadBeneathADepsFieldMainFillsWithACallsResultIsPinned",
 ]
 
+_SQL_FORMS = [
+    "TestACarryPinCoversItsOwnCodeAndAHoldsPinTheSQLBehindIt",
+    "TestAnEditBehindEachLiveSQLFormMovesItsPin",
+    "TestAHoldsPinOfADatabaseMethodCoversThatMethodAlone",
+]
+
 go_library(
     name = "capabilitycensus",
     srcs = [
@@ -178,7 +184,7 @@ go_analysis_test(
             "TestBuiltReadFunctionsPinReturnedCollectionsBehindACallback",
             "TestDepsReadPinsTheSQLHelperItActuallySends",
             "TestMainStoresPinTheSQLHelperTheyActuallySend",
-        ] + _HEAVY + _SHARED + _JUDGES + _FORWARDS + _PINS),
+        ] + _HEAVY + _SHARED + _JUDGES + _FORWARDS + _PINS + _SQL_FORMS),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//bazel/postgres:extensions.bzl",
@@ -265,6 +271,19 @@ go_test_part(
             "TestDepsReadPinsTheSQLHelperItActuallySends",
             "TestMainStoresPinTheSQLHelperTheyActuallySend",
         ]),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "capabilitycensus_sql_forms_test",
+    of = "capabilitycensus_test",
+    args = [
+        "-test.run",
+        anchored(_SQL_FORMS),
     ],
     deadline = 60,
     shared = True,
