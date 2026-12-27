@@ -16,6 +16,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -379,7 +380,10 @@ func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
 	listener := startIntentListener(t)
-	previous := builds.startPrevious(t, listener.env())
+	env := listener.env()
+	env["DISPATCH_TEST_HOOKS"] = "1"
+	env["DISPATCH_TEST_ENVOY_CALL_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
+	previous := builds.startPrevious(t, env)
 
 	previous.call(t, http.MethodPost, "/api/v1/projects", `{"key":"TWL","name":"Left by the release before"}`, http.StatusCreated)
 	var issue struct {

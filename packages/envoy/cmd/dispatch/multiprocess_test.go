@@ -5842,17 +5842,6 @@ func (h *listenerHold) next(t *testing.T, what string) heldRequest {
 	return testwait.Receive(t, what+" to reach the listener", h.arrived)
 }
 
-func (h *listenerHold) nextMatching(t *testing.T, what string, match func(string) bool, seen *[]heldRequest) heldRequest {
-	t.Helper()
-	for {
-		request := h.next(t, what)
-		*seen = append(*seen, request)
-		if match(request.subject) {
-			return request
-		}
-	}
-}
-
 func requireAbandoned(t *testing.T, held ...heldRequest) {
 	t.Helper()
 	for _, request := range held {
@@ -6248,6 +6237,12 @@ func (p *dispatchProcess) sendInBackground(method, path, body string) {
 
 const relayWait = 30 * time.Second
 
+func heldCallEnv(t *testing.T, listener *fakeListener) map[string]string {
+	env := listener.quickSweepEnv()
+	env["DISPATCH_TEST_ENVOY_CALL_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
+	return env
+}
+
 func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 	t.Parallel()
 	t.Run("killed while sending", func(t *testing.T) {
@@ -6255,22 +6250,21 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		dispatchSlots.reserve(t, 2)
 		listener := startFakeListener(t, resumeSession)
 		sends := listener.hold(listenerSend)
-		pair := startPair(t, listener.quickSweepEnv())
+		pair := startPair(t, heldCallEnv(t, listener))
 		holder, _ := waitForPublisher(t, pair, takeOverWithin)
 		project := uniqueProjectKey(t, "RSM")
 		pair.a.createProject(t, project, "Resumed deliveries")
 		issue, _ := pair.a.createIssueIn(t, project, "Mentioned while sending", "spec")
 
-		var held []heldRequest
 		pair.a.sendInBackground(http.MethodPost, "/api/v1/agents/"+resumeSession.SessionID+"/messages",
 			`{"body":"A direct message","delivery":"steer"}`)
 		direct := sends.next(t, "the direct message's send")
-		held = append(held, direct)
 		pair.a.sendInBackground(http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 			fmt.Sprintf(`{"body":"A mention","mentions":[{"target":"session:%s"}]}`, resumeSession.SessionID))
-		mention := sends.nextMatching(t, "the mention's send", func(subject string) bool {
-			return strings.Contains(subject, ":session:"+resumeSession.SessionID+":")
-		}, &held)
+		mention := sends.next(t, "the mention's send")
+		if !strings.Contains(mention.subject, ":session:"+resumeSession.SessionID+":") {
+			t.Fatalf("the send after the direct message's is %s %s, want the mention's: no call window ends a held call here, so no retry can arrive", mention.route, mention.subject)
+		}
 		var created struct {
 			Recipients []struct {
 				Message struct {
@@ -6287,7 +6281,7 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		broadcast := model.MessageIdempotencyKey(created.Recipients[0].Message.ID, "steer")
 
 		holder.kill(t)
-		requireAbandoned(t, held...)
+		requireAbandoned(t, direct, mention)
 		sends.Release()
 		requireDeliveredOnce(t, pair, listener, relayWait,
 			messageDelivery("the direct message", direct.subject),
@@ -6301,7 +6295,7 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		dispatchSlots.reserve(t, 2)
 		listener := startFakeListener(t, resumeSession)
 		lookups := listener.hold(listenerRegistry)
-		pair := startPair(t, listener.quickSweepEnv())
+		pair := startPair(t, heldCallEnv(t, listener))
 		holder, _ := waitForPublisher(t, pair, takeOverWithin)
 		pair.a.sendInBackground(http.MethodPost, "/api/v1/agents/"+resumeSession.SessionID+"/messages",
 			`{"body":"Stored, then killed","delivery":"steer"}`)
