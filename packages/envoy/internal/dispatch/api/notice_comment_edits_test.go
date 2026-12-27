@@ -500,6 +500,23 @@ func runEnlargedNoticeAuthorCorrectionRules(t *testing.T, rig *noticeReceiverRig
 				}
 			}
 		})
+
+		t.Run("an added unescaped party gets one mention and one delivery attempt", func(t *testing.T) {
+			body := strings.Replace(unitSource, personSource, personSource+" Ping dispatch://role/tester", 1)
+			checkFixture(t, body, 3, 33446)
+			response, _ := send(t, 1, unitID, "notice-daemon-no-status", "", noticeEditJSON(t, rig.input(body)), "")
+			requireNoticeAnswer(t, response, http.StatusOK, "")
+			if got := countRows(t, rig.database, `select count(*) from comments where id=$1 and body=$2`, unitID, body); got != 1 {
+				t.Fatalf("stored correction is not the exact %d submitted bytes", len(body))
+			}
+			ledger := readMentionLedger(t, rig.database, unitID)
+			if len(ledger.mentions) != 1 || ledger.mentions[0] != "role:tester steer" {
+				t.Fatalf("over-limit correction recorded mentions %q, want one steer mention of role:tester", ledger.mentions)
+			}
+			if len(ledger.attempts) != 1 || ledger.attempts[0].Target != "role:tester" || ledger.attempts[0].Attempt != 1 {
+				t.Fatalf("over-limit correction recorded attempts %#v, want attempt 1 of role:tester alone", ledger.attempts)
+			}
+		})
 		return
 	}
 
