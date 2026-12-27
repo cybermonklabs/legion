@@ -197,6 +197,9 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
 - If your program reads much to find out which units there are, or hands the work to other processes, use `--accept plug-in`.
   Then what is used outside the marks counts only for the units of the same family: a program that was started, with the processes that it forked and all that these started.
   What one family hands to another, as an argument, a variable or over a pipe, is on you: ask a question for what matters of it.
+  `incremental-engine check --beside 20 --watch --accept plug-in …` finds where you did not.
+  It changes 20 files that only your program itself read, one at a time, and runs each unit again that was kept.
+  Give it a copy of your project and a store of its own.
 
 - `parts` works as without `--watch`: a file that you name there goes out of what the engine saw.
 

@@ -250,6 +250,12 @@ impl Watched {
         self.world.seen_of(Some(unit), results, parts)
     }
 
+    /// What was used outside the units by families of processes, where the client accepts [`PLUG_IN`]. A unit's record has
+    /// only what its own family used of it. A value that such a process handed to a unit can come from any of these.
+    pub fn beside(&self) -> Vec<Fact> {
+        self.world.beside()
+    }
+
     /// What belongs to no unit, for a process that marks nothing.
     pub fn whole(&self) -> Seen {
         self.world.seen_of(None, &[], &[])

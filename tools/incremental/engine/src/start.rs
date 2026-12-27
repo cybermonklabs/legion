@@ -62,6 +62,9 @@ pub trait Started {
     /// What a unit used that has just ended and made these files, or `None` where nobody watched. The plug-in answers for
     /// the paths in `parts` and for all below them, so nothing about them is missing.
     fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen>;
+    /// What its processes used outside the units, where the client accepts [`PLUG_IN`]. It is in the record of a unit only
+    /// if the same family of processes did that unit.
+    fn beside(&mut self) -> Vec<(Question, Answer)>;
     /// Ends it, and where it is watched also all that it started.
     fn kill(&mut self);
     /// Waits until it ends. Gives how it failed, or `None` where it did not.
@@ -93,6 +96,10 @@ impl Started for Child {
 
     fn seen(&mut self, _: &str, _: &[PathBuf], _: &[PathBuf]) -> Option<Seen> {
         None
+    }
+
+    fn beside(&mut self) -> Vec<(Question, Answer)> {
+        Vec::new()
     }
 
     fn kill(&mut self) {
@@ -170,6 +177,10 @@ mod watched {
             own.extend(seen.accepted.into_iter().map(accepted));
             let lists = seen.shared.into_iter().map(|(name, used)| (name, facts(used))).collect();
             Some(Seen { own, lists, names: seen.names, missing })
+        }
+
+        fn beside(&mut self) -> Vec<(Question, Answer)> {
+            facts(self.0.beside())
         }
 
         fn kill(&mut self) {

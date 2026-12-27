@@ -2,9 +2,10 @@
 
 use incremental::drive::{End, Now, drive, rerun, status};
 use incremental::engine::Engine;
+use incremental::kit::change_what_the_plug_in_read;
 use incremental::message::{Answer, Observer, Why};
 use incremental::plugin::{Plugin, Program};
-use incremental::start::{Plain, Start, Watch, recorder};
+use incremental::start::{PLUG_IN, Plain, Start, Watch, recorder};
 use incremental::store::{Maker, Store, Withdrawal};
 use incremental::world::World;
 use incremental::{Error, Result, host};
@@ -18,7 +19,7 @@ use std::time::Duration;
 const USAGE: &str = "\
 usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--by <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine status --store <dir> [--root <dir>] [--accept <what>]... [<unit>...] -- <plug-in>...
-       incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n>] [<watch>] [<unit>...] -- <plug-in>...
+       incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n> | --beside <n>] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine show --store <dir> <unit>...
        incremental-engine host --store <dir> [--root <dir>] [--by <name>=<text>]... [--maker <name>=<version>] [<watch>] [-- <plug-in>...]
        incremental-engine withdraw --store <dir> (--record <id> | --off | --on) [--why <text>]
@@ -27,7 +28,9 @@ usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--by <
 run       settles the units, or all where none is given, and what they need
 status    says of each unit whether it holds now, and why not, and runs nothing
 check     asks the plug-in all that the kept answers spare it, and prints each answer that is another one now;
-          then runs so many units again that hold, and prints each that gives something else
+          then runs so many units again that hold, and prints each that gives something else.
+          With --beside it changes so many files that only the plug-in itself read, one at a time, and prints each unit
+          that is kept then and gives something else. Use a copy of the project, and a store of its own
 show      prints the records of these units, the newest first, one line of JSON for each
 host      answers the lines of a host that holds the order itself
 withdraw  forbids one record, or switches all reuse off or on
@@ -55,6 +58,7 @@ struct Options {
     units: Vec<String>,
     plugin: Vec<OsString>,
     is_watched: bool,
+    beside: usize,
     watch: Watch,
 }
 
@@ -79,6 +83,9 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
             }
             Some("--drop-refused") => options.drop_refused = true,
             Some("--watch") => options.is_watched = true,
+            Some("--beside") => {
+                options.beside = text(value()?)?.parse().map_err(|_| Error::new("--beside needs a number"))?;
+            }
             Some("--give") => options.watch.given.push(text(value()?)?),
             Some("--accept") => options.watch.accepted.push(text(value()?)?),
             Some("--rerun") => {
@@ -152,7 +159,36 @@ fn say_status(options: &Options) -> Result<()> {
     plugin.end()
 }
 
+/// Changes what only the plug-in itself read.
+fn check_beside(options: &Options) -> Result<bool> {
+    if !options.is_watched || !options.watch.accepted.iter().any(|one| one == PLUG_IN) {
+        return Err(Error::new("--beside needs --watch and --accept plug-in: without them all that is seen counts"));
+    }
+    let _lock = open(options)?.0.lock()?;
+    let (mut open, mut start) = (|| open(options), |world: &World| start(options, world));
+    let report = change_what_the_plug_in_read(&mut open, &mut start, &options.maker, options.beside, options.jobs)?;
+    for one in &report.missed {
+        let one = json!({
+            "file": one.file, "changed": one.change.text(), "unit": one.unit.unit, "kept": one.unit.kept, "now": one.unit.now,
+            "failed": one.unit.failed,
+        });
+        println!("{one}");
+    }
+    for (file, change, why) in &report.stopped {
+        eprintln!("with {file} changed ({}) the plug-in stopped: {why}", change.text());
+    }
+    if report.files.is_empty() {
+        return Err(Error::new("nothing was checked: the plug-in read no file of the project outside the units"));
+    }
+    let (files, units, missed) = (report.files.len(), report.units, report.missed.len());
+    eprintln!("{files} files were changed, {units} kept units ran again, and {missed} gave something else");
+    Ok(report.missed.is_empty())
+}
+
 fn check(options: &Options) -> Result<bool> {
+    if options.beside > 0 {
+        return check_beside(options);
+    }
     let (world, store) = open(options)?;
     let _lock = world.lock()?;
     let mut plugin = start(options, &world)?;

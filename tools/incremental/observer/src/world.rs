@@ -1257,6 +1257,12 @@ impl World {
         results.iter().chain(&self.settings.results).map(|at| at.as_os_str().as_encoded_bytes()).collect()
     }
 
+    /// What families of processes used outside the units.
+    pub fn beside(&self) -> Vec<Fact> {
+        let items = self.state().spans.beside();
+        self.facts(&items, SHARED, &[]).0
+    }
+
     /// What a unit used, or what belongs to no unit where none is named. `results` says what that unit was to make, and
     /// `parts` for which paths, with all below them, the client answers.
     pub fn seen_of(&self, unit: Option<&str>, results: &[PathBuf], parts: &[PathBuf]) -> Seen {

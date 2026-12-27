@@ -282,3 +282,42 @@ fn a_directory_that_the_plug_in_answers_for_has_to_be_accepted() {
     let again = project.run();
     assert!(again["one"].contains("it answers for all below memory"), "{again:?}");
 }
+
+/// Checks what only the plug-in read. Gives whether all was well, and the lines that it printed.
+fn check_beside(project: &Project) -> (bool, Vec<Value>, String) {
+    let mut engine = project.engine("check");
+    engine.arg("--root").arg(project.scratch.path("")).args(["--beside", "10"]).args(&project.options);
+    engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin")]).args(&project.units);
+    let done = engine.output().unwrap();
+    let lines = String::from_utf8(done.stdout).unwrap();
+    let lines = lines.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    (done.status.success(), lines, String::from_utf8(done.stderr).unwrap())
+}
+
+#[test]
+fn the_kit_finds_a_value_that_the_plug_in_read_and_handed_over_without_a_question() {
+    let options = ["--watch", "--give", "HAND_OUT", "--accept", "plug-in"];
+    let mut project = Project::new(&["one=read:a.txt", "told=told:"], &options);
+    project.hands_out = true;
+    project.scratch.write("a.txt", "one");
+    project.scratch.write("plan.txt", "level 1");
+    project.run();
+    project.scratch.write("plan.txt", "level 2");
+    assert_eq!(project.ran(), NONE, "the fault: `told` got the first line, and nothing asks for it");
+    project.scratch.write("plan.txt", "level 1");
+
+    let (is_good, missed, said) = check_beside(&project);
+    assert!(!is_good, "{said}");
+    assert!(missed.iter().all(|one| one["unit"] == "told" && one["file"] == "plan.txt"), "{missed:?}");
+    assert!(missed.iter().any(|one| one["now"]["found"]["text"] == "level 2"), "{missed:?}");
+    assert_eq!(project.scratch.read("plan.txt"), "level 1", "the file is as it was");
+
+    // Without that unit the same check finds nothing, though it changed the same file.
+    let mut project = Project::new(&["one=read:a.txt"], &options);
+    project.hands_out = true;
+    project.scratch.write("a.txt", "one");
+    project.scratch.write("plan.txt", "level 1");
+    let (is_good, missed, said) = check_beside(&project);
+    assert!(is_good && missed.is_empty(), "{missed:?} {said}");
+    assert!(said.contains("1 files were changed, 3 kept units ran again, and 0 gave something else"), "{said}");
+}

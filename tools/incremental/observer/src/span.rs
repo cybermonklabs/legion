@@ -336,6 +336,13 @@ impl Spans {
         (counts, !more.is_empty())
     }
 
+    /// What families of processes used outside the units.
+    pub fn beside(&self) -> Vec<Item> {
+        let families = self.targets[1..].iter().filter(|one| !one.is_unit);
+        let mut seen = HashSet::new();
+        families.flat_map(|one| &one.items).filter(|item| seen.insert(*item)).cloned().collect()
+    }
+
     /// Notes what was not seen.
     pub fn gap(&mut self, target: usize, kind: &'static str, at: &[u8], what: String) {
         *self.targets[target].gaps.entry(Gap { kind, at: at.to_vec(), what }).or_default() += 1;

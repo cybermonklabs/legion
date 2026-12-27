@@ -2,7 +2,8 @@
 //!
 //! Its arguments are the units: `name=how:what`, such as `one=read:a.txt`. A unit gives what it found as a text.
 //!
-//! With `HAND_OUT` set it reads `plan.txt` for itself and starts a process for each unit, which marks it. `memory` is a
+//! With `HAND_OUT` set it reads `plan.txt` for itself and starts a process for each unit, which marks it. A unit `told:`
+//! gets the first line of that as an argument, and the plug-in has no question for it: a fault that the kit has to find. `memory` is a
 //! directory of its own that every unit reads and writes, and it answers for that.
 
 use serde_json::{Value, json};
@@ -27,6 +28,7 @@ fn work(how: &str, what: &str) -> Value {
     let found = match how {
         "read" => text(std::fs::read_to_string(what)),
         "list" => text(names(what)),
+        "told" => what.to_owned(),
         "link" => text(std::fs::read_link(what).map(|to| to.display().to_string())),
         "variable" => std::env::var(what).unwrap_or_else(|_| "not set".to_owned()),
         "shell" => {
@@ -58,6 +60,7 @@ fn remember(unit: &str) {
 fn main() {
     let mut units: Vec<String> = std::env::args().skip(1).collect();
     let hands_out = std::env::var_os("HAND_OUT").is_some();
+    let mut plan = String::new();
     if units.first().is_some_and(|word| word == "work") {
         let (name, work_of) = units[1].split_once('=').expect("a unit");
         let (how, what) = work_of.split_once(':').expect("how and what");
@@ -68,7 +71,7 @@ fn main() {
         return say(&outputs);
     }
     if hands_out {
-        let _ = std::fs::read_to_string("plan.txt");
+        plan = std::fs::read_to_string("plan.txt").unwrap_or_default();
         std::fs::create_dir_all("memory").expect("its memory");
     }
     units.retain(|unit| unit.contains('='));
@@ -90,6 +93,7 @@ fn main() {
             let name = unit["unit"].as_str().expect("its name");
             let (how, what) = how_of(name).split_once(':').expect("how and what");
             if hands_out {
+                let what = if how == "told" { plan.lines().next().unwrap_or_default() } else { what };
                 let whole = format!("{name}={how}:{what}");
                 let done =
                     std::process::Command::new(std::env::current_exe().expect("this")).args(["work", &whole]).output();

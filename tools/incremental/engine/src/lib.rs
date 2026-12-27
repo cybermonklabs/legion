@@ -9,6 +9,7 @@ pub mod engine;
 pub mod facts;
 pub mod file;
 pub mod host;
+pub mod kit;
 pub mod message;
 pub mod plan;
 pub mod plugin;

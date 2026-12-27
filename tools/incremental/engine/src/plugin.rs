@@ -176,6 +176,11 @@ impl Program {
         }
     }
 
+    /// What the program itself used, and counts for no unit ([`Started::beside`]).
+    pub fn beside(&mut self) -> Vec<(Question, Answer)> {
+        self.process.beside()
+    }
+
     /// Lets the program end, and says if it failed.
     pub fn end(mut self) -> Result<()> {
         self.to = None;
