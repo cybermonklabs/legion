@@ -161,6 +161,8 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	first.createIssueIn(t, unstated, "A row of a project whose visibility the store lacks", "A row of a project whose visibility the store lacks.")
 	awaitEveryEventPublished(t, database)
 	store.Settle(t)
+	first.Terminate(t)
+	first.WaitExit(t, "SIGTERM")
 	if n := publicRows(t, store, stale); n == 0 {
 		t.Fatalf("step 4: legion_reader reads no row of %s while its project.created says public in the store, so its leaving the public views would say nothing", stale)
 	}
@@ -184,8 +186,6 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 		}
 	}
 	recorded := store.Query(t, telemetrytest.Admin, versionsQuery+" ORDER BY version")
-	first.Terminate(t)
-	first.WaitExit(t, "SIGTERM")
 	second := boot(settings)
 	second.awaitLog(t, eventStoreAppliedLine, "applied=[]")
 	if again := store.Query(t, telemetrytest.Admin, versionsQuery+" ORDER BY version"); again != recorded {
