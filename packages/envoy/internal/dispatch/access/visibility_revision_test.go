@@ -396,8 +396,8 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		execState(t, database, `
 			create function fail_a_reads_raise() returns trigger language plpgsql as $$
 			begin
-				if new.project_key = 'OTHER' and current_setting('lock_timeout') = '0' then
-					raise exception 'a raise with no lock_timeout, which only a read starts, fails';
+				if new.project_key = 'OTHER' and current_setting('lock_timeout') <> '1min' then
+					raise exception 'a raise without the start pass''s lock_timeout, which only a read starts, fails';
 				end if;
 				return new;
 			end $$
@@ -1251,6 +1251,146 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		}
 		if after := backend(); after != before {
 			t.Errorf("the pool's only connection has backend %d after the refusal, want the %d from before: a cancel from the client closes it", after, before)
+		}
+	})
+
+	t.Run("PostgreSQL ends a raise's lock wait where the session's default statement_timeout equals the raise's own", func(t *testing.T) {
+		const wait = 2 * time.Second
+		database := seedAccess(t)
+		reader := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+			config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+			config.ConnConfig.RuntimeParams["statement_timeout"] = "1s"
+		})
+		backend := func() (pid uint32) {
+			if err := reader.Pool.QueryRow(testwait.Context(t), `select pg_backend_pid()`).Scan(&pid); err != nil {
+				t.Fatalf("read the pool's only backend: %v", err)
+			}
+			return pid
+		}
+		before := backend()
+		lockstep.HoldOwner(t, database, &lockstep.Hold{Name: "PRIV's owner lock"}, store.ProjectOwner("PRIV"))
+		got := testwait.Receive(t, "the read to be refused while PRIV's lock is held",
+			startServedRead(testwait.Context(t), NewServedRevisions(wait), reader.Pool, "PRIV", time.Now().Add(testwait.UntilGiveUp(t))))
+		if !errors.Is(got.err, ErrRaisePending) || !store.ReadSQLState(got.err).Is(pgerrcode.LockNotAvailable) {
+			t.Errorf("a raise held at the lock = %v, want ErrRaisePending retaining PostgreSQL's own lock_not_available", got.err)
+		}
+		if after := backend(); after != before {
+			t.Errorf("the pool's only connection has backend %d after the refusal, want the %d from before: a cancel from the client closes it", after, before)
+		}
+	})
+
+	t.Run("a raise past the limit waits for a slot without a connection", func(t *testing.T) {
+		database := seedAccess(t)
+		reader := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+			config.MaxConns, config.MinConns, config.MinIdleConns = 3, 0, 0
+		})
+		served := NewServedRevisions(time.Minute)
+		served.slots = make(chan struct{}, 1)
+		alreadyRaised(t, database, served, "PUB")
+		hold := lockstep.HoldOwner(t, database, &lockstep.Hold{Name: "OTHER's owner lock"}, store.ProjectOwner("OTHER"))
+		request := testwait.Context(t)
+		locked := startServedRead(request, served, reader.Pool, "OTHER", time.Now())
+		if early, ended, _ := storetest.AwaitOwnerLockWaiter(t, database, "the raise of OTHER", locked); ended {
+			t.Fatalf("OTHER's read answered %+v before its raise waited on OTHER's held lock", early)
+		}
+		next := startServedRead(request, served, reader.Pool, "PRIV", time.Now())
+		awaitReadsAtRepair(t, 2)
+		testwait.Quiet(t, "PRIV's read, whose raise needs the slot that OTHER's holds", next, time.Second,
+			"PRIV's lock is free, so only the wait for a slot can hold its raise, which reports nothing while it waits")
+		if held := reader.Pool.Stat().AcquiredConns(); held != 1 {
+			t.Errorf("OTHER's held raise and PRIV's waiting one keep %d connections, want OTHER's alone", held)
+		}
+		raised := testwait.Receive(t, "a project already raised to answer while the slot is held", startServedRead(request, served, reader.Pool, "PUB", time.Now()))
+		if raised.err != nil || raised.reads != 1 {
+			t.Errorf("PUB's read while the slot is held = %v after %d reads, want an answer after one", raised.err, raised.reads)
+		}
+		hold.Release()
+		for key, answered := range map[string]<-chan servedRead{"OTHER": locked, "PRIV": next} {
+			if got := testwait.Receive(t, key+"'s read to answer once the slot is free", answered); got.err != nil || got.reads != 2 {
+				t.Errorf("%s's read once the slot is free = %v after %d reads, want an answer after two", key, got.err, got.reads)
+			}
+		}
+	})
+
+	t.Run("a read's raise leaves the wait for a slot while both its statements still have their time", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			const wait = time.Second
+			pool, connects := unreachedPool(t)
+			logs := &logtest.Recorder{}
+			logtest.SetDefault(t, logs)
+			served := NewServedRevisions(wait)
+			served.slots = make(chan struct{}, 1)
+			served.slots <- struct{}{}
+			began := time.Now()
+			err := served.repair(pool, "PRIV")
+			if left := 2*wait - time.Since(began); !errors.Is(err, errRaiseSlotWait) || left != wait {
+				t.Errorf("a raise with no slot = %v with %s of its limit left, want errRaiseSlotWait with %s: two statements of %s", err, left, wait, wait/2)
+			}
+			if *connects != 0 {
+				t.Errorf("a raise with no slot opened %d connections, want none", *connects)
+			}
+			if causes := repairErrors(logs); len(causes) != 0 {
+				t.Errorf("an expired wait for a slot logged ERROR with %v, want none", causes)
+			}
+		})
+	})
+
+	t.Run("a process raises at most half as many projects at once as the shared pool has connections", func(t *testing.T) {
+		slots, shared := cap(NewServedRevisions(0).slots), store.NewPool(nil).Sizes().Shared
+		if slots < 1 || 2*slots > int(shared) {
+			t.Errorf("a process raises %d projects at once of a shared pool of %d, want at least one and at most half", slots, shared)
+		}
+	})
+
+	t.Run("a panic in a raise refuses its project's reads, and the start pass raises the others", func(t *testing.T) {
+		const byRead, byPass = "a read's raise", "the start pass's raise"
+		for _, raise := range []string{byRead, byPass} {
+			t.Run(raise, func(t *testing.T) {
+				database := seedAccess(t)
+				before := revisionsOf(t, database)
+				gate := storetest.NewStatementGate()
+				gate.Arm(func(data pgx.TraceQueryStartData) bool {
+					return strings.Contains(data.SQL, "update project_visibility_states")
+				}, func(context.Context, *pgx.Conn) { panic("the raise breaks") })
+				reader := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+					config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+					config.ConnConfig.Tracer = gate
+				})
+				logs := &logtest.Recorder{}
+				logtest.SetDefault(t, logs)
+				served := NewServedRevisions(time.Minute)
+				served.slots = make(chan struct{}, 1)
+				request := testwait.Context(t)
+				broken := "PRIV"
+				if raise == byRead {
+					if got := testwait.Receive(t, "the read whose raise panicked", startServedRead(request, served, reader.Pool, broken, time.Now())); !errors.Is(got.err, ErrRaisePending) || got.reads != 1 {
+						t.Errorf("a read whose raise panicked = %v after %d reads, want ErrRaisePending after one", got.err, got.reads)
+					}
+				} else {
+					broken = "OTHER"
+					if err := testwait.Receive(t, "the start pass to go on past the panic", startPass(request, served, reader.Pool)); err != nil {
+						t.Errorf("the start pass whose first raise panicked = %v, want nil: it raises that project again after the others", err)
+					}
+				}
+				panics := 0
+				for _, record := range logs.Records() {
+					record.Attrs(func(attr slog.Attr) bool {
+						if attr.Key == "project" && attr.Value.String() == broken && record.Level == slog.LevelError {
+							panics++
+						}
+						return true
+					})
+				}
+				if panics != 1 {
+					t.Errorf("%d ERROR records name %s, want the panic's one", panics, broken)
+				}
+				for _, key := range []string{"OTHER", "PRIV", "PUB"} {
+					got := testwait.Receive(t, key+"'s read after the panic", startServedRead(request, served, reader.Pool, key, time.Now()))
+					if got.err != nil || got.answer.VisibilityRevision <= before[key] {
+						t.Errorf("%s's read after the panic = revision %d, %v, want above %d: the panic keeps no slot and no connection", key, got.answer.VisibilityRevision, got.err, before[key])
+					}
+				}
+			})
 		}
 	})
 

@@ -2,20 +2,22 @@ kind: Changed
 body: |-
   After a start, a project whose owner lock stays held holds up no other project's access or
   membership requests: the Dispatch server raises each project's visibility revision before that
-  project's own first answer, and waits for no other project's raise.
+  project's own first answer, and does not wait until every project is raised.
   Reads of a project that the process has not raised yet, or whose answer is below the highest
   revision the process served or raised the project to before the read, share one raise of it,
   hold no connection while they wait, and read the row again once the raise has committed. A failed
-  raise or reread, or a read's deadline for raise waits and rereads at
-  arrival plus one second, returns 503 `VISIBILITY_NOT_READY` with `Retry-After: 1`. The first
-  database read keeps ordinary database errors and runs without that deadline. An access write
-  waits for its own project's owner lock and, where needed, raises the revision in its own
-  transaction. The raise of every project at a start runs in the background; no request waits for
-  another project's raise, and a read of a project the pass is raising shares that raise within its
+  raise or reread, or a read's deadline for raise waits and rereads at arrival plus one second,
+  returns 503 `VISIBILITY_NOT_READY` with `Retry-After: 1`. The first database read keeps ordinary
+  database errors and runs without that deadline. An access write waits for its own project's owner
+  lock and, where needed, raises the revision in its own transaction. The raise of every project at
+  a start runs in the background, and a read of a project it is raising shares that raise within its
   own deadline. Each access write transaction and each shared raise sets PostgreSQL's
   transaction-local `idle_in_transaction_session_timeout` to one second before taking the owner
   lock, so PostgreSQL frees its locks if the server is lost while idle with its connection still
-  open.
+  open. At most 25 projects are raised at once in a process, and a raise waits for its turn before
+  it takes a connection, so locked projects cannot fill the shared pool. While 25 locked projects
+  are being raised, a project that still needs its first raise waits too. A panic in a raise is
+  logged with its project and refuses that project's reads instead of ending the server.
 time: 2026-12-27T12:05:00Z
 custom:
     Issue: INFRA-9504

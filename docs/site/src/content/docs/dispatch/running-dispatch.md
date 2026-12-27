@@ -751,6 +751,7 @@ A read that fails, or takes longer than 2 seconds, logs a warning and leaves the
 After a start, a server process answers a read or write of a project's access, or a membership read, only once it has committed a raise of that project's visibility revision.
 A background pass raises every project once, and a project's first read or access write raises it earlier where the pass has not reached it.
 Each raise takes that project's owner lock, so a lock that stays held affects its own project alone, and no other project's read or access write waits for it.
+A process raises at most 25 projects at once: while 25 locked projects are being raised, the first read of a further project that is not raised yet waits its turn too, within the same second.
 While another session holds the lock of a project that the process has not raised yet, that project's access and membership reads share one raise, hold no connection while they wait, and are refused for as long as the lock stays held.
 Each such read waits for the raise and reads again no later than one second after it arrived; if the raise fails or that deadline passes, it gets `503 VISIBILITY_NOT_READY` and `Retry-After: 1`.
 After a successful raise, the read reads the row again after the raise has committed.

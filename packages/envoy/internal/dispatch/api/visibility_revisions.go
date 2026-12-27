@@ -72,8 +72,8 @@ func (s *server) registerClosingGauges(registry *metrics.Registry) {
 		return
 	}
 	registry.NewGaugeGroupFunc([]metrics.GaugeFamily{
-		{Name: "envoy_dispatch_projects_closing", Help: "Projects whose switch to private is closing"},
-		{Name: "envoy_dispatch_projects_closing_oldest_seconds", Help: "How long the oldest closing project has been closing, in whole seconds; 0 when none closes"},
+		{Name: access.ClosingProjectsGauge, Help: "Projects whose switch to private is closing"},
+		{Name: access.ClosingProjectsOldestSecondsGauge, Help: "How long the oldest closing project has been closing, in whole seconds; 0 when none closes"},
 	}, func() [][]metrics.GaugeSample {
 		read := s.closingGauges.Load()
 		if read == nil {

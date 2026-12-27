@@ -43,13 +43,16 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A project's visibility revision, kept with its closing mark in `access`'s table `project_visibility_states`, one row for each project, only rises, also across a restore of the database.
   The database's triggers raise it at every write of a visibility or a closing mark, whoever writes it.
-  Each process commits a raise of a project's revision before it first answers for that project, and no process answers one below the highest it answered for that project before the request's read.
+  Each process commits a raise of a project's revision before it first answers for that project, and no process answers one below the highest it answered for that project before the request's read, apart from the stored first answer that a keyed write's repeat returns.
+  The rule rests on a database clock that is not behind the revisions already served: a clock set back can leave a raise after a restore below one of them.
+  A session under `session_replication_role = replica` fires none of these triggers, so its writes raise nothing.
   Each process keeps that highest revision in its own memory, an exception to the item above; a restart loses it, and the raise before a project's first answer covers the loss.
   That served floor holds answers alone: neither a raise nor an uncommitted write moves it.
   Separately, the same memory holds the highest revision that a committed raise of the process gave each project, even one it has answered nothing for.
   So a restore between a raise's commit and the project's first answer is repaired too.
+  The rule holds for each process by itself: after a restore, a process that remembers a lower revision than another one answered can answer the restored row, until its own next start or a repair raises it.
   Each project has a gate of its own, so one project's held owner lock keeps no other project's read or access write waiting.
-  A process also raises every project at its start, in the background, so after a restore it corrects the rows that the other processes answer from as well; no request waits for another project's raise, and a read of a project the pass is raising shares that raise within its own deadline.
+  A process also raises every project at its start, in the background, so after a restore it corrects the rows that the other processes answer from as well; no request waits for that pass to end, and a read of a project the pass is raising shares that raise within its own deadline.
 
 - A visibility read waits for its project's shared repair if the process has not raised the project yet, or if the answer it read is below the highest revision served, or the highest raised, before the read.
   The repair raises the revision in a transaction of its own, and the read answers only from a read that follows that transaction's commit.
@@ -58,7 +61,10 @@ The three share one module, which pins their dependency versions, and one image;
   An answer below either as it stood before means a restore needs repair; one below only a later value means a newer answer or a raise overtook the read, so it reads again without raising the row.
   Each process shares one repair per project, for first answers too, because a repair for each read would fill the pool while the project's lock is held.
   The repair belongs to no request: it only raises the row, above its last value, the database's clock and both remembered revisions once it holds the owner lock.
-  A raise that a read starts runs with a 500-millisecond PostgreSQL `statement_timeout` for the owner lock and the row update separately, and a two-second backstop longer than both statement limits together so PostgreSQL ends a lock wait before client cancellation closes its connection; a raise the start pass began keeps the pass's five-second lock limit, while each read that joins it still leaves at its own deadline.
+  At most 25 projects are raised at once in a process, under half of the shared pool, so locked projects leave the rest of the pool to other requests; a raise waits for its slot before it takes a connection.
+  A raise that a read starts waits at most one second for its slot, and then runs with a 500-millisecond PostgreSQL `lock_timeout` and `statement_timeout`, inside a two-second backstop, so PostgreSQL ends a lock wait before client cancellation closes its connection.
+  A raise the start pass began keeps the pass's five-second lock limit, while each read that joins it still leaves at its own deadline.
+  A panic in a shared raise is logged with the project and refuses its reads as any failed raise does, since it runs outside every request and would otherwise end the process; the start pass goes on to the next project.
   Every waiting read holds no connection, leaves at its own deadline, and either reads again after a successful repair or is refused immediately after a failed one.
   Every reread makes both comparisons again, so a second restore after the raise cannot lower the answer.
   Each read's own deadline must end before Cipher's shortest membership read, 1.5 seconds, or Cipher would treat its own timeout as an outage and serve an older kept answer.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -110,11 +111,11 @@ func BoundVisibilityRaise(ctx context.Context, tx pgx.Tx) error {
 // revision an earlier process answered.
 //
 // It shares each project's raise with the reads that wait for one, so a project takes one
-// connection, and it raises no project again that a read already raised. It holds up no other
-// project's answer and records none as served. A project whose lock it waited out, or whose shared
-// raise failed under a read's shorter limits, is tried once more after the others, and the error
-// names each project that failed again. A project with no state row is logged and skipped, since
-// its own reads answer that fault.
+// connection, and it raises no project again that a read already raised. No other project's answer
+// waits for it, and it records none as served. A project whose lock it waited out, whose shared
+// raise failed under a read's shorter limits or whose raise panicked is tried once more after the
+// others, and the error names each project that failed again. A project with no state row is logged
+// and skipped, since its own reads answer that fault.
 func (s *ServedRevisions) RaiseEveryVisibilityRevision(ctx context.Context, pool *store.Pool, lockBound time.Duration) error {
 	rows, err := pool.Query(ctx, `
 		select p.key from projects p left join project_visibility_states s on s.project_key = p.key
@@ -130,7 +131,7 @@ func (s *ServedRevisions) RaiseEveryVisibilityRevision(ctx context.Context, pool
 	var again []string
 	for _, key := range keys {
 		err := s.raiseInPass(ctx, pool, key, lockBound)
-		if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) || errors.Is(err, errReadsRaiseFailed) {
+		if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) || errors.Is(err, errReadsRaiseFailed) || errors.Is(err, errRaisePanicked) {
 			again = append(again, key)
 			continue
 		}
@@ -150,13 +151,19 @@ func (s *ServedRevisions) RaiseEveryVisibilityRevision(ctx context.Context, pool
 	return nil
 }
 
-var errReadsRaiseFailed = errors.New("the raise a read started failed")
+var (
+	errReadsRaiseFailed = errors.New("the raise a read started failed")
+	errRaisePanicked    = errors.New("the raise panicked")
+	errRaiseSlotWait    = errors.New("no other project's raise ended in time")
+)
+
+const raiseSlots = 25
 
 func (s *ServedRevisions) raiseInPass(ctx context.Context, pool *store.Pool, key string, lockBound time.Duration) error {
 	led := false
 	err := s.awaitShared(ctx, key, func() error {
 		led = true
-		return s.raise(ctx, pool, key, fmt.Sprintf(`select set_config('lock_timeout', '%dms', true)`, max(lockBound.Milliseconds(), 1)))
+		return s.raise(ctx, ctx, pool, key, lockTimeoutConfig(lockBound))
 	})
 	if ended := ctx.Err(); ended != nil {
 		return ended
@@ -182,8 +189,11 @@ var ErrRaisePending = errors.New("this process cannot yet serve the project's vi
 // it answered nothing for. A project with neither has had no raise here, and its first answer needs
 // one. A row below either is one a restore of the database put back, also a restore between a raise
 // and the first answer. The raises of one project are shared, so they take one connection however
-// many callers wait. A nil *ServedRevisions records nothing and leaves every answer as it is.
+// many callers wait, and a process raises at most raiseSlots projects at once, so locked projects
+// leave the rest of the shared pool to other requests. A nil *ServedRevisions records nothing and
+// leaves every answer as it is.
 type ServedRevisions struct {
+	slots     chan struct{}
 	wait      time.Duration
 	mu        sync.Mutex
 	projects  map[string]projectRevisions
@@ -199,7 +209,7 @@ type projectRevisions struct {
 // and rereads. The caller chooses a constant below Cipher's shortest membership-read timeout:
 // Cipher treats its own timeout as an outage and may serve an older kept answer.
 func NewServedRevisions(wait time.Duration) *ServedRevisions {
-	return &ServedRevisions{wait: wait, projects: map[string]projectRevisions{}}
+	return &ServedRevisions{wait: wait, slots: make(chan struct{}, raiseSlots), projects: map[string]projectRevisions{}}
 }
 
 func (s *ServedRevisions) minimum(key string) int64 {
@@ -273,7 +283,15 @@ func (s *ServedRevisions) awaitRepair(ctx context.Context, pool *store.Pool, key
 }
 
 func (s *ServedRevisions) awaitShared(ctx context.Context, key string, raise func() error) error {
-	raised := s.repairs.DoChan(key, func() (any, error) { return nil, raise() })
+	raised := s.repairs.DoChan(key, func() (_ any, err error) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				slog.Error("dispatch: a raise of a project's visibility revision panicked", "project", key, "panic", fmt.Sprint(recovered), "stack", string(debug.Stack()))
+				err = fmt.Errorf("%w: project %s: %v", errRaisePanicked, key, recovered)
+			}
+		}()
+		return nil, raise()
+	})
 	select {
 	case result := <-raised:
 		if result.Err != nil {
@@ -288,25 +306,39 @@ func (s *ServedRevisions) awaitShared(ctx context.Context, key string, raise fun
 func (s *ServedRevisions) repair(pool *store.Pool, key string) error {
 	ctx, end := context.WithTimeout(context.Background(), 2*s.wait)
 	defer end()
-	err := s.raise(ctx, pool, key, store.StatementTimeoutConfig(s.wait/2))
+	slotWait, endSlotWait := context.WithTimeout(ctx, s.wait)
+	defer endSlotWait()
+	err := s.raise(ctx, slotWait, pool, key, lockTimeoutConfig(s.wait/2), store.StatementTimeoutConfig(s.wait/2))
 	if err != nil && !errors.Is(err, errRepairsStopped) && !errors.Is(err, ErrProjectNotFound) && !timedOut(ctx, err) {
 		slog.ErrorContext(ctx, "dispatch: repair a project's visibility revision", "project", key, "error", err)
 	}
 	return err
 }
 
-func (s *ServedRevisions) raise(ctx context.Context, pool *store.Pool, key, waitBound string) error {
+func lockTimeoutConfig(bound time.Duration) string {
+	return fmt.Sprintf(`select set_config('lock_timeout', '%dms', true)`, max(bound.Milliseconds(), 1))
+}
+
+func (s *ServedRevisions) raise(ctx, slotWait context.Context, pool *store.Pool, key string, waitBounds ...string) error {
 	if !s.repairing.Begin(1) {
 		return errRepairsStopped
 	}
 	defer s.repairing.Done()
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	case <-slotWait.Done():
+		return fmt.Errorf("%w: project %s: %w", errRaiseSlotWait, key, slotWait.Err())
+	}
 	var held int64
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if err := BoundVisibilityRaise(ctx, tx); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, waitBound); err != nil {
-			return fmt.Errorf("bound the waits of project %s's raise: %w", key, err)
+		for _, bound := range waitBounds {
+			if _, err := tx.Exec(ctx, bound); err != nil {
+				return fmt.Errorf("bound the waits of project %s's raise: %w", key, err)
+			}
 		}
 		if err := lockProject(ctx, tx, key); err != nil {
 			return err
@@ -332,7 +364,7 @@ func (s *ServedRevisions) raise(ctx context.Context, pool *store.Pool, key, wait
 
 func timedOut(ctx context.Context, err error) bool {
 	state, ended := store.ReadSQLState(err), ctx.Err()
-	return state.Is(pgerrcode.LockNotAvailable) ||
+	return errors.Is(err, errRaiseSlotWait) || state.Is(pgerrcode.LockNotAvailable) ||
 		state.Is(pgerrcode.QueryCanceled) && strings.Contains(state.PgError().Message, "statement timeout") ||
 		ended != nil && errors.Is(err, ended)
 }
@@ -359,9 +391,11 @@ func timedOut(ctx context.Context, err error) bool {
 //
 // PostgreSQL ends each waiting statement of a raise that a read started at half the wait, since a
 // cancel from the client closes the connection and can leave the statement in PostgreSQL's lock
-// queue. That raise's own limit, twice the wait, leaves both statements their time after a wait for
-// a connection. A raise the start pass began keeps the pass's limits, and a read that joins it
-// still leaves at the read's own deadline.
+// queue. The wait for the project's lock has a lock_timeout of its own, since store.LockOwner lifts
+// a statement_timeout equal to the session's default. That raise's own limit is twice the wait, and
+// its wait for a slot (raiseSlots) ends at half of that, which leaves both statements their time. A
+// raise the start pass began keeps the pass's limits, and a read that joins it still leaves at the
+// read's own deadline.
 func ReadAtServedRevision[T any](ctx context.Context, served *ServedRevisions, pool *store.Pool, key string, started time.Time, revision func(T) int64, read func(context.Context, store.Queryer) (T, error)) (T, error) {
 	var none T
 	before := served.minimum(key)
@@ -410,6 +444,12 @@ func refusedBelowFloor(ctx context.Context, key string, err error) error {
 	}
 	return fmt.Errorf("%w: project %s: %w", ErrRaisePending, key, err)
 }
+
+// The names on /metrics of what ClosingProjects reads.
+const (
+	ClosingProjectsGauge              = "envoy_dispatch_projects_closing"
+	ClosingProjectsOldestSecondsGauge = "envoy_dispatch_projects_closing_oldest_seconds"
+)
 
 func ClosingProjects(ctx context.Context, q store.Queryer) (count, oldestSeconds int64, err error) {
 	err = q.QueryRow(ctx, `

@@ -7,8 +7,8 @@ body: |-
   project's visibility or closing mark and at each Dispatch process's start, and never goes below
   one the same Dispatch process answered for the project before the request's read, apart from
   the stored first answer that a keyed write's repeat returns. Before a Dispatch process first
-  answers a project's visibility revision, it commits a raise of that project's revision, without
-  holding up any other project's requests. The routes that answer either schema declare a new
+  answers a project's visibility revision, it commits a raise of that project's revision, and does
+  not wait until every project is raised. The routes that answer either schema declare a new
   refusal, 503 `VISIBILITY_NOT_READY` with `Retry-After`, when a raise or reread fails, a read's
   deadline for them passes, or a visibility-state row is missing on a read or an access write that
   does not set visibility. A visibility write raises the revision in its own update, whose failure

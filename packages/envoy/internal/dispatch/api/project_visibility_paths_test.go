@@ -56,6 +56,7 @@ var visibilityAnswerPaths = []visibilityAnswerPath{
 
 func everyAnswerPathKeepsItsRulesAlone(t *testing.T) {
 	t.Run("the_answer_routes", theTableListsEveryAnswerRoute)
+	t.Run("the_read_routes_record_their_arrival", everyReadOfARevisionRecordsItsArrival)
 	for _, rule := range []struct {
 		name  string
 		run   func(t *testing.T, path visibilityAnswerPath)
@@ -129,6 +130,51 @@ func theTableListsEveryAnswerRoute(t *testing.T) {
 		if _, route := mux.Handler(request); !slices.Contains(path.routes, route) {
 			t.Errorf("path %s sends %s %s, which route %q answers, and lists only %v", path.name, request.Method, request.URL.Path, route, path.routes)
 		}
+	}
+}
+
+func everyReadOfARevisionRecordsItsArrival(t *testing.T) {
+	f := newPathFixture(t)
+	requests := map[string]*http.Request{}
+	for _, path := range visibilityAnswerPaths {
+		for _, route := range path.routes {
+			request := path.request(t, f, "PRIV")
+			if strings.Contains(route, " /api/v1/") {
+				request.URL.Path = strings.Replace(request.URL.Path, "/api/v2/", "/api/v1/", 1)
+			}
+			if requests[route] == nil {
+				requests[route] = request
+			}
+		}
+	}
+	driven := 0
+	for _, route := range f.served.routes() {
+		name := route.Method + " " + route.Pattern
+		if body := route.shape().Response; route.Method != http.MethodGet || body == nil || !holdsVisibilityRevision(reflect.TypeOf(body), map[reflect.Type]bool{}) {
+			continue
+		}
+		request := requests[name]
+		if request == nil {
+			t.Errorf("no path of the table sends %s, so its arrival is not proven", name)
+			continue
+		}
+		runs, arrived := 0, time.Time{}
+		route.Handler = func(_ http.ResponseWriter, r *http.Request) {
+			runs++
+			arrived, _ = r.Context().Value(visibilityReadArrivalKey{}).(time.Time)
+		}
+		mux := http.NewServeMux()
+		mux.HandleFunc(name, f.served.routeHandler(route))
+		sent, response := testwait.Now(), httptest.NewRecorder()
+		mux.ServeHTTP(response, request)
+		if runs != 1 || arrived.Before(sent) {
+			t.Errorf("%s ran its handler %d times with an arrival of %s (%d %.200s), want once with one no earlier than %s: without it the read has no deadline to keep",
+				name, runs, arrived, response.Code, response.Body.String(), sent)
+		}
+		driven++
+	}
+	if driven == 0 {
+		t.Error("no read route answers a visibility revision, so this case proves nothing")
 	}
 }
 

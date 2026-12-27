@@ -60,7 +60,7 @@ type readEntry struct {
 
 const docsCompactionNote = "Writes nothing itself. A cold read of a document whose stored history holds more than one doc_updates row queues the document on the document service's compaction queue (noteStoredUpdates), and the queue's worker compacts it later on its own context: it updates and deletes doc_updates and deletes doc_compaction_owed, as the hourly sweep does for every due document, whoever reads it. A compaction changes nothing a reader reads."
 
-const visibilityRevisionNote = "It answers once this process has committed a raise of the project's visibility_revision in project_visibility_states. The server raises every project in the background at its start, on its own context (startServedRevisions), and no read waits for another project's raise. " +
+const visibilityRevisionNote = "It answers once this process has committed a raise of the project's visibility_revision in project_visibility_states. The server raises every project in the background at its start, on its own context (startServedRevisions), and no read waits for that pass to end. " +
 	"Where this process has not raised the project yet, or the project's row holds a revision below the highest this process answered or raised for the project, which only a restore of the database leaves, the read waits for the project's shared raise before it answers (access.ReadAtServedRevision). The raise runs independently of every request. The read waits and reads again under its own deadline counted from request arrival, and compares the revision again before answering."
 
 func asOfDescription(name string, entry readEntry) string {

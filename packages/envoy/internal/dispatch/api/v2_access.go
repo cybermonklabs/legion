@@ -26,18 +26,13 @@ var (
 	visibilityNotReadyRefusal  = apicode.Refusal{Condition: apicode.VisibilityRaisePending, Code: apicode.VisibilityNotReady}
 )
 
-var visibilityNotReadyNote = fmt.Sprintf("Before this process first answers a project's visibility revision, it commits a raise of that project's "+
-	"revision. It raises the revision again where the project's row holds one below the highest this process answered or raised for the "+
-	"project. One project's raise keeps no other project's request waiting. A read's deadline for raise waits and rereads is request "+
-	"arrival plus %s, recorded before the caller's sight is read; its first database read runs without that deadline. This process shares "+
-	"one raise per project, independent of every request. A raise that a read starts has half that interval as PostgreSQL's "+
-	"statement_timeout for the owner lock and the row update separately, and twice that interval as its own backstop. Waiting reads hold "+
-	"no connection, read again after success within their own deadlines, and are refused immediately after failure. Every reread compares "+
-	"the revision again. An access write waits for its project's owner lock without that deadline, and raises the revision in its own "+
-	"transaction when needed. A read whose deadline passes, a missing visibility-state row on a read or an access write that does not set "+
-	"visibility, or a failed raise or reread is 503 VISIBILITY_NOT_READY with Retry-After: %d; a refused write writes nothing. A "+
-	"visibility write raises the revision in its own update, whose failure is an ordinary database error, and restores a missing state "+
-	"row.", secondsDescription(visibilityReadWait), startRaiseRetryAfter)
+var visibilityNotReadyNote = fmt.Sprintf("503 VISIBILITY_NOT_READY with Retry-After: %d means that this process cannot answer the project's visibility "+
+	"revision yet. The process raises that revision before its first answer for the project, and again where the project's row holds one below "+
+	"the highest it answered or raised. A read is refused so when that raise or the read after it fails, or when they are not done %s after the "+
+	"request arrived; a write when its raise fails; and either when the project's visibility-state row is missing. A refused write writes "+
+	"nothing. A write that sets visibility raises the revision in its own update, whose failure is an ordinary database error, and restores a "+
+	"missing row. A project deleted meanwhile is 404 PROJECT_NOT_FOUND.",
+	startRaiseRetryAfter, secondsDescription(visibilityReadWait))
 
 func projectAccessWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, accessNotOwnedRefusal, accessInputRefusal, visibilityNotReadyRefusal}, more...)
