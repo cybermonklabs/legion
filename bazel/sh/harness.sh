@@ -20,9 +20,13 @@ if [ -n "$deadline_name" ]; then
   export "$deadline_name=$((start_ms + (${TEST_TIMEOUT:?Bazel sets TEST_TIMEOUT} - 30) * 1000))"
 fi
 
-root=$TEST_TMPDIR/root
-mkdir -p "$root" "$TEST_TMPDIR/home"
-cp -RL "$TEST_SRCDIR/_main/." "$root/"
+root=$TEST_SRCDIR/_main
+mkdir -p "$TEST_TMPDIR/home"
+if [ "${LEGION_HARNESS_READONLY_RUNFILES:-}" != yes ]; then
+  root=$TEST_TMPDIR/root
+  mkdir -p "$root"
+  cp -RL "$TEST_SRCDIR/_main/." "$root/"
+fi
 export HOME=$TEST_TMPDIR/home
 cd "$root"
 
