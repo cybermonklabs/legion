@@ -1,10 +1,10 @@
-# continuation-job.yaml: the heavy checks of dispatch://INFRA-7641 (the continued /api/v2 issue
-# lists) as one Kubernetes Job template: the container clones the public repository at
+# continuation-job.yaml: the heavy checks of the continued /api/v2 issue lists as one
+# Kubernetes Job template: the container clones the public repository at
 # CONTINUATION_COMMIT, checks it out and runs that tree's own job/continuation-run.sh in one mode
 # (cost and negative-control for c-continuation-cost, tests for the named Postgres-backed tests the
 # issue pod cannot compile or run, copy for c-continuation-cost on INFRA-7159's copy of production's
 # data). The script's header says what each mode does. It is agent-infra's catalog template
-# build-warm with every EDIT line edited, as INFRA-7548's issue-list-job.yaml is.
+# build-warm with every EDIT line edited, as issue-list-job.yaml is.
 #
 # Never create this file as it stands: `continuation-run.sh render <mode>` fills each ${NAME} below
 # with yq's envsubst (only the string values that hold one, so the container's own $NAME words are
@@ -50,7 +50,7 @@
 # render sets the container's CPU request equal to its limit, gives the pod template the label
 # theorem.dev/cpu-qos "guaranteed", so the CPU-burst policy keeps that request, and deletes
 # runtimeClassName, so Postgres and Dispatch are timed without gVisor's syscall cost
-# (references/timing.md), as INFRA-7548's load mode is. tests runs under gVisor, as the issue pod
+# (references/timing.md), as issue-list-job.yaml's load mode is. tests runs under gVisor, as the issue pod
 # runs Postgres and the same tests.
 apiVersion: batch/v1
 kind: Job

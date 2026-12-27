@@ -1,12 +1,12 @@
-// Package issuelistseed writes the corpus Dispatch's issue list is measured and tested on
-// (dispatch://INFRA-7548, plan task 1): production's projects, issue trees, priorities and
-// per-issue fields at production's sizes of 2026-12-03 (Production), scaled to any count of
-// issues (ProductionAt) and at ten times the data (Tenfold), a tree of two projects, one of them
-// private, for the access rule and the descendants filter (AccessTree), and one project of any
-// size in Production's per-issue shape for the streamed listing (Scale). The api package's issue
-// list tests and the built-server tests of cmd/dispatch seed it into a database of their own, the
-// load test's seed of the stack (`loadgen seed-issue-lists`) calls the same body on its pool, and a
-// copy of the package builds in the tree of the base commit, whose tests run against it there.
+// Package issuelistseed writes the corpus Dispatch's issue list is measured and tested on:
+// production's projects, issue trees, priorities and per-issue fields at production's sizes of
+// 2026-12-03 (Production), scaled to any count of issues (ProductionAt) and at ten times the data
+// (Tenfold), a tree of two projects, one of them private, for the access rule and the descendants
+// filter (AccessTree), and one project of any size in Production's per-issue shape for the
+// streamed listing (Scale). The api package's issue list tests and the built-server tests of
+// cmd/dispatch seed it into a database of their own, the load test's seed of the stack (`loadgen
+// seed-issue-lists`) calls the same body on its pool, and a copy of the package builds in the
+// tree of the base commit, whose tests run against it there.
 //
 // It writes every row by COPY or by set-based SQL (insert ... select over the rows it copied), in
 // the shapes the server's own writers write those rows, and through no Go writer of the server, so
@@ -132,7 +132,9 @@ func Scale(n int) Profile { return Profile{name: "scale", issues: n} }
 
 // ProductionAt is Production's shape at n issues (productionAtLayout): its 25 projects P01 to P25,
 // each holding its production size scaled from 17,502 to n, the sizes summing to n, and its open
-// issues, trees and priority lists Production's scaled to n as Scale's are. Its largest
+// issues, trees and priority lists Production's scaled to n as Scale's are. At Tenfold's 163,710
+// issues or more its two large subtrees are Tenfold's too, 8,690 and 5,250 issues below their
+// roots, and Seed writes the open asks and read marks it writes on Tenfold's projects. Its largest
 // project's ranks keep their numbers' order up to maxRankedNumber (147,763) issues, and Seed
 // refuses an n whose P01 would hold more.
 func ProductionAt(n int) Profile { return Profile{name: "production-at", issues: n} }

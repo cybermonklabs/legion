@@ -44,10 +44,10 @@ commands:
                    c-v2-tenfold's totals after the window: each page's total beside its form's
                    count by SQL, each form's verdict into -json and their table on stdout
   continuation-cost
-                   the continued /api/v2 issue lists of dispatch://INFRA-7641 timed as one caller, one
-                   request at a time, against a Dispatch on loopback, and what the server's own
-                   executions read of the continuation tables; writes summary.json and report.md as
-                   each phase ends and runs continuation-judge; exit 1 on a failed verdict
+                   the continued /api/v2 issue lists timed as one caller, one request at a time,
+                   against a Dispatch on loopback, and what the server's own executions read of the
+                   continuation tables; writes summary.json and report.md as each phase ends and
+                   runs continuation-judge; exit 1 on a failed verdict
   continuation-judge
                    a file of access lines grouped by the cost run's forms or by production's
                    continuation field and held to the read limits, with the cost run's growth

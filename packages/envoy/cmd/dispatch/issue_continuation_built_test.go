@@ -210,30 +210,24 @@ func builtTotalText(total *int) string {
 	return strconv.Itoa(*total)
 }
 
-// TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer is check c-continuation on the
-// built server: envoy-dispatch built from this tree (cmdtest.Build), running with a 1 s
-// maintenance sweep interval against AccessTree, arrangeChangedAfterPages's padding, and project
-// WALK (120 issues: a 40-issue subtree, 20 routed issues, 20 pinned issues, and the named label,
-// priority and advances values of walkProjectSeed). It proves opt-in behaviour, single-page
-// no-write, cut-token 403 AS_OF_TOKEN_NOT_SERVED through a stub broker with DPoP, whole-list
-// continued walks under concurrent HTTP writers (plain in each of sort=status, -status, rank and
-// -rank, route_status=unknown, pinned=true, ancestor=, key= with next_number, a read-only personal
-// token, priority=, advances=, advances= with own=true, whose lists it first holds apart, label=,
-// and each of updated_from=, updated_to=, closed_from= and closed_to=, whose first pages read the
-// times of issue_list_times), each compared with the same filters' list read whole just before its
-// first page. Before each window's read it updates, closes and reopens an issue of WALK over HTTP,
-// with the bound taken from the database's times so that each write moves its issue across the
-// window's edge (the close and the reopen alone under a closed window, whose edge no update moves),
-// and holds that read to the new times. Beside the walks stand an offset negative control and a
-// window control: with issue_list_times's update trigger dropped, the same writes make each
-// window's continued walk differ from its list read whole, after which the trigger is made again
-// as its migration made it and the table synced. It also proves every row of plan section 13's
-// refusal table including the 1 s sweep's deletion of expired rows (row 7 and row 9 held FOR KEY
-// SHARE), access loss between pages, and the changed_after rel="next" cursor link. When
+// TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer walks the continued lists of an
+// envoy-dispatch built from this tree (cmdtest.Build), running with a 1 s maintenance sweep interval
+// against AccessTree, arrangeChangedAfterPages's padding, project WALK (arrangeWalkProject) and a
+// listener that lists one claiming session live. It proves opt-in behaviour, single-page no-write,
+// cut-token 403 AS_OF_TOKEN_NOT_SERVED through a stub broker with DPoP, and whole-list continued
+// walks under concurrent HTTP writers, each compared with the same filters' list read whole just
+// before its first page: the plain list in each sort, each filter of the two lists, and the
+// Board's filters in sort=status and sort=rank, roots=true as a reader who may not read the parent
+// of one of the project's issues; and ref= of a number that names two issues. Before each time
+// window's read it updates, closes and reopens an issue of WALK over HTTP, with the bound taken
+// from the database's times so that each write moves its issue across the window's edge (the close
+// and the reopen alone under a closed window, whose edge no update moves), and holds that read to
+// the new times. Beside the walks stand an offset negative control and a window control: with
+// issue_list_times's update trigger dropped, the same writes make each window's continued walk
+// differ from its list read whole, after which the trigger is made again as its migration made it
+// and the table synced. It also proves each refusal of a continued list, the 1 s sweep's deletion
+// of expired rows, access loss between pages, and the changed_after rel="next" cursor link. When
 // ISSUE_CONTINUATION_CAPTURE_DIR is set, it also captures the load client and judge fixtures there.
-//
-// Base verdict: fails at the base commit (continuation=true and page_token are each 400
-// QUERY_KEY_UNKNOWN on both /api/v2 issue-list routes).
 func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

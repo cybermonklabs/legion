@@ -1974,9 +1974,6 @@ func holdV1BigProjectBytes(t *testing.T, db *store.Store, read issuelistseed.Cor
 // production's 17,502, the counts it reads back by SQL hold production's 25 projects, each at its
 // size scaled to 8,751, within one, summing to 8,751, the largest P01, as the corpus it answers and
 // the corpus file it writes both say.
-//
-// Base verdict: fails at the base commit, whose seed-issue-lists takes no --issues and seeds
-// Production or Tenfold alone.
 func TestTheIssueListSeedWritesTheProfileItIsAsked(t *testing.T) {
 	production, tenfold := issuelistseed.Production.String(), issuelistseed.Tenfold.String()
 	if profile, err := issueListProfile(production, 0); err != nil || profile != issuelistseed.Production {

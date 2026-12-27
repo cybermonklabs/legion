@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# continuation-run.sh: the heavy checks of dispatch://INFRA-7641 (the continued /api/v2 issue lists)
-# in a Kubernetes Job (continuation-job.yaml), which clones the public repository at
-# CONTINUATION_COMMIT and runs this script from that tree in one mode; and the render of that Job,
-# which its submitter runs. It is INFRA-7548's issue-list-run.sh made for this run.
+# continuation-run.sh: the heavy checks of the continued /api/v2 issue lists in a Kubernetes Job
+# (continuation-job.yaml), which clones the public repository at CONTINUATION_COMMIT and runs this
+# script from that tree in one mode; and the render of that Job, which its submitter runs.
 #
 # Modes (the first argument):
 #   cost              c-continuation-cost on the seed, its scratch (the stack's root) on the

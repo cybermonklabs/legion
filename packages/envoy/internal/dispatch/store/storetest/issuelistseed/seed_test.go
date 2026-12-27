@@ -394,9 +394,6 @@ func TestTheProductionProfileHoldsProductionsShape(t *testing.T) {
 // And the two projects of one issue scale to 2, which tells them from their production size and
 // from an empty project, only from 35,004.
 //
-// Base verdict: fails at the base commit, which has no ProductionAt profile, so the test does not
-// compile there.
-//
 // Not parallel: it logs how long the seed took, as Production's test does.
 func TestTheProductionAtProfileScalesEveryProjectOfProduction(t *testing.T) {
 	const scaledTo, seedAt = 35004, 3940

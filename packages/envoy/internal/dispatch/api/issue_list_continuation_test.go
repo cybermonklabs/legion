@@ -729,36 +729,33 @@ func requireOneRead(t testing.TB, label string, statements []speedStatement, wan
 }
 
 // TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation is the inventory of the first page's
-// key statements (dispatch://INFRA-7641 plan section 4): one row for each key statement the builder
-// writes in the status order, each set of ancestor= and key=, pinned or not, in each form of the
-// filter terms (priority=, advances=, advances= with own=true, both and none) and each in its routes
-// form under route_status, on both routes, listed by name from v2IssueListBuiltByKey so a key
-// statement with no row fails, one row for ref=, the index form with status= on both routes (the
-// statuses that hold more than a page, short of all), in each other order of sort= the index form
-// on both routes and ancestor=, whose oracle is in that order, and the time windows, which the key
-// statements over the plain list read from issue_list_times, on both routes in the status and rank
-// orders (updated_from, updated_to, closed_from and closed_to in the plain form, updated_to in its
-// routes form, and updated_to and closed_to in the stored form with priority=). Each row reads the
-// list without continuation=true whole by offset pages, then a first page with continuation=true over
+// key statements: one row for each key statement the builder writes in the status order, each set
+// of ancestor= and key=, pinned or not, in each form of the filter terms (priority=, advances=,
+// advances= with own=true, both and none) and each in its routes form under route_status, on both
+// routes, listed by name from v2IssueListBuiltByKey so a key statement with no row fails, one row
+// for ref=, the index form with status= on both routes (the statuses that hold more than a page,
+// short of all), in each other order of sort= the index form on both routes and ancestor=, whose
+// oracle is in that order, and the time windows, which the key statements over the plain list
+// read from issue_list_times, on both routes in the status and rank orders (updated_from,
+// updated_to, closed_from and closed_to in the plain form, updated_to in its routes form, and
+// updated_to and closed_to in the stored form with priority=). Each row reads the list without
+// continuation=true whole by offset pages, then a first page with continuation=true over
 // continuationCorpus, more than 250 matches where its filters allow, so its key rows cross a
-// chunk, and holds: the list read whole,
-// the Go oracle's keys (oracleCompareIssues); its items, the oracle's first keys; its total, the
-// oracle's count; its Link, the literal next target; one issue_continuations row with the owner,
-// route, path, digest, projects, total and an expires_at 15 minutes after its created_at; and key
-// rows holding the list read whole, in order, 250 to a chunk. It reads the list once
-// (requireOneRead): between its BEGIN and its COMMIT it sends the key statement of its form, under
-// route_status the statement that keeps the kept keys, and the read by key, and no other, so no
-// statement is the page statement of the list without continuation=true, and under route_status it
-// reads the roster once, before its BEGIN. The key statement's plan reads each filter its form
-// needs from the source the list without continuation=true reads, and nothing of a filter its form
-// leaves out (requireKeyStatementReads); a stored row's key statement that reads priority= hashes
-// the side of the stored rows its row's side names (requireStoredPrioritySide). No statement reads a
+// chunk, and holds: the list read whole, the Go oracle's keys (oracleCompareIssues); its items,
+// the oracle's first keys; its total, the oracle's count; its Link, the literal next target; one
+// issue_continuations row with the owner, route, path, digest, projects, total and an expires_at
+// 15 minutes after its created_at; and key rows holding the list read whole, in order, 250 to a
+// chunk. It reads the list once (requireOneRead): between its BEGIN and its COMMIT it sends the
+// key statement of its form, under route_status the statement that keeps the kept keys, and the
+// read by key, and no other, so no statement is the page statement of the list without
+// continuation=true, and under route_status it reads the roster once, before its BEGIN. The key
+// statement's plan reads each filter its form needs from the source the list without
+// continuation=true reads, and nothing of a filter its form leaves out
+// (requireKeyStatementReads); a stored row's key statement that reads priority= hashes the side
+// of the stored rows its row's side names (requireStoredPrioritySide). No statement reads a
 // summary of a key past the page: no statement but the read by key names a summary term, and the
 // read by key's own rows read through issues_pkey (issueScanReport's page_item scans) are at most
 // the page's length.
-//
-// Base verdict: fails at the base commit (continuation=true keeps nothing: no Link rel="next", no
-// row, and the builder writes no key statement).
 func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
@@ -1289,10 +1286,6 @@ func keyStatementTexts(texts map[string]string) map[string]bool {
 // (continuationTrace) run the key statement under a request without continuation, beside an
 // ancestor= page's read of its candidates' routes, and requires requireNothingKept to fail,
 // naming the statement.
-//
-// Base verdict: fails at the base commit (the builder writes no ancestor_continued text, the key
-// statement the negative control runs, and a first page with continuation=true opens no
-// transaction).
 func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1496,9 +1489,6 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 // would answer it done. A route_status row holds the fake listener's answer until the server has
 // asked for it, while the server must have sent no BEGIN and no read of issues, and then holds the
 // roster read to once and before the transaction's first statement.
-//
-// Base verdict: fails at the base commit (continuation=true keeps nothing, so no key statement is
-// sent, and the page carries no Link rel="next").
 func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1684,8 +1674,6 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 // its total null, changed_through and changed_complete as they are; a complete page carries no
 // rel="next"; following each incomplete page's link reads the next cursor page; and neither
 // continuation table gains a row.
-//
-// Base verdict: fails at the base commit (a changed_after page carries no Link).
 func TestAChangedAfterReadLinksItsNextCursor(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -2408,9 +2396,6 @@ func sentKeyStatement(t *testing.T, label string, statements []speedStatement) s
 // its limit is its own request's, rel="next" stands until the last page, the pages join to the kept
 // keys in their order, and each later page's key statement reads the chunks from its place / 250 to
 // (its place + its limit - 1) / 250, at most two rows of issue_continuation_keys.
-//
-// Base verdict: fails at the base commit (a request with page_token is answered as an offset page
-// from offset 0).
 func TestALaterPageMayChangeItsLimit(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -2490,9 +2475,6 @@ func judgeKeyReads(second, last keyRowsRead, chunkBlocks float64) []string {
 // limit=250 reads two. Its negative control runs the same statements from chunk 0 to the chunk of
 // each page's own last place, a prefix read, which reads 2 rows on the second page and 11 on the
 // last page, and requires judgeKeyReads to fail it naming that growth.
-//
-// Base verdict: fails at the base commit (a request with page_token is answered as an offset page,
-// which sends no key statement).
 func TestALaterPageReadsAtMostTwoKeyRowsWhateverItsPlace(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -2566,13 +2548,10 @@ func TestALaterPageReadsAtMostTwoKeyRowsWhateverItsPlace(t *testing.T) {
 }
 
 // TestTheNextLinkStandsBesideAnotherLinkValue serves both lists through the router's handler
-// wrapped by one that adds Link: </api/v2/openapi.json>; rel="service-desc" first, as
-// dispatch://INFRA-7639's layer does: a first page with continuation=true and a later page answer
-// that value and their own rel="next" after it, and a refused later page and the last page answer
-// the outer value alone.
-//
-// Base verdict: fails at the base commit (a request with page_token is answered as an offset page,
-// which adds no rel="next").
+// wrapped by one that adds Link: </api/v2/openapi.json>; rel="service-desc" first, as a layer of
+// the server that links its own document would: a first page with continuation=true and a later
+// page answer that value and their own rel="next" after it, and a refused later page and the last
+// page answer the outer value alone.
 func TestTheNextLinkStandsBesideAnotherLinkValue(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -2613,17 +2592,17 @@ func TestTheNextLinkStandsBesideAnotherLinkValue(t *testing.T) {
 	}
 }
 
-// TestTheIssueListContinuationRefusesInTheSpecsOrder sends the requests of the decision table of
-// dispatch://INFRA-7641 plan section 13, one subtest each, on both routes where a row applies, over
-// issuelistseed.AccessTree: PA public, PB private, Member on PB's access list and Outsider not. Each
-// refusal asserts its status and code, a body with no member of the list, no rel="next", and no
-// write anywhere in the database (databaseFingerprint). The rows that answer 200 assert their own
-// answers: row 4 the cursor page of changed_after and no change to either continuation table; row
-// 16 a new continuation, its row, key rows and rel="next", beside the one that answered 410 (row
-// 15's on GET /api/v2/issues, one whose stored expires_at passed on the project route); row 17 the
-// same items, total, offset and Link as the same page without continuation=true, and no new row.
-// The expired rows set no clock: row 7 re-encodes the token's own expiry into the past and sends
-// it while its row is live, then moves the row's stored expires_at into the past by SQL, runs one
+// TestTheIssueListContinuationRefusesInTheSpecsOrder sends each request of the refusals' decision
+// table, one subtest each, on both routes where a row applies, over issuelistseed.AccessTree: PA
+// public, PB private, Member on PB's access list and Outsider not. Each refusal asserts its status
+// and code, a body with no member of the list, no rel="next", and no write anywhere in the
+// database (databaseFingerprint). The rows that answer 200 assert their own answers: row 4 the
+// cursor page of changed_after and no change to either continuation table; row 16 a new
+// continuation, its row, key rows and rel="next", beside the one that answered 410 (row 15's on
+// GET /api/v2/issues, one whose stored expires_at passed on the project route); row 17 the same
+// items, total, offset and Link as the same page without continuation=true, and no new row. The
+// expired rows set no clock: row 7 re-encodes the token's own expiry into the past and sends it
+// while its row is live, then moves the row's stored expires_at into the past by SQL, runs one
 // maintenancePass, holds by SQL the row and its key rows gone, and sends the same token again; row
 // 9 moves the stored expires_at alone and sends the token its first page answered, whose own
 // expiry is still to come; row 10 re-encodes another expiry still to come, its row live. Rows 15,
@@ -2631,9 +2610,6 @@ func TestTheNextLinkStandsBesideAnotherLinkValue(t *testing.T) {
 // owner's token at a place at and past its list's total and on another route, each 400
 // PAGE_TOKEN_CALLER, since a row's owner is compared before its other fields. Row 14 also sends a
 // sort the first page did not.
-//
-// Base verdict: fails at the base commit (a request with page_token is answered as an offset page,
-// so every refusal of a token's row answers 200).
 func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -2986,9 +2962,6 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 // services, two broker tokens naming no person, answer 400 PAGE_TOKEN_CALLER where one service reads
 // its own; and two callers of the shared agent token, from two addresses, read one continuation,
 // since neither names an owner and both are agent-token.
-//
-// Base verdict: fails at the base commit (a request with page_token is answered as an offset page
-// from offset 0, whoever sends it).
 func TestAContinuationBelongsToItsKeyOwner(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{clock: clocktest.Held()})
@@ -3057,19 +3030,17 @@ func TestAContinuationBelongsToItsKeyOwner(t *testing.T) {
 	})
 }
 
-// TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously holds the transaction of a first
-// page with continuation=true, whose synchronous_commit it turns off (transactionSettingsText), to
-// writing nothing a crash may not lose (dispatch://INFRA-7641/spec, "The first page's
-// statements"): a caller by a cookie, by a personal token, whose first use the request records in
-// agent_tokens.last_used_at, and by a broker token under DPoP, whose proof the request records in
-// dpop_proofs, each reads the first page of GET /api/v2/projects/{key}/issues?continuation=true.
-// The caller's own write comes before the transaction's BEGIN, and between its BEGIN and its
-// COMMIT the first statement turns synchronous_commit off and every write is an insert into
-// issue_continuations or issue_continuation_keys (requireOneRead). Its negative control writes
-// agent_tokens on the page's own connection just before the key statement, inside the
-// transaction, and requires requireOneRead to fail naming that write.
-//
-// Base verdict: fails at the base commit (continuation=true is refused 400 QUERY_KEY_UNKNOWN).
+// TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously holds the transaction of a
+// first page with continuation=true, whose synchronous_commit it turns off
+// (transactionSettingsText), to writing nothing a crash may not lose: a caller by a cookie, by a
+// personal token, whose first use the request records in agent_tokens.last_used_at, and by a
+// broker token under DPoP, whose proof the request records in dpop_proofs, each reads the first
+// page of GET /api/v2/projects/{key}/issues?continuation=true. The caller's own write comes
+// before the transaction's BEGIN, and between its BEGIN and its COMMIT the first statement turns
+// synchronous_commit off and every write is an insert into issue_continuations or
+// issue_continuation_keys (requireOneRead). Its negative control writes agent_tokens on the
+// page's own connection just before the key statement, inside the transaction, and requires
+// requireOneRead to fail naming that write.
 func TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously(t *testing.T) {
 	t.Parallel()
 	trace := &continuationTrace{speedTrace: &speedTrace{}}
@@ -3158,19 +3129,16 @@ func TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously(t *testing.
 	})
 }
 
-// TestAContinuedFirstPageKeepsItsTransactionSettingsInsideItsTransaction holds the settings a first
-// page with continuation=true sets for its own transaction (transactionSettingsText;
-// dispatch://INFRA-7641/spec, "The first page's statements") to that transaction, on a database
-// whose own defaults differ from them: synchronous_commit on, and plan_cache_mode
-// force_generic_plan, so a connection that sets neither runs generic plans. For each setting, the
-// page's read by key, inside its transaction, runs under the page's value, and the pooled
-// connection that ran the transaction reads the database's value again once the page has answered
-// (requireRestored). A setting made for the whole session would stay on that connection for every
-// later statement of the server, and fails the read: each setting's negative control sets the
-// page's value for the session on the page's own connection, inside its transaction, and requires
-// requireRestored to fail naming the setting.
-//
-// Base verdict: fails at the base commit (continuation=true is refused 400 QUERY_KEY_UNKNOWN).
+// TestAContinuedFirstPageKeepsItsTransactionSettingsInsideItsTransaction holds the settings a
+// first page with continuation=true sets for its own transaction (transactionSettingsText) to that
+// transaction, on a database whose own defaults differ from them: synchronous_commit on, and
+// plan_cache_mode force_generic_plan, so a connection that sets neither runs generic plans. For
+// each setting, the page's read by key, inside its transaction, runs under the page's value, and
+// the pooled connection that ran the transaction reads the database's value again once the page
+// has answered (requireRestored). A setting made for the whole session would stay on that
+// connection for every later statement of the server, and fails the read: each setting's negative
+// control sets the page's value for the session on the page's own connection, inside its
+// transaction, and requires requireRestored to fail naming the setting.
 func TestAContinuedFirstPageKeepsItsTransactionSettingsInsideItsTransaction(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -3327,18 +3295,15 @@ func requirePlanPins(t testing.TB, label string, observed []observedPlanSettings
 }
 
 // TestAPlainContinuedFirstPagePinsItsKeyStatementAlone holds the settings of a first page with
-// continuation=true to dispatch://INFRA-7641/spec ("The first page's statements"): the index form,
-// on both routes, and a union that keeps every issue, which reads as no filter, send the plan pins
-// and their restore around the key statement; any other list of the plain set, filtered by a time
-// window, open=true or route_status, sends the planner's settings (work_mem and random_page_cost)
-// and their restore; an ancestor= first page sends neither. Each
-// sends them in the batch that opens with the asynchronous commit, and every statement of the
-// request, its read by key among them, runs with the values the connection held before the
-// transaction (requirePlanPins). Its negative control runs a scratch hook that turns enable_seqscan
-// off right before readPageSummaries and requires requirePlanPins to fail naming that statement.
-//
-// Base verdict: fails at the base commit (plain_index_continued does not exist, and no key
-// statement runs with enable_seqscan, enable_bitmapscan and enable_sort off).
+// continuation=true to the form of its key statement: the index form, on both routes, and a union
+// that keeps every issue, which reads as no filter, send the plan pins and their restore around
+// the key statement; any other list of the plain set, filtered by a time window, open=true or
+// route_status, sends the planner's settings (work_mem and random_page_cost) and their restore; an
+// ancestor= first page sends neither. Each sends them in the batch that opens with the
+// asynchronous commit, and every statement of the request, its read by key among them, runs with
+// the values the connection held before the transaction (requirePlanPins). Its negative control
+// runs a scratch hook that turns enable_seqscan off right before readPageSummaries and requires
+// requirePlanPins to fail naming that statement.
 func TestAPlainContinuedFirstPagePinsItsKeyStatementAlone(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -3471,9 +3436,6 @@ func requireSettingsPutBack(t testing.TB, ctx context.Context, connection *pgx.C
 // after the restore, which takes the earlier values from the placeholder settings the set wrote,
 // every setting holds the session's value again. Its negative control restores with a statement
 // that sets nothing and requires the check to fail.
-//
-// Base verdict: fails at the base commit (no key statement setting writes a placeholder to restore
-// from).
 func TestTheKeyStatementSettingsPutBackTheirEarlierValues(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -3545,9 +3507,6 @@ func requireContinuedIndexPlan(t testing.TB, label string, plan json.RawMessage,
 // requireContinuedIndexPlan). It also logs the plans and execution times of an ancestor= key
 // statement on a small subtree under the pins and without them, recording the evidence behind
 // leaving ancestor= unpinned.
-//
-// Base verdict: fails at the base commit (the builder writes neither plain_index_continued nor
-// plain_project_index_continued).
 func TestTheContinuedIndexKeyStatementReadsThroughTheListOrderIndex(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
