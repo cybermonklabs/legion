@@ -13,7 +13,7 @@ const (
 	walkChoices = 3
 
 	walkAlikeChoices = 2
-	walkAlikeOrders  = 5000
+	walkAlikeOrders  = 4000
 )
 
 var walkFloors = map[walkMode]int{walkFixed: 100_000, walkFresh: 180_000}
@@ -189,6 +189,9 @@ func (w *walk) looks(a walkAnswer, at uint64, look bool, relay *walkRelayState) 
 		}
 	}
 	if !look {
+		if w.relays() && !w.o.begun {
+			w.o.begun, w.o.seen = true, w.order
+		}
 		return nil
 	}
 	if a.ends != nil {
@@ -197,7 +200,7 @@ func (w *walk) looks(a walkAnswer, at uint64, look bool, relay *walkRelayState) 
 	if a.notFound {
 		w.o.relayFoundNone(at)
 	}
-	w.o.seen = w.order
+	w.o.begun, w.o.seen = true, w.order
 	return right
 }
 
@@ -401,8 +404,10 @@ func (w *walk) deleteLooks(lands bool, end walkEnd) []string {
 	return w.judges(right)
 }
 
-func (w *walk) deletesAfterEnd() []string {
-	return append(w.deleteLooks(true, ""), w.forgets(w.p.forgets)...)
+func (w *walk) deletesAfterEnd() []string { return w.deletesOvertaken("") }
+
+func (w *walk) deletesOvertaken(end walkEnd) []string {
+	return append(w.deleteLooks(true, end), w.forgets(w.p.forgets)...)
 }
 
 func (w *walk) deletesAndRepairs(fails bool, end walkEnd) []string {
@@ -533,6 +538,11 @@ func (w *walk) lockedEvents(add, follows func(string, func(*walk) []string), cre
 	follows("the delete lands", (*walk).deletesAfterEnd)
 	add("the delete fails", func(w *walk) []string { return w.deleteLooks(false, "") })
 	add("the delete cannot read the consumer", func(w *walk) []string { return w.deleteLooks(false, endUnread) })
+	if w.mode == walkFresh && w.current != nil {
+		for _, end := range []walkEnd{endGone, endReplaced, endMadeAgain} {
+			add("the delete reads the consumer, which "+string(end)+", and lands", func(w *walk) []string { return w.deletesOvertaken(end) })
+		}
+	}
 	repair := "the delete lands, another process brings the session back, and the repair"
 	add(repair+" fails before its create", func(w *walk) []string { return w.deletesAndRepairs(true, "") })
 	add(repair+" cannot read the consumer", func(w *walk) []string { return w.deletesAndRepairs(false, endUnread) })

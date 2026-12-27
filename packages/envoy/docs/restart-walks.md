@@ -11,7 +11,7 @@ They run in process, with no server, timer or wait.
 
 - **The names' walk** (`consumernames/names_found_none_walk_test.go`) plays one call of the fresh names and one other process that acts between any two of its requests.
   It judges what the call tells of each consumer that it reads, and of a missing one.
-  The call must tell of each current that it reads or adopts, before it says "none", and only a delete may tell of a consumer whose delete is open.
+  The call must tell of each current that it reads or adopts, before it says "none", and must tell nothing of a current that an open operation takes away, unless it is the delete that deletes it.
   It groups the orders by what the call could see: the call must say "none" where there was none in every order that looks the same to it, and must not where there was none in no such order.
 
 When an order is found that a walk does not play, add its event to the walk, and correct the tables below.
@@ -40,7 +40,7 @@ They list each thing that a walk leaves out, and why no fault can hide there or 
 |---|---|
 | When the bus says that a replacement began, that a create was sent, and how it ended | The walk writes these steps itself. Each call that the tests on `landedCreateRig` make on a real server must also occur in an order of two choices or in a named order (`playsWhatTheWalkPlays`), and `TestTheRestartCountInEachOrderOfTheLooks` holds a delete and a create that no server took. `TestARequestTellsWhetherItsPublishWasTaken` holds which requests those are |
 | The order in which a registration, a slow create, its landing, a repair and a delete call the count | The walk calls the count in that order itself. `TestARegistrationWhoseEntryWriteFailsMakesNoLook`, `TestARegistrationsSlowCreateIsKnownBeforeItLands`, `TestARefusedSlowCreateLeavesNoReadingBehind`, `TestARegistrationReplaysNoReadFromBeforeItLetTheLockGo`, `TestADeleteReportsTheRecreationItFinds` |
-| A registration, a repair and a delete are one event each | A move, a change of the binding or an act of another process in the middle of such a call changes nothing that the call reads after it, so it is the same as one before or after the call. A relay's pass is told to end in the middle, so it is three events |
+| A registration, a repair and a delete are one event each | A move or a change of the binding in the middle of such a call changes nothing that the call reads after it, so it is the same as one before or after the call. An act of another process in the middle is part of the event: it is how a create ends, or what a delete finds at its next read. A relay's pass is told to end in the middle, so it is three events |
 | An unsubscribe's filter write | With fixed names it changes the filter alone. With fresh names it first settles an open operation, which to the count is "another process finishes the open operation" or "gives it up". A start on the gain's list compares the filter (`KeepListed`) and also hears of the call |
 | `RestartAtFloorDroppingRequests` | It is the same call with one more reason to replace, so its steps are those of a replacement |
 | A replacement with nothing awaiting is played with an answered create alone | Whether messages await sets the cause when the replacement begins, and nothing reads it later |

@@ -65,6 +65,7 @@ type walkOracle struct {
 	sent     []walkSentAt
 	owed     []walkDebt
 	ended    bool
+	begun    bool
 	seen     uint64
 	mine     []*walkCreate
 	ran      walkWriter
@@ -89,7 +90,7 @@ func (o *walkOracle) begins(relay string) *walkRelayState {
 }
 
 func (o *walkOracle) forget() {
-	o.looked, o.last, o.none, o.missing, o.began, o.sent, o.ended = false, nil, false, false, nil, nil, false
+	o.looked, o.last, o.none, o.missing, o.began, o.sent, o.ended, o.begun = false, nil, false, false, nil, nil, false, false
 	o.letsGo()
 }
 

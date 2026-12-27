@@ -198,6 +198,9 @@ const (
 	endLimitAnswered   walkEnd = "refused at the consumer limit, and answered once the old consumer is deleted"
 	endLimitAbsent     walkEnd = "refused at the consumer limit, and not landed once the old consumer is deleted"
 	endUnread          walkEnd = "never sent, since the read before it failed"
+	endGone            walkEnd = "goes before its next read"
+	endReplaced        walkEnd = "another process replaces before its next read"
+	endMadeAgain       walkEnd = "goes before its next read, as another process makes one before the read after it"
 )
 
 func (w *walkWorld) ends(by walkCaller) []walkEnd {
@@ -504,6 +507,14 @@ func (w *walkWorld) deletes(lands bool, end walkEnd) (a walkAnswer) {
 		a.found(w.current)
 	} else {
 		w.missesCurrent(&a)
+	}
+	if end == endGone || end == endMadeAgain {
+		a.none(false)
+		w.current = nil
+	}
+	if end == endReplaced || end == endMadeAgain {
+		w.publish(w.consumer(w.name(), nil))
+		a.found(w.current)
 	}
 	w.pending = false
 	if a.given = lands; lands {

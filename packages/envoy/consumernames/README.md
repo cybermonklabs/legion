@@ -217,9 +217,10 @@ revision:
 - **What shows the current:** `Config.Found` is told of the current at each read of it, before the
   call does anything about it, and of a candidate once the call has adopted it. The current can go
   between two reads of one call, so what a call answers at its end does not tell of every current
-  that it read. The current of an open delete is told by a `Delete` alone: a delete is reserved once
-  the logical name's owner is gone, so to any other call, which finishes it first, that consumer
-  belongs to nobody.
+  that it read. A current that an open operation takes away is not told, except by a `Delete` that
+  deletes it. A delete is reserved once the logical name's owner is gone, so to any other call,
+  which finishes it first, that consumer belongs to nobody. A replacement's old consumer is still
+  there while the replacement is open, so to find it does not mean that the replacement ended.
 - **At a full cap:** the retired names the server holds are deleted, those it does not hold are
   dropped by `DropRetired`'s rule, and the create is tried once more with a fresh candidate. The
   refused candidate is not retired: the server answered its create, so it names no consumer, now

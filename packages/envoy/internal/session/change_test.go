@@ -136,7 +136,7 @@ func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 	if deleted.Entry != nil || deleted.Previous == nil || deleted.Previous.MachineID != "m3" {
 		t.Fatalf("the delete of ses_remote reported previous %+v and entry %+v, want m3's entry and none", deleted.Previous, deleted.Entry)
 	}
-	if newest := follower.Changes(); first.Order == 0 || moved.Order <= first.Order || deleted.Order <= moved.Order || newest < deleted.Order {
+	if _, newest, _ := follower.GetOrdered("ses_remote"); first.Order == 0 || moved.Order <= first.Order || deleted.Order <= moved.Order || newest < deleted.Order {
 		t.Errorf("the write, the rewrite and the delete of ses_remote reported orders %d, %d and %d, and the newest change is %d; want each after the one before", first.Order, moved.Order, deleted.Order, newest)
 	}
 

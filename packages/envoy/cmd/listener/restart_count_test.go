@@ -740,8 +740,9 @@ func restartRows() []restartRow {
 			r.ends(t)
 			other := r.otherProcess(t, r.mode)
 			other.SetDeleteSendFault(func(string) error { return errors.New("the delete was not sent") })
-			if _, _, err := other.DeleteAnswered(testwait.Context(t), landedCreateSession, nil); err == nil || !r.info(t).Created.Equal(before.Created) {
-				t.Fatalf("the plant did not take: the other process's delete = %v", err)
+			_, _, err := other.DeleteAnswered(testwait.Context(t), landedCreateSession, nil)
+			if _, held := r.harness.client.JS().ConsumerInfo(bus.Stream, before.Name); err == nil || held != nil {
+				t.Fatalf("the plant did not take: the other process's delete = %v, and the server's answer for the consumer = %v", err, held)
 			}
 			r.registers(t)
 		}},

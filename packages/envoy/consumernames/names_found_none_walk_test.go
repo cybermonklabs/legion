@@ -381,7 +381,8 @@ func (w *foundNoneWalk) observes(text []byte) {
 }
 
 func (w *foundNoneWalk) holds(record Record) {
-	w.current, w.looks = record.Current, w.deletes || record.Op == nil || record.Op.Kind != OpDelete
+	op := record.Op
+	w.current, w.looks = record.Current, op == nil || op.Old != record.Current || w.deletes && op.Kind == OpDelete
 }
 
 func (w *foundNoneWalk) owes() {
@@ -393,7 +394,7 @@ func (w *foundNoneWalk) owes() {
 
 func (w *foundNoneWalk) finds(info *jetstream.ConsumerInfo) {
 	if !w.looks && !w.merged {
-		w.untold("the call is no delete and told of a consumer whose delete is open")
+		w.untold("the call told of a consumer that an open operation takes away")
 	}
 	if w.told = info.Name; w.read == info.Name {
 		w.read = ""
