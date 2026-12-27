@@ -8,18 +8,16 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 )
@@ -59,8 +57,56 @@ func (r *roleProfileRun) repoRole(role claim.Role) (string, bool) {
 	if !slices.Contains(roleProfileRepoRoles, role) {
 		return "", false
 	}
-	return "# The " + string(role) + " in this repository\n\n" + r.repoRoleMarker(role) +
-		": this repository's own guidance for its " + string(role) + ".\n", true
+	body := "# The " + string(role) + " in this repository\n\n" + r.repoRoleMarker(role) +
+		": this repository's own guidance for its " + string(role) + ".\n"
+	if role == claim.RoleArchitect {
+		body += repositoryLayerMarker + "\n"
+	}
+	return body, true
+}
+
+const repositoryLayerMarker = "REPO_ONLY_11402_Q36K5Y8V"
+
+func (r *roleProfileRun) checkRepositoryLayerIsolation(onBoot, onOverlay *roleProfileClaim) {
+	r.t.Helper()
+	plain, with := onBoot.first(), onOverlay.first()
+	if plain == nil || with == nil {
+		r.t.Fatal("both actual architect model requests are required")
+	}
+	fixture, supplied := r.repoRole(onOverlay.role)
+	if !supplied || strings.Count(fixture, repositoryLayerMarker) != 1 {
+		r.t.Fatal("the scratch repository did not supply exactly one independent marker")
+	}
+	prefix, rest, hasFixture := strings.Cut(with.req.systemText(), strings.TrimSpace(onOverlay.sent(fixture)))
+	r.check("repository-layer-overlay-keeps-fixture", func(c *roleProfileCheck) {
+		if !hasFixture {
+			c.failFor(onOverlay, "overlay request did not carry the supplied repository fixture body")
+			return
+		}
+		c.note("the actual overlay request includes the complete supplied repository fixture: %s", with.file)
+	})
+	plainCopies := strings.Count(plain.req.systemText(), repositoryLayerMarker)
+	outsideCopies := strings.Count(prefix, repositoryLayerMarker) + strings.Count(rest, repositoryLayerMarker)
+	r.check("repository-layer-generic-has-no-fixture-guidance", func(c *roleProfileCheck) {
+		if !hasFixture {
+			c.fail("cannot separate the layers without the overlay fixture body")
+			return
+		}
+		proof, err := json.MarshalIndent(map[string]any{
+			"marker": repositoryLayerMarker, "noFilesRequest": plain.file, "overlayRequest": with.file,
+			"overlayFixturePresent": hasFixture, "noFilesOccurrences": plainCopies, "overlayOutsideFixtureOccurrences": outsideCopies,
+		}, "", "  ")
+		if err != nil {
+			c.fail("encode repository layer evidence: %v", err)
+			return
+		}
+		writeProofFile(r.t, filepath.Join(r.evidence, "repository-layer.json"), string(proof))
+		if plainCopies != 0 || outsideCopies != 0 {
+			c.fail("repository fixture marker outside the repository layer: no-files=%d overlay-outside-fixture=%d", plainCopies, outsideCopies)
+			return
+		}
+		c.note("the marker appears only in the overlay's repository body")
+	})
 }
 
 func (r *roleProfileRun) repoRoleMarker(role claim.Role) string {
@@ -114,9 +160,6 @@ func (r *roleProfileRun) copyFiles(served roleProfileCopy) map[string]string {
 	files := map[string]string{"README.md": "# The role-profile proof's scratch repository\n"}
 	switch {
 	case served == roleProfileCopyNoFiles:
-		return files
-	case served == roleProfileCopyLegion && r.control == "legion-role-file-omitted":
-		fmt.Printf("   control legion-role-file-omitted: the %s copy holds none of %s/*.md\n", served, filepath.Join(r.root, roleProfileRoleFiles))
 		return files
 	case served == roleProfileCopyLegion:
 		own, err := filepath.Glob(filepath.Join(r.root, roleProfileRoleFiles, "*.md"))
@@ -253,6 +296,9 @@ func (r *roleProfileRun) serveRepoRole(w http.ResponseWriter, req *http.Request,
 	served := r.serving
 	body, held := r.copies[served].files[roleProfileRoleFiles+"/"+file]
 	held = held && ref == r.head
+	if served == roleProfileCopyLegion && r.control == "legion-role-file-omitted" {
+		held = false
+	}
 	r.repoReads = append(r.repoReads, fmt.Sprintf("%s ref=%q accept=%q copy=%s served=%t", file, ref, req.Header.Get("Accept"), served, held))
 	r.mu.Unlock()
 	if !held {
@@ -313,14 +359,26 @@ func (l *roleProfileLeg) replaces(w *roleProfileClaim) bool {
 	return held && l.spec.copy == roleProfileCopyReplace
 }
 
-const roleProfileWorkingWithLegion = "\n## Working with Legion\n"
-
-func workingWithLegionOf(whole string) (string, error) {
-	if held := strings.Count(whole, roleProfileWorkingWithLegion); held != 1 {
-		return "", fmt.Errorf("the role text holds %d Working with Legion headings, where a composition holds one", held)
+func roleProfileSharedParts(role claim.Role) []string {
+	if role == claim.RoleController {
+		return []string{"common.md", "controller-headless.md"}
 	}
-	title, _, _ := strings.Cut(whole, "\n")
-	return title + "\n" + whole[strings.Index(whole, roleProfileWorkingWithLegion):], nil
+	if role == claim.RoleArchitect {
+		return []string{"architect-operations.md", "pod.md", "common.md"}
+	}
+	return []string{"pod.md", "common.md"}
+}
+
+func replacedText(composer *prompts.Composer, role claim.Role) (string, error) {
+	var texts []string
+	for _, part := range roleProfileSharedParts(role) {
+		text, err := os.ReadFile(composer.Part(part))
+		if err != nil {
+			return "", err
+		}
+		texts = append(texts, strings.TrimRight(string(text), "\n"))
+	}
+	return strings.Join(texts, "\n\n") + "\n", nil
 }
 
 func (l *roleProfileLeg) launchPaths(w *roleProfileClaim) []string {
@@ -329,17 +387,19 @@ func (l *roleProfileLeg) launchPaths(w *roleProfileClaim) []string {
 	if !l.replaces(w) {
 		return paths
 	}
-	whole, err := os.ReadFile(paths[0])
-	if err != nil {
-		t.Fatal(err)
+	var replaced []string
+	var err error
+	if w.role == claim.RoleController {
+		replaced, err = l.expected.ControllerReplacedPromptPaths(true)
+	} else {
+		var parts prompts.Parts
+		parts, err = l.expected.ComposeReplaced(w.role)
+		replaced = parts.RolePromptPaths
 	}
-	cut, err := workingWithLegionOf(string(whole))
 	if err != nil {
-		t.Fatalf("the %s composition %s: %v", w.role, paths[0], err)
+		t.Fatalf("compose the %s's replacement: %v", w.role, err)
 	}
-	file := filepath.Join(l.dir, w.slug+"-working-with-legion.md")
-	writeProofFile(t, file, cut)
-	return append([]string{file}, paths[1:]...)
+	return append(replaced, paths[1:]...)
 }
 
 func (l *roleProfileLeg) checkRepositoryRoles(c *roleProfileCheck) {
@@ -431,73 +491,6 @@ func (l *roleProfileLeg) checkPrecedence(c *roleProfileCheck) {
 	}
 }
 
-func roleFileLines(text string) []string {
-	var own []string
-	for line := range strings.SplitSeq(text, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "#") || strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") ||
-			!strings.ContainsFunc(line, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
-			continue
-		}
-		own = append(own, line)
-	}
-	return own
-}
-
-func roleFileLinesIn(text string, lines []string) []string {
-	whole := map[string]bool{}
-	for line := range strings.SplitSeq(text, "\n") {
-		whole[strings.TrimSpace(line)] = true
-	}
-	return slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return !whole[line] })
-}
-
-func (l *roleProfileLeg) checkLegionGuidance(c *roleProfileCheck) {
-	r := l.run
-	compared := 0
-	for _, w := range l.claims {
-		first := w.first()
-		if first == nil || w.contribution == nil {
-			c.failFor(w, "%s has no first request whose daemon text the prompt check found, so where its repository guidance stands cannot be read", w.token)
-			continue
-		}
-		file := roleProfileRoleFiles + "/" + string(w.role) + ".md"
-		text, err := os.ReadFile(filepath.Join(r.root, filepath.FromSlash(file)))
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			c.note("%s: this checkout holds no %s, so the %s has no repository guidance to take", w.slug, file, w.role)
-			continue
-		case err != nil:
-			c.failFor(w, "read this checkout's %s: %v", file, err)
-			continue
-		}
-		own := roleFileLines(w.sent(string(text)))
-		if len(own) == 0 {
-			c.failFor(w, "this checkout's %s (%d bytes) holds no line of its own, only blank lines, headings, fences or lines with no letter or digit, so no request can be held to it", file, len(text))
-			continue
-		}
-		compared++
-		found := roleFileLinesIn(w.contribution.repository, own)
-		shared := roleFileLinesIn(w.sent(l.composed(l.launchPaths(w))), own)
-		w.result.Prompt["legionRoleFileLines"] = map[string]int{"own": len(own), "inRepositoryPart": len(found), "inRoleText": len(shared)}
-		if len(found) < len(own) {
-			missing := slices.DeleteFunc(slices.Clone(own), func(line string) bool { return slices.Contains(found, line) })
-			c.failFor(w, "%s's repository-file part holds %d of the %d lines of this checkout's %s, and not %q: %s",
-				w.token, len(found), len(own), file, missing[0], promptShown(w.contribution.repository))
-		}
-		if len(shared) > 0 {
-			c.failFor(w, "%s's role text from Legion, which every repository's launch shares, holds %d lines of this checkout's %s, the first %q",
-				w.token, len(shared), file, shared[0])
-		}
-		if len(found) == len(own) && len(shared) == 0 {
-			c.note("%s: each of the %d lines of its own of this checkout's %s stands in its repository-file part, and none in Legion's role text", w.slug, len(own), file)
-		}
-	}
-	if compared == 0 {
-		c.fail("no launch of the %s leg has a role file in this checkout's %s, so no request was held to one", l.spec.name, roleProfileRoleFiles)
-	}
-}
-
 func (r *roleProfileRun) replaceHoldsItsFile(c *roleProfileCheck, replace, plain *roleProfileLeg) {
 	if replace == nil || plain == nil {
 		c.fail("the run has no rebuilt-replace or no rebuilt leg to read")
@@ -510,15 +503,23 @@ func (r *roleProfileRun) replaceHoldsItsFile(c *roleProfileCheck, replace, plain
 			continue
 		}
 		system := first.req.systemText()
-		whole := w.sent(replace.composed(replace.rolePaths(w, replace.expected)))
-		cut := w.sent(replace.composed(replace.launchPaths(w)))
+		ordinary := replace.rolePaths(w, replace.expected)
+		whole := w.sent(replace.composed(ordinary))
+		text, err := replacedText(replace.expected, w.role)
+		if err != nil {
+			r.t.Fatalf("read the %s's kept prompt parts: %v", w.role, err)
+		}
+		if len(ordinary) > 1 {
+			text += replace.composed(ordinary[1:])
+		}
+		kept := w.sent(strings.TrimRight(text, "\n"))
 		switch {
 		case strings.Contains(system, whole):
 			c.failFor(w, "%s's first request holds Legion's whole %s text, which its file's `mode: replace` takes the place of", w.token, w.role)
 			continue
-		case !strings.Contains(system, cut):
-			c.failFor(w, "%s's first request holds no Working with Legion section of Legion's %s text under its title, which tells the role its task, its handoff and its `legion` operations: %s",
-				w.token, w.role, promptShown(cut))
+		case w.contribution == nil || !strings.HasPrefix(w.contribution.text, kept+"\n\n"+w.contribution.repository):
+			c.failFor(w, "%s's first request does not have exactly the kept %s prompt parts before its repository role file: %s",
+				w.token, w.role, promptShown(kept))
 			continue
 		case !strings.Contains(system, r.repoRoleMarker(w.role)):
 			c.failFor(w, "%s's first request holds no marker of its .legion/roles/%s.md", w.token, w.role)
@@ -537,9 +538,9 @@ func (r *roleProfileRun) replaceHoldsItsFile(c *roleProfileCheck, replace, plain
 				subtract(first.req.toolNames(), other.req.toolNames()), subtract(other.req.toolNames(), first.req.toolNames()))
 			continue
 		}
-		w.result.Prompt["replace"] = map[string]any{"workingWithLegionBytes": len(cut), "wholeBytes": len(whole)}
-		c.note("%s holds Legion's Working with Legion section (%d bytes) in place of its whole %s text (%d bytes), then its file, its task and the %d tools of the launch with no front matter",
-			w.slug, len(cut), w.role, len(whole), len(first.req.toolNames()))
+		w.result.Prompt["replace"] = map[string]any{"sharedPartsBytes": len(kept), "wholeBytes": len(whole)}
+		c.note("%s holds the parts of Legion's text its role shares (%d bytes) in place of its whole %s text (%d bytes), then its file, its task and the %d tools of the launch with no front matter",
+			w.slug, len(kept), w.role, len(whole), len(first.req.toolNames()))
 	}
 }
 
