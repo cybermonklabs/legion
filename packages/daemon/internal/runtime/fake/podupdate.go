@@ -64,6 +64,14 @@ func (r *Runtime) HoldReplaceIssuePod(hold func()) {
 
 func (r *Runtime) FailReplaceCheckedIssuePod(err error) { r.fail("ReplaceCheckedIssuePod", err) }
 
+// ScriptPodGoneAtTheMark has the issue's pod go while apply runs, before its mark reads the pod
+// again, as a pod replaced during the caller's transaction does in the sandbox runtime.
+func (r *Runtime) ScriptPodGoneAtTheMark(issue string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.goneAtMark[issue] = true
+}
+
 func (r *Runtime) HoldReplaceCheckedIssuePod(hold func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -345,6 +353,11 @@ func (r *Runtime) ReplaceCheckedIssuePod(ctx context.Context, issue, podUID stri
 		defer r.mu.Unlock()
 		if err := r.failures["ReplaceCheckedIssuePod"]; err != nil {
 			return err
+		}
+		if r.goneAtMark[issue] {
+			delete(r.goneAtMark, issue)
+			r.buildIn(podUID)
+			return fmt.Errorf("replace %s's pod: pod %s is no longer the pod of its sandbox, so this round records nothing: %w", issue, podUID, runtime.ErrPodGone)
 		}
 		r.decided[podUID] = true
 		marked = true

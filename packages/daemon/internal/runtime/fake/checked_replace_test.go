@@ -133,3 +133,29 @@ func TestTheFakeAnswersEveryBranchOfTheCheckedReplacement(t *testing.T) {
 		}
 	})
 }
+
+func TestTheFakesMarkAnswersThePodGoneWhileItsApplyRan(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const issue, pod = "LEGION-208", "uid-pod-1"
+	r := NewRuntime()
+	r.ScriptIssuePod(issue, pod)
+	r.ScriptPodGoneAtTheMark(issue)
+	var marked error
+	mark, err := r.ReplaceCheckedIssuePod(ctx, issue, pod, func(_ context.Context, write func() error) error {
+		marked = write()
+		return marked
+	})
+	if !errors.Is(marked, runtime.ErrPodGone) {
+		t.Fatalf("the mark over a pod that went while apply ran = %v, want it to answer that the pod of its sandbox is gone", marked)
+	}
+	if mark != 0 || err == nil {
+		t.Fatalf("the checked replacement = %s, %v; want no mark with the error its apply returned", mark, err)
+	}
+	if held, read := r.IssuePod(issue); !read || held == pod {
+		t.Fatalf("the fake holds pod %q, read %t; want another pod in place of %s", held, read, pod)
+	}
+	if state, err := r.actState(issue, runtime.PodAct(pod)); err != nil || state != runtime.ActMade {
+		t.Fatalf("the act over the pod that went = %v, %v; want it made: another pod stands", state, err)
+	}
+}

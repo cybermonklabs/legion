@@ -7,9 +7,11 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 var errApplyRefused = errors.New("the caller's transaction refused")
@@ -212,5 +214,36 @@ func TestACheckedReplacementOfAPodGoneOrAlreadyMarkedCallsNoApply(t *testing.T) 
 				t.Fatalf("the checked replacement wrote %v, want nothing", wrote)
 			}
 		})
+	}
+}
+
+func TestACheckedReplacementWhoseMarkFindsThePodGoneRecordsNothing(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := g.spawn(workerSpec(t))
+	name, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
+	g.clearActions()
+	var marked error
+	mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, func(_ context.Context, write func() error) error {
+		g.update(g.pod(name), func(p *corev1.Pod) { p.UID = "uid-pod-in-its-place" })
+		marked = write()
+		return marked
+	})
+	if !errors.Is(marked, runtime.ErrPodGone) {
+		t.Fatalf("the mark over a pod that went while apply ran = %v, want it to answer that the pod of its sandbox is gone", marked)
+	}
+	if mark != 0 || err == nil {
+		t.Fatalf("the checked replacement = %s, %v; want no mark with the error its apply returned", mark, err)
+	}
+	if named := g.sandbox(name).Annotations[roundDisplacedAnnotation]; named != "" {
+		t.Fatalf("the replacement named %q as the pod it decided to replace, want nothing: its mark wrote nothing", named)
+	}
+	if wrote := sandboxWrites(g, name); len(wrote) > 0 {
+		t.Fatalf("the replacement wrote %v, want nothing", wrote)
+	}
+	for _, frame := range g.sent(workerToken) {
+		if _, stopped := frame.(shimwire.LauncherStop); stopped {
+			t.Fatal("the replacement stopped a role, want none stopped: it recorded no decision")
+		}
 	}
 }

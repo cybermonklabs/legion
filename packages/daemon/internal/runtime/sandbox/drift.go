@@ -509,7 +509,7 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string,
 				return fmt.Errorf("replace %s's pod: read the pod it replaces: %w", of, err)
 			}
 			if podTaken(s, stands, podUID) {
-				return fmt.Errorf("replace %s's pod: pod %s is no longer the pod of its sandbox, so this round records nothing", of, podUID)
+				return fmt.Errorf("replace %s's pod: pod %s is no longer the pod of its sandbox, so this round records nothing: %w", of, podUID, runtime.ErrPodGone)
 			}
 			if _, err := r.recordEnding(ctx, s, stands, true, roundReplacement); err != nil {
 				return fmt.Errorf("replace %s's pod: record the round's decision on its sandbox: %w", of, err)

@@ -262,6 +262,10 @@ type IssuePodReplacer interface {
 // under that pod's launch turn, as IssuePodReplacer does, but lets apply decide inside the turn
 // whether and when the decision is written: apply calls mark at most once, and the mark lands
 // before apply returns, so a transaction apply holds stays open around it.
+// mark reads the recorded pod again, live, before it writes. Where that pod is no longer the
+// Sandbox's, because it went or another instance stands, mark writes nothing and answers an error
+// wrapping ErrPodGone, and a call whose apply returns that error answers no RoundMark (the zero
+// value) with it.
 type CheckedIssuePodReplacer interface {
 	ReplaceCheckedIssuePod(ctx context.Context, issue, podUID string, apply func(ctx context.Context, mark func() error) error) (RoundMark, error)
 }
@@ -273,8 +277,8 @@ var ErrMarkSpent = errors.New("the round's mark was already written, or its appl
 // RoundMark is which branch an update round's replacement took. Only Marked wrote the round's
 // decision. AlreadyMarked and PodGone ran no caller's callback and wrote nothing; Declined ran it,
 // and it wrote nothing. A replacement that fails before its mark answers no RoundMark (the zero
-// value) with its error, and one that fails after its mark (its roles' stop, or the caller's apply)
-// answers Marked with that error.
+// value) with its error, its mark's own ErrPodGone included, and one that fails after its mark
+// (its roles' stop, or the caller's apply) answers Marked with that error.
 type RoundMark int
 
 const (

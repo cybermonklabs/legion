@@ -93,6 +93,7 @@ type Runtime struct {
 	took                  map[string]bool
 	roundTook             map[string]bool
 	decided               map[string]bool
+	goneAtMark            map[string]bool
 	replaced              map[string]string
 	built                 int
 	sandboxGone           map[string]bool
@@ -130,6 +131,7 @@ func NewRuntime() *Runtime {
 		took:          map[string]bool{},
 		roundTook:     map[string]bool{},
 		decided:       map[string]bool{},
+		goneAtMark:    map[string]bool{},
 		sandboxGone:   map[string]bool{},
 		gatewayWrites: map[runtime.GatewayClassTarget]gatewayWrite{},
 		stopped:       map[stoppedProcess]bool{},
