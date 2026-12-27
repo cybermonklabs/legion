@@ -1489,9 +1489,10 @@ func main() {
 		}
 		sockets = newRelaySockets(socketsClient, brokerTokenAuth, logger)
 	}
+	edgeWithheld := newEdgeWithheldCounter(met)
 	var repositories *edgeRepositories
 	if len(cfg.EdgeProjects) > 0 {
-		repositories = newEdgeRepositories(brokerConfig.BrokerURL, brokerConfig.account(), cfg.EdgeProjects, newEdgeWithheldCounter(met), logger)
+		repositories = newEdgeRepositories(brokerConfig.BrokerURL, brokerConfig.account(), cfg.EdgeProjects, edgeWithheld, logger)
 		repositories.renames = renames
 		relays.repositories = repositories
 		sockets.repositories = repositories

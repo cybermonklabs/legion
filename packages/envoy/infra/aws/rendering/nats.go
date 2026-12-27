@@ -27,6 +27,7 @@ type NatsContainers struct {
 	LogGroup         string
 	Region           string
 	EcsExec          bool
+	FloorCensus      *core.FloorCensus
 }
 
 func NatsContainerDefinitions(c NatsContainers) string {
@@ -76,7 +77,28 @@ func NatsContainerDefinitions(c NatsContainers) string {
 		{Key: "healthCheck", Value: healthCheck("wget -qO- http://"+tailnetLocalAddrPort+"/healthz || exit 1", 60)},
 		{Key: "logConfiguration", Value: logConfiguration(c.LogGroup, c.Region, "tailscale-sidecar")},
 	}
-	return core.PyJSON([]core.Object{nats, sidecar}, core.PyJSONOptions{EnsureASCII: true})
+	containers := []core.Object{nats, sidecar}
+	if c.FloorCensus != nil {
+		containers = append(containers, floorCensus(c))
+	}
+	return core.PyJSON(containers, core.PyJSONOptions{EnsureASCII: true})
+}
+
+// floorCensus is not essential: a census that ends raises its own alert, and must not stop the hub.
+func floorCensus(c NatsContainers) core.Object {
+	var variables []core.Object
+	for _, e := range c.FloorCensus.Env(natsMonitorPort) {
+		variables = append(variables, environment(e[0], e[1]))
+	}
+	return core.Object{
+		{Key: "name", Value: "floor-census"},
+		{Key: "image", Value: c.FloorCensus.Image},
+		{Key: "essential", Value: false},
+		{Key: "entryPoint", Value: []string{core.FloorCensusProgram}},
+		{Key: "environment", Value: variables},
+		{Key: "portMappings", Value: []core.Object{portMapping(core.FloorCensusSeriesPort)}},
+		{Key: "logConfiguration", Value: logConfiguration(c.LogGroup, c.Region, "floor-census")},
+	}
 }
 
 type Launch struct {

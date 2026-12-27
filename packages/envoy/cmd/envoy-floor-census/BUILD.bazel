@@ -1,0 +1,59 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_test(
+    name = "envoy-floor-census_test",
+    size = "small",
+    srcs = [
+        "census_test.go",
+        "judge_test.go",
+        "process_test.go",
+    ],
+    data = [
+        "//packages/envoy/scripts:lib/legacy-subjects-gate-forms.jq",  # keep
+        "//packages/envoy/scripts:lib/listener-floor-census-judge.jq",  # keep
+    ],
+    embed = [":envoy-floor-census_lib"],
+    tools = ["jq"],  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+exports_files(
+    ["testdata/served-series.txt"],
+    visibility = ["//packages/envoy/alerts:__pkg__"],
+)
+
+go_library(
+    name = "envoy-floor-census_lib",
+    srcs = [
+        "census.go",
+        "connz.go",
+        "main.go",
+        "reader.go",
+        "settings.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/envoy-floor-census",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/serviceboot",
+    ],
+)
+
+go_binary(
+    name = "envoy-floor-census",
+    embed = [":envoy-floor-census_lib"],
+    visibility = ["//visibility:public"],
+)

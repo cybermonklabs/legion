@@ -19,6 +19,15 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 
+- The floor census (`cmd/envoy-floor-census`) runs apart from the servers, one process for each hub.
+  Every five minutes it reads the connections of each of the hub's servers from its monitoring port, logs a record of the listeners' and the auth callout's connections and of what each server answered, and serves the listener connections below the listener protocol floor, the builds of the callout and the time of its last complete census.
+  It holds no NATS credential: the request that asks a hub for the same list needs the system account, which can also reconfigure the hub and close its connections.
+  It judges a connection by the functions of `internal/bus` that the callout judges it by, so the two cannot disagree, and a census that did not read every server to its end never counts as a clean one.
+
+- The monitoring port names every client's connections, so a hub that serves private projects answers it to nothing outside the server's own pod, VM or task, and no floor census opens it.
+  A hub of one server (`gcp:NatsHub`, `aws:NatsService`) runs the census itself there.
+  A hub of several (`gcp:ClusteredNatsHub`) runs a reader in each server's pod, the same program, which reads the whole port and answers the census with counts and with the connections that a record names, and nothing of any other.
+
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views and writes counts from a replay of the default branch, not its patches.
 
 - `event-jobs git-facts`, in the same binary, also runs apart from the servers: it fetches each listed repository's default branch and pull request heads into a clone that its runs keep, and writes the merge, conflict, review-fix and approval facts that only git answers.
@@ -248,7 +257,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 ## Build and deploy
 
-- `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `envoy-probe`, `event-jobs` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
+- `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `envoy-probe`, `envoy-floor-census`, `event-jobs` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
 

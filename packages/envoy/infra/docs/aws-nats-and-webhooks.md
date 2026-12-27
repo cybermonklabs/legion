@@ -193,7 +193,7 @@ rows are registered only when the input they stand in for is unset:
 | Resource | Type | What it is |
 | --- | --- | --- |
 | `<N>-vpc`, `<N>-private-<i>`, `<N>-public-<i>`, `<N>-igw`, `<N>-nat-eip`, `<N>-nat`, `<N>-public-routes`, `<N>-private-routes`, `<N>-public-<i>-routes`, `<N>-private-<i>-routes` | `aws:ec2/*` | The network, without `vpcId` and `subnetIds`: the VPC, its subnets `<i>` 0 and 1, the internet gateway, the NAT gateway and its address, and the two route tables with each subnet's association. |
-| `<N>-sg`, `<N>-sg-ingress-4222`, `<N>-sg-ingress-client-<key>`, `<N>-sg-ingress-cidr-<block>`, `<N>-sg-egress` | `aws:ec2/securityGroup:SecurityGroup`, `aws:ec2/securityGroupRule:SecurityGroupRule` | The task's group, without `securityGroupId`, and its VPC, client, CIDR and egress rules. |
+| `<N>-sg`, `<N>-sg-ingress-4222`, `<N>-sg-ingress-client-<key>`, `<N>-sg-ingress-cidr-<block>`, `<N>-sg-ingress-floor-census-<key>`, `<N>-sg-egress` | `aws:ec2/securityGroup:SecurityGroup`, `aws:ec2/securityGroupRule:SecurityGroupRule` | The task's group, without `securityGroupId`, and its VPC, client, CIDR and egress rules, and with `floorCensus` a rule on 9090 for each of its `clients`. |
 | `<N>-cluster` | `aws:ecs/cluster:Cluster` | Without `clusterArn`. |
 | `<N>-namespace` | `aws:servicediscovery/privateDnsNamespace:PrivateDnsNamespace` | `<N>.internal`, without the namespace inputs. |
 | `<N>-execution-role`, `<N>-execution-role-policy-0`, `<N>-execution-tailnet-oauth-read` | `aws:iam/role:Role`, `aws:iam/rolePolicyAttachment:RolePolicyAttachment`, `aws:iam/rolePolicy:RolePolicy` | Without `executionRoleArn`: the role, `AmazonECSTaskExecutionRolePolicy`, and `secretsmanager:GetSecretValue` on `tailnetClientSecretArn`, the one secret the task injects. |
@@ -205,7 +205,7 @@ rows are registered only when the input they stand in for is unset:
 | `<N>-efs-ap` | `aws:efs/accessPoint:AccessPoint` | `/nats-data`, owned by uid and gid 1000 (the `nats` image's user), mode 755. |
 | `<N>-log-group` | `aws:cloudwatch/logGroup:LogGroup` | `logGroupName`, kept `logRetentionDays` days. |
 | `<N>-tsnet-efs`, `-tsnet-efs-sg`, `-tsnet-efs-ingress`, `-tsnet-nfs-egress`, `-tsnet-efs-mt-<i>`, `-tsnet-efs-ap` | as above | The sidecar's tailnet state, so its node keeps its identity across tasks: the same shape, with the access point at `/tsnet-state`, owned by root, mode 700. |
-| `<N>-task` | `aws:ecs/taskDefinition:TaskDefinition` | `family`, `cpu` and `memory` on Fargate (`awsvpc`), with the two containers below and both file systems mounted through their access points with transit encryption, created after the policies of each role the component makes. |
+| `<N>-task` | `aws:ecs/taskDefinition:TaskDefinition` | `family`, `cpu` and `memory` on Fargate (`awsvpc`), with the containers below and both file systems mounted through their access points with transit encryption, created after the policies of each role the component makes. |
 | `cloudMapServiceLogicalName` | `aws:servicediscovery/service:Service` | `cloudMapServiceName` in the namespace: an `A` record, TTL 10 s, `MULTIVALUE`. |
 | `<N>-service` | `aws:ecs/service:Service` | One task on Fargate `platformVersion`, in `subnetIds` with `securityGroupId` and no public address, registered in Cloud Map, with ECS Exec controlled by `ecsExec`, created after every mount target and the NFS rules of both file systems, after the rules of the task's group when the component made it, and, on a network the component made, after the NAT gateway and both route tables with their associations. It deploys at 0% minimum and 100% maximum, so the old task stops before the new one starts: two tasks would share the JetStream store and the tailnet node. |
 | `<prefix>-route-disconnect-filter`, `-slow-consumer-filter`, `-jetstream-error-filter`, `-auth-error-filter` | `aws:cloudwatch/logMetricFilter:LogMetricFilter` | `<prefix>` is `metricFilterLogicalNamePrefix`; see below. |
@@ -217,7 +217,8 @@ the namespace and the roles);
 `<N>-efs` on the JetStream group; `<N>-tsnet`, `<N>-tsnet-efs` and `<N>-tsnet-ap` on the
 tailnet-state file system, group and access point. The rules, mount targets and filters carry none.
 
-The task runs two containers, both logging to the log group through `awslogs` in `region`:
+The task runs two containers, and a third with `floorCensus`, each logging to the log group through
+`awslogs` in `region`:
 
 - `nats`, `natsImage`: clients on 4222, cluster routes on 6222 and monitoring on 8222, JetStream's
   store at `/data`, and a health check fetching `http://localhost:8222/healthz`, or
@@ -231,6 +232,11 @@ The task runs two containers, both logging to the log group through `awslogs` in
   `tailnetHostname`, advertising `tailnetTags`, with its state at `/var/lib/tailscale`. Its auth key
   is the OAuth client secret at `tailnetClientSecretArn`, which ECS injects, with
   `?ephemeral=<tailnetEphemeral>&preauthorized=true` appended.
+- `floor-census`, `floorCensus.image`, only with `floorCensus`: the hub's floor census
+  (`packages/envoy/cmd/envoy-floor-census`), which reads `http://127.0.0.1:8222` in the task, so no
+  rule opens 8222 for it and, beside `privateProjects`, monitoring stays on loopback. It serves its
+  series on 9090. It is not essential: a census that ends leaves NATS running, and the alert on a
+  stopped census reports it.
 
 The filters count nats-server's own log lines into metrics in `metricNamespace`, 1 for each
 matching line and 0 for a period whose lines all miss:
@@ -266,6 +272,7 @@ system), `logGroupName`, `taskDefinitionArn`, `metricNamespace`, `internalUrl`,
 | `securityGroupId` | `<N>-sg` | The NATS task's group. Needs `subnetIds`. |
 | `clients`, `ingressCidrBlocks`, `ingressFromVpcCidr` | none, none, `false` | Sources admitted to a made task group. Each client has a distinct lowercase `key` and a `securityGroupId`; each CIDR is a distinct IPv4 network block in canonical form, such as `192.0.2.0/24`. A made network always admits its VPC CIDR. |
 | `ecsExec` | `false` | Turn on ECS Exec and its made task role's channel policy. |
+| `floorCensus` | unset | The hub's floor census, run in the task beside NATS: `image`, an Envoy image by digest that carries `/usr/local/bin/envoy-floor-census`; `hub`, the `hub` label of its series, the host and port of the first server in Dispatch's `NATS_URLS` as that setting writes them, such as `<cloudMapServiceName>.<cloudMapNamespaceName>:4222`; and `clients`, the groups admitted to its series on 9090, each a `key` and a `securityGroupId` as `clients` takes them. A task group that the component makes needs at least one; with `securityGroupId` they are refused, and you admit the port on your group yourself. Taken with and without `privateProjects`. |
 | `clusterArn` | `<N>-cluster` | The ECS cluster. |
 | `executionRoleArn`, `taskRoleArn` | `<N>-execution-role`, `<N>-task-role` | The task's two roles, each named or made on its own. |
 | `permissionsBoundaryArn`, `iamPath`, `namePrefix` | none, `/`, none | What each role the component makes takes: a permissions boundary, an IAM path (starting and ending with `/`), and a prefix of its name (at most 38 characters; unset, Pulumi names the role from its logical name). Refused while both roles are named. |
@@ -466,7 +473,9 @@ the input:
   `-cluster_listen` or `-routes`, and a `configHeader` line holding a line break; a `vpcId` or
   `securityGroupId` without `subnetIds`, and `subnetIds` without `vpcId`; one namespace input
   without the other; an empty `tailnetTags`; then the role settings below; a `baseTags` holding
-  `service`.
+  `service`. Of a `floorCensus`: an `image` with no digest; a `hub` that is not one host and port with
+  no scheme, credential or path, without quoting it; `clients` beside `securityGroupId`, or none
+  without it; and an entry of `clients` that the task's `clients` would refuse.
 - `aws:WebhookListener`: a `logGroupName` over 100 characters, which each alarm's description
   names; a `webhooks` not given at all (give `[]` for a listener with no webhook);
   a webhook's input missing while `webhooks` lists it (a blank `reviewerAppId` or `mentionTrigger`
@@ -509,7 +518,7 @@ so no child is registered with it.
 
 The inputs a program takes from its other resources are Pulumi inputs: the IDs, ARNs and names of
 your resources, `permissionsBoundaryArn`, the optional secret ARNs, `natsUrls`, each element of
-`subnetIds`, and each `clients` entry's `securityGroupId`. Every other
+`subnetIds`, and the `securityGroupId` of each entry of `clients` and `floorCensus.clients`. Every other
 input takes a value the program knows when it runs, and the plugin refuses another resource's
 output there, naming the input, before the component registers anything. The schema marks those
 inputs `plain`, but only partly: pulumi-go-provider's inference marks a list's or a map's elements

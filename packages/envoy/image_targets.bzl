@@ -81,6 +81,7 @@ def _listener_image():
         "//packages/envoy/cmd/cipher": "agent-secrets",
         "//packages/envoy/cmd/cipherd": "envoy-broker",
         "//packages/envoy/cmd/dispatch": "envoy-dispatch",
+        "//packages/envoy/cmd/envoy-floor-census": "envoy-floor-census",
         "//packages/envoy/cmd/event-jobs": "event-jobs",
         _LISTENER: "envoy-listener",
     }

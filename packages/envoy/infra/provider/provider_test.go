@@ -87,7 +87,7 @@ func TestSchemaTypes(t *testing.T) {
 		"envoy-infra:gcp:NatsUser", "envoy-infra:gcp:Permissions", "envoy-infra:gcp:HubListener", "envoy-infra:gcp:SessionUser",
 		"envoy-infra:gcp:EventStoreBackup",
 		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization", "envoy-infra:gcp:ClusteredHubWebsocket",
-		"envoy-infra:gcp:TailnetIdentity",
+		"envoy-infra:gcp:ClusteredHubFloorCensus", "envoy-infra:gcp:HubFloorCensus", "envoy-infra:aws:NatsFloorCensus", "envoy-infra:gcp:TailnetIdentity",
 		"envoy-infra:gcp:DispatchCluster", "envoy-infra:gcp:DispatchConnectionBudget", "envoy-infra:gcp:DispatchLegionStateToken", "envoy-infra:gcp:DispatchProcess", "envoy-infra:gcp:DispatchEventStore",
 		"envoy-infra:aws:DispatchPeer", "envoy-infra:aws:DispatchDatabaseServer", "envoy-infra:aws:DispatchListener",
 		"envoy-infra:aws:DispatchTailnet", "envoy-infra:aws:DispatchPrivateDns", "envoy-infra:aws:DispatchSignIn",
@@ -133,7 +133,7 @@ func TestSchemaServesTheNatsHubComponentWithASecretAuthKey(t *testing.T) {
 	require.ElementsMatch(t, []string{
 		"users", "tailnetAuthKey", "hostname", "tailnetDnsName", "tags", "zone", "machineType", "diskType",
 		"diskSizeGb", "natsImage", "tailscaleImage", "network", "subnetwork", "listener", "sessionUser",
-		"authCallout", "privateProjects",
+		"authCallout", "privateProjects", "floorCensus",
 	}, slices.Collect(maps.Keys(hub.InputProperties)))
 	require.ElementsMatch(t, []string{"tailnetAuthKey", "hostname", "tags", "zone", "natsImage", "tailscaleImage"},
 		hub.RequiredInputs)
@@ -152,6 +152,9 @@ func TestSchemaServesTheNatsHubComponentWithASecretAuthKey(t *testing.T) {
 	require.ElementsMatch(t, []string{"image", "seedSecret", "nkey"}, s.Types["envoy-infra:gcp:HubListener"].Required)
 	require.ElementsMatch(t, []string{"name", "nkey"}, s.Types["envoy-infra:gcp:SessionUser"].Required)
 	require.ElementsMatch(t, []string{"natsUrl", "instanceGroup"}, slices.Collect(maps.Keys(hub.Properties)))
+	require.Equal(t, "#/types/envoy-infra:gcp:HubFloorCensus", hub.InputProperties["floorCensus"].Ref)
+	require.ElementsMatch(t, []string{"image", "hub"}, s.Types["envoy-infra:gcp:HubFloorCensus"].Required)
+	require.ElementsMatch(t, []string{"image", "hub"}, slices.Collect(maps.Keys(s.Types["envoy-infra:gcp:HubFloorCensus"].Properties)))
 
 	user := s.Types["envoy-infra:gcp:NatsUser"]
 	require.Equal(t, "#/types/envoy-infra:gcp:Permissions", user.Properties["permissions"].Ref)
@@ -180,7 +183,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.ElementsMatch(t, []string{
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage",
 		"natsReplicas", "streamMaxBytes", "notificationsRetention", "maxFileStoreGb", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
-		"priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
+		"priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "floorCensus", "users", "sessionUser",
 		"authCallout", "websocket", "privateProjects", "routeAuthorization", "listener", "tailnet", "tailnetAuthKey", "tailnetIdentity",
 		"staticPublishDeny",
 	}, slices.Collect(maps.Keys(hub.InputProperties)))
@@ -207,6 +210,13 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.ElementsMatch(t, []string{"hostname", "tlsSecretName"}, slices.Collect(maps.Keys(websocket.Properties)))
 	require.Equal(t, "string", websocket.Properties["hostname"].Type)
 	require.Equal(t, "string", websocket.Properties["tlsSecretName"].Type)
+	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubFloorCensus", hub.InputProperties["floorCensus"].Ref)
+	floorCensus := s.Types["envoy-infra:gcp:ClusteredHubFloorCensus"]
+	require.ElementsMatch(t, []string{"image", "namespaces"}, floorCensus.Required)
+	require.ElementsMatch(t, []string{"image", "namespaces"}, slices.Collect(maps.Keys(floorCensus.Properties)))
+	require.Equal(t, "string", floorCensus.Properties["image"].Type)
+	require.Equal(t, "array", floorCensus.Properties["namespaces"].Type)
+	require.Equal(t, "string", floorCensus.Properties["namespaces"].Items.Type)
 	require.Equal(t, "boolean", hub.InputProperties["privateProjects"].Type)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubTailnet", hub.InputProperties["tailnet"].Ref)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubListener", hub.InputProperties["listener"].Ref)
@@ -486,6 +496,11 @@ func TestSchemaServesTheNatsServiceComponentWithNoSecretInput(t *testing.T) {
 	}
 	require.Equal(t, "#/types/envoy-infra:nats:AuthCallout", s.Types["envoy-infra:aws:Authorization"].Properties["callout"].Ref)
 	require.Equal(t, "boolean", s.Types["envoy-infra:aws:Authorization"].Properties["privateProjects"].Type)
+	require.Equal(t, "#/types/envoy-infra:aws:NatsFloorCensus", nats.InputProperties["floorCensus"].Ref)
+	floorCensus := s.Types["envoy-infra:aws:NatsFloorCensus"]
+	require.ElementsMatch(t, []string{"image", "hub"}, floorCensus.Required)
+	require.ElementsMatch(t, []string{"image", "hub", "clients"}, slices.Collect(maps.Keys(floorCensus.Properties)))
+	require.Equal(t, "#/types/envoy-infra:aws:TaskClient", floorCensus.Properties["clients"].Items.Ref)
 	require.ElementsMatch(t, []string{
 		"natsImage", "tailscaleImage", "tailnetHostname", "tailnetTags", "tailnetClientSecretArn",
 	}, nats.RequiredInputs)

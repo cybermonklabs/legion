@@ -1,4 +1,6 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load(":short_waits.bzl", "SHORT_WAIT_BUILDS")  # keep
 load(":test_groups.bzl", "GROUPS", "listener_test_parts")  # keep
 
 # gazelle:build_tags envoy_observation_test
@@ -36,6 +38,7 @@ go_library(
         "delivery.go",
         "delivery_identity.go",
         "delivery_outcomes.go",
+        "delivery_report.go",
         "durable.go",
         "edge_forwarded.go",
         "edge_frames.go",
@@ -79,6 +82,7 @@ go_library(
         "relay_socket_notice.go",
         "relay_socket_queue.go",
         "relay_too_large.go",
+        "replaced_sessions.go",
         "repository_warning_cache.go",
         "request_record.go",
         "role_forward_retry.go",
@@ -97,6 +101,7 @@ go_library(
         "session_consumer_sweep.go",
         "session_delivery.go",
         "session_filter_fence.go",
+        "session_hand_on.go",
         "session_relay.go",
         "session_rewrites.go",
         "session_successors.go",
@@ -137,6 +142,7 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redirects",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/serverwait",
@@ -201,6 +207,18 @@ go_binary(
         "//scripts:__pkg__",
     ],
 )
+
+# keep
+[
+    go_binary(
+        name = name,
+        embed = [":listener_lib"],
+        race = "off",
+        visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+        x_defs = dict(defs),
+    )
+    for name, defs in SHORT_WAIT_BUILDS.items()
+]
 
 _PROMPT_DEFS = [
     ("main.promptReconnectBuild", "1"),
@@ -592,6 +610,8 @@ go_test(
         "delegation_test.go",
         "delivery_outcomes_live_test.go",
         "delivery_outcomes_test.go",
+        "delivery_report_config_test.go",
+        "delivery_report_test.go",
         "delivery_role_forward_test.go",
         "delivery_role_stale_holder_test.go",
         "delivery_unplaceable_test.go",
@@ -660,6 +680,7 @@ go_test(
         "gap_notice_test.go",
         "github_body_test.go",
         "github_status_route_test.go",
+        "hand_on_test.go",
         "healthz_close_ping_test.go",
         "healthz_hook_stall_test.go",
         "healthz_incomplete_read_test.go",
@@ -681,6 +702,7 @@ go_test(
         "heartbeat_wiring_test.go",
         "heartbeat_writes_test.go",
         "held_answer_test.go",
+        "host_rules_test.go",
         "host_stream_test.go",
         "hub_entrance_test.go",
         "interest_key_refused_list_test.go",
@@ -723,6 +745,7 @@ go_test(
         "lost_reply_settle_test.go",
         "main_test.go",
         "marked_log_helpers_test.go",
+        "marked_send_identity_test.go",
         "marker_gate_test.go",
         "membership_held_test.go",
         "merge_state_move_test.go",
@@ -759,6 +782,7 @@ go_test(
         "port_refusal_test.go",
         "presence_observer_test.go",
         "private_copy_test.go",
+        "private_direct_post_test.go",
         "private_faults_test.go",
         "private_frames_test.go",
         "private_projects_test.go",
@@ -843,6 +867,7 @@ go_test(
         "relock_handle_moved_test.go",
         "rename_fanout_test.go",
         "repeat_answer_test.go",
+        "replaced_sessions_test.go",
         "replicated_conflict_test.go",
         "report_subject_test.go",
         "restart_test.go",
@@ -1272,6 +1297,26 @@ go_test_part(
         shared = True,
     )
     for part in range(1, _EVENT_STORE_PARTS)
+]
+
+# keep
+[
+    go_control_test(
+        name = "control_released_plugins_" + control.replace("-", "_"),
+        driver = "//scripts:e2e/released-plugin-" + driver + ".sh",
+        library = ":listener_lib",
+        patch = "//scripts:e2e/controls/released-plugins/" + control + ".patch",
+    )
+    for control, driver in {
+        "as-stored": "once",
+        "as-stored-at-the-edge": "once",
+        "btw-as-asked": "late-btw",
+        "edit-as-the-creation": "once",
+        "no-report": "late-btw",
+        "report-only-a-shown-card": "late-btw",
+        "retry-as-the-event": "once",
+        "topic-under-its-own-id": "once",
+    }.items()
 ]
 
 # keep
