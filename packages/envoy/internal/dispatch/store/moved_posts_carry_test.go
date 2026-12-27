@@ -36,7 +36,7 @@ const movedCopyRuns = 100
 // only on an issue; so does a direct post the base writes after the copy, which the mirror carries.
 // The one-source queues of a direct post are owed on the comment side alone too: the base's seed
 // owes its comment, and a settle of its forms row relays into refs_one_source_owed, also under the
-// mirroring guard, as a mirrored or copied write of it owes (20261224170105).
+// mirroring guard, as a mirrored or copied write of it owes (20261227170105).
 // Production changes that fail it: a migration of this release, the copy, or the vector copy, that
 // leaves a moved post, or a row that names one, without its comment-side twin, or writes a twin
 // whose column breaks its rule; queue owes that return under the guard for every comment, so a

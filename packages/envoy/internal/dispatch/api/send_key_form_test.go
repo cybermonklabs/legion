@@ -122,7 +122,7 @@ func TestEachReleaseOneWriterRecordsItsKeyForm(t *testing.T) {
 }
 
 // sendKeyFormMigration adds comments.send_key_form.
-const sendKeyFormMigration = 20261224165958
+const sendKeyFormMigration = 20261227165958
 
 // TestTheMigrationGivesNoFormToAnEarlierComment: a comment written before the migration that adds
 // comments.send_key_form has no form after it, and its row is not rewritten, while the base's

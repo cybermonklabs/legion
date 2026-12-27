@@ -219,7 +219,7 @@ func CommentHistoryRowsAtCut(cut string) string {
 //     cut reads deleted with no body, and with no suggestion, which its delete cleared, as the
 //     present read gives it.
 //   - search: what the comments_search trigger computes, from the body at the cut, and null for a
-//     comment with no issue and no document, for which the trigger computes none (20261224170014).
+//     comment with no issue and no document, for which the trigger computes none (20261227170014).
 //   - direct_session_id: the row's. Its session is written at the insert, or, on a post that
 //     carried_role marks, when an attempt first reaches a session; no index keyed by the comment
 //     holds that attempt's receipt, so a read at a cut gives the row's session at every cut.
