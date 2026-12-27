@@ -156,9 +156,7 @@ command -v jq >/dev/null || die "jq is not installed, and the script reads go's 
 
 cd "$module"
 [ -n "$binaries" ] || [ -f go.mod ] || die "$module holds no go.mod"
-workfile=""
 cleanup() {
-  if [ -n "$workfile" ]; then rm -f -- "$workfile" "$workfile.sum"; fi
   rm -rf -- "$work"
 }
 if [ -n "$preparing" ]; then
