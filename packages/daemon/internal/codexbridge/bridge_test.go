@@ -1,6 +1,7 @@
 package codexbridge
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,7 +23,7 @@ const rootThread = "01a16d62-8b29-72ab-88b3-77a7bc9478d2"
 type bridgeRig struct {
 	t                    *testing.T
 	shim, native         net.Conn
-	shimRead, nativeRead *json.Decoder
+	shimRead, nativeRead *frameReader
 	done                 chan error
 	marker, transcript   string
 }
@@ -52,7 +53,7 @@ func bridgeFixture(t *testing.T, change func(*Config)) *bridgeRig {
 			t.Fatal(err)
 		}
 	}
-	r.shimRead, r.nativeRead = json.NewDecoder(r.shim), json.NewDecoder(r.native)
+	r.shimRead, r.nativeRead = newFrameReader(r.shim), newFrameReader(r.native)
 	go func() {
 		defer shimBridge.Close()
 		defer nativeBridge.Close()
@@ -61,7 +62,28 @@ func bridgeFixture(t *testing.T, change func(*Config)) *bridgeRig {
 	return r
 }
 
-func (r *bridgeRig) read(d *json.Decoder, key, want string) map[string]any {
+// frameReader reads one newline-terminated JSON frame per Decode. A json.Decoder can return a
+// frame when its read ends at the closing brace and leave the newline in the pipe. A net.Pipe
+// write returns only when its last byte is read, so the bridge's write then waits on that newline
+// until the pipe deadline; on the shim and native pipes the bridge answers nothing else meanwhile.
+// Each real peer takes the whole frame: the shim and role lifecycle read lines, and the Codex
+// socket carries whole websocket messages.
+type frameReader struct{ lines *bufio.Reader }
+
+func newFrameReader(r io.Reader) *frameReader { return &frameReader{lines: bufio.NewReader(r)} }
+
+func (f *frameReader) Decode(v any) error {
+	line, err := f.lines.ReadBytes('\n')
+	if err != nil {
+		if errors.Is(err, io.EOF) && len(line) > 0 {
+			return io.ErrUnexpectedEOF
+		}
+		return err
+	}
+	return json.Unmarshal(line, v)
+}
+
+func (r *bridgeRig) read(d *frameReader, key, want string) map[string]any {
 	r.t.Helper()
 	var message map[string]any
 	if err := d.Decode(&message); err != nil {
@@ -737,7 +759,7 @@ func TestBridgeAdoptsTheDaemonWorkingCopyAndTracksNativeQueue(t *testing.T) {
 
 const fixtureEnvoyHookSource = "/fixture/codex-envoy/hooks/hooks.json"
 
-func bridgeWithTrustedEnvoyHook(t *testing.T) (*bridgeRig, *json.Decoder) {
+func bridgeWithTrustedEnvoyHook(t *testing.T) (*bridgeRig, *frameReader) {
 	t.Helper()
 	role, bridge := net.Pipe()
 	t.Cleanup(func() { _ = role.Close(); _ = bridge.Close() })
@@ -788,7 +810,7 @@ func bridgeWithTrustedEnvoyHook(t *testing.T) (*bridgeRig, *json.Decoder) {
 	r.threadResult(r.read(r.nativeRead, "method", "thread/start"), rootThread)
 	r.persist()
 	r.negotiate()
-	return r, json.NewDecoder(role)
+	return r, newFrameReader(role)
 }
 
 func TestBridgeChecksOnlyThePackagedPluginHooks(t *testing.T) {
@@ -884,7 +906,7 @@ func TestBridgeFeedsOnlyRootTurnInputAndOutputToRoleLifecycle(t *testing.T) {
 	r := bridgeFixture(t, func(cfg *Config) {
 		cfg.Lifecycle = func(context.Context, []string) (io.WriteCloser, error) { return bridge, nil }
 	})
-	events := json.NewDecoder(role)
+	events := newFrameReader(role)
 	r.start()
 	r.negotiate()
 	r.send(r.native, `{"method":"turn/started","params":{"threadId":"`+rootThread+`","turn":{"id":"queued-turn"}}}`)
@@ -925,7 +947,7 @@ func TestBridgeSequencesQueuedProviderOutcomesWithPromptResults(t *testing.T) {
 	r := bridgeFixture(t, func(cfg *Config) {
 		cfg.Lifecycle = func(context.Context, []string) (io.WriteCloser, error) { return bridge, nil }
 	})
-	events := json.NewDecoder(role)
+	events := newFrameReader(role)
 	r.start()
 	r.negotiate()
 	r.send(r.native, `{"method":"turn/started","params":{"threadId":"`+rootThread+`","turn":{"id":"queued-failure"}}}`)
@@ -1163,7 +1185,7 @@ func TestBridgeStopsWhenIdleRoleLifecycleMissesItsProbe(t *testing.T) {
 	if err := peer.SetReadDeadline(time.Now().Add(7 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	r.read(json.NewDecoder(peer), "event", "probe")
+	r.read(newFrameReader(peer), "event", "probe")
 	if err := r.wait(); err == nil || !errors.Is(err, os.ErrDeadlineExceeded) || !strings.Contains(err.Error(), "role lifecycle") {
 		t.Fatalf("bridge returned %v after the idle lifecycle stopped accepting probes, want a deadline", err)
 	}
@@ -1243,7 +1265,7 @@ func testBridgeReportsOnlyActiveParentToolActivity(t *testing.T, advanceActivity
 	r := bridgeFixture(t, func(cfg *Config) {
 		cfg.Lifecycle = func(context.Context, []string) (io.WriteCloser, error) { return input, nil }
 	})
-	events := json.NewDecoder(role)
+	events := newFrameReader(role)
 	r.start()
 	req := r.prompt()
 	const shellStart = `{"type":"commandExecution","id":"shell-call","command":"make check","cwd":"/workspace","processId":"1000","source":"unifiedExecStartup","status":"inProgress","commandActions":[],"aggregatedOutput":null,"exitCode":null,"durationMs":null}`
@@ -1372,7 +1394,7 @@ func TestBridgeRecordsRelayConsumptionBeforeForwardingTheInput(t *testing.T) {
 	r.start()
 	r.negotiate()
 	r.accepted(r.prompt())
-	events := json.NewDecoder(role)
+	events := newFrameReader(role)
 	r.read(events, "event", "turn-started")
 	complete := func(thread, turn, clientID string) {
 		r.send(r.native, fmt.Sprintf(`{"method":"item/completed","params":{"threadId":%q,"turnId":%q,"item":{"type":"userMessage","id":"native-user-input","clientId":%q,"content":[{"type":"text","text":"fixture relay"}]}}}`, thread, turn, clientID))
@@ -1518,7 +1540,7 @@ func TestBridgeSealsOnlyCurrentParentObservationInZeroFenceReceipt(t *testing.T)
 			if !reflect.DeepEqual(observed, expected) {
 				t.Fatalf("bridge consumption = %v, want %v", observed, expected)
 			}
-			events := json.NewDecoder(role)
+			events := newFrameReader(role)
 			r.read(events, "event", "turn-started")
 			if event := r.read(events, "event", "turn-input"); event["clientId"] != clientID {
 				t.Fatalf("forwarded input = %v, want %q", event, clientID)
