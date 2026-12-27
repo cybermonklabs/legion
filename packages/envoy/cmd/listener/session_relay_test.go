@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/pace"
 )
 
 type relayRig struct {
@@ -3359,7 +3360,7 @@ func TestTheRelaysNameTheMissingCICopiesOnceAMinuteForEverySession(t *testing.T)
 			t.Parallel()
 			start := time.Now()
 			fake := clocktest.New(start)
-			relays := &sessionRelays{nakDelay: relayNakDelay, copyNakDelayMax: row.tries, clock: fake, missingCopies: clock.Repeat{Every: row.every}}
+			relays := &sessionRelays{nakDelay: relayNakDelay, copyNakDelayMax: row.tries, clock: fake, missingCopies: pace.Repeat{Every: row.every}}
 			waiting := []*relayRun{{sessionID: "ses_waits_first"}, {sessionID: "ses_waits_second"}}
 			const apart, rounds = 100 * time.Millisecond, 7
 			delay := relays.copyNakDelayFor(delivered)
@@ -3412,7 +3413,7 @@ func TestTheRelaysNameTheMissingCICopiesOnceAMinuteForEverySession(t *testing.T)
 			t.Parallel()
 			start := time.Now()
 			fake := clocktest.New(start)
-			relays := &sessionRelays{nakDelay: relayNakDelay, copyNakDelayMax: row.tries, clock: fake, missingCopies: clock.Repeat{Every: row.every}}
+			relays := &sessionRelays{nakDelay: relayNakDelay, copyNakDelayMax: row.tries, clock: fake, missingCopies: pace.Repeat{Every: row.every}}
 			type waiter struct {
 				run   *relayRun
 				next  time.Duration
@@ -3459,7 +3460,7 @@ func TestTheRelaysNameTheMissingCICopiesOnceAMinuteForEverySession(t *testing.T)
 		t.Run(fmt.Sprintf("a 2s step tried %s after the line keeps its delay under a period cap", after), func(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(time.Now())
-			relays := &sessionRelays{nakDelay: relayNakDelay, copyNakDelayMax: capped, clock: fake, missingCopies: clock.Repeat{Every: capped}}
+			relays := &sessionRelays{nakDelay: relayNakDelay, copyNakDelayMax: capped, clock: fake, missingCopies: pace.Repeat{Every: capped}}
 			if named, _ := try(relays, &relayRun{sessionID: "ses_names"}, missing(true)); !named {
 				t.Fatal("the first unresolved reference went unnamed")
 			}

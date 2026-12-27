@@ -1,10 +1,10 @@
-package clock_test
+package pace_test
 
 import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/pace"
 )
 
 func TestPassesOverEndsNoSoonerThanTheUncappedCountAndAtItsFirstPass(t *testing.T) {
@@ -13,7 +13,7 @@ func TestPassesOverEndsNoSoonerThanTheUncappedCountAndAtItsFirstPass(t *testing.
 	for _, count := range []int{1, 3, 12, 20} {
 		uncapped := time.Duration(count) * every
 		for _, period := range []time.Duration{2 * time.Second, 3 * time.Second, 7 * time.Second, 29 * time.Second, every, time.Minute} {
-			got := clock.PassesOver(count, every, period)
+			got := pace.PassesOver(count, every, period)
 			if period >= every {
 				if got != count {
 					t.Errorf("%d passes at a %s period count as %d, want them unchanged", count, period, got)

@@ -11,10 +11,10 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/pace"
 )
 
 // Interval is the longest a Writer waits between two passes with no wake: a project made private
@@ -52,7 +52,7 @@ type Writer struct {
 	// pass whose next one comes later than that writes one. Zero writes one at each pass.
 	LogEvery time.Duration
 
-	missingLine clock.Repeat
+	missingLine pace.Repeat
 	// state is the last pass's outcome, whose changes the Writer logs.
 	state outcome
 }

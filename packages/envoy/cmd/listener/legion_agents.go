@@ -12,13 +12,13 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/pace"
 )
 
 type legionAgentRegistry struct {
@@ -27,7 +27,7 @@ type legionAgentRegistry struct {
 	conn               atomic.Pointer[nats.Conn]
 	state              atomic.Pointer[legionAgentState]
 	failing            string
-	missing            clock.Repeat
+	missing            pace.Repeat
 	reconnected        chan struct{}
 	firstWait, maxWait time.Duration
 	stop               context.CancelFunc
@@ -58,7 +58,7 @@ func startLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, openBucke
 		reconnected: make(chan struct{}, 1),
 		firstWait:   firstWait,
 		maxWait:     maxWait,
-		missing:     clock.Repeat{Every: logEvery},
+		missing:     pace.Repeat{Every: logEvery},
 		stop:        stop,
 		retried:     make(chan struct{}),
 	}

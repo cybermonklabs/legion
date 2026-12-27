@@ -4,13 +4,13 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/pace"
 )
 
 const periodCapEnvVar = "ENVOY_PERIOD_CAP"
@@ -84,7 +84,7 @@ type listenerPeriods struct {
 }
 
 func listenerPeriodsUnder(limit time.Duration, set listenerIntervals) listenerPeriods {
-	capped := func(period time.Duration) time.Duration { return clock.Capped(limit, period) }
+	capped := func(period time.Duration) time.Duration { return pace.Capped(limit, period) }
 	return listenerPeriods{
 		keep:                    capped(bus.DefaultKeepInterval),
 		streamSubjects:          capped(bus.StreamSubjectsRefresh),

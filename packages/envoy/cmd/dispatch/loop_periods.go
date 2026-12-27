@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -20,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/mergestate"
+	"github.com/sjawhar/envoy/pace"
 )
 
 const missingStoreLogEvery = time.Minute
@@ -47,7 +47,7 @@ type dispatchPeriods struct {
 }
 
 func (boot *bootConfig) loopPeriods() dispatchPeriods {
-	capped := func(period time.Duration) time.Duration { return clock.Capped(boot.PeriodCap, period) }
+	capped := func(period time.Duration) time.Duration { return pace.Capped(boot.PeriodCap, period) }
 	ciReconcile := cmp.Or(boot.CIReconcileInterval, cireconcile.Interval)
 	deliveryReconcile := cmp.Or(boot.DeliveryReconcileInterval, delivery.ReconcileInterval)
 	return dispatchPeriods{
