@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -47,13 +49,8 @@ func observeRealCgroupLeaf(t *testing.T) {
 		t.Fatalf("a fresh leaf read empty=%v, %v; want empty", empty, err)
 	}
 
-	leafFD, err := unix.Open(leaf, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		t.Fatalf("open the leaf for CLONE_INTO_CGROUP: %v", err)
-	}
-	defer unix.Close(leafFD)
 	inside := exec.Command("/bin/sleep", "300")
-	inside.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: leafFD}
+	inside.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: pinned.FD()}
 	if err := inside.Start(); err != nil {
 		t.Fatalf("clone into the pinned leaf: %v", err)
 	}
@@ -99,5 +96,13 @@ func observeRealCgroupLeaf(t *testing.T) {
 	if err := outside.Process.Signal(unix.Signal(0)); err != nil {
 		t.Fatalf("the control outside the leaf did not survive cgroup.kill: %v", err)
 	}
-	t.Log("Pin/Check/Empty/Kill/Observe on a real leaf; populated after CLONE_INTO_CGROUP, empty after kill; outside control alive")
+	state, err := os.ReadFile("/proc/" + strconv.Itoa(outside.Process.Pid) + "/stat")
+	if err != nil {
+		t.Fatalf("read the outside control's state: %v", err)
+	}
+	fields := strings.Fields(string(state[strings.LastIndexByte(string(state), ')')+1:]))
+	if len(fields) == 0 || fields[0] == "Z" || fields[0] == "X" {
+		t.Fatalf("the outside control is not running after cgroup.kill: state %q", fields)
+	}
+	t.Logf("Pin/Check/Empty/Kill/Observe on a real leaf; populated after CLONE_INTO_CGROUP, empty after kill; outside control in state %s", fields[0])
 }

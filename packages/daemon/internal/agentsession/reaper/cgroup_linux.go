@@ -13,20 +13,13 @@ import (
 )
 
 var (
-	// ErrInstanceChanged means the path no longer names the pinned instance.
-	ErrInstanceChanged = errors.New("reaper: the cgroup instance at that path is not the pinned one")
-	// ErrNoChallenge is an observation attempted without a drain challenge.
-	ErrNoChallenge = errors.New("reaper: an observation needs its drain challenge first")
-	// ErrChallengeBinding means the challenge names another instance, generation or request.
+	ErrInstanceChanged  = errors.New("reaper: the cgroup instance at that path is not the pinned one")
+	ErrNoChallenge      = errors.New("reaper: an observation needs its drain challenge first")
 	ErrChallengeBinding = errors.New("reaper: the drain challenge does not name this instance, generation and pending request")
-	// ErrNotCgroup2 means the pinned path is not on a cgroup v2 filesystem.
-	ErrNotCgroup2 = errors.New("reaper: the path is not a cgroup v2 directory")
-	// ErrNoKernelID means the kernel gave no usable identity for the pinned handle.
-	ErrNoKernelID = errors.New("reaper: the kernel gave no identity for the pinned cgroup")
+	ErrNotCgroup2       = errors.New("reaper: the path is not a cgroup v2 directory")
+	ErrNoKernelID       = errors.New("reaper: the kernel gave no identity for the pinned cgroup")
 )
 
-// Challenge is the log-issued proof that admission was sealed and every fork right closed before
-// the observation began.
 type Challenge struct {
 	DrainID    string `json:"drain_id"`
 	Cutoff     int64  `json:"cutoff"`
@@ -35,29 +28,22 @@ type Challenge struct {
 	InstanceID uint64 `json:"instance_id"`
 }
 
-// Observation is one reading of a pinned instance made under a challenge.
 type Observation struct {
 	Challenge  Challenge `json:"challenge"`
 	InstanceID uint64    `json:"instance_id"`
 	Empty      bool      `json:"empty"`
 }
 
-// Instance is a cgroup pinned by an open directory on a cgroup v2 filesystem.
 type Instance struct {
-	path     string
-	dir      *os.File
-	inode    uint64
-	KernelID uint64
-	// kernelIdentity is false only for the directory fakes the tests pin.
+	path           string
+	dir            *os.File
+	inode          uint64
+	KernelID       uint64
 	kernelIdentity bool
 }
 
-// Pin opens the cgroup at path on a cgroup v2 filesystem and records the kernel's own identity
-// for the open handle.
 func Pin(path string) (*Instance, error) { return pin(path, true) }
 
-// pin without kernelIdentity is for tests over directory fakes only; production always requires
-// a cgroup v2 filesystem and an exact kernel handle.
 func pin(path string, kernelIdentity bool) (*Instance, error) {
 	dir, err := os.OpenFile(path, os.O_RDONLY|unix.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
@@ -92,8 +78,6 @@ func pin(path string, kernelIdentity bool) (*Instance, error) {
 	return &Instance{path: path, dir: dir, inode: stat.Ino, KernelID: kernel, kernelIdentity: kernelIdentity}, nil
 }
 
-// kernelID is the kernel's own identity for the open cgroup handle fd. An identity the kernel
-// cannot give, or gives as zero or malformed, is refused: there is no inode substitute.
 func kernelID(fd int) (uint64, error) {
 	handle, _, err := unix.NameToHandleAt(fd, "", unix.AT_EMPTY_PATH)
 	if err != nil {
@@ -111,6 +95,8 @@ func kernelID(fd int) (uint64, error) {
 }
 
 func (i *Instance) Close() error { return i.dir.Close() }
+
+func (i *Instance) FD() int { return int(i.dir.Fd()) }
 
 func (i *Instance) Check() error {
 	var now unix.Stat_t
@@ -136,7 +122,6 @@ func (i *Instance) Check() error {
 	return nil
 }
 
-// Empty reports the kernel's own answer for the pinned instance: whether no process is in it.
 func (i *Instance) Empty() (bool, error) {
 	f, err := i.open("cgroup.events")
 	if err != nil {
@@ -156,7 +141,6 @@ func (i *Instance) Empty() (bool, error) {
 	return false, errors.New("reaper: cgroup.events names no populated state")
 }
 
-// Kill asks the kernel to end every process of the pinned instance at once.
 func (i *Instance) Kill() error {
 	f, err := i.openWrite("cgroup.kill")
 	if err != nil {
@@ -166,11 +150,6 @@ func (i *Instance) Kill() error {
 	return errors.Join(err, f.Close())
 }
 
-// Observe reads the pinned instance under the drain challenge, for the generation this observer
-// serves and the pending stop request it was asked about. It refuses without a challenge, refuses
-// a challenge issued for another instance, generation or request, and refuses once the instance is
-// no longer the pinned one. So neither a cached reading, a reading of a replacement, nor a drain
-// issued for a different cgroup or stop can be reported as this instance's answer.
 func (i *Instance) Observe(c Challenge, generation, requestSeq int64) (Observation, error) {
 	if c.DrainID == "" {
 		return Observation{}, ErrNoChallenge

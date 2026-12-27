@@ -20,6 +20,7 @@ go_test(
     srcs = [
         "challenge_linux_test.go",
         "cgroup_linux_test.go",
+        "fake_cgroup_test.go",
         "reaper_linux_test.go",
     ],
     embed = [":reaper"],
