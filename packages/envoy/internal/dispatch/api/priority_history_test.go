@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 )
@@ -82,7 +83,7 @@ func TestPriorityHistory(t *testing.T) {
 	// with, which Create states in the name order of the attributes. Each carries the moment
 	// the stamp clock stood at when its write was made.
 	acts := readPriorityHistory(t, handler, made.ID)
-	want := []model.PriorityAct{
+	want := []displaymodel.PriorityAct{
 		{Field: prioritystore.RelationAdvances, Issue: issue.Key, Asserted: false, Actor: bob, At: retractedAt},
 		{Field: prioritystore.RelationAdvances, Issue: issue.Key, Asserted: true, Actor: alice, At: advancedAt},
 		{Field: prioritystore.AttributeRank, Value: moved.Rank, Asserted: true, Actor: alice, At: movedAt},
@@ -142,11 +143,11 @@ func TestPriorityHistory(t *testing.T) {
 
 // readPriorityHistory reads GET /api/v1/priorities/{id}/history: one priority's own acts, newest
 // first.
-func readPriorityHistory(t *testing.T, handler http.Handler, id string) []model.PriorityAct {
+func readPriorityHistory(t *testing.T, handler http.Handler, id string) []displaymodel.PriorityAct {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/priorities/"+id+"/history", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the history of priority %s: status=%d body=%s", id, response.Code, response.Body.String())
 	}
-	return decodeBody[[]model.PriorityAct](t, response)
+	return decodeBody[[]displaymodel.PriorityAct](t, response)
 }

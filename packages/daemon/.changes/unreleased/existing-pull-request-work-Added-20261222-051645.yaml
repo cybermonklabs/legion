@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+    A plan task can name an existing pull request of the issue's repository as its work
+    (`pull_request="owner/name#N"`), such as a bot's update of a dependency. The task runs with no
+    implementer: its steps run `legion working-copy --branch <task-branch> --ref <head-branch>`
+    to read the pull request in the task's own working copy without tracking its branch for a push.
+    Its own tester or reviewer attests it where the plan names one. The daemon does not write
+    the branch or the pull request. An issue that Dispatch opens for an unowned pull request
+    can run the default steps without implementation.
+
+    Legion refuses plans that name another repository's pull request or one that another task
+    already holds. If the pull request is missing or its head is in a fork, Legion tells the
+    architect and does not assign it. At the merge gate, merges of main keep prior passes,
+    including owner acceptance. A merger that returns a conflict or failed required check
+    wakes the task's named tester or reviewer, or notifies the owner if the plan names none.
+time: 2026-12-22T05:16:45Z
+custom:
+    Issue: INFRA-3570

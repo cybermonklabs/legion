@@ -152,11 +152,6 @@ func argv(paths Paths, args Args, legacy bool) ([]string, string) {
 	if legacy {
 		legionDir = filepath.Join(paths.PluginDir, "legion")
 		argv = append(argv, "--plugin-dir", legionDir)
-	} else if claim.IsDeploymentRole(args.Role) {
-		// Deployment roles have no generated row. The implementer's Legion plugin preserves the
-		// phase hooks and task agents without loading another role's community skills.
-		legionDir = rolePluginDir(paths.PluginDir, claim.RoleImplementer, "legion")
-		argv = append(argv, "--plugin-dir", legionDir)
 	} else {
 		for _, plugin := range rolePlugins {
 			dir := rolePluginDir(paths.PluginDir, args.Role, plugin)

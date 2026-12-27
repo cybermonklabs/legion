@@ -99,9 +99,9 @@ import (
 //
 // It is the machine that asks, because the machine owns the pending delivery: it holds its own
 // lock and asks this in a short read-only transaction of its own, as rootHears is asked. A send
-// that dropped an item then queues the reconcile in a second transaction, serialized with every
-// fact (intake.SerializeFacts), as rootTask's write is, since every writer of that row takes the
-// fact lock so that none queues a second beside one still to run; it takes no lock of the daemon's.
+// that dropped an item then queues the reconcile in a second transaction, under the project barrier
+// held exclusive, as rootTask's write is, since every writer of that row takes the barrier so that
+// none queues a second beside one still to run; it takes no lock of the daemon's.
 func (w *workflowRuntime) designNews(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error) {
 	if len(d.News) == 0 {
 		return d.Task, d.News, nil
@@ -693,22 +693,10 @@ func readTreeMembers(ctx context.Context, tx pgx.Tx, records record.Store, steps
 	return drafts, nil
 }
 
-// moveBackOf is the phases a move back of task, a task of issue standing at its acceptance,
-// reaches, read from the line of that task (workflow.MoveBackTargets over workflow.LineOf), which
-// the answer of its news names: the task of the step the answer's holder holds
-// (record.NewsHolder.Task), never the task the issue's phase names, which of a plan of several is
-// the least finished. It is the one reader of them for both forms that name that answer, the holder
-// form and the root architect's line for a member it answers itself. A task whose line holds no
-// step before its acceptance (a task that needs other tasks and runs `acceptance:owner` first) has
-// none, and its answer is the sign-off alone. A line that holds no accepting, or steps before it of
-// which a move back reaches none, is an error, so no news goes out with an answer for a phase the
-// task is not in or one that names no move back.
+// moveBackOf reads the task whose acceptance the owner holds, not the issue's phase.
+// In a plan with several tasks, the issue phase names the least finished task.
 func moveBackOf(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, task string) ([]phase.Phase, error) {
-	line, err := workflow.LineOf(ctx, records, tx, issue, task)
-	if err != nil {
-		return nil, err
-	}
-	back, err := workflow.MoveBackTargets(line)
+	back, err := workflow.MoveBackTargets(ctx, records, tx, issue, task)
 	if err != nil {
 		return nil, fmt.Errorf("the answer to the news of %s in accepting: %w", issue.Key, err)
 	}

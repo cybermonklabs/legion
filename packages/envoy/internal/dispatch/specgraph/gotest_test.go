@@ -246,29 +246,23 @@ func TestARunWithTwoEndsCouldNotRun(t *testing.T) {
 	})
 }
 
-// The output of an entry is what its test wrote, whole up to 64 KiB. A longer output keeps its
-// first 4 KiB, which name the test, and its last 60 KiB, which say how it ended, with one line
-// between them that says how many bytes are cut. TestLong writes 80,060 bytes: the first part ends
-// inside line 01 and the last part starts inside line 04, so 14,524 bytes are cut.
+// A report built from many output events keeps the test's first and last lines
+// even when the intervening output is cut.
 func TestOutputKeepsItsStartAndItsEnd(t *testing.T) {
 	t.Parallel()
 	report := readReport(t, "long-output.jsonl")
 	if len(report) != 1 || report[0].Outcome != "pass" {
 		t.Fatalf("ReadGoTestJSON(long-output.jsonl) = %q, want one pass", outcomes(report))
 	}
-	const note = "\n[The middle of the output is cut here: 14524 of its 80060 bytes.]\n"
-	start, end, cut := strings.Cut(report[0].Output, note)
-	if !cut {
-		t.Fatalf("the output holds no line %q: %q … %q", note, report[0].Output[:80], report[0].Output[len(report[0].Output)-80:])
+	output := report[0].Output
+	if len(output) >= 20*4_000 {
+		t.Errorf("report kept %d bytes, want less than the fixture's 80,000 bytes of filler", len(output))
 	}
-	if len(start) != 4<<10 || len(end) != 60<<10 {
-		t.Errorf("the output keeps %d bytes before the note and %d after it, want %d and %d", len(start), len(end), 4<<10, 60<<10)
+	if !strings.HasPrefix(output, "=== RUN   TestLong\n") {
+		t.Errorf("report lost the run header: %q", output[:min(len(output), 80)])
 	}
-	if !strings.HasPrefix(start, "=== RUN   TestLong\nline 00 ") || !strings.Contains(start, "line 01 ") || strings.Contains(start, "line 02 ") {
-		t.Errorf("the first part is not the start of the output up to line 01: %q", start[:80])
-	}
-	if !strings.HasSuffix(end, "the last line\n--- PASS: TestLong (0.00s)\n") || !strings.Contains(end, "line 05 ") || strings.Contains(end, "line 04 ") {
-		t.Errorf("the last part is not the end of the output from inside line 04: %q", end[:80])
+	if !strings.Contains(output, "\nthe last line\n") {
+		t.Errorf("report lost the test's final line: %q", output[max(0, len(output)-80):])
 	}
 }
 

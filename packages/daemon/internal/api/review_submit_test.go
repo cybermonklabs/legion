@@ -797,7 +797,39 @@ func TestASideReviewReceiptDoesNotDecideTheRound(t *testing.T) {
 	now := time.Now().UTC()
 	stream := intake.StreamPoint{Created: now.Add(-time.Hour), Seq: 10}
 	ctx := intake.WithStreamPositionForTests(t.Context(), testProject, stream, now)
+<<<<<<< HEAD
 	if _, err := intake.ApplyFact(ctx, h.store.Pool(), "github", "side-review-submitted", review, engine); err != nil {
+||||||| merged common ancestors
+	if _, err := intake.ApplyFact(ctx, h.store.Pool(), "github", "side-review-before-recording", review, engine); err != nil {
+		t.Fatal(err)
+	}
+	var kept int
+	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from kept_pull_request_facts where number = 77`).Scan(&kept); err != nil || kept != 1 {
+		t.Fatalf("kept side reviews = %d, %v; want one before its pull request is recorded", kept, err)
+	}
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		return records.ReplacePullRequestLinks(ctx, tx, "LEGION-208", []record.PullRequestLink{{Repo: "acme/widgets", Number: 77}})
+	})
+	opened := intake.PullRequestLinkReadDone{Issue: "LEGION-208", Repo: "acme/widgets", Number: 77, State: record.PullRequestOpen,
+		HeadSHA: assignedSideHead, Branch: "fix/side", Base: "main", HeadRepo: "acme/widgets", BaseRepo: "acme/widgets",
+		StreamAt: intake.StreamPoint{Created: stream.Created, Seq: 11}}
+	if _, err := intake.ApplyFact(t.Context(), h.store.Pool(), "test", "record-side-pull-request", opened, engine); err != nil {
+=======
+	if _, err := intake.ApplyFact(ctx, h.store.Pool(), "github", "side-review-before-recording", review, engine); err != nil {
+		t.Fatal(err)
+	}
+	var kept int
+	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from kept_pull_request_facts where number = 77`).Scan(&kept); err != nil || kept != 1 {
+		t.Fatalf("kept side reviews = %d, %v; want one before its pull request is recorded", kept, err)
+	}
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		return records.ReplacePullRequestLinks(ctx, tx, "LEGION-208", []record.PullRequestLink{{Repo: "acme/widgets", Number: 77}})
+	})
+	opened := intake.PullRequestLinkReadDone{Issue: "LEGION-208", PullRequestObservation: intake.PullRequestObservation{
+		Repo: "acme/widgets", Number: 77, State: record.PullRequestOpen, HeadSHA: assignedSideHead, Branch: "fix/side", Base: "main",
+		HeadRepo: "acme/widgets", BaseRepo: "acme/widgets", StreamAt: intake.StreamPoint{Created: stream.Created, Seq: 11}}}
+	if _, err := intake.ApplyFact(t.Context(), h.store.Pool(), "test", "record-side-pull-request", opened, engine); err != nil {
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 		t.Fatal(err)
 	}
 	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {

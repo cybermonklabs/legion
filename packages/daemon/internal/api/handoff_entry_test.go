@@ -39,7 +39,7 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 		Project: testProject, Title: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets",
-			Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
+			Number: 42, Branch: "legion/LEGION-208", HeadSHA: headSHA, CheckedHead: headSHA, Failing: []string{}})
 	}); err != nil {
 		t.Fatalf("record the pull request: %v", err)
 	}
@@ -245,6 +245,14 @@ func TestNotCurrentStepInstructionGolden(t *testing.T) {
 	golden(t, "not-current-step.json", map[string]string{"code": "HANDOFF_NOT_CURRENT_STEP", "instruction": coreworkflow.NotCurrentStepInstruction})
 }
 
+// What a worker refused HANDOFF_GRANT_SUPERSEDED is told to do is one text in two languages: the
+// completion route ends every such refusal with GrantSupersededInstruction, and the legion tool's
+// description (GRANT_SUPERSEDED_INSTRUCTION in `packages/pi-shared/src/legion-phase-ops.ts`)
+// carries it after the code. This golden is where the two meet.
+func TestGrantSupersededInstructionGolden(t *testing.T) {
+	golden(t, "grant-superseded.json", map[string]string{"code": "HANDOFF_GRANT_SUPERSEDED", "instruction": GrantSupersededInstruction})
+}
+
 // The comparison is made only when both sides name an entry, which is what carries a daemon
 // upgraded in place: every worker live at the release has a zero on both sides, and the first
 // start each role is given stamps both at once. A row no start has stamped and a claim that has
@@ -321,7 +329,7 @@ func TestAFailedWorkersRestartKeepsTheEntryItStillServes(t *testing.T) {
 		Project: testProject, Title: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets",
-			Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
+			Number: 42, Branch: "legion/LEGION-208", HeadSHA: headSHA, CheckedHead: headSHA, Failing: []string{}})
 	}); err != nil {
 		t.Fatalf("record the pull request: %v", err)
 	}

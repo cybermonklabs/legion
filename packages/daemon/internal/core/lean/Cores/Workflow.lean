@@ -236,6 +236,7 @@ import Cores.Workflow.Faults.FlagOutlivesHead
 import Cores.Workflow.OnMainRejoin
 import Cores.Workflow.Faults.OnMainStaleJoinSkips
 import Cores.Workflow.Faults.OnMainWaitingPasses
+<<<<<<< HEAD
 import Cores.Workflow.Witnesses.HeldReview
 import Cores.Workflow.Faults.HeldReviewDropped
 import Cores.Workflow.ClarifyFailure
@@ -261,6 +262,14 @@ import Cores.Workflow.Faults.SignOffRefused
 import Cores.Workflow.Faults.SignOffBeforeJoin
 import Cores.Workflow.Faults.SignOffJoinedReplaces
 import Cores.Workflow.SignOffVisit
+||||||| merged common ancestors
+<<<<<<<<< Temporary merge branch 1
+=======
+import Cores.Workflow.OwnPullChange
+import Cores.Workflow.Faults.LateCloseCleared
+import Cores.Workflow.Faults.LateMergeCleared
+import Cores.Workflow.Faults.LateOwnMergeDropped
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 import Cores.Workflow.S6Guarantees
 import Cores.Workflow.S6Cases
 import Cores.Workflow.Faults.S6OnMainMovesBack
@@ -268,6 +277,19 @@ import Cores.Workflow.Faults.S6RetryStartsHeld
 import Cores.Workflow.Faults.S6FreshDropped
 import Cores.Workflow.Faults.S6LostWorkerSilent
 import Cores.Workflow.Faults.S6CountedTwice
+<<<<<<< HEAD
+||||||| merged common ancestors
+||||||||| a159b46f0b1d2
+=========
+import Cores.Workflow.SignOffJoined
+import Cores.Workflow.Faults.SignOffRefused
+import Cores.Workflow.Faults.SignOffJoinedReplaces
+>>>>>>>>> Temporary merge branch 2
+=======
+import Cores.Workflow.SignOffJoined
+import Cores.Workflow.Faults.SignOffRefused
+import Cores.Workflow.Faults.SignOffJoinedReplaces
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 import Cores.Workflow.LoadedPlan
 import Cores.Workflow.SettleFixpoint
 import Cores.Workflow.Witnesses.SettleAgain

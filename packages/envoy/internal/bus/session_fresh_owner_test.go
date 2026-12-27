@@ -212,10 +212,9 @@ func TestAPrecreatedCandidateIsAdoptedOnlyAsTheFamilyCreatesIt(t *testing.T) {
 // through the shared wait (testwait.Context), however late a loaded machine hands it over; the
 // control's window is its own: a paused candidate hands over nothing at all, so neither a state
 // the server reports nor a later message shows that it delivers nothing whole.
+//
+//nolint:paralleltest // the control holds a 3 s quiet window in which its reset candidate must deliver nothing whole, and the load of the parallel tests could hold a whole delivery past it, so the control would pass on a candidate that delivers.
 func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.T) {
-	// Not parallel: the control holds a 3 s quiet window in which its reset candidate must deliver
-	// nothing whole, and the load of the parallel tests could hold a whole delivery past it, so the
-	// control would pass on a candidate that delivers.
 	dayAhead := time.Now().Add(24 * time.Hour).UTC()
 	for _, tc := range []struct {
 		name    string

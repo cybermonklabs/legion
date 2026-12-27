@@ -1,0 +1,33 @@
+kind: Added
+body: |-
+  The event store now gives each issue's timeline of work. Migration
+  `20261222030000_issue_timeline`, which Dispatch applies at boot with the store's other
+  migrations, adds views over the typed tables: `events.issue_lives` (each issue's type, status
+  moves, blocks and last move to done), `events.stage_visits` (each stage visit from the farm's
+  stage comments, Legion's step records and phases, and the workers' hand-offs, with a Legion
+  visit's working, idle and starting minutes from its claim states), `events.issue_pull_requests`
+  (a credited pull request's code-owner and merge-queue waits), `events.person_waits` (each open
+  ask's wait on its person), `events.issue_intervals` (an issue's open time cut into stages and
+  waits), `events.issue_events` (every event of an issue from every lane), `events.issue_timeline`
+  (one issue's segments from their stored row, in milliseconds), and the window views
+  `events.issues_finished`, `events.stage_stats` and `events.issue_type_summaries` (by issue
+  type: finished issues, where the time went, and one summary row). Each has a `_public` view that
+  `legion_reader` reads. A refreshable view stores each changed issue's visits, segments and life
+  in one row every 30 seconds, reading only the changes since its mark, and a reconcile every 10 minutes
+  marks again each issue changed 10 to 25 minutes before. The migration gives the roles
+  `legion_reader` and `legion_dispatch_reader` the setting `query_plan_join_swap_table = 0`,
+  keeping their limits, so `DISPATCH_CLICKHOUSE_SCHEMA_USER` needs `ALTER ROLE` on those two
+  roles, one grant each, before Dispatch applies it. It also makes `events.dispatch_events_history`,
+  the table Dispatch's history load writes (the columns of `events.dispatch_events`, keyed by
+  `event_id`), with a history twin of each view that reads `events.dispatch_events` inserts
+  (issue facts, pull-request credits, project default assignees, project visibility): an event is
+  one event by its id, and its live copy outranks its history copy (`source_rank`, never
+  the insert time) whatever project or issue the copies name, and a project made private only in
+  the history is hidden from `legion_reader`. Two copies under different keys whose inserts race
+  both stay until the repair in REFERENCE.md, which a history load runs after its inserts with a
+  check that must read 0. An agent runs the fill statements in REFERENCE.md once on a store that
+  already holds events. REFERENCE.md names what no event carries
+  yet: a wait inside a visit, a farm visit's working time, the wait for CI and a return's length.
+time: 2026-12-20T10:09:45Z
+custom:
+    Issue: LINUX-2194

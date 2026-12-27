@@ -80,7 +80,7 @@ func (g *codecGen) state() workflow.State {
 		Tasks: codecList(g, (*codecGen).task), Runs: codecList(g, (*codecGen).run),
 		Rows: codecList(g, (*codecGen).row), Applied: codecList(g, (*codecGen).applied),
 		Owed: codecList(g, (*codecGen).owed), LastEffect: core.EffectID(g.num()),
-		PlanRoles: codecList(g, (*codecGen).text), OutOfWorkflow: g.flag(), OwnArchitect: g.text(),
+		OutOfWorkflow: g.flag(), OwnArchitect: g.text(),
 		ChildrenWait: g.childrenWait(), ChildrenWaitedAt: core.Time(g.num()),
 		OpenChildren: codecList(g, (*codecGen).openChild), Beneath: codecList(g, (*codecGen).text),
 		Resting: codecList(g, (*codecGen).restingRoot),
@@ -180,10 +180,25 @@ func (g *codecGen) task() workflow.Task {
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
+<<<<<<< HEAD
 		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(), Reruns: codecList(g, (*codecGen).num),
 		RerunWhy: g.text(), MergePull: g.num(), MergePullHead: g.text(), Round: g.num(),
 		ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(), PullRepo: g.text(), PullNumber: g.num(),
 		Forward: g.forward()}
+||||||| merged common ancestors
+<<<<<<<<< Temporary merge branch 1
+		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input),
+		ReadComparedKnown: g.flag()}
+||||||||| a159b46f0b1d2
+		PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag()}
+=========
+		PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(),
+		Forward: g.forward()}
+=======
+		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input),
+		ReadComparedKnown: g.flag(), Forward: g.forward(), PullRequestWork: g.flag(),
+		ForwardHistory: codecList(g, (*codecGen).forward)}
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 }
 
 func (g *codecGen) forward() workflow.Forward {
@@ -357,7 +372,7 @@ func (g *codecGen) failedInput() workflow.FailedInput {
 
 func (g *codecGen) handoff() workflow.Handoff {
 	return workflow.Handoff{Word: g.text(), Version: g.num(), Role: g.text(), Session: g.text(), Head: g.text(),
-		Verdict: g.text(), Summary: g.text(), Body: g.text()}
+		Verdict: g.text(), Summary: g.text(), Body: g.text(), Record: g.text()}
 }
 
 func (g *codecGen) notice() workflow.Notice {

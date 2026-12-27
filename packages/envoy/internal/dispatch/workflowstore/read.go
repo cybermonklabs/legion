@@ -112,7 +112,7 @@ type IssueRuns struct {
 // never ran answers none. It reads the `part_of` tuples into those issues through
 // workflow_tuples_inbound, whose predicate the literal to_kind implies, and joins each to its node
 // row, so it costs their own runs and nothing else. The metrics' fallback timeline reads it for
-// the runs of the steps of the roles a deployment defines, and the Legion facts consumer keeps the
+// the runs of the steps of the roles the issues' plans define, and the Legion facts consumer keeps the
 // count (legionfacts' run_tuples).
 func IssuesSteps(ctx context.Context, q store.Queryer, keys []string) (map[string]IssueRuns, error) {
 	return readSteps(ctx, q, keys, true)
@@ -123,8 +123,9 @@ func IssuesSteps(ctx context.Context, q store.Queryer, keys []string) (map[strin
 // run appends its facts as `value` tuples of the run's node stamped with the write's moment
 // (appendTuples), so a start, an end, a rating, an experiment or a commit counts from when it was
 // written, whatever time it states. It reads the `part_of` tuples into the issue as IssuesSteps
-// does. A run's write appends no event, so it moves no issues.updated_at, and a read of the issues
-// changed since a time asks this beside that column.
+// does. A run's write appends no event of the issue (the step.recorded its route appends is a row
+// no issue owns), so it moves no issues.updated_at, and a read of the issues changed since a time
+// asks this beside that column.
 func StepWrittenSince(issueKey, since string) string {
 	return `exists (select 1 from workflow_tuples t
 			join workflow_tuples v on v.from_kind = t.from_kind and v.from_id = t.from_id

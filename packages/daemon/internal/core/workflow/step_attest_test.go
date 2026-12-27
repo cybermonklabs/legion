@@ -39,6 +39,7 @@ func TestStepAttest(t *testing.T) {
 	}
 }
 
+<<<<<<< HEAD
 func TestLateAttestationNamesTheReportingStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -76,6 +77,73 @@ func TestLateAttestationNamesTheReportingStep(t *testing.T) {
 	}
 }
 
+||||||| merged common ancestors
+=======
+func TestTheAttestationHeadReadersUseTheCurrentPlan(t *testing.T) {
+	t.Parallel()
+	implementation := []LineStep{{Phase: Implementing, Role: Implementer, Implements: true}}
+	a := Task{ID: "a", State: TaskDone, PassedHead: "head-a", Line: implementation}
+	b := Task{ID: "b", State: TaskDone, PassedHead: "head-b", Line: implementation}
+	k := Task{ID: "k", State: TaskDone, Needs: []string{"a"}, Line: []LineStep{{Attests: true}}}
+	m := Task{ID: "m", State: TaskRunning, At: 1, Line: implementation, Needs: []string{"a"},
+		JoinedHead: "head-m", JoinedInputs: []Input{{Key: "attestation:a:k:1", Head: "head-k"}}}
+	for _, tc := range []struct {
+		name   string
+		c      Task
+		needed []Input
+		hasAll bool
+	}{
+		{"kept the step", Task{ID: "c", Needs: []string{"a"}, Line: []LineStep{{Attests: true}}},
+			[]Input{{Key: "attestation:a:c:1", Head: "head-c"}, {Key: "attestation:a:k:1", Head: "head-k"}}, false},
+		{"dropped the step", Task{ID: "c", Needs: []string{"a"}, Line: []LineStep{{Role: "acceptance"}}},
+			[]Input{{Key: "attestation:a:k:1", Head: "head-k"}}, true},
+		{"kept the step for a different input", Task{ID: "c", Needs: []string{"b"}, Line: []LineStep{{Attests: true}}},
+			[]Input{{Key: "attestation:a:k:1", Head: "head-k"}}, true},
+		{"moved the step", Task{ID: "c", Needs: []string{"a"}, Line: []LineStep{{Role: "acceptance"}, {Attests: true}}},
+			[]Input{{Key: "attestation:a:k:1", Head: "head-k"}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := tc.c
+			c.State = TaskDone
+			s := State{Issue: "LEG-7", Generation: 1, Attests: true, Tasks: []Task{a, b, c, k, m}, Evidence: []Attestation{
+				{Task: "a", Attester: "c", Position: 1, SourceHead: "head-a", ReadHead: "head-c", Verdict: VerdictPass},
+				{Task: "a", Attester: "k", Position: 1, SourceHead: "head-a", ReadHead: "head-k", Verdict: VerdictPass},
+			}, Runs: []Run{{Task: "m", Place: 1, Role: Implementer, Claim: "impl-m", Entry: 1, Given: true}}}
+			if got := neededAttestationHeads(s, m); !slices.Equal(got, tc.needed) {
+				t.Errorf("heads the ancestry read compares = %v, want %v", got, tc.needed)
+			}
+			if got := containsAttestationHeads(s, m); got != tc.hasAll {
+				t.Errorf("the gate says the read has every required head = %t, want %t", got, tc.hasAll)
+			}
+
+			// M has just become eligible for notices. No earlier mark can hide a stale one.
+			next, effects := Step(s, NewSettle(100))
+			var notices []string
+			for _, e := range effects {
+				if e.Kind == EffectTell && e.Tell.Task == "m" {
+					notices = append(notices, e.Tell.Why)
+				}
+			}
+			if len(notices) != len(tc.needed) {
+				t.Fatalf("the settle sent M notices %q, want one for each head in %v", notices, tc.needed)
+			}
+			for _, in := range tc.needed {
+				if !slices.ContainsFunc(notices, func(body string) bool {
+					return strings.Contains(body, "attestation at head "+in.Head+" ")
+				}) {
+					t.Errorf("the settle did not tell M about %s: %q", in.Head, notices)
+				}
+			}
+			if _, effects := Step(next, NewSettle(101)); slices.ContainsFunc(effects, func(e Effect) bool {
+				return e.Kind == EffectTell && e.Tell.Task == "m"
+			}) {
+				t.Errorf("a second settle sent M another notice: %+v", effects)
+			}
+		})
+	}
+}
+
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 // A failure's names are refused with these codes and words, which the worker reads.
 func TestTheAttestationRefusalsWords(t *testing.T) {
 	t.Parallel()
@@ -255,7 +323,8 @@ func attestSequences() []sequence {
 			Session: "s-impl-a", Completed: 50}}
 	})
 	failA := cReport(func(r *Report) { cFail(r); r.FailedTasks = []string{"a"} })
-	failCarried := Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail", Body: failBody}
+	failCarried := Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail", Body: failBody,
+		Record: "rec-c"}
 
 	// Persisted runs may already have returned an input before their handoff arrived.
 	late := State{
@@ -559,7 +628,8 @@ func attestSequences() []sequence {
 				s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "m", Place: 3, Role: Implementer, Entry: 2}}
 				s.LastEffect = 4
 			}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "m", Place: 3, Phase: Retro, Entry: 2,
-				Report: Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "m1", Verdict: VerdictPass, Summary: "tests pass", Body: testBody}}},
+				Report: Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "m1", Verdict: VerdictPass, Summary: "tests pass", Body: testBody,
+					Record: "rec-m"}}},
 				openStep(2, "LEG-7/m/3/implementer/2", 1), finished(3, "m", 2, Tester, Testing, "tests pass", VerdictPass),
 				stepEnd(4, StepRecord{Task: "m", Place: 2, Role: Tester, Claim: cTester, Entry: 1, Result: ResultPassed, Record: "rec-m", Commit: "m1"})}}},
 		},
@@ -629,7 +699,14 @@ func attestSequences() []sequence {
 			start:   late,
 			steps: []step{{NewReport(200, lateReport), with(lateTaken, func(s *State) { s.LastEffect = 2 }), []Effect{{ID: 1, Kind: EffectLateReview, Late: LateReview{
 				Claim: cImplA, Role: Implementer, Task: "a", Reviewed: "c",
+<<<<<<< HEAD
 				Report:     Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "c1", Verdict: VerdictFail, Summary: "reviewed", Body: reviewBody},
+||||||| merged common ancestors
+				Report:     Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "c1", Summary: "reviewed", Body: reviewBody},
+=======
+				Report: Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "c1", Summary: "reviewed", Body: reviewBody,
+					Record: "rec-c-review"},
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 				ReviewHead: "c1", ReviewBody: "fix a"}},
 				{ID: 2, Kind: EffectReportStep, Step: StepRecord{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Record: "rec-c-review"}}}}},
 		},

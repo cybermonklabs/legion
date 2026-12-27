@@ -169,10 +169,10 @@ func (issue *restoreIssue) document(slug, name string, primary bool, role, markd
 		if _, err := tx.Exec(ctx, `
 			insert into artifact_versions (artifact_id, number, markdown, authors)
 			values ($1, 1, $2, '[{"kind":"user","id":"alice"}]')
-		`, id, written); err != nil {
+		`, id, written.Markdown); err != nil {
 			return err
 		}
-		_, write, err := issue.service.IndexDocumentReferences(ctx, id, 1, written)
+		_, write, err := issue.service.IndexDocumentReferences(ctx, id, 1, written.Markdown)
 		if err != nil {
 			return err
 		}

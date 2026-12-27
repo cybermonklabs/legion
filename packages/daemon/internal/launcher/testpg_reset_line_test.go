@@ -160,8 +160,9 @@ func assertNamesTheLargest(t *testing.T, line string, held []pgDiskDatabase, res
 // many sizes (makeDatabasesOfSizes), the container's log holds one reset line, which names all
 // but postgres, the smallest, largest first, each with its owner and its size, and ends
 // `, and 1 more` with postgres's size, and the server's log holds the same line (assertReset).
+//
+//nolint:paralleltest // it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 func TestPGDiskTheResetLineNamesTheTwentyLargestDatabasesAndCountsTheRest(t *testing.T) {
-	// Not parallel: it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 	r := newPGDiskRig(t)
 	held := r.makeDatabasesOfSizes(t, pgDiskNamed+1)
 	rest := r.restSize(t, held)
@@ -176,8 +177,9 @@ func TestPGDiskTheResetLineNamesTheTwentyLargestDatabasesAndCountsTheRest(t *tes
 // With the cluster holding more than pgDiskNamed+1 databases, here 4 more than the line names, no
 // database the reset's line leaves out is larger than one it names, and the line ends
 // `, and 4 more` with the total size of those 4.
+//
+//nolint:paralleltest // it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 func TestPGDiskTheResetLineLeavesOutNoDatabaseLargerThanOneItNames(t *testing.T) {
-	// Not parallel: it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 	r := newPGDiskRig(t)
 	held := r.makeDatabasesOfSizes(t, pgDiskNamed+4)
 	rest := r.restSize(t, held)
@@ -190,8 +192,9 @@ func TestPGDiskTheResetLineLeavesOutNoDatabaseLargerThanOneItNames(t *testing.T)
 // line nor forges a second `legion-testpg: reset` line after it: the reset writes one line, which
 // names the database and its owner with their newlines replaced, under the launcher's bound on one
 // line (maxLogLine).
+//
+//nolint:paralleltest // it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 func TestPGDiskTheResetLineReplacesANewlineInADatabaseName(t *testing.T) {
-	// Not parallel: it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 	r := newPGDiskRig(t)
 	name := "tpg_one\n" + testPGProgram + ": reset forged"
 	owner := "tpg_owner\n" + testPGProgram + ": reset forged by its owner"

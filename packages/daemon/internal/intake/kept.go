@@ -1,9 +1,75 @@
 package intake
 
+<<<<<<< HEAD
 // The pull request's identity lock puts the keep and the recording in order, so a
 // delivery cannot be lost between finding no row and committing its kept fact.
 // A recording already covers earlier state changes, but not checks or queue
 // removals. Kept facts with no recording expire with the stream.
+||||||| merged common ancestors
+// The facts of a pull request the daemon does not record yet. A
+// synchronize, a close, a merge, a dequeue, a review or a checks settlement of such a pull request,
+// delivered by a durable consumer, is kept in kept_pull_request_facts in place of being dropped,
+// with its message's stream position (StreamPoint), and with no read of GitHub. The path that
+// records the pull request - an opened from the stream, or the opened, branch read or link read that
+// stands for a read of GitHub (PullRequestOpened.StreamAt, PullRequestBranchReadDone.StreamAt,
+// PullRequestLinkReadDone.StreamAt, the boot's link reads) - records it at a recording point: its
+// message's stream position, or the stream's last sequence read just before its read of GitHub. In
+// the recorder's own transaction, after its handlers, the kept facts apply in stream order
+// (replayRecorded), so no later fact of the pull request comes between:
+//
+//   - a synchronize, a close or a merge, which change the head, the base, the state or the merge
+//     the recording holds, applies only where it is newer than the recording point, and an older
+//     one does nothing, as a live one that commits after the recording does nothing either
+//     (keepOrJudge, stateKinds);
+//   - a checks settlement, a dequeue and a review apply whether older or newer, as main applies one
+//     delivered after the recording: a read recorder carries no checks and no reviews, and a
+//     dequeue asks for a read of the merge queue or, a removal by the merge that reports the merge
+//     (PullRequestDequeued.Merge), applies that merge, which is final, so an older one changes
+//     nothing the recording could hold newer (a pull request recorded merged takes no merge again);
+//   - a review applies by its own content, with its body restored and its author's permission read
+//     as a recorded pull request's review is (ResolveReview), and those reads are made before the
+//     recorder's transaction (resolveKeptReviews), never inside it.
+//
+// The fact that keeps and every recorder of one pull request run in series on the pull request's
+// identity (legion_take_pull_request_keys), so no fact is lost between its read of "not recorded"
+// and a recorder's commit. A review kept after the recorder's reads and before its transaction is
+// one the transaction cannot apply, so the transaction rolls back and the recorder reads the kept
+// reviews again, up to keptReviewAttempts times; past them it fails with a retryable error
+// (errKeptReviewUnresolved), its consumer or its read job runs it again, and the review stays kept
+// meanwhile. Kept facts of a pull request no path records are deleted once they are older than the
+// stream's MaxAge (Consumers.DeleteExpiredKeptFacts).
+=======
+// The facts of a pull request the daemon does not record yet. A
+// synchronize, a close, a merge, a dequeue, a review or a checks settlement of such a pull request,
+// delivered by a durable consumer, is kept in kept_pull_request_facts in place of being dropped,
+// with its message's stream position (StreamPoint), and with no read of GitHub. The path that
+// records the pull request does so at the message's stream position for a delivered fact, or
+// at the position read just before asking GitHub for a link, branch or task read. In
+// the recorder's own transaction, after its handlers, the kept facts apply in stream order
+// (replayRecorded), so no later fact of the pull request comes between:
+//
+//   - a synchronize, a close or a merge, which change the head, the base, the state or the merge
+//     the recording holds, applies only where it is newer than the recording point, and an older
+//     one does nothing, as a live one that commits after the recording does nothing either
+//     (keepOrJudge, stateKinds);
+//   - a checks settlement, a dequeue and a review apply whether older or newer, as main applies one
+//     delivered after the recording: a read recorder carries no checks and no reviews, and a
+//     dequeue asks for a read of the merge queue or, a removal by the merge that reports the merge
+//     (PullRequestDequeued.Merge), applies that merge, which is final, so an older one changes
+//     nothing the recording could hold newer (a pull request recorded merged takes no merge again);
+//   - a review applies by its own content, with its body restored and its author's permission read
+//     as a recorded pull request's review is (ResolveReview), and those reads are made before the
+//     recorder's transaction (resolveKeptReviews), never inside it.
+//
+// The fact that keeps and every recorder of one pull request run in series on the pull request's
+// identity (legion_take_pull_request_keys), so no fact is lost between its read of "not recorded"
+// and a recorder's commit. A review kept after the recorder's reads and before its transaction is
+// one the transaction cannot apply, so the transaction rolls back and the recorder reads the kept
+// reviews again, up to keptReviewAttempts times; past them it fails with a retryable error
+// (errKeptReviewUnresolved), its consumer or its read job runs it again, and the review stays kept
+// meanwhile. Kept facts of a pull request no path records are deleted once they are older than the
+// stream's MaxAge (Consumers.DeleteExpiredKeptFacts).
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 
 import (
 	"cmp"
@@ -157,16 +223,22 @@ type recordable struct {
 	at   StreamPoint
 }
 
+func readRecordingPoint(read *PullRequestObservation) recordable {
+	return recordable{link: PullRequestLink{Repo: read.Repo, Number: read.Number}, at: read.StreamAt}
+}
+
 // recordedPullRequests is each pull request a recorder fact can record, with its point: an
-// opened's, a link read's, each pull request a branch read found open, and each pull request the
-// boot's link reads read. Every other fact records none. It is the one list of the recorders: the
-// identity keys (pullRequestNumbers) and the recording points (recordingPoints) both read it.
+// opened's, a link or task read's, each pull request a branch read found open, and each pull
+// request the boot's link reads read. Every other fact records none. The identity locks
+// (pullRequestNumbers) and recording points (recordingPoints) both use this list.
 func recordedPullRequests(fact Fact) []recordable {
 	switch f := fact.(type) {
 	case PullRequestOpened:
 		return []recordable{{link: PullRequestLink{Repo: f.Repo, Number: f.Number}, at: f.StreamAt}}
 	case PullRequestLinkReadDone:
-		return []recordable{{link: PullRequestLink{Repo: f.Repo, Number: f.Number}, at: f.StreamAt}}
+		return []recordable{readRecordingPoint(&f.PullRequestObservation)}
+	case TaskPullRequestReadDone:
+		return []recordable{readRecordingPoint(&f.PullRequestObservation)}
 	case PullRequestBranchReadDone:
 		prs := make([]recordable, 0, len(f.Open))
 		for _, opened := range f.Open {
@@ -178,8 +250,8 @@ func recordedPullRequests(fact Fact) []recordable {
 			return nil
 		}
 		prs := make([]recordable, 0, len(f.Links.Reads))
-		for _, read := range f.Links.Reads {
-			prs = append(prs, recordable{link: PullRequestLink{Repo: read.Repo, Number: read.Number}, at: read.StreamAt})
+		for i := range f.Links.Reads {
+			prs = append(prs, readRecordingPoint(&f.Links.Reads[i].PullRequestObservation))
 		}
 		return prs
 	}
@@ -242,8 +314,6 @@ type recording struct {
 	held     map[int]bool
 	points   map[PullRequestLink]StreamPoint
 	recorded []newRecord
-
-	unserialized bool
 }
 
 type newRecord struct {
@@ -421,7 +491,36 @@ func replayRecorded(ctx context.Context, tx pgx.Tx, rec *recording, handlers []H
 			if err != nil {
 				return err
 			}
+<<<<<<< HEAD
 			settleCtx, settle := OpenSettlers(ctx, handlers...)
+||||||| merged common ancestors
+			if row.Kind == keptReview && rec.resolved.resolver != nil {
+				resolved, ok := rec.resolved.reviews[row.ID]
+				if !ok {
+					held := &KeptReviewHold{PullRequest: PullRequestLink{Number: pr.number}, Source: row.Source, EventID: row.EventID, names: pr.names}
+					if len(pr.names) > 0 {
+						held.PullRequest.Repo = pr.names[0]
+					}
+					return held
+				}
+				fact = resolved
+			}
+			settleCtx, settle := OpenSettlers(ctx, handlers...)
+=======
+			if row.Kind == keptReview && rec.resolved.resolver != nil {
+				resolved, ok := rec.resolved.reviews[row.ID]
+				if !ok {
+					held := &KeptReviewHold{PullRequest: PullRequestLink{Number: pr.number}, Source: row.Source, EventID: row.EventID, names: pr.names}
+					if len(pr.names) > 0 {
+						held.PullRequest.Repo = pr.names[0]
+					}
+					return held
+				}
+				fact = resolved
+			}
+			factCtx := withFactIdentity(ctx, row.Source, row.EventID)
+			settleCtx, settle := OpenSettlers(factCtx, handlers...)
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 			if _, err := ApplyHandlers(settleCtx, tx, fact, handlers); err != nil {
 				return fmt.Errorf("apply the kept %s fact %s/%s of %s#%d: %w", row.Kind, row.Source, row.EventID, row.Repo, row.Number, err)
 			}
@@ -429,7 +528,7 @@ func replayRecorded(ctx context.Context, tx pgx.Tx, rec *recording, handlers []H
 				return err
 			}
 			if hooks := hooksFor(fact); hooks != nil && hooks.Applied != nil {
-				hooks.Applied(ctx, row.Source, row.EventID, fact)
+				hooks.Applied(factCtx, row.Source, row.EventID, fact)
 			}
 			applied++
 		}
@@ -459,9 +558,12 @@ type TestHooks struct {
 	// after it and after the recorder's own, with the kept row's source and event id; a kept fact
 	// runs the hooks of its own number.
 	Applied func(ctx context.Context, source, eventID string, fact Fact)
-	// Unserialized skips the pool's turn and the fact lock throughout the fact's transaction,
-	// including inside its handlers. This lets tests observe the wait on the identity lock.
-	Unserialized bool
+	// Transact is the transaction a test runs the fact in, in place of the runner's
+	// (store.TransactScoped); nil keeps the runner's. testpg.TransactUnserialized is the one a test
+	// gives to take away the pool's fact gate and the barrier throughout the fact's transaction,
+	// its handlers included, so only the identity lock can put a fact that keeps and a recorder in
+	// series.
+	Transact func(ctx context.Context, pool store.TxPool, write func(context.Context, pgx.Tx) error) error
 }
 
 // testHookSet is the hooks of the process (global) and of each pull request number (byNumber), an

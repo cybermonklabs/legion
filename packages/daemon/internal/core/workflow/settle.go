@@ -87,20 +87,16 @@ func rerunStarted(s State, t Task, place int64) bool {
 // the current generation (unreadable); or it implements and its pass went stale (passMoved).
 // While a task verifies, the pass holds an eligible return instead (returnLacking).
 func returnsLacking(s State, t Task) bool {
-	return s.Attests && !s.Lingers && !onMain(t) &&
+	return s.Attests && !s.Lingers && !t.PullRequestWork && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
 		(readLacksInput(s, t) || implements(t) && unreadable(s, t) || implements(t) && passMoved(s, t))
 }
 
-// rejoinsUnread says whether the settle's last pass rejoins task t of s (rejoinAttester: a new join,
-// its own step runs again): the plan attests, the tree does not linger, t's work is not on main (it
-// stands as on main and holds no task), t passed, or merges and waits for attestation at the merge's
-// gate, implements nothing, and cannot be read (unreadable) or its pass went stale (passMoved).
-// While a task verifies, rejoinAttester holds an eligible rejoin instead.
+// Rejoining writes a branch, so it cannot repair a stale pass of an existing pull request.
 func rejoinsUnread(s State, t Task) bool {
 	return s.Attests && !s.Lingers && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
-		!implements(t) && (unreadable(s, t) || passMoved(s, t))
+		!ownsWork(t) && (unreadable(s, t) || passMoved(s, t))
 }
 
 // passMoved says whether t's pass went stale: t passed or waits at its merge's gate
@@ -139,6 +135,10 @@ func forwardWaits(s State, t Task) (string, bool) {
 		return "", false
 	}
 	if t.State == TaskPassed || t.State == TaskRunning && WaitsAtMergeGate(t) {
+		// retryPullRequestAttester asks only for the first missing pass of an imported task.
+		if t.PullRequestWork {
+			return "", false
+		}
 		return t.JoinedHead, forwardDue(t, t.JoinedHead)
 	}
 	step, ok := stepAt(t, t.At)
@@ -427,7 +427,7 @@ func lastReport(s State, t Task) Handoff {
 		word = ""
 	}
 	return Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit, Verdict: row.Verdict,
-		Summary: row.Summary, Body: row.Report}
+		Summary: row.Summary, Body: row.Report, Record: row.Record}
 }
 
 // joinCarried makes the join of the issue's own running tasks whose join wait a re-admission carried
@@ -445,6 +445,9 @@ func (st *stepping) joinCarried() {
 	}
 	for ti := range st.s.Tasks {
 		t := st.s.Tasks[ti]
+		if t.PullRequestWork {
+			continue
+		}
 		step, ok := stepAt(t, t.At)
 		if !ok || t.State != TaskRunning || t.Wait != WaitJoin || !t.JoinUnqueued || t.AgentHeldByChildren {
 			continue

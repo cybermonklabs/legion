@@ -372,38 +372,80 @@ test("a 409 from the daemon is its answer and is never retried", async () => {
   expect(updates).toEqual([]);
 });
 
-test("sign_off waits out a restarting daemon with a fresh grant on each attempt, and a 409 is not retried", async () => {
-  const live = liveDaemon();
+test("sign_off waits out a restarting daemon with a fresh grant and the place it was given on each attempt, and the daemon's refusal of a place is not retried", async () => {
+  // The daemon refuses connections while it restarts, then goes down again once it has the first
+  // sign-off and before it answers: the proxy in front of it answers its own 502 page, so that
+  // sign-off may have landed. Its retry names the same acceptance, so the daemon judges the retry
+  // against the acceptance the task stands at now and never takes it for the task's next one.
+  const answered: string[] = [];
+  const signOffs: unknown[] = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: async (request) => {
+      const route = new URL(request.url).pathname;
+      answered.push(route);
+      if (route === "/legion/v1/grants") return new Response(daemonFixture("grant.json"));
+      if (route !== "/legion/v1/signoff") return new Response("no route", { status: 404 });
+      signOffs.push(await request.json());
+      return signOffs.length === 1
+        ? new Response("<html>502 Bad Gateway</html>", { status: 502 })
+        : new Response(daemonFixture("signoff.json"));
+    },
+  });
+  stops.push(() => server.stop(true));
   const clock = virtualClock();
-  const tool = toolFor("architect", restartingClient(live.url, refusingOrigin(), 2), clock);
+  const tool = toolFor(
+    "architect",
+    restartingClient(`http://127.0.0.1:${server.port}`, refusingOrigin(), 2),
+    clock
+  );
 
-  const { result, updates } = await run(tool, { op: "sign_off", issue: "LEGION-208" });
+  const { result, updates } = await run(tool, { op: "sign_off", issue: "LEGION-208", place: 4 });
 
   expect(result).toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
-  expect(live.answered).toEqual(["/legion/v1/grants", "/legion/v1/signoff"]);
-  expect(clock.waits).toEqual([500, 1000]);
+  expect(answered).toEqual([
+    "/legion/v1/grants",
+    "/legion/v1/signoff",
+    "/legion/v1/grants",
+    "/legion/v1/signoff",
+  ]);
+  const { grantId } = JSON.parse(daemonFixture("grant.json")) as { readonly grantId: string };
+  expect(signOffs).toEqual([
+    { grantId, issue: "LEGION-208", place: 4 },
+    { grantId, issue: "LEGION-208", place: 4 },
+  ]);
+  expect(clock.waits).toEqual([500, 1000, 2000]);
   expect(updates).toHaveLength(1);
   expect(updates[0]).toContain("sign_off is being retried");
 
-  const refusing = liveDaemon({
-    path: "/legion/v1/signoff",
-    status: 409,
-    body: {
-      error: "LEGION-208 is in phase reviewing, not accepting; this sign-off changed nothing",
-      code: "SIGNOFF_OUTSIDE_ACCEPTING",
-    },
-  });
-  const quiet = virtualClock();
-  const refused = await run(
-    toolFor("architect", restartingClient(refusing.url, refusingOrigin(), 0), quiet),
-    { op: "sign_off", issue: "LEGION-208" }
-  );
-  expect(refused.result.isError).toBe(true);
-  expect(refused.result.content[0]).toMatchObject({
-    text: expect.stringContaining("409 SIGNOFF_OUTSIDE_ACCEPTING"),
-  });
-  expect(refusing.answered.filter((route) => route === "/legion/v1/signoff")).toHaveLength(1);
-  expect(quiet.waits).toEqual([]);
+  // The daemon's own refusals of a sign-off's place, which its golden test writes
+  // (TestASignOffOfATaskThatAcceptsTwiceNamesItsAcceptanceGolden in packages/daemon/internal/api):
+  // each is its answer, passed on whole and never retried.
+  for (const [parameters, status, fixture] of [
+    [{ op: "sign_off", issue: "LEGION-208" }, 400, "signoff-place-required.json"],
+    [{ op: "sign_off", issue: "LEGION-208", place: 1 }, 409, "signoff-place-stale.json"],
+  ] as const) {
+    const refusal = JSON.parse(daemonFixture(fixture)) as {
+      readonly code: string;
+      readonly error: string;
+    };
+    const refusing = liveDaemon({ path: "/legion/v1/signoff", status, body: refusal });
+    const quiet = virtualClock();
+    const refused = await run(
+      toolFor("architect", restartingClient(refusing.url, refusingOrigin(), 0), quiet),
+      parameters
+    );
+    expect(refused.result.isError).toBe(true);
+    expect(refused.result.content).toEqual([
+      {
+        type: "text",
+        text: `POST /legion/v1/signoff failed with ${status} ${refusal.code}: ${refusal.error}`,
+      },
+    ]);
+    expect(refusing.answered).toEqual(["/legion/v1/grants", "/legion/v1/signoff"]);
+    expect(quiet.waits).toEqual([]);
+  }
 });
 
 test("a 503 from a proxy in front of the daemon is retried like a refused connection", async () => {

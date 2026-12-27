@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -34,7 +35,7 @@ const (
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Database(t, "legion_legacy_wait_deploy"))
+	st, err := testpg.OpenStore(ctx, testdb.Database(t, "legion_legacy_wait_deploy"))
 	if err != nil {
 		t.Fatalf("open the store of the release before: %v", err)
 	}
@@ -45,9 +46,19 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	widened := false
 	for _, migration := range all {
+<<<<<<< HEAD
 		if migration.Version >= legacyAgentWaitsMigration && migration.Version != pullRequestApprovalStamp &&
 			migration.Version != attestationPullsStamp && migration.Version != attestationBlockIdentityStamp &&
 			migration.Version != startFreshStamp {
+||||||| merged common ancestors
+		// The current record writer needs start_fresh to seed the pre-conversion rows.
+		if migration.Version >= legacyAgentWaitsMigration && !strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
+=======
+		// The current record writer needs start_fresh and the columns of an existing pull request's
+		// work to seed the pre-conversion rows.
+		if migration.Version >= legacyAgentWaitsMigration && !strings.HasSuffix(migration.Name, "_start_fresh.up.sql") &&
+			!strings.HasSuffix(migration.Name, "_existing_pull_request_work.up.sql") {
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

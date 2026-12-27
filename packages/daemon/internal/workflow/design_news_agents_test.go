@@ -14,9 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // holderRecords is every holder record of issue in tree as every reader reads them
@@ -130,7 +131,7 @@ func TestEachOpenStepSettlesTheOpeningOfItsOwnAgent(t *testing.T) {
 	})
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
-	if err := store.Transact(engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(engine.OpenFact(t.Context()), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		return engine.tellGateMoved(ctx, tx, gatedRoot, record.DesignStepSpec, "artifact-208", 3, 3, true, nil, nil)
 	}); err != nil {
 		t.Fatalf("tell the opening of version 3: %v", err)
@@ -232,7 +233,7 @@ func TestTwoTasksOfOneRoleAreEachToldTheOpeningOnTheirOwnClaim(t *testing.T) {
 	}
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
-	if err := store.Transact(engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(engine.OpenFact(t.Context()), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		return engine.tellGateMoved(ctx, tx, gatedRoot, record.DesignStepSpec, "artifact-208", 3, 3, true, nil, nil)
 	}); err != nil {
 		t.Fatalf("tell the opening of version 3: %v", err)
@@ -260,7 +261,7 @@ func TestTwoTasksOfOneRoleAreEachToldTheOpeningOnTheirOwnClaim(t *testing.T) {
 		}
 	}
 
-	if err := store.Transact(engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(engine.OpenFact(t.Context()), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		return engine.tellGateMoved(ctx, tx, gatedRoot, record.DesignStepSpec, "artifact-208", 3, 4, false, nil, nil)
 	}); err != nil {
 		t.Fatalf("tell the close at version 4: %v", err)
@@ -298,7 +299,7 @@ func TestAGateMoveTellsASharedKeyedClaimOnce(t *testing.T) {
 	}
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
-	if err := store.Transact(engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(engine.OpenFact(t.Context()), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		return engine.tellGateMoved(ctx, tx, root.Key, record.DesignStepSpec, "artifact-208", 3, 4, false, nil, nil)
 	}); err != nil {
 		t.Fatalf("tell the close at version 4: %v", err)

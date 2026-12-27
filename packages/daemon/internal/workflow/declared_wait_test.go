@@ -13,12 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func claimRunOf(t *testing.T, pool *pgxpool.Pool, issue string, generation uint64, token claim.Token) record.Run {
@@ -53,7 +54,7 @@ func runWaitOf(t *testing.T, pool *pgxpool.Pool, ref record.StepRef) record.Run 
 
 func applyWaitFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.Fact) intake.Result {
 	t.Helper()
-	result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "test", id, fact, engine, admissionStub{}, WaitReconciler{Engine: engine})
+	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "test", id, fact, engine, admissionStub{}, WaitReconciler{Engine: engine})
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply %s: result %+v, error %v", id, result, err)
 	}
@@ -78,7 +79,7 @@ func declareWaitOn(t *testing.T, pool *pgxpool.Pool, engine *Engine, run record.
 // logs the end at the commit (endRunWait).
 func inFactTx(t *testing.T, pool *pgxpool.Pool, write func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
-	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), write); err != nil {
+	if err := store.TransactScoped(t.Context(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), write); err != nil {
 		t.Fatal(err)
 	}
 }

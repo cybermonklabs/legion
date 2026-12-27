@@ -50,37 +50,43 @@ func cmdGitHubSession(args []string, stderr io.Writer) int {
 	if err := flags.Parse(args); err != nil {
 		return exitUsage(err)
 	}
-	fail := func(err error, code int) int {
+	report := func(err error) {
 		fmt.Fprintf(stderr, "agent-secrets github-session: %s\n", redact.OneLine(err.Error()))
-		return code
 	}
 	if flags.NArg() != 0 || *profile == "" || strings.Contains(*profile, "=") || strings.Count(*target, "/") != 1 || *readyFD < 3 {
-		return fail(errors.New("--runtime-dir, --profile, --target OWNER/REPO and --ready-fd are required"), exitUsageError)
+		report(errors.New("--runtime-dir, --profile, --target OWNER/REPO and --ready-fd are required"))
+		return exitUsageError
 	}
 	if _, err := parseNameArgs([]string{*profile}); err != nil {
-		return fail(err, exitUsageError)
+		report(err)
+		return exitUsageError
 	}
 	locations, err := record.TargetLocations([]string{*profile}, []string{*target})
 	if err != nil {
-		return fail(err, exitUsageError)
+		report(err)
+		return exitUsageError
 	}
 	root, err := openGitHubSessionDir(*dir)
 	if err != nil {
-		return fail(err, exitUsageError)
+		report(err)
+		return exitUsageError
 	}
 	defer root.Close()
 	ready := os.NewFile(uintptr(*readyFD), "github-session readiness")
 	if ready == nil {
-		return fail(errors.New("--ready-fd does not name an open pipe"), exitUsageError)
+		report(errors.New("--ready-fd does not name an open pipe"))
+		return exitUsageError
 	}
 	defer ready.Close()
 	readiness, err := ready.Stat()
 	if err != nil || readiness.Mode()&os.ModeNamedPipe == 0 {
-		return fail(errors.New("--ready-fd does not name an open pipe"), exitUsageError)
+		report(errors.New("--ready-fd does not name an open pipe"))
+		return exitUsageError
 	}
 	liveness, err := os.Stdin.Stat()
 	if err != nil || liveness.Mode()&os.ModeNamedPipe == 0 || os.SameFile(liveness, readiness) {
-		return fail(errors.New("stdin must be a separate launcher liveness pipe"), exitUsageError)
+		report(errors.New("stdin must be a separate launcher liveness pipe"))
+		return exitUsageError
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -93,14 +99,16 @@ func cmdGitHubSession(args []string, stderr io.Writer) int {
 	defer endStartup()
 	base := brokerBaseURL()
 	if base.Empty() {
-		return fail(errors.New("AGENT_SECRETS_URL must name the session's broker"), exitUsageError)
+		report(errors.New("AGENT_SECRETS_URL must name the session's broker"))
+		return exitUsageError
 	}
 	// The launcher has already enrolled. Do not enroll the machine, start a sign-in, or
 	// wait for a key file to appear while the launcher waits for readiness.
 	var signer Signer
 	if dir := os.Getenv("AGENT_SECRETS_KEY_DIR"); dir != "" {
 		if _, signer, err = keyDirSource(dir).build(startup); err != nil {
-			return fail(err, 1)
+			report(err)
+			return 1
 		}
 	} else {
 		sock, _ := helperSocket()
@@ -116,9 +124,10 @@ func cmdGitHubSession(args []string, stderr io.Writer) int {
 	}
 	grant, err := acquire(startup, "")
 	if err != nil {
-		return fail(err, 1)
+		report(err)
+		return 1
 	}
-	return serveGitHubSession(ctx, startup, endStartup, root, *dir, ready, grant, acquire, stderr, fail)
+	return serveGitHubSession(ctx, startup, endStartup, root, *dir, ready, grant, acquire, stderr, report)
 }
 
 type githubSessionGrant struct {
@@ -244,7 +253,7 @@ func (g githubSessionGrant) route(sentinel string, redirects *githubSessionRedir
 	}, nil
 }
 
-func serveGitHubSession(ctx, startup context.Context, endStartup context.CancelFunc, root *os.Root, dir string, ready *os.File, grant githubSessionGrant, acquire func(context.Context, string) (githubSessionGrant, error), stderr io.Writer, fail func(error, int) int) int {
+func serveGitHubSession(ctx, startup context.Context, endStartup context.CancelFunc, root *os.Root, dir string, ready *os.File, grant githubSessionGrant, acquire func(context.Context, string) (githubSessionGrant, error), stderr io.Writer, report func(error)) int {
 	if ctx.Err() != nil {
 		return 0
 	}
@@ -252,7 +261,8 @@ func serveGitHubSession(ctx, startup context.Context, endStartup context.CancelF
 	redirects := &githubSessionRedirects{urls: make(map[string]time.Time)}
 	route, err := grant.route(sentinel, redirects, stderr)
 	if err != nil {
-		return fail(err, 1)
+		report(err)
+		return 1
 	}
 	var active atomic.Pointer[githubSessionRoute]
 	active.Store(route)
@@ -260,13 +270,15 @@ func serveGitHubSession(ctx, startup context.Context, endStartup context.CancelF
 	socket := filepath.Join(dir, githubSessionSocket)
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
 	if err != nil {
-		return fail(fmt.Errorf("listen on the pilot socket: %w", redact.File(err)), 1)
+		report(fmt.Errorf("listen on the pilot socket: %w", redact.File(err)))
+		return 1
 	}
 	defer listener.Close()
 	listener.SetUnlinkOnClose(false)
 	defer root.Remove(githubSessionSocket)
 	if err := root.Chmod(githubSessionSocket, 0600); err != nil {
-		return fail(fmt.Errorf("set the pilot socket permissions: %w", redact.File(err)), 1)
+		report(fmt.Errorf("set the pilot socket permissions: %w", redact.File(err)))
+		return 1
 	}
 	files := []struct{ name, data string }{
 		{"config.yml", fmt.Sprintf("version: '1'\nhttp_unix_socket: %q\ntelemetry: disabled\nprompt: disabled\n", socket)},
@@ -275,12 +287,14 @@ func serveGitHubSession(ctx, startup context.Context, endStartup context.CancelF
 	for _, file := range files {
 		opened, err := root.OpenFile(file.name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
-			return fail(fmt.Errorf("create %s: %w", file.name, redact.File(err)), 1)
+			report(fmt.Errorf("create %s: %w", file.name, redact.File(err)))
+			return 1
 		}
 		defer root.Remove(file.name)
 		_, writeErr := io.WriteString(opened, file.data)
 		if err := errors.Join(writeErr, opened.Close()); err != nil {
-			return fail(fmt.Errorf("write %s: %w", file.name, redact.File(err)), 1)
+			report(fmt.Errorf("write %s: %w", file.name, redact.File(err)))
+			return 1
 		}
 	}
 	server := &http.Server{
@@ -310,13 +324,16 @@ func serveGitHubSession(ctx, startup context.Context, endStartup context.CancelF
 		return 0
 	}
 	if startup.Err() != nil {
-		return fail(errors.New("pilot startup deadline elapsed before readiness"), 1)
+		report(errors.New("pilot startup deadline elapsed before readiness"))
+		return 1
 	}
 	if _, err := io.WriteString(ready, "ready\n"); err != nil {
-		return fail(errors.New("the launcher did not receive readiness"), 1)
+		report(errors.New("the launcher did not receive readiness"))
+		return 1
 	}
 	if err := ready.Close(); err != nil {
-		return fail(errors.New("close the launcher readiness pipe"), 1)
+		report(errors.New("close the launcher readiness pipe"))
+		return 1
 	}
 	endStartup()
 	if err := renewGitHubSession(ctx, grant, acquire, done, func(next githubSessionGrant) error {
@@ -326,7 +343,8 @@ func serveGitHubSession(ctx, startup context.Context, endStartup context.CancelF
 		}
 		return err
 	}, stderr); err != nil {
-		return fail(err, 1)
+		report(err)
+		return 1
 	}
 	return 0
 }

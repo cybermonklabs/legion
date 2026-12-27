@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // appliedFactKinds is every fact type the workflow's and admission's entry functions act on, read
@@ -97,7 +98,7 @@ func appliedFactKinds(t *testing.T) []string {
 			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
 			PullRequestOpened PullRequestReviewRequests PullRequestDraft PullRequestSynchronized Push
 			ReparentRead RestartPhase RetroBoundEnded RetroReport RetryOrEscalate SessionLost
-			SessionStoreFault SignOff TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue WaitNews
+			SessionStoreFault SignOff StackedCarryReadDone TaskJoined TaskPullRequestReadDone TaskStopped VolumeNearFull WaitDeclared WaitDue WaitNews
 			WorkerBackgroundStalled WorkerSilent`,
 		"admit.go": `
 			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
@@ -256,7 +257,7 @@ func TestTheEndOfARunReadsNoOtherIssuesRuns(t *testing.T) {
 		})
 		counter := &statementCounter{}
 		counted := countedPool(t, pool, counter)
-		if _, err := intake.ApplyFact(context.Background(), countedFixturePool(counted), "dispatch", "park-planning", intake.DispatchIssue{Key: planning, ResolvedRepo: "acme/widgets", Seq: 4,
+		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(counted), "dispatch", "park-planning", intake.DispatchIssue{Key: planning, ResolvedRepo: "acme/widgets", Seq: 4,
 			Type: "issue.updated", Status: "backlog", Title: planning, Parent: finishedRoot, Rank: "B", HandedOver: true}, engine); err != nil {
 			t.Fatalf("park %s: %v", planning, err)
 		}
@@ -413,6 +414,11 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 					t.Fatalf("%s's pull request holds first read %+v and merge forward %+v, want the first read released and nothing asked", awaiting, pr.ConflictRead, pr.MergeForward)
 				}
 			}}},
+		"TaskPullRequestReadDone": {{name: "a binding answer leaves an ordinary task running", arrange: none,
+			source: "outbox", fact: intake.TaskPullRequestReadDone{
+				Issue: planning, PullRequestObservation: intake.PullRequestObservation{Repo: "acme/widgets", Number: 5},
+				Generation: 1, Task: "default", PlanVersion: 1,
+			}, keeps: planning}},
 		// A check's state at a head is held in the record and moves nothing (workflow's
 		// checkState), so the child that stands in testing keeps its step and its run.
 		"DispatchCheckState": {{name: "a check's state of a child that stands in testing keeps its step", arrange: none,
@@ -521,7 +527,13 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.PullRequestSynchronized{}, intake.Push{}, intake.BasePush{}, intake.PullRequestChecks{},
 		intake.PullRequestMergeability{}, intake.PullRequestClosed{}, intake.PullRequestDequeued{},
 		intake.PullRequestReviewRequests{}, intake.PullRequestDraft{}, intake.PullRequestMergeStateUnread{},
+<<<<<<< HEAD
 		intake.MergeQueueReadDone{}, intake.PullRequestLinkReadDone{}, intake.PullRequestBranchReadDone{}, intake.PullRequestBaseEdited{}, intake.PullRequestMissing{}, intake.ClaimLaunched{}, intake.ClaimReady{}, intake.ClaimFailed{},
+||||||| merged common ancestors
+		intake.MergeQueueReadDone{}, intake.PullRequestLinkReadDone{}, intake.PullRequestBranchReadDone{}, intake.PullRequestMissing{}, intake.ClaimLaunched{}, intake.ClaimReady{}, intake.ClaimFailed{},
+=======
+		intake.MergeQueueReadDone{}, intake.PullRequestLinkReadDone{}, intake.PullRequestBranchReadDone{}, intake.StackedCarryReadDone{}, intake.PullRequestMissing{}, intake.ClaimLaunched{}, intake.ClaimReady{}, intake.ClaimFailed{},
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 		intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.VolumeNearFull{}, intake.RetryOrEscalate{},
 		intake.RestartPhase{}, intake.SignOff{}, intake.DaemonBooted{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{},
 		intake.CheckReport{}, intake.CheckLookEnded{}, intake.CheckWakeDue{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{},

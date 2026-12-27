@@ -52,9 +52,9 @@ var experimentUnits = []ExperimentUnit{ExperimentTree, ExperimentIssue}
 // PlanGroup is `projects.<KEY>.experiments.<name>.variants[].plan`: how the issues drawn into an
 // arm are done. PlanGroupOwner runs an issue as an issue of no experiment runs: its owner gives
 // the plan with register_plan, and an issue whose owner gives none runs the project's default
-// steps. PlanGroupDefault runs the project's default steps (Project.RunsByDefault), and Legion
-// takes from the issue's owner only a version that changes nothing but the text of its running
-// task default. PlanGroupOwnerAlone is the owner doing the whole issue
+// steps. PlanGroupDefault normally runs the project's default steps (Project.RunsByDefault).
+// An owner plan with unmerged work stays in force. Legion takes only text edits to running
+// tasks in either case. PlanGroupOwnerAlone is the owner doing the whole issue
 // itself in one step, which this release refuses at load. The zero value is an arm that names no
 // plan, whose issues run as with no experiment.
 type PlanGroup string

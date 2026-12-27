@@ -205,6 +205,14 @@ def retroHoldOf (s : State) (t : Task) : RetroHold × Bool :=
   else if s.openChildren.length > 0 then ({ code := signOffChildOpen, names := openChildNames s.openChildren, before }, true)
   else (default, false)
 
+/-- A pre-merge retro is held at its own line place; a retro beside the merge has no line place. -/
+def heldRetroRole (t : Task) : String :=
+  let step := (stepAt t t.«at»).1
+  if step.phase == Retro && step.role != "" then step.role
+  else
+    let role := (stepAt t (lastImplementation t)).1.role
+    if role != "" then role else Implementer
+
 /-- Go's `holdRetro`: `t` held for its children at its retro, which starts nothing: the owner is told the step finished,
 and told the hold once for each hold and each run of the retro, in the words of the move that entered the hold, which
 `t` carries (`retroHeldMovedBack`, set by `holdsStart` from its move and kept by the settle's later tells). -/
@@ -220,7 +228,7 @@ def holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : 
     st := (emit st { (default : Effect) with
       kind := EffectNotice
       notice := { (default : Notice) with
-        to := st.s.owner, kind := NoticeRetroHeld, task := t.id, place := t.«at», role := Implementer, phase := Retro,
+        to := st.s.owner, kind := NoticeRetroHeld, task := t.id, place := t.«at», role := heldRetroRole t, phase := Retro,
         why := retroHeldWords st.s.issue hold t.retroHeldMovedBack } }).2
   return st
 

@@ -358,8 +358,9 @@ func TestABroadenedReadTakesHalfOfWhatTheFirstReadLeft(t *testing.T) {
 // on in it. Only the read its bound ended writes a warning, naming the search's record and the
 // timeout the read had, and none of the query's words, so a person can count how often the half
 // the second read is given is too little.
+//
+//nolint:paralleltest // it swaps the process-wide logger (captureLog).
 func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
-	// Not parallel: it swaps the process-wide logger (captureLog).
 	w := newFallbackWorld(t, testServerOptions{})
 	logged := captureLog(t)
 	const recordID = "5d0c9f1e-6a43-4b8e-9b0e-2f4c1a7d3e55"

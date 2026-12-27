@@ -34,10 +34,9 @@ import (
 //
 // Before, both places skipped the session as one whose consumer relays the message, with no word,
 // while its consumer's filter did not carry the topic.
+//
+//nolint:paralleltest // it swaps the clock and the memory of fanoutLeftOutLogs, the one limiter every handler of the process shares (leftOutLogLimiter.isolate), and asserts on the lines it lets through.
 func TestAFanOutThatMatchesAnEarlierBuildsRowThroughALeftOutTopicLogsIt(t *testing.T) {
-	// Not parallel: it swaps the clock and the memory of fanoutLeftOutLogs, the one limiter every
-	// handler of the process shares (leftOutLogLimiter.isolate), and asserts on the lines it
-	// lets through.
 	const leftLine = "listener left a topic out of the session's consumer filter"
 	fake := clocktest.New(time.Unix(1, 0))
 	t.Cleanup(fanoutLeftOutLogs.isolate(fake.Now))

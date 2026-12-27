@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import {
   GOING_ERROR_ANSWER_DID_NOT_ARRIVE,
   GOING_ERROR_ANSWER_FAILED,
@@ -12,6 +12,7 @@ import {
   GOING_EVENT_WAIT,
 } from "@legion/contracts";
 import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { renderWithQueries } from "../../../__tests__/query-provider";
@@ -69,6 +70,51 @@ test("a streaming answer draws its text so far and its sources, busy, with Stop 
   expect(source.getAttribute("href")).toBe("/DEMO/artifact/plan-md");
   expect(screen.getByTestId("going-answer-stop").textContent).toBe("Stop");
   expect(screen.queryByTestId("going-answer-open")).toBeNull();
+});
+
+test("the answer actions are native buttons and only Stop leaves focus in the question", async () => {
+  const user = userEvent.setup();
+  const onStop = mock(() => {});
+  const onOpenInPanel = mock(() => {});
+  renderWithQueries(
+    <MemoryRouter>
+      <input aria-label="Question" />
+      <AnswerPanel
+        answer={answerOf([text("Two issues are open\\.")])}
+        onOpenInPanel={onOpenInPanel}
+        onStop={onStop}
+        stale={false}
+      />
+    </MemoryRouter>
+  );
+  const question = screen.getByRole("textbox", { name: "Question" });
+  const stop = screen.getByRole("button", { name: "Stop" });
+  const open = screen.getByRole("button", { name: "Open in panel" });
+
+  expect(stop).toBe(screen.getByTestId("going-answer-stop"));
+  expect(open).toBe(screen.getByTestId("going-answer-open"));
+  for (const button of [stop, open]) {
+    expect(button).toBeInstanceOf(HTMLButtonElement);
+    expect(button.getAttribute("type")).toBe("button");
+  }
+
+  await user.click(question);
+  expect(document.activeElement).toBe(question);
+
+  await user.pointer({ keys: "[MouseLeft>]", target: stop });
+  expect(document.activeElement, "Stop's press moved focus off the question").toBe(question);
+  expect(onStop).not.toHaveBeenCalled();
+  await user.pointer({ keys: "[/MouseLeft]", target: stop });
+  expect(document.activeElement).toBe(question);
+  expect(onStop).toHaveBeenCalledTimes(1);
+  expect(onOpenInPanel).not.toHaveBeenCalled();
+
+  await user.pointer({ keys: "[MouseLeft>]", target: open });
+  expect(document.activeElement, "Open in panel's press did not take focus").toBe(open);
+  expect(onOpenInPanel).not.toHaveBeenCalled();
+  await user.pointer({ keys: "[/MouseLeft]", target: open });
+  expect(onOpenInPanel).toHaveBeenCalledTimes(1);
+  expect(onStop).toHaveBeenCalledTimes(1);
 });
 
 test("an answer the server replaced shows only the answer that took its place, and says so", () => {

@@ -741,9 +741,9 @@ func overlapped(lines []string) (overlap bool, err error) {
 // happened not to overlap would pass vacuously. The control is given a few attempts, since it is
 // a race it must win rather than a certainty, and a control that never interleaves is a broken
 // harness, failed here rather than reported green.
+//
+//nolint:paralleltest // its unlocked control needs two shells' 300 ms stand-in installs to overlap, which other tests' load could keep apart.
 func TestTwoRenderedInstallsSerialiseOnTheSharedBunCache(t *testing.T) {
-	// Not parallel: its unlocked control needs two shells' 300 ms stand-in installs to overlap, which
-	// other tests' load could keep apart.
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no /bin/sh in this environment")
 	}
@@ -774,8 +774,8 @@ func TestTwoRenderedInstallsSerialiseOnTheSharedBunCache(t *testing.T) {
 }
 
 // queuedInstalls and installBudget are what the wait must be big enough for, from the feature
-// rather than from the derivation: the last of the six roles of a pod whose deployment defines
-// none of its own queues behind the five installs before it, and a cold install of the plugin pair
+// rather than from the derivation: the last of the six roles of a pod queues behind the five
+// installs before it, and a cold install of the plugin pair
 // measured 505 milliseconds in an issue pod of this cluster, so a second each is a generous
 // budget. They are the lower bound the derivation exists to leave room for, and nothing in
 // installLockWait computes them.

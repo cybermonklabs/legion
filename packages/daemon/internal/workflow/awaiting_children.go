@@ -9,8 +9,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -55,7 +57,7 @@ const (
 // it came through.
 type childrenHold struct {
 	// Start is the phase whose start the move holds, one of planning through accepting or step,
-	// where a role the deployment defines works (record.OpenChildHolds).
+	// where a role the issue's plan defines works (record.OpenChildHolds).
 	Start phase.Phase
 	// Task is the task that start gives its worker, which the return carries
 	// (record.ChildrenWait.Task): the task a transition built, a retry's, or the task the run of
@@ -451,7 +453,7 @@ func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, s
 // walk (entryRunOn). The role is that of the step at s's task's place (Walk.endingRole: the step at
 // the task's place on a task with plan rows, the phase's role on an issue with none), not the role
 // the phase alone names, the first step at that phase on the task's line, which at step, where
-// every role of the deployment runs, can be an earlier step's.
+// every role of the issue's plan runs, can be an earlier step's.
 func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, s TaskScope) (record.Run, bool, error) {
 	entry, err := e.entryRunOn(ctx, tx, s.issue, s.walk, s.walk.endingRole(s.at()))
 	if err != nil {
@@ -684,6 +686,9 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		hold.Cause = "the head the step before accepting passed waited in accepting for the architect's sign-off"
 		if !stepBefore {
 			hold.Cause = "the task, whose first step is accepting, waited in accepting for the architect's sign-off"
+			if w.PullRequestWork {
+				hold.Cause = "the pull request waited in accepting for the architect's sign-off"
+			}
 		}
 		hold.Task = task(issue, at, report, "")
 		hold.TaskPull = pull.snapshot()
@@ -823,6 +828,7 @@ func undeliveredStart(issue record.Issue, at phase.Phase, role claim.Role, owed 
 // any longer. An issue in any other phase, or one that holds no start, is left as it stands.
 //
 //   - A held start of planning or implementing starts that phase, with the task the start held,
+<<<<<<< HEAD
 //     which carries the reason its transition wrote. A held start of testing, reviewing or
 //     accepting starts the first step of the issue's walk after the implementer's, which stands
 //     at or before the held start (Walk.returnPlace): testing on today's line, and reviewing on
@@ -832,6 +838,27 @@ func undeliveredStart(issue record.Issue, at phase.Phase, role claim.Role, owed 
 //     carries the Handoff line of the implementer's last handoff and names the held start and its
 //     reason (returnTask).
 //   - A return onto a step whose role the engine's deployment no longer defines (Walk.lostAt)
+||||||| merged common ancestors
+//     which carries the reason its transition wrote. A held start of testing, reviewing or
+//     accepting starts the first step of the issue's walk after the implementer's, which stands
+//     at or before the held start (record.ReturnStep): testing on today's line, and reviewing on
+//     a walk of an implementer, a reviewer and the owner's acceptance, since no round before the
+//     wait ran on a base that carries the children's merges. That step's worker, read on its
+//     task's walk at the place the return moved it to (Walk.endingRole), gets a task of its own that
+//     carries the Handoff line of the implementer's last handoff and names the held start and its
+//     reason (returnTask).
+//   - A return onto a step whose role the engine's deployment no longer defines (Walk.lostAt)
+=======
+//     which carries the reason its transition wrote. A held start of testing, reviewing, step or
+//     accepting starts the step of the issue's walk right after the last step of the type
+//     implementation at or before the held start's place (Walk.returnPlace): testing on today's
+//     line, and reviewing on a walk of an implementer, a reviewer and the owner's acceptance, since
+//     no round after that step ran on a base that carries the children's merges; a held step of
+//     that type starts itself. That step's worker, read on its task's walk at the place the return
+//     moved it to (Walk.endingRole), gets a task of its own that carries the Handoff line of the
+//     implementer's last handoff and names the held start and its reason (returnTask).
+//   - A return onto a step whose role's model the engine's deployment no longer lists (Walk.lostAt)
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 //     starts no role: the task moves to that step as the return moves it (goBack). The return
 //     then writes the issue once, as for every return, where its tasks put it with that task at
 //     step, and writes the status of that phase once. After that write, the task stops at step
@@ -840,7 +867,7 @@ func undeliveredStart(issue record.Issue, at phase.Phase, role claim.Role, owed 
 //     keeps the status the return wrote; where another task runs, the issue stands where its tasks
 //     then put it, as after every stop_task. The task's owner is told once. Only a rebuilt return
 //     lands on such a step: a step that runs as a phase of its own is one of Legion's own roles,
-//     which every deployment defines, and a role of a deployment's own runs as step. Nothing below
+//     and a role of an issue's plan runs as step. Nothing below
 //     is made for that task (childrenBack.stopped): no task is built, no handoff cleared and no
 //     start sent, and a return that starts no task queues no news.
 //   - Each task it starts names every child of the wait (record.ChildrenWait.Children) that
@@ -938,7 +965,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return err
 	}
-	// A return onto a step whose role the deployment no longer defines stops the owner there only
+	// A return onto a step whose role's model the deployment no longer lists stops the owner there only
 	// now, after the one write of the issue, on its scope read again (scopeAgain), so the status
 	// above is written once.
 	if c.stopped {
@@ -1027,8 +1054,8 @@ func (e *Engine) ownerStart(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 
 // goBack takes the task of c back from awaiting_children to where the return takes the start c
 // holds (ReturnFromChildren), and composes what the return starts there. It moves the task and
-// fills in its pull request, role and task, or marks a step whose role the deployment no longer
-// defines (childrenBack.lost). It writes no status and stops no task: ReturnFromChildren writes the
+// fills in its pull request, role and task, or marks a step no role may start, one of a role the
+// plan defines on a model the deployment no longer lists (childrenBack.lost). It writes no status and stops no task: ReturnFromChildren writes the
 // issue and its status once, and then stops that task (stopLostRole).
 func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack) error {
 	s, held := c.back, c.held
@@ -1059,7 +1086,7 @@ func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack) error {
 	if err := e.moveTask(ctx, tx, &back, to, place, record.TaskRunning); err != nil {
 		return err
 	}
-	// A return onto the step of a role the deployment no longer defines starts no role: the task
+	// A return onto the step of a role whose model the deployment no longer lists starts no role: the task
 	// stays at that step, where the return moved it, and c is marked stopped there. The task is not
 	// stopped here: a stop writes the issue, and a later task can still hold its start. The return
 	// writes the issue once, then stops the task (ReturnFromChildren).
@@ -1238,24 +1265,28 @@ func (e *Engine) waitingRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 // returnPlace is where the return out of awaiting_children takes a start held at start
 // (ReturnFromChildren), on w, the walk of the issue's run, whose task stood at the held start's
 // place through the wait (awaitChildren): the place it starts, the phase that place runs as, and
-// whether the held start comes back past the implementer's step (record.ReturnsPastImplementing).
-// A held testing, reviewing, step or accepting whose place stands after the implementer's step
-// comes back as the first step after it, so a step of a role the deployment defines is read by its
-// place and not by its phase, which several steps share. Every other held start comes back at its
-// own place. A walk that holds no place of start answers the zero place and start itself: a walk
-// with no plan rows moves no task (moveTask), and the return of a walk with plan rows whose task
-// stands at no place of start is refused before it asks (noPlaceOfStart).
+// whether the held start comes back past the implementation (record.ReturnsPastImplementing). A
+// held testing, reviewing, step or accepting comes back as the step right after the last step of
+// the type implementation at or before its place (coreworkflow.ImplementationBefore, read
+// backward), since every round after that step ran on a base without the children's merges; that
+// step can be the held start's own. The core's texts of the wait read the same rule
+// (childrenReturnPlace). A held step of that type, a held start with no such step before it, as a
+// first acceptance before the implementation, and every other held start come back at their own
+// place. A walk that holds no place of start answers the zero place and start itself: a walk with
+// no plan rows moves no task (moveTask), and the return of a walk with plan rows whose task stands
+// at no place of start is refused before it asks (noPlaceOfStart).
 func (w Walk) returnPlace(start phase.Phase) (record.TaskPlace, phase.Phase, bool) {
 	held, ok := w.placeIn(start)
 	if !ok || !record.ReturnsPastImplementing(start) || held.Kind != record.PlaceStep {
 		return held, start, false
 	}
-	steps := w.steps()
-	implementing := slices.Index(steps, phase.Implementing)
-	if implementing < 0 || held.Position-1 <= implementing {
+	implemented := coreworkflow.ImplementationBefore(min(held.Position, len(w.Steps)), true, func(place int) bool {
+		return w.Steps[place-1].Type == plan.TypeImplementation
+	})
+	if implemented == 0 || implemented == held.Position {
 		return held, start, false
 	}
-	return placeAt(w.Line, implementing+1), steps[implementing+1], true
+	return placeAt(w.Line, implemented), w.steps()[implemented], true
 }
 
 // noPlaceOfStart is the error that refuses the return out of awaiting_children of w's task, the
@@ -1279,7 +1310,7 @@ type waitStart struct {
 }
 
 // named is how the texts of a wait on children name s: by the phase it runs as, and at step, where
-// every role the deployment defines runs as the one phase, by the role of its step ("the
+// every role the issue's plan defines runs as the one phase, by the role of its step ("the
 // checker's step"), which the phase alone does not name.
 func (s waitStart) named() string {
 	if s.At == phase.Step && s.Role != "" {
@@ -1290,7 +1321,7 @@ func (s waitStart) named() string {
 
 // childrenReturn is the start a wait on children holds (Held) and the start the return out of
 // awaiting_children takes it to where the pull request has not merged (Back), with Past, whether
-// the held start comes back past the implementer's step (returnPlace): Walk.childrenReturn. The
+// the held start comes back past the implementation (returnPlace): Walk.childrenReturn. The
 // move's notice (awaitingChildrenNotice), the refusals over the wait (goesBack) and the return's
 // task (returnTask) each say where the return goes by it.
 type childrenReturn struct {
@@ -1316,7 +1347,7 @@ func (w Walk) childrenReturn(start phase.Phase) childrenReturn {
 }
 
 // startAt is the start at place on w, which runs as at (childrenReturn). At step its role is the
-// role of w's step at place, a role the deployment defines, by which the texts of the wait name it
+// role of w's step at place, a role the issue's plan defines, by which the texts of the wait name it
 // (waitStart.named); every other start names none, since the texts name it by its phase. It reads
 // the step's own role (record.StepRoleAt) and no phase's worker, so it answers no role for a phase
 // the architect works.

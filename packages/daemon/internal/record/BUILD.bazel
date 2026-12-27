@@ -132,6 +132,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/core",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
@@ -287,7 +288,12 @@ go_test(
         "plan_givers_test.go",
         "plan_held_test.go",
         "plan_held_verifying_test.go",
+<<<<<<< HEAD
         "plan_reruns_test.go",
+||||||| merged common ancestors
+=======
+        "plan_pull_request_test.go",
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
         "plan_rules_test.go",
         "plan_test.go",
         "plan_together_test.go",
@@ -304,6 +310,13 @@ go_test(
         "released_held_test.go",
         "rename_test.go",
         "retry_outbox_nul_test.go",
+<<<<<<< HEAD
+||||||| merged common ancestors
+        "return_step_test.go",
+        "review_assignments_test.go",
+=======
+        "review_assignments_test.go",
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
         "role_entries_test.go",
         "role_runs_order_test.go",
         "role_runs_two_roles_test.go",

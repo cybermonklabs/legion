@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A pull request opened on a branch is recorded for the task whose branch it is
@@ -63,7 +64,7 @@ func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	open := func(id string, number int, branch string, at time.Time, reopened bool) {
 		t.Helper()
-		if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "github", id, intake.PullRequestOpened{Repo: "acme/widgets", Number: number, Branch: branch,
+		if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", id, intake.PullRequestOpened{Repo: "acme/widgets", Number: number, Branch: branch,
 			Base: "main", HeadSHA: "head-" + id, UpdatedAt: at, Reopened: reopened}, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply the pull request %s: %v", id, err)
 		}

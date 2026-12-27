@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -201,6 +202,9 @@ func newBootClaimRig(t *testing.T, fixtures []bootClaimFixture, answer func(int)
 			if fixture.operatorHolds {
 				token, err := claim.ProjectToken("CAPTURE")
 				if err != nil {
+					return err
+				}
+				if err := testpg.TakeExclusive(ctx, tx); err != nil {
 					return err
 				}
 				_, err = records.OpenTreeLifecycle(ctx, tx, token, fixture.key, treelifecycle.AuthorityOperator)

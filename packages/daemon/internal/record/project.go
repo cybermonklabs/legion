@@ -863,7 +863,13 @@ type LineFacts struct {
 	// by parent key (readChildWaits over StartedParents): an issue in planning through
 	// accepting, held from one of them, owing a start, or waiting in awaiting_children, with no
 	// entry for one no open child holds. It is what the admission pass moves a started parent into
+<<<<<<< HEAD
 	// awaiting_children by and returns one by, to the step workflow's Walk.returnPlace gives its held start (admit's
+||||||| merged common ancestors
+	// awaiting_children by and returns one by, to the step ReturnStep gives its held start (admit's
+=======
+	// awaiting_children by and returns one by, to the step the workflow chooses from its held start (admit's
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 	// childrenWaits), and the children the held word awaiting_children names (HeldReasonOf). It is
 	// apart from ChildWaits, the wait of an issue whose first phase has not started: a started
 	// parent's children hold no first phase, so no children-first notice, no children_first word
@@ -1424,7 +1430,7 @@ func later(a, b time.Time) time.Time {
 // row.
 //
 // Planning, implementing, testing, reviewing, step and retro each have a worker with work: step's
-// is the role of the deployment or of the issue's plan that the plan names for the step the
+// is the role of the issue's plan that the plan names for the step the
 // issue's task stands at. Merging has one too, and keeps it: its merger's own merge is what ends
 // the phase, so there is no armed READY waiting on a person here any more. Admitted is work only for
 // a root whose design gate has never opened at every step the deployment gates, where its
@@ -1595,18 +1601,6 @@ func CatchesUp(issue Issue, gate TreeGate, slotted bool) bool {
 	}
 	return CanWaitOnPerson(issue, gate, slotted)
 }
-
-// WaitingLineBand is the wording shipped for where the line puts an issue whose work came back,
-// under either setting: in its band of Dispatch's decision (one of priority first's, or board
-// rank alone's one band), in that band's first part, oldest first (RankLine). It states a
-// placement, never a position: which place it gives an issue depends on what else waits. The
-// texts that state the line's order carry this fragment word for word — the
-// daemon's own comments, the architect's skills and the operator's guides — and workflow's
-// TestTheShippedWordsNameTheWaitingLineBand reads it from here and holds the files it lists to
-// it. That test reads whether a file carries the words, never whether the sentence around them
-// is true, which is why it also bans, in every one of those files, the wording that claims a
-// position instead.
-const WaitingLineBand = "within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first"
 
 // Waiting gathers the issues that wait for an admission slot. The cap counts issued slots,
 // not trees, so a child waits in this line as a root does. It returns work that came back in

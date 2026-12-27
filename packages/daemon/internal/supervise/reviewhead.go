@@ -7,8 +7,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// A review role's process — the reviewer's, and that of every role of type review the deployment
-// or the claim's issue's plan defines (Machine.reviewsRecordedHead) — reads the head supplied at
+// A review role's process — the reviewer's, and that of every role of type review the claim's
+// issue's plan defines (Machine.reviewsRecordedHead) — reads the head supplied at
 // launch without changing the shared checkout. A review role can outlive its round. Before sending
 // its next task or held message, the daemon compares the launch head with the recorded head of the
 // pull request of the task its step reviews, or, for a review role whose agent runs no step (a

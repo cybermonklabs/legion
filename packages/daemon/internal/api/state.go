@@ -833,8 +833,8 @@ type Issue struct {
 	Generation uint64      `json:"generation"`
 	Phase      phase.Phase `json:"phase"`
 	// StepRole is the role that works the issue's running step where the issue stands at step or
-	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the deployment or of
-	// the issue's plan, which no phase names, so the phase alone does not say who works the issue.
+	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the issue's plan,
+	// which no phase names, so the phase alone does not say who works the issue.
 	// Absent at every other phase, whose role is Legion's own step's there: each running task's
 	// TaskView.PhaseEntryRole names it.
 	StepRole string `json:"stepRole,omitempty"`
@@ -1446,15 +1446,15 @@ func ClaimLeftViewOf(left *record.ClaimLeft) *ClaimLeftView {
 // is how a reader tells a unit settled at no arm from a unit never drawn, which is no row at all.
 // Carried, the record's mark of such a row, is no part of the view: what a reader of the state
 // measures is the arm the unit ran under, and a carried row names the arm as a drawn one does.
-// Plan is absent where the arm named none. It is the group the issue runs on for its whole life,
-// read from the record rather than from the settings, which can change an arm's plan or rename
-// the arm after the draw.
+// Plan is the immutable group drawn, absent where the arm named none. OwnerPlanSelected marks a
+// default draw for which a first step selected an owner's plan in any generation of the issue.
 type AssignmentView struct {
-	Experiment string     `json:"experiment"`
-	Variant    string     `json:"variant"`
-	Mode       string     `json:"mode"`
-	DrawnAt    *time.Time `json:"drawnAt,omitempty"`
-	Plan       string     `json:"plan,omitempty"`
+	Experiment        string     `json:"experiment"`
+	Variant           string     `json:"variant"`
+	Mode              string     `json:"mode"`
+	DrawnAt           *time.Time `json:"drawnAt,omitempty"`
+	Plan              string     `json:"plan,omitempty"`
+	OwnerPlanSelected bool       `json:"ownerPlanSelected,omitempty"`
 }
 
 // WaitingOnView is what a root in awaiting_person waits on from a person: record.WaitingOnView,

@@ -45,7 +45,7 @@ def body (move : Stepping → Nat → Task → Handoff → Notice → StepRecord
   let (ended, worked) := moveEnding st.s t step.phase row entry
   return .yield (move st ti t { word, version := row.version, role := row.role, session := row.session,
                                 head := row.commit, verdict := row.verdict, summary := row.summary,
-                                body := row.report } ended worked)
+                                body := row.report, record := row.record } ended worked)
 
 /-- The settle's pass (`settlePass`) with its move on `move`. -/
 def settleWith (move : Stepping → Nat → Task → Handoff → Notice → StepRecord → Stepping) (st : Stepping) :

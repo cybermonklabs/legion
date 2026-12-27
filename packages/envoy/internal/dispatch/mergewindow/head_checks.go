@@ -1,6 +1,10 @@
 package mergewindow
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/sjawhar/envoy/cievidence"
+)
 
 // RequiredHeadChecks is what the merge bot and its window require at a pull request's head: the
 // ruleset's checks, ci-ok first so it is the first refusal, as the bot has always named it, and
@@ -20,14 +24,34 @@ func RequiredHeadChecks(rules []string) []string {
 }
 
 // FirstUnsuccessfulCheck is the first of required, in its order, with no strict success at pr's
-// head. SuccessfulChecks holds strict successes only, so a running, skipped, neutral or cancelled
-// check, and one with no recorded conclusion, is unsuccessful. The window in stage and land mode
-// and the bot's readiness judge head checks by this one rule.
-func FirstUnsuccessfulCheck(pr PullRequest, required []string) (string, bool) {
+// head. Each App named in BranchRules.CheckApps must have a run of the check that concluded
+// success and that the view does not group failed. An unpinned check succeeds
+// by SuccessfulChecks, which holds strict successes only, so a running, skipped, neutral or
+// cancelled check, and one with no recorded conclusion, is unsuccessful. The window in stage and
+// land mode and the bot's readiness judge head checks by this one rule.
+func FirstUnsuccessfulCheck(pr PullRequest, required []string, apps map[string][]int64) (string, bool) {
 	for _, name := range required {
-		if !slices.Contains(pr.SuccessfulChecks, name) {
+		pins := apps[name]
+		if len(pins) == 0 && !slices.Contains(pr.SuccessfulChecks, name) {
 			return name, true
+		}
+		for _, app := range pins {
+			run, found := checkRunOfApp(pr.CheckRuns, name, app)
+			if !found || run.Failed || cievidence.Conclusion(run.Conclusion).Class() != cievidence.ClassPass {
+				return name, true
+			}
 		}
 	}
 	return "", false
+}
+
+// checkRunOfApp finds one rule's exact check producer. A status or a run from another App
+// supplies no result for that rule.
+func checkRunOfApp(runs []CheckRun, name string, app int64) (CheckRun, bool) {
+	for _, run := range runs {
+		if run.Name == name && run.App == app {
+			return run, true
+		}
+	}
+	return CheckRun{}, false
 }

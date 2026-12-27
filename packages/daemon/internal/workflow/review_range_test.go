@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // reviewerRow is LEGION-208's reviewer row as the record holds it.
@@ -51,13 +52,13 @@ func reviewAt(t *testing.T, pool *pgxpool.Pool, id int64, state, head string, at
 		Author: testReviewApp, Body: "the review", Submitted: roundSubmitted(t, pool, reviewClaim, head), SubmittedAt: at}
 }
 
-// backToReviewing takes LEGION-208 from implementing through testing into reviewing again, as the
-// implementer's and the tester's completions of round n do.
+// backToReviewing completes round n at the pull request's recorded head, which callers can move
+// before starting the round.
 func backToReviewing(t *testing.T, pool *pgxpool.Pool, engine *Engine, round int) {
 	t.Helper()
 	n := strconv.Itoa(round)
 	complete(t, pool, engine, "implementer-"+n, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer),
-		Summary: "fixed", Commit: "round-" + n, HandoffRecord: "implement-" + n, HandoffVersion: round})
+		Summary: "fixed", Commit: recordedPR(t, pool, "LEGION-208").HeadSHA, HandoffRecord: "implement-" + n, HandoffVersion: round})
 	complete(t, pool, engine, "tester-"+n, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester),
 		Summary: "tested", Verdict: "pass", HandoffRecord: "test-" + n, HandoffVersion: round})
 }
@@ -351,6 +352,24 @@ func onlyReviewerStart(t *testing.T, pool *pgxpool.Pool) record.SuperviseRequest
 	return starts[0]
 }
 
+<<<<<<< HEAD
+||||||| merged common ancestors
+// A later review round is told the commit the review before it read (v-review-range): the
+// reviewer's own deciding review in round 1, which names round 1's entry, recorded the commit it
+// read on the reviewer's row (record.PhaseRow.ReviewedHead), and the start of round 2 names it in
+// its task (namingTheReviewRound), before the sentence of its entry, which ends the task. The
+// first round of a generation has no earlier review, and its task names no commit; nor does a task
+// of any other of Legion's roles (a review step of a role of the deployment or of the plan names
+// its own commit).
+=======
+// A later review round is told the commit the review before it read (v-review-range): the
+// reviewer's own deciding review in round 1, which names round 1's entry, recorded the commit it
+// read on the reviewer's row (record.PhaseRow.ReviewedHead), and the start of round 2 names it in
+// its task (namingTheReviewRound), before the sentence of its entry, which ends the task. The
+// first round of a generation has no earlier review, and its task names no commit; nor does a task
+// of any other of Legion's roles (a review step of a role of the issue's plan or of the plan names
+// its own commit).
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 func TestALaterReviewRoundIsToldTheCommitTheReviewBeforeItRead(t *testing.T) {
 	t.Parallel()
 	pool, engine, _ := reviewRoundOne(t)
@@ -360,8 +379,8 @@ func TestALaterReviewRoundIsToldTheCommitTheReviewBeforeItRead(t *testing.T) {
 		t.Fatalf("round 1's task = %q, want it to end naming no reviewed commit, `none`, then its entry: no review came before it", first.Entry.Task)
 	}
 
-	// The reviewer requests changes at headOne; the implementer completes at a new commit and the
-	// tester passes it.
+	// The reviewer requests changes at headOne; the implementer completes at the head its pull
+	// request stands at and the tester passes it.
 	reviewedTwice(t, pool, engine)
 	second := reviewerEntry(t, pool)
 	if second.Entry.Entry <= first.Entry.Entry {
@@ -499,7 +518,7 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 		if _, err := pool.Exec(context.Background(), "update claims set given_entry = $1 where token = $2", entry.Entry.Entry, string(token)); err != nil {
 			t.Fatalf("give the reviewer's claim its entry: %v", err)
 		}
-		if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", "supervise:reviewer:2:ready",
+		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "supervise:reviewer:2:ready",
 			intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleReviewer, Launch: 2}, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply the ready: %v", err)
 		}

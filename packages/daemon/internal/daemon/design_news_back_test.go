@@ -53,10 +53,11 @@ func (r *newsReconcileRig) planSteps(key string, position int, words ...string) 
 func TestTheAcceptingAnswerReadsTheTasksStepsBeforeTheAcceptance(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		position int
-		steps    []string
-		want     []phase.Phase
+		name       string
+		position   int
+		steps      []string
+		want       []phase.Phase
+		renderWant []string
 	}{
 		{name: "the default steps", want: []phase.Phase{phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing}},
 		{name: "implementer reviewer acceptance:owner", position: 3, steps: []string{"implementer", "reviewer", "acceptance:owner"},
@@ -64,6 +65,14 @@ func TestTheAcceptingAnswerReadsTheTasksStepsBeforeTheAcceptance(t *testing.T) {
 		{name: "implementer acceptance:owner tester", position: 2, steps: []string{"implementer", "acceptance:owner", "tester"},
 			want: []phase.Phase{phase.Implementing}},
 		{name: "acceptance:owner first", position: 1, steps: []string{"acceptance:owner", "tester"}, want: []phase.Phase{}},
+		{name: "first of two acceptances", position: 1, steps: []string{"acceptance:owner", "implementer", "implementer", "tester", "acceptance:owner"},
+			want: []phase.Phase{}},
+		{name: "last of two acceptances", position: 5, steps: []string{"acceptance:owner", "implementer", "implementer", "tester", "acceptance:owner"},
+			want:       []phase.Phase{phase.Accepting, phase.Implementing, phase.Implementing, phase.Testing},
+			renderWant: []string{"implementing (`return_to: 2`)", "implementing (`return_to: 3`)"}},
+		{name: "one acceptance after repeated implementing", position: 3, steps: []string{"implementer", "implementer", "acceptance:owner"},
+			want:       []phase.Phase{phase.Implementing, phase.Implementing},
+			renderWant: []string{"implementing (`return_to: 1`)", "implementing (`return_to: 2`)"}},
 		{name: "a task with no acceptance", position: 2, steps: []string{"implementer", "reviewer"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -97,6 +106,15 @@ func TestTheAcceptingAnswerReadsTheTasksStepsBeforeTheAcceptance(t *testing.T) {
 				}
 				if !reflect.DeepEqual(back, tc.want) {
 					t.Errorf("the move back of %s reaches %v, want %v", reconcileChild, back, tc.want)
+				}
+				if len(tc.renderWant) != 0 {
+					text := workflow.RenderNews(workflow.News{Audience: record.AudienceHolder, Issue: child.Key, Phase: phase.Accepting, Back: back,
+						Items: []workflow.NewsChange{{Changes: record.DesignChanges{VersionPair: record.VersionPair{ArtifactID: "spec", From: 1, To: 2}}}}})
+					for _, move := range tc.renderWant {
+						if !strings.Contains(text, move) {
+							t.Errorf("the accepting owner's news omits the move to %q:\n%s", move, text)
+						}
+					}
 				}
 				root, err := r.records.Issue(r.ctx, tx, reconcileRoot)
 				if err != nil {

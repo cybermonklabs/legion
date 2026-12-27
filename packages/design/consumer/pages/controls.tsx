@@ -1,0 +1,137 @@
+import {
+  Badge,
+  Button,
+  Checkbox,
+  CONTROL_ROW,
+  Collapsible,
+  Count,
+  Field,
+  ICON_NAMES,
+  IconButton,
+  Input,
+  Kbd,
+  Radio,
+  RadioGroup,
+  Switch,
+  Textarea,
+  Tooltip,
+  TooltipsOff,
+} from "@legion/design/ui";
+import { type ReactNode, useId, useState } from "react";
+
+export const title = "Controls";
+
+function Section({ heading, children }: { heading: string; children: ReactNode }) {
+  const id = useId();
+  return (
+    <section aria-labelledby={id} className="flex flex-col gap-2">
+      <h2 className="font-semibold" id={id}>
+        {heading}
+      </h2>
+      {children}
+    </section>
+  );
+}
+
+/** Every control of the package in each of its states, each row of controls on one line. */
+export function Page() {
+  const [presses, setPresses] = useState(0);
+  const press = () => setPresses((count) => count + 1);
+  return (
+    <div className="flex flex-col gap-6">
+      <h1 className="text-xl font-semibold">Controls</h1>
+      <Section heading="Actions">
+        <div className={CONTROL_ROW} data-row="actions">
+          <Button onClick={press} variant="primary">
+            Accept
+          </Button>
+          <Button onClick={press}>Edit</Button>
+          <Button onClick={press} variant="ghost">
+            Reject
+          </Button>
+          <IconButton icon="more" label="More" onClick={press} />
+        </div>
+        <p role="status">Presses: {presses}</p>
+      </Section>
+      <Section heading="Held">
+        <div className={CONTROL_ROW} data-row="held">
+          <Button onClick={press} refused="Checks have not passed">
+            Merge
+          </Button>
+          <Button onClick={press} pending variant="primary">
+            Save
+          </Button>
+        </div>
+      </Section>
+      <Section heading="Icons">
+        <div className={CONTROL_ROW} data-row="icons">
+          {ICON_NAMES.map((name) => (
+            <IconButton icon={name} key={name} label={name} />
+          ))}
+        </div>
+      </Section>
+      <Section heading="Fields">
+        <div className="flex max-w-sm flex-col gap-4">
+          <Field label="Title">
+            <Input defaultValue="One design language" />
+          </Field>
+          <Field error="A key is three to six capital letters" label="Key">
+            <Input defaultValue="infra" />
+          </Field>
+          <Field description="Shown under the title" label="Summary">
+            <Textarea defaultValue="Every page draws its controls from the package." />
+          </Field>
+        </div>
+      </Section>
+      <Section heading="Choices">
+        <div className={CONTROL_ROW} data-row="choices">
+          <Checkbox label="Notify" />
+          <Switch label="Live" />
+        </div>
+      </Section>
+      <Section heading="Radios">
+        <RadioGroup data-row="radios" defaultValue="low" label="Urgency">
+          <Radio label="Low" value="low" />
+          <Radio label="High" value="high" />
+        </RadioGroup>
+      </Section>
+      <Section heading="Disclosure">
+        <div className={CONTROL_ROW} data-row="disclosure">
+          <Collapsible label="Details">
+            <p>The panel the button opens.</p>
+          </Collapsible>
+        </div>
+      </Section>
+      <Section heading="Labels">
+        <div className={CONTROL_ROW} data-row="labels">
+          <Badge>requirement</Badge>
+          <Count value={3} />
+          <Count attention value={12} />
+          <Kbd>J</Kbd>
+        </div>
+      </Section>
+      <Section heading="Tooltips">
+        <div className={CONTROL_ROW} data-row="tooltips-on">
+          <Tooltip label="Order by priority">
+            <Button icon="order">Order</Button>
+          </Tooltip>
+          <Tooltip label="Assign" shortcut="A">
+            <IconButton icon="assign" label="Assign" />
+          </Tooltip>
+        </div>
+      </Section>
+      <Section heading="Tooltips off">
+        <TooltipsOff>
+          <div className={CONTROL_ROW} data-row="tooltips-off">
+            <Tooltip label="Order by priority">
+              <Button icon="order">Order</Button>
+            </Tooltip>
+            <Tooltip label="Assign to someone" shortcut="A">
+              <IconButton icon="assign" label="Assign" />
+            </Tooltip>
+          </div>
+        </TooltipsOff>
+      </Section>
+    </div>
+  );
+}

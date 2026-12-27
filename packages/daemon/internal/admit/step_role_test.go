@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// checker is a role the deployment defines: no phase of Legion's is its, so a step of it runs as
+// checker is a role the issue's plan defines: no phase of Legion's is its, so a step of it runs as
 // the phase step, and the plan rows name it as the role of the issue's running step
 // (record.Issue.Running).
 const checker claim.Role = "checker"

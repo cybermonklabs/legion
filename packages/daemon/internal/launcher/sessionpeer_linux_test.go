@@ -183,10 +183,9 @@ func tookDescriptor(pid, fd int) string {
 // Yama's (requireTraceScope), admits that same agent as it always has. Once the agent's status is
 // owned by another uid, as a process that is not dumpable has its status owned by root, the same
 // microVM check admits it: it reads both owners again at each connection.
+//
+//nolint:paralleltest // it writes the package variable peerProc (newPeerRig), which the session peer check reads; outside the tests that set it, only a launcher with a writer audience runs that check, and every test that gives a launcher one is serial.
 func TestAMicroVMSessionPeerRefusesADumpableAgentNamingWhatItRead(t *testing.T) {
-	// Not parallel: it writes the package variable peerProc (newPeerRig), which the session
-	// peer check reads; outside the tests that set it, only a launcher with a writer audience
-	// runs that check, and every test that gives a launcher one is serial.
 	r := newPeerRig(t)
 	dir := filepath.Join(r.pod.proc, strconv.Itoa(peerAgent))
 	status := filepath.Join(dir, "status")
@@ -246,10 +245,9 @@ func TestAMicroVMSessionPeerRefusesADumpableAgentNamingWhatItRead(t *testing.T) 
 // preload does not, let any process trace it as far as Yama goes (PR_SET_PTRACER_ANY), so the
 // runner's Yama decides nothing; the launcher, which owns the role's user namespaces, still reads
 // every file the check reads of it, its stat, exe, ns/pid and status, and admits its connection.
+//
+//nolint:paralleltest // it writes the package variable roleHome (useRoleLayout, through startPeerGeneration), which parallel tests read (roleCoverFlags); its other writes, launcherExecutable and ptraceScopeFile, only a start under a writer audience reads.
 func TestARealMicroVMRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
-	// Not parallel: it writes the package variable roleHome (useRoleLayout, through
-	// startPeerGeneration), which parallel tests read (roleCoverFlags); its other writes,
-	// launcherExecutable and ptraceScopeFile, only a start under a writer audience reads.
 	if !inMicroVMStage(t) {
 		return
 	}

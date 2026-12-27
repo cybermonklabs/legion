@@ -34,7 +34,7 @@ namespace Case
 abbrev index (s : State) (r : Report) : Nat := (taskIndex s.tasks (scopeTask s r)).1
 abbrev task (s : State) (r : Report) : Task := s.tasks.getD (index s r) default
 abbrev stands (s : State) (r : Report) : Phase := standing (task s r)
-abbrev place (s : State) (r : Report) : Int64 := rolePlace (task s r) r.role
+abbrev place (s : State) (r : Report) : Int64 := reportPlace s (task s r) r
 /-- `entry`: the role's run at the task's place, or where the role runs no place of the task
 (`place` is 0), its run of the highest entry on the issue. -/
 abbrev entryAt (s : State) (r : Report) : Run × Bool := entryRun s.runs (task s r).id (place s r) r.role
@@ -183,8 +183,15 @@ def Current : Prop := Case.current s r = true
 def Left : Prop :=
   leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true
 
+<<<<<<< HEAD
 def site : Int64 :=
   reportReturnSite (Case.task s r) (Case.place s r) (Case.rerun s r) (Case.reviews s r) (Case.current s r) r
+||||||| merged common ancestors
+def site : Int64 :=
+  if Case.current s r then (Case.task s r).«at» else stepOfRole (Case.task s r) r.role
+=======
+abbrev site (s : State) (r : Report) : Int64 := Case.place s r
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 
 def ReturnRefused : Prop :=
   r.returnTo > 0 ∧ returnRefusal s.issue (Case.task s r) (site s r) (Case.reported s r) r.returnTo ≠ ""
@@ -920,8 +927,8 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | endRound {st : Stepping} (ti : Nat) : Reach s t r st → Reach s t r (endRound st ti)
   | lateReview {st : Stepping} (ti : Nat) (entry : Int64) (c : Handoff) (row : Row) : Reach s t r st →
       Reach s t r (tellLateReview st ti entry c row)
-  | pullRequest {st : Stepping} (T : Task) (commit : String) (pr : PullRequest) : Reach s t r st →
-      Reach s t r (tellPullRequestAtAnotherHead st T commit pr)
+  | pullRequest {st : Stepping} (T : Task) (row : Row) (pr : PullRequest) : Reach s t r st →
+      Reach s t r (tellPullRequestAtAnotherHead st T row pr)
   | ite {a b : Stepping} {p : Prop} [Decidable p] : Reach s t r a → Reach s t r b → Reach s t r (if p then a else b)
 
 /-- A taken report finishes the attestation settle exactly, then closes the episode it answered, if any. -/
@@ -1061,9 +1068,17 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
   have hPlacement := hJ.placement
   by_cases hC : Current s r
   · have fc : Case.current s r = true := hC
+<<<<<<< HEAD
     simp only [site, fc] at l2
     simp only [Case.attestingRow, Case.attestingPlace, Case.reviewGate, Case.reviewBasis, Case.decidesReview,
       Case.late, fc, Bool.true_and, Bool.and_true] at l3 l4 l7 l8 rg rh
+||||||| merged common ancestors
+    have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
+    rw [hsite] at l2
+    simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
+=======
+    simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
@@ -1092,10 +1107,18 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
         Case.decidesReview, Case.late, fc, lateFalse, Bool.and_true, Bool.true_and, Bool.not_false] <;> rfl)
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
     have hlf := RefusedLater.left hR hC
+<<<<<<< HEAD
     simp only [site, fc] at l2
     simp only [Case.attestingRow, Case.attestingPlace, Case.reviewGate, Case.decidesReview, reviewRow,
       Case.late, fc, Bool.false_and, Bool.and_false, Bool.false_eq_true, ↓reduceIte, Bool.not_false,
       Bool.true_and] at l3 l4 l7 l8 rg
+||||||| merged common ancestors
+    have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
+    rw [hsite] at l2
+    simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
+=======
+    simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
@@ -1316,6 +1339,7 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
   case true =>
     navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, hp, hPhase]
     exact Or.inl ⟨_, _, rfl⟩
+<<<<<<< HEAD
   have notPhase : ¬ (¬ Current s r ∧ ¬ Left s r) := by
     intro ⟨hc, hl⟩
     have hc' := Bool.eq_false_iff.mpr (show ¬ Case.current s r = true from hc)
@@ -1369,10 +1393,73 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
   · rcases body_bools hB with hb | ⟨hb1, hb2⟩
     · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hret, f0, g1, g2, g3, fwk, hp, hPhase, hw, hl, hg,
         hf, hBasis, ha, hb]
+||||||| merged common ancestors
+  have hA : Current s r ∨ ¬ Current s r ∧ Left s r := by
+    by_cases hc : Current s r
+    · exact Or.inl hc
+    exact Or.inr ⟨hc, Classical.byContradiction fun hlf => hN ⟨hc, hlf⟩⟩
+  rcases hA with hc | ⟨hc, hlf⟩
+  · -- A current report.
+    have fc : Case.current s r = true := hc
+    have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
+    by_cases hl : s.lingers = true
+    · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl]
+      exact Or.inl ⟨_, _, rfl⟩
+    have hl' : s.lingers = false := Bool.eq_false_iff.mpr hl
+    by_cases hRet : ReturnRefused s r
+    · obtain ⟨hp, hw⟩ := returnBool hRet
+      rw [hsite] at hw
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl', hp, hw]
+      exact Or.inl ⟨_, _, rfl⟩
+    have hw := returnBool_not hRet
+    rw [hsite] at hw
+    by_cases hF : ForwardFenced s r
+    · have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = true := by
+        simpa only [ForwardFenced, fc] using hF
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl', hF']
+      exact Or.inl ⟨_, _, rfl⟩
+    have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = false := by
+      simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
+    by_cases hAt : AttestationRefused s r
+    · have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1 != "") = true := by
+        simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_iff_ne] using hAt
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl', hF',
+        hAt']
+=======
+  have hA : Current s r ∨ ¬ Current s r ∧ Left s r := by
+    by_cases hc : Current s r
+    · exact Or.inl hc
+    exact Or.inr ⟨hc, Classical.byContradiction fun hlf => hN ⟨hc, hlf⟩⟩
+  rcases hA with hc | ⟨hc, hlf⟩
+  · -- A current report.
+    have fc : Case.current s r = true := hc
+    by_cases hl : s.lingers = true
+    · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl]
+      exact Or.inl ⟨_, _, rfl⟩
+    have hl' : s.lingers = false := Bool.eq_false_iff.mpr hl
+    by_cases hRet : ReturnRefused s r
+    · obtain ⟨hp, hw⟩ := returnBool hRet
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl', hp, hw]
+      exact Or.inl ⟨_, _, rfl⟩
+    have hw := returnBool_not hRet
+    by_cases hF : ForwardFenced s r
+    · have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = true := by
+        simpa only [ForwardFenced, fc] using hF
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl', hF']
+      exact Or.inl ⟨_, _, rfl⟩
+    have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = false := by
+      simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
+    by_cases hAt : AttestationRefused s r
+    · have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1 != "") = true := by
+        simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_iff_ne] using hAt
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl', hF',
+        hAt']
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
       exact Or.inr ⟨_, _, _, rfl⟩
     · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hret, f0, g1, g2, g3, fwk, hp, hPhase, hw, hl, hg,
         hf, hBasis, ha, hb1, hb2]
       exact Or.inr ⟨_, _, _, rfl⟩
+<<<<<<< HEAD
   obtain ⟨hb1, hb2⟩ := body_bools_not hB
   have hRat : RatingMismatch s r := by
     simpa [RefusedLater, notPhase, hW, hL, hRet, hF, hAt, hB, hg, hBasis] using hRL
@@ -1382,6 +1469,120 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
     exact Or.inr ⟨_, _, _, rfl⟩
   · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hret, f0, g1, g2, g3, fwk, hp, hPhase, hw, hl, hg,
       hf, hBasis, ha, hb1, hb2, hr1, hr2]
+||||||| merged common ancestors
+    · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl',
+        hF', hAt', hb1, hb2, hr1, hr2]
+      exact Or.inr ⟨_, _, _, rfl⟩
+  · -- A report that left its phase.
+    have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
+    have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hlf
+    have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
+    by_cases hl : s.lingers = true
+    · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hl]
+      exact Or.inl ⟨_, _, rfl⟩
+    have hl' : s.lingers = false := Bool.eq_false_iff.mpr hl
+    by_cases hRet : ReturnRefused s r
+    · obtain ⟨hp, hw⟩ := returnBool hRet
+      rw [hsite] at hw
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hl', hp, hw]
+      exact Or.inl ⟨_, _, rfl⟩
+    have hw := returnBool_not hRet
+    rw [hsite] at hw
+    by_cases hF : ForwardFenced s r
+    · have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) false).2 = true := by
+        simpa only [ForwardFenced, fc] using hF
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl', hF']
+      exact Or.inl ⟨_, _, rfl⟩
+    have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) false).2 = false := by
+      simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
+    by_cases hAt : AttestationRefused s r
+    · have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") = true := by
+        simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_iff_ne] using hAt
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl', hF',
+        hAt']
+      exact Or.inr ⟨_, _, _, rfl⟩
+    have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") = false := by
+      simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
+        Decidable.not_not] using hAt
+    by_cases hB : BodyMismatch s r
+    · rcases body_bools hB with hb | ⟨hb1, hb2⟩
+      · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl',
+          hF', hAt', hb]
+        exact Or.inr ⟨_, _, _, rfl⟩
+      · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl',
+          hF', hAt', hb1, hb2]
+        exact Or.inr ⟨_, _, _, rfl⟩
+    obtain ⟨hb1, hb2⟩ := body_bools_not hB
+    have hRat : RatingMismatch s r := by
+      simp only [RefusedLater] at hRL
+      rcases hRL with h | h | h | h | h | h | h
+      · exact absurd hlf h.2
+      · exact absurd h hl
+      · exact absurd h hRet
+      · exact absurd h hF
+      · exact absurd h hAt
+      · exact absurd h hB
+      · exact h
+    have hrr := rating_bools hRat
+    simp only [fc, Bool.true_and, Bool.false_and, Bool.not_false, Bool.false_eq_true, false_or, true_and] at hrr
+    navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl',
+      hF', hAt', hb1, hb2, hrr]
+=======
+    · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl',
+        hF', hAt', hb1, hb2, hr1, hr2]
+      exact Or.inr ⟨_, _, _, rfl⟩
+  · -- A report that left its phase.
+    have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
+    have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hlf
+    by_cases hl : s.lingers = true
+    · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hl]
+      exact Or.inl ⟨_, _, rfl⟩
+    have hl' : s.lingers = false := Bool.eq_false_iff.mpr hl
+    by_cases hRet : ReturnRefused s r
+    · obtain ⟨hp, hw⟩ := returnBool hRet
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hl', hp, hw]
+      exact Or.inl ⟨_, _, rfl⟩
+    have hw := returnBool_not hRet
+    by_cases hF : ForwardFenced s r
+    · have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) false).2 = true := by
+        simpa only [ForwardFenced, fc] using hF
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl', hF']
+      exact Or.inl ⟨_, _, rfl⟩
+    have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) false).2 = false := by
+      simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
+    by_cases hAt : AttestationRefused s r
+    · have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") = true := by
+        simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_iff_ne] using hAt
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl', hF',
+        hAt']
+      exact Or.inr ⟨_, _, _, rfl⟩
+    have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") = false := by
+      simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
+        Decidable.not_not] using hAt
+    by_cases hB : BodyMismatch s r
+    · rcases body_bools hB with hb | ⟨hb1, hb2⟩
+      · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl',
+          hF', hAt', hb]
+        exact Or.inr ⟨_, _, _, rfl⟩
+      · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl',
+          hF', hAt', hb1, hb2]
+        exact Or.inr ⟨_, _, _, rfl⟩
+    obtain ⟨hb1, hb2⟩ := body_bools_not hB
+    have hRat : RatingMismatch s r := by
+      simp only [RefusedLater] at hRL
+      rcases hRL with h | h | h | h | h | h | h
+      · exact absurd hlf h.2
+      · exact absurd h hl
+      · exact absurd h hRet
+      · exact absurd h hF
+      · exact absurd h hAt
+      · exact absurd h hB
+      · exact h
+    have hrr := rating_bools hRat
+    simp only [fc, Bool.true_and, Bool.false_and, Bool.not_false, Bool.false_eq_true, false_or, true_and] at hrr
+    navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl',
+      hF', hAt', hb1, hb2, hrr]
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     exact Or.inr ⟨_, _, _, rfl⟩
 
 /-! ## What a round's attestation writes -/

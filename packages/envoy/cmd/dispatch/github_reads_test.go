@@ -187,6 +187,19 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	if answer.status != http.StatusOK || !answer.OK {
 		t.Fatalf("/healthz with every GitHub read failed = %d %s, want 200 with ok true", answer.status, answer.body)
 	}
+	lines := testwait.Until(t, "Dispatch to log the scheduled architecture source as JSON", func() ([]string, bool) {
+		lines := process.logLines(`"msg":"dispatch architecture: scheduled source"`, `"repo":"acme/arch"`)
+		return lines, slices.ContainsFunc(lines, func(line string) bool { return json.Valid([]byte(line)) })
+	})
+	var scheduled struct {
+		PassAt   time.Time `json:"pass_at"`
+		Project  string    `json:"project"`
+		Requests int       `json:"github_requests"`
+	}
+	if len(lines) != 1 || json.Unmarshal([]byte(lines[0]), &scheduled) != nil ||
+		scheduled.PassAt.IsZero() || scheduled.Project != "ARCH" || scheduled.Requests != 1 {
+		t.Fatalf("Dispatch logged %v for the architecture pass; want one structured source line for ARCH with one GitHub request", lines)
+	}
 	// What a request of each loop names: the sweep's listing, the repository of the CI reconcile's
 	// unread head, the delivery settings' deploy repository, and the architecture source's
 	// repository or its installation's token mint, whichever the import's resolve sends first.

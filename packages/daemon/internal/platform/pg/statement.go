@@ -69,9 +69,6 @@ type Statement struct {
 	args []any
 	// err is a refusal the constructor found, which the transaction returns before it sends anything.
 	err error
-	// fact is whether the statement takes the fact lock (Lock(KeyApplyFact)), which a transaction
-	// sends only when its connection counts in facts, as TakeLock does (errFactLockClass).
-	fact bool
 }
 
 // ErrStatementClass is a read-only transaction's refusal of a Write, a Copy and a Batch that holds
@@ -103,9 +100,7 @@ func Observe(sql string, args ...any) Statement { return typed(KindObserve, sql,
 // the registry does not hold is refused with ErrUnknownKey, a session key (merge_read, daemon) and
 // a count of parameters other than the key's are refused too, each before anything is sent.
 func Lock(key Key, params ...any) Statement {
-	s := build(KindLock, params, func(params []any) (string, error) { return lockText(key, takeSQL, params) })
-	s.fact = s.err == nil && key == KeyApplyFact
-	return s
+	return build(KindLock, params, func(params []any) (string, error) { return lockText(key, takeSQL, params) })
 }
 
 // LockEach takes the registry's per-row lock for key, with args bound in its statement.
@@ -214,15 +209,13 @@ func placeholders(sql string) int {
 }
 
 // Batch is a list of statements a transaction sends in one round trip (Tx.SendBatch). It is a
-// Write when it holds a Write (Kind), and a read-only transaction then refuses it whole. A batch
-// that holds the fact lock is refused whole by a transaction whose connection does not count in
-// facts. A statement its constructor refused (Lock) is not queued, and the transaction refuses the
-// batch whole with that refusal, before it sends anything. Queue queues each statement's text on a
-// pgx batch at once, as a pgx batch's caller queues its text.
+// Write when it holds a Write (Kind), and a read-only transaction then refuses it whole. A
+// statement its constructor refused (Lock) is not queued, and the transaction refuses the batch
+// whole with that refusal, before it sends anything. Queue queues each statement's text on a pgx
+// batch at once, as a pgx batch's caller queues its text.
 type Batch struct {
 	queued pgx.Batch
 	write  bool
-	fact   bool
 	err    error
 }
 
@@ -235,7 +228,6 @@ func (b *Batch) Queue(s Statement) {
 		return
 	}
 	b.write = b.write || s.kind == KindWrite
-	b.fact = b.fact || s.fact
 	b.queued.Queue(s.sql, s.args...)
 }
 

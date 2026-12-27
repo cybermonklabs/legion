@@ -57,8 +57,9 @@ type planGuidanceCheck struct {
 }
 
 // TestPlanGuidanceLive is the proof: a deployment that sets plan_guidance, and each check holds.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newPlanGuidanceLive).
 func TestPlanGuidanceLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newPlanGuidanceLive).
 	g := newPlanGuidanceLive(t, true)
 	for _, check := range g.checks() {
 		g.step(check.name, func() {
@@ -75,8 +76,9 @@ func TestPlanGuidanceLive(t *testing.T) {
 // unset. The owner's launch then holds no guidance and the settings serve no path, so those two
 // checks must fail; the worker's launch holds none either way, so that check must hold; and
 // `legion config check` prints no plan_guidance line, so that check must fail too.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newPlanGuidanceLive).
 func TestPlanGuidanceControlLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newPlanGuidanceLive).
 	g := newPlanGuidanceLive(t, false)
 	holds := map[string]bool{"owner-has-guidance": false, "worker-has-none": true, "settings-serve-the-key": false, "check-config-names-it": false}
 	for _, check := range g.checks() {

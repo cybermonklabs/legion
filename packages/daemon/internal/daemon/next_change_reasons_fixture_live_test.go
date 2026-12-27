@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -102,7 +103,7 @@ func newReasonFixture(t *testing.T, r *reasonRun, name string) *reasonFixture {
 	// Patch last, so the seeded mirror/cursor is after all setup events.
 	f.person("PATCH", "/api/v1/issues/"+f.key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, 200, &made.createdIssue)
 	f.dsn = testDSN(t)
-	f.st, err = store.Open(t.Context(), f.dsn)
+	f.st, err = testpg.OpenStore(t.Context(), f.dsn)
 	if err != nil {
 		t.Fatal(err)
 	}

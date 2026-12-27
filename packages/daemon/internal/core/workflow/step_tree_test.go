@@ -38,6 +38,40 @@ func TestStepTree(t *testing.T) {
 	}
 }
 
+func TestRetroHeldNoticeNamesTheLastImplementationRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		besideMerge bool
+	}{
+		{name: "retro phase"},
+		{name: "beside the merge", besideMerge: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := with(atReviewing(DecisionApproved, "h2"), func(s *State) {
+				s.Beneath = []string{"LEG-9"}
+				line := s.Tasks[0].Line
+				line[1].Role = "coder"
+				if tc.besideMerge {
+					s.Tasks[0].Line = slices.Delete(line, 4, 5)
+				} else {
+					line[4].Role = "coder"
+				}
+			})
+			_, effects := Step(s, NewReport(200, reviewerReport()))
+			for _, effect := range effects {
+				if effect.Kind == EffectNotice && effect.Notice.Kind == NoticeRetroHeld {
+					if got := effect.Notice; got.Role != "coder" || got.Phase != Retro || got.To != owner {
+						t.Fatalf("retro-held notice = %+v, want coder's retro told to %s", got, owner)
+					}
+					return
+				}
+			}
+			t.Fatalf("no retro-held notice in %+v", effects)
+		})
+	}
+}
+
 // The words the tree's texts share with the daemon's other texts are the daemon's.
 func TestTheTreeWordsAreTheDaemons(t *testing.T) {
 	t.Parallel()

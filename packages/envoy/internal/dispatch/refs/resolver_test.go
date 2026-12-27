@@ -445,9 +445,9 @@ func (h *countingHandler) WithGroup(string) slog.Handler      { return h }
 // A resolver that cannot reach the database answers nothing resolved for every kind, logs each
 // failure naming the source, and leaves the write storing what the text writes: the short id as
 // written, and no edge for a bare key or a `#id`, which only the database could have resolved.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault), which Reader.failed writes to.
 func TestAFailedResolverLeavesTheWriteStoringTheTextAsWritten(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault), which
-	// Reader.failed writes to.
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -522,9 +522,9 @@ func (*failingRows) Err() error        { return nil }
 // query or at the scan of each kind's reader. A comment or a message whose delete mark does not
 // decode fails with a text that names neither its kind nor its id, whose head is the prefix a
 // reference wrote.
+//
+//nolint:paralleltest // it swaps the process's default logger (logtest.Swap, in loggedErrors), which Reader.failed writes to.
 func TestAFailedPrefixReadQuotesNothingAReferenceWrote(t *testing.T) {
-	// Not parallel: it swaps the process's default logger (logtest.Swap, in loggedErrors), which
-	// Reader.failed writes to.
 	ctx := context.Background()
 	databases := []struct {
 		name string
@@ -673,9 +673,9 @@ func requireQuotesNone(t *testing.T, err error, written []string) {
 // reader logs nothing: a prefix that names two items is no failure, any more than one that names
 // none. ResolvePrefix still refuses the shared prefix with ErrPrefixAmbiguous naming both asks,
 // the answer the API's 409 lists.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault), and its claim is that the read logs nothing there.
 func TestAnAmbiguousShortIDReadsAsWrittenAndLogsNothing(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault), and its claim
-	// is that the read logs nothing there.
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)

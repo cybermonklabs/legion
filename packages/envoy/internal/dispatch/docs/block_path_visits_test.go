@@ -140,8 +140,9 @@ func runCountedBlockPathChild(t *testing.T, dir, binary string, sites blockPathV
 }
 
 // TestBlockPathCountedChild prepares the same fixture with and without the measured call.
+//
+//nolint:paralleltest // measures process-wide allocations with runtime.ReadMemStats.
 func TestBlockPathCountedChild(t *testing.T) {
-	// Not parallel: measures process-wide allocations with runtime.ReadMemStats.
 	arg := os.Getenv(blockPathProbeEnv)
 	if arg == "" {
 		t.Skip("the child process that counts BlockPath visits")

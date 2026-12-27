@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -102,7 +103,7 @@ func (s *server) issueAtTheCut(ctx context.Context, read *issueDetail, trees boo
 // reach, which is null at any time for an issue with none. An issue with an explicit component
 // attachment leaves out its members, which the present component model splits. Progress follows
 // decision 9 (tasksAtTheCut).
-func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []model.IssueSummary, prefix string) error {
+func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []displaymodel.IssueSummary, prefix string) error {
 	keys := make([]string, len(issues))
 	for index := range issues {
 		keys[index] = issues[index].Key
@@ -129,11 +130,11 @@ func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []model.Issu
 // count does not count its primary document's newest version at the cut, with that version's
 // text: the newest version that holds document text (versions.IsDocument, versions.TextOf), or the
 // empty text. It is the reconciliation's own reading of a drifted count
-// (docs.RecordTaskProgressMarkdown, docs.TaskProgressDrift), read through the shadows of artifacts
-// and artifact_versions, so the version test reads the versions at the cut against the version the
-// count names (tasks_version, which the issues shadow gives as the row holds it now). The
-// predicate's stamp test reads issue_task_progress_rules as it is now (asof.MachineryTables): it
-// can only add an issue to the drift, so a count read by an earlier rule is counted again at any
+// (docs.RunTaskProgressReconciliation, docs.TaskProgressDrift), read through the shadows of
+// artifacts and artifact_versions, so the version test reads the versions at the cut against the
+// version the count names (tasks_version, which the issues shadow gives as the row holds it now).
+// The predicate's stamp test reads issue_task_progress_rules as it is now (asof.MachineryTables):
+// it can only add an issue to the drift, so a count read by an earlier rule is counted again at any
 // cut, and a stamp of a later version than the cut's never makes the read trust that version's
 // count, which the version test has already counted again.
 var tasksAtTheCutStatement = `
@@ -148,8 +149,8 @@ var tasksAtTheCutStatement = `
 
 // tasksAtTheCut is progress.tasks at the cut ctx carries for each of keys whose primary
 // document's newest version at the cut is not the version its stored count names (decision 9):
-// the task items of that version's markdown, counted as a version write counts them
-// (pmdoc.CountTasksMarkdown), nil for none. An issue it does not name keeps the stored count,
+// the task items of that version's markdown, counted with pmdoc.CountTasksMarkdown, as the
+// reconciliation counts them, nil for none. An issue it does not name keeps the stored count,
 // which counts the version at the cut. Markdown the reader cannot read counts as no task, as the
 // reconciliation counts it.
 func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*model.ProgressCount, error) {

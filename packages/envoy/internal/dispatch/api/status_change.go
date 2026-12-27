@@ -1,9 +1,9 @@
 package api
 
 // status_change.go is POST /api/v1/issues/{key}/status-change and the status-change form of PATCH
-// /api/v2/issues/{key} (a body carrying include_children, unlink_children or dry_run): a status
-// change of one issue that names, with an option, what happens to the open issues under it, so
-// that no closed issue keeps an open issue below it (R24, parent_status_rule.go).
+// /api/v2/issues/{key} (a body carrying include_children, unlink_children, include_parent or
+// dry_run set to true): a status change of one issue that can also name what happens to the open
+// issues under it so that no closed issue keeps an open issue below it (R24, parent_status_rule.go).
 //
 // The call is a sequence of single-issue writes, each one the PATCH's own write (writeIssue) in a
 // transaction of its own, in an order where every write keeps the rule: the unlinks of

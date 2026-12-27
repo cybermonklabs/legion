@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -773,9 +774,17 @@ func ruledAdmission(t *testing.T, cap int, rule record.SlotRule, log *slog.Logge
 func applyThrough(t *testing.T, pool *pgxpool.Pool, admission *Admission, source, id string, fact intake.Fact) {
 	t.Helper()
 	seedFixtureRank(t, pool, admission)
+<<<<<<< HEAD
 	ctx, counted := context.Background(), countedFixturePool(pool)
 	fact, handlers := asTheDaemon(t, ctx, counted, id, fact, Handlers(record.NewStore(), acmeProject, admission.engine, admission))
 	result, err := intake.ApplyFact(ctx, counted, source, id, fact, handlers...)
+||||||| merged common ancestors
+	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), source, id, fact,
+		Handlers(record.NewStore(), acmeProject, admission.engine, admission)...)
+=======
+	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), source, id, fact,
+		Handlers(record.NewStore(), acmeProject, admission.engine, admission)...)
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply %s = %+v, %v", id, result.Refusal, err)
 	}

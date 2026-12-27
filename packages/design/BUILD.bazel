@@ -9,10 +9,16 @@ load("//bazel/tools:defs.bzl", "with_tools_test")
 # (consumer/design.test.ts).
 bun_test(
     name = "bun_test",
-    srcs = glob(["**/*.test.ts"]),
+    srcs = glob([
+        "**/*.test.ts",
+        "**/*.test.tsx",
+    ]),
     data = glob(
         ["**"],
-        exclude = ["**/*.test.ts"],
+        exclude = [
+            "**/*.test.ts",
+            "**/*.test.tsx",
+        ],
     ),
 )
 
@@ -83,8 +89,8 @@ with_tools_test(
     ],
 )
 
-# The sources a package that imports @legion/design reads: the checks and the theme, the manifest,
-# whose exports map names them, and its tsconfig.json.
+# The sources a package that imports @legion/design reads: the checks, theme, controls, manifest
+# and tsconfig.json.
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -94,6 +100,7 @@ filegroup(
         ],
         exclude = [
             "**/*.test.ts",
+            "**/*.test.tsx",
             "checks/fixtures/**",
         ],
     ) + [

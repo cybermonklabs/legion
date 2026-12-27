@@ -521,7 +521,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	if err := store.LockOwnersShared(ctx, held, store.IssueOwner("LIVE-1")); err != nil {
 		t.Fatalf("L-12: lock LIVE-1 for run A's write: %v", err)
 	}
-	if _, err := workflowstore.PutStep(ctx, held, workflowstore.StepWrite{
+	if _, _, err := workflowstore.PutStep(ctx, held, workflowstore.StepWrite{
 		ID: uuid.NewString(), Issue: "LIVE-1", Project: new("LIVE"), Task: new("default"), Place: new(3),
 		Kind: new(workflowstore.StepKindStep), Role: new("tester"), Type: new("testing"),
 		Agent: new("legion-live-live-1-tester"), Generation: new(int64(1)), StartedAt: new(stepStart),

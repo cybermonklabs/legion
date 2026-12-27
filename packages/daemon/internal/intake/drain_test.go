@@ -138,7 +138,19 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	log := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	repository := ghrepo.MustParse(drainRepo)
 	records, _, _, handlers := daemonHandlers(drainProject, drainRunning, log)
+<<<<<<< HEAD
 	consumers, err := intake.OpenConsumers(requests, js, testpg.Counted(pool), intake.ConsumerSpec{
+||||||| merged common ancestors
+	// GitHub answers that the approver can write to the repository; the count is every review the
+	// consumer asked GitHub about.
+	var asked atomic.Int64
+	consumers, err := intake.OpenConsumers(requests, js, testpg.Counted(pool), intake.ConsumerSpec{
+=======
+	// GitHub answers that the approver can write to the repository; the count is every review the
+	// consumer asked GitHub about.
+	var asked atomic.Int64
+	consumers, err := intake.OpenConsumers(requests, js, testpg.ForProject(pool), intake.ConsumerSpec{
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 		Project: drainProject, Repositories: []ghrepo.Repository{repository},
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the drain's consumers"),

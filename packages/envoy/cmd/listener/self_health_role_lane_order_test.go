@@ -26,8 +26,9 @@ import (
 // (isUnrecoverableSelfHealthFailure), so with the lane refused and the durable gone the error is
 // the durable's. The lane is still sent again: checked after the durable, which returns early, it
 // would not be.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault in newRoleLaneHealthRig).
 func TestTheSelfHealthProbeReportsALostDurableBeforeARefusedRoleLaneAndStillSendsTheLane(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault in newRoleLaneHealthRig).
 	rig := newRoleLaneHealthRig(t, "role-lane-health-order")
 	rig.stop()
 	rig.revoke(t)

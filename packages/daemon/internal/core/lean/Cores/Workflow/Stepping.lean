@@ -147,6 +147,13 @@ def stepAt (t : Task) (place : Int64) : LineStep × Bool :=
   if place < 1 || place > Int64.ofNat t.line.length then (default, false)
   else (t.line.getD (place - 1).toNatClampNeg default, true)
 
+/-- The report, settled-pull-request refusal and pull-request event use the same completion decision
+(`step.go`, `attest.go`, `held.go`): a built-in implementation, or a pass of an implementation-type custom step. -/
+def implementationCompletion (t : Task) (stands : Phase) (verdict : String) : Bool :=
+  let step := stepAt t t.«at»
+  stands == Implementing ||
+    (stands == StepPhase && verdict == VerdictPass && step.2 && step.1.implements)
+
 /-- The row of `t`'s step where it stands: its own row at its place, or the zero row `rowAt` answers where none is kept.
 The settle of the attestations reads it, and so does a pull request event. -/
 def stepRow (s : State) (t : Task) : Row := rowAt s.rows t.id t.«at» (stepAt t t.«at»).1.role
@@ -204,15 +211,26 @@ def stepCount (t : Task) : Int64 := Id.run do
     p := p + 1
   return n
 
-def returnTarget (t : Task) : Int64 := Id.run do
-  let mut p : Int64 := 1
-  for step in t.line do
-    if !(p < t.«at») then
-      break
-    if step.implements && isStepPlace t p then
+def lastImplementation (t : Task) : Int64 := Id.run do
+  let mut p := Int64.ofNat t.line.length
+  for step in t.line.reverse do
+    if step.implements then
       return p
-    p := p + 1
+    p := p - 1
   return 0
+
+/-- Pick the first or last ordinary implementation step strictly before the failed step. -/
+def implementationBefore (t : Task) (last : Bool) : List LineStep → Int64 → Option Int64
+  | [], _ => none
+  | step :: rest, p =>
+    if p < t.«at» then
+      let here := if step.implements && isStepPlace t p then some p else none
+      if last then (implementationBefore t last rest (p + 1)).or here
+      else here.or (implementationBefore t last rest (p + 1))
+    else none
+
+def returnTarget (t : Task) : Int64 :=
+  (implementationBefore t (stepAt t t.«at»).1.attests t.line 1).getD 0
 
 /-- Go's `returnRefusal`: why a fail that names step `n` to return to from `site` is refused, "" where it may. Each
 step is named as the engine's `returnStep` names it: by its plan's word (`stepWord`), and in the list of the task's
@@ -271,6 +289,17 @@ def reportedRun (s : State) (r : Report) : Run × Bool := Id.run do
   match found with
   | none => return (default, false)
   | some run => return (run, true)
+/-- For a positive entry and a claim, read its recorded place when that place still has the run's
+role. The caller reads the latest run and the row at the selected place, not the old run itself. -/
+def reportPlace (s : State) (t : Task) (r : Report) : Int64 :=
+  let place := rolePlace t r.role
+  let entry := (entryRun s.runs t.id place r.role).1
+  if r.entry > 0 && r.claim != "" && (entry.entry != r.entry || entry.claim != r.claim) then
+    let (run, found) := reportedRun s r
+    let (step, ok) := stepAt t run.place
+    if found && run.entry == r.entry && run.task == t.id && run.role == r.role &&
+        run.place != place && ok && step.role == run.role then run.place else place
+  else place
 
 /-- Go's `ActivePlace`: the place `place` of task `task`'s line is one of `t`'s active places, where `t`'s current runs
 stand: today `t`'s own place on `t`'s own line, the one place a task stands at, and never a place off its line (0). It

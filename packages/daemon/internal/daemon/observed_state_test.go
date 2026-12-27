@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -60,7 +61,7 @@ func newObservedRig(t *testing.T) *observedRig {
 		t.Fatalf("load legion.yaml: %v", err)
 	}
 	r := &observedRig{stateRig: newStateRig(t)}
-	if r.claims, err = store.Open(context.Background(), r.pool.Config().ConnString()); err != nil {
+	if r.claims, err = testpg.OpenStore(context.Background(), r.pool.Config().ConnString()); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.claims.Close)
@@ -116,7 +117,7 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 // for its merge read (LEGION-199 under LEGION-198, root_merge_read; verifying's close_waits is
 // LEGION-307's, below). Its second part is a running tree, LEGION-300, whose members
 // stand in the phases the first part leaves out — planning, testing, reviewing, step (LEGION-308,
-// a child at the step of a role the deployment defines), accepting, retro, verifying (LEGION-307, a
+// a child at the step of a role the issue's plan defines), accepting, retro, verifying (LEGION-307, a
 // merged child whose close waits for its checks) and held — and its third the phases rows, pull
 // requests and claims both views of the state
 // read: rows of several roles whose claims stand, a row whose claim is gone, claims no row names,
@@ -148,7 +149,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 	waitingParent := observedIssue("LEGION-186", "LEGION-185", "LEGION-185", "in_progress", phase.AwaitingChildren)
 	waitingParent.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: "Continue LEGION-186. Issue: LEGION-186. Phase: implementing.",
 		Reason: "a review asked for changes, while these Dispatch children of LEGION-186 were open: LEGION-187 (todo)", Since: releasedAt}
-	// A child at the step of a role the deployment defines: its task's plan, `implementer
+	// A child at the step of a role the issue's plan defines: its task's plan, `implementer
 	// checker`, written waiting for its first act, which the seed moves to step 2 with the run the
 	// move into that step opens, so the issue's record reads the checker as its step's role.
 	atStep := observedIssue("LEGION-308", "LEGION-300", "LEGION-300", "in_progress", phase.Step)
@@ -272,6 +273,9 @@ func (r *observedRig) seedObserved(t *testing.T) {
 			}
 		}
 		for _, tree := range []string{"LEGION-150", "LEGION-160", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-190", "LEGION-195", "LEGION-197", "LEGION-300"} {
+			if err := testpg.TakeExclusive(ctx, tx); err != nil {
+				return err
+			}
 			if _, err := records.OpenTreeLifecycle(ctx, tx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
 				return err
 			}

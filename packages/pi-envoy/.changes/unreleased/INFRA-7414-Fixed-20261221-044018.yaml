@@ -9,8 +9,7 @@ body: |-
   The NATS keeper's retries halve toward the token's expiry the same way, it renews at the token
   client's own moment for the token in hand however long after the landing it attached, and a
   CONNECT made after the keeper's token lapsed presents a token the token client renewed for another
-  caller rather than none. The client opens each trade's connections, the broker's and a person's
-  sign-in issuer's, 20 s ahead of the trade, at once for a renewal nearer than that. A trade not
+  caller rather than none. A trade not
   answered within its 30 s now says how far it got: still reading the identity, its request's body
   not yet read by this machine's runtime, that body read with no response headers back, or
   answered and still being read. `ready`'s deadline says the same. The fallback to no credential

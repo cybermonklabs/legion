@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "pullrequestissue",
+    srcs = ["pullrequestissue.go"],
+    importpath = "github.com/sjawhar/envoy/pullrequestissue",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "pullrequestissue_test",
+    srcs = ["pullrequestissue_test.go"],
+    deps = [":pullrequestissue"],
+)

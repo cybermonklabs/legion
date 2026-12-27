@@ -694,6 +694,7 @@ func TestAReadmittedTreeKeepsItsOpenPullRequest(t *testing.T) {
 	records := record.NewStore()
 	ctx := context.Background()
 	const key, artifact = "LEGION-208", "0b6f7c1e-4d5a-4f0e-9f59-2b1c3d4e5f60"
+	const head = "sha-1"
 	approved := 1
 	root := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: key, Title: "Workflow", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U", LastDispatchSeq: 5}
 	putOutboxIssue(t, pool, records, root)
@@ -704,8 +705,8 @@ func TestAReadmittedTreeKeepsItsOpenPullRequest(t *testing.T) {
 		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: key, ArtifactID: artifact, LatestVersion: 1, ApprovedVersion: &approved}); err != nil {
 			return err
 		}
-		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: 86, Branch: "legion/" + key, HeadSHA: "sha-1",
-			HeadUpdatedAt: time.Now(), Failing: []string{}, CheckRuns: []record.AttemptRun{}, CheckedHead: "sha-1"})
+		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: 86, Branch: "legion/" + key, HeadSHA: head,
+			HeadUpdatedAt: time.Now(), Failing: []string{}, CheckRuns: []record.AttemptRun{}, CheckedHead: head})
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -720,7 +721,7 @@ func TestAReadmittedTreeKeepsItsOpenPullRequest(t *testing.T) {
 		{"gate", intake.GateRegistered{Issue: key, ArtifactID: artifact, Version: 2}},
 		{"approve", intake.DispatchArtifact{Key: key, ArtifactID: artifact, Kind: intake.DispatchArtifactApproved, Version: 2, Actor: dispatch.Actor{Kind: "user", ID: "alice"}}},
 		{"plan", intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RolePlanner, Claim: mustClaimToken(t, key, claim.RolePlanner), Summary: "plan", HandoffRecord: "plan-1", HandoffVersion: 1}},
-		{"implement", intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RoleImplementer, Claim: mustClaimToken(t, key, claim.RoleImplementer), Summary: "impl", Commit: "impl-1", HandoffRecord: "implement-1", HandoffVersion: 1}},
+		{"implement", intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RoleImplementer, Claim: mustClaimToken(t, key, claim.RoleImplementer), Summary: "impl", Commit: head, HandoffRecord: "implement-1", HandoffVersion: 1}},
 	} {
 		if completion, ok := step.fact.(intake.HandoffComplete); ok {
 			applyCompletion(t, pool, step.id, completion, engine, admission)

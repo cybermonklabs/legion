@@ -800,8 +800,8 @@ theorem KeepsMerged.endOverRuns {a x : Stepping} {starting : Option StartPlace} 
   ok_unfold [Workflow.endOverRuns]
   repeat' km_step
 
-theorem KeepsMerged.tellPullRequestAtAnotherHead {a x : Stepping} {t : Task} {c : String} {pr : PullRequest}
-    (h : KeepsMerged a x) : KeepsMerged a (tellPullRequestAtAnotherHead x t c pr) := by
+theorem KeepsMerged.tellPullRequestAtAnotherHead {a x : Stepping} {t : Task} {row : Row} {pr : PullRequest}
+    (h : KeepsMerged a x) : KeepsMerged a (tellPullRequestAtAnotherHead x t row pr) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' km_step
 
@@ -1415,11 +1415,23 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word
   let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
+<<<<<<< HEAD
   let (ended, worked) := moveEnding st.s t step.phase row entry
   return .yield (acceptedMove step.phase t st.effects.length
     (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
                     head := row.commit, verdict := row.verdict, summary := row.summary,
                     body := row.report } ended worked))
+||||||| merged common ancestors
+  let (ended, worked) := endingOf st.s t step.phase row entry
+  return .yield (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
+                                head := row.commit, verdict := row.verdict, summary := row.summary,
+                                body := row.report } ended worked)
+=======
+  let (ended, worked) := endingOf st.s t step.phase row entry
+  return .yield (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
+                                head := row.commit, verdict := row.verdict, summary := row.summary,
+                                body := row.report, record := row.record } ended worked)
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 
 theorem MergedNeverBack.settlePass_eq (st : Stepping) :
     settlePass st = if (!st.s.attests || st.s.lingers) = true then st

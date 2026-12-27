@@ -236,8 +236,9 @@ func (c census) read(label string) map[string]string {
 // since the stand-in serves the issue row read. A run bounded to one GET, then a run resumed for
 // one GET, observe two passes, where the lower bound for two GETs is one, and the second replays
 // no first read.
+//
+//nolint:paralleltest // it pins the package clock mergeHistoryNow so a retry's due time is the test's to set.
 func TestMergeHistoryCensusResumesWithoutApplyingIt(t *testing.T) {
-	// Not parallel: it pins the package clock mergeHistoryNow so a retry's due time is the test's to set.
 	clock := &censusClock{at: time.Now().UTC()}
 	mergeHistoryNow = clock.now
 	t.Cleanup(func() { mergeHistoryNow = time.Now })

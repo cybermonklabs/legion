@@ -37,8 +37,9 @@ const registrationBehindALostStreamRead = time.Second
 // (testnats.StartOnMemoryFilesystem), and the handler logs to io.Discard, so the bound holds B's
 // wait behind A's read and the registration's own calls, not the node's disk under the consumer's
 // files the server writes or under the handler's line to stderr.
+//
+//nolint:paralleltest // the registration must answer in 1 s, 750 ms past its overlap bound.
 func TestARegistrationBehindAnotherSessionsLostStreamReadIsAnswered(t *testing.T) {
-	// Not parallel: the registration must answer in 1 s, 750 ms past its overlap bound.
 	const (
 		restarting  = "ses_restart_whose_stream_read_is_lost"
 		registering = "ses_registers_behind_the_lost_read"

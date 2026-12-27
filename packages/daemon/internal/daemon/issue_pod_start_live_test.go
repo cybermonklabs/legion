@@ -67,8 +67,9 @@ const issuePodStartLiveInit = "workspace-init"
 // workspace-init (`run`, its finishedAt less its startedAt) and the time from its creation to its
 // roles container's start (`create-to-roles`), in whole seconds, the precision of a container's
 // state.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestTwoIssuePodsStartLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	env := map[string]string{}
 	for _, name := range []string{"LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_IMAGE", "LEGION_E2E_STREAM_HOST", "LEGION_E2E_WORK",

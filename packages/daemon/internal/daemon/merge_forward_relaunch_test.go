@@ -615,9 +615,14 @@ func (s *endHeld) FinishOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 	return s.Store.FinishOutbox(ctx, tx, id, leaseToken)
 }
 
-// factLockWaitedOn is whether a backend of pool's database waits for an advisory lock now: the
-// fact lock is the one such lock the rig's facts and its outbox take.
+// factLockWaitedOn is whether a write of pool's waits behind another now: for the pool's fact gate
+// (store.Pool.FactGateWaiting), which a write of the same pool waits for before it asks for a
+// connection, or, on a connection of the database, for an advisory lock, the project barrier
+// being the one such lock the rig's facts and its outbox take.
 func factLockWaitedOn(pool *store.Pool) bool {
+	if pool.FactGateWaiting() > 0 {
+		return true
+	}
 	var waiting int
 	err := pool.QueryRow(context.Background(), `select count(*) from pg_locks
 		where locktype = 'advisory' and not granted
@@ -887,7 +892,7 @@ func (r *freshSessionRig) testerHeld(when string) {
 	r.t.Helper()
 	var left string
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
-		_, _, left, err = workflow.MergeForwardAt(ctx, r.records, tx, r.runner.deployment, r.issue.Key, record.MergeForwardMessage{PullRequest: 86, Role: claim.RoleTester, Step: record.MergeForwardHold, Head: owedAskHead})
+		_, _, left, err = workflow.MergeForwardAt(ctx, r.records, tx, r.issue.Key, record.MergeForwardMessage{PullRequest: 86, Role: claim.RoleTester, Step: record.MergeForwardHold, Head: owedAskHead})
 		return err
 	}); err != nil {
 		r.t.Fatalf("read the rule of the tester's hold: %v", err)

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // toldVersions is the versions each told row of tree's issues holds, keyed `<issue>/<audience>`;
@@ -130,7 +131,7 @@ func seedTestedMember(t *testing.T, pool *pgxpool.Pool, approved int) (*Engine, 
 	engine.cfg.Clock = func() time.Time { return now }
 	return engine, func(eventID string, fact intake.Fact) {
 		t.Helper()
-		result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "fact", eventID, fact, completion(pool, engine, eventID), engine, admissionStub{})
+		result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "fact", eventID, fact, completion(pool, engine, eventID), engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", eventID, err)
 		}
@@ -187,9 +188,10 @@ func TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote(t *testing.T) {
 		t.Fatalf("the told rows after the first entry = %v, want %v: the holder takes the version its work starts from", got, baseline)
 	}
 
-	// The spec is approved again at 4, and the implementer's completion starts the tester: an entry
-	// of an issue whose holder row stands already, which it leaves at 3.
+	// The spec is approved again at 4, and the implementer pushes fix-1 and completes there, which
+	// starts the tester: an entry of an issue whose holder row stands already, which it leaves at 3.
 	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(4), EverOpened: true})
+	apply("synchronize-fix-1", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/" + member, HeadSHA: "fix-1"})
 	apply("implement-1", intake.HandoffComplete{Generation: 1, Issue: member, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, member, claim.RoleImplementer), Commit: "fix-1",
 		HandoffRecord: "implement-1", HandoffVersion: 1})
 	if got := phaseOf(t, pool, member); got != phase.Testing {

@@ -1,5 +1,6 @@
 import "./consumer.css";
 
+import { Radio, RadioGroup } from "@legion/design/ui";
 import { type ComponentType, StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 
@@ -60,21 +61,11 @@ function SchemeSwitch() {
   const [scheme, setScheme] = useState<Scheme>("browser");
   useEffect(() => drawScheme(scheme), [scheme]);
   return (
-    <fieldset className="flex flex-col gap-2">
-      <legend className="font-semibold">Scheme</legend>
+    <RadioGroup<Scheme> label="Scheme" onValueChange={setScheme} value={scheme}>
       {SCHEMES.map(([value, label]) => (
-        <label className="flex items-center gap-2" key={value}>
-          <input
-            checked={scheme === value}
-            name="scheme"
-            onChange={() => setScheme(value)}
-            type="radio"
-            value={value}
-          />
-          {label}
-        </label>
+        <Radio key={value} label={label} value={value} />
       ))}
-    </fieldset>
+    </RadioGroup>
   );
 }
 
@@ -87,7 +78,7 @@ function App() {
   }, []);
   const page = PAGES.find((each) => each.id === id);
   return (
-    <div className="flex min-h-screen gap-8 p-6 text-sm">
+    <div className="flex min-h-screen flex-col gap-8 p-6 text-sm md:flex-row">
       <div className="flex shrink-0 flex-col gap-6">
         <SchemeSwitch />
         <nav aria-label="Pages">

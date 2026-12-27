@@ -34,7 +34,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if t.state == TaskPassed then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (passedWords t.id s.issue)
   let stands := standing t
-  let place := rolePlace t r.role
+  let place := reportPlace s t r
   let mut row := rowAt s.rows t.id place r.role
   let (entry, ran) := entryRun s.runs t.id place r.role
   let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
@@ -83,7 +83,16 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
       (!rerun || rerunEntryRaised s t place entry) row entry r then
     return refuse st status code words
   if r.returnTo > 0 then
+<<<<<<< HEAD
     let words := returnRefusal s.issue t (reportReturnSite t place rerun reviews current r) reported r.returnTo
+||||||| merged common ancestors
+    let mut site := stepOfRole t r.role
+    if current then
+      site := t.«at»
+    let words := returnRefusal s.issue t site reported r.returnTo
+=======
+    let words := returnRefusal s.issue t place reported r.returnTo
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     if words != "" then
       return refuseSpent st r "RETURN_REFUSED" words
   let (words, fenced) := mergedForwardRefusal s t r reported current
@@ -109,7 +118,15 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if !endsRetro && r.rating != 0 then
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
 
+<<<<<<< HEAD
   row := { row with reviews := reviewHistory s t row r.role }
+||||||| merged common ancestors
+  let before := reviewRound s t row «at»
+  row := { row with reviews := reviewHistory s t row r.role }
+=======
+  let before := reviewRound s t row «at»
+  row := { row with reviews := reviewHistory s t row }
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
   st := spend st r
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
@@ -148,7 +165,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if !takes then
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
+                             record := row.record }
   if lateReview then
     let (run, _) := reportedRun s r
     st := tellLateReview st ti run.entry carried row
@@ -162,17 +180,43 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let phase := if rerun then (stepAt t place).1.phase else stands
   let (ended, worked) := endingOf s (if rerun then { t with «at» := place } else t) phase row entry
   let pr := s.pullRequest
+<<<<<<< HEAD
   let mut answeredRound : Core.EffectID := 0
   if phase == Planning || phase == Retro then
     st := if rerun then rerunPassed st ti place worked else moveOn st ti carried ended worked
   else if phase == Implementing then
+||||||| merged common ancestors
+  if stands == Planning || stands == Retro then
+    st := moveOn st ti carried ended worked
+  else if stands == Implementing then
+=======
+  if stands == Planning || stands == Retro then
+    st := moveOn st ti carried ended worked
+  else if implementationCompletion t stands r.verdict then
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
+<<<<<<< HEAD
       st := tellPullRequestAtAnotherHead st t r.commit pr
     else if rerun then
       st := rerunPassed st ti place worked
+||||||| merged common ancestors
+      st := tellPullRequestAtAnotherHead st t r.commit pr
+=======
+      st := tellPullRequestAtAnotherHead st t row pr
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
+<<<<<<< HEAD
   else if phase == Testing || phase == StepPhase then
+||||||| merged common ancestors
+  else if stands == Testing || stands == StepPhase then
+    if stands == StepPhase then
+      st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
+=======
+  else if stands == Testing || stands == StepPhase then
+    if stands == StepPhase then
+      st := { st with s.rows := putRow st.s.rows (reviewedHead row entry r) }
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     if r.verdict == VerdictPass then
       st := if rerun then rerunPassed st ti place worked else moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then

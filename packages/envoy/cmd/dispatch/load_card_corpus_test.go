@@ -56,8 +56,9 @@ func loadPlanDocument(project, id string) []any {
 // load-card-corpus writes each version a plan names through the accessor (versions.Insert), at
 // the plan's number and time, with the schema version its own text needs (pmdoc.DocumentSince of
 // the tree it parses to), as the server's own writers record it.
+//
+//nolint:paralleltest // the command installs pmdoc's process-wide block schema from the store.
 func TestLoadCardCorpusWritesEachVersionThroughTheAccessorInOneTransaction(t *testing.T) {
-	// Not parallel: the command installs pmdoc's process-wide block schema from the store.
 	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -150,8 +151,9 @@ func TestLoadCardCorpusWritesEachVersionThroughTheAccessorInOneTransaction(t *te
 // answer is an error, and a step whose reply is lost, exit 3, since the database may then hold
 // part of the plan; and a statement that only names a version table in a string literal, as a
 // production document's text may, loads.
+//
+//nolint:paralleltest // the command installs pmdoc's process-wide block schema from the store.
 func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction(t *testing.T) {
-	// Not parallel: the command installs pmdoc's process-wide block schema from the store.
 	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
 	ctx := context.Background()
 	database := storetest.Open(t)

@@ -60,6 +60,7 @@ func (r *renameRig) work() map[string]int {
 func renameWriteOwner(t *testing.T) *ownerRig {
 	r := newRenameRig(t)
 	return &ownerRig{
+		db:      r.direct,
 		fault:   r.fault,
 		run:     func(*testing.T) error { return r.run() },
 		changed: func(t *testing.T) bool { return namedAll(storedRepositoryNames(t, r.direct, "LEGION-1"), renameTo) },

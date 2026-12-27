@@ -41,9 +41,20 @@ func TestAPlanRoleChangedFromReviewToTestingReceivesNoReviewedCommit(t *testing.
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: root.Repo, Number: 42,
 				Branch: claim.IssueBranch(key), HeadSHA: stepCommitX, Failing: []string{}})
 			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+<<<<<<< HEAD
 			reportsAtEntry(t, pool, engine, "impl-1", key, generation, claim.RoleImplementer, "", stepCommitX, 0)
 			first := taskRoleRun(t, pool, engine, key, "a", "critic")
 			mustTake(t, "the critic's failed review", apply("review-failed", reviewCompletionOfRun(key, first, stepCommitX, "fail")))
+||||||| merged common ancestors
+			reportsAtEntry(t, pool, engine, "impl-1", key, generation, claim.RoleImplementer, "", stepCommitW, 0)
+			first := roleEntryRowOf(t, pool, engine, key, "critic")
+			reportsAtEntry(t, pool, engine, "review-failed", key, generation, "critic", "fail", stepCommitX, first.Entry)
+=======
+			ownPullRequestAt(t, pool, key, stepCommitW)
+			reportsAtEntry(t, pool, engine, "impl-1", key, generation, claim.RoleImplementer, "", stepCommitW, 0)
+			first := roleEntryRowOf(t, pool, engine, key, "critic")
+			reportsAtEntry(t, pool, engine, "review-failed", key, generation, "critic", "fail", stepCommitX, first.Entry)
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 			if got := rowNowOf(t, pool, key, "critic").ReviewedHead; got != stepCommitX {
 				t.Fatalf("the review recorded %q, want %s", got, stepCommitX)
 			}
@@ -53,6 +64,7 @@ func TestAPlanRoleChangedFromReviewToTestingReceivesNoReviewedCommit(t *testing.
 			if got := stepsOfTask(standing.plan, "a"); !slices.Contains(got, tc.wantStep) {
 				t.Fatalf("the replacement plan's steps = %v, want %s", got, tc.wantStep)
 			}
+			ownPullRequestAt(t, pool, key, stepCommitY)
 			reportsAtEntry(t, pool, engine, "impl-2", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
 			second := roleEntryRowOf(t, pool, engine, key, "critic")
 			if second.Entry <= first.Entry.Entry {
@@ -93,11 +105,23 @@ func TestAPlanRolesAgentChangeWhileTestingCannotInheritReviewHistory(t *testing.
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: root.Repo, Number: 42,
 		Branch: claim.IssueBranch(key), HeadSHA: stepCommitX, Failing: []string{}})
 	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+<<<<<<< HEAD
 	reportsAtEntry(t, pool, engine, "impl-one", key, generation, claim.RoleImplementer, "", stepCommitX, 0)
 	first := taskRoleRun(t, pool, engine, key, "a", "critic")
 	mustTake(t, "critic one's review", complete(t, pool, engine, "review-one", reviewCompletionOfRun(key, first, stepCommitX, "fail")))
+||||||| merged common ancestors
+	reportsAtEntry(t, pool, engine, "impl-one", key, generation, claim.RoleImplementer, "", stepCommitW, 0)
+	first := roleEntryRowOf(t, pool, engine, key, "critic")
+	reportsAtEntry(t, pool, engine, "review-one", key, generation, "critic", "fail", stepCommitX, first.Entry)
+=======
+	ownPullRequestAt(t, pool, key, stepCommitW)
+	reportsAtEntry(t, pool, engine, "impl-one", key, generation, claim.RoleImplementer, "", stepCommitW, 0)
+	first := roleEntryRowOf(t, pool, engine, key, "critic")
+	reportsAtEntry(t, pool, engine, "review-one", key, generation, "critic", "fail", stepCommitX, first.Entry)
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 	mustTake(t, "stop one", applyFacts(t, pool, engine)("stop-one", ownersStop(t, root, "a")))
 	give(2, plan.TypeTesting, "two")
+	ownPullRequestAt(t, pool, key, stepCommitY)
 	reportsAtEntry(t, pool, engine, "impl-two", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
 	testing := roleEntryRowOf(t, pool, engine, key, "critic")
 	if testing.ReviewedHead != "" {

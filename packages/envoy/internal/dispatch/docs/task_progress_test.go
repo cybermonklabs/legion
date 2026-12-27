@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
@@ -164,6 +165,18 @@ func taskDrift(t *testing.T, database *store.Store, key string) bool {
 		t.Fatalf("read whether the count of %s is drift: %v", key, err)
 	}
 	return drifted
+}
+
+// taskTreeOf is markdown's rendering (pmdoc.ParseRendering), the tree a read of a version
+// stored as that markdown renders, for a test that writes a version row itself and records the
+// count of its tree as the seed hook does.
+func taskTreeOf(t *testing.T, markdown string) *pmdoc.Node {
+	t.Helper()
+	tree, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		t.Fatalf("render %q: %v", markdown, err)
+	}
+	return tree
 }
 
 // requireCounted fails unless issue key's stored count is done of total at version, stamped with
@@ -436,9 +449,10 @@ func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
 // Every production writer of a count writes its stamp in the same statement, so the version, the
 // count and the stamp commit together, and a transaction that rolls back commits none of them: an
 // upload's or a create's write of a document's text, queued after its version (WriteDocumentText,
-// RecordWrittenTaskProgress); a settlement's version (writeVersionTx, RecordTaskProgress); and the
-// count a caller records in a transaction of its own after inserting the version row itself
-// (RecordTaskProgressMarkdown). A document that is no issue's primary records nothing.
+// RecordTaskProgress of the tree it stored); a settlement's version (writeVersionTx,
+// RecordTaskProgress); and the count a caller records in a transaction of its own after inserting
+// the version row itself (RecordTaskProgress of that version's tree, as the seed hook records it).
+// A document that is no issue's primary records nothing.
 func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -525,8 +539,8 @@ func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 	settleCurrentGeneration(t, service, artifactID)
 	requireCounted(t, database, "DOC-1", 3, 5, latest())
 
-	// A caller that inserts the version row itself and records the count from its markdown, in
-	// one transaction under the issue's owner lock: rolled back, then committed.
+	// A caller that inserts the version row itself and records the count of its tree, in one
+	// transaction under the issue's owner lock: rolled back, then committed.
 	key := seedUncountedIssue(t, database, 1, noneOfOne)
 	spec := primaryDocumentOf(t, database, key)
 	record := func(commit bool) {
@@ -542,7 +556,7 @@ func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 		if _, err := tx.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, $2, '[]')`, spec, threeOfAll); err != nil {
 			t.Fatalf("write version 2 of %s: %v", key, err)
 		}
-		if err := RecordTaskProgressMarkdown(ctx, tx, spec, threeOfAll); err != nil {
+		if err := RecordTaskProgress(ctx, tx, spec, taskTreeOf(t, threeOfAll)); err != nil {
 			t.Fatalf("record the count of %s: %v", key, err)
 		}
 		var inside string
@@ -576,7 +590,7 @@ func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if err := RecordTaskProgressMarkdown(ctx, tx, other, threeOfAll); err != nil {
+	if err := RecordTaskProgress(ctx, tx, other, taskTreeOf(t, threeOfAll)); err != nil {
 		t.Fatalf("record the count of a document that is no spec: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -725,7 +739,7 @@ func TestTaskProgressDiscardsACountForAChangedVersion(t *testing.T) {
 				t.Fatalf("write version %d of %s: %v", version, key, err)
 			}
 		}
-		if err := RecordTaskProgressMarkdown(ctx, tx, spec, markdown); err != nil {
+		if err := RecordTaskProgress(ctx, tx, spec, taskTreeOf(t, markdown)); err != nil {
 			t.Fatalf("record the count of %s: %v", key, err)
 		}
 		if err := tx.Commit(ctx); err != nil {

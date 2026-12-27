@@ -21,7 +21,9 @@ import (
 )
 
 // Review history belongs to an agent on one task, not to a place that another agent can reuse.
-// A different agent's earlier review is distinct from the entering agent's own earlier review.
+// A different agent's earlier review is distinct from the entering agent's own earlier review. A
+// new task b, which a version gives beside the stopped task a and which a then needs, since a holds
+// implementation work and cannot leave the plan, inherits none of a's reviews.
 func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -72,6 +74,9 @@ func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 				given := ownersPlan(t, root.Key, root.Generation, version,
 					givenTask(t, fmt.Sprintf("Build and review revision %d.", version), steps...))
 				given.Plan.Tasks[0].ID = task
+				if task != "a" {
+					given.Plan.Tasks = append(given.Plan.Tasks, keyed(t, "a", "", []string{"implementer", "critic:one"}, task))
+				}
 				given.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: typ, Prompt: "Review the change."}}
 				mustTake(t, "the updated critic plan", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, version), given))
 				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: root.Repo, Number: 42,
@@ -79,19 +84,38 @@ func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 				if version == 1 {
 					move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 				}
-				reportsAtEntry(t, pool, engine, fmt.Sprintf("implement-%d", version), root.Key, root.Generation,
-					claim.RoleImplementer, "", commit, 0)
+				if task == "a" {
+					ownPullRequestAt(t, pool, root.Key, commit)
+					reportsAtEntry(t, pool, engine, fmt.Sprintf("implement-%d", version), root.Key, root.Generation,
+						claim.RoleImplementer, "", commit, 0)
+				} else {
+					held := tasksOf(t, pool, engine, root.Key)[task]
+					seedPR(t, pool, record.PullRequest{Issue: root.Key, Repo: root.Repo, Number: 43, Branch: held.Branch,
+						Base: "main", HeadSHA: commit, State: record.PullRequestOpen})
+					run := taskRoleRun(t, pool, engine, root.Key, task, claim.RoleImplementer)
+					id := fmt.Sprintf("implement-%d", version)
+					mustTake(t, "the new task's implementation", complete(t, pool, engine, id, intake.HandoffComplete{
+						Generation: root.Generation, Issue: root.Key, Task: task, Role: claim.RoleImplementer, Claim: run.Claim,
+						Entry: run.Entry.Entry, Summary: "implemented", Commit: commit, HandoffRecord: id, HandoffVersion: 1,
+					}))
+				}
 				for i := 1; i < len(steps)-1; i++ {
 					tester := roleEntryRowOf(t, pool, engine, root.Key, claim.RoleTester)
+					if task != "a" {
+						tester = reviewRunRow(taskRoleRow(t, pool, engine, root.Key, task, claim.RoleTester), taskRoleRun(t, pool, engine, root.Key, task, claim.RoleTester))
+					}
 					token := tester.Claim
 					if token == "" {
 						token = claim.Token(treeRoleToken(t, root.Key, claim.RoleTester))
 					}
 					id := fmt.Sprintf("tester-%d-%d", version, i)
 					mustTake(t, "tester pass", complete(t, pool, engine, id, intake.HandoffComplete{
-						Generation: root.Generation, Issue: root.Key, Role: claim.RoleTester, Claim: token,
+						Generation: root.Generation, Issue: root.Key, Task: task, Role: claim.RoleTester, Claim: token,
 						Verdict: "pass", Commit: commit, Entry: tester.Entry, HandoffRecord: id, HandoffVersion: 1,
 					}))
+				}
+				if task != "a" {
+					return reviewRunRow(taskRoleRow(t, pool, engine, root.Key, task, "critic"), taskRoleRun(t, pool, engine, root.Key, task, "critic"))
 				}
 				return roleEntryRowOf(t, pool, engine, root.Key, "critic")
 			}
@@ -249,6 +273,7 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 		}
 		give(1)
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		ownPullRequestAt(t, pool, root.Key, stepCommitW)
 		reportsAtEntry(t, pool, engine, "implement-first", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitW, 0)
 		first := roleEntryOf(t, pool, engine, root.Key, "critic")
 		if _, err := pool.Exec(t.Context(), `update phases set reviewed_head = $2, reviewed_heads = '{}'::jsonb,
@@ -273,8 +298,13 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 		mustTake(t, "stop before a new entry", applyFacts(t, pool, engine)("stop-unknown", ownersStop(t, root, "a")))
 		give(2)
 		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
+<<<<<<< HEAD
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: root.Repo, Number: 42,
 			Branch: claim.IssueBranch(root.Key), HeadSHA: stepCommitY, Failing: []string{}})
+||||||| merged common ancestors
+=======
+		ownPullRequestAt(t, pool, root.Key, stepCommitY)
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 		reportsAtEntry(t, pool, engine, "implement-second", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitY, 0)
 		next := roleEntryRowOf(t, pool, engine, root.Key, "critic")
 		if next.Entry <= first.Entry.Entry || len(next.Reviews) != 0 || next.ReviewedHead != stepCommitX ||

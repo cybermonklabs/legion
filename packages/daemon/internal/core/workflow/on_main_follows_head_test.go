@@ -24,7 +24,11 @@ func TestAPassAtANewHeadDropsTheOnMainFact(t *testing.T) {
 		pass := Report{Key: "a-pass-" + c.head, Claim: cImplA, Role: Implementer, Task: "a", Generation: 3, Serving: 3,
 			Entry: 2, Commit: c.head, Summary: "fixed", Body: `{"head":"` + c.head + `"}`,
 			Record: "rec-a", Version: 1, Session: "s-impl"}
-		got, _ := Step(back, NewReport(400, pass))
+		input := with(back, func(s *State) {
+			s.PullRequest = PullRequest{State: PullRequestOpen, Head: c.head, Number: 13, Task: "a"}
+			changeTask(t, s, "a", func(a *Task) { a.PullState, a.PullHead = PullRequestOpen, c.head })
+		})
+		got, _ := Step(input, NewReport(400, pass))
 		a := taskIn(t, got, "a")
 		if a.State != TaskPassed || a.PassedHead != c.head || a.PassedHeadOnMain != c.want {
 			t.Errorf("passed at %s, input a is %s at passed head %s with PassedHeadOnMain %v; want passed at %s with %v",

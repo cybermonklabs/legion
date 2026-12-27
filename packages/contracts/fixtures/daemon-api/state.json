@@ -2335,15 +2335,6 @@
         ],
         "prompt_file": "/etc/legion/hooks/back-to-implementing.md"
       }
-    ],
-    "roles": [
-      {
-        "name": "checker",
-        "type": "testing",
-        "model": "checker-model",
-        "github_app": "review",
-        "prompt_file": "/etc/legion/roles/checker.md"
-      }
     ]
   },
   "consumers": [

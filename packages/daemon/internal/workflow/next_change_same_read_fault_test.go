@@ -11,12 +11,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/lockwaittest"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -200,7 +202,7 @@ func sameReadFault(t *testing.T, after, call string) {
 		passing("c-after", waitRootMerge), failing("c-other", waitRootMerge))
 	fact := intake.CloseChecksRead{Issue: waitRoot, Generation: changeGeneration, ReadAt: rig.now, Answer: &answer}
 	const id = "retry-the-same-close-read"
-	_, err := intake.ApplyFact(t.Context(), countedFixturePool(rig.pool), "api", id, fact, rig.engine, admissionStub{})
+	_, err := intake.ApplyFact(t.Context(), testpg.ForProject(rig.pool), "api", id, fact, rig.engine, admissionStub{})
 	if !errors.Is(err, sentinel) {
 		t.Errorf("ApplyFact = %v, want errors.Is the sentinel %v", err, sentinel)
 	}
@@ -225,7 +227,7 @@ func sameReadFault(t *testing.T, after, call string) {
 	}
 	// Remove the fault, not the event identity or the result, for the successful retry.
 	rig.engine.store = record.NewStore()
-	result, err := intake.ApplyFact(t.Context(), countedFixturePool(rig.pool), "api", id, fact, rig.engine, admissionStub{})
+	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(rig.pool), "api", id, fact, rig.engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("retry ApplyFact: %v", err)
 	}
@@ -339,7 +341,7 @@ func sameReadCompetingEvent(t *testing.T) {
 		}
 	}()
 	go func() {
-		result, err := intake.ApplyFact(ctx, countedFixturePool(firstConn), "api", id, fact, rig.engine, gate, admissionStub{})
+		result, err := intake.ApplyFact(ctx, testpg.ForProject(firstConn), "api", id, fact, rig.engine, gate, admissionStub{})
 		first <- outcome{result, err}
 	}()
 	testwait.Eventually(t, "the first read to reach its commit barrier", func() bool {
@@ -355,7 +357,7 @@ func sameReadCompetingEvent(t *testing.T) {
 	})
 	secondStarted = true
 	go func() {
-		result, err := intake.ApplyFact(ctx, countedFixturePool(secondConn), "api", id, fact, rig.engine, admissionStub{})
+		result, err := intake.ApplyFact(ctx, testpg.ForProject(secondConn), "api", id, fact, rig.engine, admissionStub{})
 		second <- outcome{result, err}
 	}()
 	testwait.Eventually(t, "the second delivery's own backend to queue on the first fact", func() bool {

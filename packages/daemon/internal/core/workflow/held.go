@@ -22,6 +22,7 @@ func gatePull(old PullRequest, p PullRequestEvent) PullRequest {
 // commit; a completion on a pull request closed without merging, or merged at another head, is
 // refused, attestationOf), so only a pull request that reaches the completion's commit and applies
 // it (appliesImplementation: open, or merged into any branch) moves the task on, and each one that
+<<<<<<< HEAD
 // comes to stand open at another head is told to the owner. The task's own pull request takes the
 // place of the state's (gatePull); off implementing the merger is told what the pull request now
 // reads (A8, tellMerger, as changeOn tells it), so a merge of main at the merge moves its mark to the
@@ -30,6 +31,21 @@ func gatePull(old PullRequest, p PullRequestEvent) PullRequest {
 // the hold as the refusal the completion would have had then (endHold); where the task's work is on
 // main, it ends by applying the task's step as work on main instead (applyOnMain). While the tree
 // lingers, nothing ends a hold.
+||||||| merged common ancestors
+// comes to stand open at another head is told to the owner. A completion is held only while its
+// pull request can still change: one that closes without merging (a reopen is a new pull request),
+// or merges, into any branch, at another head, ends the hold as the refusal the completion would have
+// had then (endHold); where the task's work is on main, it ends by applying the task's step as work
+// on main instead (applyOnMain). While the tree lingers, nothing ends a hold.
+=======
+// comes to stand open at another head is told to the owner. A completion is held only while its
+// pull request can still change: one that closes without merging (a reopen is a new pull request),
+// or merges, into any branch, at another head, ends the hold as the refusal the completion would have
+// had then (endHold); where the task's work is on main, it ends by applying the task's step as work
+// on main instead (applyOnMain). While the tree lingers, nothing ends a hold.
+// For an existing pull request, the event can also decide a completed review whose report arrived
+// before GitHub's decision.
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	if !s.OwnsPullRequest(p.PullRequest) {
 		return s, nil
@@ -40,23 +56,33 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	if !found {
 		return st.s, nil
 	}
+<<<<<<< HEAD
 	if standing(s.Tasks[ti]) != Implementing {
 		st.tellMerger(ti)
 		return st.s, st.effects
 	}
+||||||| merged common ancestors
+=======
+	if s.Tasks[ti].PullRequestWork {
+		st.settleReportedPullRequestReview(ti)
+		return st.s, st.effects
+	}
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 	t := s.Tasks[ti]
 	// A passed task holds no completion, on main or not: its own pull request's event moves nothing
 	// and tells nothing (record.PhaseAt reads a passed task as done, so main's engine never raised it).
 	if stepsPassed(t) {
 		return st.s, nil
 	}
-	// The row of the step t stands at, as the settle reads it, and that step's run: another step's
-	// completion moves no step.
-	row := stepRow(s, t)
-	step, _ := stepAt(t, t.At)
-	if row.Commit == "" && row.Record == "" {
+	stands := standing(t)
+	if stands != Implementing && stands != StepPhase {
 		return st.s, nil
 	}
+	row := stepRow(s, t)
+	if !implementationCompletion(t, stands, row.Verdict) || row.Commit == "" && row.Record == "" {
+		return st.s, nil
+	}
+	step, _ := stepAt(t, t.At)
 	pr := p.PullRequest
 	switch {
 	// A pull request that can change no more holds no completion: one closed without merging, or
@@ -66,26 +92,26 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	case pr.State == PullRequestClosed || pr.State == PullRequestMerged && row.Commit != pr.Head:
 		if !s.Lingers {
 			entry, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
-			ended, worked := endingOf(s, t, Implementing, row, entry)
+			ended, worked := endingOf(s, t, stands, row, entry)
 			if onMain(t) || mergedToMain(pr) {
-				word, _ := handoffOf(Implementing)
+				word, _ := handoffOf(stands)
 				st.applyOnMain(at, ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
-					Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked, mainHead(t, pr))
+					Verdict: row.Verdict, Summary: row.Summary, Body: row.Report, Record: row.Record}, ended, worked, mainHead(t, pr))
 			} else {
 				st.endHold(ti, settledPullRequestWords(t.ID, row.Commit, pr), worked)
 			}
 		}
 	case row.Commit == pr.Head:
 		if !s.Lingers && appliesImplementation(pr) {
-			word, _ := handoffOf(Implementing)
+			word, _ := handoffOf(stands)
 			st.s.MovedAt = at
 			entry, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
-			ended, worked := endingOf(s, t, Implementing, row, entry)
+			ended, worked := endingOf(s, t, stands, row, entry)
 			st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
-				Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
+				Verdict: row.Verdict, Summary: row.Summary, Body: row.Report, Record: row.Record}, ended, worked)
 		}
 	case p.Tells && pr.State == PullRequestOpen:
-		st.tellPullRequestAtAnotherHead(t, row.Commit, pr)
+		st.tellPullRequestAtAnotherHead(t, stands, row, pr, false)
 	}
 	return st.s, st.effects
 }
@@ -126,10 +152,8 @@ func mainHead(t Task, pr PullRequest) string {
 
 // applyOnMain ends the hold of a task whose work is on main by applying the task's step as work on
 // main (R7: no more work is asked of a merged task). The task at ti moves on as a report's move does,
-// and its passed head is the head on main. A changed head clears PassedHeadOnMain; the loader
-// currently leaves that field false. The held commit, on no merged head, stays in the step's row,
-// the implementer's (plan.RunsAs runs only the implementer as implementing), and in the run's end
-// (worked.Commit), where the close's loader reads it as an unmerged head.
+// and its passed head is the head on main. The completion's commit stays in the step
+// row and run end so the close's loader can read it as an unmerged head.
 func (st *stepping) applyOnMain(at core.Time, ti int, carried Handoff, ended Notice, worked StepRecord, head string) {
 	st.s.MovedAt = at
 	st.moveOn(ti, carried, ended, worked)
@@ -139,9 +163,16 @@ func (st *stepping) applyOnMain(at core.Time, ti int, carried Handoff, ended Not
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 }
 
-func (st *stepping) tellPullRequestAtAnotherHead(t Task, commit string, pr PullRequest) {
-	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticePullRequestMissing, Task: t.ID, Place: t.At,
-		Why: pullRequestAtAnotherHeadWords(st.s.Issue, commit, pr, st.s.Implementer)}})
+func (st *stepping) tellPullRequestAtAnotherHead(t Task, stands Phase, row Row, pr PullRequest, unread bool) {
+	worker := claimOf(st.s, t, t.At)
+	if stands == Implementing && st.s.Implementer != "" {
+		worker = st.s.Implementer
+	}
+	if worker == "" {
+		worker = row.Claim
+	}
+	why := pullRequestAtAnotherHeadWords(st.s.Issue, t.ID, row, pr, worker, stands == Implementing, unread)
+	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticePullRequestMissing, Task: t.ID, Place: t.At, Why: why}})
 }
 
 // OwnsPullRequest says whether pr, a pull request event's, is the task's own pull request: the one

@@ -253,10 +253,19 @@ func TestAHoldEndedOnMainKeepsTheOnMainFactOnlyAtItsHead(t *testing.T) {
 		{"merged to main at h1", toMain, "h1", false},
 		{"closed without merging", closed, "h0", true},
 	} {
-		got, _ := Step(start, pullRequestAt(300, c.pr, true))
+		got, effects := Step(start, pullRequestAt(300, c.pr, true))
 		if a := got.Tasks[0]; a.At != 3 || a.PassedHead != c.head || a.PassedHeadOnMain != c.onMain {
 			t.Errorf("%s, task a is at %d with passed head %q and PassedHeadOnMain %v; want it at 3, its passed head %s, PassedHeadOnMain %v",
 				c.name, a.At, a.PassedHead, a.PassedHeadOnMain, c.head, c.onMain)
+		}
+		// The end of the hold as work on main (applyOnMain) carries the implementer's report, its
+		// record among it, to the step it moves the task to.
+		carried := false
+		for _, e := range effects {
+			carried = carried || e.Kind == EffectOweTask && e.Owe.Place == 3 && e.Owe.Report.Record == "rec-impl" && e.Owe.Report.Body == implBody
+		}
+		if !carried {
+			t.Errorf("%s, the move to step 3 carries no implementer's report with record rec-impl: %+v", c.name, effects)
 		}
 	}
 }
@@ -287,13 +296,19 @@ func held() State {
 
 // toldAt is the notice to the owner that the completion at h2 waits on the pull request, which stands
 // open at head.
-func toldAt(id core.EffectID, head string) Effect {
-	return Effect{ID: id, Kind: EffectNotice, Notice: Notice{To: owner, Kind: "pull-request-missing", Task: "a", Place: 2, Why: "LEG-7's implementer completed at h2, and its pull request #42 on acme/widgets legion/LEG-7 is open at " + head +
-		" as the daemon records it, so LEG-7 stays in implementing: the daemon moves it on only on a pull request at the commit the completion reports. " +
-		"Tell its implementer (envoy_publish to `notifications.role.LEG-7/implementer`): if " + head + " holds h2, to stand on it (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then, if it succeeds, `jj -R \"$LEGION_WORKSPACE\" new 'exactly(remote_bookmarks(exact:\"legion/LEG-7\", exact:\"origin\"), 1)'`), and complete again with a report whose `head` is " + head + "; " +
-		"if h2 is newer, GitHub did not move the pull request onto the push, so to carry it with an empty commit of its own (`jj -R \"$LEGION_WORKSPACE\" new --no-edit --insert-after @- -m 'LEG-7: carry the pull request to the pushed commit'`), push it, and complete there with a report whose `head` is that new `@-`. " +
-		"The daemon moves LEG-7 to the next step of its task once the pull request's head is the commit its completion reports. " +
-		"When the work should not go on, decide LEG-7's phase as for a pull request closed without merging."}}
+func toldAt(id core.EffectID, head string, unread bool) Effect {
+	why := "LEG-7 task a's implementer completed at h2, and its pull request #42 on acme/widgets legion/LEG-7 is open at " +
+		head + " as the daemon records it. Check the live pull request head on GitHub. If the live head is h2, do not push again. " +
+		"Wait for the daemon to record it. If the task remains held, ask the operator to restart the daemon so it reads the open pull request again. " +
+		"If the live head is newer and contains h2, tell the step's worker (envoy_publish to `notifications.role.LEG-7/implementer`) to " +
+		"fetch (`jj -R \"$LEGION_WORKSPACE\" git fetch`), stand on that head (`jj -R \"$LEGION_WORKSPACE\" new 'exactly(remote_bookmarks(exact:\"legion/LEG-7\", exact:\"origin\"), 1)'`) and complete again at the live head."
+	if unread {
+		why += " If the live head is older and does not contain h2, tell the same worker to stand on the pushed work and carry it with an empty commit " +
+			"(`jj -R \"$LEGION_WORKSPACE\" new --no-edit --insert-after @- -m 'LEG-7: carry the pull request to the pushed commit'`). Push that commit and complete again at it."
+	}
+	why += " On a new completion, set `head` in the implementation report to the new commit. " +
+		"When the work should not go on, decide the issue's phase as for a pull request closed without merging."
+	return Effect{ID: id, Kind: EffectNotice, Notice: Notice{To: owner, Kind: "pull-request-missing", Task: "a", Place: 2, Why: why}}
 }
 
 // pullRequestAt is a pull request event of task a's pr. Whether pr is the task's own pull request is
@@ -333,14 +348,14 @@ func heldSequences() []sequence {
 	return []sequence{
 		{
 			name: "a completion GitHub could not be read for, at another head than the record's, is held and told; each pull request event at another head tells it again, and the one at its commit moves the task on",
-			control: "GitHubUnread is not read, so the completion moves on at the record's other head; the notice names the record's head where the completion's commit stands; " +
+			control: "the completion moves on at the record's other head; the notice omits the unread carry advice or names a stored head as live; " +
 				"a pull request event at another head tells nothing; the event leaves the record's pull request as it was; " +
 				"the event at the completion's commit moves nothing, leaves MovedAt, carries no report to the next step, tells the owner no phase-finished, or ends no run",
 			start: heldAt("h1"),
 			steps: []step{
-				{NewReport(200, unread(implementerReport())), held(), []Effect{toldAt(1, "h1")}},
+				{NewReport(200, unread(implementerReport())), held(), []Effect{toldAt(1, "h1", true)}},
 				{pullRequestAt(300, heldPullRequest("h3"), true), with(atPullRequest(held(), heldPullRequest("h3")), func(s *State) { s.LastEffect = 2 }),
-					[]Effect{toldAt(2, "h3")}},
+					[]Effect{toldAt(2, "h3", false)}},
 				{pullRequestAt(400, heldPullRequest("h2"), true), with(atPullRequest(held(), heldPullRequest("h2")), func(s *State) {
 					s.MovedAt = 400
 					s.Tasks[0].At = 3
@@ -348,7 +363,8 @@ func heldSequences() []sequence {
 					s.Owed = []Owed{{Effect: 3, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 1}}
 					s.LastEffect = 6
 				}), []Effect{{ID: 3, Kind: EffectOweTask, Owe: Owe{Claim: cTester, Role: Tester, Task: "a", Place: 3, Phase: Testing, Entry: 1,
-					Report: Handoff{Word: "implement", Version: 1, Role: Implementer, Session: "s-impl", Head: "h2", Summary: "implemented", Body: implBody}}},
+					Report: Handoff{Word: "implement", Version: 1, Role: Implementer, Session: "s-impl", Head: "h2", Summary: "implemented", Body: implBody,
+						Record: "rec-impl"}}},
 					openStep(4, "LEG-7/a/3/tester/1", 3), finished(5, "a", 2, Implementer, Implementing, "implemented", ""),
 					stepEnd(6, StepRecord{Task: "a", Place: 2, Role: Implementer, Claim: cImplementer, Entry: 1, Result: ResultPassed,
 						Record: "rec-impl", Commit: "h2"})}},
@@ -409,7 +425,7 @@ func heldSequences() []sequence {
 			steps: []step{
 				{pullRequestAt(300, heldPullRequest("h2"), true), atPullRequest(lingering, heldPullRequest("h2")), nil},
 				{pullRequestAt(400, heldPullRequest("h3"), true), with(atPullRequest(lingering, heldPullRequest("h3")), func(s *State) { s.LastEffect = 2 }),
-					[]Effect{toldAt(2, "h3")}},
+					[]Effect{toldAt(2, "h3", false)}},
 			},
 		},
 		{
@@ -418,7 +434,7 @@ func heldSequences() []sequence {
 			start:   checkerCompleted,
 			steps: []step{
 				{pullRequestAt(300, heldPullRequest("h3"), true), with(atPullRequest(checkerCompleted, heldPullRequest("h3")), func(s *State) { s.LastEffect = 1 }),
-					[]Effect{toldAt(1, "h3")}},
+					[]Effect{toldAt(1, "h3", false)}},
 			},
 		},
 		{
@@ -448,7 +464,8 @@ func heldSequences() []sequence {
 					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 1}}
 					s.LastEffect = 4
 				}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cTester, Role: Tester, Task: "a", Place: 3, Phase: Testing, Entry: 1,
-					Report: Handoff{Word: "implement", Version: 1, Role: Implementer, Session: "s-impl", Head: "h2", Summary: "implemented", Body: implBody}}},
+					Report: Handoff{Word: "implement", Version: 1, Role: Implementer, Session: "s-impl", Head: "h2", Summary: "implemented", Body: implBody,
+						Record: "rec-impl"}}},
 					openStep(2, "LEG-7/a/3/tester/1", 1), finished(3, "a", 2, Implementer, Implementing, "implemented", ""),
 					stepEnd(4, StepRecord{Task: "a", Place: 2, Role: Implementer, Claim: cImplementer, Entry: 1, Result: ResultPassed,
 						Record: "rec-impl", Commit: "h2"})}},

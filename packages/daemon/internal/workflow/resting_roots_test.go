@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The issues of k10 (dispatch://INFRA-3320, R8): P is LEGION-100 (basisAncestor), R is LEGION-208
@@ -134,7 +135,7 @@ func refusedWith(t *testing.T, result intake.Result, code string, names ...strin
 // closeRootNow applies the architect's close_root of key and answers what the daemon made of it.
 func closeRootNow(t *testing.T, pool *pgxpool.Pool, id, key string) intake.Result {
 	t.Helper()
-	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, intake.CloseRoot{Issue: key, Reason: "moot"},
+	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", id, intake.CloseRoot{Issue: key, Reason: "moot"},
 		testEngine(config.DesignGateRootIssues, nil), admissionStub{})
 	if err != nil {
 		t.Fatalf("apply %s: %v", id, err)
@@ -558,7 +559,71 @@ func TestEveryAcceptanceHoldRefusesTheClose(t *testing.T) {
 	if !refuses || result.Refusal == nil || result.Refusal.Code != unnamed.code || !strings.Contains(result.Refusal.Message, "LEGION-9") {
 		t.Errorf("%s under a hold the table does not name = %t, %+v; want it refused with %s, naming LEGION-9", actCloseRoot, refuses, result.Refusal, unnamed.code)
 	}
+<<<<<<< HEAD
 	if result, refuses := (acceptanceHold{}).refusal("LEGION-8"); refuses || result.Refusal != nil {
 		t.Errorf("the close under no hold = %t, %+v; want it not refused", refuses, result.Refusal)
+||||||| merged common ancestors
+	if result, refuses := (acceptanceHold{}).refusal(actSignOff, "LEGION-8", ""); refuses || result.Refusal != nil {
+		t.Errorf("the sign-off under no hold = %t, %+v; want it not refused", refuses, result.Refusal)
+	}
+}
+
+// A sign-off's refusal over children says where a held acceptance goes back once no child is open:
+// the first step of the issue's walk after the implementer's (heldAcceptanceBack,
+// record.ReturnStep). Today's line keeps its words, testing; a walk of an implementer, a reviewer
+// and the owner's acceptance goes back to reviewing, and one of an implementer and the owner's
+// acceptance alone to accepting, the start it held, with no step named.
+func TestASignOffRefusalNamesTheStepAHeldAcceptanceGoesBackTo(t *testing.T) {
+	t.Parallel()
+	held := acceptanceHold{code: signOffChildOpen, names: "LEGION-209 (todo)"}
+	for _, tc := range []struct {
+		name string
+		w    Walk
+		says string
+	}{
+		{name: "today's line", w: todaysWalk(), says: "goes back by itself to the start it held, a held acceptance as testing; otherwise sign off again."},
+		{name: "implementer reviewer acceptance", w: Walk{Line: []phase.Phase{phase.Implementing, phase.Reviewing, phase.Accepting, phase.Retro, phase.Merging}},
+			says: "goes back by itself to the start it held, a held acceptance as reviewing; otherwise sign off again."},
+		{name: "implementer acceptance", w: Walk{Line: []phase.Phase{phase.Implementing, phase.Accepting, phase.Retro, phase.Merging}},
+			says: "goes back by itself to the start it held; otherwise sign off again."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, refuses := held.refusal(actSignOff, "LEGION-208", heldAcceptanceBack(tc.w))
+			if !refuses || result.Refusal == nil || !strings.Contains(result.Refusal.Message, tc.says) {
+				t.Fatalf("the sign-off's refusal = %t, %+v; want it to say %q", refuses, result.Refusal, tc.says)
+			}
+		})
+=======
+	if result, refuses := (acceptanceHold{}).refusal(actSignOff, "LEGION-8", ""); refuses || result.Refusal != nil {
+		t.Errorf("the sign-off under no hold = %t, %+v; want it not refused", refuses, result.Refusal)
+	}
+}
+
+// A sign-off's refusal over children says where a held acceptance goes back once no child is open:
+// the first step of the issue's walk after the implementer's (heldAcceptanceBack,
+// Walk.returnPlace). Today's line keeps its words, testing; a walk of an implementer, a reviewer
+// and the owner's acceptance goes back to reviewing, and one of an implementer and the owner's
+// acceptance alone to accepting, the start it held, with no step named.
+func TestASignOffRefusalNamesTheStepAHeldAcceptanceGoesBackTo(t *testing.T) {
+	t.Parallel()
+	held := acceptanceHold{code: signOffChildOpen, names: "LEGION-209 (todo)"}
+	for _, tc := range []struct {
+		name string
+		w    Walk
+		says string
+	}{
+		{name: "today's line", w: todaysWalk(), says: "goes back by itself to the start it held, a held acceptance as testing; otherwise sign off again."},
+		{name: "implementer reviewer acceptance", w: heldOn(3, "implementer", "reviewer", "acceptance:owner"),
+			says: "goes back by itself to the start it held, a held acceptance as reviewing; otherwise sign off again."},
+		{name: "implementer acceptance", w: heldOn(2, "implementer", "acceptance:owner"),
+			says: "goes back by itself to the start it held; otherwise sign off again."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, refuses := held.refusal(actSignOff, "LEGION-208", heldAcceptanceBack(tc.w))
+			if !refuses || result.Refusal == nil || !strings.Contains(result.Refusal.Message, tc.says) {
+				t.Fatalf("the sign-off's refusal = %t, %+v; want it to say %q", refuses, result.Refusal, tc.says)
+			}
+		})
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 	}
 }

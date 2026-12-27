@@ -208,8 +208,9 @@ func TestACredentialsFileThatRepeatsAKeyRunsNoSigner(t *testing.T) {
 // TestAMachineCredentialsFileThatRepeatsAKeyIsAnError: the machine source finds no identity in a
 // credentials file that repeats a key, and stops there, as for a file that is not JSON: the
 // error names the variable and not the path, and the metadata server is not asked.
+//
+//nolint:paralleltest // t.Setenv through externalAccountFile and startDetectMetadata
 func TestAMachineCredentialsFileThatRepeatsAKeyIsAnError(t *testing.T) {
-	// Not parallel: t.Setenv through externalAccountFile and startDetectMetadata
 	externalAccountFile(t, "http://127.0.0.1:9", "https://iamcredentials.invalid")
 	path := os.Getenv(credentialsFileVar)
 	data, err := os.ReadFile(path)

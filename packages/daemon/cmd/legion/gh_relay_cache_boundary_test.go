@@ -683,8 +683,9 @@ func TestALookupKeepsAnEntryPublishedAfterItsOpen(t *testing.T) {
 // A lookup that opens an entry another call then replaces, renaming its own answer over the key
 // before the open's check reads the path, is a miss: it counts no cache error and leaves the new
 // answer at the key, as for a key another call publishes after the open found it absent.
+//
+//nolint:paralleltest // it replaces ghOpenAt to rename another answer over the entry it opens.
 func TestALookupMissesAnEntryReplacedAfterItsOpen(t *testing.T) {
-	// Not parallel: it replaces ghOpenAt to rename another answer over the entry it opens.
 	const uri = "/repos/acme/widgets/pulls"
 	const replacedBody = `{"replaced":true}`
 	cache := ghCacheBoundary(t)

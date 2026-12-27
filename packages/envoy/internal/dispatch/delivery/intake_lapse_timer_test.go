@@ -316,9 +316,9 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 // to the lapse, and stopped before that lapse. Its run returns with nothing armed on its hold clock
 // (holdTries), every goroutine it ran returns, and nothing of it reads the hold or makes an attempt
 // once the row moves that clock past the lapse.
+//
+//nolint:paralleltest // it counts every goroutine of the process (runtime.NumGoroutine, awaitGoroutinesBackTo), which the goroutines of a test beside it would change.
 func TestAStandbyThatStopsLeavesNoLapseTimerToFire(t *testing.T) {
-	// Not parallel: it counts every goroutine of the process (runtime.NumGoroutine,
-	// awaitGoroutinesBackTo), which the goroutines of a test beside it would change.
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)

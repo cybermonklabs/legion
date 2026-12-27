@@ -95,12 +95,41 @@ type ReviewOrder struct {
 	ID          int64
 }
 
+<<<<<<< HEAD
 // StackedCheckWait is a close whose check waits for the queried branch to merge after After, and
 // the branch of the pull request of Issue that holds the wait, the row SetStackedCheckWait writes.
+||||||| merged common ancestors
+// After is whether o was submitted after other. Submission times decide when both reviews have one
+// and they differ; otherwise the ids do, so a review without a time is ordered by id against any
+// other, rather than losing to every review that has one.
+func (o ReviewOrder) After(other ReviewOrder) bool {
+	if !o.SubmittedAt.IsZero() && !other.SubmittedAt.IsZero() && !o.SubmittedAt.Equal(other.SubmittedAt) {
+		return o.SubmittedAt.After(other.SubmittedAt)
+	}
+	return o.ID > other.ID
+}
+
+// StackedCheckWait is a close whose check waits for the queried branch to merge after After, and
+// the branch of the pull request of Issue that holds the wait, the row SetStackedCheckWait writes.
+=======
+// After is whether o was submitted after other. Submission times decide when both reviews have one
+// and they differ; otherwise the ids do, so a review without a time is ordered by id against any
+// other, rather than losing to every review that has one.
+func (o ReviewOrder) After(other ReviewOrder) bool {
+	if !o.SubmittedAt.IsZero() && !other.SubmittedAt.IsZero() && !o.SubmittedAt.Equal(other.SubmittedAt) {
+		return o.SubmittedAt.After(other.SubmittedAt)
+	}
+	return o.ID > other.ID
+}
+
+// A wait lives on the merged pull request, not on its issue. Base can differ from the pull
+// request's base because a merge can move the wait to another branch.
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 type StackedCheckWait struct {
 	Issue  string
 	Branch string
 	After  time.Time
+	Base   string
 }
 
 // ConflictRead is a first CONFLICTING read of a pull request's head (PullRequest.ConflictRead):
@@ -220,8 +249,8 @@ type ConflictWhy string
 const (
 	// ConflictMergeNext: the issue stands in merging, or is held from it. A conflict where the
 	// merge comes next before merging - retro, or accepting where no step of the task follows the
-	// acceptance (classify.MergeComesNext) - waits for merging, where the merger merges the base
-	// forward (cybermonklabs/legion#4979).
+	// acceptance the task stands at (classify.MergeComesNext) - waits for merging, where the merger
+	// merges the base forward (cybermonklabs/legion#4979).
 	ConflictMergeNext ConflictWhy = "merge-next"
 	// ConflictRulesUnread: the daemon could not read the base branch's rules.
 	ConflictRulesUnread ConflictWhy = "base-rules-unread"

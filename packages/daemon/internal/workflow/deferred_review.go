@@ -98,11 +98,76 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScop
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
+<<<<<<< HEAD
 	const cause = coreworkflow.CauseDeferredReviewExpired
 	task := s.taskID.String()
 	kind := fmt.Sprintf("%s:%d:%s:%s:%d", cause, issue.Generation, task, row.HandoffRecord, row.HandoffVersion)
 	key := pullRequestEventKey(kind, *pr, row.CompletedAt)
 	return pastTheSinksHold(e.coreEvents.PullRequest(ctx, tx, issue.Key, key, task, *pr, false, "", false, cause, e.now()))
+||||||| merged common ancestors
+	if err := e.clearDeferredReview(ctx, tx, row); err != nil {
+		return err
+	}
+	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
+	if err != nil {
+		return err
+	}
+	return e.tellStuckReview(ctx, tx, s, e.reviewRound(s.roundAt(), row, pulls), by)
+}
+
+// tellStuckReview tells the architect about this task's stuck review round. Its topic names the
+// reviewer claim of this task's stored run, not a reviewer working another task.
+func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, s TaskScope, r round, by string) error {
+	issue := s.issue
+	var reviewer claim.Token
+	if recordsSteps(issue) {
+		var err error
+		reviewer, err = e.taskWorkerOf(ctx, tx, s, claim.RoleReviewer)
+		if err != nil {
+			return err
+		}
+	}
+	var topic string
+	if reviewer != "" {
+		topic = notify.RoleTopicPrefix + string(reviewer)
+	}
+	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing,
+		Summary: by, Reason: r.reason, Topic: topic})
+=======
+	if err := e.clearDeferredReview(ctx, tx, row); err != nil {
+		return err
+	}
+	if s.walk.PullRequestWork {
+		// A deciding review replaces the pending mark. This notice is for the report that
+		// left the review undecided, not a decision about whether the step can end.
+		return e.tellStuckReview(ctx, tx, s, round{reason: e.undecidedReason(row, *pr)}, by)
+	}
+	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
+	if err != nil {
+		return err
+	}
+	return e.tellStuckReview(ctx, tx, s, e.reviewRound(s.roundAt(), row, pulls), by)
+}
+
+// tellStuckReview tells the architect about this task's stuck review round. Its topic names the
+// reviewer claim of this task's stored run, not a reviewer working another task.
+func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, s TaskScope, r round, by string) error {
+	issue := s.issue
+	var reviewer claim.Token
+	if recordsSteps(issue) {
+		var err error
+		reviewer, err = e.taskWorkerOf(ctx, tx, s, claim.RoleReviewer)
+		if err != nil {
+			return err
+		}
+	}
+	var topic string
+	if reviewer != "" {
+		topic = notify.RoleTopicPrefix + string(reviewer)
+	}
+	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing,
+		Summary: by, Reason: r.reason, Topic: topic})
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 }
 
 // HasDeferredReviewDue lets the daemon skip an entry sweep when no review needs it: it answers

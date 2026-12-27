@@ -129,9 +129,9 @@ func passCost(t *testing.T, m *farmMeasurement, name string, wantEvents int) map
 // moment of its own. It logs what makes the two arms' inputs comparable byte for byte: the clock, a
 // digest of the stored facts after the settling pass (each row less its write moment), and each
 // row of legion_observations and events each step writes, every column as text (logInputs).
+//
+//nolint:paralleltest // it reads and resets pg_stat_statements, which every statement of the instance writes, and mutates one disposable seed.
 func TestTheWarmPassReadsOnTheSeededDatabase(t *testing.T) {
-	// Not parallel: it reads and resets pg_stat_statements, which every statement of the instance
-	// writes, and mutates one disposable seed.
 	if os.Getenv(benchtime.DatabaseURLEnv) != "" && os.Getenv(farmClockEnv) == "" {
 		t.Fatalf("%s must name the one clock both arms of the main/head pair take, chosen once before either arm runs", farmClockEnv)
 	}

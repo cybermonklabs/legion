@@ -1,11 +1,14 @@
 package record
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -161,12 +164,12 @@ const (
 // one list MergeForwardWorker reads for the hold and the landed and a row is validated against
 // (validateOutboxPayload), a merge-forward message by its step and the dropped merge forward a
 // phase-ended message names by the ask. The ask, the hold, the landed and the withdrawal also go
-// to a role the deployment or the plan defines: the ask and the withdrawal to the agent of a step
+// to a role the issue's plan defines: the ask and the withdrawal to the agent of a step
 // of the type implementation whose role has another name than implementer (workflow's
 // implementationAgent), which a role's name alone does not tell, and the hold and the landed to the
 // worker of a step that runs as step, which reads the head as the tester and the reviewer do.
 func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
-	if (step == MergeForwardAsk || step == MergeForwardHold || step == MergeForwardLanded || step == MergeForwardWithdrawn) && claim.IsDeploymentRole(role) {
+	if (step == MergeForwardAsk || step == MergeForwardHold || step == MergeForwardLanded || step == MergeForwardWithdrawn) && claim.IsPlanRoleName(role) {
 		return true
 	}
 	return slices.Contains(mergeForwardRoles[step], role)
@@ -182,7 +185,7 @@ func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
 // mergeForwardLanded): each goes to the worker of the phase it names, and to no other role. A row
 // of either is validated against the phase it names alone (validateOutboxPayload), which holds no
 // issue and no run: outside step its role must be one whose step runs as that phase (roleRunsAs),
-// and at step a role the deployment defines.
+// and at step a role the issue's plan defines.
 func MergeForwardWorker(step MergeForwardStep, issue Issue, runs []Run, task string, at phase.Phase) (claim.Role, bool) {
 	worker := issue.RunWorkerAt(runs, task, at)
 	return worker, MergeForwardReaches(step, worker)
@@ -424,6 +427,24 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // (workflow's startReport), and that the repository's own required checks and reviews still
 // apply, which the task does not say.
 //
+<<<<<<< HEAD
+||||||| merged common ancestors
+// The stored review row (MergeForwardReview) names both heads and the phase, tells the reviewer to
+// read the merge the same way and to approve the new head, or to request changes, with
+// submit_review, which the daemon posts at the head its record holds, with no handoff and no
+// completion, and then to tell what it decided, on their role topics, to the architect and to the
+// worker of the phase the issue stands in (tells).
+//
+=======
+// The stored review row (MergeForwardReview) names both heads and the phase, tells the reviewer to
+// read the merge the same way and to approve the new head, or to request changes, with
+// submit_review, which the daemon posts at the head its record holds, with no handoff and no
+// completion, and then to tell what it decided, on their role topics, to the architect and to the
+// worker of the phase the issue stands in (tells).
+// The row does not name the retro's role, so it tells the reviewer to contact the agent doing
+// the retro without naming a role.
+//
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 // The withdrawal names the head, the base and the phase the issue stands in, and tells the agent
 // of the task's implementation step that the merge forward it was asked for is no longer its work
 // - the merger is asked for that head, or the issue moved where the ask no longer stands
@@ -432,7 +453,7 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // daemon asks the role whose merge it is where the next step needs it.
 //
 // reviews says whether p.Role is a review role on issue: the reviewer, or a role of type review
-// the deployment or the issue's plan defines (plan.RoleCommits.ReviewsRecordedHead, which the
+// the issue's plan defines (plan.RoleCommits.ReviewsRecordedHead, which the
 // daemon's delivery reads for the issue, since this package holds no deployment). A review role's
 // hold says that the daemon starts its process again at the new head, and its landed reads
 // the recorded head (readMerge).
@@ -493,20 +514,88 @@ func (p MergeForwardMessage) MessageOf(issue string, pr PullRequest, reviews boo
 			" The daemon asks the role whose merge it is when the next step needs the merge."+
 			" Write no handoff and make no completion for this message.",
 			issue, p.Base, p.Head, pull, p.Phase, p.Head, p.Base)
+<<<<<<< HEAD
 	default:
 		panic(fmt.Sprintf("cannot render merge-forward step %q", p.Step))
+||||||| merged common ancestors
+	default: // MergeForwardReview, the one step left: validateOutboxPayload admits no other.
+		tell := "the architect what you decided, on its role topic"
+		if worker := p.tells(); worker != "" {
+			tell = fmt.Sprintf("the architect and the %s what you decided, each on its own role topic", worker)
+		}
+		return fmt.Sprintf("%s: the merge of %s forward landed on %s, and the issue stands in %s. The old head is %s, and the new head is %s."+
+			" Read what the merge changed since the old head: %s"+
+			" Then approve the new head %s, or request changes, with submit_review, which the daemon posts at the head its record holds."+
+			" Write no handoff and make no completion for this review. Then tell %s.",
+			issue, p.Base, pull, p.Phase, p.Head, p.Landed, p.readMerge(reviews), p.Landed, tell)
+=======
+	default: // MergeForwardReview, the one step left: validateOutboxPayload admits no other.
+		tell := "the architect what you decided, on its role topic"
+		if p.Phase == phase.Retro {
+			tell += ". If the architect does not do the retro, tell the agent doing the retro on its role topic"
+		} else if worker := p.tells(); worker != "" {
+			tell = fmt.Sprintf("the architect and the %s what you decided, each on its own role topic", worker)
+		}
+		return fmt.Sprintf("%s: the merge of %s forward landed on %s, and the issue stands in %s. The old head is %s, and the new head is %s."+
+			" Read what the merge changed since the old head: %s"+
+			" Then approve the new head %s, or request changes, with submit_review, which the daemon posts at the head its record holds."+
+			" Write no handoff and make no completion for this review. Then tell %s.",
+			issue, p.Base, pull, p.Phase, p.Head, p.Landed, p.readMerge(reviews), p.Landed, tell)
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 	}
+}
+
+<<<<<<< HEAD
+// roleRunsAs says whether a step role works runs as p, read from the role as a run's phase is read
+// from the role the run stores (pods.RunPhase): p for a step whose role runs as p (plan.RunsAs, the
+// architect at the owner's acceptance), the retro for the role of a retro (PlaceRole) and merging for
+// the merger.
+||||||| merged common ancestors
+// tells is the worker of the phase a review names that the reviewer tells what it decided beside
+// the architect (MessageOf): the row names a phase and no run, so it is the one of Legion's own
+// roles but the architect whose step runs as that phase (roleRunsAs), the planner, the implementer,
+// the tester, the implementer in retro or the merger, and "" where that is the reviewer itself or no
+// such role, as in accepting. It is "" for every other step, which tells nobody.
+func (p MergeForwardMessage) tells() claim.Role {
+	if p.Step != MergeForwardReview {
+		return ""
+	}
+	for _, worker := range claim.Roles {
+		if worker != claim.RoleArchitect && worker != p.Role && roleRunsAs(worker, p.Phase) {
+			return worker
+		}
+	}
+	return ""
 }
 
 // roleRunsAs says whether a step role works runs as p, read from the role as a run's phase is read
 // from the role the run stores (pods.RunPhase): p for a step whose role runs as p (plan.RunsAs, the
 // architect at the owner's acceptance), the retro for the role of a retro (PlaceRole) and merging for
 // the merger.
+=======
+// tells is the named worker a review tells beside the architect (MessageOf). The row names a phase
+// and no run, so it can name only a built-in step worker or merger from the phase. It names none
+// in retro, where the worker depends on the task, nor when the architect or reviewer works the
+// phase. It names none for every other step, which tells nobody.
+func (p MergeForwardMessage) tells() claim.Role {
+	if p.Step != MergeForwardReview {
+		return ""
+	}
+	for _, worker := range claim.Roles {
+		if worker != claim.RoleArchitect && worker != p.Role && roleRunsAs(worker, p.Phase) {
+			return worker
+		}
+	}
+	return ""
+}
+
+// roleRunsAs reports whether a built-in plan step or the merger works in p.
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 func roleRunsAs(role claim.Role, p phase.Phase) bool {
 	if at, ok := pods.RunPhase(PlaceStep, role); ok && at == p {
 		return true
 	}
-	return p == phase.Retro && role == PlaceRole(PlaceRetro, PlanStep{}) || p == phase.Merging && role == PlaceRole(PlaceMerge, PlanStep{})
+	return p == phase.Merging && role == PlaceRole(PlaceMerge, PlanStep{})
 }
 
 // Review roles read the full pull request at the recorded launch head, so they need instructions
@@ -561,6 +650,27 @@ type PullRequestLinkRead struct {
 
 func (PullRequestLinkRead) OutboxKind() OutboxKind { return OutboxKindPullRequestLinkRead }
 
+type TaskPullRequestRead struct {
+	Repo        string `json:"repo"`
+	Number      int    `json:"number"`
+	Task        string `json:"task"`
+	Generation  uint64 `json:"generation"`
+	PlanVersion int    `json:"plan_version"`
+}
+
+func (TaskPullRequestRead) OutboxKind() OutboxKind { return OutboxKindTaskPullRequestRead }
+
+func TaskPullRequestReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskPullRequestRead) (bool, error) {
+	var queued bool
+	err := tx.QueryRow(ctx, `select exists(select 1 from outbox where issue = $1 and kind = $2
+		and payload->>'generation' = $3 and payload->>'task' = $4 and payload->>'plan_version' = $5)`,
+		issue, string(OutboxKindTaskPullRequestRead), strconv.FormatUint(read.Generation, 10), read.Task, strconv.Itoa(read.PlanVersion)).Scan(&queued)
+	if err != nil {
+		return false, fmt.Errorf("read the queued task pull request reads of %s: %w", issue, err)
+	}
+	return queued, nil
+}
+
 // PullRequestBranchRead is the daemon's read from GitHub, in the row's issue's repository and with
 // the implement App, of the open pull requests on each branch a task of the issue holds there
 // (Branches), as the per-issue read lists a task's branch. The workflow
@@ -583,3 +693,31 @@ type PullRequestBranchRead struct {
 }
 
 func (PullRequestBranchRead) OutboxKind() OutboxKind { return OutboxKindPullRequestBranchRead }
+
+// StackedCarryRead is the daemon's read of whether a merge into an issue's default branch holds
+// the change a done issue's production check waits for on a branch of another task of that issue:
+// GitHub's compare of Commit and Head, in Repo with the implement App (workflow's
+// readStackedCarry queues it at the merge of the issue's task that merges, the merge that may
+// carry the wait). The row's issue is the issue whose check waits. Branch, Base and After are its
+// wait as the row was queued: the branch of its pull request that holds the wait
+// (StackedCheckWait.Branch), the branch the wait is on, and the time after which a merge of that
+// branch carries it. Commit is the merge commit at which the change stands on Base (the waiting
+// merge), and Number and Head the pull request that merged into the default branch and its head
+// at that merge, whose tree the merge puts on the default branch whether GitHub made a merge
+// commit or a squash commit. The read answers whether Commit is an ancestor of Head or Head itself
+// (ahead or identical), applied as intake.StackedCarryReadDone. It is a durable row for the reason
+// MergeQueueRead is: a restart between the merge and the read loses nothing. No earlier release
+// decodes the kind, so a rollback deletes its unsent rows first (store's
+// stacked_carry_read_way_back.sql;
+// docs/rollbacks/sections/rolling-back-the-release-that-reads-whether-a-stacked-change-reached-the-default-branch.md).
+type StackedCarryRead struct {
+	Repo   string    `json:"repo"`
+	Branch string    `json:"branch"`
+	Base   string    `json:"base"`
+	After  time.Time `json:"after"`
+	Commit string    `json:"commit"`
+	Number int       `json:"number"`
+	Head   string    `json:"head"`
+}
+
+func (StackedCarryRead) OutboxKind() OutboxKind { return OutboxKindStackedCarryRead }

@@ -302,11 +302,10 @@ type stubEmbedOptions struct {
 	lg            *log.Logger
 }
 
-// stubEmbed is a stub that is listening: the server, its listener, and the certificate it wrote.
+// stubEmbed is a stub that is listening: the server and its listener.
 type stubEmbed struct {
-	server  *http.Server
-	ln      net.Listener
-	certPEM []byte
+	server *http.Server
+	ln     net.Listener
 }
 
 // newStubEmbed takes the port and writes the certificate, so a port already in use or a
@@ -343,7 +342,7 @@ func newStubEmbed(opts stubEmbedOptions) (*stubEmbed, error) {
 		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12},
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	return &stubEmbed{server: server, ln: ln, certPEM: certPEM}, nil
+	return &stubEmbed{server: server, ln: ln}, nil
 }
 
 // addr is the address the stub listens on, with the port the kernel gave a :0 listen.

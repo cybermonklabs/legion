@@ -101,9 +101,9 @@ func (d *scaleLogs) readsAndPeak() (map[string][]int64, int) {
 // The test logs the catch-up's time beside that floor. Controls: with the catch-up reading every
 // issue whatever the listing shows, the test fails at its reads of the issues that did not move;
 // with one reader, at its time.
+//
+//nolint:paralleltest // it holds the catch-up to a quarter of scaleSerialFloor's wall-clock time, which the parallel tests' load could make it miss.
 func TestTheCheckStatesCatchUpAtTheLargestProjectsScale(t *testing.T) {
-	// Not parallel: it holds the catch-up to a quarter of scaleSerialFloor's wall-clock time, which
-	// the parallel tests' load could make it miss.
 	ctx := context.Background()
 	client := &scaleLogs{logs: map[string][]scaleEvent{}, latency: scaleReadLatency, reads: map[string][]int64{}}
 	pool, w := checkStatesRig(t, client)

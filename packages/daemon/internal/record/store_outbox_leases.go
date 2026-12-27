@@ -39,9 +39,9 @@ import (
 // refuses. The lock statement is a select over the row, so a board row, or a row finished and gone,
 // selects nothing and locks nothing: an issue's board lane never waits on its lifecycle claim. The
 // lock is released at the claim transaction's commit, so it is held for the claim alone, never
-// across an executor. intake.ApplyFact's advisory lock (hashtext('legion.apply_fact')) is a
-// different key, and no transaction takes both — a lane claims in a transaction of its own, and no
-// fact handler claims a row — so no lock ordering arises between them.
+// across an executor. The project barrier intake.ApplyFact holds (treelock) is a different key,
+// and no transaction takes both — a lane claims in a transaction of its own, and no fact handler
+// claims a row — so no lock ordering arises between them.
 func (s *Postgres) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.Time, leaseFor time.Duration) (OutboxRow, bool, error) {
 	if leaseFor <= 0 {
 		return OutboxRow{}, false, fmt.Errorf("claim outbox row %d: lease duration must be positive", id)
@@ -248,7 +248,7 @@ func (s *Postgres) ClearStartFailure(ctx context.Context, tx pgx.Tx, project, is
 }
 
 // RecordRefusedStart records why the engine queued no start of an owed step (the workflow's
-// refuseLostStart: the deployment no longer defines its role or model), against that step's owed
+// refuseLostStart: the deployment no longer lists its model), against that step's owed
 // effect at the obligation's generation, as the start error StartFailure reads and the obligation's
 // end clears. It answers whether it wrote the row: a refusal already recorded for that owed start
 // writes nothing, so its caller tells the controller once.

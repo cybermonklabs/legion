@@ -266,8 +266,9 @@ func requireHeld(t *testing.T, result releasedScalarResult, who string) {
 // listener refuses a held caller after verification, not the verifier. A passed deadline verifies
 // and the release's own Lapsed judges it lapsed, so no reader of that release takes it for a fresh
 // admission.
+//
+//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (the 6 s not_held_until).
 func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (the 6 s not_held_until).
 	const heldPerson, deadlinePerson, passedPerson = "ivy@example.com", "dan@example.com", "lee@example.com"
 	client := openReleasedScalarClient(t)
 	databaseURL := storetest.URL(t)
@@ -367,8 +368,9 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 // and deadline answers as it reads the candidate's: verified, held caller reported held, and the
 // future deadline not lapsed. --with-broker builds this binary from the same released source as
 // the client.
+//
+//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (the 6 s not_held_until).
 func TestThePreviousScalarProducerResponse(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (the 6 s not_held_until).
 	const heldPerson, deadlinePerson = "ivy@example.com", "dan@example.com"
 	client := openReleasedScalarClient(t)
 	binary := filepath.Join(client.dir, "envoy-broker")

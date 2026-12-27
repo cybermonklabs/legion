@@ -137,7 +137,17 @@ func trRead(id core.EffectID) Effect {
 	return Effect{ID: id, Kind: EffectReadMergeState, Read: PullRequestKey{Repo: trRepo, Number: 42}}
 }
 
+<<<<<<< HEAD
 func trReviewStep(plan bool) State {
+||||||| merged common ancestors
+// trReviewStep is task r of LEG-7 at its second place, a step of role critic whose run kept the type
+// review, the critic's first entry given there.
+func trReviewStep(plan bool) State {
+=======
+// trReviewStep is task r of LEG-7 at its second place, a step of role critic whose run kept the type
+// review, the critic's first entry given there.
+func trReviewStep() State {
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 	return with(atTesting(), func(s *State) {
 		s.PullRequest = PullRequest{}
 		s.Tasks = []Task{{ID: "r", At: 2, State: TaskRunning, Line: []LineStep{
@@ -148,9 +158,6 @@ func trReviewStep(plan bool) State {
 		s.Runs = []Run{{Task: "r", Place: 1, Role: Implementer, Claim: cImplementer, Entry: 1, Given: true},
 			{Task: "r", Place: 2, Role: trCritic, Claim: trClaim, Entry: 1, Given: true, ReviewType: true}}
 		s.Rows = []Row{{Task: "r", Place: 1, Role: Implementer, Claim: cImplementer, Commit: "h2", Completed: 100}}
-		if plan {
-			s.PlanRoles = []string{trCritic}
-		}
 	})
 }
 
@@ -203,12 +210,26 @@ func techreadSequences() []sequence {
 	})
 	unserved := trCriticReport("c0ffee")
 	unserved.Entry = 0
+<<<<<<< HEAD
 	emptied := with(trReviewStep(false), func(s *State) { s.Runs[1].Given = false })
 	untyped := with(trReviewStep(false), func(s *State) {
 		s.Runs[1].ReviewType = false
 		s.Tasks[0].Line[1].Type = ""
 	})
 	secondAgent := with(trReviewStep(true), func(s *State) {
+||||||| merged common ancestors
+	emptied := with(trReviewStep(false), func(s *State) { s.Runs[1].Given = false })
+	untyped := with(trReviewStep(false), func(s *State) { s.Runs[1].ReviewType = false })
+	// secondAgent is task r at the critic's second entry, on another agent's claim than the first's: the
+	// entry gave the row the entering agent's own newest review for its commit, and it has none.
+	secondAgent := with(trReviewStep(true), func(s *State) {
+=======
+	emptied := with(trReviewStep(), func(s *State) { s.Runs[1].Given = false })
+	untyped := with(trReviewStep(), func(s *State) { s.Runs[1].ReviewType = false })
+	// secondAgent is task r at the critic's second entry, on another agent's claim than the first's: the
+	// entry gave the row the entering agent's own newest review for its commit, and it has none.
+	secondAgent := with(trReviewStep(), func(s *State) {
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 		s.Runs = []Run{s.Runs[0], {Task: "r", Place: 2, Role: trCritic, Claim: trClaim2, Entry: 1, Given: true, ReviewType: true},
 			{Task: "r", Place: 2, Role: trCritic, Claim: trClaim, Entry: 2, Given: true, ReviewType: true}}
 		s.Rows = append(s.Rows, Row{Task: "r", Place: 2, Role: trCritic, Claim: trClaim2,
@@ -220,6 +241,7 @@ func techreadSequences() []sequence {
 	secondRow.Decision = ReviewDecision{State: DecisionApproved, Head: trHeadTwo, Entry: 2}
 	secondRow.ReviewedHead = trHeadTwo
 	secondRow.Reviews = []ReviewRead{{Claim: trClaim, Head: trHeadTwo, Entry: 2}, {Claim: trClaim2, Head: trHeadOne, Entry: 1}}
+<<<<<<< HEAD
 	keptOne := trCriticRow("c0ffee")
 	keptOne.Decision = ReviewDecision{State: DecisionApproved, Head: "c0ffee", Entry: 1}
 	keptOne.ReviewedHead = "c0ffee"
@@ -249,6 +271,11 @@ func techreadSequences() []sequence {
 	waitOffRound := with(waiting, func(s *State) { s.Tasks[0].At = 3 })
 	waitLingers := with(waiting, func(s *State) { s.Lingers = true })
 	const trDirty = "the reviewer approved head h2 on pull request acme/widgets#42, and GitHub reports that head dirty rather than one it would merge. unit pending. The issue waits in reviewing until GitHub reports that head clean, unstable or has_hooks, or blocked with the head MERGEABLE, no check or status of it running, every check run it reported there concluded and no review request open"
+||||||| merged common ancestors
+	keptOne := trCriticRow("c0ffee")
+	keptOne.ReviewedHead = "c0ffee"
+=======
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 
 	return []sequence{
 		{
@@ -318,21 +345,37 @@ func techreadSequences() []sequence {
 			},
 		},
 		{
-			name:    "a review step of a role the deployment defines keeps its commit, of any spelling, before the task moves on",
-			control: "the review step's commit is not kept; and the deployment role's commit is held to a head's spelling",
-			start:   trReviewStep(false),
+			name:    "a review step keeps no commit that is not spelled as a head",
+			control: "a custom role's commit is not held to a head's spelling",
+			start:   trReviewStep(),
 			steps: []step{
-				{NewReport(200, trCriticReport("c0ffee")), trMovedOn(trReviewStep(false), trCriticReport("c0ffee"), keptOne),
+				{NewReport(200, trCriticReport("c0ffee")), trMovedOn(trReviewStep(), trCriticReport("c0ffee"), trCriticRow("c0ffee")),
 					trTesterOwed("c0ffee", 1)},
 			},
 		},
 		{
+<<<<<<< HEAD
 			name:    "a review completion without an entry is refused without writing the decision",
 			control: "a missing report entry authorizes the default run",
 			start:   trReviewStep(false),
+||||||| merged common ancestors
+			name:    "a review step's completion of no entry keeps no commit",
+			control: "the completion's entry is not compared with the run's",
+			start:   trReviewStep(false),
+=======
+			name:    "a review step's completion of no entry keeps no commit",
+			control: "the completion's entry is not compared with the run's",
+			start:   trReviewStep(),
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 			steps: []step{
+<<<<<<< HEAD
 				{NewReport(200, unserved), refused(trReviewStep(false), 1),
 					[]Effect{refuse(1, 409, "HANDOFF_STALE_ENTRY", "this verdict is not of the review step's current run")}},
+||||||| merged common ancestors
+				{NewReport(200, unserved), trMovedOn(trReviewStep(false), unserved, trCriticRow("c0ffee")), trTesterOwed("c0ffee", 1)},
+=======
+				{NewReport(200, unserved), trMovedOn(trReviewStep(), unserved, trCriticRow("c0ffee")), trTesterOwed("c0ffee", 1)},
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 			},
 		},
 		{
@@ -354,14 +397,14 @@ func techreadSequences() []sequence {
 			},
 		},
 		{
-			name: "a review step of a role the plan defines keeps each agent's newest review under the run's claim and entry",
-			control: "the plan role's review replaces the row's history; and a role the plan defines keeps one commit as a " +
-				"deployment's role does",
-			start: secondAgent,
+			name:    "a review step keeps each agent's newest review under the run's claim and entry",
+			control: "the new review replaces the row's history or the row keeps only one commit",
+			start:   secondAgent,
 			steps: []step{
 				{NewReport(200, secondReport), trMovedOn(secondAgent, secondReport, secondRow), trTesterOwed(trHeadTwo, 2)},
 			},
 		},
+<<<<<<< HEAD
 		{
 			name:    "a review step of a role the plan defines keeps no commit that is not spelled as a head",
 			control: "the plan role's commit is not held to a head's spelling",
@@ -371,5 +414,17 @@ func techreadSequences() []sequence {
 					trTesterOwed("c0ffee", 1)},
 			},
 		},
+||||||| merged common ancestors
+		{
+			name:    "a review step of a role the plan defines keeps no commit that is not spelled as a head",
+			control: "the plan role's commit is not held to a head's spelling",
+			start:   trReviewStep(true),
+			steps: []step{
+				{NewReport(200, trCriticReport("c0ffee")), trMovedOn(trReviewStep(true), trCriticReport("c0ffee"), trCriticRow("c0ffee")),
+					trTesterOwed("c0ffee", 1)},
+			},
+		},
+=======
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 	}
 }

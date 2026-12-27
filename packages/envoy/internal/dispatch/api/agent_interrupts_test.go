@@ -1353,8 +1353,8 @@ func TestTheStopRouteRecordsAWithdrawalIfTheClientDisconnectsBeforeTheReply(t *t
 	}
 }
 
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	fake := clocktest.New(time.Now())
 	stream := agentstream.NewMemory()
 	source := interruptSource{Source: stream, answer: func(ctx, reply context.Context, session, turn string) (agentstream.Frame, error) {

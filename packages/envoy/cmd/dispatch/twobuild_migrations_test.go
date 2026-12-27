@@ -162,8 +162,8 @@ func refusedBoot(t *testing.T, b *twoBuilds, url, binary, which, want string) {
 	}
 }
 
-// Release N is this tree, and N+1 the next release (nextRelease). The row's database is the lane's
-// (laneDatabase): the previous build migrated it from empty and this tree migrated it forward.
+// Release N is this tree, and N+1 the next release (nextRelease). The previous build migrated
+// the lane's starting database from empty, and this tree migrated it forward.
 // N+1 boots over it and accepts the row of the edited version as it is, so N, and the release
 // before this change, boot over it again. The control writes the row N+1's runner would have
 // written had it moved the row to the file's own identity, the earlier design: N then refuses the
@@ -226,12 +226,11 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 // build, since its runner judges the applied text, and N+1 (nextRelease) for the pull request's
 // tree, which edits 0001_init, #4466's migration and the three migrations whose statements an edit
 // before the statement rule changed, each of which records a later text of its chain than its first
-// (store's earlierTexts). N migrates an empty database and seeds it through its API, then N+1
-// migrates it forward, as laneDatabase does for the other rows. The database thus records N's text
-// of each edited version as applied, and N boots over it. A database N+1 migrated from empty
-// records, of each edited version, the earlier text N
-// records (pgmigrate.Migration.AppliedChecksum), since N+1's edit changed comments alone, and N
-// boots over it too, as a rolling update and a rollback of a database the later release created
+// (store's earlierTexts). N migrates the starting schema from empty and seeds through its API.
+// N+1 migrates it forward, so the database records N's text of each edited version as applied,
+// and N boots over it. A database N+1 migrated from empty records the earlier text N records
+// (pgmigrate.Migration.AppliedChecksum), since N+1's edit changed comments alone. N boots over
+// it too, as a rolling update and a rollback of a database the later release created
 // need. The control writes, in each edited version's row, the edit's own text, as a runner before
 // pgmigrate.EarlierTexts recorded it: N refuses that database and exits 1, naming each.
 func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration(t *testing.T) {
@@ -253,7 +252,18 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 	names := append([]string{editedMigration, attributionRule}, laterTextMigrations...)
 	next, files := nextRelease(t, names...)
 
-	lane := storetest.Empty(t)
+	var lane string
+	if pair == nil {
+		// The unstamped same-source control has no matching solo template.
+		lane = storetest.Empty(t)
+	} else {
+		database := storetest.OpenBuilt(t, soloMigrationTemplate(t, current))
+		lane = databaseURLOf(t, database)
+		database.Pool.Close()
+		if err := clearCopiedLanePublisher(ctx, lane, current.stamp); err != nil {
+			t.Fatalf("prepare the copied database for the edited rollout: %v", err)
+		}
+	}
 	migrateLaneDatabase(t, lane, current, next)
 	// Both boots stop and the fixture closes its own connections before this check.
 	// The grace preserves the clone's check for a future client that stays connected.
@@ -270,7 +280,7 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 	release := current.start(t, lane, options)
 	waitTwoBuildHealthy(t, release)
 	stop(t, release)
-	t.Log("release N booted over the seeded database, which N migrated from empty and N+1 migrated forward")
+	t.Log("release N booted over the seeded database: N migrated its starting schema from empty and N+1 migrated it forward")
 
 	embedded, err := store.EmbeddedMigrations()
 	if err != nil {

@@ -42,8 +42,8 @@ func TestAChosenConfigurationSignsInWithItsLogin(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.StartMetadataServer's and gcptest.UseGcloudConfigurations' t.Setenv, and its own).
 func TestAStoreRefusalNamesTheSourceAndHowToChooseAnother(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.StartMetadataServer's and gcptest.UseGcloudConfigurations' t.Setenv, and its own).
 	const (
 		later       = "choose another with a gcloud configuration in CLOUDSDK_ACTIVE_CONFIG_NAME, an account in CLOUDSDK_CORE_ACCOUNT, or a credentials file in GOOGLE_APPLICATION_CREDENTIALS (gcloud configurations here: box, person)"
 		lent        = "choose another by unsetting CLOUDSDK_AUTH_ACCESS_TOKEN, which outranks every other source, or by lending another token in it"
@@ -227,8 +227,9 @@ func TestWithNoSourceTheRefusalNamesEverySource(t *testing.T) {
 // with its own error, and never falls through to a later source; a store refusal under the first
 // source is never retried under another. The metadata server is there in every row, through
 // Google's own reads, so a fall through would show as a token it was asked for.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.StartMetadataServer's, gcptest.UseGcloudConfigurations' and useOrderSources' t.Setenv, and its own).
 func TestAPresentButBrokenSourceStopsTheSignIn(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.StartMetadataServer's, gcptest.UseGcloudConfigurations' and useOrderSources' t.Setenv, and its own).
 	for _, row := range []struct {
 		name     string
 		use      func(t *testing.T, o *gcp.Options, dir, tokenURI string, fake *gcptest.FakeSecretManager)

@@ -93,8 +93,9 @@ type forwardCountLive struct {
 
 // TestForwardCountControlEventsLive drives nine issues through three daemons and runs the
 // count's `collect` over what they wrote. The script judges the summaries `resolve` then makes.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestForwardCountControlEventsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	l := newForwardCountLive(t)
 	l.step("acme-one-own-defect-one-failed-check-one-goal-check", l.acme)
 	l.step("decoy-five-returns-whose-readers-confirm-a-block", l.decoy)

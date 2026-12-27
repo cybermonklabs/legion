@@ -89,9 +89,9 @@ type taskCopiesLive struct {
 // time and each task in its own working copy, and the second is given the example plan with a and
 // c changing the one line of x.txt main holds, walked until the first step of d has repaired the
 // join GitHub refused.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newTaskCopiesLive).
 func TestTaskCopiesLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does
-	// (fixtureenv.Live, in newTaskCopiesLive).
 	l := newTaskCopiesLive(t)
 	example, conflict := l.issues[0].key, l.issues[1].key
 	l.note("Dispatch %s (database of its own), project %s whose default repository is %s, issues %s and %s; daemon at dispatch_url %s",

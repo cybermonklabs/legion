@@ -19,8 +19,9 @@ import (
 // removes it. A live announcement before the revoke proves the same stream reaches that reader.
 // The close and a subsequent document answer put the reader's FIFO awareness history past the
 // revoked page's input; final awareness state alone could hide an announcement behind its removal.
+//
+//nolint:paralleltest // pmdoc.UseStagedBlockForTest replaces the process-wide block manifest.
 func TestARevokedPagesAwarenessNeverReachesTheRoomAfterItsEnd(t *testing.T) {
-	// Not parallel: pmdoc.UseStagedBlockForTest replaces the process-wide block manifest.
 	restore, err := pmdoc.UseStagedBlockForTest("future", false)
 	if err != nil {
 		t.Fatalf("stage the future block as not creatable: %v", err)

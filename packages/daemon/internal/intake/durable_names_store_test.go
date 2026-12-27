@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/consumernames"
+
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The fresh names' store and sentinel rows: what the daemon's selection store must hold before a
@@ -46,7 +48,7 @@ func TestFreshNamesRefuseUntilTheCutoverIsDone(t *testing.T) {
 			logs := &lockedBuffer{}
 			spec := freshSpec(t, logs, js)
 
-			consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+			consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("OpenConsumers = %v, %v; want the refusal %v", consumers, err, tc.want)
 			}
@@ -82,7 +84,7 @@ func TestFreshNamesRefuseASentinelWithNoStreamIdentity(t *testing.T) {
 	calls := watchConsumerCalls(t, js.Conn())
 	logs := &lockedBuffer{}
 	spec := freshSpec(t, logs, js)
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 	if err == nil || !strings.Contains(err.Error(), "stream_id") {
 		t.Fatalf("OpenConsumers on a sentinel with no stream identity = %v, %v; want a refusal naming stream_id", consumers, err)
 	}
@@ -126,7 +128,7 @@ func TestTwoProjectsOnOneDatabaseReadOnlyTheirOwnSentinel(t *testing.T) {
 			}
 
 			openIntake(t, js, pool, p)
-			_, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), q)
+			_, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), q)
 			if tc.shared {
 				if !errors.Is(err, errStoreConverted) {
 					t.Fatalf("Q's fixed daemon over P's done in the row it reads = %v, want the converted store's refusal", err)
@@ -175,7 +177,7 @@ func TestADaemonStoreRefusesASentinelOfAnotherFamily(t *testing.T) {
 			js, stream, _ := freshJetStream(t)
 			logs := &lockedBuffer{}
 			spec := freshSpec(t, logs, js)
-			_, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+			_, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 			if !tc.refused {
 				if err != nil {
 					t.Fatalf("OpenConsumers over its own family's sentinel = %v, want it opened", err)

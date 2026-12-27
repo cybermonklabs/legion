@@ -77,7 +77,7 @@ func newReviewStagePlan(t *testing.T) reviewStagePlan {
 	return reviewStagePlan{Self: self, Mount: stageMountPoint(t), Path: strings.Join(path, ":")}
 }
 
-// customReviewStageRoles are review roles a deployment defines, beside the built-in reviewer: the
+// customReviewStageRoles are review roles the issues' plans define, beside the built-in reviewer: the
 // stage starts each as the reviewer starts, told the same recorded commits, and the test holds each
 // to what the reviewer gets.
 var customReviewStageRoles = []string{"security-reviewer", "critic"}
@@ -90,7 +90,7 @@ var customReviewStageRoles = []string{"security-reviewer", "critic"}
 // Successful preparation logs the verified head and base, while a refused preparation logs no
 // success. A retired review clone an earlier build kept on the volume stays there, and no role,
 // the reviewer included, sees it or writes through its cover to the volume. The implementer's
-// checkout does not move. Each review role the deployment defines (customReviewStageRoles) starts
+// checkout does not move. Each review role the issue's plan defines (customReviewStageRoles) starts
 // as the reviewer does: its role-init prepares the recorded commits it is told, whatever its slot's
 // name, and it reads the head through the issue workspace with the Git role-init tells it.
 func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
@@ -197,8 +197,9 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 // issue's branch at origin and whose workspace is the issue's. It runs the reviewer's role-init,
 // then each custom review role's at the same head, then the reviewer's again with the branch moved,
 // then the tester's, and reports what it can see.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestReviewStageHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(reviewStageEnv)
 	if encoded == "" {
 		return
@@ -409,7 +410,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	if err := generation("reviewer", "agent-reviewer", s.located.Dir, s.first); err != nil {
 		return err
 	}
-	// Each review role the deployment defines, told the same recorded commits the runtime tells
+	// Each review role the issue's plan defines, told the same recorded commits the runtime tells
 	// the reviewer, under a slot named for that role rather than the reviewer.
 	for _, role := range customReviewStageRoles {
 		if err := generation(role, "agent-"+role, s.located.Dir, s.first); err != nil {
@@ -458,8 +459,9 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 // in, the workspace it is told, the nearest project configuration directory (.omp) at or above
 // that start directory, the pinned file the reviewer reads through that workspace, how many
 // entries the reviews directory shows it, and whether it could write there.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestReviewAgentHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	label, reviews, ok := strings.Cut(os.Getenv(reviewAgentEnv), " ")
 	if !ok {
 		return
@@ -626,8 +628,9 @@ const leftoverDrainBound = "500ms"
 // TestReviewLeftoverStageHelper is a row's stage of
 // TestAReviewerRoleInitWhosePreparationFailsEndsItsProcessesBeforeItReturns: the review stage's
 // layout, one generation whose setup the probe fails, and role-init's output and exit status.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestReviewLeftoverStageHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(reviewLeftoverStageEnv)
 	if encoded == "" {
 		return

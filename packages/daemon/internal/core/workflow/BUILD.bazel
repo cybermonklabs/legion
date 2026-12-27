@@ -55,8 +55,13 @@ go_test(
         "await_agent_return_opens_test.go",
         "busy_entry_told_record_test.go",
         "busy_reentry_hold_test.go",
+<<<<<<< HEAD
         "comment_reviews_test.go",
         "done_state_test.go",
+||||||| merged common ancestors
+=======
+        "children_return_place_test.go",
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
         "draft_linked_table_test.go",
         "first_join_table_test.go",
         "first_start_table_test.go",
@@ -74,7 +79,12 @@ go_test(
         "owe_leaves_place_table_test.go",
         "own_head_read_table_test.go",
         "pass_head_test.go",
+<<<<<<< HEAD
         "passed_return_test.go",
+||||||| merged common ancestors
+=======
+        "pull_request_work_table_test.go",
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
         "report_place_table_test.go",
         "rerun_delivered_test.go",
         "rerun_order_test.go",
@@ -96,6 +106,7 @@ go_test(
         "step_gate_causes_test.go",
         "step_held_test.go",
         "step_merger_test.go",
+        "step_own_head_test.go",
         "step_pull_request_own_row_test.go",
         "step_review_test.go",
         "step_s6_test.go",

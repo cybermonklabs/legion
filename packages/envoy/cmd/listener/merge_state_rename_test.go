@@ -32,13 +32,13 @@ func (g *renameMergeGitHub) MergeStates(_ context.Context, owner, repo string, n
 	return out, nil
 }
 
+//nolint:paralleltest // formerNameNotice holds a 100 ms consumer.Fetch quiet window for a duplicate receipt.
 func TestMergeStateFormerNameSubscriberReceivesExactlyOneCanonicalNotice(t *testing.T) {
-	// Not parallel: formerNameNotice holds a 100 ms consumer.Fetch quiet window for a duplicate receipt.
 	formerNameNotice(t, "cybermonklabs/legion")
 }
 
+//nolint:paralleltest // formerNameNotice holds a 100 ms consumer.Fetch quiet window for a duplicate receipt.
 func TestMergeStateMixedCaseCurrentNameDeliversToFormerSubscriber(t *testing.T) {
-	// Not parallel: formerNameNotice holds a 100 ms consumer.Fetch quiet window for a duplicate receipt.
 	formerNameNotice(t, "CyberMonkLabs/Legion")
 }
 

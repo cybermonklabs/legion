@@ -44,7 +44,8 @@ func TestATakenReportOwesTheNextTaskCarryingTheReport(t *testing.T) {
 	r, report := planned(t)
 	got := r.apply(report.Key, workflow.NewReport(0, report))
 	effects := workflowEffects(got.Effects)
-	carried := workflow.Handoff{Word: "plan", Version: 1, Role: "planner", Session: "ses-planner", Head: "c1", Summary: "planned", Body: planBody}
+	carried := workflow.Handoff{Word: "plan", Version: 1, Role: "planner", Session: "ses-planner", Head: "c1", Summary: "planned", Body: planBody,
+		Record: "rec-plan"}
 	if len(effects) != 3 || effects[0].Kind != workflow.EffectOweTask || effects[0].Owe.Role != "implementer" ||
 		effects[0].Owe.Place != 2 || effects[0].Owe.Entry != 1 || effects[0].Owe.Report != carried ||
 		effects[1].Kind != workflow.EffectNotice || effects[1].Notice.Kind != workflow.NoticePhaseFinished ||

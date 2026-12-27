@@ -1709,7 +1709,7 @@ test("feature records are strict and required in saved owner cases and scored ro
 
 // Catches: a case.json of a case of B3 whose roles or fact are missing, which role-step could not
 // score, or a case.json of another set that names a role, which its owner's launch never took.
-test("a case.json of a case of B3 names the deployment's roles and its fact, and one of another set names no role", () => {
+test("a case.json of a case of B3 names the repository roles and its fact, and one of another set names no role", () => {
   const roles = [{ name: "security-reviewer", type: "review", prompt: "Check each refusal." }];
   const record = {
     ...RUN_FEATURES_FIXTURE,
@@ -1725,7 +1725,7 @@ test("a case.json of a case of B3 names the deployment's roles and its fact, and
     glue: OWNER_CASES_ROW.glue,
     docsGlue: OWNER_CASES_ROW.docsGlue,
     declares: OWNER_CASES_ROW.declares,
-    fact: "The deployment defines security-reviewer, of the type review.",
+    fact: "The repository defines security-reviewer, of the type review.",
     roles,
   };
   expect(parsing({ b3: [OwnerCasesRun, record] })).toEqual(["b3"]);

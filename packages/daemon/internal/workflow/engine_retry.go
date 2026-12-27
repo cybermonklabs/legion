@@ -56,7 +56,7 @@ import (
 // A hold of the root's plan (planHold) is not a failure a retry answers. A todo on a root held for
 // its stopped task ends the stop: a task whose work ran starts again at its first step
 // (startAtFirstStep), and a task stopped before its first step went out waits for that step again
-// (waitForFirstStep). Where a step of that task names a role the deployment no longer defines,
+// (waitForFirstStep). Where a step of that task names a role whose model the deployment no longer lists,
 // the stop stands instead and the owner is told again (keepLostStop). A todo on a root held before
 // its retro (record.HoldForChildren) leaves the hold, since the retro starts by itself once nothing
 // holds the root, keeps the observation, and logs why. It queues the status the record keeps, the
@@ -490,10 +490,62 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 		return "", err
 	}
 	stuck := ""
+<<<<<<< HEAD
 	if s.reviewOpen() {
 		if pr != nil {
 			if err := e.roundChanged(ctx, tx, s, "retry", *pr, byRetry); err != nil {
 				return "", err
+||||||| merged common ancestors
+	if s.reviewOpen() {
+		reviewer, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleReviewer)
+		if err != nil {
+			return "", err
+		}
+		// The retry tells nothing of a stuck round: passed as its own before, it is stuck the same way.
+		pulls, err := e.roundPullsOn(ctx, tx, s, pr)
+		if err != nil {
+			return "", err
+		}
+		r := e.reviewRound(s.roundAt(), reviewer, pulls)
+		settled, err := e.settleRound(ctx, tx, s, reviewer, pulls, r, "")
+		if err != nil {
+			return "", err
+		}
+		if settled {
+			if !s.walk.joins() {
+				return e.phaseNow(ctx, tx, issue)
+=======
+	if s.reviewOpen() && s.walk.PullRequestWork {
+		place := s.walk.Place
+		if err := e.observeImportedPullRequest(ctx, tx, s, e.now()); err != nil {
+			return "", err
+		}
+		if s, err = e.scopeAgain(ctx, tx, s); err != nil {
+			return "", err
+		}
+		if s.walk.Place != place || s.at() != from {
+			return e.phaseNow(ctx, tx, issue)
+		}
+		issue = s.issue
+	} else if s.reviewOpen() {
+		reviewer, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleReviewer)
+		if err != nil {
+			return "", err
+		}
+		// The retry tells nothing of a stuck round: passed as its own before, it is stuck the same way.
+		pulls, err := e.roundPullsOn(ctx, tx, s, pr)
+		if err != nil {
+			return "", err
+		}
+		r := e.reviewRound(s.roundAt(), reviewer, pulls)
+		settled, err := e.settleRound(ctx, tx, s, reviewer, pulls, r, "")
+		if err != nil {
+			return "", err
+		}
+		if settled {
+			if !s.walk.joins() {
+				return e.phaseNow(ctx, tx, issue)
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 			}
 			if s, err = e.scopeAgain(ctx, tx, s); err != nil {
 				return "", err

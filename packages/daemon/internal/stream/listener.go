@@ -569,8 +569,7 @@ func (l *Listener) awaitLauncherResolver(deadline time.Time) (LauncherResolver, 
 // register binds the claim to this connection, unless a live connection already holds it — the
 // shim of a pane that has not died is not displaced by a second dial. A claim whose connection
 // has closed is free again, which is the reconnect case. The Hello event carries the agent-secrets
-// identity hello names, and the connection keeps whether hello said that its shim counts its
-// launch's calls (Conn.ModelTotals).
+// identity hello names.
 func (l *Listener) register(nc net.Conn, token claim.Token, generation uint64, hello shimwire.Hello2) (*Conn, string) {
 	var identity *AgentSecretsIdentity
 	if hello.AgentSecrets != nil {

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // entryIssue is the issue every case of this file stands on.
@@ -58,7 +59,7 @@ func TestEveryPhaseStartRaisesTheRolesEntryAndWritesItsTask(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	apply := func(eventID string, fact intake.Fact) {
 		t.Helper()
-		result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "fact", eventID, fact, completion(pool, engine, eventID), engine, admissionStub{})
+		result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "fact", eventID, fact, completion(pool, engine, eventID), engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", eventID, err)
 		}
@@ -79,7 +80,7 @@ func TestEveryPhaseStartRaisesTheRolesEntryAndWritesItsTask(t *testing.T) {
 
 	// The implementer's completion sends the issue to testing and starts the tester, whose own
 	// record counts from its own first entry.
-	apply("implement-1", intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleImplementer, Claim: implementer, Commit: "fix-1",
+	apply("implement-1", intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleImplementer, Claim: implementer, Commit: "head",
 		HandoffRecord: "implement-1", HandoffVersion: 1})
 	assertPhase(t, pool, phase.Testing)
 	if got := entryOfStart(t, pool, claim.RoleTester, engine.now()); got != 1 {
@@ -106,7 +107,7 @@ func TestEveryPhaseStartRaisesTheRolesEntryAndWritesItsTask(t *testing.T) {
 	if secondTask == firstTask {
 		t.Fatalf("the implementer's entry carries %q after its second start, want the second entry's own task: the first was %q", secondTask, firstTask)
 	}
-	apply("implement-2", intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleImplementer, Claim: implementer, Commit: "fix-2",
+	apply("implement-2", intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleImplementer, Claim: implementer, Commit: "head",
 		HandoffRecord: "implement-2", HandoffVersion: 2})
 	assertPhase(t, pool, phase.Testing)
 	if got := entryOfStart(t, pool, claim.RoleTester, engine.now()); got != 2 {
@@ -157,7 +158,7 @@ func TestTheBootsResumeRaisesNoEntry(t *testing.T) {
 	// of that entry (OwedEntry) and the resume is the whole of what it needs.
 	seedGivenEntry(t, pool, token, seededEntry)
 
-	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1},
+	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1},
 		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the boot: %v", err)
 	}
@@ -299,7 +300,7 @@ func TestTheEntryCarriesWhetherTheMoveThatRaisedItMovedBack(t *testing.T) {
 	// The implementer's completion moves the issue forward into testing. The entry that start
 	// raises is of no move back, and says so above the reading the tester's entry stood at.
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleImplementer,
-		Claim: implementer, Commit: "fix-1", HandoffRecord: "implement-1", HandoffVersion: 1})
+		Claim: implementer, Commit: "head", HandoffRecord: "implement-1", HandoffVersion: 1})
 
 	assertPhase(t, pool, phase.Testing)
 	if run := entryRunOf(t, pool, claim.RoleTester); run.Entry.Entry != seededEntry+1 || run.Entry.MovedBack {
@@ -399,7 +400,7 @@ func TestTheReadyOfAWorkerBehindItsEntrySendsThatEntrysWork(t *testing.T) {
 			seedEntryRow(t, pool, claim.RoleTester, token)
 
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:2:ready",
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
 				intake.ClaimReady{Issue: entryIssue, Role: claim.RoleTester, Launch: 2}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
 			}

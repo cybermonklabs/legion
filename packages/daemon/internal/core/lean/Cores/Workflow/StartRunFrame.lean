@@ -83,7 +83,7 @@ theorem rf_ite {a b : Stepping} {c : Prop} [Decidable c] (ha : Rf X G a) (hb : R
 theorem rf_update {x : Stepping} {issue tree owner : String} {lingers mergerOwed : Bool}
     {receipts : List MergerReceipt} {attests : Bool} {evidence : List Attestation} {told : List Told}
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
-    {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
+    {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
@@ -91,7 +91,7 @@ theorem rf_update {x : Stepping} {issue tree owner : String} {lingers mergerOwed
     {openStep : StepEntry} {lostWorkers : List LostWorker} {attestationRun : Run} {effects : List Effect} {at' : Core.Time}
     (h : Rf X G x) :
     Rf X G ⟨⟨issue, tree, x.s.generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
-      pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
+      pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, treeWaits, mergeCannotLand, awaitingPerson,
       ownState, openStep, lostWorkers, attestationRun⟩, effects, at'⟩ :=
@@ -372,8 +372,8 @@ theorem Rf.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} 
 
 theorem Rf.spend {st : Stepping} {r : Report} (h : Rf X G st) : Rf X G (spend st r) := h
 
-theorem Rf.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {c : String} {pr : PullRequest} (h : Rf X G st) :
-    Rf X G (tellPullRequestAtAnotherHead st t c pr) := by
+theorem Rf.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {row : Row} {pr : PullRequest} (h : Rf X G st) :
+    Rf X G (tellPullRequestAtAnotherHead st t row pr) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' rf_step
 
@@ -843,6 +843,7 @@ ends a hold or applies the task's step as work on main. The stepping it starts f
 `good_pullRequestEvent` (`C5.lean`) does, so that `split` stays within `simp`'s step limit. -/
 theorem pullRequestEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEvent) :
     RunsKept s (pullRequestEvent s t p) := by
+<<<<<<< HEAD
   unfold pullRequestEvent
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
     Id.run_bind, id_pure, id_run]
@@ -863,6 +864,13 @@ skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
 theorem roundEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEvent) : RunsKept s (roundEvent s t p) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
   unfold roundEvent
+||||||| merged common ancestors
+  have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
+  unfold pullRequestEvent
+=======
+  have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
+  ok_unfold [Workflow.pullRequestEvent]
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
   simp only [id_pure, id_run]
   repeat' split
   all_goals first

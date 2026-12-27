@@ -17,8 +17,9 @@ import (
 // volume makes of a file at its top; a directory at the path is no list but an error. Nothing
 // else names the list: with the fixed path missing, a list where an environment variable points
 // or under the configuration home is not read.
+//
+//nolint:paralleltest // it sets the package variable prepushRepositoriesFile, and environment variables of the whole process.
 func TestTheListReaderReadsOnlyTheFixedPath(t *testing.T) {
-	// Not parallel: it sets the package variable prepushRepositoriesFile, and environment variables of the whole process.
 	if builtPrepushRepositoriesFile != "/var/run/legion/gh/prepush-repositories.txt" {
 		t.Fatalf("the list's path is %s, want the role's gh bundle's /var/run/legion/gh/prepush-repositories.txt", builtPrepushRepositoriesFile)
 	}

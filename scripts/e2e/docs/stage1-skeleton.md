@@ -8,29 +8,17 @@
   a second `legion start` of the project, while its daemon serves, waits on the project's hold and does not serve, and boots once the first daemon has stopped, which frees the hold
 
 ```sh
-bash scripts/e2e/stage1-skeleton.sh     # → "stage 1 e2e: PASS", exit 0
+bazel test --config=ci //scripts:stage1_skeleton_test
 ```
 
-Needs:
+Bazel runs the `legion` binary it built, with a declared tmux, the pinned `psql` and a PostgreSQL service of its own.
+It does not need a checkout at runtime, a job database, Docker or a host Go compiler.
+The host's Python and libpq read the service's URL ([`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)).
 
-- `go`
-
-- `docker` (only if `LEGION_E2E_PG_DSN` is unset)
-
-- `jq`
-
-- `curl`
-
-- `python3`
-
-- `psql` and libpq, the PostgreSQL client library
-
-- `tmux`
-
-It builds the binary from the checkout (`packages/daemon/cmd/legion`), so it proves the tree you are standing in.
-When the first tmux on `PATH` is a script or mise itself, as on a devbox, the run's `PATH`, and so the daemon's, holds the real binary that `mise which tmux` names in `packages/daemon`, the daemon's working directory ([`real_bin_path`](./lib/rig.md#librigsh) says why), behind the daemon's own launcher directory, which must lead that `PATH` ([`legion_path`](./lib/rig.md#librigsh)).
-Such a devbox needs tmux pinned in mise.
-CI's tmux is the runner's apt binary, which the run leaves alone.
+The hosted end-to-end workflow also runs `bash scripts/e2e/stage1-skeleton.sh` directly.
+A direct run needs a checkout, Go, jq, curl, Python 3, tmux, and `psql` with libpq, the PostgreSQL client library.
+It builds `legion` and checks its revision against the checkout.
+If tmux on `PATH` is a mise shim, the script resolves the real binary before changing `HOME`.
 
 The daemon supervises its agents under tmux, and it refuses to start without what a launch needs
 — tmux on `PATH`, an `operator_token_file`, and an OMP to run
@@ -43,29 +31,29 @@ the gate compares the two with each other, never with a constant) and `LEGION_EN
 and `LEGION_AGENT_MODELS=resolved` when it asks whether those agents' models resolve
 — answers `omp --help` with the `--resume-in-cwd` and `--session-id` lines, since the tmux boot gate refuses an Oh My Pi whose help lists no `--resume-in-cwd` (every pane resume carries it)
 — and exits 1 on anything else, because this proof launches no agent;
-and the daemon runs with `HOME=<work>/home` and no `OMP_PROFILE`/`PI_PROFILE`, where `<work>/home/.omp/plugins/node_modules/@sjawhar/pi-legion/package.json` is the checkout's `name` and `version` with the `legion` block a pack writes, since the checkout's own manifest declares no contract: its `daemonApiVersion` is the number `scripts/daemon-contract.sh` prints for the working tree, so it declares the contract this checkout's daemon requires, and `@sjawhar/pi-envoy/package.json` beside it owns the file the stub says the Envoy plugin loaded from.
+and the daemon runs with `HOME=<work>/home` and no `OMP_PROFILE`/`PI_PROFILE`.
+The stub manifests use the real package names and versions.
+For the daemon API contract, the Bazel test reads `legion version --contracts`; a direct run reads `scripts/daemon-contract.sh` from the checkout.
+The Envoy manifest owns the file the stub says the Envoy plugin loaded from.
 The real gate against a real Oh My Pi is proven where a proof installs the plugins (`lib/install-plugin-profile.sh`); this one proves the skeleton.
 
-Each item below names an input and its default, then what it means.
-
-- `LEGION_E2E_PG_DSN` — unset
-
-  the Postgres to run against.
-  Unset, the script starts its own PostgreSQL 18 container (`legion-e2e-pg-<pid>`) on an ephemeral loopback port and removes it on the way out — the devbox path.
-  Set, it starts no container: that is how CI hands it the job's service.
-  The script uses the supplied database only to connect with `psql` and create or drop a separate database.
-  Every daemon in that run uses the separate database, including its restart and the daemon behind the proxy.
-  The URL must name one loopback host (`127.0.0.1`, `localhost` or `::1`) and include a user and password.
-  The role must be able to create a database and drop it with `FORCE`; the server must enforce password authentication.
-  The [libpq reader](./lib/loopback-dsn.md#libloopback-dsnpy) resolves the URL parameters before the script creates a database.
-  If the URL omits the port, the proxy and daemons use `PGPORT` or, if unset, 5432.
+For a direct run, `LEGION_E2E_PG_DSN` names a PostgreSQL server that checks passwords.
+If it is unset, the script needs Docker to start its own PostgreSQL 18 container on an ephemeral loopback port.
+The Bazel test instead gets `LEGION_TEST_PG_DSN` from its own PostgreSQL service.
+The script uses the database that URL names only to connect with `psql` and create or drop a separate database.
+Every daemon in that run uses the separate database, including its restart and the daemon behind the proxy.
+The URL must name one loopback host (`127.0.0.1`, `localhost` or `::1`) and include a user and password.
+The role must be able to create a database and drop it with `FORCE`; the server must enforce password authentication.
+The [libpq reader](./lib/loopback-dsn.md#libloopback-dsnpy) resolves the URL parameters before the script creates a database.
+If the URL omits the port, the proxy and daemons use `PGPORT` or, if unset, 5432.
+The Bazel service is a server for that test alone, but a direct run's server can serve other proofs at the same time, so both paths take a database of their own.
 
 Everything the run takes is its own, so two runs on one box
 — a CI job and a devbox session, or two sessions — neither collide nor report each other as a leftover:
 
-- a `mktemp -d` work directory (`$TMPDIR/legion-e2e.XXXXXXXX`, under `/tmp` where `TMPDIR` is unset)
-  — the built binary, the four `legion.yaml`s (the daemon's, the wrong password's, the proxied daemon's and the project's second daemon's), the operator token file and the OMP stub, the daemons' `home` with the plugin manifest, the three state documents, the refusal log, and in `logs/` each daemon's, keeper's and the proxy's log.
-  Removed when the run passes; **kept when it fails**, and its path printed, because those documents are the evidence.
+- a private work directory (`$TMPDIR/legion-e2e.XXXXXXXX` for a direct run, or under `/tmp` for Bazel to keep Unix socket paths short).
+  It holds the configurations, the operator token, the stub, the state documents and the logs.
+  A failed run prints the logs before it exits.
 
 - `XDG_STATE_HOME=<work>/xdg` — so the legions registry the run writes is its own, never the box's `~/.local/state/legion/legions.json`.
   The second daemon of the project, which starts while the first serves, runs under `<work>/second-xdg`, a registry of its own: in the first daemon's, the registry would refuse it as already running before its store opened, and it would never reach the project's hold.
@@ -108,17 +96,14 @@ the kept port queues a request no daemon accepts), a `/readyz` that answers anyt
 a second daemon of the project whose log holds no wait of the boot probe `project lock` naming the first daemon's pid within 30 s, that exits or answers `/healthz` while the first serves, or whose log holds no line that it took the project's hold within 30 s of the first daemon's stop, a state document of the second daemon that is not the project's third boot, a daemon that ignored a stop (SIGKILLed on the way out) or exited non-zero on one.
 `stop_daemon` reads and judges the exit status, because `daemon.Run` returns 0 on a cancelled context — a non-zero status there is a defect, not a stop.
 
-Two notes on what the script had to learn about its own surface:
-
-- Postgres readiness is probed **over TCP** (`pg_isready -h 127.0.0.1`).
-  The container entrypoint's bootstrap phase answers on the unix socket while nothing listens on 5432 yet, and a daemon that connects in that window is reset by the peer.
+On direct runs that start a container, the readiness check uses TCP.
+The container's setup can answer on its Unix socket before it listens on TCP.
 
 - The "never the password" assertion is written `grep -q … && exit 1`, not `! grep -q …`:
   `set -e` ignores a negated pipeline (shellcheck SC2251), so the negated form could never fail the run.
 
 ## In CI
 
-In every merge group and train, a test leg of `.github/workflows/ci.yaml` runs `//packages/daemon:go_vet_e2e`, which runs `go vet -tags e2e ./...` (which also compiles the e2e-tagged Stage 4a harness) in `packages/daemon`, and its `test-x86_64` job runs this script as `//scripts:stage1_skeleton_test`, with `LEGION_E2E_PG_DSN` pointing at the job's Postgres service, so the script runs no docker of its own there.
-That job installs `tmux` (`.github/actions/install-tmux`), without which the daemon refuses to start, and the pinned `jj` (`.github/actions/install-jj`), which the daemon resolves at boot and refuses to start without.
-The test runner provides `psql` and libpq.
-The hosted proof in `.github/workflows/e2e.yaml` also uses the runner's PostgreSQL client and connects to that workflow's PostgreSQL service.
+The `test-x86_64` job in `.github/workflows/ci.yaml` runs the Bazel test.
+The separate `.github/workflows/e2e.yaml` workflow invokes the script directly with its job's PostgreSQL server.
+That workflow supplies tmux and Go for the direct run, and its runner supplies `psql` and libpq.

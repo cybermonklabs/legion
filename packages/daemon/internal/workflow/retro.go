@@ -77,24 +77,28 @@ func LingerAfterRetrosEventID(root string, generation uint64, ended time.Time) s
 // run of the retro's own task supplies the worker; a task with no implementation gives its retro to
 // its owner.
 func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, s TaskScope) (claim.Role, claim.Token, error) {
-	role := record.PlaceRole(record.PlaceRetro, record.PlanStep{})
 	w := retroWalk(s.walk)
 	if w.Stored {
 		run, ran, err := e.store.LatestRun(ctx, tx, s.issue.Key, record.TaskPlace{Kind: record.PlaceRetro}.StepPlace(w.Task))
 		if err != nil {
-			return role, "", err
+			return record.PlaceRoleAt(w.Steps, w.Place), "", err
 		}
 		if ran && run.Ref.Generation() == s.issue.Generation {
+			role := run.Role
+			if role == "" {
+				role = record.PlaceRoleAt(w.Steps, w.Place)
+			}
 			agent, err := entryWorker(s, role, run)
 			return role, agent, err
 		}
 	}
+	step, planned := w.stepAt(w.Place)
+	role := record.PlaceRole(record.PlaceRetro, step)
 	if ownersRetro(w) {
 		agent, err := record.OwnerClaim(s.issue)
 		return role, agent, err
 	}
-	step, planned := record.StepOfPlace(w.Steps, record.TaskPlace{Kind: record.PlaceRetro})
-	if !w.Stored || !planned {
+	if !planned {
 		agent, err := e.taskLastWorker(ctx, tx, s.issue, w.Task, role)
 		return role, agent, err
 	}
@@ -342,7 +346,9 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // boot has not yet taken the running issues' links (AwaitBoot), and then the move starts the
 // merger (retroClosePlan.linkHolds, retroBesideMergeTask); one that merged into another issue's
 // branch starts no merger and takes nothing, and the issue stays in merging until a person for a
-// root, or a person or its architect for a child, writes done (retroStackedMergeTask). A start
+// root, or a person or its architect for a child, writes done, or, after a merge into a join
+// branch, whose change is on no base, until a later merge of the task's branch
+// (retroStackedMergeTask). A start
 // names the run and no phase, at the issue's generation, as a production check's look names its
 // check, the claim of the retro's agent where it is not the role's own token
 // (record.SuperviseClaimNamed, record.SuperviseRequest.Claim), and the agent of the retro's place
@@ -394,7 +400,7 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 		if err != nil {
 			return err
 		}
-		text = retroStackedMergeTask(stood, at, topic)
+		text = retroStackedMergeTask(stood, at, topic, pr.Base)
 	default:
 		text = retroBesideMergeTask(stood, at)
 	}
@@ -402,14 +408,14 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 		Task: text, Agent: retroAgentID(rs.walk)}
 	if plan.besideMerge && rs.walk.Stored {
 		start.PlanTask = rs.pullRequestTask()
-		if rs.walk.Branch != claim.IssueBranch(issue.Key) {
-			start.Branch = rs.walk.Branch
+		if branch := rs.walk.copyBranch(issue.Key); branch != claim.IssueBranch(issue.Key) {
+			start.Branch = branch
 		}
 	}
 	return e.enqueue(ctx, tx, issue.Key, start)
 }
 
-// giveRetroBesideMerge gives the implementer the retro of the run of s's issue as a task of no
+// giveRetroBesideMerge gives the retro's agent the retro of the run of s's issue as a task of no
 // phase, in the move that put s's task, the task that merges, into merging on a run of the retro
 // beside the merge (Walk.RetroBesideMerge), where that move is the pass of its task's last step,
 // after the merger's start, or the release of a parent held before its merge and its retro
@@ -577,14 +583,19 @@ func retroMergedTask(stood record.Issue, at Standing) string {
 }
 
 // retroStackedMergeTask is the task of the retro beside the merge of stood's issue (retroTask)
-// where its pull request already merged into another Legion issue's branch
+// where its pull request already merged, into base, another Legion issue's branch or a join branch
 // (record.MergedInMerging, record.PullRequest.MergedIntoIssueBase): no merger starts, the issue is
 // not closed and stays in merging until a person writes done, for a root (claim.IsTreeRoot), whose
 // close `close_root` refuses once its phase has started, as otherIssueBaseReason tells its
 // architect, or until a person or its architect writes done, for a child; and the retro moves it
-// nowhere. The issue never reaches a next change, so the retro sends its findings to the tree's
-// root architect on topic (findingsClause).
-func retroStackedMergeTask(stood record.Issue, at Standing, topic string) string {
+// nowhere. After a merge into a join branch the change is on no base, so the retro tells no one to
+// write done and says so instead (joinMergeWords). The issue never reaches a next change, so the
+// retro sends its findings to the tree's root architect on topic (findingsClause).
+func retroStackedMergeTask(stood record.Issue, at Standing, topic, base string) string {
+	if claim.JoinedBranch(base) != base {
+		return retroTask(stood, at, findingsClause(topic), " This issue is not closed: its pull request merged into the join branch `"+base+"`. "+
+			joinMergeWords+" The retro moves the issue nowhere.")
+	}
 	closer := "a person or its architect writes done."
 	if claim.IsTreeRoot(stood.Key, stood.Tree) {
 		closer = "a person writes done: `close_root` refuses it once its phase has started."
@@ -600,10 +611,11 @@ func retroStackedMergeTask(stood record.Issue, at Standing, topic string) string
 // task where it has any (Standing.pull: its own and, for the task that works the issue's links,
 // each it links), then where the issue stands and that the retro moves it nowhere (stands), and
 // where a finding goes (findings, selected by its caller: the root architect's for a closed issue
-// or a pull request merged into another issue's branch, report_defect's otherwise), then how the
-// retro is reported. The start names no phase.
+// or a pull request merged into another issue's branch, report_defect's otherwise), then the
+// retro skill and how the retro is reported. The start names no phase.
 func retroTask(stood record.Issue, at Standing, findings, stands string) string {
 	text := taskOpening(stood, at) + at.lines + at.pull + stands + findings +
+		" Follow skill://legion-retro." +
 		" Report the retro with the legion tool's handoff_complete, with plan_rating and plan_reason, and no verdict."
 	return text + at.owners
 }

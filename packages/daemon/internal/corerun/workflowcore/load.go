@@ -126,9 +126,17 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	s := workflow.State{Issue: issue.Key, Tree: issue.Tree, Generation: int64(issue.Generation), Owner: string(owner),
 		Lingers: lingers, MergerOwed: issue.MergerCompletionOwed, Attests: stored != nil && stored.TaskAttestations,
+<<<<<<< HEAD
 		MovedAt: TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted, PlanRoles: planRolesOf(stored),
 		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait),
 		AwaitingPerson: issue.Awaiting != nil, OwnState: string(issue.OwnState)}
+||||||| merged common ancestors
+		MovedAt: TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted, PlanRoles: planRolesOf(stored),
+		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait)}
+=======
+		MovedAt: TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted,
+		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait)}
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 	if issue.ChildrenWaitedAt != nil {
 		s.ChildrenWaitedAt = TimeOf(*issue.ChildrenWaitedAt)
 	}
@@ -277,10 +285,16 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		}
 	case workflow.EventBackward:
 		// The architect's move is fenced on the run of accepting its route read (State.OpenStep): the
-		// open run of that run's task at the issue's generation, as the record holds it now.
+		// open run of that run's task at the issue's generation, as the record holds it now. An ended
+		// acceptance leaves no run to read, so there the move's own task is read, as the engine's
+		// requestRefusal reads it: an open run of another task is no run of the move.
 		if e.Backward.Role == workflow.Architect {
+			task := e.Backward.Run.Task
+			if e.Backward.Task != "" && e.Backward.Run == (workflow.StepEntry{}) {
+				task = e.Backward.Task
+			}
 			var open record.StepEntry
-			if open, err = c.store.OpenStep(ctx, tx, issue.Key, issue.Generation, e.Backward.Run.Task); err == nil {
+			if open, err = c.store.OpenStep(ctx, tx, issue.Key, issue.Generation, task); err == nil {
 				s.OpenStep = StepEntryOf(open)
 			}
 		}
@@ -406,8 +420,8 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	}
 	counts := l.task.Counts
 	t := workflow.Task{ID: l.task.Task, Line: steps, At: l.at(issue), State: l.state(issue),
-		Pass: int64(counts.Pass)}
-	if !l.planned {
+		Pass: int64(counts.Pass), PullRequestWork: !l.task.PullRequest.IsZero()}
+	if !l.planned && !t.PullRequestWork {
 		return t, nil
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
@@ -440,10 +454,25 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if pr != nil {
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
 		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
+<<<<<<< HEAD
 		if err := c.mergePullOf(ctx, tx, *pr, &t); err != nil {
 			return workflow.Task{}, err
 		}
 		t.Forward = forwardOf(pr.ForwardRead)
+||||||| merged common ancestors
+		t.Forward = forwardOf(pr.ForwardRead)
+=======
+		if t.PullRequestWork && t.PullHead != "" {
+			t.PassedHead = t.PullHead
+		}
+		if t.PullRequestWork {
+			if read := pr.ForwardRead; read != nil && read.MatchesPullRequest(*pr, issue.Generation) {
+				t.Forward, t.ForwardHistory = forwardOf(read), forwardHistoryOf(read)
+			}
+		} else {
+			t.Forward = forwardOf(pr.ForwardRead)
+		}
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 	}
 	held := t.State == workflow.TaskHeldForChildren
 	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, held); err != nil {
@@ -1075,6 +1104,18 @@ func forwardOf(read *record.ForwardRead) workflow.Forward {
 	return workflow.Forward{From: read.From, To: read.Head, Carries: carries}
 }
 
+func forwardHistoryOf(read *record.ForwardRead) []workflow.Forward {
+	var history []workflow.Forward
+	if len(read.History) > 0 {
+		history = make([]workflow.Forward, 0, len(read.History))
+		for from, carries := range read.History {
+			history = append(history, workflow.Forward{From: from, To: read.Head, Carries: carries})
+		}
+		slices.SortFunc(history, func(a, b workflow.Forward) int { return cmp.Compare(a.From, b.From) })
+	}
+	return history
+}
+
 // decisionOf is d as the core reads a review decision, the zero decision for none.
 func decisionOf(d *record.ReviewDecision) workflow.ReviewDecision {
 	if d == nil {
@@ -1120,19 +1161,6 @@ func childrenWaitOf(w *record.ChildrenWait) workflow.ChildrenWait {
 	}
 	return workflow.ChildrenWait{Owner: w.Owner.String(), Start: workflow.Phase(w.Start), Reason: w.Reason, Since: TimeOf(w.Since),
 		Children: slices.Clone(w.Children)}
-}
-
-// planRolesOf is each role the plan defines, sorted; nil for none.
-func planRolesOf(stored *record.StoredPlan) []string {
-	if stored == nil {
-		return nil
-	}
-	var roles []string
-	for _, role := range stored.Roles {
-		roles = append(roles, role.Role)
-	}
-	slices.Sort(roles)
-	return roles
 }
 
 // headsOf is inputs as the record's map of key to head.

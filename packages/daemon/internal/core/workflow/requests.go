@@ -130,9 +130,8 @@ func earlierPlaces(line []LineStep, at int64, to Phase) []int64 {
 	return found
 }
 
-// backwardPlace is the one place of t's line before the place it stands at that runs as to, 0 for
-// none: none where t stands at no place of stands, none where no earlier place runs as to, and none
-// where more than one does, whose two nearest, the lower first, it answers where to is step.
+// backwardPlace leaves the destination unset when the phase has several earlier places. It
+// returns the two nearest places in plan order so the requester can choose with returnTo.
 func backwardPlace(t Task, stands, to Phase) (int64, []int64) {
 	if step, ok := stepAt(t, t.At); !ok || step.Phase != stands {
 		return 0, nil
@@ -141,7 +140,7 @@ func backwardPlace(t Task, stands, to Phase) (int64, []int64) {
 	switch {
 	case len(found) == 1:
 		return found[0], nil
-	case len(found) >= 2 && to == StepPhase:
+	case len(found) >= 2:
 		return 0, found[len(found)-2:]
 	}
 	return 0, nil
@@ -208,10 +207,11 @@ func (st *stepping) moveBack(ti int, target int64, reason string, ended Notice, 
 // backwardJudged is what a move back decides: a refusal, which changes nothing, or the index of the
 // task it moves and the place it moves that task to.
 type backwardJudged struct {
-	refused bool
-	refusal Refusal
-	ti      int
-	target  int64
+	refused     bool
+	refusal     Refusal
+	ti          int
+	target      int64
+	mergeReturn bool
 }
 
 func backwardRefused(status int64, code, words string) backwardJudged {
@@ -253,11 +253,8 @@ func backwardWorker(s State, t Task, role string) string {
 	return claimOf(s, t, rolePlace(t, role))
 }
 
-// backwardGuard is the guard of a move back of the task at ti to target, two the two nearest earlier
-// places that run as step where to is step and is no one place, in the engine's order: a target
-// named; two earlier steps that run as step; an earlier place that serves the move; the requester
-// running the task's step; the task's work not on main; the tree not lingering; a worker's move of
-// the entry its role stands on, by the claim that works the step.
+// backwardGuard distinguishes an ambiguous destination from a phase with no earlier place
+// so the requester knows when to retry with returnTo.
 func backwardGuard(s State, b Backward, ti int, target int64, two []int64) backwardJudged {
 	t := taskAtIndex(s.Tasks, ti)
 	stands := actStanding(t)
@@ -269,7 +266,7 @@ func backwardGuard(s State, b Backward, ti int, target int64, two []int64) backw
 	case len(two) == 2 && len(roles) > 0:
 		first, _ := stepAt(t, two[0])
 		last, _ := stepAt(t, two[1])
-		return backwardRefused(409, "BACKWARD_REFUSED", backwardTwoWords(t.ID, s.Issue, two[0], stepWord(first), two[1], stepWord(last), stands, theRoles(roles)))
+		return backwardRefused(409, "BACKWARD_REFUSED", backwardTwoWords(t.ID, s.Issue, two[0], stepWord(first), two[1], stepWord(last), stands, b.To, theRoles(roles)))
 	case target == 0 && len(two) != 2:
 		return backwardRefused(409, "BACKWARD_REFUSED", backwardUnservedWords(stands, b.To, b.Role, s.Issue))
 	case !slices.Contains(roles, b.Role):
@@ -311,6 +308,11 @@ func backwardJudge(s State, b Backward) backwardJudged {
 	stands := actStanding(t)
 	if stands == AwaitingChildren {
 		return backwardRefused(409, waitingOnChildren, waitingRefusalWords(s, t, b.Role))
+	}
+	if stands == Merging && b.Role == Merger && b.To == Implementing && b.ReturnTo == 0 && t.PullRequestWork && !implements(t) {
+		judged := backwardGuard(s, b, ti, t.At, nil)
+		judged.mergeReturn = !judged.refused
+		return judged
 	}
 	if b.ReturnTo > 0 && b.To != "" {
 		if !backwardReturnFits(t, b.ReturnTo) {
@@ -361,8 +363,33 @@ func backward(s State, at core.Time, b Backward) (State, []Effect) {
 		st.emit(Effect{Kind: EffectRefuse, Refuse: judged.refusal})
 		return st.s, st.effects
 	}
-	st.applyBackward(judged.ti, judged.target, b)
+	if judged.mergeReturn {
+		st.tellMergeReturn(s.Tasks[judged.ti], b.Reason)
+	} else {
+		st.applyBackward(judged.ti, judged.target, b)
+	}
 	return st.s, st.effects
+}
+
+// A task that reads an existing pull request cannot send its branch back for work. Keep its
+// merger at the same place so the merger can retry on the author's update.
+func (st *stepping) tellMergeReturn(t Task, reason string) {
+	st.emit(Effect{Kind: EffectPost, Message: Message{Role: Merger, Body: "The merger could not merge the pull request: " + reason}})
+	why := fmt.Sprintf("The merger could not merge %s#%d: %s", t.PullRepo, t.PullNumber, reason)
+	for i := range t.Line {
+		step := &t.Line[i]
+		if !step.Attests {
+			continue
+		}
+		place := int64(i + 1)
+		claim := claimOf(st.s, t, place)
+		if run, ok := entryRun(st.s.Runs, t.ID, place, step.Role); ok && run.Claim != "" {
+			claim = run.Claim
+		}
+		st.emit(Effect{Kind: EffectTell, Tell: Tell{Claim: claim, Role: step.Role, Task: t.ID, Why: why}})
+		return
+	}
+	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: "merge-returned", Task: t.ID, Place: t.At, Role: Merger, Phase: Merging, Why: why}})
 }
 
 // retryScope is the task a retry is of: the task it names, else the task of its claim's run of its

@@ -191,8 +191,9 @@ const (
 // for its role guidance and address, and prints its composed size. A workflow role's
 // model request must carry its address. The child architect's address names the architect of the
 // root.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newRolePromptRuleLive(t)
 	r.step("step1-every-role-of-the-tree-runs-a-pane-whose-own-argv-carries-a-system-prompt", r.everyPaneIsReady)
@@ -865,7 +866,7 @@ func descendantCarrying(root int, word string) int {
 // composer gives: the controller's two (ControllerPromptPaths) are held by the steps that run them
 // (controllerCarriesItsComposition, operatorControllerRuns), and no step of this proof runs the
 // compositions of a repository role file in `mode: replace` (ComposeReplaced,
-// ControllerReplacedPromptPaths) or of a role the deployment or a plan defines (ComposeStep).
+// ControllerReplacedPromptPaths) or of a role a plan defines (ComposeStep).
 func (r *rolePromptRuleLive) everyCompositionPrintsItsSize() {
 	r.t.Helper()
 	ran := func(composition string) bool {

@@ -151,8 +151,12 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			}
 			continue
 		}
-		if err := e.startTaskCopy(ctx, tx, &s); err != nil {
+		copied, err := e.startTaskCopy(ctx, tx, &s)
+		if err != nil {
 			return err
+		}
+		if !copied {
+			continue
 		}
 		steps := s.walk.steps()
 		if len(steps) == 0 {
@@ -188,7 +192,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		}
 		written, stored = moved, s.plan
 		// The role the start starts, read after arrive, on the walk moveTask moved to the task's
-		// first step: the role that step names (Walk.endingRole), at step a role the deployment
+		// first step: the role that step names (Walk.endingRole), at step a role the issue's plan
 		// defines, as transition reads the role it starts.
 		role := s.walk.endingRole(steps[0])
 		if err := e.clearHandoff(ctx, tx, s.issue, s.walk, role); err != nil {
@@ -199,10 +203,11 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 				return err
 			}
 		}
-		// The first start of a task names no pull request, as the move out of admitted never named
-		// one, and no report (firstStartPull), though its step's record still starts at the task's
-		// head. Its reason names the change and the defects carried for this task.
-		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReason: startReason, Readmission: readmission}, firstStartPull); err != nil {
+		pull := firstStartPull
+		if s.walk.PullRequestWork {
+			pull = taskPull{}
+		}
+		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReason: startReason, Readmission: readmission}, pull); err != nil {
 			return err
 		}
 		if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {

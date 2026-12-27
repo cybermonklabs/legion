@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -36,7 +37,7 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		pull := githubrest.PullRequest{Number: second.Number, State: "open", Draft: draftRead, UpdatedAt: linkedAt}
 		pull.Head.Ref, pull.Head.SHA, pull.Head.Repo = claim.IssueBranch(root.Key), secondHead, &githubrest.Repo{FullName: second.Repo}
 		pull.Base.Ref, pull.Base.Repo = "main", &githubrest.Repo{FullName: second.Repo}
-		read, id := intake.LinkRead("LEGION", root.Key, second.Repo, pull)
+		read, id := intake.LinkRead("LEGION", root.Key, intake.ObservePullRequest(second.Repo, &pull))
 		mustSpend(t, "the read of the second link", apply(id, read))
 		mustSpend(t, "L1's concluded checks", apply("checks-linked", intake.PullRequestChecks{Repo: deployLink.Repo, Number: deployLink.Number,
 			HeadSHA: reviewLinkedHead, Generation: 1, Snapshot: "linked-checks", CheckRuns: []record.AttemptRun{{Name: "tests", ID: 1, Head: reviewLinkedHead}},
@@ -505,8 +506,16 @@ func clauseAfter(text, name string) string {
 func roundScopePublisher(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue string, second intake.PullRequestLink) func(intake.PullRequestLink, string, string, bool) {
 	t.Helper()
 	js := testJetStream(t)
+<<<<<<< HEAD
 	consumers, err := intake.OpenConsumers(t.Context(), js, countedFixturePool(pool), intake.ConsumerSpec{Project: "LEGION",
 		Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse(deployLink.Repo), ghrepo.MustParse(second.Repo)},
+||||||| merged common ancestors
+	consumers, err := intake.OpenConsumers(t.Context(), js, countedFixturePool(pool), intake.ConsumerSpec{Project: "LEGION",
+		Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse(deployLink.Repo)},
+=======
+	consumers, err := intake.OpenConsumers(t.Context(), js, testpg.ForProject(pool), intake.ConsumerSpec{Project: "LEGION",
+		Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse(deployLink.Repo)},
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 		AckWait:      testwait.Remaining(t), Logger: slog.Default(),
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "roundScopePublisher"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "roundScopePublisher")})

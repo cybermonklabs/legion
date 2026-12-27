@@ -29,8 +29,9 @@ import (
 )
 
 // TestFirstMessagePrecedesPhaseWorkLive opens testing while the tester's first message is held.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	run := startFirstMessagePhase(t, "scripts/e2e/first-message-phase.sh", "First-message phase proof")
 	r, issue, implementer, tester, call := run.r, run.issue, run.implementer, run.tester, run.call
 	pointFirstMessageModel(t, r, run.model.url)

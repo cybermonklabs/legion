@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -909,7 +910,7 @@ func TestAPinnedCommentBlockReadsItsRevision(t *testing.T) {
 
 // describeItemBlocks reads a blocks route's blocks as one line: each block as
 // <id>:<type>:<from>-<to>:<changed revision>:<text>:<ref>, the changed revision 0 when absent.
-func describeItemBlocks(blocks []model.ItemBlock) string {
+func describeItemBlocks(blocks []displaymodel.ItemBlock) string {
 	parts := make([]string, len(blocks))
 	for index, block := range blocks {
 		changed := 0
@@ -940,7 +941,7 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 	t.Parallel()
 	handler, database, direct, reply, _ := directConversationFrom(t, "alice")
 	issue := createInteractionIssue(t, handler, "TEST", "Blocks routes", "before")
-	read := func(step, path string, human bool) (model.ItemBlocks, string) {
+	read := func(step, path string, human bool) (displaymodel.ItemBlocks, string) {
 		t.Helper()
 		var response *httptest.ResponseRecorder
 		if human {
@@ -951,9 +952,9 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: GET %s: status=%d body=%s", step, path, response.Code, response.Body.String())
 		}
-		return decodeBody[model.ItemBlocks](t, response), response.Body.String()
+		return decodeBody[displaymodel.ItemBlocks](t, response), response.Body.String()
 	}
-	requireRead := func(step string, got model.ItemBlocks, kind, id string, revision *int, indexed bool, blocks string) {
+	requireRead := func(step string, got displaymodel.ItemBlocks, kind, id string, revision *int, indexed bool, blocks string) {
 		t.Helper()
 		if got.Item.Kind != kind || got.Item.ID != id {
 			t.Fatalf("%s: item = %s %s, want %s %s", step, got.Item.Kind, got.Item.ID, kind, id)

@@ -190,12 +190,26 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
       continue
     let (word, writer) := handoffOf step.phase
     let word := if writer != row.role then "" else word
+<<<<<<< HEAD
     let (ended, worked) := moveEnding st.s t step.phase row entry
     st := acceptedMove step.phase t st.effects.length
       (moveOnWithApprovalGate gate st ti
         { word, version := row.version, role := row.role, session := row.session, head := row.commit,
           verdict := row.verdict, summary := row.summary, body := row.report } ended worked
         (settledApprovalHead approved row entry) entry.pullRequest)
+||||||| merged common ancestors
+    let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
+    let (ended, worked) := endingOf st.s t step.phase row entry
+    st := moveOnGate gate st ti { word, version := row.version, role := row.role, session := row.session,
+                                  head := row.commit, verdict := row.verdict, summary := row.summary,
+                                  body := row.report } ended worked
+=======
+    let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
+    let (ended, worked) := endingOf st.s t step.phase row entry
+    st := moveOnGate gate st ti { word, version := row.version, role := row.role, session := row.session,
+                                  head := row.commit, verdict := row.verdict, summary := row.summary,
+                                  body := row.report, record := row.record } ended worked
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
   return st
 
 /-- `settleSignOffs` (`Step.lean`) over the gate `gate`. -/
@@ -247,40 +261,79 @@ def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : Sta
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := gatePull s.pullRequest p }
   let (ti, found) := taskIndex s.tasks p.task
+<<<<<<< HEAD
   if !found then
+||||||| merged common ancestors
+  if !found || standing (s.tasks.getD ti default) != Implementing || stepsPassed (s.tasks.getD ti default) then
+=======
+  if !found || stepsPassed (s.tasks.getD ti default) then
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     return (st.s, [])
   if standing (s.tasks.getD ti default) != Implementing then
     st := tellMerger st ti
     return (st.s, st.effects)
   let t := s.tasks.getD ti default
+<<<<<<< HEAD
   if stepsPassed t then
     return (st.s, [])
   let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
   if row.commit == "" && row.record == "" then
+||||||| merged common ancestors
+  let row := stepRow s t
+  if row.commit == "" && row.record == "" then
+=======
+  let stands := standing t
+  if stands != Implementing && stands != StepPhase then
+    return (st.s, [])
+  let row := stepRow s t
+  if !implementationCompletion t stands row.verdict || (row.commit == "" && row.record == "") then
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     return (st.s, [])
   let pr := p.pullRequest
   if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
     if !s.lingers then
       if onMain t || mergedToMain pr then
+<<<<<<< HEAD
         let (word, _) := handoffOf Implementing
         let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
+||||||| merged common ancestors
+        let (word, _) := handoffOf Implementing
+        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
+=======
+        let (word, _) := handoffOf stands
+        let (ended, worked) := endingOf s t stands row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
         st := applyOnMainGate gate st «at» ti { word, version := row.version, role := row.role, session := row.session,
                                                 head := row.commit, verdict := row.verdict, summary := row.summary,
-                                                body := row.report } ended worked (mainHead t pr)
+                                                body := row.report, record := row.record } ended worked (mainHead t pr)
       else
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
+<<<<<<< HEAD
           (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
+||||||| merged common ancestors
+          (endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
+=======
+          (endingOf s t stands row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
   else if row.commit == pr.head then
     if !s.lingers && appliesImplementation pr then
-      let (word, _) := handoffOf Implementing
+      let (word, _) := handoffOf stands
       st := { st with s.movedAt := «at» }
+<<<<<<< HEAD
       let (entry, _) := entryRun s.runs t.id row.place Implementer
       let (ended, worked) := endingOf s t Implementing row entry
+||||||| merged common ancestors
+      let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
+      let (ended, worked) := endingOf s t Implementing row entry
+=======
+      let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
+      let (ended, worked) := endingOf s t stands row entry
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
       st := moveOnGate gate st ti { word, version := row.version, role := row.role, session := row.session,
                                     head := row.commit, verdict := row.verdict, summary := row.summary,
-                                    body := row.report } ended worked
+                                    body := row.report, record := row.record } ended worked
   else if p.tells && pr.state == PullRequestOpen then
-    st := tellPullRequestAtAnotherHead st t row.commit pr
+    st := tellPullRequestAtAnotherHead st t row pr
   return (st.s, st.effects)
 
 /-- `roundAfter` with the supplied merge gate. -/
@@ -378,7 +431,7 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
   if t.state == TaskPassed then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (passedWords t.id s.issue)
   let stands := standing t
-  let place := rolePlace t r.role
+  let place := reportPlace s t r
   let mut row := rowAt s.rows t.id place r.role
   let (entry, ran) := entryRun s.runs t.id place r.role
   let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
@@ -430,8 +483,17 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
       (!rerun || rerunEntryRaised s t place entry) then
     return refuse st status code words
   if r.returnTo > 0 then
+<<<<<<< HEAD
     let site := reportReturnSite t place rerun reviews current r
     let words := returnRefusal s.issue t site reported r.returnTo
+||||||| merged common ancestors
+    let mut site := stepOfRole t r.role
+    if current then
+      site := t.«at»
+    let words := returnRefusal s.issue t site reported r.returnTo
+=======
+    let words := returnRefusal s.issue t place reported r.returnTo
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     if words != "" then
       return refuseSpent st r "RETURN_REFUSED" words
   let (words, fenced) := mergedForwardRefusal s t r reported current
@@ -459,7 +521,15 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
   if !endsRetro && r.rating != 0 then
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
 
+<<<<<<< HEAD
   row := { row with reviews := reviewHistory s t row r.role }
+||||||| merged common ancestors
+  let before := reviewRound s t row «at»
+  row := { row with reviews := reviewHistory s t row r.role }
+=======
+  let before := reviewRound s t row «at»
+  row := { row with reviews := reviewHistory s t row }
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
   st := spend st r
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
@@ -492,7 +562,8 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
   if !takes then
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
+                             record := row.record }
   if lateReview then
     let (run, _) := reportedRun s r
     st := tellLateReview st ti run.entry carried row
@@ -506,17 +577,43 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
   let phase := if rerun then (stepAt t place).1.phase else stands
   let (ended, worked) := endingOf s (if rerun then { t with «at» := place } else t) phase row entry
   let pr := s.pullRequest
+<<<<<<< HEAD
   let answeredRound := if phase == Reviewing then t.round else 0
   if phase == Planning || phase == Retro then
     st := if rerun then rerunPassed st ti place worked else moveOnGate gate st ti carried ended worked
   else if phase == Implementing then
+||||||| merged common ancestors
+  if stands == Planning || stands == Retro then
+    st := moveOnGate gate st ti carried ended worked
+  else if stands == Implementing then
+=======
+  if stands == Planning || stands == Retro then
+    st := moveOnGate gate st ti carried ended worked
+  else if implementationCompletion t stands r.verdict then
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
+<<<<<<< HEAD
       st := tellPullRequestAtAnotherHead st t r.commit pr
     else if rerun then
       st := rerunPassed st ti place worked
+||||||| merged common ancestors
+      st := tellPullRequestAtAnotherHead st t r.commit pr
+=======
+      st := tellPullRequestAtAnotherHead st t row pr
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     else if appliesImplementation pr then
       st := moveOnGate gate st ti carried ended worked
+<<<<<<< HEAD
   else if phase == Testing || phase == StepPhase then
+||||||| merged common ancestors
+  else if stands == Testing || stands == StepPhase then
+    if stands == StepPhase then
+      st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
+=======
+  else if stands == Testing || stands == StepPhase then
+    if stands == StepPhase then
+      st := { st with s.rows := putRow st.s.rows (reviewedHead row entry r) }
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     if r.verdict == VerdictPass then
       st := if rerun then rerunPassed st ti place worked else moveOnGate gate st ti carried ended worked
     else if r.verdict == VerdictFail then

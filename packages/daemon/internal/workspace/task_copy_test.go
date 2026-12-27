@@ -38,7 +38,7 @@ func TestATasksWorkingCopyIsAWorkspaceOfTheIssuesClone(t *testing.T) {
 		{branch: "legion/WIDGETS-42.b.2", dir: "widgets-42.b.2", file: "b.txt"},
 	} {
 		head := pushRemoteBranch(t, run.remote, task.branch, task.file)
-		working, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, task.branch, req.Log)
+		working, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, task.branch, "", req.Log)
 		if err != nil {
 			t.Fatalf("ProvisionTask(%s): %v", task.branch, err)
 		}
@@ -71,6 +71,65 @@ func TestATasksWorkingCopyIsAWorkspaceOfTheIssuesClone(t *testing.T) {
 	}
 }
 
+func TestProvisionTaskUsesGitToValidateImportedRefsBeforeFetching(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	run := newLocalRunner(t)
+	req := provisionRequest(t)
+	issue, err := Provision(ctx, run, req)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	const branch, validRef = "legion/WIDGETS-42.d", "imported"
+	head := pushRemoteBranch(t, run.remote, validRef, "imported.txt")
+	for _, tc := range []struct {
+		name, ref string
+		valid     bool
+	}{
+		{name: "invalid grammar", ref: "deps/x.lock"},
+		{name: "valid branch", ref: validRef, valid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(run.Calls())
+			task, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, tc.ref, req.Log)
+			checkAt, fetchAt := -1, -1
+			for i, call := range run.Calls()[before:] {
+				if commandWith(call.Argv, "git", "check-ref-format") {
+					want := []string{"git", "check-ref-format", "--branch", tc.ref}
+					if !slices.Equal(call.Argv, want) {
+						t.Errorf("native ref check = %q, want %q", call.Argv, want)
+					}
+					if checkAt != -1 {
+						t.Error("ProvisionTask checked the ref with native Git more than once")
+					}
+					checkAt = i
+				}
+				if fetchAt == -1 && (commandWith(call.Argv, "jj", "git", "fetch") || commandWith(call.Argv, "git", "fetch")) {
+					fetchAt = i
+				}
+			}
+			if checkAt == -1 {
+				t.Errorf("ProvisionTask did not run git check-ref-format --branch %s", tc.ref)
+			}
+			if !tc.valid {
+				if err == nil || fetchAt != -1 {
+					t.Errorf("invalid ref %q: ProvisionTask error = %v, fetch attempted = %t; want refusal before fetch", tc.ref, err, fetchAt != -1)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ProvisionTask(%q): %v", tc.ref, err)
+			}
+			if fetchAt == -1 || fetchAt < checkAt {
+				t.Errorf("valid ref %q: native check at %d, fetch at %d; want fetch after the check", tc.ref, checkAt, fetchAt)
+			}
+			if parent := commitOf(t, task.Dir, "@-"); parent != head {
+				t.Errorf("the imported copy starts at %s, want origin's %s", parent, head)
+			}
+		})
+	}
+}
+
 // ProvisionTask matches Provision's checkout-marker contract: once `jj sparse reset` succeeds it
 // removes `.jj/legion-checkout`, a retry after a stopped checkout that left the marker resets the
 // unfinished workspace and re-provisions it cleanly (recording its creation and leaving no partial
@@ -91,7 +150,7 @@ func TestProvisionTaskRemovesItsCheckoutMarkerAndRecoversAnUnfinishedCheckout(t 
 		}
 		pushRemoteBranch(t, run.remote, branch, "d.txt")
 
-		working, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log)
+		working, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, "", req.Log)
 		if err != nil {
 			t.Fatalf("ProvisionTask: %v", err)
 		}
@@ -106,7 +165,7 @@ func TestProvisionTaskRemovesItsCheckoutMarkerAndRecoversAnUnfinishedCheckout(t 
 		}
 
 		before := len(run.Calls())
-		if _, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log); err != nil {
+		if _, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, "", req.Log); err != nil {
 			t.Fatalf("second ProvisionTask: %v", err)
 		}
 		for _, call := range run.Calls()[before:] {
@@ -140,7 +199,7 @@ func TestProvisionTaskRemovesItsCheckoutMarkerAndRecoversAnUnfinishedCheckout(t 
 		realTools := run.tools
 		run.tools = cutShortCheckoutTools(t, record, partial)
 
-		_, err = ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log)
+		_, err = ProvisionTask(ctx, ctx, run, issue.Dir, branch, "", req.Log)
 		run.tools = realTools
 		if err == nil {
 			t.Fatal("first ProvisionTask succeeded despite cut-short checkout stand-in")
@@ -158,7 +217,7 @@ func TestProvisionTaskRemovesItsCheckoutMarkerAndRecoversAnUnfinishedCheckout(t 
 			t.Fatalf("remove %s to stand in for a crash before RecordCreated: %v", createdFile, err)
 		}
 
-		working, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log)
+		working, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, "", req.Log)
 		if err != nil {
 			t.Fatalf("second ProvisionTask: %v", err)
 		}
@@ -195,7 +254,7 @@ func TestProvisionTaskRemovesItsCheckoutMarkerAndRecoversAnUnfinishedCheckout(t 
 			t.Fatalf("Provision: %v", err)
 		}
 		pushRemoteBranch(t, run.remote, branch, "d.txt")
-		working, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log)
+		working, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, "", req.Log)
 		if err != nil {
 			t.Fatalf("ProvisionTask: %v", err)
 		}
@@ -203,7 +262,7 @@ func TestProvisionTaskRemovesItsCheckoutMarkerAndRecoversAnUnfinishedCheckout(t 
 			t.Fatalf("plant leftover marker: %v", err)
 		}
 		before := len(run.Calls())
-		if _, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log); err != nil {
+		if _, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, "", req.Log); err != nil {
 			t.Fatalf("second ProvisionTask over leftover marker: %v", err)
 		}
 		if marked, err := HasCheckoutMarker(working.Dir); err != nil || marked {
@@ -228,7 +287,7 @@ func TestATasksBranchThatOriginLacksMakesNoWorkingCopy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
-	_, err = ProvisionTask(context.Background(), context.Background(), run, issue.Dir, "legion/WIDGETS-42.e", req.Log)
+	_, err = ProvisionTask(context.Background(), context.Background(), run, issue.Dir, "legion/WIDGETS-42.e", "", req.Log)
 	if err == nil || !strings.Contains(err.Error(), "legion/WIDGETS-42.e") {
 		t.Fatalf("ProvisionTask of a branch origin lacks = %v, want a refusal naming the branch", err)
 	}
@@ -260,7 +319,7 @@ func TestTheWaitForTheClonesLockEndsWithItsContext(t *testing.T) {
 	defer cancel()
 	answer := make(chan error, 1)
 	go func() {
-		_, err := ProvisionTask(ctx, context.Background(), run, issue.Dir, branch, req.Log)
+		_, err := ProvisionTask(ctx, context.Background(), run, issue.Dir, branch, "", req.Log)
 		answer <- err
 	}()
 	err = testwait.Receive(t, "ProvisionTask's answer once its context ended", answer)
@@ -296,7 +355,7 @@ func taskThenLost(t *testing.T, branch string) lostTask {
 		t.Fatalf("Provision: %v", err)
 	}
 	head := pushRemoteBranch(t, run.remote, branch, "task.txt")
-	task, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, req.Log)
+	task, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, "", req.Log)
 	if err != nil {
 		t.Fatalf("ProvisionTask(%s): %v", branch, err)
 	}
@@ -352,7 +411,7 @@ func TestATasksBookmarkIsRefusedWithTheWaysOutThatKeepItsBranch(t *testing.T) {
 			l := taskThenLost(t, branch)
 			tc.leave(t, l)
 			before := len(l.run.Calls())
-			_, err := ProvisionTask(context.Background(), context.Background(), l.run, l.issue, branch, l.req.Log)
+			_, err := ProvisionTask(context.Background(), context.Background(), l.run, l.issue, branch, "", l.req.Log)
 			if err == nil || !strings.HasPrefix(err.Error(), "Bookmark "+branch+" ") {
 				t.Fatalf("ProvisionTask of the task's bookmark %s = %v, want a refusal of bookmark %s", tc.name, err, branch)
 			}
@@ -392,7 +451,7 @@ func TestATasksKeepWayOutKeepsTheAddedCommitNotARefNamedWithIt(t *testing.T) {
 				t.Fatalf("a bare %s reads as %q, want the %s's commit %s", added, got, ref, above)
 			}
 
-			_, err := ProvisionTask(context.Background(), context.Background(), l.run, l.issue, branch, l.req.Log)
+			_, err := ProvisionTask(context.Background(), context.Background(), l.run, l.issue, branch, "", l.req.Log)
 			if err == nil {
 				t.Fatalf("ProvisionTask of the task's conflicted bookmark provisioned, want a refusal")
 			}
@@ -476,7 +535,7 @@ func TestTheWorkingCopiesOfAnIssuesTasksAreListedAndEachIsRemovedAlone(t *testin
 	}
 	for _, task := range []struct{ branch, file string }{{"legion/WIDGETS-42.b", "b.txt"}, {"legion/WIDGETS-42.c.2", "c.txt"}} {
 		pushRemoteBranch(t, run.remote, task.branch, task.file)
-		if _, err := ProvisionTask(ctx, ctx, run, issue.Dir, task.branch, req.Log); err != nil {
+		if _, err := ProvisionTask(ctx, ctx, run, issue.Dir, task.branch, "", req.Log); err != nil {
 			t.Fatalf("ProvisionTask(%s): %v", task.branch, err)
 		}
 	}
@@ -778,7 +837,7 @@ func TestAProvisionHoldsNoClonesLockWhileItsUpdateStaleWaitsForTheWorkingCopy(t 
 	}
 	const branch = "legion/WIDGETS-42.d"
 	pushRemoteBranch(t, run.remote, branch, "d.txt")
-	task, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, req.Log)
+	task, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, "", req.Log)
 	if err != nil {
 		t.Fatalf("ProvisionTask(%s): %v", branch, err)
 	}
@@ -856,7 +915,7 @@ func TestTheWaitForATasksWorkingCopysLockEndsWithItsContext(t *testing.T) {
 	defer cancel()
 	answer := make(chan error, 1)
 	go func() {
-		_, err := ProvisionTask(ctx, context.Background(), run, issue.Dir, branch, req.Log)
+		_, err := ProvisionTask(ctx, context.Background(), run, issue.Dir, branch, "", req.Log)
 		answer <- err
 	}()
 	err = testwait.Receive(t, "ProvisionTask's answer once its context ended", answer)
@@ -881,7 +940,7 @@ func TestTheWaitForATasksWorkingCopysLockEndsWithItsContext(t *testing.T) {
 		again()
 		t.Errorf("the lock of the working copy %s was free after the refused wait, while its holder keeps it", dir)
 	}
-	if _, err := ProvisionTask(testwait.Context(t), context.Background(), run, issue.Dir, otherBranch, req.Log); err != nil {
+	if _, err := ProvisionTask(testwait.Context(t), context.Background(), run, issue.Dir, otherBranch, "", req.Log); err != nil {
 		t.Errorf("ProvisionTask(%s) after the refused wait: %v", otherBranch, err)
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "widgets-42.e", "e.txt")); err != nil {
@@ -911,12 +970,12 @@ func TestAStaleTasksWorkingCopyWhoseGitWorktreeEntryWasPrunedStaysOnItsRewritten
 	}
 	const branch = "legion/WIDGETS-42.d"
 	pushRemoteBranch(t, run.remote, branch, "d.txt")
-	task, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, req.Log)
+	task, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, "", req.Log)
 	if err != nil {
 		t.Fatalf("ProvisionTask(%s): %v", branch, err)
 	}
 	pruned := rewriteAndPrune(t, task.Dir, issue.Dir)
-	if _, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, req.Log); err != nil {
+	if _, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, "", req.Log); err != nil {
 		t.Fatalf("ProvisionTask of the stale working copy whose git worktree entry went: %v", err)
 	}
 	pruned.requireOnItsRewrittenCommit(t)
@@ -937,7 +996,7 @@ func TestAStaleIssuesWorkingCopyWhoseGitWorktreeEntryWasPrunedStaysOnItsRewritte
 	}
 	const branch = "legion/WIDGETS-42.d"
 	head := pushRemoteBranch(t, run.remote, branch, "d.txt")
-	other, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, req.Log)
+	other, err := ProvisionTask(context.Background(), context.Background(), run, issue.Dir, branch, "", req.Log)
 	if err != nil {
 		t.Fatalf("ProvisionTask(%s): %v", branch, err)
 	}
@@ -1072,7 +1131,7 @@ func TestHelperProvision(t *testing.T) {
 			}
 			tools[name] = wrapper
 		}
-		if _, err := ProvisionTask(context.Background(), context.Background(), NewRunner(procgroup.NoReaper, testTimeout, tools), issue, branch, logged); err != nil {
+		if _, err := ProvisionTask(context.Background(), context.Background(), NewRunner(procgroup.NoReaper, testTimeout, tools), issue, branch, "", logged); err != nil {
 			appendLine(t, log, who+" failed: "+err.Error())
 			t.Fatalf("ProvisionTask: %v", err)
 		}

@@ -1,5 +1,5 @@
 {
-  "comment": "Packages for Ubuntu 24.04 on both CI architectures, each unpacked without installation: postgresql, the PostgreSQL 18 clients and their matching libpq; tmux, Ubuntu's tmux with the libevent and libutempter it links. Each fallback must serve the same SHA-256. The repository resolves the actual host-library closure and declares its watched byte digests as host-runtime.json.",
+  "comment": "Packages for Ubuntu 24.04 on both CI architectures, each unpacked without installation: PostgreSQL clients and their matching libpq, and tmux with libevent, libtinfo and libutempter. Each fallback must serve the same SHA-256. The repository records the digests of the remaining host libraries in host-runtime.json.",
   "packages": {
     "postgresql": {
       "amd64": [
@@ -64,6 +64,15 @@
           "sha256": "c458de82f1de8b144dec7092fc69a1f37375059319a04b4d1206077e438a9af1"
         },
         {
+          "name": "libtinfo6",
+          "version": "6.4+20240113-1ubuntu2.2",
+          "urls": [
+            "https://security.ubuntu.com/ubuntu/pool/main/n/ncurses/libtinfo6_6.4+20240113-1ubuntu2.2_amd64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/libtinfo6_6.4+20240113-1ubuntu2.2_amd64.deb"
+          ],
+          "sha256": "b67a6df2bdab61d273eabebd208bb6a3fb12618a390a067e1ee305a409ff03d9"
+        },
+        {
           "name": "libutempter0",
           "version": "1.2.1-3build1",
           "urls": [
@@ -91,6 +100,15 @@
             "https://launchpad.net/ubuntu/+archive/primary/+files/libevent-core-2.1-7t64_2.1.12-stable-9ubuntu2.3_arm64.deb"
           ],
           "sha256": "ec3afae3c61601ba935c0debf138386766e672405815a41e3db2c549506b88db"
+        },
+        {
+          "name": "libtinfo6",
+          "version": "6.4+20240113-1ubuntu2",
+          "urls": [
+            "https://ports.ubuntu.com/ubuntu-ports/pool/main/n/ncurses/libtinfo6_6.4+20240113-1ubuntu2_arm64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/libtinfo6_6.4+20240113-1ubuntu2_arm64.deb"
+          ],
+          "sha256": "e8d06277be81d0f6e7d49ce796a477a9fc88e755bf3048e0afe44fc14a310b72"
         },
         {
           "name": "libutempter0",

@@ -33,9 +33,9 @@ import (
 // holds its lock through the handshake until the client's connect timeout (doReconnect, nats.go
 // v1.55.0 nats.go:3555-3584). A Close that came after that redial would wait behind the handshake
 // and not behind the write the row measures.
+//
+//nolint:paralleltest // it reads back something the whole process shares, every goroutine's stack, which FreezeWrite reads to find its parked write, and that read stops the world.
 func TestAClientWithAWriteDeadlineClosesWithinItWhileAWriteIsFrozen(t *testing.T) {
-	// Not parallel: it reads back something the whole process shares, every goroutine's stack,
-	// which FreezeWrite reads to find its parked write, and that read stops the world.
 	const deadline = 2 * time.Second
 	client, hold := heldHandshakeClient(t, WithName(t.Name()), WithWriteDeadline(deadline), WithReconnectWait(time.Minute))
 	conn := client.Connection()

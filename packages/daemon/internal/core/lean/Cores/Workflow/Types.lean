@@ -317,6 +317,7 @@ structure Task where
   (`record.PullRequest.ForwardRead`): the answer to the read a pass of the task asked (`EffectReadForward`), `from` ""
   where none is. -/
   forward : Forward := default
+  pullRequestWork : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- A linked pull request and its head in the run's launch snapshot. -/
@@ -396,6 +397,8 @@ structure Handoff where
   verdict : String
   summary : String
   body : String
+  /-- The handoff record that holds the report: the reporting row's `record` (Go `Handoff.Record`). -/
+  record : String
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.FailedInput` (`attest.go`). -/
@@ -533,7 +536,6 @@ structure State where
   applied : List Applied
   owed : List Owed
   lastEffect : Core.EffectID
-  planRoles : List String
   outOfWorkflow : Bool
   ownArchitect : String
   childrenWait : ChildrenWait

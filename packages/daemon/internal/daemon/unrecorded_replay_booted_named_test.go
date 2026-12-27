@@ -39,9 +39,9 @@ func replayNamedSubtests(t *testing.T) {
 	// the read's point. A newer live synchronize waits at the start of its apply.
 	// The apply hook releases it once the recorder's handlers have recorded the pull request, inside the recorder's
 	// transaction, before it applies its kept facts and commits, and waits until the live
-	// synchronize waits on the pull request's identity lock (the row's facts skip the fact lock
-	// throughout the transaction, so pg_locks shows that wait). The kept facts apply before the
-	// live synchronize, and the final record holds its head.
+	// synchronize waits on the pull request's identity lock (the row's facts take no project barrier
+	// anywhere in their transaction, testpg.TransactUnserialized, so pg_locks shows that wait). The
+	// kept facts apply before the live synchronize, and the final record holds its head.
 	//
 	// A replay of the kept facts in a transaction of its own after the recorder commits takes the
 	// identity lock behind the live synchronize, which waits on it from before the commit, and so
@@ -64,6 +64,10 @@ func replayNamedSubtests(t *testing.T) {
 		live := r.hold("before", replayIsEvent(liveID))
 		r.publishKind("live", "")
 		live.awaitReached(t, "the live synchronize")
+		// The lock bypass lets a background merge-state fact write a stale copy of the
+		// row over the live head. Hold that reader's GitHub response until the assertions.
+		resumePullReads := r.pull.holdPullReads()
+		defer resumePullReads()
 		var released, waited atomic.Bool
 		r.whenApplied(func(name string) {
 			if name != "link read" || !released.CompareAndSwap(false, true) {
@@ -75,12 +79,25 @@ func replayNamedSubtests(t *testing.T) {
 		read.free()
 		end()
 		r.awaitMark("github", liveID)
+<<<<<<< HEAD
 		r.settle()
 		// The same synchronize can be named twice in a row: the apply hook runs before the commit,
 		// so an attempt that does not commit is named too, and the daemon's own read of the pull
 		// request after the live synchronize can apply the same head again (followHead). The order is
 		// the run with such repeats taken out.
 		want := []string{"link read", "synchronize to " + r.moved[:7], "settlement of " + r.moved[:7], "synchronize to " + r.live[:7]}
+||||||| merged common ancestors
+		r.settle()
+		// The same synchronize can be named twice in a row: the apply hook runs before the commit,
+		// so an attempt that does not commit is named too, and the daemon's own read of the pull
+		// request after the live synchronize can apply the same head again (followHead). The order is
+		// the run with such repeats taken out.
+		want := []string{"link read", "synchronize to " + r.moved[:7], "settlement of " + r.moved[:7], "review", "synchronize to " + r.live[:7]}
+=======
+		// The apply hook runs before commit, so a rolled-back attempt and its retry can
+		// report the same synchronize.
+		want := []string{"link read", "synchronize to " + r.moved[:7], "settlement of " + r.moved[:7], "review", "synchronize to " + r.live[:7]}
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 		if got := slices.Compact(r.applies()); !slices.Equal(got, want) {
 			t.Fatalf("the facts applied in order %q, want %q: the kept facts apply before any later fact", got, want)
 		}
@@ -90,6 +107,8 @@ func replayNamedSubtests(t *testing.T) {
 		if got := r.record(); got.Head != "live" || len(got.Kept) != 0 {
 			t.Fatalf("#%d = %+v, want it at the live synchronize's head and nothing kept", r.number, got)
 		}
+		resumePullReads()
+		r.settle()
 	})
 
 	// unlink: the read of a link records the linked pull request, on a branch of no task, and

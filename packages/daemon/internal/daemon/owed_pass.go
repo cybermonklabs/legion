@@ -36,7 +36,7 @@ type owedPassClock interface {
 // Admission.Apply) to the loop that holds the daemon's one timer for it (wakeForOwedPasses):
 // admission tells it each owe with the owed count after it, and each committed pass with the count
 // that pass paid (admit.OwedPassTimer, which openWorkflow registers it as). Both come from commit
-// hooks that hold the fact turn (intake.OnCommitBeforeNextFact), from a catch-up hold's release
+// hooks that hold the fact gate (intake.OnCommitBeforeNextFact), from a catch-up hold's release
 // on whichever goroutine makes it (admit.Admission.ReleaseCatchUp), or from a tree cleanup's
 // confirmation on the outbox lane or an API handler (admit.Admission.TreeCleanupConfirmed), so
 // each records under the mutex and wakes the loop with a send that never waits. The hooks of a

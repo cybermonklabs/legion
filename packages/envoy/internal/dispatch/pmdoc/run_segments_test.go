@@ -113,8 +113,8 @@ func TestAnEditBesideARunWrittenBySegmentsKeepsEveryOtherBlocksBytes(t *testing.
 	}
 }
 
+//nolint:paralleltest // it replaces the process-wide inline readBackObserver.
 func TestALargeRunNoOneSpellingReadsBackIsReadBackAFewTimesItsLength(t *testing.T) {
-	// Not parallel: it replaces the process-wide inline readBackObserver.
 	markdown := "p &#126;\\\\&#97;*&#126;* mail a@b.cc or see www.example.com " + strings.Repeat("plain words ", 25000) + "a*a*~*~*~\n"
 	doc, err := Parse(markdown)
 	if err != nil {

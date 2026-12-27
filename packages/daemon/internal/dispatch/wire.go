@@ -69,6 +69,7 @@ type issueResponse struct {
 	ResolvedRepo           *string         `json:"resolved_repo"`
 	BlockedBy              []string        `json:"blocked_by"`
 	Claim                  *claimResponse  `json:"claim"`
+	CreatedBy              actor           `json:"created_by"`
 	// ExternalLinks is nil where the answer carries no `external_links`, or a null, and a slice,
 	// empty for an issue with none, where it carries a list (Issue.LinksKnown).
 	ExternalLinks []IssueLink `json:"external_links"`
@@ -78,6 +79,7 @@ type issueResponse struct {
 // (IssueRow's GET /api/v2/issues/{key}?exclude=artifacts), as the detail reads IssueRow falls
 // back to answer it, and as Dispatch's PATCH of an issue answers it.
 func (r issueResponse) issue() Issue {
+	repo := deref(r.ResolvedRepo)
 	return Issue{
 		Key:                    r.Key,
 		Project:                r.Project,
@@ -93,12 +95,13 @@ func (r issueResponse) issue() Issue {
 		VerificationArtifactID: r.VerificationArtifactID,
 		LastSeq:                r.LastSeq,
 		RankRevision:           r.RankRevision,
-		ResolvedRepo:           deref(r.ResolvedRepo),
+		ResolvedRepo:           repo,
 		BlockedBy:              r.BlockedBy,
 		Claim:                  r.Claim.claim(),
 		ClaimUnread:            r.Claim.unread(),
 		Links:                  r.ExternalLinks,
 		LinksKnown:             r.ExternalLinks != nil,
+		OpenedFor:              OpenedForOf(Actor(r.CreatedBy), r.ExternalLinks, repo),
 	}
 }
 

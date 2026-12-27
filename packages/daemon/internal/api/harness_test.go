@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -36,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -345,15 +345,9 @@ func newHarnessUnrelaunchable(t *testing.T) *harness {
 // claim at all (PluginRelaunchable, wired identically onto supervise.Deps and Options so the two
 // always agree, as daemon_supervision.go and daemon_api.go wire them in production). PluginContract
 // is always this daemon's own (DaemonAPIVersion): the stale-plugin trigger lives in
-// internal/supervise, exercised by its own tests.
+// internal/supervise, exercised by its own tests. Its server judges a plan against Legion's own
+// roles (Options.Deployment's zero value).
 func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
-	return newHarnessIn(t, relaunchable, plan.Deployment{})
-}
-
-// newHarnessIn is newHarnessDeps for a deployment that defines the roles of deployment beside
-// Legion's own (Options.Deployment); the zero deployment is Legion's own roles alone, as
-// newHarness has it.
-func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *harness {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -409,10 +403,10 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 		Supervisor: sup, BootTokens: tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: st,
 		Log:  slog.New(slog.NewTextHandler(serverLog, nil)),
 		Pool: st.Pool(), Record: record.NewStore(), Releaser: rt, Trees: st, ReleaseRecords: st, ClaimActivity: st,
-		PluginRelaunchable: relaunchable, Deployment: deployment,
-		ClaimReady:      func(c supervise.Claim) { *readied = append(*readied, c) },
-		PromptAgents:    testPromptAgents,
-		PodUpdateRounds: func() PodUpdateRounds { return *rounds },
+		PluginRelaunchable: relaunchable,
+		ClaimReady:         func(c supervise.Claim) { *readied = append(*readied, c) },
+		PromptAgents:       testPromptAgents,
+		PodUpdateRounds:    func() PodUpdateRounds { return *rounds },
 		CapabilityReported: func(ctx context.Context, _ supervise.Claim, report capabilities.Report) {
 			*reported = append(*reported, report)
 			*reportedContextErr = append(*reportedContextErr, ctx.Err())
@@ -726,7 +720,7 @@ func (h *harness) openTree(t *testing.T, project, tree string) {
 	if err != nil {
 		t.Fatalf("project token of %s: %v", project, err)
 	}
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), h.store.Pool(), "open a tree", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		_, err := record.NewStore().OpenTreeLifecycle(ctx, tx, token, tree, treelifecycle.AuthorityWorkflow)
 		return err
 	}); err != nil {

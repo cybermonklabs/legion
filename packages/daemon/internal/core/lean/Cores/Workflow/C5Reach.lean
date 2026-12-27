@@ -52,8 +52,8 @@ inductive Pre (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | rows {st : Stepping} (rows : List Row) : Pre s t r st → Pre s t r { st with s.rows := rows }
   | lateReview {st : Stepping} (ti : Nat) (entry : Int64) (c : Handoff) (row : Row) : Pre s t r st →
       Pre s t r (tellLateReview st ti entry c row)
-  | pullRequest {st : Stepping} (T : Task) (commit : String) (pr : PullRequest) : Pre s t r st →
-      Pre s t r (tellPullRequestAtAnotherHead st T commit pr)
+  | pullRequest {st : Stepping} (T : Task) (row : Row) (pr : PullRequest) : Pre s t r st →
+      Pre s t r (tellPullRequestAtAnotherHead st T row pr)
   | ite {a b : Stepping} {p : Prop} [Decidable p] : Pre s t r a → Pre s t r b → Pre s t r (if p then a else b)
 
 /-- What rule 17 does with a taken report: at most one move, of the report's own task. -/
@@ -169,8 +169,6 @@ theorem report_takenAt_current {s : State} {t : Core.Time} {r : Report} (h : Tak
   simp only [Case.worker] at fwk
   obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
   have fc : Case.current s r = true := hC
-  have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-  rw [hsite] at l2
   simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
@@ -193,8 +191,6 @@ theorem report_takenAt_left {s : State} {t : Core.Time} {r : Report} (h : Taken 
   obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
   have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
   have hlf := RefusedLater.left hR hC
-  have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
-  rw [hsite] at l2
   simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
@@ -284,7 +280,7 @@ theorem Pre.kept {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : P
   | plain f _ _ ih => exact ih
   | rows rows _ ih => exact ih
   | lateReview ti entry c row _ ih => exact tellLateReview_kept ih ti entry c row
-  | pullRequest T commit pr _ ih => exact ih
+  | pullRequest _ _ _ _ ih => exact ih
   | ite _ _ iha ihb => split <;> assumption
 
 theorem Kept.getD {s : State} {st : Stepping} (h : Kept s st) (i : Nat) :

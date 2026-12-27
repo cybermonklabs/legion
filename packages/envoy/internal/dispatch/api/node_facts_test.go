@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -567,7 +568,7 @@ func TestAChangeMovesOnlyTheChangedNode(t *testing.T) {
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/messages/"+message.ID+"/blocks", nil, "alice")
 		succeeded(t, step, response)
 		refs := map[string]string{}
-		for _, block := range decodeBody[model.ItemBlocks](t, response).Blocks {
+		for _, block := range decodeBody[displaymodel.ItemBlocks](t, response).Blocks {
 			refs[block.Text] = block.Ref
 		}
 		return refs
@@ -645,7 +646,7 @@ func TestAnEditedPostsNodeAndItsBlocksCarryTheEditTime(t *testing.T) {
 		requireEdited(step+": the post", readNode(t, handler, issueRef+"/"+kind+"/"+id), want)
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/"+kind+"s/"+id+"/blocks", nil, "alice")
 		succeeded(t, step+": read the blocks", response)
-		blocks := decodeBody[model.ItemBlocks](t, response)
+		blocks := decodeBody[displaymodel.ItemBlocks](t, response)
 		requireEdited(step+": the blocks read's item", blocks.Item, want)
 		if len(blocks.Blocks) != 2 {
 			t.Fatalf("%s: the %s's blocks = %#v, want its two", step, kind, blocks.Blocks)

@@ -84,6 +84,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -121,8 +122,9 @@ var upgradeRepository = ghrepo.MustParse("legion-e2e/automatic-upgrade")
 const upgradePlanDocument = "5d0f3c8e-2b7a-4c91-8e46-a13f9b0d7c25"
 
 // TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive is the proof (the file's header).
+//
+//nolint:paralleltest // it gives the process back the operator's own environment (fixtureenv.Live).
 func TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newUpgradeRun(t)
 	defer r.writeReport()
@@ -315,7 +317,7 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 	r.dsn = testDSN(t)
 	ctx := context.Background()
 	var err error
-	if r.st, err = store.Open(ctx, r.dsn); err != nil {
+	if r.st, err = testpg.OpenStore(ctx, r.dsn); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.st.Close)
@@ -898,8 +900,8 @@ func (r *upgradeRun) taskTitle() string { return "automatic upgrade proof: " + r
 // merges, whose one step is the reviewer's, which attests a's work. Every later version keeps a,
 // changes b to a step of the implementer's role under a key of its own, and adds task c, which
 // needs a and b and so is the plan's one task that merges, whose one step is the reviewer's: once b
-// implements, c's reviewer attests the work of both (plan's unattestedTasks), so the workflow takes
-// such a version while a runs and b and c wait. The workflow names b's agent implementer-2
+// implements, c's reviewer attests the work of both. The workflow takes such a version while a
+// runs and b and c wait. It names b's agent implementer-2
 // (record.NameAgents), since a's agent holds the role's own name, and c's agent reviewer, the name
 // version 1 gave b's agent, so implementer-2 is the one slot a later version adds.
 func (r *upgradeRun) upgradePlan(version int) planmodel.Plan {

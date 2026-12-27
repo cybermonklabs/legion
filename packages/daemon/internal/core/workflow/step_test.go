@@ -282,7 +282,8 @@ func testerReport(change func(*Report)) Report {
 }
 
 func testHandoff(verdict, summary, body string) Handoff {
-	return Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "h2", Verdict: verdict, Summary: summary, Body: body}
+	return Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "h2", Verdict: verdict, Summary: summary, Body: body,
+		Record: "rec-test"}
 }
 
 // reviewerSubject is the obligation subject of the reviewer's task of its first entry.
@@ -473,7 +474,8 @@ func reviewedRow(decision, head string) Row {
 }
 
 func reviewHandoff() Handoff {
-	return Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "h2", Summary: "reviewed", Body: reviewBody}
+	return Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "h2", Summary: "reviewed", Body: reviewBody,
+		Record: "rec-review"}
 }
 
 func completedReviewRow(verdict, decision string) Row {
@@ -1451,8 +1453,48 @@ func sequences() []sequence {
 			control: "another vote substitutes for the completion's exact reviewed head",
 			start:   approvedElsewhere,
 			steps: []step{
+<<<<<<< HEAD
 				{NewReport(200, reviewedAt("h1")), refused(approvedElsewhere, 1), []Effect{refuse(1, 409, "REVIEW_HEAD_MOVED",
 					"the review reported h1, but that is no longer the pull request's standing head; nothing was recorded")}},
+||||||| merged common ancestors
+				{NewReport(200, reviewedAt("h1")), with(atReviewing(DecisionApproved, "h2"), func(s *State) {
+					s.Applied = []Applied{{Key: "reviewer-h1", Report: reviewBody}}
+					row := reviewedRow(DecisionApproved, "h2")
+					row.Commit = "h1"
+					s.Rows[3] = row
+					s.MovedAt = 200
+					s.Tasks[0].At = 5
+					s.Runs = append(s.Runs, run(5, Implementer, cImplementer, 2))
+					s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "a", Place: 5, Role: Implementer, Entry: 2}}
+					s.LastEffect = 4
+				}), []Effect{
+					{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 5, Phase: Retro,
+						Entry: 2, Report: Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "h1",
+							Summary: "reviewed", Body: reviewBody}}},
+					openStep(2, "LEG-7/a/5/implementer/2", 1),
+					finished(3, "a", 4, Reviewer, Reviewing, "reviewed", ""),
+					reviewerEnd(4, ResultPassed, 0),
+				}},
+=======
+				{NewReport(200, reviewedAt("h1")), with(atReviewing(DecisionApproved, "h2"), func(s *State) {
+					s.Applied = []Applied{{Key: "reviewer-h1", Report: reviewBody}}
+					row := reviewedRow(DecisionApproved, "h2")
+					row.Commit = "h1"
+					s.Rows[3] = row
+					s.MovedAt = 200
+					s.Tasks[0].At = 5
+					s.Runs = append(s.Runs, run(5, Implementer, cImplementer, 2))
+					s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "a", Place: 5, Role: Implementer, Entry: 2}}
+					s.LastEffect = 4
+				}), []Effect{
+					{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 5, Phase: Retro,
+						Entry: 2, Report: Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "h1",
+							Summary: "reviewed", Body: reviewBody, Record: "rec-review"}}},
+					openStep(2, "LEG-7/a/5/implementer/2", 1),
+					finished(3, "a", 4, Reviewer, Reviewing, "reviewed", ""),
+					reviewerEnd(4, ResultPassed, 0),
+				}},
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 			},
 		},
 		{
@@ -1508,7 +1550,8 @@ func sequences() []sequence {
 					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 1}}
 					s.LastEffect = 4
 				}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cTester, Role: Tester, Task: "a", Place: 3, Phase: Testing, Entry: 1,
-					Report: Handoff{Word: "implement", Version: 1, Role: Implementer, Session: "s-impl", Head: "h2", Summary: "implemented", Body: implBody}}},
+					Report: Handoff{Word: "implement", Version: 1, Role: Implementer, Session: "s-impl", Head: "h2", Summary: "implemented", Body: implBody,
+						Record: "rec-impl"}}},
 					openStep(2, "LEG-7/a/3/tester/1", 1), finished(3, "a", 2, Implementer, Implementing, "implemented", ""),
 					stepEnd(4, StepRecord{Task: "a", Place: 2, Role: Implementer, Claim: cImplementer, Entry: 1, Result: ResultPassed,
 						Record: "rec-impl", Commit: "h2"})}},

@@ -86,10 +86,10 @@ func seedDecisionsDocument(t *testing.T, database *store.Store, service *docs.Se
 	if _, err := tx.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors)
 		values ($1, 1, $2, '[{"kind":"session","id":"`+decidingSession+`"}]')
-	`, id, written); err != nil {
+	`, id, written.Markdown); err != nil {
 		t.Fatalf("store the decisions document's version: %v", err)
 	}
-	_, indexed, err := service.IndexDocumentReferences(joined, id, 1, written)
+	_, indexed, err := service.IndexDocumentReferences(joined, id, 1, written.Markdown)
 	if err != nil {
 		t.Fatalf("index the decisions document: %v", err)
 	}

@@ -345,8 +345,9 @@ func TestOnlyTheEnrolledKeyAsksTheHoldersHold(t *testing.T) {
 // TestABoxsWriteUnderItsSessionNameIsLogged: each trade the enrolled key admits writes one INFO
 // line naming the session, the holder, the trade's principal and the enrollment, after it
 // commits. Control: a refused trade under the same name writes none.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestABoxsWriteUnderItsSessionNameIsLogged(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	f := newSignInFixture(t)

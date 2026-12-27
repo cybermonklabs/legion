@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The tests of the next change (D7 of the done-by-checks plan): a reason after the
@@ -795,6 +796,71 @@ func TestADefectReportedInTheRetroStartsNothingBeforeTheMerge(t *testing.T) {
 	}
 }
 
+func TestLegacyRetroDefectsBelongToTheRecordedWorker(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Retro, "retro")
+	coder := wakeTokenOf(t, waitRoot, "coder")
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if prior, found, err := records.LatestRun(t.Context(), tx, waitRoot, record.StepPlace{Task: "default", Kind: record.PlaceRetro}); err != nil {
+			return err
+		} else if found && prior.Mark == record.RunOpen {
+			if _, _, err := records.EndRun(t.Context(), tx, prior.Ref, ""); err != nil {
+				return err
+			}
+		}
+		task := storedTaskID(t, tx, records, waitRoot, waitGeneration, "default")
+		_, err := records.StartRun(t.Context(), tx, task, record.TaskPlace{Kind: record.PlaceRetro}, record.RunStart{
+			Claim: coder, StartedAt: rig.now,
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: "legacy-retro", Kind: record.PlaceRetro, Role: "coder", Task: "default",
+					Agent: string(coder), Generation: ref.Generation()}
+			},
+		})
+		return err
+	})
+	fact := intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: wakeTokenOf(t, waitRoot, claim.RoleImplementer),
+		Text: "The retry never stops.", Head: headOne}
+	if result := rig.fact(fact); result.Refusal == nil || result.Refusal.Code != "DEFECT_CALLER_NOT_ALLOWED" {
+		t.Fatalf("the earlier implementer reported %+v; want the recorded retro worker alone", result)
+	}
+	fact.Role, fact.By = "coder", coder
+	if result := rig.fact(fact); result.Refusal != nil || result.Defect == nil {
+		t.Fatalf("the recorded retro worker reported %+v; want the defect recorded", result)
+	}
+}
+
+func seedTaskRetroForDefect(t *testing.T, rig *waitRig, generation uint64, task string, worker claim.Role) claim.Token {
+	t.Helper()
+	token := wakeTokenOf(t, waitRoot, worker)
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		runs, err := records.OpenRuns(ctx, tx, []string{waitRoot})
+		if err != nil {
+			return err
+		}
+		// Replacing the default plan does not retire its already-started retro run.
+		for _, run := range runs {
+			if run.Ref.Generation() == generation && run.Ref.Kind() == record.PlaceRetro {
+				if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+					return err
+				}
+			}
+		}
+		id := storedTaskID(t, tx, records, waitRoot, generation, task)
+		_, err = records.StartRun(ctx, tx, id, record.TaskPlace{Kind: record.PlaceRetro}, record.RunStart{
+			Claim: token, StartedAt: rig.now,
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: "retro-" + task, Kind: record.PlaceRetro, Role: string(claim.RoleImplementer),
+					Task: task, Agent: string(token), Generation: ref.Generation()}
+			},
+		})
+		return err
+	})
+	return token
+}
+
 // An issue holds at most maxOpenDefects open reported defects. The report past them is refused
 // 409 DEFECT_LIMIT_REACHED and records nothing, since each open defect is rendered whole into
 // close-wait.md and carried by the next change, and no bound let a role grow both without end.
@@ -804,13 +870,14 @@ func TestAnIssueHoldsAtMostItsLimitOfOpenDefects(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Retro, "retro")
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
+	implementer := wakeTokenOf(t, waitRoot, claim.RoleImplementer)
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: implementer})
 	report := func(text string) intake.Result {
-		return rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: "implementer-claim", Text: text, Head: headOne})
+		return rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: implementer, Text: text, Head: headOne})
 	}
 	for n := 1; n <= maxOpenDefects; n++ {
 		if result := report(fmt.Sprintf("Defect number %d.", n)); result.Refusal != nil || result.Defect == nil {
-			t.Fatalf("report %d = %+v, want it recorded below the limit", n, result)
+			t.Fatalf("report %d = %+v (refusal %+v), want it recorded below the limit", n, result, result.Refusal)
 		}
 	}
 	if result := report("One defect too many."); result.Refusal == nil || result.Refusal.Code != "DEFECT_LIMIT_REACHED" || result.Refusal.Status != 409 {
@@ -1110,27 +1177,27 @@ func issuePhaseRow(t *testing.T, rig *waitRig, key string, role claim.Role) stru
 
 // A return carries each open defect reported in its generation for the task it returns, and each
 // start of that task's work names it until the generation's merge, which marks it merged. On a root
-// with no plan rows, the retro's return names the defect in the implementer's start, and the merge
+// running the default plan, the retro's return names the defect in the implementer's start, and the merge
 // marks it merged, so no next change starts and the issue closes when the rest of the close passes.
 // On a plan whose task a needs task b, done, and returns out of its retro: the owner's stop of a and
-// a version that changes it restart a, and that restart's start names the defect again; a version
-// that instead removes a and keeps b gives the carry back, so the defect stands open and uncarried,
-// the merge leaves it open, and the change after the merge carries it, started once the retro
-// beside the merge reports (an open run holds the change, R22). On that plan with a stopped
-// at its merge, the restart carries the merger's first report for a, and the return out of a's next
-// merge names that report beside the merger's second. No start of another task names a defect
-// carried for a.
+// a version that changes it restart a and name the defect again. A separate version removes a
+// never-started task that carries a defect and gives the carry back. The merge leaves the defect
+// open, and the next change carries it once the retro beside that merge ends. On the plan with a
+// stopped at its merge, the restart carries the merger's first report for a, and the return out
+// of a's next merge names that report beside the merger's second. No start of another task names
+// a defect carried for a.
 func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 	t.Parallel()
 	const text = "The retry never stops past its budget."
-	t.Run("a root with no plan rows", func(t *testing.T) {
+	t.Run("a root running the default plan", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, "")
 		rig.seedRoot(phase.Retro, "retro")
-		seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
-		if result := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: "implementer-claim", Text: text,
+		implementer := wakeTokenOf(t, waitRoot, claim.RoleImplementer)
+		seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: implementer})
+		if result := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: implementer, Text: text,
 			Head: headOne}); result.Refusal != nil || result.Defect == nil {
-			t.Fatalf("the report in retro = %+v, want it recorded", result)
+			t.Fatalf("the report in retro = %+v (refusal %+v), want it recorded", result, result.Refusal)
 		}
 
 		if result := rig.fact(intake.BackwardMove{Issue: waitRoot, Requester: claim.RoleImplementer, To: phase.Implementing,
@@ -1160,9 +1227,7 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 
 	// named is the line a start task gives defect id, which says text (reasonLines).
 	named := func(id int64, text string) string { return fmt.Sprintf("\n- %d (defect) %s", id, text) }
-	// planOfAB is the plan of task a, standing at at, which needs task b, done. a's own tester
-	// attests a's work, so a version that changes a's text is no change of a task no step attests
-	// (plan.UnattestedSince).
+	// planOfAB is the plan of task a, standing at at, which needs task b, done.
 	planOfAB := func(t *testing.T, rig *waitRig, at record.TaskPlace) {
 		t.Helper()
 		// seedRoot now writes today's default plan. Replace it rather than leaving a
@@ -1198,9 +1263,10 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		rig := newWaitRig(t, "")
 		rig.seedRoot(phase.Retro, "retro")
 		planOfAB(t, rig, record.TaskPlace{Kind: record.PlaceRetro})
-		reported := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: "implementer-claim", Text: text, Head: headOne})
+		retroWorker := seedTaskRetroForDefect(t, rig, waitGeneration, "a", "impl-a")
+		reported := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: retroWorker, Text: text, Head: headOne})
 		if reported.Refusal != nil || reported.Defect == nil {
-			t.Fatalf("the report in a's retro = %+v, want it recorded", reported)
+			t.Fatalf("the report in a's retro = %+v (refusal %+v), want it recorded", reported, reported.Refusal)
 		}
 		mustTake(t, "the retro's return of a", rig.fact(intake.BackwardMove{Issue: waitRoot, Requester: claim.RoleImplementer, To: phase.Implementing,
 			Task: "a", Reason: "check c-after has no pass at the head"}))
@@ -1245,9 +1311,27 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		lacks(t, "x's implementer", siblings[0].Task, text)
 	})
 
-	t.Run("the retro's return, then a version that removes its task and keeps another", func(t *testing.T) {
+	t.Run("a version that removes a task that never started and carries a defect, and keeps another", func(t *testing.T) {
 		t.Parallel()
-		rig, id, _ := returnedFromRetro(t)
+		rig := newWaitRig(t, "")
+		rig.seedRoot(phase.Retro, "retro")
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			return record.NewStore().DeletePlan(t.Context(), tx, waitRoot, waitGeneration)
+		})
+		seedTasks(t, rig.pool, waitRoot, waitGeneration,
+			planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskDone, place: stepPlace(1)},
+			planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, needs: []string{"b"}, state: record.TaskStopped})
+		var id int64
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
+			if _, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, waitRoot, waitGeneration, "b")); err != nil {
+				return err
+			}
+			var err error
+			id, err = records.PutDefect(t.Context(), tx, record.Defect{Issue: waitRoot, Generation: waitGeneration, Kind: record.DefectKindDefect,
+				Text: text, Role: claim.RoleImplementer, Head: headOne, ReportedAt: rig.now, CarriedBy: waitGeneration, CarriedTask: "a"})
+			return err
+		})
 		mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, waitGeneration, 2, block("b", ""), keyed(t, "c", "", []string{"implementer:c", "tester:c"}, "b"))))
 
 		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].id != id || rows[0].carriedBy != 0 || rows[0].merged || rows[0].withdrawn {
@@ -1490,10 +1574,11 @@ func TestAReasonAfterTheLastStepWaitsForTheChangeAfter(t *testing.T) {
 	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 	rig.started(waitRoot, changeGeneration, 1)
 	rig.standIn(waitRoot, phase.Retro, "retro")
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
-	if result := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: "implementer-claim", Text: "The page is blank.",
+	implementer := wakeTokenOf(t, waitRoot, claim.RoleImplementer)
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: implementer})
+	if result := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: implementer, Text: "The page is blank.",
 		Head: headTwo}); result.Refusal != nil || result.Defect == nil {
-		t.Fatalf("the report in the change's retro = %+v, want it recorded", result)
+		t.Fatalf("the report in the change's retro = %+v (refusal %+v), want it recorded", result, result.Refusal)
 	}
 	rows := rig.defectRows(waitRoot)
 	if len(rows) != 2 || rows[1].kind != record.DefectKindDefect || rows[1].carriedBy != 0 {
@@ -2303,7 +2388,7 @@ func TestTheEchoOfANextChangesTodoReentersNothing(t *testing.T) {
 // openStore is the daemon's store over the rig's pool, for the reads of a tree's fences.
 func openStore(t *testing.T, rig *waitRig) *store.Store {
 	t.Helper()
-	st, err := store.Open(t.Context(), rig.pool.Config().ConnString())
+	st, err := testpg.OpenStore(t.Context(), rig.pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store over the test pool: %v", err)
 	}

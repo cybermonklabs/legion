@@ -166,9 +166,17 @@ theorem eventKeeps_pullRequest_of_replacement
   intro P st ti c n w hK hlt hst
   rcases hK with hb | hi
   · exact Or.inl (hb.grows (ProgressEntry.grows_moveOn st ti c n w))
+<<<<<<< HEAD
   · obtain ⟨hs, hok⟩ := standing_implementing hst
     refine moveOn_keeps (ProgressEntry.Keeps.start hi) hlt ?_
       (fun hm => absurd (hst.symm.trans hm) (by decide)) (fun _ hx _ => hx) c n w
+||||||| merged common ancestors
+  · obtain ⟨hs, hok⟩ := standing_implementing hst
+    refine moveOn_keeps (ProgressEntry.Keeps.start hi) hlt ?_ (fun x hx _ => hx) c n w
+=======
+  · obtain ⟨hs, hok⟩ := standing_step hst
+    refine moveOn_keeps (ProgressEntry.Keeps.start hi) hlt ?_ (fun x hx _ => hx) c n w
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     rcases hs with hs | hs
     · exact Or.inl ⟨hs, hok⟩
     · exact Or.inr ⟨hs, (hi.2.2.1 _ (getD_mem hlt)).1 hs⟩

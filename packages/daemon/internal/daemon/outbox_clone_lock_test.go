@@ -29,8 +29,9 @@ import (
 // its context's end and leaves that thread waiting, one more thread at each act. With no pane user
 // the store lock still takes the clone's flock
 // (TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses).
+//
+//nolint:paralleltest // a count of this process's threads read while other tests run counts theirs too.
 func TestAPaneHoldingAClonesFlockHoldsNoThreadOfTheDaemon(t *testing.T) {
-	// Not parallel: a count of this process's threads read while other tests run counts theirs too.
 	const preparations = 12
 	const base, head = "89abcdef0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef01234567"
 	state := boundRowState(t)

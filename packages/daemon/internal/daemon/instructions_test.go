@@ -19,9 +19,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -150,7 +150,7 @@ func worker(issue string, role claim.Role) api.SpawnRequest {
 func recordTree(t *testing.T, cfg config.Config, key string) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -365,14 +365,13 @@ func TestAnInstructionsCopyThatCannotBeReplacedIsLoggedOnce(t *testing.T) {
 	}
 }
 
-// Boot and launch use the same copies as deployment roles. This test runs preparation and the
+// Boot and launch use the same copies of the role prompt files. This test runs preparation and the
 // real launch composer without opening a store or starting an agent process.
 func TestRolePromptFileCopyFollowsTheSourceAtLaunch(t *testing.T) {
 	t.Parallel()
 	const (
 		original   = "Plan the fixtures before boot."
 		edited     = "Plan the fixtures after the edit."
-		checker    = "Check the deployment fixtures independently."
 		deployment = "Send every job report to its owner."
 	)
 	dir := t.TempDir()
@@ -381,7 +380,6 @@ func TestRolePromptFileCopyFollowsTheSourceAtLaunch(t *testing.T) {
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
 		writeInstructions(t, filepath.Join(dir, string(role)+".md"), "Job text for "+string(role)+".\n")
 	}
-	writeInstructions(t, filepath.Join(dir, "checker.md"), checker+"\n")
 	writeInstructions(t, filepath.Join(dir, "instructions.md"), deployment+"\n")
 	writeInstructions(t, filepath.Join(dir, "operator-token"), testOperatorToken+"\n")
 	path := filepath.Join(dir, "legion.yaml")
@@ -395,7 +393,6 @@ role_prompt_files:
   implementer: implementer.md
   tester: tester.md
   reviewer: reviewer.md
-roles: {checker: {type: testing, prompt_file: checker.md}}
 `)
 	cfg, err := config.Load(path, func(string) string { return "" })
 	if err != nil {
@@ -412,12 +409,8 @@ roles: {checker: {type: testing, prompt_file: checker.md}}
 		t.Fatalf("prepare: %v", err)
 	}
 	copied := config.RolePromptCopy(cfg.StateDir, claim.RolePlanner)
-	checkerCopy := config.RolePromptCopy(cfg.StateDir, "checker")
-	for target, want := range map[string]string{copied: original, checkerCopy: checker} {
-		text, err := os.ReadFile(target)
-		if err != nil || string(text) != "\n"+want+"\n" {
-			t.Fatalf("boot copy %s = %q, %v, want %q", target, text, err, want)
-		}
+	if text, err := os.ReadFile(copied); err != nil || string(text) != "\n"+original+"\n" {
+		t.Fatalf("boot copy %s = %q, %v, want %q", copied, text, err, original)
 	}
 
 	s := launchSpecs(cfg, &p, log, false, nil, nil, nil)
@@ -471,7 +464,6 @@ roles: {checker: {type: testing, prompt_file: checker.md}}
 	defaultSpecs := s
 	defaultSpecs.rolePromptFiles = nil
 	launch(defaultSpecs, "S1-3", claim.RoleTester, []string{part("composed/tester-0.md")})
-	launch(s, "S1-4", "checker", []string{part("pod.md"), checkerCopy, part("core/common.md")})
 	subOwner, err := s.prompts.ComposeSubOwner(claim.RolePlanner)
 	if err != nil {
 		t.Fatal(err)

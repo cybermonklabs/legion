@@ -402,6 +402,7 @@ func (w *workflowRuntime) todoReadingSource(reading intake.DispatchIssue, after 
 			status = fact.Status
 			if mark.Seq > after && fact.LinksKnown && !detailLinks {
 				reading.Links, reading.LinksKnown = fact.Links, true
+				reading.OpenedFor = fact.OpenedFor
 			}
 		}
 	}

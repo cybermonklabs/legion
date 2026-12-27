@@ -25,10 +25,9 @@ import (
 // limiter's clock moved past it. The test isolates the limiter (leftOutLogLimiter.isolate), so no
 // entry an earlier run stored, at a time that clock read ahead of the wall clock, suppresses this
 // run's first lines.
+//
+//nolint:paralleltest // it swaps the clock and memory of registrationLeftOutLogs, the one limiter of every registration in the process (leftOutLogLimiter.isolate), and asserts on the lines that limiter lets through.
 func TestARegistrationLogsALeftOutTopicOncePerSessionAndTopicAnHour(t *testing.T) {
-	// Not parallel: it swaps the clock and memory of registrationLeftOutLogs, the one limiter
-	// of every registration in the process (leftOutLogLimiter.isolate), and asserts on the
-	// lines that limiter lets through.
 	const (
 		leftLine = "listener left a topic out of the session's consumer filter"
 		first    = "ses_registration_log_first"
@@ -90,9 +89,9 @@ func TestARegistrationLogsALeftOutTopicOncePerSessionAndTopicAnHour(t *testing.T
 // without a word: the retry plans from the row this pass stored, which no longer holds it. The
 // control is the row itself, read before the registration: it holds the topic, so the line is
 // about a topic that pass took out.
+//
+//nolint:paralleltest // it gives the process's one registration limiter a memory of its own (registrationLeftOutLogs.isolate), which every registration of the process reads.
 func TestARegistrationWhoseEntryWriteFailsStillLogsTheTopicsItLeftOut(t *testing.T) {
-	// Not parallel: it gives the process's one registration limiter a memory of its own
-	// (registrationLeftOutLogs.isolate), which every registration of the process reads.
 	const (
 		leftLine  = "listener left a topic out of the session's consumer filter"
 		sessionID = "ses_registration_log_entry_fails"

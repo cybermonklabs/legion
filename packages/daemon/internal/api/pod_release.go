@@ -11,9 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The routes of a person's confirmation that the workspace of an issue pod no path can read may go
@@ -292,7 +292,9 @@ func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answe
 	var confirmed store.PodReleaseConfirmation
 	var recorded bool
 	var records store.WorkspaceReleaseRecords
-	err := store.Transact(pg.InClass(r.Context(), pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	// The confirmation takes the project barrier exclusive (ConfirmPodRelease joins this
+	// transaction), so the route's transaction runs under the runner.
+	err := store.TransactScoped(r.Context(), s.pool, "confirm a pod release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if confirmed, recorded, err = s.podReleases.ConfirmPodRelease(ctx, s.project, request); err != nil {
 			return err

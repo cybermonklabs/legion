@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -460,11 +461,11 @@ func (r *idleWakeRig) address() string {
 }
 
 // podReady starts the pod's launchers, for the roles the rig gave the issue a claim — the
-// implementer, and each role the rig's configuration defines (cfg.Roles), which no other test of
-// the rig defines — and records where each launcher writes its generations so the role process
-// can be handed its boot token. Every issue of the rig has its implementer's claim; the root
-// architect has a claim only where a subtest starts it (the wakes of a closed tree's root
-// architect, INFRA-5602's s16 and s21, whose woken process must get the message sent to its role
+// implementer, and each role outside Legion's six (claim.IsPlanRoleName), which only a test that
+// records it in the issue's plan gives a claim — and records where each launcher writes its
+// generations so the role process can be handed its boot token. Every issue of the rig has its
+// implementer's claim; the root architect has a claim only where a subtest starts it (the wakes of
+// a closed tree's root architect, whose woken process must get the message sent to its role
 // topic), so its launcher is started too. The seeded issues hold no architect claim, so no other
 // subtest's pod runs a second launcher.
 func (r *idleWakeRig) podReady(pod, uid string, roles map[string]string) {
@@ -476,8 +477,7 @@ func (r *idleWakeRig) podReady(pod, uid string, roles map[string]string) {
 	}
 	wanted := map[string]string{}
 	for role, token := range roles {
-		if role == string(claim.RoleImplementer) || role == string(claim.RoleArchitect) ||
-			slices.ContainsFunc(r.cfg.Roles, func(defined config.Role) bool { return string(defined.Name) == role }) {
+		if role == string(claim.RoleImplementer) || role == string(claim.RoleArchitect) || claim.IsPlanRoleName(claim.Role(role)) {
 			wanted[role] = token
 		}
 	}
@@ -503,7 +503,7 @@ func (r *idleWakeRig) seed(name, key string, index int, parent string) idleRigIs
 		r.t.Fatal(err)
 	}
 	ctx := context.Background()
-	st, err := store.Open(ctx, r.cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, r.cfg.PostgresDSN)
 	if err != nil {
 		r.t.Fatalf("open the store: %v", err)
 	}
@@ -735,8 +735,8 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	opts.Tokens = idleRigTokens{}
 	// Every role's gh bundle built as the daemon builds it over the boot's reader of a role's App
 	// (appauth.GitHubBundles, opts.RoleApps): the review App's or the implement App's over
-	// liveRepo's owner, the rig's one, so a role the rig's settings define (cfg.Roles) or the
-	// issue's plan defines takes the bundle of its App as each of Legion's roles does.
+	// liveRepo's owner, the rig's one, so a role the issue's plan defines takes the bundle of its
+	// App as each of Legion's roles does.
 	opts.GitHubBundles = appauth.GitHubBundles(idleRigBundleTokens{}, func(repo ghrepo.Repository) bool { return strings.EqualFold(repo.String(), liveRepo) },
 		ghrepo.Renames{}, nil, nil, opts.RoleApps, opts.Log)
 

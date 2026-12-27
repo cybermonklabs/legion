@@ -44,16 +44,17 @@ var (
 // (MintOperatorController). Exactly one of the two is set on every controller grant, and neither
 // on a claim's.
 type Grant struct {
-	ID         string
-	Issue      string
-	Project    string
-	Tree       string
-	Role       claim.Role
-	Claim      claim.Token
-	ExpiresAt  time.Time
-	Controller bool
-	Operator   bool
-	Session    string
+	ID           string
+	Issue        string
+	Project      string
+	Tree         string
+	Role         claim.Role
+	Claim        claim.Token
+	ExpiresAt    time.Time
+	Controller   bool
+	Operator     bool
+	Session      string
+	WorkRevision supervise.WorkRevision
 
 	capabilityHash []byte
 	// generation is the controller capability a controller grant is recorded under
@@ -99,6 +100,7 @@ func (g *Grants) Mint(c supervise.Claim) (Grant, error) {
 		Role:           c.Role,
 		Claim:          c.Token,
 		ExpiresAt:      g.now().Add(ttl),
+		WorkRevision:   c.WorkRevision,
 		capabilityHash: append([]byte(nil), c.CapabilityHash...),
 	}
 	g.record(grant)

@@ -175,9 +175,9 @@ type tasksLive struct {
 // walks that case first: a control tasks.sh makes in the daemon's code reaches the four issues'
 // plans too (step-waits-for-agent's z needs two tasks of one step each, as the joined case's c
 // does), and the check the control names must be the one that fails.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newTasksLive).
 func TestTasksLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does
-	// (fixtureenv.Live, in newTasksLive).
 	l := newTasksLive(t)
 	if strings.HasPrefix(l.runsControl, joinedControlPrefix) {
 		l.joinedCase()
@@ -574,9 +574,8 @@ func (l *tasksLive) yWaits(y liveTask, when string) {
 
 // The versions of the plan of later-version, as the engine's test of the check writes them
 // (TestALaterVersionAddsChangesAndRemovesTasks), but each task that implements has a step of its
-// own key after its implementer's that attests its work. The workflow asks that of each version it
-// applies (plan.UnattestedSince), in this test and in the engine's, whose task z has its own
-// tester: version 1 has a, which runs, and g, k and z, which wait; version 2 adds f, which needs
+// own key after its implementer's that attests its work. Version 1 has a, which runs, and
+// g, k and z, which wait; version 2 adds f, which needs
 // nothing and z now needs, changes g's steps and removes k; version 3 changes the steps of the
 // running a, and the control's version 3 changes only the waiting g.
 var (

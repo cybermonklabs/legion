@@ -79,9 +79,7 @@
 #      omp's own message, which can name the gateway's address.
 # IOC_ACCORD_KEEP, when set to a directory, receives the session's event stream, omp's
 # stderr, which may name the gateway's address, and the state file before the run's
-# directory is removed. IOC_ACCORD_BOUND, a whole number of seconds, is the script's own
-# bound on the session in place of 1500, for tests: check.test.sh's case 249 ends a stub omp
-# past a bound of 1 s; a replay leaves it unset.
+# directory is removed.
 IOC_CLONES=${IOC_CLONES:-${TMPDIR:-/tmp}/ioc-clones}
 CP=$IOC_CLONES/cognition-protocols
 COMMIT=e3c7bf10f676de37ac08d2fe97e7de982f74629a
@@ -222,11 +220,11 @@ printf 'installed in ~/.omp/agent/skills of the new HOME:%s\n' "$INSTALLED"
 
 # The prompt has the orchestrator write any file it needs inside the working directory, never
 # under /tmp, so that whatever the session writes is under the run's own TMPDIR. BOUND is the
-# script's own bound on the session, in seconds, 1500 unless IOC_ACCORD_BOUND, a bound for
-# tests, names another: at it timeout sends omp TERM, and omp's status is then 124, or 137 if
+# script's own bound on the session, 1500 seconds: at it timeout sends omp TERM, and omp's
+# status is then 124, or 137 if
 # omp did not end on TERM and timeout's KILL ended it 30 s later; ELAPSED, the seconds the
 # session ran, tells that 137 from one a signal sent before the bound.
-BOUND=${IOC_ACCORD_BOUND:-1500}
+BOUND=1500
 START=$(date +%s)
 (cd "$WORK" && env -i "$@" timeout -k 30 "$BOUND" omp -p --mode json --no-session --no-title --no-lsp \
     --no-context-files --approval-mode yolo --thinking low --model "$MODEL" \

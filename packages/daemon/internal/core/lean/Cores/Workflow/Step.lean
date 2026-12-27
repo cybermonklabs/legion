@@ -190,7 +190,13 @@ def agentWaitReady (s : State) (index : Nat) : Bool := Id.run do
 rather than starts, because a claim of it works another task's step, or another task's wait for it stands already.
 It reads the one step at the task's place, which is the whole rule under the input contract that no plan the daemon
 registers runs two steps together (README, "The input's contracts": `plan.Refusals` refuses every join,
+<<<<<<< HEAD
 `plan/validate_steps.go:138-142`). The engine's own read covers each step of a join (`stepAgentsForStart`,
+||||||| merged common ancestors
+`plan/validate_steps.go:280-284`). The engine's own read covers each step of a join (`stepAgentsForStart`,
+=======
+`stepReasons`, cause `joinOff`). The engine's own read covers each step of a join (`stepAgentsForStart`,
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 `workflow/effects.go:1134-1148`), and the pull request that turns joins back on gives `LineStep` a `Together` and
 `Task` a `JoinReported` for this read first. -/
 def agentBusyUnder (s : State) (t : Task) (step : LineStep) (claim : String) (identity : AgentIdentity) :
@@ -1095,12 +1101,25 @@ def settlePass (st : Stepping) : Stepping := Id.run do
       continue
     let (word, writer) := handoffOf step.phase
     let word := if writer != row.role then "" else word
+<<<<<<< HEAD
     let (ended, worked) := moveEnding st.s t step.phase row entry
     st := acceptedMove step.phase t st.effects.length
       (moveOnWithApproval st ti
         { word, version := row.version, role := row.role, session := row.session, head := row.commit,
           verdict := row.verdict, summary := row.summary, body := row.report } ended worked
         (settledApprovalHead approved row entry) entry.pullRequest)
+||||||| merged common ancestors
+    let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
+    let (ended, worked) := endingOf st.s t step.phase row entry
+    st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
+                         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+=======
+    let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
+    let (ended, worked) := endingOf st.s t step.phase row entry
+    st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
+                         verdict := row.verdict, summary := row.summary, body := row.report,
+                         record := row.record } ended worked
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
   return st
 
 /-- Whether one of the holds on the issue's acceptance holds it (`acceptanceHoldOf`, the one reader of the holds, in the
@@ -1274,10 +1293,33 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   -- A passed task holds no completion, on main or not: its own pull request's event moves nothing and tells nothing
   -- (`standing` reads a passed task at its implementation step as implementing, while main's engine read it as done,
   -- `record.PhaseAt`, and never raised the event for it).
+<<<<<<< HEAD
   if stepsPassed t then
+||||||| merged common ancestors
+  if !found || standing (s.tasks.getD ti default) != Implementing || stepsPassed (s.tasks.getD ti default) then
+=======
+  if !found || stepsPassed (s.tasks.getD ti default) then
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     return (st.s, [])
+<<<<<<< HEAD
   let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
   if row.commit == "" && row.record == "" then
+||||||| merged common ancestors
+  let t := s.tasks.getD ti default
+  -- The row of the step t stands at, as the settle reads it, and that step's run: another step's completion moves no
+  -- step.
+  let row := stepRow s t
+  if row.commit == "" && row.record == "" then
+=======
+  let t := s.tasks.getD ti default
+  let stands := standing t
+  if stands != Implementing && stands != StepPhase then
+    return (st.s, [])
+  -- The row of the step t stands at, as the settle reads it, and that step's run: another step's completion moves no
+  -- step.
+  let row := stepRow s t
+  if !implementationCompletion t stands row.verdict || (row.commit == "" && row.record == "") then
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     return (st.s, [])
   let pr := p.pullRequest
   -- LEGION 2026-12-18 16:29Z and 17:48Z: a pull request that can change no more holds no completion; one closed without
@@ -1286,24 +1328,47 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
     if !s.lingers then
       if onMain t || mergedToMain pr then
+<<<<<<< HEAD
         let (word, _) := handoffOf Implementing
         let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
+||||||| merged common ancestors
+        let (word, _) := handoffOf Implementing
+        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
+=======
+        let (word, _) := handoffOf stands
+        let (ended, worked) := endingOf s t stands row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
         st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
                                        head := row.commit, verdict := row.verdict, summary := row.summary,
-                                       body := row.report } ended worked (mainHead t pr)
+                                       body := row.report, record := row.record } ended worked (mainHead t pr)
       else
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
+<<<<<<< HEAD
           (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
+||||||| merged common ancestors
+          (endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
+=======
+          (endingOf s t stands row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
   else if row.commit == pr.head then
     if !s.lingers && appliesImplementation pr then
-      let (word, _) := handoffOf Implementing
+      let (word, _) := handoffOf stands
       st := { st with s.movedAt := «at» }
+<<<<<<< HEAD
       let (entry, _) := entryRun s.runs t.id row.place Implementer
       let (ended, worked) := endingOf s t Implementing row entry
+||||||| merged common ancestors
+      let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
+      let (ended, worked) := endingOf s t Implementing row entry
+=======
+      let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
+      let (ended, worked) := endingOf s t stands row entry
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
       st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                           verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+                           verdict := row.verdict, summary := row.summary, body := row.report,
+                           record := row.record } ended worked
   else if p.tells && pr.state == PullRequestOpen then
-    st := tellPullRequestAtAnotherHead st t row.commit pr
+    st := tellPullRequestAtAnotherHead st t row pr
   return (st.s, st.effects)
 
 /-! ## S3: the review round on every pull-request event, the review event, and the approval
@@ -1896,7 +1961,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if t.state == TaskPassed then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (passedWords t.id s.issue)
   let stands := standing t
-  let place := rolePlace t r.role
+  let place := reportPlace s t r
   let mut row := rowAt s.rows t.id place r.role
   let (entry, ran) := entryRun s.runs t.id place r.role
   let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
@@ -1953,8 +2018,17 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
       (!rerun || rerunEntryRaised s t place entry) then
     return refuse st status code words
   if r.returnTo > 0 then
+<<<<<<< HEAD
     let site := reportReturnSite t place rerun reviews current r
     let words := returnRefusal s.issue t site reported r.returnTo
+||||||| merged common ancestors
+    let mut site := stepOfRole t r.role
+    if current then
+      site := t.«at»
+    let words := returnRefusal s.issue t site reported r.returnTo
+=======
+    let words := returnRefusal s.issue t place reported r.returnTo
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     if words != "" then
       return refuseSpent st r "RETURN_REFUSED" words
   let (words, fenced) := mergedForwardRefusal s t r reported current
@@ -1982,7 +2056,15 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if !endsRetro && r.rating != 0 then
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
 
+<<<<<<< HEAD
   row := { row with reviews := reviewHistory s t row r.role }
+||||||| merged common ancestors
+  let before := reviewRound s t row «at»
+  row := { row with reviews := reviewHistory s t row r.role }
+=======
+  let before := reviewRound s t row «at»
+  row := { row with reviews := reviewHistory s t row }
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
   st := spend st r
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
@@ -2015,7 +2097,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if !takes then
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
+                             record := row.record }
   if lateReview then
     let (run, _) := reportedRun s r
     st := tellLateReview st ti run.entry carried row
@@ -2029,6 +2112,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let phase := if rerun then (stepAt t place).1.phase else stands
   let (ended, worked) := endingOf s (if rerun then { t with «at» := place } else t) phase row entry
   let pr := s.pullRequest
+<<<<<<< HEAD
   -- A step that runs again in place at the merge records its pass and moves nothing, at every phase (LEGION
   -- 2026-12-17 23:31Z, point 2: "a pass records and moves nothing, a fail returns the task as R24 says"): its pass is
   -- `rerunPassed`, never `moveOn`, so the task does not leave its merge while a rerun is owed (16:27Z).
@@ -2036,13 +2120,38 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if phase == Planning || phase == Retro then
     st := if rerun then rerunPassed st ti place worked else moveOn st ti carried ended worked
   else if phase == Implementing then
+||||||| merged common ancestors
+  if stands == Planning || stands == Retro then
+    st := moveOn st ti carried ended worked
+  else if stands == Implementing then
+=======
+  if stands == Planning || stands == Retro then
+    st := moveOn st ti carried ended worked
+  else if implementationCompletion t stands r.verdict then
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
+<<<<<<< HEAD
       st := tellPullRequestAtAnotherHead st t r.commit pr
     else if rerun then
       st := rerunPassed st ti place worked
+||||||| merged common ancestors
+      st := tellPullRequestAtAnotherHead st t r.commit pr
+=======
+      st := tellPullRequestAtAnotherHead st t row pr
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
+<<<<<<< HEAD
   else if phase == Testing || phase == StepPhase then
+||||||| merged common ancestors
+  else if stands == Testing || stands == StepPhase then
+    if stands == StepPhase then
+      st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
+=======
+  else if stands == Testing || stands == StepPhase then
+    if stands == StepPhase then
+      st := { st with s.rows := putRow st.s.rows (reviewedHead row entry r) }
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     if r.verdict == VerdictPass then
       st := if rerun then rerunPassed st ti place worked else moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
@@ -2270,15 +2379,13 @@ def earlierFrom («at» : Int64) (to : Phase) : List LineStep → Int64 → List
   | [], _ => []
   | step :: rest, p => (if step.phase == to && 0 < p && p < «at» then [p] else []) ++ earlierFrom «at» to rest (p + 1)
 
-/-- Go's `backwardPlace`: the one place of `t`'s line before the place it stands at that runs as `to`, 0 for none:
-none where `t` stands at no place of `stands`, none where no earlier place runs as `to`, and none where more than one
-does, whose two nearest, the lower first, it answers where `to` is step. -/
+/-- A repeated destination phase is ambiguous. Return its two nearest earlier places in plan order. -/
 def backwardPlace (t : Task) (stands to : Phase) : Int64 × List Int64 :=
   if !(stepAt t t.«at»).2 || (stepAt t t.«at»).1.phase != stands then (0, [])
   else
     let found := earlierFrom t.«at» to t.line 1
     if found.length == 1 then (found.headD 0, [])
-    else if found.length >= 2 && to == StepPhase then (0, found.drop (found.length - 2))
+    else if found.length >= 2 then (0, found.drop (found.length - 2))
     else (0, [])
 
 /-- Go's `backwardReturnFits`: the step `n` a move back names is an earlier step of `t`, which stands at a step of a
@@ -2374,7 +2481,7 @@ def backwardGuard (s : State) (b : Backward) (ti : Nat) (target : Int64) (two : 
     .refused
       { status := 409, code := "BACKWARD_REFUSED",
         words := backwardTwoWords t.id s.issue (two.headD 0) (stepWord (stepAt t (two.headD 0)).1) (two.getLastD 0)
-          (stepWord (stepAt t (two.getLastD 0)).1) stands (theRoles roles) }
+          (stepWord (stepAt t (two.getLastD 0)).1) stands b.to (theRoles roles) }
   else if target == 0 && two.length != 2 then
     .refused { status := 409, code := "BACKWARD_REFUSED", words := backwardUnservedWords stands b.to b.role s.issue }
   else if !roles.contains b.role then
@@ -2752,7 +2859,7 @@ def lastReport (s : State) (t : Task) : Handoff :=
     let (word, writer) := handoffOf step.phase
     let word := if writer != step.role then "" else word
     { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-      verdict := row.verdict, summary := row.summary, body := row.report }
+      verdict := row.verdict, summary := row.summary, body := row.report, record := row.record }
 
 /-- Go's `releaseHeldRetro` (`settle.go`). -/
 def releaseHeldRetro (st : Stepping) : Stepping := Id.run do

@@ -103,6 +103,9 @@ type Importer struct {
 	// runs records nothing. Nil records nothing.
 	GitHubReads githubreads.Recorder
 
+	// ScheduledLog writes the scheduled pass measurements. Nil uses slog.Default.
+	ScheduledLog *slog.Logger
+
 	// Clock is the clock each flight's deadline (syncTimeout) runs on. Nil, which every
 	// deployment leaves it, is clock.Real(); a test hands a clocktest.Fake and moves it past the
 	// deadline once the flight has armed it, rather than waiting the deadline out on the wall
@@ -112,7 +115,7 @@ type Importer struct {
 	// PushIntakeHold names the hold (duty_holds) under which the one process that delivers from the
 	// delivery intake's durable hands each push of a branch to its importer
 	// (delivery.PushIntakeHold), which cmd/dispatch sets before the import loop starts. Empty, as
-	// a test may leave it, it names no hold, and every pass reads every enabled source (ListDue).
+	// a test may leave it, it names no hold, and every pass reads every enabled source.
 	PushIntakeHold string
 
 	// owner outlives every caller: the process stopping (Close) is the only
@@ -212,40 +215,43 @@ type EnabledSource struct {
 	Repo    string
 }
 
-// ListDue names the enabled architecture sources the leased pass imports, ordered by project and
-// then by the source's id. While a process holds PushIntakeHold live, so a push of a source's
-// branch reaches an importer, which imports the source at once (Pushed), that is every enabled
-// source but one whose latest sync succeeded less than syncCover ago, whatever started it: the
-// pass is the repair for a push that never reached the importer, and it reads such a source again
-// once syncCover has passed. A successful sync writes succeeded_at in the statement that writes
+type scheduledSource struct {
+	EnabledSource
+	due bool
+}
+
+// scheduledSources lists every enabled source in project and source order. Keep covered sources
+// in that same query so the pass can record a zero without a second snapshot of the source list.
+// While PushIntakeHold is live, the pass reads only sources whose latest sync did not succeed
+// in the last syncCover. A successful sync writes succeeded_at in the statement that writes
 // last_sync_at, so the two are equal while that sync is the latest; a failed import and a settings
 // save write last_sync_at alone, and a push the importer dropped clears succeeded_at
 // (readAtNextPass), so the pass reads such a source at its next pass. The hold is read in the same
 // statement, by the database's clock, and whichever process the pass's lease is on: where no
 // process holds it live -- no NATS, so no intake runs, or a holder that stopped and released it or
-// died and let it lapse -- no push can reach an importer, and ListDue names every enabled source.
+// died and let it lapse -- no push can reach an importer, and every enabled source is due.
 // A holder takes the hold before its NATS client connects and keeps it while the database answers
 // (delivery.PushIntakeHold), so while its NATS is out of reach a covered source waits for
 // syncCover, which bounds the lag.
-func (i *Importer) ListDue(ctx context.Context) ([]EnabledSource, error) {
+func (i *Importer) scheduledSources(ctx context.Context) ([]scheduledSource, error) {
 	rows, err := i.store.Pool.Query(ctx, `
-		select project_key, repo from architecture_sources
-		where enabled
-		  and not coalesce(
+		select project_key, repo, not coalesce(
 		    succeeded_at = last_sync_at
 		    and succeeded_at > now() - make_interval(secs => $1)
 		    and exists (select 1 from duty_holds where name = $2 and expires_at > now()),
-		    false)
+		    false) as due
+		from architecture_sources
+		where enabled
 		order by project_key, id
 	`, syncCover.Seconds(), i.PushIntakeHold)
 	if err != nil {
-		return nil, fmt.Errorf("list the architecture sources due an import: %w", err)
+		return nil, fmt.Errorf("list the enabled architecture sources: %w", err)
 	}
 	defer rows.Close()
-	var sources []EnabledSource
+	var sources []scheduledSource
 	for rows.Next() {
-		var source EnabledSource
-		if err := rows.Scan(&source.Project, &source.Repo); err != nil {
+		var source scheduledSource
+		if err := rows.Scan(&source.Project, &source.Repo, &source.due); err != nil {
 			return nil, fmt.Errorf("scan enabled architecture source: %w", err)
 		}
 		sources = append(sources, source)

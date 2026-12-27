@@ -144,7 +144,8 @@ func removeEntryAt(dir *os.File, name string, names []byte) error {
 
 // treeRemoval is one removeEntryAt: the buffer every directory's names are read into.
 type treeRemoval struct {
-	names []byte
+	names      []byte
+	orderNames func([]string) // tests can choose the order of names already read from disk
 }
 
 // remove removes name from the directory parent holds open. It is given the name alone and
@@ -311,6 +312,9 @@ func (r *treeRemoval) read(fd int) ([]string, error) {
 			return nil, err
 		}
 		if n <= 0 {
+			if r.orderNames != nil {
+				r.orderNames(names)
+			}
 			return names, nil
 		}
 		_, _, names = unix.ParseDirent(r.names[:n], -1, names)

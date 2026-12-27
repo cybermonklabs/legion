@@ -8,6 +8,6 @@ diff --git a/packages/dispatch/e2e/traffic.ts b/packages/dispatch/e2e/traffic.ts
 -  await loaded();
 +  // Planted fault (e2e/planted-faults/b6): the caller's fact is not awaited first.
 +  if (page === undefined) await loaded();
+   // Null means the build exposes no activity reader, which no later instant changes.
    if ((await activityAfterFrames(page)) === null) {
      await quietWindow(traffic);
-     return;

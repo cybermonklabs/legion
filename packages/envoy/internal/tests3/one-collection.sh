@@ -47,8 +47,7 @@
 # EVERY WAIT HAS A BOUND, AND EVERY BOUND AND CHECK FAILS BY NAME. The script asks the store
 # things in two helpers only, shell and master, each under a bound of its own, and it waits in
 # one only, within, which ends by its seconds; every check and every wait fails by a message of
-# its own, and TestOneCollectionFailsWhenTheRuleDoesNotHold (one_collection_test.go) has a case
-# that ends in each.
+# its own.
 #
 # The log lines this reads, and the source lines it cites (at SeaweedFS's tag 3.97), are SeaweedFS
 # 3.97's: the images .github/ci-images.yaml pins by digest, and the release archives MODULE.bazel

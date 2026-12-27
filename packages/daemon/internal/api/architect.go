@@ -160,11 +160,15 @@ type PhaseRetryResponse struct{}
 
 // SignOffRequest records the owning architect's acceptance of an issue in accepting. Task names
 // the task of the issue's plan it accepts (intake.SignOff.Task), optional: one that names none is
-// of the one task at accepting.
+// of the one task at accepting. Place is the place of the acceptance step the architect signs off,
+// from 1 (intake.SignOff.Place): a request that names none is of the acceptance its task stands
+// at, and is refused PLACE_REQUIRED where that task has more than one. It is a pointer so that an
+// explicit 0 is refused INVALID_PLACE rather than read as no place.
 type SignOffRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
 	Task    string `json:"task,omitempty"`
+	Place   *int   `json:"place,omitempty"`
 }
 
 // SignOffResponse confirms the sign-off fact committed.
@@ -215,7 +219,7 @@ func (s *server) phaseWorkerGrant(w http.ResponseWriter, r *http.Request, id str
 }
 
 // isPhaseWorker says whether role works a phase of an issue: every role but the architect, Legion's
-// five workers and each role the deployment defines, which works the issue's step. It reads the
+// five workers and each role the issue's plan defines, which works the issue's step. It reads the
 // role, never the settings.
 func isPhaseWorker(role claim.Role) bool {
 	return claim.IsRole(role) && role != claim.RoleArchitect
@@ -1869,7 +1873,10 @@ func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
 // project is open under the issue, also one filed after the last controller tick: the two checks
 // on an ancestor's acceptance hold across projects too. A sign-off whose plan moves the issue to a
 // later step, a tester's or a reviewer's, accepts nothing, so it writes nothing ahead and is
-// applied as any fact.
+// applied as any fact. The route refuses only a place below 1; the workflow judges the place a
+// sign-off names against the acceptance its task stands at, in the judgement before the write and
+// again under the fact lock (workflow's signOffPlaceRefusal), since a run of that acceptance need
+// not be open and the record can move between the two.
 func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	var req SignOffRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}) {
@@ -1883,11 +1890,19 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	if !ok || !s.architectOwns(w, r, grant, recorded, "sign_off") {
 		return
 	}
+	var place int
+	if req.Place != nil {
+		if *req.Place < 1 {
+			s.writeFailure(w, r, http.StatusBadRequest, "INVALID_PLACE", "place is the place of the acceptance step the sign-off is of, from 1")
+			return
+		}
+		place = *req.Place
+	}
 	entry, ok := s.openStep(w, r, req.Issue, recorded.Generation, req.Task)
 	if !ok {
 		return
 	}
-	fact := intake.SignOff{Issue: req.Issue, By: grant.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task}
+	fact := intake.SignOff{Issue: req.Issue, By: grant.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task, Place: place}
 	var judge acceptJudge
 	if s.acceptance != nil {
 		judge = func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, bool, error) {

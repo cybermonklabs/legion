@@ -15,13 +15,13 @@ import (
 )
 
 // A step of the type review whose role the owner's plan defines gets the commit its run before
-// read, as a reviewer and a role of the deployment's do: the plan defines
-// critic, of the type review, and task a is `implementer critic`; the critic's first task names no
-// commit, it fails at X, the implementer pushes Y, and the critic's second task names X. The
-// deployment defines no critic, so the type that keeps the commit is the one the plan's role block
-// gives the step. The two controls stay in the suite: with the commit the critic's phases row holds
-// cleared between the rounds, the second task names none, so the commit comes from that row alone;
-// and with the role of the type testing no commit is kept, so the commit follows the role's type.
+// read, as a reviewer does: the plan defines critic, of the type review, and task a is
+// `implementer critic`; the critic's first task names no commit, it fails at X, the implementer
+// pushes Y, and the critic's second task names X. The type that keeps the commit is the one the
+// plan's role block gives the step. The two controls stay in the suite: with the commit and the
+// review history the critic's phases row holds cleared between the rounds, the second task names
+// none, so the commit comes from that row alone; and with the role of the type testing no commit is
+// kept, so the commit follows the role's type.
 func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -37,9 +37,6 @@ func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
-			if _, defined := engine.cfg.Deployment.Roles["critic"]; defined {
-				t.Fatal("the engine's deployment defines critic, want it a role of the plan alone")
-			}
 			root := stepRoot(t, pool, phase.Admitted)
 			key, gen := root.Key, root.Generation
 			given := ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget, then criticise it.", "implementer", "critic"))
@@ -51,9 +48,16 @@ func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.
 			}
 
 			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+<<<<<<< HEAD
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: root.Repo, Number: 42,
 				Branch: claim.IssueBranch(key), HeadSHA: stepCommitX, Failing: []string{}})
 			reportsAtEntry(t, pool, engine, "impl-1", key, gen, claim.RoleImplementer, "", stepCommitX, 0)
+||||||| merged common ancestors
+			reportsAtEntry(t, pool, engine, "impl-1", key, gen, claim.RoleImplementer, "", stepCommitW, 0)
+=======
+			ownPullRequestAt(t, pool, key, stepCommitW)
+			reportsAtEntry(t, pool, engine, "impl-1", key, gen, claim.RoleImplementer, "", stepCommitW, 0)
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 			first := roleEntryRowOf(t, pool, engine, key, "critic")
 			if first.EntryTask == "" {
 				t.Fatalf("the critic's row after the implementer's pass = %+v, want the task of its first start", first)
@@ -76,6 +80,7 @@ func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.
 					t.Fatalf("clear the step's commit: %v", err)
 				}
 			}
+			ownPullRequestAt(t, pool, key, stepCommitY)
 			reportsAtEntry(t, pool, engine, "impl-2", key, gen, claim.RoleImplementer, "", stepCommitY, 0)
 			second := roleEntryRowOf(t, pool, engine, key, "critic")
 			if second.Entry <= first.Entry {
@@ -92,12 +97,26 @@ func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.
 	}
 }
 
+<<<<<<< HEAD
 // A refused completion cannot replace the reviewed head or change the next review's range.
+||||||| merged common ancestors
+// A review step of a role of the plan moves the commit its agent read only inside its fences, and
+// otherwise leaves the agent's earlier head where it stands, so the step's next task still names
+// it: the critic, a role of the plan of the type review, fails at X on its first entry, the
+// implementer pushes Y, and the critic completes its second entry at a commit not spelled as a
+// head (Y's short form), at entry 0, or with the entry's task taken off its row. The controls stay
+// in the suite: a head of the entry that stands moves the commit to Y, and a role of the
+// deployment of the same name keeps main's branch, whose completion of entry 0 writes nothing.
+=======
+// An invalid head or a completion outside the run's entry must not advance its agent's review
+// range. A valid head for the current entry is the control.
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
 	t.Parallel()
 	// stepCommitZ is the commit the implementer pushes after the critic's second completion.
 	const stepCommitZ = "4444444444444444444444444444444444444444"
 	for _, tc := range []struct {
+<<<<<<< HEAD
 		name       string
 		deployment bool
 		commit     string
@@ -105,36 +124,47 @@ func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
 		taskless   bool
 		want       string
 		refusal    string
+||||||| merged common ancestors
+		name       string
+		deployment bool
+		commit     string
+		// zero has the critic's second completion carry entry 0, not the entry its row stands on.
+		zero bool
+		// taskless takes the entry's task off the critic's row before its second completion.
+		taskless bool
+		want     string
+=======
+		name   string
+		commit string
+		// zero has the critic's second completion carry entry 0, not the entry its row stands on.
+		zero bool
+		// taskless takes the entry's task off the critic's row before its second completion.
+		taskless bool
+		want     string
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 	}{
 		{name: "a commit not spelled as a head", commit: stepCommitY[:7], refusal: "REVIEW_HEAD_MOVED", want: stepCommitX},
 		{name: "a completion of entry 0", commit: stepCommitY, zero: true, refusal: "HANDOFF_STALE_ENTRY", want: stepCommitX},
 		{name: "a row that holds no entry's task", commit: stepCommitY, taskless: true, refusal: "VERDICT_CALLER_FORBIDDEN", want: stepCommitX},
 		{name: "the control: a head of the entry that stands", commit: stepCommitY, want: stepCommitY},
+<<<<<<< HEAD
 		{name: "a deployment role cannot complete entry 0 either", deployment: true, commit: stepCommitY, zero: true, refusal: "HANDOFF_STALE_ENTRY", want: stepCommitX},
+||||||| merged common ancestors
+		{name: "the control: a role of the deployment, a completion of entry 0", deployment: true, commit: stepCommitY, zero: true, want: stepCommitX},
+=======
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
-			if tc.deployment {
-				engine = deploymentEngine()
-			}
 			root := stepRoot(t, pool, phase.Admitted)
 			key, gen := root.Key, root.Generation
-			if tc.deployment {
-				seedStepsPlan(t, pool, key, gen, "implementer", "critic")
-				if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 2", key); err != nil {
-					t.Fatalf("store the type of the critic: %v", err)
-				}
-			} else {
-				given := ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget, then criticise it.", "implementer", "critic"))
-				given.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: plan.TypeReview, Prompt: "# Critic\n\nCriticise the change."}}
-				mustTake(t, "the plan that defines critic", applyFacts(t, pool, engine)(planID(key, gen, 1), given))
-			}
-			if got := engine.keepsOneCommit(walkOf(t, pool, engine, key), "critic"); got != tc.deployment {
-				t.Fatalf("the critic keeps one commit = %t, want %t: it is a role of the deployment only where the case says so", got, tc.deployment)
-			}
+			given := ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget, then criticise it.", "implementer", "critic"))
+			given.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: plan.TypeReview, Prompt: "# Critic\n\nCriticise the change."}}
+			mustTake(t, "the plan that defines critic", applyFacts(t, pool, engine)(planID(key, gen, 1), given))
 
 			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+<<<<<<< HEAD
 			pr := record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: root.Repo, Number: 42,
 				Branch: claim.IssueBranch(key), HeadSHA: stepCommitX, Failing: []string{}}
 			seedPR(t, pool, pr)
@@ -144,6 +174,17 @@ func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
 				reviewCompletionOfRun(key, first, stepCommitX, "fail")))
 			pr.HeadSHA = stepCommitY
 			seedPR(t, pool, pr)
+||||||| merged common ancestors
+			reportsAtEntry(t, pool, engine, "impl-1", key, gen, claim.RoleImplementer, "", stepCommitW, 0)
+			first := roleEntryRowOf(t, pool, engine, key, "critic")
+			reportsAtEntry(t, pool, engine, "fail-1", key, gen, "critic", "fail", stepCommitX, first.Entry)
+=======
+			ownPullRequestAt(t, pool, key, stepCommitW)
+			reportsAtEntry(t, pool, engine, "impl-1", key, gen, claim.RoleImplementer, "", stepCommitW, 0)
+			first := roleEntryRowOf(t, pool, engine, key, "critic")
+			reportsAtEntry(t, pool, engine, "fail-1", key, gen, "critic", "fail", stepCommitX, first.Entry)
+			ownPullRequestAt(t, pool, key, stepCommitY)
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 			reportsAtEntry(t, pool, engine, "impl-2", key, gen, claim.RoleImplementer, "", stepCommitY, 0)
 			second := roleEntryRowOf(t, pool, engine, key, "critic")
 			if second.ReviewedHead != stepCommitX || second.Entry <= first.Entry.Entry {
@@ -177,8 +218,13 @@ func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
 				t.Fatalf("the critic's step holds the commit %q after its completion of entry %d at %q, want %q", head, report.Entry, tc.commit, tc.want)
 			}
 
+<<<<<<< HEAD
 			pr.HeadSHA = stepCommitZ
 			seedPR(t, pool, pr)
+||||||| merged common ancestors
+=======
+			ownPullRequestAt(t, pool, key, stepCommitZ)
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 			reportsAtEntry(t, pool, engine, "impl-3", key, gen, claim.RoleImplementer, "", stepCommitZ, 0)
 			if third := roleEntryRowOf(t, pool, engine, key, "critic"); !strings.Contains(third.EntryTask, reviewedPartOf(tc.want)) {
 				t.Fatalf("the critic's third task = %q, want it to name %s", third.EntryTask, tc.want)
@@ -231,7 +277,8 @@ func TestTheTypeOfTheStepInForceDecidesBothCommitSentences(t *testing.T) {
 }
 
 // Each version has one critic step. Moving it preserves the same agent's history, but a key
-// change must not turn the previous agent's review into this agent's own, at either position.
+// change must not turn the previous agent's review into this agent's own, at either position. A
+// new task b, given beside the stopped task a, which then needs it, inherits none of a's reviews.
 func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -258,18 +305,34 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 				Branch: claim.IssueBranch(key), HeadSHA: stepCommitX, Failing: []string{}}
 			seedPR(t, pool, pr)
 			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+<<<<<<< HEAD
 			reportsAtEntry(t, pool, engine, "impl-first", key, generation, claim.RoleImplementer, "", stepCommitX, 0)
 			first := taskRoleRun(t, pool, engine, key, "a", "critic")
 			mustTake(t, "critic one's completion", complete(t, pool, engine, "critic-one-fail",
 				reviewCompletionOfRun(key, first, stepCommitX, "fail")))
+||||||| merged common ancestors
+			reportsAtEntry(t, pool, engine, "impl-first", key, generation, claim.RoleImplementer, "", stepCommitW, 0)
+			first := roleEntryRowOf(t, pool, engine, key, "critic")
+			reportsAtEntry(t, pool, engine, "critic-one-fail", key, generation, "critic", "fail", stepCommitX, first.Entry)
+=======
+			ownPullRequestAt(t, pool, key, stepCommitW)
+			reportsAtEntry(t, pool, engine, "impl-first", key, generation, claim.RoleImplementer, "", stepCommitW, 0)
+			first := roleEntryRowOf(t, pool, engine, key, "critic")
+			reportsAtEntry(t, pool, engine, "critic-one-fail", key, generation, "critic", "fail", stepCommitX, first.Entry)
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 			mustTake(t, "stop", applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")))
 			steps := []string{"implementer", "critic:" + tc.key}
 			if tc.moved {
 				steps = []string{"implementer", "tester", "critic:" + tc.key}
 			}
 			give(2, "Build and review the updated change.", steps...)
+<<<<<<< HEAD
 			pr.HeadSHA = stepCommitY
 			seedPR(t, pool, pr)
+||||||| merged common ancestors
+=======
+			ownPullRequestAt(t, pool, key, stepCommitY)
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 			reportsAtEntry(t, pool, engine, "impl-again", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
 			if tc.moved {
 				tester := roleEntryRowOf(t, pool, engine, key, claim.RoleTester)
@@ -297,17 +360,23 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 						reviewCompletionOfRun(key, run, stepCommitY, "fail")))
 				}
 				mustTake(t, "stop before the third version", applyFacts(t, pool, engine)("stop-again", ownersStop(t, root, "a")))
-				third := ownersPlan(t, key, generation, 3, givenTask(t, "Review in a replacement task.", "implementer", "critic:one"))
+				third := ownersPlan(t, key, generation, 3, givenTask(t, "Review in a new task.", "implementer", "critic:one"))
 				third.Plan.Tasks[0].ID = "b"
+				third.Plan.Tasks = append(third.Plan.Tasks, keyed(t, "a", "", steps, "b"))
 				third.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: plan.TypeReview, Prompt: "Review the change."}}
-				mustTake(t, "the replacement task", applyFacts(t, pool, engine)(planID(key, generation, 3), third))
+				mustTake(t, "the version that adds task b", applyFacts(t, pool, engine)(planID(key, generation, 3), third))
+				// Task b works on its own branch, so its implementer's pass waits for b's own pull
+				// request at Y.
+				b := tasksOf(t, pool, engine, key)["b"]
+				seedPR(t, pool, record.PullRequest{Issue: key, Repo: root.Repo, Number: 43, Branch: b.Branch,
+					Base: "main", HeadSHA: stepCommitY, State: record.PullRequestOpen})
 				reportsAtEntry(t, pool, engine, "impl-third", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
 				returned := roleEntryRowOf(t, pool, engine, key, "critic")
 				if returned.StepTask != "b" || returned.ReviewedHead != "" || len(returned.Reviews) != 0 ||
 					strings.Contains(returned.EntryTask, reviewround.CommitLabel) ||
 					strings.Contains(returned.EntryTask, reviewround.AnotherAgentsSentence(stepCommitX)) ||
 					strings.Contains(returned.EntryTask, reviewround.AnotherAgentsSentence(stepCommitY)) {
-					t.Fatalf("the replacement task inherited review history from task a: %+v", returned)
+					t.Fatalf("task b inherited review history from task a: %+v", returned)
 				}
 			}
 		})
@@ -349,6 +418,7 @@ func TestAReviewerKeyChangeDoesNotInheritAnotherAgentsReviewedHead(t *testing.T)
 			}
 			mustTake(t, "stop", applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")))
 			give(2, agent, "Build and review the updated change.")
+			ownPullRequestAt(t, pool, root.Key, stepCommitY)
 			reportsAtEntry(t, pool, engine, "impl-two", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitY, 0)
 			next := roleEntryRowOf(t, pool, engine, root.Key, claim.RoleReviewer)
 			want := ""

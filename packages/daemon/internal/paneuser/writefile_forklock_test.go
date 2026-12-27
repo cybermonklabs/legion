@@ -18,8 +18,9 @@ import (
 // file, a gh file, an MCP configuration or a system prompt, so a write of one keeps no fork
 // waiting, not even through the sync of its content to the disk: a fork that takes the lock in
 // the middle of that sync goes on at once.
+//
+//nolint:paralleltest // it sets atSync, which every write of this package's other tests would call.
 func TestAWriteHoldsTheForkLockOnlyWhileAProgramIsOpen(t *testing.T) {
-	// Not parallel: it sets atSync, which every write of this package's other tests would call.
 	t.Cleanup(func() { atSync = nil })
 	// The pane user's group is this process's own: a process may give a path only to a group it
 	// is in, and this pod has one user.

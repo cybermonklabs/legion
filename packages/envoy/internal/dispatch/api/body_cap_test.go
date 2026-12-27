@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // paragraphBody is count paragraphs of width characters each, the shape a body splits into one
@@ -32,7 +32,7 @@ func TestACommentIsBoundedBlockByBlockRatherThanAsAWhole(t *testing.T) {
 	if comment.Body != long {
 		t.Fatalf("the comment written back is %d units, want the %d sent", itemblocks.Units16(comment.Body), itemblocks.Units16(long))
 	}
-	listed := decodeBody[model.ItemBlocks](t, dispatchRequest(t, handler,
+	listed := decodeBody[displaymodel.ItemBlocks](t, dispatchRequest(t, handler,
 		http.MethodGet, "/api/v1/comments/"+comment.ID+"/blocks", nil, "alice"))
 	if !listed.Indexed || len(listed.Blocks) != 6 {
 		t.Fatalf("a comment of six 20,000-unit paragraphs lists %d blocks (indexed=%v), want six", len(listed.Blocks), listed.Indexed)

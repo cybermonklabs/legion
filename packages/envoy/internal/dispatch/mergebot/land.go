@@ -21,14 +21,14 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 	if !found {
 		return fmt.Errorf("member #%d has no current window admission", member.Number)
 	}
-	if r := Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck); !r.Ready {
+	if r := Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck); !r.Ready {
 		return fmt.Errorf("member #%d is not ready: %s", member.Number, readinessFact(r))
 	}
 	results, err := b.readIssue(ctx, s.Repo, pr, member.Head, mergewindow.BaseHeads(seen.snapshot)[pr.BaseRef], seen.snapshot.RequiredChecks)
 	if err != nil {
 		return fmt.Errorf("member #%d issue facts are unreadable: %w", member.Number, err)
 	}
-	if r := Ready(pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck); !r.Ready {
+	if r := Ready(pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck); !r.Ready {
 		return fmt.Errorf("member #%d is not ready: %s", member.Number, readinessFact(r))
 	}
 	return nil

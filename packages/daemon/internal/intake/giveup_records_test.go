@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -96,6 +97,9 @@ func (p *failingRecordPool) BeginTx(ctx context.Context, options pgx.TxOptions) 
 	}
 	return &failingRecordTx{Tx: tx, pool: p}, nil
 }
+
+// Project is the project of the pool p wraps (pg.ProjectOf).
+func (p *failingRecordPool) Project() string { return pg.ProjectOf(p.TxPool) }
 
 // refuses says whether sql is a statement p refuses now, and counts it when it is.
 func (p *failingRecordPool) refuses(sql string) bool {

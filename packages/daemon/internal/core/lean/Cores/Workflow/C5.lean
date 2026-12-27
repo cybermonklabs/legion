@@ -753,7 +753,7 @@ theorem ok_write {s : State} {e : Event} {A : List Applied} {x : Stepping} {tree
 theorem ok_update {s : State} {e : Event} {A : List Applied} {x : Stepping} {tree : String}
     {mergerOwed : Bool} {receipts : List MergerReceipt} {evidence : List Attestation}
     {told : List Told} {implementer : String} {movedAt : Core.Time} {tasks : List Task}
-    {runs : List Run} {rows : List Row} {lastEffect : Core.EffectID} {planRoles : List String} {outOfWorkflow : Bool}
+    {runs : List Run} {rows : List Row} {lastEffect : Core.EffectID} {outOfWorkflow : Bool}
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
@@ -762,7 +762,7 @@ theorem ok_update {s : State} {e : Event} {A : List Applied} {x : Stepping} {tre
     {at' : Core.Time}
     (h : Ok s e A x) (hlines : C5Frames.LinesFrom s tasks) :
     Ok s e A ⟨⟨x.s.issue, tree, x.s.generation, x.s.owner, x.s.lingers, mergerOwed, receipts, x.s.attests, evidence, told,
-      x.s.pullRequest, implementer, movedAt, tasks, runs, rows, x.s.applied, x.s.owed, lastEffect, planRoles, outOfWorkflow,
+      x.s.pullRequest, implementer, movedAt, tasks, runs, rows, x.s.applied, x.s.owed, lastEffect, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       x.s.agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, x.s.awaitingPerson,
       x.s.ownState, openStep, lostWorkers, attestationRun⟩, x.effects, at'⟩ :=
@@ -1251,7 +1251,7 @@ theorem pending_update {s : State} {e : Event} {A : List Applied} {task : String
     {x : Stepping} {tree : String}
     {mergerOwed : Bool} {receipts : List MergerReceipt} {evidence : List Attestation}
     {told : List Told} {implementer : String} {movedAt : Core.Time}
-    {runs : List Run} {rows : List Row} {lastEffect : Core.EffectID} {planRoles : List String} {outOfWorkflow : Bool}
+    {runs : List Run} {rows : List Row} {lastEffect : Core.EffectID} {outOfWorkflow : Bool}
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
@@ -1261,7 +1261,7 @@ theorem pending_update {s : State} {e : Event} {A : List Applied} {task : String
     (h : Pending s e A task by_ x) :
     Pending s e A task by_ ⟨⟨x.s.issue, tree, x.s.generation, x.s.owner, x.s.lingers, mergerOwed, receipts, x.s.attests,
       evidence, told, x.s.pullRequest, implementer, movedAt, x.s.tasks, runs, rows, x.s.applied, x.s.owed, lastEffect,
-      planRoles, outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting,
+      outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting,
       linked, closeHeld, entries, x.s.agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
       mergeCannotLand, x.s.awaitingPerson, x.s.ownState, openStep, lostWorkers, attestationRun⟩, x.effects, at'⟩ := by
   obtain ⟨a, ha, hm⟩ := h
@@ -1692,7 +1692,7 @@ macro "start_pass" : tactic => `(tactic| (
                 exact hXw _ _ x hx))))
 
 theorem Ok.tellPullRequestAtAnotherHead {s : State} {e : Event} {A : List Applied} {st : Stepping} {t : Task}
-    {c : String} {pr : PullRequest} (h : Ok s e A st) : Ok s e A (tellPullRequestAtAnotherHead st t c pr) := by
+    {row : Row} {pr : PullRequest} (h : Ok s e A st) : Ok s e A (tellPullRequestAtAnotherHead st t row pr) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' ok_step
 
@@ -3793,6 +3793,34 @@ theorem Pre.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he : e.k
   | pullRequest _ _ _ _ ih => exact Ok.tellPullRequestAtAnotherHead ih
   | ite _ _ iha ihb => exact ok_ite iha ihb
 
+<<<<<<< HEAD
+||||||| merged common ancestors
+theorem returnTarget_congr {a b : Task} (h1 : a.line = b.line) (h2 : a.«at» = b.«at») :
+    returnTarget a = returnTarget b := by
+  have hs : ∀ p, isStepPlace a p = isStepPlace b p := fun p => by
+    unfold isStepPlace stepAt
+    rw [h1]
+  unfold returnTarget
+  simp only [hs, h1, h2]
+
+=======
+theorem returnTarget_congr {a b : Task} (h1 : a.line = b.line) (h2 : a.«at» = b.«at») :
+    returnTarget a = returnTarget b := by
+  have hs : ∀ p, isStepPlace a p = isStepPlace b p := fun p => by
+    unfold isStepPlace stepAt
+    rw [h1]
+  have hstep : stepAt a a.«at» = stepAt b b.«at» := by
+    unfold stepAt
+    rw [h1, h2]
+  have hselect (last : Bool) (l : List LineStep) (p : Int64) :
+      implementationBefore a last l p = implementationBefore b last l p := by
+    induction l generalizing p with
+    | nil => rfl
+    | cons step rest ih => simp only [implementationBefore, h2, hs, ih]
+  unfold returnTarget
+  rw [hstep, h1, hselect]
+
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 /-- The report's own task in a stepping the report reaches before it moves a task: at the first index of
 its id, with the input's id, place and line. -/
 theorem pre_src {t : Core.Time} {P : Stepping} (hT : Taken s e.report) (hp : C5Reach.Pre s t e.report P)
@@ -3988,12 +4016,28 @@ theorem Ok.applyOnMain {st : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff
   exact ok_update hm
     (C5Frames.lines_putTask hm.lines (C5Frames.linked_of_fields (C5Frames.linked_getD hm.lines ti) rfl rfl))
 
+<<<<<<< HEAD
 set_option maxHeartbeats 4000000 in
 /-- The implementing gate's own pull request event, or a change of the pull request at implementing (S3: a cause other
 than `review`): the task's own pull request as `gatePull` leaves it, and off implementing the merger told
 (`tellMerger`); a merge's end of the hold (`endHold`) and the end of a hold as work on main (`applyOnMain`). -/
 theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest)
     (hc : e.pullRequest.cause ≠ CauseReview) : Good s e (pullRequestEvent s t e.pullRequest).2 := by
+||||||| merged common ancestors
+set_option maxHeartbeats 1000000 in
+theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest) :
+    Good s e (pullRequestEvent s t e.pullRequest).2 := by
+=======
+set_option maxHeartbeats 1000000 in
+theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest) :
+    Good s e (pullRequestEvent s t e.pullRequest).2 := by
+  have found_of_guard
+      (h : ¬ ((!((taskIndex s.tasks e.pullRequest.task).2) ||
+        stepsPassed (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default)) = true)) :
+      (taskIndex s.tasks e.pullRequest.task).2 = true := by
+    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Decidable.not_not] at h
+    simpa only [Bool.not_eq_false] using h.1
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
   unfold pullRequestEvent
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
     Id.run_bind, id_pure, id_run]
@@ -4005,15 +4049,39 @@ theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest)
   all_goals first
     | (with_reducible exact good_nil)
     | (with_reducible show Good _ _ (moveOn _ _ _ _ _).effects
+<<<<<<< HEAD
        exact (Ok.moveOn (ok_update (ok_initPull t he (by simp_all) hc (gatePull_pullAs _ _))
         (C5Frames.lines_refl s)) (movesOn_pull he (by simp_all) (by simp_all) _ rfl) (Or.inr (Or.inl he))).good)
+||||||| merged common ancestors
+       exact (Ok.moveOn (ok_update (ok_initPull t he (by simp_all)) (C5Frames.lines_refl s))
+        (movesOn_pull he (by simp_all) (by simp_all) _ rfl)).good)
+=======
+       exact (Ok.moveOn (ok_update (ok_initPull t he (by simp_all)) (C5Frames.lines_refl s))
+        (movesOn_pull he (by simp_all) (found_of_guard (by assumption)) _ rfl)).good)
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     | (with_reducible show Good _ _ (applyOnMain _ _ _ _ _ _ _).effects
+<<<<<<< HEAD
        exact (Ok.applyOnMain (ok_initPull t he (by simp_all) hc (gatePull_pullAs _ _))
         (movesOn_pull he (by simp_all) (by simp_all) _ rfl) (Or.inr (Or.inl he))).good)
+||||||| merged common ancestors
+       exact (Ok.applyOnMain (ok_initPull t he (by simp_all))
+        (movesOn_pull he (by simp_all) (by simp_all) _ rfl)).good)
+=======
+       exact (Ok.applyOnMain (ok_initPull t he (by simp_all))
+        (movesOn_pull he (by simp_all) (found_of_guard (by assumption)) _ rfl)).good)
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     | (with_reducible show Good _ _ (endHold _ _ _ _).effects
+<<<<<<< HEAD
        exact (Ok.endHold (ok_initPull t he (by simp_all) hc (gatePull_pullAs _ _))
         (endsHold_pull he (by simp_all) (by simp_all) (settled_states (by assumption)) _ rfl)
         (Or.inr (Or.inl he))).good)
+||||||| merged common ancestors
+       exact (Ok.endHold (ok_initPull t he (by simp_all))
+        (endsHold_pull he (by simp_all) (by simp_all) (settled_states (by assumption)) _ rfl)).good)
+=======
+       exact (Ok.endHold (ok_initPull t he (by simp_all))
+        (endsHold_pull he (by simp_all) (found_of_guard (by assumption)) (settled_states (by assumption)) _ rfl)).good)
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     | (with_reducible show Good _ _ (tellPullRequestAtAnotherHead _ _ _ _).effects
        exact (Ok.tellPullRequestAtAnotherHead (ok_initPull t he (by simp_all) hc (gatePull_pullAs _ _))).good)
     | (with_reducible show Good _ _ (tellMerger _ _).effects

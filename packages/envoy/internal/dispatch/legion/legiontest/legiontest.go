@@ -24,7 +24,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -58,7 +57,7 @@ var planNamespace = uuid.MustParse("4e45026c-8936-49c3-8af1-4b6b3b661afd")
 var plannedSteps = []string{"implementer", "reviewer", "acceptance:owner"}
 
 // checkedSteps is the one task of the plan each issue of Spec.CheckedTree's tree ran: the steps of
-// plannedSteps with the step of deploymentRole, a role the deployment defines, between the
+// plannedSteps with the step of deploymentRole, a role the issue's plan defines, between the
 // implementer's and the reviewer's.
 var checkedSteps = []string{"implementer", deploymentRole, "reviewer", "acceptance:owner"}
 
@@ -154,12 +153,6 @@ type Spec struct {
 	// on with every other child closed, so hours 44 to 48 stand as nonzero `awaiting_children`
 	// hours on the root. Off by default so the golden files keep their recorded rows.
 	AwaitingChildren bool
-	// Verifying has each observed root wait in `verifying`, the phase a merged issue stands in while
-	// its close waits for the checks of its Verification document, from hour 52 of its history to its
-	// close at hour 56, in place of the `awaiting_merge` it would hold there. No role works that
-	// phase, so the hours are on the "no role" bar and under the board's own `verifying` column. Off
-	// by default so the golden files keep their recorded rows.
-	Verifying bool
 	// PlannedTree adds one tree the sampler never saw, older than every other tree and numbered
 	// after every other issue of the history, whose issues ran a plan of the steps
 	// plannedSteps: each issue Legion works in it carries the plan of its one run, written as the
@@ -171,7 +164,7 @@ type Spec struct {
 	// rather than testing. Off by default so the golden files keep their recorded rows.
 	PlannedTree bool
 	// DeploymentStep has each tree's implemented child, after its second review, stand at a step
-	// of `checker` (deploymentRole), a role the deployment defines, from hour 22 to its close at
+	// of `checker` (deploymentRole), a role the issue's plan defines, from hour 22 to its close at
 	// hour 24. The checker's session writes on the child at hour 22, and in a tree the sampler saw
 	// the sampler records phase `step` and step_role `checker` at hour 22, the checker's claim
 	// working from hour 22 to hour 24, and step_role `null` at hour 24, so the child's last 2 h
@@ -181,7 +174,7 @@ type Spec struct {
 	// CheckedTree adds one more tree the sampler never saw, older than every other tree and
 	// numbered after every other issue of the history, PlannedTree's included, whose issues ran a
 	// plan of the steps checkedSteps, which holds a step of `checker` (deploymentRole), a role the
-	// deployment defines: each issue Legion works in it carries the plan of its one run, as under
+	// issue's plan defines: each issue Legion works in it carries the plan of its one run, as under
 	// PlannedTree. Its implemented child also carries a run of the checker's step, written as the
 	// daemon writes it (workflowstore.PutStep), from its `implement` handoff at hour 12 to hour 13,
 	// where the run fails and returns the task to the implementer's step. Before observations the
@@ -242,19 +235,11 @@ type Fixture struct {
 	// Checked is the keys of the issues of Spec.CheckedTree's tree that ran its plan, which are
 	// the ones of that tree that carry Legion phase work.
 	Checked []string
-	// Phases is the keys the written observations put in each phase, by the daemon's own phase
-	// name. A caller reads it to state which of legion.PhaseColumns the history reaches.
-	Phases map[string][]string
 	// SlotHours is how long each issue that held an admission slot of its own held it, from the
 	// slot observations Write wrote as a history of taking one and giving it up.
 	SlotHours map[string]float64
 	// From and To are the two ends of the window the history falls in. To is the Spec's own Now.
 	From, To time.Time
-	// FirstObserved is the moment of the oldest observation the history holds, which is where
-	// the project's observed history begins; zero for a history with none. FirstFinished is the
-	// earliest close of an issue with Legion phase work, the first day a Legion measure has
-	// input.
-	FirstObserved, FirstFinished time.Time
 	// Observations is how many observations Write wrote, and Sampled how many the sampler
 	// recorded before Spec.Coalesce kept the last value of each field per batch. Without
 	// Coalesce the two are equal.
@@ -310,7 +295,6 @@ func build(spec Spec) *seeding {
 		phaseWork: map[string]bool{},
 		fixture: Fixture{
 			Project:   spec.Project,
-			Phases:    map[string][]string{},
 			SlotHours: map[string]float64{},
 			From:      spec.Now.Add(-(treeSpan + time.Duration(spec.Trees)*spec.spacing())),
 			To:        spec.Now,
@@ -330,12 +314,6 @@ func build(spec Spec) *seeding {
 		run.tree(index, checkedPlan)
 	}
 	run.keepObservations()
-	for index, key := range run.rows.issueKeys {
-		closed := run.rows.issueClosed[index]
-		if closed != nil && run.phaseWork[key] && (run.fixture.FirstFinished.IsZero() || closed.Before(run.fixture.FirstFinished)) {
-			run.fixture.FirstFinished = *closed
-		}
-	}
 	return run
 }
 
@@ -751,9 +729,6 @@ func (s *seeding) tree(index int, plan treePlan) {
 		)
 	}
 	rootPhases = append(rootPhases, phaseMark{50, legion.PhaseAwaitingMerge})
-	if s.spec.Verifying {
-		rootPhases = append(rootPhases, phaseMark{52, legion.PhaseVerifying})
-	}
 	s.phases(root, at, append(rootPhases,
 		phaseMark{56, legion.PhaseDone},
 	))
@@ -780,7 +755,7 @@ func (s *seeding) tree(index int, plan treePlan) {
 	}
 	s.roleEvent(implemented, "tester", "comment.created", `{}`, at(14))
 	s.handoff(implemented, "test", "tester", at(15))
-	// Under Spec.DeploymentStep the child stands at a step of `checker`, a role the deployment
+	// Under Spec.DeploymentStep the child stands at a step of `checker`, a role the issue's plan
 	// defines, from hour 22 to its close: the checker's session writes on it as its step starts,
 	// before the merger closes it, so its events keep their time order.
 	if s.spec.DeploymentStep {
@@ -1260,9 +1235,9 @@ func (s *seeding) coalesce() {
 
 // readObservations sets the Fixture's fields that come from the observations off the rows write
 // writes, so they answer the history the database holds whether or not coalesce dropped rows:
-// how many observations it holds, the oldest of them, the keys each phase observation names and
-// the hours each issue held a slot. An issue holds a slot from an observation of a slot number to
-// the next `null` of its slot, and a number observed while it holds one keeps the stretch going.
+// how many observations it holds and the hours each issue held a slot. An issue holds a slot from
+// an observation of a slot number to the next `null` of its slot, and a number observed while it
+// holds one keeps the stretch going.
 // Every stretch ends: each issue's slot observations are recorded in time order, which coalesce
 // keeps, and the last of them is the `null` of its last slot stretch, which coalesce keeps as the
 // last value of that field in its batch.
@@ -1272,14 +1247,7 @@ func (s *seeding) readObservations() {
 	taken := map[string]time.Time{}
 	for row, at := range r.observeAt {
 		issue, value := r.observeIssues[row], r.observeValues[row]
-		if s.fixture.FirstObserved.IsZero() || at.Before(s.fixture.FirstObserved) {
-			s.fixture.FirstObserved = at
-		}
 		switch r.observeFields[row] {
-		case legion.FieldPhase:
-			// phases writes each phase with %q, which Unquote reverses.
-			phase, _ := strconv.Unquote(value)
-			s.fixture.Phases[phase] = append(s.fixture.Phases[phase], issue)
 		case legion.FieldSlot:
 			since, holds := taken[issue]
 			switch {
@@ -1326,7 +1294,7 @@ func (s *seeding) claim(issue, role string, started, ended time.Time) {
 	s.observe(issue, legion.ClaimFieldPrefix+role, `"idle"`, ended)
 }
 
-// deploymentRole is the role the deployment defines whose step Spec.DeploymentStep writes: a name
+// deploymentRole is the role the issue's plan defines whose step Spec.DeploymentStep writes: a name
 // of the role grammar and none of Legion's own, as a deployment's `roles` key is.
 const deploymentRole = "checker"
 
@@ -1356,20 +1324,18 @@ func (s *seeding) waiting(issue, kind string, since, answered time.Time) {
 }
 
 // write stores everything the trees built, one statement per table. Each statement takes its
-// table's columns as arrays and unnests them, so a history of thousands of rows costs nine round
-// trips (the project's row, four tables, the observations' transaction of three and one read of
-// whether the database has a keyword fill) rather than thousands. Spec.PlannedTree's and
-// Spec.CheckedTree's plans, and Spec.CheckedTree's run, add one transaction of their own, since a
-// plan and a run are each a node with its tuples and only workflowstore.PutPlan and PutStep write
-// one. The project's row is kept where it exists already; one it makes names alice, the
-// history's person, as its default assignee, the column every project fills (store migration
-// 20261111210103). Each issue's last_seq is the seq of
+// table's columns as arrays and unnests them rather than sending a statement per row.
+// Spec.PlannedTree's and Spec.CheckedTree's plans, and Spec.CheckedTree's run, add one
+// transaction of their own, since a plan and a run are each a node with its tuples and only
+// workflowstore.PutPlan and PutStep write one. The project's row is kept where it exists
+// already; one it makes names alice, the history's person, as its default assignee, the column
+// every project fills (store migration 20261111210103). Each issue's last_seq is the seq of
 // the last event written of it, 0 for one with none: an event the server writes takes the issue's
 // last_seq + 1, and events_issue_key_seq_key holds one event to each, so an issue left at 0 beside
 // events 1..n would refuse the next write the API makes to it.
 //
-// The events go in through insertEvents, the one insert into events this package holds, which
-// also nulls a keyword fill's stored reach (its doc says why).
+// The events go in through insertEvents, in a transaction of their own. It takes the writer's
+// xid before drawing an event id and also nulls a keyword fill's stored reach (its doc says why).
 func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 	exec := func(what, statement string, args ...any) error {
 		if _, err := pool.Exec(ctx, statement, args...); err != nil {
@@ -1413,7 +1379,9 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 			return err
 		}
 	}
-	if err := insertEvents(ctx, pool, s.rows.eventRows); err != nil {
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		return insertEvents(ctx, tx, s.rows.eventRows)
+	}); err != nil {
 		return fmt.Errorf("write the events of %s: %w", s.spec.Project, err)
 	}
 	if err := exec("handoffs", `
@@ -1432,19 +1400,19 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 		daemon := model.Actor{Kind: "session", ID: ciphertoken.LegionDaemonSessionPrefix + s.spec.Project}
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			for index, issue := range s.rows.planIssues {
-				if _, err := workflowstore.PutPlan(ctx, tx, s.planWrite(issue, s.rows.planSteps[index]), daemon, s.rows.planAt[index]); err != nil {
+				if _, _, err := workflowstore.PutPlan(ctx, tx, s.planWrite(issue, s.rows.planSteps[index]), daemon, s.rows.planAt[index]); err != nil {
 					return err
 				}
 			}
 			for index, issue := range s.rows.runIssues {
 				started := s.stepWrite(issue)
 				started.StartedAt = new(s.rows.runStarted[index])
-				if _, err := workflowstore.PutStep(ctx, tx, started, daemon, s.rows.runStarted[index]); err != nil {
+				if _, _, err := workflowstore.PutStep(ctx, tx, started, daemon, s.rows.runStarted[index]); err != nil {
 					return err
 				}
 				ended := s.stepWrite(issue)
 				ended.Result, ended.ReturnedTo, ended.EndedAt = new(workflowstore.ResultFailed), new(1), new(s.rows.runEnded[index])
-				if _, err := workflowstore.PutStep(ctx, tx, ended, daemon, s.rows.runEnded[index]); err != nil {
+				if _, _, err := workflowstore.PutStep(ctx, tx, ended, daemon, s.rows.runEnded[index]); err != nil {
 					return err
 				}
 			}
@@ -1471,18 +1439,14 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 	})
 }
 
-// eventWriter is what insertEvents writes through: the pool Write writes a history through, or the
-// transaction WriteOneTreeCases writes its cases in.
-type eventWriter interface {
-	legion.Execer
-	store.Queryer
-}
-
 // insertEvents writes events in one statement, which takes their columns as arrays and unnests
 // them. It is the one insert into events this package holds, which the code-rule analyzer
 // eventinsert counts (eventinsert.Writers): Write's history and WriteOneTreeCases' cases both go in
 // through it. Each event carries the seq its caller gave it, and the caller keeps the issue's
 // last_seq at the seq of its last event.
+//
+// Its keyword-fill read takes writer's transaction id before the insert draws any event id,
+// as events.Broker.Append does, so the horizon can date the writer.
 //
 // The events are dated in the history's past. A keyword fill serving the database, as a server
 // does when a command loads a history into it through Write, may have stored a reach above
@@ -1493,14 +1457,14 @@ type eventWriter interface {
 // lowering the reach; a seed of events dated in the past is a second case. The reach is nulled in
 // the same statement as the insert, and so in the same transaction, so no fill batch can store a
 // reach between the two. The fill computes the reach again once the events are committed.
-func insertEvents(ctx context.Context, writer eventWriter, events eventRows) error {
+func insertEvents(ctx context.Context, writer pgx.Tx, events eventRows) error {
 	statement := `
 		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 		select issue, seq, kind, actor::jsonb, payload::jsonb, false, at
 		from unnest($1::text[], $2::int[], $3::text[], $4::text[], $5::text[], $6::timestamptz[])
 			as seeded(issue, seq, kind, actor, payload, at)`
 	var keywordFill bool
-	if err := writer.QueryRow(ctx, `select to_regclass('public.search_text_versions_fill') is not null`).Scan(&keywordFill); err != nil {
+	if err := writer.QueryRow(ctx, `select to_regclass('public.search_text_versions_fill') is not null, pg_current_xact_id()`).Scan(&keywordFill, nil); err != nil {
 		return fmt.Errorf("read whether the database has a keyword fill: %w", err)
 	}
 	if keywordFill {

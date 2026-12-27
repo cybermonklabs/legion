@@ -130,7 +130,7 @@ func TestAWorkspaceRemovalRemovesTheReviewCloneWithIt(t *testing.T) {
 	}
 }
 
-// A review role the deployment defines works in the issue's workspace, as the reviewer does, so
+// A review role the issue's plan defines works in the issue's workspace, as the reviewer does, so
 // the removal of that workspace, with the retired review clone beside it, waits while any such
 // role's claim of the issue still runs, and runs once every one of them has retired. Another
 // issue's retired clone stays.

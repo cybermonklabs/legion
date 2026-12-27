@@ -53,7 +53,7 @@ def guard (s : State) (b : Backward) (ti : Nat) (target : Int64) (two : List Int
     .refused
       { status := 409, code := "BACKWARD_REFUSED",
         words := backwardTwoWords t.id s.issue (two.headD 0) (stepAt t (two.headD 0)).1.role (two.getLastD 0)
-          (stepAt t (two.getLastD 0)).1.role stands (theRoles roles) }
+          (stepAt t (two.getLastD 0)).1.role stands b.to (theRoles roles) }
   else backwardGuard s b ti target two
 
 /-- The copy's `backwardJudge` before S6Words: the step `returnTo` names named by its line's role. -/

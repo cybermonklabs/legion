@@ -20,10 +20,10 @@ INFRA-6532. `EventKeeps step k` (`Progress.lean`) for three kinds of core event,
   the task waits for it on the held start `waitAgent` puts. Its start is dropped from the starts the fact owes
   (`awaitAgent_keeps_of`).
 - `EventPullRequest` (`pullRequestEvent`, `Step.lean`): the event carries the pull request the fact's write left
-  (`EventOK`), so only the move on of the task that stands implementing (`moveOn`), the held completion's end (LEGION
-  2026-12-18 16:29Z, 17:48Z and 20:12Z: `applyOnMain`, a move on then the passed head written, and `endHold`, the task
-  entered again at its place) and the tell of another head change what the invariant reads
-  (`eventKeeps_pullRequest_of`).
+  (`EventOK`), so only the move on of a task whose implementation completed, built-in or a pass of a custom step of
+  the type implementation (`moveOn`), the held completion's end (LEGION 2026-12-18 16:29Z, 17:48Z and 20:12Z:
+  `applyOnMain`, a move on then the passed head written, and `endHold`, the task entered again at its place) and the
+  tell of another head change what the invariant reads (`eventKeeps_pullRequest_of`).
 -/
 
 namespace Workflow.ProgressEvents
@@ -409,10 +409,55 @@ theorem standing_implementing {t : Task} (h : standing t = Implementing) :
         · exact absurd h (by decide)
         · exact absurd h (by decide)
 
+<<<<<<< HEAD
 /-- The held completion's end as a refusal (`endHold`) of a running task at `ti`, at a step of its line that is no
 merge: the task, its wait cleared and its count of returns raised, is written exempt and entered again at its place
 (`enter_keeps`); its exemption leaves the list. Off its merge it runs no stale step again (`noRerun`), so an occupant
 of it holds no such step's start. -/
+||||||| merged common ancestors
+/-- The held completion's end as a refusal (`endHold`) of a running task at `ti`, at a step of its line: the task, its
+wait cleared and its count of returns raised, is written exempt and entered again at its place (`enter_keeps`); its
+exemption leaves the list. -/
+=======
+/-- A task that stands implementing or at a custom step runs or passed, at a step of its line: neither phase is the
+`Admitted` that `standing` answers off the line, nor one it answers for a task that neither runs nor passed. -/
+theorem standing_step {t : Task} (h : standing t = Implementing ∨ standing t = StepPhase) :
+    (t.state = TaskRunning ∨ t.state = TaskPassed) ∧ (stepAt t t.«at»).2 = true := by
+  rcases h with h | h
+  · exact standing_implementing h
+  unfold standing at h
+  by_cases hs : (t.state == TaskRunning || t.state == TaskPassed) = true
+  · simp only [hs, ↓reduceIte] at h
+    refine ⟨by simpa using hs, ?_⟩
+    generalize hq : stepAt t t.«at» = q at h
+    obtain ⟨step, ok⟩ := q
+    cases ok
+    · simp [Admitted, StepPhase] at h
+    · rfl
+  · simp only [hs, Bool.false_eq_true, ↓reduceIte] at h
+    exfalso
+    split at h
+    · exact absurd h (by decide)
+    · split at h
+      · exact absurd h (by decide)
+      · split at h
+        · exact absurd h (by decide)
+        · exact absurd h (by decide)
+
+/-- Past the pull request event's guard on the phase its task stands at (`Step.lean`, `pullRequestEvent`), the task
+stands implementing or at a custom step. -/
+theorem implementing_or_step {p : Phase} (h : ¬ (p != Implementing && p != StepPhase) = true) :
+    p = Implementing ∨ p = StepPhase := by
+  by_cases hI : p = Implementing
+  · exact Or.inl hI
+  · by_cases hS : p = StepPhase
+    · exact Or.inr hS
+    · exact (h (by simp [bne_iff_ne, hI, hS])).elim
+
+/-- The held completion's end as a refusal (`endHold`) of a running task at `ti`, at a step of its line: the task, its
+wait cleared and its count of returns raised, is written exempt and entered again at its place (`enter_keeps`); its
+exemption leaves the list. -/
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 theorem endHold_keeps {P : List (String × Int64)} {st : Stepping} (h : ProgressEntry.Keeps P st) {ti : Nat}
     (hlt : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning)
     (hstep : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
@@ -440,6 +485,7 @@ theorem endHold_keeps {P : List (String × Int64)} {st : Stepping} (h : Progress
   · exact absurd rfl hne
   · exact hx
 
+<<<<<<< HEAD
 /-- The task's own pull request as the gate's event leaves it (`gatePull`) reads the event's state and merge base. -/
 theorem gatePull_fields (old : PullRequest) (p : PullRequestEvent) :
     (gatePull old p).state = p.pullRequest.state ∧
@@ -467,7 +513,25 @@ nothing; else the move on (`moveOn`), the held completion's end as work on main 
 (`endHold_keeps`: the task runs, its steps not passed, at its implementation step, which is no merge), and the tell of
 another head (`tellPullRequestAtAnotherHead`) do the rest. -/
 theorem pullRequestEvent_keeps_of
+||||||| merged common ancestors
+/-- **A pull request keeps the invariant within a fact**, given what the move on of a task that stands implementing
+keeps. The event carries the pull request the fact's write left (`EventOK`), so the state's pull request reads as
+before; the move on (`moveOn`), the held completion's end as work on main (`applyOnMain`: the move on, then a passed
+head written, which the invariant does not read) or as a refusal (`endHold_keeps`), and the tell of another head
+(`tellPullRequestAtAnotherHead`) do the rest. -/
+theorem eventKeeps_pullRequest_of
+=======
+/-- **A pull request keeps the invariant within a fact**, given what the move on of a task that stands implementing or
+at a custom step keeps: past its guards the event moves only an implementation's completion, built-in or a pass of a
+custom step of the type implementation (`implementationCompletion`), whose task stands at one of the two phases
+(`implementing_or_step`). The event carries the pull request the fact's write left (`EventOK`), so the state's pull
+request reads as before; the move on (`moveOn`), the held completion's end as work on main (`applyOnMain`: the move on,
+then a passed head written, which the invariant does not read) or as a refusal (`endHold_keeps`, the task running at a
+step of its line, `standing_step`), and the tell of another head (`tellPullRequestAtAnotherHead`) do the rest. -/
+theorem eventKeeps_pullRequest_of
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     (hmove : ∀ (P : List (String × Int64)) (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
+<<<<<<< HEAD
       ProgressEntry.Keeps P st → ti < st.s.tasks.length → standing (st.s.tasks.getD ti default) = Implementing →
       ProgressEntry.Keeps P (moveOn st ti c n w))
     {P : List (String × Int64)} {s : State} {at_ : Core.Time} {p : PullRequestEvent} (h : InvAt P s)
@@ -554,11 +618,20 @@ theorem eventKeeps_pullRequest_of_reset
       let s' := (resetForReplacement st ti).2.s
       s'.ownsPullRequest pr = st.s.ownsPullRequest pr ∧ s'.pullRequest.state = st.s.pullRequest.state ∧
         s'.pullRequest.mergedIntoIssueBase = st.s.pullRequest.mergedIntoIssueBase) :
+||||||| merged common ancestors
+      ProgressEntry.Keeps P st → ti < st.s.tasks.length → standing (st.s.tasks.getD ti default) = Implementing →
+      ProgressEntry.Keeps P (moveOn st ti c n w)) :
+=======
+      ProgressEntry.Keeps P st → ti < st.s.tasks.length →
+      (standing (st.s.tasks.getD ti default) = Implementing ∨ standing (st.s.tasks.getD ti default) = StepPhase) →
+      ProgressEntry.Keeps P (moveOn st ti c n w)) :
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
     EventKeeps step EventPullRequest := by
   intro e s P hk h hok hid
   rw [step_pullRequest hk] at hid ⊢
   have hpend : pendAfter P e = P := by simp [pendAfter, hk, EventAwaitAgent, EventSettleStart, EventPullRequest]
   rw [hpend]
+<<<<<<< HEAD
   by_cases hreview : (e.pullRequest.cause == CauseReview) = true
   · simpa only [pullRequestStep, hreview, ↓reduceIte] using h
   · simp only [pullRequestStep, hreview, ↓reduceIte] at hid ⊢
@@ -597,6 +670,133 @@ theorem eventKeeps_pullRequest_of_reset
     change IdsPositive (prepared.effects ++ result.2) at hid
     rw [hout] at hid ⊢
     exact hOut.invAt fun f hf => hid f (List.mem_append_right _ hf)
+||||||| merged common ancestors
+  have hpr := hok.2.2.2.2 hk
+  -- the predicate the event's answer meets, held opaque so that `split` does not reach under its binder
+  obtain ⟨Q, hQ⟩ : ∃ Q : State × List Effect → Prop,
+      ∀ R, Q R ↔ ∃ st : Stepping, R = (st.s, st.effects) ∧ ProgressEntry.Keeps P st := ⟨_, fun _ => Iff.rfl⟩
+  have hK : ∀ st : Stepping, ProgressEntry.Keeps P st → Q (st.s, st.effects) := fun st hst => (hQ _).mpr ⟨st, rfl, hst⟩
+  suffices H : Q (pullRequestEvent s e.«at» e.pullRequest) by
+    obtain ⟨st, heq, hKs⟩ := (hQ _).mp H
+    rw [heq] at hid ⊢
+    exact hKs.invAt hid
+  have h0 : ProgressEntry.Keeps P { s, effects := [], «at» := e.«at» } := ProgressEntry.Keeps.start h
+  unfold pullRequestEvent
+  simp only [Id.run_bind, id_bind, id_pure, id_run]
+  split
+  · exact hK _ h0
+  rename_i hown
+  have hown' : s.ownsPullRequest e.pullRequest.pullRequest = true := by simpa using hown
+  obtain ⟨hps, hpb⟩ := hpr hown'
+  have h1 : ProgressEntry.Keeps P
+      { s := { s with pullRequest := e.pullRequest.pullRequest }, effects := [], «at» := e.«at» } :=
+    h0.frame ⟨rfl, rfl, rfl, rfl, hps, hpb, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      (ProgressEntry.grows_of_eq rfl rfl)
+  have h2 : ProgressEntry.Keeps P
+      { s := { s with pullRequest := e.pullRequest.pullRequest, movedAt := e.«at» }, effects := [], «at» := e.«at» } :=
+    h0.frame ⟨rfl, rfl, rfl, rfl, hps, hpb, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      (ProgressEntry.grows_of_eq rfl rfl)
+  split
+  · exact hK _ h1
+  rename_i hg
+  simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not, Bool.not_eq_true,
+    Bool.not_eq_false] at hg
+  obtain ⟨⟨hfound, hst⟩, hsp⟩ := hg
+  have hlt : (taskIndex s.tasks e.pullRequest.task).1 < s.tasks.length := (C5Frames.taskIndex_found hfound).1
+  split
+  · exact hK _ h1
+  split
+  · split
+    · split
+      · -- the held completion's end as work on main: the move on, then the passed head written
+        refine hK _ ?_
+        unfold applyOnMain
+        exact (hmove P _ _ _ _ _ h2 hlt hst).fr (fr_task _ _ _ rfl)
+      · -- the held completion's end as a refusal of a task whose steps have not passed (held-end-on-gate 184676bd):
+        -- the task, running, is entered again at its place
+        refine hK _ ?_
+        obtain ⟨hrp, hok⟩ := standing_implementing hst
+        rcases hrp with hrun | hpass
+        · exact endHold_keeps h1 hlt hrun hok _ _
+        · have hsp' : stepsPassed (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) = true := by
+            simp only [stepsPassed, hpass, beq_self_eq_true, Bool.true_or]
+          rw [hsp'] at hsp
+          exact absurd hsp (by decide)
+    · exact hK _ h1
+  · split
+    · split
+      · exact hK _ (hmove P _ _ _ _ _ h2 hlt hst)
+      · exact hK _ h1
+    · split
+      · exact hK _ (tellPullRequestAtAnotherHead_keeps h1 _ _ _)
+      · exact hK _ h1
+=======
+  have hpr := hok.2.2.2.2 hk
+  -- the predicate the event's answer meets, held opaque so that `split` does not reach under its binder
+  obtain ⟨Q, hQ⟩ : ∃ Q : State × List Effect → Prop,
+      ∀ R, Q R ↔ ∃ st : Stepping, R = (st.s, st.effects) ∧ ProgressEntry.Keeps P st := ⟨_, fun _ => Iff.rfl⟩
+  have hK : ∀ st : Stepping, ProgressEntry.Keeps P st → Q (st.s, st.effects) := fun st hst => (hQ _).mpr ⟨st, rfl, hst⟩
+  suffices H : Q (pullRequestEvent s e.«at» e.pullRequest) by
+    obtain ⟨st, heq, hKs⟩ := (hQ _).mp H
+    rw [heq] at hid ⊢
+    exact hKs.invAt hid
+  have h0 : ProgressEntry.Keeps P { s, effects := [], «at» := e.«at» } := ProgressEntry.Keeps.start h
+  unfold pullRequestEvent
+  simp only [Id.run_bind, id_bind, id_pure, id_run]
+  split
+  · exact hK _ h0
+  rename_i hown
+  have hown' : s.ownsPullRequest e.pullRequest.pullRequest = true := by simpa using hown
+  obtain ⟨hps, hpb⟩ := hpr hown'
+  have h1 : ProgressEntry.Keeps P
+      { s := { s with pullRequest := e.pullRequest.pullRequest }, effects := [], «at» := e.«at» } :=
+    h0.frame ⟨rfl, rfl, rfl, rfl, hps, hpb, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      (ProgressEntry.grows_of_eq rfl rfl)
+  have h2 : ProgressEntry.Keeps P
+      { s := { s with pullRequest := e.pullRequest.pullRequest, movedAt := e.«at» }, effects := [], «at» := e.«at» } :=
+    h0.frame ⟨rfl, rfl, rfl, rfl, hps, hpb, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      (ProgressEntry.grows_of_eq rfl rfl)
+  split
+  · exact hK _ h1
+  rename_i hg
+  simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not, Bool.not_eq_true,
+    Bool.not_eq_false] at hg
+  obtain ⟨hfound, hsp⟩ := hg
+  have hlt : (taskIndex s.tasks e.pullRequest.task).1 < s.tasks.length := (C5Frames.taskIndex_found hfound).1
+  split
+  · exact hK _ h1
+  -- past the phase guard the task stands implementing or at a custom step; the proof reads nothing of the completion
+  -- guard that follows
+  rename_i hph
+  have hst := implementing_or_step hph
+  split
+  · exact hK _ h1
+  split
+  · split
+    · split
+      · -- the held completion's end as work on main: the move on, then the passed head written
+        refine hK _ ?_
+        unfold applyOnMain
+        exact (hmove P _ _ _ _ _ h2 hlt hst).fr (fr_task _ _ _ rfl)
+      · -- the held completion's end as a refusal of a task whose steps have not passed (held-end-on-gate 184676bd):
+        -- the task, running, is entered again at its place
+        refine hK _ ?_
+        obtain ⟨hrp, hok⟩ := standing_step hst
+        rcases hrp with hrun | hpass
+        · exact endHold_keeps h1 hlt hrun hok _ _
+        · have hsp' : stepsPassed (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) = true := by
+            simp only [stepsPassed, hpass, beq_self_eq_true, Bool.true_or]
+          rw [hsp'] at hsp
+          exact absurd hsp (by decide)
+    · exact hK _ h1
+  · split
+    · split
+      · exact hK _ (hmove P _ _ _ _ _ h2 hlt hst)
+      · exact hK _ h1
+    · split
+      · exact hK _ (tellPullRequestAtAnotherHead_keeps h1 _ _ _)
+      · exact hK _ h1
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 
 
 theorem eventKeeps_pullRequest_of

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The tests of a reason that a re-admission left carried (record.CarriedNow), each reached through
@@ -37,7 +38,7 @@ const (
 // does, settles the pass it owes (settleOwedPasses), and answers its result.
 func rcApply(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string, fact intake.Fact) intake.Result {
 	t.Helper()
-	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "test", id, fact, admission.engine, admission)
+	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "test", id, fact, admission.engine, admission)
 	if err != nil {
 		t.Fatalf("apply %s: %v", id, err)
 	}
@@ -190,15 +191,32 @@ func TestADefectAReadmissionLeftCarriedStartsTheNextChange(t *testing.T) {
 		root.Status, root.DispatchStatus, root.LastDispatchSeq = "retro", "retro", 1
 	})
 	rcPullRequest(t, pool, rcRoot, 21)
+	var retroWorker claim.Token
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: rcRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"}); err != nil {
+		ctx, records := t.Context(), record.NewStore()
+		runs, err := records.OpenRuns(ctx, tx, []string{rcRoot})
+		if err != nil {
+			t.Fatalf("read the retro run of %s: %v", rcRoot, err)
+		}
+		for _, run := range runs {
+			if run.Ref.Generation() == 1 && run.Ref.Kind() == record.PlaceRetro {
+				if retroWorker != "" {
+					t.Fatalf("more than one open retro for %s in generation 1", rcRoot)
+				}
+				retroWorker = run.Claim
+			}
+		}
+		if retroWorker == "" {
+			t.Fatalf("no worker on the open retro of %s", rcRoot)
+		}
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: rcRoot, Role: claim.RoleImplementer, Claim: retroWorker}); err != nil {
 			t.Fatalf("seed the implementer's row of %s: %v", rcRoot, err)
 		}
 	})
-	reported := rcApply(t, pool, admission, "rc-report", intake.DefectReport{Issue: rcRoot, Role: claim.RoleImplementer, By: "implementer-claim",
+	reported := rcApply(t, pool, admission, "rc-report", intake.DefectReport{Issue: rcRoot, Role: claim.RoleImplementer, By: retroWorker,
 		Text: rcDefect, Head: rcHead})
 	if reported.Refusal != nil || reported.Defect == nil {
-		t.Fatalf("the report in retro = %+v, want it recorded", reported)
+		t.Fatalf("the report in retro = %+v (refusal %+v), want it recorded", reported, reported.Refusal)
 	}
 	if result := rcApply(t, pool, admission, "rc-return", intake.BackwardMove{Issue: rcRoot, Requester: claim.RoleImplementer, To: phase.Implementing,
 		Reason: "check c-after has no pass at the head"}); result.Refusal != nil {

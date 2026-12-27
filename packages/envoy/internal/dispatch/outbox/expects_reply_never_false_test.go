@@ -54,7 +54,7 @@ func TestNoDispatchServerPathWritesExpectsReplyFalse(t *testing.T) {
 						"answer":      "Approve",
 						"urgency":     "high",
 					}
-					item, err := envelope(event, "spec")
+					item, err := envelope(event, "spec", nil)
 					if err != nil {
 						t.Fatalf("envelope: %v", err)
 					}

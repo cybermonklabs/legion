@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+exports_files(
+    ["main.go"],
+    visibility = ["//tools/moves/registry:__pkg__"],
+)
+
+go_library(
+    name = "registryinputs_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/tools/moves/internal/registryinputs",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "registryinputs",
+    embed = [":registryinputs_lib"],
+    visibility = ["//tools/moves/registry:__pkg__"],
+)

@@ -16,6 +16,7 @@ func deferredStuck(pr PullRequest, row Row) DeferredStuck {
 	return DeferredStuck{Repo: pr.Repo, Number: pr.Number, Head: pr.Head, Record: row.Record, Version: row.Version}
 }
 
+<<<<<<< HEAD
 // reviewedHead is row keeping the commit a review step's completion read, as the engine's
 // recordStepReview keeps it before the move can raise another agent's entry: the step's next task
 // names it as the last reviewed commit. Only a step's run keeps a type, so a run that kept the type
@@ -34,6 +35,36 @@ func reviewedHead(s State, row Row, entry Run, r Report) Row {
 		if !isHead(r.Commit) {
 			return row
 		}
+||||||| merged common ancestors
+// reviewedHead is row keeping the commit a review step's completion read, as the engine's
+// recordStepReview keeps it before the move can raise another agent's entry: the step's next task
+// names it as the last reviewed commit. Only a step's run keeps a type, so a run that kept the type
+// review is a step's. Only the entry that stands moves it, from a run whose given task no generation
+// clear emptied. A role the deployment defines keeps one commit; a role of the issue's plan keeps
+// each agent's newest review under the run's claim and entry, and only a commit spelled as a head,
+// since the task names it as one.
+func reviewedHead(s State, row Row, entry Run, r Report) Row {
+	if entry.Role != r.Role || !entry.ReviewType || !entry.Given || r.Entry != entry.Entry {
+		return row
+	}
+	if keepsOneCommit(s, r.Role) {
+		if r.Commit != "" {
+			row.ReviewedHead = r.Commit
+		}
+		return row
+	}
+	if !isHead(r.Commit) {
+		return row
+=======
+// reviewedHead keeps the given review run's head under its claim and entry, before an ensuing move
+// can start another agent. The next task can only name a commit spelled as a head.
+func reviewedHead(row Row, entry Run, r Report) Row {
+	if entry.Role != r.Role || !entry.ReviewType || !entry.Given || r.Entry != entry.Entry {
+		return row
+	}
+	if !isHead(r.Commit) {
+		return row
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 	}
 	row.Reviews = putReviewRead(row.Reviews, ReviewRead{Claim: entry.Claim, Head: r.Commit, Entry: entry.Entry})
 	row.ReviewedHead = r.Commit

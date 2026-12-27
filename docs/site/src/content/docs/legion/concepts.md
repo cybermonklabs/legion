@@ -17,7 +17,7 @@ section can use the words without stopping to explain them.
 - **Agents** are [Oh My Pi](https://github.com/cybermonklabs/oh-my-pi) sessions. Under the Kubernetes
   runtime each issue runs in one pod of its own, from one published worker image: every agent of
   the issue runs in that pod, each in Linux namespaces of its own, and talks to the daemon over a
-  connection the pod dials back. A phase worker's role, a role of the deployment among them, may run on Claude Code instead, under either
+  connection the pod dials back. A phase worker of Legion's own may run on Claude Code instead, under either
   runtime (`worker_backends` in `legion.yaml`); it does the same work through the same `legion`
   tool and keeps its conversation the same way.
 - **[Dispatch](/legion/dispatch/)** is where people and agents meet: the issue, its spec, the
@@ -60,8 +60,9 @@ permissions. The account installing the App chooses those repositories.
 The bundle holds a token for each owner the App is installed on, plus any configured rename
 aliases, except an owner whose mint GitHub definitively refuses.
 Each token is minted with the role's own permissions, cut to what the installation grants:
-the implement App's write set for implementers, mergers and implementation roles, and the
-review App's set for the other roles. Each issue-pod role sees its own bundle.
+the implement App's write set for implementers, mergers and roles of the issue's plan of type
+`implementation`, and the review App's set for the other roles. Each issue-pod role sees its own
+bundle.
 The issue's repository chooses the default directory, including rename routing.
 The controller's bundle holds read-only tokens for the review App's installations.
 `legion gh`, the `gh` wrapper every pane and pod runs, reads the directory of the owner of the
@@ -165,7 +166,7 @@ Dispatch shows it `in_progress`, and no role of it works: the architect's `sign_
 under it is open, it goes back by itself to the phase it held, a held test, review or acceptance
 as the first step of its plan after the implementer's (`testing` on the default steps) unless its
 pull request merged during the wait, with a task that names the children that merged during
-the wait. A merge into another issue's branch is no merge of the parent or of a child here. The
+the wait. A merge into another issue's branch or a join branch is no merge of the parent or of a child here. The
 return asks for no merge of the base into its branch, which takes its base under the
 rules of any other pull request.
 Parent checking uses the pushed parent head merged with the needed base tip in the tester's or reviewer's private checkout.
@@ -208,17 +209,40 @@ after origin rewrote or deleted its branch may not be kept.
 | `planning` | planner | Writes the implementation plan into the issue's `plan.md` document. | review App |
 | `implementing` | implementer | Writes the change, proves it works, pushes `legion/<KEY>` and opens the pull request. | implement App |
 | `testing` | tester | Runs the changed surface for real, tries to break it, judges whether the tests would catch what breaks, and reads CI for everything static; reports `pass` or `fail`. | review App |
+<<<<<<< HEAD
 | `reviewing` | reviewer | Reviews the task's own pull request and the ready links [that take part in the round](#the-merge). Posts findings as a GitHub comment review and completes with `approve` or `changes` at the commit it read. | review App |
 | `step` | the role named by the deployment or plan | Runs a step of a role the deployment or plan defines. It writes no handoff. A role of type `review` completes with `approve` or `changes` at the commit it reviewed. Other roles complete with `pass` or `fail` at their workspace commit. The issue's Dispatch status is `in_progress`. | the App its `github_app` names, the review App by default |
 | `accepting` | the architect | For `acceptance:owner`, reads the Verification document and its results, the tester's handoff and the reviewer's completion verdict at the reviewed head where those steps precede acceptance. The issue's own architect accepts with `sign_off`, or sends the task back to an earlier step. Acceptance starts the next step, or the merge and retro together if it is the last step. The daemon sends the architect an `owner-step` notice when acceptance starts ([Troubleshooting](/legion/legion/troubleshooting/#an-acceptance-waits-and-its-architect-says-nothing)). The daemon refuses acceptance while an issue beneath it is still in the workflow and not in `verifying`. An open child moves the parent to `awaiting_children`. No worker holds `accepting`, and the issue's Dispatch status stays `needs_review`. | review App |
 | `retro` | implementer | Writes down what the work taught, as one comment on the issue, and brings up to date whatever the repository's instructions require the pull request description to say about the paths it changes. It commits nothing, moves no work back and holds neither the merge nor the close: the pass of the task's last step gives it to the implementer as a task with no phase, beside the merger's start, and where the task has no acceptance step it reports a requirement it finds unmet as a defect. Only an issue whose run started before the retro moved beside the merge stands in this phase, before its merge. | implement App |
 | `merging` | merger | Merges the task's own pull request and each ready linked pull request the round approved under the base branch's rules. An open draft on a task's branch can still hold the move to `verifying` and the close. | implement App |
+||||||| merged common ancestors
+| `reviewing` | reviewer | Reviews the task's own pull request and each open linked pull request that is not a draft on GitHub, and submits on each an approval of its head, or changes requested. | review App |
+| `step` | the role of the deployment the step names | Runs each step of a role the deployment defines (`roles` in `legion.yaml`, below). Its agent does what its `prompt_file` asks, writes no handoff, and reports `pass` or `fail` with the commit its workspace stands on. The issue's Dispatch status is `in_progress`. | the App its `github_app` names, the review App by default |
+| `accepting` | the architect | Where the issue's plan has the step `acceptance:owner`: reads each check of the issue's Verification document with its latest result, the tester's handoff and the reviewer's approval of the head where those steps come before the acceptance, and accepts the issue (on to the task's next step, or, where the acceptance is its last step, to the merge and the retro, which start together) or sends it back to an earlier step of its task. The acceptance is the step of the issue's own architect, never of an architect above it: the daemon tells that architect the acceptance as an `owner-step` notice at the move into `accepting`, and tells it again when no turn of it heard the step (see [An acceptance waits and its architect says nothing](/legion/legion/troubleshooting/#an-acceptance-waits-and-its-architect-says-nothing)). The daemon refuses the acceptance while an issue beneath it is still in the workflow and not in `verifying`, and an open child moves it to `awaiting_children`. No worker holds this phase; the issue's Dispatch status stays `needs_review`. | review App |
+| `retro` | implementer | Writes down what the work taught, as one comment on the issue, and brings up to date whatever the repository's instructions require the pull request description to say about the paths it changes. It commits nothing, moves no work back and holds neither the merge nor the close: the pass of the task's last step gives it to the implementer as a task with no phase, beside the merger's start, and where the task has no acceptance step it reports a requirement it finds unmet as a defect. Only an issue whose run started before the retro moved beside the merge stands in this phase, before its merge. | implement App |
+| `merging` | merger | Reads each pull request of the issue and merges the task's own and each ready linked one whose approval stands at its head, under the base branch's own rules. A draft linked pull request does not merge in this round, but still holds the move to `verifying` and the close while open. | implement App |
+=======
+| `reviewing` | reviewer | Reviews the task's own pull request and each open linked pull request that is not a draft on GitHub, and submits on each an approval of its head, or changes requested. | review App |
+| `step` | the role of the issue's plan the step names | Runs each step of a role the issue's plan defines (a `plan_role` block, or a role file of the issue's repository, below). Its agent does what the role's prompt asks, writes no handoff, and reports `pass` or `fail` with the commit its workspace stands on. The issue's Dispatch status is `in_progress`. | the implement App for the type implementation, the review App for another type or for none |
+| `accepting` | the architect | Where the issue's plan has the step `acceptance:owner`: reads each check of the issue's Verification document with its latest result, the tester's handoff and the reviewer's approval of the head where those steps come before the acceptance, and accepts the issue (on to the task's next step, or, where the acceptance is its last step, to the merge and the retro, which start together) or sends it back to an earlier step of its task. The acceptance is the step of the issue's own architect, never of an architect above it: the daemon tells that architect the acceptance as an `owner-step` notice at the move into `accepting`, and tells it again when no turn of it heard the step (see [An acceptance waits and its architect says nothing](/legion/legion/troubleshooting/#an-acceptance-waits-and-its-architect-says-nothing)). The daemon refuses the acceptance while an issue beneath it is still in the workflow and not in `verifying`, and an open child moves it to `awaiting_children`. No worker holds this phase; the issue's Dispatch status stays `needs_review`. | review App |
+| `retro` | the agent of the last implementation step, or the owner if none | Writes one comment on the issue about what the work taught and updates the pull request description as the repository requires. If the task has no acceptance step, the agent reports any unmet requirement it finds as a defect. It commits nothing, moves no work back and holds neither the merge nor the close. The pass of the task's last step gives it to its agent as a task with no phase, beside the merger's start. Only an issue whose run started before the retro moved beside the merge stands in this phase, before its merge. | the agent's App |
+| `merging` | merger | Reads each pull request of the issue and merges the task's own and each ready linked one whose approval stands at its head, under the base branch's own rules. A draft linked pull request does not merge in this round, but still holds the move to `verifying` and the close while open. | implement App |
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 | `verifying` | none | The issue's pull request has merged, and its close waits ([the close](#the-close)): for each check of its Verification document to pass, for its production check, for each issue beneath it, for a defect or for a next change. It holds no admission slot, and its Dispatch status is `testing`. A retro beside the merge that still runs goes on while the issue verifies, and the close does not wait for it. | none |
 
+<<<<<<< HEAD
 A failed test, a reviewer's `changes` verdict or a failed step of a role the deployment or plan defines sends the task back to the first implementation step before the failed step, or to the earlier step a failure names with `return_to`.
+||||||| merged common ancestors
+A failed test, a request for changes on a pull request in the review round or the fail of a step of a role of the deployment or of the issue's plan sends the issue back to the first step of the type implementation before the step that failed (the implementer's `implementing`, unless a role of the deployment or of the plan of that type stands before it), or to the earlier step a fail names with `return_to`.
+=======
+A failed test or review of a task's own implementation sends the work back to the last implementation step before it.
+A failed step that does not attest sends the work back to the first implementation step before it.
+A failure report that names an earlier step of the same task with `return_to` uses that step instead.
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 The change then runs the issue's steps after that step again, with testing before review in the default steps.
 
 If a pull request moves during acceptance and the merge waits for attestations, its architect can use `request_backward_move` to return the task to its earlier `testing` step.
+If more than one earlier step runs in the requested phase, set `return_to` to the number of the step you want.
 The tester reads the new head on the same branch and plan.
 The merge still needs evidence for that head.
 
@@ -241,19 +265,52 @@ GitHub enforces the base branch's required checks at the merge.
 The table is the line of the **default steps**.
 Each architect of a tree, the root's or a sub-architect's, owns each issue that stands in that tree.
 The owner can give an issue a **plan** that picks its steps and their order.
-Its task names some of `planner implementer tester reviewer acceptance:owner`, roles the deployment defines, and roles the plan defines, each named once,
-with `implementer` among them and before each `tester`, `reviewer` and `acceptance:owner` step,
-since each of those reads the pull request the implementer opens,
-and after each other step of the type implementation,
-since Legion's retro is done by the implementer,
-where `acceptance:owner` is the architect's own acceptance in `accepting`.
+Its task can repeat a role, and each occurrence is a separate step.
+Two steps of the same role with the same key use the same agent and session.
+If a task implements work, its first step of the type `implementation` opens the task's pull request.
+Later implementation steps work on the same pull request.
+Steps of the types `testing` and `review` must follow the last implementation step, except for the owner's acceptance.
+The architect does `acceptance:owner` in the `accepting` phase; a task may name it before implementation and again later.
+A task with more than one acceptance requires the positive step number in `sign_off`'s `place` field, or Legion refuses `PLACE_REQUIRED`.
+With just one acceptance, the owner can omit `place`.
+Legion refuses a number below 1 with `INVALID_PLACE`.
+Legion refuses a different acceptance place with `SIGNOFF_STALE_ENTRY`.
+None of these refusals records a sign-off.
+
+A task can name an existing pull request of the issue's repository as its work, as in `:::plan_task{#bump pull_request="acme/widgets#41" steps="reviewer acceptance:owner"}`, such as a bot's update of a dependency.
+Dispatch writes `pull_request` from the block schema version its manifest names as the attribute's `creatable_since`, and refuses it before that.
+No agent of that task makes its work: its steps run `legion working-copy --branch legion/<KEY>.<task> --ref <head-branch>` to read the pull request in the task's own working copy, and its merger merges it.
+`--branch` names the working copy's directory; `--ref` selects the pull request's head branch on origin without tracking it for a push.
+Legion writes nothing to that pull request's branch, and opens, closes or resets nothing.
+The task's own `tester` and `reviewer` steps attest the pull request; a plan that names no such step for it runs as written.
+Where such a step fails, the task goes on to its next step with the report, and the step runs again at the pull request's current head once the task's last step has passed.
+The task's `needs` gate its start, but their work is not joined into the pull request.
+Legion refuses a plan when another task already holds its pull request and identifies the holder, even on the same issue.
+If the default plan or an earlier plan would take a pull request that another task holds, Legion tells the architect and starts no work on that plan.
+A later version cannot give a bound pull request to another task.
+Legion refuses a plan that names a pull request in another repository.
+If GitHub cannot supply a head branch in the issue's repository, such as when the branch is in a fork, Legion tells the architect and does not assign the pull request.
+At the merge gate, an update that consists only of merges of main does not require a new test, review or owner acceptance from Legion.
+The repository's required checks still apply.
+If GitHub refuses a merge for a conflict or a required check that the change fails, the merger returns the task with that reason.
+Legion wakes the named tester or reviewer, or tells the owner if the plan names no such step.
+The task stays in merging.
+Where Dispatch opened the issue for a pull request no issue owned, and the owner gives no plan, the default task has that pull request as its work and runs the default steps less every step of the type `implementation`.
+
 The plan defines each of its roles in a `plan_role` block such as `:::plan_role{#prober type="testing" model="<a listed model>"}`, whose text is the role's prompt.
 Dispatch writes such a block from the block schema version that its manifest names as `plan_role`'s `creatable_since` and refuses one before that; Legion reads and runs each role a stored plan's blocks define.
+<<<<<<< HEAD
 A step of such a role runs in the phase `step`. Its agent follows the block's prompt and completes
 without a handoff report. A role of type `review` sends a [review verdict](#review-signalling) and
 the reviewed commit. Other roles send `pass` or `fail` and the workspace commit. The issue's
 Dispatch status is `in_progress`. The agent uses the implement App for type `implementation`
 and the review App for any other type or for none.
+||||||| merged common ancestors
+A step of such a role runs in the phase `step`: its agent does what the block's prompt asks, writes no handoff, and reports `pass` or `fail` with the commit it read, the issue's Dispatch status is `in_progress`, and the agent acts on GitHub as the implement App for the type implementation and as the review App for another type or for none.
+=======
+A step may also name a role the issue's repository defines with a role file, `.legion/roles/<role>.md`, which Legion adds to the roles the plan defines when it takes the plan (below).
+A step of such a role runs in the phase `step`: its agent does what the role's prompt asks, writes no handoff, and reports `pass` or `fail` with the commit it read, the issue's Dispatch status is `in_progress`, and the agent acts on GitHub as the implement App for the type implementation and as the review App for another type or for none.
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 Any other step may carry a key after its role, as in `planner:a implementer:a tester reviewer`.
 This records that one agent works those steps.
 A key holds lowercase letters, digits and hyphens, starts with a letter and holds at most 32 bytes.
@@ -304,40 +361,41 @@ rest of it. Each reason quotes the plan's words and lists its task ids within a 
 and a task id outside the form Dispatch records a step's task under (lowercase letters, digits and
 hyphens, starting with a letter or a digit, at most 64 bytes) is refused, so the answer has a bound in bytes
 whatever the plan holds.
-Each task with a step of the type implementation needs a step that attests its work: a step of the type testing or review after its last step of the type implementation, such as `tester` or `reviewer` but never `acceptance:owner`, or such a step of a task that needs it and has no step of the type implementation, directly or through tasks with none.
-Legion refuses a new plan that leaves a task with neither, and a later version that adds such a task, changes one (its steps, text, needs or merges, or a role its steps name), or takes away the step or task that attested an existing task, naming the task and how to attest it (`task <id> has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, …`); the daemon logs one line of each such refusal, event `plan_refused_unattested`, naming the issue, the version, each such task and its reason.
-Legion judges this rule when it records the version, against the plan in force then, after the checks above: a plan that both breaks one of those checks and leaves a task unattested is refused for the first, and for the second when it is given again.
-A step the version keeps as Legion stored it is judged at the type its role had when it was stored, as the work is judged when it runs, so a role whose type the deployment changed since attests only where its stored type does; a step the version writes takes its role's type now.
+Legion does not require a tester or reviewer. A later version may remove the last step that checks a task's work if the change meets the other plan checks.
+
 For an issue whose experiment group runs the project's default steps, the version is refused `PLAN_NOT_TAKEN`, as any version that changes more than the text of the task `default` is.
 A plan given before the issue's work starts, over a plan in force that only earlier owners gave, is a new plan, since the issue's first step passes that plan over.
-A give again of the version in force, and a later version that leaves such a task of the plan in force as it was (a task the version does not change, unattested there too), are taken, and the daemon logs one warning, event `plan_would_refuse`, naming the issue, the version, the task and the same reason; a later release refuses them too.
-A project's `default_steps` that leave the task `default` with neither load, and boot and `legion config check` warn of them; Legion's own default steps pass the rule.
 An issue whose owner gives it no plan, or a task with
 no steps, runs the project's default steps, `projects.<KEY>.default_steps` in `legion.yaml`,
 which are `planner implementer tester reviewer acceptance:owner` unless the project sets others;
-so does an issue whose work started before its owner gave it a plan, until the owner stops that
-task with `stop_task` and gives a plan whose one task replaces it.
+so does an issue whose work started before its owner gave it a plan: a later version can change
+its task `default`, but not remove it once it has implementation work.
+A task has implementation work if it holds a branch, a pull request or a run of a step.
+Unmerged work that the record still attributes to the task from an earlier run also counts.
+A later version that removes such a task is refused with `PLAN_REFUSED` whatever the task's state,
+but done or left, with a reason that names the task and its work: removing that work needs a
+recorded disposition of it, which this release cannot take, so keep the task in the plan.
+A plan that waits for a parked child to restart or for another tree to release it is judged against the work that run would carry.
+Giving the same waiting version again as a different owner does not bypass the check.
 Set `default_steps` only once every daemon that reads the file runs a release that knows it: an
 earlier daemon refuses the whole file (`Unknown key "projects.<KEY>.default_steps"`).
 A version of `plan.md` that Dispatch serves as a stored file's bytes, one the document keeps from the file it was before a Markdown upload under `plan.md` made it the plan, is no plan: `register_plan` refuses it `409 PLAN_VERSION_STORED_FILE`, which names the version and asks for a version of the plan written as Markdown, and records nothing, never a plan with no tasks.
-An issue that leaves its tree, as an orphan admitted again as a root of its own does, takes no plan
-its earlier owner gave: at its first step Legion deletes that plan, logs
-`workflow: a plan of an earlier owner is not taken`, and tells the issue's architect once, in a
-`plan-not-taken` notice, which version it did not take and which plan the step runs instead, the
-new owner's or the default steps.
-An issue that a project's experiment drew into a group whose issues run the project's default
-steps (an arm's `plan: default`) runs the task `default`.
-Its owner can give a version that changes nothing but the text of that running task, which Legion
-takes as for any issue.
+When an issue enters another tree or starts again as its own root, its first step normally takes the new owner's plan or the default steps.
+If that selection would omit unmerged work from an earlier owner's plan, Legion keeps the earlier plan and tells the receiving owner why.
+If the first step's role or model is no longer available, Legion keeps the plan and holds the task until the owner can give it a runnable step.
+An arm with `plan: default` normally runs the task `default`.
+Legion keeps a plan that an older release ran in that group if switching to the default steps would omit unmerged work.
+Its owner can still give a version that changes only the text of a running task.
 Once the daemon records the issue, every other `register_plan` of its owner and every `stop_task`
 are answered `409 PLAN_NOT_TAKEN`, naming the group.
-A plan its owner or an earlier owner gave before the issue's first step is deleted at that step.
+At its first step the group passes over a plan that has no implementation work.
 Each version it deletes is logged as
 `workflow: a plan is not taken: the issue's group runs the project's default steps`.
 It is not logged as an earlier owner's plan.
 The step tells them in one `plan-not-taken` notice, which names each version and the group and
 offers no `register_plan`.
 
+<<<<<<< HEAD
 A deployment can define roles of its own in `legion.yaml`: `roles` names each one with its `type`
 (one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types`
 adds) and its `prompt_file`, and may name its `model` and its `github_app`, `implement` or
@@ -350,9 +408,46 @@ retro. These roles run at `step` and use the completion described under [Handoff
 A role the deployment no longer defines stops each task that still has a step of that role, and the task's owner is
 told (`docs/deployment.md`, "Roles the deployment defines").
 The project's `default_steps` and the operator's `legion claims spawn` take Legion's roles and the deployment's, but no role an issue's plan defines.
+||||||| merged common ancestors
+A deployment can define roles of its own in `legion.yaml`: `roles` names each one with its `type`
+(one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types`
+adds) and its `prompt_file`, and may name its `model` and its `github_app`, `implement` or
+`review` (`review` where it names none, and the only one a role of the type `review` may name).
+The loader and `legion config check` judge these keys and the state's settings show them.
+`worker_backends`, `role_config_files` and `worker_stall_backstop_hours` take such a role.
+A step of such a role reads no pull request, so a plan may put it at any place, except that a role
+of the type implementation stands before the `implementer` step, since Legion's retro is done by
+the implementer. It runs at `step` and reports `pass` or `fail`: a fail sends the work back as a
+failed test does. A role the
+deployment no longer defines stops each task that still has a step of it to run, and its owner is
+told (`docs/deployment.md`, "Roles the deployment defines").
+The project's `default_steps` and the operator's `legion claims spawn` take Legion's roles and the deployment's, but no role an issue's plan defines.
+=======
+A role the plan defines, by its block or by a repository's role file, has a `type`, one of Legion's
+five (`design`, `planning`, `implementation`, `testing` and `review`) or any other label that
+follows the role grammar. It may name a `model` the deployment lists (`models` in `legion.yaml`).
+The deployment does not define roles.
+
+When a step names a role that neither Legion nor a `plan_role` block defines, `register_plan`
+looks for `.legion/roles/<role>.md` in the issue's repository. It checks the plan before reading
+any files and reads the files for one registration at one commit of the default branch. It
+records each role with that version of the plan. Later versions reuse the definition for a role
+that the current plan got from a file. See [Guides for your repository](/legion/legion/repository-guides/#a-file-that-defines-a-role-of-its-own)
+for the file format.
+
+A missing definition or an invalid role file refuses the plan with `409 PLAN_REFUSED`.
+If a file is invalid, the refusal names the file, the commit and what is wrong.
+A failed GitHub read returns `502 REPOSITORY_READ_FAILED`. Neither refusal records a plan.
+
+A step of a role of the plan runs at `step` and reports `pass` or `fail`: a fail sends the work back
+as a failed test does. One of the type `testing` or `review` stands after the task's last
+implementation step, as Legion's tester and reviewer do; one of another type may stand at any place.
+The project's `default_steps` and the operator's `legion claims spawn` take Legion's roles alone,
+never a role an issue's plan defines.
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 
 A step a plan leaves out hands its duty on.
-With no preceding tester step, the reviewer runs the applicable non-CI checks itself with their controls at the reviewed head, beside whatever a step of a role of the deployment records as its prompt file asks.
+With no preceding tester step, the reviewer runs the applicable non-CI checks itself with their controls at the reviewed head, beside whatever a step of a role of the plan checks as its prompt asks.
 At every acceptance with neither preceding tester nor reviewer, the architect independently decides those checks.
 An implementation author's pass is not independent evidence.
 With no reviewer step, no reviewer approves the head, so on a base that
@@ -632,12 +727,26 @@ its author (the role and the session it was written under), the head (`Handoff c
 body as the worker sent it; a reader reads the record again with
 `dispatch handoff-read --version <n>`. A handoff is the copy that survives: when a worker
 comes back after a restart, or a memory disagrees with a record, the record wins. The issue's
+<<<<<<< HEAD
 Conversation in Dispatch lists every version, and opens each to its fields. The merger and the
 architect write no handoff. A role defined by the deployment or plan also completes without a
 `report`. A role of type `review` sends its verdict and reviewed commit as described under
 [Review signalling](#review-signalling). Other roles send `pass` or `fail` and the commit their
 workspace stands on. Later steps receive the verdict and summary in their task, as does the step
 a failure sends work back to.
+||||||| merged common ancestors
+Conversation in Dispatch lists every version, and opens each to its fields. The merger writes
+none, and nor does the architect. A step of a role of the deployment writes none either: it
+reports the verdict `pass` or `fail` and the commit its workspace stands on. The task of each
+later step of its task names `Step <i> (<role>) reported: <verdict>.` with its summary, at that
+step's start and at a resume, and so does the task of the step its fail sends the work back to.
+=======
+Conversation in Dispatch lists every version, and opens each to its fields. The merger writes
+none, and nor does the architect. A step of a role of the issue's plan writes none either: it
+reports the verdict `pass` or `fail` and the commit its workspace stands on. The task of each
+later step of its task names `Step <i> (<role>) reported: <verdict>.` with its summary, at that
+step's start and at a resume, and so does the task of the step its fail sends the work back to.
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 
 A handoff's body is `head`, the commit the phase ended at, and, where the role has one, a `note`
 of at most 1,000 characters that tells the next role how to run the issue's checks in the worker
@@ -725,15 +834,15 @@ GitHub enforces any repository rule that requires another approval at the head t
   result. The merge does not start a new round or require another completion.
   If no merge request is open, the daemon tells the phase's worker or owning architect about
   the conflict once per credited launch. It can retry a first delivery with no named holder.
-  Where every step of the task has run, in `accepting` with no step of its task after the
-  acceptance, or in `retro` on a run from before the retro moved beside the merge, the merge comes
-  next, so the conflict waits there whatever the base requires, and the daemon acts once the issue
-  enters `merging`.
+  If the task stands at its last step in `accepting`, or in `retro` on a run from before
+  the retro moved beside the merge, the merge comes next.
+  The conflict waits for `merging`, whatever the base requires.
+  At an earlier acceptance, the daemon checks whether the conflict needs a merge forward before the next step.
   When it acts, the issue keeps its phase and takes no admission slot for the merge. Before
   `merging` the agent of the task's implementation step (the implementer on the default steps) is
   asked on its role topic to merge the base forward in the issue workspace and push, with no
-  handoff and no completion for it, and the reviewer or the role of the deployment or of the
-  issue's plan holding the phase (at `step`) is told to stop writing the workspace and not to
+  handoff and no completion for it, and the reviewer or the role of the issue's plan holding the
+  phase (at `step`) is told to stop writing the workspace and not to
   complete its phase at the old head, and keeps its turn, its background jobs, its process and its
   session. In `merging` the merger is asked: the merge is its own, and it resolves the conflict
   itself. Each launch of the merger is told the merge forward it owes one time, a launch that comes
@@ -785,6 +894,13 @@ GitHub enforces any repository rule that requires another approval at the head t
   refused `HANDOFF_NOT_CURRENT_STEP`: no task moves and no completion fact is recorded, its key
   stays unspent, and the worker ends its turn without completing. The daemon tells the claim of a
   plan's task it owes nothing.
+- **A keyed agent's completion from behind its later work.** A step key names an agent that can
+  work more than one step of its task under one claim, so a turn of an earlier step can still send
+  a completion once the claim works a later one. A grant carries the claim's work revision at its
+  mint, which moves each time the claim is given a task and each time its work is taken back, and
+  a keyed claim's completion whose grant is of an older revision is refused
+  `HANDOFF_GRANT_SUPERSEDED`: nothing is recorded, no task is queued, and the worker ends its turn
+  without completing. A step is completed only from the turn of its own task.
 - **An implementer's completion without an eligible own pull request** is refused (`HANDOFF_NO_PULL_REQUEST`).
   For an open pull request, the head must match the completion's commit.
   An eligible recorded merge of the change's own pull request can permit completion.
@@ -810,7 +926,7 @@ GitHub enforces any repository rule that requires another approval at the head t
   or any other of the 41 moves back a task's line can make, such as `testing-reviewing` on a
   task whose reviewer step comes before its tester step —
   beside the round count.
-  A step of a role the deployment or the issue's plan defines moves back from `step`, the phase it
+  A step of a role the issue's plan defines moves back from `step`, the phase it
   runs as: its fail back to the implementer is `step-implementing`, and a move from one such step
   back to another is `step-step`.
   A move made while the daemon's request to merge the base forward onto
@@ -891,7 +1007,16 @@ and the base. The issue then ends by that architect's `done` on a child, or by a
 a root, without waiting for the base to merge. The merge that carries the change to the default
 branch or to a branch that is not another issue's closes the open pull requests of the issue's
 other tasks, with `Merged in #<n>.`, and the production check, where the project runs one, waits
-for it. A path into another issue's join branch ([another issue's
+for it. A wait on the branch of another task of the other issue is carried by the merge of that
+issue's task that merges into the default branch only where GitHub shows that task's branch
+holding the change: the daemon asks GitHub's compare of the merge commit the change stands at on
+that branch with the head of the merged pull request, whose tree the merge puts on the default
+branch whether GitHub merged or squashed it, and opens the check where the answer is ahead or
+identical. Any other answer, a failed read, or a commit the record does not hold spends the
+wait, opens no check, and tells the architect in a `pr-merged-into-base` notice that Legion cannot
+confirm the change reached the default branch. A merge into the join branch made of the pull
+request's own head leaves the wait on that head, which a later merge of it carries. A path into
+another issue's join branch made of another branch ([another issue's
 branch](/legion/legion/running-legion/#the-github-apps)), directly or through another base, opens
 no production check, records no wait and closes no other task's pull request, and the
 `pr-merged-into-base` notice tells the architect why: the change does not reach its task's branch
@@ -1010,7 +1135,7 @@ For an open issue whose own pull request merged, it reports a missing `before_me
 The checks themselves can still hold the close until their required passes stand.
 
 If the owner stops the task and restarts it with a revised plan, the restarted work takes the eligible reports of its generation.
-This applies when the task keeps its ID or a new task replaces it.
+This applies when the task keeps its ID, or when a new task replaces a task with no implementation work.
 The same applies when a person's `todo` on a root held for a stopped task restarts it at its first step.
 Legion records which task carries each report.
 Each later start of that task's first step names those reports, including a start held for open children, a start that waited for the tasks it needs, and a start after the task is stopped and restarted again.
@@ -1380,10 +1505,11 @@ daemon refuses a backward move of a closed issue. A requirement that the retro f
 the architect of the tree's root, which puts it to you as one decision. A requirement that another
 open child of the same parent carries is pending and goes to no one. If the issue is still open but
 its pull request merged, the retro reports an unmet requirement as a defect with `report_defect`,
-which starts the issue's next change. A pull request that merged into another issue's branch is the
-exception: that issue stays in `merging` until you, or for a child its architect, end it with
-`done`, so its retro sends an unmet requirement to the architect of the tree's root, as after a
-close.
+which starts the issue's next change. A pull request that merged into another issue's branch or a
+join branch is the exception: that issue stays in `merging` until you, or for a child its
+architect, end it with `done`, or, after a merge into a join branch, whose change is on no base,
+until a later merge of the task's branch, so its retro sends an unmet requirement to the architect
+of the tree's root, as after a close.
 
 The retro ends with its report, which rates the plan as every retro does, or 24 hours after it
 starts, with no rating. A `todo` that runs the issue again also ends it. The issue's status stays

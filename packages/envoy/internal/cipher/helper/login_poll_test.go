@@ -326,8 +326,9 @@ func TestALoginThatLapsesAfterUnansweredPollsNamesThem(t *testing.T) {
 // TestALoginPollsWaitEndsAtTheCodesLifetime: no wait passes the code's lifetime. With 2 s of it
 // left, a 503 that grows the interval to 6 s waits what is left, and a code that lapses in that
 // wait is polled no more and records the outage before it.
+//
+//nolint:paralleltest // its code lapses 2 s of the wall clock after its first wait, and pollLogin reads the wall clock again before the one poll it makes then, so a stall of the process past 2 s between the two leaves no poll, and the row asserts exactly one; the package's parallel tests beside it make such a stall likelier.
 func TestALoginPollsWaitEndsAtTheCodesLifetime(t *testing.T) {
-	// Not parallel: its code lapses 2 s of the wall clock after its first wait, and pollLogin reads the wall clock again before the one poll it makes then, so a stall of the process past 2 s between the two leaves no poll, and the row asserts exactly one; the package's parallel tests beside it make such a stall likelier.
 	r := newPollRig(t, -2, answering(http.StatusServiceUnavailable, ""))
 	waitFor(t, func() bool { return r.b.LoginStatus().State == "expired" })
 	got, _ := r.seen()
@@ -345,8 +346,9 @@ func TestALoginPollsWaitEndsAtTheCodesLifetime(t *testing.T) {
 // interval would poll as fast as the broker answers authorization_pending. A longer interval is
 // waited whole, as RFC 8628 section 3.5 has it. x/oauth2 reads an interval or a lifetime of 0 as
 // none.
+//
+//nolint:paralleltest // its 890 s row asserts two whole waits of 890 s on a code of 900 s, and pollLogin waits min(interval, what is left of the code), so a stall of the process past 10 s before the second wait shortens it; the package's parallel tests beside it make such a stall likelier.
 func TestALoginPollHoldsTheBrokersIntervalAndTheCodesLifetime(t *testing.T) {
-	// Not parallel: its 890 s row asserts two whole waits of 890 s on a code of 900 s, and pollLogin waits min(interval, what is left of the code), so a stall of the process past 10 s before the second wait shortens it; the package's parallel tests beside it make such a stall likelier.
 	const s = time.Second
 	for _, c := range []struct {
 		name     string
@@ -399,8 +401,9 @@ func TestALoginPollHoldsTheBrokersIntervalAndTheCodesLifetime(t *testing.T) {
 // a longer lifetime or none, or the answer's round trip, which x/oauth2 takes off the lifetime.
 // It names what must change at the broker, worded from that cause, not asking again, which would
 // meet the same answer, but where the round trip ended the code, which a faster answer cures.
+//
+//nolint:paralleltest // its wrapped-lifetime rows read x/oauth2's own wall-clock dating of the device authorization against testLoginNow's readings, inside a window of about 210 ms, which the package's parallel tests can take from it.
 func TestALoginWhoseCodeLapsesBeforeItsFirstPollIsRefused(t *testing.T) {
-	// Not parallel: its wrapped-lifetime rows read x/oauth2's own wall-clock dating of the device authorization against testLoginNow's readings, inside a window of about 210 ms, which the package's parallel tests can take from it.
 	const lapses = `: the code would lapse before its first poll; no machine login works at that broker until `
 	const lapsed = `a device code that had lapsed by the time its answer arrived \(a negative lifetime, or one this machine's OAuth library wraps into the past, as it does one of about 292 to 584 years\), with `
 	const unwrapped = `, and this machine's OAuth library does not wrap their lifetime into the past, as it wraps none under about 292 years`

@@ -61,7 +61,7 @@ Everything else a running pod cannot be changed to carry
 — is drift, which no launch replaces the pod for:
 drift of a kind that breaks opens an update round, which replaces the pod whatever the ordinary read of the issue's workspace finds, but for an unused disk that a project's pause holds, which the round keeps where its read of every head finds work or cannot be made (`roundKeeps`), and drift of a kind that drains opens none, so the pod keeps working until its idle release ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), unless a start or claim waits on it or the issue's plan names a slot it lacks (below).
 The roles a pod was built with are drift that drains (`runtime.DriftRoles`):
-every role the pod was built with keeps working in it, so a role the deployment defines later is no drift of a pod whose issue runs no start or claim of that role, and the pod keeps working until its release.
+every role the pod was built with keeps working in it, and the pod keeps working until its release.
 The drift breaks nothing, but a start waits on it:
 only where a claim of the issue is on a role the pod was built without, or a start of such a role waits on its row (`roleWaitsForItsPod`), does the round open at once (`waitingStartDrift`, `rolesDrift`).
 A launch of such a claim with no start row, an operator's spawn, a resume, a retry or the boot's launch of an unfinished claim, is refused with a wait that names the pod (`runtime.AwaitsPodUpdate`, a `runtime.AwaitingPodRound`):
@@ -315,7 +315,7 @@ The commits already stamped keep their line: it is in their messages, which noth
 A release at contract 94 holds the work a role is owed as numbers of the record rather than as one token carried on one outbox row.
 `phases` carries `entry`, `entry_task` and `entry_raised_at` — the entry the role of the issue's current phase stands on, the work of that entry, and when the transition raised it — and `claims` carries `given_entry` and `served_entry`, the entry of the last task the claim was queued and the entry its worker confirmed, with `pending_task_deliveries.entry` carrying the number from the start row to the claim.
 An issue of `GET /legion/v1/state` carries `phaseEntry` and `givenEntry` for the role of its current phase (`record.Issue.RunWorkerAt` in `internal/record/step_starts.go`).
-At `step`, that is the selected running step's role, including a role the deployment defines.
+At `step`, that is the selected running step's role, a role the issue's plan defines.
 The daemon sends the entry's own work to every role whose claim stands below its entry, on each admission pass and on a sweep of its own each minute.
 Both keys are absent together for an issue in a phase no role works — `awaiting_person`, `awaiting_children`, `done` and `held` — and each is absent where it is 0 (`internal/api/state.go`), so an issue whose role the daemon holds no claim row of carries `phaseEntry` alone.
 A root at `admitted` carried neither key at contract 94, when that phase had no working role.
@@ -552,6 +552,11 @@ This release also ends the waits on an accepted parent's approval request before
 In the transaction that queues that write, the daemon reads whether the parent is accepted, and where it is, it ends each step of another root that waits on the parent's request, naming the acceptance as the pending-basis seed's read names it.
 A seed that the same event queued can run after the write and read the parent at work, so without this end such a wait would outlive the acceptance.
 A step already open on that approval stays open.
+
+cybermonklabs/legion#9231 adds the store migration `20261212082621_tree_locks` (the functions `legion_tree_scope`, `legion_take_trees` and `legion_take_exclusive`) and the `legion.yaml` key `fact_scope`, `tree` (the default) or `serial`, read once at boot.
+In #9231 the two values behave the same: every write the daemon makes takes the project barrier exclusive, as every earlier release took its one fact lock; `tree` lets writes of different issue trees run together only from the release that scopes facts to their trees (INFRA-9065 C3), and `serial` is then the way back to one write at a time without a rollback of the image.
+A rollback to an image before #9231 takes `fact_scope` out of `legion.yaml` before that image is pinned, since such an image refuses a key it does not know by name.
+It takes no step for the migration: no earlier release calls its functions, and the migration's way back, the last paragraph of its header, drops them, with the daemons stopped, where an operator wants them gone.
 
 To roll this release back, re-pin the earlier image: the release before this change, which is whichever release of `main` precedes this change's entry.
 `main` holds twelve contract entries before this change's: `20261125161436` (`role-identities`), `20261125181543` (`look-names-its-check`), `20261125211005` (`wake-due-earliest-moment`), `20261125174608` (`cyber-policy`), `20261125180842` (`launcher-workspace-read`), `20261125161152` (`gate-basis`), `20261125182642` (`agent-actions`), `20261125181047` (`p-0-bound`), `20261125170509` (`replaces`), `20261126071719` (`workspace-init-direct-clone`), `20261125170906` (`drop-unserved-state-keys`) and `20261125174131` (`state-seq`), in that merge order.

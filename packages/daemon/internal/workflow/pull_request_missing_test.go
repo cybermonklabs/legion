@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The pass lists GitHub before it applies what it found, and the record can change in between, so
@@ -57,7 +58,7 @@ func TestAMissingPullRequestIsToldOnlyWhileTheCompletionWaitsForOne(t *testing.T
 				seedPR(t, pool, pr)
 			}
 			fact := intake.PullRequestMissing{Issue: "LEGION-208", Repo: "sjawhar/legion", Branch: "legion/LEGION-208", HandoffCommit: "handoff"}
-			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the missing pull request: %v", err)
 			}
 			if told := slices.Contains(noticeKinds(t, pool, "LEGION-208"), "pull-request-missing"); told != tc.told {
@@ -87,7 +88,7 @@ func TestAMissingPullRequestIsToldBesideALinkedOneOfAnotherRepositoryOnItsBranch
 		t.Fatalf("premise: acme/gadgets#7 is %+v, want it open on %s and linked by %s", pr, branch, key)
 	}
 	fact := intake.PullRequestMissing{Issue: key, Repo: repo, Branch: branch, HandoffCommit: "handoff"}
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the missing pull request: %v", err)
 	}
 	if !slices.Contains(noticeKinds(t, pool, key), "pull-request-missing") {
@@ -98,13 +99,8 @@ func TestAMissingPullRequestIsToldBesideALinkedOneOfAnotherRepositoryOnItsBranch
 
 // An implementer's completion the workflow holds for a pull request at its own commit is told to
 // the architect as a missing pull request is (pull-request-missing) when the pull request it waits
-// on stands at another head: one recorded there after the completion, by its opened or by a push,
-// and one the record held there when a completion the route applied with GitHub unread arrived.
-// The reason names both heads and what moves the issue on in a way the `legion` tool takes: where
-// the pull request's head holds the completion's commit, the implementer stands on that head and
-// completes there; where the commit is newer, it carries the pull request with an empty commit,
-// pushes it and completes there. A synchronize that moves no head tells nothing
-// again, and the push of the completion's commit moves the issue on and tells nothing.
+// on stands at another head. The words distinguish a record the live read has not caught up with
+// from a live head the worker can complete at. Only an unread completion offers a carry.
 func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T) {
 	t.Parallel()
 	const handoff, pushed, later = "handoff", "pushed", "later"
@@ -113,14 +109,20 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 		t.Helper()
 		return outboxStrings(t, pool, "select payload->>'reason' from outbox where kind = 'notice' and issue = $1 and payload->>'kind' = 'pull-request-missing' order by id", "LEGION-208")
 	}
-	namesBoth := func(t *testing.T, reason, head string) {
+	namesBoth := func(t *testing.T, reason, head string, unread bool) {
 		t.Helper()
 		for _, want := range []string{"implementer completed at " + handoff, "is open at " + head,
-			"if " + head + " holds " + handoff + ", to stand on it", "`jj -R \"$LEGION_WORKSPACE\" new 'exactly(remote_bookmarks(exact:\"legion/LEGION-208\", exact:\"origin\"), 1)'`), and complete again with a report whose `head` is " + head,
-			"if " + handoff + " is newer, GitHub did not move the pull request onto the push", "-m 'LEGION-208: carry the pull request to the pushed commit'"} {
+			"If the live head is " + handoff + ", do not push again.",
+			"If the live head is newer and contains " + handoff,
+			"`jj -R \"$LEGION_WORKSPACE\" new 'exactly(remote_bookmarks(exact:\"legion/LEGION-208\", exact:\"origin\"), 1)'`",
+			"complete again at the live head", "set `head` in the implementation report"} {
 			if !strings.Contains(reason, want) {
 				t.Fatalf("the pull-request-missing notice says %q, want it to say %q", reason, want)
 			}
+		}
+		hasCarry := strings.Contains(reason, "-m 'LEGION-208: carry the pull request to the pushed commit'")
+		if hasCarry != unread || strings.Contains(reason, "GitHub did not move") {
+			t.Fatalf("the held notice on an unread=%t completion gives incorrect carry instructions: %s", unread, reason)
 		}
 	}
 	seed := func(t *testing.T, implementer record.PhaseRow) *pgxpool.Pool {
@@ -149,7 +151,7 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 		if len(reasons) != 1 {
 			t.Fatalf("after #42 opened at %s the architect was told pull-request-missing %d times, want once: %q", pushed, len(reasons), reasons)
 		}
-		namesBoth(t, reasons[0], pushed)
+		namesBoth(t, reasons[0], pushed, false)
 
 		// The synchronize of the head the record holds moves nothing and tells nothing again; the
 		// one that moves it to another head tells that head.
@@ -158,7 +160,7 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 		if reasons = told(t, pool); len(reasons) != 2 {
 			t.Fatalf("after a synchronize at %s and one to %s the architect was told pull-request-missing %d times, want twice, once for the opened and once for the move: %q", pushed, later, len(reasons), reasons)
 		}
-		namesBoth(t, reasons[1], later)
+		namesBoth(t, reasons[1], later, false)
 
 		applyRefusingNothing(t, pool, engine, synchronized(later, handoff, 3*time.Minute))
 		assertPhase(t, pool, phase.Testing)
@@ -179,7 +181,7 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 		if len(reasons) != 1 {
 			t.Fatalf("after the unread completion at %s the architect was told pull-request-missing %d times, want once: %q", handoff, len(reasons), reasons)
 		}
-		namesBoth(t, reasons[0], pushed)
+		namesBoth(t, reasons[0], pushed, true)
 	})
 }
 
@@ -343,7 +345,7 @@ func TestAMissingPullRequestNamesTheTopicOfTheImplementersStepWorker(t *testing.
 			// The implementer stands on entry 1, on the open run of its step (seedEntry).
 			seedEntry(t, pool, "LEGION-208", claim.RoleImplementer, record.RunEntry{Entry: 1}, seededRaisedAt)
 			fact := intake.PullRequestMissing{Issue: "LEGION-208", Repo: "sjawhar/legion", Branch: "legion/LEGION-208", HandoffCommit: "handoff"}
-			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the missing pull request: %v", err)
 			}
 			var reason string

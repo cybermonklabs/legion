@@ -451,8 +451,9 @@ const rollingSettle = 200 * time.Millisecond
 // The old process and its successor run at once, so the test reserves both slots before its first
 // start. It does not call t.Parallel: a successor that sweeps every rollingSweep would load the
 // Postgres server beside the parallel tests.
+//
+//nolint:paralleltest // a successor sweeping every rollingSweep would load Postgres beside the parallel tests.
 func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testing.T) {
-	// Not parallel: a successor sweeping every rollingSweep would load Postgres beside the parallel tests.
 	dispatchSlots.reserve(t, 2)
 	listener := newHandoverListener(t)
 	database := storetest.Open(t)

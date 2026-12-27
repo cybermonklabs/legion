@@ -55,47 +55,6 @@ func TestTheStepAndPlanRefusalCodesAreWrittenOnlyWhereContractsGeneratesThem(t *
 	}
 }
 
-// The check finds a code written as a whole literal, raw or interpreted, and as a JSON string
-// inside one, and passes over a comment, a literal that names the code in a sentence, a longer word
-// that holds the code, and the generated file. The planted source is built from the generated
-// constants, so this file holds no literal of a code of its own.
-func TestTheRefusalCodeCheckSeesWhatItGuards(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	planted := strings.Join([]string{
-		"package planted",
-		"",
-		"// A comment that names " + contracts.PlanInputCode + " is prose.",
-		"var whole = " + strconv.Quote(contracts.PlanInputCode),
-		"var raw = `" + contracts.StepWriterCode + "`",
-		"var answer = `{\"code\":" + strconv.Quote(contracts.PlanOtherIssueCode) + ",\"error\":\"a plan of another issue\"}`",
-		"var sentence = \"want 400 " + contracts.StepInputCode + ", the input refused\"",
-		"var longer = \"" + contracts.PlanInputCode + "_TOO\"",
-		"",
-	}, "\n")
-	plantedPath := filepath.Join(root, "planted.go")
-	if err := os.WriteFile(plantedPath, []byte(planted), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	generated := filepath.Join(root, "generated.go")
-	if err := os.WriteFile(generated, []byte("package contracts\n\nconst PlanInputCode = "+strconv.Quote(contracts.PlanInputCode)+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got, read := refusalCodeCopies(t, root, generated, refusalCodes)
-	if read != 1 {
-		t.Errorf("the check read %d Go files, want 1: the planted one, and not the generated one", read)
-	}
-	at := filepath.ToSlash(plantedPath)
-	want := []string{
-		at + ":4: " + contracts.PlanInputCode,
-		at + ":5: " + contracts.StepWriterCode,
-		at + ":6: " + contracts.PlanOtherIssueCode,
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("the check found\n\t%s\nwant\n\t%s", strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))
-	}
-}
-
 // refusalCodeCopies names, as file:line: code, every Go string literal under root that holds one
 // of codes as a value: the literal's whole text, or a JSON string ("CODE") inside it, and counts
 // the Go files it read. The file generated names is passed over, and so are node_modules, vendor

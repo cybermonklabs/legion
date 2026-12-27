@@ -37,12 +37,24 @@ const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's 
 // on step_starts, so it cannot apply before this one; 20261217084900_step_sign_off_time, which
 // adds a column to step_sign_offs, a table this one makes; 20261217084908_no_round_count, which
 // drops the round columns of plan_tasks that this one copies, so it cannot apply before this one
+<<<<<<< HEAD
 // either; 20261221103934_attestation_pulls, which adds the saved launch and publication
 // snapshots; and 20261221211005_attestation_block_identity, whose step backfill reads
 // step_starts.generation, which this one adds. The fixture migrates the other embedded
 // migrations first, then applies these as the upgrading daemon does.
 var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion,
 	AttestationPullsVersion, AttestationBlockIdentityVersion}
+||||||| merged common ancestors
+// either. A test of main's order migrates every other embedded migration first, and the upgrade
+// then applies these, as the daemon that merges them does.
+var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion}
+=======
+// either; and 20261221115720_experiment_owner_plan_selections, which reads each run's generation
+// and plan version, columns this one adds to step_starts, so it cannot apply before this one
+// either. A test of main's order migrates every other embedded migration first, and the upgrade
+// then applies these, as the daemon that merges them does.
+var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion}
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 
 // notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
 func notOnMain(migration migrations.Migration) bool {

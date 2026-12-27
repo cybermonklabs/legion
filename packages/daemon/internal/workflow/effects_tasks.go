@@ -110,7 +110,7 @@ func dropHandOffs(ctx context.Context, issue, task string) {
 // read from the run alone, so it holds the same task whether or not the turn that took it has
 // ended, and the return decorates it once.
 //
-// The reviewer and a deployment role's review step can carry the old round's suffix in their
+// The reviewer and a plan role's review step can carry the old round's suffix in their
 // stored entry text. Without a saved composed task, they need a fresh undecorated resume task so
 // the return adds the new suffix once, after the children that merged. Other steps keep their
 // entry's reason, which a generic resume task would lose.
@@ -119,7 +119,7 @@ func (e *Engine) entryWork(ctx context.Context, tx pgx.Tx, s TaskScope, run reco
 		return given, run.Entry.GivenPull, nil
 	}
 	if run.Entry.Task != "" && run.Role != claim.RoleReviewer &&
-		!(claim.IsDeploymentRole(run.Role) && plan.Type(run.Kept.Type) == plan.TypeReview) {
+		!(claim.IsPlanRoleName(run.Role) && plan.Type(run.Kept.Type) == plan.TypeReview) {
 		return run.Entry.Task, record.PullRequestSnapshot{}, nil
 	}
 	pull, err := e.startPull(ctx, tx, s, taskPull{})
@@ -148,6 +148,60 @@ const (
 	reasonLabel      = "Reason"
 )
 
+<<<<<<< HEAD
+||||||| merged common ancestors
+// task is what a started worker is told. It names the phase the worker starts, which the issue
+// record already holds: one role runs several phases (the implementer runs implementing and
+// retro), and a resumed session cannot otherwise tell a new phase from its last. at is where the
+// worker's work stands (standingPart): its working copy line opens the task, on a line of its own
+// before the continue line and the Dispatch title it holds, so no words a person wrote stand
+// before it (workingCopyLine); its lines are placed right after the continue line, the pull
+// request of its task after the report of the step before (Standing.own, with what a start of the
+// retro or the merge reads of it, pullRequestNotes, then the pull requests the issue links that
+// the task works, Standing.links), and the text of its task's block, which the owner of the issue
+// wrote, last of all (Standing.owners).
+// The handoff a phase ended with is the Dispatch handoff record the daemon wrote of the report its
+// completion carried. The line names it by its phase word, the version Dispatch gave it (the
+// attempt) with the command that reads that version, and its author, the role and the session the
+// record was written for, and then carries the report itself, verbatim, so the next worker reads
+// it in its task. A commit is named, as `Handoff commit:`, whenever the completion reported one:
+// the head the planner's, the implementer's, the tester's or the reviewer's report names, and the
+// commit retro and the merger stand on.
+// A verdict of one of Legion's roles is always the tester's, since the daemon accepts one from no
+// other of them on a phase completion (api/handoff.go, VERDICT_ROLE_FORBIDDEN; the implementer's
+// check report is no phase completion and starts nobody), so the line names the tester: the
+// reviewer it starts on a pass reads it as the tester's report, never as a field of its own
+// completion. A role the deployment defines reports a verdict and writes no handoff record, so its
+// report is named by its own step and role, ` Step <i> (<role>) reported: <verdict>.`, with its
+// summary after it: <i> is the place of the step the row's entry was raised for (StepPlace).
+//
+=======
+// task is what a started worker is told. It names the phase the worker starts, which the issue
+// record already holds: one role runs several phases (the implementer runs implementing and
+// retro), and a resumed session cannot otherwise tell a new phase from its last. at is where the
+// worker's work stands (standingPart): its working copy line opens the task, on a line of its own
+// before the continue line and the Dispatch title it holds, so no words a person wrote stand
+// before it (workingCopyLine); its lines are placed right after the continue line, the pull
+// request of its task after the report of the step before (Standing.own, with what a start of the
+// retro or the merge reads of it, pullRequestNotes, then the pull requests the issue links that
+// the task works, Standing.links), and the text of its task's block, which the owner of the issue
+// wrote, last of all (Standing.owners).
+// The handoff a phase ended with is the Dispatch handoff record the daemon wrote of the report its
+// completion carried. The line names it by its phase word, the version Dispatch gave it (the
+// attempt) with the command that reads that version, and its author, the role and the session the
+// record was written for, and then carries the report itself, verbatim, so the next worker reads
+// it in its task. A commit is named, as `Handoff commit:`, whenever the completion reported one:
+// the head the planner's, the implementer's, the tester's or the reviewer's report names, and the
+// commit retro and the merger stand on.
+// A verdict of one of Legion's roles is always the tester's, since the daemon accepts one from no
+// other of them on a phase completion (api/handoff.go, VERDICT_ROLE_FORBIDDEN; the implementer's
+// check report is no phase completion and starts nobody), so the line names the tester: the
+// reviewer it starts on a pass reads it as the tester's report, never as a field of its own
+// completion. A role the issue's plan defines reports a verdict and writes no handoff record, so its
+// report is named by its own step and role, ` Step <i> (<role>) reported: <verdict>.`, with its
+// summary after it: <i> is the place of the step the row's entry was raised for (StepPlace).
+//
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 // The task names its own pull request from the standing its caller read (standingPart), or a
 // fresh read when the caller held none, including a start told after a wait. pullRequestNotes
 // tells the merger how a merge-forward head merges (record.MergedHeadApproval). An open issue's
@@ -210,6 +264,7 @@ func startReport(issue record.Issue, handoff record.PhaseRow, to priorReports) s
 	}
 	switch {
 	case handoff.Verdict == "":
+<<<<<<< HEAD
 	case handoff.Role == claim.RoleReviewer:
 		switch handoff.Verdict {
 		case "pass":
@@ -218,6 +273,11 @@ func startReport(issue record.Issue, handoff record.PhaseRow, to priorReports) s
 			text += " Reviewer's verdict: changes."
 		}
 	case claim.IsDeploymentRole(handoff.Role):
+||||||| merged common ancestors
+	case claim.IsDeploymentRole(handoff.Role):
+=======
+	case claim.IsPlanRoleName(handoff.Role):
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 		if !deploymentReportInStanding(to, handoff) {
 			text += deploymentStepReport(handoff.StepPlace, string(handoff.Role), handoff.Verdict, handoff.Summary)
 		}
@@ -263,7 +323,7 @@ func sentence(s string) string {
 	return s + "."
 }
 
-// deploymentStepReport is the report of a step of a role the deployment defines, which writes no
+// deploymentStepReport is the report of a step of a role the issue's plan defines, which writes no
 // handoff record: ` Step <place> (<step>) reported: <verdict>.`, then its summary as a sentence where
 // it has one. The standing (reportsBefore) and a start's report (startReport) both write it.
 func deploymentStepReport(place int, step, verdict, summary string) string {
@@ -418,7 +478,7 @@ func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, s TaskScope, row
 // step's full handoff metadata; a resume never takes another task's report of the same role.
 func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow, read taskPull) (string, error) {
 	if s.walk.Version.Source == record.PlanSourceDefault {
-		at, err := taskWorkingCopy(s.issue, s.workPhase(), s.walk.Branch, e.cfg.WorkspaceDir)
+		at, err := walkWorkingCopy(s.issue, s.workPhase(), s.walk, e.cfg.WorkspaceDir)
 		if err != nil {
 			return "", err
 		}
@@ -429,6 +489,17 @@ func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 		if err := e.renderPullRequests(ctx, tx, s, &at, read.row); err != nil {
 			return "", err
 		}
+<<<<<<< HEAD
+||||||| merged common ancestors
+		at.pull = pull
+		at.links = links
+=======
+		at.pull = pull
+		at.links = links
+		if s.walk.PullRequestWork {
+			at.lines = " Existing pull request work."
+		}
+>>>>>>> 547127feac86971aed9b1fa7562948293e53745d
 		return resumeText(s.issue, at), nil
 	}
 	place, found := s.walk.placeIn(s.workPhase())

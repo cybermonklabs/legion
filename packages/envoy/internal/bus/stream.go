@@ -262,12 +262,12 @@ const NotificationTopicPrefix = "notifications."
 const ExceptionTopicPrefix = NotificationTopicPrefix + "envoy.exceptions."
 
 // DispatchTopicPrefix begins Dispatch's lane: every topic Dispatch publishes an issue's, a
-// document's or a project's events on, and its own announcements. Only Dispatch's NATS user may
-// publish directly under it, since the Legion daemon trusts an event there as Dispatch's
-// (packages/envoy/natsgrant, listenerGrant's publish deny, which a hub's users and the auth
-// service's answers both carry). A session on a host user it shares with the host's listener can
-// still have a message stored under it, by a stream update that adds a subject transform, until
-// the host's sessions connect through the auth service.
+// document's or a project's events on, the Legion records of a run of an issue, and its own
+// announcements. Only Dispatch's NATS user may publish directly under it, since the Legion daemon
+// trusts an event there as Dispatch's (packages/envoy/natsgrant, listenerGrant's publish deny,
+// which a hub's users and the auth service's answers both carry). A session on a host user it
+// shares with the host's listener can still have a message stored under it, by a stream update
+// that adds a subject transform, until the host's sessions connect through the auth service.
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
 // LegionWakeTopic is the shared topic the listener reports a wake of a released Legion issue pod
@@ -338,6 +338,9 @@ const DispatchJobDurable = consumernames.DispatchJobDurable
 // over every Legion daemon's state lane, notifications.legion.*.state
 // (internal/dispatch/legion, intake.go).
 const DispatchLegionStateDurable = "legion-state-events"
+
+// DispatchMergeBotRunnerDurable is the merge bot's pull consumer of the runner's run events.
+const DispatchMergeBotRunnerDurable = "merge-bot-runner-events"
 
 // ClickHouseDurable is the stream's durable pull consumer the event store's reader, Redpanda
 // Connect, reads (natsgrant.ClickHouse), over the subjects whose owners publish their own facts
