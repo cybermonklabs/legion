@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -17,28 +18,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func interimLocatorSteps() conversionSteps {
-	steps := preservationSteps()
-	capture := steps.before
-	steps.before = func(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion, version int) error {
-		if err := capture(ctx, tx, c, version); err != nil || c.pending[0].Version != version {
-			return err
-		}
-		_, err := tx.Exec(ctx, interimEffectLocatorColumn)
-		return err
-	}
-	return steps
-}
-
 func convertAtBoot(ctx context.Context, t *testing.T, dsn, project string) error {
 	t.Helper()
-	_, err := bootingStore(t, dsn, project).migrateForBoot(ctx, project, interimLocatorSteps())
+	_, err := bootingStore(t, dsn, project).migrateForBoot(ctx, project, preservationSteps())
 	return err
 }
 
@@ -351,8 +340,12 @@ func mustInt(t *testing.T, text string) int64 {
 
 func assertRepairRetired(t *testing.T, st *Store, project, convertedEpoch string) {
 	t.Helper()
-	if tableHeld(t, st, "claim_holds") || tableHeld(t, st, "person_holds") {
-		t.Error("the hold records outlive the downgrade, so an upgrade again would read a stale hold")
+	for _, holds := range []string{"claim_holds", "person_holds"} {
+		if !tableHeld(t, st, holds) {
+			t.Errorf("%s is gone after the downgrade, want it kept with each consumption it records", holds)
+		} else if got := oneRow(t, st, `select count(*)::text from `+holds+` where consumed_at is null`); got != "0" {
+			t.Errorf("%s holds %s standing rows after the downgrade, so an upgrade again would read a stale hold", holds, got)
+		}
 	}
 	if got := oneRow(t, st, `select count(*)::text from pg_trigger where tgname = 'leader_admission'`); got != "0" {
 		t.Error("leader_admission outlives the downgrade, so 6ca8f1c4 takes no epoch")
@@ -719,9 +712,6 @@ func TestEachConditionThe6ca8f1c4DaemonCannotKeepRefusesTheDowngrade(t *testing.
 		{name: "an effect not reconciled", project: "INVREFEFFECT", condition: "not reconciled",
 			seed: []string{`insert into effect_reconciliations (conversion_id, operation, project, issue, reason)
 				select conversion_id, 'notice', 'LEGION', 'LEGION-208', 'a notice may have been sent' from upgrade_cutover`}},
-		{name: "an admission slot reservation", project: "INVREFSLOT", condition: "admission slot reservations",
-			seed: []string{`insert into admission_slot_reservations (issue, tree, generation, dispatch_revision, slot_index, reserved_at)
-				values ('LEGION-208', 'LEGION-208', 1, 1, 0, now())`}},
 		{name: "a lossy version applied with no capture", project: "INVREFCAPTURE", condition: inverseUncapturedCondition,
 			seed: []string{`update upgrade_cutover set capture = capture || '{"20261225235259": "unavailable_history"}'`}},
 		{name: "the project's own daemon", project: "INVREFOWN", condition: retireHoldCondition, hold: "INVREFOWN"},
@@ -755,6 +745,55 @@ func TestEachConditionThe6ca8f1c4DaemonCannotKeepRefusesTheDowngrade(t *testing.
 			}
 			if logicalDump(t, dsn, "--data-only") != data {
 				t.Error("a logical dump changed across the refused downgrade, want it the same")
+			}
+		})
+	}
+}
+
+const pendingSlotReservation = `insert into admission_slot_reservations (issue, tree, generation, dispatch_revision, slot_index, reserved_at)
+	values ('LEGION-208', 'LEGION-208', 1, 1, 0, now())`
+
+// A way back whose guard raises inside the downgrade's one transaction refuses the downgrade,
+// naming the version and the guard's message, and writes nothing: the dumps, the epochs and the
+// version rows read the same. The guard of 20261226171259 raises while an admission slot
+// reservation is pending. Its control is the same store with the reservation cleared, which
+// downgrades and reads otherwise.
+func TestAWayBackWhoseGuardRaisesRefusesTheDowngradeAndWritesNothing(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, project string
+		cleared       bool
+	}{
+		{name: "a pending admission slot reservation", project: "INVRAISE"},
+		{name: "control: the reservation cleared", project: "INVRAISECLEARED", cleared: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			st, dsn := convertedOldStore(t, row.project, killedProjectIssue, killedProjectClaim)
+			execAll(t, st, pendingSlotReservation)
+			if row.cleared {
+				execAll(t, st, `delete from admission_slot_reservations`)
+			}
+			before := storeAsItStands(t, st, dsn)
+
+			result := downgradeOf(t, st, row.project)
+
+			if row.cleared {
+				if result.Status != Downgraded {
+					t.Fatalf("the downgrade with the reservation cleared = %+v, want %s", result, Downgraded)
+				}
+				if storeAsItStands(t, st, dsn) == before {
+					t.Error("the store reads the same after the downgrade that ran, so the comparison below could not fail")
+				}
+				return
+			}
+			want := UpgradeFinding{Migration: 20261226171259, Condition: "admission slot reservations are still pending"}
+			if result.Status != UpgradeRefused || result.Error != nil || len(result.Findings) != 1 ||
+				result.Findings[0].Migration != want.Migration || result.Findings[0].Condition != want.Condition {
+				t.Fatalf("the downgrade = %+v, want refused with the one finding of %d: %q", result, want.Migration, want.Condition)
+			}
+			if after := storeAsItStands(t, st, dsn); after != before {
+				t.Error("the dumps, the epochs or the version rows changed across the refused downgrade, want each the same")
 			}
 		})
 	}
@@ -1242,6 +1281,52 @@ func TestTheDowngradePutsAClaimsStopBackWhileNoLaterStartHasRun(t *testing.T) {
 	}
 }
 
+// A claims stop stays a mark through a conversion, the downgrade to 6ca8f1c4 and a conversion
+// again: neither conversion holds the stopped claim, and each fences its launches at a nonzero
+// stopped start row. Its control is the same claim suspended by an operator instead, which each
+// conversion holds.
+func TestAClaimsStopStaysAMarkThroughTheDowngradeAndAnUpgradeAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, project string
+		edit          []string
+	}{
+		{name: "a claims stop", project: "INVSTOPAGAIN"},
+		{name: "control: an operator's suspension", project: "INVSTOPHELD", edit: []string{`update claims set state = 'suspended',
+			suspended_by = 'operator', retired_at_write_mark = 0 where token = '` + claimsStopToken + `'`,
+			`delete from outbox where issue = 'LEGION-620'`}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			old, dsn := sOldStore(t)
+			execAll(t, old, claimsStopSeed...)
+			execAll(t, old, row.edit...)
+			const mark = `select (select count(*) from claim_holds where token = $1)::text || ' held, fenced ' ||
+				(select (stopped_start_row > 0)::text from claims where token = $1)`
+			for round, step := range []string{"the conversion", "the conversion again"} {
+				if round > 0 {
+					if result := downgradeOf(t, old, row.project); result.Status != Downgraded {
+						t.Fatalf("the downgrade = %+v, want %s", result, Downgraded)
+					}
+					if err := oldBootEpoch(t, old, row.project); err != nil {
+						t.Fatalf("the 6ca8f1c4 daemon's epoch after the downgrade: %v", err)
+					}
+				}
+				if err := convertAtBoot(testwait.Context(t), t, dsn, row.project); err != nil {
+					t.Fatalf("%s: %v", step, err)
+				}
+				got := oneRow(t, old, mark, claimsStopToken)
+				if stop := row.edit == nil; stop != (got == "0 held, fenced true") {
+					t.Errorf("after %s the claim reads %q, want 0 holds and a fence exactly for the claims stop", step, got)
+				}
+				if row.edit != nil && !strings.HasPrefix(got, "1 held") {
+					t.Errorf("after %s the suspended claim reads %q, want it held once", step, got)
+				}
+			}
+		})
+	}
+}
+
 const (
 	heldTaskIssue  = "LEGION-630"
 	heldClaimToken = "legion-legion-legion-631-tester"
@@ -1312,6 +1397,290 @@ func TestAStandingHoldTheDowngradeCannotPutBackRefusesIt(t *testing.T) {
 				t.Error("the dumps, the epochs or the version rows changed across the refused downgrade, want each the same")
 			}
 		})
+	}
+}
+
+const (
+	heldByOperator        = "legion-legion-legion-701-tester"
+	heldByController      = "legion-legion-legion-701-reviewer"
+	resumedFromOperator   = "legion-legion-legion-702-tester"
+	resumedFromController = "legion-legion-legion-702-reviewer"
+)
+
+var holdScopeSeed = []string{
+	`insert into issues (key, tree, project, title, phase, held_from, hold_reason, generation, status, rank, last_dispatch_seq) values
+		('LEGION-701', 'LEGION-701', 'legion', 'two held claims', 'implementing', null, null, 1, 'in_progress', 'A', 1),
+		('LEGION-702', 'LEGION-702', 'legion', 'two resumed claims', 'implementing', null, null, 1, 'in_progress', 'B', 1),
+		('LEGION-704', 'LEGION-704', 'legion', 'a held task', 'held', 'implementing', null, 1, 'in_progress', 'C', 1),
+		('LEGION-705', 'LEGION-705', 'legion', 'held at its own phase', 'held', 'implementing', 'escalated', 1, 'in_progress', 'D', 1),
+		('LEGION-706', 'LEGION-706', 'legion', 'a released task', 'held', 'implementing', null, 1, 'in_progress', 'E', 1),
+		('LEGION-707', 'LEGION-707', 'legion', 'released at its own phase', 'held', 'implementing', 'escalated', 1, 'in_progress', 'F', 1)`,
+	`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		select key, 1, 1, 'owner', 'artifact-' || key, 'architect', now() from issues where phase = 'held'`,
+	`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state, hold_reason, running_kind, position, pass)
+		values ('LEGION-704', 1, 'a', 1, 'Build it.', '{}', 'held', '', 'step', 1, 1),
+			('LEGION-704', 1, 'b', 1, 'Test it.', '{a}', 'running', '', 'step', 1, 1),
+			('LEGION-705', 1, 'c', 1, 'Build it.', '{}', 'running', '', 'step', 1, 1),
+			('LEGION-706', 1, 'd', 1, 'Build it.', '{}', 'held', '', 'step', 1, 1),
+			('LEGION-707', 1, 'e', 1, 'Build it.', '{}', 'running', '', 'step', 1, 1)`,
+	`insert into plan_steps (issue, generation, task, position, role, type) values
+		('LEGION-704', 1, 'a', 1, 'implementer', 'implementation'), ('LEGION-704', 1, 'b', 1, 'tester', 'test'),
+		('LEGION-705', 1, 'c', 1, 'implementer', 'implementation'), ('LEGION-706', 1, 'd', 1, 'implementer', 'implementation'),
+		('LEGION-707', 1, 'e', 1, 'implementer', 'implementation')`,
+	`insert into issue_holds (issue, held_at) select key, '2026-12-21T09:00:00Z' from issues where phase = 'held'`,
+	`insert into root_asks (issue, ask, kind, open, seq, waiting_on, waiting_on_seq) values
+		('LEGION-705', 'ask-705', 'question', true, 4, 'human', 4), ('LEGION-707', 'ask-707', 'question', true, 4, 'human', 4)`,
+	`insert into claims (token, project, tree, issue, role, generation, tree_epoch, session, session_file, state, launch_failures,
+		prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry, suspended_by, stopped_at) values
+		('` + heldByOperator + `', 'legion', 'LEGION-701', 'LEGION-701', 'tester', 1, 7, 'ses-a', '', 'suspended',
+			0, 0, 0, 0, 1, 3, 'operator', '2026-12-20T10:00:00Z'),
+		('` + heldByController + `', 'legion', 'LEGION-701', 'LEGION-701', 'reviewer', 1, 7, 'ses-b', '', 'suspended',
+			0, 0, 0, 0, 1, 3, 'controller', '2026-12-20T11:00:00Z'),
+		('` + resumedFromOperator + `', 'legion', 'LEGION-702', 'LEGION-702', 'tester', 1, 7, 'ses-c', '', 'suspended',
+			0, 0, 0, 0, 1, 3, 'operator', '2026-12-20T12:00:00Z'),
+		('` + resumedFromController + `', 'legion', 'LEGION-702', 'LEGION-702', 'reviewer', 1, 7, 'ses-d', '', 'suspended',
+			0, 0, 0, 0, 1, 3, 'controller', '2026-12-20T13:00:00Z')`,
+}
+
+type holdFact struct {
+	name, query, held string
+	consumed          bool
+}
+
+func holdScopeFacts() []holdFact {
+	claim := func(token string) string {
+		return `select state || ' ' || suspended_by || ' ' || coalesce(to_char(stopped_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI'), '-')
+			from claims where token = '` + token + `'`
+	}
+	task := func(issue, task string) string {
+		return `select state || ' ' || quote_literal(hold_reason) from plan_tasks where issue = '` + issue + `' and task = '` + task + `'`
+	}
+	issue := func(key string) string {
+		return `select phase || ' ' || coalesce(held_from, '-') || ' ' || coalesce(hold_reason, '-') from issues where key = '` + key + `'`
+	}
+	return []holdFact{
+		{"the claim an operator suspended", claim(heldByOperator), "suspended", false},
+		{"the claim the controller suspended", claim(heldByController), "suspended", false},
+		{"the task a person holds, which no claim serves", task("LEGION-704", "a"), "held", false},
+		{"the issue of the held task", issue("LEGION-704"), "held", false},
+		{"the issue a person holds at its own phase", issue("LEGION-705"), "held", false},
+		{"the claim whose operator hold a resume consumed", claim(resumedFromOperator), "suspended", true},
+		{"the claim whose controller hold the controller's resume consumed", claim(resumedFromController), "suspended", true},
+		{"the task whose hold a person's decision consumed", task("LEGION-706", "d"), "held", true},
+		{"the issue of the released task", issue("LEGION-706"), "held", true},
+		{"the issue whose own hold a person's decision consumed", issue("LEGION-707"), "held", true},
+	}
+}
+
+func resumeHeldClaim(t *testing.T, st *Store, token claim.Token, by HoldClass, consumption string) ClaimHoldConsumption {
+	t.Helper()
+	taken, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{Token: token, By: by,
+		Session: "ses_" + string(by), ConsumptionID: consumption, IssueStands: issueStands})
+	if err != nil {
+		t.Fatalf("the %s's resume %s of %s: %v", by, consumption, token, err)
+	}
+	return taken
+}
+
+func decideHeldIssue(t *testing.T, st *Store, issue, consumption string) []PersonHold {
+	t.Helper()
+	var released []PersonHold
+	if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := takeExclusiveForTest(ctx, tx); err != nil {
+			return err
+		}
+		var err error
+		released, err = ConsumePersonHoldsTx(ctx, tx, issue, "person alice", consumption)
+		return err
+	}); err != nil {
+		t.Fatalf("the person's decision %s on %s: %v", consumption, issue, err)
+	}
+	return released
+}
+
+const standingHoldsOfBothKinds = `select 'claim ' || token from claim_holds where consumed_at is null
+	union all select 'person ' || issue || '/' || task from person_holds where consumed_at is null order by 1`
+
+// A converted store keeps person holds of both forms and claim holds of both classes, and a resume
+// or a person's decision consumed some of them before the downgrade. The downgrade puts each hold
+// still standing back at the scope 6ca8f1c4 held it at: the task held with its hold_reason, the
+// issue at its held phase with held_from and hold_reason, the claim suspended by its class with its
+// stopped_at. No consumed hold comes back. Each fact's control is the converted store, which reads
+// it otherwise.
+func TestTheDowngradePutsBackEachStandingHoldAtItsScopeAndNoConsumedOne(t *testing.T) {
+	t.Parallel()
+	const project = "INVHOLDSCOPE"
+	old, dsn := sOldStore(t)
+	execAll(t, old, holdScopeSeed...)
+	facts := holdScopeFacts()
+	held := make([]string, len(facts))
+	for i, fact := range facts {
+		held[i] = readFact(t, old, fact.query)
+		if state, _, _ := strings.Cut(held[i], " "); state != fact.held {
+			t.Fatalf("the 6ca8f1c4 store reads %s as %q, not %s, so the check that its hold comes back or not cannot fail", fact.name, held[i], fact.held)
+		}
+	}
+	if err := convertAtBoot(testwait.Context(t), t, dsn, project); err != nil {
+		t.Fatalf("convert the 6ca8f1c4 store: %v", err)
+	}
+	for i, fact := range facts {
+		if got := readFact(t, old, fact.query); got == held[i] {
+			t.Fatalf("the converted store reads %s as %q, as the 6ca8f1c4 store held it, so this check cannot fail", fact.name, got)
+		}
+	}
+	for _, resume := range []struct {
+		token claim.Token
+		by    HoldClass
+	}{{resumedFromOperator, HoldByOperator}, {resumedFromController, HoldByController}} {
+		if taken := resumeHeldClaim(t, old, resume.token, resume.by, "resume-"+string(resume.token)); !taken.Consumed {
+			t.Fatalf("the %s's resume of %s = %+v, want its hold consumed", resume.by, resume.token, taken)
+		}
+	}
+	for _, issue := range []string{"LEGION-706", "LEGION-707"} {
+		if released := decideHeldIssue(t, old, issue, "dispatch-"+issue); len(released) == 0 {
+			t.Fatalf("the person's decision on %s released no hold", issue)
+		}
+	}
+	if got, want := rowsAsText(t, old, standingHoldsOfBothKinds), []string{"claim " + heldByController, "claim " + heldByOperator,
+		"person LEGION-704/", "person LEGION-704/a", "person LEGION-705/"}; !slices.Equal(got, want) {
+		t.Fatalf("the holds standing at the downgrade read %v, want %v", got, want)
+	}
+
+	result := downgradeOf(t, old, project)
+
+	if result.Status != Downgraded {
+		t.Fatalf("the downgrade = %+v, want %s", result, Downgraded)
+	}
+	for i, fact := range facts {
+		got := readFact(t, old, fact.query)
+		state, _, _ := strings.Cut(got, " ")
+		switch {
+		case !fact.consumed && got != held[i]:
+			t.Errorf("after the downgrade %s reads %q, want %q as the 6ca8f1c4 store held it", fact.name, got, held[i])
+		case fact.consumed && (state == fact.held || strings.HasPrefix(got, "unreadable")):
+			t.Errorf("after the downgrade %s reads %q, want it readable and not %s: its hold was consumed", fact.name, got, fact.held)
+		}
+	}
+	kept := rowsAsText(t, old, `select 'claim ' || token || ' ' || coalesce(consumption_id, 'standing') from claim_holds
+		union all select 'person ' || issue || '/' || task || ' ' || coalesce(consumption_id, 'standing') from person_holds order by 1`)
+	if want := []string{"claim " + resumedFromController + " resume-" + resumedFromController,
+		"claim " + resumedFromOperator + " resume-" + resumedFromOperator, "person LEGION-706/ dispatch-LEGION-706",
+		"person LEGION-706/d dispatch-LEGION-706", "person LEGION-707/ dispatch-LEGION-707"}; !slices.Equal(kept, want) {
+		t.Errorf("after the downgrade the hold records read %v, want each consumption kept and no hold standing: %v", kept, want)
+	}
+}
+
+// A consumption run again after the downgrade and an upgrade again consumes no hold of the second
+// conversion: the operator's resume and the person's decision of the first conversion, replayed
+// with the same consumption, leave standing the second conversion's holds of the claim and of the
+// task that 6ca8f1c4 held again. Its control is a new resume and a new decision, which each consume
+// those holds.
+func TestAConsumptionReplayedAfterAnUpgradeAgainConsumesNoLaterHold(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, project, resume, decision string
+		consumes                        bool
+	}{
+		{name: "the first conversion's consumptions replayed", project: "INVREPLAY", resume: "resume-702", decision: "dispatch-706"},
+		{name: "control: a new resume and a new decision", project: "INVREPLAYNEW", resume: "resume-702-again",
+			decision: "dispatch-706-again", consumes: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			st, dsn := convertedOldStore(t, row.project, holdScopeSeed...)
+			first := oneRow(t, st, `select conversion_id::text from upgrade_cutover`)
+			if taken := resumeHeldClaim(t, st, resumedFromOperator, HoldByOperator, "resume-702"); !taken.Consumed {
+				t.Fatalf("the first conversion's resume = %+v, want its hold consumed", taken)
+			}
+			if released := decideHeldIssue(t, st, "LEGION-706", "dispatch-706"); len(released) == 0 {
+				t.Fatal("the first conversion's decision on LEGION-706 released no hold")
+			}
+			if result := downgradeOf(t, st, row.project); result.Status != Downgraded {
+				t.Fatalf("the downgrade = %+v, want %s", result, Downgraded)
+			}
+			if err := oldBootEpoch(t, st, row.project); err != nil {
+				t.Fatalf("the 6ca8f1c4 daemon's epoch after the downgrade: %v", err)
+			}
+			execAll(t, st, `update claims set state = 'suspended', suspended_by = 'operator', stopped_at = '2026-12-22T09:00:00Z'
+					where token = '`+resumedFromOperator+`'`,
+				`update plan_tasks set state = 'held', hold_reason = '' where issue = 'LEGION-706' and task = 'd'`,
+				`update issues set phase = 'held', held_from = 'implementing', hold_reason = null where key = 'LEGION-706'`,
+				`insert into issue_holds (issue, held_at) values ('LEGION-706', '2026-12-22T09:00:00Z')
+					on conflict (issue) do update set held_at = excluded.held_at`)
+			if err := convertAtBoot(testwait.Context(t), t, dsn, row.project); err != nil {
+				t.Fatalf("the upgrade again: %v", err)
+			}
+			laterHolds := `select (select count(*) from claim_holds where token = '` + resumedFromOperator + `'
+					and conversion_id <> $1::uuid and consumed_at is null)::text || ' ' ||
+				(select count(*) from person_holds where issue = 'LEGION-706' and task = 'd'
+					and conversion_id <> $1::uuid and consumed_at is null)::text`
+			if got := oneRow(t, st, laterHolds, first); got != "1 1" {
+				t.Fatalf("the second conversion's standing holds of the claim and of the task read %q, want one of each", got)
+			}
+
+			resumed := resumeHeldClaim(t, st, resumedFromOperator, HoldByOperator, row.resume)
+			decided := decideHeldIssue(t, st, "LEGION-706", row.decision)
+
+			want := "1 1"
+			if row.consumes {
+				want = "0 0"
+			}
+			if got := oneRow(t, st, laterHolds, first); got != want {
+				t.Errorf("after the resume %s (%+v) and the decision %s (%d released) the second conversion's standing holds read %q, want %q",
+					row.resume, resumed, row.decision, len(decided), got, want)
+			}
+		})
+	}
+}
+
+// A person's decision that intake applied stays recorded through the downgrade and an upgrade
+// again, whether 6ca8f1c4 applied it before the conversion or this release applied it with the
+// release of a person hold, so intake drops its replay before any hold is consumed. Its control is
+// a row 20261223231252 deletes, which the conversion leaves out.
+func TestThePersonDecisionsIntakeAppliedOutliveTheDowngradeAndAnUpgradeAgain(t *testing.T) {
+	t.Parallel()
+	const project = "INVDECIDED"
+	old, dsn := sOldStore(t)
+	execAll(t, old, holdScopeSeed...)
+	execAll(t, old, `insert into processed_events (source, event_id) values
+		('dispatch', 'dispatch-before-the-upgrade'), ('sinks-held-worker-lost', 'LEGION-706')`)
+	const decisions = `select coalesce(string_agg(event_id, ',' order by event_id), 'none') from processed_events where source = 'dispatch'`
+	if err := convertAtBoot(testwait.Context(t), t, dsn, project); err != nil {
+		t.Fatalf("convert the 6ca8f1c4 store: %v", err)
+	}
+	if got := oneRow(t, old, `select count(*)::text from processed_events where source = 'sinks-held-worker-lost'`); got != "0" {
+		t.Fatalf("control: the conversion keeps %s rows 20261223231252 deletes, so a deletion this test looks for would not show", got)
+	}
+	if err := Transact(t.Context(), old.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := takeExclusiveForTest(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ('dispatch', 'dispatch-706')`); err != nil {
+			return err
+		}
+		released, err := ConsumePersonHoldsTx(ctx, tx, "LEGION-706", "person alice", "dispatch-706")
+		if err == nil && len(released) == 0 {
+			err = errors.New("it released no hold")
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("the person's decision on LEGION-706: %v", err)
+	}
+	const want = "dispatch-706,dispatch-before-the-upgrade"
+	if result := downgradeOf(t, old, project); result.Status != Downgraded {
+		t.Fatalf("the downgrade = %+v, want %s", result, Downgraded)
+	}
+	if got := oneRow(t, old, decisions); got != want {
+		t.Errorf("after the downgrade intake's record of the person decisions reads %s, want %s", got, want)
+	}
+	if err := oldBootEpoch(t, old, project); err != nil {
+		t.Fatalf("the 6ca8f1c4 daemon's epoch after the downgrade: %v", err)
+	}
+	if err := convertAtBoot(testwait.Context(t), t, dsn, project); err != nil {
+		t.Fatalf("the upgrade again: %v", err)
+	}
+	if got := oneRow(t, old, decisions); got != want {
+		t.Errorf("after the upgrade again intake's record of the person decisions reads %s, want %s", got, want)
 	}
 }
 

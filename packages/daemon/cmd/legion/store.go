@@ -124,12 +124,13 @@ func newStoreDowngradeCommand(stdout io.Writer, settings storeSettings) *cobra.C
 			"or where the store holds what 6ca8f1c4 cannot keep: an open pause that holds the controller, owed work that needs a newer plugin, " +
 			"a verifying or carried plan that release reads otherwise, task work the task engine wrote, a standing claim hold that names a start it owes, " +
 			"a standing claim or person hold the downgrade cannot put back, " +
-			"a fenced start anywhere in the database, an effect not reconciled, or pending admission slot reservations. " +
+			"a fenced start anywhere in the database, or an effect not reconciled. " +
 			"It is unknown, naming each project, where the writer census cannot tell that another project's writer is gone. " +
 			"One transaction then takes the conversion's locks, checks again, runs each recorded version's way back newest first, " +
 			"puts back each held or stopped claim, held task, encoding, write mark and pause record the conversion captured and the store still owes, " +
 			"moves every project's leader epoch on, retires the repair and commits: all of it or none of it. " +
-			"It leaves recorded each version whose schema 6ca8f1c4 reads as it is, and keeps the capture as an archive 6ca8f1c4 does not read.\n\n" +
+			"Where a version's way back refuses inside that transaction, its guard raising, the downgrade is refused, naming the version and the guard's message, and writes nothing. " +
+			"It leaves recorded each version whose schema 6ca8f1c4 reads as it is, and keeps the capture and every consumed hold as an archive 6ca8f1c4 does not read.\n\n" +
 			"The DSN comes only from the file --postgres-dsn-file names, a postgres:// URL or keyword=value pairs that name one host, a user and a database. " +
 			"No PG* environment variable, service file or password file changes where or how the command connects. " +
 			"The command opens no state directory and reaches no other service.\n\n" +

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -355,12 +356,6 @@ func inverseConditions() []inverseCondition {
 			sql: `select count(*), coalesce(array_agg(distinct issue order by issue) filter (where issue <> ''), '{}')
 				from effect_reconciliations where state = 'pending'`,
 		},
-		{
-			migration: 20261226171259,
-			condition: "admission slot reservations are still pending, which the way back of 20261226171259 refuses",
-			relations: []string{"admission_slot_reservations"},
-			sql:       `select count(*), '{}'::text[] from admission_slot_reservations`,
-		},
 	}
 }
 
@@ -524,7 +519,9 @@ func (e *inverseRefusedError) Error() string {
 // writer is gone, it answers unknown naming that project. One transaction then takes the
 // conversion's locks, checks again, runs each recorded version's way back newest first, restores
 // each captured fact still owed, fences every epoch under the admission contract, retires the
-// repair and commits; it commits all of that or none of it.
+// repair and commits; it commits all of that or none of it. A way back whose guard raises refuses
+// the downgrade, naming the version and the guard's message, and leaves the store as it was. The
+// retired repair keeps each consumed claim and person hold, with the consumption that took it.
 func DowngradeTo6ca8f1c4(ctx context.Context, pool *pg.Pool, project string) StoreDowngrade {
 	ctx = pg.InClass(ctx, pg.ClassBoot)
 	for {
@@ -597,6 +594,8 @@ func inverseLanded(ctx context.Context, pool *pg.Pool, conversion string) (bool,
 	return reversed, err
 }
 
+const raiseException = "P0001"
+
 func reverseOnce(ctx context.Context, tx *pg.MigrationTx, project string) (inverseCheck, error) {
 	run := &upgradeConversion{project: project}
 	run.reach(ctx, "inverse:attempt")
@@ -635,6 +634,11 @@ func reverseOnce(ctx context.Context, tx *pg.MigrationTx, project string) (inver
 			continue
 		}
 		if _, err := tx.Exec(ctx, step.wayBack); err != nil {
+			var guard *pgconn.PgError
+			if errors.As(err, &guard) && guard.Code == raiseException {
+				check.refused = append(check.refused, UpgradeFinding{Migration: step.version, Condition: guard.Message, Rows: 1, Issues: []string{}})
+				return check, &inverseRefusedError{check: check}
+			}
 			return check, fmt.Errorf("run the way back of %d: %w", step.version, err)
 		}
 		run.reach(ctx, "inverse:reversed:"+strconv.FormatInt(step.version, 10))
@@ -1003,10 +1007,16 @@ func retireRepair(ctx context.Context, tx *pg.MigrationTx, conversion string) er
 		`drop trigger if exists leader_admission on leader`,
 		`drop function if exists legion_leader_admission()`,
 		`alter table project_pauses drop column if exists holds_controller`,
-		`drop table if exists claim_holds, person_holds, release_obligations, effect_reconciliations`,
+		`drop table if exists release_obligations, effect_reconciliations`,
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("retire the repair: %w", err)
+		}
+	}
+	for _, holds := range []string{"claim_holds", "person_holds"} {
+		if _, err := tx.Exec(ctx, `delete from `+pgx.Identifier{holds}.Sanitize()+` where conversion_id = $1::uuid and consumed_at is null`,
+			conversion); err != nil {
+			return fmt.Errorf("delete each hold of %s the downgrade put back: %w", holds, err)
 		}
 	}
 	if _, err := tx.Exec(ctx, `update upgrade_cutover set state = 'reversed', state_at = now() where conversion_id = $1::uuid`,

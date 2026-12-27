@@ -193,3 +193,55 @@ func TestStoreDowngradeNamesTheProjectTheCensusCannotRead(t *testing.T) {
 		})
 	}
 }
+
+// --to 6ca8f1c4 on a converted store that holds a pending admission slot reservation is refused,
+// exit 2, with the one finding the guard of 20261226171259's way back raises: that version and the
+// guard's message. Its control, the same store with the reservation cleared, is taken back.
+func TestStoreDowngradeRefusesWhereAWayBackGuardRaises(t *testing.T) {
+	t.Parallel()
+	const project = "PROOF"
+	for _, row := range []struct {
+		name    string
+		cleared bool
+	}{
+		{name: "an admission slot reservation is pending"},
+		{name: "control: the reservation cleared", cleared: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			dsn := convertedDatabase(t, project)
+			seed, err := store.Open(testwait.Context(t), dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer seed.Close()
+			statements := []string{
+				`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+					values ('PROOF-1', 'PROOF-1', 'proof', 'a reserved issue', 'implementing', 1, 'in_progress', 'A', 1)`,
+				`insert into admission_slot_reservations (issue, tree, generation, dispatch_revision, slot_index, reserved_at)
+					values ('PROOF-1', 'PROOF-1', 1, 1, 0, now())`,
+			}
+			if row.cleared {
+				statements = append(statements, `delete from admission_slot_reservations`)
+			}
+			for _, statement := range statements {
+				if _, err := seed.Pool().Exec(testwait.Context(t), statement); err != nil {
+					t.Fatalf("seed the converted store: %v", err)
+				}
+			}
+
+			result := downgradeOf(t, storeDowngrade(t, precheckTestSettings(""), "--postgres-dsn-file", dsnFile(t, dsn), "--project", project, "--to", "6ca8f1c4"))
+
+			if row.cleared {
+				if result.Status != store.Downgraded {
+					t.Fatalf("--to 6ca8f1c4 with the reservation cleared = %+v, want downgraded", result)
+				}
+				return
+			}
+			if result.Status != store.UpgradeRefused || len(result.Findings) != 1 || result.Findings[0].Migration != 20261226171259 ||
+				result.Findings[0].Condition != "admission slot reservations are still pending" {
+				t.Fatalf("--to 6ca8f1c4 with a pending reservation = %+v, want refused with the one finding of 20261226171259's guard", result)
+			}
+		})
+	}
+}

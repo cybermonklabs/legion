@@ -18,8 +18,6 @@ import (
 
 const restoreProject = "RESTORE"
 
-const interimEffectLocatorColumn = `alter table effect_reconciliations add column if not exists locator jsonb`
-
 type conversionRun struct {
 	seed   []string
 	doctor map[int][]string
@@ -34,11 +32,6 @@ func (run conversionRun) convert(t *testing.T) (*Store, string, error) {
 	steps.before = func(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion, version int) error {
 		if err := capture(ctx, tx, c, version); err != nil {
 			return err
-		}
-		if c.pending[0].Version == version {
-			if _, err := tx.Exec(ctx, interimEffectLocatorColumn); err != nil {
-				return err
-			}
 		}
 		for _, doctored := range run.doctor[version] {
 			if _, err := tx.Exec(ctx, doctored, c.id); err != nil {
