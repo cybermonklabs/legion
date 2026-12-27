@@ -101,6 +101,7 @@ type Deps struct {
 	BuildCommit            string
 	RoomIdleTimeout        time.Duration
 	CloseMargin            time.Duration
+	IssueSettleBudget      time.Duration
 	Logger                 *slog.Logger
 	SettlementResumePeriod time.Duration
 	// kept for one release: decisions-step
@@ -139,6 +140,7 @@ type Service struct {
 	unrecordedMarkTTL           time.Duration
 	editNoticeQuiet             time.Duration
 	shutdownDrain               clock.Deadline
+	issueSettleBudget           time.Duration
 	clock                       clock.Clock
 	excerptClock                clock.Clock
 	buildCommit                 string
@@ -196,6 +198,7 @@ type Service struct {
 	afterRoomClosePinned        func(room string)
 	afterRoomClosed             func(room string)
 	beforeFailedEviction        func(room string)
+	excerptWaiting              func(at time.Time, ok bool)
 	awaitingCloseFrames         func(room string)
 	beforeRefusedAppendClose    func(room string)
 	beforeParkedAppend          func(room string)
@@ -616,6 +619,7 @@ func New(deps Deps) *Service {
 		clock:             serviceClock,
 		excerptClock:      deps.Clock,
 		shutdownDrain:     deps.ShutdownDrainDeadline,
+		issueSettleBudget: cmp.Or(deps.IssueSettleBudget, issueSettleBudget),
 		buildCommit:       deps.BuildCommit,
 		markingRule:       refs.BlockIndexMarkingRule,
 		blockIndexBound:   blockIndexBound,

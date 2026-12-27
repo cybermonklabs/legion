@@ -13,6 +13,9 @@ import (
 
 func ProvisionStream(t testing.TB, urls []string, s testnatsstream.Settings) natsgo.StreamConfig {
 	t.Helper()
+	if s.RequestWait == 0 {
+		s.RequestWait = AnsweredWait(t)
+	}
 	config, err := testnatsstream.Provision(urls, s)
 	if err != nil {
 		t.Fatal(err)

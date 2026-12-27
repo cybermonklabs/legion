@@ -10,4 +10,3 @@ projection_store_test.go 1 pending
 reading_approval_test.go 1 pending
 search_embed_beside_read_test.go 1 pending
 search_meaning_bound_test.go 1 pending
-store_writer_lock_steps_test.go 1 pending

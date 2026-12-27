@@ -18,16 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// plantedSourceCost is the time a test plants for each source a seed batch reads (oneSourceSeeder.held),
-// so the sizes and held times it checks are set by what the batches read and by no machine's speed.
 const plantedSourceCost = time.Millisecond
 
-// codeComments is how many comments writing a key in a code span the bound tests store: enough that
-// a batch of all of them holds past oneSourceSeedBatchTarget at plantedSourceCost.
 const codeComments = 600
 
-// storeCodeComments writes codeComments comments that each write a key in a code span, which the
-// one source seed owes, and puts the seed's cursor back at its start.
 func storeCodeComments(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -43,8 +37,6 @@ func storeCodeComments(t *testing.T, database *store.Store) {
 	}
 }
 
-// plantedSeeder is a seeder whose batches hold plantedSourceCost for each source they read, and
-// which records what each held in helds.
 func plantedSeeder(helds *[]time.Duration) *oneSourceSeeder {
 	seeder := newOneSourceSeeder()
 	seeder.held = func(batch refs.OneSourceSeedBatch) time.Duration {
@@ -55,7 +47,6 @@ func plantedSeeder(helds *[]time.Duration) *oneSourceSeeder {
 	return seeder
 }
 
-// overBound is the first of helds past bound, as text, or "" where none is.
 func overBound(helds []time.Duration, bound time.Duration) string {
 	for index, held := range helds {
 		if held > bound {
@@ -65,7 +56,6 @@ func overBound(helds []time.Duration, bound time.Duration) string {
 	return ""
 }
 
-// sumHeld is the total of helds.
 func sumHeld(helds []time.Duration) time.Duration {
 	var total time.Duration
 	for _, held := range helds {
@@ -165,7 +155,6 @@ func TestAOneSourcePassSeedsWithinItsBudget(t *testing.T) {
 	}
 }
 
-// steppingClock is a clock whose every Now is step later than the one before it.
 func steppingClock(step time.Duration) clock.Clock {
 	at := time.Date(2026, 12, 19, 6, 0, 0, 0, time.UTC)
 	return clocktest.WithNow(clock.Real(), func() time.Time {
@@ -174,7 +163,6 @@ func steppingClock(step time.Duration) clock.Clock {
 	})
 }
 
-// oweLiveComments writes count comments holding code and owes each to the live one source queue.
 func oweLiveComments(t *testing.T, database *store.Store, count int) {
 	t.Helper()
 	for range count {
@@ -339,7 +327,10 @@ func TestASeedStoppedByItsContextLogsNoError(t *testing.T) {
 			var logs logtest.Buffer
 			service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour,
 				Logger: slog.New(slog.NewJSONHandler(&logs, nil))})
-			testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+			testcleanup.Add(t, func() {
+				drainToGiveUp(t, service)
+				_ = service.Shutdown(context.Background())
+			})
 			storeCodeComments(t, database)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
