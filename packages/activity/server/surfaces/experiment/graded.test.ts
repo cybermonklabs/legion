@@ -53,6 +53,19 @@ function grades(db: Database, rows: Grade[]) {
   });
 }
 
+test("a preparation the removed raw-table grades step left on a kept read model is not read", () => {
+  const db = model(false);
+  // The surface name the raw-table step wrote, as a read model kept across deploys still holds it.
+  db.run(
+    "INSERT INTO surface_preparations VALUES ('experiment-grades', 'g1', ?, NULL, NULL, NULL)",
+    [to]
+  );
+  grades(db, [{ pushed: "2026-12-27T06:00:00Z", functions: 97 }]);
+  const graded = readGraded(db, ["linux-exp-one"], from, to);
+  expect([graded.repositories, graded.functionsAdded]).toEqual([[], null]);
+  expect(graded.reason).not.toBeNull();
+});
+
 describe("an experiment's graded change over a window", () => {
   test("runs from the last grade pushed before the window to the newest in it, and covers the window", () => {
     const db = model();

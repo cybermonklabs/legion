@@ -6,9 +6,11 @@ import type { Migration } from "../../model";
  * it does, 0 when its run is not registered or not signed, null while that is not known). No
  * refresh step fills `experiment_grades` yet: the grades come only from LINUX-2194's scoped grade
  * read (`v-experiment-grade-reads`), never from the store's raw grade table, so until a step of
- * this surface keeps a write the grades read unknown.
+ * this surface keeps a write the grades read unknown. The surface is named for that read, not
+ * `experiment-grades`, the raw-table step's name, whose preparation a read model kept across
+ * deploys can still hold.
  */
-export const gradesSurface = "experiment-grades";
+export const gradesSurface = "experiment-grade-reads";
 
 export const gradeMigrations: readonly Migration[] = [
   {
