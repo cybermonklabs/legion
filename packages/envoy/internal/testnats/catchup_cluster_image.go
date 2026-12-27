@@ -19,6 +19,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
 
+	"github.com/sjawhar/envoy/internal/testbridge"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -42,7 +43,8 @@ func startCatchupImageMembers(t testing.TB, image, authorization string) []catch
 
 func startCatchupImageContainers(t testing.TB, image, authorization string) []*tcnats.NATSContainer {
 	t.Helper()
-	image = declaredImage(t, image)
+	testbridge.RequireReaperOff(t)
+	image = DeclaredImage(t, image)
 	publishOn, err := imagePublishing(context.Background())
 	if err != nil {
 		t.Fatalf("find where the Docker daemon publishes a container's ports: %v", err)
@@ -124,7 +126,8 @@ func publishingFor(daemonHost string) (func(n int) (string, []int, error), error
 	}, nil
 }
 
-func declaredImage(t testing.TB, image string) string {
+// DeclaredImage selects the target's loaded tag so a test never pulls its image by digest.
+func DeclaredImage(t testing.TB, image string) string {
 	t.Helper()
 	if image != HubImage || os.Getenv("LEGION_TEST_IMAGES") == "" {
 		return image

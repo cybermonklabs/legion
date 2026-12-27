@@ -535,11 +535,11 @@ type CatchupTailRequest struct {
 
 // CatchupTailResult is what a tail check answers for a registered context: the identity it captured
 // with the stream's tail and the time before that, the newest item of the mailboxes the context
-// reads, whether a predecessor holds a copy, stored gap marker or retention gap item the context is
-// owed, the restored_through of the restore that made the identity, and the registration it answers
-// for. Compatibility: a field added later is optional, and a decoder ignores a field it does not
-// know, as native's receipt answer and catch-up gap decoders do, so a client already deployed reads
-// a later service's body.
+// reads, whether an inherited read must inspect a non-live predecessor's unhandled mail, the
+// restored_through of the restore that made the identity, and the registration it answers for.
+// Compatibility: a field added later is optional, and a decoder ignores a field it does not know,
+// as native's receipt answer and catch-up gap decoders do, so a client already deployed reads a
+// later service's body.
 type CatchupTailResult struct {
 	// The identity of ENVOY_MAILBOXES, read from its stream metadata at the read.
 	MailboxStreamID string `json:"mailbox_stream_id"`
@@ -549,10 +549,10 @@ type CatchupTailResult struct {
 	TailSeq uint64 `json:"tail_seq"`
 	// The service's clock, read just before it captured the stream's identity and tail.
 	TailAt time.Time `json:"tail_at"`
-	// Whether a non-live predecessor in the session's chain holds an unhandled copy that can reach the
-	// context, a stored gap marker above its mailbox owner's floor, or a copy not for the context
-	// before which a retention gap was told, whose gap item the inherited read sends; the library then
-	// sends an inherited read.
+	// Whether an inherited read must inspect a non-live predecessor's mail above the context's
+	// progress: an eligible copy, a copy awaiting a visibility decision, an item the frame builder
+	// refuses, a stored gap marker above its mailbox owner's floor, or a copy not for the context
+	// before which a retention gap was told. The library then sends an inherited read.
 	PredecessorMail CatchupPredecessorMail `json:"predecessor_mail"`
 	// For an identity that a restore of ENVOY_MAILBOXES made, and only then: that restore's
 	// restored_through from its recovery record. The service holds it to the native rule against the
@@ -661,10 +661,11 @@ type CatchupTailRegistration struct {
 type CatchupProgressReport native.ProgressReport
 
 // CatchupPredecessorMail is the tail check's predecessor answer (PredecessorMail of the native
-// catch-up codec): true where a non-live predecessor holds an unhandled copy that can reach the
-// context, a stored gap marker above its mailbox owner's floor, or a copy not for the context
-// before which a retention gap was told, whose gap item the inherited read sends. Compatibility:
-// that of the native piece it is, whose own codec reads and writes it whole.
+// catch-up codec): whether an inherited read must inspect a non-live predecessor's mail above the
+// context's progress. It includes eligible or undecided copies, items the frame builder refuses,
+// stored gap markers above their mailbox owner's floor, and copies not for the context before which
+// a retention gap was told. Compatibility: that of the native piece it is, whose own codec reads
+// and writes it whole.
 type CatchupPredecessorMail native.PredecessorMail
 
 // CatchupInheritedRequest is an inherited read, envoy.catchup.v1.inherited.session.<sid>.<ctx>

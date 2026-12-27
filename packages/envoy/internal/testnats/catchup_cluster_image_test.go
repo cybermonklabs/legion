@@ -11,12 +11,6 @@ import (
 	"github.com/docker/go-connections/nat"
 )
 
-// Each member of an image catch-up cluster publishes every port it exposes, the client's, the
-// route's and the monitoring endpoint's, on one address alone: a loopback address of the test's
-// host where the Docker daemon is local, as StartImage publishes its client port, and the address
-// the test reaches a remote daemon at, never every interface, so no other host reaches the test
-// accounts through the members' no_auth_user; and the member's client and monitoring URLs name the
-// address and port each is published on.
 func TestAnImageCatchupClusterPublishesItsPortsOnOneAddressAlone(t *testing.T) {
 	local, err := localDaemon(context.Background())
 	if err != nil {

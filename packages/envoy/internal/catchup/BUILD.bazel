@@ -314,6 +314,7 @@ go_test(
         "rig_live_test.go",
         "role_leases_live_test.go",
         "role_watermark_live_test.go",
+        "scope_runs_live_test.go",
         "send_copy_test.go",
         "sending_export_test.go",
         "sending_refused_witness_live_test.go",
