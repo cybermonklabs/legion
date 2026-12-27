@@ -33,7 +33,7 @@ go_test(
         "//tests/models:manifest.json",  # keep
         "//tests/models:role_epoch_model",  # keep
     ],
-    shards = 33,  # keep
+    shards = 39,  # keep
     shared_inner = True,  # keep
     tags = [
         "cpu:5",
@@ -97,3 +97,92 @@ with_tools_test(
         "source_tree",
     ],
 )
+
+go_test(
+    name = "roleepoch_without_runtime_test",
+    size = "medium",
+    srcs = [
+        "lease_clock_test.go",
+        "lease_compare_test.go",
+        "lease_control_test.go",
+        "lease_forward_test.go",
+        "lease_generation_test.go",
+        "lease_marks_model_test.go",
+        "lease_old_path_test.go",
+        "lease_recovery_test.go",
+        "lease_steps_test.go",
+        "lease_world_test.go",
+        "role_epoch_model_test.go",
+        "role_epoch_replay_test.go",
+        "role_epoch_schedules_test.go",
+    ],
+    args = [
+        "-test.parallel",
+        "5",
+        "-test.v",
+    ],
+    data = [
+        "//:bazel_pins",  # keep
+        "//tests/models:manifest.json",  # keep
+        "//tests/models:role_epoch_model",  # keep
+    ],
+    deadline = 3300,
+    tags = [
+        "cpu:8",
+        "resources:memory:20000",
+    ],  # keep
+    tools = ["quint"],  # keep
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/rolenotice",
+        "//packages/envoy/internal/store",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/modelreplay",
+        "//packages/envoy/rolelease",
+        "//packages/envoy/rolelease/leasetest",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+[
+    with_tools_test(
+        name = "check_role-epoch_" + depth + "_" + leg,
+        args = [
+            "--",
+            "bash",
+            "tests/models/matrix-leg.sh",
+            "run",
+            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            "role-epoch/" + leg,
+            depth,
+        ],
+        data = [
+            "//tests/models:role_epoch_model_reads",
+            "//tools/models/cmd/models",
+        ],
+        deadline = 3000,
+        env = {"MODELS_JOB_LIMIT": jobs},
+        tags = [
+            "block-network",
+            "cpu:" + jobs,
+        ],
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "git",
+            "go",
+            "jq",
+            "model_tools",
+            "source_tree",
+        ],
+    )
+    for depth, leg, jobs in [
+        ("ci", "marks", "12"),
+        ("deep", "suspend-marks", "6"),
+        ("deep", "mark-reads", "6"),
+    ]
+]

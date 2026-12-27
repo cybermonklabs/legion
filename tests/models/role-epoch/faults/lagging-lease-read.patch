@@ -1,6 +1,6 @@
 --- a/tests/models/role-epoch/lease_marks.qnt
 +++ b/tests/models/role-epoch/lease_marks.qnt
-@@ -175,3 +175,3 @@
+@@ -177,3 +177,3 @@
      val upTo = if (v.kind == "leader" or v.kind == "snapshot") fence else v.leaseSeq
 -    val accepted = upTo >= fence and v.kind != "snapshot"
 +    val accepted = true

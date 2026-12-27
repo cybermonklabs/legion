@@ -8,9 +8,33 @@ module lease_mark_schedules {
   import lease_marks.* from "./lease_marks"
   import lease_expiry.* from "./lease_expiry"
 
+  // A scenario starts with no claim of today's and a lease that s1 holds. It assigns every variable
+  // itself, for TLA+: Quint refuses an action that a start shares with a step, and role_epoch's init
+  // would clash with the init of the module that TLC starts from.
   action initMarkCase(corpus: str, scenario: int): bool = {
-    val start = servingNow(activeLease("s1", FIRST_PAIR), EMPTY_MAILBOX, Map(), 0)
-    all { claimsInit, startLease({ ...start, replicas: { ...start.replicas, marks: initialMarks(corpus, scenario) } }) }
+    val first = servingNow(activeLease("s1", FIRST_PAIR), EMPTY_MAILBOX, Map(), 0)
+    all {
+      store' = ROLES.mapBy(_ => NOTHING),
+      backup' = ROLES.mapBy(_ => NOTHING),
+      clock' = 0,
+      phase' = SERVING,
+      given' = ROLES.mapBy(_ => List()),
+      raises' = ROLES.mapBy(_ => Set()),
+      answered' = ROLES.mapBy(_ => Set()),
+      stored' = DESTINATIONS.mapBy(_ => ROLES.mapBy(_ => NO_PAIR)),
+      inflight' = DESTINATIONS.mapBy(_ => ROLES.mapBy(_ => Set())),
+      committed' = DESTINATIONS.mapBy(_ => ROLES.mapBy(_ => Set())),
+      routeCommits' = ROLES.mapBy(_ => Set()),
+      lastCommit' = NO_ATTEMPT,
+      lease' = first.lease,
+      bucket' = first.bucket,
+      mailbox' = first.mailbox,
+      world' = first.world,
+      ledger' = first.ledger,
+      outcome' = first.outcome,
+      replicas' = { ...first.replicas, marks: initialMarks(corpus, scenario) },
+      forward' = first.forward,
+    }
   }
   action initMarkCorpus(corpus: str): bool = {
     nondet scenario = (if (corpus == "suspend") 0.to(9) else 0.to(17)).oneOf()
@@ -155,6 +179,27 @@ module lease_mark_schedules {
     MARK_REPLICAS.forall(r => weakFair(retrySoftClaim(r), markVars)),
     weakFair(endMarkUnreadability, markVars), weakFair(ownerWriteback, markVars), weakFair(markRepairRestore, markVars),
     weakFair(markPrefix, markVars),
+  }
+
+  // Each waiting message in the scope of a standing mark is woken for, unless the mark ends, the
+  // message is handled or expires, or a hard claim takes the role.
+  temporal P1bWhenFair = markFair implies 1.to(2).forall(pub => 1.to(2).forall(binding => 1.to(2).forall(n => {
+    val owes = { pub: pub, binding: binding, n: n }
+    always(marks.obligations.contains(owes) implies eventually(woke(marks, owes) or marks.excused.contains(owes)))
+  })))
+
+  // Each wake or "none waits" answer that an unread mark withheld is later given or dropped.
+  temporal P3WhenFair = markFair implies Set("wake", "answer").forall(kind => 0.to(2).forall(pub => 0.to(2).forall(binding => 0.to(2).forall(n => {
+    val waits = { kind: kind, pub: pub, binding: binding, n: n }
+    always(marks.withheld.contains(waits) implies eventually(marks.settled.contains(waits)))
+  }))))
+
+  // Once the marks can be read and written, a soft claim on a lapsed holder with no standing mark
+  // is granted.
+  temporal P5WhenFair = markFair implies and {
+    always(marks.softReady implies eventually(marks.softDone)),
+    eventually(always(markReadable(marks.log) and not(marks.log.full) and markClear(marks.log.owner))) implies
+      always(marks.pendingSoft implies eventually(marks.softDone or not(markClear(marks.log.owner)))),
   }
 }
 

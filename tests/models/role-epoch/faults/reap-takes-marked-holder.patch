@@ -1,6 +1,6 @@
 --- a/tests/models/role-epoch/lease_marks.qnt
 +++ b/tests/models/role-epoch/lease_marks.qnt
-@@ -222,3 +222,3 @@
+@@ -224,3 +224,3 @@
      val read = if (due) afterMarkRead(marks, r, e) else marks
 -    val answer = if (not(due) or roleMark(e) == "standing") "kept" else if (Set("ended", "absent").contains(roleMark(e))) "released" else "withheld"
 +    val answer = if (not(due)) "kept" else if (Set("standing", "ended", "absent").contains(roleMark(e))) "released" else "withheld"

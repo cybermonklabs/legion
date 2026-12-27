@@ -1,6 +1,6 @@
 --- a/tests/models/role-epoch/lease_marks.qnt
 +++ b/tests/models/role-epoch/lease_marks.qnt
-@@ -173,3 +173,3 @@
+@@ -175,3 +175,3 @@
      val v = marks.views.get(r)
 -    val fence = bucket.seq + 1
 +    val fence = v.leaseSeq

@@ -1,7 +1,7 @@
 --- a/tests/models/role-epoch/lease_marks.qnt
 +++ b/tests/models/role-epoch/lease_marks.qnt
-@@ -156,3 +156,3 @@
-     val stored = { ...read, mail: read.mail.set(pub, current), obligations: read.obligations.union(if (owed) Set(obligation(pub, marks.log.owner)) else Set()) }
+@@ -158,3 +158,3 @@
+     val kept = { ...read, mail: read.mail.set(pub, current), obligations: read.obligations.union(if (owed) Set(obligation(pub, marks.log.owner)) else Set()) }
 -    val wakeMark = if (e.state == "standing") e.record else NO_SUSPEND
 +    val wakeMark = mail.admitted
-     val wake = if (lease.holder == "s1" and wakeMark.state == "standing") wakeMail(stored, pub, wakeMark) else stored
+     val wake = if (lease.holder == "s1" and wakeMark.state == "standing") wakeMail(kept, pub, wakeMark) else kept

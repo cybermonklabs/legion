@@ -2,10 +2,10 @@
 // lease and every lease concern, joined under one step. Each trace keeps one focus, chosen at its
 // start, so that its steps reach that concern's schedules within the depth that the checks
 // simulate: today's claims alone, activation, generations, receipts, expiry, recipient refusal,
-// retention, recovery, input claims, legacy exposure, a prefix continuation, forwards, CONTROL,
-// suspend marks or mark reads.
+// retention, recovery, input claims, legacy exposure, a prefix continuation, the forwards of a
+// role with no lease, its CONTROL operations, the suspend mark of its holder or the reads of that mark.
 module role_epoch_lease_steps {
-  import role_epoch.* from "./role_epoch"
+  import role_epoch as R from "./role_epoch"
   import lease_log.* from "./lease_log"
   import lease_replica.* from "./lease_replica"
   import lease_activation.* from "./lease_activation"
@@ -19,15 +19,17 @@ module role_epoch_lease_steps {
   import lease_recovery.* from "./lease_recovery"
   import lease_inputs.* from "./lease_inputs"
   import lease_scan.* from "./lease_scan"
-  import lease_mark_log.* from "./lease_mark_log"
-  import lease_marks.* from "./lease_marks"
-  import lease_mark_schedules.* from "./lease_mark_schedules"
   import lease_forward.* from "./lease_forward"
   import lease_control.* from "./lease_control"
   import lease_control_state.* from "./lease_control_state"
   import lease_safety as P from "./lease_safety"
+  import lease_mark_log.* from "./lease_mark_log"
+  import lease_marks.* from "./lease_marks"
+  import lease_mark_schedules.* from "./lease_mark_schedules"
+  import lease_mark_safety as M from "./lease_mark_safety"
 
   pure val FOCI = ["legacy", "migrate", "generation", "receipts", "expiry", "refusal", "retain", "recover", "inputs", "owner", "exposure", "scan", "forward", "control"]
+  // The two corpora of the suspend mark, whose schedules lease_mark_schedules.qnt fixes.
   pure val MARK_FOCI = Set("suspend", "markread")
 
   // The concern a trace exercises.
@@ -298,10 +300,12 @@ module role_epoch_lease_steps {
   // A trace of focus f starts from today's claims at their start and the lease state start.
   action initWith(f: str, start: Now): bool = all {
     focus' = f,
-    claimsInit,
-    startLease(start),
+    R::init,
+    apply(start),
   }
 
+  // A trace of focus f starts from one of f's lease states, and one of control from a stage of an
+  // earlier operation.
   action initFocus(f: str): bool = if (MARK_FOCI.contains(f)) all {
     focus' = f,
     initMarkCorpus(f),
@@ -314,7 +318,7 @@ module role_epoch_lease_steps {
     all { initWith(f, start), initControls }
   }
 
-  action legacyStep = all { claimsNext, apply({ ...now, outcome: NO_OUTCOME }) }
+  action legacyStep = all { R::step, apply({ ...now, outcome: NO_OUTCOME }) }
 
   action receiptOnly = {
     nondet seq = mailbox.entries.keys().oneOf()
@@ -353,93 +357,14 @@ module role_epoch_lease_steps {
     else all { if (MARK_FOCI.contains(focus)) markCorpusStep else focusStep, keepControls },
   }
 
-  // A write of the mark changes no lease. While the mark stands, only another session's hard claim
-  // takes the role from its holder; once it is ended or absent, the presence rules judge the holder.
-  val suspendMarkClaims = {
-    val e = marks.last
-    val took = lease.holder != e.holder or lease.process != e.process
-    val claims = e.kind == "markClaim"
-    val other = e.holder != "" and e.who != e.holder
-    all {
-      Set("markApply", "markRewrite", "markEnd", "markAbsent").contains(e.kind) implies (lease.pair == e.pair and lease.holder == e.holder and lease.rev == e.revision),
-      (claims and other and e.holder == "s1" and e.owner.state == "standing" and took) implies e.mode == "hard",
-      (e.kind == "markReap" and e.holder == "s1" and e.owner.state == "standing") implies not(took),
-      (claims and other and e.mode == "soft" and markClear(e.owner) and e.read.state != "unknown") implies e.result == (if (presenceLive(e.presence)) "held" else "granted"),
-      (e.kind == "markReap" and markClear(e.owner) and e.read.state != "unknown" and e.holder != "") implies e.result == (if (Set("missing", "gone").contains(e.presence)) "released" else e.result),
-      (claims and e.holder == e.who and e.process == e.requestedProcess) implies (e.result == "granted" and lease.pair == e.pair),
-      (e.kind == "markRelease" or (claims and took)) implies lease.pair == { ...e.pair, count: e.pair.count + 1 },
-    }
-  }
-
-  // A wake names a message in the project set of the mark it is for, and a message is woken for at
-  // most once per mark, however often that mark is written again.
-  val suspendMarkWakes = all {
-    marks.wakes.forall(w => marks.mail.get(w.pub).project == w.project),
-    marks.wakes.forall(w => marks.wakes.filter(v => v.pub == w.pub and v.binding == w.binding and v.n == w.n).size() <= 1),
-    marks.wakes.forall(w => {
-      val current = marks.log.owner
-      val old = marks.previous
-      if (w.binding == current.binding and w.n == current.n) current.projects.contains(w.project)
-      else if (w.binding == old.binding and w.n == old.n) old.projects.contains(w.project)
-      else true
-    }),
-  }
-
-  // "None waits" is answered only on a read at or above its own fresh fence, with no message stored
-  // before the mark still waiting.
-  val P0 = marks.last.kind != "noneWaits" or marks.last.result != "none" or all {
-    marks.last.preMark == Set(), marks.last.fresh, marks.last.upTo >= marks.last.fence,
-  }
-
-  // A message becomes stored with its wake when the mark that the store read stands for its project.
-  val P1a = marks.last.kind != "markStored" or marks.last.holder != "s1" or marks.last.storeMark.state != "standing" or not(marks.last.storeMark.projects.contains(marks.last.project)) or woke(marks, obligation(marks.last.pub, marks.last.storeMark))
-
-  // Whether the last step was a soft claim, a reap or a gone answer that takes the role.
-  def markTakes: bool = {
-    val e = marks.last
-    if (e.kind == "markClaim") e.mode == "soft" and e.who != e.holder and lease.holder != e.holder
-    else if (e.kind == "markReap") lease.holder != e.holder
-    else e.kind == "markGone" and e.result == "gone"
-  }
-
-  // No soft claim, reap or gone answer passes over a mark that was applied before it.
-  val P2 = not(markTakes and marks.last.holder == "s1" and marks.last.owner.state == "standing" and marks.last.owner.applied <= marks.phase)
-
-  // A soft claim, reap or gone answer rests on a fence that its own read put and that landed.
-  val P4 = markTakes implies {
-    val read = marks.last.read
-    read.landed and read.mode == "fresh" and read.fence > 0 and read.upTo >= read.fence and read.state != "unknown"
-  }
-
-  // Each waiting message in the scope of a standing mark is woken for, unless the mark ends, the
-  // message is handled or expires, or a hard claim takes the role.
-  temporal P1b = markFair implies 1.to(2).forall(pub => 1.to(2).forall(binding => 1.to(2).forall(n => {
-    val o = { pub: pub, binding: binding, n: n }
-    always(marks.obligations.contains(o) implies eventually(woke(marks, o) or marks.excused.contains(o)))
-  })))
-
-  // Each wake or "none waits" answer that an unread mark withheld is later given or dropped.
-  temporal P3 = markFair implies Set("wake", "answer").forall(kind => 0.to(2).forall(pub => 0.to(2).forall(binding => 0.to(2).forall(n => {
-    val w = { kind: kind, pub: pub, binding: binding, n: n }
-    always(marks.withheld.contains(w) implies eventually(marks.settled.contains(w)))
-  }))))
-
-  // Once the marks can be read and written, a soft claim on a lapsed holder with no standing mark
-  // is granted.
-  temporal P5 = markFair implies and {
-    always(marks.softReady implies eventually(marks.softDone)),
-    eventually(always(markReadable(marks.log) and not(marks.log.full) and markClear(marks.log.owner))) implies
-      always(marks.pendingSoft implies eventually(marks.softDone or not(markClear(marks.log.owner)))),
-  }
-
   // The properties and witnesses of today's claims and the destinations' fences.
-  val noFormerHolderAfterTheNewHoldersFirstCommit = claimsNoFormerHolderAfterTheNewHoldersFirstCommit
-  val noFormerHolderAtAnEnvoyRouteAfterTheAnswer = claimsNoFormerHolderAtAnEnvoyRouteAfterTheAnswer
-  val epochNeverRepeatsOrFalls = claimsEpochNeverRepeatsOrFalls
-  observation holderChanged = claimsHolderChanged
-  observation restoredAndRaised = claimsRestoredAndRaised
-  observation refusedByTheEpochItRead = claimsRefusedByTheEpochItRead
-  observation formerHolderCommitsInsideOneRead = claimsFormerHolderCommitsInsideOneRead
+  val noFormerHolderAfterTheNewHoldersFirstCommit = R::noFormerHolderAfterTheNewHoldersFirstCommit
+  val noFormerHolderAtAnEnvoyRouteAfterTheAnswer = R::noFormerHolderAtAnEnvoyRouteAfterTheAnswer
+  val epochNeverRepeatsOrFalls = R::epochNeverRepeatsOrFalls
+  observation holderChanged = R::holderChanged
+  observation restoredAndRaised = R::restoredAndRaised
+  observation refusedByTheEpochItRead = R::refusedByTheEpochItRead
+  observation formerHolderCommitsInsideOneRead = R::formerHolderCommitsInsideOneRead
 
   // The lease properties over this model's state.
   val leaseEpochNeverRepeatsOrFalls = P::leaseEpochNeverRepeatsOrFalls(now)
@@ -478,11 +403,23 @@ module role_epoch_lease_steps {
   val activationGrantsNothingUntilCommit = P::activationGrantsNothingUntilCommit(now)
   val forwardRecordIsExact = P::forwardRecordIsExact(now)
 
+  // The suspend mark's properties over this model's state.
+  val suspendMarkClaims = M::suspendMarkClaimsAt(now)
+  val suspendMarkWakes = M::suspendMarkWakesAt(now)
+  val P0 = M::P0At(now)
+  val P1a = M::P1aAt(now)
+  val P2 = M::P2At(now)
+  val P4 = M::P4At(now)
+  val minutePassSafety = M::minutePassSafetyAt(now)
+  temporal P1b = P1bWhenFair
+  temporal P3 = P3WhenFair
+  temporal P5 = P5WhenFair
+
   // A forward in the prefixed id form settled on another writer's copy.
   observation prefixedForwardStored = forward.observed.exists(o => forward.sends.get(o.pub).form == "prefixed" and forward.sends.get(o.pub).state == "stored")
 
   // A role passed from today's claims to an Active lease.
-  observation leaseMigrated = lease.state == "active" and given.get(LEASE_ROLE).length() > 0
+  observation leaseMigrated = lease.state == "active" and R::given.get(LEASE_ROLE).length() > 0
 
   // A replica serves after the generation moved twice.
   observation generationMovedTwice = replicas.serving and world.object.generation >= 3
@@ -507,15 +444,9 @@ module role_epoch_lease_steps {
 // itself, as the manifest's checks read them. It draws the focus as an index into FOCI, not from a
 // set of names: under the pinned Rust evaluator, the set draw makes some counterexamples of a focus
 // far rarer than the traces of that focus alone reach them.
-//
-// It imports a focus module only for its place in Quint's module order. The compiler to TLA+ handles
-// modules by import depth and looks each definition up in the module it handled last, so one that
-// renames its copies, as `S` does here, has to come after every module that imports them unqualified.
 module role_epoch_lease {
   import role_epoch_lease_steps as S
   import lease_control as C from "./lease_control"
-  import lease_marks as M from "./lease_marks"
-  import role_epoch_lease_legacy as AfterFocusModules
   action init = { nondet i = 0.to(S::FOCI.length() - 1).oneOf() S::initFocus(S::FOCI[i]) }
   action step = S::step
 
@@ -565,7 +496,7 @@ module role_epoch_lease {
   temporal P1b = S::P1b
   temporal P3 = S::P3
   temporal P5 = S::P5
-  temporal minutePassSafety = always(M::minutePassSafety)
+  temporal minutePassSafety = always(S::minutePassSafety)
   val forwardRecordIsExact = S::forwardRecordIsExact
   val controlActsAtMostOnce = C::controlActsAtMostOnce
   val controlClaimsHaveOneWinner = C::controlClaimsHaveOneWinner
@@ -661,29 +592,6 @@ module role_epoch_lease_suspend {
 module role_epoch_lease_markread {
   import role_epoch_lease_steps.*
   action init = initFocus("markread")
-}
-
-// Both corpora of the suspend mark, for TLC. The focus import is for the module order, as in the
-// main module.
-module role_epoch_lease_marks_finite {
-  import role_epoch_lease_steps as S
-  import lease_marks as M from "./lease_marks"
-  import role_epoch_lease_legacy as AfterFocusModules
-  action init = {
-    nondet corpus = S::MARK_FOCI.oneOf()
-    S::initFocus(corpus)
-  }
-  action step = S::step
-  temporal suspendMarkClaims = always(S::suspendMarkClaims)
-  temporal suspendMarkWakes = always(S::suspendMarkWakes)
-  temporal P0 = always(S::P0)
-  temporal P1a = always(S::P1a)
-  temporal P2 = always(S::P2)
-  temporal P4 = always(S::P4)
-  temporal P1b = S::P1b
-  temporal P3 = S::P3
-  temporal P5 = S::P5
-  temporal minutePassSafety = always(M::minutePassSafety)
 }
 
 module role_epoch_lease_forward {
