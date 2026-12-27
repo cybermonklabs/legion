@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
@@ -130,6 +133,16 @@ func requireAPIAnswer(t *testing.T, conn *natsgo.Conn, subject string, body []by
 	msg, err := jsRequest(t, conn, subject, body)
 	require.NoError(t, err, "%s was refused", subject)
 	return msg
+}
+
+func pullUntilDelivered(t *testing.T) []byte {
+	t.Helper()
+	return fmt.Appendf(nil, `{"batch":1,"expires":%d}`, testwait.UntilGiveUp(t)-time.Second)
+}
+
+func requireDeliveredBy(t *testing.T, stream, consumer string, msg *natsgo.Msg) {
+	t.Helper()
+	require.True(t, strings.HasPrefix(msg.Reply, "$JS.ACK."+stream+"."+consumer+"."), "%s's pull delivered %s (reply %s, status %s %s)", consumer, msg.Subject, msg.Reply, msg.Header.Get("Status"), msg.Header.Get("Description"))
 }
 
 type pubAck struct {

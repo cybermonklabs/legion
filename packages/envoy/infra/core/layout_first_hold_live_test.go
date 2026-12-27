@@ -1005,6 +1005,9 @@ func requireElsewhereRefused(t *testing.T, c, admin *natsgo.Conn, operation, sub
 		requireStepDownAnswer(t, admin, subject)
 		return
 	}
+	if operation == "CONSUMER.MSG.NEXT" {
+		body = pullUntilDelivered(t)
+	}
 	answer := requireAPIAnswer(t, admin, subject, body)
 	switch operation {
 	case "CONSUMER.CREATE":
@@ -1012,16 +1015,6 @@ func requireElsewhereRefused(t *testing.T, c, admin *natsgo.Conn, operation, sub
 	case "CONSUMER.MSG.NEXT":
 		requireDeliveredBy(t, name, consumer, answer)
 	}
-}
-
-func pullUntilDelivered(t *testing.T) []byte {
-	t.Helper()
-	return fmt.Appendf(nil, `{"batch":1,"expires":%d}`, testwait.UntilGiveUp(t)-time.Second)
-}
-
-func requireDeliveredBy(t *testing.T, stream, consumer string, msg *natsgo.Msg) {
-	t.Helper()
-	require.True(t, strings.HasPrefix(msg.Reply, "$JS.ACK."+stream+"."+consumer+"."), "%s's pull delivered %s (reply %s, status %s %s)", consumer, msg.Subject, msg.Reply, msg.Header.Get("Status"), msg.Header.Get("Description"))
 }
 
 func requireElsewhereAckRefused(t *testing.T, c, admin *natsgo.Conn, s jetstream.Stream, sample string) {
