@@ -40,6 +40,20 @@ func TestCheckpointKeepsPairs(t *testing.T) {
 			makeEvent(3, event.KindModelReply, `{"turn":1,"items":[{"type":"function_call","call_id":"a"},{"type":"function_call","call_id":"b"}]}`),
 			plan, result, checkpoint(6, 5),
 		}, 1, "b"},
+		{"all inline outputs", []event.Event{
+			makeEvent(3, event.KindModelReply, `{"turn":1,"items":[{"type":"function_call","call_id":"a"},{"type":"function_call_output","call_id":"a"}]}`),
+			checkpoint(4, 3),
+		}, 0, ""},
+		{"inline output before call", []event.Event{
+			makeEvent(3, event.KindModelReply, `{"turn":1,"items":[{"type":"function_call_output","call_id":"a"},{"type":"function_call","call_id":"a"}]}`),
+			checkpoint(4, 3),
+		}, 0, ""},
+		{"mixed inline and pending", []event.Event{
+			makeEvent(3, event.KindModelReply, `{"turn":1,"items":[{"type":"function_call","call_id":"a"},{"type":"function_call_output","call_id":"a"},{"type":"function_call","call_id":"b"}]}`),
+			makeEvent(4, event.KindToolPlanned, `{"turn":1,"call_id":"b"}`),
+			makeEvent(5, event.KindToolResult, `{"call_id":"b","status":"ok"}`),
+			checkpoint(6, 3),
+		}, 1, "b"},
 		{"checkpoint before plan", []event.Event{reply, checkpoint(4, 3)}, 1, "a"},
 		{"checkpoint replay", []event.Event{reply, plan, result, checkpoint(6, 3), checkpoint(7, 3)}, 2, "a"},
 	} {
