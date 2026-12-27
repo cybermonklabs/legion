@@ -842,6 +842,18 @@ func releaseOneBroadcast(t *testing.T, p *dispatchProcess, body string, sessions
 	return read.ID, copies
 }
 
+// releaseOneWriterAsk opens an ask of the writer session on the issue key, and answers its id.
+func releaseOneWriterAsk(t *testing.T, p *dispatchProcess, key, question string) string {
+	t.Helper()
+	return releaseOneID(t, "the writer's ask", releaseOneCall(t, p, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{
+		"question": question,
+		"options": []map[string]string{
+			{"label": "Keep them", "description": "A week."}, {"label": "Drop them", "description": "At once."},
+		},
+		"actor": releaseOneSessionActor(releaseOneWriter),
+	}, agentBearer()), http.StatusCreated)
+}
+
 // releaseOneRewrite has alice ask for a Rewrite of the writer's ask, which sends the writer its side
 // question, and answers once p has answered.
 func releaseOneRewrite(t *testing.T, p *dispatchProcess, ask string) {
