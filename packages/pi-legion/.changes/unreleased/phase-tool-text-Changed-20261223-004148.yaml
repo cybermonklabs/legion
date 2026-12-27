@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The Legion tool distinguishes step completions from production checks, retros, and merge reports. It puts the fields and the next action next to each case.
+time: 2026-12-23T00:41:48Z
+custom:
+    Issue: INFRA-3570
