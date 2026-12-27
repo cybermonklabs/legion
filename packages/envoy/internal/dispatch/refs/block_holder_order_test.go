@@ -44,27 +44,8 @@ type heldBlockWorld struct {
 	items    []referencedByItem
 }
 
-// Several readable documents can hold one block address: a block keeps the address it was first
-// indexed at when its document moves, and another document can take that address. Every read that
-// resolves the block names one of them, as the source of a link and as its target. One address
-// looked up takes a document that moved away before the one at the address. Several take the one at
-// the address, or else a moved one whose own address is looked up too, so a moved document that no
-// looked-up address reaches is no holder there. The oldest block row is first among moved ones.
-//
-// The backlinks read lists a document in place of its blocks, so it resolves one only as the source
-// of a row of refs that names the block itself. Such a row names no writer, so a document hidden from
-// the reader at its address hides it. The whole read out of a document looks up the
-// document's own blocks with its targets, so it always looks up several.
-//
-// The page checks a list in batches and names what its whole list names.
-//
-// main 2847aebb states no order. Each case reads its answer in the reader's world without the rows
-// hidden from him, holds the document it names to be one of the holders, in that same lookup, and
-// then requires the answer to be main's with the first holder in that document's place: its ref,
-// issue key, excerpt and grouping. Where no holder qualifies, neither answer has the row. Where
-// wholeReadListsHiddenRows, the whole read and the backlinks read still list a row their reader may
-// not read: it keeps main's answer, and decides no other row's.
-func TestABlockSeveralReadableDocumentsHeldNamesOneDocumentInEveryRead(t *testing.T) {
+func requireBlocksSeveralReadableDocumentsHeld(t *testing.T, movedSortsFirst bool, takes func(heldBlockCase) bool) {
+	t.Helper()
 	t.Parallel()
 	database := storetest.Open(t)
 	s := beginReferencedBySeed(t, database)
@@ -96,131 +77,128 @@ func TestABlockSeveralReadableDocumentsHeldNamesOneDocumentInEveryRead(t *testin
 		return document
 	}
 	documents := 0
-	for _, movedSortsFirst := range []bool{false, true} {
-		first, last := "ffffffff-ffff-4fff-bfff-%012d", "00000000-0000-4000-8000-%012d"
-		order := "the first holder's id last"
-		if movedSortsFirst {
-			first, last, order = last, first, "the first holder's id first"
-		}
-		document := func(id, issue, slug string, minute int, paragraphs ...string) string {
-			documents++
-			return aged(s.indexedDocumentWithID(fmt.Sprintf(id, documents), issue, slug, minute, paragraphs...), minute)
-		}
-		add := func(one heldBlockCase) {
-			one.name += ", " + order
-			if one.sizes == nil {
-				one.sizes = []int{1, 20}
-			}
-			if one.outOf == "" {
-				one.backlinks = issue()
-				for _, from := range append([]string{one.address}, one.beside...) {
-					s.mention(BlockNodeKind, from, one.backlinks, s.at(30))
-				}
-			}
-			cases = append(cases, one)
-		}
-		both := func(holders ...string) blockHolders { return blockHolders{holders, holders} }
-
-		beside := issue()
-		besideBlock := beside + "/beside-md#b1"
-		hiddenAt := issue()
-		hiddenBlock := hiddenAt + "/hidden-md#b1"
-
-		at, to := issue(), issue()
-		alone, several, besideHidden, long := issue(), issue(), issue(), issue()
-		unreachedSeveral := issue()
-		moved := document(first, at, "two-md", 1, "A note[^1] that moved, on "+on(alone, several, besideHidden, long)+".\n")
-		s.moveDocument(moved, to)
-		standing := document(last, at, "two-md", 2, "A note at the reused address, on "+on(alone, several, besideHidden, long)+".\n")
-		address := at + "/two-md#b1"
-		add(heldBlockCase{name: "one address, a moved document and one at the address", issue: alone, address: address, holders: both(moved, standing)})
-		add(heldBlockCase{name: "several addresses, a moved document none names and one at the address", issue: several, address: address, beside: []string{besideBlock}, holders: both(standing)})
-		for range referencedByFirstChecks {
-			s.mention(graphstore.KindIssue, issue(), long, s.at(17))
-		}
-		add(heldBlockCase{name: "several addresses, each in a batch of its own on the page", issue: long, address: address,
-			beside: []string{besideBlock}, holders: both(standing), sizes: []int{20}})
-		add(heldBlockCase{name: "one address beside a block reserved for alice", issue: besideHidden, address: address, beside: []string{hiddenBlock},
-			holders: blockHolders{alice: []string{standing}, bob: []string{moved, standing}}})
-
-		reachedAt, reachedTo, reached := issue(), issue(), issue()
-		reachedMoved := document(first, reachedAt, "reached-md", 3, "A note[^1] that moved.\n")
-		s.moveDocument(reachedMoved, reachedTo)
-		reachedStanding := document(last, reachedAt, "reached-md", 4, "A note at the reused address, on "+on(reached)+".\n")
-		s.indexedBlockLinks(reachedMoved, 2, s.at(5), "A note[^1] that moved, indexed again.\n", "A second note, on "+on(reached)+".\n")
-		aged(reachedMoved, 5)
-		add(heldBlockCase{name: "several addresses, a moved document one of them names and one at the address", issue: reached,
-			address: reachedAt + "/reached-md#b1", beside: []string{reachedTo + "/reached-md#b2"}, holders: both(reachedStanding, reachedMoved)})
-
-		leftAt, left := issue(), issue()
-		older := document(first, leftAt, "left-md", 6, "The older note[^1], on "+on(left, unreachedSeveral)+".\n")
-		s.moveDocument(older, issue())
-		newer := document(last, leftAt, "left-md", 7, "The newer note, on "+on(left, unreachedSeveral)+".\n")
-		s.moveDocument(newer, issue())
-		add(heldBlockCase{name: "one address two documents left", issue: left, address: leftAt + "/left-md#b1", holders: both(older, newer)})
-		add(heldBlockCase{name: "several addresses, none names a document that left", issue: unreachedSeveral, address: leftAt + "/left-md#b1", beside: []string{besideBlock}})
-
-		passedAt, passedTo, passed := issue(), issue(), issue()
-		unreached := document(first, passedAt, "passed-md", 8, "The older note[^1], on "+on(passed)+".\n")
-		s.moveDocument(unreached, issue())
-		follower := document(last, passedAt, "passed-md", 9, "The newer note.\n")
-		s.moveDocument(follower, passedTo)
-		s.indexedBlockLinks(follower, 2, s.at(10), "The newer note, indexed again.\n", "A second note, on "+on(passed)+".\n")
-		aged(follower, 10)
-		add(heldBlockCase{name: "several addresses, one names the newer of two documents that left", issue: passed,
-			address: passedAt + "/passed-md#b1", beside: []string{passedTo + "/passed-md#b2"}, holders: both(follower)})
-
-		hiddenMovedAt, hiddenMoved := issue(), issue()
-		reservedMoved := document(first, hiddenMovedAt, "reserved-md", 11, "A note[^1] that moved, on "+on(hiddenMoved)+".\n")
-		s.moveDocument(reservedMoved, issue())
-		reserve(reservedMoved)
-		openStanding := document(last, hiddenMovedAt, "reserved-md", 12, "A note at the reused address, on "+on(hiddenMoved)+".\n")
-		add(heldBlockCase{name: "one address, a moved document reserved for alice", issue: hiddenMoved, address: hiddenMovedAt + "/reserved-md#b1", hiddenHolder: true,
-			holders: blockHolders{alice: []string{reservedMoved, openStanding}, bob: []string{openStanding}}})
-
-		hiddenStandingAt, hiddenStanding, hiddenStandingSeveral := issue(), issue(), issue()
-		openMoved := document(first, hiddenStandingAt, "taken-md", 13, "A note[^1] that moved, on "+on(hiddenStanding, hiddenStandingSeveral)+".\n")
-		s.moveDocument(openMoved, issue())
-		reservedStanding := document(last, hiddenStandingAt, "taken-md", 14, "A note at the reused address, on "+on(hiddenStanding, hiddenStandingSeveral)+".\n")
-		reserve(reservedStanding)
-		add(heldBlockCase{name: "one address, a document at it reserved for alice", issue: hiddenStanding, address: hiddenStandingAt + "/taken-md#b1", hiddenHolder: true,
-			holders: blockHolders{alice: []string{openMoved, reservedStanding}, bob: []string{openMoved}}})
-		add(heldBlockCase{name: "several addresses, a document at one reserved for alice", issue: hiddenStandingSeveral, address: hiddenStandingAt + "/taken-md#b1", beside: []string{besideBlock}, hiddenHolder: true,
-			holders: blockHolders{alice: []string{reservedStanding}}})
-
-		hiddenBlockAt, hiddenMovedBlock := issue(), issue()
-		blockMoved := document(first, hiddenBlockAt, "block-md", 15, "A note[^1] that moved.\n")
-		s.moveDocument(blockMoved, issue())
-		s.indexedBlockLinks(blockMoved, 2, s.at(16), "A note[^1] that moved, indexed again.\n")
-		aged(blockMoved, 16)
-		world.items = append(world.items, s.reserveBlock(blockMoved, "b1"))
-		blockStanding := document(last, hiddenBlockAt, "block-md", 17, "A note at the reused address, on "+on(hiddenMovedBlock)+".\n")
-		add(heldBlockCase{name: "one address, a moved block reserved for alice", issue: hiddenMovedBlock, address: hiddenBlockAt + "/block-md#b1",
-			holders: blockHolders{alice: []string{blockMoved, blockStanding}, bob: []string{blockStanding}}})
-
-		document(last, beside, "beside-md", 18, "A note beside, on "+on(several, unreachedSeveral, hiddenStandingSeveral, long)+".\n")
-		reserve(document(last, hiddenAt, "hidden-md", 19, "A hidden note, on "+on(besideHidden)+".\n"))
-
-		target := func(name string, holders blockHolders, address string, others ...string) {
-			from := issue()
-			cited := block(address)
-			for _, other := range others {
-				cited += " and " + block(other)
-			}
-			add(heldBlockCase{name: name, issue: from, address: address, holders: holders, outKind: graphstore.KindArtifact,
-				outOf: document(last, from, "cites-md", 20, "A note on "+cited+".\n")})
-		}
-		add(heldBlockCase{name: "the block a lens stands on", address: address, holders: both(moved, standing), outKind: graphstore.KindLens,
-			outOf: s.placedReasoning(graphstore.KindLens, documents, address, issue())})
-		target("a link's target", both(standing), address)
-		target("a link's target beside another", both(standing), address, besideBlock)
-		target("a link's target beside a hidden one", both(standing), address, hiddenBlock)
-		target("a link's target, two documents left and a looked-up address names neither", both(), leftAt+"/left-md#b1")
-		target("a link's target, a looked-up address names the newer of two that left", both(follower), passedAt+"/passed-md#b1", passedTo+"/passed-md#b2")
-		target("a link's target, a moved document reserved for alice", both(openStanding), hiddenMovedAt+"/reserved-md#b1")
-		target("a link's target, a document at it reserved for alice", blockHolders{alice: []string{reservedStanding}}, hiddenStandingAt+"/taken-md#b1")
+	first, last := "ffffffff-ffff-4fff-bfff-%012d", "00000000-0000-4000-8000-%012d"
+	if movedSortsFirst {
+		first, last = last, first
 	}
+	document := func(id, issue, slug string, minute int, paragraphs ...string) string {
+		documents++
+		return aged(s.indexedDocumentWithID(fmt.Sprintf(id, documents), issue, slug, minute, paragraphs...), minute)
+	}
+	add := func(one heldBlockCase) {
+		if one.sizes == nil {
+			one.sizes = []int{1, 20}
+		}
+		if one.outOf == "" {
+			one.backlinks = issue()
+			for _, from := range append([]string{one.address}, one.beside...) {
+				s.mention(BlockNodeKind, from, one.backlinks, s.at(30))
+			}
+		}
+		cases = append(cases, one)
+	}
+	both := func(holders ...string) blockHolders { return blockHolders{holders, holders} }
+
+	beside := issue()
+	besideBlock := beside + "/beside-md#b1"
+	hiddenAt := issue()
+	hiddenBlock := hiddenAt + "/hidden-md#b1"
+
+	at, to := issue(), issue()
+	alone, several, besideHidden, long := issue(), issue(), issue(), issue()
+	unreachedSeveral := issue()
+	moved := document(first, at, "two-md", 1, "A note[^1] that moved, on "+on(alone, several, besideHidden, long)+".\n")
+	s.moveDocument(moved, to)
+	standing := document(last, at, "two-md", 2, "A note at the reused address, on "+on(alone, several, besideHidden, long)+".\n")
+	address := at + "/two-md#b1"
+	add(heldBlockCase{name: "one address, a moved document and one at the address", issue: alone, address: address, holders: both(moved, standing)})
+	add(heldBlockCase{name: "several addresses, a moved document none names and one at the address", issue: several, address: address, beside: []string{besideBlock}, holders: both(standing)})
+	for range referencedByFirstChecks {
+		s.mention(graphstore.KindIssue, issue(), long, s.at(17))
+	}
+	add(heldBlockCase{name: "several addresses, each in a batch of its own on the page", issue: long, address: address,
+		beside: []string{besideBlock}, holders: both(standing), sizes: []int{20}})
+	add(heldBlockCase{name: "one address beside a block reserved for alice", issue: besideHidden, address: address, beside: []string{hiddenBlock},
+		holders: blockHolders{alice: []string{standing}, bob: []string{moved, standing}}})
+
+	reachedAt, reachedTo, reached := issue(), issue(), issue()
+	reachedMoved := document(first, reachedAt, "reached-md", 3, "A note[^1] that moved.\n")
+	s.moveDocument(reachedMoved, reachedTo)
+	reachedStanding := document(last, reachedAt, "reached-md", 4, "A note at the reused address, on "+on(reached)+".\n")
+	s.indexedBlockLinks(reachedMoved, 2, s.at(5), "A note[^1] that moved, indexed again.\n", "A second note, on "+on(reached)+".\n")
+	aged(reachedMoved, 5)
+	add(heldBlockCase{name: "several addresses, a moved document one of them names and one at the address", issue: reached,
+		address: reachedAt + "/reached-md#b1", beside: []string{reachedTo + "/reached-md#b2"}, holders: both(reachedStanding, reachedMoved)})
+
+	leftAt, left := issue(), issue()
+	older := document(first, leftAt, "left-md", 6, "The older note[^1], on "+on(left, unreachedSeveral)+".\n")
+	s.moveDocument(older, issue())
+	newer := document(last, leftAt, "left-md", 7, "The newer note, on "+on(left, unreachedSeveral)+".\n")
+	s.moveDocument(newer, issue())
+	add(heldBlockCase{name: "one address two documents left", issue: left, address: leftAt + "/left-md#b1", holders: both(older, newer)})
+	add(heldBlockCase{name: "several addresses, none names a document that left", issue: unreachedSeveral, address: leftAt + "/left-md#b1", beside: []string{besideBlock}})
+
+	passedAt, passedTo, passed := issue(), issue(), issue()
+	unreached := document(first, passedAt, "passed-md", 8, "The older note[^1], on "+on(passed)+".\n")
+	s.moveDocument(unreached, issue())
+	follower := document(last, passedAt, "passed-md", 9, "The newer note.\n")
+	s.moveDocument(follower, passedTo)
+	s.indexedBlockLinks(follower, 2, s.at(10), "The newer note, indexed again.\n", "A second note, on "+on(passed)+".\n")
+	aged(follower, 10)
+	add(heldBlockCase{name: "several addresses, one names the newer of two documents that left", issue: passed,
+		address: passedAt + "/passed-md#b1", beside: []string{passedTo + "/passed-md#b2"}, holders: both(follower)})
+
+	hiddenMovedAt, hiddenMoved := issue(), issue()
+	reservedMoved := document(first, hiddenMovedAt, "reserved-md", 11, "A note[^1] that moved, on "+on(hiddenMoved)+".\n")
+	s.moveDocument(reservedMoved, issue())
+	reserve(reservedMoved)
+	openStanding := document(last, hiddenMovedAt, "reserved-md", 12, "A note at the reused address, on "+on(hiddenMoved)+".\n")
+	add(heldBlockCase{name: "one address, a moved document reserved for alice", issue: hiddenMoved, address: hiddenMovedAt + "/reserved-md#b1", hiddenHolder: true,
+		holders: blockHolders{alice: []string{reservedMoved, openStanding}, bob: []string{openStanding}}})
+
+	hiddenStandingAt, hiddenStanding, hiddenStandingSeveral := issue(), issue(), issue()
+	openMoved := document(first, hiddenStandingAt, "taken-md", 13, "A note[^1] that moved, on "+on(hiddenStanding, hiddenStandingSeveral)+".\n")
+	s.moveDocument(openMoved, issue())
+	reservedStanding := document(last, hiddenStandingAt, "taken-md", 14, "A note at the reused address, on "+on(hiddenStanding, hiddenStandingSeveral)+".\n")
+	reserve(reservedStanding)
+	add(heldBlockCase{name: "one address, a document at it reserved for alice", issue: hiddenStanding, address: hiddenStandingAt + "/taken-md#b1", hiddenHolder: true,
+		holders: blockHolders{alice: []string{openMoved, reservedStanding}, bob: []string{openMoved}}})
+	add(heldBlockCase{name: "several addresses, a document at one reserved for alice", issue: hiddenStandingSeveral, address: hiddenStandingAt + "/taken-md#b1", beside: []string{besideBlock}, hiddenHolder: true,
+		holders: blockHolders{alice: []string{reservedStanding}}})
+
+	hiddenBlockAt, hiddenMovedBlock := issue(), issue()
+	blockMoved := document(first, hiddenBlockAt, "block-md", 15, "A note[^1] that moved.\n")
+	s.moveDocument(blockMoved, issue())
+	s.indexedBlockLinks(blockMoved, 2, s.at(16), "A note[^1] that moved, indexed again.\n")
+	aged(blockMoved, 16)
+	world.items = append(world.items, s.reserveBlock(blockMoved, "b1"))
+	blockStanding := document(last, hiddenBlockAt, "block-md", 17, "A note at the reused address, on "+on(hiddenMovedBlock)+".\n")
+	add(heldBlockCase{name: "one address, a moved block reserved for alice", issue: hiddenMovedBlock, address: hiddenBlockAt + "/block-md#b1",
+		holders: blockHolders{alice: []string{blockMoved, blockStanding}, bob: []string{blockStanding}}})
+
+	document(last, beside, "beside-md", 18, "A note beside, on "+on(several, unreachedSeveral, hiddenStandingSeveral, long)+".\n")
+	reserve(document(last, hiddenAt, "hidden-md", 19, "A hidden note, on "+on(besideHidden)+".\n"))
+
+	target := func(name string, holders blockHolders, address string, others ...string) {
+		from := issue()
+		cited := block(address)
+		for _, other := range others {
+			cited += " and " + block(other)
+		}
+		add(heldBlockCase{name: name, issue: from, address: address, holders: holders, outKind: graphstore.KindArtifact,
+			outOf: document(last, from, "cites-md", 20, "A note on "+cited+".\n")})
+	}
+	add(heldBlockCase{name: "the block a lens stands on", address: address, holders: both(moved, standing), outKind: graphstore.KindLens,
+		outOf: s.placedReasoning(graphstore.KindLens, documents, address, issue())})
+	target("a link's target", both(standing), address)
+	target("a link's target beside another", both(standing), address, besideBlock)
+	target("a link's target beside a hidden one", both(standing), address, hiddenBlock)
+	target("a link's target, two documents left and a looked-up address names neither", both(), leftAt+"/left-md#b1")
+	target("a link's target, a looked-up address names the newer of two that left", both(follower), passedAt+"/passed-md#b1", passedTo+"/passed-md#b2")
+	target("a link's target, a moved document reserved for alice", both(openStanding), hiddenMovedAt+"/reserved-md#b1")
+	target("a link's target, a document at it reserved for alice", blockHolders{alice: []string{reservedStanding}}, hiddenStandingAt+"/taken-md#b1")
 	s.commit()
+	cases = slices.DeleteFunc(cases, func(one heldBlockCase) bool { return !takes(one) })
 
 	for _, one := range cases {
 		for _, reader := range []referencedByReader{referencedByAlice, referencedByBob} {
@@ -245,12 +223,15 @@ func TestABlockSeveralReadableDocumentsHeldNamesOneDocumentInEveryRead(t *testin
 			})
 		}
 	}
+	lookedUpAlone := slices.DeleteFunc(slices.Clone(cases), func(one heldBlockCase) bool {
+		return one.outOf != "" || !strings.HasPrefix(one.name, "one address")
+	})
+	if len(lookedUpAlone) == 0 {
+		return
+	}
 	for _, reader := range []referencedByReader{referencedByAlice, referencedByBob} {
 		t.Run("a block read alone/"+reader.name, func(t *testing.T) {
-			for _, one := range cases {
-				if one.outOf != "" || !strings.HasPrefix(one.name, "one address") {
-					continue
-				}
+			for _, one := range lookedUpAlone {
 				holders := one.holders.of(reader)
 				if strings.Contains(one.name, "beside a block reserved") {
 					holders = one.holders.bob
@@ -267,6 +248,56 @@ func TestABlockSeveralReadableDocumentsHeldNamesOneDocumentInEveryRead(t *testin
 			}
 		})
 	}
+}
+
+func heldBlockLinkedAlone(one heldBlockCase) bool { return one.outOf == "" && len(one.beside) == 0 }
+
+func heldBlockLinkedWithOthers(one heldBlockCase) bool { return one.outOf == "" && len(one.beside) > 0 }
+
+func heldBlockLinkedTo(one heldBlockCase) bool { return one.outOf != "" }
+
+// Several readable documents can hold one block address: a block keeps the address it was first
+// indexed at when its document moves, and another document can take that address. Every read that
+// resolves the block names one of them, as the source of a link and as its target. One address
+// looked up takes a document that moved away before the one at the address. Several take the one at
+// the address, or else a moved one whose own address is looked up too, so a moved document that no
+// looked-up address reaches is no holder there. The oldest block row is first among moved ones.
+//
+// The backlinks read lists a document in place of its blocks, so it resolves one only as the source
+// of a row of refs that names the block itself. Such a row names no writer, so a document hidden from
+// the reader at its address hides it. The whole read out of a document looks up the
+// document's own blocks with its targets, so it always looks up several.
+//
+// The page checks a list in batches and names what its whole list names.
+//
+// main 2847aebb states no order. Each case reads its answer in the reader's world without the rows
+// hidden from him, holds the document it names to be one of the holders, in that same lookup, and
+// then requires the answer to be main's with the first holder in that document's place: its ref,
+// issue key, excerpt and grouping. Where no holder qualifies, neither answer has the row. Where
+// wholeReadListsHiddenRows, the whole read and the backlinks read still list a row their reader may
+// not read: it keeps main's answer, and decides no other row's.
+func TestALinkFromABlockSeveralReadableDocumentsHeldNamesOneOfThem(t *testing.T) {
+	requireBlocksSeveralReadableDocumentsHeld(t, false, heldBlockLinkedAlone)
+}
+
+func TestALinkFromABlockSeveralReadableDocumentsHeldNamesOneOfThemWhereTheMovedOnesIDIsFirst(t *testing.T) {
+	requireBlocksSeveralReadableDocumentsHeld(t, true, heldBlockLinkedAlone)
+}
+
+func TestALinkFromABlockSeveralReadableDocumentsHeldNamesOneOfThemBesideOtherBlocks(t *testing.T) {
+	requireBlocksSeveralReadableDocumentsHeld(t, false, heldBlockLinkedWithOthers)
+}
+
+func TestALinkFromABlockSeveralReadableDocumentsHeldNamesOneOfThemBesideOtherBlocksWhereTheMovedOnesIDIsFirst(t *testing.T) {
+	requireBlocksSeveralReadableDocumentsHeld(t, true, heldBlockLinkedWithOthers)
+}
+
+func TestALinkToABlockSeveralReadableDocumentsHeldNamesOneOfThem(t *testing.T) {
+	requireBlocksSeveralReadableDocumentsHeld(t, false, heldBlockLinkedTo)
+}
+
+func TestALinkToABlockSeveralReadableDocumentsHeldNamesOneOfThemWhereTheMovedOnesIDIsFirst(t *testing.T) {
+	requireBlocksSeveralReadableDocumentsHeld(t, true, heldBlockLinkedTo)
 }
 
 // An address bob may not read, since its document is of a private project, decides nothing about the
