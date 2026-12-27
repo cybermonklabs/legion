@@ -249,8 +249,9 @@ const SearchDegradedMeaningTimeout = "meaning_timeout"
 
 // SearchDegradedIndexesBuilding marks the answer of a search of the present that ran while a
 // search index it reads was missing or still being built: it answered from the indexes that were
-// built (the api package's searchIndexesMissing); runSearch marks the answer. An answer already
-// marked for its meaning half keeps that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
+// built, or, in a process that moves its database to BM25, from the built-in read (the api package's
+// searchRead); runSearch marks the answer. An answer already marked for its meaning half keeps
+// that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
 const SearchDegradedIndexesBuilding = "indexes_building"
 
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
@@ -545,6 +546,30 @@ var DispatchEventTypes = []string{
 	"user_agent_state.updated",
 	"user_state.updated",
 	"user_thread_state.updated",
+	"workflow.report.accepted",
+}
+
+// DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword
+// search keeps versions of: an issue's title or primary document, or the body of a comment, a
+// message or an ask. Generated from the text effect each type declares in EVENT_TYPE_MEMBERS in
+// packages/contracts. The keyword fill (internal/dispatch/textversions) has a rule for each of these
+// types and for no other.
+var DispatchTextEventTypes = []string{
+	"artifact.version",
+	"ask.answered",
+	"ask.edited",
+	"ask.opened",
+	"comment.answered",
+	"comment.created",
+	"comment.deleted",
+	"comment.edited",
+	"issue.closed",
+	"issue.created",
+	"issue.updated",
+	"message.answered",
+	"message.created",
+	"message.deleted",
+	"message.edited",
 }
 
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
@@ -848,6 +873,9 @@ const LiveSocketWebBuildParam = "web_build"
 const DispatchWebCapabilitiesHeader = "Dispatch-Web-Capabilities"
 const WebCapabilitiesParam = "web_capabilities"
 const WebCapabilityDocumentDelete = "document-delete"
+
+// WebCapabilitySendAtCommit opts a direct browser Send in to the pending attempt at commit.
+const WebCapabilitySendAtCommit = "send-at-commit"
 
 // DispatchTimingHeader opts a dashboard request in to browser timing. DispatchTimingIDHeader
 // returns the fresh ID the request's access-log line names as request_id.

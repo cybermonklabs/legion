@@ -262,7 +262,7 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 		t.Errorf("the push queued %d admission events, want none: a fact that writes no record judges no block", len(events))
 	}
 
-	token := putWorkerClaim(t, pool, worker, worker, claim.RoleImplementer, 1, supervise.StateWorking, "")
+	token := putWorkerClaim(t, pool, worker, worker, claim.RoleImplementer, 1, supervise.StateWorking)
 	pods, err := claimStore(t, pool).PodRecordsOf(testProject)
 	if err != nil {
 		t.Fatalf("the pod records of %s: %v", testProject, err)

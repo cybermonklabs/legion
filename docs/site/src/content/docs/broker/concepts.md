@@ -883,7 +883,7 @@ marked with tags or annotations:
   can already read every value there; which secrets belong to a project is its owner's call. Set
   it with `agent-secrets secret create|retag --project PRIV`, and remove it with `--project none`.
 - **`project-channels`** is optional, and its one value is `slack`. It marks a Slack bot token,
-  such as `LEGION_SLACK_BOT_TOKEN`, whose use a private project's owner limits to the channels
+  such as the one a deployment names for its posts, whose use a private project's owner limits to the channels
   they name: a credential that names a private project spends such a secret only behind the
   airlock, on a post to one of those channels
   ([A private project's secrets](#a-private-projects-secrets)), and every other credential is
@@ -1147,6 +1147,14 @@ profile of a secret a group owns is the group's ([A group's secret](#a-groups-se
 tier, a `maxGrant` of an hour at most, and `requesters` that name the owner once.
 A withhold covers every profile of the withheld name's source, and the source's own name, in both directions, on every live or dormant enrollment of the session: once a session's operator has withheld a source or any profile of it, the session asks for each of them as for a human-tier secret, and every grant it got one of them on without asking ends with the revoked one.
 So a revoke of a read profile's grant withholds its write sibling too.
+A login alias, `{"name": "OWNER_SLACK_LOGIN", "source": "SLACK_LOGIN", "loginAlias": true}`, gives a
+person's own `slack-login` or `google-login` secret a second name. The alias takes its source's
+value, owner, tier, `requesters` and `max-grant`, so a session gets the same answer under both
+names, and the source stays served by its own name. The profiles file is refused when an alias
+names no other `source`, or writes `tier`, `requesters`, `maxGrant`, `github`, `google`, `proxy` or
+`allow`, an empty or `null` value included. The alias is refused `profile-block-mismatch` when its
+source is of another type, no person owns it, it carries a `proxy` or `proxy-narrowed` tag, or
+another profile holds the source's name or is served in its place.
 
 The policy's **version** is the SHA-256 of every served secret's name, owner, tier, source, max
 grant, `requesters` list, `scopes` list, `admin` mark, project and project channels, and of the
@@ -1718,7 +1726,9 @@ The broker evaluates every name
   airlock, echoing `github_app`; a read-only body gets each of that broker's read set — `actions`,
   `checks`, `contents`, `metadata`, `pull_requests` and `statuses` — at read where the profile
   holds it, and none it does not. `BROKER_GITHUB_APP_FIELD_SECRETS` names the stored secrets this
-  may hand over at all, and a body for any other is refused.
+  may hand over at all, and a body for any other is refused; a secret tagged
+  `proxy-narrowed=true` is refused even where the list names it, at the request and at each
+  release of a grant made from the field.
   Such a grant releases only through that field, with the same `read_only`, and no `--target`
   grant is released through it. With `BROKER_GITHUB_APP_FIELD=off`, for a requester the list does
   not name, and for a body it cannot serve, the field is refused `400 GITHUB_APP_FIELD_REMOVED` on
@@ -1966,8 +1976,8 @@ The broker evaluates every name
   approvers) ends nothing, and a request signed for another broker address that no such ask
   reaches waits for its expiry.
   The broker's answer names the approver the record names and the request's page on the broker
-  (`approve_url`), and `agent-secrets` prints both, so the agent can tell that person where to
-  approve it; while the [model judge](#the-model-judge) decides a request, its answer carries
+  (`approve_url`), and `agent-secrets` prints both, so the agent knows who decides it and where;
+  while the [model judge](#the-model-judge) decides a request, its answer carries
   `judge_deciding: true` in place of a page. The record
   fixes its approver when the request is made, and the request stays in that
   person's Inbox after the secret's tags change, though they may then be unable to approve it
@@ -2038,11 +2048,17 @@ one it came from.
 
 Three things take nothing.
 A session name another principal holds is refused, unless that principal is a service account
-paired with the enrolling pod's (below): the enrollment is refused `SESSION_HELD`, naming the
-session and no holder, and writes nothing (`enroll.go`, `bindSessionName`).
+paired with the enrolling pod's (below), a Dispatch sign-in of the enrolling person
+(`consented:<login>:<credential>`, which the person's own principal takes), or a
+`BROKER_SESSION_HANDOVERS` entry hands it to the enrolling person (below). The enrollment is
+refused `SESSION_HELD`, naming the session and the holder's kind alone (another person, a person's
+Dispatch sign-in, a machine's own Google identity, a Kubernetes service account's pods, a GitHub
+Actions workflow, or the configuration), and writes nothing (`enroll.go`, `bindSessionName`). Its
+`broker: answer refused` line names the holder for the operator.
 A token exchange under that name is also refused, unless its entry fixes the name, an account
-pair or declared handover admits it, it proves the key the holder enrolled under the name, or it
-is a person's sign-in admitted under its machine account's name (below).
+pair or declared handover admits it, it proves the key the holder enrolled under the name, the
+trading person's own principal takes it from their own Dispatch sign-in, or it is a person's
+sign-in admitted under its machine account's name (below).
 Without such a take, the name stays its principal's for 90 days past the last lease or token under it
 (`packages/envoy/internal/cipher/oauthstore/session_bindings.go`, `ErrSessionHeld` and `SessionRetention`).
 The refusal of a token exchange names the holder by its kind alone (the configuration, another
@@ -2120,13 +2136,15 @@ enrollment, or `broker: the token exchange took a session name from the account 
 own`, naming the session, `from` and `to`.
 
 `BROKER_SESSION_HANDOVERS` declares a narrower, one-way transfer of one retained name from an
-exact holder to a pod account's principal, through one registrar
+exact holder to a pod account's principal, through one registrar, or to a person, through none
 ([Operate](/legion/broker/operate/#what-to-run)).
-The exchange first proves the pod's existing registration and key, then matches the destination,
-registrar and exact holder read under the name's row lock.
+For a pod account, the exchange first proves the pod's existing registration and key, then matches
+the destination, registrar and exact holder read under the name's row lock. For a person, any claim
+by exactly that person, an enrollment or a token trade, matches the exact holder the same way.
 It takes no fixed or reserved name and changes the name claim alone, not grants, requests, logins
 or withheld names.
-The declaration gives no enrollment consent and does not widen the grant adoption rules above.
+The declaration gives an enrollment consent only when it names the enrolling person, and does not
+widen the grant adoption rules above.
 A later pod of the same account trades normally after its own registration, and removing the
 declaration after a swap does not return the name.
 A refused handover's mismatched holder is logged for operators alone, not returned in `invalid_grant`.
@@ -2542,17 +2560,18 @@ the list holds (`github-app-by-name`), and a profile named as one of a GitHub Ap
 [access words](#github-app-access-words) (`name-is-access-word`, which the name alone decides, so
 the check refuses it without the list too); the load refuses these two for the profile's name
 before it reads the profile's source, so the check reports one of them alone for that profile,
-whatever its source and kind. It refuses the name, namespace and word rules of the load the same
-way, in the load's words: a secret in another person's namespace (`namespace-owner-mismatch`), or
-a secret of no person's (`shared`, a service or a `group:`) in a namespace the file does not
+whatever its source and kind. It refuses the owner, name, namespace and word rules of the load the
+same way, in the load's words: a secret with no `owner` tag (`owner-tag-missing`), a secret in
+another person's namespace (`namespace-owner-mismatch`), or a secret of no person's (`shared`, a
+service or a `group:`) in a namespace the file does not
 declare (`namespace-undeclared`), a secret named as an access word (`name-is-access-word`), a
 dotted secret whose first label is not the kind its `proxy` tag names (`name-kind-mismatch`), and
 a profile in a namespace its source's owner does not hold (`namespace-owner-mismatch` or
 `namespace-undeclared`), for which it reports no fault of the profile's blocks or its proxy, and,
 for a profile the narrowed rule refuses too, that rule's fault first and this one after it, where
-the load names the narrowed rule alone. It reads a secret's owner from
-its `owner` tag, reads an owner that is neither a person, `shared` nor a group as a service, which
-it cannot list, and takes no namespace rule for a secret with no `owner` tag. So a run with
+the load names the narrowed rule alone. It reads a secret's owner from its `owner` tag through the
+load's own reader, and reads an owner that is neither a person, `shared` nor a group as a service,
+which it cannot list. So a run with
 `--against` of a change that removes a namespace, while a secret of a non-person owner still
 stands in it, exits 1 and names that secret. It exits 1 when a name behind the proxy under the old
 file is behind none under the new one (`<n> name(s) leaving the proxy: ...`). Without the list, a
@@ -2756,21 +2775,26 @@ order, that binds the host and whose placeholder the request carries. A placehol
 grant of the session is therefore swapped on the same connection. A `github-app`, `github-app-kms` or
 `github-installations` name holds one placeholder per installation account granted. On GitHub
 hosts, a request carrying one of those placeholders can use another installation of **the same
-bound App**, never a different App or a stored token. The proxy reads the account from the
-repository header (`Cipher-Repository`, removed before forwarding), REST path, GraphQL document
-and its used variables, or search qualifiers. It reads GraphQL bodies once, up to 1 MiB. It
-resolves numeric repository IDs and repository-scoped GraphQL node IDs using only the bound App's
-granted installation tokens. A successful ID lookup is cached for the token that read it, for
-up to one hour. A legacy repository node ID can name its repository; legacy issue and pull
-request IDs do not contain one.
+bound App**, never a different App or a stored token. The proxy binds a REST call to an
+account by its path, its repository header (`Cipher-Repository`, removed before forwarding) or
+its search qualifiers, and by no GraphQL that its body holds; an Event Streams create by its
+body's `resource_url`, as the Event Streams paragraph below says; and a call to `/graphql` by
+its repository header and by its document and the variables that document uses. It reads a
+`/graphql` body once, up to 1 MiB. It resolves numeric repository IDs and repository-scoped
+GraphQL node IDs using only the bound App's granted installation tokens. A successful ID lookup
+is cached for the token that read it, for up to one hour. A legacy repository node ID can name
+its repository; legacy issue and pull request IDs do not contain one.
 
 The proxy refuses missing account context or more than eight repository IDs
 (`400 GITHUB_ACCOUNT_UNNAMED`), mixed accounts (`400 GITHUB_ACCOUNTS_MIXED`), repository IDs the
 App's installations cannot read (`400 GITHUB_REPOSITORY_UNKNOWN`), and accounts with no slot in
-the grant (`403 GITHUB_REPOSITORY_NOT_SERVED`). A failed upstream lookup is not proof that a
-repository is unknown. Repository and permission limits still come from the authorized
-installation token and the profile's `allow` rows. The GitHub App operations API has its own
-caller bindings and repository restrictions; Airlock does not use it for repository requests.
+the grant (`403 GITHUB_REPOSITORY_NOT_SERVED`). Before it reads the account or looks up any ID, it
+refuses a request that its kind's or its profile's `allow` refuses (`403 REQUEST_NOT_ALLOWED`), so
+GitHub sees nothing of such a request, and it gets none of the codes above. A failed upstream
+lookup is not proof that a repository is unknown. Repository and permission limits still come
+from the authorized installation token and the profile's `allow` rows. The GitHub App operations
+API has its own caller bindings and repository restrictions; Airlock does not use it for
+repository requests.
 
 An Event Streams create (`POST /event-subscriptions`) records the repository of the pull
 request in `resource_url`, even when the request also supplies a repository hint.
@@ -2930,10 +2954,14 @@ swap, the escaped path and the raw query. So a grant's first `GET` of a URL send
 an answer to another grant stored, and a `304` replays a stored body only to the grant and the
 token that stored it. No GraphQL answer is stored
 ([GitHub conditional cache](/legion/broker/operate/#github-conditional-cache)). Each pod counts
-the calls it forwards to the GitHub API host in `broker_airlock_github_calls_total`, by the
+the calls it sends to the GitHub API host in `broker_airlock_github_calls_total`: each call it
+forwards, and each owner lookup it sends to forward one, which counts under the profile of that
+call. A lookup the owner cache answers sends nothing and counts nothing. The series counts by the
 installation whose token the call carried, as the value generation the proxy selected names it,
 by the configured profile, and by whether the call is a repeat: a `GITHUB_READ` `GET` that GitHub
-answers `304`, or of a URL that the same grant already read on that pod in the same UTC hour
+answers `304`, or of a URL that the same grant already read on that pod in the same UTC hour. A
+lookup for a `GITHUB_READ` call is such a `GET`, so it can be a repeat, and a later `GET` of its
+URL by the grant is a repeat after it
 ([GitHub calls and repeats](/legion/broker/operate/#github-calls-and-repeats)). A label holds no
 credential, placeholder, grant id or URL.
 

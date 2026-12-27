@@ -10,6 +10,21 @@ resolve() {
   printf '%s/%s' "$runfiles" "$1"
 }
 
+gocacheprog_field() {
+  case $1 in
+    *[$' \t\n\r']* | \'* | \"*) ;;
+    *)
+      printf '%s' "$1"
+      return 0
+      ;;
+  esac
+  case $1 in
+    *\'*\"* | *\"*\'*) return 1 ;;
+    *\'*) printf '"%s"' "$1" ;;
+    *) printf "'%s'" "$1" ;;
+  esac
+}
+
 if [ -n "${LEGION_TOOL_PATH:-}" ]; then
   read -ra tools <<<"$LEGION_TOOL_PATH"
   first=
@@ -45,10 +60,23 @@ if [ -n "${LEGION_GO_PROXY:-}${LEGION_GO_STDLIB:-}" ]; then
     GOMODCACHE="$tmp/modcache" GOCACHE="$tmp/cache" GOPATH="$tmp/path"
   mkdir -p "$GOMODCACHE" "$GOCACHE" "$GOPATH"
   if [ -n "${LEGION_GO_STDLIB:-}" ]; then
-    stdlib_cache=$(cd "$LEGION_GO_STDLIB" && pwd -P)
-    cp -Rs "$stdlib_cache/." "$GOCACHE/"
-    date +%s > "$GOCACHE/trim.txt"
+    if [ ! -f "${LEGION_GO_SEEDCACHE:-}" ] || [ ! -x "$LEGION_GO_SEEDCACHE" ] || [ ! -d "$LEGION_GO_STDLIB" ]; then
+      echo "with-tools.sh: the go_stdlib tools need seedcache (${LEGION_GO_SEEDCACHE:-unset}) and a seed directory ($LEGION_GO_STDLIB)" >&2
+      exit 2
+    fi
+    if ! seedcache=$(gocacheprog_field "$LEGION_GO_SEEDCACHE") || ! seed=$(gocacheprog_field "$LEGION_GO_STDLIB"); then
+      echo "with-tools.sh: GOCACHEPROG cannot name a path holding both quote characters: $LEGION_GO_SEEDCACHE $LEGION_GO_STDLIB" >&2
+      exit 2
+    fi
+    export GOCACHEPROG="$seedcache $seed" SEEDCACHE_GOCACHEPROG="$seedcache $seed"
   fi
+fi
+
+if [ -n "${LEGION_ZIG_CACHE:-}" ]; then
+  zig_cache=${TEST_TMPDIR:?the cc tool runs under bazel test, which sets TEST_TMPDIR}/zig-cache/global
+  mkdir -p "$zig_cache"
+  cp -RL --reflink=auto "$LEGION_ZIG_CACHE/." "$zig_cache/"
+  chmod -R u+w "$zig_cache"
 fi
 
 if [ -n "${LEGION_MOVES_TYPESCRIPT_KEY:-}" ]; then

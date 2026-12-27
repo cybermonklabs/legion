@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
 
 const maxMessageReplyPreview16 = 160
@@ -44,6 +45,7 @@ type createMessageInput struct {
 	Actor          *model.Actor `json:"actor"`
 	sendRequestKey *string
 	liveView       bool
+	returnPending  bool
 	mentionPeople  *[]string
 	recordWith     func(b *store.WriteBatch, messageID string)
 }
@@ -66,9 +68,8 @@ type agentConversationRead struct {
 }
 
 func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	var input createMessageInput
@@ -137,7 +138,8 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 	messageInput := createMessageInput{
 		Body: input.Body, InReplyTo: input.InReplyTo, InReplyToBlock: input.InReplyToBlock,
 		Quote: input.Quote, Occurrence: input.Occurrence, Target: &target, Delivery: &input.Delivery,
-		liveView: hasLiveViewMessageSource(r),
+		liveView:      hasLiveViewMessageSource(r),
+		returnPending: actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit),
 	}
 	delivery, err := validateCreateMessage(&messageInput)
 	if err != nil {
@@ -528,9 +530,12 @@ func (s *server) createStoredMessage(
 	}
 	if message.Target != nil {
 		message.Deliveries = []model.MessageDelivery{attempt}
-		s.awaitRelayOutcome(ctx,
-			deliveryWrite{PostKind: model.IntentPostMessage, PostID: messageID, IntentIDs: intentIDs},
-			intentIDs,
+		write := deliveryWrite{PostKind: model.IntentPostMessage, PostID: messageID, IntentIDs: intentIDs}
+		if input.returnPending {
+			s.runAfterDeliveryCommit(ctx, write)
+			return message, advice, nil
+		}
+		s.awaitRelayOutcome(ctx, write, intentIDs,
 			func(ctx context.Context) (bool, error) {
 				settled, err := loadMessageDeliveryAttempt(ctx, s.deps.Store.Pool, messageID, attempt.Attempt)
 				if err != nil {
@@ -792,7 +797,7 @@ func messageTarget(target *string) string {
 }
 
 func (s *server) getMessage(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
+	if !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return
 	}
 	who, ok := s.actingReader(w, r)
@@ -819,11 +824,6 @@ func (s *server) getMessageThread(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readableMessageThread(w http.ResponseWriter, r *http.Request) (messageRead, bool) {
-	_, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return messageRead{}, false
-	}
 	if !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return messageRead{}, false
 	}
@@ -850,7 +850,11 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 			return messageRead{}, false
 		}
 		if !read.hasSession(session) {
-			replaced, err := s.threadReplacedSession(r, read, session)
+			caller, _, ok := s.admittedCaller(w, r)
+			if !ok {
+				return messageRead{}, false
+			}
+			replaced, err := s.threadReplacedSession(r, read, session, caller)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return messageRead{}, false
@@ -866,21 +870,21 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 	return read, true
 }
 
-func (s *server) threadReplacedSession(r *http.Request, read messageRead, session string) (string, error) {
+func (s *server) threadReplacedSession(r *http.Request, read messageRead, session string, actor model.Actor) (string, error) {
 	route := messageTarget(read.Message.Target)
 	target, err := model.ParseRoute(route)
 	if err != nil || target.Kind != "session" {
 		return "", nil
 	}
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		return "", err
-	}
 	if actor.Proven && (actor.Kind != "session" || actor.ID != session) {
 		return "", nil
 	}
 	actor.Kind, actor.ID = "session", session
-	resolution, err := s.lookUpRoleHolderReply(r.Context(), route, &target.ID, actor, s.callerPrincipal(r))
+	principal, err := s.callerPrincipal(r)
+	if err != nil {
+		return "", err
+	}
+	resolution, err := s.lookUpRoleHolderReply(r.Context(), route, &target.ID, actor, principal)
 	if err != nil || !resolution.allows(route) {
 		return "", err
 	}
@@ -972,7 +976,6 @@ var listIssueRootMessagesQuery = `
 		order by created_at, id
 	`
 
-// answers no page (refuseThreadPageAtCut), and its threads leave out what messagesAtTheCut names.
 func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok || refuseThreadPageAtCut(w, r) {
@@ -1106,14 +1109,11 @@ var agentConversationPage = agentConversationRootsCTE + `
 	limit $6 offset $7`
 
 func conversationVisibility(ctx context.Context, q store.Queryer) ([]byte, error) {
-	caller, ok := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
+	caller, _, ok := admittedCallerIn(ctx)
 	if !ok {
-		return nil, errNoRequestViewer
+		return nil, errNoAdmittedCaller
 	}
-	if caller.err != nil {
-		return nil, caller.err
-	}
-	viewer, err := access.Resolve(ctx, q, caller.actor)
+	viewer, err := access.Resolve(ctx, q, caller)
 	if err != nil {
 		return nil, err
 	}

@@ -818,7 +818,8 @@ export function ompCapabilityHost(): CapabilityHost {
   const hostSettings = async () =>
     (await import("@oh-my-pi/pi-coding-agent/config/settings")).settings;
   return {
-    discoverAgents: async (cwd) => (await import("@oh-my-pi/pi-coding-agent")).discoverAgents(cwd),
+    discoverAgents: async (cwd) =>
+      (await import("@oh-my-pi/pi-coding-agent/task/discovery")).discoverAgents(cwd),
     disabledAgents: async () => {
       const [{ cfgTaskDisabledAgents }, settings] = await Promise.all([
         import("@oh-my-pi/pi-coding-agent/task/settings"),
@@ -827,11 +828,11 @@ export function ompCapabilityHost(): CapabilityHost {
       return cfgTaskDisabledAgents.get(settings);
     },
     runSearchQuery: async (args, options) =>
-      (await import("@oh-my-pi/pi-coding-agent")).runSearchQuery(args, options),
+      (await import("@oh-my-pi/pi-coding-agent/web/search/index")).runSearchQuery(args, options),
     loadMCPConfigs: async (cwd) =>
       (await import("@oh-my-pi/pi-coding-agent/mcp/config")).loadAllMCPConfigs(cwd),
     discoverMCPServers: async (cwd) =>
-      (await import("@oh-my-pi/pi-coding-agent")).discoverMCPServers(cwd),
+      (await import("@oh-my-pi/pi-coding-agent/mcp/loader")).discoverAndLoadMCPTools(cwd),
     discoverExtensionPaths: async (cwd) => {
       const [{ discoverExtensionPaths }, { cfgDisabledExtensions }, settings] = await Promise.all([
         import("@oh-my-pi/pi-coding-agent/extensibility/extensions/loader"),
@@ -847,7 +848,7 @@ export function ompCapabilityHost(): CapabilityHost {
     },
     loadSkills: async (cwd) => {
       const [{ loadSkills }, { cfgDisabledExtensions, cfgSkills }, settings] = await Promise.all([
-        import("@oh-my-pi/pi-coding-agent"),
+        import("@oh-my-pi/pi-coding-agent/extensibility/skills"),
         import("@oh-my-pi/pi-coding-agent/extensibility/settings"),
         hostSettings(),
       ]);

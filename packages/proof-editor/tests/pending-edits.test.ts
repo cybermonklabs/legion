@@ -717,7 +717,7 @@ test("the tally counts a row once its write commits, and a refused write leaves 
       () => "stored",
       () => "refused"
     );
-    await held.running;
+    await held.reached("the refused row");
     expect(await store.tally(), "while the write is in flight").toMatchObject({ count: 1 });
     held.refuse();
 

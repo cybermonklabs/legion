@@ -230,5 +230,6 @@ go_test_part(
         "cc",
         "git",
         "go",
+        "go_stdlib_cgo",
     ],
 )
