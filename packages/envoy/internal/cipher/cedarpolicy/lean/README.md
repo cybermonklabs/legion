@@ -228,10 +228,11 @@ that is missing, listed twice or not a theorem answers unknown rather than passi
   its credentials or its profiles, or a profile whose credential is missing, it returns nil, nil and an
   error. Of the loop over the policies it checks one row, to each way out of the loop's body: the error for an id
   that an earlier row has, with nothing assumed, and for a new id the other errors or the next row, given what
-  seven functions that the row calls do (`CipherProof/Proof/PolicyRowEnds.lean`). Nothing shows that the Go meets
+  seven functions that the row calls do (`CipherProof/Proof/PolicyRowEnds.lean`). Under the same premises it checks
+  that loop for every list of rows (`CipherProof/Proof/PolicyLoop.lean`). Nothing shows that the Go meets
   those premises, or that they can all hold at once. Of `addBounds` it checks
-  the two loops, given what the closure `add` does. The loop over the policies and `addBounds` as wholes, what
-  `compile` returns for every other revision, and the other functions that it calls are outside every claim. A
+  the two loops, given what the closure `add` does. That `compile` runs the loop over the policies, what it does
+  after it, `addBounds` as a whole, and the other functions that it calls are outside every claim. A
   theorem's premises are part of what it says: those about a scope ask that it holds a value of the Go type
   that it says, which Go's type system gives and nothing here proves.
 - **What `ParsePolicy` returns is a premise.** `ParsesAs` (`CipherProof/Proof/PolicyPremises.lean`) states it

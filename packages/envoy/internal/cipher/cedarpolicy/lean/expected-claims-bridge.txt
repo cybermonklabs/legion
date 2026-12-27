@@ -159,6 +159,10 @@ Perennial.CipherBridge.wp_policy_body_error_duplicate
 # first is it shown that some function meets it, and nothing here shows that all of them can hold at once.
 Perennial.CipherBridge.wp_literal_uid
 Perennial.CipherBridge.wp_policy_row_ends
+# That loop, for every list of rows and under the same premises: every row kept, or nil, nil and an error, not
+# saying for which row. That compile runs it, and what follows it, are not proved.
+Perennial.CipherBridge.rowPairs_take
+Perennial.CipherBridge.wp_policy_loop_ends
 
 # Package initialisation. The theorems named _initialised have no premise about another package. Those
 # before them are given the initialisers of the packages that theirs imports.

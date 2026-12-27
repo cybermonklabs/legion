@@ -190,7 +190,7 @@ phase build-proofs bash -c 'cd "$1" && lake build CipherProof.Proof.Subset Ciphe
   CipherProof.Statements.Compile CipherProof.Proof.RowViews CipherProof.Proof.Contents CipherProof.Proof.Small \
   CipherProof.Proof.Scoped CipherProof.Proof.Init CipherProof.Proof.Keys CipherProof.Proof.ErrorfRows \
   CipherProof.Proof.Initialised CipherProof.Proof.RowSteps CipherProof.Proof.CompileRefuses CipherProof.Proof.ErrorfPolicy \
-  CipherProof.Proof.PolicyRow CipherProof.Proof.PolicyDuplicate CipherProof.Proof.PolicyRowEnds \
+  CipherProof.Proof.PolicyRow CipherProof.Proof.PolicyDuplicate CipherProof.Proof.PolicyRowEnds CipherProof.Proof.PolicyLoop \
   CipherProof.Proof.Covers CipherProof.Proof.AddBoundsLoops \
   CipherProof.Controls.ProfileRow CipherProof.Controls.SliceRange CipherProof.Controls.ViewBodyInCompile \
   CipherProof.Controls.CredentialBodyInCompile CipherProof.Controls.ProfileBodyInCompile \
