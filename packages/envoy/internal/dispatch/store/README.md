@@ -40,7 +40,8 @@ It preserves the sequence numbers on other graph facts, including findings that 
 A failure reports the whole migration set's schema difference or the first differing row of each differing table.
 For a schema comparison, a replay whose prefixes leave different schemas applies the remaining migrations in the same order to both databases.
 The test names the pair if the resulting schema dumps match the corresponding whole-set dumps.
-This attributes the schema difference alone. When the schemas differ, the test does not compare row contents.
+This attributes the schema difference alone.
+When the schemas differ, the test does not compare row contents.
 A difference that depends on a third migration can remain unattributed.
 For example, a later `CREATE TABLE u (LIKE t)` can copy a different column type if the added migration changes `t` before the copy.
 For a row comparison, the shorter replay must match both digests of every differing table.
@@ -484,6 +485,7 @@ Migration `20261227153000_issue_list_and_run_columns` adds it to `issues_never_a
 The trigger functions that keep the three tables of the lists run as the tables' owner, since the newest event of an issue can be one that its writer may not see.
 `TestIssueListAndRunRowsShowNoHiddenIssue` reads the six tables as `dispatch_app` beside a hidden issue.
 `search_builtin_ranking` is closed to requests: the server reads and writes it on its system pool.
+`search_word_counts` and `search_word_projects` are closed too: the walk and the triggers of `search_items` write them as the tables' owner.
 
 **One partial index finds the issues under a hidden parent.**
 Migration `20261224142603_issues_cross_parents` builds `issues_cross_parents` on `issues (parent_key) include (key, project_key) where split_part(parent_key, '-', 1) <> project_key`, concurrently: every issue whose parent is in another project, the parent's project taken from its key, which no write changes.

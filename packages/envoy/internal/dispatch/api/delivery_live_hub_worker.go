@@ -491,6 +491,7 @@ func (h *deliveryHub) sendCheckedLocked(g *hubGeneration, view *deliveryView, ch
 
 func (h *deliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
 	if epochEnded(sub.readerEpoch) {
+		sub.withheld = true
 		signal(g.wakeWork)
 		return false
 	}

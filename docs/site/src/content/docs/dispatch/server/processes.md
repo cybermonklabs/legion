@@ -752,6 +752,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 - **SQL.**
   [Expand and then contract across two releases](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md).
+  While a release that takes a right from `dispatch_app` or puts a policy on a table rolls out, the servers of the release before work as the tables' owner, and so they do after a rollback to it.
+  Where a project is private or being made private, or a person's access is limited, they keep `dispatch_app` instead, and their writes to the tables that the newer release closed fail.
 
 - **The keyword table's narrowed issue versions.**
   Each process registers how it reads the keyword table's issue versions in `server_process_keyword_spec_vectors`, keyed by its instance (migration `20261202072449_search_text_versions_spec`): this build registers 1 (`processes.KeywordSpecVectors`) and reads a version that stores its spec's vector once whole, through `store.TextVersions`.

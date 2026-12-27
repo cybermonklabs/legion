@@ -52,11 +52,11 @@ func seedMessageClosure(t *testing.T, database *Store, reverse bool) {
 
 func messageClosureRefreshSQL(t *testing.T, classes RowSecurityList) string {
 	t.Helper()
-	targets, err := classes.targetRows("messages", true)
+	targets, err := classes.targetRowsFrom("messages", true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	owners, err := classes.ownerGuardRows("messages", true)
+	owners, err := classes.ownerGuardRowsFrom("messages", true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
