@@ -66,10 +66,10 @@ func serveAt(handler http.Handler, method, path string) *httptest.ResponseRecord
 
 func TestAV1AnswerCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {
 	t.Parallel()
-	if !apiV1DeprecatedAt.Equal(apiV1DeprecatedAt.UTC().Truncate(24 * time.Hour)) {
-		t.Fatalf("apiV1DeprecatedAt = %v, want 00:00Z of a day (decision 10)", apiV1DeprecatedAt)
+	if deprecatedAt := apiV1DeprecatedAt(); !deprecatedAt.Equal(deprecatedAt.UTC().Truncate(24 * time.Hour)) {
+		t.Fatalf("apiV1DeprecatedAt() = %v, want 00:00Z of a day (decision 10)", deprecatedAt)
 	}
-	deprecation := "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
+	deprecation := "@" + strconv.FormatInt(apiV1DeprecatedAt().Unix(), 10)
 	now := testAPIV1End.Add(-24 * time.Hour)
 	database := storetest.Open(t)
 	for _, end := range []time.Time{testAPIV1End, {}} {
@@ -100,7 +100,7 @@ func TestAV1AnswerCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {
 
 func TestARouteAwaitingItsV2RouteCarriesDeprecationAndLinksV2(t *testing.T) {
 	t.Parallel()
-	deprecation := "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
+	deprecation := "@" + strconv.FormatInt(apiV1DeprecatedAt().Unix(), 10)
 	now := testAPIV1End.Add(-24 * time.Hour)
 	handler := apiV1EndRouter(t, nil, testAPIV1End, &now)
 	for _, request := range []struct {
@@ -136,7 +136,7 @@ func TestAV1AnswerTheDrainReplacesCarriesItsDeprecationSuccessorAndSunset(t *tes
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	requireCodedRefusal(t, "a /api/v1 write past its body limit", response, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE")
-	deprecation := "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
+	deprecation := "@" + strconv.FormatInt(apiV1DeprecatedAt().Unix(), 10)
 	link := []string{`</api/v2/issues/CORE-1/comments>; rel="successor-version"`}
 	if response.Header().Get("Deprecation") != deprecation || !slices.Equal(response.Header().Values("Link"), link) ||
 		!slices.Equal(response.Header().Values("Sunset"), []string{testSunset}) {
