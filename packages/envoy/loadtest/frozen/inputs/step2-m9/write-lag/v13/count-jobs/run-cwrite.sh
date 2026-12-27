@@ -71,7 +71,7 @@ build_server() {
 }
 
 # run_go <name> <dir> <pattern> <packages...>: the named cases with -v from the tree's
-# packages/envoy; each verdict line printed as $P-<name>, the whole log kept in /work.
+# packages/envoy; each verdict line printed as $P-<name>, the whole output as $P-<name>-why.
 run_go() {
   local name=$1 dir=$2 pattern=$3
   shift 3
@@ -80,10 +80,8 @@ run_go() {
   local status=$?
   grep -E '^\s*--- (PASS|FAIL|SKIP)|^(ok |FAIL|panic)' "/work/$name.log" | cut -c1-600 | sed "s/^/$P-$name /"
   echo "$P-$name status=$status seconds=$((SECONDS - started))"
-  # Keep the first run's full diagnostic on failure; never rerun a red case just to print it.
-  if [ "$status" -ne 0 ]; then
-    sed "s/^/$P-$name-why /" "/work/$name.log"
-  fi
+  # The pod takes /work with it, and what a passing case lists is in no verdict line.
+  sed "s/^/$P-$name-why /" "/work/$name.log"
   return $status
 }
 # corpus.sh (after lib.sh): the corpus of production's sizes (plan section 9), the servers that
@@ -1018,9 +1016,12 @@ start_postgres
 checkout /work/head "$SOURCE" "${OVERLAY:-}"
 checkout /work/base "$BASE"
 checkout /work/seed "$SEED_TREE"
-cp "/work/head/packages/envoy/internal/dispatch/api/route_api_v1_~test_node-visibility+post.go" /work/base/packages/envoy/internal/dispatch/api/ \
-  || fail "lay the node-visibility route over the base"
-say "BASE-OVERLAY route_api_v1_~test_node-visibility+post.go sha256=$(sha256sum "/work/base/packages/envoy/internal/dispatch/api/route_api_v1_~test_node-visibility+post.go" | cut -c1-64)"
+# This route is all of the head's code that the base runs, so the base's commit must not hold it.
+route="packages/envoy/internal/dispatch/api/route_api_v1_~test_node-visibility+post.go"
+at_base=$(git -C /work/base ls-tree --name-only "$BASE" "$route") || fail "read the base's tree"
+[ -z "$at_base" ] || fail "the base $BASE holds $route itself"
+cp "/work/head/$route" "/work/base/$route" || fail "lay the node-visibility route over the base"
+say "BASE-OVERLAY ${route##*/} sha256=$(sha256sum "/work/base/$route" | cut -c1-64) absent_at=$BASE"
 build_server /work/base /work/dispatch-base
 build_server /work/head /work/dispatch-head
 build_templates
@@ -1131,38 +1132,68 @@ start_server head /work/dispatch-head cw_head 8812
 kept_settled head cw_head
 run_writes head 8812 cw_head
 
-# The held claim: the worker's next count of SHAPEA-1 stops after it updated SHAPEA-1's part ''
-# row and before its commit; a second connection's NOWAIT on that row fails; two comments that
-# name SHAPEA-1 answer before the hold is released.
-held() { # held <name> <port> <db>
-  local name=$1 port=$2 db=$3
-  local hs
-  hs=$(post "$port" "cw-$name-hold" /api/v1/_test/backlink-claim-hold '{"issue":"SHAPEA-1"}')
-  say "HOLD $name post status=$hs"
+# The held claim: the worker's next count of SHAPEA-1 stands before its commit with SHAPEA-1's count
+# rows locked, and two comments that name SHAPEA-1 answer before the hold is released. A second
+# connection's NOWAIT on the part '' row fails before the comments go and again just before the
+# release, and names the backend and the transaction that hold the row: the same both times, so the
+# hold never broke. A count of table locks would not show it: a hold over an unchanged count locks its
+# rows with select ... for update, which takes RowShareLock and not an update's RowExclusiveLock. The
+# release waits for what the comments do, answer or wait for that backend, and not for a fixed time.
+# Their clients outlive it, so the control's answers are timed against it too.
+utc_ms() { date -u +%s%3N; }
+row_is_locked() { # row_is_locked <name> <db> <when>
   local def
-  def=$(q "$db" "select id from issue_backlink_count_definitions order by registered_at desc limit 1")
-  psql -X -h 127.0.0.1 -U postgres -d "$db" -v ON_ERROR_STOP=1 > /work/nowait-$name.txt 2>&1 <<EOF
+  def=$(q "$2" "select id from issue_backlink_count_definitions order by registered_at desc limit 1")
+  psql -X -q -tA -h 127.0.0.1 -U postgres -d "$2" -v ON_ERROR_STOP=1 -v VERBOSITY=verbose > "/work/nowait-$1-$3.txt" 2>&1 <<EOF
 begin;
+select 'holder=' || coalesce(string_agg(distinct l.pid || '/' || l.transactionid, ','), 'none')
+from issue_backlink_counts c join pg_locks l on l.locktype = 'transactionid' and l.transactionid = c.xmax and l.mode = 'ExclusiveLock' and l.granted
+where c.issue_key = 'SHAPEA-1' and c.definition_id = '$def' and c.part = '';
 select count from issue_backlink_counts where issue_key = 'SHAPEA-1' and definition_id = '$def' and part = '' for update nowait;
 rollback;
 EOF
-  say "HOLD $name nowait status=$? $(grep -E 'ERROR|could not' /work/nowait-$name.txt | head -1)"
-  local started=$SECONDS held_pids=()
+  say "HOLD $1 nowait-$3 status=$? $(grep -E '^holder=|ERROR|could not' "/work/nowait-$1-$3.txt" | paste -sd' ')"
+}
+held() { # held <name> <port> <db>
+  local name=$1 port=$2 db=$3 go=/work/go-held-$1 target holder limit sent released ds at code took answered waiting=0 held_pids=()
+  say "HOLD $name post status=$(post "$port" "cw-$name-hold" /api/v1/_test/backlink-claim-hold '{"issue":"SHAPEA-1"}')"
+  row_is_locked "$name" "$db" before-the-comments
+  holder=$(sed -n 's|^holder=\([0-9]*\)/.*|\1|p' "/work/nowait-$name-before-the-comments.txt")
   for target in SHAPEE-2 SHAPEF-2; do
-    ( curl -sS -o /dev/null -w '%{http_code} %{time_total}' --max-time 20 -A "cw-$name-held-$target" -H 'X-Dispatch-User: alice' \
+    ( while [ ! -e "$go" ]; do :; done
+      out=$(curl -sS -o /dev/null -w '%{http_code} %{time_total}' --max-time 60 -A "cw-$name-held-$target" -H 'X-Dispatch-User: alice' \
         -H 'Content-Type: application/json' -X POST --data-binary "{\"body\":\"held cites dispatch://SHAPEA-1.\"}" \
-        "http://127.0.0.1:$port/api/v1/issues/$target/comments" > "/work/held-$name-$target"; echo " done_at=$((SECONDS - started))" >> "/work/held-$name-$target" ) &
+        "http://127.0.0.1:$port/api/v1/issues/$target/comments")
+      echo "$(utc_ms) $out" > "/work/held-$name-$target" ) &
     held_pids+=($!)
   done
-  wait "${held_pids[@]}"
-  local answered=$((SECONDS - started))
-  for target in SHAPEE-2 SHAPEF-2; do say "HOLD $name comment $target $(cat "/work/held-$name-$target")"; done
-  local still
-  still=$(q "$db" "select count(*) from pg_locks l join pg_class c on c.oid = l.relation where c.relname = 'issue_backlink_counts' and l.mode = 'RowExclusiveLock'")
-  say "HOLD $name both answered after ${answered}s, the hold still held (count-row locks=$still)"
-  local ds
+  sleep 0.2
+  sent=$(utc_ms)
+  touch "$go"
+  limit=$((SECONDS + 20))
+  while [ "$SECONDS" -lt "$limit" ]; do
+    [ "$(cat "/work/held-$name-"* 2> /dev/null | wc -l)" = 2 ] && break
+    # The second comment can wait behind the first, so a wait counts wherever its chain ends at the holder.
+    waiting=$(q "$db" "with recursive waits (pid, blocker) as (
+        select a.pid, b from pg_stat_activity a, unnest(pg_blocking_pids(a.pid)) b
+        where a.datname = current_database() and a.wait_event_type = 'Lock' and exists (select from pg_locks l
+          where l.pid = a.pid and l.relation = 'public.comment_block_refs'::regclass and l.mode = 'RowExclusiveLock' and l.granted)
+        union select w.pid, b from waits w, unnest(pg_blocking_pids(w.blocker)) b)
+      select count(distinct pid) from waits where blocker = ${holder:-0}")
+    [ "$waiting" = 2 ] && break
+    sleep 0.05
+  done
+  row_is_locked "$name" "$db" before-the-release
+  # curl writes 000 for a client that got no answer.
+  answered=$(cat "/work/held-$name-"* 2> /dev/null | grep -cv ' 000 ')
+  released=$(utc_ms)
   ds=$(curl -sS -o /dev/null -w '%{http_code}' -A "cw-$name-release" -H 'X-Dispatch-User: alice' -X DELETE "http://127.0.0.1:$port/api/v1/_test/backlink-claim-hold")
-  say "HOLD $name release status=$ds"
+  say "HOLD $name release status=$ds sent_at_ms=$sent released_at_ms=$released answered_before_the_release=$answered of 2 waiting_for_the_holder=$waiting of 2"
+  wait "${held_pids[@]}"
+  for target in SHAPEE-2 SHAPEF-2; do
+    read -r at code took < "/work/held-$name-$target"
+    say "HOLD $name comment $target status=$code took_s=$took answered_at_ms=$at after_the_release_ms=$((at - released))"
+  done
 }
 held head 8812 cw_head
 stop_server head

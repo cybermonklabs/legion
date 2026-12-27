@@ -71,7 +71,7 @@ build_server() {
 }
 
 # run_go <name> <dir> <pattern> <packages...>: the named cases with -v from the tree's
-# packages/envoy; each verdict line printed as $P-<name>, the whole log kept in /work.
+# packages/envoy; each verdict line printed as $P-<name>, the whole output as $P-<name>-why.
 run_go() {
   local name=$1 dir=$2 pattern=$3
   shift 3
@@ -80,10 +80,8 @@ run_go() {
   local status=$?
   grep -E '^\s*--- (PASS|FAIL|SKIP)|^(ok |FAIL|panic)' "/work/$name.log" | cut -c1-600 | sed "s/^/$P-$name /"
   echo "$P-$name status=$status seconds=$((SECONDS - started))"
-  # Keep the first run's full diagnostic on failure; never rerun a red case just to print it.
-  if [ "$status" -ne 0 ]; then
-    sed "s/^/$P-$name-why /" "/work/$name.log"
-  fi
+  # The pod takes /work with it, and what a passing case lists is in no verdict line.
+  sed "s/^/$P-$name-why /" "/work/$name.log"
   return $status
 }
 # corpus.sh (after lib.sh): the corpus of production's sizes (plan section 9), the servers that

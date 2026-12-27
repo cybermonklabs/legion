@@ -71,7 +71,7 @@ build_server() {
 }
 
 # run_go <name> <dir> <pattern> <packages...>: the named cases with -v from the tree's
-# packages/envoy; each verdict line printed as $P-<name>, the whole log kept in /work.
+# packages/envoy; each verdict line printed as $P-<name>, the whole output as $P-<name>-why.
 run_go() {
   local name=$1 dir=$2 pattern=$3
   shift 3
@@ -80,10 +80,8 @@ run_go() {
   local status=$?
   grep -E '^\s*--- (PASS|FAIL|SKIP)|^(ok |FAIL|panic)' "/work/$name.log" | cut -c1-600 | sed "s/^/$P-$name /"
   echo "$P-$name status=$status seconds=$((SECONDS - started))"
-  # Keep the first run's full diagnostic on failure; never rerun a red case just to print it.
-  if [ "$status" -ne 0 ]; then
-    sed "s/^/$P-$name-why /" "/work/$name.log"
-  fi
+  # The pod takes /work with it, and what a passing case lists is in no verdict line.
+  sed "s/^/$P-$name-why /" "/work/$name.log"
   return $status
 }
 # corpus.sh (after lib.sh): the corpus of production's sizes (plan section 9), the servers that
@@ -963,9 +961,12 @@ if [ -n "${OVERLAY:-}" ]; then
 fi
 checkout /work/base "$BASE"
 checkout /work/seed "$SEED_TREE"
-cp "/work/head/packages/envoy/internal/dispatch/api/route_api_v1_~test_node-visibility+post.go" /work/base/packages/envoy/internal/dispatch/api/ \
-  || fail "lay the node-visibility route over the base"
-say "BASE-OVERLAY route_api_v1_~test_node-visibility+post.go sha256=$(sha256sum "/work/base/packages/envoy/internal/dispatch/api/route_api_v1_~test_node-visibility+post.go" | cut -c1-64)"
+# This route is all of the head's code that the base runs, so the base's commit must not hold it.
+route="packages/envoy/internal/dispatch/api/route_api_v1_~test_node-visibility+post.go"
+at_base=$(git -C /work/base ls-tree --name-only "$BASE" "$route") || fail "read the base's tree"
+[ -z "$at_base" ] || fail "the base $BASE holds $route itself"
+cp "/work/head/$route" "/work/base/$route" || fail "lay the node-visibility route over the base"
+say "BASE-OVERLAY ${route##*/} sha256=$(sha256sum "/work/base/$route" | cut -c1-64) absent_at=$BASE"
 build_server /work/base /work/dispatch-base
 build_server /work/head /work/dispatch-head
 [ -z "${OVERLAY:-}" ] || build_server /work/headnew /work/dispatch-headnew
