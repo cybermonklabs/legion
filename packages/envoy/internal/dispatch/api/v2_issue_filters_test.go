@@ -1735,8 +1735,8 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction(t *testing.T) {
 // any text not in the table), reads each under every credential kind over AccessTree, verifies
 // every page and total against the Go oracle, checks GET /api/v2/projects/PB/issues as a
 // non-member answers the 404 of a missing project, and runs the frozen base plain /api/v2 text as
-// a negative control showing it leaks PB's issues to the non-member. Six tests read the rows, each
-// on a corpus of its own: this one and its parts 2 to 6, each the rows whose place in the
+// a negative control showing it leaks PB's issues to the non-member. Eight tests read the rows, each
+// on a corpus of its own: this one and its parts 2 to 8, each the rows whose place in the
 // inventory falls to it (v2InventoryParts), so that none holds Bazel's 60 s case cap. This one
 // also holds the table to the builder and runs the 404 and the negative control.
 //
@@ -1772,7 +1772,17 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart6(t *testing.T)
 	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 5)
 }
 
-const v2InventoryParts = 6
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart7(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 6)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart8(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 7)
+}
+
+const v2InventoryParts = 8
 
 func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int) {
 	ctx := t.Context()
