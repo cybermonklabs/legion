@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -479,7 +478,7 @@ func podChangedUnderAnOpening(t *testing.T, changed, second string) *fleetRig {
 
 	tester := rig.token(changed, claim.RoleTester)
 	died := *rig.claimOf(changed, claim.RoleTester).Locator
-	rig.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod this process ran in is going")})
+	rig.rt.ScriptResume(fake.SpawnResult{Err: &runtime.PromptTooLarge{Role: claim.RoleTester, Bytes: 1 << 24, Frame: 1 << 24}})
 	entered, release := make(chan struct{}), make(chan struct{})
 	releaseMachine := sync.OnceFunc(func() { close(release) })
 	rig.rt.HoldResume(func() {
