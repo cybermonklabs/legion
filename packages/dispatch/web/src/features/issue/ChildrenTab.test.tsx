@@ -140,7 +140,10 @@ function renderChildBranches(pages: Map<string, readonly IssueChild[]>, details 
     )
   );
   const fetchThroughNetwork = globalThis.fetch;
-  const transport = spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+  const transport = spyOn(globalThis, "fetch").mockImplementation((async (
+    input: RequestInfo | URL,
+    init?: RequestInit
+  ) => {
     const response = await fetchThroughNetwork(input, init);
     if (response.status !== 500) return response;
     const request = new Request(input, init);
@@ -165,7 +168,7 @@ function renderChildBranches(pages: Map<string, readonly IssueChild[]>, details 
       return response;
     }
     return Response.json(childBranchPage(issue.key, page));
-  });
+  }) as typeof globalThis.fetch);
   const view = renderChildren(details);
   return {
     ...view,

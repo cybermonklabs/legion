@@ -1,10 +1,10 @@
 import type { IssueTreeRead } from "@legion/contracts/dispatch-api-v2";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { type QueryClient, useInfiniteQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "./client";
 import type { RefreshTarget } from "./query-refresh";
-import type { DispatchEvent, IssueChild } from "./types";
+import type { DispatchEvent, IssueChild, IssueDetails } from "./types";
 
 export const childBranchKey = ["issue-child-branch"] as const;
 
@@ -56,6 +56,31 @@ function pagesHold(data: unknown, key: string): boolean {
   );
 }
 
+// A move names only the new ancestors. Collect the old edges before a refetch can replace them.
+// The same branch can be open under several owners with different pages loaded.
+function formerChain(client: QueryClient, key: string): ReadonlySet<string> {
+  const chain = new Set([key]);
+  const branches = client.getQueryCache().findAll({ queryKey: childBranchKey });
+  for (const item of chain) {
+    for (const branch of branches) {
+      const parent = branch.queryKey[childBranchKey.length];
+      if (typeof parent !== "string" || chain.has(parent)) continue;
+      const data = branch.state.data as { pages: IssueTreeRead[] } | undefined;
+      if (pagesHold(data, item)) {
+        chain.add(parent);
+      } else if (data?.pages.at(-1)?.remaining) {
+        // The issue read can identify a child on an unread page. Its departure still
+        // changes the remaining count.
+        const issue =
+          client.getQueryData<IssueDetails>(["issue", parent]) ??
+          client.getQueryData<IssueDetails>(["issue", parent, "full"]);
+        if (issue?.children?.some((child) => child.key === item)) chain.add(parent);
+      }
+    }
+  }
+  return chain;
+}
+
 export function refreshChildIssuePages(event: DispatchEvent): RefreshTarget[] {
   const key = event.issue_key;
   if (
@@ -68,9 +93,10 @@ export function refreshChildIssuePages(event: DispatchEvent): RefreshTarget[] {
   ) {
     return [];
   }
-  // A move names the chain the issue now sits in, so the branch it left is in no list here. It is
-  // the one whose pages still hold the issue, which its own cache says without naming any parent.
-  const moved = event.type === "issue.updated" && event.payload.changed?.includes("parent") === true;
+  // A move names the chain the issue now sits in. The branches it left are in no list here: the
+  // cache says which they are, read once at the first check, before any of their reads lands.
+  const moved =
+    event.type === "issue.updated" && event.payload.changed?.includes("parent") === true;
   const ancestors = event.payload.ancestors;
   if (!Array.isArray(ancestors)) return [{ queryKey: childBranchKey }];
   const parents = new Set([
@@ -81,9 +107,15 @@ export function refreshChildIssuePages(event: DispatchEvent): RefreshTarget[] {
     queryKey: [...childBranchKey, parent],
   }));
   if (moved) {
+    let former: ReadonlySet<string> | undefined;
     targets.push({
       queryKey: childBranchKey,
-      when: (data) => pagesHold(data, key),
+      when: (data, query, client) => {
+        if (client === undefined) return pagesHold(data, key);
+        former ??= formerChain(client, key);
+        const parent = query.queryKey[childBranchKey.length];
+        return (typeof parent === "string" && former.has(parent)) || pagesHold(data, key);
+      },
     });
   }
   if (event.type === "issue.updated" || event.type === "issue.closed") {

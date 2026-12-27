@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { QueryClient } from "@tanstack/react-query";
 
 import { childBranchKey, refreshChildIssuePages } from "./issue-child-branch";
+import { refreshQueries } from "./query-refresh";
 import type { DispatchEvent } from "./types";
 
 function issueUpdated(payload: Record<string, unknown>): DispatchEvent {
@@ -20,21 +22,114 @@ describe("the child branches a live event reads again", () => {
   test("a move reads the chain it joined and the branch whose pages still hold it", () => {
     const moved = issueUpdated({ ancestors: ["CORE-2"], changed: ["parent", "rank"] });
     const targets = refreshChildIssuePages(moved);
-    expect(targets.filter(({ when }) => when === undefined).map(({ queryKey }) =>
-      JSON.stringify(queryKey)
-    )).toEqual([
+    expect(
+      targets
+        .filter(({ when }) => when === undefined)
+        .map(({ queryKey }) => JSON.stringify(queryKey))
+    ).toEqual([
       JSON.stringify([...childBranchKey, "CORE-3"]),
       JSON.stringify([...childBranchKey, "CORE-2"]),
     ]);
     const pagesOf = (child: string) => ({ pages: [{ nodes: [{ child: { key: child } }] }] });
     const chooses = (data: unknown) =>
-      targets.some(({ queryKey, when }) =>
-        JSON.stringify(queryKey) === JSON.stringify(childBranchKey) &&
-        when?.(data, undefined as never) === true
+      targets.some(
+        ({ queryKey, when }) =>
+          JSON.stringify(queryKey) === JSON.stringify(childBranchKey) &&
+          when?.(data, undefined as never) === true
       );
     expect(chooses(pagesOf("CORE-3"))).toBe(true);
     expect(chooses(pagesOf("CORE-9"))).toBe(false);
     expect(chooses(undefined)).toBe(false);
+  });
+
+  test("a move out of a tree reads every cached branch above the parent it left, and no other", () => {
+    // CORE-1 > CORE-2 > CORE-5, beside an unrelated open branch, and CORE-5 moves under CORE-9.
+    const client = new QueryClient();
+    const pagesOf = (...children: string[]) => ({
+      pages: [{ nodes: children.map((key) => ({ child: { key } })) }],
+    });
+    const branches: Record<string, string[]> = {
+      "CORE-1": ["CORE-2"],
+      "CORE-2": ["CORE-5"],
+      "CORE-3": ["CORE-7"],
+      "CORE-9": ["CORE-8"],
+    };
+    for (const [parent, children] of Object.entries(branches)) {
+      client.setQueryData([...childBranchKey, parent, "CORE-1"], pagesOf(...children));
+    }
+    const moved = {
+      id: "2",
+      issue_key: "CORE-5",
+      payload: { ancestors: ["CORE-9"], changed: ["parent"] },
+      type: "issue.updated",
+    } as unknown as DispatchEvent;
+    const checks = refreshChildIssuePages(moved).filter(
+      ({ queryKey, when }) =>
+        when !== undefined && JSON.stringify(queryKey) === JSON.stringify(childBranchKey)
+    );
+    const chosen = client
+      .getQueryCache()
+      .findAll({ queryKey: childBranchKey })
+      .filter((query) => checks.some(({ when }) => when?.(query.state.data, query, client)))
+      .map((query) => query.queryKey[1])
+      .sort();
+    expect(chosen).toEqual(["CORE-1", "CORE-2"]);
+  });
+
+  test("a move refreshes both trees, including the old parent's other owner and later pages", () => {
+    const client = new QueryClient();
+    const branch = (owner: string, parent: string, ...children: string[]) => {
+      client.setQueryData([...childBranchKey, parent, owner], {
+        pages: children.map((key) => ({ nodes: [{ child: { key } }] })),
+      });
+    };
+    branch("OLD-1", "OLD-1", "OLD-2", "OLD-9");
+    branch("OLD-1", "OLD-2", "OLD-4");
+    branch("OLD-1", "OLD-4", "OLD-5", "CORE-3");
+    branch("OLD-4", "OLD-4", "OLD-5", "CORE-3");
+    branch("OLD-1", "OLD-9", "OLD-10");
+    branch("NEW-1", "NEW-1", "NEW-2", "NEW-9");
+    branch("NEW-1", "NEW-2", "NEW-4");
+    branch("NEW-1", "NEW-4", "NEW-5");
+    branch("NEW-1", "NEW-9", "NEW-10");
+
+    const moved = issueUpdated({ ancestors: ["NEW-4", "NEW-2", "NEW-1"], changed: ["parent"] });
+    refreshQueries(client, refreshChildIssuePages(moved));
+    const stale = client
+      .getQueryCache()
+      .getAll()
+      .filter((query) => query.state.isInvalidated)
+      .map(({ queryKey }) => `${queryKey[2]}/${queryKey[1]}`)
+      .sort();
+    expect(stale).toEqual([
+      "NEW-1/NEW-1",
+      "NEW-1/NEW-2",
+      "NEW-1/NEW-4",
+      "OLD-1/OLD-1",
+      "OLD-1/OLD-2",
+      "OLD-1/OLD-4",
+      "OLD-4/OLD-4",
+    ]);
+  });
+
+  test("a move off the unread page updates remaining only for the branch it left", () => {
+    const client = new QueryClient();
+    for (const project of ["CORE", "OTHER"]) {
+      const parent = `${project}-1`;
+      const first = { key: `${project}-2` };
+      client.setQueryData(["issue", parent], { children: [first, { key: `${project}-3` }] });
+      client.setQueryData([...childBranchKey, parent, parent], {
+        pages: [{ nodes: [{ child: first }], remaining: 1 }],
+      });
+    }
+    const moved = issueUpdated({ ancestors: ["NEW-1"], changed: ["parent"] });
+    refreshQueries(client, refreshChildIssuePages(moved));
+    const changed = client
+      .getQueryCache()
+      .getAll()
+      .filter((query) => query.state.isInvalidated)
+      .map((query) => query.queryKey);
+    expect(changed).toEqual([[...childBranchKey, "CORE-1", "CORE-1"]]);
   });
 
   test("a change that is not a move reads the issue and the chain above it", () => {

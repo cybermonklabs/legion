@@ -179,6 +179,8 @@ In an ask's card, the [Ask card](#ask-card) keys are the card's own.
 Children lists 20 direct child issues at a time, with their status, claim holders and open blockers.
 Select **Show more children** to read the next 20.
 To see a child's own children, focus its **Show the children of** button and press Enter.
+When a child moves, the open branches it leaves and joins update their counts.
+The former parent's button disappears when its last child leaves.
 
 ## Document
 

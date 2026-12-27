@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The broker never hands over a `github-app` secret tagged `proxy-narrowed=true` through the `github_app` field, even where `BROKER_GITHUB_APP_FIELD_SECRETS` names it: the request and each release of a grant made from the field while the secret carries the tag are refused `400 GITHUB_APP_FIELD_REMOVED`, and each release of a grant made from the field before the secret was tagged is refused `403 GRANT_NOT_LIVE`, since the tag changes the profile's digest. That secret's one profile narrows it only at the airlock's proxy, which the field's token goes past.
+time: 2026-12-24T05:47:51Z
+custom:
+    Issue: INFRA-7125

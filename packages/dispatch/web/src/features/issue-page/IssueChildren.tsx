@@ -7,11 +7,9 @@ import { StatusWord } from "../../components/list/status";
 import { pageKindTag } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
 import { ChildBlockers } from "../issue/ChildRows";
-import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { PAGE_WORDS } from "./NoTooltips";
 import { authorText, pageChrome } from "./page-structure";
-import { PROPERTY_LABELS } from "./property-labels";
 
 export function ChildIssueTag({
   child,

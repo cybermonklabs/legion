@@ -1,4 +1,6 @@
 /** @stack real blocker statuses and expanded children come from the issue read. */
+import type { Page } from "@playwright/test";
+
 import { claimIssue, createIssue, createProject, getIssue, patchIssue } from "./api";
 import { expect, test } from "./test";
 import { expectNothingLater, watchLoad } from "./traffic";
@@ -145,6 +147,41 @@ for (const newPage of [false, true]) {
   });
 }
 
+const address = (key: string) => `a[href="/issues/${key}"]`;
+const linkedRow = (key: string) => `li:has(> div > ${address(key)})`;
+
+async function watchBranches(page: Page, root: string, newPage: boolean) {
+  if (newPage) {
+    await page.goto("/settings");
+    await page
+      .getByRole("region", { name: "Preview" })
+      .getByRole("checkbox", { name: "New issue page", exact: true })
+      .check();
+  }
+  const traffic = await watchLoad(page);
+  const rootRow = (key: string) =>
+    page.locator(
+      newPage
+        ? `[data-node-row][data-node-id="${key}"]`
+        : `#issue-children-panel > ul > ${linkedRow(key)}`
+    );
+  const reads = () =>
+    traffic.requests
+      .filter(({ method }) => method === "GET")
+      .map(({ path }) => new URL(path, "http://dispatch.local"))
+      .filter((url) => url.pathname.endsWith("/tree") && url.searchParams.get("kind") === "issue")
+      .map((url) => {
+        expect(url.pathname).toBe(`/api/v2/issues/${root}/tree`);
+        return {
+          branch: url.searchParams.get("branch") ?? root,
+          cursor: url.searchParams.get("cursor"),
+        };
+      })
+      .sort((left, right) => left.branch.localeCompare(right.branch));
+  await page.goto(`/issues/${root}/children`);
+  return { reads, rootRow, traffic };
+}
+
 for (const newPage of [false, true]) {
   const pageName = newPage ? "new" : "current";
   // SLOW(>=2s): opens live branches and settles the reads after both reparenting writes.
@@ -171,35 +208,7 @@ for (const newPage of [false, true]) {
       title: "Unrelated leaf",
     });
 
-    if (newPage) {
-      await page.goto("/settings");
-      await page
-        .getByRole("region", { name: "Preview" })
-        .getByRole("checkbox", { name: "New issue page", exact: true })
-        .check();
-    }
-    const traffic = await watchLoad(page);
-    const address = (key: string) => `a[href="/issues/${key}"]`;
-    const linkedRow = (key: string) => `li:has(> div > ${address(key)})`;
-    const rootRow = (key: string) =>
-      page.locator(
-        newPage
-          ? `[data-node-row][data-node-id="${key}"]`
-          : `#issue-children-panel > ul > ${linkedRow(key)}`
-      );
-    const treePath = `/api/v2/issues/${root.key}/tree`;
-    const reads = () =>
-      traffic.requests
-        .filter(({ method }) => method === "GET")
-        .map(({ path }) => new URL(path, "http://dispatch.local"))
-        .filter((url) => url.pathname === treePath && url.searchParams.get("kind") === "issue")
-        .map((url) => ({
-          branch: url.searchParams.get("branch") ?? root.key,
-          cursor: url.searchParams.get("cursor"),
-        }))
-        .sort((left, right) => left.branch.localeCompare(right.branch));
-
-    await page.goto(`/issues/${root.key}/children`);
+    const { reads, rootRow, traffic } = await watchBranches(page, root.key, newPage);
     await rootRow(source.key)
       .getByRole("button", { name: `Show the children of ${source.key}`, exact: true })
       .click();
@@ -233,6 +242,7 @@ for (const newPage of [false, true]) {
       const previous = atRoot ? nested : rootRow(moved.key);
       await expectNothingLater(page, traffic, async () => {
         await expect(next.locator(address(moved.key))).toBeVisible();
+        await expect(next).toContainText(moved.title);
         await expect(previous).toHaveCount(0);
       });
       await expect(page.locator(address(moved.key))).toHaveCount(1);
@@ -249,5 +259,88 @@ for (const newPage of [false, true]) {
           { branch: source.key, cursor: null },
         ]);
     }
+  });
+
+  // SLOW(>=2s): settle each live move before measuring the next event's reads.
+  test(`Children updates both ancestor chains and removes the last child's expander on the ${pageName} page @phone`, async ({
+    page,
+  }) => {
+    await createProject({ key: "TREE", name: "Moves" });
+    const add = (title: string, parent?: string) =>
+      createIssue({ project: "TREE", title, ...(parent === undefined ? {} : { parent }) });
+    const root = await add("Open tree");
+    const left = await add("Left", root.key);
+    const source = await add("Former parent", left.key);
+    const right = await add("Right", root.key);
+    const target = await add("Next parent", right.key);
+    const kept = await add("Stays put", target.key);
+    const unrelated = await add("Other branch", root.key);
+    const leaf = await add("Other leaf", unrelated.key);
+    const moved = await add("Moving branch", source.key);
+    const done = await add("Completed work", moved.key);
+    await patchIssue(done.key, { status: "done" });
+    const outside = await add("Other tree");
+
+    const { reads, rootRow, traffic } = await watchBranches(page, root.key, newPage);
+    const open = async (key: string) => {
+      await page.getByRole("button", { name: `Show the children of ${key}`, exact: true }).click();
+    };
+    const from = rootRow(left.key).locator(linkedRow(source.key));
+    const to = rootRow(right.key).locator(linkedRow(target.key));
+    const elsewhere = rootRow(unrelated.key).locator(address(leaf.key));
+    await open(left.key);
+    await open(source.key);
+    await open(right.key);
+    await open(target.key);
+    await open(unrelated.key);
+    await expectNothingLater(page, traffic, () => expect(elsewhere).toBeVisible());
+    await expect(from.locator(address(moved.key))).toBeVisible();
+    await expect(from.getByText("1/3 done", { exact: true })).toBeVisible();
+    await expect(to.getByText("0/2 done", { exact: true })).toBeVisible();
+    await expect(to.locator(address(kept.key))).toBeVisible();
+    await expect(page.locator(address(done.key))).toHaveCount(0);
+    const documentRoot = page.locator("html");
+    await documentRoot.evaluate((element) => element.setAttribute("data-move", "same-document"));
+    const expectReads = async (...branches: string[]) => {
+      await expect(documentRoot).toHaveAttribute("data-move", "same-document");
+      await expect(elsewhere).toBeVisible();
+      await expect(to.locator(address(kept.key))).toBeVisible();
+      expect(reads()).toEqual(
+        branches.sort((a, b) => a.localeCompare(b)).map((branch) => ({ branch, cursor: null }))
+      );
+    };
+    await expectReads(root.key, left.key, source.key, right.key, target.key, unrelated.key);
+
+    traffic.reset();
+    await patchIssue(moved.key, { parent: target.key });
+    const arrived = to.locator(address(moved.key));
+    await expectNothingLater(page, traffic, async () => {
+      await expect(arrived).toHaveText(`${moved.key} · ${moved.title}`);
+      await expect(from.locator(address(moved.key))).toHaveCount(0);
+    });
+    await expect(page.locator(address(moved.key))).toHaveCount(1);
+    await expect(from.getByText("0/1 done", { exact: true })).toBeVisible();
+    await expect(from.getByRole("button", { name: /the children of/ })).toHaveCount(0);
+    await expect(to.getByText("1/4 done", { exact: true })).toBeVisible();
+    await expectReads(root.key, left.key, source.key, right.key, target.key);
+
+    traffic.reset();
+    await patchIssue(moved.key, { title: "Renamed branch" });
+    await expectNothingLater(page, traffic, () =>
+      expect(arrived).toHaveText(`${moved.key} · Renamed branch`)
+    );
+    await expectReads(root.key, right.key, target.key);
+
+    traffic.reset();
+    await patchIssue(moved.key, { parent: outside.key });
+    await expectNothingLater(page, traffic, () =>
+      expect(page.locator(address(moved.key))).toHaveCount(0)
+    );
+    await expect(to.getByText("0/2 done", { exact: true })).toBeVisible();
+    await expect(
+      to.getByRole("button", { name: `Hide the children of ${target.key}` })
+    ).toBeVisible();
+    await expectReads(root.key, right.key, target.key);
+    expect((await getIssue(outside.key)).children?.map(({ key }) => key)).toEqual([moved.key]);
   });
 }

@@ -52,9 +52,11 @@ export function BodySlot({
   const key = issue.key;
   const readChildren = (issue.children?.length ?? 0) > 0 || route.kind === "children";
   const childPages = useChildIssuePages(key, key, readChildren);
+  // While the issue says it has no children the branch read is off, so no refresh reaches it, and
+  // rows it held from before (a child since moved away) are not drawn.
   const outlineIssue = useMemo(
-    () => ({ ...issue, children: childPages.items ?? [] }),
-    [issue, childPages.items]
+    () => ({ ...issue, children: readChildren ? (childPages.items ?? []) : [] }),
+    [issue, readChildren, childPages.items]
   );
   const {
     failed,
@@ -123,7 +125,6 @@ export function BodySlot({
       <ChildBranchOwner.Provider value={key}>
         {}
         <div
-          // biome-ignore lint/plugin/literal-style: main's unchanged markup; this change only re-indents it inside the child branch owner
           className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto"
           data-issue-body=""
           ref={box}

@@ -1,0 +1,3 @@
+kind: Fixed
+body: |-
+  A retro that runs beside a merge can now finish after the assigned merger updates the pull request with a clean merge of its base. The retro still assesses the commit that passed the last step. It checks the merger's push and the shared workspace separately and stops on unexplained changes.
