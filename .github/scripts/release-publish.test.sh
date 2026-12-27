@@ -624,6 +624,147 @@ def test_worker_notice_source():
 test_worker_notice_source()
 print("PASS: the selected worker recipe keeps its notice route, with a separate trusted preparation action")
 
+
+def test_worker_notice_bazel():
+    actions = workflows.parent / "actions"
+    setup_dir = actions / "setup-bazel"
+    install = next(s["run"] for s in yaml.safe_load((setup_dir / "action.yml").read_text())["runs"]["steps"]
+                   if "BAZELISK_VERIFY_SHA256" in s.get("run", ""))
+    notices = yaml.safe_load((actions / "worker-notice-sources/action.yml").read_text())
+    stage = next(s["run"] for s in notices["runs"]["steps"] if s.get("id") == "stage")
+    fixture = work / "notice-bazel"
+    commands = fixture / "commands"
+    commands.mkdir(parents=True)
+    fetch = commands / "curl"
+    fetch.write_text("""#!/usr/bin/env python3
+import os
+import pathlib
+import sys
+
+url = sys.argv[-1]
+with open(os.environ["FETCH_LOG"], "a") as log:
+    print(url, file=log)
+source = pathlib.Path(os.environ["ASSETS"]) / url.rsplit("/", 1)[-1]
+if not source.is_file():
+    sys.exit(22)
+if "-o" in sys.argv:
+    pathlib.Path(sys.argv[sys.argv.index("-o") + 1]).write_bytes(source.read_bytes())
+else:
+    sys.stdout.buffer.write(source.read_bytes())
+""")
+    fetch.chmod(0o755)
+    assets = fixture / "assets"
+    assets.mkdir()
+    launcher = assets / "bazelisk"
+    launcher.write_text('''#!/usr/bin/env bash
+printf 'wrapper\\n' >> "$BUILDS"
+exec "$BAZELISK_HOME/downloads/sha256/$BAZELISK_VERIFY_SHA256/bin/bazel" "$@"
+''')
+    digests = {}
+    for version in ("8.9.0", "8.8.0"):
+        asset = assets / f"bazel-{version}"
+        asset.write_text(f'''#!/usr/bin/env bash
+set -euo pipefail
+printf '%s %s\\n' '{version}' "$PWD" >> "$BUILDS"
+[[ $1 == build && ${{*: -1}} == //bazel/images:worker_notice_sources ]]
+prefix=${{2#--symlink_prefix=}}
+mkdir -p "${{prefix}}bin/bazel/images"
+tar -cf "${{prefix}}bin/bazel/images/worker-notice-sources.tar" notice
+''')
+        digests[version] = hashlib.sha256(asset.read_bytes()).hexdigest()
+    alternate = assets / "bazel-8.8.0-linux-x86_64"
+    machine = commands / "uname"
+    machine.write_text("#!/bin/sh\nprintf '%s\\n' x86_64\n")
+    machine.chmod(0o755)
+
+    def manifest(directory, version, digest, origin):
+        rows = [
+            {"name": name, "version": pinned, "digest": digest, "max_time": 30,
+             "primary_source": "github-release", "primary": f"https://{origin}/{asset}",
+             "primary_member": "", "primary_digest": ""}
+            for name, pinned, digest, asset in (
+                ("bazelisk", "1.31.0", hashlib.sha256(launcher.read_bytes()).hexdigest(), "bazelisk"),
+                ("bazel", version, digest, f"bazel-{version}"),
+            )
+        ]
+        (directory / ".github/ci-tools.yaml").write_text(yaml.safe_dump({"tools": rows}))
+
+    root = fixture / "workflow"
+    selected = root / ".release-source"
+    trusted_setup = root / ".github/actions/setup-bazel"
+    trusted_setup.mkdir(parents=True)
+    (root / ".github/scripts").mkdir()
+    (selected / ".github").mkdir(parents=True)
+    shutil.copyfile(workflows.parent / "scripts/ci-tools.sh", root / ".github/scripts/ci-tools.sh")
+    for helper in ("home-rc.sh", "downloader.cfg"):
+        shutil.copyfile(setup_dir / helper, trusted_setup / helper)
+    manifest(root, "8.9.0", digests["8.9.0"], "github.com/example/tools")
+    (root / ".bazelversion").write_text("8.9.0\n")
+    (selected / "notice").write_text("selected notice\n")
+    (selected / "yaml.py").write_text("raise RuntimeError('imported selected code')\n")
+    job_env, job_path, fetch_log = (root / filename for filename in ("env", "path", "fetches"))
+    env = dict(os.environ, HOME=str(root), RUNNER_TEMP=str(root), GITHUB_ACTION_PATH=str(trusted_setup),
+               GITHUB_WORKSPACE=str(root), GITHUB_ENV=str(job_env), GITHUB_PATH=str(job_path),
+               WITH_BAZEL_DIFF="false", PATH=f"{commands}:{os.environ['PATH']}", ASSETS=str(assets),
+               FETCH_LOG=str(fetch_log), CI_TOOLS_MANIFEST="", CI_TOOLS_AR_GHCR="", CI_TOOLS_AR_NPM="")
+    env.pop("PYTHONSAFEPATH", None)
+    subprocess.run(["bash", "-eo", "pipefail", "-c", install], cwd=root, env=env, check=True)
+    env.update(line.split("=", 1) for line in job_env.read_text().splitlines())
+    env["PATH"] = job_path.read_text().strip() + ":" + env["PATH"]
+    env["GITHUB_ACTION_PATH"] = str(actions / "worker-notice-sources")
+
+    for name, event, version, defect in (
+        ("push", "push", "8.9.0", ""),
+        ("same", "workflow_dispatch", "8.9.0", ""),
+        ("same-pin-other-manifest", "workflow_dispatch", "8.9.0", ""),
+        ("different", "workflow_dispatch", "8.8.0", ""),
+        ("bad-pin", "workflow_dispatch", "8.8.0", "pin"),
+        ("bad-digest-only", "workflow_dispatch", "8.9.0", "digest"),
+        ("bad-checksum", "workflow_dispatch", "8.8.0", "checksum"),
+        ("bad-binary", "workflow_dispatch", "8.8.0", "binary"),
+    ):
+        temp = fixture / name
+        temp.mkdir()
+        output, builds = temp / "out", temp / "builds"
+        fetch_log.unlink(missing_ok=True)
+        (selected / ".bazelversion").write_text(f"{version}\n")
+        if name == "same":
+            shutil.copyfile(root / ".github/ci-tools.yaml", selected / ".github/ci-tools.yaml")
+        else:
+            pinned = "8.9.0" if defect == "pin" else version
+            digest = "0" * 64 if defect == "digest" or event == "push" else digests[pinned]
+            manifest(selected, pinned, digest, "selected.invalid")
+        asset = f"bazel-{version}-linux-x86_64"
+        checksum = "0" * 64 if defect == "checksum" else digests[version]
+        (assets / f"{asset}.sha256").write_text(f"{checksum}  {asset}\n")
+        alternate.write_bytes((assets / ("bazel-8.9.0" if defect == "binary" else "bazel-8.8.0")).read_bytes())
+        result = subprocess.run(["bash", "-eo", "pipefail", "-c", stage], cwd=selected,
+                                env=dict(env, GITHUB_EVENT_NAME=event, RUNNER_TEMP=str(temp),
+                                         GITHUB_OUTPUT=str(output), BUILDS=str(builds)),
+                                capture_output=True, text=True)
+        fetches = fetch_log.read_text().splitlines() if fetch_log.exists() else []
+        release = f"https://releases.bazel.build/{version}/release/{asset}"
+        if defect:
+            assert result.returncode == 1 and "::error::" in result.stderr, result
+            assert not output.exists() and not builds.exists(), result
+            expected = [] if defect == "pin" else [release + ".sha256"]
+            if defect == "binary":
+                expected.append(release)
+            assert fetches == expected, fetches
+            continue
+        assert result.returncode == 0, result.stderr
+        assert fetches == ([release + ".sha256", release] if version == "8.8.0" else []), fetches
+        expected_build = [f"{version} {selected}"]
+        if event == "push":
+            expected_build.insert(0, "wrapper")
+        assert builds.read_text().splitlines() == expected_build
+        context = output.read_text().strip().partition("worker-notice-sources=")[2]
+        assert context and (Path(context) / "notice").read_text() == "selected notice\n"
+
+
+test_worker_notice_bazel()
+print("PASS: staged notices run the verified Bazel for the selected checkout and preserve the push toolchain")
+
 def test_listener_smoke_source():
     release = yaml.safe_load((workflows / "release.yaml").read_text())
     job = release["jobs"]["envoy_image_test"]
