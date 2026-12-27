@@ -2,10 +2,12 @@ package reaper
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -35,9 +37,24 @@ type Observation struct {
 }
 
 type Instance struct {
-	path     string
-	dir      *os.File
+	path   string
+	dir    *os.File
+	handle handle
+
+	// KernelID is the instance's identity as a challenge names it. It is the first eight bytes
+	// of the kernel's handle; the whole handle, in i.handle, is what Check compares.
 	KernelID uint64
+}
+
+// handle is the kernel's own name for a cgroup directory: the opaque bytes it gave, and the type
+// that says how to read them. Two handles name the same object only when both match.
+type handle struct {
+	kind  int32
+	bytes []byte
+}
+
+func (h handle) same(other handle) bool {
+	return h.kind == other.kind && bytes.Equal(h.bytes, other.bytes)
 }
 
 func Pin(path string) (*Instance, error) {
@@ -48,61 +65,73 @@ func Pin(path string) (*Instance, error) {
 	fail := func(err error) (*Instance, error) {
 		return nil, errors.Join(fmt.Errorf("reaper: pin cgroup %s: %w", path, err), dir.Close())
 	}
-	var fs unix.Statfs_t
-	if err := unix.Fstatfs(int(dir.Fd()), &fs); err != nil {
+	if err := requireCgroup2(int(dir.Fd())); err != nil {
 		return fail(err)
 	}
-	if fs.Type != unix.CGROUP2_SUPER_MAGIC {
-		return fail(fmt.Errorf("%w: filesystem type %#x", ErrNotCgroup2, fs.Type))
-	}
-	kernel, err := kernelID(int(dir.Fd()))
+	kernel, err := kernelHandle(int(dir.Fd()))
 	if err != nil {
 		return fail(err)
 	}
-	return &Instance{path: path, dir: dir, KernelID: kernel}, nil
+	return &Instance{path: path, dir: dir, handle: kernel, KernelID: kernelID(kernel)}, nil
 }
 
-func kernelID(fd int) (uint64, error) {
-	handle, _, err := unix.NameToHandleAt(fd, "", unix.AT_EMPTY_PATH)
-	if err != nil {
-		return 0, fmt.Errorf("%w: %w", ErrNoKernelID, err)
+func requireCgroup2(fd int) error {
+	var fs unix.Statfs_t
+	if err := unix.Fstatfs(fd, &fs); err != nil {
+		return err
 	}
-	bytes := handle.Bytes()
-	if len(bytes) < 8 {
-		return 0, fmt.Errorf("%w: the kernel gave %d bytes", ErrNoKernelID, len(bytes))
+	if fs.Type != unix.CGROUP2_SUPER_MAGIC {
+		return fmt.Errorf("%w: filesystem type %#x", ErrNotCgroup2, fs.Type)
 	}
-	id := binary.LittleEndian.Uint64(bytes[:8])
-	if id == 0 {
-		return 0, fmt.Errorf("%w: the kernel gave a zero identity", ErrNoKernelID)
-	}
-	return id, nil
+	return nil
 }
+
+func kernelHandle(fd int) (handle, error) {
+	raw, _, err := unix.NameToHandleAt(fd, "", unix.AT_EMPTY_PATH)
+	if err != nil {
+		return handle{}, fmt.Errorf("%w: %w", ErrNoKernelID, err)
+	}
+	body := raw.Bytes()
+	if len(body) < 8 {
+		return handle{}, fmt.Errorf("%w: the kernel gave %d bytes", ErrNoKernelID, len(body))
+	}
+	if binary.LittleEndian.Uint64(body[:8]) == 0 {
+		return handle{}, fmt.Errorf("%w: the kernel gave a zero identity", ErrNoKernelID)
+	}
+	return handle{kind: raw.Type(), bytes: slices.Clone(body)}, nil
+}
+
+func kernelID(h handle) uint64 { return binary.LittleEndian.Uint64(h.bytes[:8]) }
 
 func (i *Instance) Close() error { return i.dir.Close() }
 
 func (i *Instance) FD() int { return int(i.dir.Fd()) }
 
-// Check opens what the path names now and compares the kernel's identity for that fresh handle
-// with the pinned one. Rereading the pinned descriptor would answer the pinned identity whatever
-// the path names, so it would detect nothing.
+// Check opens what the path names now and compares the kernel's whole handle for that fresh
+// descriptor with the pinned one. Rereading the pinned descriptor would answer the pinned
+// identity whatever the path names, so it would detect nothing.
 //
 // The fresh open is the whole check. O_NOFOLLOW|O_DIRECTORY refuses a symbolic link or a
-// non-directory at the path, and the kernel handle covers an inode comparison, including the
-// reuse of an inode number that an inode comparison would miss. An inode comparison beside it
-// would answer first for every replacement a test can make, leaving the identity this package
-// relies on permanently unexercised.
+// non-directory at the path, the filesystem must still be cgroup v2, and the handle is compared
+// entire, with its type: the first eight bytes alone would let a replacement on another
+// filesystem pass on a prefix collision. The handle covers an inode comparison, including the
+// reuse of an inode number that an inode comparison would miss, so no inode comparison sits
+// above it answering first and leaving this one unexercised.
 func (i *Instance) Check() error {
 	named, err := unix.Open(i.path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return fmt.Errorf("%w: %s: %w", ErrInstanceChanged, i.path, err)
 	}
 	defer unix.Close(named)
-	kernel, err := kernelID(named)
+	if err := requireCgroup2(named); err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrInstanceChanged, i.path, err)
+	}
+	kernel, err := kernelHandle(named)
 	if err != nil {
 		return fmt.Errorf("%w: %s: %w", ErrInstanceChanged, i.path, err)
 	}
-	if kernel != i.KernelID {
-		return fmt.Errorf("%w: %s has kernel id %d, the pinned instance is %d", ErrInstanceChanged, i.path, kernel, i.KernelID)
+	if !kernel.same(i.handle) {
+		return fmt.Errorf("%w: %s has kernel handle %d/%x, the pinned instance is %d/%x", ErrInstanceChanged, i.path, kernel.kind, kernel.bytes, i.handle.kind, i.handle.bytes)
 	}
 	return nil
 }
