@@ -249,6 +249,7 @@ func artifactRowIsUntouched(artifact model.Artifact) error {
 	return nil
 }
 
+//approvalreaders:reads G19
 func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact) error {
 	var versionCount int
 	var madeWithContent, writtenSince bool

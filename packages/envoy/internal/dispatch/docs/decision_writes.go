@@ -608,6 +608,7 @@ func movedAskBlock(node *pmdoc.Node, restore *restoredBlock) (*pmdoc.Node, error
 	return block, nil
 }
 
+//approvalreaders:reads G21
 func newestApproval(ctx context.Context, tx pgx.Tx, artifactID string) (*model.SupersededApproval, error) {
 	review, err := NewestReview(ctx, tx, artifactID)
 	if err != nil || review == nil || review.State != "approved" {
@@ -620,6 +621,8 @@ func newestApproval(ctx context.Context, tx pgx.Tx, artifactID string) (*model.S
 }
 
 // kept for one release: decisions-step
+//
+//approvalreaders:reads G21
 func (r *issueRestore) reportApprovals(ctx context.Context, spec, decisions *model.SupersededApproval) error {
 	askRefs := make([]string, 0, len(r.restores))
 	nodes := make([]string, 0, len(r.restores))

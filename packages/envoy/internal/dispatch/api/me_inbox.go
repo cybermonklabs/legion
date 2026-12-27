@@ -489,6 +489,7 @@ func (s *server) decodeInboxThreads(rows []inbox.ThreadRow) ([]displaymodel.MyRe
 	return threads, ranks, nil
 }
 
+//approvalreaders:reads G3
 func decodeInboxGates(records inbox.Gates) (map[string][]displaymodel.ApprovalGateLine, error) {
 	if len(records.Versions) == 0 {
 		return nil, nil

@@ -290,6 +290,7 @@ const dropSettledClosedEditSources = `
 	where a.id = kept.artifact_id and a.issue_key = $1 and a.kind = 'doc'
 		and not exists (select from doc_settlements_pending p where p.artifact_id = kept.artifact_id)`
 
+//approvalreaders:reads G7
 func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIssueVersion) error {
 	if err := moveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.stored, nil, latest.mover, nil, true, s.origins); err != nil {
 		return err

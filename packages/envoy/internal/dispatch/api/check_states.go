@@ -713,6 +713,7 @@ func verificationOf(ctx context.Context, q queryer, issue string) (model.Artifac
 	return artifact, true, nil
 }
 
+//approvalreaders:reads G23
 func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact model.Artifact) ([]displaymodel.CheckBlock, checkapply.Doc, error) {
 	all, err := checkBlocksOf(ctx, c.pool, c.docs, artifact, nil)
 	if err != nil {

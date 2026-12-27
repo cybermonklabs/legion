@@ -949,6 +949,7 @@ func unknownCheck(value string) error {
 		"%s is no check of this issue's Verification document or of one above it", value)
 }
 
+//approvalreaders:reads G23
 func indexedCheckBlock(ctx context.Context, q queryer, check checkBlockRef) (indexedCheck, error) {
 	var live indexedCheck
 	err := q.QueryRow(ctx, `

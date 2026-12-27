@@ -374,6 +374,8 @@ func scanBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID) (ba
 // rather than giving it back with the wake an owner settled early gives (lanes.releaseEarly).
 // A batch that kept such a release to itself, or woke the scan on it, would have that scan read
 // the released events again at once, and again, for as long as the release repeats.
+//
+//approvalreaders:reads G13
 func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, pending []pendingEvent, stopped bool) (batchResult, error) {
 	result := batchResult{}
 	events := make([]*batchEvent, len(pending))

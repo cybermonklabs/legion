@@ -375,6 +375,7 @@ func shapedMessages(messages []model.Message, reader *displayTreeReader) []shape
 	return reads
 }
 
+//approvalreaders:reads G4
 type artifactReviewRead struct {
 	model.ArtifactReview
 	ReasonTree displaymodel.DisplayTree `json:"reason_tree,omitempty"`
@@ -384,6 +385,7 @@ func (a *artifactReviewRead) shape(reader *displayTreeReader) {
 	reader.textOf(&a.ReasonTree, a.Reason)
 }
 
+//approvalreaders:reads G4
 func artifactReviewReads(reviews []model.ArtifactReview, reader *displayTreeReader) []artifactReviewRead {
 	if reviews == nil {
 		return nil
@@ -396,6 +398,7 @@ func artifactReviewReads(reviews []model.ArtifactReview, reader *displayTreeRead
 	return reads
 }
 
+//approvalreaders:reads G4
 type artifactRead struct {
 	model.Artifact
 	Approval     *displaymodel.ArtifactApprovalWithTree `json:"approval,omitempty"`

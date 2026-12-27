@@ -116,6 +116,8 @@ var approvedSpecTextsQuery = `
 	`
 
 // A parent approval covers the child's work, not shared definitions.
+//
+//approvalreaders:reads G17
 func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string) (approvedSpec, error) {
 	issues, err := refs.IssueDescendants(ctx, q, everyReader, root)
 	if err != nil {
@@ -304,6 +306,7 @@ type definitionOf struct {
 	key      string
 }
 
+//approvalreaders:reads G17
 var definitionJoinsQuery = `
 	with approved as (
 		select artifact_id, version, event_seq, created_at,

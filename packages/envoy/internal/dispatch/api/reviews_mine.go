@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+//approvalreaders:reads G16
 type myReviewRead struct {
 	artifactReviewRead
 	Document model.MyReviewDocument `json:"document"`
@@ -18,6 +19,7 @@ type myReviewRead struct {
 	Root     string                 `json:"root,omitempty"`
 }
 
+//approvalreaders:reads G16
 type myReviewsRead struct {
 	Rows   []myReviewRead `json:"rows"`
 	Total  int            `json:"total"`
@@ -25,6 +27,7 @@ type myReviewsRead struct {
 	Offset int            `json:"offset"`
 }
 
+//approvalreaders:reads G16
 func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -48,6 +51,7 @@ func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, response)
 }
 
+//approvalreaders:reads G16
 func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (myReviewsRead, error) {
 	response := myReviewsRead{Rows: []myReviewRead{}, Limit: limit, Offset: offset}
 	filters, err := parseHistoryFilters(r)

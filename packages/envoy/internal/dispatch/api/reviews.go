@@ -69,6 +69,7 @@ func scanVersionOfText(row pgx.Row) (version *int, unsettled bool, err error) {
 	return latest, true, nil
 }
 
+//approvalreaders:reads G3
 func (s *server) loadReviews(ctx context.Context, q queryer, artifactID string) ([]model.ArtifactReview, error) {
 	rows, err := q.Query(ctx, `select `+docs.ReviewColumns+` from artifact_reviews where artifact_id = $1 order by `+docs.ReviewOrder, artifactID)
 	if err != nil {
@@ -117,6 +118,7 @@ func approvalTargets(artifacts []*model.Artifact) []string {
 	return ids
 }
 
+//approvalreaders:reads G3
 func scanLatestReviews(rows pgx.Rows, latestReviews map[string]model.ArtifactReview) error {
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("load latest reviews: %w", err)
@@ -168,11 +170,13 @@ func scanOpenApprovalRequest(row pgx.Row) (string, openApprovalRequest, error) {
 	return artifactID, request, nil
 }
 
+//approvalreaders:reads G3
 type approvalFacts struct {
 	reviews  map[string]model.ArtifactReview
 	requests map[string]openApprovalRequest
 }
 
+//approvalreaders:reads G3
 func applyApprovals(id string, latest int, retired bool, facts approvalFacts) *model.ArtifactApproval {
 	approval := &model.ArtifactApproval{State: "draft", LatestVersion: latest}
 	if review, ok := facts.reviews[id]; ok {
@@ -236,6 +240,7 @@ func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifa
 	}
 }
 
+//approvalreaders:reads G3
 func queueApprovalFacts(ctx context.Context, b *pgx.Batch, keys []string, reviews, requests, requestsAtCut string) approvalFacts {
 	facts := approvalFacts{reviews: map[string]model.ArtifactReview{}, requests: map[string]openApprovalRequest{}}
 	b.Queue(reviews, keys).Query(func(rows pgx.Rows) error {
@@ -272,6 +277,7 @@ func reviewFromAnswer(selected []string, text *string) (string, *string, error) 
 	}
 }
 
+//approvalreaders:reads G3
 func (s *server) listArtifactReviews(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -332,6 +338,7 @@ func (s *server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 	s.recordReview(w, r, actor, input, readVersion)
 }
 
+//approvalreaders:reads G22
 func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor model.Actor, input createArtifactReviewInput, readVersion *int) {
 	state := strings.TrimSpace(input.State)
 	if state != "approved" && state != "changes_requested" {
@@ -439,6 +446,7 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	WriteJSON(w, http.StatusCreated, *review)
 }
 
+//approvalreaders:reads G22
 func (s *server) queueApprovalReviews(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -715,6 +723,7 @@ func approvalAfterRequest(approval model.ArtifactApproval, ask model.Ask) model.
 	return approval
 }
 
+//approvalreaders:reads G22
 func (s *server) openApprovalAsk(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -985,6 +994,7 @@ func (s *server) createArtifactPlanReview(w http.ResponseWriter, r *http.Request
 	s.recordPlanReview(w, r, input)
 }
 
+//approvalreaders:reads G22
 func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input createPlanReviewInput) {
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {

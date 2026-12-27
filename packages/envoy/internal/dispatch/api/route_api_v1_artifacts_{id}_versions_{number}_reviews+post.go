@@ -20,6 +20,7 @@ var _ = declareRoute(routeDecl{
 	OAuthScopes: routeScopeSet{model.ScopePerson, model.ScopeApprove},
 	ApproveOnly: true,
 	Shape: routeShape{
+		//approvalreaders:reads G15
 		Status: http.StatusCreated, Response: model.ArtifactReview{}, Request: createArtifactReviewInput{},
 		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
 	},

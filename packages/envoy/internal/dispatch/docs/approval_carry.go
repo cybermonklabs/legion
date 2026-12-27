@@ -56,6 +56,7 @@ func refuseSecondCarry(ctx context.Context, tx pgx.Tx, artifactID string) error 
 	return nil
 }
 
+//approvalreaders:reads G7
 func (s *Service) carryApproval(ctx context.Context, tx pgx.Tx, artifactID string, version model.Version, rendered renderedTree, steps decisionStepCases, sink func(model.Event)) error {
 	if err := refuseSecondCarry(ctx, tx, artifactID); err != nil {
 		return err
@@ -67,10 +68,12 @@ func (s *Service) carryApproval(ctx context.Context, tx pgx.Tx, artifactID strin
 	return s.carryStandingApproval(ctx, tx, artifactID, version.Number, rendered, *newest, steps, sink)
 }
 
+//approvalreaders:reads G7
 func (s *Service) carryStandingApproval(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendered renderedTree, newest model.ArtifactReview, steps decisionStepCases, sink func(model.Event)) error {
 	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, number, rendered.markdown, rendered.tree, newest, s.origins, steps, sink)
 }
 
+//approvalreaders:reads G7
 func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, origins text.Origins) error {
 	if err := refuseSecondCarry(ctx, tx, artifactID); err != nil {
 		return err
@@ -88,6 +91,7 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 	return carryNewestApproval(ctx, logger, tx, broker, gate, artifactID, number, markdown, tree, *newest, origins, decisionStepCases{}, eventSink(ctx))
 }
 
+//approvalreaders:reads G7
 func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, newest model.ArtifactReview, origins text.Origins, steps decisionStepCases, sink func(model.Event)) error {
 	// The parent's decision names the child's exact versions, even after an equivalent edit.
 	if newest.Kind == ReviewKindParentOwner {
@@ -143,6 +147,7 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 	return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, fmt.Sprintf(carriedReasonPrefix, origin)+change, origin, origins, sink)
 }
 
+//approvalreaders:reads G7
 func restoredReason(newest model.ArtifactReview) (string, int) {
 	origin := approvalOrigin(newest)
 	if origin == newest.Version {
@@ -151,6 +156,7 @@ func restoredReason(newest model.ArtifactReview) (string, int) {
 	return fmt.Sprintf(restoreCarriedReason, origin, newest.Version), origin
 }
 
+//approvalreaders:reads G7
 func approvalOrigin(newest model.ArtifactReview) int {
 	if newest.CarriesVersion != nil {
 		return *newest.CarriesVersion
@@ -240,6 +246,7 @@ func copiedStateChanged(old, current *pmdoc.Node) bool {
 	return false
 }
 
+//approvalreaders:reads G7
 func approverAnswers(shown versionAsks, newest model.ArtifactReview) map[string]bool {
 	if newest.Actor.Kind != "user" {
 		return nil
@@ -351,6 +358,7 @@ func attributesOf(node *pmdoc.Node) *pmdoc.Node {
 	return &pmdoc.Node{Type: node.Type, Attrs: attributes}
 }
 
+//approvalreaders:reads G7
 func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, review model.ArtifactReview, reason string, carries int, origins text.Origins, sink func(model.Event)) error {
 	if gate == nil {
 		return nil

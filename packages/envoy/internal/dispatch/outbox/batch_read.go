@@ -197,6 +197,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			if err := json.Unmarshal(actor, &item.event.Actor); err != nil {
 				item.failure = fmt.Errorf("decode event actor: %w", err)
 				item.failureLog = "dispatch outbox: decode event actor"
+				//approvalreaders:reads G13
 			} else if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
 				item.failure = fmt.Errorf("decode event payload: %w", err)
 				item.failureLog = "dispatch outbox: decode event payload"

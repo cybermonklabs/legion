@@ -28,6 +28,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "reviews", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyJSON, Type: artifactReviewV2Input{}},
 		Shape: routeShape{
+			//approvalreaders:reads G15
 			Status: http.StatusCreated, Response: model.ArtifactReview{},
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
 		},

@@ -127,6 +127,7 @@ var treeSources = withTreeStatements([]treeSource{
 		from: `asks stored`, filter: `stored.created_at < $1`,
 		key: `stored.id`, after: `stored.id > $2::uuid`, scan: scanAsk},
 	versionSource(),
+	//approvalreaders:reads G18
 	textSource(kindReview, "artifact_reviews", "reason"),
 	textSource(kindResult, "check_results", "observed"),
 	{kind: kindComponent, columns: `stored.project_key, stored.id, stored.prose`,
@@ -454,6 +455,7 @@ func nextBatch(ctx context.Context, fill *store.Pool, at cursor) (texts []texttr
 	return texts, rows, next, nil
 }
 
+//approvalreaders:reads G18
 func readSource(ctx context.Context, fill *store.Pool, source treeSource, at cursor, limit int, texts []texttrees.ModeText) ([]texttrees.ModeText, int, cursor, error) {
 	query, args := source.firstQuery, []any{at.through, limit}
 	if at.id != "" {

@@ -2093,6 +2093,8 @@ func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.
 
 // The version count is kept separately from the bounded set of version rows.
 // Probe the primary key for the latest and most recently reviewed versions.
+//
+//approvalreaders:reads G3
 var latestArtifactVersionsStatement = `
 	select ` + versionColumns + `, artifacts.id::text, ` + model.KeptVersionCount + `
 	from artifacts

@@ -38,6 +38,8 @@ func anotherBuildServes(ctx context.Context, q store.Queryer) (bool, error) {
 
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
+//
+//approvalreaders:reads G6
 type blockWriteReads struct {
 	ledger  *Ledger
 	room    string

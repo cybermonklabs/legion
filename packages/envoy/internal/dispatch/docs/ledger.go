@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+//approvalreaders:reads G6
 type Ledger struct {
 	service         *Service
 	tx              pgx.Tx
@@ -562,6 +563,7 @@ func recordPendingApproval(ctx context.Context, tx pgx.Tx, artifactID string, as
 	}
 }
 
+//approvalreaders:reads G6
 func recordPendingReview(ctx context.Context, tx pgx.Tx, artifactID string, review model.ArtifactReview) error {
 	ledger := queueFor(ctx, tx)
 	if ledger == nil {
@@ -633,6 +635,7 @@ func (l *Ledger) QueueAskReads(b *pgx.Batch, askID string) error {
 	return nil
 }
 
+//approvalreaders:reads G6
 func (l *Ledger) PendingReview(artifactID string) (model.ArtifactReview, bool) {
 	if l == nil || l.sealed {
 		return model.ArtifactReview{}, false

@@ -217,6 +217,7 @@ func jsonEqual(value, allowed any) bool {
 	return false
 }
 
+//approvalreaders:reads G14
 func DispatchPayloadIsEvent(payload []byte) bool {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.UseNumber()

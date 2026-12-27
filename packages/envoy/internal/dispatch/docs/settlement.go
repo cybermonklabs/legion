@@ -26,6 +26,7 @@ const (
 	settleStampOnly
 )
 
+//approvalreaders:reads G6
 type settlement struct {
 	service        *Service
 	room           string

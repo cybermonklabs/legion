@@ -7,7 +7,8 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodGet,
+	Method: http.MethodGet,
+	//approvalreaders:reads G16
 	Pattern:     "/api/v1/me/reviews",
 	Auth:        authAny,
 	Sight:       sightUntilPrivate,
@@ -15,5 +16,6 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).listMyReviews,
 	OAuthScopes: routeScopeSet{model.ScopePerson},
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:       routeShape{Status: http.StatusOK, Response: myReviewsRead{}, Params: myHistoryQuery{}},
+	//approvalreaders:reads G16
+	Shape: routeShape{Status: http.StatusOK, Response: myReviewsRead{}, Params: myHistoryQuery{}},
 })

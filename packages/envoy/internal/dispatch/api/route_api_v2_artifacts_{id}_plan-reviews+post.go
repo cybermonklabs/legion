@@ -20,7 +20,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"the review. 409 NO_VERSION, 409 ISSUE_CLOSED, 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.createArtifactPlanReviewV2,
 		Resource: "plan-reviews", Kind: kindCollection, Key: "{id}",
-		Body:  requestBody{Kind: bodyJSON, Type: createPlanReviewInput{}},
+		Body: requestBody{Kind: bodyJSON, Type: createPlanReviewInput{}},
+		//approvalreaders:reads G15
 		Shape: routeShape{Status: http.StatusCreated, Response: model.ArtifactReview{}},
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
 		IDs: v2DocumentIDs(),

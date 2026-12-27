@@ -263,6 +263,7 @@ const projectRequiresDesignApproval = `cardinality(p.gated_steps) > 0`
 
 const verificationApprovalApplies = "(not " + inboxsql.IssueGateRoot + " or " + projectRequiresDesignApproval + ")"
 
+//approvalreaders:reads G23
 var latestVerificationApprovalSQL = docs.StandingDesignVersionSQL(
 	"(case when " + verificationApprovalApplies + " then a.id end)",
 )

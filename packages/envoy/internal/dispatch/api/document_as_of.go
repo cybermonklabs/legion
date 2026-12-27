@@ -161,6 +161,7 @@ func tableAtTheCut(ctx context.Context, table *model.BlockTable, place string) {
 
 const reviewPinBackfill = "backfill"
 
+//approvalreaders:reads G9
 func approvalAtTheCut(ctx context.Context, approval *model.ArtifactApproval, place string) {
 	if approval == nil {
 		return

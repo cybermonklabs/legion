@@ -1453,6 +1453,8 @@ func RoleOfDocumentSlug(slug string) string {
 // sequence of the artifact.* event the review appended on its document's owner, nil
 // for a review recorded before Dispatch kept it; the approval read returns it as
 // ArtifactApproval.Seq, and the review list does not carry it.
+//
+//approvalreaders:reads G1
 type ArtifactReview struct {
 	ID                  string    `json:"id"`
 	ArtifactID          string    `json:"artifact_id"`
@@ -1484,6 +1486,8 @@ type ArtifactReview struct {
 // owner's row lock orders its events as they commit, so Seq places the review
 // among them where At, its transaction's start, cannot. Seq orders; Version, not
 // Seq, says which version the review covers.
+//
+//approvalreaders:reads G10
 type ArtifactApproval struct {
 	State               string                `json:"state"`
 	LatestVersion       int                   `json:"latest_version"`
@@ -1516,6 +1520,8 @@ type ReferencesPublishedEventPayload struct {
 // ask it answered (nil when given from the document header with no request open at
 // that version). CarriesVersion is the review's own (ArtifactReview.CarriesVersion),
 // beside its Kind; a payload a release before it wrote holds no such key.
+//
+//approvalreaders:reads G11
 type ArtifactReviewEventPayload struct {
 	ArtifactID          string  `json:"artifact_id"`
 	Name                string  `json:"name"`

@@ -26,6 +26,7 @@ var _ = declareRoute(routeDecl{
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Shape: routeShape{
+		//approvalreaders:reads G15
 		Status: http.StatusCreated, Response: model.ArtifactReview{}, Request: createPlanReviewInput{},
 	},
 })

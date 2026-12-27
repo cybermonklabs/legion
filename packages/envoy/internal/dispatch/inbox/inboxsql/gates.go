@@ -72,6 +72,8 @@ const gateDocumentTextIDs = `array(select id::text from gate_artifacts where kin
 
 // GateReviews reads the latest review of each gate document. The lateral stops at the first entry
 // in each document's range of the ReviewOrder index.
+//
+//approvalreaders:reads G3
 var GateReviews = GateArtifactsTerms + `
 	select latest.*
 	from gate_artifacts d

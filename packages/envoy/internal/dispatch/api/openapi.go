@@ -1147,6 +1147,7 @@ func (e *openAPIEmitter) requestBody(shape routeShape, name string, writesConten
 		}
 		body.WithDescription(shape.OpaqueRequest)
 		body.Content["application/json"] = openapi31.MediaType{
+			//approvalreaders:reads C9
 			Schema: map[string]any{"type": "object", "additionalProperties": map[string]any{}},
 		}
 		return body, nil

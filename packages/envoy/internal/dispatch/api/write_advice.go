@@ -409,6 +409,7 @@ func (s *server) supersededApprovalAdvice(
 	artifactID string,
 	version int,
 ) *supersededApproval {
+	//approvalreaders:reads G6
 	if review, queued := ledger.PendingReview(artifactID); queued {
 		return supersededBy(&review, version)
 	}
@@ -462,6 +463,7 @@ func supersededApprovalGates(ctx context.Context, q store.Queryer, artifactID st
 	return gates, rows.Err()
 }
 
+//approvalreaders:reads G6
 func newestReviewAsApproval(ctx context.Context, q store.Queryer, artifactID string, version int) (*supersededApproval, error) {
 	review, err := docs.NewestReview(ctx, q, artifactID)
 	if err != nil {
@@ -470,6 +472,7 @@ func newestReviewAsApproval(ctx context.Context, q store.Queryer, artifactID str
 	return supersededBy(review, version), nil
 }
 
+//approvalreaders:reads G6
 func supersededBy(review *model.ArtifactReview, version int) *supersededApproval {
 	if review == nil || review.State != "approved" || review.Version != version-1 {
 		return nil

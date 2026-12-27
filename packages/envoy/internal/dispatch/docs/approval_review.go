@@ -61,6 +61,8 @@ const DesignReviewAuthoritySQL = `(
 )`
 
 // StandingDesignVersionSQL selects the highest version whose newest authorized verdict approves it.
+//
+//approvalreaders:reads G23
 func StandingDesignVersionSQL(artifactID string) string {
 	return `
 		select version
@@ -76,6 +78,8 @@ func StandingDesignVersionSQL(artifactID string) string {
 }
 
 // ReviewColumns selects one artifact_reviews row in the order ScanReview reads it.
+//
+//approvalreaders:reads G2
 const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carries_version, actor, reason, ask_id::text, created_at, event_seq, content_sha256, content_sha256_source, parent_issue_key`
 
 // ReviewOrder sorts a document's reviews newest first by the order their events committed: the
@@ -95,6 +99,8 @@ const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carrie
 const ReviewOrder = `event_seq desc nulls last, created_at desc, artifact_reviews.id desc`
 
 // ScanReview decodes one ReviewColumns row.
+//
+//approvalreaders:reads G2
 func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
 	var review model.ArtifactReview
 	var actor []byte
@@ -133,6 +139,8 @@ func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
 // It belongs to no service, so the warning of a review whose version names no stored text goes to
 // the default logger as it is when the batch runs. A caller joined to a service's transaction
 // queues through its ledger instead (Ledger.QueueReview), whose warning goes to that service's.
+//
+//approvalreaders:reads G12
 func QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
 	return queueReview(nil, b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, written)
 }
@@ -140,11 +148,15 @@ func QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Arti
 // QueueReview is the package's QueueReview for a caller joined to this ledger's transaction, its
 // warning going to the logger of the service that joined it (Join), or where the default points
 // for a ledger of no service.
+//
+//approvalreaders:reads G12
 func (l *Ledger) QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
 	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, written)
 }
 
 // PlanParentReview queues an exact-version approval and publishes its event after commit.
+//
+//approvalreaders:reads G24
 func (l *Ledger) PlanParentReview(ctx context.Context, broker *events.Broker, artifact model.Artifact, version int, parent string, actor model.Actor, reason string, written func(model.ArtifactReview, model.Event)) error {
 	sink := eventSink(ctx)
 	return l.Queue(func(b *store.WriteBatch) error {
@@ -155,6 +167,7 @@ func (l *Ledger) PlanParentReview(ctx context.Context, broker *events.Broker, ar
 	})
 }
 
+//approvalreaders:reads G12
 func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, carriesVersion *int, parentIssueKey *string, written func(model.ArtifactReview, model.Event)) error {
 	actorJSON, err := json.Marshal(actor)
 	if err != nil {
@@ -284,6 +297,8 @@ const newestReviewQuery = `
 
 // LatestApprovedReview returns the newest approval by a person, or nil if there is none.
 // A parent approval does not set the baseline for a person's approval request.
+//
+//approvalreaders:reads G2
 func LatestApprovedReview(ctx context.Context, q store.Queryer, artifactID string) (*model.ArtifactReview, error) {
 	return newestReview(ctx, q, "latest approved review", latestApprovedReviewQuery, artifactID)
 }
@@ -294,6 +309,8 @@ func LatestApprovedReview(ctx context.Context, q store.Queryer, artifactID strin
 // and its id is random, so a review that committed later can carry the earlier pair - an approval
 // a version write carries forward (carryApproval) against an approval committed while that write
 // was open, among others.
+//
+//approvalreaders:reads G2
 func NewestReview(ctx context.Context, q store.Queryer, artifactID string) (*model.ArtifactReview, error) {
 	return newestReview(ctx, q, "newest review", newestReviewQuery, artifactID)
 }
@@ -312,6 +329,7 @@ func NamedDocumentsApproved(ctx context.Context, q store.Queryer, documents []mo
 	return namedDocumentsApproved(ctx, q, documents, known, knownApproved, nil)
 }
 
+//approvalreaders:reads G2
 func namedDocumentsApproved(ctx context.Context, q store.Queryer, documents []model.AskApprovalDocument, known string, knownApproved bool, ledger *Ledger) (bool, error) {
 	for _, document := range documents {
 		if document.ArtifactID == known {
@@ -337,6 +355,7 @@ func namedDocumentsApproved(ctx context.Context, q store.Queryer, documents []mo
 	return true, nil
 }
 
+//approvalreaders:reads G2
 func changesRequestedSince(ctx context.Context, q store.Queryer, review model.ArtifactReview) (bool, error) {
 	var requested bool
 	if err := q.QueryRow(ctx, `
@@ -366,6 +385,7 @@ func reviewedArtifact(ctx context.Context, q store.Queryer, artifactID string) (
 	return artifact, stringOf(spec), nil
 }
 
+//approvalreaders:reads G2
 func newestReview(ctx context.Context, q store.Queryer, what, query string, args ...any) (*model.ArtifactReview, error) {
 	review, err := ScanReview(q.QueryRow(ctx, query, args...))
 	if err == nil {

@@ -62,6 +62,7 @@ func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Arti
 	return approvalGate(steps, documents)
 }
 
+//approvalreaders:reads G3
 func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[string][]displaymodel.ApprovalGateLine {
 	if len(keys) == 0 {
 		return nil

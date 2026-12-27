@@ -196,6 +196,8 @@ func (b *binder) lazy(value argument) func() string {
 // them alone, each part by the statement the older read sends for it, over the ids of the half's
 // rows of its kind. A statement that counts reads no entry and no part. Both halves answer the
 // same columns, in the same order (columns, read.go), a column the other half reads as null.
+//
+//approvalreaders:reads G3
 func build(ctx context.Context, r Request, which half) (template, error) {
 	var b binder
 	login := b.bind(func(r Request) any { return r.Reader })

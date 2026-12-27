@@ -92,6 +92,7 @@ func (parentApprovalInput) PrepareJSONSchema(schema *jsonschema.Schema) error {
 	return nil
 }
 
+//approvalreaders:reads G24
 type parentApprovalResponse struct {
 	Reviews []model.ArtifactReview `json:"reviews"`
 	Notice  string                 `json:"notice,omitempty"`
@@ -102,10 +103,12 @@ type parentApprovalNotice string
 
 func (n parentApprovalNotice) Error() string { return string(n) }
 
+//approvalreaders:reads G24
 func unrecordedParentApproval(message string) parentApprovalResponse {
 	return parentApprovalResponse{Reviews: []model.ArtifactReview{}, Notice: message}
 }
 
+//approvalreaders:reads G24
 type parentApprovalDocument struct {
 	artifact model.Artifact
 	version  int
@@ -146,6 +149,7 @@ func (s *server) recordParentApproval(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, status, answer)
 }
 
+//approvalreaders:reads G24
 func (s *server) takeParentApproval(ctx context.Context, key, project string, actor model.Actor, input parentApprovalInput) (parentApprovalResponse, string, error) {
 	var response parentApprovalResponse
 	tx, err := s.begin(ctx)
@@ -451,6 +455,7 @@ func readParentApprovalContent(ctx context.Context, q queryer, doc model.Artifac
 
 var standingParentApprovalBasisSQL = docs.StandingDesignVersionSQL("$1")
 
+//approvalreaders:reads G24
 func readParentApprovalBasis(ctx context.Context, q queryer, artifactID string, protectChecks bool) (int, error) {
 	var version int
 	if protectChecks {
@@ -465,6 +470,7 @@ func readParentApprovalBasis(ctx context.Context, q queryer, artifactID string, 
 	return version, err
 }
 
+//approvalreaders:reads G24
 func readNewestDesignReview(ctx context.Context, q queryer, artifactID string) (*model.ArtifactReview, error) {
 	review, err := docs.ScanReview(q.QueryRow(ctx, `select `+docs.ReviewColumns+`
 		from artifact_reviews where artifact_id = $1 and `+docs.DesignReviewAuthoritySQL+`

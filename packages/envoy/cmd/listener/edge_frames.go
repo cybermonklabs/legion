@@ -320,6 +320,8 @@ func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery
 		}
 		delivery = raw
 	}
+	//approvalreaders:reads G14
+	//approvalreaders:reads T12
 	if !contracts.DispatchPayloadIsEvent(payload) {
 		return nil, nil, nil
 	}

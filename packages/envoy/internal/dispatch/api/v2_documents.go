@@ -150,6 +150,7 @@ func v2DocumentIDs() *idRoute {
 
 var v2ArtifactList = listBounds{}
 
+//approvalreaders:reads G5
 type artifactV2 struct {
 	ID                string                                 `json:"id"`
 	IssueKey          *string                                `json:"issue_key"`
@@ -768,6 +769,7 @@ type artifactReviewsV2Query struct {
 	pageQuery
 }
 
+//approvalreaders:reads G3
 func (s *server) listArtifactReviewsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

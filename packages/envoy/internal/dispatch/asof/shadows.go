@@ -45,6 +45,7 @@ var shadows = [...]shadow{
 	// at or before the cut, never the present count and never the highest version number.
 	{Table: "artifact_version_counts", Definition: noRowAtAnyCut("artifact_version_counts")},
 	{Table: "artifact_versions", Definition: createdByTheCut("artifact_versions")},
+	//approvalreaders:reads G20
 	{Table: "artifact_reviews", Definition: createdByTheCut("artifact_reviews")},
 	{Table: "check_results", Definition: createdByTheCut("check_results")},
 	{Table: "check_result_retractions", Definition: createdByTheCut("check_result_retractions")},
@@ -95,6 +96,8 @@ func ShadowedTables() []string {
 // a review whose source is backfill and names both absent (reason E, the api package's
 // approvalAtTheCut). The insert's own trigger writes every other pin, which the review held from
 // its insert.
+//
+//approvalreaders:reads G20
 func createdByTheCut(table string) func(cut string) string {
 	return func(cut string) string {
 		return "select * from public." + table + " where created_at <= " + cut
@@ -292,6 +295,8 @@ func Shadows(cut Cut, tables ...string) string {
 
 // shadowList is the body of a WITH list that holds the shadow of each table that named marks, by
 // its place in shadows.
+//
+//approvalreaders:reads G20
 func shadowList(cut Cut, named *[len(shadows)]bool) string {
 	literal := cut.Literal()
 	var list strings.Builder
