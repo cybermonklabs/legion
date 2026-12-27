@@ -587,7 +587,7 @@ export interface ArtifactListOptions {
 export type DocumentArtifact = Artifact | (ArtifactV2 & { readonly versions?: never });
 
 export interface ProjectDocumentListOptions extends ArtifactListOptions {
-  readonly reference?: string;
+  readonly reference?: string | undefined;
 }
 
 export class AnswerCut implements AsOfRead {
