@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 const (
@@ -186,13 +187,19 @@ func restoreStopMarks(ctx context.Context, tx *pg.MigrationTx, c *upgradeConvers
 }
 
 func restorePauseStops(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion) error {
-	if _, err := tx.Exec(ctx, `with cap as (`+capturedClaimOfToken+`)
-		update project_pause_stops s set launch_owed = true
-		from cap, claims c, project_pauses p
-		where c.token = cap.token and s.claim = c.token and p.id = s.pause_id and p.ended_at is null
-			and s.ended_as = 'stopped' and not s.launch_owed
-			and cap.row_image->>'state' = 'suspended' and cap.row_image->>'suspended_by' = 'released'
-			and `+claimIdentityHolds, c.id); err != nil {
+	if _, err := tx.Exec(ctx, `with cap as (`+capturedClaimOfToken+`),
+		owed as (select s.id from project_pause_stops s, cap, claims c, project_pauses p
+			where c.token = cap.token and s.claim = c.token and p.id = s.pause_id and p.ended_at is null
+				and s.ended_as = 'stopped' and not s.launch_owed
+				and cap.row_image->>'state' = 'suspended' and cap.row_image->>'suspended_by' = 'released'
+				and `+claimIdentityHolds+`),
+		kept as (
+			insert into upgrade_captured_rows (conversion_id, version, statement, relation, row_key, row_image)
+			select $1, $2, 'repair:pause-stops', 'project_pause_stops', r.id::text, to_jsonb(r)
+			from project_pause_stops r join owed w on w.id = r.id
+			on conflict do nothing)
+		update project_pause_stops s set launch_owed = true from owed w where s.id = w.id`,
+		c.id, migrations.UpgradeRepair); err != nil {
 		return fmt.Errorf("owe each open pause the launch of a claim it stopped: %w", err)
 	}
 	return nil

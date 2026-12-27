@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -869,5 +870,52 @@ func TestAConversionCarriesTheReleasesTreeIntoItsTeardownRecord(t *testing.T) {
 	if teardown != "ACME-7 ACME-8 pod-9" {
 		t.Fatalf("the teardown record reads %q, want %q: its reconciler reads the tree from the payload, and the "+
 			"issue key names another tree", teardown, "ACME-7 ACME-8 pod-9")
+	}
+}
+
+func TestAConversionCapturesEachPauseStopBeforeItOwesItsLaunch(t *testing.T) {
+	t.Parallel()
+	st, c := convertedStore(t, conversionRun{seed: seedRows(
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+			('LEGION-208', 'LEGION-208', 'legion', 'a paused tree', 'implementing', 1, 'in_progress', 'A', 1)`,
+		`insert into claims (token, project, tree, issue, role, generation, tree_epoch, session, session_file, state,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry,
+			suspended_by) values
+			('legion-legion-legion-208-tester', 'legion', 'LEGION-208', 'LEGION-208', 'tester', 1, 7, 'ses-t', '',
+				'suspended', 0, 0, 0, 0, 1, 3, 'released'),
+			('legion-legion-legion-208-reviewer', 'legion', 'LEGION-208', 'LEGION-208', 'reviewer', 1, 7, 'ses-r', '',
+				'suspended', 0, 0, 0, 0, 1, 3, 'released')`,
+		`insert into project_pauses (id, project, began_at, by_kind, by_session, reason)
+			values (77, 'LEGION', '2026-12-20T08:00:00Z', 'operator', '', 'the operator paused it')`,
+		`insert into project_pause_stops (id, pause_id, project, claim, issue, role, asked_at, ended_at, ended_as,
+			launch_owed) values
+			(501, 77, 'LEGION', 'legion-legion-legion-208-tester', 'LEGION-208', 'tester',
+				'2026-12-20T08:01:00Z', '2026-12-20T08:02:00Z', 'stopped', false),
+			(502, 77, 'LEGION', 'legion-legion-legion-208-reviewer', 'LEGION-208', 'reviewer',
+				'2026-12-20T08:01:00Z', '2026-12-20T08:03:00Z', 'taken_over', false)`,
+	)})
+
+	captured := rowsOf(t, st, `select version::text || ' ' || statement || ' ' || relation || ' ' || row_key || ' ' ||
+		(row_image->>'launch_owed') || ' ' || (row_image->>'claim') || ' ' || (row_image->>'ended_as')
+		from upgrade_captured_rows where conversion_id = $1 and relation = 'project_pause_stops'
+		order by row_key`, c.id)
+	want := []string{fmt.Sprintf(
+		"%d repair:pause-stops project_pause_stops 501 false legion-legion-legion-208-tester stopped",
+		upgradeRepairVersion)}
+	if strings.Join(captured, "|") != strings.Join(want, "|") {
+		t.Fatalf("the captured pause stops = %q, want %q: the row the repair is about to owe a launch, as it "+
+			"stood, and no row the repair leaves alone", captured, want)
+	}
+	whole := oneRow(t, st, `select ((k.row_image || jsonb_build_object('launch_owed', true)) = to_jsonb(s))::text
+		from upgrade_captured_rows k join project_pause_stops s on s.id = k.row_key::bigint
+		where k.conversion_id = $1 and k.relation = 'project_pause_stops'`, c.id)
+	if whole != "true" {
+		t.Fatalf("the captured image with launch_owed owed again equals the repaired row: %s, want true: the "+
+			"downgrade puts the row back from this image alone", whole)
+	}
+	owed := rowsOf(t, st, `select id::text || ' ' || launch_owed::text from project_pause_stops order by id`)
+	if strings.Join(owed, "|") != "501 true|502 false" {
+		t.Fatalf("the pause stops after the conversion = %q, want the stopped claim's launch owed and the "+
+			"taken-over claim's untouched", owed)
 	}
 }
