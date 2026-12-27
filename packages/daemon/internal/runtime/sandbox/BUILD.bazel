@@ -104,8 +104,6 @@ go_library(
 
 POSTGRES_TESTS = [
     "TestABuildWritesTheSlotOfAClaimWhoseRoleNamesNoAppAsOneNoClaimRunsIn",
-    "TestAKeptPodTheStoreCannotRecordStartsNoRoleUntilItCan",
-    "TestAKeptPodsStartRecordsThePodAndMarksTheNextPodOfItsVolume",
     "TestALaunchOfAClaimWhoseRoleNamesNoAppIntoAKeptPodIsRefusedBeforeAnyStart",
     "TestALaunchOfAClaimWhoseRoleNamesNoAppIsRefusedNamingTheRole",
     "TestChildIssueSuspensionKeepsItsParentRunning",
