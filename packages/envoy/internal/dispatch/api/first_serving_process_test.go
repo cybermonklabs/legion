@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -23,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -136,6 +139,40 @@ func (p *servingProcess) unprovenRemovals(t *testing.T) UnprovenSessionRemovals 
 	return health.NativeRemoval.UnprovenSessionRemovals
 }
 
+type servingProbes struct {
+	Step         bool          `json:"step"`
+	Unfollow     servingProbed `json:"probe"`
+	TransferRead servingProbed `json:"transfer_read_probe"`
+}
+
+type servingProbed struct {
+	Result string `json:"result"`
+}
+
+func (p *servingProcess) probes(t *testing.T) servingProbes {
+	t.Helper()
+	status, body := p.send(t, http.MethodGet, "/healthz", nil, nil)
+	require.Equal(t, http.StatusOK, status, "%s", body)
+	var health struct {
+		NativeRemoval servingProbes `json:"native_removal"`
+	}
+	require.NoError(t, json.Unmarshal(body, &health))
+	require.NotEmpty(t, health.NativeRemoval.Unfollow.Result, "%s", body)
+	require.NotEmpty(t, health.NativeRemoval.TransferRead.Result, "%s", body)
+	return health.NativeRemoval
+}
+
+func (p *servingProcess) requireProbes(t *testing.T, unfollow, transferRead string) servingProbes {
+	t.Helper()
+	probes := testwait.Until(t, "/healthz to report both probes made", func() (servingProbes, bool) {
+		probes := p.probes(t)
+		return probes, probes.Unfollow.Result != "unknown" && probes.TransferRead.Result != "unknown"
+	})
+	require.Equal(t, unfollow, probes.Unfollow.Result, "the unfollow probe")
+	require.Equal(t, transferRead, probes.TransferRead.Result, "the transfer-read probe")
+	return probes
+}
+
 func (p *servingProcess) createIssue(t *testing.T) string {
 	t.Helper()
 	status, body := p.send(t, http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "TEST"}, servingPerson)
@@ -152,8 +189,23 @@ func (p *servingProcess) createIssue(t *testing.T) string {
 func startServingBus(t *testing.T) (*removalRecorder, map[string]string) {
 	t.Helper()
 	_, natsURL := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	js, err := testnats.Connect(t, natsURL).JetStream(testnats.MaxWait(t))
+	return servingBusOn(t, natsURL, natsURL)
+}
+
+func startGrantedServingBus(t *testing.T, lacked ...string) (*removalRecorder, map[string]string) {
+	t.Helper()
+	seed, public := testnats.User(t)
+	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: prefixServerGrant(servingGrant(t, lacked...))})
+	testnats.CreateKeyValueOn(t, testnats.Connect(t, server.AdminURL), &nats.KeyValueConfig{Bucket: native.TransfersBucket})
+	recorder, environment := servingBusOn(t, server.AdminURL, server.URL())
+	environment["NATS_NKEY_SEED"] = seed
+	return recorder, environment
+}
+
+func servingBusOn(t *testing.T, admin, natsURL string) (*removalRecorder, map[string]string) {
+	t.Helper()
+	bustest.ProvisionStream(t, []string{admin}, testnatsstream.Settings{})
+	js, err := testnats.Connect(t, admin).JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	require.NoError(t, bustest.ProvisionPrivateProjects(js, 1))
 	require.NoError(t, bustest.ProvisionCIEvidence(js, 1))
@@ -249,6 +301,60 @@ func (r servingRun) case08(t *testing.T) {
 			require.Equal(t, reported, startServingProcess(t, database, row.step, environment).unprovenRemovals(t).Kinds)
 		})
 	}
+}
+
+func (r servingRun) case09(t *testing.T) {
+	unfollow, err := listenerwire.CatchupDispatchUnfollowSubject(servingIdentity)
+	require.NoError(t, err)
+	for _, row := range []struct {
+		name, step             string
+		lacked                 []string
+		unfollow, transferRead string
+	}{
+		{"step_on", "on", nil, "permitted", "permitted"},
+		{"step_off", "off", nil, "permitted", "permitted"},
+		{"without_the_unfollow_row", "on", []string{unfollow}, "refused", "permitted"},
+		{"without_the_transfer_rows", "on", natsgrant.DispatchTransferReads(), "permitted", "refused"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r.beside(t)
+			database := storetest.Open(t)
+			if row.step == "on" {
+				writeTurnOnRecord(t, database)
+			}
+			recorder, environment := startGrantedServingBus(t, row.lacked...)
+			probes := startServingProcess(t, database, row.step, environment).requireProbes(t, row.unfollow, row.transferRead)
+			require.Equal(t, row.step == "on", probes.Step)
+			require.NotEmpty(t, recorder.probed(), "the recorder holds no start probe")
+			require.Empty(t, recorder.sent())
+		})
+	}
+}
+
+func (r servingRun) case35(t *testing.T) {
+	_, environment := startGrantedServingBus(t)
+	environment["DATABASE_URL"] = storetest.Open(t).Pool.Config().ConnString()
+	code, output := runServingDispatch(t, environment, "transfers-sighting-record")
+	require.Zero(t, code, output)
+	require.Contains(t, output, "old none, new ")
+	require.NotContains(t, output, servingStepSetting)
+}
+
+func (r servingRun) case37(t *testing.T) {
+	database := storetest.Open(t)
+	writeTurnOnRecord(t, database)
+	server, natsURL := testnats.Start(t)
+	recorder, environment := servingBusOn(t, natsURL, natsURL)
+	server.Stop(t)
+	process := startServingProcess(t, database, "on", environment)
+	before := process.probes(t)
+	require.Equal(t, "unknown", before.Unfollow.Result)
+	require.Equal(t, "unknown", before.TransferRead.Result)
+	require.Empty(t, recorder.probed())
+
+	server.Start(t)
+	process.requireProbes(t, "permitted", "permitted")
+	require.NotEmpty(t, recorder.probed())
 }
 
 func (r servingRun) case18(t *testing.T) {

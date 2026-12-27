@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -219,10 +220,45 @@ func (r servingRun) case22(t *testing.T) {
 	unavailable("ses_case_22_deleted", 1)
 	require.False(t, seen.Equal(f.rig.createTransfers(t)))
 	unavailable("ses_case_22_recreated", 1)
+
+	const restored = "ses_case_22_restored"
+	f.rig.transfer(t, restored, native.TransferActivated)
+	f.rig.heartbeat(t, restored, f.topics()...)
+	f.requireUnavailable(t, "the DELETE before the command", restored, "transfer_bucket")
+	code, output := runServingDispatch(t, map[string]string{
+		"DATABASE_URL": f.database.Pool.Config().ConnString(), "NATS_URLS": f.rig.cluster.URLs()[0], "NATS_NKEY_SEED": f.rig.dispatch.Seed,
+		"ENVOY_MACHINE_ID": servingIdentity, "DISPATCH_INBOX_PREFIX": f.rig.dispatch.InboxPrefix,
+	}, "transfers-sighting-record")
+	require.Zero(t, code, output)
+	legacy := f.rig.follows.asked()
+	f.requireUnavailable(t, "the DELETE after the command", restored, "no_responders")
+	require.Len(t, f.rig.recorder.sentFor(restored), 1)
+	require.Equal(t, legacy, f.rig.follows.asked(), "the restored activated state still ran the legacy part")
+	require.NotEmpty(t, f.rig.legacyTopics(t, restored))
+}
+
+func servingGrant(t *testing.T, lacked ...string) natsgrant.Permissions {
+	t.Helper()
+	grant := natsgrant.Dispatch(servingIdentity)
+	for _, subject := range lacked {
+		require.Contains(t, grant.Publish, subject)
+	}
+	grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), func(subject string) bool { return slices.Contains(lacked, subject) })
+	inbox, err := listenerwire.CatchupDispatchReplyPrefix(servingIdentity)
+	require.NoError(t, err)
+	grant.Subscribe = append(slices.Clone(grant.Subscribe), inbox+".>")
+	return grant
 }
 
 func (r servingRun) case39(t *testing.T) {
 	info, get := "$JS.API.STREAM.INFO."+servingTransfersStream, "$JS.API.STREAM.MSG.GET."+servingTransfersStream
+	t.Run("healthz_without_the_message_row", func(t *testing.T) {
+		r.beside(t)
+		database := storetest.Open(t)
+		writeTurnOnRecord(t, database)
+		_, environment := startGrantedServingBus(t, get)
+		startServingProcess(t, database, "on", environment).requireProbes(t, "permitted", "refused")
+	})
 	for _, row := range []struct {
 		name   string
 		lacked []string
@@ -230,16 +266,8 @@ func (r servingRun) case39(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			r.beside(t)
 			const session = "ses_case_39"
-			grant := natsgrant.Dispatch(servingIdentity)
-			for _, subject := range row.lacked {
-				require.Contains(t, grant.Publish, subject)
-			}
-			grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), func(subject string) bool { return slices.Contains(row.lacked, subject) })
-			inbox, err := listenerwire.CatchupDispatchReplyPrefix(servingIdentity)
-			require.NoError(t, err)
-			grant.Subscribe = append(slices.Clone(grant.Subscribe), inbox+".>")
 			seed, public := testnats.User(t)
-			server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: prefixServerGrant(grant)})
+			server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: prefixServerGrant(servingGrant(t, row.lacked...))})
 			bucket := testnats.CreateKeyValueOn(t, testnats.Connect(t, server.AdminURL), &nats.KeyValueConfig{Bucket: native.TransfersBucket})
 			data, err := native.EncodeTransfer(servingTransfer(session, native.TransferActivated))
 			require.NoError(t, err)

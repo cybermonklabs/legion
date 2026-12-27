@@ -39,12 +39,13 @@ func TestAFollowRemovalWaitsForCatchUpOnlyWhereTheNativeRemovalStepIsOn(t *testi
 		}{
 			{"case_01", run.case01}, {"case_02", run.case02}, {"case_03", run.case03}, {"case_04", run.case04},
 			{"case_05", run.case05}, {"case_06", run.case06}, {"case_07", run.case07}, {"case_08", run.case08},
-			{"case_10", run.case10}, {"case_11", run.case11}, {"case_12", run.case12}, {"case_13", run.case13},
+			{"case_09", run.case09}, {"case_10", run.case10}, {"case_11", run.case11}, {"case_12", run.case12}, {"case_13", run.case13},
 			{"case_15", run.case15}, {"case_16", run.case16}, {"case_17", run.case17}, {"case_18", run.case18},
 			{"case_19", run.case19}, {"case_20", run.case20}, {"case_21", run.case21}, {"case_22", run.case22},
 			{"case_23", run.case23}, {"case_24", run.case24}, {"case_25", run.case25}, {"case_26", run.case26},
 			{"case_27", run.case27}, {"case_28", run.case28}, {"case_29", run.case29}, {"case_30", run.case30},
-			{"case_31", run.case31}, {"case_32", run.case32}, {"case_34", run.case34}, {"case_36", run.case36},
+			{"case_31", run.case31}, {"case_32", run.case32}, {"case_34", run.case34}, {"case_35", run.case35},
+			{"case_36", run.case36}, {"case_37", run.case37},
 			{"case_38", run.case38}, {"case_39", run.case39}, {"case_42", run.case42},
 		} {
 			t.Run(row.name, func(t *testing.T) {

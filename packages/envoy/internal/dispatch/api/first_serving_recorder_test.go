@@ -55,6 +55,7 @@ type removalRecorder struct {
 	conns     map[net.Conn]struct{}
 	awaited   map[string]awaitedAnswer
 	removals  []recordedRequest
+	probes    []recordedRequest
 	answers   []recordedAnswer
 	rule      func(recordedRequest) answerRule
 	onRemoval func(recordedRequest)
@@ -166,6 +167,8 @@ func (r *removalRecorder) requested(request recordedRequest) {
 		}
 		if isRemoval = removalChangeForm.MatchString(request.removal.Change); isRemoval {
 			r.removals = append(r.removals, request)
+		} else {
+			r.probes = append(r.probes, request)
 		}
 	}
 	awaited := awaitedAnswer{request: request}
@@ -250,6 +253,12 @@ func (r *removalRecorder) sent() []recordedRequest {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.removals)
+}
+
+func (r *removalRecorder) probed() []recordedRequest {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.probes)
 }
 
 func (r *removalRecorder) returned() []recordedAnswer {
