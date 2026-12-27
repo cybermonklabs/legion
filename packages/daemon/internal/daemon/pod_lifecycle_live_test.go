@@ -71,6 +71,7 @@ func TestThePodLifecycleKeepsReleasesAndRecoversLive(t *testing.T) {
 	defer p.writeReport()
 	runs := p.stepRuns()
 	maps.Copy(runs, p.startStepRuns())
+	maps.Copy(runs, p.actStepRuns())
 	for _, name := range plan {
 		run, ok := runs[name]
 		if !ok {
@@ -95,6 +96,7 @@ type podLife struct {
 	heartbeat  string
 	gate       *podLifeGate
 	lostActs   []store.PodReplacement
+	unsettled  podLifeUnsettled
 }
 
 type podLifeDisk struct {

@@ -68,7 +68,7 @@ declare -A control_patch=(
   [dry-run-stops]=automatic-upgrade-kind/controls/dry-run-stops.patch
   [treat-nonbreaking-drift-as-due]=automatic-upgrade-kind/controls/replacement-treat-nonbreaking-drift-as-due.patch
 )
-arms=(lifecycle background writer-ends recovery unknown-outcome)
+arms=(lifecycle background writer-ends recovery unknown-outcome act-completion act-boot act-forced act-stopped)
 starts=(start-turn start-writer start-stale start-lost-answer start-lost-answer-no-sweep start-moved-address start-unbound-launcher
   start-unbound-launcher-idle)
 controls=(restore-restamps-turn restore-read restore-helper-read treat-nonbreaking-drift-as-due close-guard close-read close-helper-read

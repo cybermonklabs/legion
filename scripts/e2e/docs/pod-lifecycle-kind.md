@@ -32,6 +32,13 @@ The fixture's own `kubectl exec` uses the cluster's admin account.
 - `unknown-outcome` holds the pod deleting with a finalizer while an act on its Sandbox's volume stands.
   The release cannot tell whether that act was made, and leaves the pod and its Sandbox.
 
+- The four `act-*` arms reproduce a start over an act the release cannot settle.
+  Each one leaves the pod deleting under the same finalizer as `unknown-outcome`, and lets the release leave the Sandbox.
+  `act-completion` then waits only for the release's completion. `act-boot` also restarts the daemon. `act-forced` also has the operator start the tester. `act-stopped` also has the operator stop the implementer.
+  For two minutes after the trigger, nothing may suspend the Sandbox or replace its pod. The driver then removes the finalizer, and the act reads as made or not made.
+  After that, the implementer must start exactly once with no operator step, or, in `act-stopped`, not at all.
+  The run says `UNKNOWN` when the daemon's records do not hold the act on the pod the release judged, or when the act never reads as made or not made.
+
 ## Starts that replace a live pod
 
 These arms check R44's replacement sentence, *"Only the matching pod can be replaced when due and when applicable turn and background-work holds end"*, on a pod the daemon replaces by itself, with no update round.
