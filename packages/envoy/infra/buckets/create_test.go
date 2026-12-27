@@ -51,14 +51,19 @@ func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) 
 
 func runCreate(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
-	return runCreateWithEnv(t, operatorEnvironment, args...)
+	return runCreateWithEnv(t, os.LookupEnv, args...)
 }
 
 func runCreateWithEnv(t *testing.T, env func(string) (string, bool), args ...string) (int, string, string) {
 	t.Helper()
+	return runCreateWith(t, env, nil, args...)
+}
+
+func runCreateWith(t *testing.T, env func(string) (string, bool), options []bus.ConnectOption, args ...string) (int, string, string) {
+	t.Helper()
 	run, client := noProof(t)
 	var stdout, stderr strings.Builder
-	code := command(t.Context(), clock.Real(), env, args, &stdout, &stderr, run, client)
+	code := command(t.Context(), clock.Real(), env, args, &stdout, &stderr, run, client, options...)
 	return code, stdout.String(), stderr.String()
 }
 
@@ -127,7 +132,7 @@ func TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered(t *testing.T) {
 			t.Parallel()
 			var uri string
 			if row.copies == 3 {
-				uri = testnats.StartClusterOnMemoryFilesystem(t, 3).Servers[0].URL()
+				uri = testnats.StartCluster(t, 3).Servers[0].URL()
 			} else {
 				_, uri = testnats.Start(t)
 			}
@@ -138,7 +143,7 @@ func TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered(t *testing.T) {
 				_, err := js.CreateKeyValue(&config)
 				return err
 			})
-			code, stdout, stderr := runCreateWithEnv(t, testEnv(), "create", "--nats", relay.url, "--bucket", bucket,
+			code, stdout, stderr := runCreateWith(t, testnats.SeedOnly(""), []bus.ConnectOption{waitingOutARacer(t)}, "create", "--nats", relay.url, "--bucket", bucket,
 				"--replicas", fmt.Sprint(row.copies))
 			<-r.done
 			if r.err != nil {
@@ -150,7 +155,7 @@ func TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered(t *testing.T) {
 			assertUnchanged(t, js, bucket, r.made)
 
 			if row.copies == 3 {
-				code, stdout, stderr := runCreateWithEnv(t, testEnv(), "create", "--nats", uri, "--bucket", bus.RoleClaimBucket, "--replicas", "3")
+				code, stdout, stderr := runCreateWithEnv(t, testnats.SeedOnly(""), "create", "--nats", uri, "--bucket", bus.RoleClaimBucket, "--replicas", "3")
 				want := "created " + bus.RoleClaimBucket + " (3 copies)\n"
 				if code != 0 || stdout != want || stderr != "" {
 					t.Fatalf("create without a racer = %d, stdout %q, stderr %q; want exit 0, stdout %q and no stderr", code, stdout, stderr, want)
@@ -165,7 +170,7 @@ func TestACreateWhoseOwnAnswerWasLostNamesNoOtherClient(t *testing.T) {
 	t.Parallel()
 	const bucket = bus.KnownSessionBucket
 	const stream = "KV_" + bucket
-	uri := testnats.StartClusterOnMemoryFilesystem(t, 3).Servers[0].URL()
+	uri := testnats.StartCluster(t, 3).Servers[0].URL()
 	_, js := jetStream(t, uri)
 	reads := testnats.StartUnansweredRelayOn(t, uri, "$JS.API.STREAM.INFO."+stream)
 	relay := testnats.StartReplyHold(t, reads.URL())
@@ -178,7 +183,7 @@ func TestACreateWhoseOwnAnswerWasLostNamesNoOtherClient(t *testing.T) {
 	done := make(chan int, 1)
 	go func() {
 		defer close(done)
-		done <- command(ctx, clock.Real(), testEnv(), []string{"create", "--nats", relay.URL(), "--bucket", bucket, "--replicas", "3"}, &stdout, &stderr, run, client)
+		done <- command(ctx, clock.Real(), testnats.SeedOnly(""), []string{"create", "--nats", relay.URL(), "--bucket", bucket, "--replicas", "3"}, &stdout, &stderr, run, client)
 	}()
 	t.Cleanup(func() { <-done })
 	select {
@@ -263,6 +268,7 @@ func TestACreateOfABucketThereAtOtherCopiesNamesThem(t *testing.T) {
 
 func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 	t.Parallel()
+	answered := testwait.Context(t)
 	for _, c := range []struct {
 		name   string
 		bucket string
@@ -337,7 +343,7 @@ func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 					return err
 				}
 				stream.PersistMode = jetstream.AsyncPersistMode
-				_, err = js.CreateStream(context.Background(), stream)
+				_, err = js.CreateStream(answered, stream)
 				return err
 			}},
 	} {
@@ -364,7 +370,7 @@ func TestACreateOfABucketThereWithAnotherConfigurationNamesIt(t *testing.T) {
 				}
 			}
 			before := streamOf(t, js, c.bucket)
-			code, stdout, stderr := runCreateWithEnv(t, testEnv(), "create", "--nats", uri, "--bucket", c.bucket)
+			code, stdout, stderr := runCreateWithEnv(t, testnats.SeedOnly(""), "create", "--nats", uri, "--bucket", c.bucket)
 			if code != c.code {
 				t.Fatalf("create = %d, want %d\nstdout: %s\nstderr: %s", code, c.code, stdout, stderr)
 			}
@@ -558,7 +564,7 @@ func TestACreateRefusedUnderItsGrantIsSentAgainUntilTheGrantArrives(t *testing.T
 	_, js := jetStream(t, uri)
 
 	stdout, stderr := &syncBuffer{}, &syncBuffer{}
-	done := startCreate(t, t.Context(), fake, testEnv("NATS_NKEY_SEED", seed), stdout, stderr, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--nats", uri)
+	done := startCreate(t, t.Context(), fake, testnats.SeedOnly(seed), stdout, stderr, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--nats", uri)
 	fake.AwaitArmedAt(t, "the retry after the broker refuses the bucket read", fake.Now().Add(refusalRetry))
 	if err := server.Reload(t, gkeUsers(t, public, watcher, "$JS.API.STREAM.CREATE."+stream)); err != nil {
 		t.Fatalf("reload with the read granted: %v", err)
@@ -593,7 +599,7 @@ func TestACreateRefusedPastItsWaitFails(t *testing.T) {
 	_, uri := testnats.StartConfig(t, gkeUsers(t, public, watcher, stream, "$KV."+bus.KnownSessionBucket+"."), []string{"-js"}, true)
 	_, js := jetStream(t, uri)
 	stdout, stderr := &syncBuffer{}, &syncBuffer{}
-	done := startCreate(t, t.Context(), fake, testEnv("NATS_NKEY_SEED", seed), stdout, stderr, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--nats", uri)
+	done := startCreate(t, t.Context(), fake, testnats.SeedOnly(seed), stdout, stderr, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--nats", uri)
 	advanceRefusalWait(t, fake)
 	code := testwait.Receive(t, "the create denied through its retry window to fail", done)
 	if code != 1 || !strings.Contains(stderr.String(), "envoy-infra buckets: read "+bus.KnownSessionBucket+": ") || !strings.Contains(stderr.String(), `Permissions Violation for Publish to "$JS.API.STREAM.INFO.`+stream+`"`) || stdout.Len() != 0 {
@@ -625,7 +631,7 @@ func TestAListenersUserRunsCreateOnTheInboxPrefixItNames(t *testing.T) {
 	t.Parallel()
 	_, uri, seed := listenerUserServer(t)
 	_, js := jetStream(t, uri)
-	env := testEnv("NATS_NKEY_SEED", seed)
+	env := testnats.SeedOnly(seed)
 	stream := "KV_" + bus.KnownSessionBucket
 
 	code, stdout, stderr := runCreateWithRefusedInbox(t, env, "create", "--bucket", bus.KnownSessionBucket, "--nats", uri)
@@ -657,7 +663,7 @@ func TestAListenersUserRunsCreateOnTheInboxPrefixItNames(t *testing.T) {
 		{[]string{"--inbox-prefix", "_INBOX..x"}, "--inbox-prefix is no inbox prefix"},
 		{[]string{"--inbox-prefix", "_INBOX x"}, "--inbox-prefix is no inbox prefix"},
 	} {
-		code, stdout, stderr := runCreate(t, append([]string{"create", "--bucket", bus.SessionBucket, "--nats", uri}, c.args...)...)
+		code, stdout, stderr := runCreateWithEnv(t, env, append([]string{"create", "--bucket", bus.SessionBucket, "--nats", uri}, c.args...)...)
 		if code != 2 || !strings.Contains(stderr, c.says) || stdout != "" {
 			t.Errorf("create %q = %d, want the usage error %q\nstdout: %s\nstderr: %s", c.args, code, c.says, stdout, stderr)
 		}
@@ -707,10 +713,10 @@ func TestTheJobsCreateRunsAsAUserSubscribingOnlyInboxes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render the hub's users: %v", err)
 	}
-	cluster := testnats.StartClusterConfigOnMemoryFilesystem(t, 3, config)
+	cluster := testnats.StartClusterConfig(t, 3, config)
 	uri := cluster.Servers[0].URL()
 	_, js := jetStream(t, uri)
-	env := testEnv("NATS_NKEY_SEED", seed)
+	env := testnats.SeedOnly(seed)
 	job := []string{"create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--replicas", "3", "--nats", uri}
 
 	if code, stdout, stderr := runCreateWithRefusedInbox(t, env, slices.Delete(slices.Clone(job), 1, 3)...); code != 1 || stdout != "" {
@@ -742,7 +748,7 @@ func TestACreateInterruptedInItsRefusalWaitCreatesNothing(t *testing.T) {
 	defer interrupt(nil)
 	fake := clocktest.New(time.Time{})
 	stdout, stderr := &syncBuffer{}, &syncBuffer{}
-	done := startCreate(t, ctx, fake, testEnv("NATS_NKEY_SEED", seed), stdout, stderr, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--nats", uri)
+	done := startCreate(t, ctx, fake, testnats.SeedOnly(seed), stdout, stderr, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--nats", uri)
 	fake.AwaitArmedAt(t, "the retry after the broker refuses the create", fake.Now().Add(refusalRetry))
 	interrupt(errors.New("interrupt signal received"))
 	if err := server.Reload(t, gkeUsers(t, public, watcher)); err != nil {
@@ -893,7 +899,12 @@ func TestACreateWhoseAccountInfoIsHeldAndLetGoGoesOn(t *testing.T) {
 	run := startHeldCreate(t, "INFO")
 	creates := createGoroutines()
 	run.held.let()
-	code := testwait.Receive(t, "the run to end after its held account info was let go", run.done)
+	var code int
+	select {
+	case code = <-run.done:
+	case <-testwait.Context(t).Done():
+		t.Fatalf("the run had not ended when the test gave up, after its held account info was let go\nstdout: %s\nstderr: %s", run.stdout, run.stderr)
+	}
 	awaitCreatesEnded(t, creates)
 	if want := "created " + bus.KnownSessionBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || run.stdout.String() != want || run.stderr.String() != "" {
 		t.Fatalf("the run = %d, want 0 and %q\nstdout: %q\nstderr: %q", code, want, run.stdout, run.stderr)
@@ -1151,7 +1162,7 @@ func TestARefusalWaitLogsTheRefusalOnce(t *testing.T) {
 	}
 
 	stdout, stderr := &syncBuffer{}, &syncBuffer{}
-	done := startCreate(t, t.Context(), fake, operatorEnvironment, stdout, stderr, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--nats", uri)
+	done := startCreate(t, t.Context(), fake, os.LookupEnv, stdout, stderr, "create", "--inbox-prefix", "_INBOX.", "--bucket", bus.KnownSessionBucket, "--nats", uri)
 	advanceRefusalWait(t, fake)
 	code := testwait.Receive(t, "the create denied through its retry window to fail", done)
 	if code != 1 || !strings.Contains(stderr.String(), "envoy-infra buckets: read "+bus.KnownSessionBucket+": ") || !strings.Contains(stderr.String(), refusal) || stdout.Len() != 0 {
