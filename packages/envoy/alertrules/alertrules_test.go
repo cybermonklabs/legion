@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -167,6 +168,96 @@ func TestAParameterWithNoReasonIsRefused(t *testing.T) {
 			requireRefused(t, err, "count", "first")
 		})
 	}
+}
+
+const hubRule = `hubs: [hub.example:4222]
+rules:
+  - name: silent
+    summary: A hub's census was silent for longer than the bound.
+    expr: time() - max by (hub) (census_seconds{hub="${hub}"}) > ${seconds} or absent(census_seconds{hub="${hub}"})
+    for: 0s
+    params:
+      seconds:
+        value: 900
+        reason: Fifteen minutes is the bound.
+  - name: fleet
+    summary: The fleet's census passed its bound.
+    expr: sum(census_total) > ${count}
+    for: 0s
+    params:
+      count:
+        value: 1
+        reason: One is the fleet's bound.
+`
+
+// A rule whose expression names ${hub} is rendered once for each hub, the file's or a caller's, with
+// that hub alone in it, and a rule that names none is rendered once. A rule on one hub with no hub to
+// render for is refused, so an alert that a deployment names no hub for is never left out in silence.
+func TestARuleOnOneHubIsRenderedForEachHub(t *testing.T) {
+	t.Parallel()
+	parse := func(t *testing.T, file string) alertrules.File {
+		t.Helper()
+		f, err := alertrules.Parse([]byte(file))
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		return f
+	}
+	silent := func(hub, seconds string) string {
+		return `time() - max by (hub) (census_seconds{hub="` + hub + `"}) > ` + seconds + ` or absent(census_seconds{hub="` + hub + `"})`
+	}
+	for _, row := range []struct {
+		name   string
+		hubs   []string
+		values alertrules.Values
+		want   []string
+	}{
+		{"the file's hub", nil, nil, []string{silent("hub.example:4222", "900"), "sum(census_total) > 1"}},
+		{"a caller's two hubs, at a caller's value", []string{"a.example:4222", "b.example:4222"}, alertrules.Values{"silent": {"seconds": 60}},
+			[]string{silent("a.example:4222", "60"), silent("b.example:4222", "60"), "sum(census_total) > 1"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := parse(t, hubRule)
+			if row.hubs != nil {
+				f.Hubs = row.hubs
+			}
+			got, err := f.Render(row.values)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			exprs := make([]string, len(got.Rules))
+			for i, rule := range got.Rules {
+				exprs[i] = rule.Expr
+			}
+			if !slices.Equal(exprs, row.want) {
+				t.Errorf("the render holds the expressions\n%s\nwant\n%s", strings.Join(exprs, "\n"), strings.Join(row.want, "\n"))
+			}
+		})
+	}
+	for _, row := range []struct {
+		name        string
+		hubs        []string
+		identifiers []string
+	}{
+		{"no hub", []string{}, []string{"silent", "${hub}"}},
+		{"an empty hub", []string{""}, []string{`""`}},
+		{"a hub that ends its matcher", []string{`a.example"} or up{x="`}, []string{"a.example"}},
+		{"one hub twice", []string{"a.example:4222", "a.example:4222"}, []string{"a.example:4222"}},
+	} {
+		t.Run("refuses "+row.name, func(t *testing.T) {
+			t.Parallel()
+			f := parse(t, hubRule)
+			f.Hubs = row.hubs
+			_, err := f.Render(nil)
+			requireRefused(t, err, row.identifiers...)
+		})
+	}
+	t.Run("refuses a file that lists no hub", func(t *testing.T) {
+		t.Parallel()
+		_, err := alertrules.Parse([]byte(strings.Replace(hubRule, "hubs: [hub.example:4222]\n", "", 1)))
+		requireRefused(t, err, "silent", "${hub}")
+	})
 }
 
 // A parameter that no placeholder of its rule's expression uses is refused, even when another

@@ -8,6 +8,7 @@ go_library(
         "cloudconfig.go",
         "clusteredhub.go",
         "clusteredhub_autopilot.go",
+        "clusteredhub_floor_census.go",
         "clusteredhub_kube.go",
         "clusteredhub_listener.go",
         "clusteredhub_listener_settings.go",
@@ -94,6 +95,7 @@ go_test(
         "clusteredhub_callout_live_test.go",
         "clusteredhub_construct_test.go",
         "clusteredhub_exporter_live_test.go",
+        "clusteredhub_floor_census_live_test.go",
         "clusteredhub_kube_test.go",
         "clusteredhub_listener_live_test.go",
         "clusteredhub_listener_livez_live_test.go",
@@ -272,26 +274,36 @@ go_tagged_test(
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",
+        "//packages/envoy/cmd/envoy-floor-census",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/cmd/listener:listener_test_identity_armed",
     ],
     deadline = 60,
-    env = {"ENVOY_TEST_BINARIES": json.encode({
-        "binaries": [
-            {
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "binaries": [{
                 "flags": [],
-                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
-            },
-            {
-                "flags": [
-                    "-ldflags",
-                    "-X main.identityGiveUpBuild=none",
-                ],
-                "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_identity_armed)",
-            },
-        ],
-        "command": "envoy-listener",
-    })},
+                "path": "$(rlocationpath //packages/envoy/cmd/envoy-floor-census)",
+            }],
+            "command": "envoy-floor-census",
+        },
+        {
+            "binaries": [
+                {
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                },
+                {
+                    "flags": [
+                        "-ldflags",
+                        "-X main.identityGiveUpBuild=none",
+                    ],
+                    "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_identity_armed)",
+                },
+            ],
+            "command": "envoy-listener",
+        },
+    ])},
     tag = "natslive",
     tags = ["no-test-services"],
     tools = ["clustered_hub"],

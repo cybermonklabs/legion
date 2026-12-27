@@ -63,6 +63,8 @@ type NatsServiceArgs struct {
 	PlatformVersion  string `pulumi:"platformVersion,optional"`
 	EcsExec          bool   `pulumi:"ecsExec,optional"`
 
+	FloorCensus *NatsFloorCensusArgs `pulumi:"floorCensus,optional"`
+
 	BaseTags                      map[string]string `pulumi:"baseTags,optional"`
 	MetricNamespace               string            `pulumi:"metricNamespace,optional"`
 	MetricFilterLogicalNamePrefix string            `pulumi:"metricFilterLogicalNamePrefix,optional"`
@@ -162,6 +164,11 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		if err != nil {
 			return nil, err
 		}
+		censusRules, err := args.FloorCensus.admitClients(ctx, name, taskGroup, child)
+		if err != nil {
+			return nil, err
+		}
+		groupRules = append(groupRules, censusRules...)
 	}
 	place := filesystemPlace{vpcId: network.vpcId, subnets: network.subnets, taskGroup: taskGroup}
 
@@ -251,6 +258,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 			LogGroup:         logGroupName,
 			Region:           region,
 			EcsExec:          args.EcsExec,
+			FloorCensus:      args.FloorCensus.core(),
 		})
 	}).(pulumi.StringOutput)
 	taskArgs := fargateTask{
@@ -413,6 +421,9 @@ func (args *NatsServiceArgs) validate() (rendering.Launch, error) {
 		return rendering.Launch{}, core.InputErrorf("subnetIds", "subnetIds is given without vpcId, the VPC the file systems' groups are in: give both, or neither for the component's own network")
 	}
 	if err := validateTaskIngress(len(args.SubnetIds), args.SecurityGroupId, args.Clients, args.IngressCidrBlocks, args.IngressFromVpcCidr); err != nil {
+		return rendering.Launch{}, err
+	}
+	if err := args.FloorCensus.check(args.SecurityGroupId != nil); err != nil {
 		return rendering.Launch{}, err
 	}
 	if err := checkBothOrNeither("cloudMapNamespaceId", args.CloudMapNamespaceId != nil, "cloudMapNamespaceName", args.CloudMapNamespaceName != nil); err != nil {

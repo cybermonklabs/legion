@@ -33,22 +33,8 @@ func validateTaskIngress(subnets int, group pulumi.StringInput, clients []TaskCl
 			}
 		}
 	}
-	seen := make(map[string]bool, len(clients))
-	literalGroups := make(map[string]string, len(clients))
-	for i, client := range clients {
-		if !peerKeyRe.MatchString(client.Key) || seen[client.Key] {
-			return core.InputErrorf(fmt.Sprintf("clients[%d].key", i), "clients[%d].key must be a distinct lowercase key", i)
-		}
-		seen[client.Key] = true
-		if client.SecurityGroupId == nil {
-			return core.InputErrorf(fmt.Sprintf("clients[%d].securityGroupId", i), "clients[%d] names no security group", i)
-		}
-		if literal, ok := client.SecurityGroupId.(pulumi.String); ok {
-			if prior, exists := literalGroups[string(literal)]; exists {
-				return core.InputErrorf("clients", "client %q duplicates client %q", client.Key, prior)
-			}
-			literalGroups[string(literal)] = client.Key
-		}
+	if err := checkTaskClients("clients", clients); err != nil {
+		return err
 	}
 	cidrs := make(map[string]bool, len(blocks))
 	for i, block := range blocks {
@@ -72,6 +58,28 @@ func validateTaskIngress(subnets int, group pulumi.StringInput, clients []TaskCl
 	}
 	if subnets > 0 && group == nil && len(clients) == 0 && len(blocks) == 0 && !vpc {
 		return core.InputErrorf("clients", "name clients or ingressCidrBlocks, or set ingressFromVpcCidr: true to keep the VPC CIDR rule")
+	}
+	return nil
+}
+
+func checkTaskClients(input string, clients []TaskClientArgs) error {
+	seen := make(map[string]bool, len(clients))
+	literalGroups := make(map[string]string, len(clients))
+	for i, client := range clients {
+		where := fmt.Sprintf("%s[%d]", input, i)
+		if !peerKeyRe.MatchString(client.Key) || seen[client.Key] {
+			return core.InputErrorf(where+".key", "%s.key must be a distinct lowercase key", where)
+		}
+		seen[client.Key] = true
+		if client.SecurityGroupId == nil {
+			return core.InputErrorf(where+".securityGroupId", "%s names no security group", where)
+		}
+		if literal, ok := client.SecurityGroupId.(pulumi.String); ok {
+			if prior, exists := literalGroups[string(literal)]; exists {
+				return core.InputErrorf(input, "client %q duplicates client %q", client.Key, prior)
+			}
+			literalGroups[string(literal)] = client.Key
+		}
 	}
 	return nil
 }

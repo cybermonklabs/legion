@@ -35,10 +35,12 @@ jobs:
           # Some tests select manual release fixtures explicitly, so //... alone is not enough.
           bazel fetch --config=ci \
             --repo=@dispatch_base_release_source \
+            --repo=@dispatch_compatible_base_predecessor_release_source \
             --repo=@dispatch_composed_source \
             --repo=@dispatch_first_rollout_release_source \
             --repo=@dispatch_include_parent_release_source \
             --repo=@dispatch_issue_create_source \
+            --repo=@dispatch_older_host_source \
             --repo=@dispatch_owner_source \
             --repo=@dispatch_previous_release_source \
             --repo=@dispatch_rank_first_release_source \

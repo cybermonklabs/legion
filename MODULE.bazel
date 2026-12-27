@@ -558,6 +558,11 @@ dispatch_release_sources.release(
     pin = "BASE_COMMIT",
 )
 dispatch_release_sources.release(
+    name = "dispatch_compatible_base_predecessor_release_source",
+    pin = "COMPATIBLE_BASE_PREDECESSOR_COMMIT",
+    pull_request = 11323,
+)
+dispatch_release_sources.release(
     name = "dispatch_first_rollout_release_source",
     pin = "FIRST_ROLLOUT_COMMIT",
 )
@@ -590,6 +595,12 @@ dispatch_release_sources.release(
     commit = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
 )
 dispatch_release_sources.release(
+    name = "dispatch_older_host_source",
+    include_claude_envoy = True,
+    include_pi_shared = True,
+    pin = "OLDER_HOST_COMMIT",
+)
+dispatch_release_sources.release(
     name = "dispatch_owner_source",
     commit = "7e7470c1d1fd957c2e0db0681af8c98e9bfc1891",
     include_pi_shared = True,
@@ -597,10 +608,12 @@ dispatch_release_sources.release(
 use_repo(
     dispatch_release_sources,
     "dispatch_base_release_source",
+    "dispatch_compatible_base_predecessor_release_source",
     "dispatch_composed_source",
     "dispatch_first_rollout_release_source",
     "dispatch_include_parent_release_source",
     "dispatch_issue_create_source",
+    "dispatch_older_host_source",
     "dispatch_owner_source",
     "dispatch_previous_release_source",
     "dispatch_rank_first_release_source",

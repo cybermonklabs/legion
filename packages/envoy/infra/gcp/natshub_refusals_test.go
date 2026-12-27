@@ -33,6 +33,33 @@ func TestNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 	require.NoError(t, err)
 	cases := []resolverRefusal{
 		{
+			name:  "a floor census image without a digest",
+			input: "floorCensus.image",
+			edit: func(a *gcp.NatsHubArgs) {
+				a.FloorCensus = hubFloorCensus()
+				a.FloorCensus.Image = "example.invalid/envoy:latest"
+			},
+			err: []string{`floorCensus.image "example.invalid/envoy:latest" must be pinned by digest`},
+		},
+		{
+			name:  "a floor census with no hub",
+			input: "floorCensus.hub",
+			edit: func(a *gcp.NatsHubArgs) {
+				a.FloorCensus = hubFloorCensus()
+				a.FloorCensus.Hub = ""
+			},
+			err: []string{"floorCensus.hub is not one host and port"},
+		},
+		{
+			name:  "a floor census hub that would split the unit's command",
+			input: "floorCensus.hub",
+			edit: func(a *gcp.NatsHubArgs) {
+				a.FloorCensus = hubFloorCensus()
+				a.FloorCensus.Hub = "example-hub:4222 --privileged"
+			},
+			err: []string{"floorCensus.hub is not one host and port"},
+		},
+		{
 			name:  "a hostname ending in a hyphen",
 			input: "hostname",
 			edit:  func(a *gcp.NatsHubArgs) { a.Hostname = "ab-" },
@@ -536,6 +563,14 @@ func TestNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
 		}},
 		{"a seed inside a listener machine id", "users[3].listenerMachineId", "users[3].listenerMachineId", func(a *gcp.NatsHubArgs) {
 			a.Users[3].ListenerMachineID = pulumi.StringRef(inside)
+		}},
+		{"a seed in the floor census's image", "floorCensus.image", "floorCensus.image", func(a *gcp.NatsHubArgs) {
+			a.FloorCensus = hubFloorCensus()
+			a.FloorCensus.Image = "example.invalid/" + lower + digest
+		}},
+		{"a seed in the floor census's hub", "floorCensus.hub", "floorCensus.hub", func(a *gcp.NatsHubArgs) {
+			a.FloorCensus = hubFloorCensus()
+			a.FloorCensus.Hub = splitSeed(lower, ".") + ":4222"
 		}},
 		{"a seed as the callout's issuer", "authCallout.issuer", "authCallout.issuer", func(a *gcp.NatsHubArgs) {
 			a.AuthCallout = authCallout()

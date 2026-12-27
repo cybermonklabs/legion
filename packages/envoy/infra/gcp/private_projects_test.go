@@ -43,6 +43,19 @@ func privateClusteredHub() *gcp.ClusteredNatsHubArgs {
 	return args
 }
 
+func floorCensus() *gcp.ClusteredHubFloorCensusArgs {
+	return &gcp.ClusteredHubFloorCensusArgs{Image: listenerImage, Namespaces: []string{"observability"}}
+}
+
+func requireNoMonitoringPort(t *testing.T, rules []any) {
+	t.Helper()
+	for _, rule := range rules {
+		for _, port := range rule.(map[string]any)["ports"].([]any) {
+			require.NotEqual(t, 8222.0, port.(map[string]any)["port"], "the private hub's NetworkPolicy admits the monitoring port: %v", rule)
+		}
+	}
+}
+
 type privateProjectsRefusal struct {
 	name, who string
 	edit      func(users *[]gcp.NATSUserArgs, session **gcp.SessionUserArgs, callout **nats.AuthCalloutArgs)
@@ -147,13 +160,54 @@ func TestPrivateProjectsNeedTheAuthService(t *testing.T) {
 			m, err := runClustered(t, "example-clustered-hub", privateClusteredHub(), nil)
 			require.NoError(t, err)
 			require.Contains(t, m.Types(), clusteredHubType)
-			for _, rule := range clusteredPolicyRules(t, m) {
-				for _, port := range rule.(map[string]any)["ports"].([]any) {
-					require.NotEqual(t, 8222.0, port.(map[string]any)["port"], "the private hub's NetworkPolicy admits the monitoring port: %v", rule)
-				}
-			}
+			requireNoMonitoringPort(t, clusteredPolicyRules(t, m))
 		})
 	})
+}
+
+func TestTheFloorCensusReadsAHubFromInsideEachPod(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		args func() *gcp.ClusteredNatsHubArgs
+	}{
+		{"with privateProjects", privateClusteredHub},
+		{"without privateProjects", clusteredArgs},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			without := runClusteredHub(t, row.args())
+			args := row.args()
+			args.FloorCensus = floorCensus()
+			with := runClusteredHub(t, args)
+			require.ElementsMatch(t, without.Types(), with.Types(), "floorCensus registers no resource of its own")
+
+			values := chartValues(t, with)
+			podTemplate := values["podTemplate"].(map[string]any)
+			require.Equal(t, []any{map[string]any{"op": "add", "path": "/spec/containers/-", "value": map[string]any{
+				"name":    "floor-census",
+				"image":   listenerImage,
+				"command": []any{"/usr/local/bin/envoy-floor-census"},
+				"env": []any{
+					map[string]any{"name": "ENVOY_FLOOR_CENSUS_SERVERS", "value": "http://localhost:8222"},
+					map[string]any{"name": "ENVOY_FLOOR_CENSUS_READER_ADDR", "value": ":7778"},
+				},
+				"ports":     []any{map[string]any{"name": "floor-census", "containerPort": 7778.0}},
+				"resources": appResources("50m", "64Mi"),
+				"securityContext": map[string]any{
+					"runAsUser": 999.0, "runAsGroup": 999.0, "runAsNonRoot": true, "allowPrivilegeEscalation": false,
+					"capabilities":   map[string]any{"drop": []any{"ALL"}},
+					"seccompProfile": map[string]any{"type": "RuntimeDefault"},
+				},
+			}}}, podTemplate["patch"], "each hub pod reads its own server's monitoring port, at localhost")
+			delete(podTemplate, "patch")
+			require.Equal(t, chartValues(t, without), values, "floorCensus changes the chart's values by the reader alone")
+
+			rules := clusteredPolicyRules(t, with)
+			requireNoMonitoringPort(t, rules)
+			require.Equal(t, append(clusteredPolicyRules(t, without), namespaceRule(7778, "observability")), rules,
+				"floorCensus opens the readers' port to its namespaces, and no other port to anybody")
+		})
+	}
 }
 
 func TestPrivateProjectsRefuseTheSeededListener(t *testing.T) {

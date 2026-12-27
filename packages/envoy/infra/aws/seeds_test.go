@@ -284,6 +284,29 @@ func natsSeedRows() []seedRow[envoyaws.NatsServiceArgs] {
 			a.Clients = []envoyaws.TaskClientArgs{{Key: v, SecurityGroupId: pulumi.String("sg-client")}}
 			return v
 		}},
+		{input: "floorCensus.image", set: func(a *A, s bool) string {
+			a.FloorCensus = natsFloorCensus()
+			a.FloorCensus.Clients = nil
+			a.FloorCensus.Image = "example.registry/" + pick(s, lowerSeed, "envoy-other") + "@sha256:" + strings.Repeat("0", 64)
+			return a.FloorCensus.Image
+		}},
+		{input: "floorCensus.hub", set: func(a *A, s bool) string {
+			a.FloorCensus = natsFloorCensus()
+			a.FloorCensus.Clients = nil
+			a.FloorCensus.Hub = pick(s, splitSeed("."), "other.example") + ":4222"
+			return a.FloorCensus.Hub
+		}},
+		{input: "floorCensus.clients[0].securityGroupId", set: func(a *A, s bool) string {
+			onItsOwnGroup(a).FloorCensus = natsFloorCensus()
+			v := "sg-" + pick(s, lowerSeed, "scraper")
+			a.FloorCensus.Clients[0].SecurityGroupId = pulumi.String(v)
+			return v
+		}},
+		{input: "floorCensus.clients[0].key", set: func(a *A, s bool) string {
+			onItsOwnGroup(a).FloorCensus = natsFloorCensus()
+			a.FloorCensus.Clients[0].Key = pick(s, lowerSeed, "scraper")
+			return a.FloorCensus.Clients[0].Key
+		}},
 		{input: "ingressCidrBlocks[0]", set: func(a *A, s bool) string {
 			v := pick(s, testSeed, "192.0.2.0/24")
 			a.SecurityGroupId = nil

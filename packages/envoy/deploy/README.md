@@ -300,12 +300,52 @@ For a stack whose hub admits listeners through Cipher's callout, the operator mu
 complete the callout-floor and census reads before that merge: verify the floor is in force and
 the hub's listener census passes, rather than waiting until after the stack takes release 1.
 
+### The floor census of a hub that a compose file runs
+
+A hub whose clients connect through the auth service needs a floor census, which reports each listener below the listener protocol floor and the build of the auth service (`../cmd/envoy-floor-census/README.md`).
+The hubs of `compose/single-node.compose.yml` and of [Run a standalone hub with NATS keys](#run-a-standalone-hub-with-nats-keys) have no auth service and need none.
+`envoy-infra` renders the census of the hubs that it deploys.
+For a hub that a compose file of your own runs, add it beside the server:
+
+1. Keep nats-server's monitoring port on loopback, as `http: "127.0.0.1:8222"` in its configuration does.
+   The port asks for no credential and names every client, a private project's among them.
+2. Add the census to the compose file that runs the server, on the same host network:
+
+   ```yaml
+   floor-census:
+     image: ghcr.io/cybermonklabs/legion/envoy:${ENVOY_IMAGE_TAG:?set ENVOY_IMAGE_TAG}
+     network_mode: host
+     restart: unless-stopped
+     entrypoint: ["/usr/local/bin/envoy-floor-census"]
+     environment:
+       ENVOY_FLOOR_CENSUS_HUB: ${FLOOR_CENSUS_HUB:?set FLOOR_CENSUS_HUB (hub.example:4222)}
+       ENVOY_FLOOR_CENSUS_SERVERS: http://127.0.0.1:8222
+       ENVOY_FLOOR_CENSUS_METRICS_ADDR: ${FLOOR_CENSUS_METRICS_ADDR:-127.0.0.1:9090}
+   ```
+
+   The image must be of a build that carries `/usr/local/bin/envoy-floor-census`.
+   `FLOOR_CENSUS_HUB` is the host and port of the first server in Dispatch's `NATS_URLS`, as that setting writes them.
+   `FLOOR_CENSUS_METRICS_ADDR` is where your Prometheus reads the series: name the host's private address where it runs on another host.
+3. Start it, and read its newest record, which must have `"complete": true`:
+
+   ```sh
+   docker compose up -d floor-census
+   docker compose logs --no-log-prefix floor-census | grep '"message":"floor census","hub"' | tail -n 1 | jq .
+   ```
+
+4. Scrape it, and load the alert rules with this hub in their list of hubs ([The render](../alerts/README.md#the-render)).
+   Without them a stopped census is silent.
+
+A hub of several servers has one census.
+Beside each server on another host, run the same service as a reader, with `ENVOY_FLOOR_CENSUS_READER_ADDR` in place of the hub and the metrics address, and give the census the readers' URLs in `ENVOY_FLOOR_CENSUS_READERS` in place of `ENVOY_FLOOR_CENSUS_SERVERS`.
+A reader tells of no connection but the listeners' and the auth service's, so its port, unlike 8222, may be open to the census.
+
 ### Before a hub's auth service takes the listener floor
 
 A broker build with the listener protocol floor refuses every unmarked listener on the hub, and no setting turns that off (`cmd/cipherd/README.md`, "The listener protocol floor").
 Before you deploy such a build on a hub:
 
-1. Take the latest scheduled census of that hub.
+1. Take the latest scheduled census of that hub, the newest record of its floor census ([a compose file's hub](#the-floor-census-of-a-hub-that-a-compose-file-runs)).
    It must be complete: every server that the hub's server list names has answered, and each server's connection list was read to its end.
 2. Record the census on the delivery's Dispatch issue, where release 1's gate reads it:
    - its time and the hub;

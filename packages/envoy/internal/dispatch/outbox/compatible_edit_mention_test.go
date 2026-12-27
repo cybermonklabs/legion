@@ -730,6 +730,7 @@ func TestCompatibleEditMentionKeptForARoleEndsWithItsOwnCopy(t *testing.T) {
 	post := rig.moved(t, untargeted("The message before the move."))[0]
 	target := "role:" + unheldRole
 	before := len(rig.listener.lanes.of(compatibleClaimant))
+	rig.listener.keepAnother()
 	first := rig.edit(t, post, mentionOfTheRole)
 	rig.scan(t)
 	var envelope string

@@ -33,6 +33,7 @@ const (
 	firewallService   = "nats-firewall.service"
 	natsService       = "nats.service"
 	listenerService   = "envoy-listener.service"
+	censusService     = "envoy-floor-census.service"
 )
 
 type vm struct {
@@ -43,6 +44,7 @@ type vm struct {
 	tailscaleImage string
 	natsConf       string
 	listener       *listener
+	floorCensus    *core.FloorCensus
 }
 
 type listener struct {
@@ -122,6 +124,9 @@ func (v vm) units() []unitFile {
 	}
 	if v.listener != nil {
 		units = append(units, unitFile{listenerService, v.listenerUnit()})
+	}
+	if v.floorCensus != nil {
+		units = append(units, unitFile{censusService, v.floorCensusUnit()})
 	}
 	return units
 }
@@ -285,7 +290,6 @@ func (v vm) tailscaledUnit() string {
 
 func firewallUnit() string {
 	healthChecks := "INPUT -p tcp -s " + strings.Join(healthCheckRanges, ",") + " --dport " + strconv.Itoa(monitorPort) + " -j ACCEPT"
-	tailnet := "INPUT -i " + tailnetInterface + " -p tcp --dport " + strconv.Itoa(natsPort) + " -j ACCEPT"
 	return unit(
 		"[Unit]",
 		"Description=Open the host firewall to Google's health checks on NATS's monitoring port, and to the tailnet on its client port",
@@ -293,9 +297,17 @@ func firewallUnit() string {
 		"[Service]",
 		"Type=oneshot",
 		"RemainAfterExit=yes",
-		"ExecStart=/bin/sh -c '/sbin/iptables -w -C "+healthChecks+" || /sbin/iptables -w -A "+healthChecks+"'",
-		"ExecStart=/bin/sh -c '/sbin/iptables -w -C "+tailnet+" || /sbin/iptables -w -A "+tailnet+"'",
+		"ExecStart="+admit(healthChecks),
+		"ExecStart="+admit(fromTailnet(natsPort)),
 	)
+}
+
+func fromTailnet(port int) string {
+	return "INPUT -i " + tailnetInterface + " -p tcp --dport " + strconv.Itoa(port) + " -j ACCEPT"
+}
+
+func admit(rule string) string {
+	return "/bin/sh -c '/sbin/iptables -w -C " + rule + " || /sbin/iptables -w -A " + rule + "'"
 }
 
 func (v vm) natsUnit() string {
@@ -317,6 +329,16 @@ func (v vm) listenerUnit() string {
 		"ExecStartPre="+seedEnvPath+" "+listenerEnvPath+" "+v.listener.seedSecret,
 		"TimeoutStartSec=600",
 		"ExecStop=/usr/bin/docker stop -t 30 envoy-listener")
+}
+
+func (v vm) floorCensusUnit() string {
+	run := []string{"--entrypoint", core.FloorCensusProgram}
+	for _, e := range v.floorCensus.Env(monitorPort) {
+		run = append(run, "-e", e[0]+"="+e[1])
+	}
+	return containerUnit("Envoy's floor census, which reads NATS's monitoring port here and serves its series to the tailnet", natsService, "envoy-floor-census",
+		append(run, v.floorCensus.Image),
+		"ExecStartPre="+admit(fromTailnet(core.FloorCensusSeriesPort)))
 }
 
 func containerUnit(description, after, name string, run []string, service ...string) string {

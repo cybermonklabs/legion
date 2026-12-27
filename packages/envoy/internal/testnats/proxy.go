@@ -173,6 +173,14 @@ func (p *Proxy) Withhold(subject, contains string) *Withheld {
 	return w
 }
 
+func (p *Proxy) Redirect(subject, contains, to string) *Withheld {
+	w := &Withheld{proxy: p, subject: subject, contains: []byte(contains), to: []byte(to), held: make(chan struct{})}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.withholds = append(slices.Clip(p.withholds), w)
+	return w
+}
+
 func (p *Proxy) WithholdPublishAck(stream string, sequence uint64) *Withheld {
 	w := &Withheld{proxy: p, ackStream: stream, ackSequence: sequence, held: make(chan struct{})}
 	p.mu.Lock()
@@ -196,6 +204,7 @@ type Withheld struct {
 	proxy       *Proxy
 	subject     string
 	contains    []byte
+	to          []byte
 	ackStream   string
 	ackSequence uint64
 	held        chan struct{}
@@ -224,6 +233,21 @@ func (w *Withheld) Release() {
 		op.queue.put(op.data)
 	}
 	w.ops = nil
+}
+
+func (w *Withheld) redirect(queue *relayQueue, message []byte, subject [2]int) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.released {
+		return false
+	}
+	select {
+	case <-w.held:
+	default:
+		close(w.held)
+	}
+	queue.put(slices.Concat(message[:subject[0]], w.to, message[subject[1]:]))
+	return true
 }
 
 func (w *Withheld) hold(queue *relayQueue, op []byte) bool {
@@ -646,7 +670,16 @@ func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) bo
 				continue
 			}
 		}
-		if (w.subject == "" || w.subject == string(subject)) && bytes.Contains(body, w.contains) && w.hold(queue, s.message) {
+		if w.subject != "" && w.subject != string(subject) || !bytes.Contains(body, w.contains) {
+			continue
+		}
+		if len(w.to) > 0 {
+			if w.redirect(queue, s.message, s.subject) {
+				return true
+			}
+			continue
+		}
+		if w.hold(queue, s.message) {
 			return true
 		}
 	}

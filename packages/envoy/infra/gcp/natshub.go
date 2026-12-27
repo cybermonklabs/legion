@@ -87,6 +87,7 @@ type NatsHubArgs struct {
 	SessionUser     *SessionUserArgs      `pulumi:"sessionUser,optional"`
 	AuthCallout     *nats.AuthCalloutArgs `pulumi:"authCallout,optional"`
 	PrivateProjects bool                  `pulumi:"privateProjects,optional"`
+	FloorCensus     *HubFloorCensusArgs   `pulumi:"floorCensus,optional"`
 }
 
 type NATSUserArgs struct {
@@ -239,6 +240,9 @@ func newSettings(args *NatsHubArgs) (settings, error) {
 	if s.vm.listener, err = resolveListener(args); err != nil {
 		return settings{}, err
 	}
+	if s.vm.floorCensus, err = resolveFloorCensus(args.FloorCensus); err != nil {
+		return settings{}, err
+	}
 	if s.userData, err = s.vm.userData(); err != nil {
 		return settings{}, fmt.Errorf("render the cloud-config: %w", err)
 	}
@@ -321,6 +325,9 @@ func seededInput(args *NatsHubArgs) (string, bool) {
 	}
 	for _, f := range calloutSeedFields(args.AuthCallout) {
 		fields = append(fields, f)
+	}
+	if c := args.FloorCensus; c != nil {
+		fields = append(fields, field{"floorCensus.image", c.Image}, field{"floorCensus.hub", c.Hub})
 	}
 	for _, f := range fields {
 		if bus.HoldsSeed(f.value) {

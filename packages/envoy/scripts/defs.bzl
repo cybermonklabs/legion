@@ -8,8 +8,8 @@ is a Bazel output the test reads from its runfiles.
 
 The public test runs packages/envoy/scripts/dispatch-build-test.sh, which exports each build's
 runfiles path and runs the inner test binary through //bazel/go:wrapper.sh, the Go test runner:
-over the tag's tests (wrapper.sh --tagged), or over one named test, which
-require-one-go-test-pass.sh then requires to have passed alone (wrapper.sh --check). The inner is
+over the tag's tests (wrapper.sh --tagged), or over one named test or some of its cases, which
+require-one-go-test-pass.sh then requires to have passed with no skip (wrapper.sh --check). The inner is
 the go_test of the package compiled with the tag, which go_tagged_inner (//bazel/go:defs.bzl)
 writes, tagged ci-inner and manual, so only a public test runs it. With services, the runner runs
 under a rules_itest service_test that starts the servers first (bazel/go/services.bzl), in the
@@ -22,6 +22,13 @@ No test depends on another having run, and no two write one directory.
 dispatch_release_build: builds the pinned source archive and frozen Bun install from
 bazel/dispatch_release_sources.bzl. The build uses only those files and the repository's
 verified Go proxy (GOPROXY=file://); it does not fetch or install anything from the network.
+
+dispatch_release_broker: the secrets broker of the same pinned source, for a row that runs this
+tree's Dispatch against the broker of an earlier release. build-dispatch-build.sh builds no broker,
+and a target of its own keeps the web app's build out of what that row waits for.
+
+comment_host_build: build-comment-host.sh's host of the pinned source of an earlier commit: this
+tree's comment-host.ts bundled with the session code that commit's plugins share.
 
 dispatch_next_release_build: release N+1, which the next-release rows boot (nextRelease,
 cmd/dispatch/twobuild_migrations_test.go): for each set of migrations a row edits, this tree's
@@ -43,7 +50,7 @@ scripts name schema_creatable, pageSendsCreatable), and a second web build stamp
 build the same app twice on every change to it.
 """
 
-load("//bazel/go:defs.bzl", "go_case_cap")
+load("//bazel/go:defs.bzl", "anchored", "go_case_cap")
 load("//bazel/go:services.bzl", "go_program_inherit")
 load("//bazel/sh:defs.bzl", "service_runner_test")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes")
@@ -66,6 +73,10 @@ def dispatch_build_test(
         base = None,
         tag = None,
         test = None,
+        cases = [],
+        but_cases = [],
+        case_level = 1,
+        leave_out = [],
         deadline = None,
         data = [],
         declare = {},
@@ -88,7 +99,13 @@ def dispatch_build_test(
       tag: run the tests of the package's files constrained by `//go:build <tag>` alone, the names
         //tools/tagged-tests prints at test time.
       test: run the one top-level test of this name, and fail unless it passed, alone, in the
-        run's own events. Exactly one of tag and test.
+        run's own events, with no subtest skipped. Exactly one of tag and test.
+      cases: with test, the names of the subtests to run, each of which must have passed. Without
+        it every case runs.
+      but_cases: with test, the names of the subtests that other targets run, so that a case no
+        target names still runs in this one. At most one of cases and but_cases.
+      case_level: how many subtests below the test cases and but_cases name, 1 for its own.
+      leave_out: with tag, the tests of the tag that have targets of their own.
       deadline: seconds for service startup and the test run.
       data: files the tests read beyond the inner test's own data.
       case_caps: the Go case cap fragment for this scenario, if any.
@@ -103,8 +120,17 @@ def dispatch_build_test(
     """
     if (tag == None) == (test == None):
         fail("%s: give tag (the tag's tests) or test (one named test), exactly one" % name)
-    if not builds and not base:
-        fail("%s: a two-build scenario runs at least one earlier build (builds, base)" % name)
+    if tag and not builds and not base:
+        fail("%s: a tag's tests skip without the builds they read, and such a run passes: give builds or base" % name)
+    if tag and (cases or but_cases):
+        fail("%s: cases and but_cases name subtests of the one test that test names" % name)
+    if test and leave_out:
+        fail("%s: leave_out names tests of a tag, and this target runs %s alone" % (name, test))
+    if cases and but_cases:
+        fail("%s: give cases or but_cases, not both" % name)
+    for case in cases + but_cases:
+        if not case or not case.isalnum():
+            fail("%s: %r is no case name: letters and digits alone, since the runner matches it whole" % (name, case))
     if base != None and not _is_label(base):
         fail("%s: base is the label of a base release the target holds, not %r" % (name, base))
     held = [base] if base else []
@@ -133,9 +159,13 @@ def dispatch_build_test(
     if tag:
         runner_args += ["--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tag, native.package_name()]
         runner_tools.append(_TAGGED_TESTS)
+        if leave_out:
+            runner_args += ["--leave-out", ",".join(leave_out)]
     else:
         runner_args += ["--check", "$(rootpath %s)" % _CHECK, "--test", test]
         runner_tools.append(_CHECK)
+        if cases or but_cases:
+            runner_args += ["--cases" if cases else "--but-cases", "/.*" * (case_level - 1) + "/" + anchored(cases or but_cases)]
     runner_args += ["$(rootpath %s)" % inner] + list(args)
 
     for label in data + held + files + runner_tools + [inner, _RUNNER] + _inner_data(inner):
@@ -269,6 +299,106 @@ dispatch_release_build = rule(
     },
     toolchains = ["@rules_go//go:toolchain"],
     doc = "build-dispatch-build.sh's directory for one commit, built offline: its server, web app, command bundle, test data and COMMIT.",
+)
+
+_RELEASE_BROKER_COMMAND = """
+set -euo pipefail
+go=$(readlink -f "$1")
+archive=$PWD/$2
+commit=$3
+output=$PWD/$4
+proxy=${archive%/*}/goproxy
+work=$output.work
+chmod -R u+w -- "$work" 2>/dev/null || true
+rm -rf -- "$work"
+mkdir -p "$work/home" "$work/tmp" "$work/src" "$output"
+trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
+export GOROOT="${go%/bin/go}" GOPROXY="file://$proxy" GOSUMDB=off GONOSUMDB= GONOPROXY= GOPRIVATE= \\
+  GOINSECURE= GOENV=off GOWORK= GOTOOLCHAIN=local GOFLAGS=-modcacherw CGO_ENABLED=0 \\
+  HOME="$work/home" TMPDIR="$work/tmp" GOPATH="$work/path" GOMODCACHE="$work/modcache" GOCACHE="$work/cache"
+tar -xf "$archive" -C "$work/src"
+(cd "$work/src/packages/envoy" &&
+  "$go" build -trimpath -buildvcs=false -ldflags "-X main.buildCommit=$commit" -o "$output/envoy-broker" ./cmd/cipherd)
+printf '%s\\n' "$commit" > "$output/COMMIT"
+"""
+
+def _source_at(ctx):
+    source = ctx.attr.source[DispatchReleaseSourceInfo]
+    if source.commit != ctx.attr.commit:
+        fail("%s: source pins %s, want %s" % (ctx.label, source.commit, ctx.attr.commit))
+    return source
+
+def _dispatch_release_broker_impl(ctx):
+    source = _source_at(ctx)
+    sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
+    output = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run_shell(
+        command = _RELEASE_BROKER_COMMAND,
+        arguments = [sdk.go.path, source.archive.path, source.commit, output.path],
+        inputs = depset(
+            [sdk.go, sdk.root_file, sdk.package_list],
+            transitive = [source.files, sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
+        ),
+        outputs = [output],
+        env = {"PATH": "/usr/bin:/bin"},
+        mnemonic = "DispatchReleaseBroker",
+        progress_message = "Building the secrets broker at %s for %%{label}" % source.commit,
+    )
+    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
+
+dispatch_release_broker = rule(
+    implementation = _dispatch_release_broker_impl,
+    attrs = {
+        "commit": attr.string(mandatory = True, doc = "The commit that source must pin."),
+        "source": attr.label(mandatory = True, providers = [DispatchReleaseSourceInfo], doc = "The pinned release repository's :release target."),
+    },
+    toolchains = ["@rules_go//go:toolchain"],
+    doc = "A directory of one commit's envoy-broker, built offline and stamped with that commit, and COMMIT.",
+)
+
+_COMMENT_HOST_COMMAND = """
+set -euo pipefail
+bun=$(readlink -f "$1")
+build=$PWD/$2
+archive=$PWD/$3
+commit=$4
+output=$PWD/$5
+install=$PWD/$6
+work=$output.work
+chmod -R u+w -- "$work" 2>/dev/null || true
+rm -rf -- "$work"
+mkdir -p "$work/bin" "$work/home" "$work/tmp" "$output"
+trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
+for name in bun bunx node; do ln -s "$bun" "$work/bin/$name"; done
+PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" DO_NOT_TRACK=1 NO_COLOR=1 \\
+  "$build" --commit "$commit" --archive "$archive" --node-modules "$install" --out "$work/out" >&2
+cp -R "$work/out/." "$output/"
+"""
+
+def _comment_host_build_impl(ctx):
+    source = _source_at(ctx)
+    output = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run_shell(
+        command = _COMMENT_HOST_COMMAND,
+        arguments = [ctx.file._bun.path, ctx.file._build_script.path, source.archive.path, source.commit, output.path, source.install.path],
+        inputs = [ctx.file._bun, ctx.file._build_script, ctx.file._entry, source.archive, source.install],
+        outputs = [output],
+        env = {"PATH": "/usr/bin:/bin"},
+        mnemonic = "CommentHostBuild",
+        progress_message = "Building the comment host at %s for %%{label}" % source.commit,
+    )
+    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
+
+comment_host_build = rule(
+    implementation = _comment_host_build_impl,
+    attrs = {
+        "commit": attr.string(mandatory = True, doc = "The commit that source must pin."),
+        "source": attr.label(mandatory = True, providers = [DispatchReleaseSourceInfo], doc = "The pinned repository's :release target, its install with packages/claude-envoy's dependencies."),
+        "_build_script": attr.label(default = "//packages/envoy/scripts:build-comment-host.sh", allow_single_file = True),
+        "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
+        "_entry": attr.label(default = "//packages/claude-envoy:scripts/comment-host.ts", allow_single_file = True),
+    },
+    doc = "build-comment-host.sh's directory for one commit, built offline: comment-host.js and COMMIT.",
 )
 
 _NEXT_RELEASE_COMMAND = """

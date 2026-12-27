@@ -75,6 +75,7 @@ and `instanceGroup`, the group's name.
 | `sessionUser` | unset | `name` and `nkey`, the NATS user a client presenting no credential becomes, granted `SessionPermissions`. See [The hub's users](#the-hubs-users). |
 | `authCallout` | unset | The auth service's callout, a `nats:AuthCallout`, each of whose fields is required: `issuer`, the account public key whose seed signs the service's answers; `xkey`, the curve public key the server seals each request to, without which nats-server sends each connecting client's token to the service unsealed; and `serviceUser`, the `name` of the entry of `users` the service connects as. See [The auth service](#the-auth-service). Unset, the hub renders exactly what it rendered before callouts existed. |
 | `privateProjects` | `false` | The deployment may make a Dispatch project private, as its own requirement for private projects asks. Refused without `authCallout`, beside a `sessionUser`, beside any entry of `users` but `authCallout.serviceUser`, beside the hub's own `listener`, whose user connects by a stored seed, and when `authCallout.serviceUser` is not a `permissions` entry or is granted more than the auth service's grant. See [The auth service](#the-auth-service). |
+| `floorCensus` | unset | The hub's floor census (`packages/envoy/cmd/envoy-floor-census`), run on the VM beside NATS: `image`, an Envoy image pinned as the images above are that carries `/usr/local/bin/envoy-floor-census`, and `hub`, the `hub` label of its series, the host and port of the first server in Dispatch's `NATS_URLS` as that setting writes them, such as `<h>:4222`. The census reads NATS's monitoring port on the VM, so 8222 is opened to nobody for it, and its series are served to the tailnet on 9090. Taken with and without `privateProjects`. Setting it, removing it or changing it replaces the VM, as any change of the template does. |
 
 Only `tailnetAuthKey`, `network` and `subnetwork` may come from another resource's output. Every
 other input takes a value the program knows when it runs, and the plugin refuses an output there,
@@ -96,8 +97,8 @@ It refuses:
   hub's own name or an input it carries into the user data, a child or a refusal: `hostname`,
   `tailnetDnsName`, a tag, `zone`, `machineType`, `diskType`, an image, a user's `machineId`,
   `listenerMachineId` or `dispatchMachineId`, or the listener's `image`, `seedSecret`,
-  `agentSecretsUrl`, `agentSecretsAudience`, `publicUrl` or one of its `allowedHosts`. The
-  error names the input by its path and never its value, as
+  `agentSecretsUrl`, `agentSecretsAudience`, `publicUrl` or one of its `allowedHosts`, or the
+  floor census's `image` or `hub`. The error names the input by its path and never its value, as
   `users[0].machineId: an nkey user seed, which is never an input of the hub (not echoed)`, and a
   seed in the hub's own name as `envoy-infra:gcp:NatsHub: the component's name holds an nkey seed
   (not echoed)`. `network`, `subnetwork` and `tailnetAuthKey` may come from another resource, so a
@@ -133,6 +134,8 @@ It refuses:
   `listener.senderMessageBurst is given without listener.senderMessagesPerMinute, and the listener
   refuses a burst with no rate when it boots`
   ([The listener's sender limit](#the-listeners-sender-limit));
+- a `floorCensus` whose `image` is not pinned as above, or whose `hub` is not one host and port with
+  no scheme, credential or path, which is refused without being quoted;
 - a `listener` on a hub with no `tailnetDnsName`, since the hub renders the address its listener
   answers on from it, as `tailnetDnsName is required for a hub with a listener: …`. Pulumi
   refuses the hub while it previews it, before anything is registered;
@@ -449,12 +452,16 @@ chart's headless Service, `<n>-headless`, also lists 8222, but it adds no reach:
 address (`clusterIP: None`), so its name resolves to the pods' own addresses, and the NetworkPolicy
 on those pods admits only the ports its rules name, whatever name a caller dialled. No reader of the
 hub needs 8222 from another namespace: the kubelet probes from the pod's own node, which the
-NetworkPolicy does not fence; the exporter in each pod reads `localhost:8222`; `kubectl
+NetworkPolicy does not fence; the exporter in each pod reads `localhost:8222`; so does the floor
+census's reader in each pod (`floorCensus`), which answers the census on a port of its own, 7778,
+and answers there the connections of listeners and of the auth service, and nothing of another client's
+([The floor census's readers](clustered-nats-hub.md#the-floor-censuss-readers)); `kubectl
 port-forward` and `exec` reach a pod through the API server; and Managed Prometheus reads the
 exporter's port, 7777. `gcp:NatsHub` opens 8222 only to Google Cloud's health-check probe ranges,
 `130.211.0.0/22` and `35.191.0.0/16` (its firewall `<h>-health-checks` and the VM's own iptables
 rule), from which its group's health check reads `/healthz`; no input widens that, so it has
-nothing to refuse.
+nothing to refuse. Its floor census (`floorCensus`) runs on the VM and reads the port there
+([What the hub's VM runs](#what-the-hubs-vm-runs)).
 
 `privateProjects` is checked when the hub is planned, and renders one thing itself: the server tag
 `server_tags: ["envoy-private-projects"]` after the ping lines (the README's
@@ -715,6 +722,7 @@ order. They are started and never enabled, since `/etc` does not outlive the boo
 | `nats-firewall.service` | A oneshot that stays active once it exits: it adds `INPUT -p tcp -s 130.211.0.0/22,35.191.0.0/16 --dport 8222 -j ACCEPT` and `INPUT -i tailscale0 -p tcp --dport 4222 -j ACCEPT` to the host's iptables with COS's own `/sbin/iptables`, each unless it is there. COS's host firewall accepts incoming connections for SSH alone ([COS firewall](https://cloud.google.com/container-optimized-os/docs/how-to/firewall)): it filters with nf_tables and drops INPUT by default. So without the first rule the health check never reaches NATS, and without the second the tailnet never does either, since Tailscale's image writes its own accept rule for `tailscale0` with iptables-legacy, which does not admit what nf_tables drops. |
 | `nats.service` | `docker run --name nats` of `natsImage` on the host's network, with `/mnt/disks/data/nats` as `/data` and the configuration file mounted read-only, and the arguments `-c /etc/nats/nats-server.conf -js --store_dir /data -m 8222 --server_name <h>`. It is stopped with `docker stop -t 30`. It wants `nats-firewall` and starts after it. |
 | `envoy-listener.service` | Only with a `listener`. Before each start, `/etc/envoy/listener-seed-env /run/envoy/listener.env <seedSecret>` writes the seed to that env file; then `docker run --name envoy-listener` of `listener.image` on the host's network, with `--env-file /run/envoy/listener.env`, `PORT=9020`, `ENVOY_LISTEN_HOST=127.0.0.1`, `ENVOY_ALLOWED_HOSTS=<h>.<tailnetDnsName>` and each of `listener.allowedHosts` after it, comma-separated, `ENVOY_MACHINE_ID=<h>` and `NATS_URLS=nats://127.0.0.1:4222`, in that order, as `gcp/testdata/cloud-config.golden` shows. `ENVOY_SENDER_MESSAGES_PER_MINUTE` and `ENVOY_SENDER_MESSAGE_BURST` follow them, each only when its input is set ([The listener's sender limit](#the-listeners-sender-limit)). `TimeoutStartSec=600` exceeds the fetcher's 590-second maximum: six attempts, each with three 30-second curl limits, separated by five 10-second waits. A seed that cannot be fetched fails the start, and the restart fetches again. It is stopped with `docker stop -t 30`, since the listener's own shutdown takes up to about 20 seconds. It wants `nats` and starts after it. |
+| `envoy-floor-census.service` | Only with `floorCensus`. `docker run --name envoy-floor-census` of `floorCensus.image` on the host's network, with the entrypoint `/usr/local/bin/envoy-floor-census`, `ENVOY_FLOOR_CENSUS_HUB=<floorCensus.hub>`, `ENVOY_FLOOR_CENSUS_SERVERS=http://127.0.0.1:8222` and `ENVOY_FLOOR_CENSUS_METRICS_ADDR=:9090`. Before each start it adds `INPUT -i tailscale0 -p tcp --dport 9090 -j ACCEPT` to the host's iptables, unless it is there. It wants `nats` and starts after it. Its records go to the VM's journal, which a new VM starts empty. |
 
 The container units require `docker.service`, refuse to start unless `/mnt/disks/data` is a mount
 point, so that their state never lands on the tmpfs beneath, and restart 10 seconds after their
@@ -734,9 +742,10 @@ the secret's choosing to the listener's environment, and writes `NATS_NKEY_SEED=
 
 NATS listens for clients on 4222 and serves its monitoring endpoints on 8222, on every interface.
 The hub's VPC firewall rule and `nats-firewall` admit Google's health checks to 8222, and
-`nats-firewall` admits the tailnet's interface, `tailscale0`, to 4222; the hub opens nothing else. So
-the tailnet's policy decides which peers reach 4222. 8222's `/varz`, `/connz` and `/jsz` stay
-closed to the tailnet, as does every port that neither `nats-firewall`, Serve nor COS's own SSH
+`nats-firewall` admits the tailnet's interface, `tailscale0`, to 4222; with `floorCensus` the census's
+unit admits it to 9090, the port of the census's series; the hub opens nothing else. So
+the tailnet's policy decides which peers reach 4222 and 9090. 8222's `/varz`, `/connz` and `/jsz` stay
+closed to the tailnet, as does every port that neither those units, Serve nor COS's own SSH
 rule (tcp/22, accepted on every interface) opens, since Tailscale's own accept rule for
 `tailscale0` does not admit what COS's nf_tables policy drops (see
 [What a first Google Cloud deployment proves](#what-a-first-google-cloud-deployment-proves)). The

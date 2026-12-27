@@ -35,10 +35,8 @@ func WithListenerProtocol(version int) DialOption {
 // ParseListenerProtocol reads one marker from name. An absent marker returns found false.
 // An unreadable name or malformed or repeated marker returns an error.
 func ParseListenerProtocol(name string) (version int, found bool, err error) {
-	for _, r := range name {
-		if r == utf8.RuneError || unicode.IsControl(r) {
-			return 0, false, errListenerProtocol
-		}
+	if !readableName(name) {
+		return 0, false, errListenerProtocol
 	}
 	for word := range strings.SplitSeq(name, " ") {
 		text, marked := strings.CutPrefix(word, ListenerProtocolPrefix)
@@ -60,4 +58,16 @@ func ParseListenerProtocol(name string) (version int, found bool, err error) {
 		found = true
 	}
 	return version, found, nil
+}
+
+// AtListenerProtocolFloor reports whether name carries one readable marker at or above
+// ListenerProtocolFloor. The auth callout admits a listener by it and the floor census counts one by
+// it, so the two cannot disagree on a connection.
+func AtListenerProtocolFloor(name string) bool {
+	version, found, err := ParseListenerProtocol(name)
+	return err == nil && found && version >= ListenerProtocolFloor
+}
+
+func readableName(name string) bool {
+	return !strings.ContainsFunc(name, func(r rune) bool { return r == utf8.RuneError || unicode.IsControl(r) })
 }
