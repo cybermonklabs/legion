@@ -129,7 +129,8 @@ Independent readable replies and authoritative edit readback remain eligible.
 Recorded carries require readable `reason`; Going request and run creation require readable `words`.
 These requirements also apply to older captures, where the scorer applies the same bounded inspection to parsed member names.
 An absent marker does not prove that an older capture retained every raw member; discarded duplicate values cannot be recovered.
-Refused writes and requests that store nothing (dry runs, markdown previews, related-issue searches and delivery-rank reads) supply no judged text, and an ambiguous body on one is not incomplete evidence.
+Refused writes and requests on the routes that the scorer lists as storing nothing (dry-run routes, markdown previews, related-issue searches and delivery-rank reads) supply no judged text, and an ambiguous body on one is not incomplete evidence.
+A dry run that a field of the body asks for, on a route that can store, is not exempt: an ambiguous body on it is incomplete evidence.
 
 Update strict-schema readers before enabling the proxy's new marker value, or deploy them together.
 A reader that predates `bodyIncomplete` rejects either marker; a reader that accepts only `"ambiguous-members"` rejects `"member-inspection-limit"`.

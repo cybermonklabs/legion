@@ -61,6 +61,8 @@ body: |-
   The two-build browser proof uses each page build's Delivery capability: historical builds show
   the chart and both pull-request rows through List, including static PRList imports, while
   builds without Delivery must redirect to Inbox. Both directions retain every emitted asset.
+  The access-log documentation check compares its ordered key list with the emitted request
+  attributes, treating the credential field as optional instead of requiring a text-form sample.
 
   The route-cost report shares text-value decoding without narrowing the text records it accepts:
   repeated whitespace and reordered fields keep their measurements, and malformed fields on an
