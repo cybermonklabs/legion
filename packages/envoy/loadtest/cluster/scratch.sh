@@ -788,6 +788,10 @@ prepare_fill() {
   [ -z "$SEED_MANIFEST" ] || prepare_seed_embedder
   note "prepare: filling meaning_vectors on dispatch through dispatch-fill, a Dispatch with no NATS, until public.meaning_vectors_fill is done"
   prepare_natsfree_apply "${P}dispatch-fill" "$(state .cloudsql.host)" "$(state .cloudsql.login_secret)" "$(state .cloudsql.instance)"
+  # The queue paces itself by production's quota, which would hold a stand-in's fill for an hour.
+  [ -z "$SEED_MANIFEST" ] ||
+    kube set env "deployment/${P}dispatch-fill" DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=1000000000 >/dev/null ||
+    die "prepare: kubectl could not lift dispatch-fill's embedding quota, so it was not started"
   scale_to "${P}dispatch-fill" 1
   deadline=$(($(now) + PREPARE_FILL_SECONDS))
   until [ "$PREPARE_FILL_STATE" = done ]; do
