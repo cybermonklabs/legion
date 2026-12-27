@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Four checks of the shipped time limits are back: the broker's sign-in client check with
+  no give-up set, and the Slack login's source lock, late store and settling of a refused
+  refresh.
+time: 2026-12-27T21:20:00Z
+custom:
+  Issue: INFRA-8088

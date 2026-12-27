@@ -118,6 +118,47 @@ func TestClientCheckWritesWhatTheProviderAnsweredAboutTheClient(t *testing.T) {
 	}
 }
 
+type answeringTransport func(*http.Request) (*http.Response, error)
+
+func (f answeringTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+//nolint:paralleltest // it replaces http.DefaultTransport, which every client of the process with no transport of its own sends through.
+func TestClientCheckRunsWithNoGiveUpSet(t *testing.T) {
+	const issuer = "https://issuer.example"
+	st := storetest.Open(t)
+	shipped := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = shipped })
+	var asked []string
+	began := time.Now()
+	http.DefaultTransport = answeringTransport(func(r *http.Request) (*http.Response, error) {
+		if "https://"+r.URL.Host != issuer {
+			return shipped.RoundTrip(r)
+		}
+		asked = append(asked, r.URL.Path)
+		if end, bounded := r.Context().Deadline(); !bounded || end.Before(began.Add(10*time.Second)) || end.After(time.Now().Add(10*time.Second)) {
+			t.Errorf("%s was sent with the deadline %v (bounded %t), want 10 s after its call", r.URL.Path, end, bounded)
+		}
+		status, body := http.StatusOK, `{"issuer":"`+issuer+`","authorization_endpoint":"`+issuer+`/authorize","token_endpoint":"`+issuer+`/token","jwks_uri":"`+issuer+`/keys","token_endpoint_auth_methods_supported":["client_secret_basic"]}`
+		if r.URL.Path == "/token" {
+			status, body = http.StatusBadRequest, `{"error":"invalid_grant"}`
+		}
+		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})
+	ctx := testwait.Context(t)
+	var logged clientCheckLog
+	checkSignInClient(ctx, approval.SignIn{Issuer: issuer, ClientID: "client"}, nil, st, &logged)
+	status, err := st.SignInStatus(ctx)
+	if err != nil {
+		t.Fatalf("SignInStatus: %v", err)
+	}
+	if status.ClientCheckState == nil || *status.ClientCheckState != string(oidc.ClientCheckReady) {
+		t.Fatalf("the client check wrote %v, want %q", status.ClientCheckState, oidc.ClientCheckReady)
+	}
+	if want := []string{"/.well-known/openid-configuration", "/token"}; !slices.Equal(asked, want) {
+		t.Fatalf("the client check asked for %q, want %q", asked, want)
+	}
+}
+
 func clientCheckLines(records []slog.Record) []string {
 	var lines []string
 	for _, r := range records {
