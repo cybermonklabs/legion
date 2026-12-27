@@ -887,35 +887,28 @@ func attestingAgent(tasks []Task, a Attestation) string {
 	return attester.Line[a.Position-1].Agent
 }
 
-// attestedInPlan reports whether any step of the plan attests the task, which is what makes a pass
-// of it something the merge waits for at all.
-func attestedInPlan(tasks []Task, id string) bool {
-	for _, attester := range tasks {
-		for p := int64(1); p <= int64(len(attester.Line)); p++ {
-			if slices.Contains(plannedAttestedInputs(tasks, attester, p), id) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// independentlyAttested reports whether every implementation this merge carries that the plan
-// attests holds a current pass from an agent that wrote none of it. It asks for no pass the plan
-// does not already ask for: a plan that attests nothing is unchanged. An attestation by an author
-// of the work still covers that work for everything else the gate asks, and only fails to answer
-// this one, so where another pass of the same work stands from an agent that did not write it,
-// this asks for nothing more.
+// independentlyAttested reports whether every implementation this merge carries holds a current
+// pass from a named agent that wrote none of it. It has no exit. An implementation no step attests
+// holds no such pass, so the merge waits for one, and losing the last check that gave one puts the
+// merge back behind this: R24's requirement is not waived by cancelling the check that answered
+// it. An attestation whose step names no agent establishes nobody, so it is no independent pass
+// either: the absence of an identity is not an independent identity. Only a plan that attests
+// nothing reaches no merge gate at all, which is R19's third group and the one waiver.
+//
+// An attestation by an author of the work still covers that work for everything else the gate
+// asks, and only fails to answer this one, so where another pass of the same work stands from an
+// agent that did not write it, this asks for nothing more.
 func independentlyAttested(s State, t Task) bool {
 	for _, id := range mergedImplementations(s.Tasks, t) {
 		input, ok := taskOf(s.Tasks, id)
-		authors := taskAuthors(s.Tasks, id)
-		if !ok || len(authors) == 0 || !attestedInPlan(s.Tasks, id) {
-			continue
+		if !ok {
+			return false
 		}
+		authors := taskAuthors(s.Tasks, id)
 		stands := slices.ContainsFunc(s.Evidence, func(a Attestation) bool {
-			return a.Task == id && currentAttestationPass(s.Tasks, a, input.PassedHead) &&
-				!slices.Contains(authors, attestingAgent(s.Tasks, a))
+			agent := attestingAgent(s.Tasks, a)
+			return a.Task == id && agent != "" && !slices.Contains(authors, agent) &&
+				currentAttestationPass(s.Tasks, a, input.PassedHead)
 		})
 		if !stands {
 			return false
