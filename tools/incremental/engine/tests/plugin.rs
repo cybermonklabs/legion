@@ -1096,6 +1096,45 @@ fn the_answer_for_all_is_no_word_for_a_unit_that_ran_beside_what_it_needs() {
     }
 }
 
+/// While `reads` runs, somebody edits what `makes` made, and puts it back. The answer for all is asked after that.
+#[test]
+fn the_answer_for_all_is_no_word_for_an_output_that_was_edited_and_put_back() {
+    for rests_on in [Question::Output("makes".to_owned(), "text".to_owned()), file("made")] {
+        let scratch = Scratch::new();
+        let (sees, edits) = (own("sees", "makes"), Cell::new(true));
+        let answer = |asker: Option<&str>, asked: &Question| match asked {
+            Question::Own(kind, _) if kind == "view" => steady("the same"),
+            Question::Own(..) => {
+                let (answer, rests_on) = (Some(Answer::Found(scratch.read("made"))), vec![rests_on.clone()]);
+                Given::Full(Full { answer, by_asker: asker.is_none(), rests_on, complete: Complete::Yes, ..full() })
+            }
+            _ => yes(asked),
+        };
+        let run = |name: &str| {
+            if name == "makes" {
+                scratch.write("made", "right");
+                return with_path(done(name, Vec::new()), "text", "made");
+            }
+            let is_edited = edits.take();
+            if is_edited {
+                scratch.write("made", "wrong");
+            }
+            let saw = scratch.read("made");
+            scratch.write("made", "right");
+            scratch.write("seen", &saw);
+            with_path(done(name, vec![got(sees.clone(), &saw)]), "text", "seen")
+        };
+        let reads =
+            Unit { standpoint: Some(own("view", "A")), asker: Some("A".to_owned()), ..needs("reads", &["makes"]) };
+        let mut plugin = Closures::new(vec![unit("makes"), reads], answer, run);
+        scratch.drive(&mut plugin);
+        assert_eq!(scratch.read("seen"), "wrong");
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(scratch.read("seen"), "right", "{rests_on:?}: {ends:?}");
+        assert_eq!(scratch.drive(&mut plugin)["reads"], KEPT);
+    }
+}
+
 #[test]
 fn an_older_record_whose_questions_no_newer_one_has_is_found_for_an_asker() {
     let scratch = Scratch::new();

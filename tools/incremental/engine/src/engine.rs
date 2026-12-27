@@ -18,7 +18,7 @@ use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Why a record is not used for which nobody vouches.
 const UNSEEN: &str = "nobody saw all that its run did";
@@ -920,7 +920,10 @@ impl<'a> Engine<'a> {
                 self.made.insert(at, unit.to_owned());
             }
         }
-        self.settled.insert(unit.to_owned(), Settled { turn: self.turn, outputs });
+        // A unit that can read them starts later than the next tick of the clock, so an edit that is put back after it read
+        // them has a later time than this.
+        let at = Moment::now(SystemTime::now());
+        self.settled.insert(unit.to_owned(), Settled { turn: self.turn, at, outputs });
     }
 
     /// Why the result of this record may not be given to anybody.

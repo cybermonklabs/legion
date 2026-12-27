@@ -3,7 +3,7 @@
 use crate::decide::holds;
 use crate::facts::{Map, Note, NoteNo, Numbers, QuestionNo, Set};
 use crate::message::{Answer, Asker, Complete, Fact, Full, Given, Handed, Kept, Question};
-use crate::place::Search;
+use crate::place::{Below, Search};
 use crate::plugin::Plugin;
 use crate::store::{Maker, Store, output};
 use crate::world::{Moment, Since, World, digest};
@@ -48,6 +48,8 @@ impl Found {
 pub struct Settled {
     /// How many decisions there had been by then. What a later one finds can rest on them.
     pub turn: u64,
+    /// The moment at which they were all in their places. Nothing but an edit changes them after it.
+    pub at: Moment,
     /// The outputs.
     pub outputs: BTreeMap<String, Kept>,
 }
@@ -120,7 +122,7 @@ pub enum Made {
     Counts,
     /// Those that a plug-in names with [`Question::Made`]. They are none while no unit ends.
     Named,
-    /// Those, and what is at the path of an output of a unit that ended.
+    /// Those, and what is at the path of an output of a unit that ended and did not change since then.
     All,
 }
 
@@ -191,17 +193,19 @@ impl Today {
         let question = from.store.facts.questions.get(key.1);
         let is = match question {
             Question::Made(()) if made != Made::Counts => Since::Same,
-            Question::Output(unit, name) => match from.settled.get(unit).and_then(|one| one.outputs.get(name)) {
-                None => Since::CannotTell,
-                Some(Kept::Text(_)) => Since::Same,
-                Some(Kept::Path(path, content)) => {
-                    match from.world.since(&from.world.question(path, content), moment, false) {
-                        Since::Same => Since::Same,
-                        _ if made == Made::All && from.world.has(path, content) => Since::Same,
-                        is => is,
+            Question::Output(unit, name) => {
+                match from.settled.get(unit).and_then(|one| Some((one, one.outputs.get(name)?))) {
+                    None => Since::CannotTell,
+                    Some((_, Kept::Text(_))) => Since::Same,
+                    Some((one, Kept::Path(path, content))) => {
+                        match from.world.since(&from.world.question(path, content), moment, false) {
+                            Since::Same => Since::Same,
+                            _ if made == Made::All && from.is_as_made(one, path, content) => Since::Same,
+                            is => is,
+                        }
                     }
                 }
-            },
+            }
             Question::Own(..) | Question::Units(_) | Question::Asks(_) => {
                 match self.found.get(&key).and_then(|found| found.under.clone()) {
                     None => Since::CannotTell,
@@ -657,16 +661,24 @@ impl Today {
 }
 
 impl Sources<'_> {
-    /// Whether a unit that is settled made what is at the path of this question.
+    /// Whether what is at the path of this question is what a unit that is settled made there.
     fn is_made(&self, question: &Question) -> bool {
         let (Question::File(path) | Question::Tree(path) | Question::Link(path)) = question else { return false };
         let path = self.world.place(path);
-        self.settled.values().flat_map(|one| one.outputs.values()).any(|kept| match kept {
+        let outputs = self.settled.values().flat_map(|one| one.outputs.values().map(move |kept| (one, kept)));
+        outputs.into_iter().any(|(one, kept)| match kept {
             Kept::Path(output, content) => {
-                self.world.places().at(output).is_some_and(|at| path.starts_with(at)) && self.world.has(output, content)
+                self.world.places().at(output).is_some_and(|at| path.starts_with(at))
+                    && self.is_as_made(one, output, content)
             }
             Kept::Text(_) => false,
         })
+    }
+
+    /// Whether nobody changed this output since its unit was settled, not even for a while.
+    fn is_as_made(&self, unit: &Settled, output: &Below, content: &str) -> bool {
+        self.world.has(output, content)
+            && self.world.since(&self.world.question(output, content), unit.at, true) == Since::Same
     }
 }
 
