@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -79,10 +78,10 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		if !limited {
 			kept = listAnswerKeyFor(r.WithContext(validation), eventFeedRoute, key, "")
 			kept.etag = s.eventFeedETag(scopeCacheReader(validation, who), basis, options, kept.sight, trees)
-			if answerNotModified(w, r, kept.etag) {
+			if basis.stored && answerNotModified(w, r, kept.etag) {
 				return
 			}
-			if s.listAnswers.answer(w, kept) {
+			if basis.stored && s.listAnswers.answer(w, kept) {
 				return
 			}
 		}
@@ -200,9 +199,6 @@ func (s *server) issueEventBasis(ctx context.Context, page string, arguments []a
 	}
 	if err != nil {
 		return eventFeedBasis{}, fmt.Errorf("read the issue's event sequence: %w", err)
-	}
-	if !basis.stored {
-		basis.scopes += "|unknown " + rand.Text()
 	}
 	basis.held = true
 	return basis, nil

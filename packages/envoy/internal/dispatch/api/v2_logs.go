@@ -352,10 +352,10 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	if !limited {
 		kept = listAnswerKeyFor(r.WithContext(validation), eventFeedV2Route, key, "")
 		kept.etag = s.eventFeedV2ETag(scopeCacheReader(validation, who), basis, read, kept.sight, trees)
-		if answerNotModified(w, r, kept.etag) {
+		if basis.stored && answerNotModified(w, r, kept.etag) {
 			return
 		}
-		if s.listAnswers.answer(w, kept) {
+		if basis.stored && s.listAnswers.answer(w, kept) {
 			return
 		}
 	}

@@ -6,7 +6,6 @@ import (
 	"compress/gzip"
 	"container/list"
 	"context"
-	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -113,7 +112,7 @@ var commentListStorageSQL = `(case when ` + store.ScopeCacheReadySQL + ` then ` 
 
 func (s *commentListStamp) settle() {
 	if s.storage == "" {
-		s.storage, s.unstored = "missing "+rand.Text(), true
+		s.storage, s.unstored = "missing", true
 	}
 }
 
@@ -242,7 +241,7 @@ func (s *server) commentListAnswer(ctx context.Context, who model.Actor, owner o
 	}
 	var answer *commentList
 	var err error
-	if kept := s.commentLists.get(key); kept != nil && kept.createdAt.Equal(basis.createdAt) &&
+	if kept := s.commentLists.get(key); !basis.unstored && kept != nil && kept.createdAt.Equal(basis.createdAt) &&
 		kept.storage == basis.storage && kept.epoch == basis.epoch {
 		answer, err = s.updateCommentList(ctx, who, kept, owner, filter, trees)
 	} else {

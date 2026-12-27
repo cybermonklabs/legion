@@ -646,11 +646,11 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	trees := wantsDisplayTrees(r)
 	etag := s.artifactCommentsV2ETag(scopeCacheReader(validation, who), artifact.ID, basis, query, trees)
-	if answerNotModified(w, r, etag) {
+	if basis.keeps() && answerNotModified(w, r, etag) {
 		return
 	}
 	kept := listAnswerKeyFor(r.WithContext(validation), artifactCommentsV2Route, artifact.ID, etag)
-	if s.listAnswers.answer(w, kept) {
+	if basis.keeps() && s.listAnswers.answer(w, kept) {
 		return
 	}
 	ctx, tx, current, err := s.beginCommentListSnapshot(r.Context(), owner)
