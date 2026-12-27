@@ -174,10 +174,10 @@ func seedRelatedRankItems(t *testing.T, database *store.Store, project string, t
 // is not told of at a sixty-first of the rows (seedNearCopyPlanCorpus), and holds the match's plan
 // on every run to what the plan for its values does there: it reads search_items only by probes of
 // its word index and reads none of its rows any other way (requireSearchItemsReadByWordProbes).
-// Each spec's 20 filler words keep about eight rows of search_items a page, near the
+// Each spec's 16 filler words keep about nine rows of search_items a page, near the
 // production-sized seed's 9.8, where the generic plan, which takes the lexemes for ten, reads the
-// whole table instead of probing ten times; on the gate's corpus, with 40, it probes too, and the
-// check could not tell the two plans apart. The pool prepares every statement it sends, and
+// whole table instead of probing ten times; from 20 words on it probes too, and the check could not
+// tell the two plans apart. The pool prepares every statement it sends, and
 // Postgres may run a prepared statement's sixth and later runs under the generic plan it keeps,
 // which an unpinned connection does here from its sixth run. The control is that generic plan,
 // which a connection that keeps generic plans (plan_cache_mode = force_generic_plan) runs: it must
@@ -186,7 +186,7 @@ func TestTheKeywordMatchRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	_, database, _ := newTestServer(t, testServerOptions{})
-	seedNearCopyPlanCorpus(t, database, 20)
+	seedNearCopyPlanCorpus(t, database, 16)
 	picked := relatedTerms{}
 	quoted := make([]string, 0, 4)
 	for k := range 4 {
