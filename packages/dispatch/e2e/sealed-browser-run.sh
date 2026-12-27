@@ -9,9 +9,6 @@ printf 'startup phase %s sealed browser launcher entered\n' "$EPOCHREALTIME" >&2
 if [[ -n ${BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE:-} ]]; then
   export DISPATCH_E2E_PG_TEMPLATE="${TEST_SRCDIR:?}/$BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE"
 fi
-if [[ -n ${BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK:-} ]]; then
-  export DISPATCH_E2E_CHROMIUM_NETLINK="${TEST_SRCDIR:?}/$BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK"
-fi
 
 case ${1:-} in
   embedder)
