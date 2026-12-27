@@ -244,7 +244,7 @@ func TestTheBaseRelaysAReleaseOneReplyInAMovedIssueThreadOnce(t *testing.T) {
 	root := releaseOneIssueMessage(t, base, issue, "The moved issue thread's root, to the claimant.", "session:"+claimant, nil)
 	requireReleaseOneDeliveredOnce(t, roll, root, claimant, releaseOneOnTime, "the moved thread's root")
 	if !releaseOneMovedPost(t, roll.database, root) {
-		t.Fatalf("the base's issue message %s has no comment twin: the mirror carried nothing", root)
+		t.Fatalf("the base's issue message %s has no comment", root)
 	}
 	reply := releaseOneID(t, "release 1's reply in the moved thread", releaseOneCall(t, head, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 		map[string]any{"body": "Release 1's reply in the moved thread.", "reply_to": root, "mentions": []map[string]string{{"target": "session:" + claimant}}},
@@ -284,7 +284,7 @@ func TestAReplyInAMovedThreadGoesToItsRecipientOnBothBuilds(t *testing.T) {
 			what := "a message to " + cmp.Or(target, "nobody") + " edited on " + editor.name
 			root := releaseOneIssueMessage(t, base, issue, "Can this ship?", target, nil)
 			if !releaseOneMovedPost(t, roll.database, root) {
-				t.Fatalf("%s has no comment twin: the mirror carried nothing", what)
+				t.Fatalf("%s has no comment", what)
 			}
 			requireReleaseOneStatus(t, "the edit of "+what, releaseOneCall(t, editor.process, http.MethodPatch, "/api/v1/comments/"+root,
 				map[string]any{"body": "Can this ship? [another](dispatch://agent/" + added + ")"}, asReleaseOnePerson()), http.StatusOK)
@@ -349,18 +349,18 @@ func TestAnIntentPastItsBoundIsFailedAndNeverSent(t *testing.T) {
 	ageReleaseOneAttempts(t, roll.database, post)
 
 	var message string
-	releaseOneScan(t, roll.database, "write a base message whose intent is past its bound", `
-		with written as (
-			insert into messages (author, body, target, created_at)
-			values ('{"kind":"user","id":"alice"}', 'A base message past its intent''s bound.', 'session:' || $1, now() - make_interval(secs => $2) - interval '1 hour')
-			returning id
-		), attempt as (
+	releaseOneScan(t, roll.database, "write a base message", `
+		insert into messages (author, body, target, created_at)
+		values ('{"kind":"user","id":"alice"}', 'A base message past its intent''s bound.', 'session:' || $1, now() - make_interval(secs => $2) - interval '1 hour')
+		returning id::text`, []any{s, untried}, &message)
+	releaseOneExec(t, roll.database, "write the base message's intent past its bound", `
+		with attempt as (
 			insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, created_at)
-			select id, 1, 'steer', $1, 'pending', '{"kind":"user","id":"alice"}', now() - make_interval(secs => $2) - interval '1 hour' from written
+			values ($1::uuid, 1, 'steer', $2, 'pending', '{"kind":"user","id":"alice"}', now() - make_interval(secs => $3) - interval '1 hour')
 		)
 		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, created_at, next_attempt_at)
-		select 'message', id, 'session:' || $1, 1, $1, 'direct', 'steer', id::text || ':steer', now() - make_interval(secs => $2) - interval '1 hour', now()
-		from written returning post_id::text`, []any{s, untried}, &message)
+		values ('message', $1::uuid, 'session:' || $2, 1, $2, 'direct', 'steer', $1::uuid::text || ':steer', now() - make_interval(secs => $3) - interval '1 hour', now())`,
+		message, s, untried)
 
 	failed := testwait.Until(t, "the base to record its intent past the bound failed", func() (string, bool) {
 		var state string
@@ -1396,7 +1396,7 @@ func TestABaseNodedDirectPostResolvesOnTheHeadBeforeAndAfterTheCensus(t *testing
 	releaseFirst()
 	roll.startBase(t)
 	// The base's census names a comment from its comment.created event alone; the post the base
-	// writes is a message to it, whose comment the mirror writes with no node, so only release 1's
+	// writes is a message to it, whose comment the bridge makes with no node, so only release 1's
 	// census gives that one a node.
 	testwait.Until(t, "the base's census to give "+post+" a node", func() ([]string, bool) {
 		parties, ok := releaseOneParties(t, roll.database, post)

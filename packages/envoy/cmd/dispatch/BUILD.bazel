@@ -1337,6 +1337,12 @@ RELEASE_ONE_TWOBUILD = [
     "TestTheBaseReadsACopiedPostsBlocksAfterTheMigrateStep",
     "TestABaseProcessCountsNoDirectPostReference",
     "TestAMovedPostDeletedOnTheBaseGivesNoBlockText",
+    "TestABaseActOnAPostReleaseOneChangedCarriesTheActAlone",
+    "TestAReleaseOneDeleteReadsOnTheBaseAsItsOwn",
+    "TestBothBuildsNumberTheAttemptsOfAMessageAlike",
+    "TestEachWayTheBaseOpensAnAttemptWorksOnItsOwnPost",
+    "TestARollbackSendsNoRetryOfReleaseOneAgain",
+    "TestAFailedMentionOfReleaseOneLeavesTheSessionItsCopy",
 ]
 
 _RELEASE_ONE_TWOBUILD_PARTS = {

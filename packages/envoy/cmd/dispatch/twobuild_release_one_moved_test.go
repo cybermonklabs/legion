@@ -657,14 +657,14 @@ func TestADirectPostDrainedByBothBuildsKeepsItsReferences(t *testing.T) {
 // keeps the notice's forward_unconfirmed. A base message to the role on no issue and no document is
 // one the base publishes and neither keeps nor settles, as main does, its broker appending no event
 // of such a message, while a later base post still reaches its session on time; release 1 keeps it
-// once the last base process has ended. A release-1 Retry of it fares as the one on an issue, whose
+// once it holds the outbox. A release-1 Retry of it fares as the one on an issue, whose
 // owner key the base reads none of, except that release 1 settles that attempt failed with no
 // receipt, a carried post with no owner having no owner to append one on, so the row reads the
 // attempt's own row; and a later notice, of the base's own role message on an issue, is settled
-// by the base. With the records of that second copy's end put back past their 73 hours while the
-// base holds the outbox, the base's prune deletes the message-kind record and the comment-kind
-// record survives; release 1 still settles the attempt, and its prune then deletes the
-// comment-kind record.
+// by the base. With the record of that second copy's end put back past its 73 hours while the base
+// holds the outbox, beside a message-kind record as old, the base's prune deletes the message-kind
+// record and the comment-kind record survives; release 1 still settles the attempt, and its prune
+// then deletes the comment-kind record.
 func TestAKeptRoleCopysEndIsSettledByReleaseOne(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, true)
@@ -744,9 +744,9 @@ func TestAKeptRoleCopysEndIsSettledByReleaseOne(t *testing.T) {
 	}
 
 	aged := retried[ownerless]
-	if records := releaseOneKeptRecords(t, roll.database, aged); !slices.Contains(records, listenerwire.DispatchPostMessage) {
-		t.Errorf("the record of the end of release 1's copy of %s has no message-kind twin for the base's prune to delete, its records being of kinds %v", ownerless, records)
-	}
+	releaseOneExec(t, roll.database, "write a message-kind record of the end of "+ownerless+"'s copy, for the base's prune to delete", `
+		insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id, forward_unconfirmed)
+		values ($1, $2, 'message', $3::uuid, false) on conflict do nothing`, aged.envelope, role, ownerless)
 	releaseOneExec(t, roll.database, "put the records of the end of "+ownerless+"'s copy past their 73 hours", `
 		update kept_delivery_expiries set recorded_at = now() - make_interval(secs => $4)
 		where envelope_id = $1 and role = $2 and post_id = $3::uuid`, aged.envelope, role, ownerless, (store.KeptDeliveryExpiryRetention + time.Hour).Seconds())
@@ -763,7 +763,7 @@ func TestAKeptRoleCopysEndIsSettledByReleaseOne(t *testing.T) {
 	})
 	t.Logf("phase=base prune wait elapsed=%s", time.Since(pruneWait))
 	if records := releaseOneKeptRecords(t, roll.database, aged); !slices.Contains(records, listenerwire.DispatchPostComment) {
-		t.Errorf("the comment-kind record of the end of release 1's copy of %s is gone with the message-kind one past 73 hours: the base pruned it (%s), or the mirror carried the delete to it",
+		t.Errorf("the comment-kind record of the end of release 1's copy of %s is gone with the message-kind one past 73 hours: the base pruned it (%s)",
 			ownerless, releaseOneLacksKeptExpirySkip)
 	}
 

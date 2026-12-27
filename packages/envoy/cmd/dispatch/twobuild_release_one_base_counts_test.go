@@ -128,13 +128,13 @@ func releaseOneShiftKeptCount(t *testing.T, database *store.Store, ask string, b
 // issue K's referenced_by_count and that of K's open ask A, at v1 and v2, for session S, for
 // session T outside S's conversation and for bob, a person main's sight rule does not admit to it
 // who reads K and A; an issue comment naming both raises each by one. Release 1 then writes a
-// direct post to S naming K and A and a reply naming K in S's direct thread that the base started,
-// which the mirror keeps as a message too; once release 1's block index has written their
-// references, no release-1 process runs, and the test writes by SQL a refs row from the reply's
-// message to K, which no build writes for a message of no issue. Marked, A's kept row is counted
+// direct post to S naming K and A and a reply naming K in S's direct thread that the base started;
+// once release 1's block index has written their references, no release-1 process runs, and the
+// test writes by SQL a refs row from the message that starts the thread to K, which no build writes
+// for a message of no issue. Marked, A's kept row is counted
 // again by the base's own worker, and a base process reads that row: raising its count by SQL
 // raises A's count by as much. Every reader's counts on the base are then those the issue comment
-// left: the base counts neither post nor the message side's reference.
+// left: the base counts neither post nor that message's reference.
 //
 // Production changes that fail it, each a base at RELEASE_ONE_BASE_COMMIT with only that filter of
 // the key-rules change's reverted: its reference-count filter, and bob's count of K rises; the
@@ -189,16 +189,12 @@ func TestABaseProcessCountsNoDirectPostReference(t *testing.T) {
 	if !releaseOneMovedPost(t, roll.database, moved) {
 		t.Fatalf("the base's direct message %s has no comment of its id", moved)
 	}
-	if mirrored := releaseOneCount(t, roll.database, "count the reply's message side",
-		`select count(*) from messages where id = $1::uuid and issue_key is null`, reply); mirrored != 1 {
-		t.Fatalf("the mirror keeps %d message rows of release 1's reply %s, want one of no issue", mirrored, reply)
-	}
 	releaseOneIndexReferences(t, roll.database, post, reply)
 
 	var seededAt time.Time
 	releaseOneScan(t, roll.database, "read the seed's time", `select clock_timestamp()`, nil, &seededAt)
-	releaseOneExec(t, roll.database, "the reply's message side's reference to K",
-		`insert into refs (from_kind, from_id, kind, to_kind, to_id) values ('message', $1, 'mentions', 'issue', $2)`, reply, key)
+	releaseOneExec(t, roll.database, "the direct message's reference to K",
+		`insert into refs (from_kind, from_id, kind, to_kind, to_id) values ('message', $1, 'mentions', 'issue', $2)`, moved, key)
 	releaseOneExec(t, roll.database, "a mark of A", `insert into backlink_marks (target_kind, target_id) values ('ask', $1)`, ask)
 	releaseOneExec(t, roll.database, "wake the kept count's worker", `select pg_notify('dispatch_backlink_marks', '')`)
 	testwait.Until(t, "the base's kept-count worker to count ask "+ask+" again and take its mark, with no pending row left", func() (int, bool) {
@@ -227,7 +223,7 @@ func TestABaseProcessCountsNoDirectPostReference(t *testing.T) {
 	for _, reader := range readers {
 		for version, counts := range releaseOneCountsOf(t, base, reader, key, ask) {
 			if counts != want[reader.name][version] {
-				t.Errorf("the base's counts of %s and of its ask at %s for %s are %v, want %v: it counts release 1's direct post, the reply or the reply's message side",
+				t.Errorf("the base's counts of %s and of its ask at %s for %s are %v, want %v: it counts release 1's direct post, its reply or the message that starts the thread",
 					key, version, reader.name, counts, want[reader.name][version])
 			}
 		}

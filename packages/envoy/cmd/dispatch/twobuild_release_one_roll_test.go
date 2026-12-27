@@ -620,7 +620,7 @@ func releaseOnePostRows(t *testing.T, database *store.Store, post string) string
 		order by 1`, post), "\n")
 }
 
-// releaseOneMovedPost is the comment of the message id: the copy and the mirror keep the id.
+// releaseOneMovedPost is whether the message id has its comment, which keeps the id.
 func releaseOneMovedPost(t *testing.T, database *store.Store, id string) bool {
 	t.Helper()
 	return releaseOneCount(t, database, "read the comment of "+id, `select count(*) from comments where id = $1::uuid`, id) == 1

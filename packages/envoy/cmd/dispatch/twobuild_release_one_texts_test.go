@@ -40,8 +40,8 @@ func releaseOneBlockCardText(t *testing.T, p *dispatchProcess, ref string) strin
 }
 
 // TestTheBaseReadsACopiedPostsBlocksAfterTheMigrateStep: the base writes an issue post and indexes
-// it, then this tree's migrate step runs beside the base with no process of release 1 started, so
-// no texts arm runs. The step's copy queues revision 1 of the post, and its drain records that
+// it, then this tree's migrate step runs beside the base with no process of release 1 started. The
+// step's copy queues revision 1 of the post, and its drain records that
 // revision's block texts: no row of the post is left in comment_block_texts_owed, the base's block
 // card of the post's paragraph, read by the comment's address as the dashboard reads it, holds the
 // paragraph's text, and the base takes a reply on that block quoting words of it.

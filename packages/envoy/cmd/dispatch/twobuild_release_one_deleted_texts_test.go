@@ -1,9 +1,8 @@
 //go:build twobuild_release_one
 
-// The row of a moved post's block texts once the post is deleted (c-rollout step 19): the base
-// reads a comment block's text from comment_block_texts alone, so a delete on either side must
-// leave no revision's text there, and release 1's texts arm must record none for a revision that
-// was still queued when the post was deleted.
+// The row of a moved post's block texts once the post is deleted (c-rollout rows (2) and (3)): the
+// base reads a comment block's text from comment_block_texts alone, so a delete on either build must
+// leave no revision's text there, also none that only release 1 stored.
 
 package main
 
@@ -102,18 +101,15 @@ func releaseOneDeletedRevision(stem string) string {
 }
 
 // TestAMovedPostDeletedOnTheBaseGivesNoBlockText: the base writes issue posts P and P2 and indexes
-// them before release 1's migrate step, which records revision 1's block texts of each. While the
-// test holds release 1's moved-posts lease, a base message-route edit of each queues its revision 2
-// and release 1's comment route deletes P2; a release-1 process started with the lease free then
-// runs its texts arm, which records P's revision 2 and drops P2's. The base reads P's blocks by the
-// comment's address with each revision's text, unpinned and pinned. Once a base message-route
-// delete of P, no read by the base of a block of P or of P2 by the comment's address under the
-// person scope, unpinned or pinned to any revision, gives any of its text.
+// them before release 1's migrate step, which records revision 1's block texts of each. Release 1
+// then edits both, so revision 2's texts are on the comment alone, and the base reads the blocks by
+// the comment's address with each revision's text, unpinned and pinned. Once the base deletes P on
+// its message route and release 1 deletes P2, no read by the base of a block of either by the
+// comment's address under the person scope, unpinned or pinned to any revision, gives any of its
+// text.
 //
-// Production changes that fail it: a mirrored base delete that queues its revision for the texts
-// arm in place of clearing the recorded texts (base_delete_queues_texts.patch): P's reads give
-// revision 1's and revision 2's texts; and a texts arm that records the queued revision of a
-// deleted post (texts_arm_records_deleted.patch): P2's reads pinned to revision 2 give its text.
+// Production change that fails it: a bridged delete that leaves comment_block_texts as it is, and
+// P's reads give both revisions' texts.
 func TestAMovedPostDeletedOnTheBaseGivesNoBlockText(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, false)
@@ -146,58 +142,31 @@ func TestAMovedPostDeletedOnTheBaseGivesNoBlockText(t *testing.T) {
 		return releaseOneStrings(t, roll.database, "list the current blocks of "+post,
 			`select block_id from comment_blocks where comment_id = $1::uuid and position is not null order by position`, post)
 	}
-	pBlocks, p2Blocks := currentBlocks(p), currentBlocks(p2)
-	if len(pBlocks) != 3 || len(p2Blocks) != 3 {
-		t.Fatalf("after the migrate step P holds the blocks %v and P2 %v, want their three paragraphs each", pBlocks, p2Blocks)
-	}
-	for index, paragraph := range itemblocks.Split(p2First) {
-		requireReleaseOneDeletedBlockText(t, base, releaseOneDeletedBlockRef(issue, p2, p2Blocks[index], 1), paragraph.Text, "P2 at revision 1")
-	}
-
-	holdArm := holdWorkerLeases(t, "release 1's texts arm", roll.database, []string{docs.MovedPostsLease}, head)
-	for post, body := range map[string]string{p: pSecond, p2: p2Second} {
-		requireReleaseOneStatus(t, "the base's edit of "+post, releaseOneCall(t, base, http.MethodPatch, "/api/v1/messages/"+post,
-			map[string]any{"body": body}, asReleaseOnePerson()), http.StatusOK)
-		if queued := releaseOneCount(t, roll.database, "count the queued revision 2 of "+post,
-			`select count(*) from comment_block_texts_owed where comment_id = $1::uuid and revision = 2`, post); queued != 1 {
-			t.Fatalf("the base's edit of %s queued %d rows of revision 2 for the texts arm, want one", post, queued)
+	posts := []struct{ name, id, first, second string }{{"P", p, pFirst, pSecond}, {"P2", p2, p2First, p2Second}}
+	for _, post := range posts {
+		firstBlocks, firstSplit := currentBlocks(post.id), itemblocks.Split(post.first)
+		if len(firstBlocks) != len(firstSplit) {
+			t.Fatalf("after the migrate step %s holds the blocks %v, want one for each of its %d paragraphs", post.name, firstBlocks, len(firstSplit))
 		}
-	}
-	requireReleaseOneStatus(t, "release 1's delete of P2", releaseOneCall(t, head, http.MethodDelete, "/api/v1/comments/"+p2, nil, asReleaseOnePerson()), http.StatusOK)
-	if queued := releaseOneCount(t, roll.database, "count P2's queued revisions",
-		`select count(*) from comment_block_texts_owed where comment_id = $1::uuid`, p2); queued == 0 {
-		t.Fatalf("release 1's delete of P2 took its queued revision, so no run of the texts arm meets it")
-	}
-	// The arm runs in a release-1 process's moved posts' tick, at the process's start and then a full
-	// interval (30 s) after a tick whose lease the test held. A process started with the lease free
-	// and the periods of that lease forgotten runs it at its start; no base process takes that lease.
-	stop(t, head)
-	holdArm()
-	releaseOneExec(t, roll.database, "forget the periods the moved posts' tick served",
-		`delete from duty_passes where lease = $1 or lease like $1 || '/%'`, docs.MovedPostsLease)
-	roll.startHead(t)
-	testwait.Until(t, "release 1's texts arm to drain P's and P2's queued revisions", func() (int, bool) {
-		queued := releaseOneCount(t, roll.database, "count P's and P2's queued revisions",
-			`select count(*) from comment_block_texts_owed where comment_id = any($1::uuid[])`, []string{p, p2})
-		return queued, queued == 0
-	})
-
-	pSecondBlocks := currentBlocks(p)
-	pSecondSplit := itemblocks.Split(pSecond)
-	if len(pSecondBlocks) != len(pSecondSplit) {
-		t.Fatalf("after the base's edit P holds the blocks %v, want one for each of its %d paragraphs", pSecondBlocks, len(pSecondSplit))
-	}
-	for index, paragraph := range itemblocks.Split(pFirst) {
-		requireReleaseOneDeletedBlockText(t, base, releaseOneDeletedBlockRef(issue, p, pBlocks[index], 1), paragraph.Text, "P at revision 1")
-	}
-	for index, paragraph := range pSecondSplit {
-		for _, pin := range []int{0, 2} {
-			requireReleaseOneDeletedBlockText(t, base, releaseOneDeletedBlockRef(issue, p, pSecondBlocks[index], pin), paragraph.Text, "P at revision 2")
+		requireReleaseOneStatus(t, "release 1's edit of "+post.name, releaseOneCall(t, head, http.MethodPatch, "/api/v1/comments/"+post.id,
+			map[string]any{"body": post.second}, asReleaseOnePerson()), http.StatusOK)
+		secondBlocks, secondSplit := currentBlocks(post.id), itemblocks.Split(post.second)
+		if len(secondBlocks) != len(secondSplit) {
+			t.Fatalf("after release 1's edit %s holds the blocks %v, want one for each of its %d paragraphs", post.name, secondBlocks, len(secondSplit))
+		}
+		for index, paragraph := range firstSplit {
+			requireReleaseOneDeletedBlockText(t, base, releaseOneDeletedBlockRef(issue, post.id, firstBlocks[index], 1), paragraph.Text, post.name+" at revision 1")
+		}
+		for index, paragraph := range secondSplit {
+			for _, pin := range []int{0, 2} {
+				requireReleaseOneDeletedBlockText(t, base, releaseOneDeletedBlockRef(issue, post.id, secondBlocks[index], pin), paragraph.Text, post.name+" at revision 2")
+			}
 		}
 	}
 
 	requireReleaseOneStatus(t, "the base's delete of P", releaseOneCall(t, base, http.MethodDelete, "/api/v1/messages/"+p, nil, asReleaseOnePerson()), http.StatusOK)
+	requireReleaseOneStatus(t, "release 1's delete of P2", releaseOneCall(t, head, http.MethodDelete, "/api/v1/comments/"+p2, nil, asReleaseOnePerson()), http.StatusOK)
 	requireReleaseOneNoDeletedText(t, roll, base, issue, p, pStem, "P, deleted on the base")
-	requireReleaseOneNoDeletedText(t, roll, base, issue, p2, p2Stem, "P2, deleted on release 1 with a base edit queued")
+	requireReleaseOneNoDeletedText(t, roll, base, issue, p2, p2Stem, "P2, deleted on release 1")
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }

@@ -3,8 +3,8 @@
 // (startAzureEmbeddingsFake), each under a key of its own so each call names its build; the test
 // holds the block-index and forms leases (holdWorkerLeases) and frees them with only the build it
 // lets drain running; and a trigger only the test installs counts, per post, the writes that set
-// body_sha256 on a kind's block state with the mirroring guard off, which leaves out the window
-// arm's marker clear and the pair's carried writes. It carries no build tag, so both inners hold it.
+// body_sha256 on a kind's block state with dispatch.mirroring off, which leaves out the window
+// arm's marker clear and the comments the bridge makes. It carries no build tag, so both inners hold it.
 
 package main
 
@@ -48,8 +48,8 @@ func (r *releaseOneIndexRoll) startIndexedHead(t *testing.T) *dispatchProcess {
 }
 
 // holdIndex holds the block-index lease, release 1's moved-posts lease and each name of the forms
-// drain's lease from the test, so no build indexes or windows a post, records a carried text or
-// drains a forms queue until the returned release.
+// drain's lease from the test, so no build indexes or windows a post or drains a forms queue until
+// the returned release.
 func (r *releaseOneIndexRoll) holdIndex(t *testing.T, label string, processes ...*dispatchProcess) func() {
 	t.Helper()
 	return holdWorkerLeases(t, label, r.database, append([]string{docs.BlockIndexLease, docs.MovedPostsLease}, formsLeases...), processes...)
@@ -71,7 +71,7 @@ func (r *releaseOneIndexRoll) writeThenStartIndexedBase(t *testing.T, write func
 }
 
 // installReleaseOneIndexCounter installs the trigger that counts each write of body_sha256 on a
-// comment's or a message's block state made with the mirroring guard off.
+// comment's or a message's block state made with dispatch.mirroring off.
 func installReleaseOneIndexCounter(t *testing.T, database *store.Store) {
 	t.Helper()
 	releaseOneExec(t, database, "install the index counter", `
