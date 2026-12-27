@@ -724,11 +724,12 @@ An isolated pair changes only the URL's database name (including any query `dbna
 Bazel builds the web app and every Go program the profile runs: `//packages/dispatch:web_dist`; `//packages/envoy:dispatch_e2e_binaries` with the server, the dev OIDC issuer and natsd; and `//packages/envoy:dispatch_e2e_verified_github_binaries` with the listener, its `fixturebuckets` and the IAP server.
 `//packages/dispatch:e2e_verified_github` is the suite of the targets that run the profile over them, all but BODIES.
 Each target runs one shard: one stack with its own PostgreSQL, and one Chromium worker.
+Its `cpu:2` tag reserves two CPUs only where Bazel runs the test locally, and reserves nothing on a remote executor (`bazel/remote/README.md`).
 The `e2e_verified_github_ui_*` targets split UI and ACCOUNT between them.
 The `e2e_verified_github_events_*` targets split CACHE and the Verification CI rows, and they alone start JetStream, the PostgreSQL notification relay and the real webhook listener (`DISPATCH_E2E_GITHUB_EVENTS=1`).
-They also set `DISPATCH_TEST_DELIVERY_SHORT_HOLDS=1`, which halves the time a restarted Dispatch waits before it takes over a delivery intake, so the row that restarts both processes ends within its target's 60 s.
+They also set `DISPATCH_TEST_DELIVERY_SHORT_HOLDS=1`, so the row that restarts both processes ends within its target's 60 s: a restarted Dispatch waits half as long before it takes over a delivery intake, and an event whose write failed is delivered again after 1 s instead of 10.
 `e2e/shard-reporter.ts` places each row on one shard by the row times in `e2e/verified-github-shard-weights.json`, so a new row needs no change to a target.
-A target fails when its shard ran no row.
+A target fails when its shard selected no row.
 It keeps the names of the rows it selected and ran under `rows/` in its undeclared outputs, and `e2e/tools/leg-rows.ts` checks from the lists of a lane's targets that each row ran on exactly one.
 When a target comes near its 60 s, read the row times again from the targets' `playwright-report.json` files, or raise the lane's shard count in `_VERIFIED_GITHUB_SHARDS` (`packages/dispatch/BUILD.bazel`).
 

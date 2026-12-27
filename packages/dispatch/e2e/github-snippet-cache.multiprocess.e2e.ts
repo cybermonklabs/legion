@@ -501,15 +501,16 @@ test("a dead read claimant cannot publish after replacement", async ({ page }) =
   }
 });
 
+const pastTheSameMillisecond = 10;
+
 async function validityAcrossHits(
   context: BrowserContext,
   source: Source,
-  version: 1 | 2,
-  apart: number
+  version: 1 | 2
 ) {
   const query = { blob: blobOf(source.commit, source.paths[0]), from: 10, to: 12 };
   const first = await readThroughBoth(context, source.repo, query, version);
-  await sleep(apart);
+  await sleep(pastTheSameMillisecond);
   const second = await readThroughBoth(context, source.repo, query, version);
   return {
     first: first.map((read) => read.validityMs ?? -1),
@@ -548,7 +549,7 @@ test("visibility expires at twenty-four hours with and without event coverage", 
     });
     const decided = await githubAuthority({ kind: "visibility", repository: source.repo });
     const before = await previewCounter(source.repo);
-    const hits = await validityAcrossHits(page.context(), source, version, 1_500);
+    const hits = await validityAcrossHits(page.context(), source, version);
     for (const validity of [...hits.first, ...hits.second]) {
       expect(
         validity,
@@ -627,7 +628,7 @@ test("private proof expires at one hour or earlier token expiry", async ({ page 
       repository: source.repo,
     });
     const before = await previewCounter(source.repo);
-    const hits = await validityAcrossHits(page.context(), source, version, 1_500);
+    const hits = await validityAcrossHits(page.context(), source, version);
     expect(
       Math.max(...hits.second),
       "the proof's validity after a second hit, which counts down"
@@ -2282,9 +2283,10 @@ test("failed durable application is retried before acknowledgement", async ({ pa
     }
     expect(await appliedEffects(delivery), "effects of the delivery while its write fails").toBe(0);
 
-    const beforeRestart = await failure.attempts();
+    let attemptsAtLastStop = 0;
     for (const target of ["a", "b"] as const) {
       await stopProcess(target);
+      attemptsAtLastStop = await failure.attempts();
       await startProcess(target);
     }
     await expect
@@ -2292,7 +2294,7 @@ test("failed durable application is retried before acknowledgement", async ({ pa
         message: "durable writes the redelivery reached after both restarts",
         timeout: 120_000,
       })
-      .toBeGreaterThan(beforeRestart);
+      .toBeGreaterThan(attemptsAtLastStop);
     for (const info of await intakeConsumers(nc, stored.stream, subject)) {
       expect(
         info.ack_floor.stream_seq,
