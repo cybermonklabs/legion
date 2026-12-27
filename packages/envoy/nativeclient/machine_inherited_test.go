@@ -528,7 +528,7 @@ func TestMachineInheritedPageWithNoProgressWaitsBeforeItIsAskedAgain(t *testing.
 			req = again
 		}
 	})
-	t.Run("truncated without progress", func(t *testing.T) {
+	t.Run("truncated held then durable", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t, activatedAt(10), func(cfg *nativeclient.Config) { cfg.BufferFrames = 1 })
 		req := inheritedOffer(r).Request
@@ -537,15 +537,14 @@ func TestMachineInheritedPageWithNoProgressWaitsBeforeItIsAskedAgain(t *testing.
 		dl := one[nativeclient.SendDeadLetter](t, inheritedResult(r, req.Request, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 30}}, ""))
 		effects := r.deadLetterRefused(dl, listenerwire.CatchupRefusalNotNative)
 		none[nativeclient.SendInherited](t, effects)
-		at := r.armedAt(effects, nativeclient.TimerInherited)
-		if want := r.now.Add(nativeclient.DefaultRetry); !at.Equal(want) {
-			t.Fatalf("the truncated page goes again at %s, want Periods.Retry %s", at, want)
+		at := r.armedAt(effects, nativeclient.TimerDeadLetter)
+		if want := r.now.Add(nativeclient.DefaultHeartbeat); !at.Equal(want) {
+			t.Fatalf("the held refusal retries at %s, want Periods.Heartbeat %s", at, want)
 		}
-		own := one[nativeclient.SendCatchup](t, effects)
-		none[nativeclient.SendInherited](t, r.readDone(own.Request.RequestID, 10, 10))
-		again := one[nativeclient.SendInherited](t, r.fire(nativeclient.TimerInherited, at)).Request
-		if again.Request == req.Request || again.From != req.From || len(again.Progress) != 0 {
-			t.Fatalf("the truncated page asked again %+v, want it from the same start with no progress", again)
+		retry := one[nativeclient.SendDeadLetter](t, r.fire(nativeclient.TimerDeadLetter, at))
+		again := one[nativeclient.SendInherited](t, r.deadLettered(retry)).Request
+		if again.Request == req.Request || again.From != req.From || !slices.Equal(again.Progress, native.ProgressReport{{Session: "predecessor", LastSeq: 20}}) {
+			t.Fatalf("the truncated page asked again %+v, want progress 20 from the same start", again)
 		}
 	})
 	t.Run("moved and reported", func(t *testing.T) {
@@ -562,7 +561,13 @@ func TestMachineInheritedPageWithNoProgressWaitsBeforeItIsAskedAgain(t *testing.
 			t.Fatalf("the tail check reported %+v, want copy 20", progress)
 		}
 		r.tailOK(tail.Request.RequestID, streamA, 10)
-		one[nativeclient.SendInherited](t, r.deadLetterRefused(dl, listenerwire.CatchupRefusalNotNative))
+		effects := r.deadLetterRefused(dl, listenerwire.CatchupRefusalNotNative)
+		none[nativeclient.SendInherited](t, effects)
+		retry := one[nativeclient.SendDeadLetter](t, r.fire(nativeclient.TimerDeadLetter, r.armedAt(effects, nativeclient.TimerDeadLetter)))
+		next := one[nativeclient.SendInherited](t, r.deadLetterRefused(retry, listenerwire.CatchupRefusalCopyNotFound))
+		if !slices.Equal(next.Request.Progress, native.ProgressReport{{Session: "predecessor", LastSeq: 30}}) {
+			t.Fatalf("the next inherited read reported %+v, want progress 30", next.Request.Progress)
+		}
 	})
 }
 

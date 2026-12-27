@@ -419,21 +419,18 @@ type SendRegistration struct {
 }
 
 // SendDeadLetter sends a permanent refusal to the catch-up service's dead-letter intake,
-// envoy.catchup.v1.deadletter.session.<sid>.<ctx>: the refused copy's mailbox sequence, and the
-// mailbox_stream_id and stored time of its frame, by which the service reads the copy itself, and
-// why. The refused copy is passed only once a DeadLetterAnswer says the dead letter is durable, or
-// refuses it with an answer no retry can change (DeadLetterRefused); each attempt has a request id
-// of its own.
+// envoy.catchup.v1.deadletter.session.<sid>.<ctx>. Its request names the copy by its frame's
+// mailbox stream identity, sequence and stored time, and each attempt has a request id of its own.
+// Only a durable result, copy_not_found or bad_request permits completion.
 type SendDeadLetter struct {
 	Context string
 	Request listenerwire.CatchupDeadLetterRequest
 }
 
-// DeadLetterRefused says the context goes on past a copy it refused, with no record of it: catch-up
-// refused the copy's dead letter with Code, which no retry can change. MailboxSubject, MailboxSeq
-// and MailboxStreamID name the copy, PublicationDigest is the one name its frame carries of the
-// message's publication id, and Reason and Detail are why the context refused it. The driver logs
-// it as an error, since no dead letter holds these facts, and answers nothing.
+// DeadLetterRefused reports a dead-letter refusal for ERROR logging.
+// Retrying marks the first unexpected known nonfinal answer for this stored copy in this
+// context run. Otherwise Code is copy_not_found or bad_request and the copy is excluded.
+// The remaining fields identify the copy and its permanent refusal.
 type DeadLetterRefused struct {
 	Context           string
 	MailboxSubject    string
@@ -442,6 +439,7 @@ type DeadLetterRefused struct {
 	PublicationDigest string
 	Reason, Detail    string
 	Code              listenerwire.CatchupRefusalCode
+	Retrying          bool
 }
 
 // SendRetirement sends the context's retirement, envoy.catchup.v1.retire.session.<sid>.<ctx>, on
@@ -659,9 +657,8 @@ const (
 	// an answer with neither result nor refusal, Detail "no result"; or a role read's gap whose
 	// digest native.GapDigest refused, Detail its error.
 	CountRefusal = "refusal"
-	// CountDeadLetterRefused: a dead letter catch-up refused with an answer no retry can change, so
-	// the context goes on past the refused copy with no record of it (DeadLetterRefused). Detail is
-	// the refusal's code.
+	// CountDeadLetterRefused counts each terminal or unexpected known nonfinal dead-letter
+	// answer. Detail is the refusal's code.
 	CountDeadLetterRefused = "dead_letter_refused"
 	// CountUnknownContext: an input naming a context the machine does not hold.
 	CountUnknownContext = "unknown_context"

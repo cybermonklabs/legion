@@ -59,13 +59,17 @@ func namesCopy(t *testing.T, dl nativeclient.SendDeadLetter, stream string, seq 
 	}
 }
 
-// passedUnrecorded requires effects, those of code's answer to dead letter dl, to end the refusal
-// of the copy dl names by its frame's identity, whose stored header is header in mailbox: no further
-// request, one count of the code, the loss told once with the copy's facts, and no position write.
 func passedUnrecorded(t *testing.T, effects []nativeclient.Effect, dl nativeclient.SendDeadLetter, code listenerwire.CatchupRefusalCode, mailbox string, header map[string][]string) {
 	t.Helper()
 	none[nativeclient.SendDeadLetter](t, effects)
-	none[nativeclient.WritePosition](t, effects)
+	if mailbox == mailboxOf(t, dl.Context) {
+		w := one[nativeclient.WritePosition](t, effects)
+		if w.Position.MailboxSeq != dl.Request.MailboxSeq || w.Position.Outcome != native.OutcomeAccounted {
+			t.Fatalf("terminal own write %+v, want copy %d accounted immediately", w.Position, dl.Request.MailboxSeq)
+		}
+	} else {
+		none[nativeclient.WritePosition](t, effects)
+	}
 	if c := one[nativeclient.Count](t, effects); c.Reason != nativeclient.CountDeadLetterRefused || c.Detail != string(code) {
 		t.Fatalf("count %+v, want %s with the code %s", c, nativeclient.CountDeadLetterRefused, code)
 	}
@@ -231,19 +235,9 @@ func TestADurableRefusalMovesTheOwnMailboxBeforeActivation(t *testing.T) {
 	}
 }
 
-// libs-v-protocol-go, the dead-letter cases d1 and d2, and a code the intake's vectors do not hold:
-// a dead letter refused with an answer no retry can change ends the refusal. Its request goes once,
-// its code is counted once, the copy's facts are told once, no write has the outcome refused, and
-// the next copy goes to the host. The refused copy keeps its place in the read's chain and in the
-// position the machine holds, so in a merged read the next copy chains to it and a read after a
-// lost attempt starts past it, and in the context's own mailbox a live copy chains to it with no
-// read. The stored position passes it with the next write. The session's end tells the loss too.
-// The bugs it catches are a client that asks again after such an answer, whose context handles
-// nothing else for good, one that reads again from before the copy, and one that writes the copy
-// refused, or passes it untold, with no dead letter behind it.
 func TestADeadLetterRefusedForGoodEndsTheRefusal(t *testing.T) {
 	t.Parallel()
-	for _, code := range []listenerwire.CatchupRefusalCode{listenerwire.CatchupRefusalCopyNotFound, listenerwire.CatchupRefusalBadRequest, listenerwire.CatchupRefusalNotNative} {
+	for _, code := range []listenerwire.CatchupRefusalCode{listenerwire.CatchupRefusalCopyNotFound, listenerwire.CatchupRefusalBadRequest} {
 		t.Run(string(code)+" in a merged read", func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t, withPosition(3, 3))
@@ -257,9 +251,11 @@ func TestADeadLetterRefusedForGoodEndsTheRefusal(t *testing.T) {
 			none[nativeclient.Deliver](t, r.live(r.catchCopy(id, r.mailbox, 5, 4)))
 			effects := r.deadLetterRefused(dl, code)
 			passedUnrecorded(t, effects, dl, code, r.mailbox, header)
-			if v := r.view(); v.MailboxSeq != 3 || v.ReadSeq != 4 || v.SourceStreamID != sourceStream || v.SourceSeq != 3 || v.Activated {
-				t.Fatalf("excluded copy moved the own mailbox floor or source pair before activation: %+v", v)
+			if v := r.view(); v.MailboxSeq != 4 || v.ReadSeq != 4 || v.SourceStreamID != sourceStream || v.SourceSeq != 3 || v.Activated {
+				t.Fatalf("excluded own copy did not move its mailbox floor with the source pair kept: %+v", v)
 			}
+			none[nativeclient.Deliver](t, effects)
+			effects = r.written(one[nativeclient.WritePosition](t, effects).Write)
 			w, _ := r.handled(effects)
 			if p := w.Position; p.MailboxSeq != 5 || p.ReadSeq != 5 || p.Outcome != native.OutcomeHandled {
 				t.Fatalf("position %+v, want copy 5 handled, past copy 4", p)
@@ -270,9 +266,10 @@ func TestADeadLetterRefusedForGoodEndsTheRefusal(t *testing.T) {
 			lost := r.step(nativeclient.RequestFailed{Now: r.now, Context: r.ctx, Verb: listenerwire.CatchupVerbCatchup, RequestID: id})
 			effects = r.deadLetterRefused(dl, code)
 			passedUnrecorded(t, effects, dl, code, r.mailbox, header)
-			if v := r.view(); v.MailboxSeq != 5 || v.ReadSeq != 6 || v.SourceStreamID != sourceStream || v.SourceSeq != 5 || v.Activated {
-				t.Fatalf("excluded copy moved the handled copy's own mailbox floor or source pair before activation: %+v", v)
+			if v := r.view(); v.MailboxSeq != 6 || v.ReadSeq != 6 || v.SourceStreamID != sourceStream || v.SourceSeq != 5 || v.Activated {
+				t.Fatalf("excluded own copy did not pass 6 with the handled source pair kept: %+v", v)
 			}
+			r.written(one[nativeclient.WritePosition](t, effects).Write)
 			next := one[nativeclient.SendCatchup](t, r.fire(nativeclient.TimerCatchup, r.armedAt(lost, nativeclient.TimerCatchup)))
 			if next.Request.ReadSeq == nil || *next.Request.ReadSeq != 6 {
 				t.Fatalf("the read after a lost attempt %+v, want it from read_seq 6, past the refused copy", next.Request)
@@ -293,6 +290,7 @@ func TestADeadLetterRefusedForGoodEndsTheRefusal(t *testing.T) {
 			if v := r.view(); v.MailboxSeq != 4 || v.ReadSeq != 4 || v.SourceStreamID != sourceStream || v.SourceSeq != 3 || !v.Activated {
 				t.Fatalf("excluded copy did not pass the own mailbox after activation with the source pair kept: %+v", v)
 			}
+			r.written(one[nativeclient.WritePosition](t, effects).Write)
 			effects = r.live(r.liveCopy(5, 4))
 			none[nativeclient.SendCatchup](t, effects)
 			r.handled(effects)

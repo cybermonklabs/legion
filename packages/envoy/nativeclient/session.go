@@ -239,9 +239,8 @@ type SessionConfig struct {
 	// dropped, and every answer not taken, with its reason. It is called one count at a time, on
 	// Start's goroutine during the start and on the session's loop after it, and must not block.
 	OnCount func(Count)
-	// Logger takes the session's lines, one error for each copy it went on past with no record
-	// (DeadLetterRefused); every other thing the session has to say is a Count. nil is
-	// slog.Default().
+	// Logger takes terminal dead-letter ERRORs and one unexpected-answer ERROR per stored
+	// copy in each context run. Every other observation is a Count. nil is slog.Default().
 	Logger *slog.Logger
 
 	stepMachine func(*Machine, Input) []Effect
@@ -839,7 +838,11 @@ func (s *Session) apply(e Effect) {
 	case SendDeadLetter:
 		s.requestOn(e.Context, e)
 	case DeadLetterRefused:
-		s.logger.Error("a refused message has no dead letter: catch-up refused it with an answer that no retry can change",
+		message := "a refused message has no dead letter: catch-up refused it with an answer that no retry can change"
+		if e.Retrying {
+			message = "a refused message is held: catch-up returned an unexpected nonfinal dead-letter answer"
+		}
+		s.logger.Error(message,
 			"session", s.sid, "context", e.Context, "mailbox_subject", e.MailboxSubject, "mailbox_seq", e.MailboxSeq, "mailbox_stream_id", e.MailboxStreamID,
 			"publication_digest", e.PublicationDigest, "reason", e.Reason, "detail", e.Detail, "refusal", string(e.Code))
 	case SendRetirement:

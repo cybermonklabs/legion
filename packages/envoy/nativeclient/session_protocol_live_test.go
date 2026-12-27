@@ -374,10 +374,17 @@ func TestLibsVProtocolADeadLetterRefusedForGoodLetsTheNextCopyThrough(t *testing
 				Context: r.ctx, MailboxSubject: r.mailbox, MailboxSeq: refused.seq, MailboxStreamID: refused.identity, PublicationDigest: refused.digest,
 				Reason: nativeclient.CountEnvelopeRefused, Detail: letter.req.Detail, Code: tc.code,
 			})
+			var excluded bool
 			for _, p := range r.writtenPast(further) {
-				if p.Outcome == native.OutcomeRefused || p.MailboxSeq == refused.seq || p.ReadSeq == refused.seq {
+				if p.Outcome == native.OutcomeRefused {
 					t.Fatalf("the session wrote %q for copy %d, which has no dead letter", writeLine(p), refused.seq)
 				}
+				if p.MailboxSeq == refused.seq && p.ReadSeq == refused.seq && p.Outcome == native.OutcomeAccounted && p.SourceSeq == 0 {
+					excluded = true
+				}
+			}
+			if !excluded {
+				t.Fatalf("the session did not write an accounted position at copy %d before copy %d", refused.seq, further)
 			}
 			r.c.view(t, s, "the read's end", func(v nativeclient.ContextView) bool { return !v.Reading })
 			if reads := r.c.reads.all(); len(reads) != 1 || !slices.Equal(reads[0].frames, []uint64{refused.seq, further}) {

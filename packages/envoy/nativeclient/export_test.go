@@ -145,6 +145,8 @@ func LoseMailboxSeq(m *Machine, cid string) {
 func CloneQuiet(m *Machine) *Machine {
 	n := *m
 	n.armed = maps.Clone(m.armed)
+	n.newerFormats = maps.Clone(m.newerFormats)
+	n.toldGaps = maps.Clone(m.toldGaps)
 	n.contexts = make(map[string]*contextState, len(m.contexts))
 	for id, c := range m.contexts {
 		if len(c.roles)+len(c.released)+len(c.changes)+len(c.notices) > 0 || c.reg != nil || c.challenge != nil || c.retiring != nil ||
@@ -156,6 +158,7 @@ func CloneQuiet(m *Machine) *Machine {
 		for i, e := range c.buf {
 			d.buf[i] = copied(e)
 		}
+		d.unexpectedDeadLetters = maps.Clone(c.unexpectedDeadLetters)
 		d.pairMarker, d.tail, d.attempt = copied(c.pairMarker), copied(c.tail), copied(c.attempt)
 		n.contexts[id] = &d
 	}

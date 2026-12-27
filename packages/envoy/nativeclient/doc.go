@@ -82,17 +82,18 @@
 // Periods.Retry before the next attempt. During that wait a wanted own-mailbox read can run; it
 // finishes before the inherited retry sends.
 //
-// A refused copy holds the context's later copies until its dead letter is durable. Where catch-up
-// refuses the dead letter with an answer no retry can change, as copy_not_found once the copy has
-// left the stream or bad_request, the context goes on with no record of the copy:
-// CountDeadLetterRefused counts the answer by its code, SessionConfig.Logger gets one error that
-// names the copy, no position is written for it, and the next write passes it. A predecessor's
-// completed contiguous prefix, including that excluded copy alone, is reported as progress without
-// a handled/refused record or role receipt. Pending host work and nonterminal dead-letter answers
-// remain barriers.
+// A refused copy holds the context's later copies until its dead letter is durable. Only
+// copy_not_found and bad_request permit record-free exclusion: CountDeadLetterRefused counts the
+// code, SessionConfig.Logger gets one error naming the copy, an own-session copy writes its
+// position past the copy at once with outcome accounted and awaits that write's acknowledgement
+// before later work passes it, and a predecessor's completed contiguous prefix is reported as
+// progress without moving the successor's own position. Other known nonfinal codes (not_native,
+// restricted_lane, subject_not_visible, other_project) keep the copy held, count each answer,
+// write one unexpected-answer error per stored copy per context run, and retry after
+// Periods.Heartbeat; an unlisted code fails strict decoding and retries after its answer wait.
+// Pending host work and nonterminal dead-letter answers remain barriers.
 // A lost progress request leaves the same completed prefix reportable in a later tail check or
 // inherited read, including when the predecessor returns the excluded copy again.
-//
 // An envelope with no format field is format 1. Supported envelopes are decoded strictly; a
 // malformed one is a permanent refusal. A higher format blocks later work for that context with
 // no receipt, position advance or dead letter. CountNewerFormat counts it and Host.WaitsForNewerReader
