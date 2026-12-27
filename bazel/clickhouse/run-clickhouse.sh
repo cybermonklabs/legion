@@ -13,7 +13,7 @@ mkdir -p "$dir/config.d" "$dir/users.d"
 export CLICKHOUSE_KEEPER_PAUSE=0
 target=${TEST_TARGET:-none}
 pick=$(printf 'a%s' "${target##*:}" | cksum)
-if (((${pick%% *} + 0) % 2)); then
+if (((${pick%% *} + 1) % 2)); then
   CLICKHOUSE_KEEPER_PAUSE=5
 fi
 printf 'KEEPER-PAUSE %s ms %s\n' "$CLICKHOUSE_KEEPER_PAUSE" "$(date -u +%T.%3N)" >&2
