@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -406,7 +407,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		dispatchData["DISPATCH_SIGNIN_CLIENT_SECRET"] = refuseDispatchSeedInSecret(args.SignInClientSecret, dispatch, "signInClientSecret")
 	}
 	if s.eventStore {
-		dispatchData[dispatchEventStorePasswordKey] = dispatchEventStorePassword(args.EventStore.SchemaPassword, dispatch)
+		maps.Copy(dispatchData, dispatchEventStoreSecretData(args.EventStore, dispatch))
 	}
 	dispatchSecret, err := corev1.NewSecret(ctx, dispatchSecretName, &corev1.SecretArgs{Metadata: metadata(dispatchSecretName), StringData: dispatchData}, child...)
 	if err != nil {
@@ -884,6 +885,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appOpts = append(appOpts, pulumi.DependsOn([]pulumi.Resource{job}))
 	}
 
+	if s.broker.serviceAccount != "" {
+		appContainer.Env = append(appEnv, valueEnv("DISPATCH_BROKER_SERVICE_ACCOUNT", s.broker.serviceAccount))
+	}
 	appContainer.Lifecycle = sleepPreStop(s.preStopSeconds)
 	appContainer.LivenessProbe = answersProbe(8766, 10, 3)
 	var ready *corev1.ProbeArgs

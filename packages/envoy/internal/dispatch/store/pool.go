@@ -546,7 +546,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty names are leased. The fourteen timer loops also record each pass in duty_passes
+// Thirty-three names are leased. The fourteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -585,11 +585,17 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - embeddings-project-key-fill: the embeddings project_key fill
 //     (api.RunEmbeddingProjectKeyFill).
 //   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
-//   - search-items-fill: the search items fill (api.RunSearchItemsFill).
+//   - search-items-fill: the search items fill (api.RunSearchItemsFill), then the BM25 counts fill
+//     (api.RunBM25CountsFill), which its caller runs once that fill's loop has returned.
+//   - search-word-counts-fill: the search word counts' walk (api.RunSearchWordCountsFill), which
+//     the same caller runs once the BM25 counts fill has returned, so the one caller is inside one
+//     of the two names at a time.
 //   - parent-status-repair-once-ready, retire-plain-refresh-tokens, restore-decided-wordings and
 //     fill-review-content-hashes: the four sequential boot repairs (bootRepairJobs in
 //     cmd/dispatch), which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
+//   - merge-window-github-readiness-repair: event-driven reads that can run while a census holds its lease.
+//   - merge-window-github-readiness-sweep: the independent completeness census and check reads.
 //   - merge-window: the merge window's evaluator (mergewindow.Run).
 //
 // Each name has one caller; each intake takes its own durable's name from its own goroutine,
@@ -644,7 +650,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // intake holds and renewals six more, and the push sender's hold and renewal two more.
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
-// A serving process opens at most 136 connections (ConnectionsPerProcess, including
+// The merge window readiness repair and sweep reserve two more leases.
+// A serving process opens at most 138 connections (ConnectionsPerProcess, including
 // healthRetirementAllowance). Count serving, surge and terminating pods and other clients
 // together, and read SHOW max_connections before changing replica or roll limits.
 //
@@ -660,7 +667,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 44
+const LeasePoolSize = 46
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass
@@ -850,7 +857,7 @@ func RegistryPoolSize() int32 { return registryPoolSize }
 // listener hub that room sync and cmd/dispatch's woken background loops are registered on, and the
 // NOTIFY sender, which opens at the first send and then stays open - each held for the life of the
 // process, and the delivery hub's and the event stream relay's, each held only while something
-// subscribes to them. A process nobody streams from and no Delivery page is open on holds three of
+// subscribes to them. A process nobody streams from and no live view is open on holds three of
 // the five; the count is what it may hold at once, which is why it is no longer named for
 // permanence. The outbox's LISTEN is its own rather than a registration on the hub, as the delivery
 // hub's and the event stream relay's are: the LISTEN starts and stops inside outbox.Outbox.Run,

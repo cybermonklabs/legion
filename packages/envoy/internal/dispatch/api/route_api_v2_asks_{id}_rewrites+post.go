@@ -10,7 +10,7 @@ var plainRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteBodyGive
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Auth: authAny,
+		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Caller: callerRule{Kind: callerPerson},
 		Sight: sightPath,
 		Description: "Rewrite an open question for its reader: answers 202 at once with {ask_id, started, " +
 			"rewrite} and rewrites in the background. rewrite is {state, by, at, original, reason?, instructions?} as every " +
@@ -40,9 +40,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:     s.rewriteAsk,
 		GoingExempt: goingWriteNoToolYet,
 		Resource:    "rewrites", Kind: kindCollection,
-		Shape:       routeShape{Status: http.StatusAccepted, Response: askRewriteAnswer{}},
-		OAuthScopes: v2PersonScope,
-		Scope:       scopeProject, ProjectOf: projectPathAsk,
+		Shape: routeShape{Status: http.StatusAccepted, Response: askRewriteAnswer{}},
+		Scope: scopeProject, ProjectOf: projectPathAsk,
 		IDs: &idRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, rewriteModelRefusal,

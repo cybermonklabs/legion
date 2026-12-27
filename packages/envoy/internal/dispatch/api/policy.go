@@ -17,9 +17,7 @@ import (
 // fields (policy), and a module's defaults fill each field a declaration leaves at its zero value
 // (WithDefaults).
 type Policy struct {
-	Auth                    Auth
-	OAuthScopes             Scopes
-	OAuthAlternative        ScopeRule
+	Caller                  Caller
 	Authorities             []AuthorityRule
 	Sight                   SightClass
 	AdminsReach             bool
@@ -38,6 +36,7 @@ type Policy struct {
 	DelegationState         string
 	DelegationRead          bool
 	ResultsScope            bool
+	DeploysScope            bool
 	Judge                   *JudgeAdmission
 	PublisherReads          bool
 	CallerIntrospection     bool
@@ -57,6 +56,8 @@ type Policy struct {
 	TimeFields              []string
 	Position                PositionField
 	CrossProject            bool
+	OwnProjectOnly          bool
+	CacheControl            string
 	List                    ListBounds
 	Refusals                []apicode.Refusal
 	CLI                     []CLIBinding
@@ -98,8 +99,8 @@ func (p Policy) WithDefaults(defaults Policy) Policy {
 }
 
 var operationOnlyFields = []string{
-	"Auth", "Sight", "AdminsReach", "AccessAccountsReach", "PrivacyStoresReach", "OAuthScopes", "OAuthAlternative", "Read", "Scope", "CallerIntrospection", "ResultsScope",
-	"Judge", "PublisherReads",
+	"Caller", "Sight", "AdminsReach", "AccessAccountsReach", "PrivacyStoresReach", "Read", "Scope", "CallerIntrospection", "ResultsScope",
+	"DeploysScope", "Judge", "PublisherReads",
 	"ApproveOnly", "ApproveState", "ApproveApprovalAsks", "NoRequestKey",
 	"Delegation", "DelegationState", "DelegationRead",
 }
@@ -121,8 +122,8 @@ func (row routeRow) policy() Policy {
 		projectOf = projectPathOf(row.Pattern)
 	}
 	return Policy{
-		Auth: row.Auth, Sight: row.Sight, AdminsReach: row.AdminsReach, AccessAccountsReach: row.AccessAccountsReach, PrivacyStoresReach: row.PrivacyStoresReach,
-		OAuthScopes: row.OAuthScopes, OAuthAlternative: row.OAuthAlternative, Authorities: row.Authorities, Read: row.Read,
+		Caller: row.Caller, Sight: row.Sight, AdminsReach: row.AdminsReach, AccessAccountsReach: row.AccessAccountsReach, PrivacyStoresReach: row.PrivacyStoresReach,
+		Authorities: row.Authorities, Read: row.Read,
 		Scope: row.Scope, ProjectOf: projectOf, SessionPath: row.SessionPath,
 		DocumentOwner: row.DocumentOwner, IDs: row.IDs, CallerIntrospection: row.CallerIntrospection,
 		CreatesCredential: row.CreatesCredential, CreatesCredentialStates: row.CreatesCredentialStates,
@@ -135,13 +136,14 @@ func (row routeRow) policy() Policy {
 		StatusChangeForm: row.StatusChangeForm, AnswersLatency: row.AnswersLatency,
 		RefusesCut: row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
 		AbsentFields: row.AbsentFields, DelegationRead: row.DelegationRead,
-		Judge: row.Judge, PublisherReads: row.PublisherReads,
+		Judge: row.Judge, PublisherReads: row.PublisherReads, DeploysScope: row.DeploysScope,
+		OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
 	}
 }
 
 func (declaration routeDecl) policy() Policy {
 	policy := Policy{
-		Auth: declaration.Auth, Sight: declaration.Sight, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative, Read: declaration.Read,
+		Caller: declaration.Caller, Sight: declaration.Sight, Read: declaration.Read,
 		Scope: declaration.WriteClass, ProjectOf: projectPathOf(declaration.Pattern),
 		DocumentOwner: documentOwnerOf(declaration.Pattern), IDs: declaration.ID,
 		ApproveOnly: declaration.ApproveOnly, ApproveState: declaration.ApproveState,
@@ -153,10 +155,13 @@ func (declaration routeDecl) policy() Policy {
 		Deadline: declaration.Deadline, StatusChangeForm: declaration.StatusChangeForm,
 		AnswersLatency: declaration.AnswersLatency, RefusesClosedOwner: declaration.RefusesClosedOwner,
 		AbsentFields: declaration.AbsentFields, DelegationRead: declaration.DelegationRead,
-		Judge: declaration.Judge,
+		Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
 	}
 	if strings.Contains(declaration.Pattern, "{session_id}") {
 		policy.SessionPath = "session_id"
+	}
+	if declaration.ResolvesQueryIDPrefix {
+		policy.Refusals = []apicode.Refusal{refPrefixAmbiguousRefusal}
 	}
 	return policy
 }
@@ -168,10 +173,10 @@ func (p Policy) admitsDelegation(method string) bool {
 
 func routeFromPolicy(method, pattern string, p Policy, query any, body requestBody, out reflect.Type) apiRoute {
 	row := routeRow{
-		Method: method, Pattern: pattern, Auth: p.Auth, Sight: p.Sight, VariesOnAsks: p.VariesOnAsks,
+		Method: method, Pattern: pattern, Caller: p.Caller, Sight: p.Sight, VariesOnAsks: p.VariesOnAsks,
 		Versions: p.Versions, OfINFRA979: p.OfINFRA979, Resource: p.Resource, Kind: p.Kind,
 		Key: p.Key, TimeFields: p.TimeFields, Position: p.Position, CrossProject: p.CrossProject,
-		Query: query, Body: body, Refusals: p.Refusals, List: p.List, OAuthScopes: p.OAuthScopes, OAuthAlternative: p.OAuthAlternative,
+		Query: query, Body: body, Refusals: p.Refusals, List: p.List,
 		AdminsReach: p.AdminsReach, AccessAccountsReach: p.AccessAccountsReach, PrivacyStoresReach: p.PrivacyStoresReach,
 		Authorities: p.Authorities, CreatesCredential: p.CreatesCredential,
 		CreatesCredentialStates: p.CreatesCredentialStates, Scope: p.Scope, ProjectOf: p.ProjectOf,
@@ -181,7 +186,8 @@ func routeFromPolicy(method, pattern string, p Policy, query any, body requestBo
 		AnswerHoldsSecret: p.AnswerHoldsSecret, DocumentOwner: p.DocumentOwner, Freshness: p.Freshness,
 		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm, AnswersLatency: p.AnswersLatency,
 		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields, DelegationRead: p.DelegationRead,
-		Judge: p.Judge, PublisherReads: p.PublisherReads,
+		Judge: p.Judge, PublisherReads: p.PublisherReads, DeploysScope: p.DeploysScope,
+		OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
 	}
 	if out != nil {
 		row.Shape.Response = reflect.New(out).Elem().Interface()

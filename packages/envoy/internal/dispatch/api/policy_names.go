@@ -1,7 +1,8 @@
 package api
 
 type (
-	routeAuth         = Auth
+	callerRule        = Caller
+	callerKind        = CallerKind
 	writeScope        = WriteScope
 	idRoute           = IDRoute
 	routeScopeSet     = Scopes
@@ -31,10 +32,45 @@ type (
 )
 
 const (
-	authPublic  = AuthPublic
-	authAny     = AuthAny
-	authBearer  = AuthBearer
-	authBrowser = AuthBrowser
+	callerUndeclared              = CallerUndeclared
+	callerNone                    = CallerNone
+	callerSignedIn                = CallerSignedIn
+	callerBearer                  = CallerBearer
+	callerBrowser                 = CallerBrowser
+	callerPerson                  = CallerPerson
+	callerPersonApprove           = CallerPersonApprove
+	callerOwnSession              = CallerOwnSession
+	callerLegionDaemon            = CallerLegionDaemon
+	callerRoleHolderDaemon        = CallerRoleHolderDaemon
+	callerResultsToken            = CallerResultsToken
+	callerAuthor                  = CallerAuthor
+	callerFollower                = CallerFollower
+	callerProjectRepositoryReader = CallerProjectRepositoryReader
+	callerAccessAccount           = CallerAccessAccount
+	callerServiceAlone            = CallerServiceAlone
+	callerSubscriptionRemover     = CallerSubscriptionRemover
+	callerUnscoped                = CallerUnscoped
+	callerProjectController       = CallerProjectController
+	callerIssueCreator            = CallerIssueCreator
+	callerStepWriter              = CallerStepWriter
+	callerProjectDaemon           = CallerProjectDaemon
+	callerPageOrBrokerToken       = CallerPageOrBrokerToken
+	callerExclusionRosterReader   = CallerExclusionRosterReader
+	callerThePerson               = CallerThePerson
+	callerPersonalCredential      = CallerPersonalCredential
+	callerAdmin                   = CallerAdmin
+	callerAdminApprove            = CallerAdminApprove
+	callerSettings                = CallerSettings
+	callerSettingsOrController    = CallerSettingsOrController
+	callerBoxSession              = CallerBoxSession
+	callerSessionMoveConsumer     = CallerSessionMoveConsumer
+	callerBrowserSignIn           = CallerBrowserSignIn
+	callerProvenSession           = CallerProvenSession
+	callerPrivacyStore            = CallerPrivacyStore
+	callerSignInPerson            = CallerSignInPerson
+	callerSignInApprove           = CallerSignInApprove
+	callerReportSession           = CallerReportSession
+	callerReportDaemon            = CallerReportDaemon
 
 	scopeProject       = ScopeProject
 	scopeSession       = ScopeSession
