@@ -41,7 +41,7 @@ export const ENVOY_SESSION_INBOX_PREFIX = `${ENVOY_INBOX_ROOT}session.` as const
 export const ENVOY_DAEMON_INBOX_PREFIX = `${ENVOY_INBOX_ROOT}daemon.` as const;
 export const AGENT_INPUT_CUT_SUBJECT = "notifications.envoy.agentinput.cut" as const;
 export const ENVOY_CATCHUP_VISIBILITY_SUBJECT = "notifications.envoy.catchup.visibility" as const;
-/** The secrets broker's wake of one session; only the `broker-wake` kind publishes it. */
+/** The secrets broker's wake of one session; only the broker publishes it. */
 export const ENVOY_BROKER_WAKE_PREFIX = "notifications.envoy.brokerwake." as const;
 /** The listener's notice to a session: the dead letter of a role copy the legacy listener keeps. */
 export const ENVOY_NOTICE_PREFIX = "notifications.envoy.notice." as const;

@@ -13,13 +13,10 @@ body: |-
   the session that the copy's origin names. The relay withholds another
   session's form (`another_session_form`) and shows the session its own copy under its agent
   subject. A copy the listener makes of a form's message names that form in
-  `Envoy-Origin-Subject`, which no route takes from a caller. Where such a copy does not fit the
-  server's max payload with that header, the listener ends the message with an ERROR line and
-  counts it on `envoy_origin_copies_too_large_total{path}`; on a kept lane its sender gets a dead
-  letter with the reason `too_large`, or Dispatch its expiry notice. A message on the broker's lane
-  or the notice lane reaches a session only under its writer's `Nats-Msg-Id` form and never as a
-  direct get's answer, counted by `envoy_lane_messages_refused_total{reason,path}`; its raw header
-  block must have canonical CRLF lines and one `Nats-Msg-Id`. `envoy_session_delivery_refusals_total`
+  `Envoy-Origin-Subject`, which no route takes from a caller. A message on the broker's lane or the
+  notice lane reaches a session only under its writer's `Nats-Msg-Id` form and never as a direct
+  get's answer, counted by `envoy_lane_messages_refused_total{reason,path}`; its raw header block
+  must have canonical CRLF lines and one `Nats-Msg-Id`. `envoy_session_delivery_refusals_total`
   counts the relay's refusals of these under the reasons `another_session_form`,
   `lane_header_block`, `lane_direct_get` and `lane_message_id`. While a hand-over is pending, unread
   mail on a replaced session's own forms raises the pending line as mail on its agent subject does.

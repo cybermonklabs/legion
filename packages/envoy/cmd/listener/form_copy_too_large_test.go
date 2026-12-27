@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAHandOverSkipsAFormsMessageItCannotCopyAndStopsAtAnyOther holds a hand-over pass that meets a
+// TestAHandOverEndsAFormsMessageItCannotCopyAndStopsAtAnyOther holds a hand-over pass that meets a
 // role message and a direct message too large to copy, each with one that fits behind it. Stored on
 // the predecessor's Dispatch form, both end in an ERROR line and a count, and the two behind them are
 // copied with the form as their origin. Stored on its three-token agent subject, the first stops the pass.

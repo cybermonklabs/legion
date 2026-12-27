@@ -277,8 +277,7 @@ func Families() []string {
 	}
 }
 
-// BrokerWakeSubject is the secrets broker's wake of session sid; only the broker-wake kind
-// publishes it.
+// BrokerWakeSubject is the secrets broker's wake of session sid; only the broker publishes it.
 func BrokerWakeSubject(sid string) (string, error) {
 	if err := checkNativeSessionID(sid); err != nil {
 		return "", err

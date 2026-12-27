@@ -2169,9 +2169,9 @@ copy keeps it. A direct message has no hour: it is copied however long before th
 stored, from the replaced session's floor on.
 
 Fourth, with no floor known, a pass starts at the first message the stream holds on the replaced
-replaced session's subjects that a pass reads, not three hours (`maxRoleKeepWindow`) before the claim as a takeover record's does, so a direct message
-stored earlier and never read is handed over too, along with what the session read in the
-stream's retention.
+session's subjects that a pass reads, not three hours (`maxRoleKeepWindow`) before the claim as a
+takeover record's does, so a direct message stored earlier and never read is handed over too, along
+with what the session read in the stream's retention.
 
 Fifth, a handover record lives the stream's retention, 72 hours (`handoverRecordLife`), not the
 one-hour keep window: nothing fences a direct send to a session as the role lane's fence fences a
