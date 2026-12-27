@@ -1,0 +1,106 @@
+name: INFRA-9239 release Dockerfiles at 28f08472, build only
+'on':
+  push:
+    branches:
+    - legion/INFRA-9239-merger-docker-28f08472
+permissions:
+  contents: read
+jobs:
+  merge_window_docker:
+    name: merge window docker (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - &id001
+          arch: amd64
+          runner: ubuntu-24.04
+        - arch: arm64
+          runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      RELEASE_SHA: 28f084728a892b73c53c0ee93b99a756c526d06b
+      OCI_ARCHIVE: envoy-merge-window
+      OCI_ARTIFACT: merge-window-image-oci
+    steps:
+    - &id002
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ env.RELEASE_SHA }}
+        persist-credentials: false
+    - &id003
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      with:
+        cleanup: false
+        driver-opts: 'provenance-add-gha=false
+
+          image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+          '
+    - name: Build the merge window worker
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+      env:
+        BUILDX_METADATA_PROVENANCE: disabled
+        DOCKER_BUILD_SUMMARY: 'false'
+      with:
+        context: .
+        file: packages/envoy/docker/merge-window.Dockerfile
+        platforms: linux/${{ matrix.arch }}
+        provenance: mode=min
+        outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
+        build-args: LEGION_COMMIT=${{ env.RELEASE_SHA }}
+    - &id004
+      name: Check this job holds no credential (tripwire)
+      run: .github/scripts/release-push.sh no-credential
+  envoy_image:
+    name: Listener binary and image (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - *id001
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 80
+    permissions:
+      contents: read
+    env:
+      RELEASE_SHA: 28f084728a892b73c53c0ee93b99a756c526d06b
+      OCI_ARCHIVE: envoy
+      OCI_ARTIFACT: envoy-image-oci
+      ENVOY_SMOKE_IMAGE: legion-envoy-smoke:28f084728a892b73c53c0ee93b99a756c526d06b
+      TESTCONTAINERS_RYUK_DISABLED: 'true'
+    steps:
+    - *id002
+    - *id003
+    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+      with:
+        go-version-file: packages/envoy/go.mod
+        go-download-base-url: https://go.dev/dl
+        token: ''
+        cache: false
+    - uses: ./.github/actions/setup-bun
+    - run: bun install --frozen-lockfile --ignore-scripts
+    - name: Generate Go contracts
+      run: bun run gen:go
+      working-directory: packages/contracts
+    - name: Build the listener image the smoke test runs against
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+      env:
+        BUILDX_METADATA_PROVENANCE: disabled
+        DOCKER_BUILD_SUMMARY: 'false'
+      with:
+        context: .
+        file: packages/envoy/docker/Dockerfile
+        load: true
+        provenance: false
+        build-args: 'LEGION_COMMIT=${{ env.RELEASE_SHA }}
+
+          '
+        tags: ${{ env.ENVOY_SMOKE_IMAGE }}
+    - name: Container smoke test (testcontainers)
+      run: GITHUB_SHA="$RELEASE_SHA" go test -tags smoke -v -timeout 5m ./internal/smoke/
+      working-directory: packages/envoy
+    - *id004
