@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"log/slog"
 	"time"
 
@@ -57,6 +58,11 @@ func (startup *startupState) startStoreLoops() {
 	go api.RunFileTextExtractor(ctx, database, startup.fileStore)
 	startup.startSearchIndexBuild()
 	go api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)
+	if !boot.IndexBuildJobOff {
+		go api.RunOwedIndexBuild(ctx, database, cmp.Or(boot.IndexBuildRetry, api.OwedIndexBuildRetry), startup.serving)
+	}
+	go api.RunIndexBuildOverdueCheck(ctx, database, cmp.Or(boot.IndexBuildOverdueEvery, api.IndexBuildOverdueEvery),
+		cmp.Or(boot.IndexBuildOverdue, api.IndexBuildOverdueAfter))
 	go api.RunPriorityMembersFill(ctx, database)
 	go api.RunIssueResolvedFill(ctx, database)
 	go api.RunPriorityMembersFieldsFill(ctx, database)

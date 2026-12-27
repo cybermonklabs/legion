@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -95,5 +96,36 @@ func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 	built, err = db.BuildMeaningVectorIndexes(ctx)
 	if err != nil || !slices.Contains(built, "meaning_vectors_p_late_hnsw") {
 		t.Fatalf("new project's next pass built %v, error %v", built, err)
+	}
+}
+
+// A meaning vector index build defers to another session's build of a partial index, whose table
+// scan its own last wait would wait for: with LABL's partition awaiting its graph, S builds a
+// partial index of scanned, held in its scan, and BuildMeaningVectorIndexes answers
+// ErrIndexBuildDeferred and builds nothing; once S has ended, the next pass builds LABL's graph.
+// The control is a pass with no deferral read, which builds the graph beside S.
+func TestAMeaningVectorIndexBuildDefersToAPartialIndexBuild(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := context.Background()
+	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`); err != nil {
+		t.Fatal(err)
+	}
+	fillScanned(t, db)
+	_, end := startPartialScan(t, db, "scanned", "id")
+	built, err := db.BuildMeaningVectorIndexes(ctx)
+	if !errors.Is(err, ErrIndexBuildDeferred) || len(built) != 0 {
+		t.Fatalf("the pass beside S answered %v, %v; want nothing built and ErrIndexBuildDeferred", built, err)
+	}
+	var exists bool
+	if err := db.Pool.QueryRow(ctx, `select to_regclass('meaning_vectors_p_labl_hnsw') is not null`).Scan(&exists); err != nil || exists {
+		t.Fatalf("LABL's graph stands %t (%v) after the deferred pass, want no build started", exists, err)
+	}
+	end()
+	if built, err := db.BuildMeaningVectorIndexes(ctx); err != nil || !slices.Contains(built, "meaning_vectors_p_labl_hnsw") {
+		t.Fatalf("the pass once S ended built %v (%v), want LABL's graph", built, err)
 	}
 }

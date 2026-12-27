@@ -50,9 +50,8 @@
 // not cover each file an older one covers with the same pinned record. All are directive lines, so
 // the statement rule (below) holds them byte for byte once the baseline lands.
 //
-// [PlanRun] decides a run over the versions it selects: those through a target, exactly the
-// versions a caller lists, or every version but those a serving start defers (dispatch's
-// Store.MigrateForServing). Where the version table records no version, the newest baseline the run
+// [PlanRun] decides a run over the versions it selects: those through a target, or exactly the
+// versions a caller lists. Where the version table records no version, the newest baseline the run
 // selects with every version it records runs: its statements, the record of each file it covers,
 // each older baseline and its own, in one transaction ([Locking.ExecBaseline], [RecordBaseline]),
 // then each selected file it does not cover in version order. Every other table never runs a
@@ -282,11 +281,6 @@
 // transactions or attempts. The concurrent operations do not block plain reads or writes on
 // the table, but can make vacuum, ANALYZE, other builds and DDL wait.
 //
-// [Locking.ExecNonTransactionalWaiting] keeps this bound for leftover drops, but runs the
-// optional CREATE without lock_timeout and reports its holders while it waits.
-// It is for a build that does not gate serving: keeping it alive avoids starting over with
-// a different set of older snapshots.
-//
 // Before the transactional statements, [Exec] first takes SHARE UPDATE EXCLUSIVE on each
 // eligible existing table that the migration may lock against autovacuum. It locks the tables
 // in sorted name order and normally includes their descendants. A table touched only by
@@ -307,8 +301,11 @@
 // times out if a non-cancellable holder outlasts it. A migration's own SET LOCAL lock_timeout
 // changes the bound for its statements, not the first lock.
 //
-// [RetryLockTimeouts] tries again only on a lock timeout. [Locking.ForRun] shares one
-// [LockTimeoutRetryBudget] across the run's steps. Dispatch's creation of the extension
+// [RetryLockTimeouts] tries again only on a lock timeout, but under the give-way opt-in
+// ([Locking.GiveWayTo]), where it also tries again a marked build's or drop's deadlock with a
+// session of that application_name, or with one that has ended ([GiveWayDeadlockError]).
+// [Locking.ForRun] shares one [LockTimeoutRetryBudget] across the run's steps.
+// Dispatch's creation of the extension
 // pg_textsearch, before those steps, has a budget of its own: a boot goes on without the
 // extension, so a creation that waits spends none of the retries that a migration needs. Each
 // timed-out attempt, including its diagnosis, and each pause spends its elapsed time; a
@@ -325,7 +322,10 @@
 // on a committed relation ([cancelWaitQuery]). A relation created by the attempt is
 // not visible to the watch and does not count. Other waits retain their own bounds,
 // including a concurrent build's waits for older snapshots and a concurrent drop's waits.
-// The watch never cancels another session. It cancels only a wait that began before the
+// The watch never cancels another session, but under the give-way opt-in: with
+// [Locking.GiveWayTo] set, each reading, from the first, cancels each session of that
+// application_name that pg_blocking_pids names as blocking the runner's wait for a relation
+// lock, and logs it at WARN. The cut cancels only a wait that began before the
 // later of the start of the last reading the watch answered with a row and its connection's
 // backend start: the watch sends one reading at a time, each after both, and the runner
 // sends its next statement only after the watch has stopped, so a reading the stop ended

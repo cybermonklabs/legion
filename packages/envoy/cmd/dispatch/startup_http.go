@@ -295,21 +295,6 @@ func (state *startupState) serve() {
 		issueLeases: leases.issueAskRepair, retry: boot.BootRepairRetry, repairParentStatuses: boot.MigrateStep,
 	})
 	close(serving)
-	deferredIndexesDone := make(chan struct{})
-	if boot.MigrateStep {
-		close(deferredIndexesDone)
-	} else {
-		go func() {
-			defer close(deferredIndexesDone)
-			slog.Info(deferredIndexBuildLine)
-			if err := database.MigrateDeferredIndexes(ctx); err != nil && ctx.Err() == nil {
-				slog.Error("dispatch: apply deferred index migrations", "error", err)
-			}
-			if boot.TestHooksEnabled {
-				slog.Info(deferredIndexBuildDoneLine)
-			}
-		}()
-	}
 	waitBackground := func() {
 		background.Wait()
 		repairWorkers.Wait()
@@ -319,7 +304,6 @@ func (state *startupState) serve() {
 		waitShares()
 		waitCancel()
 		state.waitPush()
-		<-deferredIndexesDone
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	if !boot.MigrateStep {
@@ -357,10 +341,6 @@ func listenDispatch(boot bootConfig) (net.Listener, error) {
 }
 
 const announcerStartLine = "dispatch: starting the build announcer"
-
-const deferredIndexBuildLine = "dispatch: applying the deferred index migrations"
-
-const deferredIndexBuildDoneLine = "dispatch: deferred index migration pass ended"
 
 func (state *startupState) startAnnouncer() {
 	slog.Info(announcerStartLine)

@@ -617,17 +617,65 @@ func TestExecNonTransactionalDropsTheLeftoverOfAKilledBuild(t *testing.T) {
 	}
 }
 
+func TestOutlivingBuildDefersItsOwnLeftoverWithoutSendingAStatement(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	if _, err := conn.Exec(ctx, "create table things (kind text); insert into things values ('same'), ('same')"); err != nil {
+		t.Fatal(err)
+	}
+	leftover := leaveInvalidIndex(t, ctx, conn, "things_kind", "things", "kind")
+	if _, err := conn.Exec(ctx, "set statement_timeout = '45s'"); err != nil {
+		t.Fatal(err)
+	}
+	sent := false
+	err := (Locking{}).ExecNonTransactionalOutlivingCancelDeferringLeftover(ctx, conn, uniqueIndexMigration(), nil, func() { sent = true })
+	if !errors.Is(err, ErrIndexBuildLeftover) || sent {
+		t.Fatalf("the deferring build = %v, sent %t; want ErrIndexBuildLeftover and no statement sent", err, sent)
+	}
+	if got := indexState(t, ctx, conn, "things_kind"); got != leftover {
+		t.Fatalf("the deferring build left %+v, want the INVALID index untouched (%+v)", got, leftover)
+	}
+	var timeout string
+	if err := conn.QueryRow(ctx, "show statement_timeout").Scan(&timeout); err != nil || timeout != "45s" {
+		t.Fatalf("statement_timeout after deferral = %q, %v; want 45s", timeout, err)
+	}
+	if _, err := conn.Exec(ctx, "delete from things; insert into things values ('a')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := (Locking{}).ExecNonTransactionalOutlivingCancel(ctx, conn, uniqueIndexMigration(), nil, func() { sent = true }); err != nil {
+		t.Fatalf("the ordinary outliving build after removing duplicates: %v", err)
+	}
+	if got := indexState(t, ctx, conn, "things_kind"); !sent || !got.Valid || got.OID == leftover.OID {
+		t.Errorf("the ordinary outliving build sent %t and left %+v; want a valid replacement of %d", sent, got, leftover.OID)
+	}
+	if err := (Locking{}).ExecNonTransactionalOutlivingCancelDeferringLeftover(ctx, conn, uniqueIndexMigration(), nil, func() {}); err != nil {
+		t.Fatalf("the deferring entrypoint over a valid index: %v", err)
+	}
+}
+
 func TestExecNonTransactionalRefusesAnIndexItDidNotBuild(t *testing.T) {
 	t.Parallel()
 	refusal := func(t *testing.T, conn *pgx.Conn, remedy ...string) {
 		t.Helper()
-		err := ExecNonTransactional(context.Background(), conn, indexMigration(), nil)
-		if err == nil || !strings.Contains(err.Error(), "things_kind") {
-			t.Fatalf("ExecNonTransactional = %v, want a refusal naming things_kind", err)
-		}
-		for _, want := range remedy {
-			if !strings.Contains(err.Error(), want) {
-				t.Fatalf("refusal %q does not carry %q", err, want)
+		for _, exec := range []func(context.Context, *pgx.Conn, Migration, func(context.Context, *pgx.ConnConfig) error) error{
+			ExecNonTransactional,
+			func(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
+				return Locking{}.ExecNonTransactionalBefore(ctx, conn, migration, signIn, nil)
+			},
+		} {
+			err := exec(context.Background(), conn, indexMigration(), nil)
+			if err == nil || !strings.Contains(err.Error(), "things_kind") {
+				t.Fatalf("concurrent build = %v, want a refusal naming things_kind", err)
+			}
+			var taken *IndexNameTakenError
+			if !errors.As(err, &taken) || taken.Index != "things_kind" {
+				t.Fatalf("concurrent build = %v, want an *IndexNameTakenError of the build's index things_kind", err)
+			}
+			for _, want := range remedy {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("refusal %q does not carry %q", err, want)
+				}
 			}
 		}
 	}
@@ -690,6 +738,14 @@ func TestExecNonTransactionalRefusesANonUniqueIndexOfAUniqueBuildsName(t *testin
 		if err == nil || !strings.Contains(err.Error(), "is a VALID index that is not UNIQUE") || !strings.Contains(err.Error(), `DROP INDEX CONCURRENTLY "public"."things_kind"`) {
 			t.Fatalf("ExecNonTransactional = %v, want a refusal naming the index that is not unique and its DROP INDEX CONCURRENTLY", err)
 		}
+		var taken *IndexNameTakenError
+		if !errors.As(err, &taken) || taken.Index != "things_kind" {
+			t.Fatalf("ExecNonTransactional = %v, want an *IndexNameTakenError of the build's index things_kind", err)
+		}
+		err = Locking{}.ExecNonTransactionalBefore(ctx, conn, uniqueIndexMigration(), nil, nil)
+		if !errors.As(err, &taken) || taken.Index != "things_kind" {
+			t.Fatalf("ExecNonTransactionalBefore = %v, want the same *IndexNameTakenError for the non-unique index", err)
+		}
 		if got := indexState(t, ctx, conn, "things_kind"); got != before || indexUnique(t, ctx, conn, "things_kind") {
 			t.Fatalf("things_kind = %+v, want the plain index untouched (%+v)", got, before)
 		}
@@ -703,6 +759,9 @@ func TestExecNonTransactionalRefusesANonUniqueIndexOfAUniqueBuildsName(t *testin
 		before := indexState(t, ctx, conn, "things_kind")
 		if err := ExecNonTransactional(ctx, conn, uniqueIndexMigration(), nil); err != nil {
 			t.Fatalf("ExecNonTransactional = %v, want nil: the unique index of its name is the one it builds", err)
+		}
+		if err := (Locking{}).ExecNonTransactionalBefore(ctx, conn, uniqueIndexMigration(), nil, nil); err != nil {
+			t.Fatalf("ExecNonTransactionalBefore = %v, want the valid unique index skipped as built", err)
 		}
 		if got := indexState(t, ctx, conn, "things_kind"); got != before {
 			t.Fatalf("things_kind = %+v, want the unique index skipped as built (%+v)", got, before)
@@ -873,6 +932,114 @@ func TestExecIndexDropRunsBeforeOnItsSessionJustBeforeTheDrop(t *testing.T) {
 	}
 	if got := indexState(t, ctx, conn, "things_kind"); got != (relation{}) {
 		t.Fatalf("after the drop things_kind is %+v, want no relation of that name", got)
+	}
+}
+
+func TestExecNonTransactionalBeforeRunsBeforeOnTheBuildsSessionJustBeforeTheBuild(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	if _, err := conn.Exec(ctx, `create table things (kind integer); insert into things select g % 25 from generate_series(1, 50) g;
+		create function sleep_row(i integer) returns boolean language plpgsql immutable as $$ begin perform pg_sleep(0.01); return true; end $$`); err != nil {
+		t.Fatal(err)
+	}
+	leftover := leaveInvalidIndex(t, ctx, conn, "things_kind", "things", "kind")
+	config := conn.Config().Copy()
+	var indexStatements []string
+	config.Tracer = &watchQueryTracer{onStart: func(sql string) {
+		if lowered := strings.ToLower(strings.TrimSpace(sql)); strings.HasPrefix(lowered, "drop index") || strings.HasPrefix(lowered, "create index") {
+			indexStatements = append(indexStatements, sql)
+		}
+	}}
+	traced, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { traced.Close(context.Background()) })
+	conn = traced
+	if _, err := conn.Exec(ctx, "set statement_timeout = '45s'"); err != nil {
+		t.Fatal(err)
+	}
+	requireCallerTimeout := func(after string) {
+		t.Helper()
+		var timeout string
+		if err := conn.QueryRow(ctx, "select current_setting('statement_timeout')").Scan(&timeout); err != nil || timeout != "45s" {
+			t.Errorf("after %s the session's statement_timeout is %q (%v), want the caller's 45s given back", after, timeout, err)
+		}
+	}
+	migration := Migration{Name: "0001_index.up.sql", SQL: "create index concurrently if not exists things_kind on things (kind) where sleep_row(kind)", NonTransactional: true}
+	beforeCalled := false
+	err = Locking{}.ExecNonTransactionalBefore(ctx, conn, migration, nil, func(context.Context, *pgx.Conn) error {
+		beforeCalled = true
+		return nil
+	})
+	if err == nil {
+		t.Fatal("ExecNonTransactionalBefore over an INVALID index succeeded, want the build deferred")
+	}
+	if beforeCalled {
+		t.Error("before ran while the INVALID leftover stood, want the build deferred before the hook")
+	}
+	if len(indexStatements) != 0 {
+		t.Errorf("deferring the build sent index statements %q, want no drop or build", indexStatements)
+	}
+	if got := indexState(t, ctx, conn, "things_kind"); got != leftover {
+		t.Errorf("after deferring the build things_kind is %+v, want its INVALID leftover untouched (%+v)", got, leftover)
+	}
+	requireCallerTimeout("a deferred build")
+	if err := ExecNonTransactional(ctx, conn, dropMigration(), nil); err != nil {
+		t.Fatalf("drop the deferred build's leftover: %v", err)
+	}
+	refused := errors.New("the caller's last check refused the build")
+	var seenPID uint32
+	var seenTimeout string
+	var leftoverStood bool
+	err = Locking{}.ExecNonTransactionalBefore(ctx, conn, migration, nil, func(ctx context.Context, on *pgx.Conn) error {
+		seenPID = on.PgConn().PID()
+		if err := on.QueryRow(ctx, "select current_setting('statement_timeout'), to_regclass('things_kind') is not null").Scan(&seenTimeout, &leftoverStood); err != nil {
+			return err
+		}
+		return refused
+	})
+	if !errors.Is(err, refused) {
+		t.Fatalf("ExecNonTransactionalBefore with a before that refuses = %v, want before's error", err)
+	}
+	if seenPID != conn.PgConn().PID() {
+		t.Fatalf("before ran on backend %d, want the build's own session %d", seenPID, conn.PgConn().PID())
+	}
+	if seenTimeout != "0" {
+		t.Errorf("before saw statement_timeout %q, want the build's 0, set before it runs", seenTimeout)
+	}
+	if leftoverStood {
+		t.Errorf("before ran while the INVALID things_kind stood, want no leftover when the hook runs")
+	}
+	if got := indexState(t, ctx, conn, "things_kind"); got != (relation{}) {
+		t.Errorf("after a refused build things_kind is %+v, want no relation of that name", got)
+	}
+	requireCallerTimeout("a refused build")
+	for _, run := range []struct {
+		name     string
+		timeout  string
+		canceled bool
+	}{
+		{"a build that before's statement_timeout ends", "100ms", true},
+		{"a build within before's statement_timeout", "1min", false},
+	} {
+		if err := ExecNonTransactional(ctx, conn, dropMigration(), nil); err != nil {
+			t.Fatalf("drop the previous build's leftover: %v", err)
+		}
+		err := Locking{}.ExecNonTransactionalBefore(ctx, conn, migration, nil, func(ctx context.Context, on *pgx.Conn) error {
+			_, err := on.Exec(ctx, "select set_config('statement_timeout', $1, false)", run.timeout)
+			return err
+		})
+		var pgErr *pgconn.PgError
+		canceled := errors.As(err, &pgErr) && pgErr.Code == queryCanceled
+		if canceled != run.canceled || (!run.canceled && err != nil) {
+			t.Fatalf("%s: ExecNonTransactionalBefore = %v, want SQLSTATE 57014 %t", run.name, err, run.canceled)
+		}
+		if got := indexState(t, ctx, conn, "things_kind"); !got.Index || got.Valid == run.canceled {
+			t.Errorf("after %s things_kind is %+v, want an index, valid %t", run.name, got, !run.canceled)
+		}
+		requireCallerTimeout(run.name)
 	}
 }
 
