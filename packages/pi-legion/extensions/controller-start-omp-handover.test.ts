@@ -113,7 +113,7 @@ for (const variant of ["the start claim never answers", "the start command never
 test.skipIf(skip)(
   "an addressed card is read once after the controller's registration recovers",
   async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
+    useRowGuard(300_000);
     const inbound = await controllerInbound(setup().nats);
     const ready = newHold();
     const registered: (readonly string[])[] = [];
@@ -172,6 +172,5 @@ test.skipIf(skip)(
     const written = (await session.transcriptLines()).filter((line) => line.includes(card.summary));
     expect(written).toHaveLength(1);
     expect(written[0]).toContain('"custom_message"');
-  },
-  COLD_PANE_GUARD_MS
+  }
 );
