@@ -11,8 +11,12 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore/prioritytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func requireHeavyPrioritiesFixture(t *testing.T, what string) {
@@ -85,8 +89,9 @@ func flatCostCensus(t *testing.T, database *store.Store) (int, []flatCostPair) {
 
 func growFlatCostFixture(t *testing.T, database *store.Store, extra int) {
 	t.Helper()
-	ctx := t.Context()
-	result, err := database.Pool.Exec(ctx, `
+	var added int64
+	if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		result, err := tx.Exec(t.Context(), `
 		with project as (
 			select key, greatest(next_number, coalesce((
 				select max(i.number) + 1 from issues i where i.project_key = p.key
@@ -118,17 +123,19 @@ func growFlatCostFixture(t *testing.T, database *store.Store, extra int) {
 		), false, created_at, created_at
 		from added
 	`, extra, seededWriter)
-	if err != nil {
+		added = result.RowsAffected()
+		return err
+	}); err != nil {
 		t.Fatalf("add the unrelated issues and their creation events: %v", err)
 	}
-	if result.RowsAffected() != int64(extra) {
-		t.Fatalf("added %d unrelated creation events, want %d", result.RowsAffected(), extra)
+	if added != int64(extra) {
+		t.Fatalf("added %d unrelated creation events, want %d", added, extra)
 	}
 }
 
 func vacuumFlatCostFixture(t *testing.T, database *store.Store) {
 	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), `vacuum (analyze) issues, events, asks, priority_tuples, priority_nodes, priority_members`); err != nil {
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze) issues, events, asks, priority_tuples, priority_nodes, priority_members`); err != nil {
 		t.Fatalf("vacuum the tables the priorities read: %v", err)
 	}
 }

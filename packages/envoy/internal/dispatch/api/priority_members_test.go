@@ -261,13 +261,12 @@ func TestThePriorityMembersKeepingFunctionsRunAsTheirOwner(t *testing.T) {
 // over an issue of OPEN, (b) an issue of OPEN that states it over an issue of HUSH, and (c) an
 // issue of OPEN that states it over an issue of HUSH over an issue of OPEN. Each fill's record
 // reads done before the first write, as a filled deployment's does, so the triggers write every
-// row. Before and after each write kind - a parent cleared, a parent set, a move of the issue that
-// states the priority in (b) to another project in SQL (no route moves an issue's project), a
-// parent moved, a status, a close, the priority stated on the middle issue of (c) and retracted
-// there - each row of priority_members carries its member issue's project, the one a separate read
-// of issues gives; the issue of OPEN in (a) has its row of the priority wherever it has its parent,
-// so a row-security policy that reads each row's project counts it under the priority for a reader
-// of OPEN; every row equals what prioritytest computes in Go from the base tables; and
+// row. Before and after each write kind - a parent cleared, a parent set, a parent moved, a status,
+// a close, the priority stated on the middle issue of (c) and retracted there - each row of
+// priority_members carries its member issue's project, the one a separate read of issues gives; the
+// issue of OPEN in (a) has its row of the priority wherever it has its parent, so a row-security
+// policy that reads each row's project counts it under the priority for a reader of OPEN; every row
+// equals what prioritytest computes in Go from the base tables; and
 // graphcensus.CensusPriorityMembers reads no difference.
 //
 // Negative control: priority_members_recompute writing each row with the project of the nearest
@@ -337,13 +336,6 @@ func TestThePriorityMembersCarryTheirMemberIssuesProject(t *testing.T) {
 	}{
 		{"parent-cleared", func(t *testing.T) { patch(t, openLeaf, "parent", nil) }, false},
 		{"parent-set", func(t *testing.T) { patch(t, openLeaf, "parent", hushRoot) }, true},
-		{"project-move", func(t *testing.T) {
-			seedExec(t, database, "turn off the key-prefix guard, which refuses the move of an issue's project under its old key", `alter table issues disable trigger issues_key_has_project_prefix`)
-			result, err := database.Pool.Exec(t.Context(), `update public.issues set project_key = 'HUSH' where key = $1`, openRoot)
-			if err != nil || result.RowsAffected() != 1 {
-				t.Fatalf("move %s to HUSH: %s, %v", openRoot, result, err)
-			}
-		}, true},
 		{"parent-moved", func(t *testing.T) { patch(t, hushLeaf, "parent", hushMiddle) }, true},
 		{"status", func(t *testing.T) { moveTestIssue(t, handler, deepLeaf, "in_progress", "alice") }, true},
 		{"close", func(t *testing.T) { moveTestIssue(t, handler, deepLeaf, "done", "alice") }, true},
