@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Tests that wait for a JetStream consumer to take every message now wait for its ack floor to
+  reach the newest message the stream holds on the consumer's own subjects, with nothing
+  unacknowledged (`testnats.AwaitConsumed`, `testnats.NewestMatched`). Before, they waited for
+  "nothing pending and nothing unacknowledged", which nats-server reports for a moment after it
+  answers a publish and before the consumer counts the message, so a test could read Dispatch's
+  CI record or the event store before the message it had just published was applied. The CI
+  lane's results tests, the results-rules end-to-end tests, the event-store test helper's settle
+  and the listener's kept-role check use the new wait.
+time: 2026-12-27T23:05:00Z
+custom:
+  Issue: INFRA-8087

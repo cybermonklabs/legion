@@ -851,14 +851,11 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 					t.Fatalf("the lapsed claim after the delivery = %q, %v; want %s still holding it", held, err, tc.holder)
 				}
 			}
-			ctx := testwait.Context(t)
-			info := testwait.Until(t, "the durable to have nothing pending and nothing unacknowledged once the copy is kept", func() (*natsgo.ConsumerInfo, bool) {
-				info, err := harness.client.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(ctx))
-				if err != nil {
-					t.Fatalf("read the durable: %v", err)
-				}
-				return info, info.NumPending == 0 && info.NumAckPending == 0
-			})
+			testnats.AwaitConsumed(t, harness.client.JS(), bus.Stream, consumer, "the durable to acknowledge every message on its subjects once the copy is kept")
+			info, err := harness.client.JS().ConsumerInfo(bus.Stream, consumer)
+			if err != nil {
+				t.Fatalf("read the durable: %v", err)
+			}
 			select {
 			case back := <-delivered:
 				t.Fatalf("the durable delivered event %s on %s: a kept copy is on no consumer's filter (the durable's state: %+v)", back.EventID, back.Topic, info)
