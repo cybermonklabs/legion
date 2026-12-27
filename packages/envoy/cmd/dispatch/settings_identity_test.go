@@ -69,7 +69,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_IDENTITY": "basic"}, "DISPATCH_IDENTITY")
 		refusedWith(t, map[string]string{"DISPATCH_IDENTITY": " iap "}, "DISPATCH_IDENTITY=iap is not supported")
-		refusedWith(t, map[string]string{"DISPATCH_IDENTITY": "iap-proxy", "DISPATCH_SIGNIN_DOMAIN": "example.com"}, `DISPATCH_IDENTITY="iap-proxy"`)
+		refusedWith(t, map[string]string{"DISPATCH_IDENTITY": "iap-proxy", "DISPATCH_SIGNIN_GROUP": "", "DISPATCH_SIGNIN_DOMAIN": "example.com"}, `DISPATCH_IDENTITY="iap-proxy"`)
 		t.Run("router", func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
 			request.Header.Set("X-Dispatch-User", "Alice@Example.com")

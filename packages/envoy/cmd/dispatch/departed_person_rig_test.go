@@ -114,14 +114,16 @@ type credentialsRig struct {
 	secretsMu           sync.Mutex
 	secrets             map[string]string
 	admissions          *boundAdmissions
+	brokerScale         clock.DurationScale
 }
 
 type rigOptions struct {
-	broker              []ciphertest.Option
-	machineSignIn       bool
-	dispatchConnections int32
-	withoutPrincipal    bool
-	holdTimingScale     clock.DurationScale
+	broker                []ciphertest.Option
+	machineSignIn         bool
+	dispatchConnections   int32
+	withoutPrincipal      bool
+	holdTimingScale       clock.DurationScale
+	brokerHoldTimingScale clock.DurationScale
 }
 
 func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
@@ -144,8 +146,15 @@ func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 	cluster := newClusterIssuer(t)
 	account := ciphertoken.NewAccountToken(brokerAccountTokenFile, cluster.tokenFile(t, brokerAccountSubject, brokerAccountAudience))
 	brokerOptions := slices.Clone(options.broker)
-	if options.holdTimingScale > 1 {
-		brokerOptions = append(brokerOptions, ciphertest.WithHoldTimingScale(options.holdTimingScale))
+	brokerScale := options.holdTimingScale
+	if options.brokerHoldTimingScale > 1 {
+		if brokerScale > 1 {
+			t.Fatal("give the rig holdTimingScale or brokerHoldTimingScale, not both")
+		}
+		brokerScale = options.brokerHoldTimingScale
+	}
+	if brokerScale > 1 {
+		brokerOptions = append(brokerOptions, ciphertest.WithHoldTimingScale(brokerScale))
 	}
 	if options.machineSignIn {
 		brokerOptions = append(brokerOptions, ciphertest.WithPersonSignIn(google))
@@ -211,6 +220,7 @@ func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 		brokerAccessTimeout: brokerAccessTimeout,
 		identityCache:       appCtx.APIDeps().IdentityCache,
 		admissions:          admissions,
+		brokerScale:         brokerScale,
 	}
 }
 

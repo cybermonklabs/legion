@@ -10,8 +10,11 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -70,8 +73,10 @@ func TestTheRouterMainBuildsHoldsATokenOfAPersonGoogleRefused(t *testing.T) {
 		})
 		database := storetest.Open(t)
 		people := testPeople{PgPeopleStore: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil), pool: database.Pool}
+		entries := clocktest.New(time.Now())
 		handler := routerFor(t, boot, routes.AppContextOptions{
 			SignIn: signInFlow(boot), People: people, Store: database, Sessions: peoplestore.NewPgSessionStore(database.Pool),
+			IdentityCache: identity.NewCache(entries),
 		})
 		signIn := googleSignIn(t, handler, pool, "example.com")
 		if signIn.Code != http.StatusFound || !sessionCookieSet(signIn) {
@@ -99,6 +104,10 @@ func TestTheRouterMainBuildsHoldsATokenOfAPersonGoogleRefused(t *testing.T) {
 		}
 		pool.RefuseRefreshOf("alice@example.com")
 		ageConfirmation(t, people, "alice@example.com")
+		// The token's answer, the person's hold facts with it, was kept at its first lookup, and this
+		// process decides a lapse of confirmation from a read at most IdentityCacheTTL old: past that,
+		// it reads her row again and asks the issuer, which refuses.
+		entries.Advance(identity.IdentityCacheTTL)
 		if response := routerBearerWhoami(handler, "http://dispatch.test", token); response.Code != http.StatusUnauthorized || errorCode(response) != "MEMBERSHIP_HELD" {
 			t.Fatalf("alice's personal token once the issuer refused her refresh, past the hour: GET /api/v1/whoami = %d %s, want 401 MEMBERSHIP_HELD", response.Code, response.Body.String())
 		}

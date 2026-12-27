@@ -30,7 +30,6 @@ import (
 const (
 	clientTestSecret   = "TEST_AUTO_SECRET"
 	clientTestValue    = "test-auto-secret-v1"
-	clientReleaseBound = 40 * time.Second
 	clientCommandBound = 2 * time.Minute
 )
 
@@ -40,7 +39,7 @@ func TestAHoldThroughTheRealClients(t *testing.T) {
 	secret := []string{clientTestSecret, "--", "printenv", clientTestSecret}
 
 	t.Run("machine login through the helper", func(t *testing.T) {
-		r := newCredentialsRig(t, rigOptions{})
+		r := newCredentialsRig(t, rigOptions{brokerHoldTimingScale: departedBrokerScale})
 		ada := r.signIn(rigAda)
 		r.mintPersonalToken(ada)
 		machineFile := filepath.Join(t.TempDir(), "machine.json")
@@ -88,11 +87,11 @@ func TestAHoldThroughTheRealClients(t *testing.T) {
 
 		r.google.RefuseRefreshOf(ada.email)
 		holdClientPerson(t, r, ada)
-		waitForClient(t, "the hold", func(run clientRun) bool { return !run.served() }, useSecret).expectHeld(t, "MEMBERSHIP_HELD")
+		waitForClient(r, "the hold", func(run clientRun) bool { return !run.served() }, useSecret).expectHeld(t, "MEMBERSHIP_HELD")
 		keptLogin("during the hold")
 
 		r.signInAs(ada, ada.subject)
-		if waitForClient(t, "release of the helper's machine login", clientRun.served, useSecret).served() {
+		if waitForClient(r, "release of the helper's machine login", clientRun.served, useSecret).served() {
 			if session := lastClientSession(t, r); session.credential != credential {
 				t.Errorf("the recovered command used credential %s, want the helper's original %s", session.credential, credential)
 			}
@@ -101,7 +100,7 @@ func TestAHoldThroughTheRealClients(t *testing.T) {
 	})
 
 	t.Run("person's sign-in without a helper", func(t *testing.T) {
-		r := newCredentialsRig(t, rigOptions{machineSignIn: true})
+		r := newCredentialsRig(t, rigOptions{machineSignIn: true, brokerHoldTimingScale: departedBrokerScale})
 		ada := r.signIn(rigAda)
 		r.mintPersonalToken(ada)
 		r.google.RefuseRefreshOf(ada.email)
@@ -146,13 +145,13 @@ func TestAHoldThroughTheRealClients(t *testing.T) {
 		original := signIn()
 
 		holdClientPerson(t, r, ada)
-		waitForClient(t, "the hold on the existing session", func(run clientRun) bool { return !run.served() }, useSecret).expectHeld(t, "MEMBERSHIP_HELD")
+		waitForClient(r, "the hold on the existing session", func(run clientRun) bool { return !run.served() }, useSecret).expectHeld(t, "MEMBERSHIP_HELD")
 		lapseClientSignIn(t, r, original)
-		waitForClient(t, "the hold on the person's trade", func(run clientRun) bool { return !run.served() }, useSecret).expectHeld(t, "membership_held")
+		waitForClient(r, "the hold on the person's trade", func(run clientRun) bool { return !run.served() }, useSecret).expectHeld(t, "membership_held")
 		expectSource("during the hold")
 
 		r.signInAs(ada, ada.subject)
-		if waitForClient(t, "release of the person's sign-in", clientRun.served, useSecret).served() {
+		if waitForClient(r, "release of the person's sign-in", clientRun.served, useSecret).served() {
 			resumed, session := signIn(), lastClientSession(t, r)
 			wantSubject := "signin:" + rigAda + "|" + ciphertest.GoogleMachineAccount + "#" + original.Thumbprint
 			if resumed.Thumbprint != original.Thumbprint || resumed.EnrollmentID == original.EnrollmentID || session.enrollment != resumed.EnrollmentID || session.operator != rigAda || session.subject != wantSubject {
@@ -327,10 +326,12 @@ func runClient(t *testing.T, parent context.Context, cli string, env []string, a
 	return clientRun{stdout.String(), stderr.String(), err}
 }
 
-func waitForClient(t *testing.T, what string, want func(clientRun) bool, attempt func(context.Context) clientRun) clientRun {
+func waitForClient(r *credentialsRig, what string, want func(clientRun) bool, attempt func(context.Context) clientRun) clientRun {
+	t := r.t
 	t.Helper()
 	started := time.Now()
-	ctx, cancel := context.WithTimeout(t.Context(), clientReleaseBound)
+	bound := r.releaseBound()
+	ctx, cancel := context.WithTimeout(t.Context(), bound)
 	defer cancel()
 	for {
 		last := attempt(ctx)
@@ -340,7 +341,7 @@ func waitForClient(t *testing.T, what string, want func(clientRun) bool, attempt
 		}
 		select {
 		case <-ctx.Done():
-			t.Errorf("%s did not take effect within %s: %s", what, clientReleaseBound, last)
+			t.Errorf("%s did not take effect within %s: %s", what, bound, last)
 			return last
 		case <-time.After(time.Second):
 		}

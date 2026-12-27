@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
@@ -22,6 +23,20 @@ import (
 )
 
 const departedWhoami = "/api/v1/whoami"
+
+const departedBrokerScale clock.DurationScale = 6
+
+func TestTheRigKeepsTheBrokersThirtySecondPersonAnswerUnlessScaled(t *testing.T) {
+	if projectaccess.CacheTTL != 30*time.Second {
+		t.Fatalf("projectaccess.CacheTTL = %s, want the 30 s the change's cache windows state", projectaccess.CacheTTL)
+	}
+	if got := (&credentialsRig{}).brokerCacheTTL(); got != projectaccess.CacheTTL {
+		t.Fatalf("an unscaled rig's broker keeps a person's answer for %s, want projectaccess.CacheTTL, %s", got, projectaccess.CacheTTL)
+	}
+	if got := (&credentialsRig{brokerScale: departedBrokerScale}).brokerCacheTTL(); got != 5*time.Second {
+		t.Fatalf("a rig scaled by %d keeps a person's answer for %s, want 5s", departedBrokerScale, got)
+	}
+}
 
 func TestARefusedSignInHoldsTheDispatchTokens(t *testing.T) {
 	t.Parallel()
@@ -47,7 +62,7 @@ func TestARefusedSignInHoldsTheBrokerCredentials(t *testing.T) {
 	t.Parallel()
 	r := newCredentialsRig(t, rigOptions{})
 	ada, bob := r.personWithEveryCredential(rigAda), r.personWithEveryCredential(rigBob)
-	waitForDepartedCache(t)
+	waitForDepartedCache(r)
 	refuseDepartedSignIn(r, ada)
 	r.dateConfirmationBack(bob.email, 2*time.Hour)
 	refreshes := r.google.Refreshes()
@@ -146,7 +161,7 @@ func TestASignInReleasesAHold(t *testing.T) {
 	t.Parallel()
 	t.Run("same credentials work within forty seconds", func(t *testing.T) {
 		t.Parallel()
-		r := newCredentialsRig(t, rigOptions{machineSignIn: true})
+		r := newCredentialsRig(t, rigOptions{machineSignIn: true, brokerHoldTimingScale: departedBrokerScale})
 		ada := r.personWithEveryCredential(rigAda)
 		readOnly := *ada
 		readOnly.dsp, _ = departedMintedToken(t, r.cookieSend(ada, http.MethodPost, "/api/v1/me/agent-tokens", `{"name":"read only","scopes":["read","person"]}`))
@@ -158,7 +173,7 @@ func TestASignInReleasesAHold(t *testing.T) {
 		checkDepartedAnswer(t, "ada's dsp_ token establishes the recorded hold", r.personalTokenGet(ada, departedWhoami), 401, "MEMBERSHIP_HELD")
 		checkDepartedAnswer(t, "ada's read-only dsp_ token is held", r.personalTokenGet(&readOnly, departedWhoami), 401, "MEMBERSHIP_HELD")
 		checkDepartedSnapshot(t, before, departedSnapshot(t, r), false)
-		waitForDepartedCache(t)
+		waitForDepartedCache(r)
 		old, held := departedMachineTrade(r, ada)
 		checkDepartedAnswer(t, "ada's machine sign-in trade while held", held, 400, "membership_held")
 		if old.AccessToken != "" {
@@ -167,7 +182,7 @@ func TestASignInReleasesAHold(t *testing.T) {
 
 		start := time.Now()
 		r.signInAs(ada, ada.subject)
-		deadline := start.Add(40 * time.Second)
+		deadline := start.Add(r.releaseBound())
 		departedAwait(t, deadline, "ada's machine sign-in trade after sign-in", func() credentialAnswer {
 			token, answer := departedMachineTrade(r, ada)
 			if answer.status == 200 && (token.CredentialID != ada.signInCredential || token.AccessToken == "") {
@@ -185,7 +200,7 @@ func TestASignInReleasesAHold(t *testing.T) {
 		checkDepartedExistingBrokerCredentials(t, r, ada)
 		checkDepartedSnapshot(t, before, departedSnapshot(t, r), true)
 		checkDepartedNewSession(t, r, ada)
-		checkDepartedBound(t, start, "sign-in")
+		checkDepartedBound(r, start, "sign-in")
 	})
 	t.Run("refusal of the earlier refresh arrives after sign-in", func(t *testing.T) {
 		t.Parallel()
@@ -217,12 +232,12 @@ func TestASignInReleasesAHold(t *testing.T) {
 	})
 	t.Run("a confirmation releases a hold after a Google outage", func(t *testing.T) {
 		t.Parallel()
-		r := newCredentialsRig(t, rigOptions{})
+		r := newCredentialsRig(t, rigOptions{brokerHoldTimingScale: departedBrokerScale})
 		ada := r.signIn(rigAda)
 		r.mintPersonalToken(ada)
 		r.mintMachineLogin(ada)
 		r.mintBrokerToken(ada)
-		waitForDepartedCache(t)
+		waitForDepartedCache(r)
 		r.dateConfirmationBack(ada.email, 25*time.Hour)
 		r.google.FailRefreshOf(ada.email, 503)
 		_, held := r.exchange(ada)
@@ -237,18 +252,18 @@ func TestASignInReleasesAHold(t *testing.T) {
 		if r.google.Refreshes() != refreshes+1 {
 			t.Fatal("the cookie did not trigger the first successful refresh after the outage")
 		}
-		deadline := start.Add(40 * time.Second)
+		deadline := start.Add(r.releaseBound())
 		departedAwait(t, deadline, "ada's broker token mint after Google confirms her", func() credentialAnswer {
 			_, answer := r.exchange(ada)
 			return answer
 		})
 		checkDepartedOwner(t, r.personalTokenGet(ada, departedWhoami), ada.email)
 		checkDepartedOwner(t, r.brokerTokenGet(ada, ada.brokerToken, departedWhoami), ada.email)
-		checkDepartedBound(t, start, "confirmation after the outage")
+		checkDepartedBound(r, start, "confirmation after the outage")
 	})
 	t.Run("an expired sign-in on a machine needs its next trade", func(t *testing.T) {
 		t.Parallel()
-		r := newCredentialsRig(t, rigOptions{machineSignIn: true})
+		r := newCredentialsRig(t, rigOptions{machineSignIn: true, brokerHoldTimingScale: departedBrokerScale})
 		ada := r.signIn(rigAda)
 		r.mintPersonalToken(ada)
 		checkDepartedAnswer(t, "ada's sign-in on a machine", r.signInOnMachine(ada), 200, "")
@@ -270,12 +285,12 @@ func TestASignInReleasesAHold(t *testing.T) {
 		if !strings.Contains(lapsed.body, enroll.ErrSignInCredentialEnded.Error()) {
 			t.Fatalf("renewal did not fail because the sign-in credential ended: %s", lapsed.body)
 		}
-		waitForDepartedCache(t)
+		waitForDepartedCache(r)
 		_, held := departedMachineTrade(r, ada)
 		checkDepartedAnswer(t, "the expired sign-in cannot trade while held", held, 400, "membership_held")
 		start := time.Now()
 		r.signInAs(ada, ada.subject)
-		deadline := start.Add(40 * time.Second)
+		deadline := start.Add(r.releaseBound())
 		departedAwait(t, deadline, "ada's next trade of the expired machine sign-in", func() credentialAnswer {
 			token, answer := departedMachineTrade(r, ada)
 			if answer.status == 200 && (token.CredentialID != ada.signInCredential || token.AccessToken == "") {
@@ -285,27 +300,35 @@ func TestASignInReleasesAHold(t *testing.T) {
 		})
 		checkDepartedAnswer(t, "renewal of the original enrollment after the next trade", r.renewLease(ada), 200, "")
 		checkDepartedAnswer(t, "the original enrollment can ask for a secret again", r.askSecret(ada, r.agentSecretOf(ada.email)), 200, "granted")
-		checkDepartedBound(t, start, "sign-in with an expired machine credential")
+		checkDepartedBound(r, start, "sign-in with an expired machine credential")
 	})
 }
 
-func checkDepartedBound(t *testing.T, start time.Time, trigger string) {
-	t.Helper()
+func (r *credentialsRig) brokerCacheTTL() time.Duration {
+	return r.brokerScale.Duration(projectaccess.CacheTTL)
+}
+
+func (r *credentialsRig) releaseBound() time.Duration {
+	return r.brokerCacheTTL() + 10*time.Second
+}
+
+func checkDepartedBound(r *credentialsRig, start time.Time, trigger string) {
+	r.t.Helper()
 	elapsed := time.Since(start)
-	t.Logf("credentials served %s after %s began", elapsed, trigger)
-	if elapsed > 40*time.Second {
-		t.Fatalf("credentials were not all served within 40 seconds of %s", trigger)
+	r.t.Logf("credentials served %s after %s began", elapsed, trigger)
+	if bound := r.releaseBound(); elapsed > bound {
+		r.t.Fatalf("credentials were not all served within %s of %s", bound, trigger)
 	}
 }
 
-func waitForDepartedCache(t *testing.T) {
-	t.Helper()
-	timer := time.NewTimer(projectaccess.CacheTTL + time.Second)
+func waitForDepartedCache(r *credentialsRig) {
+	r.t.Helper()
+	timer := time.NewTimer(r.brokerCacheTTL() + time.Second)
 	defer timer.Stop()
 	select {
 	case <-timer.C:
-	case <-testwait.Context(t).Done():
-		t.Fatal("test ended before the broker's cached answer expired")
+	case <-testwait.Context(r.t).Done():
+		r.t.Fatal("test ended before the broker's cached answer expired")
 	}
 }
 
@@ -316,7 +339,7 @@ func departedAwait(t *testing.T, deadline time.Time, what string, use func() cre
 	for {
 		answer := use()
 		if time.Now().After(deadline) {
-			t.Fatalf("%s answered %s at the 40-second bound, want 200", what, answer)
+			t.Fatalf("%s answered %s at its bound, want 200", what, answer)
 		}
 		if answer.status == 200 {
 			return

@@ -105,7 +105,7 @@ func TestBootRefusesASignInDomainNoFullMemberRecords(t *testing.T) {
 		}
 		forget := func(args ...string) (string, int) {
 			home := t.TempDir()
-			command := exec.Command(cmdtest.Build(t, "envoy-dispatch"), append([]string{"forget-hosted-domains"}, args...)...)
+			command := exec.Command(cmdtest.Build(t, "envoy-dispatch", serverTag), append([]string{"forget-hosted-domains"}, args...)...)
 			command.Dir = home
 			command.Env = []string{"HOME=" + home, "DATABASE_URL=" + database.Pool.Config().ConnString()}
 			output, err := command.CombinedOutput()
