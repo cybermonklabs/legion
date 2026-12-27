@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -24,6 +25,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
+
+// receiveMessages receives until the session was sent n stored messages, each once or more, and
+// gives the last frame of each in the order they were stored.
+func receiveMessages(t *testing.T, client *sessionStandIn, n int) []relayedFrame {
+	t.Helper()
+	frames := map[uint64]relayedFrame{}
+	for len(frames) < n {
+		frame := client.receive(t, 1)[0]
+		frames[frame.seq] = frame
+	}
+	return slices.SortedFunc(maps.Values(frames), func(a, b relayedFrame) int { return cmp.Compare(a.seq, b.seq) })
+}
 
 func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T) {
 	t.Parallel()
@@ -89,8 +102,7 @@ func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T
 					got.item.EventID == receipt.EventID && got.item.Payload == receipt.Payload
 			}
 			if !expired {
-				frames := client.receive(t, 2)
-				slices.SortFunc(frames, func(a, b relayedFrame) int { return cmp.Compare(a.seq, b.seq) })
+				frames := receiveMessages(t, client, 2)
 				initial, second := frames[0], frames[1]
 				if initial.seq != refSeq || initial.item.Payload != body || initial.item.Topic != "notifications.github.acme.widgets.ci.workflow_job.completed" {
 					t.Fatalf("reference was not delivered as the original copy on notification sequence %d: %+v", refSeq, initial.item)
@@ -256,10 +268,9 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 			}
 			client := startSessionStandIn(t, rig.url, session, answerDone)
 			rig.subscribe(t, consumerRegistration(session, "after-webhook", self, filter))
-			frames := client.receive(t, 2)
-			slices.SortFunc(frames, func(a, b relayedFrame) int { return cmp.Compare(a.seq, b.seq) })
+			frames := receiveMessages(t, client, 2)
 			first, second := frames[0], frames[1]
-			if first.item.Topic != copyTopic || first.item.Payload != body || second.item.Topic != receiptTopic || second.seq == first.seq {
+			if first.item.Topic != copyTopic || first.item.Payload != body || second.item.Topic != receiptTopic {
 				t.Fatalf("wanted the original body stored before its receipt on the notification stream, got %#v then %#v", first.item, second.item)
 			}
 			awaitAcked(t, rig.consumers, session, second.seq)

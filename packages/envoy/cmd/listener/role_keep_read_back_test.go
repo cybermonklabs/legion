@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -15,8 +16,11 @@ type silentCursorReader struct {
 }
 
 func (r *silentCursorReader) ReadKeptRoleCursorAt(ctx context.Context, _, _ string) (bus.StoredKeptRoleCursor, error) {
-	deadline, _ := ctx.Deadline()
-	r.left = append(r.left, time.Until(deadline))
+	left := time.Duration(math.MaxInt64)
+	if deadline, ends := ctx.Deadline(); ends {
+		left = time.Until(deadline)
+	}
+	r.left = append(r.left, left)
 	if len(r.left) <= r.silent {
 		<-ctx.Done()
 		return bus.StoredKeptRoleCursor{}, ctx.Err()

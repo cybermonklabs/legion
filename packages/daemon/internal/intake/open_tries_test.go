@@ -16,7 +16,7 @@ import (
 
 type silentStream struct {
 	jetstream.Stream
-	asked                     chan struct{}
+	asked, moved              chan struct{}
 	stored                    *jetstream.ConsumerInfo
 	silentGets, silentUpdates int
 	updateLands               bool
@@ -48,7 +48,10 @@ func (s *silentStream) UpdateConsumer(ctx context.Context, config jetstream.Cons
 
 func (s *silentStream) noAnswer(ctx context.Context) error {
 	s.asked <- struct{}{}
-	<-ctx.Done()
+	<-s.moved
+	if ctx.Err() == nil {
+		return errors.New("the request outlasts one try's limit")
+	}
 	return ctx.Err()
 }
 
@@ -59,7 +62,7 @@ type opened struct {
 
 func openThroughSilence(t *testing.T, ctx context.Context, clk *clocktest.Fake, stream *silentStream, config jetstream.ConsumerConfig, unanswered int) opened {
 	t.Helper()
-	stream.asked = make(chan struct{})
+	stream.asked, stream.moved = make(chan struct{}), make(chan struct{})
 	done := make(chan opened, 1)
 	go func() {
 		consumer, err := openConsumer(ctx, nil, stream, nil, ConsumerSpec{Clock: clk}, nil, config, false)
@@ -68,6 +71,7 @@ func openThroughSilence(t *testing.T, ctx context.Context, clk *clocktest.Fake, 
 	for range unanswered {
 		testwait.Receive(t, "a request that gets no answer", stream.asked)
 		clk.Advance(jetStreamTry)
+		stream.moved <- struct{}{}
 	}
 	return testwait.Receive(t, "the open, once one try's limit has passed for each unanswered request", done)
 }
