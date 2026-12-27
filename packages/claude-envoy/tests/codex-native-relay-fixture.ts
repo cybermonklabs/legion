@@ -683,7 +683,21 @@ async function checkManagedLifecycle(
     return envoy
   }
 
+  const naksAtSend = new Map<string, number>()
+  const answers = (reply: string, payload: string): number =>
+    hub.published.filter((frame) => frame.subject === reply && frame.payload === payload).length
+
+  /** Waits for `reply` to hear `done`, sending the frame again after each `nak`, as the listener does. */
+  function relayDone(what: string, seq = 1, reply = "_INBOX.managed-ordinary"): Promise<boolean> {
+    return until(what, () => {
+      if (answers(reply, "done") > 0) return true
+      if (answers(reply, "nak") > (naksAtSend.get(reply) ?? 0)) sendOrdinary(seq, reply)
+      return false
+    })
+  }
+
   function sendOrdinary(seq = 1, reply = "_INBOX.managed-ordinary"): void {
+    naksAtSend.set(reply, answers(reply, "nak"))
     const words = acceptCrash ? "The relay preview has different words from the accepted body." : queuedOrdinary
     const subject = legacyAgentSubject(threadId)
     const actor = { kind: "user", id: "fixture-person" }
@@ -1802,19 +1816,11 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
     )
     if (beforeAdd || lostReply || failedAdd || acceptCrash) {
       if (lostReply || failedAdd || acceptCrash) {
-        await until("the replayed managed relay to settle after exact consumption", () =>
-          hub.published.some(({ subject, payload }) =>
-            subject === "_INBOX.managed-ordinary" && payload === "done",
-          ),
-        )
+        await relayDone("the replayed managed relay to settle after exact consumption")
       }
       if (capacity) {
         sendOrdinary(2, "_INBOX.managed-duplicate")
-        await until("the duplicate relay to acknowledge the original consumption", () =>
-          hub.published.some(({ subject, payload }) =>
-            subject === "_INBOX.managed-duplicate" && payload === "done",
-          ),
-        )
+        await relayDone("the duplicate relay to acknowledge the original consumption", 2, "_INBOX.managed-duplicate")
         expect(managedUserItems(native.frames).filter(({ item }) => item.clientId === clientId)).toHaveLength(1)
         expect(accepted).toHaveLength(1)
       }
