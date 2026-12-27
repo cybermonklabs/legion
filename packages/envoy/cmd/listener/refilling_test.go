@@ -185,7 +185,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	}
 	openOptions := []store.OpenOption{store.WithReplicas(1), store.WithRequestWait(wait)}
 	if options.stallRelay {
-		openOptions = append(openOptions, store.WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0)))
+		openOptions = append(openOptions, store.WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(0)))
 	}
 	client, err := bus.ConnectOwningStream([]string{uri}, connectOptions...)
 	if err != nil {

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `GET /v1/sessions` measures the 2 s it gives an edge caller's confirming reads on the listener's
+  clock, as the listener's other routes do. In production that is the real clock, so the route
+  answers as before. A new test fails if the 2 s go away or grow. Three listener tests no longer fail
+  on a correct product: the session query's, when one of those reads is slow; the stalled lists',
+  when the role claims are read again while NATS stalls; and the health test's of incomplete reads,
+  when the last read of the role claims is over 2 min old.
+time: 2026-12-27T11:00:00Z
+custom:
+    Issue: INFRA-8445
