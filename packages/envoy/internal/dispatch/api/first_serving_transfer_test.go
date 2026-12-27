@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -24,15 +26,18 @@ const servingUnreadableMetric = "envoy_unreadable_subject_total"
 
 const servingUnreadableLabels = `{stream="` + servingTransfersStream + `",writer="dispatch"}`
 
+const servingTransferReadFailed = "dispatch: a follow removal's transfer read failed; the removal stays pending"
+
 func (r servingRun) case10(t *testing.T) {
 	at := servingContext(t, "ses_case_10", "TEST")
 	f := newServingFrame(t, servingOptions{build: nativeCatchup, sessions: []testnats.SessionContext{at}})
 	f.bind(t, at)
 	f.rig.transfer(t, at.SessionID, native.TransferOpen)
-	f.requireUnavailable(t, "the DELETE while the transfer is open", "v1", at.SessionID)
+	f.requireUnavailable(t, "the DELETE while the transfer is open", at.SessionID, "transfer")
 	f.sweep(t)
 	change := f.requirePending(t, at.SessionID).change()
 	require.Empty(t, f.rig.recorder.sent())
+	require.NotContains(t, f.logs.String(), servingTransferReadFailed)
 
 	f.rig.transfer(t, at.SessionID, native.TransferActivated)
 	f.sweep(t)
@@ -61,12 +66,13 @@ func (r servingRun) case11(t *testing.T) {
 	testwait.Receive(t, "the DELETE's legacy write to reach the listener's route", reached)
 	f.rig.transfer(t, at.SessionID, native.TransferOpen)
 	close(opened)
-	requireAnswer(t, "the DELETE whose transfer opened after its legacy write", awaitResponse(t, answers), http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE")
+	requireUnavailableAnswer(t, "the DELETE whose transfer opened after its legacy write", awaitResponse(t, answers), "transfer")
 	require.Empty(t, f.rig.legacyTopics(t, at.SessionID))
 	change := f.requirePending(t, at.SessionID).change()
 
-	f.requireUnavailable(t, "a retry while the transfer is open", "v1", at.SessionID)
+	f.requireUnavailable(t, "a retry while the transfer is open", at.SessionID, "transfer")
 	require.Empty(t, f.rig.recorder.sent())
+	require.NotContains(t, f.logs.String(), servingTransferReadFailed)
 	f.rig.transfer(t, at.SessionID, native.TransferActivated)
 	requireAnswer(t, "a retry once the transfer is activated", f.remove(t, "v1", at.SessionID), http.StatusNoContent, "")
 	require.Equal(t, change, f.rig.recorder.requireOneChange(t, at.SessionID))
@@ -111,12 +117,13 @@ func (r servingRun) case16(t *testing.T) {
 		require.Zero(t, f.counter(servingUnreadableMetric, servingUnreadableLabels))
 		const requests = 12
 		for asked := range requests {
-			f.requireUnavailable(t, "a DELETE whose transfer key the leader cannot read", "v1", session)
+			f.requireUnavailable(t, "a DELETE whose transfer key the leader cannot read", session, "transfer")
 			require.Equal(t, int64(asked+1), f.counter(servingUnreadableMetric, servingUnreadableLabels))
 			f.requirePending(t, session)
 			require.Zero(t, f.count(t, "subscription.remove_legacy_done"))
 		}
 		require.Empty(t, f.rig.recorder.sent())
+		require.Contains(t, f.logs.String(), servingTransferReadFailed)
 	})
 	t.Run("row_2", func(t *testing.T) {
 		r.beside(t)
@@ -160,11 +167,12 @@ func (r servingRun) case21(t *testing.T) {
 		}
 		legacy := f.rig.follows.asked()
 		if row.route == "unavailable" {
-			f.requireUnavailable(t, "the DELETE under "+string(row.state), "v1", at.SessionID)
+			f.requireUnavailable(t, "the DELETE under "+string(row.state), at.SessionID, "transfer")
 			f.requirePending(t, at.SessionID)
 			require.Empty(t, f.rig.recorder.sentFor(at.SessionID), "under %s", row.state)
 			require.Equal(t, legacy, f.rig.follows.asked(), "under %s", row.state)
 			require.True(t, f.rig.holds(t, at, f.topics()[0]))
+			require.NotContains(t, f.logs.String(), servingTransferReadFailed)
 			continue
 		}
 		requireAnswer(t, "the DELETE under "+string(row.state), f.remove(t, "v1", at.SessionID), http.StatusNoContent, "")
@@ -195,14 +203,14 @@ func (r servingRun) case22(t *testing.T) {
 	unavailable := func(session string, overdue int64) {
 		t.Helper()
 		f.rig.heartbeat(t, session, f.topics()...)
-		f.requireUnavailable(t, "the DELETE", "v1", session)
+		f.requireUnavailable(t, "the DELETE", session, "transfer_bucket")
 		f.ageAttempts(t)
 		f.sweep(t)
 		f.requireCounts(t, 0, overdue)
 		f.requirePending(t, session)
 		f.restart(t, true)
 		require.True(t, seen.Truncate(time.Microsecond).Equal(sighting()))
-		f.requireUnavailable(t, "the DELETE after a restart", "v1", session)
+		f.requireUnavailable(t, "the DELETE after a restart", session, "transfer_bucket")
 		f.requirePending(t, session)
 		require.NotEmpty(t, f.rig.legacyTopics(t, session))
 		require.Empty(t, f.rig.recorder.sent())
@@ -227,6 +235,9 @@ func (r servingRun) case39(t *testing.T) {
 				require.Contains(t, grant.Publish, subject)
 			}
 			grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), func(subject string) bool { return slices.Contains(row.lacked, subject) })
+			inbox, err := listenerwire.CatchupDispatchReplyPrefix(servingIdentity)
+			require.NoError(t, err)
+			grant.Subscribe = append(slices.Clone(grant.Subscribe), inbox+".>")
 			seed, public := testnats.User(t)
 			server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: prefixServerGrant(grant)})
 			bucket := testnats.CreateKeyValueOn(t, testnats.Connect(t, server.AdminURL), &nats.KeyValueConfig{Bucket: native.TransfersBucket})
@@ -239,12 +250,19 @@ func (r servingRun) case39(t *testing.T) {
 
 			f := newServingFrameOn(t, startServingRigOn(t, server.URL(), testnats.CatchupUser{Seed: seed, Public: public}), true)
 			f.rig.heartbeat(t, session, f.topics()...)
-			f.requireUnavailable(t, "the DELETE", "v1", session)
+			f.requireUnavailable(t, "the DELETE", session, "transfer")
 			f.requirePending(t, session)
 			require.Zero(t, f.rig.follows.asked())
 			require.NotEmpty(t, f.rig.legacyTopics(t, session))
 			require.Zero(t, f.count(t, "subscription.remove_legacy_done"))
 			require.Empty(t, f.rig.recorder.sent())
+			refused := `Publish Violation - Subject "` + row.lacked[0] + `"`
+			logged := testwait.Until(t, "NATS to log the refused transfer read", func() (string, bool) {
+				log := server.Log()
+				return log, strings.Contains(log, refused)
+			})
+			require.NotContains(t, logged, "Subscription Violation")
+			require.Contains(t, f.logs.String(), servingTransferReadFailed)
 		})
 	}
 }

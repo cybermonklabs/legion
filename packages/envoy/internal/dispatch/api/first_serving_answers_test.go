@@ -87,11 +87,13 @@ func (r servingRun) case20(t *testing.T) {
 	f.rig.heartbeat(t, session, f.topics()...)
 	requireAnswer(t, "the first refused DELETE", f.remove(t, "v1", session), http.StatusBadGateway, apicode.EnvoyUnsubscribeFailed.Name())
 	require.Equal(t, 1, f.count(t, "subscription.remove_refused"))
+	f.requireRefusedEvent(t, "bad_request")
 
 	second := f.remove(t, "v1", session)
 	require.NotEqual(t, http.StatusNotFound, second.Code)
 	requireAnswer(t, "the second DELETE after refusal", second, http.StatusBadGateway, apicode.EnvoyUnsubscribeFailed.Name())
 	require.Equal(t, 2, f.count(t, "subscription.remove_requested"))
+	f.requireRefusedEvent(t, "bad_request")
 	sent := f.rig.recorder.sentFor(session)
 	require.Len(t, sent, 2)
 	require.NotEqual(t, sent[0].removal.Change, sent[1].removal.Change)
@@ -132,7 +134,7 @@ func (r servingRun) case26(t *testing.T) {
 	f := newServingFrame(t, servingOptions{build: nativeCatchup, sessions: []testnats.SessionContext{at}})
 	f.rig.register(t, at, []string{"TEST"}, f.topics()[0])
 	f.rig.stopCatchup(t)
-	f.requireUnavailable(t, "the DELETE with no legacy follow and catch-up absent", "v1", at.SessionID)
+	f.requireUnavailable(t, "the DELETE with no legacy follow and catch-up absent", at.SessionID, "no_responders")
 	sent := f.rig.recorder.sent()
 	require.Len(t, sent, 1)
 	f.rig.recorder.requireNoResponders(t, sent[0].removal.Change)
@@ -153,9 +155,10 @@ func (r servingRun) case30(t *testing.T) {
 		f.rig.heartbeat(t, session, f.topics()...)
 		f.rig.follows.refusing(true)
 		path := "/api/v1/issues/" + f.key + "/subscribers/" + session
-		requireAnswer(t, "the step-off DELETE by an unproven credential",
-			agentRequest(t, f.handler, http.MethodDelete, path, namingSession(session, nil), unproven),
-			http.StatusBadGateway, apicode.EnvoyUnsubscribeFailed.Name())
+		refused := agentRequest(t, f.handler, http.MethodDelete, path, namingSession(session, nil), unproven)
+		requireAnswer(t, "the step-off DELETE by an unproven credential", refused, http.StatusBadGateway, apicode.EnvoyUnsubscribeFailed.Name())
+		require.Contains(t, refused.Body.String(), "POST /v1/interests/unsubscribe returned 503")
+		require.Equal(t, 1, f.rig.follows.asked())
 		f.requirePending(t, session)
 
 		f.rig.follows.refusing(false)
@@ -242,10 +245,12 @@ func (r servingRun) case32(t *testing.T) {
 		tooLong := strings.Repeat("s", native.NativeSessionIDMaxBytes+1)
 		before := len(f.rig.recorder.sent())
 		requested := f.count(t, "subscription.remove_requested")
-		for _, segment := range []string{tooLong, "ses%01bad", "ses%FFbad"} {
+		for _, row := range []struct{ segment, code string }{
+			{tooLong, "INVALID_SESSION_ID"}, {"ses%01bad", "INVALID_SESSION_ID"}, {"ses%FFbad", "INVALID_UTF8"},
+		} {
 			for _, version := range []string{"v1", "v2"} {
-				response := dispatchRequest(t, f.handler, http.MethodDelete, "/api/"+version+"/issues/"+f.key+"/subscribers/"+segment, nil, "alice")
-				require.Equal(t, http.StatusBadRequest, response.Code, "%s %s: %s", version, segment, response.Body.String())
+				response := dispatchRequest(t, f.handler, http.MethodDelete, "/api/"+version+"/issues/"+f.key+"/subscribers/"+row.segment, nil, "alice")
+				requireAnswer(t, version+" "+row.segment, response, http.StatusBadRequest, row.code)
 			}
 		}
 		require.Equal(t, requested, f.count(t, "subscription.remove_requested"))
@@ -282,9 +287,9 @@ func (r servingRun) case36(t *testing.T) {
 		f := newServingFrame(t, servingOptions{build: nativeCatchup, sessions: []testnats.SessionContext{at}})
 		f.bind(t, at)
 		f.rig.stopCatchup(t)
-		requireAnswer(t, "first keyed DELETE", f.keyedRemoval(t, at.SessionID, "k1"), http.StatusServiceUnavailable, apicode.EnvoyUnavailable.Name())
+		requireUnavailableAnswer(t, "first keyed DELETE", f.keyedRemoval(t, at.SessionID, "k1"), "no_responders")
 		again := f.keyedRemoval(t, at.SessionID, "k1")
-		requireAnswer(t, "repeat while catch-up is stopped", again, http.StatusServiceUnavailable, apicode.EnvoyUnavailable.Name())
+		requireUnavailableAnswer(t, "repeat while catch-up is stopped", again, "no_responders")
 		require.True(t, replayed(again))
 		f.requirePending(t, at.SessionID)
 
@@ -302,6 +307,7 @@ func (r servingRun) case36(t *testing.T) {
 		badRequestResponder(t, f.rig)
 		f.rig.heartbeat(t, session, f.topics()...)
 		requireAnswer(t, "first refused keyed DELETE", f.keyedRemoval(t, session, "k2"), http.StatusBadGateway, apicode.EnvoyUnsubscribeFailed.Name())
+		f.requireRefusedEvent(t, "bad_request")
 		again := f.keyedRemoval(t, session, "k2")
 		requireAnswer(t, "repeat after bad_request refusal", again, http.StatusBadGateway, apicode.EnvoyUnsubscribeFailed.Name())
 		require.True(t, replayed(again))
@@ -313,7 +319,10 @@ func (r servingRun) case36(t *testing.T) {
 		f := newServingFrame(t, servingOptions{build: noCatchup, stepOff: true})
 		f.rig.heartbeat(t, session, f.topics()...)
 		f.rig.follows.refusing(true)
-		requireAnswer(t, "step-off refused keyed DELETE", f.keyedRemoval(t, session, "k3"), http.StatusBadGateway, apicode.EnvoyUnsubscribeFailed.Name())
+		refused := f.keyedRemoval(t, session, "k3")
+		requireAnswer(t, "step-off refused keyed DELETE", refused, http.StatusBadGateway, apicode.EnvoyUnsubscribeFailed.Name())
+		require.Contains(t, refused.Body.String(), "POST /v1/interests/unsubscribe returned 503")
+		require.Equal(t, 1, f.rig.follows.asked())
 		requireAnswer(t, "step-off repeat after 502", f.keyedRemoval(t, session, "k3"), http.StatusConflict, apicode.KeyCommitted.Name())
 	})
 	t.Run("row_4", func(t *testing.T) {

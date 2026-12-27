@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -127,9 +128,15 @@ func (f *servingFrame) bind(t *testing.T, at testnats.SessionContext) {
 	require.NotEmpty(t, f.rig.legacyTopics(t, at.SessionID))
 }
 
-func (f *servingFrame) requireUnavailable(t *testing.T, what, version, session string) {
+func (f *servingFrame) requireUnavailable(t *testing.T, what, session, cause string) {
 	t.Helper()
-	requireAnswer(t, what, f.remove(t, version, session), http.StatusServiceUnavailable, apicode.EnvoyUnavailable.Name())
+	requireUnavailableAnswer(t, what, f.remove(t, "v1", session), cause)
+}
+
+func requireUnavailableAnswer(t *testing.T, what string, response *httptest.ResponseRecorder, cause string) {
+	t.Helper()
+	requireAnswer(t, what, response, http.StatusServiceUnavailable, apicode.EnvoyUnavailable.Name())
+	require.Contains(t, response.Body.String(), "(cause "+cause+")", what)
 }
 
 func (f *servingFrame) requirePending(t *testing.T, session string) pendingRemoval {
@@ -219,7 +226,7 @@ func (r servingRun) case02(t *testing.T) {
 	f := newServingFrame(t, servingOptions{build: noCatchup})
 	f.rig.heartbeat(t, session, f.topics()...)
 	r.series.sample(t, "2", f)
-	f.requireUnavailable(t, "the DELETE with catch-up absent", "v1", session)
+	f.requireUnavailable(t, "the DELETE with catch-up absent", session, "no_responders")
 	sent := f.rig.recorder.sent()
 	require.Len(t, sent, 1)
 	f.rig.recorder.requireNoResponders(t, sent[0].removal.Change)
@@ -238,7 +245,7 @@ func (r servingRun) case03(t *testing.T) {
 	f := newServingFrame(t, servingOptions{build: nativeCatchup, sessions: []testnats.SessionContext{at}})
 	f.bind(t, at)
 	f.rig.stopCatchup(t)
-	f.requireUnavailable(t, "the DELETE with catch-up stopped", "v1", at.SessionID)
+	f.requireUnavailable(t, "the DELETE with catch-up stopped", at.SessionID, "no_responders")
 	f.sweep(t)
 	require.Len(t, f.rig.recorder.sent(), 2)
 	f.requirePending(t, at.SessionID)
@@ -257,7 +264,7 @@ func (r servingRun) case04(t *testing.T) {
 	f := newServingFrame(t, servingOptions{build: nativeCatchup, sessions: []testnats.SessionContext{at}})
 	f.bind(t, at)
 	f.rig.stopCatchup(t)
-	f.requireUnavailable(t, "the DELETE with catch-up stopped", "v1", at.SessionID)
+	f.requireUnavailable(t, "the DELETE with catch-up stopped", at.SessionID, "no_responders")
 	before := len(f.rig.recorder.sent())
 	f.restart(t, true)
 	f.rig.startCatchup(t)
@@ -273,7 +280,8 @@ func (r servingRun) case05(t *testing.T) {
 	f := newServingFrame(t, servingOptions{build: nativeCatchup, sessions: []testnats.SessionContext{at}})
 	f.bind(t, at)
 	f.rig.follows.refusing(true)
-	f.requireUnavailable(t, "the DELETE whose legacy part the listener refuses", "v1", at.SessionID)
+	f.requireUnavailable(t, "the DELETE whose legacy part the listener refuses", at.SessionID, "legacy")
+	require.Equal(t, 1, f.rig.follows.asked())
 	change := f.requirePending(t, at.SessionID).change()
 	require.NotEmpty(t, f.rig.legacyTopics(t, at.SessionID))
 	require.Empty(t, f.rig.recorder.sent())
@@ -293,10 +301,10 @@ func (r servingRun) case06(t *testing.T) {
 	f := newServingFrame(t, servingOptions{build: nativeCatchup, sessions: []testnats.SessionContext{at}})
 	f.bind(t, at)
 	f.rig.stopCatchup(t)
-	f.requireUnavailable(t, "the first DELETE", "v1", at.SessionID)
+	f.requireUnavailable(t, "the first DELETE", at.SessionID, "no_responders")
 	require.Empty(t, f.rig.legacyTopics(t, at.SessionID))
 	for range 2 {
-		f.requireUnavailable(t, "a retry with the legacy follow gone", "v1", at.SessionID)
+		f.requireUnavailable(t, "a retry with the legacy follow gone", at.SessionID, "no_responders")
 		require.True(t, f.rig.holds(t, at, f.topics()[0]))
 		f.requirePending(t, at.SessionID)
 	}

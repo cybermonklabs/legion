@@ -252,11 +252,18 @@ func (r servingRun) case08(t *testing.T) {
 }
 
 func (r servingRun) case18(t *testing.T) {
-	for name, setting := range map[string]map[string]string{"absent": {}, "unparsable": {servingStepSetting: "maybe"}} {
-		t.Run(name, func(t *testing.T) {
-			code, output := runServingDispatch(t, setting)
+	for _, row := range []struct {
+		name, refusal string
+		setting       map[string]string
+	}{
+		{"absent", "is unset; the server starts only with it set to on or off", nil},
+		{"unparsable", "(expected on or off)", map[string]string{servingStepSetting: "maybe"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			code, output := runServingDispatch(t, row.setting)
 			require.Equal(t, 1, code, output)
 			require.Contains(t, output, servingStepSetting)
+			require.Contains(t, output, row.refusal)
 			require.NotContains(t, output, `msg="dispatch: listening"`)
 		})
 	}
@@ -341,11 +348,17 @@ func (r servingRun) case34(t *testing.T) {
 }
 
 func (r servingRun) case42(t *testing.T) {
-	for name, setting := range map[string]map[string]string{"absent": {}, "unparsable": {servingStepSetting: "maybe"}} {
-		t.Run("config_check_"+name, func(t *testing.T) {
-			code, output := runServingDispatch(t, setting, "config", "check")
+	for _, row := range []struct {
+		name, class string
+		setting     map[string]string
+	}{
+		{"absent", "required", nil},
+		{"unparsable", "invalid", map[string]string{servingStepSetting: "maybe"}},
+	} {
+		t.Run("config_check_"+row.name, func(t *testing.T) {
+			code, output := runServingDispatch(t, row.setting, "config", "check")
 			require.Equal(t, 1, code, output)
-			require.Contains(t, output, servingStepSetting)
+			require.Equal(t, servingStepSetting+": "+row.class+"\n", output)
 		})
 	}
 	for name, args := range map[string][]string{"migrate_wait": {"migrate", "wait"}, "migrate": {"migrate"}} {
@@ -375,6 +388,7 @@ func (r servingRun) case32EmptySegment(t *testing.T) {
 			status, body := process.send(t, http.MethodDelete, "/api/"+version+"/issues/"+key+"/subscribers/", nil, servingPerson)
 			require.Equal(t, http.StatusNotFound, status, "%s", body)
 			require.Contains(t, string(body), `"code":"`+code+`"`)
+			require.Contains(t, string(body), "no route for DELETE")
 		}
 		var recorded int
 		require.NoError(t, database.Pool.QueryRow(t.Context(), `select count(*) from events where type like 'subscription.%'`).Scan(&recorded))

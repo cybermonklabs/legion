@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -34,7 +35,7 @@ func (r servingRun) case12(t *testing.T) {
 	f.rig.cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, catchuptest.ContextRecordsStream)
 
 	r.series.sample(t, "12", f)
-	f.requireUnavailable(t, "the DELETE at a full context store", "v1", at.SessionID)
+	f.requireUnavailable(t, "the DELETE at a full context store", at.SessionID, "unavailable")
 	f.requirePending(t, at.SessionID)
 	f.ageAttempts(t)
 	f.sweep(t)
@@ -58,13 +59,15 @@ func (r servingRun) case13(t *testing.T) {
 	r.series.sample(t, "13", f)
 	f.rig.signalCatchup(t, syscall.SIGSTOP)
 	t.Cleanup(func() { _ = f.rig.catchup.Cmd.Process.Signal(syscall.SIGCONT) })
-	f.requireUnavailable(t, "the DELETE while catch-up never answers", "v1", at.SessionID)
+	f.requireUnavailable(t, "the DELETE while catch-up never answers", at.SessionID, "timeout")
 	f.requirePending(t, at.SessionID)
 	f.ageAttempts(t)
 	f.sweep(t)
 	f.requirePending(t, at.SessionID)
 	require.True(t, f.rig.holds(t, at, f.topics()[0]))
 	f.requireCounts(t, 0, 1)
+	require.Len(t, f.rig.recorder.sentFor(at.SessionID), 2)
+	require.Empty(t, f.rig.recorder.returned())
 }
 
 func (r servingRun) case15(t *testing.T) {
@@ -72,7 +75,7 @@ func (r servingRun) case15(t *testing.T) {
 	f := newServingFrame(t, servingOptions{build: nativeCatchup, sessions: []testnats.SessionContext{at}})
 	f.bind(t, at)
 	f.rig.stopCatchup(t)
-	f.requireUnavailable(t, "the DELETE with catch-up stopped", "v1", at.SessionID)
+	f.requireUnavailable(t, "the DELETE with catch-up stopped", at.SessionID, "no_responders")
 	require.Equal(t, 1, f.count(t, "subscription.remove_legacy_done"))
 	require.Empty(t, f.rig.legacyTopics(t, at.SessionID))
 
@@ -120,7 +123,7 @@ func (r servingRun) case23(t *testing.T) {
 			})
 		})
 		started := time.Now()
-		f.requireUnavailable(t, "the DELETE while catch-up answers after 3 s", "v1", at.SessionID)
+		f.requireUnavailable(t, "the DELETE while catch-up answers after 3 s", at.SessionID, "timeout")
 		require.Less(t, time.Since(started), 2*time.Second)
 		f.requirePending(t, at.SessionID)
 
@@ -145,7 +148,7 @@ func (r servingRun) case23(t *testing.T) {
 			})
 		})
 		started := time.Now()
-		f.requireUnavailable(t, "the DELETE whose catch-up answers in 1.5 s", "v1", at.SessionID)
+		f.requireUnavailable(t, "the DELETE whose catch-up answers in 1.5 s", at.SessionID, "timeout")
 		require.Less(t, time.Since(started), 2*time.Second)
 		f.requirePending(t, at.SessionID)
 		testwait.Receive(t, "catch-up to resume after the DELETE's pause", resumed)
@@ -300,10 +303,16 @@ func (r servingRun) case28(t *testing.T) {
 			f.rig.heartbeat(t, session, f.topics()...)
 			f.seedRequest(t, session, aliceActor, false)
 		}
+		var reads atomic.Int64
 		f.rig.recorder.ruling(func(req recordedRequest) answerRule {
-			return answerRule{drop: strings.HasPrefix(req.subject, "$JS.API.STREAM.INFO.") && len(req.body) > 0}
+			if strings.HasPrefix(req.subject, "$JS.API.STREAM.INFO.") && len(req.body) > 0 {
+				reads.Add(1)
+				return answerRule{drop: true}
+			}
+			return answerRule{}
 		})
 		require.Less(t, f.sweepOwingADelivery(t), 10*time.Second)
+		require.Equal(t, int64(1), reads.Load(), "the pass must reach the first transfer read and stop at its timeout")
 		require.Zero(t, f.rig.follows.asked())
 		require.Empty(t, f.rig.recorder.sent())
 		for i := range 10 {

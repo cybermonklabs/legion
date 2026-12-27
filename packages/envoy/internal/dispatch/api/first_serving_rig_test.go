@@ -221,7 +221,7 @@ func (r *servingRig) register(t *testing.T, at testnats.SessionContext, projects
 	subject, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbRegister), at.SessionID, at.ContextID)
 	require.NoError(t, err)
 	request := listenerwire.CatchupRegisterRequest{
-		RequestID: id.New(), Change: id.New(), Scope: native.ProjectScopePerson, Projects: projects, Topics: slices.Concat([]string{}, topics),
+		RequestID: id.New(), Change: id.New(), Scope: native.ProjectScopePerson, Projects: projects, Topics: append([]string{}, topics...),
 	}
 	const rounds = 6
 	var last []byte
@@ -287,7 +287,7 @@ func (r *servingRig) heartbeat(t *testing.T, session string, topics ...string) {
 	t.Helper()
 	testwait.Until(t, "the listener to register "+session, func() (string, bool) {
 		status, answer := r.callListener(t, http.MethodPost, "/v1/interests/subscribe",
-			listenerwire.SubscribeRequest{SessionID: session, Topics: slices.Concat([]string{}, topics), Capabilities: []string{}})
+			listenerwire.SubscribeRequest{SessionID: session, Topics: append([]string{}, topics...), Capabilities: []string{}})
 		require.True(t, status == http.StatusOK || status == http.StatusServiceUnavailable, "the registration of %s answered %d %s", session, status, answer)
 		return string(answer), status == http.StatusOK
 	})
