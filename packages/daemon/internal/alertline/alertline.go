@@ -108,7 +108,7 @@ func (r *Route) programNotification(alert Alert) map[string]string {
 		summary += ", role " + alert.Role
 	}
 	return map[string]string{
-		"origin":       "agent-infra",
+		"origin":       "legion",
 		"level":        "notification",
 		"subject":      "Legion daemon of " + r.project + ": " + summary,
 		"url":          alertsPage,

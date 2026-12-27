@@ -112,7 +112,7 @@ func TestAnAlertIsPublishedToTheAlertTopicAndRetriedUntilTheTopicTakesIt(t *test
 	if len(messages) != 1 {
 		t.Fatalf("the topic took %v, want the alert once", messages)
 	}
-	want := map[string]string{"origin": "agent-infra", "program": "Legion daemon of LEGION",
+	want := map[string]string{"origin": "legion", "program": "Legion daemon of LEGION",
 		"key":     "legion/LEGION/outbox/" + strconv.FormatInt(id, 10) + "/" + strconv.FormatInt(createdAt.UnixMicro(), 10),
 		"state":   "firing",
 		"summary": "claim-write-refused on LEGION-208, role implementer"}
