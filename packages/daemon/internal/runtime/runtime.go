@@ -75,6 +75,29 @@ type HarnessStartPreserved struct {
 func (e *HarnessStartPreserved) Error() string { return e.Cause.Error() }
 func (e *HarnessStartPreserved) Unwrap() error { return e.Cause }
 
+type HarnessStartRecovery struct {
+	Cause            error
+	Claim            claim.Token
+	PodUID           string
+	LauncherID       string
+	FailedGeneration uint64
+	Receipt          shimwire.LauncherHarnessRecovery
+}
+
+func (e *HarnessStartRecovery) Error() string { return e.Cause.Error() }
+func (e *HarnessStartRecovery) Unwrap() error { return e.Cause }
+
+type harnessRecoveryKey struct{}
+
+func WithHarnessRecovery(ctx context.Context, recovery *HarnessStartRecovery) context.Context {
+	return context.WithValue(ctx, harnessRecoveryKey{}, recovery)
+}
+
+func HarnessRecoveryFrom(ctx context.Context) *HarnessStartRecovery {
+	recovery, _ := ctx.Value(harnessRecoveryKey{}).(*HarnessStartRecovery)
+	return recovery
+}
+
 var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a session up by its id")
 
 var ErrResumeDirectoryUnknown = errors.New("the pod cannot show that its Oh My Pi takes --resume-in-cwd")

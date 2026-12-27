@@ -617,6 +617,7 @@ const (
 )
 
 type peerPlan struct {
+	Sleep bool
 	DSNFile    string
 	RolesDir   string
 	End        time.Time
@@ -644,6 +645,9 @@ func sessionPeerShim() int {
 		return 1
 	}
 	args := reentryUntil(plan.End, "TestSessionPeerStandInHelper")
+	if plan.Sleep {
+		args = []string{"600"}
+	}
 	agent := exec.Command(self, args...)
 	if os.Getenv(shimwire.PreparedHarnessFDVariable) != "" {
 		harness := os.NewFile(shimwire.PreparedHarnessFD, "prepared harness")

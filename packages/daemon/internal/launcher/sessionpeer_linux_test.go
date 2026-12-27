@@ -344,6 +344,96 @@ func TestPreparingTheReplacementLeavesTheOldProcessUntilVerifiedStart(t *testing
 	})
 }
 
+func TestAStoppedHarnessIsRecoveredFromItsRunningExecutable(t *testing.T) {
+	t.Parallel()
+	if err := helperCopyRefusal(); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	helper, cache := filepath.Join(dir, "helper"), filepath.Join(dir, "cache")
+	if err := os.WriteFile(helper, []byte(fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' %q\n", cache)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	g := newClaudeRig(t, Config{harnessRuntime: helper, StopGrace: time.Second})
+	if _, err := ompsessions.Import(t.Context(), g.conn, g.transcript, []byte("{}\n"), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	prepare := func(id, source, version string, generation uint64) shimwire.HarnessIdentity {
+		t.Helper()
+		data, err := os.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cache, data, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		h := shimwire.HarnessIdentity{Tool: "omp", Version: version, SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
+		if got := g.answer(shimwire.LauncherPrepareHarness{ID: id, Generation: generation, Harness: h, Env: h.Environment()}).(shimwire.LauncherPrepareHarnessResult); !got.OK {
+			t.Fatalf("prepare: %+v", got)
+		}
+		return h
+	}
+	start := func(generation uint64, prepared string, h shimwire.HarnessIdentity) shimwire.LauncherStart {
+		return shimwire.LauncherStart{ID: fmt.Sprint(generation), Generation: generation, Argv: []string{exe, shimArgument},
+			PreparedHarness: prepared, ResumeFile: g.transcript, Files: map[string]string{"boot": fmt.Sprint(generation)},
+			Env: append(h.Environment(), peerPlanEnv+`={"Sleep":true}`, ompsessions.StorageVariable+"="+ompsessions.SQLStorage, ompsessions.DSNFileVariable+"="+g.dsnFile)}
+	}
+	prior := prepare("first", sleep, "1.2.3", 1)
+	if got := g.start(start(1, "first", prior)); !got.OK {
+		t.Fatalf("initial start: %+v", got)
+	}
+	running := func() bool {
+		if g.latest.Child == nil {
+			return false
+		}
+		table, err := memoryguard.Scan("/proc")
+		if err != nil {
+			return false
+		}
+		for _, agent := range table.Children(g.latest.Child.PID) {
+			if agent.Exe == harnessMemfdPrefix+prior.SHA256+harnessMemfdSuffix {
+				return true
+			}
+		}
+		return false
+	}
+	testwait.Eventually(t, "serving executable to start", running)
+	failed := prepare("next", "/usr/bin/false", "1.2.4", 2)
+	candidate := start(2, "next", failed)
+	candidate.Replace = &shimwire.LauncherStop{ID: "retire", Generation: 1, GraceMs: 1000}
+	got := g.start(candidate)
+	if got.OK || got.Recovery == nil || got.Recovery.StoppedGeneration != 1 || got.Recovery.Harness != prior {
+		t.Fatalf("late startup failure: %+v", got)
+	}
+	if err := os.Remove(cache); err != nil {
+		t.Fatal(err)
+	}
+	_ = g.rig.conn.Close()
+	g.accept()
+	if replay := g.start(candidate); replay.Recovery == nil || *replay.Recovery != *got.Recovery {
+		t.Fatalf("replay after reconnect: %+v", replay)
+	}
+	if result := g.start(start(3, got.Recovery.ID, prior)); !result.OK {
+		t.Fatalf("recovery: %+v", result)
+	}
+	testwait.Eventually(t, "held executable to resume offline", running)
+	if data, err := os.ReadFile(filepath.Join(g.generationDir(3), "boot")); err != nil || string(data) != "3" {
+		t.Fatalf("recovery credential: %q, %v", data, err)
+	}
+	g.stop(3)
+	if result := g.start(start(4, got.Recovery.ID, prior)); result.OK {
+		t.Fatal("the recovery was usable twice")
+	}
+}
+
 func TestACommittedPreparedStartFinishesAfterADaemonReconnect(t *testing.T) {
 	t.Parallel()
 	sleep, err := exec.LookPath("sleep")

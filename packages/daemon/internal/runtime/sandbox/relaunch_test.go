@@ -251,6 +251,63 @@ func TestASelectedHarnessForcedReplacementLeavesTheLivePodAndRole(t *testing.T) 
 	}
 }
 
+func TestLateReplacementFailureUsesOnlyTheServingLaunchersPreparedExecutable(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := workerSpec(t)
+	old := g.spawn(spec)
+	prior := shimwire.HarnessIdentity{Tool: "omp", Version: "1.2.3", SHA256: strings.Repeat("a", 64)}
+	g.refuseReplacement = &shimwire.LauncherHarnessRecovery{ID: "held", StoppedGeneration: spec.Generation, Harness: prior}
+	g.prepareHarness = func(_ string, command shimwire.LauncherPrepareHarness) shimwire.LauncherPrepareHarnessResult {
+		return shimwire.LauncherPrepareHarnessResult{ID: command.ID, OK: true, Harness: command.Harness}
+	}
+	r := restartedOver(t, g, old, func(o *Options) {
+		o.Pod.Env = map[string]string{"LEGION_HARNESS_OMP_VERSION": "1.2.4", "LEGION_HARNESS_OMP_SHA256": strings.Repeat("b", 64)}
+	})
+	r.harnessProbeMu.Lock()
+	r.harnessVerified = slices.Clone(r.probeHarnesses)
+	r.harnessProbeMu.Unlock()
+	apply, release, err := r.PrepareHarnessStart(g.ctx, old, spec.Generation+1, func(context.Context) (runtime.Backend, error) { return runtime.BackendOmp, nil })
+	if err != nil || release == nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "candidate-token", resumeSession
+	_, err = r.Resume(apply(g.ctx), &old, spec)
+	release()
+	var recovery *runtime.HarnessStartRecovery
+	if !errors.As(err, &recovery) || recovery.FailedGeneration != 2 || recovery.PodUID != old.Sandbox.PodUID {
+		t.Fatalf("missing recovery after the old generation stopped: %v", err)
+	}
+	spec.Generation, spec.BootToken = 3, "recovery-token"
+	other := *recovery
+	other.LauncherID += "-replaced"
+	if _, err := r.Resume(runtime.WithHarnessRecovery(g.ctx, &other), &old, spec); err == nil {
+		t.Fatal("a different launcher could use the recovery")
+	}
+	before := len(g.sent(spec.Claim))
+	loc, err := r.Resume(runtime.WithHarnessRecovery(g.ctx, recovery), &old, spec)
+	if err != nil || loc.Sandbox.PodUID != old.Sandbox.PodUID || loc.Sandbox.Generation != 3 {
+		t.Fatalf("resume in the same pod: %+v, %v", loc, err)
+	}
+	starts := 0
+	for _, sent := range g.sent(spec.Claim)[before:] {
+		switch command := sent.(type) {
+		case shimwire.LauncherPrepareHarness, shimwire.LauncherStop:
+			t.Fatalf("recovery sent %T", command)
+		case shimwire.LauncherStart:
+			starts++
+			if command.Replace != nil || command.PreparedHarness != recovery.Receipt.ID || command.ResumeFile != resumeSession ||
+				command.Files[bootTokenKey] != spec.BootToken || shimwire.EnvValue(command.Env, "LEGION_HARNESS_OMP_SHA256") != prior.SHA256 ||
+				shimwire.EnvValue(command.Env, "LEGION_HARNESS_OMP_VERSION") != prior.Version {
+				t.Fatal("start lost the retained executable, transcript or fresh credentials")
+			}
+		}
+	}
+	if starts != 1 {
+		t.Fatalf("got %d recovery commands", starts)
+	}
+}
+
 func TestSpawnOverAnExistingSandbox(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(workerToken)

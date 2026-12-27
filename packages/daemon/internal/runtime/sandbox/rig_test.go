@@ -668,6 +668,7 @@ type rig struct {
 	resumesBySession      bool
 	readsWorkspace        bool
 	prepareHarness        func(string, shimwire.LauncherPrepareHarness) shimwire.LauncherPrepareHarnessResult
+	refuseReplacement     *shimwire.LauncherHarnessRecovery
 	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	heldStops             <-chan struct{}
 	launcherStops         func(claim.Token, shimwire.LauncherStop)
@@ -1776,7 +1777,7 @@ func (g *rig) connect(token claim.Token) { g.connectRunning(token, 0) }
 func (g *rig) connectRunning(token claim.Token, running uint64) {
 	server, client := net.Pipe()
 	pod := g.pod(g.r.sandboxOf(token))
-	prepareHarness := g.prepareHarness
+	prepareHarness, refuseReplacement := g.prepareHarness, g.refuseReplacement
 	session := g.r.launchers.accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
@@ -1837,6 +1838,12 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				}
 				if stop, ok := frame.(shimwire.LauncherStop); ok && g.launcherStops != nil {
 					g.launcherStops(token, stop)
+				}
+				if start, ok := frame.(shimwire.LauncherStart); ok && start.Replace != nil && refuseReplacement != nil {
+					running = 0
+					_ = writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: start.Replace.Generation}})
+					_ = writer.WriteFrame(shimwire.LauncherStartResult{ID: start.ID, Error: "relocate session socket", Recovery: refuseReplacement})
+					continue
 				}
 				answers, _ := answerGeneration(frame, &running)
 				for _, answer := range answers {

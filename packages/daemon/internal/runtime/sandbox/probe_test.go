@@ -434,6 +434,47 @@ func TestAHarnessFailureUsesOnlyTheSelectedProbeTermination(t *testing.T) {
 	}
 }
 
+func TestASelectedProbeWithoutMatchingFailureEvidenceLeavesTheVerdictUnknown(t *testing.T) {
+	t.Parallel()
+	const version = "18.18.6-sami.20261225-051717"
+	hash := strings.Repeat("8", 64)
+	for _, tc := range []struct {
+		name          string
+		exit          int32
+		digest, image string
+	}{
+		{"origin unavailable", 1, "", testImage},
+		{"stale executable receipt", 42, strings.Repeat("a", 64), testImage},
+		{"wrong observed runnable", 42, hash, "example.invalid/worker@sha256:" + strings.Repeat("7", 64)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newProbeRig(t, nil)
+			g.ends(corev1.PodFailed, tc.exit, tc.name).finishes(func(pod *corev1.Pod) {
+				evidence := ""
+				if tc.digest != "" {
+					body, err := json.Marshal(bootprobe.HarnessFailure{PodUID: string(pod.UID), Harness: "omp",
+						Version: version, ExecutableSHA256: tc.digest, Reason: "launcher_binary_failed", Stage: "verify_exec"})
+					if err != nil {
+						panic(err)
+					}
+					evidence = string(body)
+				}
+				pod.Status = corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: []corev1.ContainerStatus{{
+					Name: probeContainer, ImageID: tc.image,
+					State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: tc.exit, Message: evidence}},
+				}}}
+			})
+			p := probeOptions(t)
+			p.harnesses = []corev1.EnvVar{{Name: "LEGION_HARNESS_OMP_VERSION", Value: version}, {Name: "LEGION_HARNESS_OMP_SHA256", Value: hash}}
+			err := g.probe(p)
+			wantContains(t, err, "never completed within its retry budget", tc.name)
+			if n := g.creates.Load(); n != int32(p.Retry.Attempts) {
+				t.Errorf("made %d probes, want all %d observation attempts before reporting unknown", n, p.Retry.Attempts)
+			}
+		})
+	}
+}
+
 func TestProbeImagePassesTheRemainingAttemptBudgetToItsCommand(t *testing.T) {
 	t.Parallel()
 	g := newProbeRig(t, nil)

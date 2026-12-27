@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const endTaskText = "carry the phase on"
@@ -116,6 +117,51 @@ func TestOnlyAnExplicitHarnessPrecommitRefusalRestoresTheServingGeneration(t *te
 			}
 			h.wantCalls("Stop", stops)
 		})
+	}
+}
+
+func TestLateHarnessFailureResumesTheSameSessionWithANewBootToken(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateIdle)
+	gen := h.generation()
+	h.m.claim.Locator = &runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: h.token,
+		Incarnation: runtime.SandboxIncarnation("pod", gen),
+		Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "test", PodUID: "pod", Generation: gen}}
+	before := h.claim()
+	h.m.deps.Runtime = &harnessPreflightRuntime{Runtime: h.rt}
+	failure := &runtime.HarnessStartRecovery{
+		Cause: runtime.ErrSessionFileMissing, Claim: h.token, PodUID: "pod", LauncherID: "launcher",
+		FailedGeneration: gen + 1, Receipt: shimwire.LauncherHarnessRecovery{ID: "held", StoppedGeneration: gen},
+	}
+	attempts := 0
+	h.rt.OnResume = func(ctx context.Context) error {
+		attempts++
+		if attempts == 1 {
+			return failure
+		}
+		if runtime.HarnessRecoveryFrom(ctx) != failure {
+			t.Fatal("the retry lost the executable held by the previous launcher")
+		}
+		return nil
+	}
+	starts, resumes := len(h.calls("Spawn")), len(h.calls("Resume"))
+	if err := h.m.launchNow(h.ctx, false, false, false, endStalePlugin); err != nil {
+		t.Fatal(err)
+	}
+	h.wantCalls("Spawn", starts)
+	h.wantCalls("Resume", resumes+2)
+	calls := h.calls("Resume")[resumes:]
+	failed, recovered := calls[0].Spec, calls[1].Spec
+	if failed.BootToken == recovered.BootToken || recovered.BootToken == "" || recovered.Generation != gen+2 ||
+		failed.ResumeSessionFile != recovered.ResumeSessionFile || failed.ResumeSession != recovered.ResumeSession {
+		t.Fatal("the recovery reused the failed credentials, changed generation order or abandoned the session")
+	}
+	for _, after := range []Claim{h.claim(), h.store.load(h.token)} {
+		if after.Session != before.Session || after.SessionFile != before.SessionFile || after.Locator == nil ||
+			after.Generation != recovered.Generation || string(after.BootTokenHash) != string(HashBootToken(recovered.BootToken)) {
+			t.Fatal("the recorded generation does not resume the serving session with its new credentials")
+		}
 	}
 }
 

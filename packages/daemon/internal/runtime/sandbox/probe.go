@@ -421,6 +421,9 @@ func (r *Runtime) probeAttempt(ctx context.Context, p ImageProbe, name, digest s
 	}
 	logTail, logErr := r.probeLog(ctx, name)
 	outcome = r.judge(name, digest, finished, logTail, logErr, p.Contract, p.RequireResumeInCWD)
+	if len(selection) != 0 && outcome.Refusal != nil {
+		return bootprobe.Outcome{Detail: fmt.Sprintf("the selected harness was not verified: %v", outcome.Refusal)}
+	}
 	if !outcome.Passed {
 		return outcome
 	}
@@ -430,7 +433,7 @@ func (r *Runtime) probeAttempt(ctx context.Context, p ImageProbe, name, digest s
 	}
 	checked, err := matchHarnessReceipts(receipts, selection)
 	if err != nil {
-		return imageRefusal(digest, "probe pod %s: %v", name, err)
+		return bootprobe.Outcome{Detail: fmt.Sprintf("probe pod %s: %v", name, err)}
 	}
 	outcome.Report.HarnessReceipts = checked
 	return outcome

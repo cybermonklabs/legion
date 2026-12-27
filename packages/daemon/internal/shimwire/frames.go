@@ -377,6 +377,13 @@ type LauncherStartResult struct {
 	Error               string         `json:"error,omitempty"`
 	Session             SessionRefusal `json:"session,omitempty"`
 	PreservedGeneration uint64         `json:"preservedGeneration,omitempty"`
+	Recovery            *LauncherHarnessRecovery `json:"recovery,omitempty"`
+}
+
+type LauncherHarnessRecovery struct {
+	ID                string          `json:"id"`
+	StoppedGeneration uint64          `json:"stoppedGeneration"`
+	Harness           HarnessIdentity `json:"harness"`
 }
 
 type LauncherStop struct {
