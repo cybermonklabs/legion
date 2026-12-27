@@ -150,6 +150,7 @@ type Credential struct {
 	Projects             []string
 	ResultsOnly          bool
 	CI                   *oauthwire.Run
+	DeploysOnly          bool
 	ServiceAccount       bool
 	ServiceAccountIssuer string
 }
@@ -1995,11 +1996,12 @@ type CheckStateChangedEventPayload struct {
 	Roles           []string `json:"roles"`
 	Results         []string `json:"results"`
 	CICase          string   `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started,ambiguous"`
+	FailedCIRunIDs  []int64  `json:"failed_ci_run_ids,omitempty"`
 	Serial          int64    `json:"serial"`
 	Quiet           bool     `json:"quiet,omitempty"`
 }
 
-// MarshalJSON writes each list a writer left nil as [], never null: every reader of the event
+// MarshalJSON writes each required list a writer left nil as [], never null: every reader of the event
 // reads its lists as arrays, and @legion/contracts' schema refuses null for any of them.
 func (payload CheckStateChangedEventPayload) MarshalJSON() ([]byte, error) {
 	type encoded CheckStateChangedEventPayload

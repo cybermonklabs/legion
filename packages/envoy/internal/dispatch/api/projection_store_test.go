@@ -29,7 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
+var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns()))
 
 // TestAProjectionRowCommitsOnlyWithItsNode holds the rule the projections rest on, that a row of
 // one is written only by a transaction that writes the row's node in the store first and the two
