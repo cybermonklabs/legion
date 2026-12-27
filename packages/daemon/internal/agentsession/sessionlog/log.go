@@ -281,6 +281,8 @@ var (
 	ErrCompactionBusy = errors.New("sessionlog: a manual compaction is pending")
 	// ErrStaleCompaction refuses an automatic outcome whose reservation is not the session's live one.
 	ErrStaleCompaction = errors.New("sessionlog: the automatic compaction reservation is not the live one")
+	// ErrRecapture refuses an automatic reservation whose captured head is no longer the session's.
+	ErrRecapture = errors.New("sessionlog: the automatic compaction window must be captured again")
 	// ErrAttemptConflict means an attempt already has a different durable outcome or batch.
 	ErrAttemptConflict = errors.New("sessionlog: model attempt has a different durable outcome")
 	// ErrNoAttempt means no durable outcome exists for the requested model attempt.
