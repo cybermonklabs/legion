@@ -169,7 +169,9 @@ func jobAnswer(session, scope, jkt string, projects ...string) ciphertoken.Intro
 func brokerTokenRequest(t *testing.T, caller *ciphertokentest.Caller, method, path, token, body string) *http.Request {
 	t.Helper()
 	signed := caller.Signed(t, method, listenerBrokerOrigin+path, token)
-	request := httptest.NewRequest(method, path, strings.NewReader(body))
+	ctx, hangUp := context.WithCancel(context.Background())
+	context.AfterFunc(testwait.Context(t), hangUp)
+	request := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
 	request.Host = "127.0.0.1:9020"
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", signed.Header.Get("Authorization"))
