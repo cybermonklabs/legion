@@ -152,6 +152,7 @@ func (noLock) Unlock() {}
 func unwrappedKV(kv jetstream.KeyValue) jetstream.KeyValue { return kv }
 
 type listRig struct {
+	ctx          context.Context
 	server       *testnats.Server
 	relay        *subjectStallRelay
 	client       *bus.Client
@@ -164,11 +165,10 @@ type listRig struct {
 }
 
 type listRigOptions struct {
-	release      map[string]<-chan struct{}
-	hookCaches   func([]listenerCache) []listenerCache
-	receiving    string
-	stallRelay   bool
-	waitToGiveUp bool
+	release    map[string]<-chan struct{}
+	hookCaches func([]listenerCache) []listenerCache
+	receiving  string
+	stallRelay bool
 }
 
 func newListRig(t *testing.T, options listRigOptions) *listRig {
@@ -179,22 +179,15 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 		relay = startSubjectStallRelay(t, uri)
 		uri = relay.relayed
 	}
-	connectOptions := []bus.ConnectOption{bus.WithReplicas(1), bus.WithPromptReconnect()}
+	wait := untilGiveUp(t)
+	connectOptions := []bus.ConnectOption{bus.WithReplicas(1), bus.WithPromptReconnect(),
+		bus.WithRequestWait(wait), bus.WithBucketReadTimeout(wait), startGuardAtGiveUp(t)}
 	if options.stallRelay {
 		connectOptions = append(connectOptions, bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))
 	}
-	openOptions := []store.OpenOption{store.WithReplicas(1)}
+	openOptions := []store.OpenOption{store.WithReplicas(1), store.WithRequestWait(wait)}
 	if options.stallRelay {
-		openOptions = append(openOptions, store.WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0)))
-	}
-	sessionOptions := []session.SessionRegistryOption{session.WithSessionReplicas(1)}
-	var watcherWaits []kvwatch.Option
-	if options.waitToGiveUp {
-		wait := untilGiveUp(t)
-		connectOptions = append(connectOptions, bus.WithRequestWait(wait), bus.WithBucketReadTimeout(wait), startGuardAtGiveUp(t))
-		openOptions = append(openOptions, store.WithRequestWait(wait))
-		sessionOptions = append(sessionOptions, session.WithSessionRequestWait(wait))
-		watcherWaits = append(watcherWaits, kvwatch.WithRequestWait(wait))
+		openOptions = append(openOptions, store.WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(0)))
 	}
 	client, err := bus.ConnectOwningStream([]string{uri}, connectOptions...)
 	if err != nil {
@@ -207,11 +200,12 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	if err != nil {
 		t.Fatalf("open the interest store: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, sessionOptions...)
+	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(wait))
 	if err != nil {
 		t.Fatalf("open the session store: %v", err)
 	}
 	rig := &listRig{
+		ctx:          ctx,
 		server:       server,
 		relay:        relay,
 		client:       client,
@@ -231,7 +225,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 			wrap = func(kv jetstream.KeyValue) jetstream.KeyValue { return heldScanKV{KeyValue: kv, release: release} }
 		}
 		watcherName := map[string]string{"interest": "interest registry", "session": "session registry"}[name]
-		watcherOptions := append([]kvwatch.Option{kvwatch.WithNow(rig.clock.Now)}, watcherWaits...)
+		watcherOptions := []kvwatch.Option{kvwatch.WithNow(rig.clock.Now), kvwatch.WithRequestWait(wait)}
 		if options.stallRelay {
 			watcherOptions = append(watcherOptions, kvwatch.WithStreamProbeInterval(0))
 		}
@@ -259,7 +253,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	var served atomic.Pointer[listenerDeps]
 	registerListGauges(met, &served)
 	gate := newStartingGate("v1", logger)
-	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, caches: rig.caches, streamName: bus.Stream}
+	deps := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: rig.caches, streamName: bus.Stream})
 	if options.receiving != "" {
 		receiving := startReceiverRigOnHeldLeaseClock(t, uri, options.receiving, "pod-a", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), productionLeaseConfig())
 		receiving.awaitState(t, receiveActive, 10*time.Second)
@@ -280,7 +274,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 
 func (rig *listRig) get(path string) *http.Response {
 	recorder := httptest.NewRecorder()
-	rig.handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+	rig.handler.ServeHTTP(recorder, httptest.NewRequestWithContext(rig.ctx, http.MethodGet, path, nil))
 	return recorder.Result()
 }
 
@@ -456,7 +450,7 @@ func TestListsRefuseAfterTheBoundWithAStaleCopy(t *testing.T) {
 	for _, stale := range []string{"session", "interest"} {
 		t.Run(stale+" copy", func(t *testing.T) {
 			t.Parallel()
-			rig := newListRig(t, listRigOptions{waitToGiveUp: true})
+			rig := newListRig(t, listRigOptions{})
 			ids := []string{"ses_stale_a", "ses_stale_b"}
 			rig.seed(t, ids...)
 			var cache kvCache = rig.sessions
