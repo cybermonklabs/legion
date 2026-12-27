@@ -67,6 +67,8 @@ func storeOn(t *testing.T, conn *natsgo.Conn, subject, body string) uint64 {
 	return ack.Sequence
 }
 
+const pullOfAStoredMessage = `{"batch":1,"expires":5000000000}`
+
 func streamMsgs(t *testing.T, s jetstream.Stream) uint64 {
 	t.Helper()
 	info, err := s.Info(rigContext(t))
@@ -441,7 +443,7 @@ func TestFanoutsReaderResetsCrossIntoFanoutAlone(t *testing.T) {
 			return got
 		}
 		t.Run(r.Durable, func(t *testing.T) {
-			pulled := answered(t, f.Conn, "$JS.API.CONSUMER.MSG.NEXT."+consumer, []byte(`{"batch":1,"no_wait":true}`))
+			pulled := answered(t, f.Conn, "$JS.API.CONSUMER.MSG.NEXT."+consumer, []byte(pullOfAStoredMessage))
 			require.Len(t, pulled, 1, "FANOUT's pull of %s", consumer)
 			require.Equal(t, "stored", string(pulled[0].Data), "FANOUT's pull of %s", consumer)
 			require.EqualValues(t, 1, info(t).Delivered.Stream, "FANOUT's pull of %s delivered nothing", consumer)
