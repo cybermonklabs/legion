@@ -348,6 +348,64 @@ test("a request naming the spec and the Verification document names both above t
   }
 });
 
+// SLOW(>=2s): opens a real approval and document with three replies at each reading width.
+test("an Inbox approval draws one conversation, order control and fold above its documents @phone", async ({
+  browser,
+}) => {
+  const seed = await seedTwoDocuments();
+  const replies = [PERSON_REPLY, AGENT_REPLY, READER_REPLY];
+  for (const body of replies) {
+    await createComment(seed.issueKey, { ask_id: seed.askId, body }, session);
+  }
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const width of [1440, 1024, 390]) {
+      await test.step(`${width}px`, async () => {
+        await page.setViewportSize({ height: 900, width });
+        await page.goto(inboxAt(seed.askId));
+        const pane = inboxPane(page);
+        const thread = pane.getByTestId(`thread-${seed.askId}`);
+        const document = pane.getByRole("region", { name: "Document version 2" });
+        await expect(pane.getByTestId("pane-approval-question")).toHaveText(seed.question);
+        await expect(document).toBeVisible();
+        await expect(thread).toHaveCount(1);
+        await expect(thread).toBeVisible();
+        await expect(thread.getByRole("textbox", { name: "Reply" })).toHaveCount(1);
+        await expect(thread.getByText("3 replies", { exact: true })).toBeVisible();
+        expect(
+          await drawnInOrder(page, [
+            '[data-testid="pane-approval-question"]',
+            `[data-testid="thread-${seed.askId}"]`,
+            '[aria-label="Document version 2"]',
+          ])
+        ).toBe(true);
+
+        const order = thread.getByRole("button", { name: "Thread order: Oldest first" });
+        const fold = thread.getByRole("button", { name: "Show 1 earlier reply", exact: true });
+        await expect(thread.getByText(PERSON_REPLY, { exact: true })).toHaveCount(0);
+        await expect(thread.getByText(READER_REPLY, { exact: true })).toBeVisible();
+        await expect(fold).toBeVisible();
+        await expect(order).toBeVisible();
+        await fold.click();
+        const drawnBodies = () => thread.locator("[data-reply]").allTextContents();
+        const expectReplies = (ordered: readonly string[]) =>
+          expect.poll(drawnBodies).toEqual(ordered.map((body) => expect.stringContaining(body)));
+        await expectReplies(replies);
+        await order.click();
+        const newest = thread.getByRole("button", { name: "Thread order: Newest first" });
+        await expect(newest).toBeFocused();
+        await expectReplies([...replies].reverse());
+        await expect(thread.getByRole("button", { name: "Show fewer replies" })).toBeVisible();
+        await newest.click();
+        await expectReplies(replies);
+      });
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 /** Whether each of `selectors` names an element of the reading column, each one further down it
  *  than the one before: what a reader scrolling the column meets first, then next. */
 function drawnInOrder(page: Page, selectors: readonly string[]): Promise<boolean> {
