@@ -20,6 +20,7 @@ import CipherProof.Proof.Initialised
 import CipherProof.Proof.RowSteps
 import CipherProof.Proof.SetupLoops
 import CipherProof.Proof.LoopEnds
+import CipherProof.Proof.CompileRefuses
 import CipherProof.Proof.ErrorfPolicy
 import CipherProof.Proof.PolicyRow
 import CipherProof.Proof.PolicyDuplicate

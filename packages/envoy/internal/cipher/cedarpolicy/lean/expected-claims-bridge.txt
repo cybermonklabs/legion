@@ -91,6 +91,10 @@ Perennial.CipherBridge.profile_views_new
 # Both loops with what they end in as a postcondition, which is the form that compile itself can use.
 Perennial.CipherBridge.wp_credential_loop_ends
 Perennial.CipherBridge.wp_profile_loop_ends
+# compile itself, from its first line, for a revision whose credentials or profiles it refuses: nil, nil and an
+# error. Nothing is assumed of ParsePolicy. The control is a revision that is not refused.
+Perennial.CipherBridge.wp_compile_refuses_setup
+Perennial.CipherBridge.setupRefused_control
 Perennial.CipherBridge.wp_profile_body_error_name
 Perennial.CipherBridge.wp_profile_body_error_noCredential
 Perennial.CipherBridge.wp_profile_body_notApp
