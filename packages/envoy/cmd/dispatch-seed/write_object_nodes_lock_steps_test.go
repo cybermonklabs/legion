@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -137,6 +139,14 @@ type objectBatch struct {
 	keyColumn    string
 }
 
+// holdRowAlone keeps the rows that holder writes from taking a lock on any other row or table, as their triggers would.
+func holdRowAlone(t *testing.T, holder pgx.Tx) {
+	t.Helper()
+	if _, err := holder.Exec(context.Background(), `set local session_replication_role = replica`); err != nil {
+		t.Fatalf("turn the holder's triggers off: %v", err)
+	}
+}
+
 func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 	t.Helper()
 	ctx := context.Background()
@@ -150,7 +160,7 @@ func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 		hold := &lockstep.Hold{
 			Name: "the node row of " + held.Kind + "/" + held.ID, Step: lockstep.StepNode, Taken: true,
 			Kind: held.Kind, ID: held.ID, Statement: seedNodeWrite,
-			Unlocked: []string{"graph_tuples", batch.table},
+			Unlocked: []string{"graph_tuples"}, Unwritten: []string{batch.table},
 		}
 		lockstep.Begin(t, f.database, hold)
 		holdNewSeedLockNode(t, hold.Tx, held)
@@ -159,7 +169,7 @@ func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 	lower, upper := node(batch.lower), node(batch.upper)
 	tuples := &lockstep.Hold{
 		Name: "the tuple append", Step: lockstep.StepTuple, Taken: true,
-		Statement: seedTupleAppend, Unlocked: []string{batch.table},
+		Statement: seedTupleAppend, Unwritten: []string{batch.table},
 	}
 	lockstep.Begin(t, f.database, tuples)
 	if _, err := tuples.Tx.Exec(ctx, `lock table graph_tuples in share mode`); err != nil {
@@ -170,6 +180,7 @@ func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 		Statement: batch.firstRow,
 	}
 	lockstep.Begin(t, f.database, row)
+	holdRowAlone(t, row.Tx)
 	if _, err := row.Tx.Exec(ctx, batch.holdRow, batch.rowArgs...); err != nil {
 		t.Fatalf("hold %s: %v", batch.rowLabel, err)
 	}

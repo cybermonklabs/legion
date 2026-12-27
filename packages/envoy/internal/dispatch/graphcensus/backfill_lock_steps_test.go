@@ -328,7 +328,7 @@ func TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows(t *testing.T) {
 				Name: "ask " + ask + "'s row", Step: lockstep.StepHeld, Taken: true,
 				Statement: "select k.id from asks k",
 				Unlocked:  []string{"graph_tuples"},
-			}, `select 1 from asks where id = $1::uuid for update`, ask))
+			}, `select 1 from asks where id = $1::uuid for no key update`, ask))
 		}
 
 		report := followTheBackfill(t, database, "writeAskBatch", holds)

@@ -244,6 +244,10 @@ func TestEventsNameARecipientOnlyToWhoeverSeesIt(t *testing.T) {
 	t.Parallel()
 	queries := &projectEventQueries{}
 	f, _ := newProjectEventFixture(t, queries)
+	const elsewhere = "elsewhere@example.com"
+	f.project(t, "ELSEWHERE")
+	f.makePrivate(t, "ELSEWHERE")
+	seedMember(t, f.database, f.deps, elsewhere, "full", "ELSEWHERE")
 	server := httptest.NewServer(f.handler)
 	testcleanup.Add(t, server.Close)
 	dial := func(login string) *socketClient {
@@ -251,7 +255,7 @@ func TestEventsNameARecipientOnlyToWhoeverSeesIt(t *testing.T) {
 		return openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=recipient-event-test", asUser(login)).
 			servedBy(f.database).read()
 	}
-	readers := map[string]bool{accessRestricted: false, accessFull: false, accessOwner: true}
+	readers := map[string]bool{accessRestricted: false, accessFull: false, elsewhere: false, accessOwner: true}
 	live := map[string]*socketClient{}
 	for login := range readers {
 		live[login] = dial(login)

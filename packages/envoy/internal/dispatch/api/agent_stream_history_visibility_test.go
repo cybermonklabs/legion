@@ -2,21 +2,27 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -207,6 +213,151 @@ func TestSessionTransportHistoryRoutesRespectVisibility(t *testing.T) {
 					})
 				}
 			})
+		})
+	}
+}
+
+const (
+	replayedTurns = 3
+	pagedTurns    = 2
+)
+
+// longConversation is the host of one session, which keeps every turn. Its replay holds the newest turns and a page
+// holds the turns before its cursor, which is the number of the first turn that the reader has.
+type longConversation struct {
+	*agentstream.Memory
+	turns atomic.Int64
+}
+
+func (host *longConversation) part(kind string, end, size int) agentstream.Frame {
+	first := max(end-size, 0)
+	var frames []string
+	for turn := first; turn < end; turn++ {
+		frames = append(frames, fmt.Sprintf(`{"kind":"message","seq":%d}`, turn))
+	}
+	earlier := ""
+	if first > 0 {
+		earlier = fmt.Sprintf(`,"earlier":"%d"`, first)
+	}
+	return agentstream.Frame(fmt.Sprintf(`{"v":1,"kind":%q,"session_id":%q,"frames":[%s]%s}`,
+		kind, plannerSessionID, strings.Join(frames, ","), earlier))
+}
+
+func (host *longConversation) Replay(_ context.Context, session string) (agentstream.Frame, error) {
+	if session != plannerSessionID {
+		return nil, agentstream.ErrNoResponder
+	}
+	return host.part("replay", int(host.turns.Load()), replayedTurns), nil
+}
+
+func (host *longConversation) History(_ context.Context, session, before string) (agentstream.Frame, error) {
+	end, err := strconv.Atoi(before)
+	if session != plannerSessionID || err != nil {
+		return nil, agentstream.ErrNoResponder
+	}
+	return host.part("history", end, pagedTurns), nil
+}
+
+func TestAConversationAfterALongGapReadsWholeOrAsAMissingSessions(t *testing.T) {
+	t.Parallel()
+	const reader, missing = "carol@example.com", "00000000-0000-4000-8000-000000000823"
+	const gap = replayedTurns + 2*pagedTurns
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice", reader)
+	notices := newNoticeHub(database)
+	host := &longConversation{Memory: agentstream.NewMemory()}
+	host.turns.Store(replayedTurns + pagedTurns)
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: database, notices: notices.hub, agentStream: host, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, nil)
+	seedRelayedSession(t, rig.handler, database, plannerSessionID, "VAULT")
+	notices.run(t)
+	change := func(t *testing.T, what string, write func()) {
+		t.Helper()
+		epoch := rig.served.socketAccess.Epoch()
+		write()
+		testwait.Receive(t, "the notice of "+what, epoch)
+	}
+	grant := func() { seedMember(t, database, rig.served.deps, reader, "full", "VAULT") }
+	change(t, "the private project", func() { hideSocketProject(t, rig) })
+	change(t, "the grant", grant)
+	page := func(t *testing.T, version, session, login, before string) *httptest.ResponseRecorder {
+		t.Helper()
+		return dispatchRequest(t, rig.handler, http.MethodGet, "/api/"+version+"/agents/"+session+"/stream/history?before="+before, nil, login)
+	}
+	// requireWhole opens the conversation anew, follows the cursors back from its replay, and answers them.
+	requireWhole := func(t *testing.T, version, login string) []string {
+		t.Helper()
+		client := rig.dialBuild(t, "dev", asUser(login))
+		defer client.conn.Close()
+		client.subscribeAgent(t, "agent", plannerSessionID)
+		if got := client.agentFrame(t, "agent", "responder"); got != `{"v":1,"responding":true}` {
+			t.Fatalf("%s's responder = %s, want one that answers", login, got)
+		}
+		frame := []byte(client.agentFrame(t, "agent", "replay"))
+		var turns []int
+		var cursors []string
+		for {
+			var part struct {
+				Frames []struct {
+					Seq int `json:"seq"`
+				} `json:"frames"`
+				Earlier string `json:"earlier"`
+			}
+			if err := json.Unmarshal(frame, &part); err != nil {
+				t.Fatalf("decode %s: %v", frame, err)
+			}
+			var held []int
+			for _, turn := range part.Frames {
+				held = append(held, turn.Seq)
+			}
+			turns = append(held, turns...)
+			if part.Earlier == "" {
+				break
+			}
+			cursors = append(cursors, part.Earlier)
+			answer := page(t, version, plannerSessionID, login, part.Earlier)
+			if answer.Code != http.StatusOK {
+				t.Fatalf("%s's page before %s: %d %s, want 200", login, part.Earlier, answer.Code, answer.Body)
+			}
+			frame = answer.Body.Bytes()
+		}
+		want := make([]int, host.turns.Load())
+		for turn := range want {
+			want[turn] = turn
+		}
+		if !slices.Equal(turns, want) {
+			t.Errorf("%s reads the turns %v, want each of %v once and in order", login, turns, want)
+		}
+		return cursors
+	}
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			cursors := requireWhole(t, version, reader)
+			host.turns.Add(gap)
+			cursors = append(cursors, requireWhole(t, version, reader)...)
+
+			change(t, "the revoked grant", func() {
+				accessWrite(t, database, "revoke the reader's grant", func(tx pgx.Tx) error {
+					_, _, err := access.RemovePrincipal(t.Context(), tx, rig.served.deps.Events, "VAULT", access.PrincipalPerson, reader, model.BrowserActor("alice"))
+					return err
+				})
+			})
+			host.turns.Add(gap)
+			for _, session := range []string{plannerSessionID, missing} {
+				sessionUseTransportReplay(t, rig, reader, session, "", false)
+			}
+			for _, before := range cursors {
+				hidden, absent := page(t, version, plannerSessionID, reader, before), page(t, version, missing, reader, before)
+				requireHistoryRefusal(t, absent, apicode.AgentHistoryNoAnswer)
+				if differences := answerDifferences(hidden, absent, strings.NewReplacer(missing, plannerSessionID)); len(differences) != 0 {
+					t.Errorf("the page before %s of a hidden and of a missing conversation differ: %s", before, strings.Join(differences, "; "))
+				}
+			}
+			requireWhole(t, version, "alice")
+
+			change(t, "the grant given back", grant)
+			requireWhole(t, version, reader)
 		})
 	}
 }

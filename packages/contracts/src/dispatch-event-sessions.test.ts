@@ -79,7 +79,12 @@ const RECEIVING = [
 // The followers of an ask or a thread, projected by the rule for followers.
 const FOLLOWING = [
   ...each(
-    ["ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed"],
+    [
+      "ask.follower_added",
+      "ask.follower_removed",
+      "thread.follower_added",
+      "thread.follower_removed",
+    ],
     "session_id"
   ),
   ...each(COMMENT_KINDS, "ask_sessions[]"),
@@ -106,9 +111,8 @@ const ACTING = [
   ...each(["ask.answered"], "previous_answer.act.session"),
 ];
 
-// INFRA-10019 takes hidden sessions out of holders and previous_holders on the event and REST reads
-// (waits for INFRA-10019's packet).
-const WAITS_FOR_INFRA_10019 = each(
+// The sessions that hold and held the roles of an issue.
+const HOLDING = each(
   ["issue.role_holders_changed"],
   "holders[].session",
   "previous_holders[].session"
@@ -131,7 +135,7 @@ const LISTED = [
   ...RECEIVING,
   ...FOLLOWING,
   ...ACTING,
-  ...WAITS_FOR_INFRA_10019,
+  ...HOLDING,
   ...WITH_THE_ROW,
   ...IN_ANSWERS_ALONE,
 ];
@@ -160,7 +164,14 @@ test.each([
   [
     "comment.delivery",
     CommentDeliveryEventPayloadSchema,
-    { ...attempt, comment_id: "c1", ask_id: null, session_id: null, error: failure, reply_id: null },
+    {
+      ...attempt,
+      comment_id: "c1",
+      ask_id: null,
+      session_id: null,
+      error: failure,
+      reply_id: null,
+    },
   ],
   [
     "message.accepted",

@@ -55,7 +55,7 @@ const eventPeopleKnown = `((select public.dispatch_viewer_open())
 
 const workflowRecordTypesSQL = `('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `')`
 const workflowRecordProjectSQL = `(case when e.issue_key is null then
-	(select project_key from issues where key = e.payload->>'issue')
+	(select named.project_key from (select e.payload->>'issue' as key offset 0) record join issues named on named.key = record.key)
 	else i.project_key end)`
 
 func workflowRecordVisibilitySQL(viewer string) string {

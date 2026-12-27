@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestAKnownRowKeepsEveryFieldOfItsRecord(t *testing.T) {
@@ -74,13 +75,17 @@ func TestAKnownRowKeepsEveryFieldOfItsRecord(t *testing.T) {
 	if newKnownRow(other, kvchunk.Layout{}).session().Scope == first.session().Scope {
 		t.Errorf("control: a row of another scope shares the first scope's copy")
 	}
-	for _, pair := range []struct{ held, later []string }{
-		{nil, []string{}},
-		{[]string{"INFRA", "PRIV"}, []string{"INFRA\x00PRIV"}},
+	const principal = "shared-key@example.com"
+	brokerWithoutProject := listenerwire.SessionCredential{Person: principal, Projects: []string{}, Broker: true}
+	service := listenerwire.SessionCredential{Person: principal, Projects: []string{}}
+	for _, pair := range []struct{ held, later *KnownScope }{
+		{NewKnownScope(principal, nil), NewKnownScope(principal, []string{})},
+		{NewKnownScope(principal, []string{"INFRA", "PRIV"}), NewKnownScope(principal, []string{"INFRA\x00PRIV"})},
+		{NewKnownScope(principal, []string{}, brokerWithoutProject), NewKnownScope(principal, []string{}, service)},
+		{NewKnownScope(principal, []string{}, brokerWithoutProject), NewKnownScope(principal, []string{})},
 	} {
-		const principal = "shared-key@example.com"
-		held := newKnownRow(KnownSession{SessionID: "ses_held", LastSeen: 1, Scope: NewKnownScope(principal, pair.held)}, kvchunk.Layout{})
-		later := KnownSession{SessionID: "ses_later", LastSeen: 1, Scope: NewKnownScope(principal, pair.later)}
+		held := newKnownRow(KnownSession{SessionID: "ses_held", LastSeen: 1, Scope: pair.held}, kvchunk.Layout{})
+		later := KnownSession{SessionID: "ses_later", LastSeen: 1, Scope: pair.later}
 		want, err := json.Marshal(later)
 		if err != nil {
 			t.Fatalf("encode the record: %v", err)
@@ -90,7 +95,7 @@ func TestAKnownRowKeepsEveryFieldOfItsRecord(t *testing.T) {
 			t.Fatalf("encode the row's record: %v", err)
 		}
 		if string(got) != string(want) {
-			t.Errorf("a row of projects %#v, made while a row of %#v stands, encodes as %s, want its record's %s", pair.later, pair.held, got, want)
+			t.Errorf("a row made while a row of another scope stands encodes as %s, want its record's %s", got, want)
 		}
 		runtime.KeepAlive(held)
 	}

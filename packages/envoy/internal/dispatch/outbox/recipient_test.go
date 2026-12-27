@@ -170,8 +170,16 @@ func requireRecipientEvent(t *testing.T, item contracts.Envelope, event model.Ev
 func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 	for _, path := range []string{"route", "follower", "role", "fallback"} {
 		t.Run(path, func(t *testing.T) {
-			for _, visible := range []bool{true, false} {
-				t.Run(fmt.Sprintf("visible_%t", visible), func(t *testing.T) {
+			for _, held := range []struct {
+				name                string
+				visible, registered bool
+			}{{"visible_true", true, true}, {"visible_false", false, true}, {"never_registered", false, false}} {
+				visible := held.visible
+				if path == "role" && !held.registered {
+					// A role is claimed only by a registered session.
+					continue
+				}
+				t.Run(held.name, func(t *testing.T) {
 					rig := newRoleRig(t)
 					const recipient = "recipient-current-registration"
 					const role = "recipient-reviewer"
@@ -194,10 +202,19 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 						}
 					}
 					entry := recipientRegistration("recipient@example.com", "registration-at-enqueue", "TT")
+					put := func(entry session.SessionEntry) {
+						t.Helper()
+						if !held.registered {
+							return
+						}
+						if err := rig.sessions.Put(recipient, entry); err != nil {
+							t.Fatal(err)
+						}
+					}
 					if path == "role" {
 						rig.claim(t, role, recipient, entry)
-					} else if err := rig.sessions.Put(recipient, entry); err != nil {
-						t.Fatal(err)
+					} else {
+						put(entry)
 					}
 					author := model.Actor{Kind: "user", ID: "alice"}
 					comment := seedComment(t, rig.database, "T-1", author, "Private delivery", nil)
@@ -218,9 +235,7 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 					if visible {
 						entry.Receiving.Credential.Projects = []string{"TT"}
 					}
-					if err := rig.sessions.Put(recipient, entry); err != nil {
-						t.Fatal(err)
-					}
+					put(entry)
 					deps := rig.deps()
 					deps.RecipientCredential = rigRecipientCredential(rig)
 					box := holding(t, deps)

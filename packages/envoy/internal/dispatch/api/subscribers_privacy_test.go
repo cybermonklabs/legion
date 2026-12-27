@@ -18,6 +18,8 @@ import (
 const (
 	subscriberOutsider = "carol@example.com"
 	subscriberLimited  = "bob@example.com"
+	// subscriberElsewhere is a full member who sees one private project, CELLAR, and not VAULT.
+	subscriberElsewhere = "erin@example.com"
 
 	vaultFollower     = "follower-placed-in-VAULT"
 	vaultWideFollower = "wide-follower-placed-in-VAULT"
@@ -26,6 +28,7 @@ const (
 	retitledFollower  = "follower-titled-elsewhere"
 	untitledFollower  = "follower-with-no-stored-title"
 	missingFollower   = "follower-nobody-knows"
+	cellarFollower    = "follower-placed-in-CELLAR"
 
 	subscriberWideTopic = "notifications.dispatch.>"
 )
@@ -171,6 +174,10 @@ func (rig *subscriberRig) restrict(t *testing.T) {
 	t.Helper()
 	makeMessageProjectPrivate(t, rig.deps)
 	seedMember(t, rig.database, rig.deps, subscriberLimited, "restricted", "OPEN")
+	seedExec(t, rig.database, "a second private project", `
+		insert into projects (key, name, default_assignee, owner, visibility) values ('CELLAR', 'Cellar', 'alice', 'alice', 'private')
+	`)
+	seedMember(t, rig.database, rig.deps, subscriberElsewhere, "full", "CELLAR")
 }
 
 func (rig *subscriberRig) sightReads(since int) (sessions, titles int) {
@@ -264,36 +271,69 @@ func TestASubscriberListHoldsOnlyTheSessionsAndTitlesItsReaderMaySee(t *testing.
 	rig.restrict(t)
 	check(t, member, "", 1)
 	for _, reader := range []subscriberCaller{
-		outsider, sharedToken, rig.sessionToken(t),
+		outsider, sharedToken, rig.sessionToken(t), rig.cookie(subscriberElsewhere),
 		rig.bearer("the outsider's personal token", personalTokenOwnedBy(t, rig.database, subscriberOutsider)),
 	} {
 		check(t, reader, "OPEN", 1, retitledFollower)
 	}
 	check(t, rig.cookie(subscriberLimited), "OPEN", 1, retitledFollower, untitledFollower)
+
+	rig.place(t, cellarFollower, "CELLAR")
+	rig.setListener(func(listener *fakeListener) {
+		listener.interests[cellarFollower] = []string{rig.issue.topic, rig.document.topic}
+	})
+	for login, shown := range map[string]bool{"alice": true, subscriberElsewhere: true, subscriberOutsider: false, subscriberLimited: false} {
+		for _, owner := range rig.owners {
+			listed := subscribersIn(t, owner.path, rig.cookie(login).send(t, http.MethodGet, owner.path, nil))
+			if got := slices.ContainsFunc(listed, func(row subscriber) bool { return row.SessionID == cellarFollower }); got != shown {
+				t.Errorf("%s's read of %s shows the session of CELLAR: %t, want %t", login, owner.path, got, shown)
+			}
+		}
+	}
 }
 
 func TestASubscriberListReadsAsIfTheHiddenSessionsFollowedNothing(t *testing.T) {
 	t.Parallel()
 	rig := newSubscriberRig(t)
-	outsider := rig.cookie(subscriberOutsider)
-	rig.unfollow(vaultFollower, vaultWideFollower, retitledFollower)
-	without := map[string]string{}
-	for _, owner := range rig.owners {
-		response := outsider.send(t, http.MethodGet, owner.path, nil)
-		if rows := subscribersIn(t, owner.path, response); len(rows) != 3 {
-			t.Fatalf("GET %s with nothing hidden lists %+v, want three sessions of OPEN", owner.path, rows)
+	outsider, limited := rig.cookie(subscriberOutsider), rig.cookie(subscriberLimited)
+	// The hidden sessions are the last that were seen, so a page that is cut before they leave loses visible ones.
+	windows := map[string]int{"": 3, "?limit=2": 2, "?limit=2&offset=2": 1}
+	read := func(reader subscriberCaller) map[string]*httptest.ResponseRecorder {
+		t.Helper()
+		answers := map[string]*httptest.ResponseRecorder{}
+		for _, owner := range rig.owners {
+			if !strings.HasPrefix(owner.path, "/api/v2/") {
+				answers[owner.path] = reader.send(t, http.MethodGet, owner.path, nil)
+				if rows := subscribersIn(t, owner.path, answers[owner.path]); len(rows) != 3 {
+					t.Fatalf("%s reads %s as %+v, want three sessions of OPEN", reader.name, owner.path, rows)
+				}
+				continue
+			}
+			for window, items := range windows {
+				path := owner.path + window
+				answers[path] = reader.send(t, http.MethodGet, path, nil)
+				if rows := decodeBody[page[subscriber]](t, answers[path]); len(rows.Items) != items || rows.Total != 3 {
+					t.Fatalf("%s reads %s as %+v, want %d of the three sessions of OPEN", reader.name, path, rows, items)
+				}
+			}
 		}
-		without[owner.path] = response.Body.String()
+		return answers
 	}
+	rig.unfollow(vaultFollower, vaultWideFollower, retitledFollower)
+	public := read(outsider)
+	rig.restrict(t)
+	withoutHidden := read(limited)
 
 	rig.follow()
 	rig.unfollow(retitledFollower)
-	rig.restrict(t)
-	for _, owner := range rig.owners {
-		response := outsider.send(t, http.MethodGet, owner.path, nil)
-		if response.Code != http.StatusOK || response.Body.String() != without[owner.path] {
-			t.Errorf("GET %s beside hidden sessions: %d %s, want what it answers without them: %s",
-				owner.path, response.Code, response.Body, without[owner.path])
+	for _, row := range []struct {
+		reader  subscriberCaller
+		without map[string]*httptest.ResponseRecorder
+	}{{outsider, public}, {rig.cookie(subscriberElsewhere), public}, {limited, withoutHidden}} {
+		for path, response := range read(row.reader) {
+			if differences := answerDifferences(response, row.without[path], strings.NewReplacer()); len(differences) != 0 {
+				t.Errorf("%s's GET %s beside hidden sessions is not what it answers without them: %s", row.reader.name, path, strings.Join(differences, "; "))
+			}
 		}
 	}
 }
@@ -366,13 +406,14 @@ func TestRemovingAHiddenSubscriberAnswersAsForASessionThatFollowsNothing(t *test
 	rig.restrict(t)
 	outsider := subscriberRemover{rig.cookie(subscriberOutsider), namingNoSession}
 	limited := subscriberRemover{rig.cookie(subscriberLimited), namingNoSession}
+	elsewhere := subscriberRemover{rig.cookie(subscriberElsewhere), namingNoSession}
 	person := rig.bearer("the outsider's token with the person scope", personalTokenOwnedBy(t, rig.database, subscriberOutsider, model.ScopePerson))
 	scopeless := rig.bearer("the outsider's token with no scope", personalTokenOwnedBy(t, rig.database, subscriberOutsider))
 
 	t.Run("while it follows", func(t *testing.T) {
 		rig.follow()
 		rig.requireAsMissing(t, http.StatusNotFound, apicode.SubscriberNotFound,
-			outsider, limited, subscriberRemover{person, namingNoSession})
+			outsider, limited, elsewhere, subscriberRemover{person, namingNoSession})
 	})
 	t.Run("by a caller that names it as itself", func(t *testing.T) {
 		rig.follow()
@@ -389,7 +430,7 @@ func TestRemovingAHiddenSubscriberAnswersAsForASessionThatFollowsNothing(t *test
 		})
 		defer rig.setListener(func(listener *fakeListener) { listener.refuseInterest = nil })
 		for _, owner := range rig.owners {
-			for _, remover := range []subscriberRemover{outsider, limited} {
+			for _, remover := range []subscriberRemover{outsider, limited, elsewhere} {
 				missing := remover.remove(t, owner, missingFollower)
 				if name, _ := refusalOf(t, missing); missing.Code != http.StatusServiceUnavailable || name != apicode.EnvoyUnavailable.Name() {
 					t.Fatalf("%s removes absent session at %s: %d %s, want 503 ENVOY_UNAVAILABLE", remover.name, owner.path, missing.Code, missing.Body)
@@ -423,7 +464,7 @@ func TestRemovingAHiddenSubscriberAnswersAsForASessionThatFollowsNothing(t *test
 		if got := rig.effects(t); got != pending {
 			t.Fatalf("the pending removals left %+v, want %+v", got, pending)
 		}
-		rig.requireAsMissing(t, http.StatusNotFound, apicode.SubscriberNotFound, outsider, limited)
+		rig.requireAsMissing(t, http.StatusNotFound, apicode.SubscriberNotFound, outsider, limited, elsewhere)
 		for _, owner := range []followedOwner{rig.issue, rig.document} {
 			requireTaken(t, "complete the removal at "+owner.path, member.remove(t, owner, vaultFollower), http.StatusNoContent)
 		}
@@ -478,6 +519,7 @@ func TestACallerStillRemovesASubscriberThatTheySee(t *testing.T) {
 	check(t, member, vaultFollower, vaultWideFollower)
 	check(t, outsider, openFollower, openWideFollower)
 	check(t, subscriberRemover{rig.cookie(subscriberLimited), namingNoSession}, openFollower, openWideFollower)
+	check(t, subscriberRemover{rig.cookie(subscriberElsewhere), namingNoSession}, openFollower, openWideFollower)
 	check(t, subscriberRemover{
 		rig.bearer("the outsider's token with the person scope", personalTokenOwnedBy(t, rig.database, subscriberOutsider, model.ScopePerson)), namingNoSession,
 	}, openFollower, openWideFollower)

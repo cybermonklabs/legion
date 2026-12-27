@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestASubscriberFollowingTheNewIssueFormIsListedAndRemovable(t *testing.T) {
@@ -26,7 +27,8 @@ func TestASubscriberFollowingTheNewIssueFormIsListedAndRemovable(t *testing.T) {
 	s := &server{deps: Deps{Envoy: envoy.New(envoyURL)}}
 
 	response := httptest.NewRecorder()
-	s.writeSubscribers(response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issueSubscriberBase("TEST-1"))
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil).WithContext(withHeldViewer(t.Context(), *model.ServerViewer))
+	s.writeSubscribers(response, request, issueSubscriberBase("TEST-1"))
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}

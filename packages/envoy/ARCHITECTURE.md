@@ -45,6 +45,7 @@ The three share one module, which pins their dependency versions, and one image;
   Its marking triggers and the guards of its own tables fire in every session, and every process runs the worker that counts the marked asks again.
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked, and a schema change made outside Dispatch's migrations to a counted table (a child table attached, a column swapped) or to a function the count calls marks nothing either: after either, the operator inserts `('everything', '')` into `backlink_pending`.
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
+  Such a migration also moves `keptCountManifest` (`internal/dispatch/refs/kept_counts.go`) to the migrated database's value: under any other value the worker trusts no count and stores none, so every read counts live.
 
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
@@ -86,6 +87,8 @@ The three share one module, which pins their dependency versions, and one image;
   Activating message reader restrictions replaces the kept-count invalidation watchers in the same migration, so a warm scalar cannot outlive its source restriction.
   Copied-source refreshes and retained-source fills take canonical item owners before item rows and reread owner provenance after acquisition.
   A caller that already holds item rows supplies its earlier owner set instead of acquiring another advisory owner, so source repair cannot reverse the writer lock order.
+  A key fill commits its progress with each batch, while the server holds the fill's process-wide lease.
+  A bounded fill names its items before it waits and reads their owners again once it holds them; a changed owner ends the batch, and the caller tries again.
 
 - An agent session belongs to the project of the first credential held to one that used it, and `agent_sessions` keeps that project for good.
   A limited member's personal token can place an unplaced session only while that person alone has used it.
@@ -101,6 +104,7 @@ The three share one module, which pins their dependency versions, and one image;
   Registration reports neither fence direct-NATS producers nor reconstruct unreported uses.
   A session's recorded person becomes a stored reader only after a history-completeness boundary covers that session and no earlier use is known.
   Before transcript visibility switches to `agent_sessions`, migrations copy the earlier recorded project restrictions into its cumulative targets and mark older sessions.
+  A record of a session's use never changes the session-owner ties that address deliveries.
 
 - Every request's SQL runs through the request pool as `dispatch_app` (`NOBYPASSRLS`, non-owner, `NOLOGIN`) inside a transaction that sets the caller's viewer (`internal/dispatch/store/viewer.go`), and the server's own background work, migrations and viewer resolution run through `Deps.System` as the tables' owner.
   A request that must read or write past row security uses `store.AsOwner`, `store.AsOwnerIn` or `store.QueueAsOwner` under an `OwnerRule` that its route declares (`OwnerRules`), and any undeclared rule is refused at run time.
@@ -111,6 +115,9 @@ The three share one module, which pins their dependency versions, and one image;
   A visibility check of the live transports, the delivery recipients or the keyed answers that finds no viewer in its context answers an error.
   A check that let everything through instead would show what it is there to hide, and nobody would notice.
   The system-work mark is no viewer: live subscriptions run under it, so the server's own read names `model.ServerViewer`.
+  A count of references applies the tests of both ends that the list of edges applies, also to a block whose item stays visible.
+  No request can find what it may not see by taking away the rows of a table whose row security already hides them, so each read tests that a node is visible, not that no hidden node is there.
+  The committed empty answer of a document's removal can be replayed after its row is gone, to the same caller, key, method and path alone, under the answer's stored protection and the caller's present access; the replay claims no key and runs no write.
 
 - Background rewrites and recovered definitions build model context through the request pool, even though their leases and completion writes are server work.
   While access is restricted, the context admits only the project of the subject's issue, or else of its document, with no person or session exception; a subject with no project fails before the model call.
@@ -178,6 +185,7 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
   A delivery is judged by the receiving registration's authenticated credential, not by a session's authors or its earlier project use.
   The outbox and listener read the stored item's canonical protection again at their final send boundaries; an unread verdict keeps the durable delivery pending.
+  The application gives the outbox its access checks as callbacks, so the outbox imports no project policy.
   Dispatch's own refusal, to the credential that still holds the registration, ends an event on a topic that the session follows: the listener acknowledges it and counts it as `recipient_refused`.
   A refused item on the session's own subject, and a copy that waits for a role, is given back, because the access or the holder can change before it expires.
   An item verdict carries the event's payload and summary as its receiver may read them where Dispatch's one event projection changes them, and the listener writes them into that session's frame alone.
@@ -192,6 +200,9 @@ The three share one module, which pins their dependency versions, and one image;
   An answer keeps each session that its text names as typed.
   The outbox judges at each try whether the answer's writer may see a session that nothing but the text names, and an unread verdict keeps the copy pending.
   Only a session that a write names or adds as a follower can refuse the write; one that merely receives its event is judged when its copy is sent.
+
+- A control reply of an agent checks that the caller may see the named session before it judges the requested turn, and checks the recipient's access again after the producer answers.
+  An admitted stop records its withdrawals before that last check, even if the caller disconnects or loses access.
 
 - Every listener reads Dispatch's stored privacy answer from the stream leader every two seconds, including edge and static-user listeners.
   A fresh `open` answer, or a never-stored answer, preserves delivery without a running Dispatch; `restricted` requires an item verdict, and unknown answers hold Dispatch items for retry.
@@ -224,7 +235,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch runs the push sender under one renewable hold, woken by event commits and a timer.
   It records waiting asks and their deliveries together, then checks the Inbox rule again before sending to a device.
+  To own a device, or to be chosen as a recipient, gives no access to an ask: the sender's `WaitingPairs` and `AskWaitsOn` callbacks apply the present Inbox and source rules.
   The final send refreshes the recipient's whole waiting projection before building its badge and waiting IDs, so revoking one ask cannot disclose it through another ask's notification.
+  It also checks the device's present owner and browser-session generation.
   Waiting records inherit their ask's protection; devices and delivery queues remain server-only transport records.
   First-device enrollment records the asks already waiting on that person without sending them.
   Enrollment and the sender's comparison take the same transaction lock, so asks that begin waiting after enrollment are not mistaken for that baseline.
@@ -240,6 +253,15 @@ The three share one module, which pins their dependency versions, and one image;
   A document socket checks the protected document row before incoming appends and outgoing bytes, using the admission credential rather than the append's author.
   A scoped document reader checks changed content as well as access changes, since its newest writer can change the row's protection without an access-list notice.
   Sockets that can read every row share the public path without another per-batch database read.
+  An event page that is read for a viewer with hidden rows is never kept, and its tag is taken of the projected bytes, since a session or an item can become hidden with no new event.
+  The event of a person's own agent mark reaches them whether its session is visible, hidden or missing, so its absence never says that a session exists.
+  Row security gives that event by login and knows no scopes, so each statement that reads the log for a recipient applies `ownMarksInSight` before its limit: a credential without the person scope gets the mark only on a session that it may see.
+  That event is appended as the tables' owner under a declared rule, because its writer may not see the session.
+
+- The live delivery view keeps raw settings, populations, job names and the generation's freshness verdict apart from the answers that a viewer reads.
+  Jobs are matched and grouped by the raw values, and a viewer's own selection uses the projected text that they are shown.
+  Encoded answers and expiry results belong to the cache keyed by viewer; a freshness frame is projected where it is written.
+  The frame writer refuses an access epoch that has ended, and the path of an all-public deployment adds no read for projection.
 
 - Where `DISPATCH_CLICKHOUSE_URL` is set, Dispatch applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
   Dispatch writes two kinds of row there: the version row of each migration it applies, and at each boot each project's visibility, which the views every tailnet member reads keep private projects' rows out by.

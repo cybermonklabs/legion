@@ -40,6 +40,8 @@ const (
 	recipientInsider = "alice"
 	recipientOutside = "bob@d.example"
 	recipientLimited = "carol@d.example"
+	// recipientElsewhere is a full member who sees one private project, CELLAR, and not VAULT.
+	recipientElsewhere = "erin@d.example"
 
 	recipientVaultRole  = "reviewer-of-the-vault"
 	recipientVacantRole = "reviewer-of-nothing"
@@ -200,8 +202,18 @@ func newMessageRecipientRig(t *testing.T, options messageRecipientOptions) *mess
 	if !options.everythingPublic {
 		hideSocketProject(t, rig.liveSocketRig)
 		seedMember(t, rig.database, rig.storeDeps(), recipientLimited, "restricted", "OPEN")
+		rig.addCellar(t)
 	}
 	return rig
+}
+
+// addCellar makes the private project CELLAR. The insider owns it, so that the insider still sees every project.
+func (rig *messageRecipientRig) addCellar(t *testing.T) {
+	t.Helper()
+	seedExec(t, rig.database, "a second private project", `
+		insert into projects (key, name, default_assignee, owner, visibility) values ('CELLAR', 'Cellar', $1, $1, 'private')
+	`, recipientInsider)
+	seedMember(t, rig.database, rig.storeDeps(), recipientElsewhere, "full", "CELLAR")
 }
 
 func (rig *messageRecipientRig) storeDeps() Deps {
@@ -238,7 +250,7 @@ func (rig *messageRecipientRig) personlessAgent() messageWriter {
 }
 
 func (rig *messageRecipientRig) everyWriter() []messageWriter {
-	return []messageWriter{rig.person(recipientOutside), rig.personlessAgent(), rig.person(recipientLimited)}
+	return []messageWriter{rig.person(recipientOutside), rig.personlessAgent(), rig.person(recipientLimited), rig.person(recipientElsewhere)}
 }
 
 func (rig *messageRecipientRig) newIssue(t *testing.T) string {
@@ -324,11 +336,15 @@ func (rig *messageRecipientRig) requireNothingReached(t *testing.T) {
 
 var generatedEnvelopeID = regexp.MustCompile(`"envelope_id": ?"[0-9a-f]{32}"`)
 
-// readingWithout is a reading without what differs between two posts that say the same.
+var issueKeyOfOpen = regexp.MustCompile(`OPEN-[0-9]+`)
+
+// readingWithout is a reading without what differs between two posts that say the same. A session's messages hold
+// those of the earlier writers too, each on an issue of its own.
 func readingWithout(text, issue, session string) string {
 	if issue != "" {
 		text = strings.ReplaceAll(text, issue, "<issue>")
 	}
+	text = issueKeyOfOpen.ReplaceAllString(text, "<another issue>")
 	return generatedEnvelopeID.ReplaceAllString(withoutGenerated(text, session), `"envelope_id":"<envelope>"`)
 }
 
@@ -463,6 +479,8 @@ func (rig *messageRecipientRig) keptDirect(t *testing.T, client *socketClient, s
 func TestAnIssueMessageToAHiddenSessionReadsAsOneToAMissingSession(t *testing.T) {
 	t.Parallel()
 	rig := newMessageRecipientRig(t, messageRecipientOptions{relay: true})
+	// The hidden session is a project's controller too, which a send to its id must not tell.
+	rig.hold(contracts.ControllerRoleToken("open"), recipientInVault)
 	for _, writer := range rig.everyWriter() {
 		t.Run(writer.name, func(t *testing.T) {
 			requireSameReadings(t, rig.keptOnIssue(t, writer, recipientInVault), rig.keptOnIssue(t, writer, recipientMissing))

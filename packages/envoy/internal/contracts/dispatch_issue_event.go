@@ -27,16 +27,16 @@ func DispatchPayloadSummary(owner, kind, detail string) string {
 }
 
 // DispatchInReplyTo is the item that the envelope of an event of kind names in in_reply_to: the question that an
-// answer settles or that a reply is on, else the comment or the message that it replies to. field reads a text member
-// of the event's payload, empty where the payload names none.
-func DispatchInReplyTo(kind string, field func(name string) string) string {
+// answer settles or that a reply is on, else the comment or the message that it replies to. It is empty where the
+// event's payload names none.
+func DispatchInReplyTo(kind string, payload map[string]any) string {
 	switch kind {
 	case "ask.answered", "ask.resolved":
-		return field("id")
+		return nestedString(payload, "id")
 	case "comment.created", "comment.answered":
-		return cmp.Or(field("ask_id"), field("reply_to"))
+		return cmp.Or(nestedString(payload, "ask_id"), nestedString(payload, "reply_to"))
 	case "message.created", "message.answered":
-		return field("in_reply_to")
+		return nestedString(payload, "in_reply_to")
 	default:
 		return ""
 	}

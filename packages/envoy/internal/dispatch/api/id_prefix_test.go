@@ -287,7 +287,7 @@ func TestAnAmbiguousPrefixCutsNoCandidateReferenceInHalf(t *testing.T) {
 		`, chosenID("f0000003", nth))
 		seedExec(t, fixture.database, "an indexed block with a long text", `
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
-			values ($1::uuid, $2, $1::text || '#' || $2, 'paragraph', '', $3, 1, now())
+			values ($1::uuid, $2, (select ref_key from artifacts where id = $1::uuid) || '#' || $2, 'paragraph', '', $3, 1, now())
 		`, chosenID("f0000001", 1), fmt.Sprintf("cd34ab12e%d", nth), long)
 	}
 	want := strings.Repeat("x", 151) + "…"
@@ -359,7 +359,7 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 	for nth := 1; nth <= 2; nth++ {
 		seedExec(t, fixture.database, "an indexed block", `
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
-			values ($1::uuid, $2, $1::text || '#' || $2, 'paragraph', '', $3, 1, now())
+			values ($1::uuid, $2, (select ref_key from artifacts where id = $1::uuid) || '#' || $2, 'paragraph', '', $3, 1, now())
 		`, chosenID("f0000001", 1), fmt.Sprintf("cd34ab12e%d", nth), fmt.Sprintf("Ship the **block** %d.", nth))
 	}
 	for _, route := range []struct {
@@ -435,7 +435,7 @@ func TestABlockIDPrefixIsMatchedWithinTheDocumentItsRouteNames(t *testing.T) {
 	} {
 		seedExec(t, fixture.database, "an indexed block", `
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
-			values ($1::uuid, $2, $1::text || '#' || $2, 'paragraph', '', $3, 1, now())
+			values ($1::uuid, $2, (select ref_key from artifacts where id = $1::uuid) || '#' || $2, 'paragraph', '', $3, 1, now())
 		`, block.document, block.id, "The block "+block.id+".")
 	}
 
@@ -481,7 +481,7 @@ func TestABlockPrefixUnderAUUIDSpellingTheRouteReadsIsResolvedToo(t *testing.T) 
 	for _, blockID := range []string{"ab12cd34ef", "ab12cd34ff"} {
 		seedExec(t, fixture.database, "an indexed block", `
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
-			values ($1::uuid, $2, $1::text || '#' || $2, 'paragraph', '', $3, 1, now())
+			values ($1::uuid, $2, (select ref_key from artifacts where id = $1::uuid) || '#' || $2, 'paragraph', '', $3, 1, now())
 		`, document, blockID, "The block "+blockID+".")
 	}
 

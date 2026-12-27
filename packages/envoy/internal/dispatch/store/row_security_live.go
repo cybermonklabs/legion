@@ -34,6 +34,7 @@ func init() {
 	RowSecurityClasses["outbox_role_undelivered_notes"] = notes
 	messages := RowSecurityClasses["messages"]
 	note := rowOf("outbox_role_undelivered_notes", "p.role = t.undelivered_role and p.event_id = any(t.undelivered_event_ids)")
+	note.RepairedBy = "liveRowSecurityKeyFills"
 	messages.Targets = append(slices.Clone(messages.Targets), copiedRowOf(note), copiedRowOf(secondProjectOf(note)))
 	messages.CopyChanges = append(slices.Clone(messages.CopyChanges), "undelivered_role", "undelivered_event_ids")
 	RowSecurityClasses["messages"] = messages

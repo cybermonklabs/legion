@@ -170,6 +170,7 @@ func listAnswerSight(ctx context.Context) string {
 		digest.Write([]byte(project))
 		digest.Write([]byte{0})
 	}
+	_, _ = fmt.Fprintf(digest, "restricted=%t\nheld_to=%q\n", viewer.Restricted, viewer.HeldTo)
 	return hex.EncodeToString(digest.Sum(nil))
 }
 

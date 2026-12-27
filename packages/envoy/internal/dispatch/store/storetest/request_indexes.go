@@ -109,8 +109,13 @@ func (s *RequestStatements) judge(t testing.TB) indexReport {
 	return report
 }
 
+// firstJudgedServer is PostgreSQL 18.7, the first that drops an index condition which applies a leaky function to a value
+// of an outer query under a policy (CVE-2026-116327). An older server keeps the condition and so hides the loss.
+const firstJudgedServer = 180007
+
 type indexReport struct {
 	server        string
+	tooOld        bool
 	faults        []IndexFault
 	unseen        []string
 	skipped       []skippedStatements
@@ -224,6 +229,11 @@ func checkRequestIndexes(bound time.Time, w io.Writer) bool {
 	}
 	began := time.Now()
 	report, err := judgeProcessStatements(statements, bound)
+	if err == nil && report.tooOld {
+		fmt.Fprintf(w, "storetest: the request index check judges none of the %d statements sent as %s: PostgreSQL %s is older than 18.7 and keeps index searches that production loses\n",
+			len(statements), store.RequestRole, report.server)
+		return true
+	}
 	var faults []IndexFault
 	if err == nil {
 		faults, err = withoutExceptions(report.faults, indexExceptions)
@@ -269,6 +279,14 @@ func judgeProcessStatements(statements []requestStatement, bound time.Time) (ind
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), bound)
 	defer cancel()
+	var report indexReport
+	if err := shared.admin.QueryRow(ctx, `select current_setting('server_version'), current_setting('server_version_num')::int < $1`,
+		firstJudgedServer).Scan(&report.server, &report.tooOld); err != nil {
+		return indexReport{}, fmt.Errorf("read the server's version: %w", err)
+	}
+	if report.tooOld {
+		return report, nil
+	}
 	return judgeRequestStatements(ctx, statements, bound, true)
 }
 

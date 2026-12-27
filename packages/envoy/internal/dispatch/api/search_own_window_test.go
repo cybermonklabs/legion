@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -158,6 +159,7 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+second, angledVector(0.9, 2))
 	processAllPending(t, database, embedder)
 	ctx := context.Background()
+	seedCommentBlocks(t, database, first, "s", searchOwnWindowCommentWindows-1)
 	if written, err := database.Pool.Exec(ctx, `
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
 		select 'comment_block', 'comment/' || $1 || '#s' || n, 'A window of no text', md5(n::text), md5(n::text), $2, array['s' || n]
@@ -209,6 +211,15 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	}
 }
 
+func seedCommentBlocks(t *testing.T, database *store.Store, comment, prefix string, count int) {
+	t.Helper()
+	seedExec(t, database, "the blocks that the comment's windows cover", `
+		insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
+		select $1::uuid, $2::text || n, 'comment/' || $1 || '#' || $2 || n, n, 'paragraph', '', '', 1, now()
+		from generate_series(1, $3::int) n
+	`, comment, prefix, count)
+}
+
 func ownWindowRowsRead(nodes []explaintest.Node, windowKind string) (vectors, counted float64) {
 	for _, node := range nodes {
 		if !strings.Contains(node.IndexCond+" "+node.Filter+" "+node.RecheckCond, windowKind) {
@@ -218,7 +229,7 @@ func ownWindowRowsRead(nodes []explaintest.Node, windowKind string) (vectors, co
 		for at := node.Parent; relation == "" && at >= 0; at = nodes[at].Parent {
 			relation = nodes[at].Relation
 		}
-		if relation != "embeddings" || node.Type == "Bitmap Index Scan" {
+		if relation != "embeddings" || node.Type == "Bitmap Index Scan" || node.Type == "Function Scan" {
 			continue
 		}
 		live := (node.Rows + node.RowsRemovedByFilter) * node.Loops
@@ -254,6 +265,7 @@ func TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget(t *testing.T) {
 		embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment, angledVector(0.9, 2+index))
 	}
 	processAllPending(t, database, embedder)
+	seedCommentBlocks(t, database, comments[0], "extra", 5000)
 	seedExec(t, database, "give the first comment 5,000 windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
 		select 'comment_block', 'comment/' || $1 || '#extra' || n, 'A window of no text', md5(n::text), md5(n::text), $2, array['extra' || n]
 		from generate_series(1, 5000) n`, comments[0], embedder.Identity())

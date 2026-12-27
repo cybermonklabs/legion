@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -46,7 +47,7 @@ const (
 
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
-	storetest.Main(m)
+	os.Exit(storetest.Main(m))
 }
 
 type senderTest struct {

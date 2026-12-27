@@ -625,6 +625,9 @@ func (p keyFillProof) sourcesOf(t *testing.T, fill keyFill, place string) (named
 		source("search_records", `p.id = t.search_id`)
 	case "search_term_queue":
 		source("search_term_queue_sources", `p.id = t.id`)
+	case "messages_undelivered_identities":
+		source("outbox_role_undelivered_notes", `p.message_id = t.id`)
+		fallthrough
 	default:
 		for _, held := range RowSecurityClasses.stampSources(fill.over) {
 			source(held.Table, held.On)

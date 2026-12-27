@@ -2300,7 +2300,8 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 	if event.Actor.Kind == "session" {
 		item.SourceSession = event.Actor.ID
 	}
-	item.InReplyTo = contracts.DispatchInReplyTo(event.Type, func(name string) string { return payloadString(event.Payload, name) })
+	fields, _ := event.Payload.(map[string]any)
+	item.InReplyTo = contracts.DispatchInReplyTo(event.Type, fields)
 	if strings.HasPrefix(event.Type, "ask.") {
 		item.Urgency = payloadString(event.Payload, "urgency")
 	}

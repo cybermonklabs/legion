@@ -672,32 +672,12 @@ func TestKeptCountRawTablesAndMarkingFunctionsStayPrivate(t *testing.T) {
 			f := newKeptRequestFixture(t)
 			tx := f.begin()
 			f.viewer(tx, "alice", "KR", "true")
-			var rows int
-			if err := tx.QueryRow(f.ctx, `select count(*) from public.`+table).Scan(&rows); err != nil {
-				t.Fatal(err)
-			}
-			if rows != 0 {
-				t.Fatalf("request read %d raw %s rows", rows, table)
-			}
 			if _, err := tx.Exec(f.ctx, `set local dispatch.backlink_counts_worker = on`); err != nil {
 				t.Fatal(err)
 			}
-			for _, operation := range []string{"update", "delete"} {
-				query := `delete from public.` + table
-				if operation == "update" {
-					column := "target_kind"
-					if table == "backlink_pending" {
-						column = "kind"
-					}
-					if table == "backlink_count_epochs" {
-						column = "epoch"
-					}
-					query = `update public.` + table + ` set ` + column + ` = ` + column
-				}
-				tag, err := tx.Exec(f.ctx, query)
-				if err != nil || tag.RowsAffected() != 0 {
-					t.Fatalf("raw %s %s: %v, %v", operation, table, tag, err)
-				}
+			column := map[string]string{"backlink_pending": "kind", "backlink_count_epochs": "epoch"}[table]
+			if column == "" {
+				column = "target_kind"
 			}
 			insert := map[string]string{
 				"backlink_counts":       `insert into public.backlink_counts (target_kind,target_id,definition,storage,count,keys,deltas,counted_at) values ('ask','forbidden','','',0,'{}','{}',now())`,
@@ -705,10 +685,24 @@ func TestKeptCountRawTablesAndMarkingFunctionsStayPrivate(t *testing.T) {
 				"backlink_pending":      `insert into public.backlink_pending (kind,key) values ('everything','')`,
 				"backlink_count_epochs": `insert into public.backlink_count_epochs (epoch) values (1)`,
 			}[table]
-			_, err := tx.Exec(f.ctx, insert)
-			var denied *pgconn.PgError
-			if !errors.As(err, &denied) || denied.Code != "42501" {
-				t.Fatalf("raw insert %s = %v, want row-security denial", table, err)
+			for _, statement := range []string{
+				`select count(*) from public.` + table,
+				`update public.` + table + ` set ` + column + ` = ` + column,
+				`delete from public.` + table,
+				insert,
+			} {
+				attempt, err := tx.Begin(f.ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = attempt.Exec(f.ctx, statement)
+				var denied *pgconn.PgError
+				if !errors.As(err, &denied) || denied.Code != "42501" {
+					t.Errorf("a request's %q = %v, want its refusal", statement, err)
+				}
+				if err := attempt.Rollback(f.ctx); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if err := tx.Rollback(f.ctx); err != nil {
 				t.Fatal(err)

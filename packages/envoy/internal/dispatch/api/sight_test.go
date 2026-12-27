@@ -483,20 +483,33 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 }
 
 // TestTheListAnswerKeyNamesTheViewersSight: a kept list answer's key names no sight for a viewer
-// that sees every row, one hash for two viewers that see the same projects, and another for a
-// viewer that sees others, and keys a request that carries no viewer apart from all of them.
+// that sees every row, one hash for two people who see the same projects alike, and another for a
+// viewer that sees others, for a restricted member and for a credential held to one project, and
+// keys a request that carries no viewer apart from all of them.
 func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 	t.Parallel()
-	with := func(viewer model.Viewer) context.Context {
-		return withHeldViewer(context.Background(), viewer)
+	sight := func(viewer model.Viewer) string {
+		return listAnswerSight(withHeldViewer(context.Background(), viewer))
 	}
-	open := listAnswerSight(with(model.Viewer{Open: true, Sees: []string{"A"}}))
-	one := listAnswerSight(with(model.Viewer{Restricted: true, Sees: []string{"A", "B"}}))
-	same := listAnswerSight(with(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A", "B"}}))
-	other := listAnswerSight(with(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A"}}))
-	none := listAnswerSight(context.Background())
-	if open != "" || one == "" || one != same || one == other || none == "" || none == one || none == other {
-		t.Fatalf("sights: open %q, restricted A,B %q, open A,B %q, open A %q, no viewer %q", open, one, same, other, none)
+	if open := sight(model.Viewer{Open: true, Sees: []string{"A"}}); open != "" {
+		t.Errorf("a viewer that sees every row is keyed %q, want no sight", open)
+	}
+	one := sight(model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"A", "B"}})
+	if same := sight(model.Viewer{Person: "bob", Session: "s1", Open: true, AnyPrivate: true, Sees: []string{"A", "B"}}); same != one {
+		t.Errorf("two people who see A and B alike are keyed %q and %q, want one key", one, same)
+	}
+	keyed := map[string]string{"": "every row"}
+	for _, viewer := range []struct{ name, key string }{
+		{"A and B", one},
+		{"A alone", sight(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A"}})},
+		{"A and B, restricted", sight(model.Viewer{Restricted: true, Sees: []string{"A", "B"}})},
+		{"A and B, held to A", sight(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A", "B"}, HeldTo: "A"})},
+		{"no viewer", listAnswerSight(context.Background())},
+	} {
+		if other, taken := keyed[viewer.key]; taken {
+			t.Errorf("the viewers %q and %q share the key %q, want a key each", other, viewer.name, viewer.key)
+		}
+		keyed[viewer.key] = viewer.name
 	}
 }
 

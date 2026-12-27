@@ -255,6 +255,8 @@ func newAuthSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake, r
 func TestASocketUpgradeIsTimedOnceAndItsChecksAreNot(t *testing.T) {
 	t.Parallel()
 	const check = 250 * time.Millisecond
+	// One more check would fall due with the access refresh, whose timer driveHeartbeats takes for the check's.
+	const checks = int(socketAccessRefreshInterval/check) - 1
 	for _, socket := range []struct {
 		name    string
 		prepare func(*testing.T, *documentSocketTokenRig)
@@ -287,8 +289,8 @@ func TestASocketUpgradeIsTimedOnceAndItsChecksAreNot(t *testing.T) {
 			upgraded := authCounts(t, registry)
 			requireAuthMoved(t, socket.name+"'s upgrade", before, upgraded, map[authCredential]int64{authCookie: 1})
 
-			resolvedThrough(t, fake, opened.Add(check), 20, check, rig.logins)
-			requireAuthMoved(t, fmt.Sprintf("20 checks of %s", socket.name), upgraded, authCounts(t, registry), map[authCredential]int64{})
+			resolvedThrough(t, fake, opened.Add(check), checks, check, rig.logins)
+			requireAuthMoved(t, fmt.Sprintf("%d checks of %s", checks, socket.name), upgraded, authCounts(t, registry), map[authCredential]int64{})
 		})
 	}
 }

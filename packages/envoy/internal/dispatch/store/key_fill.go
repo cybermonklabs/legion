@@ -42,12 +42,13 @@ func rowSecurityKeyFills() []keyFill {
 			return
 		}
 		seen[name] = true
-		for _, parent := range table.edges() {
+		edges := slices.DeleteFunc(table.edges(), func(parent RowSecurityParent) bool { return parent.RepairedBy != "" })
+		for _, parent := range edges {
 			if parent.Copy {
 				add(parent.Table)
 			}
 		}
-		for _, parent := range table.edges() {
+		for _, parent := range edges {
 			add(parent.Table)
 		}
 		if name == "search_opened_hits" {

@@ -159,10 +159,7 @@ func eventInReplyTo(event model.Event) (string, error) {
 	if err := json.Unmarshal(encoded, &fields); err != nil {
 		return "", err
 	}
-	return contracts.DispatchInReplyTo(event.Type, func(name string) string {
-		text, _ := fields[name].(string)
-		return text
-	}), nil
+	return contracts.DispatchInReplyTo(event.Type, fields), nil
 }
 
 func (s *server) eventForReceiver(ctx context.Context, viewer model.Viewer, event model.Event) (model.Event, error) {

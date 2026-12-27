@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type conditionalQuestionMapServer struct {
@@ -761,6 +763,41 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		res, _ = srv.poll(t, "alice", "artifact", unbCopyDoc)
 		requireNoETag(res, http.StatusOK, "copy with docless source ask (no tag)")
 
+		hidIssue := qmCreateIssue(t, handler, db, "QMHID", "Hidden source", "# Hidden")
+		hidAsk, openAsk := uuid.NewString(), uuid.NewString()
+		seedExec(t, db, "a docless ask of the project to hide", `insert into asks (id, issue_key, author, question) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Hidden?')`, hidAsk, hidIssue.Key)
+		seedExec(t, db, "an open ask that names a document of the project to hide", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Open?', $3::uuid, 'hq1')`, openAsk, issue.Key, hidIssue.PrimaryArtifactID)
+		hidCopyDoc := qmNewDocument(t, handler, db, issue.Key, "hid-copy")
+		qmInsertVersion(t, db, hidCopyDoc, "# HidCopy\n\n"+questionBlockText("hc1", "Hidden?")+"\n"+questionBlockText("hc2", "Open?"))
+		hidCopyRef := qmArtifactRefKey(t, db, hidCopyDoc)
+		qmSeedBlockAndCopyTuple(t, db, hidCopyDoc, "hc1", "ask", hidCopyRef+"#hc1", hidAsk, true)
+		qmSeedBlockAndCopyTuple(t, db, hidCopyDoc, "hc2", "ask", hidCopyRef+"#hc2", openAsk, true)
+		requireCopies := func(login string, want map[string]string, what string) {
+			t.Helper()
+			res, _ := srv.poll(t, login, "artifact", hidCopyDoc)
+			if res.Code != http.StatusOK {
+				t.Fatalf("%s reads the copies %s: status=%d body=%s, want 200", login, what, res.Code, res.Body.String())
+			}
+			got := map[string]string{}
+			for _, question := range decodeBody[questionMapAnswer](t, res).Questions {
+				got[question.BlockID] = question.Ask
+			}
+			if !maps.Equal(got, want) {
+				t.Fatalf("%s reads the copies %s: %v, want %v", login, what, got, want)
+			}
+		}
+		both := map[string]string{"hc1": hidAsk, "hc2": openAsk}
+		requireCopies("bob", both, "while every project is public")
+		seedExec(t, db, "hide the source project from bob", `update projects set visibility = 'private', owner = 'alice' where key = 'QMHID'`)
+		requireCopies("alice", both, "of the project that she owns")
+		requireCopies("bob", map[string]string{}, "of a hidden ask, and of an ask that names a hidden document")
+		bob := store.WithViewer(context.Background(), store.Viewer{Person: "bob", Sees: []string{"QMC1"}})
+		var openSeen, hidSeen bool
+		if err := srv.served.deps.Store.Pool.QueryRow(bob, `select exists (select from asks where id = $1::uuid), exists (select from asks where id = $2::uuid)`, openAsk, hidAsk).Scan(&openSeen, &hidSeen); err != nil || !openSeen || hidSeen {
+			t.Fatalf("bob sees the open ask's row=%t and the hidden ask's row=%t (%v), want the open one alone", openSeen, hidSeen, err)
+		}
+		seedExec(t, db, "make the source project public again", `update projects set visibility = 'public' where key = 'QMHID'`)
+
 		missingAskID := uuid.NewString()
 		missDoc := qmNewDocument(t, handler, db, issue.Key, "miss")
 		qmInsertVersion(t, db, missDoc, "# Miss\n\n"+questionBlockText("mc1", "Missing?"))
@@ -1317,7 +1354,7 @@ func TestACopysTagMovesWithItsSourceWhicheverCommitsFirst(t *testing.T) {
 	db := srv.database
 	handler := srv.handler
 
-	runTwoConnsInBothOrders(t, db, func(t *testing.T) (func(context.Context, pgx.Tx) error, func(context.Context, pgx.Tx) error, func() string, func(string)) {
+	runTwoWritesOfOneAskInBothOrders(t, db, func(t *testing.T) (func(context.Context, pgx.Tx) error, func(context.Context, pgx.Tx) error, func() string, func(string)) {
 		issue := qmCreateIssue(t, handler, db, "CORDER", "Copy commit order", "# Src")
 		srcDoc := issue.PrimaryArtifactID
 		qmInsertVersion(t, db, srcDoc, "# Src\n\n"+questionBlockText("sq1", "Q?"))
@@ -1429,11 +1466,18 @@ func TestACopyBetweenTwoProjectDocumentsMovesItsTag(t *testing.T) {
 		t.Errorf("B's sealed tag leaked docA or askA uuid in clear: %s", bobHiddenTag)
 	}
 
+	// content_reader_person_sync_insert hides the reserved askA from bob, so his map of B names nothing of A and a change of
+	// A leaves him the same bytes.
+	beforeA, _ := srv.poll(t, "bob", "artifact", docB.ID)
 	qmInsertVersion(t, db, docA.ID, "# A v2\n\n"+questionBlockText("pq1", "Project question?"))
-	bobAfterA := requireInvalidatedMatchesNoTag(t, srv, "bob", "artifact", docB.ID, bobHiddenTag, "new version of A while askA hidden")
+	require304(t, srv, "bob", "artifact", docB.ID, bobHiddenTag, "new version of A while askA hidden")
+	if afterA, _ := srv.poll(t, "bob", "artifact", docB.ID); afterA.Code != http.StatusOK || afterA.Body.String() != beforeA.Body.String() {
+		t.Fatalf("bob's map of B after a new version of A, read with no tag: status=%d body=%s, want 200 and the body before it: %s",
+			afterA.Code, afterA.Body.String(), beforeA.Body.String())
+	}
 
 	qmSetNodeVisibility(t, db, graphstore.KindAsk, askA, graphstore.VisibilityProject, `{"kind":"user","id":"alice"}`)
-	requireInvalidatedMatchesNoTag(t, srv, "bob", "artifact", docB.ID, bobAfterA, "askA made visible again")
+	requireInvalidatedMatchesNoTag(t, srv, "bob", "artifact", docB.ID, bobHiddenTag, "askA made visible again")
 	_, bobBack := requireFreshTag(t, srv, "bob", "artifact", docB.ID, "bob after reveal")
 	if len(bobBack.Questions) != 1 || bobBack.Questions[0].Ask != askA {
 		t.Fatalf("bob after reveal should see copy back, got %+v", bobBack)
@@ -1447,13 +1491,67 @@ func TestACopyBetweenTwoProjectDocumentsMovesItsTag(t *testing.T) {
 	require304(t, srv, "alice", "artifact", docA.ID, tagA, "A stays 304 through B's copy")
 }
 
+// runTwoWritesOfOneAskInBothOrders is runTwoConnsInBothOrders for two writes that lock the same ask, where the second
+// can only finish once the first has committed. The reservation of an ask locks it too: the trigger
+// content_reader_person_sync_insert records the ask's one reader in its row.
+func runTwoWritesOfOneAskInBothOrders(
+	t *testing.T,
+	db *store.Store,
+	setup func(t *testing.T) (txA, txB func(context.Context, pgx.Tx) error, between func() string, verify func(tag string)),
+) {
+	t.Helper()
+	for _, order := range []struct {
+		name   string
+		aFirst bool
+	}{{"A then B", true}, {"B then A", false}} {
+		t.Run(order.name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			writeFirst, writeSecond, between, verify := setup(t)
+			if !order.aFirst {
+				writeFirst, writeSecond = writeSecond, writeFirst
+			}
+			second, err := db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the second transaction: %v", err)
+			}
+			defer func() { _ = second.Rollback(context.Background()) }()
+			var writing sync.WaitGroup
+			defer writing.Wait()
+			first, err := db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the first transaction: %v", err)
+			}
+			defer func() { _ = first.Rollback(context.Background()) }()
+			if err := writeFirst(ctx, first); err != nil {
+				t.Fatalf("the first write: %v", err)
+			}
+			written := make(chan error, 1)
+			writing.Go(func() { written <- writeSecond(ctx, second) })
+			if err, early := storetest.WaitForQueuedBehind(t, first, second.Conn().PgConn().PID(), written); early {
+				t.Fatalf("the second write returned %v before the first transaction ended, want it to wait for the ask's row", err)
+			}
+			if err := first.Commit(ctx); err != nil {
+				t.Fatalf("commit the first write: %v", err)
+			}
+			if err := testwait.Receive(t, "the second write once the first has committed", written); err != nil {
+				t.Fatalf("the second write: %v", err)
+			}
+			tag := between()
+			if err := second.Commit(ctx); err != nil {
+				t.Fatalf("commit the second write: %v", err)
+			}
+			verify(tag)
+		})
+	}
+}
+
 func TestABlockAsksMoveAndVisibilityInvalidateTheMapInEitherOrder(t *testing.T) {
 	t.Parallel()
 	srv := newConditionalQuestionMapServer(t, testServerOptions{})
 	db := srv.database
 	handler := srv.handler
 
-	runTwoConnsInBothOrders(t, db, func(t *testing.T) (func(context.Context, pgx.Tx) error, func(context.Context, pgx.Tx) error, func() string, func(string)) {
+	runTwoWritesOfOneAskInBothOrders(t, db, func(t *testing.T) (func(context.Context, pgx.Tx) error, func(context.Context, pgx.Tx) error, func() string, func(string)) {
 		issue := qmCreateIssue(t, handler, db, "MORDER", "Move vs vis", "# A")
 		docA := issue.PrimaryArtifactID
 		docB := qmNewDocument(t, handler, db, issue.Key, "doc-b")

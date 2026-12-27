@@ -2397,7 +2397,8 @@ func TestTheIntakePrunesTheReadsAtMostOnceAnHour(t *testing.T) {
 		t.Helper()
 		var id int64
 		if err := rig.database.Pool.QueryRow(t.Context(), `
-			insert into legion_reads (project, read_at, ok, bytes) values ('INFRA', $1, true, 1) returning id
+			insert into legion_reads (project, read_at, ok, bytes, kind, projects)
+			values ('INFRA', $1, true, 1, 'events', array['INFRA']) returning id
 		`, time.Now().Add(-ReadRetention-time.Hour)).Scan(&id); err != nil {
 			t.Fatalf("write a read past the retention: %v", err)
 		}

@@ -130,6 +130,8 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 		"PUT /api/v1/issues/{key}/steps/{id}/experiment":         "shared putIssueStepExperimentFrom handler",
 		"PUT /api/v2/issues/{key}/steps/{id}/rating":             "workflow rating records provenance, not a delivery destination",
 		"PUT /api/v1/issues/{key}/steps/{id}/rating":             "shared putIssueStepRatingFrom handler",
+		"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}":  "the issue's daemon records its own worker, not a delivery destination",
+		"PUT /api/v2/issues/{key}/runs/{run}/report":             "names the reporting worker itself, not a delivery destination",
 		"PUT /api/v2/projects/{key}/controller":                  "controller role claim governs delivery, not stored session id",
 		"PUT /api/v1/projects/{key}/controller":                  "controller role claim governs delivery, not stored session id",
 		"PUT /api/v2/settings/new-issue":                         "UI filing preference, not a project item delivery",

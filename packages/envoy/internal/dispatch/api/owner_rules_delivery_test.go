@@ -87,6 +87,11 @@ func TestOwnerWithdrawalRecordsHiddenMessagesWithoutAnsweringThem(t *testing.T) 
 			stream := agentstream.NewMemory()
 			handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{agentStream: stream, settle: time.Hour})
 			seedOwnerDeliveryProjects(t, database, deps)
+			if settled, err := store.RecordSessionUse(t.Context(), database.Pool, store.SessionUse{
+				Session: interruptTestSession, Person: "alice", Project: "PUB", Projects: []string{"PUB"}, Broker: true,
+			}); err != nil || !settled {
+				t.Fatalf("record the session's use: settled=%t error=%v", settled, err)
+			}
 			visible, private, unrelated := uuid.NewString(), uuid.NewString(), uuid.NewString()
 			for _, row := range []struct{ id, issue, session string }{
 				{visible, "PUB-1", interruptTestSession}, {private, "PRIV-1", interruptTestSession}, {unrelated, "PRIV-1", otherInterruptTestSession},

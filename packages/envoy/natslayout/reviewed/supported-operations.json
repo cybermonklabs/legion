@@ -940,6 +940,12 @@
   {
     "kind": "dispatch",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.unseen",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
     "subject": "notifications.envoy.takeover.r1.s0.a1",
     "crosses": true
   },

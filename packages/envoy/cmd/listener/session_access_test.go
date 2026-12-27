@@ -723,12 +723,17 @@ func TestAKnownSessionRecordDoesNotAuthorizeACurrentReceivingCredential(t *testi
 	})
 	token := rig.namedToken(privIntruder, "INFRA")
 	requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the receiving registration")
-	read := func() listenerwire.SessionAccessRegistration {
+	view := func(sessionID string) *httptest.ResponseRecorder {
 		t.Helper()
-		request := httptest.NewRequest(http.MethodGet, "/v1/registry/"+privIntruder+"?view="+listenerwire.SessionAccessView, nil)
+		request := httptest.NewRequest(http.MethodGet, "/v1/registry/"+sessionID+"?view="+listenerwire.SessionAccessView, nil)
 		request = request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal))
 		response := httptest.NewRecorder()
 		rig.mux.ServeHTTP(response, request)
+		return response
+	}
+	read := func() listenerwire.SessionAccessRegistration {
+		t.Helper()
+		response := view(privIntruder)
 		requireStatus(t, response, http.StatusOK, "Dispatch's authenticated receiving-credential read")
 		var registration listenerwire.SessionAccessRegistration
 		if err := json.Unmarshal(response.Body.Bytes(), &registration); err != nil {
@@ -743,4 +748,5 @@ func TestAKnownSessionRecordDoesNotAuthorizeACurrentReceivingCredential(t *testi
 	if historical := read(); historical.Credential != nil || historical.Registration != "" {
 		t.Fatalf("the known-only record authorized a current receiving credential: %+v", historical)
 	}
+	requireStatus(t, view("ses_never_registered"), http.StatusNotFound, "Dispatch's read of a session that never registered")
 }

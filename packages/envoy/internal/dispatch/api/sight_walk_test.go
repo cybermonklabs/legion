@@ -100,7 +100,9 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 		values := sent(path)
 		if parsed, err := url.ParseQuery(query); err == nil {
 			for _, named := range parsed {
-				values = append(values, named...)
+				for _, value := range named {
+					values = append(values, value, strings.TrimPrefix(value, "dispatch://"))
+				}
 			}
 		}
 		calls = append(calls, sightCall{target: path + "?" + query, sent: values})
@@ -201,6 +203,14 @@ func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
 		return []string{"day=" + sightDesignGateDay}
 	case strings.HasSuffix(pattern, "/workflow-changes"):
 		return []string{"day=" + sightDesignGateDay}
+	case pattern == "/api/v1/asks/open":
+		return []string{"project=" + of.key}
+	case strings.HasSuffix(pattern, "/reference-targets"):
+		return []string{url.Values{"ref": {"dispatch://" + of.issue + "/comment/" + of.comment}}.Encode()}
+	case pattern == "/api/v1/references", pattern == "/api/v2/references":
+		return []string{url.Values{"to": {"dispatch://" + of.issue}}.Encode()}
+	case strings.HasSuffix(pattern, "/references/questions"):
+		return []string{url.Values{"kind": {"message"}, "id": {of.message}}.Encode()}
 	}
 	return nil
 }
@@ -284,6 +294,12 @@ var sightBlindExempt = map[string]string{
 		"TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
 	"GET /api/v1/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
 	"GET /api/v2/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
+	"GET /api/v1/agents/{session_id}/stream/history": "the walk's server has no agent conversation relay, so every caller gets one refusal; " +
+		"TestSessionTransportHistoryRoutesRespectVisibility holds a hidden session's history, with a viewer who sees it as its control",
+	"GET /api/v2/agents/{session_id}/stream/history": "the walk's server has no agent conversation relay, so every caller gets one refusal; " +
+		"TestSessionTransportHistoryRoutesRespectVisibility holds a hidden session's history, with a viewer who sees it as its control",
+	"GET /api/v2/projects/{key}/exclusion-roster": "a service caller's alone: every person, the control viewer among them, is refused " +
+		"403 SERVICE_CALLER_REQUIRED before anything is read; TestProjectExclusionRosterAdmitsOnlyTheProjectReader holds it",
 	"GET /api/v2/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
 		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
 	"GET /api/v1/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +

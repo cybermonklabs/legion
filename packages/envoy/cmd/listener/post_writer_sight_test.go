@@ -29,6 +29,8 @@ import (
 const (
 	memberOfPriv = `{"kind":"user","id":"member@example.com"}`
 	outsideFull  = `{"kind":"user","id":"outsider@example.com"}`
+	memberOfOthr = `{"kind":"user","id":"elsewhere@example.com"}`
+	limitedInfra = `{"kind":"user","id":"outside@example.com"}`
 )
 
 // postOf is a message on issue to target, published on topic, whose stored writer is author. projects are those of a
@@ -54,15 +56,17 @@ func postOf(t *testing.T, database *dispatchstore.Store, topic, target, issue, a
 }
 
 // seedPostWriters is a database in which PRIV is private, hidden is a session of PRIV that member@example.com sees,
-// and outsider@example.com is a full member outside PRIV.
+// outsider@example.com is a full member outside PRIV, elsewhere@example.com sees the private project OTHR alone, and
+// outside@example.com is a limited member of INFRA (seedListenerAccess).
 func seedPostWriters(t *testing.T, hidden string) *dispatchstore.Store {
 	t.Helper()
 	database := seedListenerAccess(t)
 	for _, statement := range []string{
 		`update projects set visibility = 'private' where key = 'PRIV'`,
 		`insert into projects(key, name, default_assignee, visibility) values ('OTHR', 'Another private project', 'alice', 'private')`,
-		`insert into people(email, member_kind) values ('member@example.com', 'full'), ('outsider@example.com', 'full')`,
-		`insert into project_access(project_key, principal_kind, principal, added_by) values ('PRIV', 'person', 'member@example.com', '{"kind":"user","id":"alice"}')`,
+		`insert into people(email, member_kind) values ('member@example.com', 'full'), ('outsider@example.com', 'full'), ('elsewhere@example.com', 'full')`,
+		`insert into project_access(project_key, principal_kind, principal, added_by) values ('PRIV', 'person', 'member@example.com', '{"kind":"user","id":"alice"}'),
+			('OTHR', 'person', 'elsewhere@example.com', '{"kind":"user","id":"alice"}')`,
 		`insert into issues(key, project_key, number, title, created_by, rank) values ('INFRA-1', 'INFRA', 1, 'Public issue', '{"kind":"user","id":"alice"}', 'U'),
 			('PRIV-1', 'PRIV', 1, 'Private issue', '{"kind":"user","id":"alice"}', 'U')`,
 		`insert into agent_sessions(id, person, project_key, placed_by_broker, target_project_keys)
@@ -103,6 +107,8 @@ func TestARolePostPassesOnlyToAHolderThatItsWriterSees(t *testing.T) {
 	}{
 		{"a member of PRIV", memberOfPriv, nil, true},
 		{"a full member outside PRIV", outsideFull, nil, false},
+		{"a full member who sees OTHR and not PRIV", memberOfOthr, nil, false},
+		{"a limited member of INFRA", limitedInfra, nil, false},
 		{"a service of PRIV and OTHR", `{"kind":"session","id":"service-session"}`, []string{"PRIV", "OTHR"}, true},
 		{"a service of INFRA and OTHR", `{"kind":"session","id":"service-session"}`, []string{"INFRA", "OTHR"}, false},
 	} {
@@ -293,13 +299,17 @@ func TestAnEndedAgentAnswersOnlyWhoMaySeeIt(t *testing.T) {
 				Kept       bool   `json:"kept"`
 				KeptReason string `json:"kept_reason"`
 			}
-			refused := row.deliver(t, postOf(t, database, row.topic, row.target, "INFRA-1", outsideFull, nil))
-			rig.requireHandoffs(t, entry, handed, "a stranger's post")
-			if err := json.Unmarshal(refused.Body.Bytes(), &stranger); err != nil || stranger.Holder != "" ||
-				stranger.Kept != (row.wakeKind == wakeKindRole) || stranger.KeptReason != row.reason {
-				t.Errorf("a stranger's post is answered %d %s (%v), want what a role that nobody holds, or a session that is away, answers", refused.Code, refused.Body.String(), err)
+			strangers := []string{outsideFull, memberOfOthr, limitedInfra}
+			for _, author := range strangers {
+				refused := row.deliver(t, postOf(t, database, row.topic, row.target, "INFRA-1", author, nil))
+				rig.requireHandoffs(t, entry, handed, "a stranger's post")
+				if err := json.Unmarshal(refused.Body.Bytes(), &stranger); err != nil || stranger.Holder != "" ||
+					stranger.Kept != (row.wakeKind == wakeKindRole) || stranger.KeptReason != row.reason {
+					t.Errorf("the post of %s is answered %d %s (%v), want what a role that nobody holds, or a session that is away, answers",
+						author, refused.Code, refused.Body.String(), err)
+				}
+				awaitWake(t, rig.wakes, row.wakeKind, row.wakeTarget)
 			}
-			awaitWake(t, rig.wakes, row.wakeKind, row.wakeTarget)
 
 			answered := row.deliver(t, postOf(t, database, row.topic, row.target, "INFRA-1", memberOfPriv, nil))
 			requireStatus(t, answered, http.StatusOK, "a member's post")
@@ -308,8 +318,8 @@ func TestAnEndedAgentAnswersOnlyWhoMaySeeIt(t *testing.T) {
 			if err := json.Unmarshal(answered.Body.Bytes(), &member); err != nil || member.Recipient != agent || member.Kept {
 				t.Errorf("a member's post is answered %s (%v), want it handed to %s", answered.Body.String(), err, agent)
 			}
-			if got := asked.Swap(0); got != 2 {
-				t.Errorf("Dispatch was asked %d times about two posts, want one judgement for each", got)
+			if got := asked.Swap(0); int(got) != len(strangers)+1 {
+				t.Errorf("Dispatch was asked %d times about %d posts, want one judgement for each", got, len(strangers)+1)
 			}
 		})
 	}

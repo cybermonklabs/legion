@@ -20,9 +20,9 @@ import (
 )
 
 const (
-	wholeKeyControl  = "1 whole key: must pass"
-	builtKeyControl  = "2 key built in the statement: must be LOST"
-	fencedKeyControl = "3 key built first, offset 0: must pass"
+	builtKeyControl  = "6 coalesce: must be LOST"
+	fencedKeyControl = "8 coalesce made first, offset 0: must pass"
+	plainKeyControl  = "9 plain key: must pass"
 	closedControl    = "15 a direct read of a table of the server: must be CLOSED"
 	functionControl  = "16 the same table through a function of the owner: must pass"
 )
@@ -37,7 +37,7 @@ func controlStatements(t *testing.T) map[string]string {
 	for _, control := range read {
 		controls[control.at] = control.sql
 	}
-	for _, at := range []string{wholeKeyControl, builtKeyControl, fencedKeyControl, closedControl} {
+	for _, at := range []string{builtKeyControl, fencedKeyControl, plainKeyControl, closedControl} {
 		if controls[at] == "" {
 			t.Fatalf("the controls hold no statement %q", at)
 		}
@@ -250,6 +250,7 @@ func TestTheIndexCheckGivesAReasonForEachTextThatItSkips(t *testing.T) {
 		{"set local lock_timeout = '1s'", []string{"set"}},
 		{"-- a comment; of its own line\nSET LOCAL lock_timeout = '1;s' -- and one at the end", []string{"set"}},
 		{"savepoint kept; set local statement_timeout = 5;", []string{"savepoint", "set"}},
+		{"fetch forward 500 from listed", []string{"fetch"}},
 		{"/* only */ -- comments", []string{"no command"}},
 		{"-- a comment\nselect 1 -- and one at the end", nil},
 		{"set local statement_timeout = 5; select 1", nil},
@@ -259,6 +260,28 @@ func TestTheIndexCheckGivesAReasonForEachTextThatItSkips(t *testing.T) {
 		if (reason != "") != (len(tc.names) != 0) || slices.ContainsFunc(tc.names, func(name string) bool { return !strings.Contains(reason, name) }) {
 			t.Errorf("the reason to skip %q is %q, want one that names %q, or none", tc.sql, reason, tc.names)
 		}
+	}
+}
+
+func TestTheIndexCheckJudgesACursorWhereItIsDeclared(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t)
+
+	report, err := checkStatements(ctx, conn, []requestStatement{
+		{sql: "declare listed no scroll cursor for select i.key from unnest($1::text[], $2::text[]) p(a, b) join issues i on i.key = coalesce(p.a, p.b)", place: "the declaration"},
+		{sql: "fetch forward 500 from listed", place: "the fetch"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.ContainsFunc(report.faults, func(f IndexFault) bool {
+		return f.Table == "issues" && slices.Equal(f.Without, []string{"key"})
+	}) || slices.ContainsFunc(report.faults, func(f IndexFault) bool { return f.Place != "the declaration" }) {
+		t.Errorf("the check answered %v, want the loss of issues.key at the declaration alone", report.faults)
+	}
+	if len(report.skipped) != 1 || report.skipped[0].first.place != "the fetch" {
+		t.Errorf("the check skipped %v, want the fetch alone", report.skipped)
 	}
 }
 
@@ -277,7 +300,7 @@ func TestTheIndexCheckJudgesNoStatementOfTheOwner(t *testing.T) {
 		t.Fatalf("send a statement as the owner: %v", err)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		b.Queue("", controls[wholeKeyControl], controlArguments(controls[wholeKeyControl])...)
+		b.Queue("", controls[plainKeyControl], controlArguments(controls[plainKeyControl])...)
 		store.QueueAsOwner(b, rule, func(b *store.WriteBatch) {
 			b.Queue("", controls[builtKeyControl], controlArguments(controls[builtKeyControl])...)
 		})
@@ -293,7 +316,7 @@ func TestTheIndexCheckJudgesNoStatementOfTheOwner(t *testing.T) {
 		t.Errorf("the check answered %v, want no fault: only the owner sent the statement that loses its key", faults)
 	}
 	judged := sent.Texts()
-	want := []string{controls[wholeKeyControl], controls[fencedKeyControl]}
+	want := []string{controls[plainKeyControl], controls[fencedKeyControl]}
 	slices.Sort(want)
 	if !slices.Equal(judged, want) {
 		t.Errorf("the check judged %q, want the two request members of the batch %q", judged, want)
@@ -429,17 +452,18 @@ const (
 	indexCheckChildTimeout = 5 * time.Minute
 	silentRoute            = "GET /index-check/silent"
 	sendingRoute           = "GET /index-check/sending"
+	lostKey                = "lost index: issues is searched without key"
+	closedReadMode         = "production-closed"
 )
 
 func TestAProcessEndsWithOneWhereARequestLosesAnIndexAndEveryTestPasses(t *testing.T) {
 	t.Parallel()
-	requirePolicyOn(t, Open(t).Pool, "graph_tuples")
 	for _, child := range []struct {
 		control string
 		exits   int
 	}{
 		{builtKeyControl, 1},
-		{wholeKeyControl, 0},
+		{plainKeyControl, 0},
 	} {
 		t.Run(child.control, func(t *testing.T) {
 			t.Parallel()
@@ -466,7 +490,7 @@ func TestAProcessEndsWithOneWhereARequestLosesAnIndexAndEveryTestPasses(t *testi
 					silent += line
 				}
 			}
-			for _, want := range []string{"graph_tuples", "from_id", "store.SendRequestStatementForTest (testhooks.go:"} {
+			for _, want := range []string{lostKey, "store.SendRequestStatementForTest (testhooks.go:"} {
 				if strings.Contains(named, want) != (child.exits == 1) {
 					t.Errorf("the child named the faults %q, want %q there only where the key is lost", named, want)
 				}
@@ -520,14 +544,14 @@ func TestIsTestSenderClassifiesByFileAndStoretestPackage(t *testing.T) {
 
 func TestAProcessSkipsStatementsSentByTestsAloneAndJudgesServerSenders(t *testing.T) {
 	t.Parallel()
-	requirePolicyOn(t, Open(t).Pool, "search_items")
 	for _, child := range []struct {
 		name, mode, wantSummary, wantTestsAlone string
+		wantFault                               string
 		exits                                   int
 		wantSendingSilent                       bool
 	}{
 		{
-			name:              "test-only closed read passes",
+			name:              "test-only lost read passes",
 			mode:              "test-only",
 			wantSummary:       "0 statements sent as dispatch_app, 1 sent by tests alone",
 			wantTestsAlone:    "1 sent by tests alone",
@@ -539,6 +563,7 @@ func TestAProcessSkipsStatementsSentByTestsAloneAndJudgesServerSenders(t *testin
 			mode:              "test-then-production",
 			wantSummary:       "1 statements sent as dispatch_app",
 			wantTestsAlone:    "0 sent by tests alone",
+			wantFault:         lostKey,
 			exits:             1,
 			wantSendingSilent: false,
 		},
@@ -547,6 +572,7 @@ func TestAProcessSkipsStatementsSentByTestsAloneAndJudgesServerSenders(t *testin
 			mode:              "production-only",
 			wantSummary:       "1 statements sent as dispatch_app",
 			wantTestsAlone:    "0 sent by tests alone",
+			wantFault:         lostKey,
 			exits:             1,
 			wantSendingSilent: false,
 		},
@@ -555,12 +581,25 @@ func TestAProcessSkipsStatementsSentByTestsAloneAndJudgesServerSenders(t *testin
 			mode:              "production-through-test-wrapper",
 			wantSummary:       "1 statements sent as dispatch_app",
 			wantTestsAlone:    "0 sent by tests alone",
+			wantFault:         lostKey,
+			exits:             1,
+			wantSendingSilent: false,
+		},
+		{
+			name:              "production function that reads a table of the server fails",
+			mode:              closedReadMode,
+			wantSummary:       "1 statements sent as dispatch_app",
+			wantTestsAlone:    "0 sent by tests alone",
+			wantFault:         "CLOSED: search_items",
 			exits:             1,
 			wantSendingSilent: false,
 		},
 	} {
 		t.Run(child.name, func(t *testing.T) {
 			t.Parallel()
+			if child.mode == closedReadMode {
+				requirePolicyOn(t, Open(t).Pool, "search_items")
+			}
 			stdout, stderr, err := testwait.RunChild(t, os.Args[0], indexCheckChildTimeout, "^TestAProcessSkipsStatementsSentByTestsAloneChild$",
 				testsAloneChildEnv+"="+child.mode)
 			exits := 0
@@ -592,10 +631,10 @@ func TestAProcessSkipsStatementsSentByTestsAloneAndJudgesServerSenders(t *testin
 			}
 			if child.exits == 0 {
 				if named != "" {
-					t.Errorf("the child reported faults %q for a tests-alone closed read, want none", named)
+					t.Errorf("the child reported faults %q for a tests-alone lost read, want none", named)
 				}
 			} else {
-				for _, want := range []string{"CLOSED:", "search_items", "store.SendRequestStatementForTest (testhooks.go:"} {
+				for _, want := range []string{child.wantFault, "store.SendRequestStatementForTest (testhooks.go:"} {
 					if !strings.Contains(named, want) {
 						t.Errorf("the child named faults %q, want %q", named, want)
 					}
@@ -617,31 +656,36 @@ func TestAProcessSkipsStatementsSentByTestsAloneChild(t *testing.T) {
 		t.Skip(testsAloneChildEnv + " is not set: this test is the child of TestAProcessSkipsStatementsSentByTestsAloneAndJudgesServerSenders")
 	}
 	request := Request(t, Open(t))
-	sql := controlStatements(t)[closedControl]
+	controls := controlStatements(t)
+	sql := controls[builtKeyControl]
 	store.NoteMountedRoute(silentRoute)
 	store.NoteMountedRoute(sendingRoute)
 	routed := store.WithOwnerRules(requestContext(t.Context()), sendingRoute, nil)
 	switch mode {
 	case "test-only":
 		for range 2 {
-			if err := allowClosedPrivilegeError(sendControl(routed, request.Pool, sql)); err != nil {
-				t.Fatalf("send test-only closed read: %v", err)
+			if err := sendControl(routed, request.Pool, sql); err != nil {
+				t.Fatalf("send test-only lost read: %v", err)
 			}
 		}
 	case "test-then-production":
-		if err := allowClosedPrivilegeError(sendControl(requestContext(t.Context()), request.Pool, sql)); err != nil {
-			t.Fatalf("send test closed read first: %v", err)
+		if err := sendControl(requestContext(t.Context()), request.Pool, sql); err != nil {
+			t.Fatalf("send test lost read first: %v", err)
 		}
-		if err := allowClosedPrivilegeError(sendControlFromServer(routed, request.Pool, sql)); err != nil {
-			t.Fatalf("send production closed read second: %v", err)
+		if err := sendControlFromServer(routed, request.Pool, sql); err != nil {
+			t.Fatalf("send production lost read second: %v", err)
 		}
 	case "production-only":
-		if err := allowClosedPrivilegeError(sendControlFromServer(routed, request.Pool, sql)); err != nil {
-			t.Fatalf("send production closed read: %v", err)
+		if err := sendControlFromServer(routed, request.Pool, sql); err != nil {
+			t.Fatalf("send production lost read: %v", err)
 		}
 	case "production-through-test-wrapper":
-		if err := allowClosedPrivilegeError(sendControlFromServer(routed, forwardingQueryer{Queryer: request.Pool}, sql)); err != nil {
-			t.Fatalf("send production closed read through test wrapper: %v", err)
+		if err := sendControlFromServer(routed, forwardingQueryer{Queryer: request.Pool}, sql); err != nil {
+			t.Fatalf("send production lost read through test wrapper: %v", err)
+		}
+	case closedReadMode:
+		if err := allowClosedPrivilegeError(sendControlFromServer(routed, request.Pool, controls[closedControl])); err != nil {
+			t.Fatalf("send production closed read: %v", err)
 		}
 	default:
 		t.Fatalf("unknown child mode %q", mode)

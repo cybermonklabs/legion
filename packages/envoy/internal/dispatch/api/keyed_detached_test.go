@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -437,7 +438,9 @@ func TestARunPastItsLimitStopsRenewingItsLease(t *testing.T) {
 		t.Fatalf("run context at its bound: %v, want deadline exceeded", err)
 	}
 	testwait.Receive(t, "the renewal ticker to stop while the original handler remains held", stopped)
-	if armed := fake.Armed(); len(armed) != 0 {
+	// The refresh of the sockets' access is the server's own timer, which no run arms or stops.
+	refresh := bound.Add(socketAccessRefreshInterval)
+	if armed := slices.DeleteFunc(fake.Armed(), refresh.Equal); len(armed) != 0 {
 		t.Fatalf("after the run bound and ticker stop, timers remain armed: %v", armed)
 	}
 	lapseRequestKeyLease(t, rig, "overrun")

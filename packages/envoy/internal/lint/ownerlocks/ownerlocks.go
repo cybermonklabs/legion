@@ -23,6 +23,12 @@ var OwnerRowLockSites = map[string][]string{
 	"internal/dispatch/store/issue_last_event_fill.go": {"writeIssueLastEventIDs"},
 }
 
+// generatedTriggers begins the path of each file of the generator that writes the SQL of triggers
+// and of functions into migrations. Three of the files, row_security_comment_marks.go,
+// row_security_copy_refresh.go and row_security_live_fill.go, also send SQL from Go, and take their
+// locks through the lock-wait helpers.
+const generatedTriggers = "internal/dispatch/store/row_security_"
+
 var ownerLockTables = []string{"issues", "artifacts", "projects", "asks"}
 
 var ownerRowTables = []string{"issues", "artifacts", "projects"}
@@ -60,7 +66,7 @@ func run(pass *analysis.Pass) (any, error) {
 			continue
 		}
 		site, ok := report.SiteOf(pass, file.Syntax.Package)
-		if !ok {
+		if !ok || strings.HasPrefix(site.Path, generatedTriggers) {
 			continue
 		}
 		seen := map[string]bool{}

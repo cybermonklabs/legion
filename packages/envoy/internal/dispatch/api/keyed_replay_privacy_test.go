@@ -334,7 +334,8 @@ func keyedReplayNoPrivateAnswer(t *testing.T, first, refused *httptest.ResponseR
 			headers = headers.Clone()
 			headers.Del("Link")
 		}
-		if strings.Contains(refused.Body.String(), marker) || strings.Contains(fmt.Sprint(headers), marker) {
+		sentByCaller := len(sent) == 1 && slices.Contains(slices.Collect(maps.Values(sent[0].request.Path)), marker)
+		if strings.Contains(refused.Body.String(), marker) && !sentByCaller || strings.Contains(fmt.Sprint(headers), marker) {
 			t.Errorf("withheld answer disclosed %s %q: headers=%v body=%s", name, marker, refused.Header(), refused.Body)
 		}
 	}
@@ -672,8 +673,13 @@ func keyedReplayVisibleAnswer(t *testing.T, tour *routeTour, route apiRoute, req
 		if err != nil || !resolved {
 			t.Fatalf("resolve the revoked caller for the authorization oracle: resolved=%v error=%v", resolved, err)
 		}
+		sees := viewer.Sees
+		// A credential that lists a project writes there by its list, whatever its person sees (holdToSight).
+		if listed, scoped := tour.served.callerProject(r); scoped {
+			sees = append(slices.Clone(sees), listed)
+		}
 		ctx := store.WithViewer(r.Context(), store.Viewer{
-			Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
+			Sees: sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
 		})
 		for _, source := range []struct{ table, column string }{
 			{"projects", "key"}, {"issues", "key"}, {"artifacts", "id"}, {"artifact_reviews", "id"},

@@ -70,8 +70,10 @@ A production function called from a test counts as a server sender from its prod
 A direct read or write of a table whose request policy is `false` also fails, including when `dispatch_app` privileges on that table are revoked, unless its sending function has a documented server-table use.
 Schema-constrained one-row tables are reported separately; each other protected table must hold 100 seeded rows, because Postgres does not use the large-table statistics that the check sets while a table holds no page.
 The sixteen controls calibrate plans and closed-table detection.
-The summary line names the PostgreSQL version, and a result counts only on the version that `bazel/postgres/extensions.bzl` pins.
-PostgreSQL 18.7 drops an index condition that applies a leaky function to a value from an outer query ([CVE-2026-116327](https://www.postgresql.org/docs/release/18.7/)); 18.6 keeps it, so a run there misses the loss.
+The check names each control whose table has no policy as not applicable, and fails where no control that reads a table applies.
+The summary line names the PostgreSQL version, which a Bazel run takes from `bazel/postgres/extensions.bzl`.
+PostgreSQL 18.7 drops an index condition that applies a leaky function to a value from an outer query ([CVE-2026-116327](https://www.postgresql.org/docs/release/18.7/)).
+An older server keeps it and would hide the loss, so there the check at process end judges nothing and says so.
 The report names the paths it cannot observe, including triggers, policy-only calls and separate server processes.
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports.

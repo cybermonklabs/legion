@@ -248,7 +248,7 @@ func TestGeneratedStatusReferenceExcerptUsesVisibleSource(t *testing.T) {
 	readEdgesInTx := make(map[uint32]bool)
 	for _, event := range trace.statements()[from:] {
 		switch {
-		case searchTransactionBegins(event.sql):
+		case strings.HasPrefix(strings.ToLower(event.sql), "begin"):
 			readEdgesInTx[event.pid] = false
 		case searchTransactionEnds(event.sql):
 			delete(readEdgesInTx, event.pid)

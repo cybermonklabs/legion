@@ -3,6 +3,7 @@ package api_test
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -13,13 +14,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// newRecipientPrivacyFixture has two projects that a test makes private: HIDDEN, and OTHER, which carol sees. bob owns
+// both, so he sees every project.
 func newRecipientPrivacyFixture(t *testing.T) *recipientFixture {
 	t.Helper()
 	f := newRecipientFixture(t)
 	f.write(t, "/api/v1/projects", map[string]any{"key": "HIDDEN", "name": "Hidden identities", "default_assignee": "bob"}, false)
-	if _, err := f.db.Pool.Exec(t.Context(), `update projects set owner = case when key = 'RECIP' then 'alice' else 'bob' end
-		where key in ('RECIP', 'HIDDEN')`); err != nil {
-		t.Fatal(err)
+	f.write(t, "/api/v1/projects", map[string]any{"key": "OTHER", "name": "Another reader's project", "default_assignee": "bob"}, false)
+	for _, statement := range []string{
+		`update projects set owner = case when key = 'RECIP' then 'alice' else 'bob' end where key in ('RECIP', 'HIDDEN', 'OTHER')`,
+		`insert into people (email, member_kind) values ('carol', 'full')`,
+		`insert into project_access (project_key, principal_kind, principal, added_by) values ('OTHER', 'person', 'carol', '{"kind":"user","id":"bob"}')`,
+	} {
+		if _, err := f.db.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := f.db.Pool.Exec(t.Context(), `insert into agent_sessions (id, person, project_key, placed_by_broker, target_project_keys)
 		values ('recipient', 'bob', 'RECIP', true, array['RECIP']),
@@ -70,7 +79,7 @@ func TestWriteRecipientsHideUnreadableSessionIdentities(t *testing.T) {
 			f.mu.Unlock()
 			path := "/api/" + version + "/issues/" + f.issue + "/comments"
 			body := map[string]any{"body": "A routing snapshot with project-owned identities."}
-			key := uuid.NewString()
+			key, elsewhereKey := uuid.NewString(), uuid.NewString()
 			public := audienceOf(t, f.request(t, http.MethodPost, path, body, false, key, false))
 			if !public.Known || len(public.Items) != 3 {
 				t.Fatalf("all-public audience is incomplete: %+v", public)
@@ -78,19 +87,29 @@ func TestWriteRecipientsHideUnreadableSessionIdentities(t *testing.T) {
 			for _, id := range []string{"hidden-route", "hidden-subscriber", "readable-subscriber"} {
 				requireRecipientIdentity(t, public, "session", id, true)
 			}
-			if _, err := f.db.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'HIDDEN'`); err != nil {
+			elsewherePublic := audienceOf(t, f.request(t, http.MethodPost, path, body, false, elsewhereKey, false, "carol"))
+			if _, err := f.db.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key in ('HIDDEN', 'OTHER')`); err != nil {
 				t.Fatal(err)
 			}
-			replayed := f.request(t, http.MethodPost, path, body, false, key, false)
-			private := audienceOf(t, replayed)
-			if replayed.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" || !slices.Equal(public.EventIDs, private.EventIDs) {
-				t.Fatalf("write was not replayed: headers=%v audience=%+v", replayed.Header(), private)
+			for login, first := range map[string]struct {
+				key    string
+				events []int64
+			}{"alice": {key, public.EventIDs}, "carol": {elsewhereKey, elsewherePublic.EventIDs}} {
+				replayed := f.request(t, http.MethodPost, path, body, false, first.key, false, login)
+				private := audienceOf(t, replayed)
+				if replayed.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" || !slices.Equal(first.events, private.EventIDs) {
+					t.Fatalf("%s's write was not replayed: headers=%v audience=%+v", login, replayed.Header(), private)
+				}
+				for what, audience := range map[string]model.WriteRecipients{
+					"repeat": private, "new write": audienceOf(t, f.request(t, http.MethodPost, path, body, false, uuid.NewString(), false, login)),
+				} {
+					if !audience.Known {
+						t.Fatalf("leaving out hidden sessions changed whether the audience of %s's %s is complete: %+v", login, what, audience)
+					}
+					requireRecipientIdentityAbsent(t, audience, "hidden-route", "hidden-subscriber")
+					requireRecipientIdentity(t, audience, "session", "readable-subscriber", true)
+				}
 			}
-			if !private.Known {
-				t.Fatalf("leaving out hidden sessions changed whether the replayed audience is complete: %+v", private)
-			}
-			requireRecipientIdentityAbsent(t, private, "hidden-route", "hidden-subscriber")
-			requireRecipientIdentity(t, private, "session", "readable-subscriber", true)
 			owner := audienceOf(t, f.request(t, http.MethodPost, path, body, false, uuid.NewString(), false, "bob"))
 			if !owner.Known || len(owner.Items) != 3 {
 				t.Fatalf("reader of every project lost the complete routing snapshot: %+v", owner)
@@ -101,12 +120,14 @@ func TestWriteRecipientsHideUnreadableSessionIdentities(t *testing.T) {
 			if _, err := f.db.Pool.Exec(t.Context(), `update people set member_kind = 'restricted' where email = 'alice'`); err != nil {
 				t.Fatal(err)
 			}
-			limited := audienceOf(t, f.request(t, http.MethodPost, path, body, false, uuid.NewString(), false))
-			if limited.Known {
-				t.Fatalf("limited audience claims completeness: %+v", limited)
+			for what, limitedKey := range map[string]string{"new write": uuid.NewString(), "repeat": key} {
+				limited := audienceOf(t, f.request(t, http.MethodPost, path, body, false, limitedKey, false))
+				if limited.Known {
+					t.Fatalf("the audience of a limited member's %s claims completeness: %+v", what, limited)
+				}
+				requireRecipientIdentityAbsent(t, limited, "hidden-route", "hidden-subscriber")
+				requireRecipientIdentity(t, limited, "session", "readable-subscriber", true)
 			}
-			requireRecipientIdentityAbsent(t, limited, "hidden-route", "hidden-subscriber")
-			requireRecipientIdentity(t, limited, "session", "readable-subscriber", true)
 		})
 	}
 }
@@ -150,10 +171,19 @@ func TestWriteRecipientsHideUnreadableRolesAndAttemptHolders(t *testing.T) {
 	if answer.Known {
 		t.Fatalf("scrubbed holders claim a complete audience: %+v", answer)
 	}
-	requireRecipientIdentityAbsent(t, answer, "legion-hidden-reviewer", "hidden-route", "hidden-subscriber")
-	for _, id := range []string{"hidden-role", "mixed-role", "readable-role"} {
-		requireRecipientIdentity(t, answer, "role", id, true)
+	requireNamedAsUnheld := func(answer model.WriteRecipients) {
+		t.Helper()
+		requireRecipientIdentityAbsent(t, answer, "hidden-route")
+		requireRecipientIdentity(t, answer, "session", "hidden-subscriber", true)
+		for _, id := range []string{"hidden-role", "legion-hidden-reviewer", "mixed-role", "readable-role"} {
+			requireRecipientIdentity(t, answer, "role", id, true)
+		}
+		role := answer.Items[slices.IndexFunc(answer.Items, func(item model.WriteRecipient) bool { return item.ID == "legion-hidden-reviewer" })]
+		if role.SessionID != nil || role.State != "attempted" || len(role.Attempts) != 1 || role.Attempts[0].SessionID != nil {
+			t.Fatalf("a role of a hidden project that the write names reads otherwise than one that nobody holds: %+v", role)
+		}
 	}
+	requireNamedAsUnheld(answer)
 	mixed := answer.Items[slices.IndexFunc(answer.Items, func(item model.WriteRecipient) bool { return item.Kind == "role" && item.ID == "mixed-role" })]
 	if mixed.SessionID != nil || len(mixed.Attempts) != 2 || mixed.Attempts[0].SessionID != nil ||
 		mixed.Attempts[1].SessionID == nil || *mixed.Attempts[1].SessionID != "recipient" {
@@ -183,24 +213,40 @@ func TestWriteRecipientsHideUnreadableRolesAndAttemptHolders(t *testing.T) {
 		t.Fatal(err)
 	}
 	replayed := audienceOf(t, f.request(t, http.MethodPost, path, body, false, key, false))
-	requireRecipientIdentityAbsent(t, replayed, "legion-hidden-reviewer", "hidden-route", "hidden-subscriber")
-	for _, id := range []string{"hidden-role", "mixed-role"} {
-		requireRecipientIdentity(t, replayed, "role", id, true)
-	}
+	requireNamedAsUnheld(replayed)
 }
 
 func TestWriteRecipientsAnswerAHiddenOnlyAudienceAsKnownNobody(t *testing.T) {
 	t.Parallel()
 	f := newRecipientPrivacyFixture(t)
-	if _, err := f.db.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'HIDDEN'`); err != nil {
+	if _, err := f.db.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key in ('HIDDEN', 'OTHER')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.db.Pool.Exec(t.Context(), `update issues set route = 'session:hidden-route' where key = $1`, f.issue); err != nil {
+	routedTo := func(t *testing.T, login string, route any) model.WriteRecipients {
+		t.Helper()
+		if _, err := f.db.Pool.Exec(t.Context(), `update issues set route = $2 where key = $1`, f.issue, route); err != nil {
+			t.Fatal(err)
+		}
+		answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v2/issues/"+f.issue+"/comments",
+			map[string]any{"body": "Only a route."}, false, uuid.NewString(), false, login))
+		if len(answer.EventIDs) == 0 {
+			t.Fatalf("the audience names no event of the write: %+v", answer)
+		}
+		answer.EventIDs = nil
+		return answer
+	}
+	check := func(t *testing.T, login string, known bool) {
+		t.Helper()
+		hidden, none := routedTo(t, login, "session:hidden-route"), routedTo(t, login, nil)
+		if hidden.Known != known || len(hidden.Items) != 0 || !reflect.DeepEqual(hidden, none) {
+			t.Errorf("%s's audience of hidden sessions alone is %+v, want that of an issue with no route, %+v, with known=%t", login, hidden, none, known)
+		}
+		requireRecipientIdentity(t, routedTo(t, login, "session:recipient"), "session", "recipient", true)
+	}
+	check(t, "alice", true)
+	check(t, "carol", true)
+	if _, err := f.db.Pool.Exec(t.Context(), `update people set member_kind = 'restricted' where email = 'alice'`); err != nil {
 		t.Fatal(err)
 	}
-	answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v2/issues/"+f.issue+"/comments",
-		map[string]any{"body": "Only a hidden route."}, false, uuid.NewString(), false))
-	if !answer.Known || len(answer.Items) != 0 || len(answer.EventIDs) == 0 {
-		t.Fatalf("an audience of hidden sessions alone is %+v, want the known empty audience of an issue with no route", answer)
-	}
+	check(t, "alice", false)
 }

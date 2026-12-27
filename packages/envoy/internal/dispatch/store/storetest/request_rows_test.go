@@ -278,17 +278,20 @@ func TestTheIndexCheckJudgesNothingWhereAControlAnswersOtherwise(t *testing.T) {
 func TestTheIndexCheckNamesAControlThatIsNotApplicable(t *testing.T) {
 	t.Parallel()
 	read := []requestStatement{{sql: "select key from issues where key = $1", place: "a sound read"}}
-	t.Run("no policy on one table of the controls", func(t *testing.T) {
+	t.Run("no policy on two tables of the controls", func(t *testing.T) {
 		t.Parallel()
-		ctx, conn := checkConnection(t, dropPolicies("graph_tuples"))
+		ctx, conn := checkConnection(t, dropPolicies("graph_tuples"), dropPolicies("search_items"))
 		report, err := checkStatements(ctx, conn, read)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(report.notApplicable) != 3 || slices.ContainsFunc(report.notApplicable, func(line string) bool {
-			return !strings.Contains(line, "not applicable here: no policy on graph_tuples")
-		}) {
-			t.Errorf("the check names %q, want the three controls of graph_tuples", report.notApplicable)
+		of := map[string]int{}
+		for _, line := range report.notApplicable {
+			_, table, _ := strings.Cut(line, "not applicable here: no policy on ")
+			of[table]++
+		}
+		if !maps.Equal(of, map[string]int{"graph_tuples": 3, "search_items": 2}) {
+			t.Errorf("the check names %q, want the three controls of graph_tuples and the two of search_items", report.notApplicable)
 		}
 		if len(report.faults) != 0 {
 			t.Errorf("the check answered %v, want no fault of the sound read", report.faults)

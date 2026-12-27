@@ -119,8 +119,9 @@ func RecipientMayReadStored(ctx context.Context, q store.Queryer, credential mod
 	}
 	arguments := []any{id, argument}
 	if target != "" {
-		predicate = `(` + predicate + `) and ` + writerSeesSession(table, "$3::text", "$4::text")
-		arguments = append(arguments, target, credential.ID)
+		var sees string
+		sees, arguments = bindWriterSeesSession(table, target, credential.ID, arguments)
+		predicate = `(` + predicate + `) and ` + sees
 	}
 	var allowed bool
 	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
@@ -137,12 +138,25 @@ func WriterSeesSession(ctx context.Context, q store.Queryer, table, id, target, 
 	if err != nil {
 		return false, err
 	}
+	clause, arguments := bindWriterSeesSession(table, target, session, []any{id})
 	var sees bool
 	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
-		return q.QueryRow(ctx, `select coalesce((select `+writerSeesSession(table, "$2::text", "$3::text")+`
-			from public.`+table+` item where `+identity+`), false)`, id, target, session).Scan(&sees)
+		return q.QueryRow(ctx, `select coalesce((select `+clause+`
+			from public.`+table+` item where `+identity+`), false)`, arguments...).Scan(&sees)
 	})
 	return sees, err
+}
+
+// bindWriterSeesSession is writerSeesSession over parameters that it adds to arguments. PostgreSQL refuses a parameter
+// that its statement never reads, and writerProjects reads no target of an event.
+func bindWriterSeesSession(table, target, session string, arguments []any) (string, []any) {
+	arguments = append(arguments, session)
+	sessionParam := fmt.Sprintf("$%d::text", len(arguments))
+	if table == "events" {
+		return writerSeesSession(table, "", sessionParam), arguments
+	}
+	arguments = append(arguments, target)
+	return writerSeesSession(table, fmt.Sprintf("$%d::text", len(arguments)), sessionParam), arguments
 }
 
 // WriterSeesSQL is whether the stored writer of the comment or message id may see session now. target is what the
@@ -191,26 +205,30 @@ func writerCredential(table, target string) string {
 		where credential.projects is not null)`
 }
 
-// writerProjects is the list of the credential that wrote item. A post's row records one project, and the list of a
-// credential that names several is on the intent of the post's newest attempt for target. An event has no intent, so
-// there the list of a personal token is the token's own, and null once the token is revoked or gone.
+// writerProjects is the list of the credential that wrote item, null once that credential is gone. A row records the
+// project of a credential that is held to one. Any other list is on the first intent of the post for target: whoever
+// tries the post again, its writer is the one who wrote it. An event has no intent, and a post of an earlier build has no
+// list there, so for those the list of a personal token is the token's own. A revoked token's event reaches nobody, while
+// its post keeps the list, as a post with a list on its intent does.
 func writerProjects(table, target string) string {
-	held := `array_remove(array[nullif(item.writer_project, '')], null)`
+	tokenList := func(state string) string {
+		return `case when nullif(item.writer_project, '') is null and item.` + writerActor(table) + `->'act' ? 'token_id'
+			then (select token.projects from public.agent_tokens token
+				where token.id::text = item.` + writerActor(table) + `->'act'->>'token_id'` + state + `)
+			else array_remove(array[nullif(item.writer_project, '')], null) end`
+	}
 	kinds := `'` + model.IntentPostMessage + `', '` + model.IntentPostBroadcast + `'`
 	switch table {
 	case "events":
-		return `case when nullif(item.writer_project, '') is null and item.actor->'act' ? 'token_id'
-			then (select token.projects from public.agent_tokens token
-				where token.id::text = item.actor->'act'->>'token_id' and token.revoked_at is null)
-			else ` + held + ` end`
+		return tokenList(` and token.revoked_at is null`)
 	case "comments":
 		kinds = `'` + model.IntentPostComment + `'`
 	}
 	return `coalesce(
 			(select sent.writer_projects from public.delivery_intents sent
 				where sent.post_kind in (` + kinds + `) and sent.post_id = item.id
-				order by sent.target = ` + target + ` desc, sent.attempt desc limit 1),
-			` + held + `)`
+				order by sent.target = ` + target + ` desc, sent.attempt limit 1),
+			` + tokenList("") + `)`
 }
 
 // RecipientStoredHasProject reports whether a stored row names any project.

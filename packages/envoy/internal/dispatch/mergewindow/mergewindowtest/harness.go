@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // Repo is the repository the harness's window judges: the origin fixture's, o/r.
@@ -834,10 +835,18 @@ func (h *Harness) Done(key string) {
 func (h *Harness) Dependents(issue, project string, n int) {
 	h.t.Helper()
 	h.Exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)
-	h.Exec(`
-		insert into issues (key, project_key, number, title, status, created_by, rank)
-		select $1::text || '-' || n, $1::text, n, 'dependent ' || n, 'todo', '{"kind":"system","id":"merge-window-test"}', 'z' || lpad(n::text, 8, '0')
-		from generate_series(1, $2::int) n`, project, n)
+	// The triggers of issues keep their plans from one row to the next. A plan made while a table has no counted row can
+	// read every earlier row for each new issue, so most issues are written after ANALYZE counted some.
+	counted := min(n, 500)
+	for _, part := range [][2]int{{1, counted}, {counted + 1, n}} {
+		h.Exec(`
+			insert into issues (key, project_key, number, title, status, created_by, rank)
+			select $1::text || '-' || n, $1::text, n, 'dependent ' || n, 'todo', '{"kind":"system","id":"merge-window-test"}', 'z' || lpad(n::text, 8, '0')
+			from generate_series($2::int, $3::int) n`, project, part[0], part[1])
+		if err := testdb.ExecSetupMaintenance(h.t.Context(), h.Store.Pool, `analyze issues, embeddings, search_coverage_issues`); err != nil {
+			h.t.Fatalf("count the seeded issues: %v", err)
+		}
+	}
 	h.Exec(`
 		insert into issue_links (issue_key, kind, target_key)
 		select $1::text || '-' || n, 'blocked_by', $3::text from generate_series(1, $2::int) n`, project, n, issue)

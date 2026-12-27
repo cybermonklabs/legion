@@ -121,6 +121,9 @@ var ItemRowWriters = map[string]map[string]string{
 		"queueDeletedPostSettlement": "the post's owner lock, which both deletes hold; its tables " +
 			"are comment_deliveries and message_deliveries, no item row",
 	},
+	"internal/dispatch/api/system_message.go": {
+		"systemMessagePosted": "the supplied issue's advisory owner before lockDeliveredMessage, with issue and author reread after the lock",
+	},
 	"internal/dispatch/api/relay_intent.go": {
 		"intentClaimMirrorSQL": relayClaimException,
 	},
@@ -211,9 +214,15 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/store/cursor_fill.go": {
 		"batch": cursorFillException,
 	},
+	"internal/dispatch/store/row_security_copy_refresh.go": {
+		"refreshCopiedRowsWithOwners": "the target item's canonical owners before its row lock, acquired by lockCopiedItemOwners or checked by the caller-held owner entry point",
+	},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
 			"default partition and queues repairs, not item rows",
+	},
+	"internal/dispatch/store/storetest/request_rows.go": {
+		"seedRows": "none, and none to take: storetest seeds synthetic rows inside a rolled-back test transaction of its own to judge request plans, never in a serving database",
 	},
 	"internal/dispatch/store/storetest/issuelistseed/issuelistseed.go": {
 		"writeBoard": issueListSeedException,

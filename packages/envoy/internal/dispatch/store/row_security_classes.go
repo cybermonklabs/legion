@@ -49,6 +49,9 @@ type RowSecurityParent struct {
 	Late bool
 	// LateWhen is the SQL condition on the parent's row alone, p, that limits Late. An empty one limits nothing.
 	LateWhen string
+	// RepairedBy names the step at the end of the key fill that repairs what comes through this edge, because the edge
+	// closes a loop of copies. The order of the fill leaves such an edge out. An empty one leaves the edge in.
+	RepairedBy string
 }
 
 // RowSecurityTable is one relation's entry in RowSecurityClasses.

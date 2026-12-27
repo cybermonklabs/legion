@@ -660,10 +660,12 @@
 //     lock the BM25 counts fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
 //     lock that the priority_members and issue_resolved boot fills' batches take
 //     (lockPriorityMembers); the snippet cache's publication (lockSnippetCachePublication); a
-//     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); copied
-//     rows and their message and source rows (lockCopiedRows, lockCopiedMessages,
+//     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); a
+//     session's first use, which waits for each open row that names the session (lockFirstUse);
+//     copied rows and their message and source rows (lockCopiedRows, lockCopiedMessages,
 //     lockCopiedRowSources); and a GitHub GraphQL lane's slot, a session-level lock on the lane's
-//     own connection (Pool.TakeGraphQLSlot).
+//     own connection (Pool.TakeGraphQLSlot). In privacyanswer: the lock that a restriction holds to
+//     its commit (Guard.Restrict).
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a
@@ -700,6 +702,9 @@
 //
 // Generated parent-key-share probes in row stamping, retained document revisions and issue-session
 // maintenance keep the enclosing statement's bound, including the migration's bound when installed.
+// The analyzer lockwaits (below) does not read the generator's files (store/row_security_*.go), so
+// review holds the three that also send SQL from Go to this section: row_security_comment_marks.go,
+// row_security_copy_refresh.go and row_security_live_fill.go.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and

@@ -995,6 +995,9 @@ func contentSeedOverrides(table string) map[string]string {
 	if entry.Keyed() && statesItsOwnKey(table) && entry.KeyColumn() != "key" && table != "agent_sessions" && table != "word_questions" {
 		row[entry.KeyColumn()] = "'SEEDA'"
 	}
+	if table == "outbox_role_undelivered_notes" {
+		row["posted_at"], row["message_id"] = "null", "null"
+	}
 	return row
 }
 

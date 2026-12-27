@@ -9,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -96,7 +98,11 @@ func (rig *messageRecipientRig) postToRole(t *testing.T, writer messageWriter, k
 func TestARoleWithAHiddenHolderSettlesAsAVacantRole(t *testing.T) {
 	t.Parallel()
 	rig := newMessageRecipientRig(t, messageRecipientOptions{})
+	createPlainIssue(t, rig.handler, "PLAIN")
 	outsider := rig.person(recipientOutside)
+	controller := func(_, agent string) string {
+		return contracts.ControllerRoleToken(map[string]string{"reviewer": "open", "tester": "plain"}[agent])
+	}
 	ownIssue := func(issue, agent string) string { return legionclaim.RoleToken("open", issue, agent) }
 	otherIssue := func(_, agent string) string { return legionclaim.RoleToken("open", "OPEN-9000", agent) }
 	const vacant = "no holder for role <role>"
@@ -112,24 +118,27 @@ func TestARoleWithAHiddenHolderSettlesAsAVacantRole(t *testing.T) {
 		{"a Legion role that no daemon answers for", otherIssue, false, failed, failed},
 		{"the Legion role of the issue", ownIssue, false, failed, kept},
 		{"a Legion role that its daemon answers for", otherIssue, true, kept, kept},
+		{"the controller of a project", controller, true, failed, failed},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			rig.answering.Store(row.answering)
-			for kind, want := range map[string]settledTry{"messages": row.message, "comments": row.comment} {
-				issue, other := rig.newIssue(t), rig.newIssue(t)
-				held, unheld := row.role(issue, "reviewer"), row.role(other, "tester")
-				rig.hold(held, recipientInVault)
-				hiddenPost, hidden := rig.postToRole(t, outsider, kind, issue, held)
-				vacantPost, empty := rig.postToRole(t, outsider, kind, other, unheld)
-				requireSameReadings(t, hidden, empty)
-				if got := rig.settledTry(t, vacantPost, unheld); got != want {
-					t.Errorf("one of the %s for a vacant role settles as %+v, want %+v", kind, got, want)
+		for _, writer := range []messageWriter{outsider, rig.person(recipientLimited), rig.person(recipientElsewhere)} {
+			t.Run(row.name+"/"+writer.name, func(t *testing.T) {
+				rig.answering.Store(row.answering)
+				for kind, want := range map[string]settledTry{"messages": row.message, "comments": row.comment} {
+					issue, other := rig.newIssue(t), rig.newIssue(t)
+					held, unheld := row.role(issue, "reviewer"), row.role(other, "tester")
+					rig.hold(held, recipientInVault)
+					hiddenPost, hidden := rig.postToRole(t, writer, kind, issue, held)
+					vacantPost, empty := rig.postToRole(t, writer, kind, other, unheld)
+					requireSameReadings(t, hidden, empty)
+					if got := rig.settledTry(t, vacantPost, unheld); got != want {
+						t.Errorf("one of the %s for a vacant role settles as %+v, want %+v", kind, got, want)
+					}
+					if got := rig.settledTry(t, hiddenPost, held); got != want {
+						t.Errorf("one of the %s for a role with a hidden holder settles as %+v, want %+v", kind, got, want)
+					}
 				}
-				if got := rig.settledTry(t, hiddenPost, held); got != want {
-					t.Errorf("one of the %s for a role with a hidden holder settles as %+v, want %+v", kind, got, want)
-				}
-			}
-		})
+			})
+		}
 	}
 	t.Run("a Legion role of a hidden project that its daemon answers for", func(t *testing.T) {
 		rig.answering.Store(true)
@@ -204,11 +213,12 @@ func TestACredentialOfSeveralProjectsReachesTheHoldersOfThoseAlone(t *testing.T)
 	seedExec(t, rig.database, "a second private project", `
 		insert into projects (key, name, default_assignee, owner, visibility) values ('SEALED', 'Sealed', 'alice', 'alice', 'private')
 	`)
-	seedMember(t, rig.database, rig.storeDeps(), "dave@d.example", "full", "VAULT")
+	const dave = "dave@d.example"
+	seedMember(t, rig.database, rig.storeDeps(), dave, "full", "VAULT")
 	caller := newBrokerCaller(t)
-	service := func(token string, projects ...string) messageWriter {
-		broker.Says(token, liveJobPublicToken(caller.jkt, projects...))
-		return messageWriter{"a service of " + strings.Join(projects, " and "), func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
+	presenting := func(name, token string, answer ciphertoken.Introspection) messageWriter {
+		broker.Says(token, answer)
+		return messageWriter{name, func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
 			t.Helper()
 			response := httptest.NewRecorder()
 			var sent any
@@ -219,20 +229,28 @@ func TestACredentialOfSeveralProjectsReachesTheHoldersOfThoseAlone(t *testing.T)
 			return response
 		}}
 	}
-	minted := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/me/agent-tokens",
-		map[string]any{"name": "two projects", "projects": []string{"VAULT", "OPEN"}}, "dave@d.example")
-	if minted.Code != http.StatusCreated {
-		t.Fatalf("mint dave's token: %d %s", minted.Code, minted.Body.String())
+	service := func(token string, projects ...string) messageWriter {
+		return presenting("a service of "+strings.Join(projects, " and "), token, liveJobPublicToken(caller.jkt, projects...))
 	}
-	personal := decodeBody[agentTokenResponse](t, minted).Token
-	person := messageWriter{"dave's token", func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
-		t.Helper()
-		if body == nil {
-			return agentRequest(t, rig.handler, method, path, nil, personal)
+	ofDavesAgent := liveNamedToken(caller.jkt)
+	ofDavesAgent.Person, ofDavesAgent.Projects = dave, []string{"OPEN"}
+	personal := func(projects ...string) messageWriter {
+		name := strings.TrimSuffix("dave's token of "+strings.Join(projects, " and "), " of ")
+		minted := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": name, "projects": projects}, dave)
+		if minted.Code != http.StatusCreated {
+			t.Fatalf("mint %s: %d %s", name, minted.Code, minted.Body.String())
 		}
-		body["actor"] = map[string]string{"kind": "session", "id": "session-of-dave"}
-		return agentRequest(t, rig.handler, method, path, body, personal)
-	}}
+		token := decodeBody[agentTokenResponse](t, minted).Token
+		return messageWriter{name, func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
+			t.Helper()
+			if body == nil {
+				return agentRequest(t, rig.handler, method, path, nil, token)
+			}
+			body["actor"] = map[string]string{"kind": "session", "id": "session-of-dave"}
+			return agentRequest(t, rig.handler, method, path, body, token)
+		}}
+	}
+	person, ofOpen := personal("VAULT", "OPEN"), personal("OPEN")
 	role := legionclaim.RoleToken("open", "OPEN-9002", "reviewer")
 	rig.hold(role, recipientInVault)
 	rig.answering.Store(true)
@@ -244,15 +262,20 @@ func TestACredentialOfSeveralProjectsReachesTheHoldersOfThoseAlone(t *testing.T)
 		}
 		return projects
 	}
+	ofTheVault := service("a-service-of-the-vault", "SEALED", "VAULT")
 	for _, row := range []struct {
 		writer   messageWriter
 		projects []string
 		reaches  bool
 	}{
-		{service("a-service-of-the-vault", "SEALED", "VAULT"), []string{"SEALED", "VAULT"}, true},
+		{ofTheVault, []string{"SEALED", "VAULT"}, true},
 		{service("a-service-of-others", "OPEN", "SEALED"), []string{"OPEN", "SEALED"}, false},
 		{person, []string{"VAULT", "OPEN"}, true},
 		{rig.person(recipientInsider), nil, true},
+		{presenting("an agent of dave's on OPEN", "a-token-of-daves-agent", ofDavesAgent), nil, false},
+		{ofOpen, []string{"OPEN"}, false},
+		{personal(), nil, true},
+		{service("a-service-of-the-vault-alone", "VAULT"), []string{"VAULT"}, true},
 	} {
 		t.Run(row.writer.name, func(t *testing.T) {
 			for _, kind := range []string{"messages", "comments"} {
@@ -274,13 +297,49 @@ func TestACredentialOfSeveralProjectsReachesTheHoldersOfThoseAlone(t *testing.T)
 						t.Errorf("%s names a project of the sending credential: %s", name, text)
 					}
 				}
+				if row.reaches {
+					continue
+				}
+				for _, other := range []messageWriter{rig.person(recipientInsider), ofTheVault, rig.person(dave)} {
+					again := map[string]any{"delivery": "btw"}
+					if kind == "comments" {
+						again["target"] = "role:" + role
+					}
+					if response := other.send(t, http.MethodPost, "/api/v2/"+kind+"/"+post+"/deliveries", again); response.Code != http.StatusCreated {
+						t.Fatalf("%s tries the post among the %s again: %d %s", other.name, kind, response.Code, response.Body.String())
+					}
+					rig.relayOnce(t, post)
+					want.Attempts++
+					if got := rig.settledTry(t, post, role); got != want {
+						t.Errorf("its post among the %s, tried again by %s, settles as %+v, want %+v", kind, other.name, got, want)
+					}
+				}
 			}
 		})
 	}
+	t.Run("dave's token of OPEN addresses a session", func(t *testing.T) {
+		for session, reached := range map[string]int{recipientInVault: 0, recipientInOpen: 1} {
+			target := "session:" + session
+			for kind, body := range map[string]map[string]any{"messages": messageTo(target), "comments": mentioning(target)} {
+				before := rig.sends.targets()
+				answer := ofOpen.send(t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/"+kind, body)
+				if answer.Code != http.StatusCreated {
+					t.Fatalf("one of the %s for %s: %d %s, want 201", kind, session, answer.Code, answer.Body.String())
+				}
+				rig.relayOnce(t, decodeBody[struct {
+					ID string `json:"id"`
+				}](t, answer).ID)
+				want := slices.Sorted(slices.Values(append(before, slices.Repeat([]string{session}, reached)...)))
+				if targets := rig.sends.targets(); !slices.Equal(targets, want) {
+					t.Errorf("one of its %s for %s leaves the listener with sends to %v, want %v", kind, session, targets, want)
+				}
+			}
+		}
+	})
 
 	answer := person.send(t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/messages", messageTo("role:"+role))
 	post := requireCreatedMessage(t, answer).ID
-	seedExec(t, rig.database, "take VAULT from dave", `delete from project_access where project_key = 'VAULT' and principal = 'dave@d.example'`)
+	seedExec(t, rig.database, "take VAULT from dave", `delete from project_access where project_key = 'VAULT' and principal = $1`, dave)
 	rig.relayOnce(t, post)
 	if got := rig.settledTry(t, post, role); got.State != "queued" || got.Session != "" {
 		t.Errorf("once dave has lost VAULT his waiting post settles as %+v, want it kept from the session of VAULT", got)
@@ -291,14 +350,36 @@ func TestAStoredPostReachesOnlyASessionThatItsAuthorSees(t *testing.T) {
 	t.Parallel()
 	rig := newMessageRecipientRig(t, messageRecipientOptions{})
 	target := "role:" + recipientVaultRole
+	seedExec(t, rig.database, "a second private project", `
+		insert into projects (key, name, default_assignee, owner, visibility) values ('SEALED', 'Sealed', 'alice', 'alice', 'private')
+	`)
+	byToken := func(revoked bool, projects ...string) string {
+		var id string
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			insert into agent_tokens (owner, name, token_hash, prefix, projects, revoked_at)
+			values ($1, 'of an earlier build', sha256(gen_random_uuid()::text::bytea), 'prefix', $2, case when $3 then now() end)
+			returning id::text
+		`, recipientInsider, projects, revoked).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return `{"kind":"user","id":"` + recipientInsider + `","act":{"token_id":"` + id + `"}}`
+	}
 	for _, row := range []struct {
-		name, author string
-		reaches      bool
+		name, author         string
+		reaches, reachesOpen bool
 	}{
-		{"a notice of the server", `{"kind":"system","id":"dispatch"}`, true},
-		{"a member's post of an earlier build", `{"kind":"user","id":"` + recipientInsider + `"}`, true},
-		{"an outsider's post of an earlier build", `{"kind":"user","id":"` + recipientOutside + `"}`, false},
-		{"a limited member's post of an earlier build", `{"kind":"user","id":"` + recipientLimited + `"}`, false},
+		{"a notice of the server", `{"kind":"system","id":"dispatch"}`, true, true},
+		{"a member's post of an earlier build", `{"kind":"user","id":"` + recipientInsider + `"}`, true, true},
+		{"an outsider's post of an earlier build", `{"kind":"user","id":"` + recipientOutside + `"}`, false, true},
+		{"a limited member's post of an earlier build", `{"kind":"user","id":"` + recipientLimited + `"}`, false, true},
+		{"a post by a member's token of two other projects", byToken(false, "OPEN", "SEALED"), false, true},
+		{"a post by a member's revoked token of two other projects", byToken(true, "OPEN", "SEALED"), false, true},
+		{"a post by a member's token of the project", byToken(false, "OPEN", "VAULT"), true, true},
+		{"a post by a member's revoked token of the project", byToken(true, "OPEN", "VAULT"), true, true},
+		{"a post by a member's token that is gone", `{"kind":"user","id":"` + recipientInsider +
+			`","act":{"token_id":"00000000-0000-4000-8000-000000000000"}}`, false, false},
+		{"a post that names no person", `{"kind":"session","id":"session-of-an-earlier-build"}`, false, true},
+		{"a post by a member's agent that names no token", `{"kind":"session","id":"session-of-an-earlier-build","owner":"` + recipientInsider + `"}`, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var post string
@@ -312,11 +393,19 @@ func TestAStoredPostReachesOnlyASessionThatItsAuthorSees(t *testing.T) {
 			if recorded {
 				t.Fatal("the row records its writing credential, so it is no post of an earlier build")
 			}
-			allowed, err := rig.served.postRecipientAccess(t.Context(),
-				listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: post}, target, recipientInVault)
-			if err != nil || allowed != row.reaches {
-				t.Errorf("may reach the session of VAULT = %t, %v; want %t", allowed, err, row.reaches)
+			requireReach := func(when string) {
+				t.Helper()
+				for session, want := range map[string]bool{recipientInVault: row.reaches, recipientInOpen: row.reachesOpen} {
+					allowed, err := rig.served.postRecipientAccess(t.Context(),
+						listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: post}, target, session)
+					if err != nil || allowed != want {
+						t.Errorf("%s it may reach %s = %t, %v; want %t", when, session, allowed, err, want)
+					}
+				}
 			}
+			requireReach("as stored")
+			rig.tryAgain(t, rig.person(recipientInsider), post, "btw")
+			requireReach("tried again by a member who sees both")
 		})
 	}
 }

@@ -2,10 +2,8 @@ package api
 
 import (
 	"encoding/json"
-	"maps"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
@@ -160,39 +158,58 @@ func TestADeliveryForgetsASessionThatBecomesHidden(t *testing.T) {
 	rig.requireNamesHolder(t, recipientOutside, recipientInVault, append(posts.reads(), inboxReads()...)...)
 
 	target := "role:" + recipientVaultRole
-	outsider := rig.person(recipientOutside)
-	message := requireCreatedMessage(t, outsider.send(t, http.MethodPost, "/api/v2/issues/"+posts.issue+"/messages", messageTo(target)))
-	comment := requireComment(t, outsider.send(t, http.MethodPost, "/api/v2/issues/"+posts.issue+"/comments", mentioning(target)), http.StatusCreated)
-	awaitRelayAndOutboxIdle(t, rig.database)
+	hiddenFrom := []string{recipientOutside, recipientLimited, recipientElsewhere}
+	for _, login := range hiddenFrom[1:] {
+		seedMember(t, rig.database, rig.storeDeps(), login, "full", "")
+	}
 	type keyedWrite struct {
-		path, key string
-		body      map[string]any
+		login, name, path, key string
+		body                   map[string]any
 	}
-	writes := map[string]keyedWrite{
-		"a message":         {"/api/v2/issues/" + posts.issue + "/messages", uuid.NewString(), messageTo(target)},
-		"a message's retry": {"/api/v2/messages/" + message.ID + "/deliveries", uuid.NewString(), map[string]any{"delivery": "btw"}},
-		"a comment's retry": {"/api/v2/comments/" + comment.ID + "/deliveries", uuid.NewString(), map[string]any{"delivery": "btw", "target": target}},
+	var writes []keyedWrite
+	for _, login := range append(hiddenFrom, recipientInsider) {
+		writer := rig.person(login)
+		message := requireCreatedMessage(t, writer.send(t, http.MethodPost, "/api/v2/issues/"+posts.issue+"/messages", messageTo(target)))
+		comment := requireComment(t, writer.send(t, http.MethodPost, "/api/v2/issues/"+posts.issue+"/comments", mentioning(target)), http.StatusCreated)
+		writes = append(writes,
+			keyedWrite{login, "a message", "/api/v2/issues/" + posts.issue + "/messages", uuid.NewString(), messageTo(target)},
+			keyedWrite{login, "a message's retry", "/api/v2/messages/" + message.ID + "/deliveries", uuid.NewString(), map[string]any{"delivery": "btw"}},
+			keyedWrite{login, "a comment's retry", "/api/v2/comments/" + comment.ID + "/deliveries", uuid.NewString(), map[string]any{"delivery": "btw", "target": target}})
 	}
+	awaitRelayAndOutboxIdle(t, rig.database)
 	send := func(write keyedWrite) *httptest.ResponseRecorder {
-		return keyedRequest(t, rig.handler, http.MethodPost, write.path, write.body, recipientOutside, write.key)
+		return keyedRequest(t, rig.handler, http.MethodPost, write.path, write.body, write.login, write.key)
 	}
-	for _, name := range slices.Sorted(maps.Keys(writes)) {
-		answer := send(writes[name])
+	for _, write := range writes {
+		answer := send(write)
 		if answer.Code != http.StatusCreated || !strings.Contains(answer.Body.String(), recipientInVault) {
-			t.Fatalf("%s answers %s while everything is public, want 201 naming %s", name, readingOf(answer), recipientInVault)
+			t.Fatalf("%s of %s answers %s while everything is public, want 201 naming %s", write.name, write.login, readingOf(answer), recipientInVault)
 		}
 	}
 
 	hideSocketProject(t, rig.liveSocketRig)
-	for _, path := range append(posts.reads(), inboxReads()...) {
-		requireNamesNoHolder(t, path, outsider.send(t, http.MethodGet, path, nil), recipientInVault)
-	}
-	for _, name := range slices.Sorted(maps.Keys(writes)) {
-		repeat := send(writes[name])
-		if repeat.Code != http.StatusCreated || repeat.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
-			t.Fatalf("the repeat of %s answers %s with the headers %v, want its kept 201", name, readingOf(repeat), repeat.Header())
+	seedMember(t, rig.database, rig.storeDeps(), recipientLimited, "restricted", "OPEN")
+	rig.addCellar(t)
+	for _, login := range hiddenFrom {
+		paths := posts.reads()
+		if login == recipientOutside {
+			paths = append(paths, inboxReads()...)
 		}
-		requireNamesNoHolder(t, "the repeat of "+name, repeat, recipientInVault)
+		for _, path := range paths {
+			requireNamesNoHolder(t, path+" as "+login, rig.person(login).send(t, http.MethodGet, path, nil), recipientInVault)
+		}
+	}
+	for _, write := range writes {
+		repeat := send(write)
+		what := "the repeat of " + write.name + " of " + write.login
+		if repeat.Code != http.StatusCreated || repeat.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+			t.Fatalf("%s answers %s with the headers %v, want its kept 201", what, readingOf(repeat), repeat.Header())
+		}
+		if write.login != recipientInsider {
+			requireNamesNoHolder(t, what, repeat, recipientInVault)
+		} else if !strings.Contains(repeat.Body.String(), recipientInVault) {
+			t.Errorf("%s answers %s, want it to name %s", what, readingOf(repeat), recipientInVault)
+		}
 	}
 	rig.requireNamesHolder(t, recipientInsider, recipientInVault, posts.reads()...)
 }

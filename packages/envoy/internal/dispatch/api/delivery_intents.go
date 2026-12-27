@@ -28,11 +28,12 @@ type deliveryIntentInsert struct {
 	projects      []string
 }
 
-// senderProjects is the list of a sending credential that names several projects: the post records its writer's
-// person and one project, which is all that any other credential has.
+// senderProjects is the list of a sending credential that its post's row does not record: the row holds the writer's
+// person, and the one project of a credential that is held to it. The list of any other credential, a personal token of
+// one project among them, goes on the post's first intents alone, since whoever tries the post again is not its writer.
 func senderProjects(ctx context.Context) []string {
 	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
-	if !carried || lazy.caller.Credential == nil || len(lazy.caller.Credential.Projects) < 2 {
+	if !carried || lazy.caller.Credential == nil || lazy.caller.Project != nil || len(lazy.caller.Credential.Projects) == 0 {
 		return nil
 	}
 	return lazy.caller.Credential.Projects
@@ -135,13 +136,13 @@ func insertDeliveryIntentTx(
 	ctx context.Context, tx pgx.Tx, intent deliveryIntentInsert, eventID *int64, eventSeq int64, claimedAt time.Time,
 ) (id string, inserted bool, err error) {
 	err = tx.QueryRow(ctx, `
-		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`, writer_projects)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		on conflict (post_kind, post_id, target, attempt) do nothing
 		returning id::text
 	`,
 		intent.postKind, intent.postID, intent.target, intent.attempt, eventID, intent.eventOwner, eventSeq,
-		intent.addressee, intent.reason, intent.delivery, intent.connectedOnly, intent.dedupeID, claimedAt, intent.projects,
+		intent.addressee, intent.reason, intent.delivery, intent.connectedOnly, intent.dedupeID, claimedAt,
 	).Scan(&id)
 	if err == nil {
 		return id, true, nil

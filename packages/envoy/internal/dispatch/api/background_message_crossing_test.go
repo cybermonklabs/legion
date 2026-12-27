@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -90,6 +91,7 @@ func runBackgroundMessageCrossing(t *testing.T, drain, citation bool) {
 			f.addLateSourceProtection(t)
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
+			owned := false
 			trace := &backgroundMessageTrace{crossRankTrace: newCrossRankTrace(func(statement crossRankStatement) bool {
 				if statement.Request != first {
 					return false
@@ -98,10 +100,9 @@ func runBackgroundMessageCrossing(t *testing.T, drain, citation bool) {
 				if first == "background" {
 					return strings.Contains(sql, "coalesce(author ->> 'kind', '')") && strings.Contains(sql, "undelivered_event_ids")
 				}
-				if citation {
-					return strings.Contains(sql, "from messages m") && strings.Contains(sql, "m.id::text = any($1)")
-				}
-				return strings.Contains(sql, "select body, target, in_reply_to::text, deleted_at is not null from messages")
+				// A route that checks its recipient first reads the message before its transaction too, and holds nothing then.
+				owned = owned || strings.Contains(sql, "public.owner_lock(")
+				return owned && strings.Contains(fmt.Sprint(statement.Args...), f.message.ID)
 			})}
 			defer trace.Release()
 			backgroundConfig := f.database.Pool.Config()
@@ -232,11 +233,10 @@ func runBackgroundMessageCrossing(t *testing.T, drain, citation bool) {
 			f.requireClosure(t, []string{"LATE", "LOCK"})
 			if citation {
 				comment := decodeBody[model.Comment](t, answer)
-				var tuples int
-				if err := f.database.Pool.QueryRow(ctx, `select count(*) from graph_tuples
-					where kind = 'mentions' and to_kind = 'message' and to_id = $1 and asserted
-					and from_id in (select node_id from comment_blocks where comment_id = $2::uuid)`, f.message.ID, comment.ID).Scan(&tuples); err != nil || tuples != 1 {
-					t.Fatalf("the mounted citation committed %d tuples naming the summary: %v", tuples, err)
+				var links int
+				if err := f.database.Pool.QueryRow(ctx, `select count(*) from comment_block_refs
+					where comment_id = $1::uuid and kind = 'mentions' and to_kind = 'message' and to_id = $2`, comment.ID, f.message.ID).Scan(&links); err != nil || links != 1 {
+					t.Fatalf("the mounted citation committed %d links to the summary: %v", links, err)
 				}
 			} else {
 				reply := decodeBody[model.Message](t, answer)

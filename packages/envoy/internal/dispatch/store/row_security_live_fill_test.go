@@ -52,6 +52,110 @@ func TestLiveFillRepairsVerifiedMessagesAndTheirCopiedEvents(t *testing.T) {
 	}
 }
 
+type liveRows struct {
+	database *Store
+	events   int
+}
+
+func (r *liveRows) event(t *testing.T, kind string, payload map[string]any) (id int64) {
+	t.Helper()
+	r.events++
+	if err := r.database.Pool.QueryRow(t.Context(), `insert into events (issue_key, type, actor, payload, notify, seq)
+		values ('HOME-1', $1, '{"kind":"user","id":"carol"}', $2, false, $3) returning id`, kind, payload, r.events).Scan(&id); err != nil {
+		t.Fatalf("store the event %s of %v: %v", kind, payload, err)
+	}
+	return id
+}
+
+func (r *liveRows) message(t *testing.T, quoted string) (delivered int64) {
+	t.Helper()
+	var id string
+	if err := r.database.Pool.QueryRow(t.Context(), `insert into messages (issue_key, author, target, body, in_reply_to, replies_to_quote)
+		values ('HOME-1', '{"kind":"user","id":"carol"}', 'session:recipient', 'words', nullif($1, '')::uuid, nullif($1, '')) returning id::text`, quoted).Scan(&id); err != nil {
+		t.Fatalf("store a message that quotes %q: %v", quoted, err)
+	}
+	changeRow(t, r.database, `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'btw', 'recipient', 'sent')`, id)
+	r.event(t, "message.created", map[string]any{"id": id})
+	return r.event(t, "message.delivery", map[string]any{"message_id": id, "attempt": 1})
+}
+
+func (r *liveRows) summary(t *testing.T, source int64) (id string, created int64) {
+	t.Helper()
+	r.event(t, "role.undelivered", map[string]any{"event_id": source, "role": "reviewer"})
+	changeRow(t, r.database, `insert into outbox_role_undelivered_notes (event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
+		select id, 'reviewer', issue_key, type, 1, 'expired', now() from events where id = $1`, source)
+	if err := r.database.Pool.QueryRow(t.Context(), `insert into messages (issue_key, author, body, undelivered_role, undelivered_event_ids)
+		values ('HOME-1', '{"kind":"system","id":"dispatch-outbox"}', 'summary', 'reviewer', array[$1::bigint]) returning id::text`, source).Scan(&id); err != nil {
+		t.Fatalf("store the summary of event %d: %v", source, err)
+	}
+	changeRow(t, r.database, `update outbox_role_undelivered_notes set message_id = $2, posted_at = now() where event_id = $1`, source, id)
+	return id, r.event(t, "message.created", map[string]any{"id": id})
+}
+
+func TestLiveFillKeysEveryRowStoredBesideItsSource(t *testing.T) {
+	t.Parallel()
+	posts := []string{"messages", "message_deliveries", "events"}
+	noted := append(slices.Clone(posts), "outbox_role_undelivered_notes")
+	for _, stored := range []struct {
+		name   string
+		tables []string
+		rows   func(t *testing.T, r *liveRows, quoted string)
+	}{
+		{"a message", posts, func(t *testing.T, r *liveRows, quoted string) {
+			r.message(t, quoted)
+		}},
+		{"a reply that quotes a summary", noted, func(t *testing.T, r *liveRows, quoted string) {
+			summary, _ := r.summary(t, r.message(t, quoted))
+			r.message(t, summary)
+		}},
+		{"summaries of summaries", noted, func(t *testing.T, r *liveRows, quoted string) {
+			_, created := r.summary(t, r.message(t, quoted))
+			for range 2 {
+				summary, _ := r.summary(t, created)
+				_, created = r.summary(t, r.message(t, summary))
+			}
+		}},
+	} {
+		for _, projects := range []string{"one project", "two projects"} {
+			t.Run(stored.name+" of "+projects, func(t *testing.T) {
+				t.Parallel()
+				database := openTestStore(t)
+				quoted := ""
+				for _, project := range []string{"HOME", "SOURCE"} {
+					plant(t, database, "projects", map[string]any{"key": project})
+					plant(t, database, "issues", map[string]any{"key": project + "-1", "project_key": project})
+				}
+				if projects == "two projects" {
+					quoted = "75757575-7575-4575-8575-757575757575"
+					changeRow(t, database, `insert into messages (id, issue_key, author, body) values ($1, 'SOURCE-1', '{"kind":"user","id":"carol"}', 'quoted')`, quoted)
+				}
+				stored.rows(t, &liveRows{database: database}, quoted)
+				requireRowSecurityExpectedKeys(t, database, stored.tables)
+				written := rowSecurityKeyRows(t, database, stored.tables)
+
+				stripRowSecurityProtection(t, database, stored.tables)
+				if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+					_, err := tx.Exec(t.Context(), `set local session_replication_role = replica;
+						update messages set undelivered_role = null, undelivered_event_ids = null;
+						delete from live_undelivered_marks_owed`)
+					return err
+				}); err != nil {
+					t.Fatalf("leave the summaries as an earlier build stored them: %v", err)
+				}
+				fillRowSecurityKeys(t, database)
+
+				requireRowSecurityExpectedKeys(t, database, stored.tables)
+				filled := rowSecurityKeyRows(t, database, stored.tables)
+				for _, table := range stored.tables {
+					if filled[table] != written[table] {
+						t.Errorf("the fill gives the rows of %s other keys than their writes did\nwritten: %s\nfilled: %s", table, written[table], filled[table])
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestLiveFillDoesNotInventMarkerlessSummaryIdentity(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

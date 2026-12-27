@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestTheIndexCheckNamesTheGateAndMarkReadsOfMountedRoutes(t *testing.T) {
+func TestTheIndexCheckNamesTheReplyAndMarkReadsOfMountedRoutes(t *testing.T) {
 	t.Parallel()
 	seed := seedInboxRead(t)
 	artifacts := "/api/v1/issues/" + seed.firstIssue + "/artifacts"
@@ -31,14 +31,14 @@ func TestTheIndexCheckNamesTheGateAndMarkReadsOfMountedRoutes(t *testing.T) {
 
 	faults := sent.LostIndexes(t)
 
-	for _, want := range []struct{ table, column, place, sql string }{
-		{table: "graph_tuples", column: "from_id", sql: "with gate_issues as"},
+	for _, want := range []struct{ table, column, place string }{
+		{table: "artifacts", column: "id", place: "api.(*server).readMyReplyRows (replies.go:"},
 		{table: "asks", column: "anchor", place: "docs.(*Service).openAnchoredMarks (anchor_refresh.go:"},
 		{table: "comments", column: "anchor", place: "docs.(*Service).openAnchoredMarks (anchor_refresh.go:"},
 	} {
 		if !slices.ContainsFunc(faults, func(fault storetest.IndexFault) bool {
 			return fault.Refused == nil && fault.Table == want.table && slices.Contains(fault.Without, want.column) &&
-				strings.Contains(fault.Place, want.place) && strings.Contains(fault.SQL, want.sql)
+				strings.Contains(fault.Place, want.place)
 		}) {
 			t.Errorf("the check named no loss of %s.%s: %v", want.table, want.column, faults)
 		}

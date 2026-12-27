@@ -1144,10 +1144,18 @@ func blockRowsStep() storeStep {
 	}
 }
 
+// blockTuplesStep holds the tuples' sequence and not their table: the insert of a document's or an issue's row writes
+// the table too, since it gives its keys to the tuples that named the item before it existed.
 func blockTuplesStep() storeStep {
 	step := tupleAppendStep()
 	step.name = "the block index's tuple append"
 	step.fenced = true
+	step.hold = func(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
+		t.Helper()
+		if _, err := holder.Exec(ctx, `alter sequence graph_tuples_seq_seq owned by graph_tuples.seq`); err != nil {
+			t.Fatalf("hold the appends to graph_tuples: %v", err)
+		}
+	}
 	return step
 }
 

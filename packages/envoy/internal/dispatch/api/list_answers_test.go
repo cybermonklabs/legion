@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -412,18 +413,23 @@ func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 			first := listRead(t, handler, list.target, listReadOptions{trees: true})
 			etag := listETagOf(t, first, "the first read of "+list.target)
 
+			ctx := served.requestContext(withRequestViewer(context.WithValue(context.Background(), countedRead{}, true), model.BrowserActor("alice")))
+			if _, err := served.requestViewer(ctx); err != nil {
+				t.Fatalf("resolve what alice sees: %v", err)
+			}
 			counter.take()
-			if err := list.basis(context.WithValue(context.Background(), countedRead{}, true)); err != nil {
+			if err := list.basis(ctx); err != nil {
 				t.Fatalf("read the basis of %s: %v", list.target, err)
 			}
-			basis := counter.take()
+			basis, basisBatch := counter.takeBatched()
 			if len(basis) != 1 {
 				t.Fatalf("the basis of %s ran %d statements, want one:\n%s", list.target, len(basis), strings.Join(roundTripLines(basis), "\n"))
 			}
 
 			answered := served.listAnswers.answered()
 			second := listRead(t, handler, list.target, listReadOptions{trees: true, counted: true})
-			counted := withoutViewerResolve(t, counter.take())
+			sent, countedBatch := counter.takeBatched()
+			counted := withoutViewerResolve(t, sent)
 
 			if got := listETagOf(t, second, "the second read of "+list.target); got != etag {
 				t.Fatalf("the second read of %s answers %s, want the %s the first gave", list.target, got, etag)
@@ -436,9 +442,9 @@ func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 				t.Errorf("the cache wrote %d answers over the second read of %s, want the one it kept:\n%s",
 					written, list.target, strings.Join(roundTripLines(counted), "\n"))
 			}
-			if len(counted) != 1 || counted[0] != basis[0] {
+			if len(counted) != 1 || counted[0] != basis[0] || !slices.Equal(countedBatch, basisBatch) {
 				t.Errorf("the second read of %s ran %d statements besides the sight gate's resolve, want the one statement of its basis alone:\n%s\nits basis:\n%s",
-					list.target, len(counted), strings.Join(roundTripLines(counted), "\n"), strings.Join(roundTripLines(basis), "\n"))
+					list.target, len(counted), strings.Join(roundTripLines(append(counted, countedBatch...)), "\n"), strings.Join(roundTripLines(append(basis, basisBatch...)), "\n"))
 			}
 		})
 	}

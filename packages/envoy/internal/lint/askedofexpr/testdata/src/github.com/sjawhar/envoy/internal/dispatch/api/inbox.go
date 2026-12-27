@@ -1,4 +1,4 @@
-// Package api holds seven of the nine reads, with the shared rule declared in inboxsql.
+// Package api holds six of the eight reads, with the shared rule declared in inboxsql.
 package api
 
 import "github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -17,5 +17,3 @@ func askWaitingOnPerson(query func(string, ...any)) {
 }
 
 func WaitingPairs() string { return "select " + inboxsql.AskedOfPersonExpression }
-
-func AskWaitsOn() string { return "select true" } // want `^askedofexpr: AskWaitsOn's query does not name AskedOfPersonExpression`

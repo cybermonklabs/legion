@@ -5,6 +5,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -62,8 +63,9 @@ func TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns(t *testing.T) {
 			t.Fatalf("%s answered other bytes during the fill, after %d reads", target, reads)
 		}
 	}
+	reader := served.requestContext(withRequestViewer(ctx, model.BrowserActor("alice")))
 	if !testwait.Until(t, "the server to read the fill of issue_resolved done", func() (bool, bool) {
-		done := served.issueResolvedFilled(ctx)
+		done := served.issueResolvedFilled(reader)
 		return done, done
 	}) {
 		t.Fatalf("the server does not read the fill of issue_resolved done after it finished")

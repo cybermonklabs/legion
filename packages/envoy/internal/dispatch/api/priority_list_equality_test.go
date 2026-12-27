@@ -76,10 +76,15 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswersOnAccessTree(t *testing.T) {
 	}
 	trace := &speedTrace{}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-	if !served.priorityMembersFilled(ctx) || !served.issueResolvedFilled(ctx) {
+	reader := served.requestContext(withRequestViewer(ctx, model.BrowserActor("alice")))
+	if !served.priorityMembersFilled(reader) || !served.issueResolvedFilled(reader) {
 		t.Fatalf("the server reads the fills of priority_members and issue_resolved done = %t and %t, want both done",
-			served.priorityMembersFilled(ctx), served.issueResolvedFilled(ctx))
+			served.priorityMembersFilled(reader), served.issueResolvedFilled(reader))
 	}
+	// The merge base's text answers the issues of every project, so its caller has to see them all.
+	seedExec(t, database, "alice on the private project's access list", `
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		select key, 'person', 'alice', jsonb_build_object('kind', 'user', 'id', owner) from projects where visibility = 'private'`)
 	mergeBase := &server{deps: Deps{Store: planCacheStore(t, database, "force_custom_plan", 4), System: database}}
 	generic := &server{deps: Deps{Store: planCacheStore(t, database, "force_generic_plan", 4), System: database}}
 	for _, query := range []string{
@@ -121,10 +126,11 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 	}
 	trace := &speedTrace{}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-	if got := served.priorityMembersFilled(ctx); got != membersDone {
+	reader := served.requestContext(withRequestViewer(ctx, model.BrowserActor("alice")))
+	if got := served.priorityMembersFilled(reader); got != membersDone {
 		t.Fatalf("the server reads the fill of priority_members done = %t, want %t", got, membersDone)
 	}
-	if got := served.issueResolvedFilled(ctx); got != resolvedDone {
+	if got := served.issueResolvedFilled(reader); got != resolvedDone {
 		t.Fatalf("the server reads the fill of issue_resolved done = %t, want %t", got, resolvedDone)
 	}
 	priorityList := listingTextsV1.selectText(false, false, source)
