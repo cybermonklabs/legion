@@ -9,8 +9,6 @@ on:
     secrets:
       PRIVATE_NAME_TERMS:
         required: true
-      DEPLOY_KEY:
-        required: true
 
 permissions: {}
 
@@ -28,14 +26,18 @@ jobs:
       attestations: write
       id-token: write
     env:
-      PI_ENVOY: ${{ fromJSON(inputs.builds).pi_envoy_build.outputs.version }}
-      PI_LEGION: ${{ fromJSON(inputs.builds).pi_legion_build.outputs.version }}
-      CLAUDE: ${{ fromJSON(inputs.builds).claude_envoy_build.outputs.version }}
-      LEGION: ${{ fromJSON(inputs.builds).legion_build.outputs.version }}
+      PI_ENVOY: ${{ fromJSON(inputs.builds).plan_releases.outputs.pi_envoy_version }}
+      PI_LEGION: ${{ fromJSON(inputs.builds).plan_releases.outputs.pi_legion_version }}
+      CLAUDE: ${{ fromJSON(inputs.builds).plan_releases.outputs.claude_envoy_version }}
+      LEGION: ${{ fromJSON(inputs.builds).plan_releases.outputs.legion_version }}
+      PI_ENVOY_STATE: ${{ fromJSON(inputs.builds).reserve_releases.outputs.pi_envoy }}
+      PI_LEGION_STATE: ${{ fromJSON(inputs.builds).reserve_releases.outputs.pi_legion }}
+      CLAUDE_STATE: ${{ fromJSON(inputs.builds).reserve_releases.outputs.claude_envoy }}
+      LEGION_STATE: ${{ fromJSON(inputs.builds).reserve_releases.outputs.legion }}
       WORKER_IMAGE: ${{ fromJSON(inputs.builds).worker_image.outputs.image }}
       WORKER_DIGEST: ${{ fromJSON(inputs.builds).worker_image.outputs.digest }}
-      ACCEPTED_PI_ENVOY: ${{ fromJSON(inputs.builds).pi_envoy_build.outputs.resolved_version }}
-      ACCEPTED_PI_LEGION: ${{ fromJSON(inputs.builds).pi_legion_build.outputs.resolved_version }}
+      ACCEPTED_PI_ENVOY: ${{ fromJSON(inputs.builds).plan_releases.outputs.pi_envoy_resolved_version }}
+      ACCEPTED_PI_LEGION: ${{ fromJSON(inputs.builds).plan_releases.outputs.pi_legion_resolved_version }}
     steps:
       - name: Check the caller
         run: |
@@ -50,43 +52,43 @@ jobs:
           sparse-checkout: .github
       - id: npm
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        if: env.PI_ENVOY != '' || env.PI_LEGION != '' || env.CLAUDE != ''
+        if: env.PI_ENVOY_STATE == 'reserved' || env.PI_LEGION_STATE == 'reserved' || env.CLAUDE_STATE == 'reserved'
         with:
           node-version: '24'
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
       - id: pi_envoy_package
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && fromJSON(inputs.builds).pi_envoy_build.result == 'success' && env.PI_ENVOY != '' }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && fromJSON(inputs.builds).pi_envoy_build.result == 'success' && env.PI_ENVOY_STATE == 'reserved' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: pi-envoy-tarball
           path: ${{ runner.temp }}/packages/pi-envoy-tarball
       - id: pi_legion_package
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && fromJSON(inputs.builds).pi_legion_build.result == 'success' && env.PI_LEGION != '' }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && fromJSON(inputs.builds).pi_legion_build.result == 'success' && env.PI_LEGION_STATE == 'reserved' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: pi-legion-tarball
           path: ${{ runner.temp }}/packages/pi-legion-tarball
       - id: claude_package
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && fromJSON(inputs.builds).claude_envoy_build.result == 'success' && env.CLAUDE != '' }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && fromJSON(inputs.builds).claude_envoy_build.result == 'success' && env.CLAUDE_STATE == 'reserved' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: claude-envoy-tarball
           path: ${{ runner.temp }}/packages/claude-envoy-tarball
       - id: codex_package
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && fromJSON(inputs.builds).claude_envoy_build.result == 'success' && env.CLAUDE != '' }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && fromJSON(inputs.builds).claude_envoy_build.result == 'success' && env.CLAUDE_STATE == 'reserved' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: codex-envoy-tarball
           path: ${{ runner.temp }}/packages/codex-envoy-tarball
       - id: download_pi_envoy_notes
-        if: ${{ !cancelled() && steps.pi_envoy_package.outcome == 'success' && fromJSON(inputs.builds).pi_envoy_build.outputs.notes == 'true' }}
+        if: ${{ !cancelled() && steps.pi_envoy_package.outcome == 'success' && fromJSON(inputs.builds).plan_releases.outputs.pi_envoy_notes == 'true' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: pi-envoy-notes
           path: ${{ runner.temp }}/notes/pi-envoy-notes
       - id: download_pi_legion_notes
-        if: ${{ !cancelled() && steps.pi_legion_package.outcome == 'success' && fromJSON(inputs.builds).pi_legion_build.outputs.notes == 'true' }}
+        if: ${{ !cancelled() && steps.pi_legion_package.outcome == 'success' && fromJSON(inputs.builds).plan_releases.outputs.pi_legion_notes == 'true' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: pi-legion-notes
@@ -94,24 +96,16 @@ jobs:
       - id: download_claude_notes
         if: >-
           !cancelled() && (steps.claude_package.outcome == 'success' || steps.codex_package.outcome == 'success') &&
-          fromJSON(inputs.builds).claude_envoy_build.outputs.notes == 'true'
+          fromJSON(inputs.builds).plan_releases.outputs.claude_envoy_notes == 'true'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: claude-envoy-notes
           path: ${{ runner.temp }}/notes/claude-envoy-notes
-      - name: Reserve the Pi Envoy release tag
-        id: pi_envoy_reserve
-        if: >-
-          !cancelled() && steps.npm.outcome == 'success' && steps.pi_envoy_package.outcome == 'success' &&
-          (fromJSON(inputs.builds).pi_envoy_build.outputs.notes != 'true' || steps.download_pi_envoy_notes.outcome == 'success')
-        env:
-          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
-        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" reserve-tag "pi-envoy-v$PI_ENVOY"'
       - name: Publish Pi Envoy
         id: pi_envoy
         if: >-
-          !cancelled() && steps.pi_envoy_reserve.outcome == 'success' && steps.npm.outcome == 'success' && steps.pi_envoy_package.outcome == 'success' &&
-          (fromJSON(inputs.builds).pi_envoy_build.outputs.notes != 'true' || steps.download_pi_envoy_notes.outcome == 'success')
+          !cancelled() && steps.npm.outcome == 'success' && steps.pi_envoy_package.outcome == 'success' &&
+          (fromJSON(inputs.builds).plan_releases.outputs.pi_envoy_notes != 'true' || steps.download_pi_envoy_notes.outcome == 'success')
         env: &release_token
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -133,19 +127,11 @@ jobs:
         with:
           artifact: pi-legion-notes
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
-      - name: Reserve the Pi Legion release tag
-        id: pi_legion_reserve
-        if: >-
-          !cancelled() && steps.npm.outcome == 'success' && steps.pi_legion_names.outcome == 'success' &&
-          (fromJSON(inputs.builds).pi_legion_build.outputs.notes != 'true' || steps.pi_legion_notes.outcome == 'success')
-        env:
-          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
-        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" reserve-tag "pi-legion-v$PI_LEGION"'
       - name: Publish Pi Legion
         id: pi_legion
         if: >-
-          !cancelled() && steps.pi_legion_reserve.outcome == 'success' && steps.npm.outcome == 'success' && steps.pi_legion_names.outcome == 'success' &&
-          (fromJSON(inputs.builds).pi_legion_build.outputs.notes != 'true' || steps.pi_legion_notes.outcome == 'success')
+          !cancelled() && steps.npm.outcome == 'success' && steps.pi_legion_names.outcome == 'success' &&
+          (fromJSON(inputs.builds).plan_releases.outputs.pi_legion_notes != 'true' || steps.pi_legion_notes.outcome == 'success')
         env: *release_token
         run: |
           mkdir -p "$RUNNER_TEMP/notes/pi-legion-notes"
@@ -172,30 +158,21 @@ jobs:
         with:
           artifact: claude-envoy-notes
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
-      - name: Reserve the Claude and Codex Envoy release tag
-        id: claude_reserve
-        if: >-
-          !cancelled() && steps.npm.outcome == 'success' &&
-          (steps.claude_names.outcome == 'success' || steps.codex_names.outcome == 'success') &&
-          (fromJSON(inputs.builds).claude_envoy_build.outputs.notes != 'true' || steps.claude_notes.outcome == 'success')
-        env:
-          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
-        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" reserve-tag "claude-envoy-v$CLAUDE"'
       - name: Publish Claude Envoy to npm
         id: claude
         if: >-
-          !cancelled() && steps.claude_reserve.outcome == 'success' && steps.npm.outcome == 'success' && steps.claude_names.outcome == 'success' &&
-          (fromJSON(inputs.builds).claude_envoy_build.outputs.notes != 'true' || steps.claude_notes.outcome == 'success')
+          !cancelled() && steps.npm.outcome == 'success' && steps.claude_names.outcome == 'success' &&
+          (fromJSON(inputs.builds).plan_releases.outputs.claude_envoy_notes != 'true' || steps.claude_notes.outcome == 'success')
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/claude-envoy "$CLAUDE" "$RUNNER_TEMP"/packages/claude-envoy-tarball/*.tgz'
       - name: Publish Codex Envoy to npm
         id: codex
         if: >-
-          !cancelled() && steps.claude_reserve.outcome == 'success' && steps.npm.outcome == 'success' && steps.codex_names.outcome == 'success' &&
-          (fromJSON(inputs.builds).claude_envoy_build.outputs.notes != 'true' || steps.claude_notes.outcome == 'success')
+          !cancelled() && steps.npm.outcome == 'success' && steps.codex_names.outcome == 'success' &&
+          (fromJSON(inputs.builds).plan_releases.outputs.claude_envoy_notes != 'true' || steps.claude_notes.outcome == 'success')
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/codex-envoy "$CLAUDE" "$RUNNER_TEMP"/packages/codex-envoy-tarball/*.tgz'
       - name: Publish the Claude and Codex Envoy release
         if: >-
-          !cancelled() && steps.claude_reserve.outcome == 'success' && steps.claude.outcome == 'success' && steps.codex.outcome == 'success'
+          !cancelled() && steps.claude.outcome == 'success' && steps.codex.outcome == 'success'
         env: *release_token
         run: |
           mkdir -p "$RUNNER_TEMP/notes/claude-envoy-notes"
@@ -206,10 +183,10 @@ jobs:
         id: worker_pair
         if: >-
           !cancelled() && steps.checkout.outcome == 'success' && fromJSON(inputs.builds).worker_image.result == 'success' &&
-          fromJSON(inputs.builds).pi_envoy_build.result == 'success' && fromJSON(inputs.builds).pi_legion_build.result == 'success' &&
-          (env.PI_ENVOY == '' || steps.pi_envoy.outcome == 'success') &&
-          (env.PI_LEGION == '' || steps.pi_legion.outcome == 'success') &&
-          (env.CLAUDE == '' || steps.claude_names.outcome == 'success')
+          (env.LEGION_STATE == 'reserved' || env.LEGION_STATE == 'skipped') &&
+          (env.PI_ENVOY_STATE == 'skipped' || steps.pi_envoy.outcome == 'success') &&
+          (env.PI_LEGION_STATE == 'skipped' || steps.pi_legion.outcome == 'success') &&
+          (env.CLAUDE_STATE == 'skipped' || steps.claude_names.outcome == 'success')
         env:
           WORKER_PI_ENVOY: ${{ fromJSON(inputs.builds).worker_image.outputs.pi_envoy_version }}
           WORKER_PI_LEGION: ${{ fromJSON(inputs.builds).worker_image.outputs.pi_legion_version }}
@@ -272,7 +249,7 @@ jobs:
           fi
       - name: Match Legion plugin versions to the release
         id: legion_pair
-        if: ${{ !cancelled() && steps.worker.outcome == 'success' && fromJSON(inputs.builds).legion_build.result == 'success' && env.LEGION != '' }}
+        if: ${{ !cancelled() && steps.worker.outcome == 'success' && fromJSON(inputs.builds).legion_build.result == 'success' && env.LEGION_STATE == 'reserved' }}
         env:
           LEGION_PI_ENVOY: ${{ fromJSON(inputs.builds).legion_build.outputs.pi_envoy_version }}
           LEGION_PI_LEGION: ${{ fromJSON(inputs.builds).legion_build.outputs.pi_legion_version }}
@@ -283,7 +260,7 @@ jobs:
             exit 1
           fi
       - id: download_legion_notes
-        if: ${{ !cancelled() && steps.legion_pair.outcome == 'success' && fromJSON(inputs.builds).legion_build.outputs.notes == 'true' }}
+        if: ${{ !cancelled() && steps.legion_pair.outcome == 'success' && fromJSON(inputs.builds).plan_releases.outputs.legion_notes == 'true' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: legion-notes
@@ -297,20 +274,14 @@ jobs:
       - id: legion_assets
         if: >-
           !cancelled() && steps.legion_pair.outcome == 'success' &&
-          (fromJSON(inputs.builds).legion_build.outputs.notes != 'true' || steps.legion_notes.outcome == 'success')
+          (fromJSON(inputs.builds).plan_releases.outputs.legion_notes != 'true' || steps.legion_notes.outcome == 'success')
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: legion-assets
           path: assets
-      - name: Reserve the Legion release tag
-        id: legion_reserve
-        if: ${{ !cancelled() && steps.legion_assets.outcome == 'success' }}
-        env:
-          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
-        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" reserve-tag "legion-v$LEGION"'
       - name: Tag the verified worker image with the Legion version
         id: worker_version
-        if: ${{ !cancelled() && steps.legion_reserve.outcome == 'success' && steps.legion_assets.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.legion_assets.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
           PRESENT: ${{ steps.held.outputs.present }}
@@ -324,12 +295,12 @@ jobs:
             skopeo copy --all --preserve-digests "$source" "docker://$WORKER_IMAGE:$LEGION"
           fi
       - id: legion_attest
-        if: ${{ !cancelled() && steps.legion_reserve.outcome == 'success' && steps.worker_version.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.worker_version.outcome == 'success' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: assets/*.tar.gz
       - name: Publish Legion
-        if: ${{ !cancelled() && steps.legion_reserve.outcome == 'success' && steps.legion_attest.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.legion_attest.outcome == 'success' }}
         env: *release_token
         run: |
           (cd assets && sha256sum -- *.tar.gz > SHA256SUMS)

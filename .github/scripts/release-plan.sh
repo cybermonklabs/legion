@@ -32,19 +32,50 @@ root=$(dirname -- "${BASH_SOURCE[0]}")
 number='(0|[1-9][0-9]*)'
 semver="^$number\\.$number\\.$number$"
 
+is_ancestor() {
+  local status=0
+  git merge-base --is-ancestor "$1" "$2" || status=$?
+  [ "$status" -le 1 ] || exit "$status"
+  return "$status"
+}
+
+skip_release() {
+  printf 'skip=true\nversion=\nprevious=%s\ntag=\nnotes=false\n' "$previous"
+  exit 0
+}
+
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-tags=$(git tag --merged HEAD --sort=-version:refname --list "$prefix*")
-base='' previous=0.0.0
-while IFS= read -r tag; do
-  candidate=${tag#"$prefix"}
+commit=$(git rev-parse --verify 'HEAD^{commit}')
+remote_tags=$(git ls-remote --tags --refs origin "refs/tags/$prefix*")
+declare -A tag_objects=()
+while read -r object ref; do
+  candidate=${ref#"refs/tags/$prefix"}
   [[ $candidate =~ $semver ]] || continue
+  tag_objects[$candidate]=$object
+done <<< "$remote_tags"
+versions=$(printf '%s\n' "${!tag_objects[@]}" | sort -rV)
+base='' previous=0.0.0 reservation='' shipped=false
+for candidate in $versions; do
+  tag=$prefix$candidate object=${tag_objects[$candidate]}
+  if ! tag_commit=$(git rev-parse --quiet --verify "$object^{commit}"); then
+    git fetch -q --no-tags --no-write-fetch-head origin "$object"
+    tag_commit=$(git rev-parse --verify "$object^{commit}")
+  fi
+  if [ "$tag_commit" = "$commit" ] && [ -z "$reservation" ]; then reservation=$candidate; fi
   if visibility=$(gh api "repos/$repo/releases/tags/$tag" --jq \
     'if .draft == false and .prerelease == false then "public"
      elif .draft == true or .prerelease == true then "unpublished"
      else error("invalid release state") end' 2>"$work/github-error"); then
     case "$visibility" in
-      public) base="refs/tags/$tag"; previous=$candidate; break ;;
+      public)
+        if is_ancestor "$tag_commit" "$commit"; then
+          base=$tag_commit previous=$candidate
+          break
+        elif is_ancestor "$commit" "$tag_commit"; then
+          shipped=true
+        fi
+        ;;
       unpublished) continue ;;
       *) printf 'Could not determine whether %s is a public release.\n' "$tag" >&2; exit 1 ;;
     esac
@@ -52,7 +83,8 @@ while IFS= read -r tag; do
     cat "$work/github-error" >&2
     exit 1
   fi
-done <<< "$tags"
+done
+if $shipped; then skip_release; fi
 
 unreleased="$package/.changes/unreleased"
 mkdir -p "$work/.changes/unreleased"
@@ -85,31 +117,27 @@ if [ -s "$work/fragments" ] || [ "$#" -gt 0 ]; then
     fi
   fi
 fi
-if [ -z "$version" ]; then
-  printf 'skip=true\nversion=\nprevious=%s\nnotes=false\n' "$previous"
-  exit 0
-fi
+if [ -z "$version" ]; then skip_release; fi
 [[ $version =~ $semver ]]
-# An interrupted publish may reserve an npm version without publishing a GitHub
-# release. Leave the notes boundary alone, but never assign that version to new bytes.
-for name in "${npm_packages[@]}"; do
-  if latest=$(npm view --json --prefer-online "$name" version); then
-    latest=$(jq -er 'strings' <<< "$latest")
-    [[ $latest =~ $semver ]]
-    greatest=$(printf '%s\n' "$version" "$latest" | sort -V | tail -n 1)
-    if [ "$greatest" = "$latest" ]; then
-      version=${latest%.*}.$((${latest##*.} + 1))
+if [ -n "$reservation" ]; then
+  version=$reservation
+else
+  for name in "${npm_packages[@]}"; do
+    if latest=$(npm view --json --prefer-online "$name" version); then
+      latest=$(jq -er 'strings' <<< "$latest")
+      [[ $latest =~ $semver ]]
+      greatest=$(printf '%s\n' "$version" "$latest" | sort -V | tail -n 1)
+      if [ "$greatest" = "$latest" ]; then
+        version=${latest%.*}.$((${latest##*.} + 1))
+      fi
+    elif ! jq -e '.error.code == "E404"' >/dev/null <<< "$latest"; then
+      exit 1
     fi
-  elif ! jq -e '.error.code == "E404"' >/dev/null <<< "$latest"; then
-    exit 1
-  fi
-done
-# A historical bare tag can reserve a name but never decides which changes shipped.
-commit=$(git rev-parse HEAD)
-while tag_commit=$(git rev-parse --quiet --verify "refs/tags/$prefix$version^{commit}"); do
-  [ "$tag_commit" != "$commit" ] || break
-  version=${version%.*}.$((${version##*.} + 1))
-done
+  done
+  while [ -n "${tag_objects[$version]:-}" ]; do
+    version=${version%.*}.$((${version##*.} + 1))
+  done
+fi
 has_notes=false
 if [ -s "$work/fragments" ]; then
   {

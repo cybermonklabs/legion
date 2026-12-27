@@ -21,11 +21,18 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/check-release-credentials.sh",
     data = [
+        ".github/actions/private-names-packed-plugin/action.yml",
+        ".github/actions/private-names-release-notes/action.yml",
         ".github/scripts/shell_commands.py",
-        ".github/scripts/verify-aws-provider.sh",
         ".github/scripts/workflow_conditions.py",
-        ":workflows",
-    ] + glob([".github/actions/**/action.y*ml"]),
+        ".github/workflows/aws-provider.yaml",
+        ".github/workflows/dispatch-ci-inputs.yaml",
+        ".github/workflows/dispatch-grant-backfill.yaml",
+        ".github/workflows/release.yaml",
+        ".github/workflows/release-envoy-infra.yaml",
+        ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/worker-image.yaml",
+    ],
     tools = ["pyyaml"],
 )
 
@@ -37,29 +44,11 @@ tool_harness_test(
     data = [
         ".github/scripts/check-release-credentials.sh",
         ".github/scripts/shell_commands.py",
-        ".github/scripts/verify-aws-provider.sh",
         ".github/scripts/workflow_conditions.py",
         ".github/workflows/dispatch-ci-inputs.yaml",
         "//bazel/sh:test-lib.sh",
     ],
     tools = ["pyyaml"],
-)
-
-# keep
-tool_harness_test(
-    name = "verify_aws_provider_test",
-    size = "small",
-    timeout = "short",
-    src = ".github/scripts/verify-aws-provider.test.sh",
-    data = [
-        ".github/scripts/release-push.sh",
-        ".github/scripts/verify-aws-provider.sh",
-    ],
-    tags = ["block-network"],
-    tools = [
-        "git",
-        "pyyaml",
-    ],
 )
 
 # keep
@@ -134,6 +123,19 @@ tool_harness_test(
     data = [
         ".github/workflows/ci.yaml",
         ".github/workflows/main-cache.yaml",
+    ],
+    tags = ["block-network"],
+    tools = ["pyyaml"],
+)
+
+# keep
+tool_harness_test(
+    name = "check_ci_workflow_steps_test",
+    size = "small",
+    src = ".github/scripts/check-ci-workflow-steps.test.sh",
+    data = [
+        ".github/scripts/check-ci-workflow-steps.sh",
+        "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
     tools = ["pyyaml"],
@@ -425,11 +427,18 @@ tool_harness_test(
     data = [
         ".github/scripts/release-bump.sh",
         ".github/scripts/release-plan.sh",
+        ".github/scripts/release-readers.sh",
+        "//packages/dispatch:release_readers",
+        "//packages/envoy/scripts:release_readers",
+        "//scripts:e2e/dispatch-live-stop.sh",
+        "//scripts/e2e/lib:release_readers",
     ],
     tools = [
+        "bun",
         "changie",
         "git",
         "jq",
+        "tar",
     ],
 )
 
@@ -439,12 +448,13 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/release-publish.test.sh",
     data = [
+        ".github/envoy-infra-targets.json",
         ".github/private-names.toml",
         ".github/scripts/check-private-names.sh",
         ".github/scripts/release-create.sh",
+        ".github/scripts/release-plan-envoy-infra.sh",
         ".github/scripts/release-publish-npm.sh",
         ".github/scripts/release-push.sh",
-        ".github/scripts/verify-aws-provider.sh",
         ".github/workflows/aws-provider.yaml",
         ".github/workflows/release.yaml",
         ".github/workflows/release-envoy-infra.yaml",

@@ -1,48 +1,113 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-provider=false
+refuse() {
+  printf '%s\n' "$1" >&2
+  exit 1
+}
+
+provider=false reserve=false
 case ${1:-} in
   --provider) provider=true; shift ;;
+  --reserve) reserve=true; shift ;;
 esac
 tag=${1:?release tag}
 repo=${GITHUB_REPOSITORY:?repository}
 sha=${GITHUB_SHA:?source commit}
-[[ $tag =~ ^[a-zA-Z0-9._-]+$ && $sha =~ ^[0-9a-f]{40}$ ]]
+[[ $tag =~ ^[a-zA-Z0-9._-]+$ && $sha =~ ^[0-9a-f]{40}$ ]] ||
+  refuse 'The release tag or the source commit is malformed.'
+number='(0|[1-9][0-9]*)'
+semver="$number\\.$number\\.$number"
+automatic_tag="^(legion|legion-envoy|pi-envoy|pi-legion|claude-envoy|envoy-infra)-v$semver$"
+provider_tag="^envoy-infra-aws-v$semver-infra8591\\.[1-9][0-9]*$"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
 
-refs=$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}")
-direct='' peeled=''
-while IFS=$'\t' read -r object ref; do
-  case $ref in
-    "refs/tags/$tag") direct=$object ;;
-    "refs/tags/$tag^{}") peeled=$object ;;
-  esac
-done <<< "$refs"
-if [ -z "$direct" ]; then
-  if [ -n "$peeled" ]; then
-    printf 'Tag %s returned a peeled record without refs/tags/%s on origin; no release was read or changed.\n' "$tag" "$tag" >&2
-  else
-    printf 'Tag %s is not reserved on origin; no release was read or changed.\n' "$tag" >&2
+read_tag() {
+  local rows object ref direct='' peeled=''
+  rows=$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}") ||
+    refuse "Reading tag $tag from origin failed."
+  while IFS=$'\t' read -r object ref; do
+    case $ref in
+      "refs/tags/$tag") direct=$object ;;
+      "refs/tags/$tag^{}") peeled=$object ;;
+    esac
+  done <<< "$rows"
+  commit=${peeled:-$direct}
+  [ -n "$commit" ] || return 0
+  [[ $direct =~ ^[0-9a-f]{40}$ ]] || refuse "Origin returned no exact record of tag $tag."
+  [ "$commit" = "$sha" ] || refuse "Tag $tag already refers to $commit, not $sha."
+}
+
+workflow_tree() {
+  local entries
+  entries=$(gh api "repos/$repo/contents/.github" --method GET -f "ref=$1") ||
+    refuse "Reading .github at $1 failed."
+  jq -er '
+    [.[] | select(.path == ".github/workflows" and .type == "dir") | .sha]
+    | if length == 1 then .[0] else error("expected one workflow directory") end
+    | strings | select(test("^[0-9a-f]{40}$"))' <<< "$entries" ||
+    refuse "GitHub returned no workflow tree at $1."
+}
+
+if $reserve; then
+  [ "$#" -eq 1 ] || refuse 'Reserve exactly one tag.'
+  if [[ $tag =~ $provider_tag ]]; then
+    provider=true
+  elif ! [[ $tag =~ $automatic_tag ]]; then
+    refuse "Tag $tag belongs to no release family."
   fi
-  exit 1
-fi
-commit=${peeled:-$direct}
-if [ "$commit" != "$sha" ]; then
-  printf 'Tag %s already refers to %s, not %s.\n' "$tag" "$commit" "$sha" >&2
-  exit 1
+  read_tag
+  if [ -z "$commit" ]; then
+    status=201
+    if ! response=$(gh api "repos/$repo/git/refs" --method POST -f "ref=refs/tags/$tag" -f "sha=$sha" \
+      2>"$work/github-error"); then
+      cat "$work/github-error" >&2
+      status=$(sed -nE 's/^gh: .* \(HTTP ([0-9]{3})\)$/\1/p' "$work/github-error")
+    fi
+    case $status in
+      201 | 403 | 422) read_tag ;;
+      *) refuse "Reserving tag $tag failed." ;;
+    esac
+    if [ "$status" = 201 ]; then
+      jq -e --arg ref "refs/tags/$tag" --arg sha "$sha" \
+        '.ref == $ref and .object.type == "commit" and .object.sha == $sha' \
+        >/dev/null <<< "$response" || refuse "GitHub returned no created tag $tag at $sha."
+    fi
+    if [ -z "$commit" ]; then
+      [ "$status" = 403 ] || refuse "Origin has no tag $tag after the reservation request."
+      main=$(gh api "repos/$repo/git/ref/heads/main") || refuse 'Reading current main failed.'
+      main=$(jq -er '
+        select(.ref == "refs/heads/main" and .object.type == "commit")
+        | .object.sha | strings | select(test("^[0-9a-f]{40}$"))' <<< "$main") ||
+        refuse 'GitHub returned no commit for current main.'
+      source_tree=$(workflow_tree "$sha")
+      main_tree=$(workflow_tree "$main")
+      [ "$source_tree" != "$main_tree" ] ||
+        refuse "GitHub refused tag $tag, and .github/workflows is the same at $sha and at main $main."
+      if $provider; then
+        refuse "GitHub refused tag $tag because workflow files on main changed after $sha. Nothing was reserved. To release this provider version, push a change to main under packages/envoy/infra/aws-provider/, .github/envoy-infra-targets.json or .github/workflows/aws-provider.yaml."
+      fi
+      printf 'Deferred tag %s: .github/workflows differs between %s and main %s.\n' "$tag" "$sha" "$main" >&2
+      echo state=deferred
+      exit 0
+    fi
+  fi
+  echo state=reserved
+  exit 0
 fi
 
 notes=${2:?notes file}
 shift 2
 if $provider; then
-  [[ $tag =~ ^envoy-infra-aws-v[0-9]+\.[0-9]+\.[0-9]+-infra8591\.[0-9]+$ ]]
+  [[ $tag =~ $provider_tag ]] || refuse "Tag $tag is not a pinned provider tag."
   for asset in "$@"; do
     name=${asset##*/}
     [[ $name =~ ^[A-Za-z0-9._-]+$ && $name != SHA256SUMS && -f $asset && ! -L $asset ]]
   done
 fi
-work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+read_tag
+[ -n "$commit" ] || refuse "Tag $tag is missing from origin. Publication needs the tag reserved before the build."
 script_dir=$(dirname -- "${BASH_SOURCE[0]}")
 
 scan() {
@@ -110,8 +175,7 @@ if release=$(gh api "repos/$repo/releases/tags/$tag" 2>"$work/github-error"); th
     printf 'Release %s is already published.\n' "$tag"
     exit 0
   fi
-  printf 'Release %s has no matching published tag.\n' "$tag" >&2
-  exit 1
+  refuse "Release $tag is a draft or has no asset list."
 fi
 if ! grep -qF '(HTTP 404)' "$work/github-error"; then
   cat "$work/github-error" >&2
@@ -122,4 +186,4 @@ if $provider; then
   set -- "$@" "$work/SHA256SUMS"
 fi
 scan "$@"
-gh release create "$tag" --repo "$repo" --verify-tag --target "$sha" --title "$tag" --notes-file "$notes" "$@"
+gh release create "$tag" --repo "$repo" --verify-tag --title "$tag" --notes-file "$notes" "$@"

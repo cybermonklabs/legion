@@ -40,10 +40,15 @@ their runfiles, and fail without it.
 The package build files declare the test targets, including the
 [host provider integration test](../host/BUILD.bazel).
 
-The [release workflow](../../../../.github/workflows/release-envoy-infra.yaml) selects the
-plugin's release inputs in its “Determine next version” step. They include packages reached by
-`go list -deps ./cmd/...`, including packages in Envoy's parent module. The infrastructure
-[README](../README.md) and topic pages do not trigger a plugin release.
+The [release workflow](../../../../.github/workflows/release.yaml) selects the
+plugin's release inputs in its “Plan every release” step.
+They include packages reached by `go list -deps ./cmd/...`, including packages in Envoy's parent module.
+The infrastructure [README](../README.md) and topic pages do not trigger a plugin release.
+
+The separate `aws-provider.yaml` workflow reserves the fixed `pins.json` version at its source before preparing or building it.
+Every reservation refusal fails that run, including one caused by changed workflow files on `main`.
+An incomplete same-source release takes the `finish` route even when its reservation job is skipped.
+A different source at that reserved version refuses; changed source inputs need the next `pins.json` build number.
 
 ## Test and development servers
 

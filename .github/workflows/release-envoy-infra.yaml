@@ -5,6 +5,9 @@ on:
       infra_version:
         type: string
         default: ''
+      infra_notes:
+        type: boolean
+        default: false
       provider_version:
         type: string
         default: ''
@@ -14,9 +17,6 @@ on:
       nats_digest:
         type: string
         default: ''
-    secrets:
-      DEPLOY_KEY:
-        required: true
 
 permissions: {}
 
@@ -115,21 +115,28 @@ jobs:
         if: inputs.infra_version != ''
         with:
           subject-path: infra-assets/*.tar.gz
-      - name: Reserve the Pulumi component release tag
-        id: infra_reserve
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: inputs.infra_version != '' && inputs.infra_notes
+        with:
+          name: envoy-infra-notes
+          path: ${{ runner.temp }}/infra-notes
+      - name: Publish the Pulumi component
         if: inputs.infra_version != ''
         env:
-          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
-        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" reserve-tag "envoy-infra-v$VERSION"'
-      - name: Publish the Pulumi component
-        if: inputs.infra_version != '' && steps.infra_reserve.outcome == 'success'
-        env:
           GH_TOKEN: ${{ github.token }}
+          HAS_NOTES: ${{ inputs.infra_notes }}
         run: |
           (cd infra-assets && sha256sum -- *.tar.gz > SHA256SUMS)
-          printf '## AWS provider\n\nUse the [AWS provider version %s](https://github.com/%s/releases/tag/envoy-infra-aws-v%s).\n' \
-            "$AWS_VERSION" "$GITHUB_REPOSITORY" "$AWS_VERSION" > notes.md
-          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "envoy-infra-v$VERSION" "$GITHUB_WORKSPACE/notes.md" infra-assets/*
+          mkdir -p "$RUNNER_TEMP/infra-notes"
+          notes="$RUNNER_TEMP/infra-notes/release-notes.md"
+          if [ "$HAS_NOTES" = true ]; then
+            test -f "$notes"
+          else
+            : > "$notes"
+          fi
+          printf '\n## AWS provider\n\nUse the [AWS provider version %s](https://github.com/%s/releases/tag/envoy-infra-aws-v%s).\n' \
+            "$AWS_VERSION" "$GITHUB_REPOSITORY" "$AWS_VERSION" >> "$notes"
+          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "envoy-infra-v$VERSION" "$notes" infra-assets/*
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         if: inputs.provider_identity != ''
         with:
@@ -142,14 +149,8 @@ jobs:
         if: inputs.provider_identity != ''
         with:
           subject-path: provider-assets/*
-      - name: Reserve the pinned AWS provider release tag
-        id: provider_reserve
-        if: inputs.provider_identity != ''
-        env:
-          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
-        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" reserve-tag "envoy-infra-aws-v$AWS_VERSION"'
       - name: Publish the pinned AWS provider
-        if: inputs.provider_identity != '' && steps.provider_reserve.outcome == 'success'
+        if: inputs.provider_identity != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

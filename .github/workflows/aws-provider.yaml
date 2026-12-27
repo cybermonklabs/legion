@@ -74,9 +74,33 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  prepare:
+  reserve:
     needs: targets
-    if: needs.targets.outputs.action == 'build' || needs.targets.outputs.action == 'finish'
+    if: needs.targets.outputs.action == 'build'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    cache-mode: none
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Reserve the provider tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.targets.outputs.version }}
+        run: |
+          reservation=$("$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "envoy-infra-aws-v$VERSION")
+          [ "$reservation" = state=reserved ]
+
+  prepare:
+    needs: [targets, reserve]
+    if: >-
+      always() && !cancelled() && needs.targets.result == 'success' &&
+      ((needs.targets.outputs.action == 'build' && needs.reserve.result == 'success') ||
+      (needs.targets.outputs.action == 'finish' && needs.reserve.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -112,6 +136,7 @@ jobs:
   build:
     name: build ${{ matrix.target }}
     needs: [targets, prepare]
+    if: always() && !cancelled() && needs.targets.result == 'success' && needs.prepare.result == 'success'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
@@ -160,6 +185,7 @@ jobs:
   verify:
     name: verify ${{ matrix.target }}
     needs: [targets, build]
+    if: always() && !cancelled() && needs.targets.result == 'success' && needs.build.result == 'success'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
@@ -171,9 +197,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: |
-            .github
-            packages/envoy/infra/aws-provider
+          sparse-checkout: packages/envoy/infra/aws-provider
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: aws-provider-source
@@ -182,17 +206,18 @@ jobs:
         with:
           name: aws-provider-${{ matrix.name }}
           path: ${{ runner.temp }}/target
-      - name: Prepare the runner, verify the schema and check the credential boundary
+      - name: Check the schema the ${{ matrix.target }} binary returns
         env:
           NAME: ${{ matrix.name }}
           VERSION: ${{ needs.targets.outputs.version }}
         run: |
-          "$GITHUB_WORKSPACE/.github/scripts/verify-aws-provider.sh" --work-dir "$RUNNER_TEMP/work" \
+          packages/envoy/infra/aws-provider/build.sh verify --work-dir "$RUNNER_TEMP/work" \
             --source-archive "$RUNNER_TEMP/source/pulumi-resource-aws-v$VERSION-source.tar.gz" \
             --archive "$RUNNER_TEMP/target/pulumi-resource-aws-v$VERSION-$NAME.tar.gz"
 
   assemble:
     needs: [targets, verify]
+    if: always() && !cancelled() && needs.targets.result == 'success' && needs.verify.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -225,14 +250,11 @@ jobs:
           path: ${{ runner.temp }}/assets/
           if-no-files-found: error
           retention-days: 7
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
 
   publish:
     needs: [targets, assemble]
+    if: always() && !cancelled() && needs.targets.result == 'success' && needs.assemble.result == 'success'
     uses: ./.github/workflows/release-envoy-infra.yaml
-    secrets:
-      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
     permissions:
       contents: write
       packages: write

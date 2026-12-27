@@ -608,11 +608,13 @@ exports_files(
         "dispatch-read.sh",
         "host-tools.sh",
         "pack-plugin.sh",
+        "plugin_pack.bzl",
         "step-models-check.ts",
     ],
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/pi-envoy:__pkg__",
+        "//packages/pi-legion:__pkg__",
     ],
 )
 
@@ -633,4 +635,15 @@ exports_files(
 exports_files(
     ["process-tree.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "release_readers",
+    testonly = True,
+    srcs = [
+        "host-tools.sh",
+        "omp-home.sh",
+    ],
+    visibility = ["//:__pkg__"],
 )
