@@ -14,6 +14,7 @@ body: |-
   The repack copy counts stored `task_run_starts` maps toward its batch limit when the source has that column, preserves their values, and still reads a row larger than the limit alone.
   Before the pass the repack check reads the copy's byte totals after a plain `VACUUM` of its three tables, which hold only the rows it inserted.
   Its one rewrite of those tables, which needs disk room for a second copy of each, is the `VACUUM FULL` before it reads the byte totals after the pass.
+  The version pass's two-build tests reuse the pinned previous release, which must register delta support, without adding another release-source repository to the shared module graph.
   A 409 `DOC_NEWER_CONTENT` that refuses a stored version by the newer schema version it declares names the element this build cannot read, as the refusal of an undeclared version does, and then the two schema versions; a version that holds no such element is refused naming the two schema versions alone.
   `scripts/corpus-copy.sh` now requires `artifact_version_forms` in a night's export and refuses a night that lacks it, naming the table, since a delta row restored without its form row would read as a file version.
 time: 2026-12-22T15:02:17Z

@@ -1956,19 +1956,9 @@ func requireReadingBuildReadsDeltas(t *testing.T, builds *twoBuilds) {
 		return found[0], true
 	})
 	if forms != strconv.Itoa(registeredVersionForms) {
-		t.Fatalf("the %s, commit %s, registers version forms %s in server_process_version_forms, want %d: it reads a delta row as a file version, so it is no reading build. VERSION_PASS_FLOOR_COMMIT in packages/envoy/scripts/dispatch-build-pins.txt, which dispatch_twobuild_previous_test gives as %s, must pin a release that registers them.",
-			builds.previousName(), builds.build.commit, forms, registeredVersionForms, versionPassFloorBuildVariable)
+		t.Fatalf("the %s, commit %s, registers version forms %s in server_process_version_forms, want %d: it reads a delta row as a file version, so it is no reading build. The previous build must carry the version-form migrations.",
+			builds.previousName(), builds.build.commit, forms, registeredVersionForms)
 	}
-}
-
-const versionPassFloorBuildVariable = "DISPATCH_VERSION_PASS_FLOOR_BUILD"
-
-func newVersionPassBuilds(t *testing.T) *twoBuilds {
-	t.Helper()
-	if _, set := os.LookupEnv(versionPassFloorBuildVariable); !set {
-		return newTwoBuilds(t)
-	}
-	return newTwoBuildsOf(t, openBuild(t, versionPassFloorBuildVariable, "--commit <VERSION_PASS_FLOOR_COMMIT>"))
 }
 
 func requireRunMembers(t *testing.T, builds *twoBuilds, document *passDocument, top int) {
@@ -2016,7 +2006,7 @@ func passTestTook(t *testing.T, began time.Time, cliReads time.Duration) {
 
 func readingBuildWritesAndReads(t *testing.T, key string, document *passDocument) (*twoBuilds, passBuild, time.Time, time.Duration) {
 	t.Helper()
-	builds := newVersionPassBuilds(t)
+	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
 	began := time.Now()
 	reading := passBuild{name: builds.previousName(), process: builds.startPrevious(t, versionPassEvery200ms()), cli: builds.previousCLI()}
@@ -2109,7 +2099,7 @@ func TestTheReadingBuildReadsEveryDeltaRowOfInterleavedSaves(t *testing.T) {
 
 func rollbackBuildReads(t *testing.T, key string, document *passDocument) {
 	t.Helper()
-	builds := newVersionPassBuilds(t)
+	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 1)
 	began := time.Now()
 	current := passBuild{name: builds.currentName(), process: builds.startCurrent(t, versionPassEvery200ms())}

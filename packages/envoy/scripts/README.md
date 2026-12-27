@@ -2302,7 +2302,7 @@ the source archive. The action cache holds the compiled results. Within a CI run
 files in another output base when the pin, floor, tools and fetch rule match. The release targets
 include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
 `:dispatch_include_parent_release`, `:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`,
-`:dispatch_rollback_floor_release`, `:dispatch_version_pass_floor_release` and `:dispatch_base_release`.
+`:dispatch_rollback_floor_release` and `:dispatch_base_release`.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
 N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the
@@ -2330,13 +2330,10 @@ as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with a Postgres
 own, and are cacheable.
 On the release route, `TWO_BUILDS_PREVIOUS` selects the full earlier commit in place of
 `PREVIOUS_RELEASE_COMMIT`. Bazel fetches that release in the repository phase, before the offline build.
-`dispatch_twobuild_previous_test` also declares the version pass floor (`VERSION_PASS_FLOOR_COMMIT`,
-the lowest build a rollback can go to once the pass has written a delta row) as
-`DISPATCH_VERSION_PASS_FLOOR_BUILD`. The version pass's two-build tests, each on one document (the
-reading build beside this one while the pass writes delta rows, and the reading build alone after a
-rollback), read with that
-build where it is set, and with the previous build where it is not, as in
-`dispatch_twobuild_same_test`, where that is this tree's own build.
+The version pass's two-build tests use that same previous build for the reading build beside this
+one while the pass writes delta rows, and for the reading build alone after a rollback.
+The previous build must carry the version-form migrations and register that it reads delta rows.
+`dispatch_twobuild_same_test` uses this tree's own build instead.
 `dispatch_twobuild_previous_test` also sets `DISPATCH_TWOBUILD_READ_BACK_RESTORE=off`, so beside the
 previous release the read-back test runs no restore subtest and no control of it, and logs why;
 `dispatch_twobuild_same_test` and `version-pass-beside.sh` run both.

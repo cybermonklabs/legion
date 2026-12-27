@@ -654,7 +654,6 @@ sh_binary(
         ("rank_first", "RANK_FIRST_COMMIT"),
         ("retry_rollback", "RETRY_ROLLBACK_COMMIT"),
         ("rollback_floor", "ROLLBACK_FLOOR_COMMIT"),
-        ("version_pass_floor", "VERSION_PASS_FLOOR_COMMIT"),
     ]
 ]
 
