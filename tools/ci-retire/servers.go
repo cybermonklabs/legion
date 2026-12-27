@@ -117,6 +117,7 @@ func startServerRegistry(parent *lifetime) (func() error, func() error, error) {
 	var serversMu sync.Mutex
 	servers := make(map[int]processIdentity)
 	var validation sync.WaitGroup
+	validating := make(chan struct{}, 1)
 	var failuresMu sync.Mutex
 	var failures error
 	recordFailure := func(err error) {
@@ -148,6 +149,14 @@ func startServerRegistry(parent *lifetime) (func() error, func() error, error) {
 			go func() {
 				defer validation.Done()
 				recordFailure(finishRegistration(processing, func(registration *registeredServer) error {
+					expiry := time.NewTimer(time.Until(registration.Deadline))
+					defer expiry.Stop()
+					select {
+					case validating <- struct{}{}:
+						defer func() { <-validating }()
+					case <-expiry.C:
+						return errors.New("server registration validation exceeded bound")
+					}
 					if err := validateRegisteredServer(parent, registration); err != nil {
 						return err
 					}
@@ -262,7 +271,6 @@ func validateRegisteredServer(parent *lifetime, registration *registeredServer) 
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), registration.Deadline)
 	defer cancel()
-	candidate.teardown = true
 	if candidate.Repository != parent.Repository || candidate.Bazel != parent.Bazel {
 		return errors.New("server registry repository or executable mismatch")
 	}

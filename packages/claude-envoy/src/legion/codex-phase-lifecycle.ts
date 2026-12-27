@@ -58,6 +58,9 @@ import { readPrivateRoleState } from "./codex-role-binding"
 const TURN_OUTCOME_BOUND_MS = 2_000
 const TURN_OUTCOME_ATTEMPTS = 3
 
+const STALE_PLUGIN_REFUSAL =
+  /^pi-legion (?:registered no daemon API contract|speaks daemon API contract [1-9]\d*); this daemon requires [1-9]\d*: the daemon is relaunching this process onto the current plugin$/u
+
 const TurnOutcome = z.strictObject({
   sequence: z.number().int().positive(),
   providerError: z
@@ -488,6 +491,18 @@ export async function runCodexPhaseLifecycle(deps: {
         return
       } catch (error: unknown) {
         if (stopping.signal.aborted) return
+        if (
+          error instanceof LegionDaemonApiError &&
+          error.status === 409 &&
+          error.refusalShape &&
+          error.code === undefined &&
+          STALE_PLUGIN_REFUSAL.test(error.detail)
+        ) {
+          warn(
+            "legion: the daemon refused the Codex turn outcome because the plugin contract changed",
+          )
+          return
+        }
         if (error instanceof LegionDaemonApiError && error.status < 500) break
         if (attempt < TURN_OUTCOME_ATTEMPTS)
           await delay(100 * attempt, undefined, { signal: stopping.signal })
