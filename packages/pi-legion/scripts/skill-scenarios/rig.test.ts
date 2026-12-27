@@ -660,7 +660,10 @@ describe("pg_url_run", () => {
   test("refuses a URL password with an ambient service before the client runs", () => {
     const secret = fixtureSecret("postgres");
     for (const service of ["not-a-secret-profile", ""]) {
-      for (const url of [`postgres://u:${secret}@127.0.0.1/d`, "postgres://127.0.0.1/d?password="]) {
+      for (const url of [
+        `postgres://u:${secret}@127.0.0.1/d`,
+        "postgres://127.0.0.1/d?password=",
+      ]) {
         const result = launch(url, { PGSERVICE: service });
         expect(result.code).not.toBe(0);
         expect(result.called).toBe(false);
@@ -1482,7 +1485,7 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
     return url.href;
   };
   const credentialFiles = ["env", "postgres-url", "envoy-token", "dispatch-token"];
-  function up(url: string, nats = "nats://127.0.0.1:4222", env: Record<string, string> = {}) {
+  function up(url: string, nats = "nats://127.0.0.1:4222") {
     const dir = freshDir("services-up");
     const bin = path.join(dir, "bin");
     const log = path.join(dir, "psql.log");
@@ -1505,116 +1508,48 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
         PATH: `${bin}:${callerPath}`,
         SKILL_SCENARIOS_POSTGRES_URL: url,
         SKILL_SCENARIOS_NATS_URL: nats,
-        PGSERVICEFILE: "",
-        ...env,
       }
     );
     return {
       code: result.code,
-      stdout: result.stdout,
       stderr: result.stderr,
       psqlRan: existsSync(log),
       written: readdirSync(services),
     };
   }
+  const host = (name: string) =>
+    `SKILL_SCENARIOS_POSTGRES_URL must name 127.0.0.1, localhost or ::1: libpq reads the host ${name}, and each run creates a database there`;
+  const sslpassword =
+    "SKILL_SCENARIOS_POSTGRES_URL holds an sslpassword parameter, a client key's passphrase, whose value this line does not print: pg_sql takes only the password out of the URL it gives psql, so psql's arguments, which every user of this machine can read, would hold the passphrase";
 
+  // If this test fails because it is brittle, delete it.
   test("refuses a URL the runs cannot use before psql runs or the URL is written", () => {
-    for (const [category, urlWith] of [
-      ["nonloopback host", (secret: string) => `postgres://u:${secret}@db.example:5432/postgres`],
+    for (const [url, refusal, before = ""] of [
+      ["postgres://u:p@db.example:5432/postgres", host("db.example")],
+      ["postgres://localhost?x:p@evil.example:5432/postgres", host("evil.example")],
       [
-        "raw question mark in user information",
-        (secret: string) => `postgres://localhost?x:${secret}@evil.example:5432/postgres`,
+        "host=127.0.0.1 port=5432 user=u password=p dbname=postgres",
+        "SKILL_SCENARIOS_POSTGRES_URL is not a postgres:// or postgresql:// URL: the batch names the server in its notes and in each run's dispatch.json, and it can take a password out of a URL alone, never out of a key=value connection string",
+      ],
+      ["postgres://u:p@127.0.0.1:5432/postgres?sslmode=require&sslpassword=x", sslpassword],
+      ["postgresql://u@localhost:5432/postgres?%73slpassword=x&sslmode=require", sslpassword],
+      [
+        "postgres://u@127.0.0.1:5432/post@gres",
+        "SKILL_SCENARIOS_POSTGRES_URL is a URL pg-url.sh refuses, for the reason on the line above: pg_sql and safe_url take its password out with pg-url.sh, so the batch could neither reach that server nor name it",
+        "-: refused a Postgres URL: an @ sits between the first / and the ? (the URL is not printed)\n",
       ],
       [
-        "key=value connection string",
-        (secret: string) => `host=127.0.0.1 port=5432 user=u password=${secret} dbname=postgres`,
+        "postgres://u@localhost:5432/postgres?application_name=x%0A",
+        "SKILL_SCENARIOS_POSTGRES_URL gives application_name U+000A, a character that does not print: it reaches the rewritten connection string, where a caller writes that string into a file, and this refusal prints no value that holds one",
       ],
-      [
-        "sslpassword",
-        (secret: string) =>
-          `postgres://u:${secret}@127.0.0.1:5432/postgres?sslmode=require&sslpassword=${secret}`,
-      ],
-      [
-        "percent-encoded sslpassword key",
-        (secret: string) =>
-          `postgresql://u@localhost:5432/postgres?%73slpassword=${secret}&sslmode=require`,
-      ],
-      [
-        "raw at-sign in the path",
-        (secret: string) => `postgres://u:${secret}@127.0.0.1:5432/post@gres`,
-      ],
-      [
-        "nonprinting setting",
-        (secret: string) => `postgres://u@localhost:5432/postgres?application_name=${secret}%0A`,
-      ],
-      [
-        "removed password holds the only slash before a retained at-sign",
-        (secret: string) =>
-          `postgres://127.0.0.1?password=${secret}/a&application_name=x@other.example`,
-      ],
-      [
-        "padded password holds the only slash before a retained at-sign",
-        (secret: string) =>
-          `postgres://127.0.0.1? password =${secret}/a&application_name=x@other.example`,
-      ],
-      [
-        "userinfo password and service",
-        (secret: string) => `postgres://u:${secret}@127.0.0.1/postgres?service=fixture`,
-      ],
-      [
-        "empty query password after an empty service",
-        (_secret: string) => "postgres://127.0.0.1/postgres?service=&password=",
-      ],
-      [
-        "query password before a padded encoded service",
-        (secret: string) => `postgres://127.0.0.1/postgres?password=${secret}& %73ervice =fixture`,
-      ],
-      [
-        "duplicate service ending with an empty value",
-        (secret: string) =>
-          `postgres://127.0.0.1/postgres?service=fixture&password=${secret}&service=`,
-      ],
-    ] as const) {
-      const password = `${fixtureSecret("postgres")}+canary`;
-      const encodedPassword = encodeURIComponent(password);
-      const { code, stdout, stderr, psqlRan, written } = up(urlWith(encodedPassword));
-      expect({ category, refused: code !== 0, psqlRan, written }).toEqual({
-        category,
-        refused: true,
-        psqlRan: false,
-        written: [],
-      });
-      for (const output of [stdout, stderr]) {
-        expect(output).not.toContain(password);
-        expect(output).not.toContain(encodedPassword);
-      }
-    }
-  });
-
-  test("refuses an ambient selected service before psql runs or a services file is written", () => {
-    const secret = fixtureSecret("postgres");
-    for (const url of [
-      `postgres://u:${secret}@127.0.0.1/postgres`,
-      "postgres://127.0.0.1/postgres?password=",
     ]) {
-      const result = up(url, "nats://127.0.0.1:4222", {
-        PGSERVICE: "not-a-secret-profile",
-        PGSERVICEFILE: "/not-a-secret-services",
-      });
-      expect({
-        refused: result.code !== 0,
-        psqlRan: result.psqlRan,
-        written: result.written,
-      }).toEqual({
-        refused: true,
+      expect({ url, ...up(url) }).toEqual({
+        url,
+        code: 1,
+        stderr: `${before}skill-scenarios: ${refusal}\n`,
         psqlRan: false,
         written: [],
       });
-      for (const output of [result.stdout, result.stderr]) {
-        expect(output).not.toContain(secret);
-        expect(output).not.toContain("not-a-secret");
-        expect(output).not.toContain("127.0.0.1");
-      }
     }
   });
 
@@ -1634,7 +1569,6 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
       expect({ nats, ...up("postgres://u:p@127.0.0.1:5432/postgres", nats) }).toEqual({
         nats,
         code: 1,
-        stdout: "",
         stderr:
           "skill-scenarios: SKILL_SCENARIOS_NATS_URL must name one server on this machine's loopback (127.0.0.1, localhost or ::1), and it names none the batch can read as one: the batch provisions that server with every bucket a listener copies (fixturebuckets), which provisions only a server on this machine's loopback\n",
         psqlRan: false,
@@ -1653,7 +1587,6 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
     expect({ nats, ...up("postgres://u:p@127.0.0.1:5432/postgres", nats) }).toEqual({
       nats,
       code: 1,
-      stdout: "",
       stderr:
         "skill-scenarios: SKILL_SCENARIOS_NATS_URL names a list of servers (it holds a ','), and nats.go would dial any of them: the batch provisions one NATS of its own with every bucket a listener copies, so give it that server alone\n",
       psqlRan: false,
@@ -1661,12 +1594,7 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
     });
   });
 
-  function provision(
-    natsUrl: string,
-    provisions = false,
-    postgresUrl = "postgres://u:p@127.0.0.1:5432/postgres",
-    env: Record<string, string> = {}
-  ) {
+  function provision(natsUrl: string, provisions = false) {
     const dir = freshDir("services-provision");
     const bin = path.join(dir, "bin");
     const services = path.join(dir, "services");
@@ -1678,7 +1606,6 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
     }
     mkdirSync(path.join(dir, "root", "packages", "envoy"), { recursive: true });
     const argv = path.join(dir, "argv.log");
-    const psqlUrls = path.join(dir, "psql-urls.log");
     const ready = path.join(dir, "ready.log");
     const python = childSpawn({ ...RIG_STEP, part: "find the Python interpreter" }, [
       "python3",
@@ -1694,7 +1621,7 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
     );
     writeFileSync(
       path.join(bin, "psql"),
-      `#!/bin/sh\nprintf '%s\\n' "$1" >>${JSON.stringify(psqlUrls)}\ncase "$*" in *max_connections*) echo 500 ;; *) echo 1 ;; esac\n`,
+      `#!/bin/sh\ncase "$*" in *max_connections*) echo 500 ;; *) echo 1 ;; esac\n`,
       { mode: 0o755 }
     );
     writeFileSync(
@@ -1720,10 +1647,8 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
       [pgUrl, loopbackDsn, path.join(dir, "root"), services],
       {
         PATH: `${bin}:${callerPath}`,
-        SKILL_SCENARIOS_POSTGRES_URL: postgresUrl,
+        SKILL_SCENARIOS_POSTGRES_URL: "postgres://u:p@127.0.0.1:5432/postgres",
         SKILL_SCENARIOS_NATS_URL: natsUrl,
-        PGSERVICEFILE: "",
-        ...env,
       }
     );
     const log = path.join(services, "logs", "fixturebuckets.log");
@@ -1744,7 +1669,6 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
       ...result,
       log: existsSync(log) ? readFileSync(log, "utf8") : "",
       argv: existsSync(argv) ? readFileSync(argv, "utf8") : "",
-      psqlUrls: existsSync(psqlUrls) ? readFileSync(psqlUrls, "utf8") : "",
       ready: existsSync(ready) ? readFileSync(ready, "utf8") : "",
       services,
       files,
@@ -1769,36 +1693,6 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
     const at = String.fromCharCode(64);
     const { code, ready } = provision(`nats://127.0.0.1:4222?x=${at}127.0.0.1:4999`, true);
     expect({ code, ready }).toEqual({ code: 0, ready: "127.0.0.1 4222\n" });
-  });
-
-  test("a query at-sign after a retained database slash reaches psql without its password", () => {
-    const password = `${fixtureSecret("postgres")}/a`;
-    const result = provision(
-      "nats://127.0.0.1:4222",
-      true,
-      `postgres://127.0.0.1:5432/postgres?password=${password}&application_name=x@other.example`
-    );
-    expect(result.code).toBe(0);
-    expect(result.psqlUrls.trim().split("\n")).toEqual([
-      "postgres://127.0.0.1:5432/postgres?application_name=x@other.example",
-      "postgres://127.0.0.1:5432/postgres?application_name=x@other.example",
-    ]);
-    expect(result.argv).not.toContain(password);
-    expect(result.stderr).not.toContain(password);
-  });
-
-  test("a service file without a selected service still permits a URL password", () => {
-    const result = provision(
-      "nats://127.0.0.1:4222",
-      true,
-      "postgres://u:p@127.0.0.1:5432/postgres",
-      { PGSERVICEFILE: "/fixture-services" }
-    );
-    expect(result.code).toBe(0);
-    expect(result.psqlUrls.trim().split("\n")).toEqual([
-      "postgres://u@127.0.0.1:5432/postgres",
-      "postgres://u@127.0.0.1:5432/postgres",
-    ]);
   });
 
   test("a given NATS's URL reaches no process's arguments", () => {

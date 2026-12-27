@@ -1,5 +1,5 @@
 kind: Fixed
-body: Keep the skill-scenario rig's URL redaction aligned with the shared PostgreSQL URL helper's TLS-password, malformed-credential, authority-preserving, and service-conflict refusals, including an empty exported PGSERVICE. The rig keeps its startup environment isolation; the helper refuses conflicting credentials at each client boundary. Allow unexported or unassigned service declarations without reading their values as export attributes. Validate the password-free client URL before running psql or writing services files.
+body: The skill-scenario rig checks that a given Postgres URL names this machine before the shared PostgreSQL URL helper reads it, and its notes print no part of a URL that the helper refuses, one with an sslpassword parameter included.
 time: 2026-12-25T20:35:00Z
 custom:
     Issue: pr12596
