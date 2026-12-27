@@ -46,10 +46,10 @@ variable [ast_sem : github_com.cedar_policy.cedar_go.x.exp.ast.Assumptions]
 variable [cedar_sem : github_com.cedar_policy.cedar_go.Assumptions]
 
 /-- A new policy joins the stored ones. -/
-theorem ownStored_insert (policies : GMap GoPolicyID Loc) (trees : GoPolicyID → GoTree) (id : GoPolicyID)
-    (l : Loc) (t : GoTree) (hnew : policies !! id = none) :
-    ownStored (GF := GF) policies trees ∗ ownPolicy l t ⊢
-      ownStored (<[id := l]> policies) (treesWith trees id t) := by
+theorem ownStored_insert (own : GoTree → IProp GF) (policies : GMap GoPolicyID Loc) (trees : GoPolicyID → GoTree)
+    (id : GoPolicyID) (l : Loc) (t : GoTree) (hnew : policies !! id = none) :
+    ownStored own policies trees ∗ ownPolicy own l t ⊢
+      ownStored own (<[id := l]> policies) (treesWith trees id t) := by
   unfold ownStored
   refine .trans ?_ (Iris.BI.BigSepM.bigSepM_insert hnew).2
   iintro ⟨Hall, Hnew⟩
@@ -64,7 +64,7 @@ theorem ownStored_insert (policies : GMap GoPolicyID Loc) (trees : GoPolicyID �
 
 /-- One row through the loop over the views. `hnew` is the duplicate check that `compile` makes first, and
 `hreads` and the two facts about types are what `ParsePolicy` gives for the row's text. -/
-theorem wp_policy_row_views (reads : GoString → GoInterface × GoInterface → Prop)
+theorem wp_policy_row_views (own : GoTree → IProp GF) (reads : GoString → GoInterface × GoInterface → Prop)
     (rows : List (GoPolicyID × GoString)) (mref : Loc) (views : GMap GoResourceKey Loc) (dq : DFrac)
     (policies : GMap GoPolicyID Loc) (before : GoResourceKey → GMap GoPolicyID Loc)
     (scopesOf : Loc → GoInterface × GoInterface) (trees : GoPolicyID → GoTree)
@@ -73,9 +73,9 @@ theorem wp_policy_row_views (reads : GoString → GoInterface × GoInterface →
     (hreads : reads text (t.Action', t.Resource')) (h₁ : ScopeTyped t.Action') (h₂ : ScopeTyped t.Resource')
     (Φ : val → IProp GF) :
     ⊢ (isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗
-        ownMap mref dq views ∗ ownViews views before ∗ ownStored policies trees ∗ ownPolicy pv.cedar' t ∗
+        ownMap mref dq views ∗ ownViews views before ∗ ownStored own policies trees ∗ ownPolicy own pv.cedar' t ∗
         (∃ w : Loc, view_ptr ↦ w) ∗ (∃ w : GoResourceKey, key_ptr ↦ w) ∗ id_ptr ↦ id ∗ p_ptr ↦ pv) -∗
-      ((ownMap mref dq views ∗ ownStored (<[id := pv.cedar']> policies) (treesWith trees id t) ∗
+      ((ownMap mref dq views ∗ ownStored own (<[id := pv.cedar']> policies) (treesWith trees id t) ∗
           (∃ w : Loc, view_ptr ↦ w) ∗ (∃ w : GoResourceKey, key_ptr ↦ w) ∗ id_ptr ↦ id ∗ p_ptr ↦ pv ∗
           ∃ (after : GoResourceKey → GMap GoPolicyID Loc) (scopesOf' : Loc → GoInterface × GoInterface),
             ownViews views after ∗
@@ -84,14 +84,14 @@ theorem wp_policy_row_views (reads : GoString → GoInterface × GoInterface →
       WP (App (App (Val (map.forRange resourceKey.ty github_com.cedar_policy.cedar_go.PolicyMap.ty)) (Val #mref))
         (Val #(viewBody view_ptr key_ptr p_ptr id_ptr))) {{ Φ }} := by
   iintro ⟨#Hpkg, Hm, Hviews, Hstored, Hpol, Hv, Hk, Hid, Hp⟩ HΦ
-  ihave Hboth : iprop(ownStored (GF := GF) policies trees ∗ ownPolicy pv.cedar' t) $$ [Hstored Hpol]
+  ihave Hboth : iprop(ownStored own policies trees ∗ ownPolicy own pv.cedar' t) $$ [Hstored Hpol]
   · iframe
-  ihave %hfresh := ownStored_new policies trees pv.cedar' t $$ Hboth
+  ihave %hfresh := ownStored_new own policies trees pv.cedar' t $$ Hboth
   icases Hboth with ⟨Hstored, Hpol⟩
   have hs : scopesWith scopesOf pv.cedar' (t.Action', t.Resource') pv.cedar' = (t.Action', t.Resource') :=
     scopesWith_same _ _ _
   unfold ownPolicy
-  icases Hpol with ⟨%tl, Hast, Heff, Hann, Hprin, Hact, Hres, Hcond, Hoff⟩
+  icases Hpol with ⟨%tl, Hast, Heff, Hann, Hprin, Hact, Hres, Hcond, Hoff, Hown⟩
   iapply (wp_compile_view_loop_retains mref views dq before
     (scopesWith scopesOf pv.cedar' (t.Action', t.Resource')) policies view_ptr key_ptr p_ptr id_ptr tl pv id hnew
     (fun k hk => retains_scopesWith _ hfresh (hkept.2 k hk)) (by rw [hs]; exact h₁) (by rw [hs]; exact h₂) Φ)
@@ -105,8 +105,8 @@ theorem wp_policy_row_views (reads : GoString → GoInterface × GoInterface →
   iintro ⟨Hm, ⟨-, Hv, Hk, Hid, Hp, Hast, Hact, Hres⟩, ⟨%after, Hviews, %hafter⟩⟩
   iapply HΦ
   iframe Hm Hv Hk Hid Hp
-  isplitl [Hstored Hast Heff Hann Hprin Hact Hres Hcond Hoff]
-  · iapply (ownStored_insert policies trees id pv.cedar' t hnew)
+  isplitl [Hstored Hast Heff Hann Hprin Hact Hres Hcond Hoff Hown]
+  · iapply (ownStored_insert own policies trees id pv.cedar' t hnew)
     iframe Hstored
     unfold ownPolicy
     iexists tl

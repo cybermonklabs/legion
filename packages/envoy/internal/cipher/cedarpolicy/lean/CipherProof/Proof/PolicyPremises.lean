@@ -101,8 +101,12 @@ variable [package_sem : github_com.sjawhar.envoy.«internal».cipher.cedarpolicy
 abbrev GoTree := github_com.cedar_policy.cedar_go.x.exp.ast.Policy
 
 /-- The `*cedar.Policy` at `l` is owned with its tree `t`. `compile` reads every field of the tree but its
-position, whose offset is here because it shows that no second policy is at `l`. -/
-def ownPolicy (l : Loc) (t : GoTree) : IProp GF :=
+position, whose offset is here because it shows that no second policy is at `l`.
+
+`own t` is the rest of the tree's memory: the arrays of its annotations and conditions, and what the
+conditions' nodes point at. `annotations` and the walk over the conditions read it, and nothing here says what
+it is. A premise that left it out would be false of them. -/
+def ownPolicy (own : GoTree → IProp GF) (l : Loc) (t : GoTree) : IProp GF :=
   iprop(∃ tl : Loc,
     structFieldRef github_com.cedar_policy.cedar_go.Policy go!"ast" l ↦ tl ∗
     structFieldRef GoTree go!"Effect" tl ↦ t.Effect' ∗
@@ -112,46 +116,50 @@ def ownPolicy (l : Loc) (t : GoTree) : IProp GF :=
     structFieldRef GoTree go!"Resource" tl ↦ t.Resource' ∗
     structFieldRef GoTree go!"Conditions" tl ↦ t.Conditions' ∗
     structFieldRef github_com.cedar_policy.cedar_go.x.exp.ast.Position go!"Offset"
-      (structFieldRef GoTree go!"Position" tl) ↦ t.Position'.Offset')
+      (structFieldRef GoTree go!"Position" tl) ↦ t.Position'.Offset' ∗
+    own t)
 
 /-- One address holds one policy. -/
-theorem ownPolicy_false (l : Loc) (t u : GoTree) : ownPolicy (GF := GF) l t ∗ ownPolicy l u ⊢ False := by
+theorem ownPolicy_false (own : GoTree → IProp GF) (l : Loc) (t u : GoTree) :
+    ownPolicy own l t ∗ ownPolicy own l u ⊢ False := by
   unfold ownPolicy
-  iintro ⟨⟨%tl, Ha, -, -, -, -, -, -, Ho⟩, ⟨%tl', Ha', -, -, -, -, -, -, Ho'⟩⟩
+  iintro ⟨⟨%tl, Ha, -, -, -, -, -, -, Ho, -⟩, ⟨%tl', Ha', -, -, -, -, -, -, Ho', -⟩⟩
   ihave %h := typedPointsto_agree_wand _ _ _ tl tl' $$ Ha Ha'
   subst h
   iapply (typedPointsto_own_false (by decide) _ _ _ (DFrac.own 1)) $$ [$Ho $Ho']
 
 /-- The stored policies, each owned with its tree. -/
-def ownStored (policies : GMap GoPolicyID Loc) (trees : GoPolicyID → GoTree) : IProp GF :=
-  iprop([∗map] id ↦ l ∈ policies, ownPolicy l (trees id))
+def ownStored (own : GoTree → IProp GF) (policies : GMap GoPolicyID Loc) (trees : GoPolicyID → GoTree) : IProp GF :=
+  iprop([∗map] id ↦ l ∈ policies, ownPolicy own l (trees id))
 
 /-- A policy beside the stored ones is at none of their addresses. -/
-theorem ownStored_new (policies : GMap GoPolicyID Loc) (trees : GoPolicyID → GoTree) (l : Loc) (t : GoTree) :
-    ownStored (GF := GF) policies trees ∗ ownPolicy l t ⊢ ⌜∀ id m, policies !! id = some m → m ≠ l⌝ := by
+theorem ownStored_new (own : GoTree → IProp GF) (policies : GMap GoPolicyID Loc) (trees : GoPolicyID → GoTree)
+    (l : Loc) (t : GoTree) :
+    ownStored own policies trees ∗ ownPolicy own l t ⊢ ⌜∀ id m, policies !! id = some m → m ≠ l⌝ := by
   iintro ⟨Hall, Hnew⟩ %id %m %hm %heq
   subst heq
   unfold ownStored
   icases (Iris.BI.BigSepM.bigSepM_delete (m := policies) (i := id) (x := m)
-    (Φ := fun (j : GoPolicyID) (w : Loc) => ownPolicy (GF := GF) w (trees j)) hm).1 $$ Hall with ⟨Hold, -⟩
-  iapply (ownPolicy_false m (trees id) t) $$ [$Hold $Hnew]
+    (Φ := fun (j : GoPolicyID) (w : Loc) => ownPolicy own w (trees j)) hm).1 $$ Hall with ⟨Hold, -⟩
+  iapply (ownPolicy_false own m (trees id) t) $$ [$Hold $Hnew]
 
 /-- What `ParsePolicy(id, text)` returns: a policy with that id, whose scopes the text can have, owned
 with its tree; or an error that `fmt` can print. `reads text s` says that the text can have the scopes `s`.
 That a scope's dynamic type is honest is Go's type system, and it is said here and nowhere else. -/
-def parsedOwns (reads : GoString → GoInterface × GoInterface → Prop) (id text : GoString) (pv : Policy)
-    (err : GoInterface) : IProp GF :=
+def parsedOwns (own : GoTree → IProp GF) (reads : GoString → GoInterface × GoInterface → Prop) (id text : GoString)
+    (pv : Policy) (err : GoInterface) : IProp GF :=
   iprop((⌜err = interface.nil ∧ pv.id' = id⌝ ∗ ∃ t : GoTree,
-      ⌜reads text (t.Action', t.Resource') ∧ ScopeTyped t.Action' ∧ ScopeTyped t.Resource'⌝ ∗ ownPolicy pv.cedar' t) ∨
+      ⌜reads text (t.Action', t.Resource') ∧ ScopeTyped t.Action' ∧ ScopeTyped t.Resource'⌝ ∗
+        ownPolicy own pv.cedar' t) ∨
     ∃ e : GoInterfaceOk, ⌜err = interface.ok e⌝ ∗ PrintableError e)
 
 /-- The premise about a function `parse` in the place of `ParsePolicy`. It is a premise: nothing here says
 that cedar-go's parser meets it. -/
-def ParsesAs (parse : val) (reads : GoString → GoInterface × GoInterface → Prop) : Prop :=
+def ParsesAs (parse : val) (own : GoTree → IProp GF) (reads : GoString → GoInterface × GoInterface → Prop) : Prop :=
   ∀ id text : GoString,
     {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy }}
       (App (App (Val parse) (Val #id)) (Val #text))
-    {{ (pv : Policy) (err : GoInterface), RET (PairV #pv #err); parsedOwns reads id text pv err }}
+    {{ (pv : Policy) (err : GoInterface), RET (PairV #pv #err); parsedOwns own reads id text pv err }}
 
 /-! ## The premise can hold -/
 
@@ -185,9 +193,10 @@ theorem allScope_typed : ScopeTyped allScope := by
   intro v h
   exact absurd (congrArg (fun g : GoInterface => match g with | .ok i => i.ty | .nil => go.string) h) all_ne_eq
 
-/-- `ParsesAs` is met by a function that makes a policy, so what is proved under it is not empty. -/
-theorem parseAll_parsesAs :
-    ParsesAs (GF := GF) parseAll (fun _ scopes => scopes = (allScope, allScope)) := by
+/-- `ParsesAs` is met by a function that makes a policy, so what is proved under it is not empty. `own` can be
+anything that holds of `allTree`, as the ownership of its two empty slices does. -/
+theorem parseAll_parsesAs (own : GoTree → IProp GF) (hown : ⊢ own allTree) :
+    ParsesAs parseAll own (fun _ scopes => scopes = (allScope, allScope)) := by
   intro id text
   iintro %Φ - HΦ
   unfold parseAll
@@ -207,6 +216,7 @@ theorem parseAll_parsesAs :
   unfold ownPolicy
   iexists t_ptr
   iframe
+  iapply hown
 
 end owned
 
