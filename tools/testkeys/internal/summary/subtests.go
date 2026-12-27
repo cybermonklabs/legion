@@ -21,9 +21,15 @@ import (
 // such code of the repository's own modules does is in the body or in what the body mentions, and
 // a module's version fixes what its code does, so each name of the scope then holds every closure
 // of it.
+//
+// Open says that the body can register a name that the Items do not list: a name that the code
+// computes, or what a function value or a method of an interface that gets the test registers; for
+// the scope of an Item, that the analysis does not read the body it runs. testing counts each
+// registration, so a name the Items list can then take another number than they say.
 type Scope struct {
 	Items    []Item `json:"items,omitempty"`
 	Escaping bool   `json:"escaping,omitempty"`
+	Open     bool   `json:"open,omitempty"`
 }
 
 // Item is one registration that a scope makes with its own *testing.T: of the constant Name, on
@@ -42,12 +48,16 @@ type Scope struct {
 //
 // With Call, the scope hands its *testing.T to the function of that ID, which is a scope too and
 // registers under the same parent.
+//
+// Many says that a loop or a function literal holds the call, so the source does not say how often
+// it registers the name, or how often the function registers its own.
 type Item struct {
 	Name    string `json:"name,omitempty"`
 	Line    int    `json:"line,omitempty"`
 	Sub     string `json:"sub,omitempty"`
 	Call    string `json:"call,omitempty"`
 	Refused string `json:"refused,omitempty"`
+	Many    bool   `json:"many,omitempty"`
 	Scope
 }
 
@@ -120,6 +130,7 @@ func (a *analysis) scope(sc scope) Scope {
 				return true
 			}
 			lit, declared, why := a.runBody(call)
+			many := insideFuncLit(stack) || insideLoop(stack)
 			if insideFuncLit(stack) {
 				out.Escaping, why = true, inLiteral
 			} else if insideLoop(stack) {
@@ -127,10 +138,12 @@ func (a *analysis) scope(sc scope) Scope {
 			}
 			name, constant := a.constantName(call)
 			if !constant {
+				out.Open = true
 				return true
 			}
 			a.named[call] = true
-			item := Item{Name: name, Line: a.line(call), Sub: declared, Refused: why}
+			item := Item{Name: name, Line: a.line(call), Sub: declared, Refused: why, Many: many}
+			item.Open = lit == nil && declared == ""
 			if lit != nil {
 				inner := sc
 				inner.dry = sc.dry || why != ""
@@ -156,7 +169,7 @@ func (a *analysis) scope(sc scope) Scope {
 			observed = true
 			id := declID(a.p.Info.Uses[callee])
 			parts, callees[callee] = append(parts, id), true
-			out.Items = append(out.Items, Item{Call: id})
+			out.Items = append(out.Items, Item{Call: id, Many: insideLoop(stack)})
 			return true
 		}
 		if !a.handsOver(parent, t) {
@@ -170,7 +183,9 @@ func (a *analysis) scope(sc scope) Scope {
 			if insideFuncLit(stack) {
 				why = inLiteral
 			}
-			out.Items = append(out.Items, Item{Call: declID(fn), Refused: why})
+			out.Items = append(out.Items, Item{Call: declID(fn), Refused: why, Many: insideFuncLit(stack) || insideLoop(stack)})
+		} else {
+			out.Open = true
 		}
 		return true
 	})
@@ -457,7 +472,7 @@ func (a *analysis) registeredBy(call *ast.CallExpr, t *ast.Ident) []Item {
 	}
 	items := slices.Clone(a.p.Registrars[declID(fn)].Items)
 	for i := range items {
-		items[i].Line, items[i].Refused = a.line(call), fn.FullName()+", a function of another module, registers it"
+		items[i].Line, items[i].Refused, items[i].Many = a.line(call), fn.FullName()+", a function of another module, registers it", true
 	}
 	return items
 }

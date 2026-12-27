@@ -35,6 +35,12 @@ Then the order in which the code registers them decides which one has the name, 
 A number that `testing` cannot reach costs nothing: only the 4,558th subtest named `before ` could take the name `before #4557`.
 `names_test.go` asks `testing` itself, over every order of many sets of names.
 
+**What `testing` counts is counted, whether it has a key or not; what the source does not count costs the names beside it their key, with a line that says why.**
+A registration without a key still takes its number, so `t.Run("same", body)` with a variable as its body moves the closure of the next `t.Run("same", …)` to `same#01`, and what that closure registers to `same#01/…`.
+The source does not count a registration that a loop or a function literal makes, that a function of another module makes, or one with a name that the code computes; nor what code registers that the walk does not read: a function value, a method of an interface or a body of another module that gets the test, a test that a value keeps, and a function that registers itself.
+Beside a registration that a loop or a function literal makes, a name that holds a number of its name, written or before a slash, has no key, and nor has the name itself; beside one whose name the source does not give, every such name of the space and of each space below it.
+A name without such a number keeps its key: whichever closure of its name runs under it, and however many of them came before, the key holds all of them, and the code that the walk does not read is in the code around it.
+
 **Code that keeps the test.**
 Code of our own modules can keep a test in a value, take it as another interface, or register with it from a function literal.
 All of that code is in the function that registers the subtests or in what it mentions, so each of those subtests holds all of it, with every closure beside its own.

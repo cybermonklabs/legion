@@ -470,10 +470,11 @@ func TestAConstantNameWithoutAKeySaysWhy(t *testing.T) {
 		line(`"wrapped"`) + "wrapped":               "it is given to wrap with the code of a subtest, and the source does not say what that registers",
 		line(`"given"`) + "given":                   "it is given to testWrap with the code of a subtest, and the source does not say what that registers",
 		line(`"valued"`) + "valued":                 "it is given to valueWrap with the code of a subtest, and the source does not say what that registers",
-		// Two registrations beside the loop have the name, so the loop's stands under its place.
+		// Two registrations beside the loop have the name, so the loop's stands under its place. It
+		// counts as testing counts it, so a literal beside it can run as same#02.
 		line(`"same", one) // in the loop`) + "same": "a loop registers it, so the source does not say how often, and TestBeside/same is the key of others",
 	}
-	keyed := []string{"TestAgain", "TestAgain/again", "TestBeside", "TestBeside/same", "TestBeside/same#01", "TestRefused", "TestRefused/own"}
+	keyed := []string{"TestAgain", "TestAgain/again", "TestBeside", "TestBeside/same", "TestBeside/same#01", "TestBeside/same#02", "TestRefused", "TestRefused/own"}
 	res := c.steps(keyed, []step{
 		{"the code of the names without a key", func() { c.edit("subs/subs_test.go", `t.Log(n)`, `t.Error(n)`) }, []string{"TestRefused", "TestRefused/own"}},
 		{"the code of a name without a key in a loop", func() { c.edit("subs/subs_test.go", `t.Run("below", one)`, `t.Run("below", one); t.Log(2)`) },

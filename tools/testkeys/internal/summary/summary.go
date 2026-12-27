@@ -30,8 +30,9 @@ package summary
 // Format names the encoding and the meaning of a Summary. A change to either bumps it, so a summary
 // an older analyser wrote is never read as a current one. Format 6 holds, beside the declarations
 // a package writes, the synthetic nodes and the registration items that give a constant-named
-// subtest a key of its own (Scope), and why each other constant name has none.
-const Format = 6
+// subtest a key of its own (Scope), and why each other constant name has none. Format 7 says too
+// which registrations the source does not count (Item.Many, Scope.Open).
+const Format = 7
 
 // Summary is the analysis of one package as one test binary compiles it.
 //

@@ -147,8 +147,8 @@ func NewGraph(sums []*summary.Summary, settings []string, pkgs []Package, tests 
 		}
 	}
 	for _, t := range g.tests {
-		regs, _ := g.gather(registered[t.name])
-		g.names(t.name, regs)
+		regs, _, open := g.gather(registered[t.name])
+		g.names(t.name, regs, open)
 	}
 	g.order = g.initLines(pkgs, byPath)
 	return g, nil
@@ -472,15 +472,16 @@ func (sc subtestScope) runs() int32 {
 }
 
 // registration is one constant-named subtest: the name it is still to be given, whether the name
-// its code wrote was the empty one, why it has no key if it has none, the name that stands for its
-// place in the source, the nodes whose code runs for it, the self node of the scope that registers
-// it and the declarations the walk expanded to reach it. A name that holds a slash makes the same
-// full name as a nesting of that depth, so a space reads one segment of it and what is left waits
-// for the space of that segment.
+// its code wrote was the empty one, why it has no key if it has none, whether the code can make it
+// any number of times, the name that stands for its place in the source, the nodes whose code runs
+// for it, the self node of the scope that registers it and the declarations the walk expanded to
+// reach it. A name that holds a slash makes the same full name as a nesting of that depth, so a
+// space reads one segment of it and what is left waits for the space of that segment.
 type registration struct {
 	name      string
 	empty     bool
 	why       string
+	many      bool
 	at        string
 	inherited []int32
 	owner     int32
@@ -490,7 +491,8 @@ type registration struct {
 
 // names gives each name of one name space a test of its own, and walks what the closures of that
 // name register under it. parent is the name the space runs under and regs the registrations that
-// land in it.
+// land in it. open says that code that runs for the space can register names that regs do not
+// list.
 //
 // testing numbers the registrations that make one full name, whatever path makes it (unique in
 // src/testing/match.go counts by the whole name), so a registration whose name holds a slash
@@ -499,17 +501,16 @@ type registration struct {
 // registers them, so each name holds the closures of all of them. Where that order also decides
 // which names there are, the registrations have no key (numberedByOrder).
 //
-// A registration without a key takes no part in the numbering, although testing counts it: its
-// code is in the self node of the scope that registers it, and so in the key of each name that it
-// can take.
-func (g *Graph) names(parent string, regs []registration) {
+// testing counts every registration, whether it has a key or not, so this does too. A
+// registration without a key gives no name its code as a closure of its own: its code is in the
+// self node of the scope that registers it, which every name of the space holds, and that self
+// node reaches the closure where the walk refused a key to what the summary keyed. What the
+// source does not count, a loop or a name it does not list, costs the names it can push their key
+// (numberedByOrder).
+func (g *Graph) names(parent string, regs []registration, open bool) {
 	var heads []string
 	here, deeper := map[string][]registration{}, map[string][]registration{}
 	for _, r := range regs {
-		if r.why != "" {
-			g.refuse(parent, r)
-			continue
-		}
 		head, rest, cut := strings.Cut(r.name, "/")
 		if len(here[head])+len(deeper[head]) == 0 {
 			heads = append(heads, head)
@@ -521,9 +522,9 @@ func (g *Graph) names(parent string, regs []registration) {
 			here[head] = append(here[head], r)
 		}
 	}
-	byOrder, made := numberedByOrder(parent, heads, here), map[string]bool{}
+	refused, made := numberedByOrder(parent, heads, here, open), map[string]bool{}
 	for _, head := range heads {
-		if len(here[head]) == 0 || byOrder[head] {
+		if len(here[head]) == 0 || refused[head] != "" {
 			continue
 		}
 		for _, name := range uniqueSubtestNames(head, len(here[head]), here[head][0].empty) {
@@ -531,14 +532,14 @@ func (g *Graph) names(parent string, regs []registration) {
 		}
 	}
 	for _, head := range heads {
-		if byOrder[head] {
+		if why := refused[head]; why != "" {
 			for _, r := range deeper[head] {
 				r.name = head + "/" + r.name
 				here[head] = append(here[head], r)
 			}
 			for _, r := range here[head] {
 				g.join(r.owner, r.scope.node)
-				r.why = "testing numbers it by the order in which it and another name are registered"
+				r.why = cmp.Or(r.why, why)
 				g.refuse(parent, r)
 			}
 			continue
@@ -546,35 +547,55 @@ func (g *Graph) names(parent string, regs []registration) {
 		if len(here[head]) > 0 {
 			var roots []int32
 			for _, r := range here[head] {
+				if r.why != "" {
+					g.join(r.owner, r.scope.node)
+					g.record(parent, r)
+					continue
+				}
 				roots = append(append(roots, r.inherited...), r.scope.node)
 			}
-			under, chain := g.gather(here[head])
+			under, chain, inside := g.gather(here[head])
 			for _, name := range uniqueSubtestNames(head, len(here[head]), here[head][0].empty) {
-				g.addSubtest(parent+"/"+name, roots)
-				g.names(parent+"/"+name, slices.Concat(under, inherit(deeper[name], chain)))
+				if roots != nil {
+					g.addSubtest(parent+"/"+name, roots)
+				}
+				g.names(parent+"/"+name, slices.Concat(under, inherit(deeper[name], chain)), open || inside)
 			}
 		}
 		if !made[head] {
-			g.names(parent+"/"+head, deeper[head])
+			g.names(parent+"/"+head, deeper[head], open)
 		}
 	}
 }
 
 // gather reads what the closures of one name register. Every one of them may run under that name,
 // so each registration inherits the nodes of all of them, which gather gives back as well, for the
-// registrations that reach the same space by another path.
-func (g *Graph) gather(here []registration) ([]registration, []int32) {
+// registrations that reach the same space by another path. What a closure without a key registers
+// has no key either. open says that one of the closures can register names that the list does not
+// hold.
+func (g *Graph) gather(here []registration) ([]registration, []int32, bool) {
 	var regs []registration
 	var chain []int32
+	open := false
 	for _, r := range here {
-		into, from := g.collect(r.scope, r.stack)
+		into, from, o := g.collect(r.scope, r.stack)
+		if r.why != "" {
+			why := r.why
+			if !strings.HasPrefix(why, aroundIt) {
+				why = aroundIt + why
+			}
+			for i := range into {
+				into[i].why = cmp.Or(into[i].why, why)
+			}
+		}
 		regs = append(regs, into...)
 		chain = append(append(chain, r.inherited...), from...)
+		open = open || o
 	}
 	for i := range regs {
 		regs[i].inherited = chain
 	}
-	return regs, chain
+	return regs, chain, open
 }
 
 // inherit gives registrations that descend into a name space the nodes whose code runs for it. A
@@ -597,13 +618,21 @@ func inherit(regs []registration, chain []int32) []registration {
 // for each of them. Where the test of the scope escapes, the scope's self node reaches all that
 // the scope registers and each function it hands the test to, so those nodes are none of the
 // functions' own. A call the walk does not expand, because it is already on the walk's stack,
-// names nothing, and the self node holds what it registers instead.
-func (g *Graph) collect(sc subtestScope, stack []int32) ([]registration, []int32) {
+// names nothing, and the self node holds what it registers instead. The flag it returns says that
+// the scope can register names that the list does not hold: its test escapes, its code computes a
+// name or hands the test to code whose registrations the walk does not read, or another module
+// can register a subtest beside them.
+func (g *Graph) collect(sc subtestScope, stack []int32) ([]registration, []int32, bool) {
 	if sc.node >= 0 {
 		g.walked[sc.node] = true
 	}
 	var regs []registration
-	chain, why := []int32{sc.runs()}, g.registrarBeside(sc)
+	var chain []int32
+	if node := sc.runs(); node >= 0 {
+		chain = append(chain, node)
+	}
+	why := g.registrarBeside(sc)
+	open := sc.Escaping || sc.Open || why != ""
 	for _, item := range sc.Items {
 		id := cmp.Or(item.Sub, item.Call)
 		node, ok := g.byID[id]
@@ -617,20 +646,23 @@ func (g *Graph) collect(sc subtestScope, stack []int32) ([]registration, []int32
 				g.join(sc.self, node)
 			}
 			if again {
+				open = true
 				continue
 			}
-			into, from := g.collect(g.scope(id, node, g.decls[node].Scope), append(slices.Clone(stack), node))
+			into, from, o := g.collect(g.scope(id, node, g.decls[node].Scope), append(slices.Clone(stack), node))
 			for i := range into {
 				into[i].why = cmp.Or(into[i].why, item.Refused, why)
+				into[i].many = into[i].many || item.Many
 			}
 			regs = append(regs, into...)
 			if item.Refused == "" && !sc.Escaping {
 				chain = append(chain, from...)
 			}
+			open = open || o
 			continue
 		}
 		// The code of a closure that has no node is in this scope's own file.
-		r := registration{name: rewriteSubtestName(item.Name), empty: item.Name == "", why: cmp.Or(item.Refused, why),
+		r := registration{name: rewriteSubtestName(item.Name), empty: item.Name == "", why: cmp.Or(item.Refused, why), many: item.Many,
 			at: g.place(sc.id, item.Line, item.Name), owner: sc.self, stack: stack, scope: subtestScope{id: sc.id, node: -1, self: -1, Scope: item.Scope}}
 		switch {
 		case id == "":
@@ -640,13 +672,15 @@ func (g *Graph) collect(sc subtestScope, stack []int32) ([]registration, []int32
 				g.join(sc.self, node)
 			}
 		case slices.Contains(stack, node):
+			// What it registers is not read again, so it is no list of all of that.
 			r.why = cmp.Or(r.why, "its body registers itself")
+			r.scope.Open = true
 		default:
 			r.scope, r.stack = g.scope(id, node, g.decls[node].Scope), append(slices.Clone(stack), node)
 		}
 		regs = append(regs, r)
 	}
-	return regs, chain
+	return regs, chain, open
 }
 
 const aroundIt = "the subtest around it has no key: "
@@ -655,19 +689,26 @@ const aroundIt = "the subtest around it has no key: "
 // why.
 type refusal struct{ at, why string }
 
-// refuse gives a name that stands in the source no key, with the reason why, and every name that
-// its code registers. Another registration of the same name can still have a key.
-func (g *Graph) refuse(parent string, r registration) {
+// record notes that a name that stands in the source has no key, with the reason why. Another
+// registration of the same name can still have a key.
+func (g *Graph) record(parent string, r registration) string {
 	name := parent + "/" + r.name
 	if r.empty {
 		name += "#00"
 	}
 	g.refused[name] = append(g.refused[name], refusal{r.at, r.why})
+	return name
+}
+
+// refuse gives a name that stands in the source no key, with the reason why, and every name that
+// its code registers, where the source does not say which name testing gives it.
+func (g *Graph) refuse(parent string, r registration) {
+	name := g.record(parent, r)
 	why := r.why
 	if !strings.HasPrefix(why, aroundIt) {
 		why = aroundIt + why
 	}
-	regs, _ := g.collect(r.scope, r.stack)
+	regs, _, _ := g.collect(r.scope, r.stack)
 	for _, inner := range regs {
 		inner.why = cmp.Or(inner.why, why)
 		g.refuse(name, inner)
@@ -677,7 +718,7 @@ func (g *Graph) refuse(parent string, r registration) {
 // join makes a self node reach what its own source does not hold: a closure it registers, or a
 // function it hands its *testing.T to whose registrations the walk does not name.
 func (g *Graph) join(self, node int32) {
-	if self >= 0 && !slices.Contains(g.refs[self], node) {
+	if self >= 0 && node >= 0 && !slices.Contains(g.refs[self], node) {
 		g.refs[self] = append(g.refs[self], node)
 	}
 }
@@ -762,9 +803,10 @@ func subtestNumber(s string) (string, int) {
 	return prefix, int(n)
 }
 
-// numberedByOrder are the names of one space, of those in heads, that testing gives no name of
-// their own in every order of the registrations. here holds the registrations that end at each
-// name of the space.
+// numberedByOrder gives why testing can give a name of one space, of those in heads, no name of its
+// own in every order of the registrations. here holds the registrations that end at each name of
+// the space, and open says that code that runs for the space can register names that they do not
+// list.
 //
 // unique in src/testing/match.go of the Go distribution numbers the registrations of one name from
 // #01, or from #00 where the name is the empty one, and it passes over a number that a
@@ -774,7 +816,10 @@ func subtestNumber(s string) (string, int) {
 // number, so "before #4557" keeps its name beside up to 4557 of "before ". A name "a/" and an empty
 // name below "a" make one full name as well, and the first of the two decides whether the numbers
 // start at #00.
-func numberedByOrder(parent string, heads []string, here map[string][]registration) map[string]bool {
+//
+// Where a loop or a function literal registers the name, or the space is open, the source does not
+// say how often testing numbers it, so every number that stands in a name beside it can count.
+func numberedByOrder(parent string, heads []string, here map[string][]registration, open bool) map[string]string {
 	type numbered struct {
 		head string
 		n    int
@@ -786,7 +831,7 @@ func numberedByOrder(parent string, heads []string, here map[string][]registrati
 			explicit[prefix] = append(explicit[prefix], numbered{head, n})
 		}
 	}
-	out, pushed := map[string]bool{}, map[string]bool{}
+	out, pushed := map[string]string{}, map[string]bool{}
 	// A name is shorter than each that adds a number to it, so it is settled first.
 	for _, name := range slices.SortedStableFunc(slices.Values(heads), func(x, y string) int { return cmp.Compare(len(x), len(y)) }) {
 		regs := here[name]
@@ -795,9 +840,10 @@ func numberedByOrder(parent string, heads []string, here map[string][]registrati
 		}
 		empty := slices.ContainsFunc(regs, func(r registration) bool { return r.empty })
 		if empty && slices.ContainsFunc(regs, func(r registration) bool { return !r.empty }) {
-			out[name] = true
+			out[name] = byOrder
 		}
-		// The numbers that testing can try for the name are those from first to below top.
+		// The numbers that testing can try for the name are those from first to below top, and any
+		// where the source does not count its registrations.
 		first, top := 1, len(regs)
 		if empty {
 			first = 0
@@ -805,27 +851,39 @@ func numberedByOrder(parent string, heads []string, here map[string][]registrati
 		if pushed[name] {
 			top++
 		}
+		uncounted := open || slices.ContainsFunc(regs, func(r registration) bool { return r.many })
+		why := byOrder
+		if uncounted {
+			why = notCounted
+		}
+		reaches := func(n int) bool { return uncounted || n < top }
 		numbers := slices.SortedFunc(slices.Values(explicit[name]), func(x, y numbered) int { return cmp.Compare(x.n, y.n) })
 		for _, e := range numbers {
-			if len(here[e.head]) == 0 || e.n >= top {
+			if len(here[e.head]) == 0 || !reaches(e.n) {
 				continue
 			}
-			out[e.head], pushed[e.head] = true, true
+			out[e.head], pushed[e.head] = cmp.Or(out[e.head], why), true
 			if e.n >= first {
-				out[name] = true
+				out[name] = cmp.Or(out[name], why)
 				top++
 			}
 		}
 		// A name that only begins the names of deeper registrations takes no number from this one,
-		// but this one can take the number that it holds.
+		// but this one can take the number that it holds, and any one where the source does not
+		// count it.
 		for _, e := range numbers {
-			if out[name] && e.n >= first && e.n < top {
-				out[e.head] = true
+			if e.n >= first && reaches(e.n) && (out[name] != "" || uncounted) {
+				out[name], out[e.head] = cmp.Or(out[name], why), cmp.Or(out[e.head], why)
 			}
 		}
 	}
 	return out
 }
+
+const (
+	byOrder    = "testing numbers it by the order in which it and another name are registered"
+	notCounted = "testing numbers it beside a registration that the source does not count: a loop or a function literal makes it, or code that the walk does not read"
+)
 
 // uniqueSubtestNames are the names testing gives k registrations of one name in one space, in
 // the order they run: unique in src/testing/match.go of the Go distribution leaves the first as it
