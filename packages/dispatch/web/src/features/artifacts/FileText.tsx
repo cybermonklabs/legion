@@ -26,34 +26,34 @@ export function FileText({
   lead?: string;
   version: Version;
 }): ReactNode {
-  const tooLarge = version.size !== undefined && version.size > TEXT_FILE_BYTES;
-  const bytes = useFileBytes(artifact, version, { enabled: !tooLarge });
+  const declaredTooLarge = version.size !== undefined && version.size > TEXT_FILE_BYTES;
+  const bytes = useFileBytes(artifact, version, { enabled: !declaredTooLarge });
   const blob = bytes.data?.blob;
+  const size = Math.max(version.size ?? 0, blob?.size ?? 0);
+  const tooLarge = size > TEXT_FILE_BYTES;
   const text = useQuery({
-    enabled: blob !== undefined,
+    enabled: blob !== undefined && !tooLarge,
     queryFn: () => (blob === undefined ? null : utf8Text(blob)),
     queryKey: ["artifact", artifact.id, "version", version.number, "utf-8"],
     staleTime: Number.POSITIVE_INFINITY,
   });
 
-  let shown: ReactNode;
-  if (tooLarge) {
-    shown = <FileLine words={textTooLarge(version.size ?? 0, TEXT_FILE_BYTES)} />;
-  } else if (typeof text.data === "string") {
-    shown = (
-      <div className={`rounded-lg border ${borderDefault} p-3`}>
-        <pre className="whitespace-pre-wrap break-words font-mono text-sm" data-file-view-drawn="">
-          {text.data}
-        </pre>
-      </div>
-    );
-  } else if (text.data === null) {
-    shown = <FileLine words={notUtf8} />;
-  } else if (bytes.isError || text.isError) {
-    shown = <FileLine failed words={readFailedLine(bytes.error ?? text.error)} />;
-  } else {
-    shown = <FileLine words={loading(artifact.name)} />;
+  if (tooLarge) return <FileLine words={textTooLarge(size, TEXT_FILE_BYTES)} />;
+  if (typeof text.data !== "string") {
+    if (text.data === null) return <FileLine words={notUtf8} />;
+    if (bytes.isError || text.isError) {
+      return <FileLine failed words={readFailedLine(bytes.error ?? text.error)} />;
+    }
+    return <FileLine words={loading(artifact.name)} />;
   }
+
+  const shown = (
+    <div className={`rounded-lg border ${borderDefault} p-3`}>
+      <pre className="whitespace-pre-wrap break-words font-mono text-sm" data-file-view-drawn="">
+        {text.data}
+      </pre>
+    </div>
+  );
 
   return lead === undefined ? (
     shown

@@ -11,7 +11,7 @@ import {
   uploadAgentFile,
   uploadIssueFile,
 } from "./api";
-import { filePage, fixtureText, uploadFixture } from "./file-kinds";
+import { filePage, fixtureText, versionPath } from "./file-kinds";
 import { sessionIds } from "./session-ids";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
@@ -20,26 +20,33 @@ import { withAlice } from "./users";
 test("a Markdown file formats and keeps raw HTML inert", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Markdown upload" });
-  const file = await uploadFixture(issue.key, "notes.md");
+  const file = await uploadIssueFile(issue.key, {
+    name: "notes.md",
+    contentType: "text/plain",
+    bytes: new TextEncoder().encode(
+      `${fixtureText("notes.md")}\n\n<!-- block file comment -->\n\nBefore <!-- inline file comment --> after.\n`
+    ),
+  });
   await withAlice(browser, async (page) => {
-    await page.goto(filePage(issue.key, file.slug));
-    await page.evaluate(() => {
-      const scratch = document.createElement("div");
-      scratch.id = "markdown-control";
-      scratch.append(
-        document
-          .createRange()
-          .createContextualFragment(
-            "<script>window.mdProbe = 1</script><img src=x onerror='window.mdProbe = 2'>"
-          )
-      );
-      document.body.append(scratch);
-    });
-    await expect.poll(() => page.evaluate(() => Reflect.get(window, "mdProbe"))).toBe(2);
-    await page.evaluate(() => {
-      document.getElementById("markdown-control")?.remove();
-      Reflect.deleteProperty(window, "mdProbe");
-    });
+    await page.goto(filePage(issue.key, file.artifact.slug));
+    const control = await page.context().newPage();
+    try {
+      await control.goto("/");
+      await control.evaluate(() => {
+        const scratch = document.createElement("div");
+        scratch.append(
+          document
+            .createRange()
+            .createContextualFragment(
+              "<script>window.mdProbe = 1</script><img src=x onerror='window.mdProbe = 2'>"
+            )
+        );
+        document.body.append(scratch);
+      });
+      await expect.poll(() => control.evaluate(() => Reflect.get(window, "mdProbe"))).toBe(2);
+    } finally {
+      await control.close();
+    }
     const view = page.getByRole("region", { name: "notes.md version 1" });
     await expect(view.getByRole("heading", { name: "Notes fixture" })).toBeVisible();
     await expect(view.getByRole("listitem")).toHaveText(["one", "two"]);
@@ -56,44 +63,123 @@ test("a Markdown file formats and keeps raw HTML inert", async ({ browser }) => 
     await expect(
       view.getByText("<img src=x onerror='window.mdProbe = 2'>", { exact: false })
     ).toBeVisible();
+    await expect(view.getByText("<!-- block file comment -->", { exact: true })).toBeVisible();
+    await expect(view.getByText("<!-- inline file comment -->", { exact: true })).toBeVisible();
+    await expect(view.locator("p", { hasText: /^Before /u })).toHaveText(
+      /^Before <!-- inline file comment --> after\.$/u
+    );
+    await expect(view.locator("script, img")).toHaveCount(0);
     await sleep(1_000);
     expect(await page.evaluate(() => Reflect.get(window, "mdProbe"))).toBeUndefined();
   });
 });
 
-// SLOW(>=2s): uploads and renders both sides of the one-MiB boundary.
+// SLOW(>=2s): uploads both sides of the one-MiB boundary and switches versions.
 test("Markdown formatting stops just above one MiB", async ({ browser }) => {
   test.setTimeout(120_000);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Markdown bounds" });
-  const make = (size: number) => {
-    const prefix = "# Bound marker\n\n";
-    return new TextEncoder().encode(prefix + "x".repeat(size - prefix.length));
-  };
-  const at = await uploadIssueFile(issue.key, {
-    name: "at.md",
+  const encoder = new TextEncoder();
+  const formattedTail = " formatted tail β";
+  const formattedHeading = "# Bound marker\n\n";
+  const formattedBody =
+    "x".repeat(1_048_576 - encoder.encode(formattedHeading + formattedTail).length) + formattedTail;
+  const overHeading = "# Text version\n\n";
+  const overTail = "\r\nText tail é.\r\n";
+  const overSource =
+    overHeading + "x".repeat(1_048_577 - encoder.encode(overHeading + overTail).length) + overTail;
+  const first = await uploadIssueFile(issue.key, {
+    name: "bound.md",
     contentType: "text/plain",
-    bytes: make(1_048_576),
+    bytes: encoder.encode(formattedHeading + formattedBody),
   });
-  const over = await uploadIssueFile(issue.key, {
-    name: "over.md",
+  await uploadIssueFile(issue.key, {
+    name: "bound.md",
     contentType: "text/plain",
-    bytes: make(1_048_577),
+    bytes: encoder.encode(overSource),
   });
   await withAlice(browser, async (page) => {
-    await page.goto(filePage(issue.key, at.artifact.slug));
-    const atView = page.getByRole("region", { name: "at.md version 1" });
-    await expect(atView.getByRole("heading", { name: "Bound marker" })).toBeVisible();
-    await expect(atView.locator("pre")).toHaveCount(0);
-    await page.goto(filePage(issue.key, over.artifact.slug));
-    const overView = page.getByRole("region", { name: "over.md version 1" });
+    await page.goto(filePage(issue.key, first.artifact.slug));
+    const overView = page.getByRole("region", { name: "bound.md version 2" });
     await expect(
       overView.getByText(
         "This Markdown file is 1,048,577 bytes. Dispatch formats Markdown files up to 1,048,576 bytes, so it shows the text.",
         { exact: true }
       )
     ).toBeVisible();
-    await expect(overView.locator("pre")).toContainText("# Bound marker");
+    const preview = overView.locator("pre");
+    await expect(preview).toBeVisible();
+    expect(
+      (await preview.textContent()) === overSource,
+      "the text preview keeps the whole uploaded file, including its final line endings"
+    ).toBe(true);
+    await expect(overView.getByRole("heading", { name: "Bound marker" })).toHaveCount(0);
+
+    await page.getByLabel("Version", { exact: true }).click();
+    await page.getByRole("option", { name: /^Version 1(?: — |$)/u }).click();
+    const atView = page.getByRole("region", { name: "bound.md version 1" });
+    await expect(atView.getByRole("heading", { name: "Bound marker" })).toBeVisible();
+    const paragraph = atView.locator("[data-file-view-drawn] .dispatch-markdown > p");
+    await expect(paragraph).toBeVisible();
+    expect(
+      (await paragraph.textContent()) === formattedBody,
+      "the formatted paragraph keeps the whole body, including its tail"
+    ).toBe(true);
+    await expect(atView.locator("pre")).toHaveCount(0);
+    await expect(atView.getByText("Text tail é.", { exact: false })).toHaveCount(0);
+  });
+});
+
+// SLOW(>=2s): uploads rejected Markdown previews and opens each error state.
+test("Markdown fallback reports why text is unavailable", async ({ browser }) => {
+  test.setTimeout(120_000);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Unavailable Markdown previews" });
+  const refused = await uploadIssueFile(issue.key, {
+    name: "too-large.md",
+    contentType: "text/plain",
+    bytes: new Uint8Array(5_242_881).fill(0x78),
+  });
+  const bytes = new Uint8Array(1_048_577).fill(0x78);
+  bytes[bytes.length - 1] = 0xe9;
+  const invalid = await uploadIssueFile(issue.key, {
+    name: "invalid.md",
+    contentType: "text/plain",
+    bytes,
+  });
+
+  await withAlice(browser, async (page) => {
+    await page.goto(filePage(issue.key, refused.artifact.slug));
+    const tooLarge = page.getByRole("region", { name: "too-large.md version 1" });
+    await expect(
+      tooLarge.getByText(
+        "This file is 5,242,881 bytes. Dispatch shows text files up to 5,242,880 bytes.",
+        { exact: true }
+      )
+    ).toBeVisible();
+    await expect.soft(tooLarge.getByText(/so it shows the text\./u)).toHaveCount(0);
+    await expect(tooLarge.locator("pre")).toHaveCount(0);
+
+    await page.goto(filePage(issue.key, invalid.artifact.slug));
+    const unreadable = page.getByRole("region", { name: "invalid.md version 1" });
+    await expect(unreadable.getByText("This file is not UTF-8 text.", { exact: true })).toBeVisible();
+    await expect.soft(unreadable.getByText(/so it shows the text\./u)).toHaveCount(0);
+    await expect(unreadable.locator("pre")).toHaveCount(0);
+  });
+
+  await withAlice(browser, async (page) => {
+    const { id, slug } = invalid.artifact;
+    const path = versionPath({ id, name: "invalid.md", slug });
+    await page.route(`**${path}`, (route) =>
+      route.fulfill({ status: 404, json: { error: "version is unavailable" } })
+    );
+    await page.goto(filePage(issue.key, slug));
+    const missing = page.getByRole("region", { name: "invalid.md version 1" });
+    await expect(
+      missing.getByText("Dispatch could not read this file (404).", { exact: true })
+    ).toBeVisible();
+    await expect.soft(missing.getByText(/so it shows the text\./u)).toHaveCount(0);
+    await expect(missing.locator("pre")).toHaveCount(0);
   });
 });
 
@@ -122,10 +208,14 @@ test("a long Markdown file preserves its paragraphs and reference links", async 
     await page.goto(filePage(issue.key, file.artifact.slug));
     const view = page.getByRole("region", { name: "long.md version 1" });
     await expect(view.getByRole("heading", { name: "Long notes" })).toBeVisible();
-    await expect(view.getByRole("link", { name: "home page" })).toHaveAttribute(
+    const opening = view.locator("p", { hasText: /^A home page /u });
+    await expect(opening).toHaveText(/^A home page and emphasis and inline code\.$/u);
+    await expect(opening.getByRole("link", { name: "home page" })).toHaveAttribute(
       "href",
       "https://example.invalid/home"
     );
+    await expect(opening.locator("em")).toHaveText([/^emphasis$/u]);
+    await expect(opening.locator("code")).toHaveText([/^inline code$/u]);
     const end = view.getByRole("heading", { name: "The end marker" });
     await expect.poll(async () => {
       await page.keyboard.press("End");
@@ -137,12 +227,18 @@ test("a long Markdown file preserves its paragraphs and reference links", async 
     await expect(boundary).toBeVisible();
     await expect(view.getByText("<b>raw html stays text</b>", { exact: true })).toBeVisible();
     await expect(view.locator("b")).toHaveCount(0);
-    await expect(view.locator("em", { hasText: /^emphasis across the lines$/u })).toHaveCount(1);
-    await expect(view.locator("code", { hasText: /^inline code$/u })).toHaveCount(2);
-    await expect(view.locator("li")).toHaveCount(2);
-    const paragraph = view.locator("p", { hasText: "A soft wrapped paragraph" });
-    await expect(paragraph).toHaveCount(1);
-    await expect(paragraph.locator("code", { hasText: /^inline code$/u })).toBeVisible();
+    const paragraph = view.locator("p", { hasText: /^A soft /u });
+    await expect(paragraph).toHaveText(
+      /^A soft wrapped paragraph with emphasis across the lines and inline\ncode\.$/u
+    );
+    await expect(paragraph.locator("em")).toHaveText([/^emphasis across the lines$/u]);
+    await expect(paragraph.locator("code")).toHaveText([/^inline\ncode$/u]);
+    await expect(paragraph.locator("code")).toHaveText(/^inline code$/u, { useInnerText: true });
+    await expect(view.locator("code")).toHaveCount(2);
+    await expect(view.getByRole("listitem")).toHaveText(["list one", "list two"]);
+    await expect(
+      view.getByText("[home]: https://example.invalid/home", { exact: true })
+    ).toHaveCount(0);
   });
 });
 

@@ -79,18 +79,18 @@ export function withoutComments(value: string): string {
   return kept.join("");
 }
 
-function rewrite(node: MdastNode): void {
+function rewrite(node: MdastNode, keepComments: boolean): void {
   const children = node.children;
   if (children === undefined) return;
   let kept: MdastNode[] | undefined;
   for (const [index, child] of children.entries()) {
     if (child.type !== "html") {
-      rewrite(child);
+      rewrite(child, keepComments);
       kept?.push(child);
       continue;
     }
     const value = child.value ?? "";
-    const shown = withoutComments(value).trim();
+    const shown = (keepComments ? value : withoutComments(value)).trim();
     if (shown === "") {
       kept ??= children.slice(0, index);
       continue;
@@ -105,8 +105,8 @@ function rewrite(node: MdastNode): void {
   }
 }
 
-export function remarkRawHtmlAsText() {
+export function remarkRawHtmlAsText(keepComments = false) {
   return (tree: MdastNode) => {
-    rewrite(tree);
+    rewrite(tree, keepComments);
   };
 }

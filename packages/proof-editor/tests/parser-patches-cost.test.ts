@@ -81,11 +81,13 @@ test("micromark-extension-gfm-footnote: footnote calls before and after unmatche
   );
 });
 
+type SourcePoint = { line: number; column: number; offset?: number };
+
 type MdastNode = {
   type: string;
   value?: string;
   children?: MdastNode[];
-  position?: { start: { offset?: number }; end: { offset?: number } };
+  position?: { start: SourcePoint; end: SourcePoint };
 };
 
 function mdastText(node: MdastNode): string {
@@ -203,19 +205,33 @@ test("micromark: a paragraph of many lines of several data tokens scales linearl
   const text = paragraph?.children?.[0];
   expect(text?.type).toBe("text");
   expect(text?.value).toBe(full.slice(0, -1));
-  expect(text?.position?.start.offset).toBe(0);
-  expect(text?.position?.end.offset).toBe(full.length - 1);
+  const start = { line: 1, column: 1, offset: 0 };
+  const end = { line: LINES[2], column: generatedLine.length, offset: full.length - 1 };
+  expect(text?.position).toEqual({ start, end });
+  expect(paragraph?.position).toEqual({ start, end });
+  expect(root.position).toEqual({
+    start,
+    end: { line: LINES[2] + 1, column: 1, offset: full.length },
+  });
 });
 
-function sourcesOf(node: MdastNode, markdown: string): [string, string][] {
-  const sources: [string, string][] = [];
+function sourcesOf(node: MdastNode, markdown: string): [string, string, MdastNode["position"]][] {
+  const sources: [string, string, MdastNode["position"]][] = [];
   const walk = (child: MdastNode) => {
     const position = child.position;
-    sources.push([child.type, markdown.slice(position?.start.offset, position?.end.offset)]);
+    sources.push([
+      child.type,
+      markdown.slice(position?.start.offset, position?.end.offset),
+      position,
+    ]);
     for (const grandchild of child.children ?? []) walk(grandchild);
   };
-  for (const child of node.children ?? []) walk(child);
+  walk(node);
   return sources;
+}
+
+function at(line: number, column: number, offset: number): SourcePoint {
+  return { line, column, offset };
 }
 
 test("micromark: merged data keeps a reference label across lines, soft breaks and hard breaks exact", () => {
@@ -264,18 +280,24 @@ test("micromark: merged data keeps a reference label across lines, soft breaks a
     ],
   });
   expect(sourcesOf(root, markdown)).toEqual([
-    ["paragraph", "alpha beta & gamma\ndelta [link one\ntwo & three] epsilon  \nzeta\\\neta"],
-    ["text", "alpha beta & gamma\ndelta "],
-    ["linkReference", "[link one\ntwo & three]"],
-    ["text", "link one\ntwo & three"],
-    ["text", " epsilon"],
-    ["break", "  \n"],
-    ["text", "zeta"],
-    ["break", "\\\n"],
-    ["text", "eta"],
+    ["root", markdown, { start: at(1, 1, 0), end: at(8, 1, 145) }],
+    [
+      "paragraph",
+      "alpha beta & gamma\ndelta [link one\ntwo & three] epsilon  \nzeta\\\neta",
+      { start: at(1, 1, 0), end: at(5, 4, 67) },
+    ],
+    ["text", "alpha beta & gamma\ndelta ", { start: at(1, 1, 0), end: at(2, 7, 25) }],
+    ["linkReference", "[link one\ntwo & three]", { start: at(2, 7, 25), end: at(3, 13, 47) }],
+    ["text", "link one\ntwo & three", { start: at(2, 8, 26), end: at(3, 12, 46) }],
+    ["text", " epsilon", { start: at(3, 13, 47), end: at(3, 21, 55) }],
+    ["break", "  \n", { start: at(3, 21, 55), end: at(4, 1, 58) }],
+    ["text", "zeta", { start: at(4, 1, 58), end: at(4, 5, 62) }],
+    ["break", "\\\n", { start: at(4, 5, 62), end: at(5, 1, 64) }],
+    ["text", "eta", { start: at(5, 1, 64), end: at(5, 4, 67) }],
     [
       "definition",
       '[Link One Two & Three]: https://example.com/target "first & second & third"',
+      { start: at(7, 1, 69), end: at(7, 76, 144) },
     ],
   ]);
 });

@@ -68,6 +68,7 @@ function FormattedMarkdown({
       <MarkdownBody
         markdown={text.data}
         onRendered={onRendered}
+        rawHtml="text-with-comments"
         resolveReferences={false}
         surface="artifact-file-markdown"
         taskComments={WHOLE_TEXT}

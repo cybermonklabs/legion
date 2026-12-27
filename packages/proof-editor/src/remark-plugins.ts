@@ -56,7 +56,9 @@ export interface ParseRemarkOptions {
 }
 
 function remarkRawHtmlPolicy(options: { readonly rawHtml: RawHtmlPolicy }) {
-  return options.rawHtml === "text" ? remarkRawHtmlAsText() : undefined;
+  return options.rawHtml === "refuse"
+    ? undefined
+    : remarkRawHtmlAsText(options.rawHtml === "text-with-comments");
 }
 
 type InlineBreakNode = {

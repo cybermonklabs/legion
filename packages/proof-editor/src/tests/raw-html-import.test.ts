@@ -87,6 +87,28 @@ await test("with rawHtml 'text', an inline HTML comment draws as nothing and inl
   );
 });
 
+await test("with rawHtml 'text-with-comments', block and inline comments remain literal", async () => {
+  const { parseMarkdown } = await createHeadlessProof();
+  const source =
+    "<!-- line one\nline two -->\n\n" +
+    "Before <!-- inline note --> and <i>literal tags</i> after.";
+  const file = parseMarkdown(source, "space", "text-with-comments");
+  const reply = parseMarkdown(source, "space", "text");
+  assert(
+    blocksOf(file)[0] === "<!-- line one\nline two -->",
+    `Expected a literal comment in the first block, got ${JSON.stringify(blocksOf(file))}`
+  );
+  const expected = "<!-- line one\nline two -->|<!-- inline note -->|<i>|</i>";
+  assert(
+    rawHtmlOf(file).join("|") === expected,
+    `Expected literal comments and tags, got ${JSON.stringify(rawHtmlOf(file))}`
+  );
+  assert(
+    rawHtmlOf(reply).join("|") === "<i>|</i>",
+    `Expected only the tags in a reply, got ${JSON.stringify(rawHtmlOf(reply))}`
+  );
+});
+
 await test("with rawHtml 'text', a body that is one raw-HTML line draws that line as its text", async () => {
   const { parseMarkdown } = await createHeadlessProof();
   const doc = parseMarkdown("<img src=x onerror=alert(1)>", "space", "text");

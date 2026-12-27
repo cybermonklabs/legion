@@ -6,7 +6,12 @@ import { createPortal } from "react-dom";
 import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
 import { ItemChip } from "./ItemChip";
-import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
+import {
+  type MarkdownEngine,
+  markdownClassName,
+  type RawHtml,
+  type SoftBreaks,
+} from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import type { ReferenceAnchor } from "./RefLink";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
@@ -251,6 +256,7 @@ type MarkdownBodyProps = {
   onRendered?: () => void;
   onPaintFailed?: () => void;
   preservePaintedNodes?: boolean;
+  rawHtml?: RawHtml;
   referenceText?: string;
   resolveReferences?: boolean;
   softBreaks?: SoftBreaks;
@@ -287,6 +293,7 @@ function PaintedBody({
   onRendered,
   onPaintFailed,
   preservePaintedNodes = false,
+  rawHtml = "text",
   referenceText = markdown,
   resolveReferences = true,
   softBreaks = "space",
@@ -369,7 +376,7 @@ function PaintedBody({
       onRendered: onRendered === undefined ? undefined : () => onRendered(),
       onPaintFailed,
       ...sliceOptions,
-      rawHtml: "text",
+      rawHtml,
       references,
       softBreaks,
       tracksDrawnReferences: gathered,
