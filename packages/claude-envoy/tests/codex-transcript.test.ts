@@ -12,6 +12,7 @@ import {
 import { type FileHandle, open } from "node:fs/promises"
 import { join } from "node:path"
 import type { AgentStreamFrame } from "@legion/contracts"
+import { addCardMark } from "@legion/envoy-client/host/card-correlation"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import {
@@ -691,8 +692,8 @@ describe("the sender of a row this plugin delivered", () => {
       },
     ],
     [
-      "an issue's card",
-      { content: sendCard, eventId: "event-1", take: sendTake },
+      "an issue's card, without its mark",
+      { content: addCardMark(sendCard, "a".repeat(64)), eventId: "event-1", take: sendTake },
       {
         at,
         card: true,
