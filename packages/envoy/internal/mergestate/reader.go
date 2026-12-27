@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -22,6 +23,7 @@ type Reader struct {
 	Now         func() time.Time
 	Log         *slog.Logger
 	NewResolver func() RepositoryResolver
+	tokens      processTokens
 }
 
 func (r *Reader) Pass(ctx context.Context) time.Time {
@@ -37,10 +39,10 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 		r.log().Warn("merge state pass could not list the records", slog.String("error", err.Error()))
 		return next
 	}
-	scope := newPassScope(recs)
+	scope := r.tokens.begin(recs)
 	if r.NewResolver != nil {
 		var resolve RepositoryResolver
-		for _, topic := range freshFirstTopics(recs) {
+		for _, topic := range scope.freshFirst(recs) {
 			if !topic.Due(r.now()) {
 				continue
 			}
@@ -58,13 +60,28 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 	return next
 }
 
+// processTokens is what this process knows of its own installation tokens, which no other Dispatch
+// process shares: the pass at which it first saw each record's InstallSeq, and the last pass in
+// which a call of it minted an owner's token, or dropped it, after an installation event. A
+// record's TokenSeq says that a call of some process held a token minted after the event, but a
+// call reads with its own process's token, so this process also mints once after it first sees
+// the event.
+type processTokens struct {
+	mu     sync.Mutex
+	pass   uint64
+	seen   map[string]seenInstall
+	minted map[string]uint64
+}
+
+type seenInstall struct{ seq, pass uint64 }
+
 // passScope is what one pass knows about installation tokens: the InstallSeq of each record when
-// the pass read the records, and the owners whose installation token a call of the pass minted. A
-// claim whose event the pass saw shares the token a call of the pass minted after that event; a
-// claim whose event came later mints its own.
+// the pass read the records. A claim whose event the pass saw shares the token a call of the pass
+// minted after that event; a claim whose event came later mints its own.
 type passScope struct {
-	seen  map[string]uint64
-	fresh map[string]bool
+	tokens *processTokens
+	pass   uint64
+	seen   map[string]uint64
 }
 
 type claimed struct {
@@ -73,11 +90,25 @@ type claimed struct {
 	need  bool
 }
 
-func newPassScope(recs []Record) *passScope {
-	scope := &passScope{seen: make(map[string]uint64, len(recs)), fresh: map[string]bool{}}
-	for _, rec := range recs {
-		scope.seen[Key(rec.PullRequest)] = rec.InstallSeq
+func (t *processTokens) begin(recs []Record) *passScope {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.pass++
+	if t.minted == nil {
+		t.minted = map[string]uint64{}
 	}
+	seen := make(map[string]seenInstall, len(recs))
+	scope := &passScope{tokens: t, pass: t.pass, seen: make(map[string]uint64, len(recs))}
+	for _, rec := range recs {
+		key := Key(rec.PullRequest)
+		scope.seen[key] = rec.InstallSeq
+		if first, ok := t.seen[key]; ok && first.seq == rec.InstallSeq {
+			seen[key] = first
+		} else {
+			seen[key] = seenInstall{seq: rec.InstallSeq, pass: t.pass}
+		}
+	}
+	t.seen = seen
 	return scope
 }
 
@@ -85,51 +116,84 @@ func ownerKey(owner string) string {
 	return strings.ToLower(contracts.SanitizeSubjectSegment(owner))
 }
 
+// needs reports whether a call for a record must read with a token minted after its installation
+// event: no call of any process held one (need), or this process has minted none since it first
+// saw the event. The caller holds t.mu.
+func (s *passScope) needs(key, owner string, installSeq uint64, need bool) bool {
+	return need || installSeq > 0 && s.tokens.minted[ownerKey(owner)] < s.tokens.seen[key].pass
+}
+
 // call returns the context a GitHub call for claims on owner's installation runs under, and a
 // function that, called once the call returns, reports whether the call held a token minted after
 // each claim's installation event.
 func (s *passScope) call(ctx context.Context, owner string, claims ...claimed) (context.Context, func() bool) {
 	key := ownerKey(owner)
+	t := s.tokens
+	t.mu.Lock()
+	mintedInPass := t.minted[key] == s.pass
 	force, uncached := false, false
 	for _, c := range claims {
 		switch {
-		case !c.need:
+		case !s.needs(c.key, owner, c.claim.InstallSeq, c.need):
 		case c.claim.InstallSeq > s.seen[c.key]:
 			force, uncached = true, true
-		case !s.fresh[key]:
+		case !mintedInPass:
 			force = true
 		}
 	}
+	t.mu.Unlock()
 	if !force {
-		shared := s.fresh[key]
-		return ctx, func() bool { return shared }
+		return ctx, func() bool { return mintedInPass }
 	}
 	call, state := withFreshToken(ctx, uncached)
 	return call, func() bool {
 		if state.minted {
-			s.fresh[key] = true
+			t.mu.Lock()
+			t.minted[key] = s.pass
+			for _, c := range claims {
+				if c.claim.InstallSeq > t.seen[c.key].seq {
+					t.seen[c.key] = seenInstall{seq: c.claim.InstallSeq, pass: s.pass}
+				}
+			}
+			t.mu.Unlock()
 		}
 		return state.minted
 	}
 }
 
-func freshFirstTopics(recs []Record) []Record {
+// served records that a record written at installSeq by the resolution of topic, under that
+// topic's claim, is served by the token the resolution's call held, as the topic is.
+func (s *passScope) served(record, topic string, installSeq uint64) {
+	t := s.tokens
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	first := t.seen[topic]
+	if first.seq != installSeq {
+		first = seenInstall{seq: installSeq, pass: s.pass}
+	}
+	t.seen[record] = first
+}
+
+func (s *passScope) freshFirst(recs []Record) []Record {
+	s.tokens.mu.Lock()
+	defer s.tokens.mu.Unlock()
 	var topics []Record
+	var needs []bool
 	for _, rec := range recs {
 		if rec.TopicOnly && validNumber(rec.Number) {
 			topics = append(topics, rec)
+			needs = append(needs, s.needs(Key(rec.PullRequest), rec.Owner, rec.InstallSeq, rec.needsFreshToken()))
 		}
 	}
-	slices.SortStableFunc(topics, func(a, b Record) int {
-		switch {
-		case a.needsFreshToken() == b.needsFreshToken():
-			return 0
-		case a.needsFreshToken():
-			return -1
+	var first, rest []Record
+	for i, topic := range topics {
+		if needs[i] {
+			first = append(first, topic)
+		} else {
+			rest = append(rest, topic)
 		}
-		return 1
-	})
-	return topics
+	}
+	return append(first, rest...)
 }
 
 func (r *Reader) resolveTopic(ctx context.Context, b Bucket, scope *passScope, resolve RepositoryResolver, rec Record) {
@@ -144,7 +208,8 @@ func (r *Reader) resolveTopic(ctx context.Context, b Bucket, scope *passScope, r
 	}
 	rec = current
 	claim := *rec.Claim
-	call, done := scope.call(ctx, rec.Owner, claimed{key: Key(rec.PullRequest), claim: claim, need: rec.needsFreshToken()})
+	need := rec.needsFreshToken()
+	call, done := scope.call(ctx, rec.Owner, claimed{key: Key(rec.PullRequest), claim: claim, need: need})
 	canonicals, err := resolve(call, rec.PullRequest)
 	held := done()
 	if err == nil && len(canonicals) == 0 {
@@ -153,13 +218,20 @@ func (r *Reader) resolveTopic(ctx context.Context, b Bucket, scope *passScope, r
 	if err == nil {
 		for _, canonical := range canonicals {
 			canonical.TopicOnly = false
-			_, _, err = update(b, canonical, true, func(current *Record) error {
+			var written Record
+			written, _, err = update(b, canonical, true, func(current *Record) error {
 				if !current.Merged {
 					if current.Standing == nil {
 						current.Owe("")
 					}
 					current.InterestUntil = max(current.InterestUntil, rec.InterestUntil)
 					current.InstallationRetries = max(current.InstallationRetries, rec.InstallationRetries)
+					// The repositories the listing found may be the ones the topic's event added, so a
+					// read of them needs a token minted after that event, as the topic's call did.
+					current.InstallSeq = max(current.InstallSeq, claim.InstallSeq)
+					if held || !need {
+						current.heldFreshToken(claim)
+					}
 					for _, session := range rec.Observed {
 						if !slices.Contains(current.Observed, session) {
 							current.Observed = append(current.Observed, session)
@@ -170,6 +242,9 @@ func (r *Reader) resolveTopic(ctx context.Context, b Bucket, scope *passScope, r
 			})
 			if err != nil {
 				break
+			}
+			if written.InstallSeq == claim.InstallSeq {
+				scope.served(Key(written.PullRequest), Key(rec.PullRequest), claim.InstallSeq)
 			}
 		}
 	}

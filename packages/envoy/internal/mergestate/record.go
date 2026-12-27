@@ -65,12 +65,15 @@ type Record struct {
 	OwedSeq    uint64 `json:"owed_seq,omitempty"`
 	Resolved   bool   `json:"resolved,omitempty"`
 	NextReadAt int64  `json:"next_read_at,omitempty"`
-	// InstallSeq counts the installation events that covered the record while a read was owed, and
-	// TokenSeq is the highest InstallSeq for which a call for the record held a token minted after
-	// that event. A token minted before repositories were added to an installation may not see them,
-	// so while TokenSeq < InstallSeq the record's next call reads with a token minted after the
-	// event (FreshToken). Neither falls: the listener sets InstallSeq one past both, and a reply
-	// raises TokenSeq only to the InstallSeq its claim saw, so a reply never spends a newer event.
+	// InstallSeq counts the installation events that covered the record while a read was owed, or
+	// that covered the topic whose resolution wrote it, and TokenSeq is the highest InstallSeq for
+	// which a call for the record held a token minted after that event. A token minted before
+	// repositories were added to an installation may not see them, so while TokenSeq < InstallSeq
+	// the record's next call reads with a token minted after the event (FreshToken). Neither falls:
+	// the listener sets InstallSeq one past both, and a reply raises TokenSeq only to the InstallSeq
+	// its claim saw, so a reply never spends a newer event. Each Dispatch process has its own token,
+	// so a process that has not minted since it first saw the record's InstallSeq mints too
+	// (Reader.tokens).
 	InstallSeq uint64 `json:"install_seq,omitempty"`
 	TokenSeq   uint64 `json:"token_seq,omitempty"`
 	// AwaitsEvent names the event a read waits for instead of the 30-second ladder:
