@@ -402,6 +402,7 @@ class LoadedLedgerTest(unittest.TestCase):
                     with self.assertRaises(ledger.SourceError) as refused:
                         ledger.load_passages(root / 'passages.jsonl', endpoint, token_file)
                     self.assertTrue(refused.exception.__context__.fp.closed)
+                    del refused
                     gc.collect()
                 self.assertEqual([str(w.message) for w in caught if w.category is ResourceWarning], [])
             finally:
