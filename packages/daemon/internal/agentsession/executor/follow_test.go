@@ -46,7 +46,10 @@ func (r *rig) panicOnResults(panics int32) {
 	}
 	r.t.Cleanup(func() { _ = e.Close() })
 	inc, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Registration{
-		Executor: sessionlog.Executor{ID: cfg.ID, URL: "http://127.0.0.1:1", Token: "test"},
+		Executor:    sessionlog.Executor{ID: cfg.ID, URL: "http://127.0.0.1:1", Token: "test", Incarnation: uuid.New()},
+		HostRef:     "rig-host",
+		Evidence:    "reaper",
+		RecordDirID: uuid.New(),
 	})
 	if err != nil {
 		r.t.Fatal(err)

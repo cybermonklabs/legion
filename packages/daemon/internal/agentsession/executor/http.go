@@ -38,16 +38,17 @@ var ErrUnreachable = errors.New("executor: no answer from the executor")
 const maxCommand = 64 << 20
 
 const (
-	codeFenced        = "fenced"
-	codeStale         = "stale"
-	codeHasRecord     = "has_record"
-	codeStarted       = "started"
-	codeResultExists  = "result_exists"
-	codeCancelled     = "cancelled"
-	codeUnauthorized  = "unauthorized"
-	codeRecordDirLost = "record_dir_lost"
-	codeNotStarted    = "not_started"
-	codeNoEvidence    = "no_evidence"
+	codeFenced          = "fenced"
+	codeStale           = "stale"
+	codeHasRecord       = "has_record"
+	codeStarted         = "started"
+	codeResultExists    = "result_exists"
+	codeCancelled       = "cancelled"
+	codeUnauthorized    = "unauthorized"
+	codeRecordDirLost   = "record_dir_lost"
+	codeNotStarted      = "not_started"
+	codeNoEvidence      = "no_evidence"
+	codeStaleGeneration = "stale_generation"
 )
 
 type failure struct {
@@ -115,6 +116,8 @@ func serve[T any](do func(context.Context, T) (any, error)) http.HandlerFunc {
 			f.Code = codeNotStarted
 		case errors.Is(err, ErrNoEvidence):
 			f.Code = codeNoEvidence
+		case errors.Is(err, ErrStaleGeneration):
+			f.Code = codeStaleGeneration
 		}
 		f.Error = err.Error()
 		status := http.StatusInternalServerError
@@ -221,6 +224,8 @@ func (c *Client) call(ctx context.Context, path string, cmd, out any) error {
 		return fmt.Errorf("%w: %s", ErrNotStarted, f.Error)
 	case codeNoEvidence:
 		return fmt.Errorf("%w: %s", ErrNoEvidence, f.Error)
+	case codeStaleGeneration:
+		return fmt.Errorf("%w: %s", ErrStaleGeneration, f.Error)
 	case codeUnauthorized:
 		return fmt.Errorf("%w (%s)", ErrUnauthorized, path)
 	}

@@ -37,7 +37,6 @@ import (
 	"io/fs"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -64,6 +63,20 @@ type Log interface {
 	FullChunks(ctx context.Context, sid uuid.UUID, callID string, size int) (int, error)
 	Head(ctx context.Context, sid uuid.UUID) (sessionlog.Head, error)
 	CanStopToolSession(ctx context.Context, sid uuid.UUID, epoch int64) (bool, error)
+	// ReserveToolAttempt admits one fork before it is made. A reaper-kind reservation is the
+	// only launch that opens a generation; a call must name the generation its reaper recorded.
+	ReserveToolAttempt(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, epoch int64, req sessionlog.LaunchRequest) (sessionlog.LaunchTicket, error)
+	// ConsumeLaunchTicket takes an admitted attempt's fork right, once, recording the identity
+	// of the process that will fork. A repeat, a replaced reporter, a seal or a stop answers
+	// false, and then nothing may fork.
+	ConsumeLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, f sessionlog.Forker) (bool, error)
+	// AbortLaunchTicket closes a right with the proof that no fork followed it.
+	AbortLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, proof string) error
+	// HandoffLaunchTicket closes the reaper's own right against the child it became, binding
+	// every inside right of that generation to the child's identity rather than to the
+	// executor's, which is the process that consumed the reaper's right before the reaper
+	// existed.
+	HandoffLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, detail string, child sessionlog.Forker) error
 }
 
 // Program runs a call: exactly one of Argv (looked up on the session's PATH) and File
@@ -80,10 +93,22 @@ type Resolver func(name string, args json.RawMessage) (Program, error)
 
 // Config is an executor's setting.
 type Config struct {
-	ID                   string
-	Dir                  string
-	OutputDir            string
-	Toolwrap             string
+	ID string
+	// Token is this executor's bearer, which the log authenticates on every admission. It is the
+	// same token the registration carries.
+	Token string
+	// URL is where the driver reaches this executor, as the registration records it.
+	URL string
+	// CgroupRoot is the delegated cgroup v2 subtree this executor places a session's processes
+	// in. Empty means this executor runs where it has none, and a generation then names the
+	// cgroup this executor is itself in, as a scope it may never kill as a group.
+	CgroupRoot string
+	Dir        string
+	OutputDir  string
+	Toolwrap   string
+	// Reaper is the supervisor binary that forks this executor's tools. Empty takes it from
+	// beside this executable, as the helper is taken.
+	Reaper               string
 	User                 *toolwrap.Identity
 	EnableToolNamespaces bool
 	Resolve              Resolver
@@ -176,6 +201,11 @@ var (
 	// empty outcome list would read as "no incarnation owes evidence" and settle a stop whose
 	// processes were never examined, so the refusal is explicit.
 	ErrNoEvidence = errors.New("executor: this executor cannot collect process evidence for the stop request")
+	// ErrStaleGeneration is the log refusing to open this executor's generation, because the
+	// previous one is neither lost nor discharged. It arrives before the reaper is bound and so
+	// before any tool can fork: no process of this generation exists, and none ever did. The
+	// driver settles the call as not started and claims no evidence for the generation.
+	ErrStaleGeneration = errors.New("executor: the log refused this generation; the previous one is neither lost nor discharged")
 )
 
 const (
@@ -208,6 +238,12 @@ type Executor struct {
 	told            map[uuid.UUID]struct{}
 
 	directoryFallback sync.Once
+
+	// generationsMu guards the per-session generation state. A session's own lock inside it
+	// serialises opening that session's generation, so one admission happens at a time and the
+	// instance is recorded before anything of that generation forks.
+	generationsMu sync.Mutex
+	generations   map[uuid.UUID]*sessionState
 
 	mu               sync.Mutex
 	sessions         map[uuid.UUID]*session
@@ -267,6 +303,20 @@ func newOnOS(cfg *Config, goos string) (*Executor, error) {
 	if err := supervisorPresent(cfg.Toolwrap); err != nil {
 		return nil, err
 	}
+	settled, err := settleDirs(cfg)
+	if err != nil {
+		return nil, err
+	}
+	locks, err := lockDirs(settled...)
+	if err != nil {
+		return nil, err
+	}
+	return newWithLocks(cfg, locks)
+}
+
+// settleDirs makes the record and output directories absolute and present, and answers the paths
+// whose locks this executor must hold.
+func settleDirs(cfg *Config) ([]string, error) {
 	if cfg.OutputDir == "" {
 		cfg.OutputDir = cfg.Dir
 	}
@@ -282,15 +332,18 @@ func newOnOS(cfg *Config, goos string) (*Executor, error) {
 			return nil, fmt.Errorf("executor: %w", err)
 		}
 	}
-	locks, err := lockDirs(cfg.Dir, cfg.OutputDir)
-	if err != nil {
-		return nil, err
-	}
+	return []string{cfg.Dir, cfg.OutputDir}, nil
+}
+
+// newWithLocks builds the executor over directory locks the caller already holds, which is how
+// Prepared hands over the directories it took before registration.
+func newWithLocks(cfg *Config, locks []lockedDirectory) (*Executor, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &Executor{
 		cfg: *cfg, locks: locks, ctx: ctx, cancel: cancel, lost: make(chan struct{}),
 		identityPath: filepath.Join(cfg.Dir, ".identity"), identity: uuid.NewString() + "\n",
 		sessions: map[uuid.UUID]*session{}, watching: map[callKey]bool{}, told: map[uuid.UUID]struct{}{},
+		generations: map[uuid.UUID]*sessionState{},
 	}
 	if cfg.EnableToolNamespaces {
 		var err error
@@ -608,7 +661,28 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		e.removeCall(r.Session, r.Call, spec.Output)
 		return err
 	}
-	sup, err := e.startToolwrap(ctx, &spec)
+	// Nothing of this session forks until the log has opened its generation, named the cgroup
+	// instance that generation's processes belong to, and granted this call's fork right. A
+	// refusal here is a tool that never ran, not a tool that failed.
+	gen, err := e.openGeneration(ctx, e.sessionState(r.Session), r.Session, r.Epoch)
+	if err != nil {
+		e.removeCall(r.Session, r.Call, spec.Output)
+		return err
+	}
+	// A call's fork right is inside the reaper's generation, so the reaper must be the process
+	// that takes it. Until this executor hands the tool to its reaper, it refuses rather than
+	// forking the tool itself: a record that says a process came from the reaper when the
+	// executor forked it is worse than a call that did not run.
+	if gen.launcher == nil {
+		e.removeCall(r.Session, r.Call, spec.Output)
+		return fmt.Errorf("%w: %w", ErrNotStarted, ErrNoReaperLaunch)
+	}
+	attempt, _, err := e.admitLaunch(ctx, r.Session, r.Epoch, r.Call, gen)
+	if err != nil {
+		e.removeCall(r.Session, r.Call, spec.Output)
+		return err
+	}
+	sup, err := e.startToolwrap(ctx, &spec, gen, attempt)
 	if err != nil {
 		e.removeCall(r.Session, r.Call, spec.Output)
 		return fmt.Errorf("%w: start in workspace directory %q: %w", ErrNotStarted, r.Dir, err)
@@ -616,6 +690,7 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 	started, err := event.New(event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{
 		CallID: r.Call, ExecutorID: e.cfg.ID, PID: sup.pid, PGID: sup.pid,
 		WorkspaceDir: r.Dir, ExecutorIncarnation: e.incarnation,
+		AttemptID: &attempt, Generation: gen.number, CgroupID: gen.cgroupID,
 		Namespace: e.namespaced,
 	})
 	if err == nil {
@@ -623,12 +698,17 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		_, err = e.cfg.Log.Write(ctx, r.Session, r.Epoch, started)
 	}
 	if err != nil {
+		// The tool is still held at its gate, so it never ran. That is definitive, not
+		// ambiguous: the call ends with a durable not_started result written through the
+		// executor's own door, which is the only door the log admits it through, and the error
+		// satisfies errors.Is(err, ErrNotStarted) so a driver asks for no reconciliation and
+		// never records that the tool may have run.
 		sup.abort(e.cfg.Grace)
 		e.removeCall(r.Session, r.Call, spec.Output)
-		if errors.Is(err, sessionlog.ErrWriter) {
-			return fmt.Errorf("%w: %w", ErrNotStarted, err)
+		if resErr := e.writeNotStarted(ctx, r.Session, r.Call, err); resErr != nil {
+			e.cfg.Logf("executor: record that %s did not start: %v", r.Call, resErr)
 		}
-		return fmt.Errorf("executor: tool_started for %s, so the tool did not run: %w", r.Call, err)
+		return fmt.Errorf("%w: tool_started for %s, so the tool did not run: %w", ErrNotStarted, r.Call, err)
 	}
 	if err := sup.release(); err != nil {
 		sup.abort(e.cfg.Grace)
@@ -673,14 +753,20 @@ func (e *Executor) markRemoved(sid uuid.UUID, call string) {
 }
 
 type supervisor struct {
-	cmd     *exec.Cmd
 	in      *os.File
 	pid     int
+	attempt uuid.UUID
 	answers chan toolwrap.Ready
 	exited  chan struct{}
 }
 
-func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec) (*supervisor, error) {
+// startToolwrap starts the call's helper and follows it. The helper is forked by this
+// generation's reaper, never by this process: the fork right admitted for the call is the
+// reaper's, and the reaper is what waits for the child, because it is the parent.
+func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec, gen *generation, attempt uuid.UUID) (*supervisor, error) {
+	if gen == nil || gen.launcher == nil {
+		return nil, ErrNoReaperLaunch
+	}
 	inR, inW, err := os.Pipe()
 	if err != nil {
 		return nil, fmt.Errorf("executor: %w", err)
@@ -703,24 +789,26 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec) (*sup
 		return nil, fmt.Errorf("executor: %w", err)
 	}
 	defer stderr.Close()
-	cmd := exec.Command(e.cfg.Toolwrap)
-	cmd.Env = []string{}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	argv := []string{e.cfg.Toolwrap}
 	if e.namespaced {
-		cmd.Args = append(cmd.Args, toolwrap.ModeNamespace)
-		cmd.SysProcAttr = toolwrap.NamespaceAttrs()
+		argv = append(argv, toolwrap.ModeNamespace)
 	}
-	done, err := e.cfg.Start(cmd)
+	// The helper's three streams are handed to the reaper as descriptors, and the namespace mode
+	// is named rather than supplied as process attributes.
+	// The helper is launched with no working directory of its own: it enters the workspace
+	// itself, after reading its spec, so a workspace it cannot enter is reported as that rather
+	// than as the reaper failing to exec its own binary.
+	child, err := e.launchToolwrap(gen, attempt, argv, "", [3]*os.File{inR, outW, stderr}, e.namespaced)
 	_ = outW.Close()
 	if err != nil {
 		_ = inW.Close()
-		return nil, fmt.Errorf("executor: start toolwrap: %w", err)
+		return nil, fmt.Errorf("executor: launch toolwrap through the reaper: %w", err)
 	}
-	sup := &supervisor{cmd: cmd, in: inW, answers: make(chan toolwrap.Ready, 2), exited: make(chan struct{})}
+	sup := &supervisor{in: inW, pid: child.PID, attempt: attempt,
+		answers: make(chan toolwrap.Ready, 2), exited: make(chan struct{})}
 	key := callKey{session: spec.Session, call: spec.Call}
 	if e.namespaced {
-		spec.NamespacePID = cmd.Process.Pid
+		spec.NamespacePID = child.PID
 		spec.NamespaceStart, _ = toolwrap.StartTime(spec.NamespacePID)
 		if spec.NamespaceStart != 0 {
 			e.mu.Lock()
@@ -732,9 +820,12 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec) (*sup
 			e.mu.Unlock()
 		}
 	}
+	// The reaper is the helper's parent and the only process that can wait for it. The executor
+	// follows the attempt instead: it asks the reaper what became of that attempt's child, which
+	// answers from a durable record, so a restarted executor reads the result rather than waiting
+	// on a process that is not its child and never relaunches on an unclear answer.
 	go func() {
-		_ = cmd.Wait()
-		done()
+		e.followExit(gen, attempt)
 		if e.namespaced {
 			e.mu.Lock()
 			delete(e.activeNamespaces, key)
@@ -806,12 +897,17 @@ func (s *supervisor) answer(ctx context.Context) (toolwrap.Ready, error) {
 	}
 }
 
+// abort shuts the gate and, if the helper outlives its grace, signals it. The helper is the
+// reaper's child, so this signals the pid rather than waiting on a process this executor does
+// not own: the ending still comes from the reaper's record, through s.exited.
 func (s *supervisor) abort(grace time.Duration) {
 	_ = s.in.Close()
 	select {
 	case <-s.exited:
 	case <-time.After(grace + toolwrap.KillBound):
-		_ = s.cmd.Process.Kill()
+		if s.pid > 0 {
+			_ = syscall.Kill(s.pid, syscall.SIGKILL)
+		}
 		<-s.exited
 	}
 }

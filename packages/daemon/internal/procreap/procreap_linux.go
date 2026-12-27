@@ -59,6 +59,38 @@ func live(root string, pid int, state string) bool {
 	return false
 }
 
+// StartTime is pid's start time in clock ticks since boot, and whether pid names a live process:
+// false for no process and for one whose every thread has exited. A process and a later one the
+// kernel gave the same pid differ by this value.
+func StartTime(pid int) (uint64, bool) {
+	if pid <= 0 {
+		return 0, false
+	}
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return 0, false
+	}
+	end := strings.LastIndexByte(string(data), ')')
+	if end < 0 {
+		return 0, false
+	}
+	fields := strings.Fields(string(data[end+1:]))
+	if len(fields) < 20 || !live("/proc", pid, fields[0]) {
+		return 0, false
+	}
+	start, err := strconv.ParseUint(fields[19], 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return start, true
+}
+
+// Alive reports whether pid is the live process that started at start.
+func Alive(pid int, start uint64) bool {
+	now, ok := StartTime(pid)
+	return ok && start != 0 && now == start
+}
+
 func Descendants(self int) ([]Descendant, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
