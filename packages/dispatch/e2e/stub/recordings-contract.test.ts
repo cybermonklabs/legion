@@ -417,7 +417,8 @@ function checkTrees(file: string): number {
       schema === undefined ||
       body === undefined ||
       body.trim() === "" ||
-      !(entry.response.content.mimeType ?? "").includes("json")
+      !(entry.response.content.mimeType ?? "").includes("json") ||
+      !askedForTrees(entry)
     ) {
       continue;
     }
@@ -446,6 +447,15 @@ function checkTrees(file: string): number {
     }
   }
   return events;
+}
+
+/** A read carries a display tree only for a caller that sent `Dispatch-Trees: 1`, as the
+ *  contract says of every tree field; a page that reads a stored text it does not draw asks
+ *  without it, and is answered without one. */
+function askedForTrees(entry: HarEntry): boolean {
+  return entry.request.headers.some(
+    ({ name, value }) => name.toLowerCase() === "dispatch-trees" && value === "1"
+  );
 }
 
 // The one answer that carries a credential in plaintext: a minted personal token.
@@ -1054,6 +1064,27 @@ describe("recorded event reasons keep the display-tree boundary", () => {
       }
     }
     expect(checkEvents([literal, { ...comment, trees: { "payload.body": drawing } }])).toBe(2);
+  });
+
+  test("a read that sent no Dispatch-Trees header is held to no display tree", () => {
+    const comment = { ...attribution, type: "comment.created", payload: { body: "Stored comment" } };
+    const plain = {
+      ...response,
+      request: {
+        ...response.request,
+        headers: response.request.headers.filter(
+          ({ name }) => name.toLowerCase() !== "dispatch-trees"
+        ),
+      },
+    };
+    const file = join(directories(), "plain.har");
+    const content = { ...response.response.content, text: JSON.stringify([comment]) };
+    const entries = [{ ...plain, response: { ...response.response, content } }];
+    writeFileSync(file, JSON.stringify({ ...recording, log: { ...recording.log, entries } }));
+    expect(checkTrees(relative(recordings, file))).toBe(0);
+    expect(() => checkEvents([comment])).toThrow(
+      "(comment.created) answers payload.body without a display tree"
+    );
   });
 
   test("an attribution event still answers the response schema", () => {
