@@ -360,6 +360,7 @@ func (r *reader) writeTarget(hasTarget bool) {
 
 func (r *reader) rest(depth int) {
 	var previous asof.Token
+	afterAs := false
 	for !r.atEnd(depth) {
 		switch {
 		case r.t.Kind == asof.Open && r.word(r.next, "with"):
@@ -369,7 +370,7 @@ func (r *reader) rest(depth int) {
 			if r.t.Kind == asof.Close {
 				r.advance()
 			}
-			previous = asof.Token{}
+			previous, afterAs = asof.Token{}, false
 			continue
 		case r.word(r.t, "for"):
 			r.advance()
@@ -377,11 +378,11 @@ func (r *reader) rest(depth int) {
 				r.take("no") && r.take("key") && r.take("update") {
 				r.locked = true
 			}
-			previous = asof.Token{}
+			previous, afterAs = asof.Token{}, false
 			continue
-		case r.word(r.t, "into") && !r.word(previous, "as") && r.text(previous) != ".":
+		case r.word(r.t, "into") && !afterAs && r.text(previous) != ".":
 			r.result.SelectInto = true
-		case r.next.Kind == asof.Open && identifier(r.t) && !r.word(previous, "as") && r.text(previous) != ":":
+		case r.next.Kind == asof.Open && identifier(r.t) && !afterAs && r.text(previous) != ":":
 			switch r.name(r.t) {
 			case "pg_advisory_lock", "pg_advisory_lock_shared", "pg_try_advisory_lock", "pg_try_advisory_lock_shared",
 				"pg_advisory_unlock", "pg_advisory_unlock_shared", "pg_advisory_unlock_all":
@@ -394,6 +395,7 @@ func (r *reader) rest(depth int) {
 				r.locked = true
 			}
 		}
+		afterAs = r.word(r.t, "as") && !afterAs && r.text(previous) != "."
 		previous = r.t
 		r.advance()
 	}

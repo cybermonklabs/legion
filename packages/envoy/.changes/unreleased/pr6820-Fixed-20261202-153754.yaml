@@ -21,6 +21,7 @@ body: |-
   Short-card holds use the store's class-aware driver while retaining background holds' token
   fences and renewal deadlines. Returning from a scoped session lock joins a running retirement
   watcher before finalizing its connection.
+  A `SELECT ... INTO`, which creates a table, counts as a write.
   Session-lock cleanup accepts typed registry unlocks instead of arbitrary SQL strings.
   The keyed-write analyzer separately checks every registry unlock statement and rejects
   writing, unreadable or missing unlock definitions without exempting their callers.
