@@ -446,8 +446,11 @@ func TestTheHubStoreLinesGiveEachClaimsPeakReportedNotGated(t *testing.T) {
 // set, its allow_atomic and its dispatch.stream-generation metadata as the copy's NATS gave them:
 // each as the stream info holds it, and absent, never false, where it holds none; allow_batched
 // "set by the run's setup" where bus-stream.json says up --bus-allow-batched set it
-// (allow_batched_set_by_setup), "as made" otherwise, true included. A step without
-// bus-stream.json has the line unmeasured, naming the file.
+// (allow_batched_set_by_setup), "as made" otherwise, true included. It then names the
+// DISPATCH_OUTBOX_LANE_WINDOW up --outbox-lane-window set (outbox_lane_window_set_by_setup), or
+// none, and each Dispatch pod's own value as bus-stream.json read it back (dispatch_pods), unset
+// where the pod has none, so a pod at the server's default shows beside a setup that set 1. A step
+// without bus-stream.json has the line unmeasured, naming the file.
 func TestTheBusStreamLineNamesAllowBatchedAndHowItWasSet(t *testing.T) {
 	t.Parallel()
 	dir := judgeInputFixture(t)
@@ -473,14 +476,16 @@ func TestTheBusStreamLineNamesAllowBatchedAndHowItWasSet(t *testing.T) {
 	}
 	const of = "the bus stream ENVOY_NOTIFICATIONS as the copy's NATS gave it once the copy was up: "
 	for _, c := range []struct{ raw, want string }{
-		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_batched":true,"metadata":{"dispatch.stream-generation":"9","_nats.ver":"2.15.4"}},"state":{"messages":4},"allow_batched_set_by_setup":true}`,
-			of + "allow_batched true, set by the run's setup; allow_atomic absent; dispatch.stream-generation 9"},
-		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_batched":true,"allow_atomic":false,"metadata":{"dispatch.stream-generation":"9"}},"state":{"messages":4}}`,
-			of + "allow_batched true, as made; allow_atomic false; dispatch.stream-generation 9"},
-		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_batched":false,"allow_atomic":true,"metadata":{"dispatch.stream-generation":"9"}},"state":{"messages":4}}`,
-			of + "allow_batched false, as made; allow_atomic true; dispatch.stream-generation 9"},
+		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_batched":true,"metadata":{"dispatch.stream-generation":"9","_nats.ver":"2.15.4"}},"state":{"messages":4},"allow_batched_set_by_setup":true,` +
+			`"outbox_lane_window_set_by_setup":1,"dispatch_pods":[{"pod":"dispatch-a1","outbox_lane_window":"1"},{"pod":"dispatch-a2","outbox_lane_window":null},{"pod":"dispatch-worker-w1","outbox_lane_window":"1"}]}`,
+			of + "allow_batched true, set by the run's setup; allow_atomic absent; dispatch.stream-generation 9; " +
+				"the run's setup set DISPATCH_OUTBOX_LANE_WINDOW 1, and each Dispatch pod has: dispatch-a1 1, dispatch-a2 unset, dispatch-worker-w1 1"},
+		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_batched":true,"allow_atomic":false,"metadata":{"dispatch.stream-generation":"9"}},"state":{"messages":4},"dispatch_pods":[{"pod":"dispatch-5d9c"}]}`,
+			of + "allow_batched true, as made; allow_atomic false; dispatch.stream-generation 9; the run's setup set no DISPATCH_OUTBOX_LANE_WINDOW, and each Dispatch pod has: dispatch-5d9c unset"},
+		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_batched":false,"allow_atomic":true,"metadata":{"dispatch.stream-generation":"9"}},"state":{"messages":4},"dispatch_pods":[{"pod":"dispatch-5d9c","outbox_lane_window":"200"}]}`,
+			of + "allow_batched false, as made; allow_atomic true; dispatch.stream-generation 9; the run's setup set no DISPATCH_OUTBOX_LANE_WINDOW, and each Dispatch pod has: dispatch-5d9c 200"},
 		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3},"state":{"messages":4}}`,
-			of + "allow_batched absent, as made; allow_atomic absent; dispatch.stream-generation absent"},
+			of + "allow_batched absent, as made; allow_atomic absent; dispatch.stream-generation absent; the run's setup set no DISPATCH_OUTBOX_LANE_WINDOW, and each Dispatch pod has: no pod read"},
 	} {
 		if m := line(c.raw); m.Gated || m.State != measurePass || m.Reason != c.want {
 			t.Errorf("from %s the line is %+v, want reported: %q", c.raw, m, c.want)

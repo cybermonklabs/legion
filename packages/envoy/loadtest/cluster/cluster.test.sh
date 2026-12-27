@@ -3073,7 +3073,7 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
     "OIDC_KEY_X=$(printf 'x%.0s' {1..43})" "OIDC_KEY_Y=$(printf 'y%.0s' {1..43})"
     "DSN_HOST=postgres.loadtest.svc" DSN_PORT=5432 DSN_LOGIN_SECRET=postgres-credentials DSN_SSLMODE=disable
     DSN_INSTANCE=postgres DSN_DBNAME=dispatch DATABASE_URL_KEY=DATABASE_URL PG_COMPUTE_CLASS=dispatch-scratch-db
-    DISPATCH_SERVICE=dispatch DISPATCH_API=true DISPATCH_ROLES= DISPATCH_CPU=16 DISPATCH_REPLICAS=0 DISPATCH_MIGRATE_STEP= DISPATCH_FINAL_METRICS_LOG=1
+    DISPATCH_SERVICE=dispatch DISPATCH_API=true DISPATCH_ROLES= DISPATCH_CPU=16 DISPATCH_REPLICAS=0 DISPATCH_MIGRATE_STEP= DISPATCH_FINAL_METRICS_LOG=1 DISPATCH_OUTBOX_LANE_WINDOW=
     READY_PATH=/healthz READY_DELAY=5 READY_PERIOD=10 READY_TIMEOUT=3 GRACE_SECONDS=35 PRESTOP_SECONDS=5 MIGRATE_NAME=migrate-dispatch MIGRATE_DEADLINE=1800)
   for setting in "${POOL_SETTINGS[@]}"; do
     values+=("$setting=")
@@ -7121,7 +7121,7 @@ pass "up reads the run's hub claims after its applies and, with any missing afte
 
 part_bus_allow_batched() {
 
-local listener_at edit_at dispatch_at sdir
+local listener_at edit_at dispatch_at sdir dep doc f lane
 reset_fake
 # shellcheck disable=SC2031 # this export is the calling shell's own; the subshell shellcheck ties it to is an earlier part's ( … ) group
 export LOADTEST_CLUSTER_ROOT=$tmp/root-bus-allow-batched FAKE_FAST_SLEEP=$replay_fast_sleep
@@ -7145,6 +7145,12 @@ sdir=$run_dir/steps/bab
 jq -e '.config.allow_batched == true and .allow_batched_set_by_setup == true' "$sdir/bus-stream.json" >/dev/null ||
   fail "the step's bus-stream.json does not say the run's setup set allow_batched true: $(cat "$sdir/bus-stream.json" 2>/dev/null)"
 cmp -s "$sdir/bus-stream.json" "$fake/runner/work/steps/bab/bus-stream.json" || fail "replay-mix did not put the marked bus-stream.json into the runner"
+! grep -q 'DISPATCH_OUTBOX_LANE_WINDOW' "$fake/applied.yaml" ||
+  fail "up with no --outbox-lane-window rendered DISPATCH_OUTBOX_LANE_WINDOW: $(grep -F DISPATCH_OUTBOX_LANE_WINDOW "$fake/applied.yaml")"
+jq -e '.outbox_lane_window == null' "$run_dir/state.json" >/dev/null ||
+  fail "state.json records an outbox lane window for an up given none: $(jq -c '{outbox_lane_window}' "$run_dir/state.json")"
+jq -e '(has("outbox_lane_window_set_by_setup") | not) and .dispatch_pods == [{pod: "dispatch-5d9c", outbox_lane_window: null}]' "$sdir/bus-stream.json" >/dev/null ||
+  fail "the bus-stream.json of a run given no --outbox-lane-window does not read its one Dispatch pod back unset: $(cat "$sdir/bus-stream.json" 2>/dev/null)"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after up --bus-allow-batched exited $RC: $(cat "$tmp/out")"
 reset_fake
@@ -7160,6 +7166,50 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@
   fail "up --database cloudsql --bus-allow-batched was not refused naming why (exit $RC): $(tail -n 5 "$tmp/out")"
 ! grep -q -- ' apply ' "$fake/kubectl.log" 2>/dev/null || fail "up --database cloudsql --bus-allow-batched applied something before it refused"
 pass "up --bus-allow-batched edits ENVOY_NOTIFICATIONS with --allow-fast after the listener makes it and before Dispatch starts, reads allow_batched true back, records it in state.json, and replay-mix's bus-stream.json says the run's setup set it; a read-back of false stops the run before Dispatch starts; --database cloudsql refuses the flag"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-outbox-lane-window-all
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --outbox-lane-window 1000
+((RC == 0)) || fail "up --outbox-lane-window 1000 exited $RC: $(tail -n 5 "$tmp/out")"
+run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
+{ grep -qxF '            - {name: DISPATCH_OUTBOX_LANE_WINDOW, value: "1000"}' <<<"$(doc_of Deployment dispatch)" && [ -z "$(doc_of Deployment dispatch-worker)" ]; } ||
+  fail "up --outbox-lane-window 1000 did not render DISPATCH_OUTBOX_LANE_WINDOW=1000 on layout all's one Deployment: $(grep -F DISPATCH_OUTBOX_LANE_WINDOW "$fake/applied.yaml")"
+jq -e '.outbox_lane_window == 1000' "$run_dir/state.json" >/dev/null ||
+  fail "state.json does not record up --outbox-lane-window 1000: $(jq -c '{outbox_lane_window}' "$run_dir/state.json")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after up --outbox-lane-window 1000 exited $RC: $(cat "$tmp/out")"
+replay_mix_setup "$tmp/root-outbox-lane-window" --layout split --outbox-lane-window 1
+for dep in dispatch dispatch-worker; do
+  doc=$(doc_of Deployment "$dep")
+  { [ -n "$doc" ] && grep -qxF '            - {name: DISPATCH_OUTBOX_LANE_WINDOW, value: "1"}' <<<"$doc"; } ||
+    fail "up --layout split --outbox-lane-window 1 did not render DISPATCH_OUTBOX_LANE_WINDOW=1 on the Deployment $dep: $(grep -F DISPATCH_OUTBOX_LANE_WINDOW <<<"$doc")"
+done
+jq -e '.outbox_lane_window == 1' "$run_dir/state.json" >/dev/null ||
+  fail "state.json does not record up --outbox-lane-window 1: $(jq -c '{outbox_lane_window}' "$run_dir/state.json")"
+split_pods
+for f in pods.json pods.role.dispatch.json; do
+  jq '.items |= map(if .metadata.name == "dispatch-a1" or .metadata.name == "dispatch-worker-w1"
+    then .spec.containers |= map(if .name == "envoy-dispatch" then . + {env: [{name: "DISPATCH_OUTBOX_LANE_WINDOW", value: "1"}]} else . end)
+    else . end)' "$fake/$f" >"$fake/$f.new" && mv -- "$fake/$f.new" "$fake/$f"
+done
+run_cluster replay-mix --namespace "$ns" lw --mix "$replay_mix_file" "${embed_args[@]}" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m
+((RC == 0)) || fail "replay-mix after up --outbox-lane-window 1 exited $RC: $(tail -n 5 "$tmp/out")"
+sdir=$run_dir/steps/lw
+jq -e '.outbox_lane_window_set_by_setup == 1 and .dispatch_pods == [{pod: "dispatch-a1", outbox_lane_window: "1"},
+  {pod: "dispatch-a2", outbox_lane_window: null}, {pod: "dispatch-worker-w1", outbox_lane_window: "1"}]' "$sdir/bus-stream.json" >/dev/null ||
+  fail "the step's bus-stream.json does not give the run's window and each Dispatch pod's own, null for the pod without one: $(cat "$sdir/bus-stream.json" 2>/dev/null)"
+cmp -s "$sdir/bus-stream.json" "$fake/runner/work/steps/lw/bus-stream.json" || fail "replay-mix did not put the bus-stream.json of the pods' windows into the runner"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after up --layout split --outbox-lane-window 1 exited $RC: $(cat "$tmp/out")"
+for lane in 0 1001; do
+  reset_fake
+  run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --outbox-lane-window "$lane"
+  { ((RC != 0)) && grep -qF -- "up: --outbox-lane-window '$lane' is not a whole number from 1 to 1000" "$tmp/out"; } ||
+    fail "up took --outbox-lane-window $lane (exit $RC): $(tail -n 5 "$tmp/out")"
+  no_create || fail "up created something before it refused --outbox-lane-window $lane"
+done
+pass "up --outbox-lane-window N renders DISPATCH_OUTBOX_LANE_WINDOW=N on every Dispatch Deployment, the one under layout all and dispatch and dispatch-worker under layout split, and records N in state.json; replay-mix's bus-stream.json carries N and each Dispatch pod's own value, null for a pod without one; the up --bus-allow-batched run above, given no --outbox-lane-window, renders none, records null and reads its pod back unset; up refuses 0 and 1001 before it creates anything"
 }
 
 # shellcheck source=packages/envoy/loadtest/cluster/test-standins.sh disable=SC1091 # followed under shellcheck -x

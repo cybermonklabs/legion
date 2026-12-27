@@ -12,7 +12,7 @@
 #                 [--pg-cpu 32] [--pg-memory 208Gi] [--pg-compute-class dispatch-scratch-db|none]
 #                 [--listener-image REF]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
-#                 [--browsertype-commit SHA] [--dispatch-memory 32Gi]
+#                 [--browsertype-commit SHA] [--dispatch-memory 32Gi] [--outbox-lane-window N]
 #                 [--grace-seconds 35] [--prestop-seconds 5] [--no-migrate-job] [--bus-allow-batched]
 #                 [--layout all | --layout split [--api-replicas 1] [--api-cpu 16] [--api-memory GI]
 #                  [--api-pools SETTING=N,...] [--worker-replicas 1] [--worker-cpu 16]
@@ -174,6 +174,18 @@
 #       bus_allow_batched_set then records that the run's setup set it, which each replay-mix step's
 #       bus-stream.json carries (allow_batched_set_by_setup) to the report's bus.stream line. Off by
 #       default.
+#   cluster.sh up ... --outbox-lane-window N
+#       Every Dispatch pod of the run, api and worker alike under either layout, runs with
+#       DISPATCH_OUTBOX_LANE_WINDOW=N: how many of one lane's topic publishes the outbox sends as one
+#       JetStream fast batch, 1 sending one publish at a time, each after the one before it is
+#       acknowledged. Each migrate Job carries it too, as it carries the rest of Dispatch's env. N
+#       is a whole number from 1 to 1000, the range the server takes: up refuses any other N before
+#       it creates anything, since the server refuses it and does not start. Without the flag no
+#       pod has the setting, and the server's default, 200, applies. state.json keeps N
+#       (outbox_lane_window, null without the flag), which each replay-mix step's bus-stream.json
+#       carries (outbox_lane_window_set_by_setup) beside the value it reads back from each Dispatch
+#       pod's spec before the window (dispatch_pods). The report's bus.stream line prints both,
+#       unset for a pod that has none, so a pod that runs at the server's default shows there.
 #   cluster.sh up ... --chat-sample FILE | --chat-no-record WHY, --gateway-sample FILE | --gateway-no-record WHY,
 #                     --broker-sample FILE | --broker-no-record WHY [--merge-window-sample FILE | --merge-window-no-record WHY]
 #                     --identity-sample FILE | --identity-no-record WHY
@@ -663,8 +675,8 @@
 #       heartbeat renews the lock with no command of the run running, so no other worker's up
 #       calls it stale. Refused when no run is up.
 #   cluster.sh all --namespace NS <up's flags except --dispatch-image, the layout flags, --github-fake,
-#                  --github-fake-image, --github-fake-graphql-costs, --bus-allow-batched, --merge-window-sample,
-#                  --merge-window-no-record and --mix> --profile quick|full [--manifest FILE]
+#                  --github-fake-image, --github-fake-graphql-costs, --bus-allow-batched, --outbox-lane-window,
+#                  --merge-window-sample, --merge-window-no-record and --mix> --profile quick|full [--manifest FILE]
 #                  [--upload-issue KEY] [--keep [--keep-for DURATION]]
 #       up, seed, the series, the refinement (full only), soak, replay-prepare, replay r16,
 #       db-size 4 15Gi, step 1x-db4, replay r4, collect, down; any exit runs down unless --keep.
@@ -1021,7 +1033,8 @@
 # the Dispatch the run renders: layout and deployments (each {name, roles, replicas, cpu, memory,
 # pools}), grace_seconds and prestop_seconds, migrate_step (whether the running image carries
 # envoy-dispatch migrate), final_metrics_log (whether its envoy-dispatch settings lists
-# DISPATCH_FINAL_METRICS_LOG), migrate_job (false under --no-migrate-job), seed_image (tenfold
+# DISPATCH_FINAL_METRICS_LOG), migrate_job (false under --no-migrate-job), outbox_lane_window
+# (up --outbox-lane-window's N, else null), seed_image (tenfold
 # --seed-image's build, else null), stub_chat (the answerer's stand-in's answer time, as loadgen
 # stub-chat -describe gives it for --chat-sample or --chat-no-record), stub_model_gateway (Rewrite
 # and Define's stand-in's, for --gateway-sample or --gateway-no-record, likewise), stub_broker (the
@@ -1083,8 +1096,10 @@
 # attribution-passes -h`); bus-stream.json, `nats stream info ENVOY_NOTIFICATIONS --json` read
 # through nats-box once the copy is up, whose allow_batched, allow_atomic and
 # dispatch.stream-generation metadata the report names, with allow_batched_set_by_setup: true where
-# up --bus-allow-batched set allow_batched (a failed read leaves none, which the judge finds
-# unmeasured);
+# up --bus-allow-batched set allow_batched, outbox_lane_window_set_by_setup: N where up
+# --outbox-lane-window set N, and dispatch_pods [{pod, outbox_lane_window}], each Dispatch pod's
+# DISPATCH_OUTBOX_LANE_WINDOW as its spec gives it, null where it has none, which the report names
+# too (a failed read of the stream or of the pods leaves none, which the judge finds unmeasured);
 # ci-lane.json, the CI lane as the run read it (The CI lane, replay-mix above): copied (the latest
 # control as restored, {generation, op, serving}, null for a build with no ci_lane_serving),
 # switched and why, suspended and activated (the generations the run recorded), backfill
@@ -1534,6 +1549,7 @@ valid() {
     roles) re='^(api,rooms|worker)$' ;;
     api_flag) re='^(true|false)$' ;;
     pool_size) re='^[1-9][0-9]{0,4}$' ;;
+    lane_window) re='^([1-9][0-9]{0,2}|1000)$' ;;
     step_on) re='^on$' ;;
     one) re='^1$' ;;
     ready_path) re='^/(healthz|readyz)$' ;;
@@ -1764,7 +1780,7 @@ declare -A PLACEHOLDER_KIND=(
   [GITHUB_FAKE_IMAGE]=image [GITHUB_FAKE_LATENCY]=latency [GITHUB_FAKE_REPOS]=repos
   [GITHUB_APP_CLIENT_ID]=app_client_id [GITHUB_APP_PEM_B64]=pem_b64
   [DISPATCH_SERVICE]=pod [DISPATCH_API]=api_flag [DISPATCH_ROLES]=roles [DISPATCH_CPU]=dispatch_cpu
-  [DISPATCH_REPLICAS]=replicas [DISPATCH_MIGRATE_STEP]=step_on [DISPATCH_FINAL_METRICS_LOG]=one [READY_PATH]=ready_path
+  [DISPATCH_REPLICAS]=replicas [DISPATCH_MIGRATE_STEP]=step_on [DISPATCH_FINAL_METRICS_LOG]=one [DISPATCH_OUTBOX_LANE_WINDOW]=lane_window [READY_PATH]=ready_path
   [READY_DELAY]=seconds [READY_PERIOD]=seconds [READY_TIMEOUT]=seconds
   [GRACE_SECONDS]=seconds [PRESTOP_SECONDS]=seconds [MIGRATE_NAME]=pod [MIGRATE_DEADLINE]=migrate_deadline
   [STUB_EMBED_KEY]=hex [STUB_MERGE_WINDOW_ANSWER_TIME]=answer_time [STUB_MERGE_WINDOW_NO_RECORD]=words [STUB_CHAT_KEY]=hex [STUB_BROKER_KEY]=hex [GITHUB_WEBHOOK_SECRET]=hex
@@ -1777,7 +1793,7 @@ for setting in "${POOL_SETTINGS[@]}"; do PLACEHOLDER_KIND[$setting]=pool_size; d
 unset setting
 
 LABEL_PLACEHOLDERS=" OMP_SESSION DISPATCH_BUILD PG_COMPUTE_CLASS "
-OPTIONAL_PLACEHOLDERS=" DISPATCH_ROLES DISPATCH_MIGRATE_STEP DISPATCH_FINAL_METRICS_LOG ${POOL_SETTINGS[*]} MERGE_WINDOW_REPOS MERGE_WINDOW_WORKER_URL MERGE_BOT_MODES MERGE_BOT_GROUP_SIZES MERGE_GROUP_CANCELS STUB_MERGE_WINDOW_NO_RECORD "
+OPTIONAL_PLACEHOLDERS=" DISPATCH_ROLES DISPATCH_MIGRATE_STEP DISPATCH_FINAL_METRICS_LOG DISPATCH_OUTBOX_LANE_WINDOW ${POOL_SETTINGS[*]} MERGE_WINDOW_REPOS MERGE_WINDOW_WORKER_URL MERGE_BOT_MODES MERGE_BOT_GROUP_SIZES MERGE_GROUP_CANCELS STUB_MERGE_WINDOW_NO_RECORD "
 OPTIONAL_PLACEHOLDERS+="LEGION_STATE_TOKEN_URLS "
 
 manifest_markers_ok() {
@@ -1857,6 +1873,7 @@ manifest_values() {
     "MIGRATE_COMMAND=\(if .database == "cloudsql" then "[/bin/sh, -ec]" else "[/usr/local/bin/envoy-dispatch, migrate]" end)",
     "DISPATCH_MIGRATE_STEP=\(if .migrate_step == true then "on" else "" end)",
     "DISPATCH_FINAL_METRICS_LOG=\(if .final_metrics_log == true then "1" else "" end)",
+    "DISPATCH_OUTBOX_LANE_WINDOW=\(.outbox_lane_window // "")",
     "READY_PATH=\(if .migrate_step == true then "/readyz" else "/healthz" end)",
     ((if .migrate_step == true then $readyz else $healthz end) as $probe
       | "READY_DELAY=\($probe[0])", "READY_PERIOD=\($probe[1])", "READY_TIMEOUT=\($probe[2])"),
@@ -5657,7 +5674,7 @@ resolve_runner_pod() {
 
 UP_LAYOUT_FLAGS="layout api-replicas api-cpu api-memory api-pools worker-replicas worker-cpu worker-memory worker-pools"
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
-UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
+UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched"
 REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check"
 
@@ -5790,6 +5807,9 @@ up_run() {
   valid seconds "$prestop" || die "up: --prestop-seconds '$prestop' is not a whole number of seconds from 0 to 9999 (default $PRESTOP_SECONDS_DEFAULT, production's)"
   ((prestop <= grace)) ||
     die "up: --prestop-seconds $prestop is above --grace-seconds $grace: the kubelet spends the preStop wait inside the grace period, so a wait it does not cover ends in a kill"
+  local lane_window=${OPT[outbox-lane-window]:-}
+  [ -z "$lane_window" ] || valid lane_window "$lane_window" ||
+    die "up: --outbox-lane-window '$lane_window' is not a whole number from 1 to 1000, the range of Dispatch's DISPATCH_OUTBOX_LANE_WINDOW: the server refuses any other value and does not start"
   [ -n "$commit" ] || die "up: --dispatch-commit is required: the 40-hex commit whose envoy image Dispatch runs"
   valid commit "$commit" || die "up: --dispatch-commit '$commit' is not a full 40-hex commit sha"
   case $major in
@@ -5934,6 +5954,7 @@ up_run() {
     --arg session "$RUN_SESSION" --arg dispatch_memory "$dispatch_memory" --arg database "$DATABASE" \
     --arg layout "$LAYOUT" --argjson deployments "$LAYOUT_DEPLOYMENTS" --argjson grace "$grace" --argjson prestop "$prestop" \
     --arg no_migrate_job "${OPT[no-migrate-job]:-}" --arg seed_image "${OPT[seed-image]:-}" --arg bus_allow_batched "${OPT[bus-allow-batched]:-}" \
+    --arg outbox_lane_window "$lane_window" \
     --arg csh "${CS_HOST:-}" --arg csp "${CS_PORT:-}" --arg csi "${CS_INSTANCE:-}" --arg csl "${CS_LOGIN_SECRET:-}" \
     --arg csa "${CS_PROD_ADDRESS:-}" --arg csx "${CS_INSTANCE_PREFIX:-}" \
     --arg dispatch "$dispatch_image" --arg listener "$listener_image" --arg listener_ref "$listener_ref" \
@@ -5952,7 +5973,7 @@ up_run() {
       image_sources: {listener: $listener_ref}, postgres: $tier, dispatch_memory: $dispatch_memory, stored_order: $stored_order, browsertype: null,
       layout: $layout, deployments: $deployments, grace_seconds: $grace, prestop_seconds: $prestop,
       migrate_job: ($no_migrate_job == ""), migrate_step: null, seed_image: (if $seed_image == "" then null else $seed_image end),
-      bus_allow_batched: ($bus_allow_batched != ""),
+      bus_allow_batched: ($bus_allow_batched != ""), outbox_lane_window: (if $outbox_lane_window == "" then null else ($outbox_lane_window | tonumber) end),
       stub_chat: $chat_answers.chat, stub_model_gateway: $chat_answers.model_gateway, stub_broker: $broker_answer,
       stub_merge_window: (if $stub_merge_window == "" then null else ($stub_merge_window | fromjson) end),
       stub_identity: $identity_answer,
@@ -6899,17 +6920,27 @@ replay_mix_fleet_up() {
 }
 
 replay_bus_stream() {
-  local name=$1 dir=$2
+  local name=$1 dir=$2 pods
   isolated nats_box stream info ENVOY_NOTIFICATIONS --json >"$dir/bus-stream.json"
-  if ((ISOLATED_RC == 0)) && state_is '.bus_allow_batched_set // false'; then
-    jq '. + {allow_batched_set_by_setup: true}' "$dir/bus-stream.json" >"$dir/bus-stream.json.new" &&
-      mv -- "$dir/bus-stream.json.new" "$dir/bus-stream.json" || ISOLATED_RC=1
+  if ((ISOLATED_RC != 0)); then
+    rm -f -- "$dir/bus-stream.json"
+    note "replay-mix $name: nats stream info ENVOY_NOTIFICATIONS failed through nats-box, so the step holds no bus-stream.json and the judge finds the bus stream unmeasured"
+    return 0
   fi
-  if ((ISOLATED_RC == 0)); then
+  # shellcheck disable=SC2016 # $pods, $batched and $window are jq's variables
+  if pods=$(kube_read get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json |
+    jq -c '[.items[] | select(.metadata.deletionTimestamp == null) | {pod: .metadata.name,
+      outbox_lane_window: ([.spec.containers[]? | select(.name == "envoy-dispatch") | .env[]? | select(.name == "DISPATCH_OUTBOX_LANE_WINDOW") | .value][0])}]
+      | sort_by(.pod)') &&
+    jq --argjson pods "$pods" --argjson batched "$(state '.bus_allow_batched_set // false')" --argjson window "$(state '.outbox_lane_window // null')" \
+      '. + (if $batched then {allow_batched_set_by_setup: true} else {} end)
+        + (if $window == null then {} else {outbox_lane_window_set_by_setup: $window} end) + {dispatch_pods: $pods}' \
+      "$dir/bus-stream.json" >"$dir/bus-stream.json.new" &&
+    mv -- "$dir/bus-stream.json.new" "$dir/bus-stream.json"; then
     runner_put "$dir/bus-stream.json" "/work/steps/$name/bus-stream.json"
   else
     rm -f -- "$dir/bus-stream.json" "$dir/bus-stream.json.new"
-    note "replay-mix $name: nats stream info ENVOY_NOTIFICATIONS failed through nats-box, so the step holds no bus-stream.json and the judge finds the bus stream unmeasured"
+    note "replay-mix $name: reading each Dispatch pod's DISPATCH_OUTBOX_LANE_WINDOW from its spec (kubectl get pods) into bus-stream.json failed, so the step holds no bus-stream.json and the judge finds the bus stream unmeasured"
   fi
 }
 

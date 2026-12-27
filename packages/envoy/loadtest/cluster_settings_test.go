@@ -208,6 +208,7 @@ var copyRunShapes = []struct{ name, change string }{
 	{"--legion-sample", `.stub_legion_projects = [{project: "LGA"}]`},
 	{"migrate step", `.migrate_step = true`},
 	{"final metrics log", `.final_metrics_log = true`},
+	{"--outbox-lane-window", `.outbox_lane_window = 1`},
 }
 
 const copyTestNamespace = "loadtest"
@@ -299,12 +300,14 @@ const (
 )
 
 var copyConditionalSettings = map[string]copyConditional{
-	"DATABASE_URL": {[]string{copyUpShape, "--github-fake", "replay-mix", "--legion-sample", "migrate step", "final metrics log"},
+	"DATABASE_URL": {[]string{copyUpShape, "--github-fake", "replay-mix", "--legion-sample", "migrate step", "final metrics log", "--outbox-lane-window"},
 		"the copy's Postgres pod's URL, from the run's Secret; under --database cloudsql the container's command composes it from DSN_HOST, DSN_PORT, DSN_USER and DSN_PASSWORD before envoy-dispatch starts, so no env line names it"},
 	"DISPATCH_MIGRATE_STEP": {[]string{"migrate step"},
 		"only a build whose image carries envoy-dispatch migrate (cluster.sh migrate_probe_result, state.json migrate_step) runs the migrate Job first and its servers with the step on, as production's pod with the migrate step; an older build migrates at boot and gets no line"},
 	"DISPATCH_FINAL_METRICS_LOG": {[]string{"final metrics log"},
 		"only a build whose envoy-dispatch settings lists it (cluster.sh migrate_probe_result, state.json final_metrics_log) gets the line, since a build stops its migrate step on a DISPATCH_* setting it does not define; the head's build lists it, an older --seed-image may not"},
+	"DISPATCH_OUTBOX_LANE_WINDOW": {[]string{"--outbox-lane-window"},
+		"only a run given up --outbox-lane-window N (state.json outbox_lane_window) gets the line, at N, on every Dispatch Deployment and its migrate Job; without the flag the line is left out and the server's default, 200, applies, as in production, which sets none"},
 	"DISPATCH_APP_CLIENT_ID":           {[]string{"--github-fake"}, whenFake},
 	"DISPATCH_APP_ID":                  {[]string{"--github-fake"}, whenFake},
 	"DISPATCH_APP_PEM_B64":             {[]string{"--github-fake"}, whenFake},
@@ -701,7 +704,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_NATS_DISABLED":                       {"", whyDefault},
 	"DISPATCH_NEW_ISSUE_LABEL":                     {"", whyDefault},
 	"DISPATCH_NEW_ISSUE_SESSION":                   {"", whyDefault},
-	"DISPATCH_OUTBOX_LANE_WINDOW":                  {"", whyNewer},
+	"DISPATCH_OUTBOX_LANE_WINDOW":                  {"1", "production's infra/gcp render has no input for it, and agentInfra's program, of 2026-12-19, is older than the setting, so production sets none and the server's default, 200, applies; the copy runs that default too but for a run given up --outbox-lane-window N, whose every Dispatch process gets N (copyConditionalSettings), as its run shape gets 1, one publish at a time"},
 	"DISPATCH_PORT":                                {"", whyDefault},
 	"DISPATCH_PRIVACY_STORES":                      {"", "production's infra/gcp render has no input for it, and agentInfra's program, of 2026-12-19, is older than the setting; unset, no caller is a privacy store, so GET /api/v2/projects/{key}/privacy-state and PUT /api/v2/projects/{key}/privacy-state/acks/{store} refuse every caller and record nothing (cmd/dispatch/settings_projects.go:12-13, internal/dispatch/api/project_privacy_state.go:51-73), in production and in the copy alike"},
 	"DISPATCH_PROJECT_REPOSITORY_READERS":          {"", whyDefault},
