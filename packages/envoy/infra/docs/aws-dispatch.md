@@ -54,6 +54,11 @@ healthy 0%), so a deploy never starts a second node that would take a suffixed n
 The file system has a mount target in each subnet, on the component's own network or on the one `vpcId` and `subnetIds` name.
 See the [shared network example](aws-nats-and-webhooks.md#the-defaults).
 
+The task gets the component's name as `ENVOY_MACHINE_ID`, the machine id Dispatch runs as; an image
+that reads the setting refuses to start without it, so deploy the component that sets it before such
+an image. A NATS server that grants Dispatch by hand must first let it subscribe
+`_INBOX_envoy.dispatch.<N>.>`.
+
 ### Inputs
 
 | Input | Default | What it is |

@@ -7,6 +7,11 @@ body: |-
   later Dispatch release sends its outbox on a connection whose inbox is under it, so this grant
   reaches each stack's hub users and broker first. Moving a VM hub with a `dispatchMachineId` user
   to this release replaces its VM once; a clustered hub reloads its users.
+
+  `gcp:Dispatch` sets `ENVOY_MACHINE_ID` to its `hostname` for `envoy-dispatch` and the migrate Job,
+  and `aws:Dispatch` sets it to the component's name: the machine id of Dispatch's NATS grant. No
+  Dispatch build reads it yet, and a later release refuses to start without it, so this version of
+  the component reaches each stack before that image.
 time: 2026-12-24T06:45:00Z
 custom:
     Issue: INFRA-9586
