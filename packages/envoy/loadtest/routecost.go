@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
@@ -163,7 +164,7 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 		if !strings.Contains(line, accesslog.Message) {
 			continue
 		}
-		fields := openDocsParseLogfmt(line)
+		fields := routeCostFields(line)
 		if fields["msg"] != accesslog.Message {
 			continue
 		}
@@ -259,6 +260,25 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 	return report, missing, nil
 }
 
+func routeCostFields(line string) map[string]string {
+	fields := make(map[string]string, 16)
+	for line = strings.TrimLeft(line, " \t\r\n"); line != ""; line = strings.TrimLeft(line, " \t\r\n") {
+		end := strings.IndexAny(line, "= \t")
+		if end < 0 {
+			break
+		}
+		if line[end] != '=' {
+			line = line[end:]
+			continue
+		}
+		key := line[:end]
+		value, rest, _ := dispatchlog.TextValue(line[end+1:], " \t\r\n")
+		fields[key] = value
+		line = rest
+	}
+	return fields
+}
+
 func routeCostCheckLogfmt(line string) error {
 	seen := make(map[string]bool)
 	for line = strings.TrimSpace(line); line != ""; line = strings.TrimSpace(line) {
@@ -273,11 +293,11 @@ func routeCostCheckLogfmt(line string) error {
 		seen[key] = true
 		line = line[eq+1:]
 		if strings.HasPrefix(line, `"`) {
-			quoted, err := strconv.QuotedPrefix(line)
+			_, rest, err := dispatchlog.TextValue(line, " \t")
 			if err != nil {
 				return fmt.Errorf("unparseable quoted %s: %w", key, err)
 			}
-			line = line[len(quoted):]
+			line = rest
 			if line != "" && line[0] != ' ' && line[0] != '\t' {
 				return fmt.Errorf("missing space after quoted %s", key)
 			}

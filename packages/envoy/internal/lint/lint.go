@@ -58,6 +58,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/specgraphimports"
 	"github.com/sjawhar/envoy/internal/lint/storereads"
 	"github.com/sjawhar/envoy/internal/lint/storewriters"
+	"github.com/sjawhar/envoy/internal/lint/textreaders"
 	"github.com/sjawhar/envoy/internal/lint/threadwrites"
 	"github.com/sjawhar/envoy/internal/lint/v2rawquery"
 )
@@ -112,6 +113,7 @@ func Analyzers() []*analysis.Analyzer {
 		specgraphimports.Analyzer,
 		storereads.Analyzer,
 		storewriters.Analyzer,
+		textreaders.Analyzer,
 		threadwrites.Analyzer,
 		v2rawquery.Analyzer,
 	}

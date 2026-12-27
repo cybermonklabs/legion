@@ -25,6 +25,7 @@ fail() {
 }
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
+entry_fields=$(<"$root/packages/dispatch/e2e/acceptance/dispatch-lines.jq")
 
 cleanup() {
   local rc=$1
@@ -232,10 +233,6 @@ fi
 # shellcheck disable=SC2016 # the program is jq's, and $name is jq's variable
 summary_program='
 def num: if type == "string" and test("^-?[0-9]+(\\.[0-9]+)?$") then tonumber else . end;
-def slog_fields:
-  [match("([A-Za-z_][A-Za-z0-9_.]*)=(\"(?:[^\"\\\\]|\\\\.)*\"|[^ ]*)"; "g") | .captures | map(.string)]
-  | map({key: .[0], value: (.[1] | if startswith("\"") then (try fromjson catch .) else . end)})
-  | from_entries;
 def family_of: split(" ")[0];
 def id_of: (split(" ")[1] // "") | split(":")[1:] | join(":");
 def post_read: family_of | . == "comment" or . == "ask" or . == "message";
@@ -243,7 +240,7 @@ def post_read: family_of | . == "comment" or . == "ask" or . == "message";
 | ($l.seed.tokens // {}) as $tokens
 | ($tokens | to_entries | map({key: .value, value: .key}) | from_entries) as $token_of
 | ($tokens["{comment-short}"] // "") as $short
-| ($stderr | split("\n") | map(select(contains("msg=\"dispatch: request\"")) | slog_fields)) as $requests
+| ($stderr | request_lines) as $requests
 | [{page: "first", context: "load-first"}, {page: "second", context: "load-second"}]
   | map(
       . as $p
@@ -321,7 +318,8 @@ jq -n \
   --slurpfile driver "$work/driver.jsonl" --slurpfile removed "$work/removed.jsonl" \
   --slurpfile ledger "$ledger_input" --slurpfile base "$base_input" \
   --slurpfile network "$network_input" --rawfile stderr "$out/run.stderr" \
-  "$summary_program" >"$out/summary.json" || fail "could not write $out/summary.json"
+  "$entry_fields$(<"$root/scripts/e2e/lib/dispatch-request-lines.jq")$summary_program" >"$out/summary.json" ||
+  fail "could not write $out/summary.json"
 jq -r '
   "c-doc-links-production \(.mode) at \(.built.commit): e2e exit \(.e2e.exit_status); steps "
   + ((.verdicts // {}) | to_entries | map("(\(.key)) \(if .value.pass then "pass" else "fail" end)")

@@ -360,7 +360,7 @@ func (a *repairBootAsker) untilAnswered(t *testing.T, process *dispatchProcess) 
 	t.Helper()
 	testwait.Eventually(t, "an answer of 200 to each request, once the process has joined the registry", func() bool {
 		requireRepairBootRunning(t, process)
-		if !strings.Contains(process.Output.String(), registeredLine) {
+		if !process.logged(registeredLine) {
 			return false
 		}
 		_, answers := a.state()

@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -606,7 +607,7 @@ func startRulesServerOn(t *testing.T, dispatchBinary, listenerBinary string) *ru
 
 func (s *rulesServer) reconcileOnce(t *testing.T) string {
 	t.Helper()
-	const passLine = `msg="ci reconcile pass"`
+	passLine := logLine("ci reconcile pass")
 	before := len(s.process.logLines(passLine))
 	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, blockIndexLeaseNamespace, "ci-reconcile"); err != nil {
 		t.Fatalf("give back the lease ci-reconcile: %v", err)
@@ -623,13 +624,13 @@ func (s *rulesServer) reconcileOnce(t *testing.T) string {
 	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, blockIndexLeaseNamespace, "ci-reconcile"); err != nil {
 		t.Fatalf("take the lease ci-reconcile again: %v", err)
 	}
-	var lines []string
+	var lines []logtest.Line
 	testwait.Eventually(t, "the CI reconcile pass to log its line", func() bool {
 		lines = s.process.logLines(passLine)
 		return len(lines) > before
 	})
-	t.Logf("the CI reconcile pass: %s", lines[before])
-	return lines[before]
+	t.Logf("the CI reconcile pass: %s", lines[before].Raw)
+	return lines[before].Raw
 }
 
 func (s *rulesServer) startAnother(t *testing.T, label string) *dispatchProcess {
@@ -1606,8 +1607,8 @@ func TestResultsRulesResolveARenamedJobThroughTheMap(t *testing.T) {
 	t.Run("dispatch architecture-sync imports the commit whose .dispatch/ci-checks.yaml maps the old job to the new ones", func(t *testing.T) {
 		server.github.setMain(mapped, fmt.Sprintf("app_id: 15368\nchecks:\n  %s:\n    - %s\n    - %s\n", oldJob, unitJob, raceJob))
 		server.sync(t, "RRM", mapped)
-		imported := server.process.logLines(`msg="dispatch: imported the CI checks map"`, "repo="+rulesRepo, "commit="+mapped)
-		t.Logf("the process's lines of the import: %q", imported)
+		imported := server.process.logLines(logLine("dispatch: imported the CI checks map", "repo", rulesRepo, "commit", mapped))
+		t.Logf("the process's lines of the import:\n%s", rawLines(imported))
 		if len(imported) == 0 {
 			t.Errorf("the process logged no line of importing the CI checks map of %s at %s", rulesRepo, mapped)
 		}

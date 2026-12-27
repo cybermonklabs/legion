@@ -836,10 +836,10 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 			t.Fatalf("before repair #%d is stamped at %q, want no stamp", number, read)
 		}
 
-		retryParts := []string{`msg="ci reconcile reads a head again later: its record carries nothing on by itself"`,
-			"repository=" + rulesRepo, "pr=" + strconv.Itoa(number), "sha=" + head,
-			"retry_in=" + cireconcile.UnrecordedRetry.String()}
-		retriesBefore := len(server.process.logLines(retryParts...))
+		retryLine := logLine("ci reconcile reads a head again later: its record carries nothing on by itself",
+			"repository", rulesRepo, "pr", strconv.Itoa(number), "sha", head,
+			"retry_in", cireconcile.UnrecordedRetry.String())
+		retriesBefore := len(server.process.logLines(retryLine))
 		before := len(server.github.served())
 		server.reconcileOnce(t)
 		during := server.github.served()[before:]
@@ -870,7 +870,7 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		if read, _ := server.attemptsRow(t, number); read != "" {
 			t.Errorf("after the whole read #%d is stamped at %q, want no stamp: the canonical running record is unmarked even though its repaired alias is marked", number, read)
 		}
-		if retries := len(server.process.logLines(retryParts...)) - retriesBefore; retries != 1 {
+		if retries := len(server.process.logLines(retryLine)) - retriesBefore; retries != 1 {
 			t.Errorf("the pass scheduled #%d to be read again %d times, want once after its whole read", number, retries)
 		}
 	})

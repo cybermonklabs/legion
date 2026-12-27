@@ -114,7 +114,7 @@ func TestDecisionModelUnsetBootsAndDecidesNothing(t *testing.T) {
 }
 
 func TestDecisionModelRefusesAShapeItCannotUse(t *testing.T) {
-	refusedWith(t, decisionEnvironment(map[string]string{"DISPATCH_DECISION_MODEL_TOKEN_FILE": ""}),
+	refusedWith(t, mapWithout(decisionEnvironment(nil), "DISPATCH_DECISION_MODEL_TOKEN_FILE"),
 		"DISPATCH_DECISION_MODEL_TOKEN_FILE is required when DISPATCH_DECISION_MODEL_ENDPOINT is set")
 	refusedWith(t, decisionEnvironment(map[string]string{"DISPATCH_DECISION_MODEL_ENDPOINT": ""}),
 		"DISPATCH_DECISION_MODEL_ENDPOINT is required when DISPATCH_DECISION_MODEL_TOKEN_FILE is set")
