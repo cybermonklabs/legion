@@ -358,9 +358,11 @@ test("a message to an agent no store knows any more is queued for it, and its ca
     await expect(conversation.getByText(QUEUED("Planner"), { exact: true })).toBeVisible();
     await expect(conversation).not.toContainText("Failed");
     await expect
-      .poll(async () =>
-        (await listAgentMessages(planner.session_id)).find((stored) => stored.message.id === message.id)
-          ?.message.deliveries
+      .poll(
+        async () =>
+          (await listAgentMessages(planner.session_id)).find(
+            (stored) => stored.message.id === message.id
+          )?.message.deliveries
       )
       .toEqual([expect.objectContaining({ delivery: "steer", state: "queued" })]);
     expect(
