@@ -9,7 +9,10 @@ body: |-
   something else removed it during the restart, where a pull
   request waits on it while messages are unconfirmed or after the relay's own pull ended, and where
   messages are unconfirmed and its filter changed. `envoy_session_consumer_restarts_total` counts
-  only those, so its reason `redeliver` falls, and each one logs its cause. A restart no longer
+  only those, so its reason `redeliver` falls, and each one logs its cause. The first receipt of a
+  message that a relay sent before its own restart counts as `received` in
+  `envoy_session_delivery_outcomes_total`, no longer in
+  `envoy_session_delivery_handover_receipts_total`, so the delivered count rises. A restart no longer
   delivers again a message that was confirmed out of order, nor one that was stored before the
   session followed its topic. The probe of a paused session now compares both forms of a topic, so
   an event on the older form of a followed issue topic no longer ends each probe with a restart.

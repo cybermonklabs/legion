@@ -814,6 +814,7 @@ Each later start of any of the relay's runs that recreated the consumer raises t
 The relay log records name each reading ("Relay log records", below): `relay_start`'s `last_seq`, and `consumer_recreated`'s `last_seq` and `boundary`.
 The relay's first receipt for a sequence at or below its stream's H counts in `envoy_session_delivery_handover_receipts_total`, whatever the frame's delivery count, because an earlier relay could have framed that message and counted its receipt.
 So does its first receipt for a message that it first frames at or below the largest delivered position its starts read (`PriorDelivered`), which another relay's pull was given: a restart that keeps the consumer has the server put back every unconfirmed message, the other relay's among them.
+That holds also for a message that a stopping relay pulled and never sent, though no relay counted a receipt of it.
 Every other first receipt counts as `received`, and a later receipt for the same message in the same relay, in any of its runs, counts nothing.
 `PriorDelivered` is the consumer's delivered position as a start last read it before it recreated the consumer, or as its own last update of a consumer it kept answered.
 A first send of the relay at or below the largest such position of its starts on that same stream counts as `redelivered`.

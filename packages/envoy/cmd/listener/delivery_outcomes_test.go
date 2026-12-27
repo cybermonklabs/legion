@@ -1111,11 +1111,11 @@ func TestAReplyOnACopyOlderThanTheNewestFourForgottenCountsNothing(t *testing.T)
 	oldest, newest := forgotten[0], forgotten[len(forgotten)-1]
 	standIn.reply(oldest, bus.RelayReplyDone)
 	standIn.reply(newest, bus.RelayReplyReceived)
-	awaitCounts(t, rig.met, outcomeCounts{handoverReceiptsMetric: 1, openReceiptsMetric: 1})
-	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 0, outcomeSeries(outcomeReceived): 0, awaitingReceiptMetric: 0})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 1, openReceiptsMetric: 1})
+	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 0, handoverReceiptsMetric: 0, awaitingReceiptMetric: 0})
 	standIn.reply(newest, bus.RelayReplyDone)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 1, openReceiptsMetric: 0})
-	requireCounts(t, rig.met, outcomeCounts{handoverReceiptsMetric: 1, outcomeSeries(outcomeReceived): 0})
+	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 1, handoverReceiptsMetric: 0})
 	awaitAckState(t, rig.consumers, sessionID, 1, unanswered.seq-1)
 }
 
