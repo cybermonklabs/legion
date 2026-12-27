@@ -469,6 +469,12 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
+	switch {
+	case subjectTokenType == oauthwire.SubjectTokenTypePaneSession:
+		decided.LegionOwner = legionOwner(p.exchange.Registry, session.Principal)
+	case session.Registrar != "":
+		decided.LegionOwner = legionOwner(p.exchange.Registry, p.exchange.Registry.PodPrincipal(session.Registrar))
+	}
 	var placeholderAnswer map[string]any
 	var resp oauth2.AccessResponder
 	switch {
@@ -508,6 +514,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		writeOAuthJSON(w, http.StatusOK, placeholderAnswer)
 		return
 	}
+	stateAuthority(resp, request, decided)
 	if credentialID != "" {
 		resp.SetExtra(oauthwire.ExtraCredentialID, credentialID)
 		resp.SetExtra(oauthwire.ExtraCredentialExpiresAt, credential.Expires.UTC().Format(time.RFC3339))
@@ -523,6 +530,15 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		resp.SetExtra(oauthwire.ExtraApproveRequest, answer)
 	}
 	p.oauth.WriteAccessResponse(ctx, w, request, resp)
+}
+
+func stateAuthority(response oauth2.AccessResponder, request oauth2.Requester, claims oauthwire.Claims) {
+	authority, err := oauthwire.Authority(claims, request.GetGrantedScopes())
+	if err != nil {
+		slog.Error("broker: a token was answered without its authority, so its session can send to no role", "session", claims.Session, "error", err)
+		return
+	}
+	response.SetExtra(oauthwire.ExtraAuthority, authority)
 }
 
 func (p *Provider) approveFlag(form url.Values) (bool, error) {
@@ -559,6 +575,9 @@ func logSessionClaim(name, principal, registrar string, take oauthstore.SessionT
 			"session", name, "from", take.From, "to", principal, "registrar", registrar)
 	case take.From != "" && fixed:
 		slog.Warn("broker: the token exchange took a session name the configuration fixes from its holder",
+			"session", name, "from", take.From, "to", principal)
+	case take.From != "" && oauthstore.SignInOfPerson(take.From, principal):
+		slog.Warn("broker: the token exchange took a session name from a Dispatch sign-in of its own person",
 			"session", name, "from", take.From, "to", principal)
 	case take.From != "":
 		slog.Warn("broker: the token exchange took a session name from the account paired with its own",
@@ -1096,56 +1115,27 @@ func heldNameHint(held *oauthstore.SessionHeldError, claimant, refusedActor stri
 	if held.Fixed {
 		return fmt.Sprintf("The session name '%s' belongs to another identity: the one the broker's configuration fixes it for. Ask under a name of your own.", name)
 	}
-	kind, person := principalKind(held.Holder)
-	if _, own := principalKind(claimant); person != "" && fold.Login(person) == fold.Login(own) {
-		if kind == kindSignIn {
+	kind, person := oauthstore.KindOf(held.Holder)
+	if _, own := oauthstore.KindOf(claimant); person != "" && fold.Login(person) == fold.Login(own) {
+		if kind == oauthstore.KindSignIn {
 			return fmt.Sprintf("The session name '%s' belongs to another identity of %s: one of their Dispatch sign-ins, which holds it until %d days after the last token minted under it expires. Trade under it with that sign-in, or ask under a name of your own.", name, person, days)
 		}
 		return fmt.Sprintf("The session name '%s' belongs to another identity of %s: their sign-in on a machine or their machine login, which holds it until %d days after the last token minted under it expires. Trade under it as that identity, or ask under a name of your own.", name, person, days)
 	}
 	switch kind {
-	case kindPerson, kindSignIn:
+	case oauthstore.KindPerson, oauthstore.KindSignIn:
 		return fmt.Sprintf("The session name '%s' belongs to another identity: another person, who holds it until %d days after the last token minted under it expires. Ask under a name of your own.", name, days)
-	case kindMachine:
+	case oauthstore.KindMachine:
 		if account, _ := strings.CutPrefix(held.Holder, "google:"); refusedActor != "" && account == refusedActor {
 			return fmt.Sprintf("The session name '%s' belongs to another identity: a machine's own Google identity, which holds it until %d days after the last token minted under it expires and may not trade under it now. Ask under a name of your own.", name, days)
 		}
 		return fmt.Sprintf("The session name '%s' belongs to another identity: a machine's own Google identity, which holds it until %d days after the last token minted under it expires. Trade under it as that machine, or as a person signed in on that machine with `agent-secrets login`, or ask under a name of your own.", name, days)
-	case kindPod:
+	case oauthstore.KindPod:
 		return fmt.Sprintf("The session name '%s' belongs to another identity: a Kubernetes service account's pods, which hold it until %d days after the last token minted under it expires. Ask under a name of your own.", name, days)
-	case kindWorkflow:
+	case oauthstore.KindWorkflow:
 		return fmt.Sprintf("The session name '%s' belongs to another identity: a GitHub Actions workflow, which holds it until %d days after the last token minted under it expires. Ask under a name of your own.", name, days)
 	}
 	return fmt.Sprintf("The session name '%s' belongs to another identity, which holds it until %d days after the last token minted under it expires. Ask under a name of your own.", name, days)
-}
-
-type holderKind int
-
-const (
-	kindOther holderKind = iota
-	kindPerson
-	kindSignIn
-	kindMachine
-	kindPod
-	kindWorkflow
-)
-
-func principalKind(principal string) (holderKind, string) {
-	switch kind, rest, _ := strings.Cut(principal, ":"); kind {
-	case "person":
-		return kindPerson, rest
-	case "consented":
-		if at := strings.LastIndexByte(rest, ':'); at > 0 {
-			return kindSignIn, rest[:at]
-		}
-	case "google":
-		return kindMachine, ""
-	case "account":
-		return kindPod, ""
-	case "workflow", "workflow-results":
-		return kindWorkflow, ""
-	}
-	return kindOther, ""
 }
 
 func enrolledKeyOffered(subjectTokenType string, decided oauthwire.Claims) bool {

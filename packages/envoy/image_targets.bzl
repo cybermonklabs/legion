@@ -25,6 +25,7 @@ _TELEMETRY = "//packages/envoy/internal/dispatch/telemetry:reader/redpanda-conne
 _STE = "//packages/envoy/internal/dispatch/specform/ste:LICENSE"
 _CHART = "//packages/envoy/infra/internal/natschart:LICENSE"
 _PLAIN_WORDS = "//packages/envoy/internal/dispatch/writingcheck/plainwords:skill/LICENSE"
+_MULTIPART = "//packages/envoy/internal/dispatch/api:artifact_upload_multipart_LICENSE"
 
 def _deb_repos(name):
     return {arch: "envoy_%s_debs_%s" % (name, arch) for arch in ["amd64", "arm64"]}
@@ -82,6 +83,7 @@ def _listener_image():
         "//packages/envoy/cmd/cipherd": "envoy-broker",
         "//packages/envoy/cmd/dispatch": "envoy-dispatch",
         "//packages/envoy/cmd/event-jobs": "event-jobs",
+        "//packages/envoy/cmd/role-service": "envoy-role-service",
         _LISTENER: "envoy-listener",
     }
     go_notices(
@@ -89,7 +91,7 @@ def _listener_image():
         binaries = list(binaries),
         collector = _COLLECT,
         module = "packages/envoy",
-        srcs = _WORK + [_STE],
+        srcs = _WORK + [_STE, _MULTIPART],
     )
     go_notices(
         name = "smoke_infra_go_notices",
@@ -157,7 +159,7 @@ def _listener_image():
             "SSL_CERT_FILE": _CA_FILE,
         },
         exposed_ports = ["9020/tcp"],
-        labels = _SOURCE,
+        labels = _SOURCE | {"org.cybermonklabs.envoy.role-rules": "0"},
         target_compatible_with = ["@platforms//os:linux"],
         tars = debian_layers("smoke_debs", _BOOKWORM, _deb_repos("listener")) + [":smoke_account", ":smoke_application"],
         user = "envoy",
