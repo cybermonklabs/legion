@@ -31,7 +31,7 @@ func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T
 			name, maxAge = "expired copy", 100*time.Millisecond
 		}
 		t.Run(name, func(t *testing.T) {
-			rig := newRelayRig(t)
+			rig := newRelayRigPatient(t)
 			ctx := testwait.Context(t)
 			js := rig.harness.client.JS()
 			if _, err := js.AddStream(&natsgo.StreamConfig{
@@ -56,6 +56,7 @@ func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T
 			}
 			delivery := raw
 			raw.Topic = contracts.GitHubCICopyReferenceStreamSubject(raw.Topic)
+			unanswered := startSessionStandIn(t, rig.url, follower, nil)
 			store := func(item contracts.Envelope) uint64 {
 				t.Helper()
 				ack, err := js.Publish(item.Topic, marshalListenerEnvelope(t, item), natsgo.Context(ctx))
@@ -72,6 +73,7 @@ func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T
 			}
 			refSeq := store(contracts.GitHubCICopyReference(delivery, receipt))
 			receiptSeq := store(receipt)
+			unanswered.closeOnceSent(t, receiptSeq)
 			if expired {
 				testwait.Until(t, "the raw copy to age out", func() (error, bool) {
 					_, err := js.GetMsg("ENVOY_CI_COPIES", rawSeq, testnats.MaxWait(t))
@@ -201,7 +203,7 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 	)
 	for _, row := range []string{"just registered", "disconnected", "live-only control"} {
 		t.Run(row, func(t *testing.T) {
-			rig := newRelayRig(t)
+			rig := newRelayRigPatient(t)
 			js := rig.harness.client.JS()
 			for _, stream := range []natsgo.StreamConfig{
 				{Name: "ENVOY_CI_COPIES", Subjects: []string{"envoy.ci.copies.>"}},
@@ -227,6 +229,7 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 				awaitSessionConsumerStored(t, rig.harness.client.Conn, session)
 				putWakeFollower(t, rig.harness, session, filter, true)
 			}
+			unanswered := startSessionStandIn(t, rig.url, session, nil)
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhook/github", bytes.NewBufferString(body))
 			req.Header.Set("X-GitHub-Event", "workflow_job")
 			req.Header.Set("X-GitHub-Delivery", "10dc29af-4aa0-4c49-aaa4-e9856ae38605")
@@ -251,6 +254,7 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 			if held.State.Msgs != 2 {
 				t.Fatalf("the registered session is owed a reference and receipt, stream holds %d notifications", held.State.Msgs)
 			}
+			unanswered.closeOnceSent(t, held.State.LastSeq)
 			client := startSessionStandIn(t, rig.url, session, answerDone)
 			rig.subscribe(t, consumerRegistration(session, "after-webhook", self, filter))
 			first := client.receive(t, 1)[0]
