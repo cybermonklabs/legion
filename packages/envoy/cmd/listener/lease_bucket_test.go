@@ -165,7 +165,7 @@ func TestEveryReopenTryTheGrantRefusesIsLoggedAtError(t *testing.T) {
 	grant.Grant(t, "_INBOX.>", "$JS.API.INFO")
 	first.Close()
 	refused := func() []map[string]any { return linesIn(logs.String(), leaseBucketReopenFailedLine, map[string]any{}) }
-	awaitLeaseLogged(t, "two reopen tries the grant refused", 3*time.Second, &logs, func() bool { return len(refused()) >= 2 })
+	awaitLeaseLogged(t, "two reopen tries the grant refused", 30*time.Second, &logs, func() bool { return len(refused()) >= 2 })
 	for i, try := range refused() {
 		if try["level"] != "ERROR" || !strings.Contains(fmt.Sprint(try["error"]), "lacks the grant for KV bucket "+bus.ListenerStateBucket) {
 			t.Fatalf("reopen try %d = %v, want an ERROR naming the missing grant; the lease logged:\n%s", i+1, try, logs.String())

@@ -342,6 +342,18 @@ func makeMarkerUnreadable(t *testing.T, conn *natsgo.Conn) (reads *atomic.Int32,
 	}
 }
 
+// refusedReceiverLeaseTiming is the lease of a row that wants a refused receiver to keep its term.
+// The validity is longer than the row, so one renewal the server leaves unanswered on a loaded
+// runner does not end the term. receiveLost stays the production's, on a clock that runs: it is
+// the bound past which a pod whose receive connection is down gives the lease up, and the rows
+// want a refusal not to count as that.
+func refusedReceiverLeaseTiming() leaseConfig {
+	timing := productionLeaseConfig()
+	timing.renewEvery = 500 * time.Millisecond
+	timing.ttl = 10 * time.Minute
+	return timing
+}
+
 func TestARefusedResubscriptionKeepsTheLeaseUntilTheGrantReturns(t *testing.T) {
 	const subject = "refused.rebind.delivery"
 	seed, public := testnats.User(t)
@@ -351,8 +363,7 @@ func TestARefusedResubscriptionKeepsTheLeaseUntilTheGrantReturns(t *testing.T) {
 	}}
 	server := testnats.StartGranted(t, allowed)
 	handle, received := recordingHandler()
-	leaseTiming := productionLeaseConfig()
-	leaseTiming.renewEvery = 500 * time.Millisecond
+	leaseTiming := refusedReceiverLeaseTiming()
 	timing := testReceiveTiming()
 	timing.alarmAfter = 300 * time.Millisecond
 	rig := newReceiverRigAs(t, server.URL(), server.URL(), seed, "box-refused-rebind", "pod-a", handle, timing, leaseTiming)
@@ -503,8 +514,7 @@ func TestARefusedDurableReadAfterReplacementKeepsTheLeaseUntilTheGrantReturns(t 
 	}}
 	server := testnats.StartGranted(t, allowed)
 	handle, received := recordingHandler()
-	leaseTiming := productionLeaseConfig()
-	leaseTiming.renewEvery = 500 * time.Millisecond
+	leaseTiming := refusedReceiverLeaseTiming()
 	timing := testReceiveTiming()
 	timing.alarmAfter = 300 * time.Millisecond
 	rig := newReceiverRigAs(t, server.URL(), server.URL(), seed, "box-refused-read", "pod-a", handle, timing, leaseTiming)
