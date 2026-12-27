@@ -47,6 +47,7 @@ The release's version bump (its "Set release version" step) is not a step: the t
 The tarball holds the files, manifest, notices and skills an in-place pack makes, and the bundles' code is the same. Prepack removes group and other write permissions; a file copied from a read-only input can remain read-only in the archive.
 Only bun's source-path comments above each inlined module differ: bun writes them from the stage to the module's real path, so they name the checkout by its absolute path.
 The stage is removed on every way out, `SIGHUP`/`SIGINT`/`SIGTERM` included (each routed through `exit`), and the script ignores SIGPIPE, so this holds when whoever read its stderr has gone too.
+Read-only directories in the private stage become writable only during cleanup, after archive modes are set. Cleanup does not follow links into the checkout.
 The run's exit status is the pack's own: a stage the script cannot remove leaves a message on stderr and does not change it.
 A staging step that fails (the stage's `mkdir`, an `ln` or a `cp`) first lists the stage and its `packages/` on stderr with `ls -la`, or prints the error of an `ls` that cannot list one;
 the run still ends with that step's own status, and the stage is removed as on every other way out.

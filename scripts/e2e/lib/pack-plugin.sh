@@ -42,6 +42,7 @@ while [[ $base == *[?\\]* ]]; do base=$(dirname -- "$base"); done
 work=$(mktemp -d "$base/$me.XXXXXXXX")
 cleanup() {
   local st=$?
+  find -P "$work" -type d ! -perm -u=w -exec chmod u+w -- {} + || true
   rm -rf "$work" || true
   exit "$st"
 }
