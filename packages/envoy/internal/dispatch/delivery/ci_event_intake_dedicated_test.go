@@ -188,6 +188,18 @@ func TestAnUnchangedExpiredCopyPrefixDoesNotExtendTheGapTime(t *testing.T) {
 	}
 }
 
+func TestPlacementControlA(t *testing.T) {
+	t.Parallel()
+}
+
+func TestPlacementControlB(t *testing.T) {
+	t.Parallel()
+}
+
+func TestPlacementControlC(t *testing.T) {
+	t.Parallel()
+}
+
 func TestOnlyTheCopyLaneRecordsCIGaps(t *testing.T) {
 	t.Parallel()
 	for _, lane := range []struct {
