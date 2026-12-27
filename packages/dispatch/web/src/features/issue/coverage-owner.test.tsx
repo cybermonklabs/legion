@@ -8,6 +8,9 @@ import { IssueCoverageOwner, useCoverageTrees, useIssueCoverageRead } from "./co
 import { issueQuery } from "../../api/queries";
 import { MemoryRouter } from "react-router-dom";
 
+import { FootSlot } from "../issue-page/slots/foot";
+import { ViewRowSlot } from "../issue-page/slots/view-row";
+
 // What a page sends is read from the requests themselves: the address, how many of them there are,
 // and the `Dispatch-Trees` header, which is the only thing that tells the two shapes apart.
 // The answer says which shape was asked for, so a reader drawing it proves which request reached
