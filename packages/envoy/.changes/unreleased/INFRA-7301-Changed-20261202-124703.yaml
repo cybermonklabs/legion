@@ -4,6 +4,9 @@ body: |-
   This release keeps the old triggers for rolling updates and rollback; the next release drops them so this work no longer runs in the write's transaction.
   Both coverage routes still return exact counts immediately after commit without waiting for the worker.
   Search upkeep work left waiting in a dump is applied after a restore, also into another cluster.
+  After the deploy no new text gets a vector until the switch to the new work has ended: `select activated_at from search_upkeep_state` then answers a time.
+  Its last step may take 30 minutes for each statement.
+  Each process checks the coverage counts and ages against the whole tables once a day, the first time after a random part of a day.
 time: 2026-12-02T12:47:03Z
 custom:
     Issue: INFRA-7301

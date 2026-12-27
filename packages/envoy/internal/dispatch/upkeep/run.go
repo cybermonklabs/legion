@@ -54,7 +54,7 @@ type runner struct {
 	warnedOlder          bool
 	afterIssueMarks      func(context.Context) error
 	beforeBatchCommit    func(context.Context) error
-	beforeActivationFill func(context.Context) error
+	beforeActivationFill func(context.Context, pgx.Tx) error
 	beforeReconcileWrite func(context.Context) error
 	afterPendingBatch    func(ctx context.Context, at pgtype.Timestamptz, kind, id string) error
 	reconcileBatchSize   int

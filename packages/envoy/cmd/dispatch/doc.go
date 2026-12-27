@@ -535,6 +535,11 @@
 //
 // Statements that no Query Insights row names keep a bound of their own as well:
 //
+//   - 30 min, upkeep.WholeInputTimeout: each statement of the activation's counts fill (upkeep's
+//     fillCounts), and the deadline of embedqueue's upkeep recount (measureUpkeepRecount), which
+//     each process runs about once a day. Both read search upkeep's whole input tables. No process
+//     embeds until an activation has ended, and a fill that is cut starts the activation over, so
+//     the bound is far above the time that the fill is expected to take.
 //   - 10 min, textTreeDropStatementTimeout: the guarded drop of a detached partition of text_trees
 //     (store/text_tree_partitions.go, guardedDropTextTreePartition), whose time is the unlink of
 //     its files.
@@ -543,12 +548,9 @@
 //     bound for a transactional migration's statements (pgmigrate.MigrationStatementTimeout).
 //     Nothing has measured it at production's size, and a backfill that fails costs more than a
 //     slow analysis.
-//   - 80 s, upkeep.RecountTimeout: every statement of the activation's counts fill (upkeep's
-//     fillCounts), and the deadline of embedqueue's coverage counts recount and upkeep recount
-//     (coverageRecountTimeout, measureUpkeepRecount), each of which reads search upkeep's whole
-//     input tables. The coverage scale test holds four times
-//     the longest whole recount at its scale within it; nothing has measured the fill at
-//     production's size.
+//   - 80 s, upkeep.RecountTimeout: the deadline of embedqueue's coverage counts recount
+//     (coverageRecountTimeout). The coverage scale test holds four times the longest whole recount
+//     at its scale within it.
 //   - 55 s, textTreeDetachStatementTimeout: a detach of a partition of text_trees and its
 //     FINALIZE (store/text_tree_partitions.go, withDetachTimeouts), and the repair's attach of a
 //     detach-pending partition again (attachPendingTextTreePartitionAgain). The boot repairs on the
@@ -702,7 +704,7 @@
 // (withTextTreePartitionKey), their guarded drop its own 1 s lock_timeout
 // (guardedDropTextTreePartition), the write counts' triggers install its own 500 ms
 // lock_timeout (store.InstallEmbeddingsWriteCountsTriggers) and the search upkeep counts fill a
-// lock_timeout of its own statement bound (upkeep.RecountTimeout): only settings, which take no
+// lock_timeout of 80 s (upkeep.RecountTimeout): only settings, which take no
 // snapshot, precede its input tables' lock, so the lock comes before its repeatable-read snapshot
 // (upkeep's fillCounts), and a migration's lock waits run under pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the
 // default like every lock-only statement, and returns at once where the read phase holds it.

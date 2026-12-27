@@ -78,6 +78,7 @@ go_test(
         "queue_backoff_test.go",
         "queue_test.go",
         "sqlstate_sites_test.go",
+        "upkeep_recount_schedule_test.go",
         "vector_versions_test.go",
         "write_counts_test.go",
     ],

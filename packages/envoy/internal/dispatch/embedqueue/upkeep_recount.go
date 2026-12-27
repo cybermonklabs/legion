@@ -25,6 +25,11 @@ const CoverageFirstBackoff = 10 * time.Second
 
 const coverageRecountTimeout = upkeep.RecountTimeout
 
+const (
+	upkeepRecountInterval = 24 * time.Hour
+	upkeepRecountRetry    = time.Hour
+)
+
 var coverageFirstBackoff = CoverageFirstBackoff
 
 func recountSchedule(timeout time.Duration) (interval, jitter time.Duration) {
@@ -136,28 +141,20 @@ func RunUpkeepRecount(ctx context.Context, deps CountsDeps) {
 	}
 	ctx = poolguard.ForConcurrentWorker(ctx)
 	c := deps.clock()
-	random, backoff := orFloat64(deps.recountRandom), deps.backoff()
-	failures := 0
-	for started := c.Now(); ctx.Err() == nil; started = c.Now() {
+	next := c.Now().Add(time.Duration(orFloat64(deps.recountRandom)() * float64(upkeepRecountInterval)))
+	for deps.wait(ctx, next) {
+		started := c.Now()
 		active, err := deps.recountUpkeep(ctx)
-		var next time.Time
 		switch {
 		case ctx.Err() != nil:
 			return
 		case err != nil:
-			failures++
-			wait := backoff.Wait(failures)
-			deps.log().Error("dispatch embedqueue: upkeep recount failed; it runs again later", "error", err, "retryIn", wait)
-			next = c.Now().Add(wait)
+			deps.log().Error("dispatch embedqueue: upkeep recount failed; it runs again later", "error", err, "retryIn", upkeepRecountRetry)
+			next = c.Now().Add(upkeepRecountRetry)
 		case !active:
-			failures = 0
 			next = c.Now().Add(time.Second)
 		default:
-			failures = 0
-			next = started.Add(recountGap(random, coverageRecountTimeout))
-		}
-		if !deps.wait(ctx, next) {
-			return
+			next = started.Add(upkeepRecountInterval)
 		}
 	}
 }
@@ -173,7 +170,7 @@ func lockRecountInputs(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (d CountsDeps) recountUpkeep(parent context.Context) (bool, error) {
-	c, bound := d.clock(), cmp.Or(d.recountBound, coverageRecountTimeout)
+	c, bound := d.clock(), cmp.Or(d.recountBound, upkeep.WholeInputTimeout)
 	started := c.Now()
 	deadline := started.Add(bound)
 	ctx, cancel := c.WithDeadline(parent, deadline)
@@ -251,7 +248,7 @@ type upkeepRecount struct {
 func (d CountsDeps) measureUpkeepRecount(ctx context.Context, deadline time.Time, c clock.Clock) (upkeepRecount, error) {
 	var measured upkeepRecount
 	begin := "begin isolation level repeatable read read only; " +
-		store.StatementTimeoutSetting(deadline.Sub(c.Now())) + "; " + idleTimeoutSetting(upkeepMeasureIdleTimeout)
+		store.StatementTimeoutSetting(deadline.Sub(c.Now())) + "; " + idleTimeoutSetting(upkeepMeasureIdleTimeout) + "; " + upkeep.EndWithClient
 	tx, err := d.Store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: begin})
 	if err != nil {
 		return measured, err

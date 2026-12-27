@@ -41,6 +41,7 @@ go_test(
         "export_test.go",
         "fill_lock_test.go",
         "gate_test.go",
+        "has_text_test.go",
         "issue_queue_test.go",
         "legion_outage_test.go",
         "lock_waits_test.go",
