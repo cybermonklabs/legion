@@ -89,7 +89,7 @@ export function renderDispatchTools(
 
 package toolspec
 `;
-  for (const [index, spec] of specs.entries()) {
+  for (const spec of specs) {
     const fields = recordedFields(spec.arguments(recordingApi) as Record<string, RecordedNode>)
       .map(([name, field]) => `${renderToolField(name, field)},`)
       .join("\n");
@@ -99,12 +99,10 @@ package toolspec
       `Arguments: []ToolField{\n${fields}\n}`,
       `Example: json.RawMessage(${goString(JSON.stringify(spec.example))})`,
     ];
-    const order =
-      "order" in spec && typeof spec.order === "number" ? spec.order : (index + 1) * 100;
     files[`dispatch_tool_${spec.name}_generated.go`] = `${header}
 import "encoding/json"
 
-var _ = declareTool(${order}, DispatchTool{
+var _ = declareTool(${spec.order}, DispatchTool{
 ${parts.join(",\n")},
 })
 `;
