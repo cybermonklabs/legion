@@ -48,6 +48,12 @@ var unheldSeen seenSet
 // Go's own test logger (internal/testlog) reports each such look that the os package makes, and only
 // code of the standard library can ask it to. So this package has no caller in it: whoever compiles it
 // into the standard library adds the file that hands the logger over.
+//
+// The logger is told of os.Open and what is built on it, of os.Stat and os.Lstat, of os.Getenv and
+// os.LookupEnv, and of os.Chdir. It is not told of os.Readlink, os.Environ, os.Getwd or os.Hostname, of
+// what a change to a file finds there (os.Mkdir, os.Remove, os.Rename), of a call through the syscall
+// package, of a connection, or of what a program that the code starts does. So a list of what a test saw
+// shows no more than what these functions looked at, and somebody else has to watch the process.
 func Saw(kind, name string) {
 	if !Recording() || name == "" {
 		return
