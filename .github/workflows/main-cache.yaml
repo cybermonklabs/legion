@@ -632,13 +632,10 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          # Job control, so that each bazel command is a process group of its own: a backgrounded
-          # function runs in a subshell, and bazel run starts testkeys as a child of its own, so the
-          # pid this step waits for is not the whole of what it started.
-          set -m
           target=//packages/envoy/internal/cistore:cistore_test
-          # The job's own Bazel, as "Build and test" takes it.
-          bazel() { command "${BAZEL:-bazel}" "$@"; }
+          # The job's own Bazel, as "Build and test" takes it. A variable and not a function: bash runs a
+          # backgrounded function in a subshell, and the trap below would end that and not Bazel.
+          bazel=${BAZEL:-bazel}
           child=
           # The step cannot fail the job, so a failure of its own shows in the summary alone. Each bazel
           # command waits in the background, so that a cancelled or timed-out step reports as well:
@@ -650,9 +647,9 @@ jobs:
               printf 'The report of the test keys of %s failed (exit code %d); it changed no result of this job.\n' \
                 "$target" "$status" | tee -a "$GITHUB_STEP_SUMMARY" || true
             fi
-            # A step that ends early leaves no bazel of its own behind, writing to the cache the job
-            # is about to drain.
-            [[ -z $child ]] || kill -TERM -- "-$child" 2>/dev/null || true
+            # A step that ends early leaves no command of its own behind, writing to the cache that the
+            # job is about to drain. bazel run becomes the program it runs, so the pid is testkeys' too.
+            [[ -z $child ]] || kill -TERM "$child" 2>/dev/null || true
             exit "$status"
           }
           trap report_failure EXIT
@@ -673,9 +670,23 @@ jobs:
             "$BEP_DIR/bep.json" > "$option_lines"
           mapfile -t options < "$option_lines"
           cquery="$RUNNER_TEMP/testkeys-cquery.json"
-          bazel --noblock_for_lock cquery "${options[@]}" --transitions=lite --notool_deps --noimplicit_deps \
+          "$bazel" --noblock_for_lock cquery "${options[@]}" --transitions=lite --notool_deps --noimplicit_deps \
             --noproto:default_values --noproto:locations --noproto:rule_inputs_and_outputs --output=jsonproto \
             "kind(rule, deps($target))" > "$cquery" &
+          child=$!
+          wait "$child"
+          child=
+          # What Bazel puts before the test when it runs, and the names of the repositories the files
+          # of it are under. Both read the Bazel directory the build events name, so they belong here,
+          # on the machine that ran the test, before anything ends that Bazel server.
+          runfiles="$RUNNER_TEMP/testkeys-runfiles.txt"
+          "$bazel" --noblock_for_lock cquery "${options[@]}" --output=starlark \
+            --starlark:file=tools/testkeys/runfiles.bzl "$target" > "$runfiles" &
+          child=$!
+          wait "$child"
+          child=
+          repos="$RUNNER_TEMP/testkeys-repos.json"
+          "$bazel" --noblock_for_lock mod dump_repo_mapping "" > "$repos" &
           child=$!
           wait "$child"
           child=
@@ -683,8 +694,9 @@ jobs:
           if [[ -f "$RUNNER_TEMP/bazel-remote.pid" ]]; then
             store=http://127.0.0.1:9093
           fi
-          bazel --noblock_for_lock run --config=ci //tools/testkeys -- ci -target "$target" -bep "$BEP_DIR/bep.json" \
-            -reports "$BEP_DIR" -bazel-cquery "$cquery" -commit "$TESTED_SHA" -store "$store" &
+          "$bazel" --noblock_for_lock run --config=ci //tools/testkeys -- ci -target "$target" -bep "$BEP_DIR/bep.json" \
+            -reports "$BEP_DIR" -bazel-cquery "$cquery" -bazel-runfiles "$runfiles" -bazel-repos "$repos" \
+            -commit "$TESTED_SHA" -store "$store" &
           child=$!
           wait "$child"
           child=

@@ -189,6 +189,31 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "test_keys_step_test",
+    size = "small",
+    src = ".github/scripts/test-keys-step.test.sh",
+    data = [
+        ".github/workflows/ci.yaml",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["pyyaml"],
+)
+
+# keep
+harness_test(
+    name = "upload_drain_test",
+    size = "small",
+    src = ".github/scripts/upload-drain.test.sh",
+    data = [
+        ".github/actions/setup-bazel/remote-cache.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+tool_harness_test(
     name = "test_target_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
