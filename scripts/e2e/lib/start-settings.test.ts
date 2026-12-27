@@ -2564,17 +2564,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "reading is the literal array in claude-backend-tmux.sh's read_step_models. timeout, env and bash run step-models-check.sh. Its settings hold paths, URLs and identifiers, with credentials given by *_FILE paths.",
-        refused: [
-          ...[657, 658].map(
-            (line) =>
-              "scripts/e2e/claude-backend-tmux.sh:" +
-              line +
-              ': ""${reading[@]}"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read'
-          ),
-        ],
-      },
-      {
         why: "exec_with_env forwards to exec_with_env_into in exec-env.sh. exec_with_env_into removes the settings before --, exports them, then execs the remaining words. envoy-session-states.sh's claude_start puts ANTHROPIC_API_KEY in claude_settings and runs setsid/sh with record_pid_sh and Claude Code arguments after --. The reader merges positional taints and retains sh, but does not reconstruct that forwarded program. This exception covers the forwarding site, not arbitrary programs run through it.",
         refused: [
           'packages/envoy/scripts/lib/exec-env.sh:113: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
@@ -2661,6 +2650,13 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
               ': trap "rm -f \\"$tmp\\"": a command string that is not literal text, which this reader does not read'
           ),
           'scripts/e2e/tar-pin.sh:134: sh "$dpkg_answer": a command string that is not literal text, which this reader does not read',
+        ],
+      },
+      {
+        why: "docker_call in docker-call.sh sets each of HUP, INT and TERM that its caller does not ignore to docker_call_signal with that signal's name, a word of its loop's literal list HUP INT TERM. After the call it puts back the handler the caller had: the text trap -p printed for it, with that quoting undone. That text is the caller's own trap string, which this reader reads or refuses at the caller's trap. Neither string names a setting.",
+        refused: [
+          'scripts/e2e/lib/docker-call.sh:106: trap "docker_call_signal $sig": a command string that is not literal text, which this reader does not read',
+          'scripts/e2e/lib/docker-call.sh:147: trap "${handler//"\'\\\'\'"/"\'"}": a command string that is not literal text, which this reader does not read',
         ],
       },
       {
@@ -2768,12 +2764,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
               ': env "$4=@-": a setting whose name is a variable, known only at run time'
           ),
           'scripts/e2e/leak-guard-image-probe.sh:460: jj "$3=@-": a setting whose name is a variable, known only at run time',
-        ],
-      },
-      {
-        why: "plan-pointer-drive.sh evaluates its stand-in's recorded arguments: recorded command words, not service credentials.",
-        refused: [
-          'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this reader does not read',
         ],
       },
       {
@@ -2903,35 +2893,25 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       {
         why: "until_true's what and limit are a wait description and seconds, and its $@ is the readiness command. The indirect port value from dispatch-live-stop.sh's start_dispatch reaches them through function arguments. None is a secret-named setting.",
         refused: [
-          ...[108, 115, 124].map(
+          ...[62, 67, 106, 120, 124].map(
             (line) =>
               "scripts/e2e/lib/rig.sh:" +
               line +
               ': "$what": an array whose words come at run time, from "${!2}"'
           ),
-          ...[108, 115, 124].map(
+          ...[67, 106, 124].map(
             (line) =>
               "scripts/e2e/lib/rig.sh:" +
               line +
               ': "${limit}": an array whose words come at run time, from "${!2}"'
           ),
-          ...[112, 122].map(
-            (line) =>
-              "scripts/e2e/lib/rig.sh:" +
-              line +
-              ': "$@": an array whose words come at run time, from "${!2}"'
-          ),
+          'scripts/e2e/lib/rig.sh:87: "$@": an array whose words come at run time, from "${!2}"',
         ],
       },
       {
-        why: "until_true in rig.sh shifts the seconds and description, then runs the readiness command in its loop and once after it. Its sh -c callers inspect admission and claim generation in claude-backend-tmux.sh's until_true calls, or Dispatch health in dispatch-session-settings.sh. These command strings contain no secret-named NAME= setting. The claim token passed to jq --arg in the claims-list check is outside this rule. Their separate command-string refusals remain above. These two refusals retain the shell taint at the forwarding sites.",
+        why: "until_true in rig.sh shifts the seconds and description, then runs the readiness command once in each poll of its loop, the last poll included. Its sh -c callers inspect admission and claim generation in claude-backend-tmux.sh's until_true calls, or Dispatch health in dispatch-session-settings.sh. These command strings contain no secret-named NAME= setting. The claim token passed to jq --arg in the claims-list check is outside this rule. Their separate command-string refusals remain above. This refusal retains the shell taint at the forwarding site.",
         refused: [
-          ...[112, 122].map(
-            (line) =>
-              "scripts/e2e/lib/rig.sh:" +
-              line +
-              ': ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read'
-          ),
+          'scripts/e2e/lib/rig.sh:87: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
       },
       {
@@ -3000,8 +2980,11 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   });
 
   // The scan cannot read these lines:
-  // plan-pointer-drive.sh evals arg.txt, the composer's whole --append-system-prompt argument
-  // as shell text, to split it into words.
+  // docker-call.sh's docker_call puts back, after each call, the HUP, INT or TERM handler its caller
+  // had: the text trap -p printed, with that quoting undone. That text is the caller's own trap
+  // string, which this scan reads or refuses at the caller's trap.
+  // hawk-token.sh runs "$flock", the absolute path of flock that install-model-gateway.sh finds with
+  // command -v and writes above this text in the key command it installs.
   // host-tools.sh's host_tool runs "$program" only after host_tool_end answers a path whose last
   // component is mise, so it names neither `source` nor `.` and asks mise which program a shim names.
   // pinned-toolchain.sh runs in a Job at the checked-out tree's root, which its relative
@@ -3023,7 +3006,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/lib/rig.sh:265: "$@" </dev/null >>"$evidence/logs/$name.log" 2>&1 &: its name may be `source`: a command substitution this scan does not run',
           'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
           'scripts/e2e/lib/tmux-proof.sh:501: "$@": its name may be `source`: the arguments here are not known',
-          'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
+          'scripts/e2e/lib/docker-call.sh:147: trap -- "${handler//"\'\\\'\'"/"\'"}" "$sig": a trap\'s text this scan does not know may source a library; ${handler…} transforms its value in a way this scan does not follow',
+          'scripts/e2e/lib/hawk-token.sh:69: "$flock" "$lock": its name may be `source`: $flock holds nothing known here',
         ])
       );
     }
