@@ -702,12 +702,12 @@ It applies two checks and refuses the first failure with its file and changed li
 - The first check reads each added or removed line.
   It refuses a folded module's path in any file.
   It refuses a carried label (`//x`, `//:x`, `:x`, or their `@`, `@@` and `@legion` forms, but not `"//conditions:default"`) in a BUILD, `.bzl` or `MODULE.bazel` file.
-  In Go source it reads each line of a decoded string literal, ignoring `//conditions:default` there, and each comment body, where a bare `:x` is no label.
-  A comment marker followed directly by a label path (`//pkg/x` or `//:x`) counts as the label's own `//`; only a `//go:`, `//nolint`, `//lint:` or `//line` marker word is skipped.
+  In Go source, where a bare `:x` is no label, it reads each line of a decoded string literal, ignoring `//conditions:default` there for labels but not for folded paths, and each comment body.
+  A comment marker followed directly by a label path (`//pkg/x` or `//:x`) counts as the label's own `//`; only a `//go:`, `//nolint`, `//lint:` or `//line` marker word is skipped, and a comment that starts with a one-segment package, such as `//ci:reads` or `//tools:go`, is not read as a label.
   It refuses `name =`, `visibility =` or `default_visibility =` in a BUILD or `.bzl` file.
 
 - The second check parses both sides, takes out only the permitted dependency-edit forms, formats the rest, and refuses the first difference.
-  The formatting drops the line-break choices the parser records for lists, dictionaries, calls and tuples; inside `def`, `if` and `for` bodies it still follows the source layout, so a reflow there is a difference.
+  The formatting drops the line-break choices the parser records for lists, dictionaries, calls and tuples; in `def` parameter lists and inside `def`, `if` and `for` bodies it still follows the source layout, so a reflow there is a difference.
   The permitted forms are strings in a literal `tags` list; outside-repository labels in literal `deps`, `data`, `srcs` and `embedsrcs` lists, also through `+` and `select`; and outside `load` paths, but not the symbols a load binds.
   Each of those attributes, `+` operands and `select` calls that this leaves empty goes too.
   So does an outside-keyed `select` entry left empty where the `select`'s default is empty, unless a non-empty entry's key in the same package names the first or last `_`-separated part of its name, as `linux` or `amd64` does for `linux_amd64`.
