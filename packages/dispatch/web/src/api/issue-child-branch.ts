@@ -62,21 +62,27 @@ function formerChain(client: QueryClient, key: string): ReadonlySet<string> {
   const chain = new Set([key]);
   const branches = client.getQueryCache().findAll({ queryKey: childBranchKey });
   for (const item of chain) {
+    // An emptied branch can unmount before its refetch lands. Its invalidated page
+    // still names the child, but a fresh copy at another parent supersedes it.
+    let previous: string | undefined;
     for (const branch of branches) {
       const parent = branch.queryKey[childBranchKey.length];
       if (typeof parent !== "string" || chain.has(parent)) continue;
       const data = branch.state.data as { pages: IssueTreeRead[] } | undefined;
-      if (pagesHold(data, item)) {
-        chain.add(parent);
-      } else if (data?.pages.at(-1)?.remaining) {
+      let holds = pagesHold(data, item);
+      if (!holds && data?.pages.at(-1)?.remaining) {
         // The issue read can identify a child on an unread page. Its departure still
         // changes the remaining count.
         const issue =
           client.getQueryData<IssueDetails>(["issue", parent]) ??
           client.getQueryData<IssueDetails>(["issue", parent, "full"]);
-        if (issue?.children?.some((child) => child.key === item)) chain.add(parent);
+        holds = issue?.children?.some((child) => child.key === item) === true;
       }
+      if (!holds) continue;
+      previous = parent;
+      if (!branch.state.isInvalidated) break;
     }
+    if (previous !== undefined) chain.add(previous);
   }
   return chain;
 }
@@ -114,7 +120,10 @@ export function refreshChildIssuePages(event: DispatchEvent): RefreshTarget[] {
         if (client === undefined) return pagesHold(data, key);
         former ??= formerChain(client, key);
         const parent = query.queryKey[childBranchKey.length];
-        return (typeof parent === "string" && former.has(parent)) || pagesHold(data, key);
+        return (
+          (typeof parent === "string" && former.has(parent)) ||
+          (former.size === 1 && pagesHold(data, key))
+        );
       },
     });
   }

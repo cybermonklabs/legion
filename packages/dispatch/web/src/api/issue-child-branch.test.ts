@@ -132,6 +132,34 @@ describe("the child branches a live event reads again", () => {
     expect(changed).toEqual([[...childBranchKey, "CORE-1", "CORE-1"]]);
   });
 
+  test("a second move does not revisit the tree that lost its last child", () => {
+    const client = new QueryClient();
+    const branch = (parent: string, child: string) => {
+      client.setQueryData([...childBranchKey, parent, "ROOT-1"], {
+        pages: [{ nodes: [{ child: { key: child } }] }],
+      });
+    };
+    branch("OLD-1", "OLD-2");
+    branch("OLD-2", "CORE-3");
+    branch("NEXT-1", "NEXT-2");
+    const move = (ancestors: string[]) => {
+      const moved = issueUpdated({ ancestors, changed: ["parent"] });
+      refreshQueries(client, refreshChildIssuePages(moved));
+    };
+    move(["NEXT-2", "NEXT-1"]);
+    expect(client.getQueryState([...childBranchKey, "OLD-2", "ROOT-1"])?.isInvalidated).toBe(true);
+    // The now-empty branch unmounted before its refetch finished. Its old page is still cached.
+    branch("OLD-1", "OLD-2");
+    branch("NEXT-1", "NEXT-2");
+    branch("NEXT-2", "CORE-3");
+    move(["OUT-1"]);
+    const stale = (parent: string) =>
+      client.getQueryState([...childBranchKey, parent, "ROOT-1"])?.isInvalidated;
+    expect(stale("NEXT-2")).toBe(true);
+    expect(stale("NEXT-1")).toBe(true);
+    expect(stale("OLD-1")).toBe(false);
+  });
+
   test("a change that is not a move reads the issue and the chain above it", () => {
     const retitled = issueUpdated({ ancestors: ["CORE-2", "CORE-1"], changed: ["title"] });
     expect(keysOf(retitled)).toContain(JSON.stringify([...childBranchKey, "CORE-2"]));
