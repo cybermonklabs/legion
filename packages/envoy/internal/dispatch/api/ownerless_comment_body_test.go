@@ -106,7 +106,7 @@ func requireBodyPolicy(t *testing.T, thread ownerlessThread, walk []ownerlessWal
 			}
 			keyed := owner.request
 			keyed.As = tourPerson("alice")
-			if step.route.Auth == authBearer {
+			if step.route.Caller.Kind == callerBearer {
 				keyed.As = tourBearer(tour.personToken)
 			}
 			whole, err := json.Marshal(keyed.Body)

@@ -135,7 +135,7 @@ func (walk *ownerlessWalk) indexOf(t *testing.T, name string) int {
 }
 
 func (walk *ownerlessWalk) person(route apiRoute) tourCaller {
-	if route.Auth == authBearer {
+	if route.Caller.Kind == callerBearer {
 		return tourBearer(walk.tour.personToken)
 	}
 	return tourPerson("alice")
@@ -236,7 +236,7 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 			sends = append(sends, refusedSend{under: "a broker-issued token the broker answers inactive", as: walk.inactive, query: query,
 				status: http.StatusUnauthorized, asAbsent: true})
 		}
-		if step.route.Auth == authBearer {
+		if step.route.Caller.Kind == callerBearer {
 			status, code := answerOn(step.route, apicode.ReplyForbidden)
 			sends = append(sends, refusedSend{
 				under: "a browser's sign-in with no bearer, the X-Dispatch-User the test server takes for a browser's person",

@@ -21,10 +21,6 @@ func (s *server) refuseOwnerlessComment(route apiRoute, handler http.HandlerFunc
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.browserOnABearerRoute(route, r) {
-			handler(w, r)
-			return
-		}
 		r, _, _, err := s.requestViewerOf(r)
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
@@ -43,11 +39,9 @@ func (s *server) refuseOwnerlessCommentAfterDecoder(route apiRoute, handler http
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.browserOnABearerRoute(route, r) {
-			if err := s.ownerlessRefusalAfterBody(r, r.PathValue("id")); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
+		if err := s.ownerlessRefusalAfterBody(r, r.PathValue("id")); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
 		}
 		handler(w, r)
 	}
@@ -58,10 +52,8 @@ func (s *server) checkOwnerlessCommentAtBodyRead(route apiRoute, handler http.Ha
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.browserOnABearerRoute(route, r) {
-			r = r.WithContext(context.WithValue(r.Context(), commentBodyCheckKey{}, &commentBodyCheck{server: s, id: r.PathValue("id")}))
-		}
-		handler(w, r)
+		check := &commentBodyCheck{server: s, id: r.PathValue("id")}
+		handler(w, r.WithContext(context.WithValue(r.Context(), commentBodyCheckKey{}, check)))
 	}
 }
 
@@ -123,7 +115,7 @@ func (s *server) answerMessageIDAsMissing(route apiRoute, handler http.HandlerFu
 	return func(w http.ResponseWriter, r *http.Request) {
 		requested := r.PathValue("id")
 		id, ok := postgresUUID(requested)
-		if !ok || s.browserOnABearerRoute(route, r) {
+		if !ok {
 			handler(w, r)
 			return
 		}
