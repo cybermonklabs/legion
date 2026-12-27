@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 
-import { dropDatabase, resetSession, sql, sqlAt } from "./psql";
+import { dropDatabase, sql, sqlAt } from "./psql";
 import { ageConfirmation } from "./refused-sign-in";
 
 const server = process.env.LEGION_TEST_PG_DSN ?? "";
@@ -45,7 +45,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   restoreNames?.();
-  resetSession();
   if (!live) return;
   await dropDatabase(server, database);
 }, 60_000);
