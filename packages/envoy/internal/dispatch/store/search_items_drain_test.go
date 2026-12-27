@@ -129,14 +129,17 @@ func TestARowThatCannotBeWrittenAloneLetsTheRowsBehindItGo(t *testing.T) {
 
 // Two processes drain one queue, and the second waits for the search items lock while the limit ends
 // the first one's batch of the row that cannot be written. The first moves the row before it lets
-// the lock go, so the second takes the rows behind it.
+// the lock go, so the second takes the rows behind it. A move reaches the row 100 ms after it starts.
 //
-// Negative control: a move after the batch's transaction can find the row taken by the second
-// process's batch, and then waits behind it and is ended by the limit itself.
+// Negative control: in those 100 ms of a move after the batch's transaction, the second process's
+// batch takes the row that cannot be written, and that process writes neither row behind it.
 func TestTheMoveOfARowThatCannotBeWrittenIsNotLostToAnotherProcess(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database, bounded := slowSearchItems(t, time.Minute, "slow", "first", "second")
+	seedSearchItemsExec(t, database, "the slow move", `
+		create function slow_queue_move() returns trigger language plpgsql as 'begin perform pg_sleep(0.1); return null; end';
+		create trigger slow_queue_move before update on search_items_queue for each statement execute function slow_queue_move()`)
 	slow := searchItemsComment(t, database, "slow")
 	type drain struct {
 		rows int
