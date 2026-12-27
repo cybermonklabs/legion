@@ -40,7 +40,6 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/my-answers-v1-head.json",
     "fixtures/project-tokens.json",
     "fixtures/references-sections.json",
-    "fixtures/role-claim.json",
 ]
 
 bun_test(
@@ -124,7 +123,6 @@ bun_script_test(
         "schemas/block-schema.schema.json",
         "schemas/dispatch-frame.schema.json",
         "schemas/envelope.schema.json",
-        "schemas/role-claim.schema.json",
         "scripts/dispatch-frame-corpus.ts",
         "scripts/gen-envelope.ts",
         ":srcs",
@@ -328,18 +326,6 @@ exports_files(
     visibility = ["//packages/daemon/internal/dispatch:__pkg__"],
 )
 
-# The role claim's shared vectors, which src/role-claim.test.ts and listenerwire's
-# TestRoleClaimVectorsDecodeAsInTypeScript both decode, and which nativeclient's
-# TestTheLibraryCodecsOfAGrantedRoleClaim holds through HoldRole.
-# keep
-exports_files(
-    ["fixtures/role-claim.json"],
-    visibility = [
-        "//packages/envoy/listenerwire:__pkg__",
-        "//packages/envoy/nativeclient:__pkg__",
-    ],
-)
-
 # keep
 exports_files(
     ["fixtures/approval-readers/events.json"],
@@ -509,8 +495,6 @@ exports_files(
         "fixtures/envoy-native/receipts.json",
         "fixtures/envoy-native/role-catchup.json",
         "fixtures/envoy-native/role-chain.json",
-        "fixtures/envoy-native/role-lease-read.json",
-        "fixtures/envoy-native/role-receipt-request.json",
         "fixtures/envoy-native/scope-permits.json",
         "fixtures/envoy-native/subjects.json",
         "fixtures/envoy-native/token-answer.json",
