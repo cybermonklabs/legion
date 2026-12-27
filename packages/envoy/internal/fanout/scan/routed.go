@@ -141,7 +141,8 @@ func (p *Partition) TakeRetentionGap(ctx context.Context, after uint64) (bool, e
 // the source it takes; the stores the queue owes, as drain says; the owed wakes ENVOY_NOTIFICATIONS
 // did not store, where Config.RetryEvery has passed since it last sent them; the read of its oldest
 // owed source where LagReadEvery has passed on Config.LagClock (ReadOwedNow); and the publish of the
-// sessions it holds (HeldSessions). It neither moves the checkpoint nor acknowledges anything.
+// sessions it holds (HeldSessions). It also commits the checkpoint after an automatic rebuild in
+// place, retrying a failed closing commit on later turns; it acknowledges nothing.
 // Where a step's read decides nothing (store.ErrUndecided), Turn waits a retry interval and answers
 // nil, and the next turn reads again.
 func (p *Partition) Turn(ctx context.Context) error {

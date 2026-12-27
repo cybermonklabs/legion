@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A fan-out owner whose automatic rebuild in place ends now commits its settled checkpoint at
+  once, which closes the open rebuild. Before, the checkpoint stayed at the kept position with its
+  rebuild open until a later commit route came. A closing commit that fails without stopping the
+  owner is tried again on the owner's later turns, and the owner keeps its partition.
+time: 2026-12-27T01:00:00Z
+custom:
+  Issue: INFRA-8633
