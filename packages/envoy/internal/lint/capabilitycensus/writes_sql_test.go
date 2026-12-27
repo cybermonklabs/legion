@@ -118,9 +118,9 @@ var migrationExtensions = map[string]extensionRead{
 	"vector": {version: "0.8.7", reason: "pgvector: the types vector, halfvec and sparsevec with their input and output functions; " +
 		"casts between them and from integer, real, double precision and numeric arrays to them, and from vector and halfvec to " +
 		"real[]; their distance, arithmetic and comparison operators; <~> and <%> on bit, names no built-in operator has; the " +
-		"aggregates avg and sum over them; and the access methods hnsw and ivfflat (vector--0.8.7.sql, to which " +
-		"20261220063613_vector_0_8_7 moves an older install). Each cast and each other operator takes or gives one of its types, " +
-		"and each computes from its arguments"},
+		"aggregates avg and sum over them; and the access methods hnsw and ivfflat (vector--0.8.7.sql; a database whose login may " +
+		"not update the extension keeps a version from 0.7.0 on, and each of its casts, operators and functions is one of these). " +
+		"Each cast and each other operator takes or gives one of its types, and each computes from its arguments"},
 }
 
 type extensionRead struct {
