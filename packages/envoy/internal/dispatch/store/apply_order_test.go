@@ -900,11 +900,7 @@ func seedTables(ctx context.Context, conn *pgx.Conn) (map[string]*seedTable, err
 			if column.maxLength > 0 {
 				listed = slices.DeleteFunc(listed, func(value string) bool { return len([]rune(value)) > column.maxLength })
 			}
-			if column.listed == nil {
-				column.listed = listed
-			} else {
-				column.listed = slices.DeleteFunc(column.listed, func(value string) bool { return !slices.Contains(listed, value) })
-			}
+			column.listed = listed
 		}
 		return nil
 	}); err != nil {
