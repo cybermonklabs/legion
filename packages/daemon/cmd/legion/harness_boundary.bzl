@@ -16,7 +16,7 @@ def harness_boundary_tests():
     go_import_skeleton(
         name = "release_import_skeleton",
         srcs = ["//packages/daemon:legion_go_srcs"],
-        visibility = ["//visibility:public"],
+        visibility = ["@legion_release_modules//:__pkg__"],
     )
     for platform in RELEASE_PLATFORMS:
         go_test(
@@ -43,8 +43,9 @@ def harness_boundary_tests():
 
 def module_cache(name):
     """The module cache of `go list -deps` of cmd/legion and cmd/legiond in packages/daemon, for
-    each release platform. MODULE.bazel's @legion_release_modules declares it, outside the main
-    repository (bazel/go/module_cache.bzl)."""
+    each release platform, over the skeleton harness_boundary_tests declares in this package.
+    MODULE.bazel's @legion_release_modules declares it, outside the main repository
+    (bazel/go/module_cache.bzl)."""
     go_module_cache(
         name = name,
         skeleton = Label(":release_import_skeleton"),

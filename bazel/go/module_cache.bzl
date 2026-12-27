@@ -3,11 +3,10 @@
 A test that lists packages' dependencies with the workspace go (bazel/tools/defs.bzl's go tool)
 starts with an empty GOMODCACHE, so each child copied, checked against go.sum and unzipped every
 module the listed packages import from the module proxy before it could list anything: for
-cmd/legion, 173 modules. In CI's load that took longer than the test's deadline left it: #14689's
-`ci` job 161256145912 killed three legion_dependencies children at 32 s to 43 s, and job
-161269303674 timed out legiond_test with its four children still listing. This rule does that work
-once, in a build action that the remote cache keeps, and the tests read its output (the
-go_legion_release tool), so a child only lists.
+cmd/legion, 173 modules. legiond_test declared no go, so its children ran the runner's go over the
+runner's module cache and proxy.golang.org. In CI's load that took longer than the tests' deadlines
+left them, as in #14689's `ci`. This rule does that work once, in a build action that the remote
+cache keeps, and the tests read its output (the go_legion_release tool), so a child only lists.
 
 The action copies the module files (//:go_work) and a go_import_skeleton of the packages'
 sources, the Go files cut after their imports, to a scratch tree at their workspace paths. In
@@ -32,11 +31,13 @@ proves that for its own platforms and packages: it lists them again over the kep
 read-only, with GOPROXY=off, and fails unless each listing's output is the same, byte for byte.
 
 A test names the tree through the go_legion_release tool: with-tools.sh sets GOMODCACHE to it,
-GOPROXY=off and CGO_ENABLED=0, so a module the tree lacks fails the listing (`module lookup
-disabled by GOPROXY=off`) and is never fetched within the test's deadline. A sandbox links each
-file of the tree into the test, and go refuses to embed a link ("cannot embed irregular file"),
-so with-tools.sh names the directory the link of the tree's legion-module-cache file points
-into, whose files are Bazel's own.
+GOPROXY=off and CGO_ENABLED=0, so a module the tree lacks fails the listing and is never fetched
+within the test's deadline. go cannot take the module's lock in the read-only tree (`open
+.../cache/download/<module>/@v/<version>.lock: permission denied`); a user who can write it, such
+as root, gets `module lookup disabled by GOPROXY=off`. A sandbox links each file of the tree into
+the test, and go refuses to embed a link ("cannot embed irregular file"), so with-tools.sh names
+the directory the link of the tree's legion-module-cache file points into, whose files are
+Bazel's own.
 
 go_module_cache_repository: a repository whose one target, :modcache, the `module_cache` macro of
 `definition` declares. The tree sits in a repository of its own, as go_module_proxy_repository's

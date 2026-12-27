@@ -83,7 +83,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   An edit below a file's imports does not invalidate its result.
   It and `go` both set the proxy's variable, so a target names one of them.
 
-- `go_legion_release` is `go` with no module proxy: the wrapper sets `GOPROXY=off`, `CGO_ENABLED=0` and `GOMODCACHE` to the read-only tree `@legion_release_modules//:modcache` (`bazel/go/module_cache.bzl`), so a listing fetches and unzips nothing and a module the tree lacks fails the listing.
+- `go_legion_release` is `go` with no module proxy: the wrapper sets `GOPROXY=off`, `CGO_ENABLED=0` and `GOMODCACHE` to the read-only tree `@legion_release_modules//:modcache` (`bazel/go/module_cache.bzl`), so a listing fetches and unzips nothing and a module the tree lacks fails the listing: go cannot take the module's lock in the read-only tree (`open .../cache/download/<module>/@v/<version>.lock: permission denied`).
   The tree holds what `go list -deps` of `./cmd/legion` and `./cmd/legiond` in `packages/daemon` reads for each release platform of `harness_boundary.bzl`: the download cache's `.mod`, `.info` and `.ziphash` files without the zips, each package directory read, each embedded file, and the top-level files of each extracted module's root.
   One build action makes it over `@go_module_proxy//:proxy` and `//packages/daemon/cmd/legion:release_import_skeleton`, so an edit below a file's imports leaves it as it was, and the action fails unless each listing over the kept tree, read-only and with `GOPROXY=off`, prints what it printed over the full module cache.
   `legion_dependencies_<os>_<arch>_test` and `legiond_test` name it. `tools_refusal` refuses a target that names it beside `go` or `go_module_graph`, which give go a module proxy.
