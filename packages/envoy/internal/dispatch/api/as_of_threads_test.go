@@ -638,6 +638,7 @@ func TestADeliveryWhoseStateNoEventDatesIsNamedAbsent(t *testing.T) {
 	dated := world.message(t, map[string]any{
 		"body": "A message its receipt dates.", "target": "session:" + asOfListenerSession, "delivery": "btw",
 	}, "alice").ID
+	settledMessageDelivery(t, database, dated, 1)
 	if _, err := database.Pool.Exec(context.Background(), `
 		with mention as (
 			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
