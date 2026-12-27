@@ -10,7 +10,7 @@ A condition that no text meets leaves an operator query with no match, although 
 Do not rely on broadening to search a single-dash flag: the excluded word is not one of the retry's ranking words.
 The separate `/api/v1/search/results` path makes a build predating its filters refuse the route rather than silently return unnarrowed results during a rolling release.
 
-Use `dispatch search: broadened read ended at its bound` warnings to count broadened BM25 reads that reach their bound.
+Use `dispatch search: broadened read ended at its bound` warnings to count broadened reads that reach their bound.
 Their search records do not distinguish that timed-out retry from a retry that found nothing.
 
 Keep `searchPlanNeutral`'s null-test form where it wraps an access predicate: PostgreSQL prices a `coalesce` or a `case` there as passing half the rows, which can replace owner lookups by primary key with whole-table reads.
@@ -166,7 +166,8 @@ A PostgreSQL that does not offer the extension `pg_textsearch`, as Aurora Postgr
 [Dispatch's architecture record](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md) says why the database alone decides the ranking, with no setting for it.
 Dispatch refuses to start on a database that holds the extension while its server does not load the library, because every read and write of `search_items` would fail there.
 The built-in read ranks every match with no cap, so a search with many matches can pass the statement's bound and answer `503 SEARCH_TIMEOUT`.
-PostgreSQL limits one vector to 1 MiB, so a document whose body leaves no room for its name ranks by its body alone.
+Keep the access rule inside the built-in read, before its limit, so that a row the reader may not read changes nothing in the answer.
+PostgreSQL limits one vector to 1 MiB, so a document whose body leaves no room for its name is scored by its body alone; a name that holds every word of the question still puts it in the title list.
 
 ### Moving a database to BM25
 
@@ -180,7 +181,7 @@ A database that ranks with the built-in text search moves to BM25 once its serve
    Where Dispatch's login may not create the extension, the boot logs the statement `CREATE EXTENSION pg_textsearch`: an administrator runs it in Dispatch's database, then restarts Dispatch once more.
 
 3. Wait for `dispatch: keyword search ranks with BM25`.
-   Until every search index is built, a search answers from the built-in read and carries `degraded: indexes_building`.
+   Until every search index is built, a search answers from the built-in read and carries `degraded: indexes_building`, or the mark that its meaning half already set.
 
 With `pg_textsearch` below 1.7.0, a database that moved with items in it needs one [repack of `search_items`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#repacking-search_items-after-a-bm25-index-build) once its indexes are built.
 

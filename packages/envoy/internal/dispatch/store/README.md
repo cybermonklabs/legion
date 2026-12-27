@@ -212,7 +212,7 @@ A file that an agent session owns has no row there, because search is meant to r
 **Build the search indexes outside schema migrations** because their measured builds over 3.84 GB of text in 696,000 rows took 18 min 22 s, which would hold startup.
 Write a build as text that the migration runner's own scanner reads, or from its parts (`pgmigrate.IndexBuild`), and do not parse its text with libpg_query, because the serving process would then carry the cost of the parser's WebAssembly module, which `packages/envoy/ARCHITECTURE.md` gives.
 `searchIndexSyncLimit` is a size that a boot can wait for: the builds over 63 MB took 6.3 s.
-`searchIndexes` lists the cheapest index first and the bm25 index over every kind last, because a present-time search gets the indexes back in that order.
+`searchIndexes` lists the cheapest index first and the bm25 index over every kind last, because a search of the present on a database that already ranks with BM25 gets the indexes back in that order.
 pg_textsearch 1.5.1 holds interrupts during its serial heap scan, so `pg_cancel_backend` and `pg_terminate_backend` can wait for that scan to finish before aborting the build and leaving an INVALID index.
 A stop, restart or failover of the server, a lock wait past the build's bound and the build's own error also leave an INVALID index, which the next try drops and builds again.
 Once a search index CREATE has been sent, process shutdown leaves its backend to finish rather than cancelling it.
@@ -301,8 +301,8 @@ Version 1.7.0 fixes the defect.
 Single-word scores and the scores that a search computes from text stay right.
 Treat `dispatch: built a bm25 index over rows of search_items; until search_items is repacked, a segment merge can leave a query word out of some rows' multi-word scores` as a request to repack, including when it is logged as the process leaves a build running.
 The repair is a repack: `pg_repack` (version 1.5.2 on Cloud SQL) copies the rows to a new heap, which has no HOT chains, builds every index there, and swaps the tables.
-On a server that offers no `pg_repack`, [rewrite the table with `VACUUM FULL`](#a-server-without-pg_repack).
 It takes about as long as every search index build plus the copy.
+On a server that offers no `pg_repack`, [rewrite the table with `VACUUM FULL`](#a-server-without-pg_repack).
 After it, multi-word scores equal the scores from text until the next build over a heap that has such chains again.
 
 Before it:
@@ -338,8 +338,9 @@ Set `lock_timeout = '1s'` for that cleanup and retry rather than queuing every s
 ### A server without pg_repack
 
 `VACUUM FULL` writes the live rows to a new heap, which has no HOT chains, and builds every index of the table on it.
-It holds ACCESS EXCLUSIVE on `search_items` from its start to its end, so every search and every write of an item waits: run it in a maintenance window, with Dispatch stopped.
-It needs free disk for a second copy of the table and its indexes, and no index on `search_items` may be `INVALID`.
+It holds ACCESS EXCLUSIVE on `search_items` from its start to its end, so every search of the present and every write of `search_items` waits: run it in a maintenance window, with Dispatch stopped.
+It needs free disk for a second copy of the table and its indexes.
+An INVALID index needs no drop first: `VACUUM FULL` builds it again and leaves it valid.
 
 ```
 PGOPTIONS='-c max_parallel_maintenance_workers=0 -c maintenance_work_mem=1GB -c statement_timeout=0' \
