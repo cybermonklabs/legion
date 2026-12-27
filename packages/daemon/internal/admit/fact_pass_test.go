@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -71,6 +73,7 @@ func TestAFactThatWritesAnIssueRecordOwesOnePassThatPromotesTheLine(t *testing.T
 	t.Parallel()
 	pool := migratedPool(t)
 	admission, reads := passCounted(t, 2)
+	timer := timed(admission)
 	seedSlottedInPhase(t, pool, testProject, "LEGION-PR", "A", phase.Implementing, nil)
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{State: record.PullRequestOpen,
@@ -94,12 +97,7 @@ func TestAFactThatWritesAnIssueRecordOwesOnePassThatPromotesTheLine(t *testing.T
 	}
 	assertWaiting(t, pool, []string{"LEGION-ROOT"})
 
-	if applied := settleOwedPasses(t, pool, admission); applied != 1 {
-		t.Fatalf("%d owed passes settled the push, want one", applied)
-	}
-	if reads.live != 1 {
-		t.Fatalf("the owed pass read the project's live records %d times, want 1: one pass", reads.live)
-	}
+	assertOneOwedAdmissionPass(t, pool, admission, reads, timer)
 	assertSlots(t, pool, []record.Slot{
 		{Issue: "LEGION-PR", Index: 0, AdmittedAt: fixedNow},
 		{Issue: "LEGION-ROOT", Index: 1, AdmittedAt: fixedNow},
@@ -111,6 +109,7 @@ func TestACompletionThatWritesItsPhaseRowAloneOwesThePass(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission, reads := passCounted(t, 2)
+	timer := timed(admission)
 	seedSlottedInPhase(t, pool, testProject, "LEGION-208", "A", phase.Testing, nil)
 	seedWaiting(t, pool, "LEGION-ROOT", "B")
 	tick(t, pool, quiet(t, 0), "rank")
@@ -122,21 +121,49 @@ func TestACompletionThatWritesItsPhaseRowAloneOwesThePass(t *testing.T) {
 	if got := issue(t, pool, "LEGION-208"); got.Phase != phase.Testing {
 		t.Fatalf("LEGION-208 stands in %s after the tester's handoff, want testing: the completion records its row and moves nothing", got.Phase)
 	}
+	if row := phaseRow(t, pool, "LEGION-208", claim.RoleTester); row.HandoffRecord != "handoff-test" {
+		t.Fatalf("the testing row records %q, want the accepted handoff", row.HandoffRecord)
+	}
 	if reads.live != 0 {
 		t.Fatalf("the completion read the project's live records %d times, want none: it owes its pass", reads.live)
 	}
 	assertWaiting(t, pool, []string{"LEGION-ROOT"})
 
-	if applied := settleOwedPasses(t, pool, admission); applied != 1 {
-		t.Fatalf("%d owed passes settled the completion, want one", applied)
-	}
-	if reads.live != 1 {
-		t.Fatalf("the owed pass read the project's live records %d times, want 1: one pass", reads.live)
-	}
+	assertOneOwedAdmissionPass(t, pool, admission, reads, timer)
 	assertSlots(t, pool, []record.Slot{
 		{Issue: "LEGION-208", Index: 0, AdmittedAt: fixedNow},
 		{Issue: "LEGION-ROOT", Index: 1, AdmittedAt: fixedNow},
 	})
+}
+
+func assertOneOwedAdmissionPass(t *testing.T, pool *pgxpool.Pool, admission *Admission, reads *passReads, timer *owedTimer) {
+	t.Helper()
+	wakes, passes := timer.told()
+	if !slices.Equal(wakes, []uint64{1}) || len(passes) != 0 {
+		t.Fatalf("the committed fact woke admission with %v and ran passes %+v, want one wake before any pass", wakes, passes)
+	}
+	_, _, previous := admission.OwedPasses()
+	apply := func() {
+		t.Helper()
+		if err := store.TransactAdmission(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := admission.Apply(ctx, tx, intake.OwedPass{Since: previous.Began})
+			return err
+		}); err != nil {
+			t.Fatalf("apply the timer's admission pass: %v", err)
+		}
+	}
+	apply()
+	apply()
+	wakes, passes = timer.told()
+	if !slices.Equal(wakes, []uint64{1}) || len(passes) != 1 || !passes[0].Owed || passes[0].Paid != 1 {
+		t.Fatalf("the wake and its no-work repeat left wakes %v and passes %+v, want one wake and one paid pass", wakes, passes)
+	}
+	if reads.live != 1 {
+		t.Fatalf("the owed pass and its no-work repeat read the project's live records %d times, want 1", reads.live)
+	}
+	if got := architectStarts(t, pool, "LEGION-ROOT"); got != 1 {
+		t.Fatalf("the owed pass queued %d starts for LEGION-ROOT, want one architect start", got)
+	}
 }
 
 func TestACatchUpReleaseAPauseHeldBackIsOwedThePassAfterTheResume(t *testing.T) {

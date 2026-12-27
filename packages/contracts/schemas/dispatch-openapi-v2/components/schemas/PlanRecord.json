@@ -7,6 +7,12 @@
         "string"
       ]
     },
+    "attempts": {
+      "items": {
+        "$ref": "#/components/schemas/PlanAttemptSummary"
+      },
+      "type": "array"
+    },
     "generation": {
       "format": "int64",
       "type": "integer"
@@ -25,6 +31,9 @@
       ],
       "type": "string"
     },
+    "production_check_role": {
+      "type": "string"
+    },
     "source": {
       "enum": [
         "default",
@@ -40,6 +49,9 @@
         "array",
         "null"
       ]
+    },
+    "text_edit_base_version": {
+      "type": "integer"
     },
     "version": {
       "type": [

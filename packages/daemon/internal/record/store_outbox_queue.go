@@ -98,6 +98,16 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 	return id, nil
 }
 
+func (s *Postgres) DropOlderUnattemptedSuspensions(ctx context.Context, tx pgx.Tx, row OutboxRow, newerID int64) error {
+	if _, err := tx.Exec(ctx, `delete from outbox
+		where id < $1 and issue = $2 and kind = $3 and payload = $4::jsonb
+		and attempts = 0 and lease_token = '' and lease_until is null and last_error = ''`,
+		newerID, row.Issue, string(OutboxKindIssueSuspend), string(row.Payload)); err != nil {
+		return fmt.Errorf("drop older pending suspensions of %s: %w", row.Issue, err)
+	}
+	return nil
+}
+
 const pendingPhaseStart = `issue = $1 and ` + phaseStartRow
 
 const phaseStartRow = `kind = 'supervise'
@@ -195,26 +205,6 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 func (s *Postgres) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) error {
 	if _, err := tx.Exec(ctx, "delete from outbox where kind = $1 and issue = $2", string(OutboxKindDispatchStatus), issue); err != nil {
 		return fmt.Errorf("drop the queued status writes of %s: %w", issue, err)
-	}
-	return nil
-}
-
-func (s *Postgres) DropStatusWritesBesideClose(ctx context.Context, tx pgx.Tx, issue string) error {
-	if _, err := tx.Exec(ctx, "delete from outbox where kind = $1 and issue = $2 and payload->>'kind' is distinct from $3",
-		string(OutboxKindDispatchStatus), issue, string(CloseStatusRow)); err != nil {
-		return fmt.Errorf("drop the queued status writes of %s beside its close request: %w", issue, err)
-	}
-	return nil
-}
-
-func (s *Postgres) DropStatusWritesOfKinds(ctx context.Context, tx pgx.Tx, issue string, kinds ...StatusRowKind) error {
-	named := make([]string, 0, len(kinds))
-	for _, kind := range kinds {
-		named = append(named, string(kind))
-	}
-	if _, err := tx.Exec(ctx, "delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = any($3)",
-		string(OutboxKindDispatchStatus), issue, named); err != nil {
-		return fmt.Errorf("drop the queued %v status writes of %s: %w", named, issue, err)
 	}
 	return nil
 }

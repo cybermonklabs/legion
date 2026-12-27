@@ -151,6 +151,15 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		hold := handOverHeldChild(t, pool, admission, engine)
 		assertPromoted(t, pool, hold)
 		assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
+		statusWriteID := func(t *testing.T) int64 {
+			t.Helper()
+			var id int64
+			if err := pool.QueryRow(t.Context(), `select id from outbox where issue = $1 and kind = $2`, child, record.OutboxKindDispatchStatus).Scan(&id); err != nil {
+				t.Fatalf("read the pending status write of %s: %v", child, err)
+			}
+			return id
+		}
+		promotionWrite := statusWriteID(t)
 
 		apply(t, pool, admission, "promoted-in-progress", childEvent("in_progress", 3, true), engine)
 		if shown := issue(t, pool, child); shown.Phase != phase.Held || shown.DispatchStatus != "in_progress" {
@@ -162,9 +171,12 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		if released.Phase != phase.Planning || released.Hold != nil || released.Generation != 2 || released.DispatchStatus != "todo" || released.LastDispatchSeq != 4 {
 			t.Fatalf("the carried child after a person's todo = %#v, want its task started again at planning at generation 2, Dispatch shown at todo, sequence 4", released)
 		}
-		wantWrites := []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", "")}
-		if writes := writesOf(t, pool, child); !reflect.DeepEqual(writes, wantWrites) {
-			t.Fatalf("status writes of %s after the restart = %+v, want %+v: the restart writes the status of the phase it ends in, in place of the promotion's queued row", child, writes, wantWrites)
+		wantWrite := record.OrdinaryStatusWrite("in_progress", "todo", "")
+		if writes := writesOf(t, pool, child); !reflect.DeepEqual(writes, []record.StatusWrite{wantWrite}) {
+			t.Fatalf("pending status writes of %s after the restart = %+v, want one %+v", child, writes, wantWrite)
+		}
+		if restartWrite := statusWriteID(t); restartWrite <= promotionWrite {
+			t.Fatalf("status write of %s after the restart = %d, want a new row after the promotion's %d", child, restartWrite, promotionWrite)
 		}
 		if starts := workerStartsOf(t, pool, child); len(starts) != 1 || starts[0].Role != claim.RolePlanner || starts[0].Phase != phase.Planning {
 			t.Fatalf("phase worker starts of %s after the restart = %+v, want one planner start of planning", child, starts)

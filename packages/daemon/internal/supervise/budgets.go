@@ -77,6 +77,15 @@ var FailureCauses = []FailureCause{
 }
 
 func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, ending string, place *wakepace.Place) error {
+	if held, err := m.taskProcessHeld(ctx); held || err != nil {
+		if err != nil || m.claim.State == StateQueued && !m.claim.ProcessEndedAt().IsZero() {
+			return err
+		}
+		if err := m.endTaskProcessForRecovery(ctx, ending); err != nil {
+			return err
+		}
+		return m.finishTaskLaunchFailure(ctx, o)
+	}
 	if !Charges(o) {
 		return m.launchAfter(ctx, false, false, false, place, ending)
 	}
@@ -96,16 +105,44 @@ func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, e
 }
 
 func (m *Machine) chargeRelaunch(ctx context.Context, o runtime.Outcome) (bool, error) {
+	if !m.launchExhausted(ctx, m.spendRelaunchBudget(o)) {
+		return false, nil
+	}
+	return true, m.fail(ctx, failureCause(o), "launch failures ran out")
+}
+
+func (m *Machine) launchExhausted(ctx context.Context, spent bool) bool {
+	if !spent {
+		return false
+	}
+	if !m.claim.treeRoot() || m.deps.HeldRefreshPending == nil {
+		return true
+	}
+	pending, err := m.deps.HeldRefreshPending(ctx, m.claim.Issue)
+	if err != nil {
+		m.logFarSideError(ctx, slog.LevelWarn, "supervise: cannot read whether the root architect owes a held refresh", err)
+		return false
+	}
+	return !pending
+}
+
+func (m *Machine) spendRelaunchBudget(o runtime.Outcome) bool {
 	cause := failureCause(o)
 	spent := m.relaunchSpends(o)
 	if !m.deathLaunchFailureCharged(cause) {
 		m.claim.PendingCause = cause
 		m.chargeLaunch(o)
 	}
-	if !spent {
-		return false, nil
+	return spent
+}
+
+func (m *Machine) finishTaskLaunchFailure(ctx context.Context, o runtime.Outcome) error {
+	ended := m.claim.EndedWork
+	checkoutFailed := ended.Generation == m.claim.Generation && ended.Death == runtime.DeathMissingCheckout
+	if !checkoutFailed && Charges(o) && m.spendRelaunchBudget(o) {
+		return m.persistFailedClaim(ctx, failureCause(o), "launch failures ran out")
 	}
-	return true, m.fail(ctx, cause, "launch failures ran out")
+	return m.queueEndedTaskProcess(ctx)
 }
 
 func (m *Machine) deathLaunchFailureCharged(cause FailureCause) bool {
@@ -395,16 +432,24 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 			"limit", m.deps.Limits.PromptFailures)
 		return m.persist(ctx)
 	}
+	task, err := m.taskProcessHeld(ctx)
+	if err != nil {
+		return err
+	}
 	retires := m.claim.Budgets.PromptRetires + 1
 	last := retires >= m.deps.Limits.PromptRetires
-	if last {
+	if task {
+		if err := m.endTaskProcessForRecovery(ctx, endRetired); err != nil {
+			return fmt.Errorf("retire %s after %d prompt failures: %w", m.claim.Token, failures, err)
+		}
+	} else if last {
 		m.recordEnd(ctx, endRetired, "", false, false, false)
 	} else {
 		if err := m.checkLaunch(ctx); err != nil {
 			return fmt.Errorf("retire %s after %d prompt failures: %w", m.claim.Token, failures, err)
 		}
 		if err := m.stopProcess(ctx, endRetired); err != nil {
-			return fmt.Errorf("retire %s after %d prompt failures: suspend: %w", m.claim.Token, failures, err)
+			return fmt.Errorf("retire %s after %d prompt failures: stop: %w", m.claim.Token, failures, err)
 		}
 	}
 	m.claim.Budgets.PromptRetires = retires
@@ -412,9 +457,15 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 		"relaunchCycle", retires, "limit", m.deps.Limits.PromptRetires)
 	if last {
 		m.claim.Budgets.PromptFailures = failures
+		if task {
+			return m.persistFailedClaim(ctx, CausePromptRetiresExhausted, "prompt retirements ran out")
+		}
 		return m.fail(ctx, CausePromptRetiresExhausted, "prompt retirements ran out")
 	}
 	m.claim.Budgets.PromptFailures = 0
+	if task {
+		return m.queueEndedTaskProcess(ctx)
+	}
 	return m.launch(ctx, noEnd)
 }
 

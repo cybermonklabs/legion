@@ -131,8 +131,20 @@ export const PlanRecordSchema = z.object({
   generation: z.number().int().positive(),
   source: z.enum(["default", "owner"]),
   plan_group: z.enum(["owner", "default", "owner-alone"]).optional(),
+  production_check_role: z.string().optional(),
   artifact_id: z.string().nullable(),
   version: z.number().int().positive().nullable(),
+  text_edit_base_version: z.number().int().optional(),
+  attempts: z
+    .array(
+      z.object({
+        task: z.string(),
+        task_key: z.string(),
+        attempt: z.string(),
+        state: z.enum(["running", "waiting"]),
+      })
+    )
+    .optional(),
   tasks: z.array(
     z.object({
       id: z.string(),
@@ -468,6 +480,15 @@ export type DispatchEvent =
       readonly payload: CheckResultRetractedEventPayload;
     })
   | (DispatchEventBase & {
+      readonly type: "result.superseded";
+      readonly payload: {
+        readonly result_id: string;
+        readonly supersedes: string;
+        readonly check_block_id: string;
+        readonly commit_sha: string;
+      };
+    })
+  | (DispatchEventBase & {
       readonly type: "check.state_changed";
       readonly payload: CheckStateChangedEventPayload;
     })
@@ -590,6 +611,22 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "thread.follower_removed";
       readonly payload: ThreadFollowerEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "workflow.wait.declared";
+      readonly payload: {
+        readonly wait_id: string;
+        readonly ask_id: string;
+        readonly ask_revision: number;
+      };
+    })
+  | (DispatchEventBase & {
+      readonly type: "workflow.wait.acknowledged";
+      readonly payload: {
+        readonly wait_id: string;
+        readonly answer_event_id: number;
+        readonly disposition: "received" | "superseded";
+      };
     });
 
 export type EventType = DispatchEvent["type"];

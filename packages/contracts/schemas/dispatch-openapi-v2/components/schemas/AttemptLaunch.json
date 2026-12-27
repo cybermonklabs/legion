@@ -24,8 +24,21 @@
     "placement": {
       "$ref": "#/components/schemas/Placement"
     },
+    "readiness_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "result": {
+      "enum": [
+        "checkout_mismatch"
+      ],
+      "type": "string"
+    },
     "retired": {
       "type": "boolean"
+    },
+    "role_type": {
+      "type": "string"
     },
     "session": {
       "type": "string"

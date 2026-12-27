@@ -11,12 +11,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/prtext"
 )
 
 // AttributionRuleVersion names the rule this build judges a pull request by: the first source, of
@@ -63,12 +63,12 @@ import (
 // (attributionInputsUnread). Without that, the head pass reads the head row under the new rule and
 // moves it, with its events, and the walk then judges the old stored keys and moves it back, with
 // its own; the head row now carries the new rule, so nothing reads it again.
-// Two other stores of such inputs record the parser that read them instead, prtext.Version, and
+// Two other stores of such inputs record the parser that read them instead, attributiontext.Version, and
 // read as none at another: the commit keys a head write stores (pull_request_heads.commit_keys and
 // commit_trailer_keys beside commit_keys_version, storedCommitKeys), and the body inputs a
-// listener carries in a cut envelope (`body_inputs`, prtext.ParseBodyInputs). The digest of a
+// listener carries in a cut envelope (`body_inputs`, attributiontext.ParseBodyInputs). The digest of a
 // read's other inputs (read_inputs_digest, readInputsDigest) folds the version in, so a digest of
-// another version equals no event's. A change to prtext's readings raises prtext.Version, and those
+// another version equals no event's. A change to the parser's readings raises attributiontext.Version, and those
 // inputs are read again from GitHub rather than judged by this rule.
 // Rule 20 also refreshes stored pull requests to collect the repository and pull request IDs.
 const AttributionRuleVersion = 20
@@ -78,6 +78,7 @@ type attributionSource string
 const (
 	sourceTitleBody       attributionSource = "title_body"
 	sourceExternalLink    attributionSource = "external_link"
+	sourceTaskBinding     attributionSource = "task_binding"
 	sourceGitHubIssueLink attributionSource = "github_issue_link"
 	sourceBranch          attributionSource = "branch"
 	sourceCommitMessage   attributionSource = "commit_message"
@@ -94,6 +95,8 @@ const (
 	rankTitleBodyMention
 	rankCommitMention
 )
+
+const rankTaskBinding = -1
 
 // AttributionInputs is what the attribution reads from GitHub, as stored on the pull request's
 // row: the issue keys its title and body name, the GitHub issue URLs its body cites, the keys its
@@ -114,6 +117,7 @@ type AttributionInputs struct {
 	BodyTrailerKeys   []string
 	CommitTrailerKeys []string
 	HeadRepo          *string
+	pull              PullRequestKey
 }
 
 func commitTrailerKeys(messages []string) []string {
@@ -121,11 +125,11 @@ func commitTrailerKeys(messages []string) []string {
 	for i, message := range messages {
 		_, belows[i], _ = strings.Cut(message, "\n")
 	}
-	return prtext.TrailerKeys(belows...)
+	return attributiontext.TrailerKeys(belows...)
 }
 
 // attributionFacts is what the attribution reads of a pull request. body is the inputs the
-// listener read from the whole body of an envelope whose body it cut (prtext.ReadBody), which stand
+// listener read from the whole body of an envelope whose body it cut (attributiontext.BodyInputs), which stand
 // in for Body, nil where Body is the whole body; commits is the keys the commit messages at the head
 // name as a write stored them (storedCommitKeys), which stand in for CommitMessages, nil where
 // CommitMessages are the messages read.
@@ -136,41 +140,43 @@ type attributionFacts struct {
 	Body           string
 	HeadRef        string
 	CommitMessages []string
-	body           *prtext.BodyInputs
+	body           *attributiontext.BodyInputs
 	commits        *commitKeys
+	pull           PullRequestKey
 }
 
 type commitKeys struct {
 	keys, trailerKeys []string
 }
 
-func (f *attributionFacts) bodyInputs() prtext.BodyInputs {
+func (f *attributionFacts) bodyInputs() attributiontext.BodyInputs {
 	if f.body != nil {
 		return *f.body
 	}
-	return prtext.ReadBody(f.Repo, f.Body)
+	return attributiontext.ReadBody(f.Repo, f.Body)
 }
 
 func (f *attributionFacts) bodyTrailerLines() []string {
 	if f.body != nil {
 		return f.body.Trailers
 	}
-	return prtext.TrailerLines(f.Body)
+	return attributiontext.TrailerLines(f.Body)
 }
 
 func attributionInputsFrom(facts attributionFacts) AttributionInputs {
 	body := facts.bodyInputs()
 	titleAndBody := distinct.New()
-	titleAndBody.Add(prtext.Keys(facts.Title)...)
+	titleAndBody.Add(attributiontext.Keys(facts.Title)...)
 	titleAndBody.Add(body.Keys...)
 	inputs := AttributionInputs{
-		TitleOnlyKeys:     prtext.Keys(facts.Title),
+		TitleOnlyKeys:     attributiontext.Keys(facts.Title),
 		TitleKeys:         titleAndBody.List(),
 		CitedIssues:       body.Cites,
-		BranchKeys:        prtext.Keys(strings.ToUpper(facts.HeadRef)),
-		CommitKeys:        prtext.Keys(facts.CommitMessages...),
-		BodyTrailerKeys:   prtext.TrailerKeys(body.Trailers...),
+		BranchKeys:        attributiontext.Keys(strings.ToUpper(facts.HeadRef)),
+		CommitKeys:        attributiontext.Keys(facts.CommitMessages...),
+		BodyTrailerKeys:   attributiontext.TrailerKeys(body.Trailers...),
 		CommitTrailerKeys: commitTrailerKeys(facts.CommitMessages),
+		pull:              facts.pull,
 	}
 	if facts.commits != nil {
 		inputs.CommitKeys, inputs.CommitTrailerKeys = facts.commits.keys, facts.commits.trailerKeys
@@ -181,14 +187,14 @@ func attributionInputsFrom(facts attributionFacts) AttributionInputs {
 // readInputsDigest is the digest of the inputs other than the commits that a read of a pull
 // request decides its issue from (pull_request_heads.read_inputs_digest): the keys of its title,
 // of its title and body, of its branch and of its body's `Dispatch:` trailers, and the GitHub
-// issues its body cites, as prtext.Version reads them. Two reads of one head and base with one
+// issues its body cites, as attributiontext.Version reads them. Two reads of one head and base with one
 // digest differ at most in what Dispatch answers for those inputs, so an event whose digest is the
 // one the row's read stored cannot change the issue that read decided (keptHeadRead).
 func readInputsDigest(inputs AttributionInputs) string {
 	encoded, _ := json.Marshal(struct {
 		Version                                                 int
 		TitleOnly, TitleAndBody, Cited, Branch, BodyTrailerKeys []string
-	}{prtext.Version, inputs.TitleOnlyKeys, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.BodyTrailerKeys})
+	}{attributiontext.Version, inputs.TitleOnlyKeys, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.BodyTrailerKeys})
 	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:])
 }
@@ -197,7 +203,7 @@ type attributionColumns struct {
 	URL, TitleKeys, CitedIssues, BranchKeys, CommitKeys, BodyTrailerKeys, CommitTrailerKeys string
 	TitleOnlyKeys                                                                           string
 
-	Repo, Number, From, CitedKeys, CitedNs, HeldKeys string
+	Repo, PullRepo, Number, From, CitedKeys, CitedNs, HeldKeys string
 }
 
 const attributionCandidateBound = 25
@@ -205,6 +211,9 @@ const attributionCandidateBound = 25
 func attributionCandidates(c attributionColumns) string {
 	return `select s.key, s.source, s.rank, s.n from (
 	select u.key, u.source, u.rank, u.n, u.rank = min(u.rank) over () as first_source from (
+		select b.issue_key as key, '` + string(sourceTaskBinding) + `' as source, ` + strconv.Itoa(rankTaskBinding) + ` as rank, 0 as n
+			from workflow_task_pull_requests b where b.repo = lower(` + c.PullRepo + `) and b.number = ` + c.Number + `
+		union all
 		select l.issue_key as key, '` + string(sourceExternalLink) + `' as source, ` + strconv.Itoa(rankExternalLink) + ` as rank, 0 as n
 			from issue_external_links l where lower(l.url) = any(array[lower(` + c.URL + `)])
 		union all
@@ -272,12 +281,16 @@ func attributionHeld(repo string) string {
 		` and lower(` + refs.IssueRepoResolved + `) = lower(` + repo + `), false)`
 }
 
+func attributionCandidateHeld(repo string) string {
+	return `(c.source = '` + string(sourceTaskBinding) + `' or ` + attributionHeld(repo) + `)`
+}
+
 var attributionOneColumns = attributionColumns{
 	URL: "$1", TitleKeys: "$2::text[]", CitedIssues: "$3::text[]",
 	BranchKeys: "$4::text[]", CommitKeys: "$5::text[]",
 	BodyTrailerKeys: "$7::text[]", CommitTrailerKeys: "$8::text[]",
 	TitleOnlyKeys: "$9::text[]",
-	Repo:          attributionOneRepo, Number: "0",
+	Repo:          attributionOneRepo, PullRepo: "$10::text", Number: "$11::integer",
 	CitedKeys: "(select h.keys from cited_held h)", CitedNs: "(select h.ns from cited_held h)",
 	HeldKeys: "(select k.keys from keys_held k)::text[]",
 }
@@ -291,7 +304,7 @@ const attributionSubjects = `subjects as (
 var attributionCandidatesQuery = `with recursive ` + attributionCitedHeld(attributionOneColumns) + `, ` + attributionKeysHeld(attributionOneColumns) + `, candidates as (
 	` + attributionCandidates(attributionOneColumns) + `
 ), ` + attributionSubjects + `, ` + refs.IssueRepoTerms + `
-select c.key, c.source, c.rank, c.n, ` + attributionHeld(attributionOneRepo) + ` as held
+select c.key, c.source, c.rank, c.n, ` + attributionCandidateHeld(attributionOneRepo) + ` as held
 from candidates c
 	left join issues i on i.key = c.key
 	` + refs.IssueRepoJoin + `
@@ -302,7 +315,7 @@ var attributionRowColumns = attributionColumns{
 	BranchKeys: "src.attribution_branch_keys", CommitKeys: "src.attribution_commit_keys",
 	BodyTrailerKeys: "src.attribution_body_trailer_keys", CommitTrailerKeys: "src.attribution_commit_trailer_keys",
 	TitleOnlyKeys: "src.attribution_title_only_keys",
-	Repo:          "src.repo", Number: "src.number", From: "batch src cross join lateral",
+	Repo:          "src.repo", PullRepo: "src.repo", Number: "src.number", From: "batch src cross join lateral",
 	CitedKeys: "h.keys", CitedNs: "h.ns", HeldKeys: "k.keys",
 }
 
@@ -327,7 +340,7 @@ func attributionBatchQuery() string {
 			order by attribution_checked_at nulls first, repo, number
 			limit $1
 		), ` + attributionRowTerms() + `, judged as (
-			select c.pr_repo, c.pr_number, c.key, c.source, c.rank, c.n, ` + attributionHeld("c.pr_repo") + ` as held
+			select c.pr_repo, c.pr_number, c.key, c.source, c.rank, c.n, ` + attributionCandidateHeld("c.pr_repo") + ` as held
 			from candidates c
 				left join issues i on i.key = c.key
 				` + refs.IssueRepoJoin + `
@@ -490,7 +503,7 @@ type attributionCandidate struct {
 func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db store.Queryer, repo, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
 	rows, err := db.Query(ctx, attributionCandidatesQuery,
 		url, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, repo,
-		inputs.BodyTrailerKeys, inputs.CommitTrailerKeys, inputs.TitleOnlyKeys)
+		inputs.BodyTrailerKeys, inputs.CommitTrailerKeys, inputs.TitleOnlyKeys, inputs.pull.Repo, inputs.pull.Number)
 	if err != nil {
 		return nil, fmt.Errorf("resolve the issue of %s: %w", url, err)
 	}

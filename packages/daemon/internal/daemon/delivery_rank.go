@@ -198,7 +198,7 @@ func rankDecisionFromDispatch(d *dispatch.RankDecision, requestedAt time.Time) *
 
 func (w *workflowRuntime) applyRankFact(ctx context.Context, id string, fact intake.Fact) {
 	for failures := 1; ctx.Err() == nil; failures++ {
-		if _, err := intake.ApplyFact(ctx, w.pool, "delivery-rank", id, fact, w.handlers...); err != nil {
+		if _, err := w.applyAdmissionFact(ctx, "delivery-rank", id, fact); err != nil {
 			w.log.Warn("apply delivery rank", "event_id", id, "error", err)
 			if backoff.Sleep(ctx, backoff.Wait(rankRetryBase, failures)) != nil {
 				return

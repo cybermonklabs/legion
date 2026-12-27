@@ -51,16 +51,17 @@ func TestAReviewFromBeforeAReadmissionAppliedBeforeThePromotionMovesNoCommit(t *
 	pool, engine, apply := reviewedChild(t)
 	mergeStateUnknown(t, apply)
 	entered := engine.now()
+	oldApproval := reviewAt(t, pool, 2, "approved", headOne, entered.Add(time.Hour))
 	readmitsTheTree(t, pool, engine, entered.Add(2*time.Hour))
-	apply("late-approval", reviewAt(t, pool, 2, "approved", headOne, entered.Add(time.Hour)))
+	mustTake(t, "the old GitHub approval", apply("late-approval", oldApproval))
+	if pr := storedPullRequest(t, pool, oldApproval.Repo, oldApproval.Number); pr == nil || pr.ReviewSeen.ID != oldApproval.ID {
+		t.Fatalf("the old GitHub approval was not observed: %+v", pr)
+	}
 	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after the late approval the issue is in %s, want reviewing: the approval waits on GitHub's merge state", got)
+		t.Fatalf("the late GitHub observation advanced the issue to %s", got)
 	}
-	if row := reviewerRow(t, pool); row.Decision == nil || row.Decision.State != "approved" || row.Decision.Head != headOne {
-		t.Fatalf("after the late approval the reviewer's row holds the decision %+v, want the approval at %s: the review reached the write", row.Decision, headOne)
-	}
-	if got := reviewerRow(t, pool).ReviewedHead; got != "" {
-		t.Fatalf("after the late approval the reviewer's row reads the reviewed commit %q, want none: the approval was submitted before the re-admission cleared the generation", got)
+	if row := reviewerRow(t, pool); row.Decision != nil || row.ReviewedHead != "" {
+		t.Fatalf("the review from before readmission changed the new generation's history: %+v", row)
 	}
 	promotesTheReviewer(t, pool, engine, entered.Add(3*time.Hour))
 	promoted := reviewerEntry(t, pool)

@@ -35,6 +35,10 @@ func TestAResultEventIsAFactOfItsIssue(t *testing.T) {
 			"check_block_id": "c-close", "commit_sha": commit, "reason": "the run read the wrong commit"},
 		want: DispatchResultChanged{Key: "LEGION-7", Seq: 12, ResultID: "result-2", Check: "c-close", Commit: commit},
 	}, {
+		name: "a supersession of one measurement", eventType: "result.superseded", actor: tester,
+		payload: map[string]any{"result_id": "result-2", "supersedes": "result-1", "check_block_id": "c-close", "commit_sha": commit},
+		want:    DispatchResultChanged{Key: "LEGION-7", Seq: 12, ResultID: "result-2", Check: "c-close", Commit: commit},
+	}, {
 		name: "a pull request that reached the issue", eventType: "issue.pull_request_attribution_changed", actor: attribution,
 		payload: map[string]any{"repo": "acme/widgets", "number": 5, "url": "https://github.com/acme/widgets/pull/5",
 			"from": nil, "to": "LEGION-7", "source": "branch"},

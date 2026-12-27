@@ -40,8 +40,9 @@ type issueLogEntry struct {
 
 type issueLogDispatch struct {
 	outboxDispatch
-	log           []issueLogEntry
-	closeRequests int
+	log             []issueLogEntry
+	onRead, onWrite func()
+	verifiedCloses  []dispatch.CloseRequest
 }
 
 func (d *issueLogDispatch) last() issueLogEntry { return d.log[len(d.log)-1] }
@@ -85,6 +86,10 @@ func (d *issueLogDispatch) raw(entry issueLogEntry) json.RawMessage {
 }
 
 func (d *issueLogDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
+	if read := d.onRead; read != nil {
+		d.onRead = nil
+		read()
+	}
 	parent := ownerMoveRoot
 	last := d.last()
 	return dispatch.Issue{Key: ownerMoveChild, Status: last.status, Title: ownerMoveChild, Rank: "B", Parent: &parent,
@@ -96,24 +101,28 @@ func (d *issueLogDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.
 }
 
 func (d *issueLogDispatch) SetStatusAt(_ context.Context, read dispatch.Issue, status string) (dispatch.Issue, error) {
+	if write := d.onWrite; write != nil {
+		d.onWrite = nil
+		write()
+	}
 	if read.LastSeq != d.last().seq {
 		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "issue changed"}
 	}
+	d.statuses = append(d.statuses, status)
 	d.append(dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}, status)
 	return d.IssueRow(context.Background(), ownerMoveChild)
 }
 
-func (d *issueLogDispatch) requestClose(_ context.Context, issue string, request dispatch.CloseRequest) (dispatch.CloseRecord, error) {
-	if issue != ownerMoveChild || request.RequestID == "" {
-		return dispatch.CloseRecord{}, fmt.Errorf("unexpected close request for %s with key %q", issue, request.RequestID)
+func (d *issueLogDispatch) requestClose(_ context.Context, issue string, req dispatch.CloseRequest) (dispatch.CloseRecord, error) {
+	d.verifiedCloses = append(d.verifiedCloses, req)
+	if issue != ownerMoveChild || req.RequestID == "" {
+		return dispatch.CloseRecord{}, fmt.Errorf("unexpected verified close of %s: %+v", issue, req)
 	}
-	if request.ExpectedRevision != d.last().seq {
+	if req.ExpectedRevision != d.last().seq {
 		return dispatch.CloseRecord{}, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.CloseRevisionStale}
 	}
-	d.closeRequests++
-	entry := d.append(dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}, record.DoneStatus)
-	return dispatch.CloseRecord{Issue: issue, RequestID: request.RequestID, ExpectedRevision: request.ExpectedRevision,
-		Outcome: closedOutcome, Revision: entry.seq}, nil
+	entry := d.append(dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(issue)}, record.DoneStatus)
+	return dispatch.CloseRecord{Outcome: "closed", Revision: entry.seq}, nil
 }
 
 func (d *issueLogDispatch) EventsAfter(_ context.Context, _ string, after int64) ([]json.RawMessage, error) {
@@ -225,6 +234,9 @@ func (r *ownerMoveRig) catchUpThrough(last int64) {
 func (r *ownerMoveRig) run() {
 	r.t.Helper()
 	r.writesStatuses()
+	if r.dispatch.onRead != nil || r.dispatch.onWrite != nil {
+		r.t.Fatalf("no status row of the child made the read or the write this row's order needs the owner's moves at")
+	}
 	r.catchUp()
 }
 

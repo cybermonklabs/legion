@@ -820,7 +820,7 @@
 ["TestAVersionThatChangesTheStoppedTaskOfAnotherRoleStartsItAgain"]	300
 ["TestAVersionThatChangesTheStoppedTaskStartsItAgain"]	300
 ["TestAVersionThatChangesTheTaskOfAnIssueHeldAtTheReleaseIsRefusedAsBefore"]	300
-["TestAVersionThatGivesTheMergeToAPassedTaskIsRefused"]	300
+["TestAVersionThatGivesTheMergeToAnExistingTask"]	300
 ["TestAVersionThatKeepsATaskIsNotRefusedForANameItsStoredStepsLack"]	300
 ["TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused"]	300
 ["TestAVersionThatNeedsTheMergingTaskAtItsRetroIsRefused"]	300
@@ -1268,7 +1268,7 @@
 ["TestTheChildrenFirstNoticeNamesNoMoveUnderAnotherIssueOfTheTree"]	300
 ["TestTheChildrenNoticesEndEachCycleSentenceWithAFullStop"]	300
 ["TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs"]	300
-["TestTheClaimOnTheReviewersStepDecidesTheRoundByItsOwnClaim"]	300
+["TestTheChildsOwnArchitectsDoneLeavesAHeldMergedChildHeld"]	300
 ["TestTheCloseFromVerifyingKeepsTheOpenRetroBesideTheMerge"]	300
 ["TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace"]	300
 ["TestTheCloseOfACheckAtALeaveQueuesNothingOfItsOwn"]	300

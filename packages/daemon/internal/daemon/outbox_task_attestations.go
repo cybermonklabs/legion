@@ -117,23 +117,9 @@ func (r *outbox) readTaskAttestations(ctx context.Context, row record.OutboxRow,
 	if err != nil {
 		return err
 	}
-	covered := make(map[string]string, len(inputs)+1)
-	for id, source := range inputs {
-		if source == head {
-			covered[id] = source
-			continue
-		}
-		comparison, err := github.Compare(ctx, source, head)
-		if err != nil {
-			return fmt.Errorf("compare attested input %s at %s with task %s head %s: %w", id, source, task.Task, head, err)
-		}
-		switch comparison.Status {
-		case "ahead", "identical":
-			covered[id] = source
-		case "behind", "diverged":
-		default:
-			return fmt.Errorf("compare attested input %s: unknown GitHub status %q", id, comparison.Status)
-		}
+	covered, err := compareTaskAncestry(ctx, github, task.Task, head, inputs)
+	if err != nil {
+		return err
 	}
 	covered[record.HeadReadKey(task.Task)] = head
 	snapshot, err := json.Marshal(inputs)
@@ -157,4 +143,27 @@ func (r *outbox) readTaskAttestations(ctx context.Context, row record.OutboxRow,
 			task.Task, head, inputsNotContained(inputs, covered))
 	}
 	return nil
+}
+
+func compareTaskAncestry(ctx context.Context, github githubrest.Client, task, head string, inputs map[string]string) (map[string]string, error) {
+	covered := make(map[string]string, len(inputs))
+	for _, id := range slices.Sorted(maps.Keys(inputs)) {
+		source := inputs[id]
+		if source == head {
+			covered[id] = source
+			continue
+		}
+		comparison, err := github.Compare(ctx, source, head)
+		if err != nil {
+			return nil, fmt.Errorf("compare attested input %s at %s with task %s head %s: %w", id, source, task, head, err)
+		}
+		switch comparison.Status {
+		case "ahead", "identical":
+			covered[id] = source
+		case "behind", "diverged":
+		default:
+			return nil, fmt.Errorf("compare attested input %s: unknown GitHub status %q", id, comparison.Status)
+		}
+	}
+	return covered, nil
 }

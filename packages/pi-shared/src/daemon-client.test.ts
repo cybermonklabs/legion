@@ -340,6 +340,7 @@ test("owed posts the claim's question and reads the daemon's answer through its 
   await expect(client.owed(question)).resolves.toEqual({
     owes: true,
     work: "the testing phase of LEGION-208",
+    workId: "phase:LEGION-208:1:tester:0:at:testing",
     architect: "legion-legion-legion-208-architect",
   });
   expect(requests).toEqual([
@@ -395,6 +396,19 @@ test("task posts the claim's question and reads the task the daemon records thro
   }
 
   await expect(client.task({ ...question, secret: "" })).rejects.toThrow();
+
+  const launch = {
+    bootToken: "boot-grant",
+    generation: 2,
+    deliveryId: "delivery-208",
+    taskLaunch: { issue: "LEGION-208", task: "work", attempt: "retained-attempt", launch: 1 },
+  };
+  const { fetch: permit } = daemon(() => Response.json({ task: "", deliveryId: launch.deliveryId }));
+  const authorized = createLegionDaemonClient("http://daemon.test", { pluginContract: CONTRACT, fetch: permit });
+  await expect(authorized.task(launch)).resolves.toEqual({ task: "", deliveryId: launch.deliveryId });
+  const { fetch: wrong } = daemon(() => Response.json({ task: "", deliveryId: "another-delivery" }));
+  const refused = createLegionDaemonClient("http://daemon.test", { pluginContract: CONTRACT, fetch: wrong });
+  await expect(refused.task(launch)).rejects.toBeInstanceOf(LegionDaemonContractError);
   expect(requests).toHaveLength(1);
 });
 

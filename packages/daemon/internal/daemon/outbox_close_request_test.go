@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -55,39 +54,9 @@ func queuedCloseRequest(t *testing.T, reason string, answers ...closeAnswer) (*o
 	return runner, board, closes
 }
 
-func TestEachCloseAnswerLogsTheLineTheRigReadsForACommittedClose(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, outcome, says string
-	}{
-		{name: "the close this request made", outcome: closedOutcome, says: "Dispatch closed the issue at this request"},
-		{name: "a close another request made", outcome: "already_closed", says: "another close had closed the issue"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			runner, _, _ := queuedCloseRequest(t, "Closed at its architect's request: moot",
-				closeAnswer{answer: dispatch.CloseRecord{Outcome: tc.outcome, Revision: 5}})
-			logs := &syncBuffer{}
-			runner.log = slog.New(slog.NewJSONHandler(logs, nil))
-			if err := runner.RunOnce(t.Context()); err != nil {
-				t.Fatalf("run the close request: %v", err)
-			}
-			answered := loggedMessages(t, logs.String(), closeAnsweredLine)
-			if len(answered) != 1 {
-				t.Fatalf("the lines of %q the rig reads = %v, want the one %s's answer logs", closeAnsweredLine, answered, closeRequestIssue)
-			}
-			said, _ := answered[0]["msg"].(string)
-			if answered[0]["issue"] != closeRequestIssue || !strings.Contains(said, tc.says) {
-				t.Fatalf("the line the rig reads = %v, want it on %s and saying %q", answered[0], closeRequestIssue, tc.says)
-			}
-		})
-	}
-}
-
 func TestACloseRowAsksDispatchsVerifiedCloseAndWritesNoStatus(t *testing.T) {
 	t.Parallel()
-	const reason = "Closed at its architect's request: moot"
-	runner, board, closes := queuedCloseRequest(t, reason,
+	runner, board, closes := queuedCloseRequest(t, "Closed at its architect's request: moot",
 		closeAnswer{answer: dispatch.CloseRecord{Outcome: "closed", Revision: 5}})
 	if err := runner.RunOnce(t.Context()); err != nil {
 		t.Fatalf("run the close request: %v", err)
@@ -98,27 +67,11 @@ func TestACloseRowAsksDispatchsVerifiedCloseAndWritesNoStatus(t *testing.T) {
 	if len(closes.sent) != 1 || closes.sent[0].ExpectedRevision != 4 || closes.sent[0].RequestID == "" {
 		t.Fatalf("close requests = %+v, want one at the revision read (4) with a request ID", closes.sent)
 	}
-	if len(board.messages) != 0 {
-		t.Fatalf("comments = %q after the close, want none yet: the reason goes out on its own row", board.messages)
-	}
-	var body string
-	if err := runner.pool.QueryRow(t.Context(), `select payload->>'body' from outbox where issue = $1 and kind = $2`,
-		closeRequestIssue, string(record.OutboxKindDispatchMessage)).Scan(&body); err != nil || body != reason {
-		t.Fatalf("the queued message of %s = %q, %v; want the reason %q", closeRequestIssue, body, err, reason)
-	}
-	if got := outboxRows(t, runner.pool); got != 1 {
-		t.Fatalf("outbox holds %d rows after Dispatch closed the issue, want the reason's message row alone", got)
-	}
-	later := runner.now().Add(time.Second)
-	runner.now, runner.coreNow = func() time.Time { return later }, func() time.Time { return later }
-	if err := runner.RunOnce(t.Context()); err != nil {
-		t.Fatalf("run the reason's message: %v", err)
-	}
-	if len(board.messages) != 1 || !strings.HasPrefix(board.messages[0], reason+"\n") {
+	if len(board.messages) != 1 || !strings.HasPrefix(board.messages[0], "Closed at its architect's request: moot\n") {
 		t.Fatalf("comments = %q, want the reason posted once Dispatch closed the issue", board.messages)
 	}
 	if got := outboxRows(t, runner.pool); got != 0 {
-		t.Fatalf("outbox holds %d rows after the reason was posted, want none", got)
+		t.Fatalf("outbox holds %d rows after Dispatch closed the issue, want none", got)
 	}
 }
 

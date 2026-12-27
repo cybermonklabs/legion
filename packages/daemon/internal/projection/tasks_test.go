@@ -445,6 +445,51 @@ func TestAnIssueOfSeveralTasksServesItsMergingTasksMergeWait(t *testing.T) {
 	}
 }
 
+func TestAnIssueWithTwoMergingTasksKeepsTheWaitOnItsOwnTask(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-404"
+	ctx := t.Context()
+	st := testpg.CloneStore(t, "legion_projection_test")
+	records := record.NewStore()
+	now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	var state api.State
+	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+		issue := taskIssue(key, key, 1)
+		mustTaskWrite(t, recordtest.WriteIssue(ctx, tx, records, issue))
+		putTaskPlan(t, tx, records, issue, now, []claim.Role{claim.RoleImplementer, claim.RoleReviewer},
+			record.PlanTask{Task: "a", Merges: true, State: record.TaskDone, Place: record.TaskPlace{Kind: record.PlaceMerge}},
+			record.PlanTask{Task: "b", Needs: []string{"a"}, Merges: true, State: record.TaskRunning, Place: stepAt(2)})
+		branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"))
+		mustTaskWrite(t, err)
+		a := openTaskPullRequest(key, branch, "main", 40, "head-a", record.MergeStateClean)
+		a.State, a.MergeSHA, a.MergedAt = record.PullRequestMerged, "merge-a", now
+		mustTaskWrite(t, records.PutPullRequest(ctx, tx, a))
+		seedRunOwnedAndRanked(t, tx, records, key, "b", "head-b", record.MergeStateBlocked, record.MergeStateClean, now)
+		if _, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Reviewing); err != nil {
+			return err
+		}
+		state, err = Project(ctx, Inputs{Tx: tx, Store: records, Project: "LEGION", Now: now.Add(time.Hour)})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	view := state.Issues[key]
+	if len(view.Tasks) != 2 || view.Tasks[0].ID != "a" || view.Tasks[1].ID != "b" {
+		t.Fatalf("tasks = %+v, want a and b", view.Tasks)
+	}
+	a, b := view.Tasks[0], view.Tasks[1]
+	if a.PullRequest == nil || a.PullRequest.Number != 40 || a.MergeWait != nil {
+		t.Errorf("task a serves pull request %+v and wait %+v, want merged #40 and no wait", a.PullRequest, a.MergeWait)
+	}
+	if b.PullRequest == nil || b.PullRequest.Number != 41 || b.MergeWait == nil || b.MergeWait.WaitsOn != "head-b" || b.MergeWait.MergeState != "blocked" {
+		t.Errorf("task b serves pull request %+v and wait %+v, want run-selected #41 blocked at head-b", b.PullRequest, b.MergeWait)
+	}
+	if view.MergeWait != nil {
+		t.Errorf("issue with two planned merges serves task wait %+v, want no issue-level wait", view.MergeWait)
+	}
+}
+
 type shownCounts struct {
 	pass  int
 	moves map[string]int

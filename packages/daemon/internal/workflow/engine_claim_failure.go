@@ -67,7 +67,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	}
 	running := record.RunsAgain(*issue)
 	named := fact.PendingLook != nil && fact.PendingLook.Look > 0
-	if !running || record.OnNextChange(*issue) {
+	if !running || named || !fact.OpenedAt.IsZero() {
 		check, err := e.chargedCheck(ctx, tx, *issue, fact, running, named)
 		if err != nil {
 			return intake.Result{}, err
@@ -91,7 +91,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase == phase.Done {
 		return intake.Result{}, err
 	}
-	if named && record.OnNextChange(*issue) {
+	if named {
 		look := fact.PendingLook
 		reason := fmt.Sprintf("the %s's claim failed while it held look %d of the production check opened at %s, which is not a current look this claim works on %s; the failure ends no look and holds no phase",
 			fact.Role, look.Look, look.OpenedAt.UTC().Format(time.RFC3339Nano), issue.Key)
@@ -157,7 +157,7 @@ func (e *Engine) launchFailureLimit() int {
 
 func (e *Engine) chargedCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimFailed, running, named bool) (*record.ProductionCheck, error) {
 	check, err := e.checkNamedOrNewest(ctx, tx, issue.Key, fact.OpenedAt)
-	if err != nil || check == nil || !check.Open() || fact.Role != check.Role {
+	if err != nil || check == nil || !check.Open() || !check.CanRunIn(issue) || fact.Role != check.Role {
 		return nil, err
 	}
 	charged := true
@@ -165,8 +165,8 @@ func (e *Engine) chargedCheck(ctx context.Context, tx pgx.Tx, issue record.Issue
 		pending := fact.PendingLook
 		switch {
 		case named:
-			charged = pending.Look == check.Looks && check.NamedBy(pending.OpenedAt) && (!running || check.Reassesses(issue))
-		case pending != nil || fact.OpenedAt.IsZero() || !check.Reassesses(issue):
+			charged = pending.Look == check.Looks && check.NamedBy(pending.OpenedAt)
+		case pending != nil || fact.OpenedAt.IsZero():
 			charged = false
 		default:
 			s, err := e.scopeOfRole(ctx, tx, issue, fact.Role, fact.Claim)

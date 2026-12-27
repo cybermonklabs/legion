@@ -78,6 +78,7 @@ type Engine struct {
 	bootSource, bootEvent string
 	bootTaken             atomic.Bool
 	unprovedStarts        atomic.Int64
+	taskSynchronize       bool
 	coreEvents            CoreEvents
 }
 
@@ -113,11 +114,17 @@ func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engin
 	return e
 }
 
+func (e *Engine) UseTaskSynchronize() {
+	e.taskSynchronize = true
+}
+
 func (e *Engine) now() time.Time { return e.cfg.Clock().UTC() }
 
 func (e *Engine) Now() time.Time { return e.now() }
 
 func (e *Engine) SlotRule() record.SlotRule { return e.cfg.SlotRule }
+
+func (e *Engine) ProductionCheckRole() claim.Role { return e.cfg.ProductionCheckRole }
 
 func (e *Engine) ExperimentSource() func(uint64) (uint64, error) { return e.cfg.ExperimentSource }
 
@@ -191,7 +198,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.PullRequestMergeability:
 		return e.mergeability(ctx, tx, fact)
 	case intake.PullRequestReview:
-		return e.review(ctx, tx, fact)
+		return intake.Result{}, e.recordGitHubReview(ctx, tx, fact)
 	case intake.PullRequestMerged:
 		return e.merged(ctx, tx, fact)
 	case intake.PullRequestLinkReadDone:
@@ -264,10 +271,10 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.taskStopped(ctx, tx, fact)
 	case intake.TaskJoined:
 		return e.taskJoined(ctx, tx, fact)
-	case intake.PlanGiven:
-		return e.planGiven(ctx, tx, fact)
 	case intake.LingerExpired:
 		return e.lingerExpired(ctx, tx, fact)
+	case intake.StopReached:
+		return e.stopReached(ctx, tx, fact)
 	case intake.DaemonBooted:
 		return e.booted(ctx, tx, fact)
 	case intake.ProjectResumed:
@@ -308,3 +315,12 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 }
 
 var binaryUnits = []string{"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
+
+var acceptanceHolds = map[string]holdTexts{
+	signOffChildInWorkflow: {
+		close: "%[1]s is not closed while " + beneathHolding + ": %[2]s. Closing it would linger the tree and stop them mid-turn. Close the tree again when each of them has left the workflow. " + endChildrenFirst("close"),
+	},
+	signOffChildOpen: {
+		close: "%[1]s is not closed while " + openChildHolding + ": %[2]s. A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " + otherProjectChild + " " + ownTreeChildMover + " " + endChildrenFirst("close"),
+	},
+}

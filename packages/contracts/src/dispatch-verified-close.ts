@@ -69,18 +69,24 @@ export const VerifiedCloseStateSchema = z.object({
   state: z.enum(["open", "closed"]),
   blockers: z.array(blocker),
   disposition: z.enum(["verified", "ordinary", "cancelled"]).nullable(),
+  close_sequence: revision.optional(),
+  folded_into: key.optional(),
+  reason: z.string().optional(),
   request: VerifiedCloseRecordSchema.nullable(),
 });
 
 /**
- * The `close` member of an `issue.closed` event identifies a verified, cancelled, or ordinary
- * close. A parent cancellation records the same reason as the close request.
+ * The `close` member of an `issue.closed` event: `verified` for a close Dispatch's verified close
+ * committed, `cancelled` for a reasoned child cancellation or fold, and `ordinary` for other done writes.
+ * For a fold, `expected_sequence` is the revision the original request used.
  */
 export const IssueClosedDispositionSchema = z.object({
   disposition: z.enum(["verified", "ordinary", "cancelled"]),
   request_id: z.uuid().nullable(),
   actor,
-  reason: z.string().min(1).optional(),
+  folded_into: key.optional(),
+  reason: z.string().optional(),
+  expected_sequence: z.number().int().positive().optional(),
 });
 
 /**
@@ -113,7 +119,18 @@ export const PlanTaskFixesDefectSchema = z.object({ fixes_defect: z.uuid().optio
  */
 export const PlanTaskCancellationSchema = z.object({ task: key, reason: z.string().min(1) });
 
-export const PlanCancellationsSchema = z.object({ cancellations: z.array(PlanTaskCancellationSchema).optional() });
+export const PlanTaskTransferSchema = z.object({ task: key, binding: key });
+
+export const PlanTaskArchiveSchema = z.object({
+  task: key,
+  repository: key,
+  tag: key,
+  commit: key,
+});
+
+export const PlanCancellationsSchema = z.object({
+  cancellations: z.array(PlanTaskCancellationSchema).optional(),
+});
 
 /** A task slot's stored cancellation reason; null while the task is not cancelled or was cancelled without one. */
 export const TaskSlotCancelReasonSchema = z.object({ cancel_reason: z.string().nullable() });

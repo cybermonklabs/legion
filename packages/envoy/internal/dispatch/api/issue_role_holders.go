@@ -163,6 +163,7 @@ const roleHolderEligibleSQL = `(not p.proven_sessions or h.daemon_proven)`
 type issueActorRole struct {
 	role, project, unprovenRole string
 	unproven                    bool
+	daemonProven                bool
 }
 
 func readIssueActorRole(ctx context.Context, q queryer, issueKey string, actor model.Actor) (issueActorRole, error) {
@@ -173,12 +174,12 @@ func readIssueActorRole(ctx context.Context, q queryer, issueKey string, actor m
 	var held issueActorRole
 	var provenSessions, holderEligible bool
 	err := q.QueryRow(ctx, `
-		select p.key, p.proven_sessions, coalesce(h.role, ''), coalesce(`+roleHolderEligibleSQL+`, false)
+		select p.key, p.proven_sessions, coalesce(h.role, ''), coalesce(`+roleHolderEligibleSQL+`, false), coalesce(h.daemon_proven, false)
 		from issues i
 		join projects p on p.key = i.project_key
 		left join issue_role_session_holders h on h.issue_key = i.key and h.session = $2
 		where i.key = $1
-	`, issueKey, session).Scan(&held.project, &provenSessions, &held.role, &holderEligible)
+	`, issueKey, session).Scan(&held.project, &provenSessions, &held.role, &holderEligible, &held.daemonProven)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issueActorRole{}, nil
 	}

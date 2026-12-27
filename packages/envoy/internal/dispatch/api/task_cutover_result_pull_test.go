@@ -66,6 +66,7 @@ func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T
 				}
 				if tc.attributed {
 					head.IssueKey, head.AttributionSource = &rig.issue.Key, "title"
+					head.VerifiedHeadRepository = repo
 				}
 				if state == "merged" {
 					head.MergeCommitSHA, head.MergedAt = strings.Repeat("c", 40), &now
@@ -265,6 +266,7 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 					HeadSHA: taskWorkflowHead, HeadRef: "legion/work", BaseRef: "main", State: "merged",
 					IssueKey: &f.issue.Key, AttributionSource: "title", AttributionComplete: true, URL: url,
 					MergedAt: &now, EventAt: &now, CheckedAt: &now, MergeCommitSHA: strings.Repeat("c", 40),
+					VerifiedHeadRepository: repository,
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -408,10 +410,15 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 					// Storage can retain observations under both names and legacy case spellings.
 					seedExec(t, f.database, "record an attributed pull observation", `insert into pull_request_heads
 						(repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, attribution_rule,
-						 attribution_complete, event_at, checked_at, merge_commit_sha, merged_at, pull_repository_id, pull_request_id)
-						values ($1, $2, $3, 'legion/work', 'main', $4, $5, 'title', $6, true, $7, now(), $8, $9, $10, $11)`,
+						 attribution_complete, event_at, checked_at, merge_commit_sha, merged_at, pull_repository_id, pull_request_id,
+						 verified_head_repository, verified_repository_head_sha, verified_repository_event_at)
+						values ($1, $2, $3, 'legion/work', 'main', $4, $5, 'title', $6, true, $7, now(), $8, $9, $10, $11, $1, $3, $7)`,
 						name, number, row.head, row.state, f.issue.Key, delivery.AttributionRuleVersion,
 						row.eventAt, row.merge, row.mergedAt, row.repositoryID, row.pullID)
+					if row.eventAt == nil {
+						seedExec(t, f.database, "record the undated observation's same-repository window fact", `insert into pull_request_window_facts
+							(repo, number, head_sha, event_at, cross_repository) values ($1, $2, $3, null, false)`, name, number, row.head)
+					}
 				}
 				if input.attributedFirst {
 					record(repo, observation{state: "open", head: taskWorkflowHead, eventAt: &before, repositoryID: repositoryID, pullID: pullID})
@@ -438,12 +445,14 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 				if tc.sameName {
 					names[1] = strings.ToUpper(repo)
 				}
+				order := [2]int{0, 1}
 				if input.reversed {
-					// The reader sorts by repository, so exchange the names to reverse its row order.
+					// The reader sorts by repository and puts a name's newest observation first, so exchange the names and the recording order to reverse its row order.
 					names[0], names[1] = names[1], names[0]
+					order = [2]int{1, 0}
 				}
-				for i, row := range tc.rows {
-					record(names[i], row)
+				for _, i := range order {
+					record(names[i], tc.rows[i])
 				}
 				workflow := f.workflow(t)
 				if len(workflow.PullRequests) != 2 {
@@ -457,6 +466,9 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 				firstRow := tc.rows[0]
 				if firstName == names[1] {
 					firstRow = tc.rows[1]
+				}
+				if tc.sameName {
+					firstName, firstRow = names[order[1]], tc.rows[order[1]]
 				}
 				if got := workflow.PullRequests[0]; got.Repository != firstName || got.State != firstRow.state || got.Head != firstRow.head {
 					t.Fatalf("reader did not see the expected first observation: %+v, want %s %s %s",
@@ -622,6 +634,9 @@ func TestAPlacementReportUsesOnlyTheIdentityRecordedAtLaunch(t *testing.T) {
 					placement.RepositoryID, placement.PullID, wantRepoID, wantPullID)
 			}
 			writeKnownMergeOnBase(t, f.database, settlementRepo, settlementPull, taskWorkflowHead, f.issue.Key, "main", strings.Repeat("c", 40))
+			seedExec(t, f.database, "record the merge's verified head repository",
+				`update pull_request_heads set verified_head_repository = repo, verified_repository_head_sha = head_sha,
+				  verified_repository_event_at = event_at where issue_key = $1 and number = $2`, f.issue.Key, settlementPull)
 			if !tc.staleAtLaunch && !tc.conflictingReads {
 				servePullAs(repositoryID)
 			}
@@ -646,7 +661,7 @@ func TestAPlacementReportUsesOnlyTheIdentityRecordedAtLaunch(t *testing.T) {
 						"base": map[string]any{"repo": map[string]any{"id": repositoryID, "full_name": renamedRepo}}})
 				})
 				seedExec(t, f.database, "GitHub moved the original pull and kept its identity",
-					`update pull_request_heads set repo = $3 where repo = $1 and number = $2`, settlementRepo, settlementPull, renamedRepo)
+					`update pull_request_heads set repo = $3, verified_head_repository = $3 where repo = $1 and number = $2`, settlementRepo, settlementPull, renamedRepo)
 				seedExec(t, f.database, "record the renamed repository's protected default branch", `insert into merge_window_repositories
 					(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`, renamedRepo)
 			}

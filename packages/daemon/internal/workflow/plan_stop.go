@@ -61,6 +61,15 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	if err := e.store.StopTask(ctx, tx, s.taskID, why); err != nil {
 		return nil, err
 	}
+	launches, err := record.TaskReportLaunches(ctx, tx, s.issue.Key, s.walk.Task)
+	if err != nil {
+		return nil, err
+	}
+	for _, launch := range launches {
+		if err := e.enqueue(ctx, tx, s.issue.Key, record.RunReportRead{Run: launch.Run, Launch: launch.Launch, Cancel: true}); err != nil {
+			return nil, err
+		}
+	}
 	stood, err := e.store.Issue(ctx, tx, s.issue.Key)
 	if err != nil {
 		return nil, err
@@ -283,7 +292,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	}
 	from := s.standsAt()
 	if from == phase.Merging {
-		if err := e.endRetroBesideMerge(ctx, tx, issue, record.RetroEndRestart); err != nil {
+		if err := e.endRetroBesideMerge(ctx, tx, issue, s.Task(), record.RetroEndRestart); err != nil {
 			return err
 		}
 	}

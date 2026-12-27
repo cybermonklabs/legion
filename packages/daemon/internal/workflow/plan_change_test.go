@@ -18,6 +18,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 const planArtifact = "6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80"
@@ -138,6 +141,71 @@ func assertPlanRefusal(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 
 func architectOf(t *testing.T) claim.Token {
 	return claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
+}
+
+func TestTheDaemonDoesNotSelectAPlanFromTheFormerPositionalFact(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	before := planStandingOf(t, pool, engine, root.Key, root.Generation)
+	fact := ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", planID(root.Key, root.Generation, 1), fact, engine, admissionStub{}); err != nil {
+		t.Fatalf("receive the retired plan fact: %v", err)
+	}
+	after := planStandingOf(t, pool, engine, root.Key, root.Generation)
+	if !reflect.DeepEqual(after, before) {
+		t.Fatalf("the retired fact changed the issue or selected a positional plan: before %+v, after %+v", before, after)
+	}
+}
+
+func TestACarriedPlanPreparesTheReaderAndTellsItsArchitect(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "input", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskWaiting},
+		planTask{id: "reader", steps: []string{"tester:read"}, agents: []claim.Agent{"tester"}, needs: []string{"input"}, state: record.TaskWaiting})
+	earlier := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+	if earlier == nil {
+		t.Fatal("the old generation has no retained plan")
+	}
+	root.Generation++
+	if err := store.TransactScoped(t.Context(), testpg.ForProject(pool), "carry the retained plan", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update issues set generation = $2 where key = $1`, root.Key, root.Generation); err != nil {
+			return err
+		}
+		return engine.takeFirstPlan(ctx, tx, root, earlier, nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	standing := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+	if standing == nil {
+		t.Fatal("the new generation has no carried plan")
+	}
+	reader, found := standing.TaskOf("reader")
+	if !found || reader.State != record.TaskWaiting || reader.StoppedReason != "" || !slices.Equal(reader.Needs, []string{"input"}) {
+		t.Fatalf("carried reader = %+v, want it waiting for its original input", reader)
+	}
+	steps := standing.Steps["reader"]
+	if len(steps) != 2 || steps[0].Position != 1 || steps[0].Role != string(claim.RoleImplementer) ||
+		steps[0].Type != plan.TypeImplementation || steps[1].Position != 2 || steps[1].Role != string(claim.RoleTester) ||
+		steps[1].Agent != earlier.Steps["reader"][0].Agent {
+		t.Fatalf("carried reader steps = %+v, want preparation before the original tester", steps)
+	}
+	input, found := standing.TaskOf("input")
+	if !found || input.State != record.TaskWaiting {
+		t.Fatalf("carried input = %+v, want the eligible input preserved", input)
+	}
+	if len(noticesOf(t, pool, root.Key, "task-stopped")) != 0 {
+		t.Fatal("carrying the prepared plan also stopped its reader")
+	}
+	notices := noticesOf(t, pool, root.Key, "plan-not-taken")
+	if len(notices) != 1 || notices[0].Role != claim.RoleArchitect ||
+		!strings.Contains(notices[0].Reason, "added the implementer "+string(steps[0].Agent)+" as step 1 of task reader") {
+		t.Fatalf("carry recorded %+v, want one preparation notice to the architect for %+v", notices, steps[0])
+	}
 }
 
 func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {

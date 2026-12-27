@@ -142,7 +142,10 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	sup.beforeDecision = p.beforeDecision
 	sup.claimCall = p.claimCall
 	listener, err := stream.Listen(draining, p.stream,
-		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes})
+		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{
+			RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes,
+			RecordTaskScopeEnd: sup.recordTaskScopeEnd,
+		})
 	if err != nil {
 		cancel()
 		endDrain()
@@ -170,32 +173,43 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
 		sup, log)
 	sup.deps = supervise.Deps{
-		Runtime:                 rt,
-		Conns:                   conns,
-		Store:                   pruning(gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
-		Specs:                   specs,
-		WorkerEvent:             p.workerEvent,
-		WorkerEventsWith:        p.workerEventsWith,
-		WorkerPrompt:            p.workerPrompt,
-		WorkerRelease:           p.workerRelease,
-		RoleCommits:             roleCommits(cfg.Deployment(), planRole),
-		ReviewHead:              p.reviewHead,
-		FirstMessageKeepEnds:    p.firstMessageKeepEnds,
-		Secrets:                 p.secretsEnroller,
-		Registrar:               p.secretsRegistrar,
-		StepStands:              p.stepStands,
-		RecordStartFailure:      p.recordStartFailure,
-		WaitHolds:               p.waitHolds,
-		WaitTaskCurrent:         p.waitTaskCurrent,
-		LookHolds:               p.lookHolds,
-		RetroWakeHolds:          p.retroWakeHolds,
-		RetroAfterCloseHolds:    p.retroAfterCloseHolds,
-		PhaseRole:               p.phaseRole,
-		WaitsOnChildren:         p.waitsOnChildren,
-		RootHears:               p.rootHears,
-		RootTask:                p.rootTask,
-		DesignNews:              p.designNews,
-		TaskText:                p.taskText,
+		Runtime:              rt,
+		Conns:                conns,
+		Store:                pruning(gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
+		CheckProcessStart:    p.checkProcessStart,
+		Specs:                specs,
+		WorkerEvent:          p.workerEvent,
+		WorkerEventsWith:     p.workerEventsWith,
+		WorkerPrompt:         p.workerPrompt,
+		WorkerRelease:        p.workerRelease,
+		RoleCommits:          roleCommits(cfg.Deployment(), planRole),
+		ReviewHead:           p.reviewHead,
+		FirstMessageKeepEnds: p.firstMessageKeepEnds,
+		Secrets:              p.secretsEnroller,
+		Registrar:            p.secretsRegistrar,
+		StepStands:           p.stepStands,
+		RecordStartFailure:   p.recordStartFailure,
+		WaitHolds:            p.waitHolds,
+		WaitTaskCurrent:      p.waitTaskCurrent,
+		LookHolds:            p.lookHolds,
+		RetroWakeHolds:       p.retroWakeHolds,
+		RetroAfterCloseHolds: p.retroAfterCloseHolds,
+		PhaseRole:            p.phaseRole,
+		WaitsOnChildren:      p.waitsOnChildren,
+		RootHears:            p.rootHears,
+		RootTask:             p.rootTask,
+		DesignNews:           p.designNews,
+		TaskText:             p.taskText,
+		ReportTaskText:       p.reportTaskText,
+		TaskClaim:            st.HasTaskClaim,
+		TaskProcessHeld:      st.TaskProcessHeld,
+		HeldRefreshPending: func(ctx context.Context, issue string) (bool, error) {
+			return store.ReadOnly(ctx, st.Pool(), "read the root's pending held refresh", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+				return record.NewStore().HeldRefreshPending(ctx, tx, issue)
+			})
+		},
+		RetireBoundReports:      p.retireBoundReports,
+		ReadReportRetryStart:    p.readReportRetryStart,
 		WorkingCopy:             p.workingCopy,
 		TreeClosable:            p.treeClosable,
 		ClaimActivity:           st.ClaimActivity,
@@ -394,6 +408,15 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		return err
 	}
 	pruneAllBut(runtime.SecretsDir(s.cfg.StateDir), s.claims, s.log)
+	for _, token := range unfinished {
+		m, ok := s.supervisor.Machine(token)
+		if !ok {
+			continue
+		}
+		if _, err := s.recoverUnfinishedTaskProcess(starting, m); err != nil {
+			s.log.Warn("recover the task process before orphan reconciliation", "claim", token, "error", err)
+		}
+	}
 	reconciling, endReconciling := context.WithTimeout(starting, bootOrphanReconcileBound(starting))
 	reconciled := s.reconcileBootOrphans(reconciling)
 	endReconciling()

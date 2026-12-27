@@ -4,17 +4,18 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -70,10 +71,8 @@ func TestCloseRootAsksDispatchToCloseAndTheIssueLeavesOnlyOnDispatchsClose(t *te
 			}
 			seedAt(t, pool, tc.issue, tc.issue.Phase)
 			seedTreeLifecycle(t, pool, "LEGION-1")
-			if tc.issue.Phase == phase.Admitted {
-				seedArchitectClaimIn(t, pool, root.Key, root.Key, root.Generation, supervise.StateWorking)
-			}
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			var logged bytes.Buffer
+			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil)))
 			apply := func(id string, fact intake.Fact) intake.Result {
 				t.Helper()
 				result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", id, fact, engine, admissionStub{})
@@ -95,26 +94,44 @@ func TestCloseRootAsksDispatchToCloseAndTheIssueLeavesOnlyOnDispatchsClose(t *te
 				t.Fatalf("after the request %s = phase %s status %s, want it still at %s in the workflow until Dispatch closes it", tc.issue.Key, before.Phase, before.Status, tc.issue.Phase)
 			}
 			assertOutboxCount(t, pool, "linger_close", 0)
-			assertOutboxCount(t, pool, "supervise", 0)
 
 			apply("closed", intake.DispatchIssue{Key: tc.issue.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done",
 				Title: tc.issue.Title, Rank: tc.issue.Rank, Parent: derefParent(tc.issue.Parent), DaemonActor: true})
 			if after := *issueRecord(t, pool, tc.issue.Key); record.InWorkflow(after) {
 				t.Fatalf("after Dispatch's close %s = phase %s status %s, want it out of the workflow", tc.issue.Key, after.Phase, after.Status)
 			}
-			if tc.issue.Phase == phase.Admitted {
-				ends := superviseRowsOf(t, pool, tc.issue.Key, "end_session")
-				var architectEnds int
-				for _, end := range ends {
-					if end.Reason != "the tree of LEGION-1 lingers" {
-						t.Fatalf("session end after Dispatch's close has reason %q, want the linger's reason", end.Reason)
-					}
-					if end.Role == "architect" {
-						architectEnds++
+			if tc.issue.Key == root.Key && tc.issue.Phase == phase.Admitted {
+				after := issueRecord(t, pool, root.Key)
+				if after.Status != record.DoneStatus || after.Phase != phase.Done || !after.Lingers() {
+					t.Fatalf("after Dispatch's close the admitted root = phase %s status %s linger %v, want done and lingering",
+						after.Phase, after.Status, after.LingerUntil)
+				}
+				assertOutboxCount(t, pool, "linger_close", 1)
+				rows, err := pool.Query(t.Context(), `select distinct payload->>'reason' from outbox where kind = 'supervise' and payload->>'op' = 'end_session'`)
+				if err != nil {
+					t.Fatalf("read the queued session ends: %v", err)
+				}
+				reasons, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil || len(reasons) != 1 || reasons[0] != "the tree of LEGION-1 lingers" {
+					t.Fatalf("end-session reasons %q, %v, want only the linger's reason", reasons, err)
+				}
+				apply("linger", intake.LingerExpired{Issue: root.Key, Generation: root.Generation})
+				want := []string{
+					`msg="workflow: issue left the workflow" issue=LEGION-1 tree=LEGION-1 status=done`,
+					`msg="workflow: tree lingers" tree=LEGION-1 generation=2 until=2026-09-23T01:00:00.000Z`,
+					`msg="workflow: linger closed the tree" tree=LEGION-1 generation=2 issues=1`,
+				}
+				var got []string
+				for _, line := range strings.Split(logged.String(), "\n") {
+					_, message, _ := strings.Cut(line, "msg=\"")
+					if strings.HasPrefix(message, "workflow: issue left the workflow\"") ||
+						strings.HasPrefix(message, "workflow: tree lingers\"") ||
+						strings.HasPrefix(message, "workflow: linger closed the tree\"") {
+						got = append(got, "msg=\""+message)
 					}
 				}
-				if architectEnds != 1 {
-					t.Fatalf("session ends after Dispatch's close = %+v, want one architect session end", ends)
+				if !slices.Equal(got, want) {
+					t.Fatalf("close journal = %q, want %q", got, want)
 				}
 			}
 		})

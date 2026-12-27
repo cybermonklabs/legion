@@ -91,6 +91,8 @@ func TestAPassAsksForRankAfterReturningASlotAndStartingAFirstPhase(t *testing.T)
 	const queued = "LEGION-3"
 	pool, a := migratedPool(t), publishingAdmission(t, 2)
 	seedUnslottedRoot(t, pool, rankFirst, "A", phase.Implementing)
+	var reads []string
+	a.UseTaskReader(func(key string) { reads = append(reads, key) })
 	oweStart(t, pool, rankFirst, rankFirst, phase.Implementing)
 	seedUnslottedRoot(t, pool, rankSecond, "B", phase.Admitted)
 	seedGate(t, pool, record.DesignGate{Issue: rankSecond, ArtifactID: "artifact-" + rankSecond, LatestVersion: 1, ApprovedVersion: new(1),
@@ -109,14 +111,14 @@ func TestAPassAsksForRankAfterReturningASlotAndStartingAFirstPhase(t *testing.T)
 	if !holdsSlot(t, pool, rankFirst) || !holdsSlot(t, pool, rankSecond) || holdsSlot(t, pool, queued) {
 		t.Fatalf("slots after the pass = %+v, want %s and %s holding and %s waiting", slots(t, pool), rankFirst, rankSecond, queued)
 	}
-	if got := issue(t, pool, rankSecond).Phase; got == phase.Admitted {
-		t.Fatalf("%s stands at admitted after the pass, want its first phase started on the slot it took", rankSecond)
+	if !slices.Contains(reads, rankSecond) {
+		t.Fatalf("admission asked Dispatch to refresh %v, want %s to take its selected work on the new slot", reads, rankSecond)
 	}
-	assertWaiting(t, pool, []string{queued})
+	assertWaitingForSlot(t, pool, []string{queued})
 	ask := rankAsk(t, a)
-	if !slices.Equal(ask.Holding, []string{rankFirst, rankSecond}) || len(ask.Returned) != 0 ||
+	if !slices.Equal(ask.Holding, []string{rankFirst, rankSecond}) || !slices.Equal(ask.Returned, []string{rankSecond}) ||
 		!slices.Equal(ask.Starting, []string{queued}) || !slices.Equal(ask.Waiting, []string{queued}) {
-		t.Fatalf("ask after the pass = %+v, want %s and %s holding, and %s alone starting and waiting for a slot", ask, rankFirst, rankSecond, queued)
+		t.Fatalf("ask after the pass = %+v, want both slots held, %s represented for its first work, and only %s seeking a slot", ask, rankSecond, queued)
 	}
 	if got := readTestRank(t, pool, a); !reflect.DeepEqual(got, seeded) {
 		t.Fatalf("rank after the pass = %+v, unread %+v; want the seeded state %+v standing, since the pass writes none", got, got.Unread, seeded)

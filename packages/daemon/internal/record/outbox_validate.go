@@ -48,6 +48,13 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		return value.validate()
 	case CorePoint:
 		return value.validate()
+	case RunReportRead:
+		if uuid.Validate(value.Run) != nil || value.Receipt != "" && uuid.Validate(value.Receipt) != nil {
+			return fmt.Errorf("a report read requires a run id and may name a receipt id")
+		}
+		if value.Cancel && (value.Launch == 0 || value.Receipt != "") {
+			return fmt.Errorf("a report cancellation names a launch, not a receipt")
+		}
 	case TaskAttestationRead:
 		if value.Task == "" {
 			return fmt.Errorf("a task attestation read names the task whose inputs it reads")
@@ -102,12 +109,31 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Linger == 0 {
 			return fmt.Errorf("workspace removal requires the root generation of its linger")
 		}
+	case ClosedChildCheckNotice:
+		p := value.Proof
+		if value.Kind != ClosedCheckFailedNotice || value.Role != claim.RoleArchitect || value.Reason == "" || value.ResendOf != 0 ||
+			!claim.IsIssueKey(p.Parent) || p.Parent == issue || !claim.IsIssueKey(p.Tree) || p.Tree == issue ||
+			p.ParentTask == "" || p.Generation == 0 || p.CloseEvent <= 0 || p.CloseSeq <= 0 ||
+			p.ResultEvent <= 0 || p.ResultEvent == p.CloseEvent || p.ResultSeq <= p.CloseSeq || p.ResultID == "" {
+			return fmt.Errorf("a closed-child check notice requires the verified close, result, parent task and child generation")
+		}
+		return validateOutboxPayload(issue, value.Notice)
 	case Notice:
 		if !validNoticeKind(value.Kind) {
 			return fmt.Errorf("unknown notice kind %q", value.Kind)
 		}
 		if err := value.validateObligation(issue); err != nil {
 			return err
+		}
+		if value.Kind == RefreshHeldNotice {
+			if value.HeldSince == nil || value.HeldSince.IsZero() || !claim.IsRole(value.Role) || value.Reason == "" {
+				return fmt.Errorf("a refresh-held notice requires the hold's start, role and reason")
+			}
+			if err := namedClaim(value.Claim, issue); err != nil {
+				return err
+			}
+		} else if value.HeldSince != nil {
+			return fmt.Errorf("a %s notice carries the start of a stale-plugin refresh hold only when it is a refresh-held notice", value.Kind)
 		}
 		if (value.Kind == "catch-up") != (value.CatchUp != nil) {
 			return fmt.Errorf("a %s notice carries a catch-up only when it is one", value.Kind)
@@ -176,6 +202,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if err := value.validateObligation(); err != nil {
 			return err
+		}
+		if value.HeldSince != nil {
+			return fmt.Errorf("a controller notice does not carry the start of a stale-plugin refresh hold")
 		}
 		if value.GoalCheck != nil {
 			return fmt.Errorf("a controller notice does not carry a goal opening")
@@ -429,6 +458,17 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := value.validate(); err != nil {
 			return err
 		}
+	case TaskLaunchExecution:
+		e := value.Execution
+		if !claim.IsIssueKey(value.SourceIssue) || value.Launch == 0 || uuid.Validate(value.Attempt) != nil ||
+			uuid.Validate(e.TeamRun) != nil || uuid.Validate(e.BindingID) != nil {
+			return fmt.Errorf("launch execution requires the source issue and exact attempt, launch, team and binding")
+		}
+		if e.ExecutionModel == nil && e.EndedAt == nil ||
+			e.ExecutionModel != nil && !steprecord.AgentTextHolds(*e.ExecutionModel) ||
+			e.EndedAt != nil && e.EndedAt.IsZero() {
+			return fmt.Errorf("launch execution requires an observed model or a nonzero process end")
+		}
 	case CheckWakeDue:
 		if value.Look <= 0 {
 			return fmt.Errorf("check wake requires the look it was named at")
@@ -535,6 +575,13 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Decision != nil && value.Decision.ID == "" {
 			return fmt.Errorf("a decision a message for a released agent carries names the decision's id")
 		}
+	case ReturnedReport:
+		if !claim.IsRole(value.Role) || value.Claim == "" || value.Session == "" ||
+			value.Launch == 0 || uuid.Validate(value.Run) != nil || uuid.Validate(value.Receipt) != nil ||
+			strings.TrimSpace(value.Reason) == "" {
+			return fmt.Errorf("a returned report notice names its role, claim, session, run, launch, receipt and reason")
+		}
+		return namedClaim(value.Claim, issue)
 	case StepRecord:
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a step record names no uuid as its id; it names %q", value.ID)

@@ -1,0 +1,385 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
+	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+)
+
+func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
+	t.Parallel()
+	const project, issue = "LEGION", "LEGION-208"
+	const path = "/api/v2/issues/" + issue
+	settled := func() dispatch.WorkflowSnapshot {
+		return dispatch.WorkflowSnapshot{
+			Issue: issue, Project: project, Revision: 10, Status: "in_progress", Open: true, Labeled: true,
+			Plan: &dispatch.WorkflowPlan{ID: "selected-plan", Tasks: []dispatch.WorkflowTask{
+				{ID: "implement", Role: "implementer"}, {ID: "test", Role: "tester"}, {ID: "retro", Role: "retro"},
+				{ID: "cancelled", Role: "reviewer"},
+			}},
+			Tasks: []dispatch.WorkflowTaskSlot{
+				{ID: "implement", Key: "code", Role: "implementer", Attempt: "attempt-implementation"},
+				{ID: "test", Key: "test", Role: "tester", Attempt: "attempt-test"},
+				{ID: "retro", Key: "retro", Role: "retro", Attempt: "attempt-retro"},
+				{ID: "cancelled", Key: "cancelled", Role: "reviewer", Cancelled: true},
+			},
+			Attempts: []dispatch.WorkflowAttempt{
+				{ID: "attempt-implementation", Task: "implement", TaskKey: "code", Current: true,
+					Decision: "pass", PassStands: true, Report: &report.Receipt{ID: "implementation-result", Status: report.Applied}},
+				{ID: "attempt-test", Task: "test", TaskKey: "test", Current: true,
+					Decision: "pass", PassStands: true, Report: &report.Receipt{ID: "test-result", Status: report.Accepted}},
+				{ID: "attempt-retro", Task: "retro", TaskKey: "retro", Current: true},
+			},
+			People: &dispatch.WorkflowPeople{Waits: []dispatch.WorkflowWait{
+				{TaskKey: new("retro"), Attempt: new("attempt-retro"), Current: true},
+				{TaskKey: new("test"), Attempt: new("superseded-test-attempt"), Current: true},
+				{TaskKey: new("test"), Attempt: new("attempt-test"), Current: true, AcknowledgedEventID: new(int64(6))},
+			}},
+		}
+	}
+
+	var mu sync.Mutex
+	snapshot := settled()
+	var closeRequests []dispatch.CloseRequest
+	closeStatus, closeCode := http.StatusOK, ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == path+"/workflow":
+			_ = json.NewEncoder(w).Encode(snapshot)
+		case req.Method == http.MethodPost && req.URL.Path == path+"/close":
+			var request dispatch.CloseRequest
+			if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
+				t.Errorf("read the close request: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			closeRequests = append(closeRequests, request)
+			w.WriteHeader(closeStatus)
+			if closeStatus == http.StatusOK {
+				_ = json.NewEncoder(w).Encode(dispatch.CloseRecord{Issue: issue, RequestID: request.RequestID,
+					ExpectedRevision: request.ExpectedRevision, Outcome: "closed", Revision: request.ExpectedRevision + 1})
+			} else {
+				_ = json.NewEncoder(w).Encode(map[string]string{"code": closeCode, "error": "Dispatch fixture refusal"})
+			}
+		default:
+			t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+	st := openOutboxStore(t, isolatedOutboxPool(t))
+	work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: project,
+		log: quietLogger(), requestClose: client.RequestClose}
+	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, current dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+		return work.applyTaskSnapshot(ctx, current, client, nil)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(current dispatch.WorkflowSnapshot, revision int64, status int, code string) error {
+		mu.Lock()
+		snapshot, closeStatus, closeCode = current, status, code
+		mu.Unlock()
+		return queue.reconcile(t.Context(), intake.IssueHint{Issue: issue, Revision: revision, Reload: true})
+	}
+	requests := func() []dispatch.CloseRequest {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]dispatch.CloseRequest(nil), closeRequests...)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*dispatch.WorkflowSnapshot)
+	}{
+		{"unselected", func(s *dispatch.WorkflowSnapshot) { s.Plan = nil }},
+		{"empty plan", func(s *dispatch.WorkflowSnapshot) { s.Plan.Tasks = nil }},
+		{"bare empty owner plan", func(s *dispatch.WorkflowSnapshot) {
+			s.Plan = &dispatch.WorkflowPlan{ID: "owner-plan", Source: "owner", Tasks: []dispatch.WorkflowTask{}}
+			s.Tasks = nil
+		}},
+		{"only cancelled work", func(s *dispatch.WorkflowSnapshot) { s.Tasks[0].Cancelled, s.Tasks[1].Cancelled = true, true }},
+		{"unstarted", func(s *dispatch.WorkflowSnapshot) { s.Tasks[0].Attempt = "" }},
+		{"active", func(s *dispatch.WorkflowSnapshot) { s.Attempts[0].Report, s.Attempts[0].PassStands = nil, false }},
+		{"check waiting", func(s *dispatch.WorkflowSnapshot) {
+			s.Attempts[1].Decision, s.Attempts[1].PassStands = "waiting", false
+		}},
+		{"current task wait unresolved", func(s *dispatch.WorkflowSnapshot) {
+			s.People.Waits = append(s.People.Waits, dispatch.WorkflowWait{TaskKey: new("test"), Attempt: new("attempt-test"), Current: true})
+		}},
+		{"bound child still active", func(s *dispatch.WorkflowSnapshot) {
+			s.Tasks[0].Child = &dispatch.WorkflowIssueState{Issue: "LEGION-209", Status: "in_progress", Open: true}
+		}},
+		{"not the current attempt", func(s *dispatch.WorkflowSnapshot) { s.Attempts[0].Current = false }},
+		{"missing selected slot", func(s *dispatch.WorkflowSnapshot) { s.Tasks = s.Tasks[1:] }},
+	} {
+		current := settled()
+		tc.change(&current)
+		if err := read(current, 10, http.StatusOK, ""); err != nil || len(requests()) != 0 {
+			t.Fatalf("%s: error %v, close requests %+v, want no close request", tc.name, err, requests())
+		}
+	}
+	if err := read(settled(), 11, http.StatusOK, ""); err == nil || len(requests()) != 0 {
+		t.Fatalf("stale snapshot: error %v, close requests %+v, want the worker to wait for revision 11", err, requests())
+	}
+
+	if err := read(settled(), 10, http.StatusServiceUnavailable, "UNAVAILABLE"); err == nil || len(requests()) != 1 {
+		t.Fatalf("settled revision during outage: error %v, close requests %+v, want one request and a retry", err, requests())
+	}
+	if err := read(settled(), 10, http.StatusConflict, dispatch.CloseRevisionStale); err != nil {
+		t.Fatalf("Dispatch's recorded stale refusal should settle this read: %v", err)
+	}
+	lostStanding := settled()
+	lostStanding.Revision = 11
+	lostStanding.Attempts[1].PassStands = false
+	if err := read(lostStanding, 11, http.StatusOK, ""); err != nil || len(requests()) != 2 {
+		t.Fatalf("after required standing was lost: error %v, close requests %+v, want no new request", err, requests())
+	}
+	ready := settled()
+	ready.Revision = 12
+	if err := read(ready, 12, http.StatusConflict, "CLOSE_CHILD_OPEN"); err != nil {
+		t.Fatalf("Dispatch's recorded refusal should settle this read: %v", err)
+	}
+	ready.Revision = 13
+	ready.Tasks[0].Child = &dispatch.WorkflowIssueState{Issue: "LEGION-209", Status: "done"}
+	ready.Tasks[0].Attempt = ""
+	ready.Tasks[0].Ready = true
+	if err := read(ready, 13, http.StatusOK, ""); err != nil {
+		t.Fatalf("Dispatch could not close when the next revision was settled: %v", err)
+	}
+	ready.Status, ready.Open, ready.Revision = "done", false, 14
+	if err := read(ready, 14, http.StatusOK, ""); err != nil {
+		t.Fatalf("read Dispatch's committed close: %v", err)
+	}
+	got := requests()
+	if len(got) != 4 || got[0].ExpectedRevision != 10 || got[0] != got[1] || got[2].ExpectedRevision != 12 || got[3].ExpectedRevision != 13 ||
+		got[0].RequestID == got[2].RequestID || got[2].RequestID == got[3].RequestID || got[0].RequestID == got[3].RequestID {
+		t.Fatalf("close requests %+v, want a stable retry at 10 and new IDs at 12 and 13", got)
+	}
+	for _, request := range got {
+		if _, err := uuid.Parse(request.RequestID); err != nil {
+			t.Fatalf("close request has invalid ID %q: %v", request.RequestID, err)
+		}
+	}
+	cancelled := settled()
+	cancelled.Plan = &dispatch.WorkflowPlan{ID: "owner-plan", Source: "owner", ArtifactID: new("plan-document"),
+		Version: new(2), Tasks: []dispatch.WorkflowTask{}}
+	cancelled.Tasks = []dispatch.WorkflowTaskSlot{
+		{ID: "implement", Key: "code", Cancelled: true, CancelReason: new("the protected delivery stands")},
+		{ID: "test", Key: "test", Cancelled: true, CancelReason: new("agreed checks are still required")},
+	}
+	cancelled.Attempts = nil
+	cancelled.Revision = 15
+	if err := read(cancelled, 15, http.StatusConflict, "CLOSE_CHECK_PENDING"); err != nil || len(requests()) != 5 {
+		t.Fatalf("all tasks cancelled with an agreed pending check: error %v, close requests %+v, want Dispatch to reconsider", err, requests())
+	}
+	cancelled.Revision = 16
+	if err := read(cancelled, 16, http.StatusOK, ""); err != nil {
+		t.Fatal(err)
+	}
+	got = requests()
+	if len(got) != 6 || got[4].ExpectedRevision != 15 || got[5].ExpectedRevision != 16 || got[4].RequestID == got[5].RequestID {
+		t.Fatalf("close requests after all tasks were cancelled = %+v, want one at each of the new evidence revisions", got)
+	}
+}
+
+func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		change    func(*dispatch.WorkflowLaunch, time.Time)
+		cancelled bool
+		keeps     bool
+	}{
+		{name: "the bound session", keeps: true},
+		{name: "another session", change: func(l *dispatch.WorkflowLaunch, _ time.Time) { l.Session = "ses-other" }},
+		{name: "an ended launch", change: func(l *dispatch.WorkflowLaunch, now time.Time) { l.EndedAt = &now }},
+		{name: "a replaced launch", change: func(l *dispatch.WorkflowLaunch, _ time.Time) { l.Retired = true }},
+		{name: "an explicitly cancelled retro", cancelled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			const issue, project, task = custodyTestIssue, "LEGION", "generated/retro/1/default/build"
+			const revision, eventID = 10, 12
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			root := record.Issue{Key: issue, Project: project, Tree: issue, Title: "Build",
+				Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Generation: 1,
+				Status: "in_progress", DispatchStatus: "in_progress", Phase: phase.Implementing, Rank: "U", LastDispatchSeq: 1}
+			putOutboxIssue(t, pool, records, root)
+			st := openOutboxStore(t, pool)
+			rig := newIssueRig(t)
+			onTheClaimsStore(rig.sup, st, true)
+			rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+			life, err := st.OpenTreeLifecycle(ctx, rig.project, issue, treelifecycle.AuthorityWorkflow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			take, err := st.ReserveTaskTake(ctx, issue, task, revision-1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+				t.Fatal(err)
+			}
+			boot := func(agent claim.Agent, role claim.Role) (claim.Token, *supervise.Machine) {
+				t.Helper()
+				token, err := claim.AgentToken(rig.project, issue, agent)
+				if err != nil {
+					t.Fatal(err)
+				}
+				m, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: token, Project: rig.project,
+					Issue: issue, Tree: issue, TreeEpoch: life.Epoch, Role: role, State: supervise.StateQueued})
+				if err != nil {
+					t.Fatal(err)
+				}
+				rig.conns.Register(token, fake.NewConn())
+				if err := m.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+					t.Fatal(err)
+				}
+				rig.sayReady(token, m)
+				return token, m
+			}
+			worker, retro := boot("task-retro", claim.RoleRetro)
+			_, other := boot("task-other", claim.RoleTester)
+			key := claim.TaskLaunch{Issue: issue, Task: task, Attempt: custodyTestAttempt, Launch: 1}
+			launch, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, worker)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := retro.Claim()
+			if err := st.BindTaskProcess(ctx, launch, c.Generation); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskSession(ctx, launch, c.Session); err != nil {
+				t.Fatal(err)
+			}
+			if err := retro.Handle(ctx, supervise.RequestDeliver{Claim: worker, ID: launch.BindingID, Task: "Write the retro.",
+				PlanTask: task, TaskLaunch: &key, TaskLaunchProof: launch.TaskLaunchProof}); err != nil {
+				t.Fatal(err)
+			}
+			if err := retro.Handle(ctx, supervise.StreamTurnStart{Claim: worker, DeliveryID: launch.BindingID}); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Returns(t, "the retro's turn to be recorded", retro.Wait)
+			if got := retro.Claim(); got.State != supervise.StateWorking || got.Pending == nil || got.Pending.ID != launch.BindingID {
+				t.Fatalf("before close the retro has state %s and delivery %+v, want its bound turn", got.State, got.Pending)
+			}
+
+			shown := dispatch.WorkflowLaunch{Number: 1, Session: c.Session, Agent: "task-retro"}
+			if tc.change != nil {
+				tc.change(&shown, now)
+			}
+			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: project, Revision: revision, Status: "done", Labeled: true,
+				Tasks: []dispatch.WorkflowTaskSlot{{ID: task, Key: task, Role: "retro", Serves: new("default/build"),
+					Attempt: custodyTestAttempt, TeamRun: take.TeamRun, LaunchReady: true, Cancelled: tc.cancelled}},
+				Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, Task: task, TaskKey: task, Current: true,
+					TeamProject: project, TeamRun: take.TeamRun, Launches: []dispatch.WorkflowLaunch{shown},
+					Definition: dispatch.WorkflowTask{ID: task, BlockID: task, Role: "retro"}}},
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+issue+"/workflow":
+					_ = json.NewEncoder(w).Encode(snapshot)
+				case req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues/"+issue+"/events" && req.URL.Query().Get("ids") == "12":
+					_ = json.NewEncoder(w).Encode([]map[string]any{{"id": eventID, "seq": revision, "type": "issue.closed",
+						"issue_key": issue, "project": project, "created_at": now,
+						"actor": map[string]any{"kind": "session", "id": dispatch.DaemonSession(project)},
+						"payload": map[string]any{"key": issue, "status": "done", "title": root.Title, "rank": root.Rank,
+							"labels": []string{"legion"}, "resolved_repo": root.Repo, "closed_at": now,
+							"close": map[string]string{"disposition": "verified", "request_id": "ebdda92b-6eba-4bfc-b08e-890681975db9"}}}})
+				default:
+					t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(server.Close)
+			client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+			engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
+			engine.UseTaskSynchronize()
+			admission := admit.New(records, engine, 1, project, quietLogger())
+			work := &workflowRuntime{pool: pool, bootStore: st, records: records, dispatch: client, dispatchProject: project, log: quietLogger()}
+			queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			queue.lifecycleHandlers = admit.Handlers(records, project, engine, admission)
+			if err := queue.reconcile(ctx, intake.IssueHint{Issue: issue, Revision: revision, Event: eventID, Kind: "issue.closed"}); err != nil {
+				t.Fatalf("apply the verified close: %v", err)
+			}
+			closed, err := store.ReadOnly(ctx, pool, "the verified close", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+				return records.Issue(ctx, tx, issue)
+			})
+			if err != nil || closed == nil || !closed.VerifiedClosedRoot() || !closed.ClosedOnChecksAt.Equal(now) ||
+				closed.Phase != phase.Done || !closed.Lingers() {
+				t.Fatalf("verified close with an unreported retro left issue %+v, error %v", closed, err)
+			}
+
+			var suspends int
+			if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'issue_suspend'`, issue).Scan(&suspends); err != nil {
+				t.Fatal(err)
+			}
+			if (suspends == 0) != tc.keeps {
+				t.Fatalf("issue suspension rows = %d, keep retro = %t", suspends, tc.keeps)
+			}
+			rows, err := pool.Query(ctx, `select id, payload from outbox where issue = $1
+				and kind = 'supervise' and payload->>'op' = 'end_session' order by id`, issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stops, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (record.OutboxRow, error) {
+				stop := record.OutboxRow{Issue: issue, Kind: record.OutboxKindSupervise}
+				err := row.Scan(&stop.ID, &stop.Payload)
+				return stop, err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner := &outbox{project: rig.project, dispatchProject: project, pool: pool, records: records,
+				trees: st, supervisor: rig.sup, log: quietLogger(), now: time.Now}
+			for _, stop := range stops {
+				if err := runner.execute(ctx, stop); err != nil {
+					t.Fatalf("apply the close's stop row %d: %v", stop.ID, err)
+				}
+			}
+			if got := other.Claim().State; got != supervise.StateQueued {
+				t.Fatalf("the other worker is %s after close, want its session stopped", got)
+			}
+			got := retro.Claim()
+			if tc.keeps {
+				if got.State != supervise.StateWorking || got.Session != c.Session || got.Pending == nil || got.Pending.ID != launch.BindingID {
+					t.Fatalf("the held retro lost its bound turn after verified close: state %s, session %s, delivery %+v", got.State, got.Session, got.Pending)
+				}
+			} else if got.State != supervise.StateQueued || !got.EndedWork.Turn {
+				t.Fatalf("the stale retro still has its turn after verified close: state %s, ended work %+v", got.State, got.EndedWork)
+			}
+		})
+	}
+}

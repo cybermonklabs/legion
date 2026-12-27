@@ -438,7 +438,7 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 
 func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	t.Parallel()
-	records := []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord}
+	records := []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord, OutboxKindTaskLaunchExecution}
 	every := append(records, OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
 		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindTaskAttestationRead,
 		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
@@ -446,7 +446,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindConflictConfirm,
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
-		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
+		OutboxKindAgentMessage, OutboxKindReportRead, OutboxKindReportReturn, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
 		OutboxKindCorePoint, OutboxKindGatewayClass, OutboxKindWorkerEvent, OutboxKindGoalCheckDue)
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState, LaneWorker}
@@ -515,6 +515,8 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindUpdateAsk:                "every row",
 		OutboxKindMergeQueueRemoval:        "every row",
 		OutboxKindAgentMessage:             "every row",
+		OutboxKindReportRead:               "",
+		OutboxKindReportReturn:             "every row",
 		OutboxKindCheckWake:                "every row",
 		OutboxKindCheckLook:                "every row",
 		OutboxKindCheckBound:               "every row",
@@ -541,6 +543,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindStepRecord:               "",
 		OutboxKindPlanRecord:               "",
 		OutboxKindAttestationRecord:        "",
+		OutboxKindTaskLaunchExecution:      "",
 		OutboxKindDesignChanges:            "",
 		OutboxKindCloseRead:                "",
 		OutboxKindCloseWaitPublish:         "",
@@ -584,6 +587,50 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 			t.Errorf("pauseHolds names %s, which this test decides nothing of", kind)
 		}
 	}
+}
+
+func TestReportReadsAreClaimableWhileAProjectIsPaused(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx, records, now := t.Context(), NewStore(), time.Now()
+	const issue = "LEGION-208"
+	const reportClaim claim.Token = "legion-legion-legion-208-implementer"
+	const run = "ecf5a91f-8791-46cb-985e-741a81c75aa4"
+	read, err := NewOutboxRow(issue, RunReportRead{Run: run}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notice, err := NewOutboxRow(issue, ReturnedReport{Role: claim.RoleImplementer, Claim: reportClaim, Session: "ses_original",
+		Run: run, Launch: 1, Receipt: "28f8bf62-09bf-4943-9445-64dc5ef99a80", Reason: "Open the pull request."}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, row := range []OutboxRow{read, notice} {
+			must(t, records.Enqueue(ctx, tx, row))
+		}
+		kinds := []OutboxKind{OutboxKindReportRead, OutboxKindReportReturn}
+		due, err := records.DueRows(ctx, tx, "LEGION", issue, kinds, now)
+		must(t, err)
+		if len(due) != 2 {
+			t.Fatalf("unpaused: got %d of the two queued rows", len(due))
+		}
+		_, err = tx.Exec(ctx, `insert into project_pauses (project, began_at, by_kind, reason)
+			values ('LEGION', $1, 'operator', 'a test pause')`, now)
+		must(t, err)
+		for _, row := range due {
+			_, claimed, err := records.ClaimRow(ctx, tx, row.ID, now, time.Minute)
+			must(t, err)
+			if want := row.Kind == OutboxKindReportRead; claimed != want {
+				t.Errorf("while paused, claimed %s = %t, want %t", row.Kind, claimed, want)
+			}
+		}
+		held, err := records.PauseHeldRows(ctx, tx, "LEGION", now)
+		must(t, err)
+		if len(held) != 1 || held[0].Kind != OutboxKindReportReturn || held[0].Claim != reportClaim {
+			t.Fatalf("pause view shows %+v, want the original claim for the one held report return", held)
+		}
+	})
 }
 
 func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
@@ -682,6 +729,11 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a root on a held notice to the controller", payload: ControllerNotice{Kind: "held", Root: "LEGION-1"}, reason: "only a parked-decision does"},
 		{name: "an update-stalled notice for an architect", payload: Notice{Kind: UpdateStalledNotice}, reason: "unknown notice kind"},
 		{name: "an architect's notice carrying an update round", payload: Notice{Kind: "held", Update: &UpdateStalled{Round: "pod:9d3f0c7a"}}, reason: "only the controller's update-stalled notice does"},
+		{name: "a held refresh without its start", payload: Notice{Kind: RefreshHeldNotice, Role: claim.RoleImplementer, Reason: "The current turn keeps running."}, reason: "requires the hold's start"},
+		{name: "a held refresh on another issue", payload: Notice{Kind: RefreshHeldNotice, Role: claim.RoleImplementer,
+			Claim: "legion-legion-legion-209-implementer", HeldSince: &now, Reason: "The current turn keeps running."}, reason: "which is not of the issue"},
+		{name: "a held refresh to the controller", payload: ControllerNotice{Kind: RefreshHeldNotice, Role: claim.RoleImplementer, HeldSince: &now}, reason: "unknown controller notice kind"},
+		{name: "a hold's start on a phase-finished notice", payload: Notice{Kind: "phase-finished", HeldSince: &now}, reason: "only when it is a refresh-held notice"},
 		{name: "a failure record on a phase-finished notice", payload: Notice{Kind: "phase-finished", Failure: &NoticeFailure{Cause: "died"}}, reason: "only a held or a worker-died notice does"},
 		{name: "a failure record on a tick", payload: ControllerNotice{Kind: TickNotice, Failure: &NoticeFailure{Cause: "died"}}, reason: "only a held or a worker-died notice does"},
 		{name: "a failure record on a held notice to the controller naming no cause", payload: ControllerNotice{Kind: "held", Failure: &NoticeFailure{Detail: "the pod did not start"}}, reason: "names the cause it failed under"},
@@ -1663,6 +1715,8 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "worker-stalled", Role: claim.RoleImplementer,
 			Reason: "the daemon ended the implementer's turn and started a replacement in its place: its agent last stepped at 2026-11-08T08:00:00Z, past the bound this deployment gives the role, and its session was brought back on the replacement the daemon started"},
 		{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: string(HoldEscalated)},
+		{Kind: RefreshHeldNotice, Role: claim.RoleImplementer, Claim: "legion-legion-legion-208-implementer-1",
+			HeldSince: &answered, Reason: "The plugin refresh waits for the current turn to end."},
 		{Kind: "pr-merged", Role: claim.RoleArchitect, Reason: "pull request #42 merged at c0de"},
 		{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect, Reason: "pull request #42 was closed without a merge"},
 		{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "the record holds no pull request for LEGION-208", Resends: 1},
@@ -1734,6 +1788,8 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "close-wait-no-result", Role: claim.RoleArchitect, Reason: "The production check of ACME-1 closed, and check c-done still has no result."},
 		{Kind: "close-wait-standing", Role: claim.RoleArchitect, Reason: "ACME-1 still waits for check c-done, which has no result since 2026-11-08."},
 		{Kind: "checks-unapproved", Role: claim.RoleArchitect, Reason: "The approved Verification document of ACME-1 no longer holds check c-done."},
+		{Kind: VerificationBranchEntryNotice, Role: claim.RoleArchitect, Version: 1,
+			Reason: "Check c-input names branch legion/LEGION-208. Task source uses that branch and does not merge separately."},
 		{Kind: GoalCheckNotice, Role: claim.RoleArchitect, GoalCheck: &NoticeGoalCheck{Opening: "LEGION-208:3:1000000"}},
 		{Kind: WorkspaceKeptNotice, Role: claim.RoleArchitect,
 			Reason: "The daemon did not delete the pod of LEGION-209 (pod pod-uid). No role process runs in this pod, so the pod's launcher read its workspace before the delete."},

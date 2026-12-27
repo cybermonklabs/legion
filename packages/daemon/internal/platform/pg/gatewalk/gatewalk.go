@@ -33,6 +33,8 @@ var expected = map[string][]string{
 		"(*Pool).Ping calls (*Pool).Acquire",
 	},
 	"internal/daemon": {
+		"PrepareTaskWorkflowRollback calls (*Pool).TakeEpoch",
+		"PrepareTaskWorkflowRollback calls store.OpenGated",
 		"run calls (*Pool).TakeEpoch",
 		"run calls store.OpenGated",
 	},

@@ -33,6 +33,15 @@ type Runtime interface {
 	CleanupTree(ctx context.Context, tree string) error
 }
 
+type TaskProcessFinder interface {
+	FindTaskProcess(context.Context, claim.Token, uint64) (Locator, bool, error)
+}
+
+type MissingCheckout interface {
+	error
+	CheckoutMismatchRevision() string
+}
+
 type RepositoryCacheSweeper interface {
 	SweepRepositoryCaches(ctx context.Context) error
 }
@@ -499,12 +508,44 @@ func (k Known) Validate() error {
 	return nil
 }
 
+type TaskScopeTracker interface {
+	TrackTaskScope(context.Context, Locator, uint64) error
+}
+
+type TaskScopeEndReader interface {
+	TaskScopeEnd(context.Context, Locator, uint64) (bool, error)
+}
+
+type TaskScopeStopper interface {
+	StopTaskScope(context.Context, Locator, uint64) error
+}
+
+var ErrTaskPodHeld = errors.New("the task's selected team pod or role slot is unavailable")
+
+var ErrTaskPreparation = errors.New("the task process was held before starting")
+
+type TaskPodPlacement interface {
+	TaskPodPlacement(context.Context, string, claim.Agent, claim.Role) (string, PodLack, error)
+}
+
+type TaskGitHubRole struct {
+	App     string
+	Profile string
+}
+
 type SpawnSpec struct {
+	TaskRepositoryCredential *TaskGitHubRole
+	TaskPodUID               string
+	PrepareTaskPodStart      func(context.Context, Locator) error `json:"-"`
+	CheckProcessStart        func(context.Context) error          `json:"-"`
+
+	TaskScope         bool
 	Claim             claim.Token
 	Project           string
 	Tree              string
 	Issue             string
 	Role              claim.Role
+	RoleType          string
 	Generation        uint64
 	BootToken         string
 	Env               map[string]string
@@ -662,10 +703,11 @@ const (
 type DeathCauseKind string
 
 const (
-	DeathMemoryLimit   DeathCauseKind = "memory_limit"
-	DeathMemoryRequest DeathCauseKind = "memory_request"
-	DeathDiskLimit     DeathCauseKind = "disk_limit"
-	DeathDiskRequest   DeathCauseKind = "disk_request"
+	DeathMemoryLimit     DeathCauseKind = "memory_limit"
+	DeathMemoryRequest   DeathCauseKind = "memory_request"
+	DeathDiskLimit       DeathCauseKind = "disk_limit"
+	DeathDiskRequest     DeathCauseKind = "disk_request"
+	DeathMissingCheckout DeathCauseKind = "checkout_mismatch"
 )
 
 type DeathCause struct {

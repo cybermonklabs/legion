@@ -47,6 +47,10 @@
       },
       "type": "array"
     },
+    "legacy_review_id": {
+      "format": "int64",
+      "type": "integer"
+    },
     "pass_stands": {
       "type": "boolean"
     },
@@ -56,11 +60,17 @@
     "plan_version": {
       "type": "integer"
     },
+    "prepared_placement": {
+      "$ref": "#/components/schemas/Placement"
+    },
     "previous_attempt": {
       "type": "string"
     },
     "report": {
       "$ref": "#/components/schemas/Receipt"
+    },
+    "role_type": {
+      "type": "string"
     },
     "started_at": {
       "format": "date-time",
@@ -73,6 +83,9 @@
       "type": "string"
     },
     "task_key": {
+      "type": "string"
+    },
+    "team_issue": {
       "type": "string"
     },
     "team_project": {

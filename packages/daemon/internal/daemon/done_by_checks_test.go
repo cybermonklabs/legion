@@ -98,7 +98,8 @@ func TestAnIssueClosesWhenTheChecksOfItsGoalPass(t *testing.T) {
 		r.on(third)
 		r.walkReview(doneByChecksSprocketPull, doneByChecksSprocketHead)
 		thirdToItsMerge(r, third)
-		fifthClosedByItsArchitect(r, third)
+		fifth := fifthSetBack(r, third)
+		thirdWaitsForTheFifth(r, third, fifth)
 		firstThroughItsNextChange(r, first, look)
 		if got := r.d.state().Issues[second]; got.Phase != phase.Done {
 			t.Errorf("%s stands in %s at the run's end, want done since its production check's pass", second, got.Phase)
@@ -351,7 +352,6 @@ func laterBasisRecovery(t *testing.T, scenario laterBasisCase) {
 		tester.endTurn()
 		r.awaitCloseReadApplied(key, "the real descendant look's pass report", reported, namesMerge(doneByChecksCheck, doneByChecksSecondMerge))
 		r.awaitIssue(key, "the normal descendant close", inPhase(phase.Done))
-		r.closeAsAPerson(key)
 		testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "Dispatch's normal descendant close", func() bool {
 			status, err := r.dispatchStatus(key)
 			return err == nil && status == "done"
@@ -485,7 +485,7 @@ func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 	r.awaitIssue(second, "the production check's pass", inPhase(phase.Done))
 }
 
-func fifthClosedByItsArchitect(r *doneByChecksRig, third string) {
+func fifthSetBack(r *doneByChecksRig, third string) string {
 	t := r.t
 	t.Helper()
 	r.on(third)
@@ -500,15 +500,6 @@ func fifthClosedByItsArchitect(r *doneByChecksRig, third string) {
 	merged := r.mergeOf(fifth, doneByChecksGearsPull, doneByChecksGearsMerge)
 	r.awaitCloseRead(fifth, "the fifth issue's merge", merged, namesMerge(doneByChecksCheck, doneByChecksGearsMerge))
 	r.awaitIssue(fifth, "its merge", inVerifying)
-	r.awaitIssue(third, "the fifth issue beneath it", func(issue api.Issue) error {
-		if err := inVerifying(issue); err != nil {
-			return err
-		}
-		if !slices.ContainsFunc(issue.CloseWait.Beneath, func(beneath api.CloseWaitIssueView) bool { return beneath.Key == fifth }) {
-			return fmt.Errorf("its closeWait %+v names no %s beneath it", issue.CloseWait, fifth)
-		}
-		return nil
-	})
 	toldOn := func(key string) int {
 		count := 0
 		for _, notice := range r.architectNotices(key, "close-waits") {
@@ -545,21 +536,21 @@ func fifthClosedByItsArchitect(r *doneByChecksRig, third string) {
 	r.on(third)
 	seq := r.sessionStatus(fifth, architect, record.DoneStatus)
 	r.awaitApplied("the owning architect's done on "+fifth, fifth, func(event doneByChecksEvent) bool { return event.Seq == seq })
-	r.awaitIssue(fifth, "the architect's done, which takes it out as a person's done does", inPhase(phase.Done))
-	r.awaitIssue(third, "the fifth issue's close", func(issue api.Issue) error {
-		if slices.ContainsFunc(issue.CloseWait.Beneath, func(beneath api.CloseWaitIssueView) bool { return beneath.Key == fifth }) {
-			return fmt.Errorf("its closeWait %+v still names %s beneath it", issue.CloseWait, fifth)
-		}
-		return nil
+	r.awaitIssue(fifth, "the architect's done", inVerifying)
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the architect of "+third+", which wrote the done, told why "+fifth+" stays open",
+		func() bool { return toldOn(third) > before })
+	var status string
+	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, "Dispatch's status of "+fifth+" set back to testing", func() bool {
+		var err error
+		status, err = r.dispatchStatus(fifth)
+		return err == nil && status == "testing"
 	})
-	status, err := r.dispatchStatus(fifth)
-	if err != nil || status != record.DoneStatus {
-		t.Fatalf("Dispatch's status of %s after its architect's done = %q (%v), want done: the daemon writes nothing over it", fifth, status, err)
+	if got := toldOn(fifth); got != 0 {
+		t.Errorf("%s's own architect got %d close-waits notices, want none", fifth, got)
 	}
-	if after, own := toldOn(third), toldOn(fifth); after != before || own != 0 {
-		t.Errorf("close-waits notices naming %s: %d to %s's architect (want %d, as before the done) and %d to its own architect (want none)",
-			fifth, after, third, before, own)
-	}
+	t.Logf("%s's done on %s set back: Dispatch shows it %s, %s holds %d close-waits notices naming it, and %s's own architect %d",
+		architect.token, fifth, status, architect.token, toldOn(third), fifth, toldOn(fifth))
+	return fifth
 }
 
 func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook) {
@@ -653,8 +644,6 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	tester.endTurn()
 
 	r.awaitCloseReadApplied(first, "the second production check's pass", reported, passesAt(doneByChecksBeforeCheck, doneByChecksSecondHead))
-	r.awaitIssue(first, "the close on its checks", inPhase(phase.Done))
-	r.closeAsAPerson(first)
 	r.awaitIssue(first, "the close", func(issue api.Issue) error {
 		if issue.Phase != phase.Done || issue.LingerUntil == nil {
 			return fmt.Errorf("it stands in %s, lingering until %v, want done with its tree lingering", issue.Phase, issue.LingerUntil)
@@ -706,6 +695,19 @@ func thirdToItsMerge(r *doneByChecksRig, third string) {
 	merged := r.mergeOf(third, doneByChecksSprocketPull, doneByChecksSprocketMerge)
 	r.awaitCloseRead(third, "the third issue's merge", merged, namesMerge(doneByChecksCheck, doneByChecksSprocketMerge))
 	r.awaitIssue(third, "its merge", inVerifying)
+}
+
+func thirdWaitsForTheFifth(r *doneByChecksRig, third, fifth string) {
+	r.t.Helper()
+	r.awaitIssue(third, "the fifth issue beneath it", func(issue api.Issue) error {
+		if err := inVerifying(issue); err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(issue.CloseWait.Beneath, func(beneath api.CloseWaitIssueView) bool { return beneath.Key == fifth }) {
+			return fmt.Errorf("its closeWait %+v names no %s beneath it", issue.CloseWait, fifth)
+		}
+		return nil
+	})
 }
 
 func sixthHeldByItsOpenChange(r *doneByChecksRig, sixth string) {
@@ -891,7 +893,6 @@ func closesOnPassOf(r *doneByChecksRig, check, commit string) {
 	passed := r.awaitResultFact(r.recordCheck(check, "pass", commit))
 	r.awaitCloseReadApplied(r.key, "the pass of "+check, passed, eachPasses(check))
 	r.awaitIssue(r.key, "the read after the pass", inPhase(phase.Done))
-	r.closeAsAPerson(r.key)
 	var status string
 	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, "Dispatch's status of "+r.key+" done", func() bool {
 		var err error

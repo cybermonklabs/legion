@@ -470,8 +470,9 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	command := shimShellCommand(shimCommand{
 		tmux: r.tmuxPath, socket: r.socket, path: path, workspace: workDir, legion: r.legion,
 		streamAddress: r.streamAddress, bootTokenFile: files[0].Path, providerEnvDir: r.providerEnvDir,
-		sudo: r.pane.Sudo(), paneUser: r.pane.Account().Name, inner: inner,
+		sudo: r.pane.Sudo(), paneUser: r.pane.Account().Name, inner: inner, taskScope: spec.TaskScope,
 	})
+	command = "export LEGION_GENERATION=" + strconv.FormatUint(spec.Generation, 10) + " && " + command
 	leakCheck, err := resolveLeakCheck(r.ownEnviron)
 	if err != nil {
 		if broken, ok := leakguard.BrokenAt(err); ok {
@@ -554,9 +555,14 @@ func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefaul
 	}
 	var report paneReport
 	if window != "" {
+		if spec.CheckProcessStart != nil {
+			if err := spec.CheckProcessStart(ctx); err != nil {
+				return runtime.Locator{}, err
+			}
+		}
 		report, err = r.splitWindow(ctx, window, pane)
 	} else {
-		report, err = r.openWindow(ctx, treeName(key), pane)
+		report, err = r.openWindow(ctx, treeName(key), pane, spec.CheckProcessStart)
 	}
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
@@ -669,9 +675,12 @@ func (r *Runtime) ensureSession(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-func (r *Runtime) openWindow(ctx context.Context, name string, pane []string) (paneReport, error) {
+func (r *Runtime) openWindow(ctx context.Context, name string, pane []string, check func(context.Context) error) (paneReport, error) {
 	created, err := r.ensureSession(ctx)
 	if err != nil {
+		return paneReport{}, err
+	}
+	if err := r.checkWindowStart(ctx, created, check); err != nil {
 		return paneReport{}, err
 	}
 	report, first := r.openWindowIn(ctx, name, pane, created)
@@ -688,6 +697,9 @@ func (r *Runtime) openWindow(ctx context.Context, name string, pane []string) (p
 	if !recreated {
 		return paneReport{}, first
 	}
+	if err := r.checkWindowStart(ctx, recreated, check); err != nil {
+		return paneReport{}, err
+	}
 	report, err = r.openWindowIn(ctx, name, pane, true)
 	if err != nil {
 		return paneReport{}, fmt.Errorf("%w on the second attempt, after the session vanished and was recreated (first attempt: %v)", err, first)
@@ -695,6 +707,21 @@ func (r *Runtime) openWindow(ctx context.Context, name string, pane []string) (p
 	r.log.Warn("tmux runtime: the session vanished as a window opened; recreated it and opened the window on a second attempt",
 		"window", name, "first", first.Error())
 	return report, nil
+}
+
+func (r *Runtime) checkWindowStart(ctx context.Context, createdSession bool, check func(context.Context) error) error {
+	if check == nil {
+		return nil
+	}
+	err := check(ctx)
+	if err == nil || !createdSession {
+		return err
+	}
+	result, cleanup := r.run(context.WithoutCancel(ctx), killBootstrapWindowArgv(r.socket, r.socket))
+	if cleanup == nil && result.exitCode != 0 {
+		cleanup = fmt.Errorf("tmux could not remove the new bootstrap window%s", failed(result))
+	}
+	return errors.Join(err, cleanup)
 }
 
 func (r *Runtime) openWindowIn(ctx context.Context, name string, pane []string, createdSession bool) (paneReport, error) {

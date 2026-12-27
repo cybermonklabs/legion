@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -68,6 +69,17 @@ func (rig closeRig) revision(t *testing.T) int {
 func (rig closeRig) protectedMerge(t *testing.T, number int) {
 	t.Helper()
 	writeKnownMergeOnBase(t, rig.database, closeRepo, number, headCommit, rig.issue, "main", mergeCommit)
+	verifyFixturePullRepository(t, rig.database, closeRepo, number)
+}
+
+func verifyFixturePullRepository(t *testing.T, database *store.Store, repo string, number int) {
+	t.Helper()
+	seedExec(t, database, "the fixture's exact pull repository",
+		`update pull_request_heads
+		   set event_at = observed.at, verified_head_repository = repo,
+		       verified_repository_head_sha = head_sha, verified_repository_event_at = observed.at
+		  from (select clock_timestamp() as at) observed
+		 where repo = $1 and number = $2`, repo, number)
 }
 
 func (rig closeRig) verification(t *testing.T, content string) string {
@@ -845,7 +857,7 @@ const closeDocumentCheck = ":::check{#d1 when=\"default_branch\"}\nThe trunk car
 
 func TestAVerifiedCloseDeliversDocumentOnlyWorkByItsChecks(t *testing.T) {
 	t.Parallel()
-	t.Run("every check passes", func(t *testing.T) {
+	t.Run("a newer draft adds no hold when the approved check passes", func(t *testing.T) {
 		t.Parallel()
 		rig := newCloseRig(t, "VCLO")
 		publishGatedSteps(t, rig.handler, rig.project, []string{model.GatedStepCriteria})
@@ -853,14 +865,22 @@ func TestAVerifiedCloseDeliversDocumentOnlyWorkByItsChecks(t *testing.T) {
 		rig.record(t, "d1", "pass", mergeCommit)
 		rig.passStands(t, "d1", model.PassStandsYes)
 		rig.verification(t, closeDocumentCheck+"\n:::check{#draft when=\"default_branch\"}\nThe draft adds another check.\n:::\n")
+		if state := rig.closeState(t, rig.daemon); len(state.Blockers) != 0 {
+			t.Fatalf("GET close blockers = %+v, want none after a passing approved check", state.Blockers)
+		}
 		wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
 	})
-	t.Run("one check has no result", func(t *testing.T) {
+	t.Run("a newer draft cannot drop an approved check with no result", func(t *testing.T) {
 		t.Parallel()
 		rig := newCloseRig(t, "VCLQ")
 		publishGatedSteps(t, rig.handler, rig.project, []string{model.GatedStepCriteria})
 		rig.approveVerification(t, closeDocumentCheck+"\n:::check{#d2 when=\"default_branch\"}\nThe trunk renders the document.\n:::\n")
 		rig.record(t, "d1", "pass", mergeCommit)
+		rig.verification(t, closeDocumentCheck)
+		if state := rig.closeState(t, rig.daemon); len(state.Blockers) != 1 ||
+			state.Blockers[0].Rule != "CLOSE_CHECK_PENDING" || !slices.Equal(state.Blockers[0].Keys, []string{"d2"}) {
+			t.Fatalf("GET close blockers = %+v, want CLOSE_CHECK_PENDING for approved d2", state.Blockers)
+		}
 		wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseCheckPending, "d2")
 	})
 	t.Run("live checks deliver work on an ungated root", func(t *testing.T) {
@@ -882,6 +902,9 @@ func TestAVerifiedCloseDeliversDocumentOnlyWorkByItsChecks(t *testing.T) {
 		document := rig.verification(t, closeDocumentCheck)
 		rig.record(t, "d1", "pass", mergeCommit)
 		rig.passStands(t, "d1", model.PassStandsYes)
+		if state := rig.closeState(t, rig.daemon); len(state.Blockers) != 1 || state.Blockers[0].Rule != "CLOSE_DELIVERY_MISSING" {
+			t.Fatalf("GET close blockers = %+v, want missing delivery while the only pass is unapproved", state.Blockers)
+		}
 		wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing, "no Verification check")
 		approveVersion(t, rig.handler, document, "alice", 1)
 		wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
@@ -895,10 +918,14 @@ func TestAVerifiedCloseDeliversDocumentOnlyWorkByItsChecks(t *testing.T) {
 		rig.protectedMerge(t, 70)
 		rig.record(t, "failed", "fail", headCommit)
 		rig.passStands(t, "failed", model.PassStandsNo)
+		wantCloseError(t, closeCheckPatch(t, rig.handler, rig.issue, "done"), apicode.IssueChecksNotPassing)
 		if state := rig.closeState(t, rig.daemon); len(state.Blockers) != 0 {
 			t.Errorf("the close state has blockers %+v, want no blockers from unapproved checks", state.Blockers)
 		}
 		wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+		if mark := rig.closedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified {
+			t.Fatalf("issue.closed mark = %+v, want verified delivery from the protected merge", mark)
+		}
 	})
 }
 

@@ -48,9 +48,10 @@ type StreamToolStep struct {
 }
 
 type StreamAnswered struct {
-	Claim      claim.Token
-	Model      string
-	Generation uint64
+	Claim        claim.Token
+	Model        string
+	Generation   uint64
+	ConnSequence uint64
 }
 
 type StreamPromptResult struct {
@@ -137,6 +138,23 @@ type RecordedDeath struct {
 	Claim      claim.Token
 	Generation uint64
 	Place      *wakepace.Place
+}
+
+type ReportWait struct {
+	Run        string
+	Receipt    string
+	Generation uint64
+}
+
+type ReportRetirement struct {
+	Waiting  ReportWait
+	WasBound bool
+}
+
+type ReportSettled struct {
+	Claim claim.Token
+	ReportWait
+	Retired bool
 }
 
 type StallBackstop struct {
@@ -261,6 +279,7 @@ type RequestEnd struct {
 	Reason         string
 	Pause          int64
 	CutsTurn       bool
+	Release        bool
 	ProjectRelease bool
 }
 
@@ -311,7 +330,12 @@ type RequestTreeClose struct {
 
 type RequestSpawnRetire struct{ Claim claim.Token }
 
-type RequestIssueClose struct{ Claim claim.Token }
+var ErrIssueCloseSuperseded = errors.New("a new process generation superseded the issue close")
+
+type RequestIssueClose struct {
+	Claim              claim.Token
+	ExpectedGeneration *uint64
+}
 
 type RequestOperatorClose struct{ Claim claim.Token }
 
@@ -337,6 +361,8 @@ type SessionConflict struct {
 type RequestDeliver struct {
 	Claim                claim.Token
 	Task                 string
+	TaskLaunch           *claim.TaskLaunch
+	TaskLaunchProof      claim.TaskLaunchProof
 	Reason               string
 	MinPluginContract    int
 	OwnerStep            *OwnerStepRun
@@ -406,6 +432,7 @@ func (PromptRefused) isEvent()         {}
 func (Timer) isEvent()                 {}
 func (StalePlugin) isEvent()           {}
 func (RecordedDeath) isEvent()         {}
+func (ReportSettled) isEvent()         {}
 func (StallBackstop) isEvent()         {}
 func (ReviewHeadMoved) isEvent()       {}
 func (TurnPastBound) isEvent()         {}
@@ -486,6 +513,7 @@ const (
 
 	onStalePlugin   eventKind = "stale_plugin"
 	onRecordedDeath eventKind = "recorded_death"
+	onReportSettled eventKind = "report_settled"
 	onStallBackstop eventKind = "stall_backstop"
 	onReviewHead    eventKind = "review_head_moved"
 	onTurnPastBound eventKind = "turn_past_bound"
@@ -538,6 +566,8 @@ func kindOf(ev Event) eventKind {
 		return onStalePlugin
 	case RecordedDeath:
 		return onRecordedDeath
+	case ReportSettled:
+		return onReportSettled
 	case StallBackstop:
 		return onStallBackstop
 	case ReviewHeadMoved:
@@ -708,7 +738,7 @@ func fillTable(t *builder) {
 		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking, StateReady, StateIdle}, live...)
 	t.ignore(onObservation, noProcess, processless...)
 
-	turnEnd := []ClaimState{StateIdle, StateWorking, StateLaunching, StateFailed}
+	turnEnd := []ClaimState{StateIdle, StateWorking, StateLaunching, StateFailed, StateQueued}
 	t.row(onHello, "the shim connected", helloed, []ClaimState{StateShimConnected}, StateLaunching)
 	t.row(onHello, "the shim reconnected before ready: hand it the enrollment if it lacks one", enrolledOnly, nil, StateShimConnected, StateRegistered)
 	t.row(onHello, "the shim reconnected: send what is pending", reconnected, []ClaimState{StateWorking}, prompted...)
@@ -822,13 +852,16 @@ func fillTable(t *builder) {
 	t.ignore(onRestoredResultTimer, "the claim's process was let go, which disarmed the bound with every timer (letGo)", gone...)
 
 	t.row(onStalePlugin, "the process speaks another plugin contract: relaunch it onto the current one", refreshStalePlugin,
-		[]ClaimState{StateLaunching, StateFailed}, StateRegistered, StateReady, StateWorking, StateIdle)
+		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateRegistered, StateReady, StateWorking, StateIdle)
 	t.ignore(onStalePlugin, "a claim still launching is left to its registration, which decides it the moment it arrives",
 		StateQueued, StateLaunching, StateShimConnected, StateFailed)
 
 	t.row(onRecordedDeath, "the record says the process's end is decided: raise again the relaunch the end raised", relaunchRecordedDeath,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, live...)
 	t.ignore(onRecordedDeath, "no process is recorded, so no death of one is", processless...)
+
+	t.row(onReportSettled, "a report settled: reconsider the launch that waited for it", relaunchAfterReport,
+		[]ClaimState{StateLaunching, StateFailed, StateQueued}, slices.Concat(live, processless)...)
 
 	t.row(onStallBackstop, "the agent stopped stepping mid-turn: end the turn, keep the task owed, and bring the session back", backstopStall,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateWorking)
@@ -869,8 +902,8 @@ func fillTable(t *builder) {
 	t.ignore(onSpawn, "the claim is already launched", live...)
 	t.ignore(onSpawn, failedClaim, StateFailed)
 
-	t.row(onRegister, "the agent registered", register, []ClaimState{StateRegistered, StateLaunching, StateFailed}, booting...)
-	t.row(onRegister, "the recorded session registered again", reregister, []ClaimState{StateLaunching, StateFailed, StateWorking},
+	t.row(onRegister, "the agent registered", register, []ClaimState{StateRegistered, StateLaunching, StateFailed, StateQueued}, booting...)
+	t.row(onRegister, "the recorded session registered again", reregister, []ClaimState{StateLaunching, StateFailed, StateWorking, StateQueued},
 		StateRegistered, StateReady, StateWorking, StateIdle)
 	t.ignore(onRegister, "no launch has minted a boot token", StateQueued)
 	t.ignore(onRegister, failedClaim, StateFailed)
@@ -1560,13 +1593,16 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	if m.resultPending() {
 		return nil
 	}
+	if p := m.claim.Pending; p != nil && p.TaskLaunch != nil {
+		m.report(m.current(), StateIdle)
+	}
 	return m.afterTurn(ctx)
 }
 
 func (m *Machine) afterTurn(ctx context.Context) error {
 	if held := m.staleRelaunch; held != nil {
 		m.staleRelaunch = nil
-		if err := m.refreshPlugin(ctx, *held, nil); err != nil {
+		if err := m.refreshPlugin(ctx, held.trigger, nil); err != nil {
 			return err
 		}
 	}
@@ -1832,6 +1868,19 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 	if m.claim.State == StateRegistered {
 		never = "registered and never said it was ready"
 	}
+	if task, err := m.taskProcessHeld(ctx); task || err != nil {
+		if err == nil {
+			err = m.endTaskProcessForRecovery(ctx, endNeverReady(never))
+		}
+		if err != nil {
+			m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
+			return fmt.Errorf("retire %s, whose agent %s: %w", m.claim.Token, never, err)
+		}
+		o := m.endOutcome(runtime.OutcomeNeverRegistered, "the registration deadline")
+		m.log.Warn("supervise: the agent "+never+"; its task process ended",
+			"generation", m.claim.Generation, "incarnation", m.claim.ProcessEnded.Incarnation)
+		return m.finishTaskLaunchFailure(ctx, o)
+	}
 	return m.probe(ctx, func(ctx context.Context) error {
 		if err := m.checkLaunch(ctx); err != nil {
 			m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
@@ -1843,7 +1892,7 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 		if !fails {
 			if err := m.stopProcess(ctx, endNeverReady(never)); err != nil {
 				m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
-				return fmt.Errorf("retire %s, whose agent %s: suspend: %w", m.claim.Token, never, err)
+				return fmt.Errorf("retire %s, whose agent %s: stop: %w", m.claim.Token, never, err)
 			}
 		}
 		args := []any{"incarnation", incarnation}
@@ -2098,7 +2147,10 @@ func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
 	return m.end(ctx, closeEnd)
 }
 
-func issueClose(m *Machine, ctx context.Context, _ Event) error {
+func issueClose(m *Machine, ctx context.Context, event Event) error {
+	if expected := event.(RequestIssueClose).ExpectedGeneration; expected != nil && *expected != m.claim.Generation {
+		return ErrIssueCloseSuperseded
+	}
 	return m.end(ctx, closeEnd)
 }
 

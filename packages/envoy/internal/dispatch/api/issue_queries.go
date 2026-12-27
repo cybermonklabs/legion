@@ -1699,6 +1699,9 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	reader := s.readDisplayTrees(ctx, trees)
 	registerApprovalGateTrees(reader, read.ApprovalGate)
 	read.Artifacts = artifactReadsWithVersionCounts(parts.artifacts, parts.versionCounts, reader)
+	for i := range read.Artifacts {
+		read.Artifacts[i].Artifact = visibleArtifactVersionAuthors(ctx, read.Artifacts[i].Artifact)
+	}
 	read.OpenAsks = issueOpenAsksOf(parts.asks, parts.replies, reader)
 	if read.Issue.Components.Mode == "none" {
 		reader.textOf(&read.ComponentsReasonTree, read.Issue.Components.Reason)

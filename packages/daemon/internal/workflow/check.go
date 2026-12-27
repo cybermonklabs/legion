@@ -73,6 +73,13 @@ func (e *Engine) openCheckWithSeq(ctx context.Context, tx pgx.Tx, issue record.I
 		}
 	}
 	task, err := e.mergingTask(ctx, tx, issue)
+	if err == nil && merge.Number > 0 {
+		if pr, readErr := e.pullRequest(ctx, tx, merge.Repo, merge.Number); readErr != nil {
+			return readErr
+		} else if pr != nil && pr.Task != "" {
+			task = pr.Task
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -538,8 +545,11 @@ func (e *Engine) judgeCheckIssue(ctx context.Context, tx pgx.Tx, key string) err
 
 func (e *Engine) productionFail(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, summary string) error {
 	issue, err := e.store.Issue(ctx, tx, check.Issue)
-	if err != nil || issue == nil || issue.Phase != phase.Verifying || issue.Generation != check.Generation {
+	if err != nil || issue == nil || issue.Generation != check.Generation || !check.CanRunIn(*issue) {
 		return err
+	}
+	if issue.Phase != phase.Verifying && (!record.RunsAgain(*issue) || check.Reassesses(*issue)) {
+		return nil
 	}
 	id, err := e.store.PutDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: issue.Generation, Kind: record.DefectKindProduction,
 		Text: summary, Role: check.Role, Head: check.MergeSHA, ReportedAt: e.now()})
@@ -935,7 +945,7 @@ func (e *Engine) checkWakeDue(ctx context.Context, tx pgx.Tx, fact intake.CheckW
 			"reason", fact.Reason, "why", why)
 		return intake.Result{}, nil
 	}
-	if record.RunsAgain(issue) && !check.Reassesses(issue) {
+	if !check.CanRunIn(issue) {
 		e.logOnCommit(ctx, "workflow: production check wake deferred while its issue runs again", "issue", issue.Key,
 			"mergeCommit", check.MergeSHA, "look", check.Looks, "phase", issue.Phase, "reason", fact.Reason)
 		if fact.RecheckHold {
@@ -973,7 +983,7 @@ func (e *Engine) checkBound(ctx context.Context, tx pgx.Tx, fact intake.CheckBou
 		e.logOnCommit(ctx, "workflow: production check bound deferred while a look is open", "issue", check.Issue, "mergeCommit", check.MergeSHA, "look", check.Looks)
 		return intake.Result{}, e.enqueueAt(ctx, tx, check.Issue, record.CheckBound{OpenedAt: check.OpenedAt}, now.Add(CheckLookBound))
 	}
-	if record.RunsAgain(issue) && !check.Reassesses(issue) {
+	if !check.CanRunIn(issue) {
 		e.logOnCommit(ctx, "workflow: production check bound came due while its issue runs again", "issue", issue.Key, "mergeCommit", check.MergeSHA, "phase", issue.Phase)
 		return intake.Result{}, e.closeCheck(ctx, tx, check, record.CheckNotRun)
 	}
@@ -993,6 +1003,9 @@ func (e *Engine) resumeChecks(ctx context.Context, tx pgx.Tx, issue record.Issue
 	now := e.now()
 	for i := range checks {
 		check := &checks[i]
+		if !check.CanRunIn(issue) {
+			continue
+		}
 		switch {
 		case check.LookOpen:
 			if err := e.resumeOpenLook(ctx, tx, issue, check, now); err != nil {

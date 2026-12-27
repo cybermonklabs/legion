@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,49 +76,37 @@ func childrenHoldAfterEndedRun(t *testing.T, kind string, marked bool) {
 		at, role, work = phase.Merging, claim.RoleMerger, "Merge the change."
 	}
 	token := mustClaimToken(t, key, role)
+	branch := claim.IssueBranch(key)
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
-		ArtifactID: "one-task-plan", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+		ArtifactID: "one-task-plan", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: time.Now().UTC().Truncate(time.Microsecond)}
 	tasks := []record.PlanTask{{Issue: key, Generation: generation, Task: task, PlanVersion: 1, BlockText: "Make the change.",
-		State: record.TaskRunning, Place: record.TaskPlace{Kind: kind}}}
+		State: record.TaskRunning, Place: record.TaskPlace{Kind: kind}, Branch: branch}}
 	steps := []record.PlanStep{
 		{Issue: key, Generation: generation, Task: task, Position: 1, Role: "implementer", Type: "implementation"},
 		{Issue: key, Generation: generation, Task: task, Position: 2, Role: "tester", Type: "testing"},
 	}
 	status := workflow.PhaseStatus(at)
-	var markAt, holdAt time.Time
+	run := legacyStepRun{Kind: kind, Step: record.PlanStep{Task: task}, Claim: token, Starts: 1,
+		StartedAt: version.GivenAt, Mark: record.RunEnded, Entry: record.RunEntry{Entry: 2, Task: work, Given: work, From: phase.Testing}}
+	if kind == record.PlaceRetro {
+		run.Step.Type = steps[0].Type
+	}
+	markAt, holdAt := run.StartedAt.Add(time.Second), run.StartedAt.Add(2*time.Second)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "a held terminal place",
+		if err := seedLegacyBootIssue(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "a held terminal place",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
-			Status: status, DispatchStatus: status, HandedOver: true}, phase.Admitted); err != nil {
+			Status: status, DispatchStatus: status, HandedOver: true, Phase: phase.Admitted}); err != nil {
 			return err
 		}
-		if err := seedRunningPlan(ctx, tx, records, version, tasks, steps,
-			map[string]record.RunEntry{task: {Entry: 2, Task: work, Given: work, From: phase.Testing}},
-			map[string]claim.Token{task: token}); err != nil {
+		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
-		runs, err := records.OpenRuns(ctx, tx, []string{key})
-		if err != nil {
-			return err
-		}
-		open := slices.IndexFunc(runs, func(run record.Run) bool { return run.Ref.Kind() == kind })
-		if open < 0 {
-			return fmt.Errorf("the seed has no open %s run", kind)
-		}
-		run := runs[open]
-		if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
-			return err
-		}
-		markAt, holdAt = run.StartedAt.Add(time.Second), run.StartedAt.Add(2*time.Second)
 		if kind == record.PlaceMerge {
-			if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets",
-				Number: 44, Branch: claim.IssueBranch(key), Base: "main", HeadSHA: "head-44", Failing: []string{}}); err != nil {
+			if err := putLegacyOpenPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets",
+				Number: 44, Branch: branch, Base: "main", HeadSHA: "head-44", Failing: []string{}}); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `update step_starts set pr_repo='acme/widgets', pr_number=44
-				where issue=$1 and generation=$2 and task=$3 and kind='merge'`, key, generation, task); err != nil {
-				return err
-			}
+			run.PullRequest = &record.RunPullRequest{Repo: "acme/widgets", Number: 44}
 		} else {
 			if _, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, verdict, step_task, step_place)
 				values ($1, $2, $3, '', '', $4, 0)`, key, string(role), string(token), task); err != nil {
@@ -130,9 +117,12 @@ func childrenHoldAfterEndedRun(t *testing.T, kind string, marked bool) {
 				return err
 			}
 		}
+		if err := putLegacyStepRun(ctx, tx, version, branch, run); err != nil {
+			return err
+		}
 		if marked {
 			if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ('retro-held-entered', $1, $2)`,
-				fmt.Sprintf("%s:%d:%s:%d", key, generation, task, run.Ref.Starts()), markAt); err != nil {
+				fmt.Sprintf("%s:%d:%s:%d", key, generation, task, run.Starts), markAt); err != nil {
 				return err
 			}
 		}
@@ -144,7 +134,7 @@ func childrenHoldAfterEndedRun(t *testing.T, kind string, marked bool) {
 			where key=$1 and generation=$2`, key, generation, string(at)); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,$2)`, key, holdAt)
+		_, err := tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,$2)`, key, holdAt)
 		return err
 	}); err != nil {
 		t.Fatalf("load the predecessor's %s held for its children after an ended run: %v", kind, err)
@@ -247,14 +237,15 @@ func awaitingChildrenBesideHeldTask(t *testing.T, beside bool) {
 	at := func(position int) record.TaskPlace {
 		return record.TaskPlace{Kind: record.PlaceStep, Position: position}
 	}
+	branchA, branchB := claim.IssueBranch(key), claim.TaskBranch(key, "b")
 	tasks := []record.PlanTask{{Issue: key, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Implement task a.",
-		State: record.TaskRunning, Place: at(1)}}
+		State: record.TaskRunning, Place: at(1), Branch: branchA}}
 	steps := []record.PlanStep{step("a", 1, "implementer", "implementation"), step("a", 2, "tester", "testing")}
 	held := "a"
 	if beside {
 		tasks = append(tasks,
 			record.PlanTask{Issue: key, Generation: generation, Task: "b", PlanVersion: 1, BlockText: "Implement task b.",
-				State: record.TaskRunning, Place: at(2)},
+				State: record.TaskRunning, Place: at(2), Branch: branchB},
 			record.PlanTask{Issue: key, Generation: generation, Task: "z", PlanVersion: 1, BlockText: "Review a and b.",
 				Needs: []string{"a", "b"}, State: record.TaskWaiting})
 		steps = append(steps, step("b", 1, "implementer", "implementation"), step("b", 2, "tester", "testing"),
@@ -262,25 +253,24 @@ func awaitingChildrenBesideHeldTask(t *testing.T, beside bool) {
 		held = "b"
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "a wait beside a hold",
+		if err := seedLegacyBootIssue(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "a wait beside a hold",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
-			Status: "in_progress", HandedOver: true}, phase.Admitted); err != nil {
+			Status: "in_progress", HandedOver: true, Phase: phase.Admitted}); err != nil {
 			return err
 		}
-		if err := seedRunningPlan(ctx, tx, records, version, tasks, steps,
-			map[string]record.RunEntry{"b": {Entry: entry, Task: work, Given: work, From: phase.Implementing}},
-			map[string]claim.Token{"b": token}); err != nil {
+		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
-		runs, err := records.OpenRuns(ctx, tx, []string{key})
-		if err != nil {
+		if err := putLegacyStepRun(ctx, tx, version, branchA, legacyStepRun{
+			Step: steps[0], Claim: mustClaimToken(t, key, claim.RoleImplementer), Starts: 1, StartedAt: now, Mark: record.RunEnded,
+		}); err != nil {
 			return err
 		}
-		for _, run := range runs {
-			if run.Ref.Task().String() != "a" {
-				continue
-			}
-			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+		if beside {
+			if err := putLegacyStepRun(ctx, tx, version, branchB, legacyStepRun{
+				Step: steps[3], Claim: token, Starts: 1, StartedAt: now, Mark: record.RunOpen,
+				Entry: record.RunEntry{Entry: entry, Task: work, Given: work, From: phase.Implementing},
+			}); err != nil {
 				return err
 			}
 		}
@@ -288,7 +278,7 @@ func awaitingChildrenBesideHeldTask(t *testing.T, beside bool) {
 			where issue=$1 and generation=$2 and task=$3`, key, generation, held); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `update issues set phase='awaiting_children', held_from=null, hold_reason=null,
+		_, err := tx.Exec(ctx, `update issues set phase='awaiting_children', held_from=null, hold_reason=null,
 			children_wait_start='implementing', children_wait_owner='a', children_wait_task='Continue task a.',
 			children_wait_reason='these Dispatch children of LEGION-421 were open: LEGION-422 (todo)',
 			children_wait_since=$3, children_wait_children=array['LEGION-422']

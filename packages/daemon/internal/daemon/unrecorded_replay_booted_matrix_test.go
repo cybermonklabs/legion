@@ -58,7 +58,7 @@ func (r *replayRow) triggerRead(recorder string) func() {
 		}
 	case "link read":
 		r.pull.arm()
-		r.linkTo(2, true)
+		r.queueRetainedLinkRead()
 		return func() {
 			t.Helper()
 			r.awaitMark("outbox", "link-read:%:"+r.key+":%")

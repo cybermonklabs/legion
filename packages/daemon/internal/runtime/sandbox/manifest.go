@@ -104,6 +104,8 @@ var runtimeOwned = func() map[string]bool {
 	owned[workspace.ReviewHeadEnv] = true
 	owned[workspace.ReviewBaseEnv] = true
 	owned[workspace.ReviewGitExecEnv] = true
+	owned[workspace.TaskRepositoryVariable] = true
+	owned[workspace.TaskDefaultBranchVariable] = true
 	return owned
 }()
 
@@ -261,7 +263,8 @@ func (l launch) workingDir() string {
 }
 
 func (l *launch) keepWorkspace() error {
-	if _, issue := l.kind.(issuePod); !issue || l.kept.virtual == (l.virtual != nil) {
+	if _, issue := l.kind.(issuePod); !issue || l.spec.TaskPodUID != "" && l.spec.TaskRepositoryCredential != nil ||
+		l.kept.virtual == (l.virtual != nil) {
 		return nil
 	}
 	dir, err := issueWorkspaceDir(l.spec.Repository, l.spec.Issue, l.kept.virtual)

@@ -74,6 +74,14 @@ func (c ProductionCheck) Reassesses(issue Issue) bool {
 	return len(c.ReassessmentReasons(issue)) > 0
 }
 
+func (c ProductionCheck) CanRunIn(issue Issue) bool {
+	if generation := CheckGeneration(c); generation != 0 && generation != issue.Generation || c.ReplacedAssessment(issue) {
+		return false
+	}
+	return !RunsAgain(issue) || c.Reassesses(issue) ||
+		c.Task != "" && c.Generation != 0 && c.Generation == issue.Generation && c.RelookSeq == 0
+}
+
 func (c ProductionCheck) ReassessmentReasons(issue Issue) []WaitReason {
 	if !OnNextChange(issue) || c.Issue != issue.Key || !issue.nextChangeFollows(issue.Merge.Repo, issue.Merge.Number) ||
 		c.Number != issue.Merge.Number || !strings.EqualFold(c.Repo, issue.Merge.Repo) ||
@@ -169,7 +177,7 @@ func lookFails(issue *Issue, check *ProductionCheck, role claim.Role, look super
 		return lookNoIssue
 	case check == nil:
 		return lookNoCheck
-	case RunsAgain(*issue) && !check.Reassesses(*issue):
+	case !check.CanRunIn(*issue):
 		return lookIssueRunsAgain
 	case !check.Open():
 		return lookCheckClosed

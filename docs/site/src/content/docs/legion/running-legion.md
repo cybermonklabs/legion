@@ -261,22 +261,19 @@ needs a webhook or a separate read:
   A merged answer ends that reader without a head follow, mergeability fact or review read.
   The merge-queue read and the read of linked pull requests also record merges.
   The task's start and handoff reads apply a close without merging as its webhook would.
-  The merge of the task's own pull request does not depend on its destination branch. It moves
-  an issue waiting on it in `merging` to `verifying` once no other pull
-  request of the issue holds its close, where its close waits for its checks and for the issues
-  beneath it ([the close](/legion/legion/concepts/#the-close)), and tells the architect
-  `pr-merged` if the issue is not yet waiting on the merge, or `pr-holds-close` for each pull
-  request the issue links that is still open. A close without merging tells the architect
+  A recorded merge finishes the task that waits on that pull request, without ending unrelated work.
+  The issue moves to `verifying` after its tasks finish and no linked pull request holds its close.
+  It still waits for its checks and for the issues beneath it ([the close](/legion/legion/concepts/#the-close)).
+  The daemon tells the architect `pr-merged` if a task is not yet waiting on its merge, or `pr-holds-close` for an open linked pull request holding the close.
+  A close without merging tells the architect
   `pr-closed-others-open` while another pull request of the issue that holds the close is open:
   one the issue links, or the task's own. Another open pull request on the task's branch that the
   issue does not link holds nothing. The close of the last one that holds the close first reads
   the task's branch on GitHub again, judges the wait of the merge again, and tells
   `pr-closed-unmerged` only where that read finds none open that holds the close and no merge
   moves the issue on.
-  The merge of the pull request of the task that merges closes each other task's open pull
-  request with the comment `Merged in #<n>.`. A close of such a pull request after that merge tells
-  the architect nothing and reads no branch: the work it holds merged.
-  The comment is written once: after a lost answer, the retry looks for the comment's hidden key before it writes again.
+  Merging one task does not close another task's pull request.
+  The architect decides whether to close a pull request whose work was delivered by another merge.
 - **A head that moved.** These reads, the merge-state ladder, the base's batch and the conflict
   confirm follow a head GitHub shows open but the record does not hold.
   They first apply the unrecorded pushes they can rebuild from GitHub's branch activity, oldest
@@ -788,7 +785,9 @@ Dispatch read them, delete the files, then install every App from
   deletes it when the pod goes, so an issue's clone, workspace and caches live as long as its pod
   and no longer. What outlives a pod is what was pushed to the issue's branch and each agent's
   conversation, which the session database holds.
-  The daemon releases a pod no live claim uses only when a read of its workspace finds no unpushed work, and saves and restores nothing.
+  The daemon keeps admitted issues' pods between turns.
+  Before deleting the pod of an issue that left the workflow while its tree runs on, the daemon checks for unpushed work.
+  It saves and restores nothing.
   The daemon-launched controller's pod has a volume of its own, which its Sandbox owns and which does outlive its pods.
   A non-virtual microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` is the
   exception: its volume is a claim that the issue's Sandbox owns, so it outlives the pod, and it
@@ -886,13 +885,10 @@ What each part is for:
   ```
 
   With `tester`, the first read of the issue's checks after its merge hands the tester the check's
-  first look in its session, a fresh one where the task had no tester step. At the close, a
-  child's claims have their sessions ended, and a root's claims have theirs ended with the rest of
-  its tree for the linger. With `off`, no check opens at all, and
-  the close waits for none. The loader
-  refuses any other value,
-  naming the key and the value it read. The check's record carries the role, written when the
-  check opened, so moving the key leaves an open check with the role it started under and a check
+  first look in its session, a fresh one where the task had no tester step. An open production
+  check or retro can keep its session and pod after close. With `off`, no production check opens.
+  The loader refuses any other value and names the key and value it read. The check's record carries
+  the role it opened with, so changing the key leaves an open check with that role, and a check
   opened before this release keeps the implementer.
 
   The checking agent names its own next look, with `wake_at` on each `pending` report but the
@@ -901,15 +897,12 @@ What each part is for:
   accepted and read for nothing: the loader warns once per project that sets it, `legion start`
   logs each warning as it boots, and `legion config check` prints each after its `Config OK` line
   and exits 0. Remove the key.
-- **`projects.<KEY>.review_on_github`** (optional) is the review the project's reviewer submits on
-  GitHub: `approve`, the default, or `comment`. With `approve`, the reviewer's own `APPROVE` or
-  `REQUEST_CHANGES` decides its review round, and the merger asks the reviewer to approve a base
-  merge where a repository rule requires a fresh approval. With `comment`, the reviewer submits a
-  `COMMENT` review, which decides nothing, and sends its verdict, `approve` or `changes`, when it
-  completes; the merger asks it for no approval, and no review of the review App decides a round.
-  A review from an account with write access to the repository decides as it does under
-  `approve`. This release refuses `comment`, naming the key, because its reviewer cannot yet send
-  its verdict when it completes, so no review would decide a round.
+- **`projects.<KEY>.review_on_github`** (optional) controls the review the project's reviewer submits
+  on GitHub. With `approve`, the default, the reviewer submits `APPROVE` or `REQUEST_CHANGES`, and the
+  merger asks for a fresh approval after merging the base where the repository requires it. With
+  `comment`, the reviewer submits a `COMMENT` review and the merger asks the reviewer for no approval.
+  In both modes the reviewer's Dispatch task report supplies the `pass` or `fail` verdict for the
+  reviewed revision. GitHub's review continues to serve the repository's merge rules.
 - **`projects.<KEY>.role_profile`** is refused as an unknown key of the project: remove it before you upgrade.
   Every project runs the current role prompts, skill rows, task agents and controller input policy.
 
@@ -1403,7 +1396,7 @@ What each part is for:
   earlier releases, are refused with the same line and its reason: an issue pod's disk is deleted
   with the pod, so a conversation kept as a file on it dies with the pod, and the next launch
   finds no session to resume, so the claim starts a fresh agent without that conversation. A kept
-  volume does not change this: a reset or a suspension of the issue deletes that volume. Name the
+  volume does not change this. A reset or cleanup when the issue leaves the workflow can delete the volume. Name the
   store and its key, and have the database reachable from the pods, before the daemon boots.
 - **`state_token_file`** (optional) names the file of the read-only bearer Dispatch presents when it
   reads this daemon's state whole. `GET /legion/v1/state` and `GET /legion/v1/issues/{key}/record`
@@ -1538,8 +1531,8 @@ What each part is for:
   move into `merging` in that run takes it, so only that move's start of the merger is marked. The
   daemon stores the mark on the merger's claim, and it stands until the merger's session is ready
   or takes a turn, a later start of the merger runs, or the marked launch fails, its issue leaves
-  the start or the claim retires, so a restart and a pause keep the merger in the first queue; the
-  start a pause writes for the stopped launch keeps it only while the issue stands in `merging` on
+  the start or the claim is over. A daemon restart or a project pause can keep the merger in the first queue.
+  The start a pause writes for the stopped launch keeps it only while the issue stands in `merging` on
   that start's work. A sign-off an earlier release made counts only where the store's records
   prove it outstanding; where they prove neither that nor its use, the merger's start gets no
   sign-off priority, though a waiting message or a charged death still puts it first, and the log
@@ -2436,8 +2429,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   `production_check` is worked by the implementer, and one opened after it by the role that
   setting names.
 
-  The `merge waits` line counts the review rounds whose approved head waits on GitHub's merge
-  state and names the oldest head: its issue, the pull request the wait is on (`<repo>#<number>`
+  The `merge waits` line counts each task's review round whose approved head waits on GitHub's merge state.
+  It names the oldest head: its issue, the pull request the wait is on (`<repo>#<number>`
   when it is in another repository than the issue's own pull request), the head, and what the record holds
   of the daemon's last read of that head (`merge waits: none` when no round waits). The part after
   the head reads one of four ways, each saying what the record holds; only a reading with a state
@@ -2628,7 +2621,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   A claim view of an agent that is coming up carries three keys while the daemon watches its
   process for registration (contract entry `20261225163406_claim-registration-view`):
 
-  - `registrationDeadline`: when the daemon retires and relaunches the agent if it has not
+  - `registrationDeadline`: when the daemon stops and relaunches the agent if it has not
     registered and said it is ready by then. The first shim hello moves the deadline from the
     launch's provisioning bound to the base registration bound.
   - `launchFailures`: how many of the claim's launches failed since its agent was last ready or the

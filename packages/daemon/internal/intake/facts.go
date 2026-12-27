@@ -28,6 +28,14 @@ import (
 
 type Fact interface{ namedIssue() (string, bool) }
 
+type DispatchReport struct {
+	Issue   string
+	Run     string
+	Receipt string
+}
+
+func (f DispatchReport) namedIssue() (string, bool) { return f.Issue, true }
+
 type DispatchIssue struct {
 	Key          string
 	CreatedAt    time.Time
@@ -86,12 +94,29 @@ type DispatchIssue struct {
 
 	StatusMoveSeq int64
 
-	StatusChanged     bool
+	StatusChanged   bool
+	VerifiedCloseAt *time.Time
+	TaskRootHistory *TaskRootHistoryRead `json:",omitempty"`
+	TaskCloseRetros []TaskCloseRetro     `json:"-"`
+
 	CancelledCloseSeq int64
+	FoldedCloseSeq    int64
 
 	LabelSetter string
 
 	OutdatedBy int64
+}
+
+type TaskCloseRetro struct {
+	claim.TaskLaunch
+	TeamRun string
+	Session string
+}
+
+// TaskRootHistoryRead bounds a read that found no verified close before a verifying root's todo transition.
+type TaskRootHistoryRead struct {
+	After   int64
+	Through int64
 }
 
 type PullRequestLink struct {
@@ -557,15 +582,25 @@ type DispatchCheckState struct {
 func (f DispatchCheckState) namedIssue() (string, bool) { return f.Key, true }
 
 type DispatchResultChanged struct {
-	Key      string
-	Seq      int64
-	ResultID string
-	Check    string
-	Verdict  string
-	Commit   string `json:",omitempty"`
+	CheckIssue     string `json:",omitempty"`
+	RecordingIssue string `json:",omitempty"`
+
+	Key        string
+	Seq        int64
+	ResultID   string
+	Check      string
+	Verdict    string
+	Commit     string    `json:",omitempty"`
+	RecordedAt time.Time `json:",omitzero"`
+	Retracted  bool      `json:",omitempty"`
 }
 
 func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true }
+
+// RecordsOwnCheck reports whether the recording issue and check owner both match the event issue.
+func (f DispatchResultChanged) RecordsOwnCheck() bool {
+	return f.Key != "" && f.CheckIssue == f.Key && f.RecordingIssue == f.Key
+}
 
 type DispatchConsumerPosition struct {
 	AckFloorStream int64
@@ -583,9 +618,9 @@ type IssueStatus struct {
 
 	Project           string
 	Status            string
+	CancelledCloseSeq int64
 	Blockers          []string
 	Seq               int64
-	CancelledCloseSeq int64
 	RankRevision      *int64
 	ClaimedBy         string
 	ClaimKnown        bool
@@ -783,12 +818,13 @@ type PullRequestDraft struct {
 func (PullRequestDraft) namedIssue() (string, bool) { return "", false }
 
 type PullRequestMerged struct {
-	Repo     string
-	Number   int
-	MergeSHA string
-	HeadSHA  string
-	Base     string
-	MergedAt time.Time
+	Repo      string
+	Number    int
+	MergeSHA  string
+	HeadSHA   string
+	Base      string
+	MergedAt  time.Time
+	TaskIssue string
 }
 
 func (PullRequestMerged) namedIssue() (string, bool) { return "", false }
@@ -1469,6 +1505,23 @@ type LingerExpired struct {
 
 func (f LingerExpired) namedIssue() (string, bool) { return f.Issue, true }
 
+// StopReached says that a stop of the issue By reaches the issue Issue of this daemon's project.
+// The same-project stop needs no fact: the Dispatch leave walks the tree itself. This one carries a
+// stop whose own issue this daemon does not record, which is a cross-project descendant or a child
+// closed as cancelled, so that the daemon stops its issue through the one stop entry rather than a
+// second path. The supplier of the fact is another lane's route; this release's own tests feed it.
+//
+// BySeq is the Dispatch sequence of the event on By, in By's own project, never this issue's own
+// sequence: the two run in different projects, and this issue's is routinely the higher.
+type StopReached struct {
+	Issue string
+	By    string
+	Cause record.StopCause
+	BySeq int64
+}
+
+func (f StopReached) namedIssue() (string, bool) { return f.Issue, true }
+
 type DaemonBooted struct {
 	Boot  int64
 	Links *BootLinks
@@ -1541,6 +1594,7 @@ type RetroReport struct {
 	Issue      string
 	Claim      claim.Token
 	Generation uint64
+	Task       string
 	PlanRating *record.PlanRating
 }
 
@@ -1549,6 +1603,7 @@ func (f RetroReport) namedIssue() (string, bool) { return f.Issue, true }
 type RetroBoundEnded struct {
 	Issue      string
 	Generation uint64
+	Task       string
 }
 
 func (f RetroBoundEnded) namedIssue() (string, bool) { return f.Issue, true }
@@ -1609,20 +1664,6 @@ func PlanRefused(reasons []plan.Refusal) *Refusal {
 		texts[i] = reason.Reason
 	}
 	return &Refusal{Status: 409, Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: " + strings.Join(texts, " "), Reasons: reasons}
-}
-
-func MergeMovedFromRunningTask(task string, needers []string) plan.Refusal {
-	named := "task " + needers[0]
-	if len(needers) > 1 {
-		named = "tasks " + strings.Join(needers, ", ")
-	}
-	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s is running and is the task that merges, and this version makes %s need it, "+
-		"which moves the merge away from it.", task, named)}
-}
-
-func MergeMovedToPassedTask(task string) plan.Refusal {
-	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s passed its own steps as a task that does not merge, and this version makes it the task that merges, "+
-		"since no task needs it, so its work would never merge. Keep a task that needs it.", task)}
 }
 
 func TaskWorkRemoved(task string, work []string) plan.Refusal {

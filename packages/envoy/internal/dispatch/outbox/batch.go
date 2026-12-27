@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -69,6 +70,7 @@ type destination struct {
 	id            string
 	role          string
 	dedupeKey     string
+	envelope      *contracts.Envelope
 	mentionKeys   map[string]string
 	settledKeys   map[string]string
 	mentionStates mentionHolds
@@ -95,8 +97,8 @@ type destination struct {
 const ownerTopicKey = "owner"
 
 // destinationKey names the family a subject belongs to (planChains). The outbox keeps an owner's
-// events in order within each family. All subjects under notifications.dispatch. belong to that
-// owner's topic family, including both forms of an issue's subject and every event type.
+// events in order within each family. Dispatch subjects belong to the owner's family except for
+// task dependency wakes, which each go to an issue that does not own the event.
 // Each notifications.agent.<session> subject is one family, whichever
 // route reaches it: the issue's session route, an author or follower route, a previous claimant's
 // notice. A role route's key is its holder's (destination.key). The topic family is the one key
@@ -104,7 +106,7 @@ const ownerTopicKey = "owner"
 // to it that has not gone holds back the owner's later events on every key, where a send to any
 // other key holds back that key alone (planChains, chainSend.after).
 func destinationKey(subject string) string {
-	if strings.HasPrefix(subject, dispatchTopicPrefix) {
+	if strings.HasPrefix(subject, dispatchTopicPrefix) && !strings.HasSuffix(subject, "."+report.TaskDependencyChangedEvent) {
 		return ownerTopicKey
 	}
 	return subject
@@ -280,6 +282,13 @@ type chainSend struct {
 	// its owner is settled at the batch's end and not before (settleOwner, in publishBatch).
 	turn          *model.SendTurn
 	launchedAhead bool
+}
+
+func (s *chainSend) envelope() contracts.Envelope {
+	if s.dest.envelope != nil {
+		return *s.dest.envelope
+	}
+	return s.event.item
 }
 
 // chainRelayWindow is how many intents of one chain relay at once, in a batch's chain of one
@@ -668,7 +677,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			launchAhead(c)
 			return
 		}
-		routed := send.event.item
+		routed := send.envelope()
 		if send.standIn != nil {
 			routed = *send.standIn
 		}
@@ -789,7 +798,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				send.state = lost
 				break
 			}
-			standIn := standInEnvelope(send.event.item)
+			standIn := standInEnvelope(send.envelope())
 			send.standIn = &standIn
 			issue(c)
 			return

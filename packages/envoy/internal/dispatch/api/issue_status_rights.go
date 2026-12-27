@@ -84,8 +84,9 @@ cross join lateral (
 ) holder`
 
 type childStatusScope struct {
-	managed, architect, provenParent bool
-	unprovenArchitectIssue           *string
+	managed, architect     bool
+	provenParent           bool
+	unprovenArchitectIssue *string
 }
 
 func readChildStatusScope(ctx context.Context, q queryer, key string, parent *string, labels *[]string, session string) (childStatusScope, error) {
@@ -120,6 +121,9 @@ func authorizeManagingParentClose(ctx context.Context, q queryer, writer issueWr
 }
 
 func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, labels *[]string, attribute bool) (statusAuthorization, error) {
+	if step.fold {
+		return authorizeChildFold(ctx, q, writer, step)
+	}
 	if !step.changesStatus() || !s.deps.ParentStatusRule.holds(step.project) {
 		return statusAuthorization{}, nil
 	}

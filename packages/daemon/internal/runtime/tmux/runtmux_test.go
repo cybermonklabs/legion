@@ -370,7 +370,7 @@ func TestATmuxClientThatFailsAfterThePaneOpensLeavesNoUnownedPane(t *testing.T) 
 			}
 			return result{exitCode: -1, signal: "signal: killed", stderr: "lost server"}, nil
 		}}
-		_, err := r.openWindow(ctx, "tree", []string{"true"})
+		_, err := r.openWindow(ctx, "tree", []string{"true"}, nil)
 		if want := "context canceled\nkill window @7, which the failed launch opened: tmux was ended by signal: killed: lost server"; err == nil || err.Error() != want {
 			t.Errorf("openWindow = %v, want it to say %q", err, want)
 		}
@@ -400,7 +400,7 @@ func TestATmuxClientThatFailsAfterThePaneOpensLeavesNoUnownedPane(t *testing.T) 
 			}
 			return result{exitCode: -1, signal: "signal: killed", stderr: "lost server"}, nil
 		}}
-		_, err := r.openWindow(context.Background(), "tree", []string{"true"})
+		_, err := r.openWindow(context.Background(), "tree", []string{"true"}, nil)
 		want := "tmux window ownership marker failed (exit 1): invalid option\n" +
 			"kill window @7, which the failed launch opened: tmux was ended by signal: killed: lost server\n" +
 			"tmux new-session failed (exit 1): create window failed"
@@ -409,6 +409,23 @@ func TestATmuxClientThatFailsAfterThePaneOpensLeavesNoUnownedPane(t *testing.T) 
 		}
 		if want := []string{"has-session", "new-window", "set-option", "kill-window", "has-session", "new-session"}; !slices.Equal(calls, want) {
 			t.Errorf("tmux ran %q, want %q", calls, want)
+		}
+	})
+	t.Run("the issue parked while the tmux session was checked", func(t *testing.T) {
+		refused := errors.New("the architect no longer has a slot")
+		var calls []string
+		r := &Runtime{socket: "legion-test", run: func(_ context.Context, argv []string) (result, error) {
+			calls = append(calls, verb(argv))
+			return result{}, nil
+		}}
+		_, err := r.openWindow(t.Context(), "tree", []string{"true"}, func(context.Context) error {
+			if !slices.Equal(calls, []string{"has-session"}) {
+				t.Fatalf("the final authorization saw tmux calls %v, want only session discovery", calls)
+			}
+			return refused
+		})
+		if !errors.Is(err, refused) || !slices.Equal(calls, []string{"has-session"}) {
+			t.Fatalf("tmux ran %v and returned %v, want session discovery and the refusal without a new window", calls, err)
 		}
 	})
 	t.Run("select-layout after a split", func(t *testing.T) {

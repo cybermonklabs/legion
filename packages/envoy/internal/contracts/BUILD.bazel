@@ -54,6 +54,7 @@ go_test(
         "ci_repair_test.go",
         "ci_unattributed_test.go",
         "dedupe_test.go",
+        "dispatch_artifact_event_test.go",
         "dispatch_frame_test.go",
         "export_test.go",
         "flow_fixture_test.go",

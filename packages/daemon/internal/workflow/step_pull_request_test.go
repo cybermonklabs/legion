@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -42,13 +43,35 @@ func assertEndPairs(t *testing.T, run string, start, end *record.StepRecord) {
 	}
 }
 
+func rejectAtReplacementPull(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
+	t.Helper()
+	const issue = "LEGION-208"
+	before := storedPullRequest(t, pool, "sjawhar/legion", 42)
+	if before == nil || before.State != record.PullRequestClosed {
+		t.Fatalf("the replaced pull request #42 was not closed: %+v", before)
+	}
+	review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 43, ID: 1,
+		State: "changes_requested", CommitID: headTwo, HeadSHA: headTwo, Author: "a-writer", AuthorCanWrite: true,
+		Body: "Rename the widget."}
+	observeTaskReview(t, pool, engine, issue, "a", review)
+	if after := storedPullRequest(t, pool, "sjawhar/legion", 42); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the observation on #43 changed closed pull request #42: before %+v, after %+v", before, after)
+	}
+	seedRetainedTaskReview(t, pool, engine, issue, "a", record.ReviewDecision{
+		State: review.State, Head: headTwo, ReviewID: review.ID, Body: review.Body, Person: true,
+		PullRequest: &record.StepPullRequest{Repo: review.Repo, Number: review.Number},
+	})
+	run := taskRoleRun(t, pool, engine, issue, "a", claim.RoleReviewer)
+	report := reviewerCompletesAt(headTwo)
+	report.Task, report.Entry, report.Claim = "a", run.Entry.Entry, run.Claim
+	mustTake(t, "the accepted rejection from #43", completeRaw(t, pool, engine, report.HandoffRecord, report))
+}
+
 func TestEachRunOfATaskNamesItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	pool, engine := reviewingRun(t)
 	replacePullRequest(t, pool)
-	applyRefusingNothing(t, pool, engine, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 43, ID: 1,
-		State: "changes_requested", CommitID: headTwo, HeadSHA: headTwo, Author: "a-writer", AuthorCanWrite: true,
-		Body: "Rename the widget."})
+	rejectAtReplacementPull(t, pool, engine)
 	if got := issueOf(t, pool, engine, "LEGION-208").Phase; got != phase.Implementing {
 		t.Fatalf("after the request for changes LEGION-208 stands in %s, want implementing", got)
 	}
@@ -125,9 +148,7 @@ func TestTheEndNamesThePullRequestItsEndCommitWasReadFrom(t *testing.T) {
 				}
 				return tc.change(tx, run)
 			})
-			applyRefusingNothing(t, pool, engine, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 43, ID: 1,
-				State: "changes_requested", CommitID: headTwo, HeadSHA: headTwo, Author: "a-writer", AuthorCanWrite: true,
-				Body: "Rename the widget."})
+			rejectAtReplacementPull(t, pool, engine)
 			start, end := runRecords(t, pool, 3, 1)
 			assertEndPairs(t, "the reviewer's run", start, end)
 		})
@@ -154,8 +175,21 @@ func TestADeferredApprovalEndsOnThePullRequestItReviewed(t *testing.T) {
 	const repo = "sjawhar/legion"
 	branch := claim.IssueBranch("LEGION-208")
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: repo, Number: 42,
-		Branch: branch, HeadSHA: headOne, Failing: []string{}, Cancelled: []string{}})
-	applyRefusingNothing(t, pool, engine, personApprovalAt(headOne, stepClock))
+		Branch: branch, HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
+		Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+	approval := personApprovalAt(headOne, stepClock)
+	observeTaskReview(t, pool, engine, "LEGION-208", "a", approval)
+	decision := record.ReviewDecision{State: "approved", Head: headOne, ReviewID: approval.ID, Body: approval.Body, Person: true,
+		PullRequest: &record.StepPullRequest{Repo: repo, Number: 42}}
+	seedRetainedTaskReview(t, pool, engine, "LEGION-208", "a", decision)
+	row := taskRoleRow(t, pool, engine, "LEGION-208", "a", claim.RoleReviewer)
+	pull := storedPullRequest(t, pool, repo, 42)
+	if pull == nil || row.Completed() {
+		t.Fatalf("the original pull and uncompleted reviewer are not current: pull %+v, reviewer %+v", pull, row)
+	}
+	if round := engine.pullRound(phase.Reviewing, row, pull, true); round.outcome != roundOpen {
+		t.Fatalf("approval before the reviewer report decided the round: %+v", round)
+	}
 	if got := reviewerDecision(t, pool); got == nil || got.State != "approved" || got.Head != headOne {
 		t.Fatalf("the saved decision = %+v, want the approval of #42 at %s", got, headOne)
 	}

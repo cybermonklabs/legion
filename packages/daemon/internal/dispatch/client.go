@@ -368,6 +368,31 @@ func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key str
 	return answered, nil
 }
 
+// CheckIssueAdmission asks Dispatch to verify the issue and its dependencies without changing a field.
+func (c *HTTPClient) CheckIssueAdmission(ctx context.Context, key string, revision int64) (bool, error) {
+	var response struct {
+		issueResponse
+		AdmissionChecked bool `json:"admission_checked"`
+	}
+	err := c.request(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(key), struct {
+		ExpectedSequence int64 `json:"expected_sequence"`
+		CheckAdmission   bool  `json:"check_admission"`
+		Actor            actor `json:"actor"`
+	}{revision, true, c.actor(key)}, &response)
+	var refusal *Error
+	if Missing(err) || errors.As(err, &refusal) && refusal.Code == "ISSUE_CHANGED" {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !response.AdmissionChecked {
+		return false, fmt.Errorf("Dispatch did not confirm admission for %s", key)
+	}
+	issue := response.issue()
+	return issue.Key == key && issue.LastSeq == revision && issue.HandedOver, nil
+}
+
 func (c *HTTPClient) ReleaseClaim(ctx context.Context, key string) error {
 	return c.request(ctx, http.MethodDelete, "/api/v1/issues/"+url.PathEscape(key)+"/claim", daemonWrite{Actor: c.actor(key)}, nil)
 }
@@ -620,7 +645,10 @@ func (c *HTTPClient) EventsPage(ctx context.Context, key string, after int64) (E
 	query.Set("after", fmt.Sprint(after))
 	query.Set("limit", fmt.Sprint(eventPageLimit))
 	var events []json.RawMessage
-	if err := c.request(ctx, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/events?"+query.Encode(), nil, &events); err != nil {
+	var headers http.Header
+	path := "/api/v1/issues/" + url.PathEscape(key) + "/events?" + query.Encode()
+	requestHeaders := http.Header{"Dispatch-Issue-History": {"own"}}
+	if err := c.requestReadingHeaders(ctx, c.httpClient, http.MethodGet, path, "", nil, &events, requestHeaders, &headers); err != nil {
 		return EventPage{}, err
 	}
 	last := after
@@ -637,13 +665,20 @@ func (c *HTTPClient) EventsPage(ctx context.Context, key string, after int64) (E
 		}
 		last = event.Seq
 	}
-	return EventPage{Events: events, Last: last, More: len(events) == eventPageLimit}, nil
+	through, parseErr := strconv.ParseInt(headers.Get("Dispatch-Issue-History"), 10, 64)
+	if parseErr != nil || through < 0 {
+		through = 0
+	}
+	return EventPage{Events: events, Last: last, More: len(events) == eventPageLimit, OwnIssueThrough: through}, nil
 }
 
 type EventPage struct {
 	Events []json.RawMessage
 	Last   int64
 	More   bool
+	// OwnIssueThrough is the issue revision that Dispatch read before listing the page.
+	// A positive value also states that only child events can be omitted by the view.
+	OwnIssueThrough int64
 }
 
 func (c *HTTPClient) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
@@ -1140,7 +1175,11 @@ func (c *HTTPClient) requestKeyed(ctx context.Context, method, path, key string,
 }
 
 func (c *HTTPClient) requestThrough(ctx context.Context, client *http.Client, method, path, key string, body, into any) error {
-	payload, err := c.callThrough(ctx, client, method, path, key, body, into != nil)
+	return c.requestReadingHeaders(ctx, client, method, path, key, body, into, nil, nil)
+}
+
+func (c *HTTPClient) requestReadingHeaders(ctx context.Context, client *http.Client, method, path, key string, body, into any, headers http.Header, received *http.Header) error {
+	payload, err := c.callReadingHeaders(ctx, client, method, path, key, body, into != nil, headers, received)
 	if err != nil {
 		return err
 	}
@@ -1165,7 +1204,15 @@ func (c *HTTPClient) callKeyed(ctx context.Context, method, path, key string, bo
 	return c.callThrough(ctx, c.httpClient, method, path, key, body, decoded)
 }
 
-func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool) (_ []byte, err error) {
+func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool) ([]byte, error) {
+	return c.callWithHeaders(ctx, client, method, path, key, body, decoded, nil)
+}
+
+func (c *HTTPClient) callWithHeaders(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool, headers http.Header) (_ []byte, err error) {
+	return c.callReadingHeaders(ctx, client, method, path, key, body, decoded, headers, nil)
+}
+
+func (c *HTTPClient) callReadingHeaders(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool, headers http.Header, received *http.Header) (_ []byte, err error) {
 	withTimeout := context.WithTimeout
 	if c.requestClock != nil {
 		if clk := c.requestClock(method, path); clk != nil {
@@ -1206,6 +1253,9 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 	if err != nil {
 		return nil, fmt.Errorf("create Dispatch %s %s: %w", method, path, redact.RequestError(dispatchServer, route, err))
 	}
+	for name, values := range headers {
+		request.Header[name] = values
+	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", c.userAgent)
 	request.Header.Set(DaemonContractHeader, c.contract)
@@ -1238,6 +1288,9 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 	}
 	if key != "" && !echoed {
 		return nil, &Error{Status: response.StatusCode, Message: fmt.Sprintf("Dispatch's %s answer named no key back, so it is no answer of the keyed layer", response.Status), Replayed: replayed}
+	}
+	if received != nil {
+		*received = response.Header
 	}
 	return payload, nil
 }

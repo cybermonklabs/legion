@@ -10,8 +10,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -39,22 +41,40 @@ func (w *workflowRuntime) listedWriteLeftOut(key string, err error, reconcile, l
 	return true
 }
 
+func canReadFold(recorded record.Issue, status string) bool {
+	return status == record.DoneStatus && !claim.IsTreeRoot(recorded.Key, recorded.Tree)
+}
+
+type foldCloseReader interface {
+	FoldCloseSequence(ctx context.Context, issue string) (sequence, revision int64, err error)
+}
+
 func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue, decides bool) (*intake.StatusChange, error) {
 	if !recorded.Behind(listed.Seq) {
 		return nil, nil
 	}
-	if !record.InWorkflow(recorded) && !decides {
-		// A child the daemon closed on its checks keeps the status it ended in until Dispatch's
-		// close arrives, so a person's round trip away from that status and back lists at the
-		// status the record already holds, with only its endpoint in the listing and its away leg
-		// in Dispatch's history alone. Comparing the two statuses cannot see that move, so such a
-		// child reads its event log anyway: the actor of the newest change there is the only thing
-		// that separates a person's round trip from the daemon's own echo of the ending status.
-		if listed.Status == recorded.Status && recorded.ClosedOnChecksAt == nil {
+	fold := listed.Status == record.DoneStatus && listed.Parent != ""
+	if !record.InWorkflow(recorded) && !decides && !fold {
+		if listed.Status == recorded.Status {
 			return nil, nil
 		}
-		if !record.ClosedByItsRecord(recorded) && !record.VerificationParked(recorded) {
+		if (recorded.Phase != phase.Done || recorded.Status != record.DoneStatus) && !record.VerificationParked(recorded) {
 			return nil, nil
+		}
+	}
+	if fold {
+		if reader, ok := w.dispatch.(foldCloseReader); ok {
+			seq, revision, err := reader.FoldCloseSequence(ctx, recorded.Key)
+			if err != nil && !dispatch.Missing(err) {
+				return nil, fmt.Errorf("read the close receipt of %s from Dispatch: %w", recorded.Key, err)
+			}
+			if err == nil && revision == listed.Seq && seq > recorded.LastDispatchSeq {
+				return &intake.StatusChange{Seq: seq, Changed: true, FoldedCloseSeq: seq}, nil
+			}
+			if err == nil && revision == listed.Seq && seq == 0 && !decides && recorded.Phase == phase.Done &&
+				recorded.Status == record.DoneStatus && !record.OnNextChange(recorded) {
+				return nil, nil
+			}
 		}
 	}
 	events, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)
@@ -119,7 +139,9 @@ func (w *workflowRuntime) retryListedWritesOnce(ctx context.Context) {
 	if err == nil {
 		_, leftOut, err = w.reconcileListing(attempt, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
 			left, in := owed[summary.Key]
-			return in && retryTakesLeftOut(left, records[summary.Key])
+			recorded := records[summary.Key]
+			return in && recorded != nil && recorded.Behind(left.seq) &&
+				(!left.inWorkflow || record.InWorkflow(*recorded) || recorded.Phase == phase.Done && recorded.Status == record.DoneStatus)
 		}, false, nil)
 	}
 	if err != nil {
@@ -130,15 +152,4 @@ func (w *workflowRuntime) retryListedWritesOnce(ctx context.Context) {
 	w.oweListedWrites(leftOut)
 	w.log.Info("workflow: the retry after the boot took the issues a listing left out through admission, or owes them no read, but for each it left out again",
 		"issues", keys, "leftOut", slices.Sorted(maps.Keys(leftOut)))
-}
-
-// retryTakesLeftOut states the issue the retry after the boot takes through admission again: the
-// record is behind the sequence the listing showed, and either the listing owed it no reading of
-// the workflow, or the record is in the workflow, or the record has finished with the issue.
-// record.ClosedByItsRecord carries that last reading, the one record.ChildOpen reads, because a
-// recorded status of done no longer says on its own that the daemon finished: a close on the
-// issue's checks leaves the status the issue ended in until Dispatch's close arrives.
-func retryTakesLeftOut(owed listedWriteOwed, recorded *record.Issue) bool {
-	return recorded != nil && recorded.Behind(owed.seq) &&
-		(!owed.inWorkflow || record.InWorkflow(*recorded) || record.ClosedByItsRecord(*recorded))
 }

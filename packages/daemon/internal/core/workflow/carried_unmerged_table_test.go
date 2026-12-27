@@ -39,7 +39,7 @@ func TestACarriedUnmergedNeedJoinsAsNothing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tasks := []Task{tc.a, tester, x}
-			inputs, ready := joinInputs(tasks, x)
+			inputs, ready := joinInputs(tasks, x, false)
 			if ready != tc.ready || !slices.Equal(inputs, tc.inputs) {
 				t.Errorf("x's join over a %+v = %v (ready %t), want %v (ready %t)", tc.a, inputs, ready, tc.inputs, tc.ready)
 			}
@@ -75,7 +75,7 @@ func TestAReturnedCarriedTaskIsItsChangesWork(t *testing.T) {
 		}
 		a.State, a.PassedHead = TaskPassed, "h2"
 		tasks := []Task{a, tester, x}
-		if inputs, ready := joinInputs(tasks, x); !ready || !slices.Equal(inputs, []Input{{Key: "a", Head: "h2"}}) {
+		if inputs, ready := joinInputs(tasks, x, false); !ready || !slices.Equal(inputs, []Input{{Key: "a", Head: "h2"}}) {
 			t.Errorf("x's join over the reworked a = %v (ready %t), want a at h2", inputs, ready)
 		}
 		if got := attestedInputs(State{Attests: true, Tasks: tasks}, tester, 1); !slices.Equal(got, []string{"a"}) {
