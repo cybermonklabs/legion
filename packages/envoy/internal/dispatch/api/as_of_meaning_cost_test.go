@@ -264,14 +264,18 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 	return append(steps, fmt.Sprintf("vacuum of embeddings %v", time.Since(started).Round(time.Millisecond)))
 }
 
-var asOfMigrationBodies = sync.OnceValues(func() ([][]byte, error) {
+var asOfMigrationIndexes = sync.OnceValues(func() (map[string]string, error) {
 	files, err := filepath.Glob(filepath.Join("..", "store", "migrations", "*.up.sql"))
 	if err != nil {
 		return nil, fmt.Errorf("list the migrations: %w", err)
 	}
 	slices.Sort(files)
 	comment := regexp.MustCompile(`--[^\n]*`)
-	bodies := make([][]byte, 0, len(files))
+	creates := make([]*regexp.Regexp, len(asOfSyntheticVectorIndexes))
+	for i, name := range asOfSyntheticVectorIndexes {
+		creates[i] = regexp.MustCompile(`(?is)create index (?:concurrently )?(?:if not exists )?` + regexp.QuoteMeta(name) + `\s.*?;`)
+	}
+	statements := make(map[string]string, len(asOfSyntheticVectorIndexes))
 	for _, file := range files {
 		body, err := os.ReadFile(file)
 		if err != nil {
@@ -280,24 +284,23 @@ var asOfMigrationBodies = sync.OnceValues(func() ([][]byte, error) {
 		if pgmigrate.IsBaselineText(string(body)) {
 			continue
 		}
-		bodies = append(bodies, comment.ReplaceAll(body, nil))
+		body = comment.ReplaceAll(body, nil)
+		for i, name := range asOfSyntheticVectorIndexes {
+			if found := creates[i].Find(body); found != nil {
+				statements[name] = string(found)
+			}
+		}
 	}
-	return bodies, nil
+	return statements, nil
 })
 
 func asOfMigrationIndex(t *testing.T, name string) string {
 	t.Helper()
-	bodies, err := asOfMigrationBodies()
+	statements, err := asOfMigrationIndexes()
 	if err != nil {
 		t.Fatal(err)
 	}
-	creates := regexp.MustCompile(`(?is)create index (?:concurrently )?(?:if not exists )?` + regexp.QuoteMeta(name) + `\s.*?;`)
-	statement := ""
-	for _, body := range bodies {
-		if found := creates.Find(body); found != nil {
-			statement = string(found)
-		}
-	}
+	statement := statements[name]
 	if statement == "" {
 		t.Fatalf("no migration under ../store/migrations creates the index %s", name)
 	}

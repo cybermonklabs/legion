@@ -673,6 +673,15 @@ func TestAPullRequestPreparationPlanKeepsTheOtherStepRules(t *testing.T) {
 			if got := Refusals(definingRole(tc.plan, "coder", TypeImplementation), builtin); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("Refusals(%s) =\n%+v\nwant\n%+v", tc.name, got, tc.want)
 			}
+			recorded := RefusalsBeforePlanComparison(definingRole(tc.plan, "coder", TypeImplementation), builtin)
+			if len(recorded) != len(tc.want) {
+				t.Fatalf("the recorded plan has %d refusals, want %d: %+v", len(recorded), len(tc.want), recorded)
+			}
+			for i, refusal := range recorded {
+				if refusal.Task != tc.want[i].Task {
+					t.Errorf("recorded refusal %d names task %s, want %s", i, refusal.Task, tc.want[i].Task)
+				}
+			}
 		})
 	}
 }
@@ -686,6 +695,12 @@ func TestAPullRequestReaderNeedsAnImplementerInItsDependentTask(t *testing.T) {
 			got := Refusals(before, builtin)
 			if len(got) != 1 || got[0].Task != "b" || !strings.Contains(got[0].Reason, "implementer") {
 				t.Errorf("%s without preparation: refusals = %+v, want one explaining the missing implementer of b", role, got)
+			}
+			if got := RefusalsBeforePlanComparison(before, builtin); len(got) != 0 {
+				t.Errorf("%s in an already recorded plan: refusals = %+v, want none", role, got)
+			}
+			if got := PreparationRefusals(before, nil, ""); len(got) != 1 || got[0].Task != "b" {
+				t.Errorf("%s as a fresh plan: preparation refusals = %+v, want b refused", role, got)
 			}
 			prepared := planOf(t, 1, input, stepsNeeding("b", "implementer "+role, "a"))
 			if got := Refusals(prepared, builtin); len(got) != 0 {

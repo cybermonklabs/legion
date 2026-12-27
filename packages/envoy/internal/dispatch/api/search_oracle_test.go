@@ -2743,6 +2743,17 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				statement int
 				form
 			}
+			bm25 := map[form]searchBM25Read{}
+			bm25Of := func(t *testing.T, at form) searchBM25Read {
+				t.Helper()
+				if answer, read := bm25[at]; read {
+					return answer
+				}
+				parameters := parametersOf(at.project, at.filter)
+				answer := readCountedBM25ForTest(t, ctx, fixture.database, parameters)
+				bm25[at] = answer
+				return answer
+			}
 			candidates := map[form]statementAnswer{}
 			candidatesOf := func(t *testing.T, at form) statementAnswer {
 				t.Helper()
@@ -2820,13 +2831,14 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
 						page := parameters
 						page.offset = offset
-						arguments := bm25ReadAnswered(t, ctx, fixture.database, page, bind(page))
+						read := bm25Of(t, key.form)
+						arguments := searchBM25StatementArguments(bind(page), read, true)
 						original := reference(t, key)
 						if !addedRead {
 							whole := parameters
 							whole.limit = 1 << 20
 							reachable := readStatementAnswer(t, ctx, fixture.database, live,
-								bm25ReadAnswered(t, ctx, fixture.database, whole, bind(whole)), settings)
+								searchBM25StatementArguments(bind(whole), read, true), settings)
 							requireWholeAnswer(t, reachable)
 							added = re9AddedIssues(t, ctx, fixture.database, reachable.items, original.items, parameters.text)
 							addedRead = true

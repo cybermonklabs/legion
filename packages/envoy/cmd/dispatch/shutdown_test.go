@@ -577,6 +577,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 }
 
 type stallingPublisher struct {
+	bustest.NoBatches
 	entered, release chan struct{}
 	once             sync.Once
 }
@@ -1595,6 +1596,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		environment["DISPATCH_NATS_DISABLED"] = "1"
 	} else {
 		environment["NATS_URLS"] = options.NATSURL
+		environment[machineIDSetting] = "dispatch-local"
 		if !options.SkipProvision {
 			bustest.ProvisionStream(t, []string{options.NATSURL}, testnatsstream.Settings{})
 			_, js := streamCheckBus(t, options.NATSURL)

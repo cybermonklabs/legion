@@ -86,19 +86,7 @@ func inStatementCount(t testing.TB, page string, parameters searchParameters, me
 func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) searchBM25Read {
 	t.Helper()
 	drainSearchItems(t, ctx, database)
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the bm25 read's transaction: %v", err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	read, err := readBM25ForTest(ctx, tx, parameters, SearchStatementBound)
-	if err != nil {
-		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
-	}
-	if read, err = countBM25(ctx, tx, parameters, read); err != nil {
-		t.Fatalf("run the capped count for %q: %v", parameters.text, err)
-	}
-	return read
+	return readCountedBM25ForTest(t, ctx, database, parameters)
 }
 
 const countCrowd = searchTotalCap + 5
