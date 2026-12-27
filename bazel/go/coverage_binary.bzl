@@ -13,8 +13,9 @@ its 480 s deadline beside go_vet_linux, which compiled the module from nothing a
 Here one action builds the binary, and the test holds it in its runfiles and runs it. Bazel keeps
 the binary in its action cache and the remote cache until an input changes, and reserves for the
 action the CPUs and the memory its compiles take (memory). The srcs are the Go source files the
-build reads, a go_srcs over the package's test (bazel/go/srcs.bzl), and //:go_work, so an edit to
-a file no Go build reads builds no new binary. The action copies the srcs, links dereferenced (a
+build reads and //:go_work, so an edit to a file no Go build reads builds no new binary: a go_srcs
+(bazel/go/srcs.bzl) over the package's test, or over its library beside the test files to run, each
+of which then compiles without the package's others. The action copies the srcs, links dereferenced (a
 go:embed refuses a link), to their workspace paths in a temporary tree, and runs the
 SDK's go test -c in the package's directory there: that SDK as GOROOT, the declared module tree
 (bazel/go/module_proxy.bzl) as its one module source, build and module caches of its own, no go env
@@ -113,7 +114,7 @@ go_coverage_test_binary = rule(
         ),
         "modules": attr.output(doc = "Instead of coverpkg, count every non-standard dependency and write the package to module mapping to this file."),
         "seed": attr.label(allow_single_file = True, doc = "The go_module_seed of this build's flags."),
-        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The source files the build reads, at their workspace paths: a go_srcs over the package's test (bazel/go/srcs.bzl) and //:go_work."),
+        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The source files the build reads, at their workspace paths: //:go_work and a go_srcs (bazel/go/srcs.bzl) over the package's test, or over its library beside the test files to run."),
         "_proxy": attr.label(default = Label("@go_module_proxy//:proxy"), allow_single_file = True, doc = "The declared module tree, go's one module source."),
         "_seedcache": attr.label(default = Label("//bazel/go/internal/seedcache"), executable = True, cfg = "exec"),
         "_runner": attr.label(default = Label("//bazel/go/internal/actionrunner"), executable = True, cfg = "exec"),

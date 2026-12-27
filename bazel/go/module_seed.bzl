@@ -6,14 +6,17 @@ the standard library and some 800 packages of other modules at each edit of a fi
 holds those compiled, for one set of build flags. The action reads it in place through seedcache
 (bazel/go/internal/seedcache, `seedcache exec`) and compiles this repository's packages alone.
 
-The seed's action reads the workspace's module files, the declared module tree, the Go SDK and the
-import paths of the packages its deps link, so an edit to a source file leaves it as it is and it
-comes from the remote cache. It imports every one of those packages, and every package of the
-standard library, in a test of its own and compiles that test with `go test -c` and the flags of
-the action it serves: go keys a compiled package and its vet facts by the compiler, the flags, the
-package's files and the archives it imports, and asks for each by that key. So a seed whose flags,
-toolchain or module versions differ from a build's gives that build nothing and never a wrong
-package, and `seedcache exec` fails a build that took nothing.
+The seed's action reads the workspace's module files, the declared module tree, the Go SDK, with cgo
+also Zig, and the import paths of the packages its deps link, so an edit to a source file leaves it
+as it is and it comes from the remote cache. It imports every one of those packages, and every
+package of the standard library, in a test of its own and compiles that test with `go test -c` and
+the flags of the action it serves.
+
+go keys a compiled package by its flags, its files, the archives it imports and the version its
+tools and C compiler print. A seed of other flags or module versions therefore gives fewer entries,
+not wrong ones: each action's log says how many it took and how many it missed. The key does not
+hold those tools' content, zig-cc.sh or Zig's headers, so a seed and the actions it serves take them
+from the same labels. `seedcache exec` fails an action that took nothing.
 
 The action builds that test twice, the second time in another directory and from the seed, and keeps
 what the second build took and does not name the first one's directory (`seedcache keep`): go keys
@@ -21,14 +24,19 @@ some of its entries by the paths of the build that wrote them, which no later ac
 writes such a path into the source it generates for a package with cgo. So two builds of a seed give
 the same bytes.
 
-go does not check an entry's content again when it reads it. Like every output of a build action, a
-seed is what the action that wrote it says it is.
+go does not check an entry's content when it reads it: whoever can write the remote cache can change
+what these actions build, as with every other action of Bazel.
+
+GO_ENVIRONMENT and ZIG_ENVIRONMENT are the shell lines a seed's action and the actions it serves
+share. They name an action's paths by its variables: work its directory, go the SDK's go, proxy the
+module tree, cc and zig the C compiler, and zig_cache the runtime libraries Zig's links need, built.
+The action's directory is new on each run, and the C compiler lies in it. So for the same bytes each
+time CC is a name, since go hashes it as given, and no C debug information, which holds the paths of
+Zig's headers and cache, is compiled (-g0).
 """
 
 load("//bazel/go:inner_archive.bzl", "go_archive", "inner_archive")
 
-# Both name the paths of an action by its variables: work its directory, go the SDK's go, proxy the
-# module tree, cc and zig the C compiler, and zig_cache the runtime libraries Zig's links need, built.
 GO_ENVIRONMENT = """
 export HOME="$work/home" TMPDIR="$work/tmp" GOROOT="${go%/bin/go}"
 export GOMODCACHE="$work/modcache" GOCACHE="$work/cache" GOPATH="$work/path"
@@ -36,9 +44,6 @@ export GOPROXY="file://$proxy" GOSUMDB=off GONOSUMDB= GONOPROXY= GOPRIVATE= GOIN
 export GOENV=off GOTOOLCHAIN=local GOFLAGS=-modcacherw CGO_ENABLED=0
 """
 
-# The action's directory is new on each run, and the C compiler lies in it. For the same bytes each
-# time, CC is a name, since Go hashes it as given, and no C debug information, which holds the paths
-# of Zig's headers and cache, is compiled (-g0).
 ZIG_ENVIRONMENT = """
 mkdir -p "$work/bin"
 ln -sf "$cc" "$work/bin/zig-cc.sh"

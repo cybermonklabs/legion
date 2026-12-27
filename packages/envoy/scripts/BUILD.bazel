@@ -238,8 +238,6 @@ _FORCED_ORDER_LINKED_SOURCES = [
     "//packages/envoy/internal/testnats:all_files",
 ]
 
-# The packages whose tests link Dispatch's server, apart from those that do not, so that an edit to
-# Dispatch neither builds nor runs the tests of internal/bus and consumernames.
 _FORCED_ORDER_DISPATCH = {
     "dispatch": [
         "./cmd/dispatch",

@@ -144,7 +144,8 @@ func readTwoDocumentList(t *testing.T, db *store.Store, roots []string, root str
 // builds the input of the walk countedWalkEnv names at the n countedWalkSizeEnv names, walks it
 // when countedWalkJudgeEnv is "1", and writes countedWalkMark with what the walk found. With no walk
 // named it skips, as it does in every run of the package's tests but the counted build's
-// (database-skips.sh's EXPECTED_SKIPS names it).
+// (database-skips.sh's EXPECTED_SKIPS names it). The counted build holds no other test file of the
+// package (api_counted_walk_binary), so this one uses no name that another declares.
 // If this test fails because it is brittle, delete it.
 func TestCountedWorkOfOneWalkOfTheList(t *testing.T) {
 	t.Parallel()
