@@ -66,9 +66,11 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 	if gen == nil || wait.Incarnation.Incarnation.String() != e.incarnation {
 		adopted, err := e.adopt(r.Session, wait)
 		if err != nil {
-			out.Status = OutcomeLost
+			// Its reaper cannot be reached, so the evidence it would have given is unavailable.
+			// This executor may still cover the session's own instance, under the rules in
+			// sessioncgroup.go, or leave the incarnation owing.
 			e.cfg.Logf("executor: could not adopt incarnation %s for request %d: %v", wait.Incarnation.Incarnation, r.RequestSeq, err)
-			return out, nil
+			return e.coverLost(ctx, r, wait)
 		}
 		defer adopted.close()
 		gen = adopted
@@ -85,7 +87,10 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 		RequestSeq:  r.RequestSeq,
 		Incarnation: wait.Incarnation.Incarnation,
 		Generation:  gen.number,
-		CgroupID:    gen.cgroupID,
+		// Zero names the reaper's own scope. The instance is not passed here: a non-zero cgroup
+		// asks for the session_cgroup scope, whose cutoff is the head a retirement persisted,
+		// and a live generation has had no retirement.
+		CgroupID: 0,
 	})
 	if err != nil {
 		return out, fmt.Errorf("executor: the drain for request %d: %w", r.RequestSeq, err)

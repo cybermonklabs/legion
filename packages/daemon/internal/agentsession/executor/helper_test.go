@@ -29,7 +29,7 @@ func TestAHelperIsForkedInTheSessionsOwnGeneration(t *testing.T) {
 	stdio := helperStdio(t)
 	child, err := r.e.LaunchHelper(ctx, Helper{
 		Session: r.sid, Epoch: r.epoch, Dir: r.work,
-		Argv: []string{"/bin/sh", "-c", "read line; exit 0"}, Stdio: stdio,
+		ID: "tools:list", Argv: []string{"/bin/sh", "-c", "read line; exit 0"}, Stdio: stdio,
 	})
 	if err != nil {
 		t.Fatalf("LaunchHelper: %v", err)
@@ -55,7 +55,7 @@ func TestAHelperIsRefusedWithoutAnOpenGeneration(t *testing.T) {
 		t.Fatalf("a session with no generation answered %v; want ErrNoHelperGeneration", err)
 	}
 	_, err := r.e.LaunchHelper(ctx, Helper{
-		Session: uuid.New(), Epoch: 1, Dir: r.work, Argv: []string{"/bin/true"}, Stdio: helperStdio(t),
+		Session: uuid.New(), Epoch: 1, Dir: r.work, ID: "tools:list", Argv: []string{"/bin/true"}, Stdio: helperStdio(t),
 	})
 	if !errors.Is(err, ErrNoHelperGeneration) {
 		t.Fatalf("a helper launched outside a generation answered %v; want ErrNoHelperGeneration", err)
@@ -72,7 +72,7 @@ func TestAPoolCannotReuseAHelperAfterTheSessionStops(t *testing.T) {
 	r.run("one", `true`)
 	before, err := r.e.LaunchHelper(ctx, Helper{
 		Session: r.sid, Epoch: r.epoch, Dir: r.work,
-		Argv: []string{"/bin/sh", "-c", "read line; exit 0"}, Stdio: helperStdio(t),
+		ID: "tools:list", Argv: []string{"/bin/sh", "-c", "read line; exit 0"}, Stdio: helperStdio(t),
 	})
 	if err != nil {
 		t.Fatalf("LaunchHelper: %v", err)
@@ -92,7 +92,7 @@ func TestAPoolCannotReuseAHelperAfterTheSessionStops(t *testing.T) {
 		t.Fatalf("the pool's entry still reads current after the stop: %+v", after)
 	}
 	if _, err := r.e.LaunchHelper(ctx, Helper{
-		Session: r.sid, Epoch: r.epoch, Dir: r.work, Argv: []string{"/bin/true"}, Stdio: helperStdio(t),
+		Session: r.sid, Epoch: r.epoch, Dir: r.work, ID: "tools:list", Argv: []string{"/bin/true"}, Stdio: helperStdio(t),
 	}); err == nil {
 		t.Fatal("a helper was launched into a stopped session's generation")
 	}
@@ -111,4 +111,41 @@ func helperStdio(t *testing.T) [3]*os.File {
 		files[i] = f
 	}
 	return files
+}
+
+// Two helpers of one generation are two launches, and one helper retried is one launch. Before
+// Helper.ID the attempt was derived from the generation alone, so the second helper asked for the
+// right the first had consumed and was refused as already started — a collision that reads like a
+// duplicate launch and is not one.
+func TestEachHelperOfAGenerationHasItsOwnForkRight(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	r.run("one", `true`)
+
+	first, err := r.e.LaunchHelper(ctx, Helper{
+		Session: r.sid, Epoch: r.epoch, Dir: r.work, ID: "tools:list",
+		Argv: []string{"/bin/sh", "-c", "read line; exit 0"}, Stdio: helperStdio(t),
+	})
+	if err != nil {
+		t.Fatalf("the first helper: %v", err)
+	}
+	second, err := r.e.LaunchHelper(ctx, Helper{
+		Session: r.sid, Epoch: r.epoch, Dir: r.work, ID: "mcp:slot-3",
+		Argv: []string{"/bin/sh", "-c", "read line; exit 0"}, Stdio: helperStdio(t),
+	})
+	if err != nil {
+		t.Fatalf("a second helper of the same generation: %v", err)
+	}
+	if first.Attempt == second.Attempt {
+		t.Fatalf("two helpers share the attempt %s, so they share one fork right", first.Attempt)
+	}
+	if first.Generation != second.Generation || first.CgroupID != second.CgroupID {
+		t.Fatalf("two helpers of one generation disagree about it: %+v, %+v", first, second)
+	}
+	if _, err := r.e.LaunchHelper(ctx, Helper{
+		Session: r.sid, Epoch: r.epoch, Dir: r.work, Argv: []string{"/bin/true"}, Stdio: helperStdio(t),
+	}); err == nil {
+		t.Fatal("a helper with no ID was launched, and it would share the generation's right")
+	}
 }

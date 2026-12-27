@@ -22,11 +22,17 @@ import (
 // through argv, where a caller's values would be readable by every process on the machine.
 type Helper struct {
 	Session uuid.UUID
-	Epoch   int64
-	Dir     string
-	Argv    []string
-	Env     []string
-	Stdio   [3]*os.File
+	// ID names this launch within its generation — a pool's slot, say — and is what makes its
+	// fork right its own. Two helpers of one generation with the same ID are one launch, retried;
+	// with different IDs they are two, each with a right of its own. It may not be empty: a blank
+	// ID would make every helper of the generation collide on a single right, which is the defect
+	// this field exists to close.
+	ID    string
+	Epoch int64
+	Dir   string
+	Argv  []string
+	Env   []string
+	Stdio [3]*os.File
 }
 
 // HelperChild names the process and the generation it belongs to. A pool entry that cannot show
@@ -60,6 +66,9 @@ func (e *Executor) LaunchHelper(ctx context.Context, h Helper) (HelperChild, err
 	if len(h.Argv) == 0 {
 		return HelperChild{}, errors.New("executor: a helper names no program")
 	}
+	if h.ID == "" {
+		return HelperChild{}, errors.New("executor: a helper needs an ID of its own, or two helpers of one generation share a fork right")
+	}
 	for i, f := range h.Stdio {
 		if f == nil {
 			return HelperChild{}, fmt.Errorf("executor: helper descriptor %d is missing", i)
@@ -69,7 +78,7 @@ func (e *Executor) LaunchHelper(ctx context.Context, h Helper) (HelperChild, err
 	if gen == nil || gen.launcher == nil {
 		return HelperChild{}, fmt.Errorf("%w: %w", ErrNoHelperGeneration, ErrNoReaperLaunch)
 	}
-	attempt, _, err := e.admitHelper(ctx, h.Session, h.Epoch, gen)
+	attempt, _, err := e.admitHelper(ctx, h.Session, h.Epoch, h.ID, gen)
 	if err != nil {
 		return HelperChild{}, err
 	}
@@ -107,14 +116,16 @@ func (e *Executor) HelperGeneration(session uuid.UUID) (HelperChild, error) {
 // admitHelper reserves and consumes a helper-kind launch right. It is admitLaunch's sibling and
 // keeps its two rules: the reservation names this generation and its pinned cgroup, and the
 // consume carries the reaper's identity rather than this executor's.
-func (e *Executor) admitHelper(ctx context.Context, session uuid.UUID, epoch int64, gen *generation) (uuid.UUID, uuid.UUID, error) {
+func (e *Executor) admitHelper(ctx context.Context, session uuid.UUID, epoch int64, id string, gen *generation) (uuid.UUID, uuid.UUID, error) {
 	reporter, err := e.credential()
 	if err != nil {
 		return uuid.Nil, uuid.Nil, err
 	}
 	scope := launchScope{
 		session: session, incarnation: reporter.Incarnation, generation: gen.number,
-		kind: "helper", instance: gen.cgroupID, call: "",
+		// The helper's own ID stands where a call's id stands for a call, so the attempt is
+		// derived from everything that distinguishes this launch and from nothing else.
+		kind: "helper", instance: gen.cgroupID, call: "helper:" + id,
 	}
 	attempt, launcher := scope.attempt(), scope.launcher()
 	request := sessionlog.LaunchRequest{
@@ -138,4 +149,24 @@ func (e *Executor) admitHelper(ctx context.Context, session uuid.UUID, epoch int
 		return uuid.Nil, uuid.Nil, fmt.Errorf("%w: the fork right for this helper was already taken", sessionlog.ErrStarted)
 	}
 	return attempt, launcher, nil
+}
+
+// OpenGeneration opens the session's generation without launching anything, so a caller that must
+// run a helper before any ordinary tool — tool discovery, which happens before a turn plans its
+// first call — has a generation to launch into. It runs the admission a first call runs: the
+// reaper-kind reservation, the pinned cgroup, the reaper started. It takes the lease at epoch, so
+// a driver that has lost its lease cannot open one, and it is idempotent: called while a
+// generation is open it returns that generation's key.
+//
+// It exists so that nothing has to synthesise a planned call to get a generation. A fake call
+// would put a row in the log that no turn asked for, and the drain would then have to account for
+// a call that never existed.
+func (e *Executor) OpenGeneration(ctx context.Context, session uuid.UUID, epoch int64) (HelperChild, error) {
+	gen, err := e.openGeneration(ctx, e.sessionState(session), session, epoch)
+	if err != nil {
+		return HelperChild{}, err
+	}
+	return HelperChild{
+		Incarnation: e.incarnation, Generation: gen.number, CgroupID: gen.cgroupID,
+	}, nil
 }
