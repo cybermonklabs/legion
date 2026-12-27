@@ -171,13 +171,18 @@ func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 		t.Fatalf("dispatch-ci must already exist on the copy stream before startup: %v", err)
 	}
 	s.lane = &bootReadsLane{t: t, js: js, stream: cievidence.CopiesStream}
-	// The topology's dispatch-ci delivers every message on the copy stream, so R0 reaches the
-	// record. It carries its suite's created_at, as GitHub's check_run payload does: a run with no
-	// source time holds its head as made before the lane's activation.
+	// The topology's dispatch-ci delivers every message on the copy stream, so R0, with its suite and
+	// workflow run, reaches the record before the server binds. Each carries the times GitHub's
+	// payloads carry: a run with no source time holds its head as made before the lane's
+	// activation, and a suite the record does not hold reads as still running.
+	s.lane.workflowRun(bootReadsWorkflowRunObject(bootReadsH1, bootReadsWorkflowZ, bootReadsSuiteZ, 1, "success",
+		s.base, s.base.Add(time.Minute)))
 	preBind := bootReadsRunObject(bootReadsH1, bootReadsRunR0, bootReadsSuiteZ, bootReadsWorkflowZ, "pre-bind",
 		s.base, s.base.Add(time.Minute), "success")
 	preBind["check_suite"] = map[string]any{"id": bootReadsSuiteZ, "created_at": bootReadsGitHubTime(s.base)}
 	s.preBindSeq = s.lane.checkRun("completed", preBind)
+	s.lane.checkSuite(bootReadsSuiteObject(bootReadsH1, bootReadsPulls[0].number, bootReadsSuiteZ, 1, "success",
+		s.base, s.base.Add(time.Minute)))
 	s.github = newBootReadsGitHub(t)
 	s.buildReruns()
 	s.owe()
@@ -728,22 +733,25 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		}
 	})
 
-	t.Run("dispatch-ci is the topology's consumer of the copy stream, and R0, published before the bind, reached the record", func(t *testing.T) {
+	t.Run("dispatch-ci is the topology's consumer of the copy stream, and R0, its suite and its workflow run, published before the bind, reached the record", func(t *testing.T) {
 		if s.bound.Config.FilterSubject != cievidence.CopiesSubjects || len(s.bound.Config.FilterSubjects) != 0 {
 			t.Errorf("dispatch-ci filters %q and %v, want only %q", s.bound.Config.FilterSubject, s.bound.Config.FilterSubjects, cievidence.CopiesSubjects)
 		}
-		if s.bound.Config.DeliverPolicy != nats.DeliverAllPolicy || s.bound.Delivered.Stream < s.preBindSeq {
-			t.Errorf("dispatch-ci has deliver policy %v and delivered to stream sequence %d, want every message, past R0's %d",
-				s.bound.Config.DeliverPolicy, s.bound.Delivered.Stream, s.preBindSeq)
+		if s.bound.Config.DeliverPolicy != nats.DeliverAllPolicy {
+			t.Errorf("dispatch-ci has deliver policy %v, want every message", s.bound.Config.DeliverPolicy)
 		}
 		var seq int64
 		var suiteCreated *time.Time
-		if err := s.database.Pool.QueryRow(context.Background(), `select stream_seq, check_suite_created_at from ci_check_runs where check_run_id = $1`,
-			bootReadsRunR0).Scan(&seq, &suiteCreated); err != nil {
+		var suites, workflowRuns int
+		if err := s.database.Pool.QueryRow(context.Background(), `select stream_seq, check_suite_created_at,
+				(select count(*) from ci_check_suites where check_suite_id = $2), (select count(*) from ci_workflow_runs where run_id = $3)
+			from ci_check_runs where check_run_id = $1`,
+			bootReadsRunR0, bootReadsSuiteZ, bootReadsWorkflowZ).Scan(&seq, &suiteCreated, &suites, &workflowRuns); err != nil {
 			t.Fatalf("read R0's row: %v", err)
 		}
-		if seq != int64(s.preBindSeq) || suiteCreated == nil || !suiteCreated.Equal(s.base) {
-			t.Errorf("R0's row has stream sequence %d and suite time %v, want %d and %v", seq, suiteCreated, s.preBindSeq, s.base)
+		if seq != int64(s.preBindSeq) || suiteCreated == nil || !suiteCreated.Equal(s.base) || suites != 1 || workflowRuns != 1 {
+			t.Errorf("R0's row has stream sequence %d and suite time %v, with %d suite and %d workflow run rows; want %d, %v, 1 and 1",
+				seq, suiteCreated, suites, workflowRuns, s.preBindSeq, s.base)
 		}
 	})
 
