@@ -206,6 +206,7 @@
 ["TestATakenBackConfirmationKeepsAVersionRaisedPastWhatItTold"]	300
 ["TestATakenBackConfirmationPutsBackWhatItRaised"]	300
 ["TestATaskOfNewsAloneIsReadBackMarkedSoByBothReadersOfAClaimsTask"]	300
+["TestATickTheEarlierReleaseQueuedWithACycleDecodesAfterTheUpgrade"]	300
 ["TestATransactionOnAClosedScopeIsItsOwn"]	300
 ["TestATransactionOnAnotherPoolInsideAnOpenOneIsRefused"]	300
 ["TestATransactionOpenedInsideAnOpenOneJoinsIt"]	300

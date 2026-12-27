@@ -981,7 +981,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	appended = append(appended, aboveEvents...)
-	notices, err := s.queueEligibilityChangedEvents(ledger, actor, dependents)
+	notices, err := s.queueEligibilityChangedEvents(ledger, dependents)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -1146,10 +1146,10 @@ func readDependents(ctx context.Context, q queryer, blockers []string, openOnly 
 	return dependents, nil
 }
 
-func (s *server) queueEligibilityChangedEvents(ledger *docs.Ledger, actor model.Actor, dependents []string) ([]*model.Event, error) {
+func (s *server) queueEligibilityChangedEvents(ledger *docs.Ledger, dependents []string) ([]*model.Event, error) {
 	appended := make([]*model.Event, 0, len(dependents))
 	for _, dependent := range dependents {
-		event, err := s.queueEvent(ledger, issueOwner(dependent).event(model.IssueEligibilityChangedEventType, actor,
+		event, err := s.queueEvent(ledger, issueOwner(dependent).event(model.IssueEligibilityChangedEventType, parentStatusRuleActor,
 			model.IssueEligibilityChangedEventPayload{Key: dependent}))
 		if err != nil {
 			return nil, err

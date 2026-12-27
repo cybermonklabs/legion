@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -370,6 +371,147 @@ func TestIssueReadsConcealPrivateParentAndPriority(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestIssueAnswersNameNoPrivateUnmetBlocker(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	blocker := rig.issue(t, privateTestProject, "Open private blocker", nil)
+	issue := rig.issue(t, brokerTestProject, "Visible issue the private blocker holds", map[string]any{"blocked_by": []string{blocker}})
+	rename := func(key, title string) *httptest.ResponseRecorder {
+		request := rig.caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+issue, scopedToken, map[string]string{"title": title})
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return rig.serve(request)
+	}
+	type eligibility struct {
+		Key           string   `json:"key"`
+		Eligible      *bool    `json:"eligible"`
+		UnmetBlockers []string `json:"unmet_blockers"`
+	}
+	check := func(what string, got eligibility, unmet []string) {
+		t.Helper()
+		eligible := "absent"
+		if got.Eligible != nil {
+			eligible = strconv.FormatBool(*got.Eligible)
+		}
+		if got.Key != issue || eligible != "false" || !slices.Equal(got.UnmetBlockers, unmet) {
+			t.Errorf("%s answers %q with eligible %s and unmet_blockers %#v, want %s with eligible false and unmet_blockers %#v",
+				what, got.Key, eligible, got.UnmetBlockers, issue, unmet)
+		}
+	}
+
+	const readableTitle, privateTitle = "Renamed while its blocker is readable", "Renamed once its blocker is private"
+	readableKey, privateKey := uuid.NewString(), uuid.NewString()
+	kept := rename(readableKey, readableTitle)
+	requireTaken(t, "rename while the blocker's project is readable", kept, http.StatusOK)
+	check("the write answer while the blocker is readable", decodeBody[eligibility](t, kept), []string{blocker})
+	rig.makePrivate(t)
+
+	written := rename(privateKey, privateTitle)
+	requireTaken(t, "rename once the blocker is private", written, http.StatusOK)
+	check("the write answer", decodeBody[eligibility](t, written), nil)
+	for _, repeat := range []struct{ what, key, title string }{
+		{"the repeat of the write made once the blocker is private", privateKey, privateTitle},
+		{"the repeat of the write kept while the blocker was readable", readableKey, readableTitle},
+	} {
+		replayed := rename(repeat.key, repeat.title)
+		requireTaken(t, repeat.what, replayed, http.StatusOK)
+		if replayed.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+			t.Fatalf("%s did not replay its kept answer: %s", repeat.what, replayed.Body)
+		}
+		check(repeat.what, decodeBody[eligibility](t, replayed), nil)
+	}
+
+	dry := rig.send(t, scopedToken, http.MethodPost, "/api/v1/issues/"+issue+"/status-change", map[string]any{"status": "in_progress", "dry_run": true})
+	requireTaken(t, "plan the visible issue's status change", dry, http.StatusOK)
+	planned := decodeBody[struct {
+		Issue   eligibility
+		Changed []struct{ Issue *eligibility }
+	}](t, dry)
+	check("the status change's dry run", planned.Issue, nil)
+	for _, entry := range planned.Changed {
+		if entry.Issue != nil {
+			check("the status change's dry run entry", *entry.Issue, nil)
+		}
+	}
+
+	for _, endpoint := range []struct {
+		path string
+		rows func(*testing.T, *httptest.ResponseRecorder) []eligibility
+	}{
+		{"/api/v1/issues/" + issue, func(t *testing.T, r *httptest.ResponseRecorder) []eligibility {
+			return []eligibility{decodeBody[eligibility](t, r)}
+		}},
+		{"/api/v2/issues/" + issue, func(t *testing.T, r *httptest.ResponseRecorder) []eligibility {
+			return []eligibility{decodeBody[eligibility](t, r)}
+		}},
+		{"/api/v1/issues?project=" + brokerTestProject,
+			func(t *testing.T, r *httptest.ResponseRecorder) []eligibility { return decodeBody[[]eligibility](t, r) }},
+		{"/api/v1/issues?project=" + brokerTestProject + "&limit=20",
+			func(t *testing.T, r *httptest.ResponseRecorder) []eligibility {
+				return decodeBody[struct{ Issues []eligibility }](t, r).Issues
+			}},
+		{"/api/v2/issues?project=" + brokerTestProject,
+			func(t *testing.T, r *httptest.ResponseRecorder) []eligibility {
+				return decodeBody[struct{ Items []eligibility }](t, r).Items
+			}},
+		{"/api/v2/projects/" + brokerTestProject + "/issues",
+			func(t *testing.T, r *httptest.ResponseRecorder) []eligibility {
+				return decodeBody[struct{ Items []eligibility }](t, r).Items
+			}},
+	} {
+		for _, authorized := range []bool{true, false} {
+			var response *httptest.ResponseRecorder
+			var unmet []string
+			if authorized {
+				response, unmet = rig.asPerson(t, http.MethodGet, endpoint.path, nil), []string{blocker}
+			} else {
+				response = rig.send(t, scopedToken, http.MethodGet, endpoint.path, nil)
+			}
+			what := fmt.Sprintf("%s (authorized=%t)", endpoint.path, authorized)
+			requireTaken(t, what, response, http.StatusOK)
+			rows := endpoint.rows(t, response)
+			at := slices.IndexFunc(rows, func(row eligibility) bool { return row.Key == issue })
+			if at < 0 {
+				t.Fatalf("%s does not list %s: %s", what, issue, response.Body)
+			}
+			check(what, rows[at], unmet)
+		}
+	}
+}
+
+func TestAnEligibilityChangeNamesDispatchAndNotTheBlockersCloser(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	blocker := rig.issue(t, privateTestProject, "Private blocker its own project closes", nil)
+	dependent := rig.issue(t, brokerTestProject, "Visible dependent of the private blocker", map[string]any{"blocked_by": []string{blocker}})
+	rig.makePrivate(t)
+	requireTaken(t, "close the private blocker as a member of its project",
+		rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+blocker, map[string]any{"status": "done"}), http.StatusOK)
+	type event struct {
+		Type    string          `json:"type"`
+		Actor   model.Actor     `json:"actor"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/" + version + "/issues/" + dependent + "/events"
+		response := rig.send(t, scopedToken, http.MethodGet, path, nil)
+		requireTaken(t, "read the dependent's events", response, http.StatusOK)
+		var rows []event
+		if version == "v1" {
+			rows = decodeBody[[]event](t, response)
+		} else {
+			rows = decodeBody[struct{ Items []event }](t, response).Items
+		}
+		at := slices.IndexFunc(rows, func(row event) bool { return row.Type == model.IssueEligibilityChangedEventType })
+		if at < 0 {
+			t.Fatalf("%s holds no %s after the close of %s: %s", path, model.IssueEligibilityChangedEventType, blocker, response.Body)
+		}
+		if got := rows[at].Actor; got.Kind != parentStatusRuleActor.Kind || got.ID != parentStatusRuleActor.ID {
+			t.Errorf("%s shows its %s by %s %q, want Dispatch's own actor %s %q: the closer is a person of the hidden blocker's project",
+				path, model.IssueEligibilityChangedEventType, got.Kind, got.ID, parentStatusRuleActor.Kind, parentStatusRuleActor.ID)
+		}
 	}
 }
 

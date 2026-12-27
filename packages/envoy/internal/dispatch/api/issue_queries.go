@@ -1829,6 +1829,9 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	}
 	read.issue.ExternalLinks = links
 	read.referencedByCount = issueCounts[read.issue.Key]
+	if err := projectReadIssue(ctx, s.deps.Store.Pool, &read.issue); err != nil {
+		return issueRead{}, err
+	}
 
 	if err := s.readIssueDetails(ctx, who, &read, parts.artifacts); err != nil {
 		return issueRead{}, err
