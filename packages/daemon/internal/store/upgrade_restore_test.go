@@ -323,7 +323,13 @@ func TestAClaimsStopArchivesTheStartsWrittenBeforeItAndHoldsNoClaim(t *testing.T
 			('LEGION-210', 'LEGION-210', 'legion', 'a stopped worker whose stop outlived no start', 'implementing', 1,
 				'in_progress', 'C', 1),
 			('LEGION-211', 'LEGION-211', 'legion', 'a stopped worker with no start at all', 'implementing', 1,
-				'in_progress', 'D', 1)`,
+				'in_progress', 'D', 1),
+			('LEGION-213', 'LEGION-213', 'legion', 'a stopped worker whose only start is a wake from before the stop',
+				'implementing', 1, 'in_progress', 'E', 1),
+			('LEGION-214', 'LEGION-214', 'legion', 'a stopped worker woken after its stop with a start from before it',
+				'implementing', 1, 'in_progress', 'F', 1),
+			('LEGION-215', 'LEGION-215', 'legion', 'a stopped worker woken after its stop', 'implementing', 1,
+				'in_progress', 'G', 1)`,
 		`insert into claims (token, project, tree, issue, role, generation, tree_epoch, session, session_file, state,
 			launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry,
 			stopped_at, last_start_row, retired_at_write_mark, locator) values
@@ -341,7 +347,13 @@ func TestAClaimsStopArchivesTheStartsWrittenBeforeItAndHoldsNoClaim(t *testing.T
 			('legion-legion-legion-210-tester', 'legion', 'LEGION-210', 'LEGION-210', 'tester', 1, 7, 'ses-v', '',
 				'retired', 0, 0, 0, 0, 1, 3, '2026-12-20T10:00:00Z', 900, 100, null),
 			('legion-legion-legion-211-tester', 'legion', 'LEGION-211', 'LEGION-211', 'tester', 1, 7, 'ses-w', '',
-				'retired', 0, 0, 0, 0, 1, 3, '2026-12-20T10:00:00Z', 0, 100, null)`,
+				'retired', 0, 0, 0, 0, 1, 3, '2026-12-20T10:00:00Z', 0, 100, null),
+			('legion-legion-legion-213-tester', 'legion', 'LEGION-213', 'LEGION-213', 'tester', 1, 7, 'ses-x', '',
+				'retired', 0, 0, 0, 0, 1, 3, '2026-12-20T10:00:00Z', 900, 100, null),
+			('legion-legion-legion-214-tester', 'legion', 'LEGION-214', 'LEGION-214', 'tester', 1, 7, 'ses-y', '',
+				'retired', 0, 0, 0, 0, 1, 3, '2026-12-20T10:00:00Z', 900, 100, null),
+			('legion-legion-legion-215-tester', 'legion', 'LEGION-215', 'LEGION-215', 'tester', 1, 7, 'ses-z', '',
+				'retired', 0, 0, 0, 0, 1, 3, '2026-12-20T10:00:00Z', 900, 100, null)`,
 		`insert into pending_task_deliveries (claim_token, delivery_id, task, phase, generation, queued_at,
 			marked_by, interrupted)
 			values ('`+stopped+`', 'outbox:42', 'Carry on.', 'implementing', 1, now(), '', false)`,
@@ -353,19 +365,34 @@ func TestAClaimsStopArchivesTheStartsWrittenBeforeItAndHoldsNoClaim(t *testing.T
 			(1005, 'supervise', 'LEGION-209',
 				'{"op":"start","tree":"LEGION-209","role":"tester","generation":1,"wakeKind":"backstop","wakeDetail":"idle"}',
 				0, now(), '', 85),
-			(1006, 'supervise', 'LEGION-210', '{"op":"start","tree":"LEGION-210","role":"tester","generation":1}', 0, now(), '', 120)`,
+			(1006, 'supervise', 'LEGION-210', '{"op":"start","tree":"LEGION-210","role":"tester","generation":1}', 0, now(), '', 120),
+			(1007, 'supervise', 'LEGION-213',
+				'{"op":"start","tree":"LEGION-213","role":"tester","generation":1,"wakeKind":"backstop","wakeDetail":"idle"}',
+				0, now(), '', 85),
+			(1008, 'supervise', 'LEGION-214', '{"op":"start","tree":"LEGION-214","role":"tester","generation":1}', 0, now(), '', 90),
+			(1009, 'supervise', 'LEGION-214',
+				'{"op":"start","tree":"LEGION-214","role":"tester","generation":1,"wakeKind":"backstop","wakeDetail":"idle"}',
+				0, now(), '', 110),
+			(1010, 'supervise', 'LEGION-215',
+				'{"op":"start","tree":"LEGION-215","role":"tester","generation":1,"wakeKind":"backstop","wakeDetail":"idle"}',
+				0, now(), '', 110)`,
 	)})
 
 	if held := rowsOf(t, st, `select token from claim_holds where conversion_id = $1 order by token`, conversion); len(held) != 0 {
 		t.Errorf("the conversion held %q, want no claim held: a claims stop withholds only the starts written before it", held)
 	}
-	if left := rowsOf(t, st, `select id::text from outbox where id between 1000 and 1100 order by id`); strings.Join(left, ",") != "1002,1003,1006" {
-		t.Errorf("the starts left queued = %q, want the starts written after each stop and the start of the claim no stop reached", left)
+	left := rowsOf(t, st, `select id::text from outbox where id between 1000 and 1100 order by id`)
+	if strings.Join(left, ",") != "1002,1003,1006,1009,1010" {
+		t.Errorf("the starts left queued = %q, want the starts written after each stop, the backstop wakes among them, "+
+			"and the start of the claim no stop reached", left)
 	}
 	archived := rowsOf(t, st, `select relation || ' ' || row_key || ' ' || reason from upgrade_archived_rows
 		where conversion_id = $1 order by relation, row_key`, conversion)
-	if want := "outbox 1001 superseded|outbox 1004 superseded|outbox 1005 superseded"; strings.Join(archived, "|") != want {
-		t.Errorf("the archived rows = %q, want %q: each start, the deleted backstop wake among them, whose mark is not "+
+	if want := []string{
+		"outbox 1001 superseded", "outbox 1004 superseded", "outbox 1005 superseded", "outbox 1007 superseded",
+		"outbox 1008 superseded",
+	}; strings.Join(archived, "|") != strings.Join(want, "|") {
+		t.Errorf("the archived rows = %q, want %q: each start, the deleted backstop wakes among them, whose mark is not "+
 			"greater than the stop's, and no claim", archived, want)
 	}
 	if got := oneRow(t, st, `select c.state || ' ' || (select count(*) from outbox o where o.issue = c.issue and o.kind = 'supervise'
@@ -379,6 +406,9 @@ func TestAClaimsStopArchivesTheStartsWrittenBeforeItAndHoldsNoClaim(t *testing.T
 		{token: "legion-legion-legion-209-tester", lo: 1006, hi: next},
 		{token: "legion-legion-legion-210-tester", lo: 900, hi: 1006},
 		{token: "legion-legion-legion-211-tester", lo: 1006, hi: next},
+		{token: "legion-legion-legion-213-tester", lo: 1006, hi: next},
+		{token: "legion-legion-legion-214-tester", lo: 1008, hi: 1009},
+		{token: "legion-legion-legion-215-tester", lo: 1009, hi: 1010},
 	}, []string{"legion-legion-legion-208-reviewer", "legion-legion-legion-208-planner", "legion-legion-legion-208-implementer"})
 }
 
@@ -556,49 +586,97 @@ func TestAConversionOwesTheStartOfAnUnfiredBackstopAtItsDueTime(t *testing.T) {
 			('LEGION-401', 'LEGION-401', 'legion', 'a release in flight', 'implementing', 1, 'in_progress', 'B', 1),
 			('LEGION-402', 'LEGION-402', 'legion', 'a committed release whose role holds a start', 'implementing', 1,
 				'in_progress', 'C', 1),
-			('LEGION-403', 'LEGION-403', 'legion', 'a role that runs again', 'implementing', 1, 'in_progress', 'D', 1)`,
+			('LEGION-403', 'LEGION-403', 'legion', 'a role that runs again', 'implementing', 1, 'in_progress', 'D', 1),
+			('LEGION-404', 'LEGION-404', 'legion', 'a released role an operator then stopped', 'implementing', 1,
+				'in_progress', 'E', 1),
+			('LEGION-405', 'LEGION-405', 'legion', 'a released role an operator then suspended', 'implementing', 1,
+				'in_progress', 'F', 1),
+			('LEGION-406', 'LEGION-406', 'legion', 'two claims of one role a release stopped', 'implementing', 1,
+				'in_progress', 'G', 1)`,
 		`insert into claims (token, project, tree, issue, role, generation, tree_epoch, session, session_file, state,
 			launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry,
 			suspended_by, locator) values
 			('legion-legion-legion-400-tester', 'legion', 'LEGION-400', 'LEGION-400', 'tester', 1, 7, 'ses-a', '',
+				'suspended', 0, 0, 0, 0, 1, 3, 'released', null),
+			('legion-legion-legion-400-reviewer', 'legion', 'LEGION-400', 'LEGION-400', 'reviewer', 1, 7, 'ses-a', '',
 				'suspended', 0, 0, 0, 0, 1, 3, 'released', null),
 			('legion-legion-legion-401-tester', 'legion', 'LEGION-401', 'LEGION-401', 'tester', 1, 7, 'ses-b', '',
 				'suspended', 0, 0, 0, 0, 1, 3, 'released', null),
 			('legion-legion-legion-402-tester', 'legion', 'LEGION-402', 'LEGION-402', 'tester', 1, 7, 'ses-c', '',
 				'suspended', 0, 0, 0, 0, 1, 3, 'released', null),
 			('legion-legion-legion-403-tester', 'legion', 'LEGION-403', 'LEGION-403', 'tester', 1, 7, 'ses-d', '',
-				'idle', 0, 0, 0, 0, 1, 3, '', '`+locatorOf("legion-legion-legion-403-tester", "4242:1")+`')`,
+				'idle', 0, 0, 0, 0, 1, 3, '', '`+locatorOf("legion-legion-legion-403-tester", "4242:1")+`'),
+			('legion-legion-legion-406-reviewer', 'legion', 'LEGION-406', 'LEGION-406', 'reviewer', 1, 7, 'ses-g', '',
+				'suspended', 0, 0, 0, 0, 1, 3, 'released', null),
+			('legion-legion-legion-406-alice', 'legion', 'LEGION-406', 'LEGION-406', 'reviewer', 1, 7, 'ses-h', '',
+				'suspended', 0, 0, 0, 0, 1, 3, 'released', null)`,
+		`insert into claims (token, project, tree, issue, role, generation, tree_epoch, session, session_file, state,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry,
+			suspended_by, stopped_at, last_start_row, retired_at_write_mark) values
+			('legion-legion-legion-404-tester', 'legion', 'LEGION-404', 'LEGION-404', 'tester', 1, 7, 'ses-e', '',
+				'retired', 0, 0, 0, 0, 1, 3, '', '2026-12-20T10:00:00Z', 900, 100),
+			('legion-legion-legion-405-tester', 'legion', 'LEGION-405', 'LEGION-405', 'tester', 1, 7, 'ses-f', '',
+				'suspended', 0, 0, 0, 0, 1, 3, 'operator', '2026-12-20T10:00:00Z', 900, 0)`,
 		`insert into issue_releases (project, issue, generation, boundary_row, started_row, role, first_row, last_row,
 			kind, committed, suspended) values
-			('legion', 'LEGION-400', 1, 900, 0, 'tester', 900, 905, 'idle', true, '{legion-legion-legion-400-tester}'),
+			('legion', 'LEGION-400', 1, 900, 0, 'tester', 900, 905, 'idle', true,
+				'{legion-legion-legion-400-tester,legion-legion-legion-400-reviewer}'),
 			('legion', 'LEGION-401', 1, 910, 0, 'tester', 910, 915, 'idle', false, '{legion-legion-legion-401-tester}'),
-			('legion', 'LEGION-402', 1, 920, 0, 'tester', 920, 925, 'idle', true, '{legion-legion-legion-402-tester}')`,
+			('legion', 'LEGION-402', 1, 920, 0, 'tester', 920, 925, 'idle', true, '{legion-legion-legion-402-tester}'),
+			('legion', 'LEGION-404', 1, 930, 0, 'tester', 930, 935, 'idle', true, '{legion-legion-legion-404-tester}'),
+			('legion', 'LEGION-405', 1, 940, 0, 'tester', 940, 945, 'idle', true, '{legion-legion-legion-405-tester}'),
+			('legion', 'LEGION-406', 1, 950, 0, 'reviewer', 950, 955, 'idle', true,
+				'{legion-legion-legion-406-reviewer,legion-legion-legion-406-alice}')`,
 		`insert into outbox (id, kind, issue, payload, attempts, next_at, last_error) values
 			(1020, 'supervise', 'LEGION-402', '{"op":"start","tree":"LEGION-402","role":"tester","generation":1}',
 				0, '2026-12-26T10:00:00Z', '')`,
 		`insert into pod_wake_backstops (project, issue, role, release_id, due_at, fired, claim, armed_at) values
 			('legion', 'LEGION-400', 'tester', 0, '2030-01-01T10:00:00Z', false, '', '2026-12-20T09:00:00Z'),
+			('legion', 'LEGION-400', 'reviewer', 0, '2030-01-09T10:00:00Z', false, '', '2026-12-20T09:00:00Z'),
 			('legion', 'LEGION-401', 'tester', 0, '2030-01-02T10:00:00Z', false, 'legion-legion-legion-401-tester',
 				'2026-12-20T09:00:00Z'),
 			('legion', 'LEGION-402', 'tester', 0, '2030-01-03T10:00:00Z', false, '', '2026-12-20T09:00:00Z'),
-			('legion', 'LEGION-403', 'tester', 0, '2030-01-04T10:00:00Z', false, '', '2026-12-20T09:00:00Z')`,
+			('legion', 'LEGION-403', 'tester', 0, '2030-01-04T10:00:00Z', false, '', '2026-12-20T09:00:00Z'),
+			('legion', 'LEGION-404', 'tester', 0, '2030-01-05T10:00:00Z', false, 'legion-legion-legion-404-tester',
+				'2026-12-20T09:00:00Z'),
+			('legion', 'LEGION-405', 'tester', 0, '2030-01-06T10:00:00Z', false, 'legion-legion-legion-405-tester',
+				'2026-12-20T09:00:00Z'),
+			('legion', 'LEGION-406', 'reviewer', 0, '2030-01-07T10:00:00Z', false, 'legion-legion-legion-406-reviewer',
+				'2026-12-20T09:00:00Z'),
+			('legion', 'LEGION-406', 'reviewer', 0, '2030-01-08T10:00:00Z', false, 'legion-legion-legion-406-alice',
+				'2026-12-20T09:00:00Z')`,
 	)})
 
-	starts := rowsOf(t, st, `select issue || ' due ' || to_char(next_at at time zone 'UTC', 'YYYY-MM-DD HH24:MI')
-		from outbox where kind = 'supervise' and payload->>'op' = 'start' and issue like 'LEGION-40%' order by issue, id`)
+	starts := rowsOf(t, st, `select issue || ' ' || coalesce(payload->>'claim', payload->>'role') || ' due ' ||
+		to_char(next_at at time zone 'UTC', 'YYYY-MM-DD HH24:MI')
+		from outbox where kind = 'supervise' and payload->>'op' = 'start' and issue like 'LEGION-40%' order by 1`)
 	want := []string{
-		"LEGION-400 due 2030-01-01 10:00",
-		"LEGION-401 due 2030-01-02 10:00",
-		"LEGION-402 due 2026-12-26 10:00",
+		"LEGION-400 reviewer due 2030-01-09 10:00",
+		"LEGION-400 tester due 2030-01-01 10:00",
+		"LEGION-401 tester due 2030-01-02 10:00",
+		"LEGION-402 tester due 2026-12-26 10:00",
+		"LEGION-406 legion-legion-legion-406-alice due 2030-01-08 10:00",
+		"LEGION-406 reviewer due 2030-01-07 10:00",
 	}
 	if strings.Join(starts, "|") != strings.Join(want, "|") {
-		t.Errorf("the starts = %q, want %q: one owed resume start due when the backstop of the stopped role was due, "+
-			"the start a role already held kept as it was, and none for a role that runs again", starts, want)
+		t.Errorf("the starts = %q, want %q: one owed resume start for each claim its release still stops, due when "+
+			"that claim's own backstop was due, the start a role already held kept as it was, and none for a role "+
+			"that runs again or that an operator stopped or suspended after the release", starts, want)
 	}
 	archived := rowsOf(t, st, `select (row_image->>'issue') || ' ' || reason from upgrade_archived_rows
-		where conversion_id = $1 and relation = 'pod_wake_backstops' order by row_image->>'issue'`, conversion)
-	if want := "LEGION-402 cancelled|LEGION-403 cancelled"; strings.Join(archived, "|") != want {
+		where conversion_id = $1 and relation = 'pod_wake_backstops' order by 1`, conversion)
+	if want := []string{
+		"LEGION-402 cancelled", "LEGION-403 cancelled", "LEGION-404 cancelled", "LEGION-405 cancelled",
+	}; strings.Join(archived, "|") != strings.Join(want, "|") {
 		t.Errorf("the archived backstops = %q, want %q", archived, want)
+	}
+	obligations := rowsOf(t, st, `select claim_token from release_obligations where conversion_id = $1 order by 1`, conversion)
+	if want := []string{
+		"legion-legion-legion-400-reviewer", "legion-legion-legion-400-tester", "legion-legion-legion-401-tester",
+		"legion-legion-legion-402-tester", "legion-legion-legion-406-alice", "legion-legion-legion-406-reviewer",
+	}; strings.Join(obligations, "|") != strings.Join(want, "|") {
+		t.Errorf("the release obligations = %q, want %q: a release owes nothing to a claim an operator stopped or "+
+			"suspended after it", obligations, want)
 	}
 	if owed := oneRow(t, st, `select to_char(o.next_at at time zone 'UTC', 'YYYY-MM-DD HH24:MI') from release_obligations r
 		join outbox o on o.id = r.owed_start_row

@@ -68,7 +68,6 @@ type conversionRepairStep struct {
 func conversionRepairSteps() []conversionRepairStep {
 	return []conversionRepairStep{
 		{"person holds", restorePersonHolds},
-		{"owed resume starts", restoreOwedResumeStarts},
 		{"translated backstop starts", restoreTranslatedStarts},
 		{"stop marks", restoreStopMarks},
 		{"pause stops", restorePauseStops},
@@ -298,35 +297,6 @@ func restoreReleaseObligations(ctx context.Context, tx *pg.MigrationTx, c *upgra
 	return nil
 }
 
-func restoreOwedResumeStarts(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion) error {
-	if _, err := tx.Exec(ctx, `with inserted as (
-			select row_key::bigint as id from upgrade_inserted_rows
-			where conversion_id = $1 and version = $2 and relation = 'outbox'),
-		stripped as (
-			select distinct on (row_key) (row_image->>'id')::bigint as id from upgrade_captured_rows
-			where conversion_id = $1 and version = $2 and relation = 'outbox'
-				and coalesce((row_image->'payload'->>'releaseResume')::boolean, false)
-			order by row_key, statement),
-		duplicates as (
-			select o.id, to_jsonb(o) as row_image from inserted i
-			join outbox o on o.id = i.id
-			join claims c on c.issue = o.issue
-				and c.token = `+claimNamedBy("o.payload")+`
-			where exists (select 1 from stripped s join outbox older on older.id = s.id
-				where older.id < o.id and older.issue = o.issue and older.kind = 'supervise'
-					and older.payload->>'op' = 'start'
-					and `+claimNamedBy("older.payload")+` = c.token)),
-		archived as (
-			insert into upgrade_archived_rows (conversion_id, relation, row_key, reason, row_image)
-			select $1, 'outbox', d.id::text, $3, d.row_image from duplicates d
-			on conflict do nothing returning row_key)
-		delete from outbox o using duplicates d where o.id = d.id`,
-		c.id, versionIdleReleaseRemoved, archiveSuperseded); err != nil {
-		return fmt.Errorf("keep the older row of each resume start the upgrade queued twice: %w", err)
-	}
-	return nil
-}
-
 func restoreBackstopResumeStarts(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion) error {
 	if _, err := tx.Exec(ctx, `with backstops as (
 			select distinct on (row_key) row_key, row_image from upgrade_captured_rows
@@ -363,10 +333,11 @@ func restoreBackstopResumeStarts(ctx context.Context, tx *pg.MigrationTx, c *upg
 	return nil
 }
 
-var translatedBackstopWakes = `wakes as (
+var translatedBackstopWakes = supersededByStopMark + `,
+	wakes as (
 		select distinct on (row_key) row_key, (row_image->>'id')::bigint as wake_id, row_image as wake_image
 		from upgrade_captured_rows
-		where conversion_id = $1 and version = $2 and relation = 'outbox'
+		where conversion_id = $1 and version = $3 and relation = 'outbox'
 			and row_image->'payload'->>'wakeKind' = 'backstop'
 		order by row_key, statement),
 	owed as (select w.* from wakes w
@@ -378,7 +349,8 @@ var translatedBackstopWakes = `wakes as (
 			and not (cap.row_image is not null and ` + capturedStopMark + `
 				and coalesce((w.wake_image->>'write_mark')::bigint, 0) <= (cap.row_image->>'retired_at_write_mark')::bigint)
 			and not exists (select 1 from outbox o where ` + startOfClaim + ` and o.id <> w.wake_id
-				and o.payload->'obligation' is not distinct from w.wake_image->'payload'->'obligation'))`
+				and o.payload->'obligation' is not distinct from w.wake_image->'payload'->'obligation'
+				and not exists (select 1 from superseded s where s.id = o.id)))`
 
 func restoreTranslatedStarts(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion) error {
 	columns, err := insertableColumns(ctx, tx, "outbox")
@@ -392,15 +364,15 @@ func restoreTranslatedStarts(ctx context.Context, tx *pg.MigrationTx, c *upgrade
 		select `+columns.selected("restored")+` from translated t
 		cross join lateral jsonb_populate_record(null::outbox, t.row_image) as restored
 		where not exists (select 1 from outbox o where o.id = t.wake_id)`,
-		c.id, versionBackstopWakesRemoved); err != nil {
+		c.id, versionStopRuleMarksRemoved, versionBackstopWakesRemoved); err != nil {
 		return fmt.Errorf("translate each still-owed backstop wake into a supported start: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `with `+translatedBackstopWakes+`
 		insert into upgrade_archived_rows (conversion_id, relation, row_key, reason, row_image)
-		select $1, 'outbox', w.row_key, $3, w.wake_image from wakes w
+		select $1, 'outbox', w.row_key, $4, w.wake_image from wakes w
 		where not exists (select 1 from owed o where o.row_key = w.row_key)
 		on conflict do nothing`,
-		c.id, versionBackstopWakesRemoved, archiveSuperseded); err != nil {
+		c.id, versionStopRuleMarksRemoved, versionBackstopWakesRemoved, archiveSuperseded); err != nil {
 		return fmt.Errorf("archive each backstop wake no claim still owes: %w", err)
 	}
 	return nil
