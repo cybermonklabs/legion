@@ -54,22 +54,22 @@ func TestClaudeBridgeNamesAClaudeItCannotStart(t *testing.T) {
 	}
 }
 
-func TestClaudeBridgeSharesTheCheckoutItStartsInBeforeClaudeCodeStarts(t *testing.T) {
+func TestClaudeBridgeHoldsTheModelRouteOfARoleWithAKeyInItsEnvironment(t *testing.T) {
 	t.Parallel()
-	stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	checkout, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	configDir := t.TempDir()
-	startClaudeBridge(t, "readlink \"$CLAUDE_CONFIG_DIR/skills\" > \"$CLAUDE_CONFIG_DIR/seen\"\ntouch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n",
-		stdout, "CLAUDE_CONFIG_DIR="+configDir)
-	seen, err := os.ReadFile(filepath.Join(configDir, "seen"))
-	if want := filepath.Join(checkout, ".claude", "skills") + "\n"; err != nil || string(seen) != want {
-		t.Errorf("Claude Code started with its skills linked to %q (%v), want the checkout's, %q", seen, err, want)
+	for key, want := range map[string]string{"the-deployments-key": "1", "": ""} {
+		t.Run("key="+key, func(t *testing.T) {
+			t.Parallel()
+			stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen := filepath.Join(t.TempDir(), "seen")
+			startClaudeBridge(t, "printf %s \"$CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST\" > \"$SEEN\"\ntouch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n",
+				stdout, "SEEN="+seen, "ANTHROPIC_API_KEY="+key, "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=")
+			if got, err := os.ReadFile(seen); err != nil || string(got) != want {
+				t.Errorf("Claude Code started with CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=%q (%v), want %q", got, err, want)
+			}
+		})
 	}
 }
 

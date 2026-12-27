@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const claudeBridgeUsage = "usage: legion claude-bridge -- <claude argv…>"
@@ -31,14 +29,6 @@ func newClaudeBridgeCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-func shareCheckout(env []string) error {
-	checkout, err := os.Getwd()
-	if err != nil {
-		return fmt.Errorf("read the role's starting directory: %w", err)
-	}
-	return claudelaunch.ShareCheckout(shimwire.EnvValue(env, runtime.ClaudeConfigDirVariable), checkout)
-}
-
 func runClaudeBridge(ctx context.Context, cmd *cobra.Command, args []string, stdout, stderr io.Writer) int {
 	defer podLogs(stderr)()
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGHUP)
@@ -46,16 +36,12 @@ func runClaudeBridge(ctx context.Context, cmd *cobra.Command, args []string, std
 	argv, err := afterDash(cmd, args)
 	var cfg claudebridge.Config
 	if err == nil {
-		cfg, err = claudebridge.Configure(argv, os.Environ())
+		cfg, err = claudebridge.Configure(argv, claudelaunch.HoldModelRoute(os.Environ()))
 	}
 	if err != nil {
 		redact.PrintRefusal(stderr, "legion claude-bridge", err)
 		fmt.Fprintln(stderr, claudeBridgeUsage)
 		return 2
-	}
-	if err := shareCheckout(cfg.Env); err != nil {
-		redact.PrintRefusal(stderr, "legion claude-bridge", err)
-		return 1
 	}
 	frames, release, err := ownDescriptor(stdout)
 	if err != nil {

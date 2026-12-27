@@ -1392,7 +1392,7 @@ The loader refuses a role on a harness that cannot run it and names both.
 
 For a Claude Code role the pane's shim runs `legion claude-bridge -- claude -p --input-format stream-json
 --output-format stream-json --verbose --replay-user-messages --thinking-display summarized
---permission-mode bypassPermissions --setting-sources user --strict-mcp-config …`.
+--permission-mode bypassPermissions --strict-mcp-config …`.
 With `--replay-user-messages` Claude Code re-emits each user message it takes,
 and the bridge acknowledges an Envoy delivery only after that echo.
 The bridge's `LEGION_CLAUDE_INBOX` socket also exposes a watch of the running turn and a stop for the turn that watch named.
@@ -1406,10 +1406,6 @@ The claim's own Claude Code directory, `<state_dir>/claude/<claim token>`, is th
 `legion`, running claude-envoy's `dist/envoy-channel.js` on bun) and that server's phase-reminder
 state file, one per session,
 and it outlives every launch of the claim. A fresh launch passes `--session-id <new id>` and seeds the transcript.
-Claude Code reads the settings of that directory and no others (`--setting-sources user`), so the deployment alone decides where a role's model calls go, which credential they carry and which hooks run.
-The repository's `.claude/settings.json` and `.claude/settings.local.json` have no effect on a role.
-The repository's own text still reaches the role: at each launch the bridge links the directory's `skills`, `commands`, `agents` and `rules` to those of the checkout's `.claude`, and writes a `CLAUDE.md` there that imports the checkout's `CLAUDE.md` and `.claude/CLAUDE.md`.
-A `CLAUDE.md` in a folder below the checkout's root, and a `CLAUDE.local.md`, do not load by themselves.
 A relaunch passes `--resume <id>`, read from the transcript the claim registered, so a killed pane comes back as the same Claude Code session.
 The bridge holds prompts and deliveries on resume until Claude Code answers `initialize` or the 30-second wait expires.
 If a role switches between Oh My Pi and Claude Code, the next launch starts a fresh session.
@@ -1455,6 +1451,11 @@ Claude Code roles alone goes in the claim's directory instead, before the claim 
 the live proof, writes it. In a pod the route is the operator's the same way: `provider_keys`
 carries `ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL`, which are not
 credentials, go in `runtime.kubernetes.pod.env` (`docs/kubernetes/configuration.md`, "Configuration").
+Where `ANTHROPIC_API_KEY` is in the role's environment, `legion claude-bridge` sets `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1` for Claude Code.
+Claude Code then takes its model address, its proxy and its key from that environment and from no settings file, so the repository's `.claude/settings.json` and `.claude/settings.local.json` cannot send a role's model calls to another address.
+The role's own `settings.json` cannot name the address either: `ANTHROPIC_BASE_URL` goes in the environment beside the key.
+This does not keep the key from the repository's code: a command, a test or a hook of the repository runs as the role and can read what the role can.
+It does not apply to a role whose key comes from an `apiKeyHelper`, which Claude Code ignores under that variable: the bridge leaves it out there, and the repository's settings can still name another address.
 
 ### How a harness plugs in
 
