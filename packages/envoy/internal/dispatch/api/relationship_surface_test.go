@@ -350,8 +350,8 @@ func TestRelationshipSurfaceKeepsEveryPublicCaller(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				drive := drives[name]
 				target := world.fill(t, drive.target)
-				baseline := pair.baseline.serve(t, writer.request(t, target))
-				pair.baseline.awaitWork(t)
+				baseline := pair.owner.serve(t, writer.request(t, target))
+				pair.owner.awaitWork(t)
 				request := pair.request.serve(t, writer.request(t, target))
 				pair.request.awaitWork(t)
 				if baseline.Code != max(http.StatusOK, drive.status) {
@@ -429,7 +429,7 @@ func relationshipCompareWrite(t *testing.T, test relationshipSurfaceCase) {
 					pair := newAllPublicPairOn(t, tour.served.deps, database)
 					server := pair.request
 					if asOwner {
-						server = pair.baseline
+						server = pair.owner
 					}
 					before := relationshipStoredRows(t, database)
 					answer := server.serve(t, tour.request(t, test.route, request, writeKey))

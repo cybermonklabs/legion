@@ -20,12 +20,8 @@ type requestPart struct {
 	form   settingsForm
 }
 
-// OpenRequestPool opens a request pool beside system, the pool the migrations have run on, since
-// they make RequestRole. Its connections run as RequestRole from their first statement, and each
-// transaction sets the role again, so a connection whose role was reset serves no request as the
-// tables' owner. It refuses to open unless the role is RequestRole, is no superuser, cannot bypass
-// row security and owns nothing in schema public: under any other role, row security would not
-// hold a request. Closing system closes it.
+// OpenRequestPool opens a pool whose connections run as RequestRole and whose SQL requires a viewer.
+// It refuses effective ownership and privileges that can bypass row security. Closing system closes the request pool.
 func OpenRequestPool(ctx context.Context, system *Pool) (*Pool, error) {
 	return openRequestPool(ctx, system, asRequestRole, system.sizes.Request)
 }
@@ -96,14 +92,18 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 
 func checkRequestRole(ctx context.Context, q Queryer) error {
 	var role string
-	var superuser, bypasses bool
-	var owned int
-	if err := q.QueryRow(ctx, `
-		select r.rolname::text, r.rolsuper, r.rolbypassrls,
-			(select count(*) from pg_catalog.pg_class c
-			 where c.relowner = r.oid and c.relnamespace = 'public'::regnamespace)
-		from pg_catalog.pg_roles r where r.rolname = current_user
-	`).Scan(&role, &superuser, &bypasses, &owned); err != nil {
+	var superuser, bypasses, createsRoles, replicates, createsObjects, administersRoles, serverFiles, unfiltered, ownsFunctions bool
+	var owned, inherited int
+	if err := q.QueryRow(ctx, `select r.rolname::text, r.rolsuper, r.rolbypassrls, r.rolcreaterole, r.rolreplication,
+		(select count(*) from pg_catalog.pg_class c where c.relowner = r.oid and c.relnamespace = 'public'::regnamespace),
+		(select count(*) from pg_catalog.pg_class c where c.relowner <> r.oid and c.relnamespace = 'public'::regnamespace and pg_catalog.pg_has_role(r.oid, c.relowner, 'USAGE')),
+		pg_catalog.has_schema_privilege(r.oid, 'public', 'CREATE'),
+		exists (select from pg_catalog.pg_roles other where other.oid <> r.oid and pg_catalog.pg_has_role(r.oid, other.oid, 'MEMBER WITH ADMIN OPTION')),
+		exists (select from pg_catalog.pg_roles other where other.rolname in ('pg_read_server_files', 'pg_write_server_files', 'pg_execute_server_program') and pg_catalog.pg_has_role(r.oid, other.oid, 'USAGE')),
+		exists (select from pg_catalog.pg_class c where c.relnamespace = 'public'::regnamespace and c.relrowsecurity and (pg_catalog.has_table_privilege(r.oid, c.oid, 'TRUNCATE, TRIGGER') or pg_catalog.has_any_column_privilege(r.oid, c.oid, 'REFERENCES'))),
+		exists (select from pg_catalog.pg_proc p where p.pronamespace = 'public'::regnamespace and pg_catalog.pg_has_role(r.oid, p.proowner, 'USAGE'))
+		from pg_catalog.pg_roles r where r.rolname = current_user`).Scan(&role, &superuser, &bypasses, &createsRoles, &replicates,
+		&owned, &inherited, &createsObjects, &administersRoles, &serverFiles, &unfiltered, &ownsFunctions); err != nil {
 		return fmt.Errorf("store: read the role that requests run as: %w", err)
 	}
 	var faults []string
@@ -116,8 +116,32 @@ func checkRequestRole(ctx context.Context, q Queryer) error {
 	if bypasses {
 		faults = append(faults, "can bypass row security")
 	}
+	if createsRoles {
+		faults = append(faults, "can create roles")
+	}
+	if replicates {
+		faults = append(faults, "can replicate database contents")
+	}
 	if owned > 0 {
 		faults = append(faults, fmt.Sprintf("owns %d relations of schema public", owned))
+	}
+	if inherited > 0 {
+		faults = append(faults, fmt.Sprintf("inherits ownership of %d relations of schema public", inherited))
+	}
+	if createsObjects {
+		faults = append(faults, "can create objects in schema public")
+	}
+	if administersRoles {
+		faults = append(faults, "can administer another role")
+	}
+	if serverFiles {
+		faults = append(faults, "inherits server file or program privileges")
+	}
+	if unfiltered {
+		faults = append(faults, "holds TRUNCATE, TRIGGER or REFERENCES on a relation with row security")
+	}
+	if ownsFunctions {
+		faults = append(faults, "owns or inherits ownership of functions in schema public")
 	}
 	if len(faults) == 0 {
 		return nil

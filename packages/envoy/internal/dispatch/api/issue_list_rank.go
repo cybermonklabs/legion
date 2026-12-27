@@ -29,37 +29,49 @@ const (
 )
 
 var (
-	rankListingsV1 = [rankScopeProjects]rankListingTexts{
-		rankScopeAll:        rankListingTextsOf(false, rankArmAllV1, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank}), true),
-		rankScopeOneProject: rankListingTextsOf(false, rankArmOne, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank}), true),
-	}
-	rankListingsV2 = func() map[bool][rankScopeProjects + 1]rankListingTexts {
-		texts := map[bool][rankScopeProjects + 1]rankListingTexts{}
-		for _, descending := range []bool{false, true} {
-			order := issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank, Descending: descending})
-			var scoped [rankScopeProjects + 1]rankListingTexts
-			for scope, arm := range [rankScopeProjects + 1]string{rankScopeAll: rankArmAllV2, rankScopeOneProject: rankArmOne, rankScopeProjects: rankArmProjects} {
-				scoped[scope] = rankListingTextsOf(true, arm, order, true)
-			}
-			texts[descending] = scoped
-		}
-		return texts
-	}()
-	reverseStatusListingsV2 = rankListingTextsOf(true, issueListProjectFilterV2,
-		issueStatusCase+` desc, i.rank desc, i.created_at desc, i.key desc`, false)
+	rankListingsV1, rankListingsV1Limited = rankListingsV1Of(false), rankListingsV1Of(true)
+	rankListingsV2, rankListingsV2Limited = rankListingsV2Of(false), rankListingsV2Of(true)
+
+	reverseStatusListingsV2, reverseStatusListingsV2Limited = reverseStatusListingsV2Of(false), reverseStatusListingsV2Of(true)
 )
+
+func rankListingsV1Of(limited bool) [rankScopeProjects]rankListingTexts {
+	order := issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank})
+	return [rankScopeProjects]rankListingTexts{
+		rankScopeAll:        rankListingTextsOf(false, rankArmAllV1, order, true, limited),
+		rankScopeOneProject: rankListingTextsOf(false, rankArmOne, order, true, limited),
+	}
+}
+
+func rankListingsV2Of(limited bool) map[bool][rankScopeProjects + 1]rankListingTexts {
+	texts := map[bool][rankScopeProjects + 1]rankListingTexts{}
+	for _, descending := range []bool{false, true} {
+		order := issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank, Descending: descending})
+		var scoped [rankScopeProjects + 1]rankListingTexts
+		for scope, arm := range [rankScopeProjects + 1]string{rankScopeAll: rankArmAllV2, rankScopeOneProject: rankArmOne, rankScopeProjects: rankArmProjects} {
+			scoped[scope] = rankListingTextsOf(true, arm, order, true, limited)
+		}
+		texts[descending] = scoped
+	}
+	return texts
+}
+
+func reverseStatusListingsV2Of(limited bool) rankListingTexts {
+	return rankListingTextsOf(true, issueListProjectFilterV2,
+		issueStatusCase+` desc, i.rank desc, i.created_at desc, i.key desc`, false, limited)
+}
 
 func rankScopeOf(projects int) rankScope {
 	return rankScope(min(projects, int(rankScopeProjects)))
 }
 
-func rankListingTextsOf(v2 bool, arm, order string, indexed bool) rankListingTexts {
+func rankListingTextsOf(v2 bool, arm, order string, indexed, limited bool) rankListingTexts {
 	filters, projectArm, parameters := issueListFilters, issueListProjectFilter, issueListFiltersParameters
 	if v2 {
 		filters, projectArm, parameters = issueListFiltersV2, issueListProjectFilterV2, issueListFiltersV2Parameters
 	}
 	filters = strings.Replace(filters, projectArm, arm, 1)
-	priorityTerms := issuePriorityFilterTermsOver(arm)
+	priorityTerms := issuePriorityFilterTermsOver(arm, limited)
 	build := func(pinned, paged, routed bool, source issueListingSource) string {
 		filters := filters
 		if routed {
@@ -74,7 +86,7 @@ func rankListingTextsOf(v2 bool, arm, order string, indexed bool) rankListingTex
 			pageFilters = "where " + arm + " and exists (select 1 " +
 				strings.Replace(filters, "where "+arm, "where true", 1) + " offset 0)"
 		}
-		return orderedIssueListingQuery(filters, priorityTerms, parameters, pinned, paged, true, source, order, pageFilters)
+		return orderedIssueListingQuery(filters, priorityTerms, parameters, pinned, paged, true, source, order, pageFilters, limited)
 	}
 	shapes := func(source issueListingSource, routed bool) listingShapes {
 		return listingShapesOf(func(pinned, paged bool) string { return build(pinned, paged, routed, source) })

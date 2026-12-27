@@ -169,8 +169,12 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 				issue = after.unprovenArchitectIssue
 			}
 			named := *issue
-			if !projectSeen(ctx)(legionProjectOf(named)) {
-				named = "an ancestor"
+			seen, err := seenIssueKeys(ctx, q, []string{named})
+			if err != nil {
+				return statusAuthorization{}, err
+			}
+			if len(seen) == 0 {
+				named = hiddenAncestor
 			}
 			return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: %s", step.key, step.statusBefore,
 				unprovenRoleHolderNotice(named, specWriterArchitectRole, session)))
@@ -217,7 +221,11 @@ func (s *server) refuseUnauthorizedCloseBeforeSettlement(ctx context.Context, ca
 	if err != nil {
 		return err
 	}
-	q, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	options := pgx.TxOptions{AccessMode: pgx.ReadOnly}
+	if admittedIssueWriteProject(ctx) != "" {
+		options.AccessMode = pgx.ReadWrite
+	}
+	q, err := pool.BeginTx(ctx, options)
 	if err != nil {
 		return err
 	}

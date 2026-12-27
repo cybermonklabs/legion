@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -269,7 +270,7 @@ func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
 	t.Parallel()
 	w := newFallbackWorld(t, testServerOptions{})
 	const recordID = "5d0c9f1e-6a43-4b8e-9b0e-2f4c1a7d3e55"
-	ctx := withSearchTrace(t.Context(), &searchTrace{id: recordID})
+	ctx := withSearchTrace(withRequestViewer(w.served.requestContext(t.Context()), model.BrowserActor("alice")), &searchTrace{id: recordID})
 	createSearchIssue(t, w.handler, "FALL", "Keeper ledger", strings.Repeat("The lighthouse keeper logs the tide at dawn. ", 4000))
 	drainSearchItems(t, ctx, w.database)
 	parameters := searchParameters{text: fallbackParagraph(fallbackAbsentPhrase), limit: searchDefaultLimit, viewer: everyProjectViewer}

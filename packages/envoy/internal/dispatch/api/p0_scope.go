@@ -160,8 +160,7 @@ type priorityMove struct {
 	// down the write moves, in the order issueChangedFields names them, and none where it moves
 	// neither. A move of priority_from alone counts, as when an own 0 is set or cleared under a P0
 	// issue.
-	changed    []string
-	hideSource bool
+	changed []string
 }
 
 // makesP0 reports whether the write makes the priority the issue resolves to go from 1 to 3, or
@@ -183,15 +182,11 @@ func (move priorityMove) makesP0() bool {
 // It takes no lock. writeIssue reads it once, under the dependency lock that every write of a
 // priority or a parent takes and before any owner lock, so the priorities and the parents it reads
 // stand until the write commits, and a write that moves nothing under key locks no issue there;
-// refuseP0BeforeSettlement reads it on the pool, before a close settles the issue's documents.
+// refuseP0BeforeSettlement reads it before a close settles the issue's documents, on the pool or in
+// a transaction of its own (readIssueWritePreflight).
 func readPriorityMove(ctx context.Context, q queryer, key string, write p0Write) (priorityMove, error) {
 	if viewerHidesRows(ctx) {
 		project, private, err := issueProject(ctx, q, key)
-		if err == nil && project == "" {
-			if listed := admittedIssueWriteProject(ctx); listed != "" {
-				project, private, err = listedIssueProject(ctx, q, key, listed)
-			}
-		}
 		if err != nil || project == "" || !seesAnswerProject(ctx, "", project, private) {
 			return priorityMove{}, err
 		}
@@ -225,13 +220,6 @@ func readPriorityMove(ctx context.Context, q queryer, key string, write p0Write)
 			return priorityMove{}, err
 		}
 		move.after = passedDownPriority(*parent, above.own, above.resolved, above.from)
-	}
-	if viewerHidesRows(ctx) && move.after.from != nil {
-		seen, err := seenIssueKeys(ctx, q, []string{*move.after.from})
-		if err != nil {
-			return priorityMove{}, err
-		}
-		move.hideSource = len(seen) == 0
 	}
 	if !intPointersEqual(move.before.priority, move.after.priority) {
 		move.changed = append(move.changed, "resolved_priority")
@@ -329,7 +317,7 @@ func decidePatchP0(ctx context.Context, q queryer, writer issueWriter, project, 
 		return patchP0NoController, err
 	}
 	if role == "" {
-		return patchP0NoController, patchP0Refusal(ctx, key, write, move, decision)
+		return patchP0NoController, patchP0Refusal(ctx, q, key, write, move, decision)
 	}
 	return decision, nil
 }
@@ -345,12 +333,12 @@ func recheckPatchP0(ctx context.Context, tx pgx.Tx, decision patchP0Decision, pr
 		return "", err
 	}
 	if !matched {
-		return "", patchP0Refusal(ctx, key, write, move, decision)
+		return "", patchP0Refusal(ctx, tx, key, write, move, decision)
 	}
 	return controllerRoleName, nil
 }
 
-func patchP0Refusal(ctx context.Context, key string, write p0Write, move priorityMove, decision patchP0Decision) error {
+func patchP0Refusal(ctx context.Context, q store.Queryer, key string, write p0Write, move priorityMove, decision patchP0Decision) error {
 	if decision == patchP0OwnNeedsController {
 		return missingScopeError(model.ScopeP0, p0ScopeRefusal)
 	}
@@ -358,8 +346,12 @@ func patchP0Refusal(ctx context.Context, key string, write p0Write, move priorit
 		return missingScopeError(model.ScopeP0, p0MoveRefusal(key, *write.parent))
 	}
 	from := *move.after.from
-	if move.hideSource {
-		from = "an ancestor"
+	seen, err := seenIssueKeys(ctx, q, []string{from})
+	if err != nil {
+		return err
+	}
+	if len(seen) == 0 {
+		from = hiddenAncestor
 	}
 	return missingScopeError(model.ScopeP0, p0ClearRefusal(key, from))
 }
@@ -367,9 +359,10 @@ func patchP0Refusal(ctx context.Context, key string, write p0Write, move priorit
 // refuseP0BeforeSettlement is the p0 checks of a PATCH that closes the issue key, asked before the
 // close settles the issue's documents (settleIssueBeforeClose), which writes document versions and
 // asks. decidePatchP0 checks the issue's own priority and what it inherits. Where the
-// credential does not hold p0, it reads what the close does to what key passes down on the pool,
-// with no lock held (readPriorityMove): key's own priority, its parent and the priority it
-// resolves to, and, for a close after which key resolves through a parent, that parent's. It
+// credential does not hold p0, it reads what the close does to what key passes down before the
+// write's transaction, with no lock held (readIssueWritePreflight, readPriorityMove): key's own
+// priority, its parent and the priority it resolves to, and, for a close after which key resolves
+// through a parent, that parent's. It
 // answers the 403 itself where either rule refuses, so such a close settles nothing. The checks
 // under the owner lock decide each write this read lets through: a close whose priorities move
 // between the two reads can settle the documents and is then refused there. An issue that is not
@@ -378,16 +371,14 @@ func (s *server) refuseP0BeforeSettlement(ctx context.Context, writer issueWrite
 	if writer.credential.Holds(model.ScopeP0) || (!isPriorityZero(write.priority) && !write.movesOrClears()) {
 		return nil
 	}
-	pool, err := s.readyPool()
-	if err != nil {
+	return s.readIssueWritePreflight(ctx, func(q queryer) error {
+		move, err := readPriorityMove(ctx, q, key, write)
+		if err != nil || !move.found {
+			return err
+		}
+		_, err = decidePatchP0(ctx, q, writer, move.project, key, write, move.own, move)
 		return err
-	}
-	move, err := readPriorityMove(ctx, pool, key, write)
-	if err != nil || !move.found {
-		return err
-	}
-	_, err = decidePatchP0(ctx, pool, writer, move.project, key, write, move.own, move)
-	return err
+	})
 }
 
 // specWriterArchitectRole is the role of parent's issue_role_session_holders row whose session files a new

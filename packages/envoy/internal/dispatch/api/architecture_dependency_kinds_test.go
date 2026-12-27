@@ -500,14 +500,24 @@ func jsonTypeName(value any) string {
 	return fmt.Sprintf("%T", value)
 }
 
-func alwaysWrittenFields(value any) []string {
-	structure := reflect.TypeOf(value)
+func alwaysWrittenFields(structure reflect.Type) []string {
 	var names []string
 	for index := range structure.NumField() {
-		tag := structure.Field(index).Tag.Get("json")
+		field := structure.Field(index)
+		tag := field.Tag.Get("json")
 		name, _, _ := strings.Cut(tag, ",")
-		if name == "-" || openAPIOmitsEmpty(tag) {
+		if field.PkgPath != "" && !field.Anonymous || name == "-" {
 			continue
+		}
+		if field.Anonymous && name == "" {
+			names = append(names, alwaysWrittenFields(field.Type)...)
+			continue
+		}
+		if openAPIOmitsEmpty(tag) {
+			continue
+		}
+		if name == "" {
+			name = field.Name
 		}
 		names = append(names, name)
 	}
@@ -517,7 +527,7 @@ func alwaysWrittenFields(value any) []string {
 func mainShapeProblems(answer any, shape map[string][]string, list string) []string {
 	var problems []string
 	if list != "" {
-		edgeFields, nodeFields := alwaysWrittenFields(graphEdgeRead{}), alwaysWrittenFields(model.GraphNode{})
+		edgeFields, nodeFields := alwaysWrittenFields(reflect.TypeFor[graphEdgeRead]()), alwaysWrittenFields(reflect.TypeFor[model.GraphNode]())
 		object, _ := answer.(map[string]any)
 		items, _ := object[list].([]any)
 		for index, item := range items {

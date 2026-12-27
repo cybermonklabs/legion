@@ -449,6 +449,7 @@ func TestRequestViewerObserverReadsActualDatabaseState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	execFixture(t, ctx, system, "make a project after the viewer's grants", `insert into projects (key, name, default_assignee) values ('NEWER', 'Newer', 'alice@example.com')`)
 	var observed []RequestViewerStateForTest
 	var observedBackend int32
 	var observedSnapshot string

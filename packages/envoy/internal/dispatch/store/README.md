@@ -306,10 +306,19 @@ See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up
 **A request runs as `dispatch_app` under the viewer its context carries.**
 `Open` opens the system pool, which runs as the login that owns the tables, so no policy holds it.
 `OpenRequestPool` opens a request pool beside it, once the migrations have made the role.
-It refuses, and the server does not start, unless that role is `dispatch_app`, no superuser, cannot bypass row security and owns nothing in schema `public`.
+It refuses, and the server does not start, unless that role is `dispatch_app`, no superuser, cannot bypass row security, cannot create or administer roles, cannot replicate, holds no server-file or program role, cannot `CREATE` in schema `public`, has no direct or inherited ownership of any relation or function in schema `public`, and holds no `TRUNCATE`, `TRIGGER` or `REFERENCES` privilege on a row-secured relation in schema `public`.
+On a deployment whose service login is `NOCREATEROLE`, a database administrator creates `dispatch_app` and `dispatch_row_limited` and grants `dispatch_app` to the service login (`WITH SET TRUE, INHERIT FALSE`) before migrations and startup.
 Each connection of the request pool starts as `dispatch_app`, and each transaction sets the role again, so a reset of a connection gives no request the owner's rights.
 
 Each transaction carries the viewer in the five `dispatch.viewer_*` settings, which end with it, and a policy reads them through the `dispatch_viewer_*` functions (migration `20261225163001_viewer_functions`).
+`dispatch_viewer_projects()` answers the installed projects, and for an open viewer every project of the statement's snapshot while privacy is not active in it.
+That is the condition under which the server skips its own hidden-row checks (`viewerSeesEveryRow`, `api/seen_target.go`), so a project made after a request read its grants hides nothing from it.
+A policy calls `dispatch_viewer_projects()` in a scalar subquery, `(select dispatch_viewer_projects())`, which Postgres runs once a statement and not once a row.
+
+`dispatch_privacy_active()` answers whether privacy is active: a project is private, or some project's newest row of `project_privacy_preparations` is `preparing` or `committed`.
+The grant read (`access.VisibleProjectsSQL`) calls it too, so from the start of a preparation every new request hides rows and reads a stored event's values as the owner, before any project turns private.
+Both functions read `projects` as their owner: a policy on `projects` can call them, and such a policy cannot hide from `dispatch_app` the private project that `dispatch_privacy_active()` looks for.
+
 `Query`, `QueryRow`, `Exec` and `SendBatch` each run in a transaction of their own, with settings in the statement's round trip; an explicit repeatable-read transaction also resolves its authoritative grants and installs the fresh settings before returning.
 A statement whose arguments name an execution mode or a result format takes two more, since pgx puts neither in a batch.
 A context with no viewer is refused before any SQL (`ErrNoViewer`).
@@ -323,7 +332,20 @@ The callback resolves authoritative grants on that transaction, restores `dispat
 `SetViewer` replaces all five `dispatch.viewer_*` settings on an already-open transaction without changing its role.
 Ordinary reads and repeatable-read content snapshots install raw viewer projects only.
 An existing project-listed write admitted by the project check retains its temporary listed-project hold inside its read-committed write transaction, not on standalone statements or content snapshots.
+So a check that such a write makes before that transaction reads `issues` inside a transaction of its own, which `readIssueWritePreflight` (`api/issue_patch_rank.go`) opens for most of them: a pooled statement would find no row in the held project, and the admitted write would answer as for a missing issue.
+
+**A policy also changes which index a request can search.**
+Postgres tests a condition ahead of the policy only where it knows that the condition cannot disclose a hidden row, and only such a condition can search an index.
+Such a condition uses a leakproof operator, as `=` on text is, and compares the column with another column, a parameter or a value that is already computed.
+`issues.key = coalesce(a.issue_key, b.issue_key)` and `issues.key = payload->>'issue'` are not such conditions, so they search no index and can read every issue: compute the value first, in a subquery with `offset 0`, and compare the column with that.
+A text match (`search @@ query`) is not leakproof in any form, so a request finds issues by text through `dispatch_issue_search_keys()` (migration `20261225194953_issue_search_function`), which searches as the owner and returns only the keys of issues the viewer can read.
+
+**A function that a request's statement or a policy calls says whether it is `parallel safe`.**
+Postgres takes a function with no parallel word as unsafe, and then runs no part of a statement that calls it in parallel.
+A function is safe where it and each function it calls only read; `stable` does not say so.
+
 Row-level security on `issues` (migration `20261225194950_issue_row_security`) is enabled without `FORCE`, with one policy admitting `dispatch_app` only to projects returned by `dispatch_viewer_projects()` and one compatibility policy (`not (select dispatch_request_role())`) preserving non-request logins.
+`dispatch_request_role()` also reads `session_user`, because a function that runs as its owner sees neither `current_user` nor the `role` setting of a connection that logged in as `dispatch_app`.
 
 **A request reads or writes as the tables' owner only under a rule that its route declares.**
 Some statements of a request must reach rows that its caller does not see, such as the check that a new parent link makes no cycle or global board-rank placement.
@@ -331,6 +353,8 @@ Some statements of a request must reach rows that its caller does not see, such 
 Each names an `OwnerRule`, whose comment gives the reason, and a rule that the route's declaration does not list is refused as it runs (`ErrOwnerRuleNotDeclared`).
 An instrumented read decorator implements `OwnerReadProvider`, delegating to its underlying reader while preserving its counters, bounds and error injection around the authorized reader.
 The answer of the request names nothing of a hidden row that it reached this way.
+Raw inheritance traversal is not executable by `dispatch_app`.
+Its request-readable counterpart accepts only currently readable subjects and returns permitted derived values, never the hidden ancestor rowset.
 
 **A view reads as its caller, and an owner-run function is closed to `PUBLIC`.**
 A view without `security_invoker` reads its tables as its owner, past every policy, so each view sets it, also one that a later migration replaces.

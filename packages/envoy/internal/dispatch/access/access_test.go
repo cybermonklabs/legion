@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -194,6 +195,51 @@ func TestCredentialSeesAgreesWithTheSQLRule(t *testing.T) {
 				t.Errorf("%s: Credential.Sees(%s) = %t, the rule says %t", caller.name, project, got, want)
 			}
 		}
+	}
+}
+
+func TestAProjectBeingMadePrivateCountsAsPrivate(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into people (email, member_kind) values ('alice@example.com', 'full');
+		insert into projects (key, name, default_assignee) values ('ONE', 'One', 'alice@example.com'), ('TWO', 'Two', 'alice@example.com')`); err != nil {
+		t.Fatalf("seed two public projects: %v", err)
+	}
+	credential, err := CredentialArgument(cookie(alice))
+	if err != nil {
+		t.Fatal(err)
+	}
+	require := func(when string, private bool) {
+		t.Helper()
+		viewer, err := Resolve(ctx, database.Pool, cookie(alice))
+		if err != nil {
+			t.Fatalf("%s: Resolve: %v", when, err)
+		}
+		var argument bool
+		if err := database.Pool.QueryRow(ctx, `select (`+ResolveArgumentSQL("$1")+`->>'private')::boolean`, credential).Scan(&argument); err != nil {
+			t.Fatalf("%s: ResolveArgumentSQL: %v", when, err)
+		}
+		if viewer.AnyPrivate != private || argument != private {
+			t.Errorf("%s: Resolve and ResolveArgumentSQL answer %t and %t, want %t", when, viewer.AnyPrivate, argument, private)
+		}
+	}
+	require("with no preparation", false)
+	for _, step := range []struct {
+		project, state string
+		revision       int
+		private        bool
+	}{
+		{"ONE", "preparing", 1, true},
+		{"TWO", "cancelled", 1, true},
+		{"ONE", "cancelled", 2, false},
+		{"TWO", "committed", 2, true},
+	} {
+		if _, err := database.Pool.Exec(ctx, `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ($1, $2, $3, $4, now())`,
+			step.project, step.revision, step.state, alice); err != nil {
+			t.Fatalf("record %s revision %d: %v", step.project, step.revision, err)
+		}
+		require(fmt.Sprintf("once %s revision %d is %s", step.project, step.revision, step.state), step.private)
 	}
 }
 

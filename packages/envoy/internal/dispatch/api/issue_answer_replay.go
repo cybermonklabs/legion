@@ -7,20 +7,129 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
+
+func (s *server) authorizeStoredIssueCreate(w http.ResponseWriter, r *http.Request, status int, body []byte) bool {
+	var keys []string
+	switch {
+	case status >= http.StatusOK && status < http.StatusMultipleChoices:
+		var issue struct {
+			Key string `json:"key"`
+		}
+		if err := json.Unmarshal(body, &issue); err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+		if issue.Key == "" {
+			s.writeHandlerError(w, r, fmt.Errorf("read a kept issue create: answer has no issue key"))
+			return false
+		}
+		keys = []string{issue.Key}
+	case status == http.StatusConflict:
+		var refusal issueDuplicateError
+		if err := json.Unmarshal(body, &refusal); err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+		if refusal.Code != apicode.PossibleDuplicate.Name() {
+			return true
+		}
+		for _, candidate := range refusal.Candidates {
+			keys = append(keys, candidate.Key)
+		}
+	default:
+		return true
+	}
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	readable, err := readsEveryIssue(r.Context(), s.deps.Store.Pool, viewer, keys)
+	if err == nil && !readable {
+		err = pgx.ErrNoRows
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	return true
+}
+
+const (
+	hiddenIssueHolder = "an issue of another project"
+	hiddenAncestor    = "an ancestor"
+
+	keptRefusalWithheld = "this saved refusal cannot be shown because an issue key in it is not readable now; " +
+		"send the request under a new Idempotency-Key"
+)
+
+var issueKeyShaped = regexp.MustCompile(text.IssueKeyShape)
+
+type withheldRefusal struct {
+	Code    string          `json:"code"`
+	Error   string          `json:"error"`
+	Changed json.RawMessage `json:"changed,omitempty"`
+}
 
 func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body []byte) ([]byte, bool, error) {
 	route, mounted := mountedRoute(ctx)
 	if !mounted || !viewerHidesRows(ctx) {
 		return body, false, nil
 	}
-	root, statusChange, conflict := keptIssueAnswerShapes(route.Shape, status)
+	projected, changed, err := projectKeptIssueMembers(ctx, q, route.Shape, status, body)
+	if err != nil || status < http.StatusBadRequest {
+		return projected, changed, err
+	}
+	withheld := withheldRefusal{Code: keptRefusalCode(body), Error: keptRefusalWithheld}
+	judged := projected
+	if _, statusChange, _ := keptIssueAnswerShapes(route.Shape, status); statusChange {
+		if start, end, found := topLevelMember(projected, "changed"); found {
+			judged = slices.Concat(projected[:start], projected[end:])
+			withheld.Changed = projected[start:end]
+		}
+	}
+	viewer, _ := viewerFrom(ctx)
+	readable, err := readsEveryIssue(ctx, q, viewer, issueKeyShaped.FindAllString(string(judged), -1))
+	if err != nil {
+		slog.WarnContext(ctx, "dispatch: withhold an unverified kept refusal", "route", routeName(ctx), "error", err)
+	} else if readable {
+		return projected, changed, nil
+	}
+	answer, err := json.Marshal(withheld)
+	return answer, true, err
+}
+
+// readsEveryIssue reports whether each key is an issue that viewer can read, so a key that no issue
+// holds answers as a hidden one does.
+func readsEveryIssue(ctx context.Context, q store.Queryer, viewer model.Viewer, keys []string) (bool, error) {
+	if len(keys) == 0 {
+		return true, nil
+	}
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	var readable int
+	err := q.QueryRow(ctx, `select count(*) from issues i
+		where i.key = any($1::text[]) and `+access.ProjectClause("i.project_key", "$2"),
+		keys, access.VisibilityArgument(viewer)).Scan(&readable)
+	return readable == len(keys), err
+}
+
+func projectKeptIssueMembers(ctx context.Context, q store.Queryer, shape routeShape, status int, body []byte) ([]byte, bool, error) {
+	root, statusChange, conflict := keptIssueAnswerShapes(shape, status)
 	if !root && !statusChange && !conflict {
 		return body, false, nil
 	}
@@ -146,13 +255,10 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 	if len(keys) == 0 {
 		return body, false, nil
 	}
-	hidden, err := hiddenIssueKeys(ctx, q, keys)
-	if err != nil {
-		slog.WarnContext(ctx, "dispatch: omit unverified issue details from a kept reply", "route", routeName(ctx), "error", err)
-	} else if len(hidden) == 0 {
+	hides := withheldIssueKeys(ctx, q, keys)
+	if !slices.ContainsFunc(keys, hides) {
 		return body, false, nil
 	}
-	hides := func(key string) bool { return err != nil || hidden[key] }
 	for _, entries := range arrays {
 		for i := 0; i < len(entries); {
 			if !hides(entries[i].key) {
@@ -233,6 +339,9 @@ func keptIssueAnswerShapes(shape routeShape, status int) (root, statusChange, co
 	for _, answer := range shape.Refusals {
 		if status == answer.Status {
 			consider(answer.Body)
+		}
+		if _, changes := answer.Body.(statusChangeRefusal); changes && status >= http.StatusBadRequest {
+			statusChange = true
 		}
 	}
 	return root, statusChange, conflict

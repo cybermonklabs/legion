@@ -174,6 +174,29 @@ func lockIssueWriteOwners(ctx context.Context, tx pgx.Tx, keys []string) error {
 	return store.LockOwners(ctx, tx, owners...)
 }
 
+func readIssueProjects(ctx context.Context, q store.Queryer, keys []string) (map[string]string, error) {
+	projects := make(map[string]string, len(keys))
+	if len(keys) == 0 {
+		return projects, nil
+	}
+	err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `select key, project_key from issues where key = any($1::text[])`, keys)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var key, project string
+			if err := rows.Scan(&key, &project); err != nil {
+				return err
+			}
+			projects[key] = project
+		}
+		return rows.Err()
+	})
+	return projects, err
+}
+
 type ruleIssue struct {
 	key, status string
 	parent      *string
@@ -642,6 +665,14 @@ func (above reopenAbove) restoredEvents() []*model.Event {
 func (s *server) queueReopenAboveEvents(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, above reopenAbove,
 ) (reopenedIssues, []*model.Event, map[string]string, error) {
+	var causeProject string
+	if len(above.moves) > 0 {
+		projects, err := readIssueProjects(ctx, tx, []string{above.cause})
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		causeProject = projects[above.cause]
+	}
 	var appended []*model.Event
 	moved := make(reopenedIssues, 0, len(above.moves))
 	comments := make(map[string]string, len(above.moves))
@@ -665,7 +696,7 @@ func (s *server) queueReopenAboveEvents(
 					appended = append(appended, updated)
 				}
 				if after.Parent != nil {
-					child, err := s.queueChildStatusEvent(ctx, ledger, parentStatusRuleActor, move.before.Status, after)
+					child, err := s.queueChildStatusEvent(ctx, tx, ledger, parentStatusRuleActor, move.before.Status, after)
 					if err != nil {
 						return err
 					}
@@ -675,7 +706,7 @@ func (s *server) queueReopenAboveEvents(
 				}
 				commented, stored, err := s.queueIssueComment(ctx, tx, ledger, key, parentStatusRuleActor, fmt.Sprintf(
 					"Dispatch moved this issue from `%s` to `in_progress` in the write that reopened %s below it. %s",
-					move.before.Status, issueBelowForComment(move.before.Project, above.cause), statusChangeRuleSentence))
+					move.before.Status, issueBelowForComment(move.before.Project, causeProject, above.cause), statusChangeRuleSentence))
 				if err != nil {
 					return err
 				}
@@ -694,8 +725,8 @@ func (s *server) queueReopenAboveEvents(
 	return moved, appended, comments, nil
 }
 
-func issueBelowForComment(commentProject, key string) string {
-	if legionProjectOf(key) != commentProject {
+func issueBelowForComment(commentProject, issueProject, key string) string {
+	if issueProject == "" || issueProject != commentProject {
 		return "an issue"
 	}
 	return key

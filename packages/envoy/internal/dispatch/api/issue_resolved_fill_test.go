@@ -62,8 +62,9 @@ func TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns(t *testing.T) {
 			t.Fatalf("%s answered other bytes during the fill, after %d reads", target, reads)
 		}
 	}
+	request := asRequest(served)
 	if !testwait.Until(t, "the server to read the fill of issue_resolved done", func() (bool, bool) {
-		done := served.issueResolvedFilled(ctx)
+		done := served.issueResolvedFilled(request)
 		return done, done
 	}) {
 		t.Fatalf("the server does not read the fill of issue_resolved done after it finished")

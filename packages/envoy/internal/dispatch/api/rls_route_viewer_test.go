@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -104,18 +105,25 @@ func TestEveryRouteResolvesItsViewer(t *testing.T) {
 	t.Parallel()
 	const caller = "alice"
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{tracer: routeViewerTracer{}})
-	resolutions := func(handler http.Handler, request *http.Request) (int, []int) {
+	resolutions := func(handler http.Handler, request *http.Request) (*httptest.ResponseRecorder, int, []int) {
 		census := &routeViewerCensus{}
 		ctx := context.WithValue(request.Context(), routeViewerCensusKey{}, census)
-		serveAnswer(t, handler, request.WithContext(ctx))
-		return census.resolutions()
+		answer := serveAnswer(t, handler, request.WithContext(ctx))
+		census.mu.Lock()
+		open := len(census.active)
+		census.mu.Unlock()
+		if open != 0 {
+			t.Errorf("%s %s left %d counted snapshots open", request.Method, request.URL.Path, open)
+		}
+		ordinary, snapshots := census.resolutions()
+		return answer, ordinary, snapshots
 	}
 
 	routes := served.routes()
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
 		request := newDispatchRequest(t, route.Method, readOnlyProbePath(route.Pattern), nil, caller)
-		ordinary, snapshots := resolutions(handler, request)
+		_, ordinary, snapshots := resolutions(handler, request)
 		if ordinary > 1 {
 			t.Errorf("%s resolved its caller's ordinary viewer %d times for one request, want once at most", name, ordinary)
 		}
@@ -124,6 +132,36 @@ func TestEveryRouteResolvesItsViewer(t *testing.T) {
 				t.Errorf("%s resolved its caller's viewer %d times in snapshot %d of %d, want once", name, resolved, index+1, len(snapshots))
 			}
 		}
+	}
+
+	fixture := buildFullIssueRead(t, handler)
+	exercisedSnapshots := 0
+	for _, target := range []string{
+		"/api/v1/issues?project=BATCH",
+		"/api/v2/issues?project=BATCH",
+		"/api/v2/projects/BATCH/issues",
+		"/api/v1/issues/" + fixture.key,
+		issueRowReadPath(fixture.key),
+		"/api/v2/issues/" + fixture.key + "/map",
+		"/api/v2/issues/" + fixture.key + "/tree",
+	} {
+		request := newDispatchRequest(t, http.MethodGet, target, nil, caller)
+		answer, ordinary, snapshots := resolutions(handler, request)
+		if answer.Code != http.StatusOK {
+			t.Fatalf("count the successful read %s: %d %s", target, answer.Code, answer.Body)
+		}
+		if ordinary != 1 {
+			t.Errorf("%s resolved its ordinary viewer %d times, want once", target, ordinary)
+		}
+		for index, count := range snapshots {
+			if count != 1 {
+				t.Errorf("%s snapshot %d of %d resolved %d times, want its shared boundary's once", target, index+1, len(snapshots), count)
+			}
+		}
+		exercisedSnapshots += len(snapshots)
+	}
+	if exercisedSnapshots == 0 {
+		t.Fatal("the successful issue reads opened no counted content snapshot")
 	}
 
 	ran := 0
@@ -150,19 +188,23 @@ func TestEveryRouteResolvesItsViewer(t *testing.T) {
 		}
 		request := newDispatchRequest(t, route.Method, readOnlyProbePath(route.Pattern), body, caller)
 		request.Header.Set(contracts.IdempotencyKeyHeader, "route-viewer-"+strconv.Itoa(index))
-		resolved, snapshots := resolutions(chain, request)
+		_, resolved, snapshots := resolutions(chain, request)
 		for _, snapshot := range snapshots {
 			resolved += snapshot
+		}
+		wantPerson, wantResolved := model.CanonicalLogin(caller), 1
+		if route.Auth == authPublic {
+			wantPerson, wantResolved = "", 0
 		}
 		switch {
 		case !reached:
 			continue
 		case failed != nil:
 			t.Errorf("%s: a statement of its handler failed: %v", name, failed)
-		case role != store.RequestRole || person != model.CanonicalLogin(caller):
-			t.Errorf("%s ran its handler's statements as %q for %q, want %s for its caller %q", name, role, person, store.RequestRole, caller)
-		case resolved != 1:
-			t.Errorf("%s resolved its caller's viewer %d times for one request, want once", name, resolved)
+		case role != store.RequestRole || person != wantPerson:
+			t.Errorf("%s ran its handler's statements as %q for %q, want %s for %q", name, role, person, store.RequestRole, wantPerson)
+		case resolved != wantResolved:
+			t.Errorf("%s resolved its caller's viewer %d times for one request, want %d", name, resolved, wantResolved)
 		}
 		ran++
 	}

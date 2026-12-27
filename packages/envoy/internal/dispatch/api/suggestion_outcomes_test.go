@@ -358,7 +358,7 @@ func TestASuggestionCommittedAfterALaterStartedEventIsStillJudged(t *testing.T) 
 
 func TestASweepReadsEveryPageOfABacklog(t *testing.T) {
 	t.Parallel()
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	srv := directServer(deps)
 	createSuggestionProject(t, handler, "OPAGE")

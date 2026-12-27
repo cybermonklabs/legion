@@ -74,13 +74,25 @@ func requireRequestOwnerFunctionBoundary(t *testing.T, system *Store) {
 	if err := probe.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for _, signature := range []string{"public.priority_members_recompute(text[],text,boolean)", "public.issue_resolved_recompute(text[],boolean)", "public.dispatch_issue_inheritance(text[],timestamptz)", "public.dispatch_read_display_trees(integer,bytea[],smallint[])"} {
+	for _, function := range []struct {
+		signature string
+		request   bool
+	}{
+		{"public.priority_members_recompute(text[],text,boolean)", true},
+		{"public.issue_resolved_recompute(text[],boolean)", true},
+		{"public.dispatch_issue_inheritance(text[],timestamptz)", false},
+		{"public.dispatch_issue_inherited_values(text[],timestamptz)", true},
+		{"public.dispatch_issue_search_keys(tsquery,text,bigint)", true},
+		{"public.dispatch_privacy_active()", true},
+		{"public.dispatch_viewer_projects()", true},
+		{"public.dispatch_read_display_trees(integer,bytea[],smallint[])", true},
+	} {
 		var public, reader, request bool
-		if err := system.Pool.QueryRow(ctx, `select has_function_privilege('public'::name, $1::regprocedure, 'EXECUTE'), has_function_privilege($2::name, $1::regprocedure, 'EXECUTE'), has_function_privilege($3::name, $1::regprocedure, 'EXECUTE')`, signature, LimitedReaderRole, RequestRole).Scan(&public, &reader, &request); err != nil {
+		if err := system.Pool.QueryRow(ctx, `select has_function_privilege('public'::name, $1::regprocedure, 'EXECUTE'), has_function_privilege($2::name, $1::regprocedure, 'EXECUTE'), has_function_privilege($3::name, $1::regprocedure, 'EXECUTE')`, function.signature, LimitedReaderRole, RequestRole).Scan(&public, &reader, &request); err != nil {
 			t.Fatal(err)
 		}
-		if public || reader || !request {
-			t.Fatalf("%s execute public=%t reader=%t request=%t", signature, public, reader, request)
+		if public || reader || request != function.request {
+			t.Fatalf("%s execute public=%t reader=%t request=%t, want request=%t", function.signature, public, reader, request, function.request)
 		}
 	}
 	for _, statement := range []string{
@@ -88,6 +100,9 @@ func requireRequestOwnerFunctionBoundary(t *testing.T, system *Store) {
 		`select public.issue_resolved_recompute(array['NONE-1'], false)`,
 		`select * from public.dispatch_issue_inheritance(array['NONE-1'])`,
 		`select * from public.dispatch_read_display_trees(1, array[decode('00','hex')], array[0::smallint])`,
+		`select * from public.dispatch_issue_inherited_values(array['NONE-1'])`,
+		`select * from public.dispatch_issue_search_keys('none'::tsquery)`,
+		`select public.dispatch_viewer_projects()`,
 	} {
 		tx, err := system.Pool.Begin(ctx)
 		if err != nil {

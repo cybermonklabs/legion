@@ -486,7 +486,10 @@ export const REFERENCE_TARGETS_MAX = 256;
  * first answer's status with `IDEMPOTENCY_ANSWER_NOT_KEPT`, and where one of the five routes above
  * answers a repeat of an answer a delete so ended from what it made, that replay keeps none of the
  * first answer's other members, such as its `advice`. A post named only in a text, a citation,
- * holds no part of it and ends nothing, and a stored refusal is replayed as it was. A write
+ * holds no part of it and ends nothing. A stored refusal is replayed as it was while no project
+ * is private or being made private, and after that where the caller can read each issue whose key
+ * is in it. Otherwise the repeat keeps its status and `code`, and its `error` says only that it
+ * cannot be shown. A write
  * without the header is run as it always was, with no replay (the IETF `Idempotency-Key` draft;
  * Google AIP-155).
  */

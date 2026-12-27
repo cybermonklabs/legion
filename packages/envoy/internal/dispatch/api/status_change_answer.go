@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -28,13 +27,8 @@ func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue
 		for i := range changed {
 			keys[i] = changed[i].Key
 		}
-		hidden, err := hiddenIssueKeys(ctx, s.deps.Store.Pool, keys)
-		if err != nil {
-			slog.WarnContext(ctx, "dispatch: omit unverified changed entries from a status reply", "route", routeName(ctx), "error", err)
-		}
-		changed = slices.DeleteFunc(slices.Clone(changed), func(entry statusChangeEntry) bool {
-			return err != nil || hidden[entry.Key]
-		})
+		withheld := withheldIssueKeys(ctx, s.deps.Store.Pool, keys)
+		changed = slices.DeleteFunc(slices.Clone(changed), func(entry statusChangeEntry) bool { return withheld(entry.Key) })
 	}
 	fields := make([]**string, 0, len(changed))
 	if issue != nil {

@@ -138,7 +138,7 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 	if err := tx.QueryRow(ctx, `select count(*),array(select distinct p.proname::text from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid=p.pronamespace
 		where p.prosecdef and n.nspname='public' and p.proname=any($1::text[]) order by 1)
 		from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid=p.pronamespace
-		where p.prosecdef and n.nspname !~ '^pg_' and n.nspname<>'information_schema'`, []string{"dispatch_any_project_private", "dispatch_graph_node_recorded", "dispatch_priority_members_for_viewer", "dispatch_viewer_sees_every_project", "dispatch_issue_priorities_at", "dispatch_read_display_trees"}).Scan(&total, &helpers); err != nil {
+		where p.prosecdef and n.nspname !~ '^pg_' and n.nspname<>'information_schema'`, []string{"dispatch_privacy_active", "dispatch_graph_node_recorded", "dispatch_priority_members_for_viewer", "dispatch_viewer_sees_every_project", "dispatch_issue_priorities_at", "dispatch_read_display_trees"}).Scan(&total, &helpers); err != nil {
 		t.Fatal(err)
 	}
 	if total == 0 || len(helpers) != 6 {
@@ -154,8 +154,8 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 	}{
 		{`grant execute on function public.dispatch_graph_node_recorded(text,text) to public`, []string{"dispatch_graph_node_recorded(text,text)", "public.dispatch_graph_node_recorded(text,text)"}},
 		{`grant execute on function public.dispatch_graph_node_recorded(text,text) to dispatch_reader`, []string{"dispatch_graph_node_recorded(text,text)", "public.dispatch_graph_node_recorded(text,text)"}},
-		{`grant execute on function public.dispatch_any_project_private() to public`, []string{"dispatch_any_project_private()", "public.dispatch_any_project_private()"}},
-		{`grant execute on function public.dispatch_any_project_private() to dispatch_reader`, []string{"dispatch_any_project_private()", "public.dispatch_any_project_private()"}},
+		{`grant execute on function public.dispatch_privacy_active() to public`, []string{"dispatch_privacy_active()", "public.dispatch_privacy_active()"}},
+		{`grant execute on function public.dispatch_privacy_active() to dispatch_reader`, []string{"dispatch_privacy_active()", "public.dispatch_privacy_active()"}},
 	} {
 		if _, err := tx.Exec(ctx, "savepoint function_grant;"+control.grant, pgx.QueryExecModeSimpleProtocol); err != nil {
 			t.Fatal(err)
@@ -1056,7 +1056,7 @@ func (p *readCandidate) checkOwnerFunctions() {
 		p.t.Fatal(err)
 	}
 	p.writeJSON("owner-function-census.json", functions)
-	required := map[string]bool{"dispatch_any_project_private": false, "dispatch_graph_node_recorded": false, "dispatch_priority_members_for_viewer": false, "dispatch_viewer_sees_every_project": false, "dispatch_issue_priorities_at": false, "dispatch_read_display_trees": false, "activity": false, "statements": false}
+	required := map[string]bool{"dispatch_privacy_active": false, "dispatch_graph_node_recorded": false, "dispatch_priority_members_for_viewer": false, "dispatch_viewer_sees_every_project": false, "dispatch_issue_priorities_at": false, "dispatch_read_display_trees": false, "activity": false, "statements": false}
 	for _, function := range functions {
 		if function.Schema != "public" && function.Schema != "legion_read" {
 			continue
@@ -1076,7 +1076,7 @@ func (p *readCandidate) checkOwnerFunctions() {
 	if err := p.ownerFunctionRefusal(); err != nil {
 		p.t.Fatal(err)
 	}
-	for _, statement := range []string{`select * from legion_read.activity()`, `select * from legion_read.statements()`, `select public.dispatch_any_project_private()`, `select public.dispatch_graph_node_recorded('issue','READPRIV-1')`, `select * from public.dispatch_read_display_trees(1, array[decode('00','hex')], array[0::smallint])`} {
+	for _, statement := range []string{`select * from legion_read.activity()`, `select * from legion_read.statements()`, `select public.dispatch_privacy_active()`, `select public.dispatch_graph_node_recorded('issue','READPRIV-1')`, `select * from public.dispatch_read_display_trees(1, array[decode('00','hex')], array[0::smallint])`} {
 		if err := p.denied(statement); err != nil {
 			p.t.Error(err)
 		}
@@ -1089,7 +1089,7 @@ func (p *readCandidate) checkFunctionControls() {
 		{"public-function-execute", `grant execute on function legion_read.activity() to public`},
 		{"inherited-function-execute", `grant execute on function legion_read.statements() to dispatch_reader`},
 		{"boolean-graph-helper-execute", `grant execute on function public.dispatch_graph_node_recorded(text,text) to dispatch_reader`},
-		{"boolean-privacy-helper-execute", `grant execute on function public.dispatch_any_project_private() to dispatch_reader`},
+		{"boolean-privacy-helper-execute", `grant execute on function public.dispatch_privacy_active() to dispatch_reader`},
 	} {
 		tx, err := p.owner.Begin(p.ctx)
 		if err != nil {

@@ -46,7 +46,7 @@ func TestEachRowStatementResolvesInboxAccess(t *testing.T) {
 			if strings.Count(st.text, `request_visibility as materialized (`) != 1 ||
 				strings.Count(st.text, `jsonb_to_record(`) != 1 ||
 				!strings.Contains(st.text, `(select arg from request_visibility)`) ||
-				!strings.Contains(st.text, `public.dispatch_any_project_private()`) {
+				!strings.Contains(st.text, `join public.projects`) {
 				t.Fatal("row statement must resolve access once against present tables and use the result")
 			}
 			if !slices.ContainsFunc(st.args, func(arg any) bool {

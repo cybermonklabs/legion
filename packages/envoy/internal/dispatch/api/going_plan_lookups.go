@@ -32,6 +32,7 @@ type planBackend struct {
 	lookups    goingplan.Lookups
 	issues     map[string]model.Issue
 	protection goingCopyProtection
+	inherits   bool
 }
 
 func (s *server) goingPlanBackend(ctx context.Context, q queryer, person model.Actor) (*planBackend, error) {
@@ -39,7 +40,12 @@ func (s *server) goingPlanBackend(ctx context.Context, q queryer, person model.A
 	if credential == nil || credential.ReadOnly || credential.ResultsOnly || credential.ApproveOnly {
 		return nil, goingplan.Refusal{Reason: "the run credential does not permit changes"}
 	}
-	return s.goingPlanReader(ctx, q, person)
+	b, err := s.goingPlanReader(ctx, q, person)
+	if err != nil {
+		return nil, err
+	}
+	b.inherits = !viewerSeesEveryRow(b.viewer)
+	return b, nil
 }
 
 func (s *server) goingPlanReader(ctx context.Context, q queryer, person model.Actor) (*planBackend, error) {
@@ -489,6 +495,9 @@ var goingPlanIssueRow = issueRowCTEsStart + `select $1::text as key),
 	issueRowColumnsAfterProgress + `, ` + issueRowLinksColumn + issueRowFrom + issueRowJoins +
 	`i.key = $1 and ` + access.IssueProjectClause("i.key", "$2") + "\n\t"
 
+var goingPlanIssueRowVisible = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, `, `+issueRowLinksColumn,
+	`i.key = $1 and `+access.IssueProjectClause("i.key", "$2"), issueComponentsTerms, ``, false)
+
 func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error) {
 	if issue, ok := b.issues[ref]; ok {
 		return issue, nil
@@ -512,8 +521,17 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 	if err != nil {
 		return model.Issue{}, goingPlanPermission(err)
 	}
+	if b.inherits {
+		if err := store.RequireOwnerRule(ctx, store.OwnerReadsIssueInheritance); err != nil {
+			return model.Issue{}, err
+		}
+	}
 	var issue model.Issue
-	statement := issuePriorityReadAtCut(ctx, goingPlanIssueRow)
+	statement := goingPlanIssueRow
+	if b.inherits {
+		statement = goingPlanIssueRowVisible
+	}
+	statement = issuePriorityReadAtCut(ctx, statement)
 	for _, key := range keys {
 		var links []byte
 		next, _, err := scanIssueRow(tx.QueryRow(ctx, statement, key, b.visibility), &links)

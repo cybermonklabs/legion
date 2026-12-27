@@ -30,9 +30,10 @@ func TestIssueSurfaceHidesUnseenIssuesUnderRLS(t *testing.T) {
 	hiddenChild := rig.issue(t, privateTestProject, "Secret child title", map[string]any{"parent": focus})
 	dependent := rig.issue(t, brokerTestProject, "Visible dependent", map[string]any{"blocked_by": []string{focus}})
 	hiddenDependent := rig.issue(t, privateTestProject, "Secret dependent title", map[string]any{"blocked_by": []string{focus}})
-	moved := rig.issue(t, brokerTestProject, "Secret ancestor with public key prefix", map[string]any{"priority": 2})
-	movedChild := rig.issue(t, brokerTestProject, "Visible child with moved ancestor", map[string]any{"parent": moved})
-	seedExec(t, rig.database, "place the ancestor in the private project without changing its key", `update issues set project_key=$2 where key=$1`, moved, privateTestProject)
+	prefixed := brokerTestProject + "-900"
+	seedIssueWriteRowIn(t, rig.database, privateTestProject, prefixed, "", "triage", "zz", new(2))
+	seedExec(t, rig.database, "title the private ancestor", `update issues set title = 'Secret ancestor with public key prefix' where key = $1`, prefixed)
+	prefixedChild := rig.issue(t, brokerTestProject, "Visible child of the prefixed ancestor", map[string]any{"parent": prefixed})
 	seedExec(t, rig.database, "link external issue references", `insert into issue_external_links(issue_key,url,kind) values
 		($1,'https://github.com/example/rls/issues/10','url'),
 		($1,'https://github.com/example/rls/issues/11','url'),
@@ -45,7 +46,7 @@ func TestIssueSurfaceHidesUnseenIssuesUnderRLS(t *testing.T) {
 	inside := func(path string) *httptest.ResponseRecorder {
 		return rig.asPerson(t, http.MethodGet, path, nil)
 	}
-	hidden := []string{parent, blocker, hiddenChild, hiddenDependent, moved,
+	hidden := []string{parent, blocker, hiddenChild, hiddenDependent, prefixed,
 		"Secret priority ancestor", "Secret outside blocker", "Secret child title", "Secret dependent title", "Secret ancestor with public key prefix"}
 	concealed := func(response *httptest.ResponseRecorder) {
 		t.Helper()
@@ -141,8 +142,8 @@ func TestIssueSurfaceHidesUnseenIssuesUnderRLS(t *testing.T) {
 		checkFields(decodeBody[model.Issue](t, inside("/api/v2/issues/"+focus+"?exclude=artifacts")), true)
 	})
 
-	t.Run("lists totals pages and moved ancestor", func(t *testing.T) {
-		wantPublic := []string{visibleBlocker, focus, child, dependent, movedChild}
+	t.Run("lists totals pages and prefixed ancestor", func(t *testing.T) {
+		wantPublic := []string{visibleBlocker, focus, child, dependent, prefixedChild}
 		slices.Sort(wantPublic)
 		for _, path := range []string{"/api/v1/issues", "/api/v2/issues", "/api/v2/projects/" + brokerTestProject + "/issues"} {
 			readPage := func(response *httptest.ResponseRecorder) ([]displaymodel.IssueSummary, int) {
@@ -165,8 +166,8 @@ func TestIssueSurfaceHidesUnseenIssuesUnderRLS(t *testing.T) {
 					!slices.Equal(row.BlockedBy, []string{visibleBlocker}) || !slices.Equal(row.Needs, []string{visibleBlocker})) {
 					t.Errorf("list projection lost priority or kept hidden identities: %+v", row)
 				}
-				if row.Key == movedChild && (row.Parent != nil || row.PriorityFrom != nil || row.ResolvedPriority == nil || *row.ResolvedPriority != 2) {
-					t.Errorf("moved-prefix ancestor projection = %+v", row)
+				if row.Key == prefixedChild && (row.Parent != nil || row.PriorityFrom != nil || row.ResolvedPriority == nil || *row.ResolvedPriority != 2) {
+					t.Errorf("public-prefix ancestor projection = %+v", row)
 				}
 			}
 			slices.Sort(keys)
@@ -226,11 +227,11 @@ func TestIssueSurfaceHidesUnseenIssuesUnderRLS(t *testing.T) {
 		}
 		concealed(outside("/api/v1/issues"))
 		for _, version := range []string{"v1", "v2"} {
-			response := outside("/api/" + version + "/issues/" + movedChild)
+			response := outside("/api/" + version + "/issues/" + prefixedChild)
 			concealed(response)
 			issue := decodeBody[model.Issue](t, response)
 			if issue.Parent != nil || issue.PriorityFrom != nil || issue.ResolvedPriority == nil || *issue.ResolvedPriority != 2 {
-				t.Errorf("detail reveals moved-prefix ancestor or loses its priority: %+v", issue)
+				t.Errorf("detail reveals public-prefix ancestor or loses its priority: %+v", issue)
 			}
 		}
 	})
@@ -403,6 +404,7 @@ func TestIssueHistoryKeepsHiddenInheritanceUnderRLS(t *testing.T) {
 		"/api/v1/issues/" + child,
 		"/api/v1/issues?project=" + brokerTestProject + "&priority=1",
 		"/api/v1/issues?project=" + brokerTestProject + "&advances=historic-goal",
+		"/api/v1/issues?project=" + brokerTestProject + "&order=rank",
 	} {
 		response := dispatchRequest(t, rig.handler, http.MethodGet, withAsOf(t, path, cut), nil, "bob")
 		requireTaken(t, "read hidden inheritance at the cut", response, http.StatusOK)
@@ -425,64 +427,91 @@ func TestIssueAdvancesKeepHiddenInheritanceUnderRLS(t *testing.T) {
 	fillPriorityMembers(t, rig.database)
 	fillIssueResolved(t, rig.database)
 	rig.makePrivate(t)
-	seedExec(t, rig.database, "read the walking listing before the priority members fill", `update priority_members_fill set done = false`)
-	walking, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: rig.database})
+	seedExec(t, rig.database, "pin both visible issues", `insert into user_issue_state (login, issue_key, pinned) select 'bob', unnest($1::text[]), true`, []string{child, owner})
+	want := []string{child, owner}
+	slices.Sort(want)
 
-	for _, filter := range []string{"advances=kept-goal", "advances=any", "priority=1"} {
-		for _, path := range []string{"/api/v1/issues?project=" + brokerTestProject + "&" + filter, "/api/v2/issues?project=" + brokerTestProject + "&" + filter} {
-			response := dispatchRequest(t, walking, http.MethodGet, path, nil, "bob")
-			requireTaken(t, "filter hidden inherited values", response, http.StatusOK)
-			var rows []displaymodel.IssueSummary
-			if strings.HasPrefix(path, "/api/v1/") {
-				rows = decodeBody[[]displaymodel.IssueSummary](t, response)
-			} else {
-				rows = decodeBody[page[displaymodel.IssueSummary]](t, response).Items
-			}
-			keys := make([]string, 0, len(rows))
-			for _, row := range rows {
-				keys = append(keys, row.Key)
-				if row.ResolvedPriority == nil || *row.ResolvedPriority != 1 || row.PriorityFrom != nil || row.Parent != nil {
-					t.Errorf("%s disclosed source or lost priority: %+v", path, row)
+	project := "project=" + brokerTestProject
+	for _, stage := range []struct {
+		name              string
+		members, resolved bool
+	}{
+		{"before the fills", false, false},
+		{"before the resolved fill", true, false},
+		{"after the fills", true, true},
+	} {
+		t.Run(stage.name, func(t *testing.T) {
+			seedExec(t, rig.database, "the priority members fill", `update priority_members_fill set done = $1`, stage.members)
+			seedExec(t, rig.database, "the resolved fill", `update issue_resolved_fill set done = $1`, stage.resolved)
+			handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: rig.database})
+			read := func(path string) (keys []string, total int, after string) {
+				t.Helper()
+				response := dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
+				requireTaken(t, "list hidden inherited values", response, http.StatusOK)
+				var rows []displaymodel.IssueSummary
+				switch {
+				case strings.HasPrefix(path, "/api/v2/"):
+					page := decodeBody[page[displaymodel.IssueSummary]](t, response)
+					rows, total = page.Items, page.Total
+				case strings.Contains(path, "limit="):
+					page := decodeBody[displaymodel.IssueSummaryPage](t, response)
+					rows, total, after = page.Issues, page.Total, page.NextAfter
+				default:
+					rows = decodeBody[[]displaymodel.IssueSummary](t, response)
+					total = len(rows)
 				}
-				if row.Key == child && !slices.Equal(row.Advances, []model.IssueAdvance{{ID: "kept-goal", Inherited: true}}) {
-					t.Errorf("child advances = %+v", row.Advances)
+				for _, row := range rows {
+					keys = append(keys, row.Key)
+					if row.ResolvedPriority == nil || *row.ResolvedPriority != 1 || row.PriorityFrom != nil || row.Parent != nil {
+						t.Errorf("%s disclosed source or lost priority: %+v", path, row)
+					}
+					if row.Key == child && !slices.Equal(row.Advances, []model.IssueAdvance{{ID: "kept-goal", Inherited: true}}) {
+						t.Errorf("%s child advances = %+v", path, row.Advances)
+					}
+				}
+				if strings.Contains(response.Body.String(), ancestor) {
+					t.Errorf("%s names the hidden ancestor: %s", path, response.Body)
+				}
+				return keys, total, after
+			}
+			paths := []string{
+				"/api/v1/issues?advances=kept-goal", "/api/v1/issues?advances=kept-goal&limit=20",
+				"/api/v1/issues?" + project + "&order=rank&limit=20", "/api/v2/issues?" + project + "&sort=rank&limit=20",
+				"/api/v2/issues?" + project + "&sort=-rank&limit=20", "/api/v2/issues?" + project + "&sort=-status&limit=20",
+			}
+			for _, filter := range []string{"advances=kept-goal", "advances=any", "priority=1", "pinned=true"} {
+				paths = append(paths, "/api/v1/issues?"+project+"&"+filter, "/api/v2/issues?"+project+"&"+filter)
+			}
+			for _, path := range paths {
+				keys, total, _ := read(path)
+				slices.Sort(keys)
+				if !slices.Equal(keys, want) || total != len(want) {
+					t.Errorf("%s keys/total = %v/%d, want %v/%d", path, keys, total, want, len(want))
 				}
 			}
-			slices.Sort(keys)
-			want := []string{child, owner}
-			slices.Sort(want)
-			if !slices.Equal(keys, want) {
-				t.Errorf("%s keys = %v, want %v", path, keys, want)
+			for _, path := range []string{"/api/v1/issues?advances=kept-goal&limit=1", "/api/v2/issues?advances=kept-goal&limit=1"} {
+				for offset, count := range []int{1, 1, 0} {
+					if keys, total, _ := read(fmt.Sprintf("%s&offset=%d", path, offset)); len(keys) != count || total != len(want) {
+						t.Errorf("%s offset %d = %v of %d, want %d of %d", path, offset, keys, total, count, len(want))
+					}
+				}
 			}
-		}
-	}
-	response := dispatchRequest(t, walking, http.MethodGet, "/api/v1/issues?project="+brokerTestProject+"&advances=any&own=true", nil, "bob")
-	requireTaken(t, "exclude restatement below hidden origin", response, http.StatusOK)
-	if rows := decodeBody[[]displaymodel.IssueSummary](t, response); len(rows) != 0 {
-		t.Errorf("restated child was treated as a new priority origin: %+v", rows)
-	}
-	seedExec(t, rig.database, "read the indexed priority page from priority members", `update priority_members_fill set done = true`)
-	for _, path := range []string{"/api/v1/issues?advances=kept-goal&limit=1", "/api/v2/issues?advances=kept-goal&limit=1"} {
-		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: rig.database})
-		for _, offset := range []int{0, 1, 2} {
-			response := dispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("%s&offset=%d", path, offset), nil, "bob")
-			requireTaken(t, "read the indexed priority page", response, http.StatusOK)
-			total, count := 0, 0
-			if strings.HasPrefix(path, "/api/v1/") {
-				page := decodeBody[displaymodel.IssueSummaryPage](t, response)
-				total, count = page.Total, len(page.Issues)
-			} else {
-				page := decodeBody[page[displaymodel.IssueSummary]](t, response)
-				total, count = page.Total, len(page.Items)
+			if stage.members {
+				first, _, after := read("/api/v1/issues?advances=kept-goal&limit=1")
+				second, total, _ := read("/api/v1/issues?advances=kept-goal&limit=1&after=" + url.QueryEscape(after))
+				keys := append(first, second...)
+				slices.Sort(keys)
+				if !slices.Equal(keys, want) || total != len(want) {
+					t.Errorf("pages after a cursor = %v of %d, want %v of %d", keys, total, want, len(want))
+				}
+				return
 			}
-			wantCount := 1
-			if offset == 2 {
-				wantCount = 0
+			response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+project+"&advances=any&own=true", nil, "bob")
+			requireTaken(t, "exclude restatement below hidden origin", response, http.StatusOK)
+			if rows := decodeBody[[]displaymodel.IssueSummary](t, response); len(rows) != 0 {
+				t.Errorf("restated child was treated as a new priority origin: %+v", rows)
 			}
-			if total != 2 || count != wantCount || strings.Contains(response.Body.String(), ancestor) {
-				t.Errorf("indexed priority page includes hidden rows/totals or loses visible rows: %s", response.Body)
-			}
-		}
+		})
 	}
 }
 

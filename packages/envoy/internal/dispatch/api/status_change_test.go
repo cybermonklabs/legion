@@ -2054,7 +2054,11 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 	earlier := moved(2, 3000)[:3000]
 	run := &statusChangeRun{key: named, callerName: "alice", resumed: &statusChangeRecovery{Moved: earlier}, moved: moved(3002, 2000)}
 	all := append(slices.Clone(run.resumed.Moved), run.moved...)
-	body := run.namedComment()
+	projects := map[string]string{named: "ACME"}
+	for _, move := range all {
+		projects[move.Key] = "ACME"
+	}
+	body := run.namedComment(projects)
 	if err := itemblocks.Check("body", body); err != nil {
 		t.Fatalf("the comment for %d moves is refused: %v", len(all), err)
 	}
@@ -2084,7 +2088,7 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 	}
 
 	few := &statusChangeRun{key: named, callerName: "alice", moved: moved(2, 2)}
-	got := named + " " + parentStatusRuleActor.Kind + ":" + parentStatusRuleActor.ID + ": " + few.namedComment()
+	got := named + " " + parentStatusRuleActor.Kind + ":" + parentStatusRuleActor.ID + ": " + few.namedComment(projects)
 	if want := namedComment(named, "alice", "`include_children` and `unlink_children`",
 		movedLine("ACME-2", "in_progress", "done", optionIncludeChildren), movedLine("ACME-3", "in_progress", "done", optionIncludeChildren),
 		removedLine("ACME-99999", named)); got != want {

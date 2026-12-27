@@ -97,6 +97,9 @@ func TestIssueRowSecurityMigrationDoesNotQueueBehindAReader(t *testing.T) {
 	db := openEmptyTestStore(t)
 	seed := fstest.MapFS{
 		"migrations/0001_issues.up.sql": {Data: []byte(`
+			create table public.projects (key text primary key, visibility text not null);
+			insert into public.projects (key, visibility) values ('visible', 'public'), ('private', 'private');
+			create table public.project_privacy_preparations (project_key text not null, revision bigint not null, state text not null);
 			create table public.issues (key text primary key, project_key text not null);
 			insert into public.issues (key, project_key) values ('kept', 'visible'), ('hidden', 'private');`)},
 	}

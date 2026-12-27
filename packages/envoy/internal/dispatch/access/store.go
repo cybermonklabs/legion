@@ -475,16 +475,6 @@ func SharedSlackChannel(ctx context.Context, q store.Queryer, key string, channe
 	return channel, other, nil
 }
 
-// AnyProjectPrivate answers whether any project is private, read live through q: the GitHub
-// client's question before it follows a redirect (githubapp.WithPrivateProjects).
-func AnyProjectPrivate(ctx context.Context, q store.Queryer) (bool, error) {
-	var private bool
-	if err := q.QueryRow(ctx, `select exists (select 1 from projects where visibility = 'private')`).Scan(&private); err != nil {
-		return false, fmt.Errorf("read whether any project is private: %w", err)
-	}
-	return private, nil
-}
-
 // PrivateProjects answers every private project's Slack channels and when they last changed, by
 // key, read live: the list a later slice serves to the secrets broker. It is [] when no project is
 // private, never nil, since a reader takes anything but an array for the answer being down.

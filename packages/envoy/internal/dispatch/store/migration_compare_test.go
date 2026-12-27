@@ -19,8 +19,8 @@ import (
 )
 
 // This file holds what the down-file test and the apply-order test compare two databases with: a
-// dump of each schema and its diff, a digest of every table's rows and the first row of a table
-// that differs, and the way a down file is applied.
+// dump of each schema and its diff, and a digest of every table's rows and the first row of a table
+// that differs.
 
 func schemaDump(t *testing.T, databaseURL string) string {
 	t.Helper()
@@ -211,10 +211,6 @@ func firstRowDifference(ctx context.Context, deployed, fresh pgmigrate.Querier, 
 	return ""
 }
 
-// applyStatements runs each of statements in an Exec of its own, outside any transaction, as an
-// operator's psql runs a down file split at each semicolon outside a literal, a quoted identifier
-// and a comment (pgmigrate.Statements): 11 of the set's down files drop an index concurrently,
-// which Postgres refuses inside a transaction block. The error names the statement that failed.
 func applyStatements(ctx context.Context, conn *pgx.Conn, statements []string) error {
 	for _, statement := range statements {
 		if _, err := conn.Exec(ctx, statement); err != nil {

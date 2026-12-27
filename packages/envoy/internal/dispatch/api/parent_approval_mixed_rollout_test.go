@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -13,7 +14,7 @@ func TestOlderCheckSettlementCannotConsumeParentVerificationRepair(t *testing.T)
 	t.Parallel()
 	const check = "receipt"
 	rig := newCheckStatesRig(t, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully."))
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	publishGatedSteps(t, rig.handler, ciJobProject, []string{})
 	approveVersion(t, rig.handler, rig.verification, "alice", 1)
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)

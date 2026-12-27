@@ -56,6 +56,7 @@ func (r *IssueAskRepair) add(other IssueAskRepair) {
 	r.LeftResolved += other.LeftResolved
 }
 
+// RunIssueAskRepair repairs issue asks as the server's own work until ctx ends.
 func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases, retry time.Duration) {
 	s := &server{deps: deps.systemWork()}
 	var markedSince *time.Time

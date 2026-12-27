@@ -217,6 +217,13 @@ func (world *compatibilityWorld) requireRestrictedViewer(t *testing.T, route api
 	if err != nil {
 		t.Fatalf("resolve the restricted request's actual credential: %v", err)
 	}
+	var preparing bool
+	if err := world.tour.database.Pool.QueryRow(t.Context(), `
+		select exists (select from project_privacy_preparations open where open.state = 'preparing'
+			and not exists (select from project_privacy_preparations later where later.project_key = open.project_key and later.revision > open.revision))`).Scan(&preparing); err != nil {
+		t.Fatalf("read whether a project is being made private: %v", err)
+	}
+	private = private || preparing
 	viewer, err := access.Resolve(t.Context(), world.tour.database.Pool, actor)
 	if err != nil || !viewer.Restricted || viewer.Open || viewer.Person != compatibilityRestricted ||
 		viewer.AnyPrivate != private || !slices.Equal(viewer.Sees, projects) {
@@ -585,6 +592,9 @@ func compatibilityDrives(t *testing.T) map[string][]compatibilityDrive {
 }
 
 func compatibilityExtraSetup(route apiRoute) func(*testing.T, *routeTour) tourRequest {
+	if route.Method+" "+route.Pattern == premortemConvertRoute {
+		return compatibilityPremortemRequest
+	}
 	if setup := compatibilityLegacyExtraSetup(route); setup != nil {
 		return setup
 	}
@@ -916,6 +926,7 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 			phase = "unrelated-project-private"
 		}
 		t.Run(phase, func(t *testing.T) {
+			t.Parallel()
 			baseline, request := newCompatibilityWorld(t, false), newCompatibilityWorld(t, true)
 			worlds := []*compatibilityWorld{baseline, request}
 			for _, world := range worlds {
@@ -968,24 +979,36 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 								route := drive.route
 								if caller == "restricted-member" {
 									fixtureProjects[index] = slices.DeleteFunc(fixtureProjects[index], func(project string) bool {
+										if fixture := world.tour.compatibilityPremortem; fixture != nil &&
+											route.Method+" "+route.Pattern == premortemConvertRoute && project == fixture.project {
+											return false
+										}
 										return project != compatibilityAdmitted && slices.Contains(previousProjects, project)
 									})
 									sent.As = world.restrictedCaller(t, fixtureProjects[index], sessions)
 								} else if caller != "as-the-drive" {
 									sent.As = world.callers[caller]
 								}
+								var sessionExpected compatibilitySessionExpected
 								if sessions {
+									original := sent.As
 									if sent.As.Login != "" || sent.As.Token == "" {
 										sent.As = world.callers["shared-agent"]
 									}
 									sent = compatibilitySessionRequest(t, route, sent, sent.As)
+									sessionExpected = world.prepareSessionDrive(t, drive, &sent, original, caller)
 								}
 								if caller == "restricted-member" {
 									world.requireRestrictedViewer(t, route, sent, fixtureProjects[index], private, sessions)
 								}
 								world.server.awaitWork(t)
+								compatibilityRequirePremortemInputs(t, world.tour, route)
 								answers[index] = world.serve(t, route, sent)
 								world.server.awaitWork(t)
+								compatibilityRequirePremortemInputs(t, world.tour, route)
+								if sessions {
+									world.requireSessionOutcome(t, drive, sessionExpected, answers[index])
+								}
 								world.projects(t, private)
 							}
 							if !slices.Equal(fixtureProjects[0], fixtureProjects[1]) {

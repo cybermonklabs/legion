@@ -362,7 +362,7 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	start := polls.Now()
 	reads := &goingFramesReads{}
 	base := storetest.Open(t)
-	handler, database, deps, serving := newRegisteredTestServer(t, testServerOptions{store: storetest.SingleConnection(t, base), clock: clocktest.Held(), goingStreamPollClock: polls, tracer: reads})
+	handler, database, deps, server := newRegisteredTestServer(t, testServerOptions{store: storetest.SingleConnection(t, base), clock: clocktest.Held(), goingStreamPollClock: polls, tracer: reads})
 	rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
 	ctx := context.Background()
 	run, err := rig.server.recordGoingRequest(ctx, goingAsker, "", "who is answering this?")
@@ -393,8 +393,8 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 
 	var backend uint32
 	var prepared int
-	viewer := store.WithViewer(ctx, store.Viewer{Person: "alice", Open: true})
-	if err := serving.deps.Store.Pool.QueryRow(viewer, `
+	readCtx := withRequestViewer(server.requestContext(ctx), model.BrowserActor("alice"))
+	if err := server.deps.Store.Pool.QueryRow(readCtx, `
 		select pg_backend_pid(), count(distinct statement) from pg_prepared_statements where statement = any($1::text[])
 	`, []string{goingEventsAfter, goingRunStateOf}).Scan(&backend, &prepared); err != nil {
 		t.Fatalf("read the statements the stream's connection has prepared: %v", err)

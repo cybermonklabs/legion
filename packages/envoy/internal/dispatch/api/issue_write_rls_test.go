@@ -29,6 +29,11 @@ func seedIssueWriteProjects(t *testing.T, database *store.Store) {
 func seedIssueWriteRow(t *testing.T, database *store.Store, key, parent, status, rank string, priority *int) {
 	t.Helper()
 	project, _, _ := strings.Cut(key, "-")
+	seedIssueWriteRowIn(t, database, project, key, parent, status, rank, priority)
+}
+
+func seedIssueWriteRowIn(t *testing.T, database *store.Store, project, key, parent, status, rank string, priority *int) {
+	t.Helper()
 	seedExec(t, database, "seed issue write row", `insert into issues
 		(key, project_key, number, title, parent_key, status, closed_at, priority, rank, created_by)
 		values ($1, $2, substring($1 from '[0-9]+$')::integer, $1, nullif($3, ''), $4,
@@ -745,16 +750,20 @@ func TestHiddenIssueEdgesRemainInEventsAndLeaveProjectedChangeAnswers(t *testing
 		!slices.ContainsFunc(payload.ReferencesChanged, func(ref model.ChangedReference) bool { return ref.Kind == "issue" && ref.ID == "PRIV-1" }) {
 		t.Fatalf("stored issue event lost full hidden edges: %+v", payload)
 	}
+	beforeRemoval := issueBoundaryRevisionOf(t, database, "PUB-1")
 	removed := issueWriteRequest(t, mounted, "bob", http.MethodPatch, "/api/v1/issues/PUB-1",
 		map[string]any{"needs_remove": []string{"PRIV-1"}})
-	requireTaken(t, "remove a held hidden blocker", removed, http.StatusOK)
+	requireTaken(t, "ignore a guessed hidden blocker removal", removed, http.StatusOK)
 	change := decodeBody[issuePatchAnswer](t, removed)
 	if change.NeedsChange == nil || len(change.NeedsChange.Removed) != 0 || strings.Contains(removed.Body.String(), "PRIV-1") {
 		t.Fatalf("needs-change answer exposed a hidden key: %s", removed.Body)
 	}
 	var count int
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) from issue_links where issue_key = 'PUB-1'`).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("hidden blocker removal left %d links: %v", count, err)
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from issue_links where issue_key = 'PUB-1'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("hidden blocker removal left %d links, want the held link: %v", count, err)
+	}
+	if afterRemoval := issueBoundaryRevisionOf(t, database, "PUB-1"); afterRemoval != beforeRemoval {
+		t.Fatalf("hidden-only removal changed the issue or its events: before %+v, after %+v", beforeRemoval, afterRemoval)
 	}
 	detached := issueWriteRequest(t, mounted, "bob", http.MethodPatch, "/api/v1/issues/PUB-1", map[string]any{"parent": nil})
 	requireTaken(t, "detach from a hidden parent", detached, http.StatusOK)

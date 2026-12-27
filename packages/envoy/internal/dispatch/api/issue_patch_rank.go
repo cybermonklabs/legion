@@ -126,7 +126,7 @@ func (s *server) appendRankRunEvents(
 		}
 		payload.Changed = []string{"rank"}
 		payload.Cause = &model.IssueEventCause{Kind: model.IssueEventCauseRank, Issue: moved}
-		event, err := s.queueDerivedIssueEvent(ctx, ledger, issueOwner(key).event("issue.updated", actor, payload))
+		event, err := s.queueDerivedIssueEvent(ctx, tx, ledger, issueOwner(key).event("issue.updated", actor, payload))
 		if err != nil {
 			return nil, err
 		}
@@ -160,39 +160,48 @@ func (s *server) preflightIssueWriteTargets(ctx context.Context, call issueWrite
 	if parentKey == "" && len(waits.targets) == 0 && input.Rank == nil {
 		return nil
 	}
-	var q store.Queryer = s.deps.Store.Pool
-	if admittedIssueWriteProject(ctx) != "" {
-		tx, err := s.begin(ctx)
-		if err != nil {
-			return err
+	return s.readIssueWritePreflight(ctx, func(q queryer) error {
+		if parentKey != "" || len(waits.targets) > 0 {
+			if _, err := foreignDependencyTargets(ctx, q, "", call.writer.callerProject, waits, parentKey); err != nil {
+				return err
+			}
 		}
-		defer tx.Rollback(ctx)
-		q = tx
-	}
-	if parentKey != "" || len(waits.targets) > 0 {
-		if _, err := foreignDependencyTargets(ctx, q, "", call.writer.callerProject, waits, parentKey); err != nil {
-			return err
+		if input.Rank == nil {
+			return nil
 		}
-	}
-	if input.Rank == nil {
+		for _, neighbour := range []*string{input.Rank.After, input.Rank.Before} {
+			if neighbour == nil {
+				continue
+			}
+			key := strings.TrimSpace(*neighbour)
+			if key == "" || key == call.key {
+				return refuseBoardRank(boardrank.ErrSelfNeighbour)
+			}
+			rows, err := readDependencyKeys(ctx, q, []string{key})
+			if err != nil {
+				return err
+			}
+			row := rows[0]
+			if row.project == "" || !referenceSeen(ctx)(row.project) {
+				return refuseBoardRank(boardrank.ErrMissingNeighbour)
+			}
+		}
 		return nil
+	})
+}
+
+func (s *server) readIssueWritePreflight(ctx context.Context, read func(queryer) error) error {
+	pool, err := s.readyPool()
+	if err != nil {
+		return err
 	}
-	for _, neighbour := range []*string{input.Rank.After, input.Rank.Before} {
-		if neighbour == nil {
-			continue
-		}
-		key := strings.TrimSpace(*neighbour)
-		if key == "" || key == call.key {
-			return refuseBoardRank(boardrank.ErrSelfNeighbour)
-		}
-		rows, err := readDependencyKeys(ctx, q, []string{key})
-		if err != nil {
-			return err
-		}
-		row := rows[0]
-		if row.project == "" || !referenceSeen(ctx)(row.project) {
-			return refuseBoardRank(boardrank.ErrMissingNeighbour)
-		}
+	if admittedIssueWriteProject(ctx) == "" {
+		return read(pool)
 	}
-	return nil
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	return read(tx)
 }

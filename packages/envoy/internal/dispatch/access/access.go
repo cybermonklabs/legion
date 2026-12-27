@@ -49,11 +49,12 @@ func fragment(name, sql string) string { return Marker + name + " */ " + sql }
 const visibleProjectsMarker = Marker + "VisibleProjectsSQL */ "
 
 // VisibleProjectsSQL answers one caller's viewer in one row: every project it sees as a sorted
-// jsonb array, whether it is a restricted member, whether any project is private, and whether
-// Resolve answers its list as Viewer.Lists. Its parameters are $1 the person (null for a credential that names
-// none), $2 whether the credential is a broker token, whose person reads as a full member when no
-// people row holds them (the broker signs in only people of its sign-in domain), $3 whether it is
-// an agent credential rather than a browser, and $4 its list of projects (null or empty for none).
+// jsonb array, whether it is a restricted member, whether any project is private or is being made
+// private (dispatch_privacy_active), and whether Resolve answers its list as Viewer.Lists. Its
+// parameters are $1 the person (null for a credential that names none), $2 whether the credential
+// is a broker token, whose person reads as a full member when no people row holds them (the broker
+// signs in only people of its sign-in domain), $3 whether it is an agent credential rather than a
+// browser, and $4 its list of projects (null or empty for none).
 //
 // A project passes when the person sees it (accessrule.PersonSeesProjectSQL; a credential of no person
 // has no person's limit) and the credential's list covers it, which is CredentialCovers in SQL: a
@@ -78,7 +79,7 @@ var VisibleProjectsSQL = visibleProjectsMarker + `
 // Both callers bind a typed row as credential so the SQL rule does not depend on parameter numbers.
 var visibleProjectsForCredential = `
 		with deployment as (
-			select public.dispatch_any_project_private() as private
+			select public.dispatch_privacy_active() as private
 		), person as (
 			select credential.person,
 				case when credential.person is null then null

@@ -14,11 +14,13 @@ import (
 
 type analyzedNode struct {
 	NodeType         string         `json:"Node Type"`
+	JoinType         string         `json:"Join Type,omitempty"`
 	Relationship     string         `json:"Parent Relationship,omitempty"`
 	SubplanName      string         `json:"Subplan Name,omitempty"`
 	RelationName     string         `json:"Relation Name,omitempty"`
 	IndexName        string         `json:"Index Name,omitempty"`
 	CTEName          string         `json:"CTE Name,omitempty"`
+	FunctionName     string         `json:"Function Name,omitempty"`
 	ScanDirection    string         `json:"Scan Direction,omitempty"`
 	IndexCond        string         `json:"Index Cond,omitempty"`
 	Filter           string         `json:"Filter,omitempty"`
@@ -51,20 +53,18 @@ func (node analyzedNode) name() string {
 func (node analyzedNode) attachSpine() []analyzedNode {
 	spine := []analyzedNode{}
 	for {
+		kept := "Outer"
 		if slices.Contains(joinTypes, node.NodeType) {
 			spine = append(spine, node)
-		}
-		outer := -1
-		for index, child := range node.Plans {
-			if child.Relationship == "Outer" {
-				outer = index
-				break
+			if node.JoinType == "Right" {
+				kept = "Inner"
 			}
 		}
-		if outer < 0 {
+		next := slices.IndexFunc(node.Plans, func(child analyzedNode) bool { return child.Relationship == kept })
+		if next < 0 {
 			return spine
 		}
-		node = node.Plans[outer]
+		node = node.Plans[next]
 	}
 }
 
@@ -78,12 +78,24 @@ func (node analyzedNode) everyNode() []analyzedNode {
 
 var joinTypes = []string{"Nested Loop", "Hash Join", "Merge Join"}
 
+const inheritedValuesFunction = "dispatch_issue_inherited_values"
+
 func analyzePlan(t *testing.T, database *store.Store, statement string, arguments ...any) (analyzedNode, string) {
 	t.Helper()
+	return analyzePlanOn(t, context.Background(), database.Pool, statement, arguments...)
+}
+
+func analyzePlanOn(t *testing.T, ctx context.Context, pool *store.Pool, statement string, arguments ...any) (analyzedNode, string) {
+	t.Helper()
 	var raw []byte
-	if err := database.Pool.QueryRow(context.Background(), "explain (analyze, format json) "+statement, arguments...).Scan(&raw); err != nil {
+	if err := pool.QueryRow(ctx, "explain (analyze, format json) "+statement, arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain the statement: %v", err)
 	}
+	return analyzedPlanOf(t, raw)
+}
+
+func analyzedPlanOf(t *testing.T, raw []byte) (analyzedNode, string) {
+	t.Helper()
 	var plans []struct {
 		Plan analyzedNode `json:"Plan"`
 	}
@@ -93,31 +105,34 @@ func analyzePlan(t *testing.T, database *store.Store, statement string, argument
 	return plans[0].Plan, string(raw)
 }
 
+func asListProjectReader() context.Context {
+	return store.WithViewer(context.Background(), store.Viewer{Sees: []string{"LIST"}})
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAPagedListingResolvesItsPageAlone(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
+	page := []any{"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "", 5, 10}
+	pinned := []any{"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "", "alice", 2, 1}
 	for _, listing := range []struct {
 		name      string
+		limited   bool
 		statement string
 		arguments []any
 		limit     int
 	}{
-		{
-			name:      "the paged listing",
-			statement: listingTextsV1.walk.paged,
-			arguments: []any{"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "", 5, 10},
-			limit:     5,
-		},
-		{
-			name:      "the paged pinned listing",
-			statement: listingTextsV1.walk.pinnedPaged,
-			arguments: []any{"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "", "alice", 2, 1},
-			limit:     2,
-		},
+		{name: "the paged listing", statement: listingTextsV1.walk.paged, arguments: page, limit: 5},
+		{name: "the paged pinned listing", statement: listingTextsV1.walk.pinnedPaged, arguments: pinned, limit: 2},
+		{name: "a limited viewer's paged listing", limited: true, statement: listingTextsV1Limited.walk.paged, arguments: page, limit: 5},
+		{name: "a limited viewer's paged pinned listing", limited: true, statement: listingTextsV1Limited.walk.pinnedPaged, arguments: pinned, limit: 2},
 	} {
 		t.Run(listing.name, func(t *testing.T) {
-			plan, text := analyzePlan(t, fixture.database, listing.statement, listing.arguments...)
+			viewer, wantWalks, wantValues := asRequest(fixture.server), speedPageWalks, 0
+			if listing.limited {
+				viewer, wantWalks, wantValues = asListProjectReader(), 1, 1
+			}
+			plan, text := analyzePlanOn(t, viewer, fixture.server.deps.Store.Pool, listing.statement, listing.arguments...)
 			name, limit := listing.name, listing.limit
 			joins := plan.attachSpine()
 			for _, node := range joins {
@@ -129,22 +144,28 @@ func TestAPagedListingResolvesItsPageAlone(t *testing.T) {
 			if len(joins) < 6 {
 				t.Errorf("%s attaches its values through %d joins, want one for each of the six:\n%s", name, len(joins), text)
 			}
-			walks := 0
+			walks, values := 0, 0
 			for _, node := range plan.everyNode() {
-				if node.NodeType != "Recursive Union" {
+				reads := node.FunctionName == inheritedValuesFunction && node.Loops != 0
+				switch {
+				case node.NodeType == "Recursive Union":
+					walks++
+				case reads:
+					values++
+				default:
 					continue
 				}
-				walks++
 				if len(node.Plans) == 0 {
-					t.Fatalf("%s has a parent walk with no base term:\n%s", name, text)
+					t.Fatalf("%s reads its parents at %s from no base term:\n%s", name, node.name(), text)
 				}
-				if base := node.Plans[0]; base.Rows > float64(limit) || base.Loops > 1 {
-					t.Errorf("%s starts a parent walk from %.0f keys over %.0f loops, want at most the page's %d over one loop:\n%s",
-						name, base.Rows, base.Loops, limit, text)
+				if base := node.Plans[0]; base.Rows > float64(limit) || base.Loops > 1 || reads && node.Loops != 1 {
+					t.Errorf("%s reads its parents at %s over %.0f loops from %.0f keys over %.0f loops, want at most the page's %d over one loop:\n%s",
+						name, node.name(), node.Loops, base.Rows, base.Loops, limit, text)
 				}
 			}
-			if walks != speedPageWalks {
-				t.Errorf("%s runs %d parent walks, want %d: %s:\n%s", name, walks, speedPageWalks, speedPageWalksAre, text)
+			if walks != wantWalks || values != wantValues {
+				t.Errorf("%s runs %d parent walks and %d reads of the inherited values, want %d and %d; a viewer who sees every row runs %s, and a limited one the first alone:\n%s",
+					name, walks, values, wantWalks, wantValues, speedPageWalksAre, text)
 			}
 		})
 	}
@@ -214,7 +235,7 @@ func TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows(t *testing.T) {
 		var plan analyzedNode
 		var text string
 		if listing.generic {
-			plan, text = analyzeGenericListingPlan(t, fixture.database, "{}", false, listing.moved)
+			plan, text = analyzeGenericListingPlan(t, context.Background(), fixture.database.Pool, listingTextsV1.walk.unpaged, "{}", false, listing.moved)
 		} else {
 			plan, text = analyzePlan(t, fixture.database, listingTextsV1.walk.unpaged,
 				"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, listing.moved, false, "", "")
@@ -248,113 +269,113 @@ func TestThePriorityFilterClimbsOnceFromItsProjectsIssues(t *testing.T) {
 		`select count(*) from issues where project_key = 'LIST' and priority is null`).Scan(&candidates); err != nil {
 		t.Fatalf("count LIST's issues with no priority of their own: %v", err)
 	}
-	for _, listing := range []struct {
-		name    string
-		levels  []int16
-		literal string
-		none    bool
-		generic bool
-	}{
-		{name: "a listing by priority 0", levels: []int16{0}, literal: "{0}"},
-		{name: "a listing by priority 0, under the generic plan", levels: []int16{0}, literal: "{0}", generic: true},
-		{name: "a listing by none", levels: []int16{}, literal: "{}", none: true},
-		{name: "a listing by none, under the generic plan", levels: []int16{}, literal: "{}", none: true, generic: true},
-		{name: "a listing that names no priority", levels: []int16{}, literal: "{}"},
-		{name: "a listing that names no priority, under the generic plan", levels: []int16{}, literal: "{}", generic: true},
-	} {
-		t.Run(listing.name, func(t *testing.T) {
-			var plan analyzedNode
-			var text string
-			if listing.generic {
-				plan, text = analyzeGenericListingPlan(t, fixture.database, listing.literal, listing.none, false)
-			} else {
-				plan, text = analyzePlan(t, fixture.database, listingTextsV1.walk.unpaged,
-					"LIST", []string{}, "", nil, []string{}, false, listing.levels, listing.none, nil, nil, []string{}, false, false, false, false, "", "")
-			}
-			name, filtered := listing.name, len(listing.levels) > 0 || listing.none
-			walks := 0
-			for _, node := range plan.everyNode() {
-				if node.SubplanName != "CTE priority_inherited_chain" {
-					continue
+	for _, limited := range []bool{false, true} {
+		viewer, statement, reader := asRequest(fixture.server), listingTextsV1.walk.unpaged, ""
+		climb, climbedBy, function := "CTE priority_inherited_chain", "Recursive Union", ""
+		if limited {
+			viewer, statement, reader = asListProjectReader(), listingTextsV1Limited.walk.unpaged, ", read by a limited viewer"
+			climb, climbedBy, function = "CTE priority_inherited_values", "Function Scan", inheritedValuesFunction
+		}
+		for _, listing := range []struct {
+			name    string
+			levels  []int16
+			literal string
+			none    bool
+			generic bool
+		}{
+			{name: "a listing by priority 0", levels: []int16{0}, literal: "{0}"},
+			{name: "a listing by priority 0, under the generic plan", levels: []int16{0}, literal: "{0}", generic: true},
+			{name: "a listing by none", levels: []int16{}, literal: "{}", none: true},
+			{name: "a listing by none, under the generic plan", levels: []int16{}, literal: "{}", none: true, generic: true},
+			{name: "a listing that names no priority", levels: []int16{}, literal: "{}"},
+			{name: "a listing that names no priority, under the generic plan", levels: []int16{}, literal: "{}", generic: true},
+		} {
+			t.Run(listing.name+reader, func(t *testing.T) {
+				requests := fixture.server.deps.Store.Pool
+				var plan analyzedNode
+				var text string
+				if listing.generic {
+					plan, text = analyzeGenericListingPlan(t, viewer, requests, statement, listing.literal, listing.none, false)
+				} else {
+					plan, text = analyzePlanOn(t, viewer, requests, statement,
+						"LIST", []string{}, "", nil, []string{}, false, listing.levels, listing.none, nil, nil, []string{}, false, false, false, false, "", "")
 				}
-				walks++
-				if node.NodeType != "Recursive Union" || len(node.Plans) == 0 {
-					t.Fatalf("%s plans the priority filter's walk as %s with %d inputs, want a recursive union with its base term:\n%s",
-						name, node.name(), len(node.Plans), text)
+				name, filtered := listing.name+reader, len(listing.levels) > 0 || listing.none
+				climbs := 0
+				for _, node := range plan.everyNode() {
+					if node.SubplanName != climb {
+						continue
+					}
+					climbs++
+					if node.NodeType != climbedBy || node.FunctionName != function || len(node.Plans) == 0 {
+						t.Fatalf("%s plans the priority filter's climb as %s %s with %d inputs, want a %s %s with its base term:\n%s",
+							name, node.name(), node.FunctionName, len(node.Plans), climbedBy, function, text)
+					}
+					base := node.Plans[0]
+					switch {
+					case !filtered && (node.Loops != 0 || base.Loops != 0):
+						t.Errorf("%s starts the priority filter's climb over %.0f loops from a base term run over %.0f, want never:\n%s",
+							name, node.Loops, base.Loops, text)
+					case filtered && (node.Loops != 1 || base.Loops != 1):
+						t.Errorf("%s runs the priority filter's climb over %.0f loops from a base term run over %.0f, want one each:\n%s",
+							name, node.Loops, base.Loops, text)
+					case filtered && (base.Rows == 0 || base.Rows > candidates):
+						t.Errorf("%s starts the priority filter's climb from %.0f issues, want at least one and at most LIST's %.0f with no priority of their own:\n%s",
+							name, base.Rows, candidates, text)
+					}
 				}
-				base := node.Plans[0]
-				switch {
-				case !filtered && base.Loops != 0:
-					t.Errorf("%s starts the priority filter's walk over %.0f loops, want never:\n%s", name, base.Loops, text)
-				case filtered && (node.Loops != 1 || base.Loops != 1):
-					t.Errorf("%s runs the priority filter's walk over %.0f loops from a base term run over %.0f, want one each:\n%s",
-						name, node.Loops, base.Loops, text)
-				case filtered && (base.Rows == 0 || base.Rows > candidates):
-					t.Errorf("%s starts the priority filter's walk from %.0f issues, want at least one and at most LIST's %.0f with no priority of their own:\n%s",
-						name, base.Rows, candidates, text)
+				if climbs != 1 {
+					t.Fatalf("%s plans %d climbs of the priority filter, want one:\n%s", name, climbs, text)
 				}
-			}
-			if walks != 1 {
-				t.Fatalf("%s plans %d walks of the priority filter, want one:\n%s", name, walks, text)
-			}
-			if !filtered {
-				return
-			}
-			tests := 0
-			for _, node := range plan.everyNode() {
-				if node.Relationship != "SubPlan" || !node.scans("priority_inherited") {
-					continue
+				if !filtered {
+					return
 				}
-				tests++
-				if node.Loops > 1 {
-					t.Errorf("%s tests the issues against the priority filter's answer at %s over %.0f loops, want one:\n%s",
-						name, node.name(), node.Loops, text)
+				tests := 0
+				for _, node := range plan.everyNode() {
+					if node.Relationship != "SubPlan" || !node.scans("priority_inherited") {
+						continue
+					}
+					tests++
+					if node.Loops > 1 {
+						t.Errorf("%s tests the issues against the priority filter's answer at %s over %.0f loops, want one:\n%s",
+							name, node.name(), node.Loops, text)
+					}
 				}
-			}
-			if tests == 0 {
-				t.Errorf("%s tests no issue against the priority filter's answer through a subplan:\n%s", name, text)
-			}
-		})
+				if tests == 0 {
+					t.Errorf("%s tests no issue against the priority filter's answer through a subplan:\n%s", name, text)
+				}
+			})
+		}
 	}
 }
 
-func analyzeGenericListingPlan(t *testing.T, database *store.Store, levels string, none, moved bool) (analyzedNode, string) {
+func analyzeGenericListingPlan(t *testing.T, ctx context.Context, pool *store.Pool, listing, levels string, none, moved bool) (analyzedNode, string) {
 	t.Helper()
-	ctx := context.Background()
-	conn, err := database.Pool.Acquire(ctx)
+	tx, err := pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("acquire a connection: %v", err)
+		t.Fatalf("begin on the pool the generic listing is read on: %v", err)
 	}
-	defer conn.Release()
+	defer func() { _ = tx.Rollback(ctx) }()
 	for _, statement := range []string{
-		"set plan_cache_mode = force_generic_plan",
-		"prepare generic_listing as " + listingTextsV1.walk.unpaged,
+		"set local plan_cache_mode = force_generic_plan",
+		"prepare generic_listing as " + listing,
 	} {
-		if _, err := conn.Exec(ctx, statement); err != nil {
+		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("prepare the generic listing: %v", err)
 		}
 	}
 	defer func() {
-		if _, err := conn.Exec(ctx, "deallocate generic_listing"); err != nil {
+		if _, err := tx.Exec(ctx, "deallocate generic_listing"); err != nil {
 			t.Errorf("deallocate the generic listing: %v", err)
-		}
-		if _, err := conn.Exec(ctx, "reset plan_cache_mode"); err != nil {
-			t.Errorf("reset plan_cache_mode: %v", err)
 		}
 	}()
 	var raw []byte
-	if err := conn.QueryRow(ctx, fmt.Sprintf(
+	if err := tx.QueryRow(ctx, fmt.Sprintf(
 		"explain (analyze, format json) execute generic_listing('LIST', '{}', '', null, '{}', false, '%s', %t, null, null, '{}', false, false, %t, false, '', '')",
 		levels, none, moved)).Scan(&raw); err != nil {
 		t.Fatalf("explain the generic listing: %v", err)
 	}
-	var plans []struct {
-		Plan analyzedNode `json:"Plan"`
-	}
-	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
-		t.Fatalf("decode the explain answer (%v): %s", err, raw)
-	}
-	return plans[0].Plan, string(raw)
+	return analyzedPlanOf(t, raw)
 }
 
 // If this test fails because it is brittle, delete it.

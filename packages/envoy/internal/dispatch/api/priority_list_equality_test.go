@@ -74,10 +74,11 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 	}
 	trace := &speedTrace{}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-	if got := served.priorityMembersFilled(ctx); got != membersDone {
+	request := asRequest(served)
+	if got := served.priorityMembersFilled(request); got != membersDone {
 		t.Fatalf("the server reads the fill of priority_members done = %t, want %t", got, membersDone)
 	}
-	if got := served.issueResolvedFilled(ctx); got != resolvedDone {
+	if got := served.issueResolvedFilled(request); got != resolvedDone {
 		t.Fatalf("the server reads the fill of issue_resolved done = %t, want %t", got, resolvedDone)
 	}
 	wantPagedTextV2 := listingTextsV2.selectText(false, true, source)
@@ -294,7 +295,7 @@ func refuseRepoPastTheCap(t *testing.T, handler http.Handler, trace *speedTrace,
 	t.Helper()
 	ctx := context.Background()
 	deepest := chain[len(chain)-1]
-	if _, err := mergeBase.deps.System.Pool.Exec(ctx, `update issues set repo = null where key = $1`, deepest); err != nil {
+	if _, err := mergeBase.deps.Store.Pool.Exec(ctx, `update issues set repo = null where key = $1`, deepest); err != nil {
 		t.Fatalf("clear %s's repository: %v", deepest, err)
 	}
 	target := "/api/v1/issues?advances=none&project=" + valuesPastTheCapProject

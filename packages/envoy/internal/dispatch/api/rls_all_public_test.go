@@ -18,7 +18,7 @@ import (
 )
 
 type allPublicPair struct {
-	baseline, request *rlsServer
+	owner, request *rlsServer
 }
 
 func newAllPublicPair(t *testing.T, world *driveWorld) allPublicPair {
@@ -42,8 +42,8 @@ func newAllPublicPairOn(t *testing.T, shared Deps, system *store.Store) allPubli
 		return &rlsServer{handler: mux, served: served, database: system}
 	}
 	return allPublicPair{
-		baseline: build(storetest.RequestAsOwner(t, system)),
-		request:  build(storetest.Request(t, system)),
+		owner:   build(storetest.RequestAsOwner(t, system)),
+		request: build(storetest.Request(t, system)),
 	}
 }
 
@@ -73,31 +73,31 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			drive := drives[name]
 			target := world.fill(t, drive.target)
-			baseline := pair.baseline.serve(t, writer.request(t, target))
-			pair.baseline.awaitWork(t)
+			baseline := pair.owner.serve(t, writer.request(t, target))
+			pair.owner.awaitWork(t)
 			request := pair.request.serve(t, writer.request(t, target))
 			pair.request.awaitWork(t)
 			if want := max(drive.status, http.StatusOK); baseline.Code != want {
-				t.Fatalf("%s: baseline answered %d %s, want %d", target, baseline.Code, cutBody(baseline.Body.String()), want)
+				t.Fatalf("%s: current-source owner arm answered %d %s, want %d", target, baseline.Code, cutBody(baseline.Body.String()), want)
 			}
 			if difference := allPublicDifference(request, baseline, drive.volatile); difference != "" {
 				t.Error(difference)
 			}
 		})
 	}
-	t.Logf("compared %d GET rows", len(names))
+	t.Logf("compared all %d GET rows for current-source owner/request RLS parity; this is not an earlier-source compatibility oracle", len(names))
 }
 
 func allPublicDifference(got, want *httptest.ResponseRecorder, volatile []volatileMember) string {
 	if got.Code != want.Code {
-		return fmt.Sprintf("the request store answers %d %s, and the baseline %d %s", got.Code, cutBody(got.Body.String()), want.Code, cutBody(want.Body.String()))
+		return fmt.Sprintf("the request store answers %d %s, and the current-source owner arm %d %s", got.Code, cutBody(got.Body.String()), want.Code, cutBody(want.Body.String()))
 	}
 	if bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
 		return ""
 	}
 	var gotBody, wantBody any
 	if json.Unmarshal(got.Body.Bytes(), &gotBody) != nil || json.Unmarshal(want.Body.Bytes(), &wantBody) != nil {
-		return fmt.Sprintf("the request store's body is\n%s\nand the baseline's\n%s", cutBody(got.Body.String()), cutBody(want.Body.String()))
+		return fmt.Sprintf("the request store's body is\n%s\nand the current-source owner arm's\n%s", cutBody(got.Body.String()), cutBody(want.Body.String()))
 	}
 	left := make([]string, 0, len(volatile))
 	for _, member := range volatile {
@@ -108,7 +108,7 @@ func allPublicDifference(got, want *httptest.ResponseRecorder, volatile []volati
 	differences := memberDifferences("", gotBody, wantBody, nil)
 	switch {
 	case len(differences) > 0:
-		return fmt.Sprintf("the request store's answer, but for [%s], differs from the baseline's in %d members (request store first):\n  %s", strings.Join(left, "; "), len(differences), strings.Join(differences, "\n  "))
+		return fmt.Sprintf("the request store's answer, but for [%s], differs from the current-source owner arm's in %d members (request store first):\n  %s", strings.Join(left, "; "), len(differences), strings.Join(differences, "\n  "))
 	case len(volatile) == 0:
 		return fmt.Sprintf("the two bodies hold the same JSON in other bytes:\n%s\nand\n%s", cutBody(got.Body.String()), cutBody(want.Body.String()))
 	}
