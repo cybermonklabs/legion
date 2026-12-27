@@ -1,0 +1,9 @@
+name = "safe-reuse"
+defaultTargets = ["SafeReuse"]
+
+[leanOptions]
+autoImplicit = false
+warningAsError = true
+
+[[lean_lib]]
+name = "SafeReuse"
