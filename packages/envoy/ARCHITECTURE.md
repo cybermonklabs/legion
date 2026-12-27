@@ -171,6 +171,10 @@ The three share one module, which pins their dependency versions, and one image;
   Health's body reports the current life's state beside whether the connection is up, and neither decides a status once an outcome has settled.
   The one probe that restarts a process and reads the reply path is ECS's replacement of a task that fails its load balancer target group's check, on `aws:Dispatch` behind a `listener`; no other probe that restarts a process reads it.
 
+- Every event append is stamped at its commit: `events.Broker.QueueAppend` adds the event to a `store.CommitHook`, which the store's connection tracer runs once Postgres answers the transaction's `COMMIT`, so live delivery's series times an event that no writer hands to `Publish`.
+  Bus latency ends at each event's final successful publication acknowledgement, not at owner settlement.
+  Commit-stamp transport retains bounded pending and in-flight batches; overflow and shutdown abandonment count explicitly and never become timing evidence.
+
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.
   A feed waits in Dispatch's outbox for a live holder, without taking a copy on the role's expiring kept lane.

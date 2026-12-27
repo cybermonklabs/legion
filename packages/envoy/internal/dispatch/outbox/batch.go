@@ -168,6 +168,7 @@ type batchEvent struct {
 	// (planChains).
 	incomplete bool
 	sends      []*chainSend
+	acked      time.Time
 	// held are the earlier events of the owner that held a destination of this one back without a
 	// send of this batch: one that is not due, one whose list is incomplete, or one whose own
 	// copy for that destination waits on a mention. A waiting copy of this event is none of them:
@@ -592,13 +593,19 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			launchAhead(c)
 		}
 	}
+	acknowledged := func(send *chainSend) {
+		send.state = reached
+		if send.sent() {
+			send.event.acked = deps.Broker.Delivery().Now()
+		}
+	}
 	settledBehindLoss := func(c *chain, send *chainSend, err error) bool {
 		if !c.afterLost {
 			return false
 		}
 		switch {
 		case err == nil, errors.Is(err, errIntentSettledUnsent):
-			send.state = reached
+			acknowledged(send)
 		case !busHandedOff(err), errors.Is(err, model.ErrRelayUnsent):
 			send.state = unsent
 		default:
@@ -653,13 +660,13 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			// (issue, decidePostIntentCopy). There is no answer to read, the state is settled
 			// already, and the chain is taken on from there.
 		case err == nil:
+			acknowledged(send)
 			if send.standIn != nil {
 				// Logged here, where the stand-in is answered, rather than where it was made:
 				// only now has it reached NATS.
 				slog.Warn("dispatch outbox: a stand-in went out with the payload left out",
 					"event_id", send.event.event.ID, "topic", send.dest.subject)
 			}
-			send.state = reached
 		case errors.Is(err, bus.ErrRefused):
 			// Refused the same way however often it is retried (the envelope is past the server's
 			// max payload, or its subject past NATS's limit or holding whitespace, as an unbounded

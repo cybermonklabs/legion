@@ -70,6 +70,7 @@ type bootConfig struct {
 	BlockIndexTestWake            bool
 	CursorFillBatchSize           int
 	SettleDelay                   time.Duration
+	FinalMetricsLog               bool
 	SettlementResumePeriod        time.Duration
 	StreamKeepPeriod              time.Duration
 	MarkWait                      time.Duration
