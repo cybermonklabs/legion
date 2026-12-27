@@ -33,12 +33,12 @@ nearly every package, since each imports them, so such a build needs a seed whos
 def _memory_1500(_os, _inputs_size):
     return {"cpu": 2, "memory": 1500}
 
-def _memory_8500(_os, _inputs_size):
-    return {"cpu": 4, "memory": 8500}
+def _memory_3000(_os, _inputs_size):
+    return {"cpu": 4, "memory": 3000}
 
 _MEMORY = {
     1500: _memory_1500,
-    8500: _memory_8500,
+    3000: _memory_3000,
 }
 
 def _source_pair(src):
