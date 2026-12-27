@@ -1,6 +1,7 @@
 package cireconcile
 
 import (
+	"net/http"
 	"testing"
 	"time"
 
@@ -247,6 +248,48 @@ func TestAStampedHeadTheOlderRoundReadsIsReadAgainOnceTheListenerMovesForward(t 
 	}
 	if settled := h.settlement(settlements, "after Q's pass that found the run ended"); settled.Passed.Count != 1 {
 		t.Fatalf("settlement = %+v, want deploy passed", settled)
+	}
+}
+
+func TestAStampedHeadWhoseWorkflowListingFailsIsReadAgainOnceTheListenerMovesForward(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	advance := h.clockAt(h.ciClock.Now())
+	h.listHead()
+	running := func() object {
+		return unfinished(checkRun(1, "deploy", "in_progress", "", githubActionsApp, "2026-11-05T03:01:00Z"))
+	}
+	h.post("check_run", webhookBody("check_run", atHead(gitHubRepository, headSHA, running())), "failed-listing-1")
+	h.pass()
+	if read := h.ciReadSHA(gitHubRepository, 7); read != headSHA {
+		t.Fatalf("beside a listener that marks records P left the held head at %q, want it stamped at %q", read, headSHA)
+	}
+
+	h.rewriteAsTheOlderListener()
+	h.github.setCheckRuns(gitHubRepository, headSHA, running())
+	h.github.answerStatus(workflowRunsPath, http.StatusForbidden)
+	advance(time.Hour + Interval)
+	h.pass()
+	if line := h.passLine(); line["listener_marks"] != false {
+		t.Fatalf("P's pass an hour and an Interval after the mark says %v, want it beside the older listener", line)
+	}
+	if asked := h.github.sincePath(0, checkRunsPath); len(asked) != 1 {
+		t.Fatalf("P's pass beside the older listener read the stamped head's check runs %d times, want once", len(asked))
+	}
+
+	other := head(990)
+	h.seedHead(gitHubRepository, other.number, other.sha, "open", longAgo)
+	h.post("check_run", webhookFor("check_run", atHead(gitHubRepository, other.sha, unfinished(checkRun(990, "build", "in_progress", "", otherApp, "2026-11-05T03:01:00Z"))), other.number), "failed-listing-2")
+	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", githubActionsApp, "2026-11-05T03:06:00Z"))
+	h.github.answerStatus(workflowRunsPath, 0)
+	h.github.setWorkflowRuns(gitHubRepository, headSHA, ciRun())
+	q, _ := h.successorAt(h.ciClock.Now())
+	q.Pass(h.ctx)
+	if line := h.passLine(); line["listener_marks"] != true {
+		t.Fatalf("Q's pass says %v, want it beside a listener that marks records", line)
+	}
+	if state, _, _ := h.record(); state.Checks["deploy"].Status != "completed" {
+		t.Fatalf("beside the listener that moved forward no pass read the run's end of the head whose workflow listing failed: %+v", state.Checks)
 	}
 }
 
