@@ -22,4 +22,9 @@
         <table>query_log</table>
         <flush_interval_milliseconds>7500</flush_interval_milliseconds>
     </query_log>
+    <trace_log>
+        <database>system</database>
+        <table>trace_log</table>
+        <flush_interval_milliseconds>1000</flush_interval_milliseconds>
+    </trace_log>
 </clickhouse>

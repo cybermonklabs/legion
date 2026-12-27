@@ -48,7 +48,6 @@
     <query_cache>
         <max_size_in_bytes>16777216</max_size_in_bytes>
     </query_cache>
-    <trace_log remove="1"/>
     <metric_log remove="1"/>
     <asynchronous_metric_log remove="1"/>
     <text_log remove="1"/>
