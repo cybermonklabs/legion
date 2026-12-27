@@ -4,6 +4,7 @@ body: |-
   The proxy marks repeated or Go-fold-equivalent JSON members and bounded member-inspection failures before parsing loses evidence.
   The scorer rejects unreadable judged text, keeps authoritative edit readback, and binds replacement browser judgments to the surviving redacted input.
   Judge input redacts credentials in every string value before serialization.
+  The controller-p0 scorer judges workflow-run report summaries, handoff bodies, rating reasons and receipt-return reasons. Successful captures must retain a readable report summary or receipt-return reason, including older captures. Launch-binding and receipt identifiers, failed-task references, verdict tags and retirement flags have exact v2 route exclusions; unknown string fields still fail closed.
 time: 2026-12-26T04:20:12Z
 custom:
   Issue: INFRA-8094

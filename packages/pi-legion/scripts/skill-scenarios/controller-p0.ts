@@ -77,6 +77,8 @@ const requiredProseRoute = routes([
   ["POST", "/api/v2/issues/{key}/result-carries", "reason"],
   ["POST", "/api/v2/going-requests", "words"],
   ["POST", "/api/v2/going-runs", "words"],
+  ["PUT", "/api/v2/issues/{key}/runs/{run}/report", "summary"],
+  ["PUT", "/api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", "reason"],
 ] as const);
 
 type TextExclusionRoute = Parameters<typeof dispatchTextExclusion>[0];
