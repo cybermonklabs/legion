@@ -29,7 +29,7 @@ import sys
 args = sys.argv[1:]
 out = Path(args[args.index("--out") + 1])
 out.with_suffix(".args.json").write_text(json.dumps(args))
-out.with_suffix(".job.json").write_text(json.dumps({"metadata": {"generateName": "fixture-"}, "spec": {"template": {"metadata": {"labels": {}}, "spec": {"containers": [{"name": "test", "env": [], "command": ['"PROOF_POD_NAME=$$PROOF_POD_NAME"']} ]}}}}))
+out.with_suffix(".job.json").write_text(json.dumps({"metadata": {"generateName": "fixture-"}, "spec": {"template": {"metadata": {"labels": {}}, "spec": {"volumes": [{"name": "work", "emptyDir": {}}], "containers": [{"name": "test", "env": [], "command": ['"PROOF_POD_NAME=$$PROOF_POD_NAME"']} ]}}}}))
 ''')
     runner.chmod(0o755)
     bundle = pin_fixture(tools, frozen, runner)
