@@ -920,26 +920,35 @@ func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *check
 	return nil
 }
 
-type fencedStatements struct{ *store.Pool }
-
-func (s fencedStatements) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
-	return duty.ExecFenced(ctx, s.Pool, sql, arguments...)
+func (c *checkStatesSettler) writeFenced(ctx context.Context, write func(tx pgx.Tx) error) error {
+	tx, err := duty.BeginFenced(ctx, c.pool, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := write(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []checkStateWholeReads) error {
-	statements := fencedStatements{c.pool}
 	var asks []delivery.CIWholeRead
 	for _, subject := range wholeReads {
 		for _, row := range subject.reads.ask {
 			asks = append(asks, delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head})
 		}
 	}
-	if err := delivery.RequestCIWholeReads(ctx, statements, asks); err != nil {
-		return err
+	if len(asks) > 0 {
+		if err := c.writeFenced(ctx, func(tx pgx.Tx) error { return delivery.RequestCIWholeReads(ctx, tx, asks) }); err != nil {
+			return err
+		}
 	}
 	for _, subject := range wholeReads {
 		for _, row := range subject.reads.clear {
-			if err := delivery.ClearCIWholeRead(ctx, statements, row.repo, row.number, subject.head); err != nil {
+			if err := c.writeFenced(ctx, func(tx pgx.Tx) error {
+				return delivery.ClearCIWholeRead(ctx, tx, row.repo, row.number, subject.head)
+			}); err != nil {
 				return fmt.Errorf("clear the request for a whole read of %s#%d at %s: %w", row.repo, row.number, subject.head, err)
 			}
 		}
