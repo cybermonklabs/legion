@@ -42,6 +42,8 @@ Four questions exist for every language:
 - `{"units": null}`: the units of work, and what each needs from other units.
   Give them as a value: `{"value": [{"unit": "upper"}, {"unit": "count", "needs": ["upper"]}]}`.
   For a unit with `"makes": true` the engine asks `{"units": "<its name>"}` once it is settled.
+  Use this if running a unit decides which units there are or what they need.
+  The engine asks for all units when it starts and again when everything ran, and not in between.
 
 - `{"asks": "upper"}`: which questions are known to matter before this unit runs, and whether they are all: `{"value": {"asks": [{"file": "lines.txt"}], "complete": true}}`.
 

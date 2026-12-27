@@ -2,6 +2,7 @@
 
 use crate::engine::{Engine, Heard};
 use crate::message::{Ended, Kept, Observer, Question, Unit, Verdict, Why};
+use crate::plan::Plan;
 use crate::store::Record;
 use crate::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -36,15 +37,7 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
     let mut before = BTreeMap::new();
     let ends = loop {
         let number = engine.store().withdrawn()?.number;
-        let mut ends = Drive {
-            engine,
-            found: HashMap::new(),
-            jobs: jobs.max(1),
-            ends: BTreeMap::new(),
-            queue: Vec::new(),
-            open: HashMap::new(),
-        }
-        .settle(wanted)?;
+        let mut ends = Drive::new(engine, wanted, jobs).settle()?;
         for (unit, end) in ends.iter_mut().filter(|(_, end)| matches!(end, End::Kept(_))) {
             if let Some(ran) = before.remove(unit) {
                 *end = ran;
@@ -76,40 +69,31 @@ pub enum Now {
 /// behind one that has to run only waits: whether that one's outputs come out equal is not known.
 pub fn status(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, Now>> {
     let mut now: BTreeMap<String, Now> = BTreeMap::new();
-    let mut ends: BTreeMap<String, End> = BTreeMap::new();
+    let mut plan = Plan::default();
+    list(engine, &mut plan, None, wanted)?;
     loop {
-        let plan = Plan::new(engine, &ends)?;
-        let undecided = plan.undecided(wanted, |unit| now.contains_key(unit))?;
-        if undecided.is_empty() {
+        let all_hold = now.values().all(|one| matches!(one, Now::Holds(_)));
+        let ready = plan.take(all_hold);
+        if ready.is_empty() {
+            now.extend(plan.waiting().map(|(unit, need)| (unit.to_owned(), Now::Waits(need.to_owned()))));
             return Ok(now);
         }
-        let mut ready = Vec::new();
-        let mut waits = Vec::new();
-        for unit in undecided {
-            let open = |need: &&String| !plan.is_settled(need, &ends);
-            match unit.needs.iter().find(open) {
-                None => ready.push(unit.clone()),
-                Some(need) if now.contains_key(need) => waits.push((unit.unit.clone(), Now::Waits(need.clone()))),
-                Some(_) => {}
-            }
-        }
-        if ready.is_empty() && waits.is_empty() {
-            return Err(Error::new("some units need each other"));
-        }
-        now.extend(waits);
         for (unit, verdict) in ready.iter().zip(engine.hold(&ready)?) {
             let is = match verdict {
                 Verdict::Keep { observed_by, .. } => match engine.give(&unit.unit)? {
                     Verdict::Run(why) => Now::Runs(why),
-                    _ => {
-                        ends.insert(unit.unit.clone(), End::Kept(observed_by));
-                        Now::Holds(observed_by)
-                    }
+                    _ => Now::Holds(observed_by),
                 },
                 Verdict::Restore { .. } => Now::Restores,
                 Verdict::Run(why) => Now::Runs(why),
                 Verdict::CannotRun(why) => Now::Waits(why),
             };
+            if matches!(is, Now::Holds(_)) {
+                if unit.makes {
+                    list(engine, &mut plan, Some(&unit.unit), wanted)?;
+                }
+                plan.settle(&unit.unit, true)?;
+            }
             now.insert(unit.unit.clone(), is);
         }
     }
@@ -174,68 +158,12 @@ pub fn rerun(engine: &mut Engine, wanted: &[String], count: usize, jobs: usize) 
     Ok((sample.len(), differ))
 }
 
-/// The units as they are known now, with those that each unit made.
-struct Plan {
-    units: BTreeMap<String, Unit>,
-    made: BTreeMap<String, Vec<String>>,
-}
-
-impl Plan {
-    fn new(engine: &mut Engine, ends: &BTreeMap<String, End>) -> Result<Self> {
-        let mut plan = Self { units: BTreeMap::new(), made: BTreeMap::new() };
-        let mut next = plan.add(engine.units(None)?)?;
-        while let Some(unit) = next.pop() {
-            if plan.units[&unit].makes && ends.get(&unit).is_some_and(End::is_good) {
-                let made = plan.add(engine.units(Some(&unit))?)?;
-                next.extend(made.iter().cloned());
-                plan.made.insert(unit, made);
-            }
-        }
-        Ok(plan)
-    }
-
-    fn add(&mut self, units: Vec<Unit>) -> Result<Vec<String>> {
-        let names = units.iter().map(|unit| unit.unit.clone()).collect();
-        for unit in units {
-            if let Some(twice) = self.units.insert(unit.unit.clone(), unit) {
-                return Err(Error::new(format!("the unit {} is listed twice", twice.unit)));
-            }
-        }
-        Ok(names)
-    }
-
-    /// These units with all that they need and all that is made by them.
-    fn needed(&self, wanted: &[String]) -> Result<BTreeSet<String>> {
-        let mut all = BTreeSet::new();
-        let mut next = wanted.to_vec();
-        while let Some(unit) = next.pop() {
-            let listed = self.units.get(&unit).ok_or_else(|| Error::new(format!("there is no unit {unit}")))?;
-            if all.insert(unit.clone()) {
-                next.extend(listed.needs.iter().cloned());
-                next.extend(self.made.get(&unit).into_iter().flatten().cloned());
-            }
-        }
-        Ok(all)
-    }
-
-    /// The needed units that are not left out by this.
-    fn undecided(&self, wanted: &[String], leaves_out: impl Fn(&str) -> bool) -> Result<Vec<&Unit>> {
-        let all: Vec<String> = self.units.keys().filter(|_| wanted.is_empty()).cloned().collect();
-        let needed = self.needed(if wanted.is_empty() { &all } else { wanted })?;
-        Ok(self.units.values().filter(|unit| needed.contains(&unit.unit) && !leaves_out(&unit.unit)).collect())
-    }
-
-    fn is_settled(&self, unit: &str, ends: &BTreeMap<String, End>) -> bool {
-        ends.contains_key(unit) && self.made.get(unit).into_iter().flatten().all(|made| self.is_settled(made, ends))
-    }
-
-    /// The first without a result, of this unit and those that it made.
-    fn bad<'a>(&'a self, unit: &'a str, ends: &BTreeMap<String, End>) -> Option<&'a str> {
-        if ends.get(unit).is_some_and(|end| !end.is_good()) {
-            return Some(unit);
-        }
-        self.made.get(unit).into_iter().flatten().find_map(|made| self.bad(made, ends))
-    }
+/// Asks for the units of the project, or for those that a unit made.
+fn list(engine: &mut Engine, plan: &mut Plan, maker: Option<&str>, wanted: &[String]) -> Result<()> {
+    let units = engine.units(maker)?;
+    let reads = engine.reads(&units, plan.all().chain(units.iter().map(|unit| unit.unit.as_str())));
+    let is_wanted = |unit: &str| maker.is_none() && (wanted.is_empty() || wanted.iter().any(|one| one == unit));
+    plan.add(maker, units, &reads, is_wanted)
 }
 
 /// A request to run units.
@@ -245,91 +173,158 @@ struct Open {
     ended: bool,
 }
 
+/// A unit that has an end.
+struct Settled {
+    end: End,
+    /// How many units had an end when this one was decided. Only those can count as settled before it.
+    decided: usize,
+    /// How many had one when this one got it, itself included.
+    settled: usize,
+}
+
 struct Drive<'a, 'b> {
     engine: &'a mut Engine<'b>,
-    /// What each unit turned out to need besides what the plug-in says, as far as it was looked at.
-    found: HashMap<String, BTreeSet<String>>,
+    wanted: &'a [String],
     jobs: usize,
-    ends: BTreeMap<String, End>,
+    plan: Plan,
+    /// The units that have a result and make others, for which nobody asked yet.
+    makers: Vec<String>,
+    settled: HashMap<String, Settled>,
+    /// How many units had an end when each of those that wait or run was decided.
+    decided: HashMap<String, usize>,
+    count: usize,
     queue: Vec<(Unit, Why)>,
     open: HashMap<u64, Open>,
 }
 
-impl Drive<'_, '_> {
-    fn settle(mut self, wanted: &[String]) -> Result<BTreeMap<String, End>> {
-        let mut all_decided = false;
-        loop {
-            while !all_decided && self.engine.can_ask() {
-                all_decided = self.decide(wanted)?;
-            }
-            self.start()?;
-            if self.open.is_empty() {
-                return Ok(self.ends);
-            }
-            all_decided &= !self.wait()?;
+impl<'a, 'b> Drive<'a, 'b> {
+    fn new(engine: &'a mut Engine<'b>, wanted: &'a [String], jobs: usize) -> Self {
+        Self {
+            engine,
+            wanted,
+            jobs: jobs.max(1),
+            plan: Plan::default(),
+            makers: Vec::new(),
+            settled: HashMap::new(),
+            decided: HashMap::new(),
+            count: 0,
+            queue: Vec::new(),
+            open: HashMap::new(),
         }
     }
 
-    /// Decides about each unit that is ready. False where that settled one, so that others may be ready now.
-    fn decide(&mut self, wanted: &[String]) -> Result<bool> {
-        let plan = Plan::new(self.engine, &self.ends)?;
-        let runs =
-            self.open.values().flat_map(|open| &open.units).chain(&self.queue).map(|(unit, _)| unit.unit.as_str());
-        let runs: BTreeSet<&str> = runs.collect();
-        let undecided = plan.undecided(wanted, |unit| self.ends.contains_key(unit) || runs.contains(unit))?;
-        let ready = undecided.iter().filter(|unit| unit.needs.iter().all(|need| plan.is_settled(need, &self.ends)));
-        let mut ready: Vec<&Unit> = ready.copied().collect();
-        let unknown: Vec<&&Unit> = ready.iter().filter(|unit| !self.found.contains_key(&unit.unit)).collect();
-        if !unknown.is_empty() {
-            let made = self.engine.made(plan.units.keys());
-            for unit in unknown {
-                self.found.insert(unit.unit.clone(), self.engine.needs(&unit.unit, &made));
+    fn settle(mut self) -> Result<BTreeMap<String, End>> {
+        self.list(None)?;
+        if let Some(unit) = self.wanted.iter().find(|unit| !self.plan.needed().any(|needed| needed == **unit)) {
+            return Err(Error::new(format!("there is no unit {unit}")));
+        }
+        loop {
+            while self.engine.can_ask() && self.decide()? {}
+            self.start()?;
+            if !self.open.is_empty() {
+                self.wait()?;
+                continue;
+            }
+            if let Some((unit, need)) = self.plan.waiting().next() {
+                return Err(Error::new(format!("some units need each other: {unit} waits for {need}")));
+            }
+            let ran = self.settled.values().any(|one| !matches!(one.end, End::Kept(_) | End::CannotRun(_)));
+            if !ran || !self.list_again()? {
+                let needed: BTreeSet<&str> = self.plan.needed().collect();
+                let ends = self.settled.into_iter().filter(|(unit, _)| needed.contains(unit.as_str()));
+                return Ok(ends.map(|(unit, one)| (unit, one.end)).collect());
             }
         }
-        let open: BTreeSet<&str> =
-            undecided.iter().map(|unit| unit.unit.as_str()).chain(runs.iter().copied()).collect();
-        let waits = |unit: &&Unit| self.found[&unit.unit].iter().any(|need| open.contains(need.as_str()));
-        if !runs.is_empty() || !ready.iter().all(waits) {
-            ready.retain(|unit| !waits(unit));
-        }
-        if ready.is_empty() {
-            if runs.is_empty() && !undecided.is_empty() {
-                let units: Vec<&str> = undecided.iter().map(|unit| unit.unit.as_str()).collect();
-                return Err(Error::new(format!("these units need each other: {}", units.join(", "))));
+    }
+
+    fn list(&mut self, maker: Option<&str>) -> Result<()> {
+        list(self.engine, &mut self.plan, maker, self.wanted)
+    }
+
+    /// Asks for all units again, because what ran may have changed which there are and what they need. False where nothing
+    /// is left to do. A unit is decided again where it needs one that got its result after this one was decided.
+    fn list_again(&mut self) -> Result<bool> {
+        self.plan = Plan::default();
+        self.list(None)?;
+        loop {
+            let ready = self.plan.take(true);
+            if ready.is_empty() {
+                return Ok(self.plan.release() || self.plan.waiting().next().is_some());
             }
+            for unit in ready {
+                let one = self.settled.get(&unit.unit);
+                let before = |one: &&Settled| {
+                    let mut needs = unit.needs.iter().map(|need| self.settled.get(need));
+                    needs.all(|need| need.is_some_and(|need| need.settled <= one.decided))
+                };
+                let Some(one) = one.filter(before) else {
+                    self.plan.hold_back(&unit.unit)?;
+                    continue;
+                };
+                let is_good = one.end.is_good();
+                if is_good && unit.makes {
+                    self.list(Some(&unit.unit))?;
+                }
+                self.plan.settle(&unit.unit, is_good)?;
+            }
+        }
+    }
+
+    /// Decides about each unit that is ready. False where there is none.
+    fn decide(&mut self) -> Result<bool> {
+        if let Some(maker) = self.makers.pop() {
+            self.list(Some(&maker))?;
+            self.plan.settle(&maker, true)?;
             return Ok(true);
         }
-        let settled = self.ends.len();
-        let mut units = Vec::new();
+        let ready = self.plan.take(self.open.is_empty() && self.queue.is_empty());
+        if ready.is_empty() {
+            return Ok(false);
+        }
+        let mut units = Vec::with_capacity(ready.len());
         for unit in ready {
-            match unit.needs.iter().find_map(|need| plan.bad(need, &self.ends)) {
-                Some(bad) => {
-                    let why = format!("it needs {bad}, which has no result");
-                    self.ends.insert(unit.unit.clone(), End::CannotRun(why));
-                }
-                None => units.push(unit.clone()),
+            self.decided.insert(unit.unit.clone(), self.count);
+            match self.plan.bad(&unit).map(|bad| format!("it needs {bad}, which has no result")) {
+                Some(why) => self.end(&unit, End::CannotRun(why))?,
+                None => units.push(unit),
             }
         }
         let verdicts = self.engine.hold(&units)?;
         for (unit, verdict) in units.into_iter().zip(verdicts) {
-            let end = match &verdict {
-                Verdict::Run(why) => Err(why.clone()),
-                Verdict::CannotRun(why) => Ok(End::CannotRun(why.clone())),
-                Verdict::Keep { observed_by, .. } => match self.engine.give(&unit.unit)? {
-                    Verdict::Run(why) => Err(why),
-                    _ => Ok(End::Kept(*observed_by)),
-                },
-                Verdict::Restore { observed_by, .. } => match self.engine.give(&unit.unit)? {
-                    Verdict::Run(why) => Err(why),
-                    _ => Ok(End::Restored(*observed_by)),
-                },
+            let kept = match verdict {
+                Verdict::Run(why) => {
+                    self.queue.push((unit, why));
+                    continue;
+                }
+                Verdict::CannotRun(why) => End::CannotRun(why),
+                Verdict::Keep { observed_by, .. } => End::Kept(observed_by),
+                Verdict::Restore { observed_by, .. } => End::Restored(observed_by),
             };
-            match end {
-                Ok(end) => drop(self.ends.insert(unit.unit, end)),
-                Err(why) => self.queue.push((unit, why)),
+            if kept.is_good()
+                && let Verdict::Run(why) = self.engine.give(&unit.unit)?
+            {
+                self.queue.push((unit, why));
+            } else {
+                self.end(&unit, kept)?;
             }
         }
-        Ok(self.ends.len() == settled)
+        Ok(true)
+    }
+
+    fn end(&mut self, unit: &Unit, end: End) -> Result<()> {
+        self.count += 1;
+        let decided = self.decided.remove(&unit.unit).unwrap_or_default();
+        if end.is_good() && unit.makes {
+            self.makers.push(unit.unit.clone());
+        } else {
+            self.plan.settle(&unit.unit, end.is_good())?;
+        }
+        let one = match (self.settled.remove(&unit.unit), end) {
+            (Some(before), End::Kept(_)) if before.end.is_good() => Settled { decided, ..before },
+            (_, end) => Settled { end, decided, settled: self.count },
+        };
+        self.settled.insert(unit.unit.clone(), one);
+        Ok(())
     }
 
     /// Fills the free places.
@@ -351,38 +346,52 @@ impl Drive<'_, '_> {
         Ok(())
     }
 
-    /// Waits until something is settled, or a place is free. True where a unit has to be decided about.
-    fn wait(&mut self) -> Result<bool> {
-        let until = self.open.values().filter_map(|open| open.until).min();
+    /// Waits until the plug-in says something, and takes all that it said by then.
+    fn wait(&mut self) -> Result<()> {
+        let late = self.open.values().filter_map(|open| open.until).min();
+        let write = self.engine.write_by();
+        let until = late.into_iter().chain(write).min();
         match self.engine.event(until)? {
-            None => self.late().map(|()| true),
-            Some(Heard::More) => Ok(false),
-            Some(Heard::Ended { ended: Ended::NotRun, .. }) => Ok(false),
-            Some(Heard::Ended { unit, ended, word }) => {
+            Some(heard) => self.hear(heard)?,
+            None if late.is_some_and(|late| late <= Instant::now()) => return self.late(),
+            None => return self.engine.flush(),
+        }
+        while !self.open.is_empty()
+            && let Some(heard) = self.engine.event(Some(Instant::now()))?
+        {
+            self.hear(heard)?;
+        }
+        Ok(())
+    }
+
+    fn hear(&mut self, heard: Heard) -> Result<()> {
+        match heard {
+            Heard::More | Heard::Ended { ended: Ended::NotRun, .. } => {}
+            Heard::Ended { unit, ended, word } => {
                 for open in self.open.values_mut() {
                     if let Some(place) = open.units.iter().position(|(one, _)| one.unit == unit) {
-                        let (_, why) = open.units.remove(place);
+                        let (unit, why) = open.units.remove(place);
                         open.ended = true;
                         let end = match ended {
                             Ended::Done => End::Ran(why, word),
                             _ => End::Failed(why, word.unwrap_or_default()),
                         };
-                        self.ends.insert(unit, end);
-                        break;
+                        return self.end(&unit, end);
                     }
                 }
-                Ok(true)
             }
-            Some(Heard::Done(id)) => {
-                if let Some(open) = self.open.remove(&id)
-                    && !open.ended
-                {
-                    let none = || End::CannotRun("the plug-in ran nothing that it was asked to".to_owned());
-                    self.ends.extend(open.units.into_iter().map(|(unit, _)| (unit.unit, none())));
+            Heard::Done(id) => {
+                let Some(open) = self.open.remove(&id) else { return Ok(()) };
+                for (unit, why) in open.units {
+                    if open.ended {
+                        self.queue.push((unit, why));
+                    } else {
+                        self.end(&unit, End::CannotRun("the plug-in ran nothing that it was asked to".to_owned()))?;
+                    }
                 }
-                Ok(true)
             }
         }
+        Ok(())
     }
 
     /// Ends the plug-in, because a request took too long. The units of others that ran beside it are asked for again.
@@ -390,10 +399,13 @@ impl Drive<'_, '_> {
         self.engine.abandon()?;
         let now = Instant::now();
         for open in std::mem::take(&mut self.open).into_values() {
-            if open.until.is_some_and(|until| until <= now) {
-                for (unit, why) in open.units {
+            let is_late = open.until.is_some_and(|until| until <= now);
+            for (unit, why) in open.units {
+                if is_late {
                     let took = unit.time_ms.unwrap_or_default();
-                    self.ends.insert(unit.unit, End::Failed(why, format!("it took longer than its {took} ms")));
+                    self.end(&unit, End::Failed(why, format!("it took longer than its {took} ms")))?;
+                } else {
+                    self.queue.push((unit, why));
                 }
             }
         }

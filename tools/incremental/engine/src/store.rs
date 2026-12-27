@@ -1,9 +1,9 @@
 //! Records, outputs and withdrawals in a plain directory. A file in it is written once, under the digest of its content,
 //! and checked when it is read.
 
-use crate::facts::{Facts, Map, NoteNo, Notes, Set};
+use crate::facts::{Facts, Map, NoteNo, Notes};
 use crate::file;
-use crate::message::{Answer, Complete, Ended, Kept, Observer, Question};
+use crate::message::{Answer, Complete, Ended, Kept, Observer, Question, Unit};
 use crate::today::{Key, Layer};
 use crate::world::{self, Kind, Object, Stamps};
 use crate::{Error, On, Result};
@@ -126,6 +126,7 @@ impl Withdrawn {
 pub struct Store {
     dir: PathBuf,
     records: HashMap<String, Vec<Rc<Record>>>,
+    newest: u64,
     withdrawn: RefCell<Rc<Withdrawn>>,
     /// The questions and notes of all that was read.
     pub facts: Facts,
@@ -143,6 +144,7 @@ impl Store {
         let mut store = Self {
             dir,
             records: HashMap::new(),
+            newest: 0,
             withdrawn: RefCell::default(),
             facts: Facts::default(),
             refused: Vec::new(),
@@ -160,6 +162,7 @@ impl Store {
     }
 
     fn add(&mut self, record: Record) {
+        self.newest = self.newest.max(record.at_ms);
         let of_unit = self.records.entry(record.unit.clone()).or_default();
         if let Some(place) = of_unit.iter().position(|other| other.first() == record.first()) {
             if (of_unit[place].at_ms, &of_unit[place].id) > (record.at_ms, &record.id) {
@@ -177,34 +180,38 @@ impl Store {
         &all[..all.len().min(LOOKED_AT)]
     }
 
-    /// The units that make something that this unit asked about by its path when it ran: its needs that a plug-in may not
-    /// know. `made` has the unit that makes each path.
-    pub fn needs(
+    /// The units that make something that each of these units asked about by its path when it ran: its needs that a plug-in
+    /// may not know. `made` has the unit that makes each path.
+    pub fn reads(
         &self,
-        unit: &str,
+        units: &[Unit],
         made: &BTreeMap<PathBuf, String>,
         place: impl Fn(&str) -> PathBuf,
-    ) -> BTreeSet<String> {
-        let notes = self.records(unit).iter().flat_map(|record| &record.notes).flat_map(|list| list.iter());
-        let mut seen = Set::default();
-        let mut needs = BTreeSet::new();
-        for note in notes.filter(|note| seen.insert(**note)) {
-            let (path, below) = match self.facts.question(*note) {
+    ) -> BTreeMap<String, BTreeSet<String>> {
+        let mut makers: Map<NoteNo, Vec<&String>> = Map::default();
+        for (note, one) in (0..).zip(self.facts.notes.all()).filter(|_| !made.is_empty()) {
+            let (path, below) = match self.facts.questions.get(one.question) {
                 Question::File(path) | Question::Link(path) => (place(path), false),
                 Question::Dir(path) | Question::DirWithout(path, _) | Question::Tree(path) => (place(path), true),
                 _ => continue,
             };
-            needs.extend(path.ancestors().filter_map(|path| made.get(path)).cloned());
-            if below {
-                needs.extend(
-                    made.range(path.clone()..)
-                        .take_while(|(one, _)| one.starts_with(&path))
-                        .map(|(_, unit)| unit.clone()),
-                );
+            let above = path.ancestors().filter_map(|path| made.get(path));
+            let in_it = made.range(path.clone()..).take_while(|(one, _)| below && one.starts_with(&path));
+            let all: Vec<&String> = above.chain(in_it.map(|(_, unit)| unit)).collect();
+            if !all.is_empty() {
+                makers.insert(note, all);
             }
         }
-        needs.remove(unit);
-        needs
+        let mut reads = BTreeMap::new();
+        for unit in units.iter().map(|unit| &unit.unit).filter(|_| !makers.is_empty()) {
+            let notes = self.records(unit).iter().flat_map(|record| &record.notes).flat_map(|list| list.iter());
+            let of_unit = notes.filter_map(|note| makers.get(note)).flatten().filter(|maker| **maker != unit);
+            let of_unit: BTreeSet<String> = of_unit.map(|maker| (*maker).clone()).collect();
+            if !of_unit.is_empty() {
+                reads.insert(unit.clone(), of_unit);
+            }
+        }
+        reads
     }
 
     /// The questions of the one record that the other does not have.
@@ -230,8 +237,7 @@ impl Store {
             return Ok(());
         }
         let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-        let newest = self.records.values().flatten().map(|record| record.at_ms).max();
-        let at_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX).max(newest.map_or(0, |newest| newest + 1));
+        let at_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX).max(self.newest + 1);
         let (name, bytes) = file::write_records(&self.facts, maker, at_ms, &records);
         self.replace(&self.dir.join("records").join(&name), &bytes)?;
         for (place, record) in records.into_iter().enumerate() {

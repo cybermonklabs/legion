@@ -715,3 +715,70 @@ fn what_the_engine_answers_about_paths() {
     let read: Vec<Question> = notes[2..].iter().map(|note| store.facts.question(*note).clone()).collect();
     assert_eq!(read, all, "each kind is read from the file as it was written");
 }
+
+#[test]
+fn a_result_is_written_while_another_unit_still_runs() {
+    let scratch = Scratch::new();
+    let ends = run(&scratch, program("long", 2), 2).unwrap();
+    assert!(ends.iter().all(|(_, end)| end.is_good()), "{ends:?}");
+}
+
+#[test]
+fn a_run_that_changes_which_units_there_are_and_what_they_need() {
+    let scratch = Scratch::new();
+    scratch.write("list", "a>;b>");
+    scratch.write("next", "a>;b>c;c>a;d>b");
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(None) => {
+            let units = scratch.read("list");
+            let units = units.split(';').map(|unit| unit.split_once('>').unwrap());
+            let units: Vec<Unit> = units
+                .map(|(unit, need)| if need.is_empty() { needs(unit, &[]) } else { needs(unit, &[need]) })
+                .collect();
+            value(json!(units))
+        }
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        if name == "a" {
+            scratch.write("list", &scratch.read("next"));
+        }
+        scratch.write(name, name);
+        let asked = match name {
+            "a" => vec![Asked::Alone(file("next"))],
+            "b" => vec![Asked::Alone(file("c"))],
+            _ => Vec::new(),
+        };
+        with_path(done(name, asked), "text", name)
+    };
+    let mut plugin = Closures::new(Vec::new(), answer, run);
+    let ends = scratch.drive(&mut plugin);
+    let ran: Vec<String> = plugin.started.borrow().iter().flatten().map(|unit| unit.unit.clone()).collect();
+    assert_eq!(ran, ["a", "b", "c", "b", "d"], "b ran before c, which it turned out to need");
+    assert!(ends.len() == 4 && ends.values().all(|end| matches!(end, End::Ran(..))), "{ends:?}");
+    let ends = scratch.drive(&mut plugin);
+    assert!(ends.len() == 4 && ends.values().all(|end| *end == KEPT), "{ends:?}");
+}
+
+#[test]
+fn a_unit_can_need_the_one_that_made_it() {
+    let scratch = Scratch::new();
+    let made = |asked: &Question| matches!(asked, Question::Units(Some(_)));
+    let answer = |_: Option<&str>, asked: &Question| {
+        if made(asked) { value(json!([needs("made", &["maker"]), needs("last", &["made"])])) } else { yes(asked) }
+    };
+    let units = vec![Unit { makes: true, ..unit("maker") }, needs("after", &["maker"])];
+    let mut plugin = Closures::new(units, answer, |name| done(name, Vec::new()));
+    runs_then_keeps(&scratch, &mut plugin);
+    let ran: Vec<String> = plugin.started.borrow().iter().flatten().map(|unit| unit.unit.clone()).collect();
+    assert_eq!(ran, ["maker", "made", "last", "after"]);
+}
+
+#[test]
+fn units_that_need_each_other_are_an_error() {
+    let scratch = Scratch::new();
+    let units = vec![needs("a", &["b"]), needs("b", &["a"]), unit("c")];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), |name| done(name, Vec::new()));
+    let error = drive(&mut scratch.engine(&mut plugin), &[], 1).unwrap_err().to_string();
+    assert!(error.contains("a waits for b"), "{error}");
+}

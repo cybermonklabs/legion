@@ -125,7 +125,7 @@ impl Today {
     /// Forgets each answer, but no layer. An answer counts for a unit only if it was given, or what it rests on was looked
     /// at, after everything that the unit needs was settled. So this has to be called whenever a unit is settled.
     pub fn forget(&mut self) {
-        self.found.clear();
+        self.found = Map::default();
     }
 
     /// Asks the plug-in every question that a layer answers today, and gives how many those are and which answers differ.

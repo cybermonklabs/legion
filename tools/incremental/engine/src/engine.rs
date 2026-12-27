@@ -13,15 +13,16 @@ use crate::world::World;
 use crate::{Error, On, Result};
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Why a record is not used for which nobody vouches.
 const UNSEEN: &str = "nobody saw all that its run did";
 
-/// Records of units with a standpoint are written together, because each needs an answer for all to all that it asked.
+/// So many records at most wait to be written together, and none for longer than this. One file for each unit would be
+/// many files, and records of units with a standpoint share what has to be asked for them.
 const PENDING: usize = 256;
+const WAITS: Duration = Duration::from_secs(1);
 
 /// The engine, for one directory in which work is done.
 pub struct Engine<'a> {
@@ -39,6 +40,8 @@ pub struct Engine<'a> {
     shared: HashMap<String, Vec<Told>>,
     ran: HashMap<String, (Ran, BTreeMap<String, Kept>)>,
     pending: Vec<Record>,
+    pending_since: Instant,
+    states: Vec<State>,
 }
 
 /// A unit about which a decision was made.
@@ -161,6 +164,8 @@ impl<'a> Engine<'a> {
             shared: HashMap::new(),
             ran: HashMap::new(),
             pending: Vec::new(),
+            pending_since: Instant::now(),
+            states: Vec::new(),
         })
     }
 
@@ -197,23 +202,23 @@ impl<'a> Engine<'a> {
         self.settled.get(unit)
     }
 
-    /// The unit that makes each path, as far as the newest results of these units say.
-    pub fn made<'u>(&self, units: impl Iterator<Item = &'u String>) -> BTreeMap<PathBuf, String> {
+    /// The units that make something that each of these units asked about by its path when it ran, as far as the newest
+    /// results of all these units say what each makes.
+    pub fn reads<'u>(
+        &self,
+        units: &[Unit],
+        makers: impl Iterator<Item = &'u str>,
+    ) -> BTreeMap<String, BTreeSet<String>> {
         let mut made = BTreeMap::new();
-        for unit in units {
+        for unit in makers {
             let done = self.store.records(unit).iter().find(|record| record.ended == Ended::Done);
             for kept in done.into_iter().flat_map(|record| record.outputs.values()) {
                 if let Kept::Path(path, _) = kept {
-                    made.insert(self.world.place(path), unit.clone());
+                    made.insert(self.world.place(path), unit.to_owned());
                 }
             }
         }
-        made
-    }
-
-    /// The units that make something that this unit asked about by its path when it ran.
-    pub fn needs(&self, unit: &str, made: &BTreeMap<PathBuf, String>) -> BTreeSet<String> {
-        self.store.needs(unit, made, |path| self.world.place(path))
+        self.store.reads(units, &made, |path| self.world.place(path))
     }
 
     /// Whether the plug-in can be asked something now.
@@ -387,22 +392,28 @@ impl<'a> Engine<'a> {
         let records = || candidates.iter().flat_map(|candidate| &candidate.records);
         let lists = records().flat_map(|record| &record.notes).map(|list| (list.as_ptr(), list));
         let lists: Map<*const NoteNo, &Notes> = lists.collect();
-        let mut states = vec![State::NotAsked; self.store.facts.notes.len()];
+        let mut states = std::mem::take(&mut self.states);
+        states.resize(self.store.facts.notes.len(), State::NotAsked);
+        let mut notes = Vec::new();
         for note in lists.values().flat_map(|list| list.iter()) {
-            states[*note as usize] = State::Fails;
+            if std::mem::replace(&mut states[*note as usize], State::Fails) == State::NotAsked {
+                notes.push(*note);
+            }
         }
-        let of_notes = states.iter().zip(self.store.facts.notes.all()).filter(|(state, _)| **state == State::Fails);
-        let mut questions: Vec<QuestionNo> = of_notes.map(|(_, note)| note.question).collect();
+        let questions = notes.iter().map(|note| self.store.facts.notes.get(*note).question);
+        let mut questions: Vec<QuestionNo> = questions.collect();
         questions.sort_unstable();
         questions.dedup();
         self.find(None, &questions)?;
-        for (state, note) in states.iter_mut().zip(self.store.facts.notes.all()) {
-            if *state == State::Fails {
-                *state = self.state(note);
-            }
+        for note in &notes {
+            states[*note as usize] = self.state(self.store.facts.notes.get(*note));
         }
         let looks: Map<*const NoteNo, Look> =
             lists.iter().map(|(place, list)| (*place, Look::at(list, &states))).collect();
+        for note in notes {
+            states[note as usize] = State::NotAsked;
+        }
+        self.states = states;
         let mut of_asker: BTreeMap<AskerNo, Set<QuestionNo>> = BTreeMap::new();
         for candidate in candidates {
             let Some(asker) = candidate.asker else { continue };
@@ -556,11 +567,13 @@ impl<'a> Engine<'a> {
             return Ok(Verdict::Run(withdrawn()));
         }
         self.settled.insert(unit.to_owned(), outputs.clone());
-        self.pending.extend(self.held.get_mut(unit).and_then(|held| held.again.take()));
+        if let Some(again) = self.held.get_mut(unit).and_then(|held| held.again.take()) {
+            self.keep_later(again);
+        }
         Ok(Verdict::Keep { observed_by, outputs })
     }
 
-    /// Asks the plug-in to run these units, which have one asker. Gives the number of the request.
+    /// Asks the plug-in to run these units. Gives the number of the request.
     pub fn start(&mut self, units: Vec<(String, Why)>) -> Result<u64> {
         let id = self.next;
         self.next += 1;
@@ -696,10 +709,24 @@ impl<'a> Engine<'a> {
                 continue;
             }
             let record = self.record(ran, outputs, &mut lists)?;
-            self.pending.push(record);
+            self.keep_later(record);
         }
-        let standpoint = self.pending.iter().any(|record| record.standpoint.is_some());
-        if !standpoint || self.pending.len() >= PENDING { self.flush() } else { Ok(()) }
+        if self.write_by().is_some_and(|by| by <= Instant::now()) { self.flush() } else { Ok(()) }
+    }
+
+    fn keep_later(&mut self, record: Record) {
+        if self.pending.is_empty() {
+            self.pending_since = Instant::now();
+        }
+        self.pending.push(record);
+    }
+
+    /// When [`Engine::flush`] has to be called, so that no result waits for long. `None` where nothing waits, or where the
+    /// plug-in has to be asked first and cannot be now.
+    pub fn write_by(&self) -> Option<Instant> {
+        let asks = self.pending.iter().any(|record| record.standpoint.is_some());
+        let by = if self.pending.len() >= PENDING { self.pending_since } else { self.pending_since + WAITS };
+        (!self.pending.is_empty() && (!asks || self.can_ask())).then_some(by)
     }
 
     fn record(&mut self, ran: Ran, outputs: BTreeMap<String, Kept>, lists: &mut SharedLists) -> Result<Record> {
