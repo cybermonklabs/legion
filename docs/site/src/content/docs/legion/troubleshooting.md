@@ -1094,7 +1094,7 @@ prompt, or an experiment arm's instructions.
 Once the cause is fixed, `legion claims retry --claim <token>` starts a failed claim again. The
 daemon launches a claim that has not failed yet again on its own, after the backoff below.
 
-The controller's `stop`, `retry`, `suspend`, `resume_agent`, `compact` and `fresh_session` require one field: `claim`, the agent token from `read_state`.
+The controller's `stop`, `retry`, `compact` and `fresh_session` require one field: `claim`, the agent token from `read_state`.
 
 For an operator command's `--claim` option, find the token in `legion state --json` under `issues.<KEY>.claims` or in `legion claims list`.
 
@@ -2081,11 +2081,11 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   claim's held task is dropped at its send: the issue left the task's phase, the task is an ask
   an older daemon queued for an update round, or a root architect's held task names nothing any
   more. A root
-  architect's catch-up opens with the same sentence, and the daemon-launched controller reads it
-  in front of its start message. Every turn cut off is told that its subagents and background
-  jobs are gone. A process whose newest activity report is older than the start of its last
-  turn is told the background work that report named, and that the daemon has no report of what
-  that turn started. A process in no turn that has no report of its last turn (it left no report,
+  architect's catch-up opens with the same sentence. A daemon-launched controller gets no startup
+  task. Its next addressed task can carry the note about the interrupted turn. Every turn cut off
+  is told that its subagents and background jobs are gone. A process whose newest activity report
+  is older than the start of its last turn is told the background work that report named,
+  and that the daemon has no report of what that turn started. A process in no turn that has no report of its last turn (it left no report,
   or only one older than that turn) is told that the daemon has no report of the background work
   of its last turn, and so that every subagent and background job it started is gone. Nothing to
   do; the agent checks what that work did before it repeats it.
@@ -2108,10 +2108,10 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
 
 - **`supervise: the claim abandons its session, so the record of what the old session's process
   ended is not told to the fresh agent; the abandoned session's sentence says that work is
-  gone`** at Info is a fresh session: the claim's first task names the session it left behind,
-  and the record of the old process's end is marked told with no prompt.
-  A record written later, of the fresh session's own process, is told after the abandoned session's
-  sentence, in the same prompt.
+  gone`** at Info means the claim has a fresh session and the old process's end is marked told without a prompt.
+  For a claim other than the controller's, the first task names the abandoned session.
+  A later record of the fresh session's own process is told after that sentence in the same prompt.
+  The controller's first task has no abandoned-session sentence.
   Nothing to do.
 
 - **`supervise: the daemon's own delivery of a relaunch's record has nothing to say, since that

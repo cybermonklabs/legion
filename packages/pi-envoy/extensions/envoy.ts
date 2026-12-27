@@ -24,6 +24,7 @@ import {
   type AgentStreamInterruptAnswer,
   agentStreamControlSubject,
   agentStreamFramesSubject,
+  controllerToken,
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
   GITHUB_TOPIC_PREFIX,
@@ -33,12 +34,14 @@ import {
   LISTENER_CALL_TIMEOUT_MS,
   legacyAgentSubject,
   legacyTwin,
+  NO_PROJECT,
   normalizeSubscriptionTopic,
   type OpenAsk,
   type OpenAsksResponse,
   parseAgentStreamHistoryRequest,
   parseAgentStreamInterrupt,
   ROLE_TOPIC_PREFIX,
+  roleProject,
   SHELL_INPUT_CAPABILITY,
   slackTopicChannel,
   topicForms,
@@ -269,7 +272,6 @@ import {
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
 import { everyRowSkills } from "@legion/pi-shared/role-skills";
 import { dispatchCommandHead } from "@legion/pi-shared/shell-command";
-import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import {
   hostAgentRoster,
   type LiveAgentSession,
@@ -287,13 +289,7 @@ import { name as packageName, version as packageVersion } from "../package.json"
   type: "json",
 };
 import { CARD_DELIVERED_ENTRY, CardAges, readCardTimesAhead } from "../src/card-age";
-import {
-  CardWake,
-  cardWakeRecord,
-  type EnvoyCardMarker,
-  STARTUP_TURN_CAP_MS,
-  startupTurnCap,
-} from "../src/card-wake";
+import { CardWake, cardWakeRecord, type EnvoyCardMarker } from "../src/card-wake";
 import { declareNoCarry } from "../src/carry-rules";
 import { controllerInbound } from "../src/controller-inbound";
 import {
@@ -365,10 +361,10 @@ import {
 } from "../src/transcript-branch";
 import {
   DISPATCH_FIRST_ENTRY,
-  isControllerStartTurn,
   journalMessageFingerprint,
   journalUserTurn,
   keptBranchProjection,
+  LEGACY_CONTROLLER_START_TAG,
   type LegionTurnOrigin,
   type NativeUserTurn,
   nativeMessageFingerprint,
@@ -510,6 +506,7 @@ const LATE_BTW_NOTE =
   "answered.";
 const CONTROLLER_UNMATCHED_REQUEST =
   "The message was not sent: it does not match the request Dispatch stored for this controller.";
+
 const PENDING_SHELL_MAX_AGE_MS = 60_000;
 
 function commandReply(
@@ -870,6 +867,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
   logger.debug("extension instance loaded", { extension: import.meta.url });
   const publishedInterface = publishEnvoyPluginInterface(import.meta.url);
+  const holdsControllerRole = (id: string): boolean => {
+    if (id === "" || registrationState.holdSessionID() !== id) return false;
+    const role = registrationState.heldRole() ?? "";
+    const project = roleProject(role);
+    return project !== NO_PROJECT && role === controllerToken(project.toLowerCase());
+  };
+  const controllerHost = (id: string): boolean =>
+    id !== "" &&
+    id === hostSessionID() &&
+    (publishedInterface?.roleClaim.controllerProcess === true || holdsControllerRole(id));
+  const reportLocalDiagnostic = (
+    context: SessionContext | undefined,
+    text: string,
+    level: "info" | "warning"
+  ): void => {
+    if (level === "info") logger.info(text);
+    else logger.warn(text);
+    notify(context, text, level);
+  };
   const atStart = await sessionSettings(CONFIG_FILE, process.env, {
     cwd: process.cwd(),
     session: currentSessionID,
@@ -1339,9 +1355,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const cardWake = new CardWake({
     now: () => Date.now(),
     sendMessage: (message, options) => pi.sendMessage(message, options),
-    startupTurn: () => publishedInterface?.startupTurn,
-    isOwnSession: (session) => sessionOpen(session),
-    startupTurnCapMs: startupTurnCap(process.env, (text) => logger.warn(`envoy: ${text}`)),
     record: cardWakeRecord(process.env),
   });
 
@@ -2257,14 +2270,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return refuse(CONTROLLER_UNMATCHED_REQUEST);
     }
     if (!relayOpen(owner)) return sendAgain(closedRelayRefusal());
-    const startup = publishedInterface?.startupTurn;
-    if (
-      delivery.mode !== "btw" &&
-      startup?.session === session &&
-      (startup.sentAt === undefined || Date.now() - startup.sentAt < STARTUP_TURN_CAP_MS)
-    ) {
-      return sendAgain("startup_deferral");
-    }
     return { body: stored.body };
   };
 
@@ -3617,14 +3622,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const matchStreamTurn = (session: string, message: unknown, daemonRpc: boolean) => {
     const tag = storedTag(message);
-    if (tag === CONTROLLER_START_TAG) return undefined;
+    if (tag === LEGACY_CONTROLLER_START_TAG) return undefined;
     if (daemonRpc && tag === undefined && nativeUserTurn(message)) return undefined;
     return matchInjectedUserTurn(session, message);
   };
 
   const recordedDispatchTurn = (handled: ReadonlySet<string>, message: unknown) => {
     const tag = storedTag(message);
-    return tag !== undefined && tag !== CONTROLLER_START_TAG && handled.has(tag) ? tag : undefined;
+    return tag !== undefined && tag !== LEGACY_CONTROLLER_START_TAG && handled.has(tag)
+      ? tag
+      : undefined;
   };
 
   const writeUserTurnOrigin = (
@@ -3655,7 +3662,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const origin = agentStreamUserOrigins
       .get(stream)
       ?.originOf(entry, turn, (data) => writeUserTurnOrigin(context, session, data), dispatch);
-    if (origin === "legion-controller" || origin === "legion-daemon") return origin;
+    if (origin === "legion-daemon") return origin;
     return origin === undefined && daemonRpc ? "legion-daemon" : undefined;
   };
 
@@ -3872,7 +3879,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const dispatchIdOf = (message: unknown) => {
         const live = matchStreamTurn(session, message, daemonRpc);
         const tag = storedTag(message);
-        if (live !== undefined || tag === undefined || tag === CONTROLLER_START_TAG) return live;
+        if (live !== undefined || tag === undefined || tag === LEGACY_CONTROLLER_START_TAG)
+          return live;
         handled ??= handledMessages(context.sessionManager.getEntries());
         return recordedDispatchTurn(handled, message);
       };
@@ -4616,24 +4624,21 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return false;
     }
     const stream = agentStreamOf(host);
-    const controllerStart = userTurn !== undefined && isControllerStartTurn(userTurn);
     const daemonRpc =
       userTurn !== undefined &&
-      !controllerStart &&
       context.mode === "rpc" &&
       managedStreamSession(host, () => context.sessionManager.getBranch?.() ?? []);
     const dispatch = matchStreamTurn(host, message, daemonRpc);
     if (userTurn !== undefined) {
       let origin: UserTurnOrigin = "ordinary";
       if (dispatch !== undefined) origin = "dispatch";
-      else if (controllerStart) origin = "legion-controller";
       else if (daemonRpc) origin = "legion-daemon";
       else if (context.mode === "tui") origin = "interactive";
       else if (context.mode === "rpc") origin = "rpc";
       agentStreamUserOrigins.get(stream)?.observe(userTurn, origin);
     }
     recordStreamBranchEvents(host, context);
-    if (ordinary && (dispatch !== undefined || (!controllerStart && !daemonRpc))) {
+    if (ordinary && (dispatch !== undefined || !daemonRpc)) {
       stream.record(agentStreamFramesSubject(host), message, streaming, dispatch, source);
     }
     return true;
@@ -4900,14 +4905,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT);
       logger.warn(lines.log(outage.why));
       notify(activeSessionContext, lines.pane(outage.why, retrying), "warning");
-      sendNotice(inboundUnavailableNoticeText(outage, retrying));
+      if (!controllerHost(hostSessionID()))
+        sendNotice(inboundUnavailableNoticeText(outage, retrying));
     },
     {
       restored: ({ kind }) => {
         const lines = INBOUND_RESTORED_LINES[kind];
         logger.info(lines.log);
         notify(activeSessionContext, lines.pane, "info");
-        sendNotice(inboundRestoredNoticeText(kind));
+        if (!controllerHost(hostSessionID())) sendNotice(inboundRestoredNoticeText(kind));
       },
       held: (relayMissing) => {
         logger.warn(
@@ -5032,12 +5038,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             }
           );
         });
-        notify(
-          activeSessionContext,
-          `envoy: the listener refused ${stillFollowed.join(", ")} for this session's projects (${reason}); the session no longer follows them`,
-          "warning"
-        );
-        sendNotice(refusedTopicsNoticeText(stillFollowed, reason));
+        const text = `envoy: the listener refused ${stillFollowed.join(", ")} for this session's projects (${reason}); the session no longer follows them`;
+        if (sessionOpen(registeringFor) && controllerHost(registeringFor)) {
+          reportLocalDiagnostic(activeSessionContext, text, "warning");
+        } else {
+          notify(activeSessionContext, text, "warning");
+          sendNotice(refusedTopicsNoticeText(stillFollowed, reason));
+        }
       },
       log: (line) => logger.warn(`envoy: ${line}`),
       stopping: () => shuttingDown || sent.fenced(),
@@ -5218,14 +5225,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const fate = (topic: string): "lane" | "role" | "retired" | "follow" =>
       topic === agentSubject || topic.startsWith(ROLE_TOPIC_PREFIX)
         ? "lane"
-        : own.has(topic)
-          ? "follow"
-          : roleTopics.names(topic)
-            ? "role"
-            : controllerRetires &&
-                (topic.startsWith(GITHUB_TOPIC_PREFIX) || controllerSlackMention(topic))
-              ? "retired"
-              : "follow";
+        : controllerRetires && /^notifications\.legion\.[^.]+\.controller(?:\.>)?$/.test(topic)
+          ? "retired"
+          : own.has(topic)
+            ? "follow"
+            : roleTopics.names(topic)
+              ? "role"
+              : controllerRetires &&
+                  (topic.startsWith(GITHUB_TOPIC_PREFIX) || controllerSlackMention(topic))
+                ? "retired"
+                : "follow";
     const fates = new Map(
       [...new Set([...registered, ...remembered])].map((topic) => [topic, fate(topic)] as const)
     );
@@ -5463,6 +5472,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       },
     });
     if (shuttingDown) return;
+    if (controllerHost(current) || holdsControllerRole(previous)) {
+      reportLocalDiagnostic(activeSessionContext, content, "warning");
+      return;
+    }
     void pi.sendMessage(
       {
         customType: "envoy-message",
