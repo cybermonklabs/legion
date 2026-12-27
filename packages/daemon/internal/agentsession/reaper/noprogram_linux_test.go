@@ -94,3 +94,37 @@ func nullStdio(t *testing.T) [stdioRights]*os.File {
 	}
 	return files
 }
+
+// A program is trusted by where it really is, not by the name it was reached under. A symlink
+// into a world-writable directory must be refused under both names: anyone who can write that
+// directory can replace the program, whichever path the caller used. ReviewA45 found the first
+// version trusting the symlinked name and refusing the direct one — the same file, two answers,
+// and the trusted answer was the one an attacker would arrange.
+func TestASymlinkedNameIsTrustedByWhereItReallyIs(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	pub := filepath.Join(root, "pub")
+	bin := filepath.Join(pub, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	program := filepath.Join(bin, "prog")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(pub, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	safe := filepath.Join(root, "safe")
+	if err := os.Symlink(bin, safe); err != nil {
+		t.Fatal(err)
+	}
+	direct := trustedPath(program)
+	through := trustedPath(filepath.Join(safe, "prog"))
+	if direct == nil {
+		t.Fatal("a program under a world-writable directory was trusted by its own name")
+	}
+	if through == nil {
+		t.Fatal("the same program was trusted through a symlink, so the check reads a different chain than the kernel")
+	}
+}

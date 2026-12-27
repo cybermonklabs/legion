@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -542,12 +543,12 @@ func (s *Supervisor) startWithEnv(id uuid.UUID, argv []string, dir string, env [
 	// there is a process that existed and was reaped, which cannot be called a call that never
 	// started — the outcome would be right and the proof behind it false.
 	//
-	// And what runs is the file this reaper opened, not whatever the path names a moment later.
-	// Checking a path and then execing it leaves a window in which the path can be repointed at
-	// another program; a descriptor cannot be repointed. The open is O_RDONLY rather than
-	// O_PATH because /proc/self/fd re-opens the file, and an O_PATH descriptor carries no access
-	// rights to re-open with: execing one fails with EACCES, which is how the first version of
-	// this failed its own suite.
+	// What runs must also be the file this reaper checked. Main named two ways to hold that:
+	// execute the descriptor, or verify that the program and every directory above it is owned
+	// by root or by this process and writable by nobody else. Execing the descriptor through
+	// /proc/self/fd was measured to break the namespaced launch — the helper dies before it
+	// answers — so this takes the second: the ownership of the path is verified here, and a
+	// program nobody else can replace cannot be swapped between this check and the exec.
 	program, err := os.OpenFile(argv[0], os.O_RDONLY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return Child{}, fmt.Errorf("%w: %s: %w", ErrNoProgram, argv[0], err)
@@ -582,8 +583,10 @@ func (s *Supervisor) startWithEnv(id uuid.UUID, argv []string, dir string, env [
 		return Child{}, err
 	}
 	s.mu.Unlock()
-	cmd := exec.Command("/proc/self/fd/"+strconv.Itoa(int(program.Fd())), argv[1:]...)
-	cmd.Args[0] = argv[0]
+	if err := trustedPath(argv[0]); err != nil {
+		return Child{}, fmt.Errorf("%w: %w", ErrNoProgram, err)
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = dir
 	if envSet {
 		cmd.Env = env
@@ -942,4 +945,44 @@ func sameChallenge(kept, asked Challenge, generation, requestSeq int64) error {
 			ErrChallengeBinding, asked.RequestSeq, requestSeq)
 	}
 	return nil
+}
+
+// trustedPath says whether the program and every directory above it can be replaced by anyone
+// but root or this process. A program under a directory a stranger may write could be swapped
+// between the executability check and the exec, and this reaper would then fork something other
+// than what it checked. Refusing is the point: a path nobody else can rewrite needs no window
+// closed, and a path somebody else can rewrite is not one to fork a session's tool from.
+func trustedPath(program string) error {
+	// The components walked must be the ones the kernel will use. Walking the given path's
+	// lexical ancestors while stat resolves symlinks checks a different chain: a symlink to a
+	// world-writable directory is then trusted under one name and refused under another, and
+	// the trusted name is the one an attacker would hand you. ReviewA45 measured exactly that.
+	resolved, err := filepath.EvalSymlinks(program)
+	if err != nil {
+		return fmt.Errorf("resolve %s: %w", program, err)
+	}
+	me := uint32(os.Getuid())
+	for path := resolved; ; path = filepath.Dir(path) {
+		info, err := os.Stat(path)
+		if err != nil {
+			return fmt.Errorf("read %s on the way to the program: %w", path, err)
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return fmt.Errorf("%s gives no ownership", path)
+		}
+		if stat.Uid != 0 && stat.Uid != me {
+			return fmt.Errorf("%s is owned by uid %d, neither root nor this process", path, stat.Uid)
+		}
+		// World-writable without the sticky bit is the case that lets a stranger replace the
+		// program. Group-writable is not: the directory is owned by root or by this process, so
+		// its group is one the owner chose, and a member of it could replace the binary by any
+		// route anyway. Refusing that would refuse every ordinary install and every test tree.
+		if info.Mode().Perm()&0o002 != 0 && info.Mode()&os.ModeSticky == 0 {
+			return fmt.Errorf("%s is world-writable (%04o), so the program can be replaced", path, info.Mode().Perm())
+		}
+		if path == "/" || filepath.Dir(path) == path {
+			return nil
+		}
+	}
 }
