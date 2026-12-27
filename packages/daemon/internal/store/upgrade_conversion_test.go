@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"maps"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -762,5 +763,123 @@ func TestAChangeBeforeTheConversionsLocksIsReadAgainUnderThem(t *testing.T) {
 				t.Error("upgrade_cutover is in the store after the refusal, want nothing written")
 			}
 		})
+	}
+}
+
+func schemaSequences(t *testing.T, st *Store) []string {
+	t.Helper()
+	return rowsAsText(t, st, `select relname::text from pg_class where relkind = 'S' and relnamespace = 'public'::regnamespace order by 1`)
+}
+
+func sequenceStates(t *testing.T, st *Store) map[string]string {
+	t.Helper()
+	states := map[string]string{}
+	for _, name := range schemaSequences(t, st) {
+		read := rowsAsText(t, st, "select last_value::text || ' ' || is_called::text from "+pgx.Identifier{"public", name}.Sanitize())
+		states[name] = strings.Join(read, "")
+	}
+	return states
+}
+
+const conversionOutboxRow = `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+	values ('controller_notice', 'LEGION-1', '{"kind":"tick","body":"y"}', 0, now(), '') returning id`
+
+const seedTheIssue = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, tree_generation)
+	values ('LEGION-1', 'LEGION-1', 'LEGION', 'LEGION-1', 'implementing', 1, 'in_progress', 'A', 1, 1)`
+
+// A conversion that rolls back leaves every sequence of the schema as it was, although its files
+// and its repair step called nextval on each: the store's logical dump, setval lines included, is
+// the dump it had before.
+func TestARolledBackConversionLeavesEverySequenceAsItWas(t *testing.T) {
+	t.Parallel()
+	const project = "SEQROLLBACK"
+	ctx := testwait.Context(t)
+	seed, dsn := sOldStore(t)
+	execAll(t, seed, seedTheIssue, conversionOutboxRow, conversionOutboxRow)
+	before := sequenceStates(t, seed)
+	schema, data := logicalDump(t, dsn, "--schema-only"), logicalDump(t, dsn, "--data-only")
+	refused := errors.New("the verify step refuses the converted store")
+	steps := capturingSteps(&stepLog{})
+	steps.repair = func(ctx context.Context, tx *pg.MigrationTx, _ *upgradeConversion) error {
+		if _, err := tx.Exec(ctx, conversionOutboxRow); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `select nextval(c.oid) from pg_class c
+			where c.relkind = 'S' and c.relnamespace = 'public'::regnamespace and c.relname = any($1::text[])`, slices.Collect(maps.Keys(before)))
+		return err
+	}
+	steps.verify = func(context.Context, *pg.MigrationTx, *upgradeConversion) error { return refused }
+	st := bootingStore(t, dsn, project)
+
+	_, err := st.migrateForBoot(ctx, project, steps)
+
+	if !errors.Is(err, refused) {
+		t.Fatalf("the conversion whose verify step refused = %v, want %v", err, refused)
+	}
+	if len(before) == 0 {
+		t.Fatal("the store holds no sequence, so this test reads nothing")
+	}
+	after := sequenceStates(t, seed)
+	for name, was := range before {
+		if after[name] != was {
+			t.Errorf("sequence %s reads %q after the rolled-back conversion, want %q", name, after[name], was)
+		}
+	}
+	if logicalDump(t, dsn, "--schema-only") != schema {
+		t.Error("the rolled-back conversion changed the schema dump")
+	}
+	if logicalDump(t, dsn, "--data-only") != data {
+		t.Error("the rolled-back conversion changed the data dump")
+	}
+}
+
+// After a committed conversion each sequence hands out the value it would have handed out anyway:
+// the next outbox row takes the id after the largest the conversion assigned, and sequences the
+// conversion never used, one handed out before and one never, keep the exact last_value and
+// is_called they had, which a capture reads, and give the value they gave before it.
+func TestACommittedConversionLeavesEverySequenceAtItsNextValue(t *testing.T) {
+	t.Parallel()
+	const project = "SEQCOMMIT"
+	ctx := testwait.Context(t)
+	seed, dsn := sOldStore(t)
+	execAll(t, seed, seedTheIssue, conversionOutboxRow,
+		"create sequence conversion_probe_handed increment by 5", "select setval('conversion_probe_handed', 40)",
+		"create sequence conversion_probe_fresh start with 7")
+	var assigned []int64
+	steps := capturingSteps(&stepLog{})
+	steps.repair = func(ctx context.Context, tx *pg.MigrationTx, _ *upgradeConversion) error {
+		assigned = assigned[:0]
+		for range 2 {
+			var id int64
+			if err := tx.QueryRow(ctx, conversionOutboxRow).Scan(&id); err != nil {
+				return err
+			}
+			assigned = append(assigned, id)
+		}
+		return nil
+	}
+	before := sequenceStates(t, seed)
+	st := bootingStore(t, dsn, project)
+
+	if _, err := st.migrateForBoot(ctx, project, steps); err != nil {
+		t.Fatalf("the boot's conversion: %v", err)
+	}
+
+	if len(assigned) != 2 {
+		t.Fatalf("the conversion assigned the outbox ids %v, want two", assigned)
+	}
+	if got, want := rowsAsText(t, seed, conversionOutboxRow), []string{strconv.FormatInt(slices.Max(assigned)+1, 10)}; !slices.Equal(got, want) {
+		t.Errorf("the first outbox row after the conversion takes the id %v, want %v, the one after the conversion's %v", got, want, assigned)
+	}
+	after := sequenceStates(t, seed)
+	for _, probe := range []string{"conversion_probe_handed", "conversion_probe_fresh"} {
+		if after[probe] != before[probe] {
+			t.Errorf("sequence %s reads %q after the conversion, want the %q it read before", probe, after[probe], before[probe])
+		}
+	}
+	for _, probe := range []struct{ name, want string }{{"conversion_probe_handed", "45"}, {"conversion_probe_fresh", "7"}} {
+		if got := rowsAsText(t, seed, "select nextval('"+probe.name+"')::text"); !slices.Equal(got, []string{probe.want}) {
+			t.Errorf("sequence %s hands out %v after the conversion, want %s", probe.name, got, probe.want)
+		}
 	}
 }

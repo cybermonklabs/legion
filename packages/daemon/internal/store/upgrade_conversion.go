@@ -41,6 +41,17 @@ const conversionKnownTables = `with home as (
 	where c.relnamespace = (select relnamespace from home) and c.relkind in ('r', 'p')
 	order by c.relname collate "C"`
 
+const conversionKnownSequences = `with home as (
+		select c.relnamespace from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+		where c.relname = 'schema_version' and n.nspname = any (current_schemas(true))
+		order by array_position(current_schemas(true), n.nspname) limit 1)
+	select n.nspname::text, c.relname::text, s.seqincrement
+	from pg_catalog.pg_class c
+	join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+	join pg_catalog.pg_sequence s on s.seqrelid = c.oid
+	where c.relnamespace = (select relnamespace from home) and c.relkind = 'S'
+	order by c.relname collate "C"`
+
 var errConversionOvertaken = errors.New("store: the store's versions changed between the boot's read and the conversion's locks, so the boot stops and reads them again")
 
 func (s *Store) convertForBoot(ctx context.Context, project string, all []migrations.Migration, steps conversionSteps) (int, error) {
@@ -77,6 +88,9 @@ func (s *Store) convertForBoot(ctx context.Context, project string, all []migrat
 func convertOnce(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion, all []migrations.Migration, steps conversionSteps) (int64, error) {
 	c.reach(ctx, "attempt")
 	if err := lockForConversion(ctx, tx, c.project); err != nil {
+		return 0, err
+	}
+	if err := restartSequences(ctx, tx); err != nil {
 		return 0, err
 	}
 	if err := recheckUnderLocks(ctx, tx, c, all); err != nil {
@@ -170,6 +184,46 @@ func lockForConversion(ctx context.Context, tx *pg.MigrationTx, project string) 
 	for _, table := range tables {
 		if err := lockTable(ctx, tx, table); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+type conversionSequence struct {
+	name      pgx.Identifier
+	increment int64
+}
+
+func restartSequences(ctx context.Context, tx *pg.MigrationTx) error {
+	rows, err := tx.Query(ctx, conversionKnownSequences)
+	if err != nil {
+		return fmt.Errorf("read the sequences of the daemon's schema: %w", err)
+	}
+	sequences, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (conversionSequence, error) {
+		var schema, name string
+		var sequence conversionSequence
+		err := row.Scan(&schema, &name, &sequence.increment)
+		sequence.name = pgx.Identifier{schema, name}
+		return sequence, err
+	})
+	if err != nil {
+		return fmt.Errorf("read the sequences of the daemon's schema: %w", err)
+	}
+	for _, sequence := range sequences {
+		name := sequence.name.Sanitize()
+		if _, err := tx.Exec(ctx, "alter sequence "+name+" increment by "+strconv.FormatInt(sequence.increment, 10)); err != nil {
+			return fmt.Errorf("lock sequence %s against nextval: %w", sequence.name[1], err)
+		}
+		var last int64
+		var called bool
+		if err := tx.QueryRow(ctx, "select last_value, is_called from "+name).Scan(&last, &called); err != nil {
+			return fmt.Errorf("read sequence %s: %w", sequence.name[1], err)
+		}
+		if _, err := tx.Exec(ctx, "alter sequence "+name+" restart with "+strconv.FormatInt(last, 10)); err != nil {
+			return fmt.Errorf("restart sequence %s: %w", sequence.name[1], err)
+		}
+		if _, err := tx.Exec(ctx, "select setval($1::regclass, $2, $3)", name, last, called); err != nil {
+			return fmt.Errorf("set sequence %s back to %d: %w", sequence.name[1], last, err)
 		}
 	}
 	return nil
