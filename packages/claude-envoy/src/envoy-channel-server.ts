@@ -117,6 +117,7 @@ import {
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
 import {
   handledAttemptKey,
+  isTargetedPost,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
@@ -251,7 +252,6 @@ import { shorterInterval } from "./shorter-interval"
 import { gatedStderr } from "./stop-gates"
 import { recordTakenMessage, type TakenMessage } from "./taken-messages"
 import {
-  ACCEPT_TIMEOUT_MS,
   COMMAND_WAITING_MS,
   COMMAND_WAITING_VARIABLE,
   createUserTurnRouter,
@@ -604,7 +604,7 @@ interface WaitingPersonDelivery {
 }
 
 function deliveredDispatchMessage(rendered: RenderInboundResult): string | undefined {
-  if (rendered.envelope?.source !== "dispatch" || rendered.delivery?.resource !== "message") {
+  if (rendered.envelope?.source !== "dispatch" || !isTargetedPost(rendered.delivery)) {
     return undefined
   }
   return rendered.payloadShownAsText === undefined ? rendered.delivery.id : undefined
@@ -685,7 +685,7 @@ export function createChannelDelivery(input: {
       content,
       ...(rendered.envelope?.event_id === undefined ? {} : { eventId: rendered.envelope.event_id }),
       ...(delivered === undefined ? {} : { dispatchMessageId: delivered }),
-      ...(rendered.delivery?.resource === "message"
+      ...(rendered.delivery !== undefined
         ? { take: { sessionId: input.identity.id, messageId: rendered.delivery.id } }
         : {}),
     }
@@ -1038,11 +1038,7 @@ export function createChannelDelivery(input: {
         }
         if (outcome === "withdrawn" || outcome === "refused") return outcome
         checkSession()
-        if (
-          write === undefined &&
-          outcome === "taken" &&
-          rendered.delivery?.resource === "message"
-        ) {
+        if (write === undefined && outcome === "taken" && rendered.delivery !== undefined) {
           input.taken?.({ sessionId: recipient, messageId: rendered.delivery.id })
         }
         list(rendered)
@@ -1597,7 +1593,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       )
     tellUntold = untoldWithdrawals(opened.view, active.now(), {
       sessionId,
-      dispatch: async () => await options.dispatch?.(ACCEPT_TIMEOUT_MS),
+      dispatch: async (ms) => await options.dispatch?.(ms),
       isCommand: (body) => body.startsWith("/"),
       tell: (target, notice) => replyAs(target, { error: notice }, sessionId),
       save: active.complete,

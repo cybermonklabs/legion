@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test"
 import { mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { codexInboxDirectory, recordQueued } from "../src/codex/codex-inbox"
+import { codexInboxDirectory, inboxContext, recordQueued } from "../src/codex/codex-inbox"
 import { replayStateFile, writeReplayState } from "../src/replay-state"
 import { recordTakenMessage } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
-import { codexConversations, inputRows, typedRows } from "./codex-record-fixture"
+import { codexConversations, hookContextRow, inputRows, typedRows } from "./codex-record-fixture"
 import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
 
 const open = codexConversations()
@@ -76,6 +76,50 @@ test("Codex takes over shown legacy cards and exact takes but not an unshown att
     attributed: "done",
     acceptedOnly: "queued",
     command: "done",
+  })
+})
+
+test("Codex takes over a direct post that an earlier release queued, and one that its hook showed", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  const frames = {
+    queued: run.person(ATTRIBUTED, "The queued post.", { post: true }),
+    hooked: run.person(TAKEN, "The post in a hook's context.", { post: true }),
+    acceptedOnly: run.person(ACCEPTED, "The post nobody was shown.", { post: true }),
+  }
+  mkdirSync(join(run.state, "turns"))
+  writeFileSync(
+    userTurnStateFile(run.state, THREAD),
+    JSON.stringify({
+      handled: [`${TAKEN}#1`, `${ATTRIBUTED}#1`, `${ACCEPTED}#1`],
+      commands: [],
+      rows: [],
+    }),
+  )
+  const queuedAt = Date.now() - 2_000
+  const words = "The queued post."
+  recordQueued(
+    codexInboxDirectory(run.state, THREAD),
+    words,
+    {
+      content: words,
+      dispatchMessageId: ATTRIBUTED,
+      take: { sessionId: THREAD, messageId: ATTRIBUTED },
+    },
+    queuedAt,
+  )
+  journal.append(...inputRows(words, Bun.randomUUIDv7("hex", queuedAt + 50), queuedAt + 100))
+  journal.append(
+    hookContextRow(
+      inboxContext([{ content: "The post in a hook's context.", dispatchMessageId: TAKEN }]),
+    ),
+  )
+
+  await run.start(journal)
+  expect(await run.fates(frames)).toEqual({
+    queued: "done",
+    hooked: "done",
+    acceptedOnly: "queued",
   })
 })
 

@@ -10,6 +10,7 @@
 | `waited` | The gap is `delivered - at`, minus the reported offset from the Envoy listener's clock, including for Dispatch. The host shows `waited` if the result is at least 15 minutes. |
 | `clocks` | Reports this machine's offset from the Envoy listener's clock when it is at least 15 minutes in either direction. If the adjusted gap is at least 15 minutes negative, the line reports that too, with or without an offset. |
 | `re` | The delivery this one answers. On a Dispatch frame it names the ask or message. `dispatch.question` holds the start of an ask's text; use `dispatch read` for the whole text. |
+| `dispatch.attempt` | The number of the request that sent you this comment or message. Do not act again on an ID that you have acted on, unless its `edited_at` is later or its `attempt` is higher. No `attempt` shown counts as attempt 1. The ID is `dispatch.payload.id`, or `dispatch.comment` on a reply to an ask. |
 | `supersedes` | The earlier delivery that this one replaces. Act on this one instead. |
 | `reply_role` | A rendered `envoy_publish` to the sender's role, if the sender holds one. It addresses the role, not the session. Absent under `expects_reply: false`. |
 | `unrecognised` | Names what failed when the payload failed validation or came from an unknown source. |

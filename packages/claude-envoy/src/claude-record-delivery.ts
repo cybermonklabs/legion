@@ -49,6 +49,7 @@ import {
 import { readInboundCard } from "@legion/envoy-client/inbound-card"
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
 import {
+  isTargetedPost,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
   slashCommandFrom,
@@ -272,7 +273,7 @@ export function createClaudeRecordRuntime(
   }
 
   const tag = (uuid: string, person: HandledIdentity["person"]): void => {
-    if (person?.resource === "message") rememberBoundedEntry(tags, uuid, person.id, ROW_TAGS_MAX)
+    if (isTargetedPost(person)) rememberBoundedEntry(tags, uuid, person.id, ROW_TAGS_MAX)
   }
 
   const find = async (identity: HandledIdentity): Promise<DurableEffect | undefined> => {
@@ -722,7 +723,7 @@ export function createClaudeRecordDelivery(
         const notification: ChannelNotification = {
           content,
           ...(eventId === undefined ? {} : { eventId }),
-          ...(target?.resource === "message" && whole.payloadShownAsText === undefined
+          ...(isTargetedPost(target) && whole.payloadShownAsText === undefined
             ? { dispatchMessageId: target.id }
             : {}),
         }

@@ -1,4 +1,5 @@
 import { MOVED_SESSION_REASON } from "@legion/contracts/agent-stream";
+import type { DispatchDelivery } from "@legion/envoy-client/delivery";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import {
   type Binding,
@@ -17,6 +18,13 @@ export interface AcceptedUserTurn {
   readonly messageId: string;
   readonly body: string;
   readonly mode: "aside" | "steer";
+}
+
+/** Whether a delivery, or the person that a record names, is a message or a direct post. */
+export function isTargetedPost<
+  Post extends Pick<DispatchDelivery, "resource"> & { readonly direct?: true | undefined },
+>(post: Post | undefined): post is Post {
+  return post?.resource === "message" || post?.direct === true;
 }
 
 export const MOVED_BTW_REFUSAL = `The message was not sent: ${MOVED_SESSION_REASON}`;
@@ -58,7 +66,7 @@ function personRecords(entry: object): readonly HostRecord[] {
 }
 
 function dispatchMessage({ source, person }: HandledIdentity): string | undefined {
-  return source === "dispatch" && person?.resource === "message" ? person.id : undefined;
+  return source === "dispatch" && isTargetedPost(person) ? person.id : undefined;
 }
 
 interface HandledWalk {

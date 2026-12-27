@@ -313,6 +313,53 @@ test("recorded takes are the messages the agent got, never one accepted, withdra
   )
 })
 
+test("the shown card of a comment is a take, for a direct post and for a mention of the session", async () => {
+  const configDir = scratch()
+  const transcriptPath = join(configDir, `${RECORDED}.jsonl`)
+  await writeFile(transcriptPath, "")
+  const records = createClaudeHostRecords({ binding: recordedBinding, configDir, transcriptPath })
+  const runtime = createClaudeRecordRuntime({ binding: recordedBinding, records, now: () => 100 })
+  try {
+    for (const [id, direct] of [
+      ["post", { direct: true }],
+      ["mention", {}],
+      ["withdrawn", { direct: true }],
+    ] as const) {
+      const identity: HandledIdentity = {
+        sessionId: RECORDED,
+        source: "dispatch",
+        eventId: `event-${id}`,
+        person: {
+          resource: "comment",
+          id,
+          attempt: 1,
+          mode: "aside",
+          target: `session:${RECORDED}`,
+          ...direct,
+        },
+      }
+      if (id === "withdrawn") {
+        await runtime.complete(identity, { kind: "withdrawn", shown: false, reason: "a Stop" })
+        continue
+      }
+      const content = await runtime.card(identity, `envoy:\n  id: event-${id}\n  from: dispatch`)
+      const row = {
+        type: "user",
+        sessionId: RECORDED,
+        uuid: id,
+        message: { role: "user", content },
+      }
+      await appendFile(transcriptPath, `${JSON.stringify(row)}\n`)
+      const effect = await runtime.find(identity)
+      if (effect === undefined) throw new Error("the card's row was not found")
+      await runtime.complete(identity, { kind: "conversation", shown: true, effect })
+    }
+  } finally {
+    await runtime.close()
+  }
+  expect(await readRecordedTakes(configDir, RECORDED)).toEqual(new Set(["post", "mention"]))
+})
+
 test("a session without records has no recorded take, and a lost or damaged store is an error", async () => {
   const configDir = scratch()
   const transcriptPath = join(configDir, `${RECORDED}.jsonl`)

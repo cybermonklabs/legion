@@ -21,7 +21,7 @@ function reachedAgent(outcome: ProjectedCompletion["outcome"]): boolean {
   return commandOutcome === "completed" || commandOutcome === "failed"
 }
 
-/** The person's messages that a Claude session's host records show the agent saw or answered. */
+/** The messages and comments of Dispatch that a Claude session's host records show the agent saw or answered. */
 export async function readRecordedTakes(
   configDir: string,
   sessionId: string,
@@ -56,7 +56,7 @@ export async function readRecordedTakesFile(
     throw new Error(view.kind === "unavailable" ? view.reason : "the host records are missing")
   }
   for (const { identity, outcome, shown } of view.value.completions) {
-    if (identity.person?.resource !== "message") continue
+    if (identity.person === undefined) continue
     if (shown === true || reachedAgent(outcome)) taken.add(identity.person.id)
   }
   return taken

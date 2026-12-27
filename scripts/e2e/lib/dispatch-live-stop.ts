@@ -26,6 +26,7 @@ import {
   AGENT_STREAM_PROTOCOL as v,
 } from "../../../packages/contracts/src/agent-stream";
 import { deliverSubject } from "../../../packages/envoy-client/src/consumer-delivery";
+import { isTargetedPost } from "../../../packages/pi-shared/src/dispatch-user-turn";
 import {
   ClaudeHost,
   type ClaudeInputs,
@@ -878,7 +879,7 @@ async function queuedSend(proof: Proof, control = false): Promise<void> {
   expect(
     withdrawals.length === 1 &&
       withdrawal?.sessionId === host.id &&
-      withdrawal.payload.identity.person?.resource === "message" &&
+      isTargetedPost(withdrawal.payload.identity.person) &&
       withdrawal.payload.identity.person.id === id &&
       withdrawal.payload.outcome.shown === false &&
       completions.filter(({ payload }) => payload.identity.person?.id === id).length === 1 &&

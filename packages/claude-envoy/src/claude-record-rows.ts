@@ -13,7 +13,7 @@ import {
   type RowReference,
   sameBinding,
 } from "@legion/envoy-client/host/records"
-import { MOD_PLUGIN_NAME } from "../hooks/mod-protocol"
+import { MOD_PLUGIN_NAME, type QuotedMessage, quotedMessages } from "../hooks/mod-protocol"
 import { claudeMidTurnMessage, claudeRowText } from "./claude-rows"
 import { withHostFileLock } from "./host-file-records"
 
@@ -33,6 +33,8 @@ export interface ParsedClaudeRecordRow {
   readonly at?: number
   /** The same time, only where this plugin appended the row as a note. */
   readonly noteAt?: number
+  /** The person's messages that a prompt of this plugin quotes, since a turn began before their notes were read. */
+  readonly quotes?: readonly QuotedMessage[]
 }
 
 export function parseClaudeRecordRow(
@@ -81,13 +83,13 @@ export function parseClaudeRecordRow(
   const mark = readCardMark(content)
   const { origin, timestamp } = value
   const at = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN
-  const isOwnNote =
+  const isOwn =
     value["type"] === "user" &&
-    value["isMeta"] === true &&
     object(origin) &&
     origin["kind"] === "plugin" &&
-    origin["name"] === MOD_PLUGIN_NAME &&
-    Number.isFinite(at)
+    origin["name"] === MOD_PLUGIN_NAME
+  const isOwnNote = isOwn && value["isMeta"] === true && Number.isFinite(at)
+  const quotes = isOwn && content !== text ? quotedMessages(content) : []
   return {
     uuid,
     inputUuid,
@@ -96,6 +98,7 @@ export function parseClaudeRecordRow(
     ...(mark === undefined ? {} : { mark }),
     ...(Number.isFinite(at) ? { at } : {}),
     ...(isOwnNote ? { noteAt: at } : {}),
+    ...(quotes.length === 0 ? {} : { quotes }),
   }
 }
 
