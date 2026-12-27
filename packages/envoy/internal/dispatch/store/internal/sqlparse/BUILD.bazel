@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "sqlparse",
@@ -12,4 +12,11 @@ go_library(
         "//packages/envoy/internal/dispatch/store/internal/sqlclass",
         "@com_github_wasilibs_go_pgquery//parser",
     ],
+)
+
+go_test(
+    name = "sqlparse_test",
+    srcs = ["class_test.go"],
+    embed = [":sqlparse"],
+    deps = ["//packages/envoy/internal/dispatch/store/internal/sqlclass"],
 )

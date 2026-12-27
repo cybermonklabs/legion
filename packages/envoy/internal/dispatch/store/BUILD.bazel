@@ -54,7 +54,10 @@ SOURCE_GUARDS = [
 go_test(
     name = "store_test",
     timeout = "eternal",  # keep
-    srcs = glob(["*_test.go"]),  # keep
+    srcs = glob(
+        ["*_test.go"],
+        exclude = ["class_corpus_test.go"],
+    ),  # keep
     args = [
         "-test.skip",
         anchored(SOURCE_GUARDS + ISOLATED.values()),
@@ -163,6 +166,25 @@ go_test(
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//reflect/protoreflect",
     ],
+)
+
+# keep
+go_test(
+    name = "store_class_corpus_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "class_agreement_test.go",
+        "class_corpus_test.go",
+    ],
+    data = ["testdata/classof_sent.tsv.gz"],
+    deadline = 60,
+    embed = [":store"],
+    env = {"GOMAXPROCS": "3"},
+    package_test_files = False,
+    race = "off",
+    tags = ["cpu:3"],
+    deps = ["//packages/envoy/internal/dispatch/store/internal/sqlparse"],
 )
 
 # keep

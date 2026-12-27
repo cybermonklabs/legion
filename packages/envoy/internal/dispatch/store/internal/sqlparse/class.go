@@ -2,7 +2,9 @@ package sqlparse
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"unicode/utf8"
 
 	pgquery "github.com/wasilibs/go-pgquery/parser"
 
@@ -33,6 +35,9 @@ func Utility(sql string) (bool, error) {
 }
 
 func ClassOf(sql string, function sqlclass.Function) (sqlclass.Class, error) {
+	if !utf8.ValidString(sql) {
+		return sqlclass.Write, errors.New("the statement is not valid UTF-8")
+	}
 	var tree struct {
 		Stmts []struct{ Stmt map[string]any }
 	}

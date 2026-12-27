@@ -1,12 +1,10 @@
 package store
 
 import (
-	"compress/gzip"
-	"encoding/csv"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -150,89 +148,115 @@ func TestRoutineBodiesKeepTransactionControlAtTheTopLevel(t *testing.T) {
 	}
 }
 
-func TestClassOfAgreesWithLibpgQuery(t *testing.T) {
+func TestClassOfAgreesWithLibpgQueryOnEachCase(t *testing.T) {
 	t.Parallel()
-	check := func(row classRow) {
-		t.Helper()
+	refused := []string{
+		"select 'unterminated", `select "unterminated`, "select $tag$unterminated", "select 1 /* unterminated", "select (1", "telescope",
+	}
+	rows := slices.Clone(statementClassesCorpus)
+	for _, command := range transactionCommands {
+		rows = append(rows, classRow{command, Write})
+	}
+	for _, row := range append(rows, classRow{"select 1; rollback", Write}) {
 		if got := ClassOf(row.sql); got != row.want {
 			t.Errorf("ClassOf(%q) = %v, want %v", row.sql, got, row.want)
 		}
 		got, err := sqlparse.ClassOf(row.sql, MigrationFunctionClass)
-		if got != row.want {
-			t.Errorf("libpg_query class for %q = %v (%v), want %v", row.sql, got, err, row.want)
+		if got != row.want || (err != nil) != slices.Contains(refused, row.sql) {
+			t.Errorf("libpg_query class for %q = %v (%v), want %v and a parse error %t", row.sql, got, err, row.want, slices.Contains(refused, row.sql))
 		}
 	}
-	for _, row := range statementClassesCorpus {
-		check(row)
-	}
-	for _, command := range transactionCommands {
-		check(classRow{command, Write})
-	}
-	check(classRow{"select 1; rollback", Write})
+}
 
-	const corpus = "testdata/classof_sent.tsv.gz"
-	file, err := os.Open(corpus)
-	if errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("%s is missing; the statement census writes it", corpus)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	gz, err := gzip.NewReader(file)
-	if err != nil {
-		t.Fatalf("%s gzip header: %v", corpus, err)
-	}
-	defer gz.Close()
-	r := csv.NewReader(gz)
-	r.Comma, r.Comment = '\t', '#'
-	header, err := r.Read()
-	if err != nil {
-		t.Fatalf("%s header: %v", corpus, err)
-	}
-	textCol, classCol := slices.Index(header, "text"), slices.Index(header, "class")
-	normalizedCol := slices.Index(header, "normalized")
-	if textCol < 0 || normalizedCol < 0 || classCol < 0 {
-		t.Fatalf("%s needs text, normalized and class columns, got %q", corpus, header)
-	}
-	classesByNormalized := make(map[string]string)
-	records := 0
-	for {
-		record, err := r.Read()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatalf("%s record %q: %v", corpus, record, err)
-		}
-		sql, normalized, written := record[textCol], record[normalizedCol], record[classCol]
-		records++
-		if first, ok := classesByNormalized[normalized]; ok {
-			if first != written {
-				t.Errorf("%s: normalized text %q has conflicting written classes %q and %q (text %q)", corpus, normalized, first, written, sql)
+func TestRecordedClassesAreEachCheckedOnce(t *testing.T) {
+	t.Parallel()
+	var recorded []recordedStatement
+	for range 3 {
+		for _, row := range statementClassesCorpus {
+			if _, err := sqlparse.ClassOf(row.sql, MigrationFunctionClass); err == nil {
+				recorded = append(recorded, recordedStatement{sql: row.sql, normalized: row.sql, class: row.want.String()})
 			}
-		} else {
-			classesByNormalized[normalized] = written
 		}
-		matched := false
-		for _, class := range []Class{Read, Lock, Write, Copy, Batch, Bookkeeping} {
-			if written == class.String() {
-				check(classRow{sql, class})
-				if normalized != "" {
-					if got := ClassOf(normalized); got != class {
-						t.Errorf("ClassOf(%q) = %v, want %v (normalized from %q)", normalized, got, class, sql)
+	}
+	last := len(recorded) - 1
+	every := make([]int, len(recorded))
+	for i := range every {
+		every[i] = i + 1
+	}
+	unread := errors.New("the corpus ended early")
+	for _, row := range []struct {
+		name   string
+		change func([]recordedStatement) []recordedStatement
+		end    error
+		faults []int
+		whys   int
+	}{
+		{name: "each class agrees"},
+		{name: "each class is wrong", faults: every, whys: 2, change: func(all []recordedStatement) []recordedStatement {
+			for i := range all {
+				all[i].normalized, all[i].class = "", Batch.String()
+			}
+			return all
+		}},
+		{name: "the last class is wrong", faults: []int{last + 1}, whys: 2, change: func(all []recordedStatement) []recordedStatement {
+			all[last] = recordedStatement{sql: "select 'last'", class: Lock.String()}
+			return all
+		}},
+		{name: "the last normalized text has another class", faults: []int{last + 1}, whys: 1, change: func(all []recordedStatement) []recordedStatement {
+			all[last] = recordedStatement{sql: "select 'last'", normalized: "lock last_things", class: Read.String()}
+			return all
+		}},
+		{name: "a write that the parser refuses", faults: []int{last + 1}, whys: 1, change: func(all []recordedStatement) []recordedStatement {
+			all[last] = recordedStatement{sql: "telescope", class: Write.String()}
+			return all
+		}},
+		{name: "one normalized text with two classes", faults: []int{last + 3}, whys: 1, change: func(all []recordedStatement) []recordedStatement {
+			return append(all, recordedStatement{sql: "select 'first'", class: Read.String()}, recordedStatement{sql: "lock t", class: Lock.String()})
+		}},
+		{name: "an unknown class", faults: []int{1}, whys: 1, change: func(all []recordedStatement) []recordedStatement {
+			all[0].normalized, all[0].class = "", "reads"
+			return all
+		}},
+		{name: "no class", faults: []int{1}, whys: 1, change: func(all []recordedStatement) []recordedStatement {
+			all[0].normalized, all[0].class = "", ""
+			return all
+		}},
+		{name: "a corpus that cannot be read to its end", end: unread},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			statements := slices.Clone(recorded)
+			if row.change != nil {
+				statements = row.change(statements)
+			}
+			for _, workers := range []int{1, classWorkers} {
+				rest := statements
+				agreement, err := checkRecordedClasses(workers, func() (recordedStatement, error) {
+					if len(rest) == 0 {
+						return recordedStatement{}, cmp.Or(row.end, io.EOF)
+					}
+					next := rest[0]
+					rest = rest[1:]
+					return next, nil
+				})
+				if !errors.Is(err, row.end) {
+					t.Errorf("%d workers: error = %v, want %v", workers, err, row.end)
+				}
+				if agreement.records != len(statements) || agreement.checked != len(statements) {
+					t.Errorf("%d workers: read %d and checked %d of %d statements", workers, agreement.records, agreement.checked, len(statements))
+				}
+				var faults []int
+				for _, fault := range agreement.faults {
+					faults = append(faults, fault.record)
+					if len(fault.why) != row.whys {
+						t.Errorf("%d workers: record %d fails for %q, want %d causes", workers, fault.record, fault.why, row.whys)
 					}
 				}
-				matched = true
-				break
+				if !slices.Equal(faults, row.faults) {
+					t.Errorf("%d workers: faults at %v, want %v: %v", workers, faults, row.faults, agreement.faults)
+				}
 			}
-		}
-		if !matched {
-			t.Errorf("%s: %q has no recognized written class: %q", corpus, sql, written)
-		}
-	}
-	if want := max(4096, 2*records); classCacheBound != want {
-		t.Errorf("classCacheBound = %d, want max(4096, 2*%d) = %d: the spec sets it at twice the %d records of %s", classCacheBound, records, want, records, corpus)
+		})
 	}
 }
 
