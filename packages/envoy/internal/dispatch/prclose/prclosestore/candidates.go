@@ -188,9 +188,9 @@ func (s *Snapshot) IdleIssue(ctx context.Context, row *Candidate) (advances bool
 	return advances, root, nil
 }
 
-// StatusIssue reads the project, status and claim of row's issue into row. It answers the event
-// that put the issue in its status, nil where there is none, and when: without that event, the time
-// the issue closed or last changed.
+// StatusIssue reads the project, status and claim of row's issue into row. For an issue in done or
+// backlog, it answers the event that put the issue there, nil where there is none, and when: without
+// that event, the time the issue closed or last changed.
 func (s *Snapshot) StatusIssue(ctx context.Context, row *Candidate) (entry *int64, enteredAt time.Time, err error) {
 	err = s.tx.QueryRow(ctx, statusIssueStatement, row.Issue).Scan(&row.Project, &row.Status, &row.Claim, &entry, &enteredAt)
 	return entry, enteredAt, issueError(err)
