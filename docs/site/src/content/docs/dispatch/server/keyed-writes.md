@@ -4,13 +4,14 @@ title: Keyed writes
 ## Keyed writes
 
 The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
-A replay of a command run's plan review or reversal checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
+A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
 A replay shows no text of a deleted post: a stored success holds the post when any object in it, at any depth, has the post's id, because even a related-item hit carries a snippet, while a text that only cites the post holds none of it and is still replayed.
 A `/api/v2` `PUT` that would change nothing is still held to the scopes and authorities of the write, so that it cannot tell a caller without them what the object holds.
 Results-token keys belong to the CI run rather than the person its result entry names, because that person did not send the write.
 
 Keep recipient-negotiation metadata outside a keyed array or `204`'s public stored answer because an older server replays the public columns verbatim.
 An untouched legacy row has no saved audience, so a preferred replay must report that audience as unknown rather than invent recipients.
+A session's comment keeps the thread that the write made it follow (`joined_thread`) in its recovery point, so that a replay names the thread even where the first answer was lost.
 
 After pushing a committed checkout, build the pinned rollback input and run `TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback` on the remote-test runner, not in an issue pod:
 
@@ -30,7 +31,6 @@ It runs no unfixed newer build as a negative control.
 
 Drain an early answer's unread body within the route's body limit because browsers such as WebKit and Firefox can send the whole upload before reading the answer and otherwise see a connection reset.
 The drain does not wrap the outer service-token refusal.
-An early `401` takes precedence over the drain's size refusal because an unresolved caller is refused before body limits are judged.
 A client that sends `Expect: 100-continue` waits for permission before sending its body, so an early answer must leave that body unread.
 
 `403 ISSUE_CREATE_SCOPE_REQUIRED` is not stored because it writes nothing and the missing issue-create grant can change while the key is retained.

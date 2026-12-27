@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The paged project artifact list accepts `reference=` to match an artifact's exact id, slug or
+  file name across documents, files and images. With `issue=none`, it returns the matching project
+  artifacts in list order, excludes retired artifacts and preserves `include_deleted` attribution.
+  Requests without `reference=` and the existing `slug=` filter keep their behavior.
+time: 2026-12-26T04:56:40Z
+custom:
+  Issue: INFRA-7290

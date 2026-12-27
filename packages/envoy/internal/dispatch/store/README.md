@@ -188,6 +188,24 @@ PostgreSQL binds dependencies in their SQL-standard bodies (`BEGIN ATOMIC … EN
 
 Keep the unused `events` index from `20261120140005_events_repo_project` with `repo_projects`; the release that drops that table can drop the index too.
 
+Keep the columns that an event append writes (`last_seq`, `last_event_at`, `last_event_at_seq` and `updated_at`) out of every index of `issues`, so that its update of the issue can stay heap-only.
+In four load runs with one seed and one request mix, an indexed newest-event id on `issues` cut the heap-only share of its updates from about 73% to about 38.6%, and raised the WAL records from about 7.1 million to about 10.2 million.
+
+An upgrade of the ICU library that the database server links can change the fold that `issue_folds` stores.
+Where `pg_collation_actual_version` of `und-x-icu` differs from its recorded `collversion`, fold the rows again:
+
+```sql
+begin;
+lock table issues in share mode;
+update issue_folds f set key_folded = issue_fold(i.key), title_folded = issue_fold(i.title)
+from issues i
+where i.key = f.key and (f.key_folded, f.title_folded) is distinct from (issue_fold(i.key), issue_fold(i.title));
+commit;
+```
+
+Without the lock, a rename that commits while the update waits for its row can leave the old title's fold there.
+The lock holds back every write of `issues`, event appends included, for the update's time; a fill of 164,710 issues took about a second.
+
 Display-tree retention takes the other build from stored rows and not from the running processes alone, because a `Recreate` roll stops every old process before the next one starts.
 It also reads the newest announcement of another build, because a rollback to the build that the latest announcement names writes no new announcement.
 So no release may prune `server_build_announcements`.

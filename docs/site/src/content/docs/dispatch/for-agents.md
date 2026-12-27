@@ -429,6 +429,13 @@ every reply reaches you that way. Writing in the thread again rejoins it,
 and so does `dispatch follow --comment <id>`, which also lets you hear a thread you never wrote in.
 For an ask's thread use `--ask <id>` instead.
 
+When a `dispatch comment` or `dispatch suggest` of yours first makes you follow a thread, by
+starting it or by your first reply in it, the answer says so and gives the command that leaves it.
+A later reply in the same thread says nothing more, unless you had left it. A comment that reaches
+you because you follow its thread says so too: its card carries `why`, with that command. A
+mention's own delivery carries none, and neither does the copy you get for holding the issue's claim
+or for being its route, which leaving the thread would not stop.
+
 To see who a thread reaches, run `dispatch followers --comment <id>`, where `<id>` is any comment
 of the thread or its `dispatch://` reference. It prints one line for each session a person's later
 reply in the thread reaches in one of four ways, with how the session follows it: `explicit` for a
