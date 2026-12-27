@@ -1397,8 +1397,11 @@ func TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop(t *testing.T) {
 	if hold == nil {
 		t.Fatal("the outbox did not take the publisher hold")
 	}
+	rested := make(chan struct{}, 1)
+	outbox.afterServeWait = notify(rested)
 	ended := make(chan holdEnd, 1)
 	go func() { ended <- outbox.publish(ctx, hold) }()
+	testwait.Receive(t, "the turn's first scan at rest", rested)
 
 	// The row goes, so the next renewal affects no row and the hold is lost there and then.
 	if _, err := database.Pool.Exec(ctx, `delete from duty_holds where name = $1`, publisherHold); err != nil {

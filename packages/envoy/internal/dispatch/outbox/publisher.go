@@ -56,7 +56,9 @@ const (
 	// recordFallbackCopies), which a stopping process still makes after its context has ended: one
 	// statement, and before a batch's the read of the roles its mention receipts' sessions claimed
 	// (sessionsInARole), each of which a healthy database answers in milliseconds, so a write that
-	// takes longer is left undone, and the batch, or the row, is read again.
+	// takes longer is left undone, and the batch, or the row, is read again. It bounds the one read
+	// a turn starts with too (readPriorSends): a holder that waits longer sends nothing meanwhile,
+	// so it gives the turn up.
 	recordTimeout = 5 * time.Second
 	// claimTimeout bounds the fallback pass's claim (claimFallbackCopies), which runs outside the
 	// pass's own context so that one ending mid-statement cannot leave its rows claimed for the
@@ -384,9 +386,10 @@ func scanBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID) (ba
 // readBatch's, a row that failed to scan and ended the read: the batch then defers no event past
 // an owner's window (deferPastWindow) and is reported blocked.
 //
-// Before the window opens, the batch notes every event it makes a topic send of (priorSends), and
-// takes back only those its record marks published: any other may be on the stream already, so the
-// next batch that reads it sends it alone (laneRun).
+// Just before a topic send goes to NATS, alone or in a fast batch, the batch notes its event
+// (priorSends), and takes back only the events its record marks published: any other noted event
+// may be on the stream already, so the next batch that reads it sends it alone (laneRun). An event
+// held back behind a failed send was never noted, so it still goes in a run.
 //
 // An owner is settled, recorded and released as soon as the last chain of its own has finished
 // (sendChains), so its next events and the owners this batch left behind are read while the rest
@@ -447,7 +450,6 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	}
 	resolveRoleHolders(ctx, deps, events, resolvedRoles)
 	chains := planChains(events)
-	deps.prior.sending(chains)
 
 	changed := deps.Publisher.ConnectionChanged()
 	window := deps.Publisher.WindowUntil(hold.Deadline)

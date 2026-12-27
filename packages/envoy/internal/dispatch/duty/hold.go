@@ -216,8 +216,9 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 func (h *Hold) Lost() <-chan struct{} { return h.lost }
 
 // TakeID is the id this hold's take recorded in the row (duty_holds.token_write). Every later take of
-// the name records another, one by the same holder included, and so does a SetToken, so a statement
-// that finds this id on the row runs under this take and no other.
+// the name through TryHold records another, one by the same holder included, and so does a SetToken.
+// A build from before token_write takes the name and leaves the id there, so a statement compares
+// the holder beside the id: a row that shows both is this take's and no other's.
 func (h *Hold) TakeID() uuid.UUID { return h.take }
 
 // Deadline is the current loss deadline: the send time of the last confirmed renewal (or the

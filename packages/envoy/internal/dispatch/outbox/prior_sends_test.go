@@ -342,6 +342,84 @@ func TestAnEventWhoseSinglePublishWentUnansweredGoesAlone(t *testing.T) {
 	scene.assertStored(t, append(first, fresh...), "")
 }
 
+func TestEventsHeldBehindAFailedSendGoAsOneBatchAtTheNextPass(t *testing.T) {
+	t.Parallel()
+	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(laneAckWait(300*time.Millisecond)))
+	first := scene.append(t, 1, 0, 0, 0)
+	if end := scene.outbox.readPriorSends(t.Context()); end != "" {
+		t.Fatalf("the read of the events before the take ended %q", end)
+	}
+	waiting := scene.append(t, 20, 1, 0, 0)
+	lost := scene.proxy.Withhold(laneSubjects()[0], "lane-event-001-only")
+	defer lost.Drop()
+	run := scene.scan(t)
+	testwait.Receive(t, "the first event's single publish lost on the way", lost.Held())
+	run.await(t)
+	if calls, singles := scene.publisher.snapshot(); len(calls) != 0 || len(singles) != 1 {
+		t.Fatalf("the pass whose first send was lost made %d batches and %d single publishes, want that one publish alone", len(calls), len(singles))
+	}
+	lost.Drop()
+	scene.makeDue(t)
+	scene.scan(t).await(t)
+	scene.requireSentAlone(t, 0, first)
+	scene.requireOneCoveredBatch(t, 0, waiting)
+	scene.assertStored(t, append(first, waiting...), "")
+}
+
+func TestAReadThatOutlastsTheHoldsOldExpiryStillReadsTheLane(t *testing.T) {
+	t.Parallel()
+	scene := newLaneScene(t)
+	stall, err := scene.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stall.Rollback(context.Background())
+	var stalling uint32
+	if err := stall.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&stalling); err != nil {
+		t.Fatal(err)
+	}
+	scene.scan(t).await(t)
+	written := scene.append(t, 20, 0, 0, 0)
+	answer := scene.proxy.WithholdPublishAck(bus.Stream, 40)
+	defer answer.Drop()
+	if _, err := stall.Exec(t.Context(), `lock table events in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	run := scene.scan(t)
+	waitFor(t, "the read of waiting events stalled", func() bool {
+		var waiting bool
+		if err := scene.database.Pool.QueryRow(t.Context(), `
+			select exists (select from pg_stat_activity where `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid)))
+		`, stalling).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	})
+	expire := func(after string) {
+		t.Helper()
+		if _, err := scene.database.Pool.Exec(t.Context(), `
+			update duty_holds set expires_at = clock_timestamp() + $2::interval where name = $1
+		`, publisherHold, after); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expire("0")
+	if err := stall.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-answer.Held():
+	case <-run.done:
+		t.Fatalf("the stalled read left the lane unread, and its scan ended %+v", run.end)
+	}
+	expire("1 hour")
+	answer.Release()
+	run.await(t)
+	scene.requireCovered(t, 40)
+	scene.assertStored(t, written, "")
+	scene.assertPublishedWithoutAttempts(t, written)
+}
+
 func (s *laneScene) refuseMarks(t *testing.T) (allow func()) {
 	t.Helper()
 	if _, err := s.database.Pool.Exec(t.Context(), `
@@ -523,11 +601,13 @@ type failingRead struct {
 	fragment string
 	once     sync.Once
 	failed   chan struct{}
+	bounded  bool
 }
 
 func (f *failingRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if strings.Contains(data.SQL, f.fragment) {
 		f.once.Do(func() {
+			_, f.bounded = ctx.Deadline()
 			ended, end := context.WithCancelCause(ctx)
 			end(errors.New("the test fails this read"))
 			ctx = ended
@@ -554,6 +634,9 @@ func TestATakeThatCannotReadThePriorSendsSendsNothing(t *testing.T) {
 	stop := runOn(t, next)
 	defer stop()
 	testwait.Receive(t, "the read after the take failing", failing.failed)
+	if !failing.bounded {
+		t.Fatal("the read after the take has no time limit, so a connection that never answers keeps the hold and sends nothing")
+	}
 	retryAt := fake.Now().Add(holdRetry)
 	fake.AwaitArmedAt(t, "the wait before the next take", retryAt)
 	waitFor(t, "the turn's hold released", func() bool {

@@ -177,11 +177,13 @@ it, stays (`TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop`,
 An event that may have been sent before goes alone, in no fast batch, because a batch on a stream
 with more than one copy counts as stored a message whose earlier copy the stream has not committed
 yet. It is each event whose id is no higher than the highest there is after the take of the
-publisher hold, so the backlog of a take goes one round trip at a time, and each event sent since
-and not yet recorded as published. The tests of `prior_sends_test.go` hold this through a second
-take by one process, a take that waited, a paused holder, a failed record, a single publish with no
-answer, a batch answered after a take-over or after its own process took the hold again, an earlier
-take that lands late and a failed read of the highest id.
+publisher hold, so the backlog of a take goes one round trip at a time, and each event handed to
+NATS since and not yet recorded as published. An event held back behind a failed send never went to
+NATS, so it still goes in a run. The tests of `prior_sends_test.go` hold this through a second take
+by one process, a take that waited, a paused holder, a failed record, a single publish with no
+answer, a lane held behind a failed send, a batch answered after a take-over or after its own
+process took the hold again, an earlier take that lands late, a read that outlasts the hold's old
+expiry and a failed read of the highest id.
 
 ## What order consumers rely on
 

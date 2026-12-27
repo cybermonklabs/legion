@@ -503,8 +503,9 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 // Before it sends anything, publish reads the last event an earlier holder may have sent
 // (readPriorSends), at every take, one of a row that still names this process among them. The read
 // is a statement of its own, made once the take has committed: the take can wait on the hold's row
-// under a snapshot older than the last events its holder read and sent. A read that fails ends the
-// turn as priorSendsUnread with nothing sent.
+// under a snapshot older than the last events its holder read and sent. A read that fails, or that
+// does not answer within recordTimeout, ends the turn as priorSendsUnread with nothing sent. A
+// deployment with no NATS sends no event, so it makes no such read.
 //
 // The line that ends the turn is written before the release, and carries two bounds on the moment
 // this process stopped publishing, stopped and stopped_by. The order matters to a reader of the
@@ -577,7 +578,10 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 	o.hold.Store(hold)
 	slog.Info("dispatch outbox: took the publisher hold", "instance", o.instance,
 		"started", started.Format(time.RFC3339Nano))
-	end := o.readPriorSends(ctx)
+	var end holdEnd
+	if o.deps.Publisher != nil {
+		end = o.readPriorSends(ctx)
+	}
 	if end == "" {
 		// The intent pass and the renewal of the claims it holds run beside the loop below, under
 		// this hold, and are stopped and waited for before it goes back (startIntentWork). passLost

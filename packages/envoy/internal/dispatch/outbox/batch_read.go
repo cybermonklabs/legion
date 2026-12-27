@@ -54,7 +54,7 @@ const readBatchSQL = `
 	with held as materialized (
 		select exists (
 			select from duty_holds
-			where name = $6 and holder = $7 and token_write = $8 and expires_at > clock_timestamp()
+			where name = $6 and holder = $7 and token_write = $8 and expires_at > now()
 		) as mine
 	), fresh as (
 		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, ` + controllerFeedSQL + ` as feed

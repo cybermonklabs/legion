@@ -554,6 +554,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		routed := routedEnvelope(send)
 		switch forward := send.dest.forward; {
 		case forward == nil:
+			deps.prior.sending(send)
 			send.answer = sender.PublishAsync(routed)
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
