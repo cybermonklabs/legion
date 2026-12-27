@@ -33,6 +33,21 @@ type Runtime interface {
 	CleanupTree(ctx context.Context, tree string) error
 }
 
+// SessionAdopter can verify a session before the claim records it and return an action to run after the record is durable.
+type SessionAdopter interface {
+	PrepareSessionAdoption(context.Context, SessionAdoption) (func(context.Context) error, error)
+}
+
+// SessionAdoption names the recorded launch and the session it asks the claim to adopt.
+type SessionAdoption struct {
+	Locator             Locator
+	Backend             Backend
+	Generation          uint64
+	Session             string
+	SessionFile         string
+	PreviousSessionFile string
+}
+
 type RepositoryCacheSweeper interface {
 	SweepRepositoryCaches(ctx context.Context) error
 }
@@ -473,8 +488,10 @@ func RegistrationDeadline(boot time.Duration, intervals int, grace time.Duration
 }
 
 type Known struct {
-	Claim   claim.Token
-	Locator *Locator
+	Claim      claim.Token
+	Locator    *Locator
+	Backend    Backend
+	Generation uint64
 }
 
 func (k Known) Validate() error {
@@ -521,6 +538,9 @@ type SpawnSpec struct {
 	MergedHeads       []string
 	PlanRole          bool
 	PhaseCommits      PhaseCommits
+
+	CodexFreshGeneration uint64
+	CodexHomeGeneration  uint64
 }
 
 type PhaseCommits struct {
@@ -556,6 +576,8 @@ func (s SpawnSpec) RoleProfile() string {
 	}
 	return LegacyRoleProfile
 }
+
+const RoleTypeVariable = "LEGION_ROLE_TYPE"
 
 type Variant struct {
 	Experiment       string
