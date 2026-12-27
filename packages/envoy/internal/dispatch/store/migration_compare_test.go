@@ -52,12 +52,17 @@ type rowDigest struct {
 // finds them (`t`, `issues`), as rowDigests names them.
 type runVaryingColumns map[string]map[string]bool
 
+// comparedTableNames is every table dbcompare.TableNames lists, in name order.
+func comparedTableNames(ctx context.Context, q pgmigrate.Querier) ([]string, error) {
+	return dbcompare.TableNames(ctx, q)
+}
+
 // rowDigests digests every table dbcompare.TableNames lists (rowDigest), each read by comparedRows
 // with varying's columns of that table read as whether they are null, and returns the tables it
 // read, in name order, for requireEveryTable. varying naming a table or a column the database
 // lacks is an error, since a misspelt name would leave that column compared by value.
 func rowDigests(ctx context.Context, q pgmigrate.Querier, varying runVaryingColumns) (map[string]rowDigest, []string, error) {
-	tables, err := dbcompare.TableNames(ctx, q)
+	tables, err := comparedTableNames(ctx, q)
 	if err != nil {
 		return nil, nil, err
 	}

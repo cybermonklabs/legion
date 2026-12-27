@@ -314,7 +314,7 @@ func migrateSubset(t *testing.T, ctx context.Context, store *Store, fsys fs.FS, 
 
 func runVaryingOf(t *testing.T, ctx context.Context, first, second *Store) runVaryingColumns {
 	t.Helper()
-	tables, err := dbcompare.TableNames(ctx, first.Pool)
+	tables, err := comparedTableNames(ctx, first.Pool)
 	if err != nil {
 		t.Fatalf("list the tables to read run-varying columns from: %v", err)
 	}
