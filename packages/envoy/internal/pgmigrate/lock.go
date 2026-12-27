@@ -45,12 +45,11 @@ const FirstLockTimeout = 2 * time.Second
 // next start tries again (RetryLockTimeouts); a build or drop that succeeds spends none of the
 // budget, however long it ran. The cut of a run's budget (ForRun, budgetCut) cancels only a wait
 // for ACCESS EXCLUSIVE or of a backend that holds it, so a concurrent build's wait for older
-// snapshots is not
-// cancelled once its attempt would take the run past the budget: the build still makes each of its
-// remaining waits (for writers, for older snapshots, and the drop of a leftover), each up to
-// IndexBuildLockTimeout. Nothing stops a build or drop at the Deployment's 600 s progress
-// deadline: the deploy's apply reports a roll whose build or drop runs past it as failed, and a
-// drop goes on up to its statement_timeout (buildStatementTimeout: the bound the migration
+// snapshots is not cancelled once its attempt would take the run past the budget: the build still
+// makes each of its remaining waits (for writers, for older snapshots, and the drop of a leftover),
+// each up to IndexBuildLockTimeout. Nothing stops a build or drop at the Deployment's 600 s
+// progress deadline: the deploy's apply reports a roll whose build or drop runs past it as failed,
+// and a drop goes on up to its statement_timeout (buildStatementTimeout: the bound the migration
 // declares, else IndexBuildStatementTimeout), a build until it ends (indexBuildSettings). Where
 // that is longer than what is left of the app container's startup probe of 30 minutes
 // (dispatchAppStartupPeriodSeconds × dispatchAppStartupFailures in
@@ -519,7 +518,7 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // Timeout for the migration's statements), the lock it wanted and the sessions holding it, as the
 // watch last saw them. Where l is a run's (ForRun), the watch also cancels, from the attempt's cut
 // on (budgetCut: once the attempt would take the run past its retry budget) and while it can
-// read, each lock wait it sees that holds readers, and Exec reports that as a
+// read, a lock wait that holds readers, and Exec reports that as a
 // *LockTimeoutError whose RunDeadline is true. The holders' diagnoses
 // are not read yet: the error holds them pending, and DiagnoseLockTimeout reads them once tx has
 // rolled back (watchExec says why). Any other error comes back prefixed with the migration's file

@@ -277,6 +277,12 @@ After changing the parser, configuration or dictionaries, drop each BM25 index, 
 The counts in `search_items_bm25_terms` live in a table of their own because pg_textsearch keeps an old row version in its bm25 indexes' document count, total length and term frequencies: writing them into `search_items` would rewrite every long row, and move the scores and the ranks of the read.
 The fill (`Store.FillBM25CountsWhen`) holds a batch's items `FOR SHARE` in a statement of its own before it counts their texts in a new snapshot, since counting in the statement that takes the lock would keep the old text's counts: PostgreSQL re-checks a row it waited on at its newest version but keeps what a function in `FROM` already computed from the row (`TestBM25CountsFillCountsTheTextAWriterCommittedWhileItWaited`).
 
+**Search word counts.**
+The three facts that these counts rest on are in [`packages/envoy/ARCHITECTURE.md`](../../../ARCHITECTURE.md).
+`search_word_counts_add` changes them with `merge`, because an `insert … on conflict` cannot carry a negative change: PostgreSQL checks the proposed row's `check (items >= 0)` before it finds the conflict.
+A statement that would take a count below zero lists its project for a recount and does not fail, so that a wrong count never stops the worker.
+The log line `dispatch: no project is on the search word counts' list, so the triggers keep every project's counts` says that every project is filled, and its `relists` how often a statement has listed one again.
+
 The `public.issues` fillfactor reserves space for same-page updates: measured 336–352 B heap tuples leave room for about four more versions in the page's target free space.
 It guarantees no page's free space and repacks no existing page, so an update on a packed page can still move the row and add `issues_search` GIN entries even with an unchanged vector.
 An index expression or predicate's columns count as indexed columns when deciding whether an update can be HOT, except a BRIN index's.

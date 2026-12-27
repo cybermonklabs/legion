@@ -2420,9 +2420,9 @@ for a call that writes nothing. It exits 2 on a usage error or on a session or c
 cannot use (above). A usage error
 includes every refusal of the flags or arguments before any request but that of a text Dispatch
 cannot store or of an unreadable `--path` file (exit 1), and a corrupted `state.json`.
-Under Claude Code and Codex the output, but a body that `dispatch api` prints as it came, stays under 25,000 characters: the result text is cut to fit,
+Under Claude Code and Codex the output, but a dry run's arguments and a body that `dispatch api` prints as it came, stays under 25,000 characters: the result text is cut to fit,
 and the full text written to a file the output names.
-One exception is a call whose whole output is one JSON object (a call with `--json`,
+Another exception is a call whose whole output is one JSON object (a call with `--json`,
 `printsJson`): a cut object is no JSON object, so it is printed whole on every host, and the CLI
 prints its own lines on stderr. A `409 PARENT_STATUS_CONFLICT`, whichever command Dispatch refused,
 prints the refusal, then each issue that holds the rule as `KEY [status] title`, then what to do
@@ -3051,9 +3051,9 @@ With no `--project`, `dispatch issues` reads every project's issues in that one 
 name (the document's latest, `approval.latest_version`) holds an ask block open. It reads the
 live document's `ask` blocks (`GET /api/v1/artifacts/{id}/blocks`), then that version's markdown
 and the owner's asks (the issue's for an issue document, since the artifact route refuses those),
-and judges each block by the state of its ask: an answer or a resolution closes the ask at
+and judges each block: an answer or a resolution closes the ask at
 once but reaches a version only when the document settles or the next edit is written. A block the
-version does not hold yet, or one with no ask yet and no settled source, counts as open. The refusal names each block and its ask and
+version does not hold yet, or one with no ask yet and no settled source, counts as open. The refusal names each block and any ask it has and
 tells the agent to ask the human to answer or waive it. A document already approved at its latest
 version skips the reads and gets the server's answer. `dispatch doc-edit` refuses, before it sends
 anything, a `delete` or `retype` by block id that would take an `ask` block out of the document

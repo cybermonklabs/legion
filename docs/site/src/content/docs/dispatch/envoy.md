@@ -534,7 +534,7 @@ is not `live`, the reason is `holder_lapsed`, and the answer also names the hold
 its role. The next session to hold the role live before `kept_until` is handed each kept message
 once, in the order the messages were kept, and that can be the same holder when it answers
 again. If no session takes a message by then, the listener drops it and sends the sender's
-session a dead letter, when the publish named that session. The dead letter is an Envoy message on the session's agent subject that names the
+session a dead letter, when the publish named that session and it has not taken the role itself. The dead letter is an Envoy message on the session's agent subject that names the
 role, the message's event id, its first line, why Envoy dropped it, and when Envoy kept it and
 dropped it. A dead letter quotes nothing of a message from Dispatch. A comment or a message is
 named by its id and its `dispatch://` reference, where its event carries them, because its author
@@ -762,7 +762,7 @@ only what that process received. To check one message:
 - The listener's log holds the forward of that event id, `listener role forwarded` with
   `kept_at`, or the line that drops it,
   `listener dropped a kept role message older than the keep window`.
-- The sender's session (for a Legion daemon on its own broker token, `notifications.legion.<project>.reports`) holds the dead letter that names that event id when no session took the message, where the publish named that session and Dispatch does not answer for the copy.
+- The sender's session (for a Legion daemon on its own broker token, `notifications.legion.<project>.reports`) holds the dead letter that names that event id when no session took the message, where the publish named that session, that session has not taken the role itself and Dispatch does not answer for the copy.
 
 ## Messages a session missed
 
@@ -1413,8 +1413,8 @@ nats-server v2.15.1 keeps no id of a message the full stream refused, so a retry
 refused the same way while the stream is full and stored once it has room, with no operator step.
 
 A send, a topic publish or a role send that the stream answers as a duplicate of another
-request's copy, a repeat under the same idempotency key, is answered `200` with `duplicate: true`
-and an answer read from that stored copy. When the listener cannot read that copy back, the
+request's copy, a repeat under the same idempotency key, is answered `200`, or `202` where the copy is kept, with
+`duplicate: true` and an answer read from that stored copy. When the listener cannot read that copy back, the
 answer is `503` with `Retry-After: 1` and the body `envoy: the stream already knows this message's
 id, and no stored copy of it was read: …`, and the same request again gets the copy once it can
 be read. The stored copy is answered whole, its `event_id` included, to its own request and to

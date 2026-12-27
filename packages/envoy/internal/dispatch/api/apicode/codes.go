@@ -297,17 +297,16 @@ var (
 	NoVerificationDocument = both("NO_VERIFICATION_DOCUMENT", http.StatusConflict)
 	NoVersion              = both("NO_VERSION", http.StatusConflict)
 	// NULCharacter protects PostgreSQL text and jsonb, which cannot store U+0000.
-	// In a live document, reads and saved versions replace it with U+FFFD, as CommonMark does.
+	// In a live document's text, reads and saved versions replace it with U+FFFD, as CommonMark does.
 	NULCharacter          = both("NUL_CHARACTER", http.StatusBadRequest)
 	OAuthScopeRequired    = both("OAUTH_SCOPE_REQUIRED", http.StatusForbidden)
 	OIDCIssuerUnavailable = both("OIDC_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
 	OIDCTokenInvalid      = both("OIDC_TOKEN_INVALID", http.StatusUnauthorized)
 	OwnerInvalid          = both("OWNER_INVALID", http.StatusBadRequest)
 	// ParentContended refuses a write to an issue whose parent, or an issue above or below it,
-	// changed at
-	// every lock attempt. The Legion daemon retries a status write it refuses rather than dropping it
-	// (packages/daemon/internal/dispatch/types.go, ParentContended, which PermanentRefusal
-	// reads), so the two spellings change together: each Go module holds its own.
+	// changed at every lock attempt. The Legion daemon retries a status write it refuses rather
+	// than dropping it (packages/daemon/internal/dispatch/types.go, ParentContended, which
+	// PermanentRefusal reads), so the two spellings change together: each Go module holds its own.
 	ParentContended         = both("PARENT_CONTENDED", http.StatusConflict)
 	ParentStatusConflict    = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
 	StatusChangeInput       = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
@@ -505,9 +504,9 @@ var (
 	PersonPodToken     = both("PERSON_POD_TOKEN", http.StatusForbidden)
 	AsOfTokenNotServed = both(contracts.DispatchAsOfTokenNotServed, http.StatusForbidden)
 
-	// AsOfNotServed refuses an as_of sent to a row that holds no history (asOfGate). A row whose
-	// query the decoder reads refuses as_of, unless it declares it, as it refuses any key it does
-	// not declare (QueryKeyUnknown).
+	// AsOfNotServed refuses an as_of sent to a row that holds no history (asOfGate), or with a
+	// filter that has none. A row whose query the decoder reads refuses as_of, unless it declares it,
+	// as it refuses any key it does not declare (QueryKeyUnknown).
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
 	// CheckStatesUnsettled is a verdict that a release whose test handoff waits for check states
 	// stores; no handler of this build makes it, but a replay of a stored one answers it. It is no

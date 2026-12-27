@@ -284,7 +284,7 @@ func (r *Refusal) Error() string {
 		declared = ", whose replaces lines name only " + strings.Join(names, ", ")
 	}
 	reset := "if this database ran another branch's or an earlier commit's migration, or an edited schema migration, reset it (drop it, create it empty and let the server migrate it)"
-	const replacesSafe = "a replaces line accepts this database as it is, so it is safe only when the edit changes no schema (a comment, say) or every later release supports both schema histories, as the edited file's tests show; otherwise a database that ran an edited schema migration is reset instead"
+	const replacesSafe = "a replaces line is safe only when the edit changes no schema (a comment, say) or every later release supports both schema histories, as the edited file's tests show; otherwise a database that ran an edited schema migration is reset instead"
 	if r.Text {
 		line, ok := replacesLineFor(Identity{Name: file.Name, Checksum: r.Recorded.Applied}, version)
 		head := fmt.Sprintf("version %d is recorded as %s, which this build's file of version %d, %s%s, accepts, but the text applied under it has sha256 %s, which neither that file nor its replaces lines name: %s, which is also the remedy where a later release created this database from empty",

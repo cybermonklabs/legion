@@ -822,7 +822,7 @@ listener's `ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE`, `ENVOY_DISPATCH_PRINCIPAL
 ## Dispatch's NATS credential
 
 Set `DISPATCH_NATS_TOKEN_DIR` in `compose/.env` when Dispatch's hub admits its clients through the auth service.
-Dispatch then connects as the user `service` and presents a platform identity token, which the auth service verifies as it verifies every service's token.
+Where `NATS_URLS` names no user, Dispatch then connects as the user `service` and presents a platform identity token, which the auth service verifies as it verifies every service's token.
 An issuer that the hub's auth service trusts writes the token, and the broker's `BROKER_NATS_SERVICES` names Dispatch's principal.
 
 For a remote hub, use `tls://` or a link already encrypted end-to-end, such as the tailnet described above.

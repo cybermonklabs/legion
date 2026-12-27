@@ -12,12 +12,11 @@
  * Why they are a module of their own rather than beside the schemas of their area. Most area
  * modules that `dispatch-api.ts` re-exports build zod schemas, and a bundler can keep them with the
  * module of a value that is used. A reader who only needs a header's name would therefore be given
- * zod as well,
- * on a page that validates nothing. A constant a reader needs must not drag a schema builder into
- * a browser, so each one the dashboard reads lives here or in `dispatch-api-limits.ts`. An area
- * module that reads one of this module's imports it from here, and `dispatch-api.ts` re-exports
- * every one of them, so that module and the package index answer each of them beside the names
- * of the area modules.
+ * zod as well, on a page that validates nothing. A constant a reader needs must not drag a schema
+ * builder into a browser, so each one the dashboard reads lives here or in
+ * `dispatch-api-limits.ts`. An area module that reads one of this module's imports it from here,
+ * and `dispatch-api.ts` re-exports every one of them, so that module and the package index answer
+ * each of them beside the names of the area modules.
  *
  * The dashboard takes a value of this module through its own subpath,
  * `@legion/contracts/dispatch-api-constants`, never through `@legion/contracts/dispatch-api` or
@@ -129,10 +128,9 @@ export const DISPATCH_TOKEN_SCOPES = [
  * How long an issue claim is held for a holder the Envoy registry calls `unresponsive`: a
  * session past the listener's live window but inside its gone horizon has missed heartbeats, not
  * ended, and under box load that is ordinary. Dispatch refuses another agent's claim, and its
- * release without the `person` scope,
- * while the holder was last seen no longer ago than this, so a stalled session keeps the issue
- * it is working; a person still forces the claim
- * (`force`), which is the escape this grace leaves open.
+ * release without the `person` scope, while the holder was last seen no longer ago than this, so a
+ * stalled session keeps the issue it is working; a person still forces the claim (`force`), which
+ * is the escape this grace leaves open.
  *
  * Twenty minutes is four times the listener's live window (`ENVOY_SESSION_LIVE_WINDOW`, 5m) and
  * well inside its gone horizon (`ENVOY_SESSION_GONE_HORIZON`, 1h), so a session that is merely
@@ -167,9 +165,9 @@ export const MAX_ISSUE_ADVANCES = 20;
 
 /**
  * The most labels one issue holds beside its own imported `repo:` label, and so
- * the most one `labels` or `labels_add` input names,
- * before duplicates, which differ in case alone, are removed. `labels_add` is held to it twice:
- * the input alone, and the issue's labels with the input added. Generated into Go as
+ * the most one `labels` or `labels_add` input names, before duplicates, which differ in case alone,
+ * are removed. `labels_add` is held to it twice: the input alone, and the issue's labels with the
+ * input added. Generated into Go as
  * `contracts.MaxIssueLabels`, which `POST /api/v1/issues`, `PATCH /api/v1/issues/{key}` and the
  * `label` filter of `GET /api/v1/issues` enforce as `400 LABELS_INPUT` naming the limit, and the
  * issue tools' `labels` and `labels_add` take it as their bound.
@@ -178,11 +176,10 @@ export const MAX_ISSUE_LABELS = 20;
 
 /**
  * The longest label other than an issue's own imported `repo:` label, in UTF-16 units,
- * counted after the trim the issue routes apply; a blank or
- * longer one is `400 LABELS_INPUT`. Generated into Go as `contracts.IssueLabelMax`, which those
- * routes enforce, and which the label the dashboard gives an issue it files from a person's typed
- * words (`DISPATCH_NEW_ISSUE_LABEL`) is held to at boot; the issue tools' labels take it as each
- * item's bound.
+ * counted after the trim the issue routes apply; a blank or longer one is `400 LABELS_INPUT`.
+ * Generated into Go as `contracts.IssueLabelMax`, which those routes enforce, and which the label
+ * the dashboard gives an issue it files from a person's typed words (`DISPATCH_NEW_ISSUE_LABEL`) is
+ * held to at boot; the issue tools' labels take it as each item's bound.
  */
 export const ISSUE_LABEL_MAX = 40;
 
@@ -198,9 +195,9 @@ export const MAX_ISSUE_COMPONENTS = 50;
  * The most bytes of markdown one document may hold, counted in UTF-8 as the server counts a body:
  * what one upload of a markdown document may send, and what a write may grow a stored document's
  * rendering to. An upload past it is 413 (`CAP_EXCEEDED` on `/api/v1`) with
- * MARKDOWN_DOCUMENT_TOO_LARGE, up to the
- * server's 25 MiB file cap; past that cap the server answers `artifact blob exceeds 25 MB` instead.
- * Generated into Go as `contracts.MarkdownDocumentMaxBytes`, which is the server's
+ * MARKDOWN_DOCUMENT_TOO_LARGE, up to the server's 25 MiB file cap; past that cap the server answers
+ * `artifact blob exceeds 25 MB` instead. Generated into Go as `contracts.MarkdownDocumentMaxBytes`,
+ * which is the server's
  * `pmdoc.MaxDocumentBytes`. `dispatch artifact` and its dry run refuse a text past it, given
  * inline, in `--content-file`, on stdin or in a Markdown `--path` file, before they ask the round
  * trip or upload, and the call before it reads whether the owner holds the name.
@@ -226,10 +223,8 @@ export const MARKDOWN_DOCUMENT_TOO_LARGE = `a markdown document is at most ${MAR
  * `contracts.TextRefusalHeader`. `dispatch artifact` asks for a new document's refusals only where
  * the call makes a new document, so it reads an answer carrying the header as the call's own
  * refusal, and any other failure of the round trip as no answer at all, so a check of the text
- * Dispatch adds to that upload, at any `4xx` status but `401`, `404`, `405`,
- * `408` and `429`, reaches the call and its dry run
- * with no change to
- * the client.
+ * Dispatch adds to that upload, at any status but `404` and `405`, reaches the
+ * call and its dry run with no change to the client.
  */
 export const TEXT_REFUSAL_HEADER = "Dispatch-Text-Refusal";
 
@@ -465,8 +460,8 @@ export const REFERENCE_TARGETS_MAX = 256;
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it, optionally, on every `POST` and `PATCH`
  * route but those of `session-moves` and `delivery-rank` (`PUT` and `DELETE` take it on `/api/v2`
- * alone): a repeat with the same key and the same
- * request, once the first has finished, is answered with the first's stored status and body and
+ * alone): a repeat with the same key and the same request, once the first has finished, is answered
+ * with the first's stored status and body and
  * `IDEMPOTENCY_REPLAYED_HEADER`, and runs nothing again; the same key with a different request is
  * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still running (within
  * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
@@ -526,15 +521,14 @@ export const IDEMPOTENCY_KEY_COMMITTED = "KEY_COMMITTED";
 export const IDEMPOTENCY_ANSWER_NOT_KEPT = "ANSWER_NOT_KEPT";
 
 /**
- * The request header a page puts on every `/api` write it makes but
- * the RUM forward (`POST`, `PATCH`, `PUT`, `DELETE`): the
- * login of the person who pressed it. Dispatch answers `409 DISPATCH_LOGIN_CHANGED` before
- * anything runs, its key untouched, when the request's caller is another person or no person at
- * all, so such a write that one person pressed does not run under another's session - another tab signs
- * in
- * in place, and this tab's retry goes out on the new cookie before it learns of it. A caller that
- * resolves to nobody (a lapsed cookie) is answered by the `401` written further in: the keyed
- * layer's for a keyed write, the handler's for any other. A write without the header (the
+ * The request header a page puts on every `/api` write it makes but the RUM forward (`POST`,
+ * `PATCH`, `PUT`, `DELETE`): the login of the person who pressed it. Dispatch answers `409
+ * DISPATCH_LOGIN_CHANGED` before anything runs, its key untouched, when the request's caller is
+ * another person or no person at all, so, unless that read of the caller fails, such a write that
+ * one person pressed does not run under another's session - another tab signs in in place, and this
+ * tab's retry goes out on the new cookie before it learns of it. A caller that resolves to nobody
+ * (a lapsed cookie) is answered by the `401` written further in: the keyed layer's for a keyed
+ * write, the handler's for any other. A write without the header (the
  * `dispatch` command, an agent) is not checked.
  */
 export const DISPATCH_LOGIN_HEADER = "Dispatch-Login";
@@ -569,8 +563,8 @@ export const RESULT_CARRY_REASON_MAX = 300;
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` (the first request under the key is still running), which is
  * Dispatch's keyed-write layer rather than an outage. `503 CHECK_STATES_UNSETTLED` is a stored
  * verdict, so this rule does not retry it. Any other answer outside those outage statuses, but
- * for a `401` and a refusal made before the key is read, is
- * Dispatch's verdict, and the same key would be answered with it again, except
+ * for a `401` and a refusal made before the key is read, is Dispatch's verdict, and the same key
+ * would be answered with it again, except
  * `403 ISSUE_CREATE_SCOPE_REQUIRED`: Dispatch does not store it, since it wrote nothing and the
  * grant it lacked can be turned on, so a repeat under the same key runs the create again; this rule
  * still does not retry it. The page and the `dispatch` command both retry by this rule. The page
@@ -657,8 +651,8 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * Past the window neither remembers the key, and a same-mode retry is a second delivery. A repeat
  * under a key of the caller's own form is recognised by the stream alone, so after this window it
  * is stored and delivered again. The dashboard makes the promise only inside the window, counted
- * from the latest attempt where there is one, and names
- * the restart (`packages/dispatch/web/src/features/conversation/delivery.ts`).
+ * from the latest attempt where there is one, and names the restart
+ * (`packages/dispatch/web/src/features/conversation/delivery.ts`).
  * `scripts/gen-go.ts` emits this as `contracts.DeliveryDuplicateWindow`, which `bus/stream.go`
  * uses for both the stream's duplicate window and its retention.
  *
@@ -679,8 +673,8 @@ export const DELIVERY_DUPLICATE_WINDOW_HOURS = DELIVERY_DUPLICATE_WINDOW_MS / 3_
  * The cause a delivery attempt records when the listener never answered its send. The listener
  * publishes before it answers, so a send whose answer missed the window may already have reached
  * the recipient — which is what makes re-sending a targeted message in another mode a genuine
- * second delivery, and
- * what the dashboard keys that wording on (`POSSIBLY_DELIVERED_CAUSES`). Generated into Go as
+ * second delivery, and what the dashboard keys that wording on (`POSSIBLY_DELIVERED_CAUSES`).
+ * Generated into Go as
  * `contracts.ReceiptTimeoutCause`, so the string the server writes and the string the dashboard
  * recognises are one literal.
  *
@@ -835,8 +829,7 @@ export const AUTH_NO_IDENTITY = "NO_IDENTITY";
  * memory of 4096 sessions dropped it), or a personal token's last use. No sign-in or other scope
  * makes the refused request possible for that token. The document socket admits a read-only
  * personal token that also holds `person`, as a read, so there this code refuses only a read-only
- * token the secrets broker
- * issued.
+ * token the secrets broker issued.
  */
 export const DISPATCH_READ_ONLY_TOKEN = "READ_ONLY_TOKEN";
 
@@ -846,12 +839,12 @@ export const DISPATCH_READ_ONLY_TOKEN = "READ_ONLY_TOKEN";
  * `approve` alone - to a route outside both the approve list (the routes whose declaration
  * states `ApproveOnly` and their `/api/v2` successors) and the caller-introspection routes,
  * and for a body that the listed route does not take from it, such as an answer of an ask that is not
- * an approval request. The route ran nothing, and the
- * request wrote only the record of the token's use: its spent DPoP proof and, where the Dispatch
- * process holds no memory of the tie, its session's tie to the token's person (on the first
- * request of its session in the process, when the token names another person than the one the
- * process last tied the session to, or when the process's memory of 4096 sessions dropped it).
- * No sign-in or other scope makes the request possible for that token.
+ * an approval request. The route ran nothing, and the request wrote only the record of the token's
+ * use: its spent DPoP proof and, where the Dispatch process holds no memory of the tie, its
+ * session's tie to the token's person (on the first request of its session in the process, when the
+ * token names another person than the one the process last tied the session to, or when the
+ * process's memory of 4096 sessions dropped it). No sign-in or other scope makes the request
+ * possible for that token.
  */
 export const DISPATCH_APPROVE_ONLY_TOKEN = "APPROVE_ONLY_TOKEN";
 
@@ -868,14 +861,14 @@ export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
  * The code of the `403` for a request by a read-only token that carries a cut (the broker's
  * `as_of`: the past time the token reads at) to `GET /ws/live`, to `GET /ws/doc/{room}` or to a
  * read that holds no past answer, except `GET /api/v1/whoami`, `GET /api/v2/me`, the
- * `reference-reads` routes and the
- * caller-introspection routes. A route that answers `as_of` answers such a token as of its cut,
- * whatever `as_of` the request sends. `GET /api/v1/whoami` and `GET /api/v2/me` name the cut;
- * caller-introspection routes, currently `GET /api/v2/openapi`, answer with no cut. Of the
+ * `reference-reads` routes and the caller-introspection routes. A route that answers `as_of`
+ * answers such a token as of its cut, whatever `as_of` the request sends. `GET /api/v1/whoami` and
+ * `GET /api/v2/me` name the cut; caller-introspection routes, currently `GET /api/v2/openapi`,
+ * answer with no cut. Of the
  * `/api/v2` routes, `GET /api/v2/me/inbox` alone answers `as_of`. Dispatch refuses the request
- * and names the cut
- * rather than answering with the present. Outside the read class and the caller-introspection
- * routes, it refuses the same token with `DISPATCH_READ_ONLY_TOKEN`, except on `GET /ws/live` and
+ * and names the cut rather than answering with the present. Outside the read class and the
+ * caller-introspection routes, it refuses the same token with `DISPATCH_READ_ONLY_TOKEN`, except on
+ * `GET /ws/live` and
  * `GET /ws/doc/{room}` as above.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
@@ -889,10 +882,10 @@ export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
  * connection to retry: it drops its copy of the document and reads the document again before it
  * connects again. A process that switches block schema closes every document socket it holds with this
  * code and `DOCUMENT_SCHEMA_CLOSE_REASON` too. The websocket also closes with this code, with the
- * reason "the document was
- * rebuilt after this page loaded it", a read-write browser whose update hands back the history a
- * rebuild of the document replaced, which needs that same fresh copy; a change to how the
- * dashboard reads this code keeps that. Generated into Go as `contracts.DocumentSchemaCloseCode`.
+ * reason "the document was rebuilt after this page loaded it", a read-write browser whose update
+ * hands back the history a rebuild of the document replaced, which needs that same fresh copy; a
+ * change to how the dashboard reads this code keeps that. Generated into Go as
+ * `contracts.DocumentSchemaCloseCode`.
  */
 export const DOCUMENT_SCHEMA_CLOSE_CODE = 4409;
 
@@ -920,8 +913,7 @@ export const DOCUMENT_NEWER_CONTENT_CLOSE_REASON = "DOC_NEWER_CONTENT";
  * close (1006) instead.
  * Hocuspocus reconnects on this code to have the page's admission judged again.
  * Use it on an earlier page's open socket after document deletion because that page destroys its
- * editor on
- * DOCUMENT_DELETED_CLOSE_CODE and may still hold unsaved typing.
+ * editor on DOCUMENT_DELETED_CLOSE_CODE and may still hold unsaved typing.
  */
 export const DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE = 4412;
 

@@ -763,7 +763,7 @@ const PLAN_TASK_WRITE_RULES =
   'Set plan_task size to a whole number of minutes from 1 to 10000, such as size="90". Omit signs and units. ' +
   "The plan_task issue attribute names one issue as dispatch://<KEY>. The attests attribute names plan_task blocks in the same document. " +
   "The workspace attribute takes issue, worktree or pod; Legion does not read it and chooses each task's branch and working copy itself. " +
-  "To add pull_request, attests or workspace, use block schema 24 or later. " +
+  "To first add pull_request, attests or workspace, use block schema 24 or later. " +
   "Reads show attests and pull_request from schema 20, and workspace from schema 22. " +
   PLAN_ROLE_WRITE_RULE;
 

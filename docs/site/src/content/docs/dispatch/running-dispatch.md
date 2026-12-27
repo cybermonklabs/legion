@@ -1197,7 +1197,8 @@ What a reader sees while two servers are serving:
   not receive the other servers' edits and cursors. They catch up when the connection is back. In
   that time a read through the API still returns the stored text. Nothing anyone writes is lost
   unless the check of each edit against the stored document and its issue, under the document's lock,
-  refuses it, as for a document whose issue closed more than 2 seconds before (above).
+  refuses it, as for a document whose issue closed more than 2 seconds before (above) or whose
+  project the writer can no longer reach.
 
 - A page of either version keeps loading.
   With `DISPATCH_MIGRATE_STEP=on`, `envoy-dispatch migrate` stores the new version's dashboard files in the database, and the server waits for them before taking traffic.
