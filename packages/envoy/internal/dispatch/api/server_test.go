@@ -2869,10 +2869,6 @@ var quietServers = struct {
 	byDatabase map[string][]*quietServer
 }{byDatabase: map[string][]*quietServer{}}
 
-func registerQuietServer(t testing.TB, database *store.Store, served *server, documents *docs.Service) {
-	registerQuietServerUntil(cleanupsOf(t), database, served, documents, nil, nil, false)
-}
-
 func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *server, documents *docs.Service, documentClock *clocktest.Fake, handler http.Handler, relaying bool) {
 	served.readWorkers = &duty.Work{}
 	name := database.Pool.Config().ConnConfig.Database

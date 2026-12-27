@@ -62,10 +62,7 @@ func (c templateMigrationClock) WithDeadline(ctx context.Context, _ time.Time) (
 }
 
 // Sleep uses the wall clock unless the pause would end past deadline, when it returns at once
-// with context.DeadlineExceeded. Only retryLockTimeouts arms a pause through Sleep: between
-// attempts of a migration or version-table step whose lock wait ran out
-// (pgmigrate.LockTimeoutRetryPause). lockMigrations arms After between tries of the migration key,
-// which this clock does not change.
+// with context.DeadlineExceeded.
 //
 // In Open's template build the lock wait runs to the give-up (testdb.LockTimeoutUntil), so an
 // attempt after the pause would wait past the binary's deadline. Ending the pause at once fails

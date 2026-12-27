@@ -3,15 +3,21 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/eventidtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var anchorKeysOutsideTheTuple = []string{"block_id", "orphaned", "quote"}
@@ -602,6 +608,61 @@ func compactSQL(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+var (
+	runsTextAsSQL    = regexp.MustCompile(`(?i)\bexecute\b|dblink|ts_stat|ts_rewrite|query_to_xml`)
+	languageWord     = regexp.MustCompile(`(?i)\blanguage\b`)
+	readableLanguage = regexp.MustCompile(`\b[lL][aA][nN][gG][uU][aA][gG][eE]\s+(?:[pP][lL][pP][gG])?[sS][qQ][lL](?:[\s;]|$)`)
+	hidesText        = regexp.MustCompile(`\\|[uU]&|'(?:[ \t\f\v]|--[^\n\r]*)*[\n\r](?:[ \t\f\v\n\r]|--[^\n\r]*[\n\r])*'`)
+)
+
+// couldWriteAProjection says whether sql needs the parser to clear it. A statement that writes a
+// projected table names it, unless it runs from text: through EXECUTE, a function that takes SQL
+// text, or a routine in a language the parser does not read. A name shows in the source only where
+// no escape and no string continued on another line hides it, so a text that holds either goes to
+// the parser too. A trigger's EXECUTE FUNCTION clause runs no text and still goes to the parser:
+// PL/pgSQL can run a variable named function, so the two words do not tell them apart.
+func couldWriteAProjection(sql string) bool {
+	lower := strings.ToLower(sql)
+	for table := range censustest.ProjectedColumns() {
+		if strings.Contains(lower, table) {
+			return true
+		}
+	}
+	languages := len(languageWord.FindAllStringIndex(sql, -1))
+	return runsTextAsSQL.MatchString(sql) || hidesText.MatchString(sql) ||
+		languages != len(readableLanguage.FindAllStringIndex(sql, -1))
+}
+
+type sqlInspection struct {
+	report sqlProjectionReport
+	err    error
+}
+
+// inspectEachSQL inspects each distinct text once, several at a time, and answers for a text what
+// inspectSQLForProjectionWrites answers for it. A text that was not among texts is an error.
+func inspectEachSQL(t *testing.T, texts []string) func(sql string) (sqlProjectionReport, error) {
+	t.Helper()
+	distinct := slices.Compact(slices.Sorted(slices.Values(texts)))
+	inspections := make([]sqlInspection, len(distinct))
+	var next atomic.Int64
+	var workers sync.WaitGroup
+	for range min(runtime.GOMAXPROCS(0), apiTestParallelism, len(distinct)) {
+		workers.Go(func() {
+			for i := int(next.Add(1)) - 1; i < len(distinct); i = int(next.Add(1)) - 1 {
+				inspections[i].report, inspections[i].err = inspectSQLForProjectionWrites(distinct[i])
+			}
+		})
+	}
+	testwait.Returns(t, "PostgreSQL's parser to read each SQL text", workers.Wait)
+	return func(sql string) (sqlProjectionReport, error) {
+		i, found := slices.BinarySearch(distinct, sql)
+		if !found {
+			return sqlProjectionReport{}, errors.New("this text was not given to the parser")
+		}
+		return inspections[i].report, inspections[i].err
+	}
+}
+
 func requireNoMigrationWritesAProjection(t *testing.T) {
 	t.Helper()
 	migrations := store.Migrations()
@@ -617,6 +678,9 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 	}
 	var actualDynamic []string
 	var dynamicInventory []string
+	type migration struct{ name, sql string }
+	var suspects []migration
+	var texts []string
 	for _, entry := range entries {
 		if entry.IsDir() {
 			t.Errorf("unexpected subdirectory in migrations: %s", entry.Name())
@@ -639,24 +703,32 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 		} else if strings.HasSuffix(entry.Name(), ".down.sql") {
 			downCount++
 		}
-		report, err := inspectSQLForProjectionWrites(string(body))
+		if couldWriteAProjection(string(body)) {
+			suspects = append(suspects, migration{entry.Name(), string(body)})
+			texts = append(texts, string(body))
+		}
+	}
+	inspect := inspectEachSQL(t, texts)
+	for _, suspect := range suspects {
+		name := suspect.name
+		report, err := inspect(suspect.sql)
 		if err != nil {
-			t.Errorf("migration %s failed PostgreSQL parse: %v", entry.Name(), err)
+			t.Errorf("migration %s failed PostgreSQL parse: %v", name, err)
 			continue
 		}
 		for _, write := range report.writes {
 			if !write.held {
-				t.Logf("migration %s: %s: no column it sets is one a tuple projects", entry.Name(), write.clause)
+				t.Logf("migration %s: %s: no column it sets is one a tuple projects", name, write.clause)
 				continue
 			}
-			t.Errorf("migration %s writes %s: %s", entry.Name(), write.table, write.clause)
+			t.Errorf("migration %s writes %s: %s", name, write.table, write.clause)
 		}
 		for _, dyn := range report.dynamicResolved {
-			dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: %s (%s; %s)", entry.Name(), dyn.kind, dyn.command, dyn.operand))
-			actualDynamic = append(actualDynamic, entry.Name()+": "+dyn.command)
+			dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: %s (%s; %s)", name, dyn.kind, dyn.command, dyn.operand))
+			actualDynamic = append(actualDynamic, name+": "+dyn.command)
 		}
 		for _, unresolved := range report.unresolved {
-			t.Errorf("migration %s holds unresolved dynamic SQL: %s", entry.Name(), unresolved)
+			t.Errorf("migration %s holds unresolved dynamic SQL: %s", name, unresolved)
 		}
 	}
 	if read == 0 || upCount == 0 || downCount == 0 {
@@ -666,8 +738,8 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 	if !slices.Equal(actualDynamic, expectedDynamic) {
 		t.Errorf("dynamic migration commands = %v, want the three verified DDL sites %v", actualDynamic, expectedDynamic)
 	}
-	t.Logf("%d migrations read (%d up, %d down), %d dynamic DDL commands verified and accounted for:\n  %s",
-		read, upCount, downCount, len(dynamicInventory), strings.Join(dynamicInventory, "\n  "))
+	t.Logf("%d migrations read (%d up, %d down), %d of them parsed, %d dynamic DDL commands verified and accounted for:\n  %s",
+		read, upCount, downCount, len(suspects), len(dynamicInventory), strings.Join(dynamicInventory, "\n  "))
 }
 
 type catalogRoutine struct {
@@ -706,10 +778,46 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 	if len(routines) == 0 {
 		t.Fatal("no stored function was read, so nothing was checked")
 	}
+	triggers, err := readCatalogRoutines(ctx, run, `
+		select
+			c.relname || '.' || t.tgname
+				|| case when t.tgdeferrable then ' (deferrable constraint trigger)' else '' end
+				|| ' -> ' || pn.nspname || '.' || p.oid::regprocedure::text,
+			l.lanname,
+			p.prokind::text,
+			coalesce(e.extname, ''),
+			coalesce(p.probin, ''),
+			coalesce(p.prosrc, ''),
+			case when p.prokind in ('f', 'p') and l.lanname in ('sql', 'plpgsql')
+				then pg_get_functiondef(p.oid) else '' end
+		from pg_trigger t
+		join pg_class c on c.oid = t.tgrelid
+		join pg_namespace n on n.oid = c.relnamespace
+		join pg_proc p on p.oid = t.tgfoid
+		join pg_namespace pn on pn.oid = p.pronamespace
+		join pg_language l on l.oid = p.prolang
+		left join pg_depend d on d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e'
+		left join pg_extension e on e.oid = d.refobjid
+		where not t.tgisinternal and n.nspname = current_schema()
+		order by 1
+	`)
+	if err != nil {
+		t.Fatalf("read non-internal triggers of current_schema(): %v", err)
+	}
+	if len(triggers) == 0 {
+		t.Fatal("no trigger was read, so nothing was checked")
+	}
 	sqlChecked := 0
 	extC := map[string]int{}
 	extInternalAgg := map[string]int{}
 	var dynamicInventory []string
+	var definitions []string
+	for _, r := range slices.Concat(routines, triggers) {
+		if strings.TrimSpace(r.defSQL) != "" {
+			definitions = append(definitions, r.defSQL)
+		}
+	}
+	inspect := inspectEachSQL(t, definitions)
 	checkRoutine := func(kind string, r catalogRoutine) {
 		switch {
 		case r.language == "sql" || r.language == "plpgsql":
@@ -722,7 +830,7 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 				return
 			}
 			sqlChecked++
-			report, err := inspectSQLForProjectionWrites(r.defSQL)
+			report, err := inspect(r.defSQL)
 			if err != nil {
 				t.Errorf("%s %s failed PostgreSQL parse: %v", kind, r.label, err)
 				return
@@ -756,36 +864,6 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 	routineSQLChecked := sqlChecked
 	if sqlChecked == 0 {
 		t.Fatal("no SQL or PL/pgSQL stored function was read, so nothing was checked")
-	}
-
-	triggers, err := readCatalogRoutines(ctx, run, `
-		select
-			c.relname || '.' || t.tgname
-				|| case when t.tgdeferrable then ' (deferrable constraint trigger)' else '' end
-				|| ' -> ' || pn.nspname || '.' || p.oid::regprocedure::text,
-			l.lanname,
-			p.prokind::text,
-			coalesce(e.extname, ''),
-			coalesce(p.probin, ''),
-			coalesce(p.prosrc, ''),
-			case when p.prokind in ('f', 'p') and l.lanname in ('sql', 'plpgsql')
-				then pg_get_functiondef(p.oid) else '' end
-		from pg_trigger t
-		join pg_class c on c.oid = t.tgrelid
-		join pg_namespace n on n.oid = c.relnamespace
-		join pg_proc p on p.oid = t.tgfoid
-		join pg_namespace pn on pn.oid = p.pronamespace
-		join pg_language l on l.oid = p.prolang
-		left join pg_depend d on d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e'
-		left join pg_extension e on e.oid = d.refobjid
-		where not t.tgisinternal and n.nspname = current_schema()
-		order by 1
-	`)
-	if err != nil {
-		t.Fatalf("read non-internal triggers of current_schema(): %v", err)
-	}
-	if len(triggers) == 0 {
-		t.Fatal("no trigger was read, so nothing was checked")
 	}
 	for _, tr := range triggers {
 		checkRoutine("trigger", tr)
@@ -944,11 +1022,138 @@ end $$;`,
 			sql:     `update comments set ( = ;`,
 			wantErr: true,
 		},
+		{
+			name:      "unicode_escaped_table",
+			sql:       `insert into U&"\0063omments" (id) values (gen_random_uuid());`,
+			wantTable: "comments",
+		},
+		{
+			name:      "body_with_an_escaped_table",
+			sql:       `do e'begin delete from \x63omments; end';`,
+			wantTable: "comments",
+		},
+		{
+			name:      "body_with_a_unicode_escaped_table",
+			sql:       `do u&'begin delete from \0063omments; end';`,
+			wantTable: "comments",
+		},
+		{
+			name:      "body_continued_on_another_line",
+			sql:       "do 'begin delete from com'\n'ments; end';",
+			wantTable: "comments",
+		},
+		{
+			name:      "body_continued_after_a_comment",
+			sql:       "do 'begin delete from com' -- the name goes on\n'ments; end';",
+			wantUnres: true,
+		},
+		{
+			name:      "routine_with_an_escaped_table",
+			sql:       `create function w() returns void language plpgsql as e'begin delete from block\x5frefs; end';`,
+			wantTable: "block_refs",
+		},
+		{
+			name:      "body_with_an_escaped_execute",
+			sql:       `do e'begin \x65xecute current_setting(\'app.stmt\'); end';`,
+			wantUnres: true,
+		},
+		{
+			name:      "execute_of_a_function_in_a_schema_named_function",
+			sql:       `do $$ begin execute function .stmt(); end $$;`,
+			wantUnres: true,
+		},
+		{
+			name:      "language_that_only_starts_with_sql",
+			sql:       `create function w() returns void language "sql-x" as 'opaque';`,
+			wantUnres: true,
+		},
+		{
+			name:      "execute_of_a_variable_named_function",
+			sql:       `do $$ declare function text := 'delete from com' || 'ments'; begin execute function operator(pg_catalog.||) ''; end $$;`,
+			wantUnres: true,
+		},
+		{
+			name:      "execute_using_a_variable_named_function",
+			sql:       `do $$ declare function text := 'delete from com' || 'ments'; begin execute function using ('x'); end $$;`,
+			wantUnres: true,
+		},
+		{
+			name:      "upper_case_execute",
+			sql:       `DO $$ BEGIN EXECUTE CURRENT_SETTING('app.stmt'); END $$;`,
+			wantUnres: true,
+		},
+		{
+			name:      "upper_case_table",
+			sql:       `DELETE FROM PUBLIC.COMMENTS;`,
+			wantTable: "comments",
+		},
+		{
+			name:      "unicode_escape_of_its_own_character",
+			sql:       `delete from U&"!0063omments" uescape '!';`,
+			wantTable: "comments",
+		},
+		{
+			name:      "body_continued_after_an_indent",
+			sql:       "do 'begin delete from com'\n  'ments; end';",
+			wantTable: "comments",
+		},
+		{
+			name:      "language_quoted_with_a_doubled_quote",
+			sql:       `create function w() returns void language "sql""x" as 'opaque';`,
+			wantUnres: true,
+		},
+		{
+			name:      "language_with_a_longer_name",
+			sql:       `create function w() returns void language sqlx as 'opaque';`,
+			wantUnres: true,
+		},
+		{
+			name:      "text_search_rewrite_text",
+			sql:       `select ts_rewrite('a'::tsquery, command) from pending_commands;`,
+			wantUnres: true,
+		},
+		{
+			name: "dynamic_execute_that_names_no_table",
+			sql: `do $$
+declare stmt text := current_setting('app.stmt');
+begin
+  execute stmt;
+end $$;`,
+			wantUnres: true,
+		},
+		{
+			name:      "routine_in_an_unread_language",
+			sql:       `create function native_writer() returns void language /* native */ c as 'writer', 'write';`,
+			wantUnres: true,
+		},
+		{
+			name:      "remote_sql_text",
+			sql:       `select dblink_exec('dbname=dispatch', command) from pending_commands;`,
+			wantUnres: true,
+		},
+		{
+			name:      "query_text_as_xml",
+			sql:       `select query_to_xml(command, true, true, '') from pending_commands;`,
+			wantUnres: true,
+		},
+		{
+			name:      "text_search_query_text",
+			sql:       `select word from pending_commands, ts_stat(command);`,
+			wantUnres: true,
+		},
 	}
+	var rejectedSQL []string
+	for _, tc := range rejected {
+		rejectedSQL = append(rejectedSQL, tc.sql)
+	}
+	inspectRejected := inspectEachSQL(t, rejectedSQL)
 	for _, tc := range rejected {
 		t.Run("reject/"+tc.name, func(t *testing.T) {
 			t.Parallel()
-			report, err := inspectSQLForProjectionWrites(tc.sql)
+			if !couldWriteAProjection(tc.sql) {
+				t.Fatal("the migration check would skip this text unparsed")
+			}
+			report, err := inspectRejected(tc.sql)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("expected parse error, got clean report %+v", report)
@@ -974,6 +1179,11 @@ end $$;`,
 				t.Fatalf("expected held write on %s, got %+v", tc.wantTable, report)
 			}
 		})
+	}
+
+	if couldWriteAProjection(`create function touch() returns trigger language plpgsql as $$ begin return new; end $$;
+create index issues_title on issues (title);`) {
+		t.Error("the migration check would parse a text that names no projected table and runs no SQL from text")
 	}
 
 	allowed := []struct {
