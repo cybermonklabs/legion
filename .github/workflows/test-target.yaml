@@ -108,6 +108,31 @@ jobs:
           net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")
           echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"
 
+      - name: Build the host test before it runs
+        timeout-minutes: 20
+        env:
+          WORKFLOW_SHA: ${{ github.sha }}
+          HOST_TEST: //packages/envoy/infra/host:host_pulumilive_test
+        run: |
+          set +e -uo pipefail
+          command=(bazel build --config=ci --nokeep_going --lockfile_mode=error
+            "--build_metadata=COMMIT_SHA=$TESTED_SHA"
+            "--build_metadata=WORKFLOW_COMMIT_SHA=$WORKFLOW_SHA"
+            "--build_event_json_file=$BEP_DIR/warmup-bep.json"
+            --build_event_json_file_path_conversion=false
+            --remote_download_outputs=all
+            --sandbox_base=/mnt/legion-bazel-sandbox
+            "$HOST_TEST")
+          printf '%q ' "${command[@]}" > "$BEP_DIR/warmup-command.txt"
+          timeout --signal=INT --kill-after=30s 1140s "${command[@]}" 2>&1 | tee "$BEP_DIR/warmup.log"
+          status=${PIPESTATUS[0]}
+          printf '%s\n' "$status" > "$BEP_DIR/warmup-exit-code"
+          if [[ "$status" == 124 ]]; then
+            echo '::warning::The build ran out of its 19 minutes. The test step finishes it.'
+          elif [[ "$status" != 0 ]]; then
+            exit "$status"
+          fi
+
       - name: Test exact labels
         timeout-minutes: 20
         run: |
