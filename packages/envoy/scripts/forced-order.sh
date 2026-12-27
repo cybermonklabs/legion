@@ -156,9 +156,7 @@ fi
 command -v jq >/dev/null || die "jq is not installed, and the script reads go's JSON with it"
 
 cd "$module"
-workfile=""
 cleanup() {
-  if [ -n "$workfile" ]; then rm -f -- "$workfile" "$workfile.sum"; fi
   rm -rf -- "$work"
 }
 if [ -n "$preparing" ]; then
@@ -364,18 +362,13 @@ fi
   die "-prepare prints a workspace file, and $module builds with no workspace"
 
 if [ -n "$in_workspace" ]; then
-  if [ -n "$output" ]; then
-    workfile="$(mktemp "$workspace_dir/.forced-order.XXXXXX.work")"
-  else
-    workfile="$work/go.work"
-  fi
-  cp "$workspace" "$workfile"
-  [ ! -f "$workspace.sum" ] || cp "$workspace.sum" "$workfile.sum"
-  if [ -z "$output" ]; then
-    for use in "${uses[@]}"; do
-      go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$workfile"
-    done
-  fi
+  workfile="$work/go.work"
+  # A build action's source tree is read-only, and go work edit exits 0 when it cannot write its file.
+  install -m 644 "$workspace" "$workfile"
+  [ ! -f "$workspace.sum" ] || install -m 644 "$workspace.sum" "$workfile.sum"
+  for use in "${uses[@]}"; do
+    go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$workfile"
+  done
   go_cmd=(env "GOWORK=$workfile" go)
   modflags=()
   build="a copy of $workspace"
@@ -445,8 +438,12 @@ for point in ${drops[@]+"${drops[@]}"}; do
   echo "forced-order.sh: dropped $removed hook line(s) naming \"$point\"" >&2
 done
 
+# Go writes a replace's path into each binary as the file gives it, so the workspace names the copy
+# beside it by a relative path: one tree then builds to one binary wherever $work is. Go reads a
+# go.mod's relative path from the module's own directory, not from $work, so that build keeps the
+# copy's absolute path, and its binary differs each time.
 if [ -n "$in_workspace" ]; then
-  go work edit -replace="$nats_server=$copy" "$workfile"
+  go work edit -replace="$nats_server=./nats-server" "$workfile"
 else
   go mod edit -replace="$nats_server=$copy" "$work/go.mod"
 fi
