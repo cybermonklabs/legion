@@ -20,9 +20,36 @@ go_test(
     srcs = [
         "challenge_linux_test.go",
         "cgroup_linux_test.go",
+        "consume_linux_test.go",
         "fake_cgroup_test.go",
+        "generation_linux_test.go",
+        "recover_linux_test.go",
         "reaper_linux_test.go",
     ],
     embed = [":reaper"],
+    deps = ["@com_github_google_uuid//:uuid"],
+)
+
+# The same tests on a leg that has a delegated cgroup v2 subtree. LEGION_REQUIRE_CGROUP2 turns
+# every cgroup skip into a failure there, so this leg cannot report green by skipping the rules
+# it exists to exercise.
+go_test(
+    name = "reaper_cgroup_test",
+    size = "small",
+    srcs = [
+        "challenge_linux_test.go",
+        "cgroup_linux_test.go",
+        "consume_linux_test.go",
+        "fake_cgroup_test.go",
+        "generation_linux_test.go",
+        "recover_linux_test.go",
+        "reaper_linux_test.go",
+    ],
+    embed = [":reaper"],
+    env = {"LEGION_REQUIRE_CGROUP2": "1"},
+    tags = [
+        "manual",
+        "requires-cgroup2",
+    ],
     deps = ["@com_github_google_uuid//:uuid"],
 )

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -39,8 +40,14 @@ func swapRealCgroupLeaf(t *testing.T) {
 	if err := os.Mkdir(pinnedPath, 0o755); err != nil {
 		t.Fatalf("create the private mount point: %v", err)
 	}
-	// Mark the mount point private before mounting anything on it, so no mount here can
-	// propagate to a peer and reach the host.
+	// Before any bind, prove this guest's mount tree cannot propagate anywhere. `/` is made
+	// recursively private first, and the mount point's propagation is then read back from
+	// /proc/self/mountinfo: a shared parent would carry every mount below to its peers, which
+	// on a host would mean changing the host. There is no fallback — a guest that cannot be
+	// made private fails the test.
+	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
+		t.Fatalf("make this guest's mount tree recursively private: %v", err)
+	}
 	if err := unix.Mount(mountRoot, mountRoot, "", unix.MS_BIND, ""); err != nil {
 		t.Fatalf("bind the private mount root: %v", err)
 	}
@@ -48,6 +55,7 @@ func swapRealCgroupLeaf(t *testing.T) {
 	if err := unix.Mount("", mountRoot, "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
 		t.Fatalf("make the private mount root private: %v", err)
 	}
+	requirePrivate(t, mountRoot)
 
 	if err := unix.Mount(original, pinnedPath, "", unix.MS_BIND, ""); err != nil {
 		t.Fatalf("bind the original leaf to the private path: %v", err)
@@ -134,4 +142,35 @@ func makeLeaf(t *testing.T, root, prefix string) string {
 		_ = os.Remove(leaf)
 	})
 	return leaf
+}
+
+// requirePrivate reads the mount point's own propagation from /proc/self/mountinfo and fails
+// unless it is private. A `shared:` tag would mean every mount made below it reaches that peer
+// group, which outside a disposable guest is the host. Reading it back is the point: asking the
+// kernel to make a tree private and assuming it worked is the same string as it having worked.
+func requirePrivate(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		t.Fatalf("read mountinfo: %v", err)
+	}
+	found := false
+	for _, line := range strings.Split(string(info), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 7 || fields[4] != path {
+			continue
+		}
+		found = true
+		for _, tag := range fields[6:] {
+			if tag == "-" {
+				break
+			}
+			if strings.HasPrefix(tag, "shared:") {
+				t.Fatalf("the mount point %s is %s; a mount below it would propagate to its peers", path, tag)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("mountinfo names no mount at %s, so its propagation cannot be read", path)
+	}
 }

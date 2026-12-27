@@ -394,7 +394,7 @@ func (r *rig) openWith(outputDir string, poll time.Duration) *Executor {
 	}
 	e, err := New(Config{
 		ID: "executor-test", Dir: r.dir, OutputDir: outputDir, Toolwrap: cmp.Or(r.toolwrap, toolwrapBin),
-		User: r.user, Resolve: shell, Log: r.log, Start: procgroup.NoReaper,
+		User: r.user, Resolve: shell, Log: r.log, Start: procgroup.NoReaper, Token: "test",
 		Grace: 500 * time.Millisecond, Poll: poll, Logf: logf, FollowGiveUp: r.followGiveUp,
 		EnableToolNamespaces: r.namespaces,
 	})
@@ -403,13 +403,28 @@ func (r *rig) openWith(outputDir string, poll time.Duration) *Executor {
 	}
 	r.t.Cleanup(func() { _ = e.Close() })
 	incarnation, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Registration{
-		Executor: sessionlog.Executor{ID: e.cfg.ID, URL: "http://127.0.0.1:1", Token: "test"},
+		Executor:    sessionlog.Executor{ID: e.cfg.ID, URL: "http://127.0.0.1:1", Token: "test", Incarnation: uuid.New()},
+		HostRef:     "rig-host",
+		Evidence:    "reaper",
+		RecordDirID: uuid.New(),
 	})
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	e.BindRegistration(incarnation)
 	return e
+}
+
+// generation opens this session's reaper generation through the executor's own admission path,
+// so a test that writes a tool_started of its own names the generation and cgroup the log
+// recorded. It seeds nothing: this is the call Run itself makes.
+func (r *rig) generation() *generation {
+	r.t.Helper()
+	gen, err := r.e.openGeneration(testwait.Context(r.t), r.e.sessionState(r.sid), r.sid, r.epoch)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return gen
 }
 
 type shellArgs struct {

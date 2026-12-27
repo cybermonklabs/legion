@@ -64,6 +64,15 @@ type Log interface {
 	FullChunks(ctx context.Context, sid uuid.UUID, callID string, size int) (int, error)
 	Head(ctx context.Context, sid uuid.UUID) (sessionlog.Head, error)
 	CanStopToolSession(ctx context.Context, sid uuid.UUID, epoch int64) (bool, error)
+	// ReserveToolAttempt admits one fork before it is made. A reaper-kind reservation is the
+	// only launch that opens a generation; a call must name the generation its reaper recorded.
+	ReserveToolAttempt(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, epoch int64, req sessionlog.LaunchRequest) (sessionlog.LaunchTicket, error)
+	// ConsumeLaunchTicket takes an admitted attempt's fork right, once, recording the identity
+	// of the process that will fork. A repeat, a replaced reporter, a seal or a stop answers
+	// false, and then nothing may fork.
+	ConsumeLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, f sessionlog.Forker) (bool, error)
+	// AbortLaunchTicket closes a right with the proof that no fork followed it.
+	AbortLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, proof string) error
 }
 
 // Program runs a call: exactly one of Argv (looked up on the session's PATH) and File
@@ -80,7 +89,14 @@ type Resolver func(name string, args json.RawMessage) (Program, error)
 
 // Config is an executor's setting.
 type Config struct {
-	ID                   string
+	ID string
+	// Token is this executor's bearer, which the log authenticates on every admission. It is the
+	// same token the registration carries.
+	Token string
+	// CgroupRoot is the delegated cgroup v2 subtree this executor places a session's processes
+	// in. Empty means this executor runs where it has none, and a generation then names no
+	// cgroup instance.
+	CgroupRoot           string
 	Dir                  string
 	OutputDir            string
 	Toolwrap             string
@@ -214,6 +230,12 @@ type Executor struct {
 
 	directoryFallback sync.Once
 
+	// generationsMu guards the per-session generation state. A session's own lock inside it
+	// serialises opening that session's generation, so one admission happens at a time and the
+	// instance is recorded before anything of that generation forks.
+	generationsMu sync.Mutex
+	generations   map[uuid.UUID]*sessionState
+
 	mu               sync.Mutex
 	sessions         map[uuid.UUID]*session
 	watching         map[callKey]bool
@@ -296,6 +318,7 @@ func newOnOS(cfg *Config, goos string) (*Executor, error) {
 		cfg: *cfg, locks: locks, ctx: ctx, cancel: cancel, lost: make(chan struct{}),
 		identityPath: filepath.Join(cfg.Dir, ".identity"), identity: uuid.NewString() + "\n",
 		sessions: map[uuid.UUID]*session{}, watching: map[callKey]bool{}, told: map[uuid.UUID]struct{}{},
+		generations: map[uuid.UUID]*sessionState{},
 	}
 	if cfg.EnableToolNamespaces {
 		var err error
@@ -613,6 +636,19 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		e.removeCall(r.Session, r.Call, spec.Output)
 		return err
 	}
+	// Nothing of this session forks until the log has opened its generation, named the cgroup
+	// instance that generation's processes belong to, and granted this call's fork right. A
+	// refusal here is a tool that never ran, not a tool that failed.
+	gen, err := e.openGeneration(ctx, e.sessionState(r.Session), r.Session, r.Epoch)
+	if err != nil {
+		e.removeCall(r.Session, r.Call, spec.Output)
+		return err
+	}
+	attempt, _, err := e.admitLaunch(ctx, r.Session, r.Epoch, r.Call, gen)
+	if err != nil {
+		e.removeCall(r.Session, r.Call, spec.Output)
+		return err
+	}
 	sup, err := e.startToolwrap(ctx, &spec)
 	if err != nil {
 		e.removeCall(r.Session, r.Call, spec.Output)
@@ -621,6 +657,7 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 	started, err := event.New(event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{
 		CallID: r.Call, ExecutorID: e.cfg.ID, PID: sup.pid, PGID: sup.pid,
 		WorkspaceDir: r.Dir, ExecutorIncarnation: e.incarnation,
+		AttemptID: &attempt, Generation: gen.number, CgroupID: gen.cgroupID,
 		Namespace: e.namespaced,
 	})
 	if err == nil {

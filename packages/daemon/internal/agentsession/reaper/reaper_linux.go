@@ -6,6 +6,7 @@ package reaper
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/procreap"
 )
@@ -225,28 +227,91 @@ type response struct {
 	NoFork   bool      `json:"no_fork,omitempty"`
 }
 
+// answer serves one client. Every read takes the request and any descriptors that came with it
+// in the same message, so a launch's rights can never be attributed to another request.
 func (s *Supervisor) answer(conn net.Conn) {
 	defer conn.Close()
-	lines := bufio.NewReader(conn)
+	unixConn, isUnix := conn.(*net.UnixConn)
+	if !isUnix {
+		return
+	}
 	enc := json.NewEncoder(conn)
+	var pending []byte
+	data := make([]byte, 64<<10)
+	oob := make([]byte, unix.CmsgSpace(stdioRights*4)+unix.CmsgSpace(4))
 	for {
-		line, err := lines.ReadBytes('\n')
+		n, oobn, flags, _, err := unixConn.ReadMsgUnix(data, oob)
 		if err != nil {
 			return
 		}
-		var req request
-		if err := json.Unmarshal(line, &req); err != nil {
-			_ = enc.Encode(response{Error: err.Error()})
-			return
+		var stdio [stdioRights]*os.File
+		var rightsErr error
+		if oobn > 0 {
+			stdio, rightsErr = filesFromRights(oob[:oobn], flags)
 		}
-		if req.Generation != s.generation {
-			_ = enc.Encode(response{Error: ErrGeneration.Error()})
-			return
+		pending = append(pending, data[:n]...)
+		for {
+			cut := bytes.IndexByte(pending, '\n')
+			if cut < 0 {
+				break
+			}
+			line := pending[:cut]
+			pending = pending[cut+1:]
+			var req request
+			if err := json.Unmarshal(line, &req); err != nil {
+				_ = enc.Encode(response{Error: err.Error()})
+				closeRights(stdio)
+				return
+			}
+			if req.Generation != s.generation {
+				_ = enc.Encode(response{Error: ErrGeneration.Error()})
+				closeRights(stdio)
+				return
+			}
+			if req.Op == "launch" {
+				if rightsErr != nil {
+					_ = enc.Encode(response{Error: rightsErr.Error()})
+					continue
+				}
+				if stdio[0] == nil {
+					_ = enc.Encode(response{Error: fmt.Errorf("%w: none arrived", ErrRights).Error()})
+					continue
+				}
+				res := s.doLaunch(req, stdio)
+				stdio = [stdioRights]*os.File{}
+				if err := enc.Encode(res); err != nil {
+					return
+				}
+				continue
+			}
+			// A request that is not a launch must carry no descriptors: an unused right would
+			// otherwise sit in this process until the connection closed.
+			closeRights(stdio)
+			stdio = [stdioRights]*os.File{}
+			if err := enc.Encode(s.do(req)); err != nil {
+				return
+			}
 		}
-		if err := enc.Encode(s.do(req)); err != nil {
-			return
+		closeRights(stdio)
+	}
+}
+
+func closeRights(stdio [stdioRights]*os.File) {
+	for _, f := range stdio {
+		if f != nil {
+			_ = f.Close()
 		}
 	}
+}
+
+// doLaunch forks the attempt's tool with the caller's three descriptors as its stdio. The
+// descriptors are closed here whatever happens, so a refused or failed launch leaks none.
+func (s *Supervisor) doLaunch(req request, stdio [stdioRights]*os.File) response {
+	child, err := s.forkWithRights(req, stdio)
+	if err != nil {
+		return fail(err)
+	}
+	return response{Child: child}
 }
 
 func (s *Supervisor) do(req request) response {
@@ -261,6 +326,8 @@ func (s *Supervisor) do(req request) response {
 	switch req.Op {
 	case "hello":
 		return response{}
+	case "identity":
+		return response{Child: s.Identity()}
 	case "claim":
 		return fail(s.Claim(req.Attempt))
 	case "abort":
@@ -334,6 +401,13 @@ func (s *Supervisor) Abort(id uuid.UUID) error {
 // one, and a second start. It also refuses before the generation has durably named the cgroup
 // instance its children belong to, so no process can exist that no record covers.
 func (s *Supervisor) Start(id uuid.UUID, argv []string, dir string) (Child, error) {
+	return s.startWith(id, argv, dir, [stdioRights]*os.File{})
+}
+
+// startWith forks the attempt's process with the given stdio, which is what a launch over the
+// socket supplies. A zero stdio leaves the child with none, which is what a caller in this
+// process asks for.
+func (s *Supervisor) startWith(id uuid.UUID, argv []string, dir string, stdio [stdioRights]*os.File) (Child, error) {
 	s.mu.Lock()
 	at, held := s.attempts[id]
 	switch {
@@ -362,6 +436,7 @@ func (s *Supervisor) Start(id uuid.UUID, argv []string, dir string) (Child, erro
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = dir
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdio[0], stdio[1], stdio[2]
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		return Child{}, fmt.Errorf("reaper: start: %w", err)
@@ -452,7 +527,7 @@ type Client struct {
 	Deadline time.Duration
 
 	generation int64
-	conn       net.Conn
+	conn       *net.UnixConn
 	lines      *bufio.Reader
 	enc        *json.Encoder
 	mu         sync.Mutex
@@ -463,7 +538,7 @@ const AskDeadline = 5 * time.Second
 
 // Dial reaches the reaper of generation on socket, and refuses a reaper of another generation.
 func Dial(socket string, generation int64) (*Client, error) {
-	conn, err := net.Dial("unix", socket)
+	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: socket, Net: "unix"})
 	if err != nil {
 		return nil, fmt.Errorf("reaper: dial: %w", err)
 	}
@@ -533,6 +608,13 @@ func named(text string) error {
 		return ErrAborted
 	case ErrStarted.Error():
 		return ErrStarted
+	case ErrNoInstance.Error():
+		return ErrNoInstance
+	}
+	// A rights refusal carries what was wrong with the descriptors, so it is matched by prefix
+	// rather than by the whole text and still answers errors.Is(err, ErrRights).
+	if after, found := strings.CutPrefix(text, ErrRights.Error()); found {
+		return fmt.Errorf("%w%s", ErrRights, after)
 	}
 	return errors.New(text)
 }
