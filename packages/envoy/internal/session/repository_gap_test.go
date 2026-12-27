@@ -30,12 +30,8 @@ func (kv losingUpdateKV) Update(string, []byte, uint64) (uint64, error) {
 // If this test fails because it is brittle, delete it.
 func TestAnEntryWriteStopsAfterABoundOfLostWrites(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the registry: %v", err)
-	}
-	t.Cleanup(registry.StopWatch)
+	client := givenUpClient(t)
+	registry := givenUpRegistry(t, client)
 	const sessionID = "ses_lost_writes"
 	if err := registry.Put(sessionID, SessionEntry{MachineID: "listener-a"}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
@@ -43,7 +39,7 @@ func TestAnEntryWriteStopsAfterABoundOfLostWrites(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var updates atomic.Int64
-	useKV(t, registry, losingUpdateKV{KeyValue: registry.watcher.KV().Legacy(), updates: &updates, stop: 1000, cancel: cancel})
+	registry.callThrough(t, losingUpdateKV{KeyValue: registry.watcher.KV().Legacy(), updates: &updates, stop: 1000, cancel: cancel})
 	for _, write := range []struct {
 		what  string
 		write func() error
@@ -78,12 +74,8 @@ func (kv staleGetKV) Get(key string) (nats.KeyValueEntry, error) {
 
 func TestAnEntryWriteReadsTheLeaderAfterALostWrite(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the registry: %v", err)
-	}
-	t.Cleanup(registry.StopWatch)
+	client := givenUpClient(t)
+	registry := givenUpRegistry(t, client)
 	const sessionID = "ses_stale_copy"
 	if err := registry.Put(sessionID, SessionEntry{MachineID: "listener-a"}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
@@ -92,9 +84,13 @@ func TestAnEntryWriteReadsTheLeaderAfterALostWrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s's entry: %v", sessionID, err)
 	}
-	useKV(t, registry, staleGetKV{KeyValue: registry.watcher.KV().Legacy(), key: sessionID, stale: stale})
+	registry.callThrough(t, staleGetKV{KeyValue: registry.watcher.KV().Legacy(), key: sessionID, stale: stale})
 	registry.StopWatch()
-	bucket, err := client.JS().KeyValue(bus.SessionBucket)
+	js, err := jetStreamUntilGiveUp(t, client.Conn)
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	bucket, err := js.KeyValue(bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open the session bucket: %v", err)
 	}
