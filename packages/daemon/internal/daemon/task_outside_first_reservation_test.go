@@ -670,3 +670,76 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 	}
 	checkStop("", true)
 }
+
+func TestOutsideParkLeavesRetiredPredecessorToExactScopeSettlement(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, take := newOutsideBeforeReservation(t)
+	worker, err := claim.NewToken("legion", custodyTestIssue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AdmitTaskClaim(ctx, supervise.Claim{Token: worker, Issue: custodyTestIssue, Project: "legion", Tree: custodyTestIssue,
+		Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: 1}); err != nil {
+		t.Fatal(err)
+	}
+	const predecessor = "573d12f7-38bb-40f0-8485-242e6636f47a"
+	prior, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: take.Issue, Task: take.Task, Attempt: predecessor, Launch: 1}, take.TeamRun, worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc := runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: worker, Incarnation: runtime.SandboxIncarnation("team-pod", 1),
+		Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "team", PodUID: "team-pod",
+			Container: runtime.IssuePodContainer, Generation: 1, TaskRepository: "example/project"}}
+	if err := st.BindTaskProcessAt(ctx, prior, loc); err != nil {
+		t.Fatal(err)
+	}
+	prior, err = st.ReadTaskLaunch(ctx, prior.TaskLaunch, take.TeamRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now()
+	if err := st.RecordObservedTaskExit(ctx, prior, runtime.Observation{Locator: loc, Kind: runtime.NotRecordedProcess, At: at}); err != nil {
+		t.Fatal(err)
+	}
+	parked, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: take.Issue, Task: take.Task, Attempt: custodyTestAttempt, Launch: 1}, take.TeamRun, worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EndUnstartedTaskLaunch(ctx, parked); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := outsideBeforeReservationSnapshot(take, true)
+	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: 1}}
+	old := snapshot.Attempts[0]
+	old.ID, old.Current, old.Launches = predecessor, false, []dispatch.WorkflowLaunch{{Number: 1, Retired: true}}
+	snapshot.Attempts = append(snapshot.Attempts, old)
+	var closes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v2/issues/" + take.Issue + "/workflow":
+			writeOutsideTaskTestJSON(t, w, snapshot)
+		case "POST /api/v2/issues/" + take.Issue + "/tasks/" + take.Task + "/release/close":
+			var input dispatch.TaskReleaseClose
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.Attempt != parked.Attempt ||
+				input.TeamRun != take.TeamRun || input.ReleaseID == "" {
+				t.Errorf("Close used another grant: %+v, %v", input, err)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			closes.Add(1)
+			writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: take.Task, ReleaseID: input.ReleaseID, ClosedAt: &at,
+				Launches: []dispatch.TaskLaunchEnd{{Attempt: parked.Attempt, Number: parked.Launch}},
+				RetiredWithoutEnd: []dispatch.TaskLaunchEnd{{Attempt: predecessor, Number: prior.Launch}}})
+		default:
+			t.Errorf("the pre-bind path sent %s %s before exact scope settlement", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	work := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION"}
+	if err := work.releaseUnstartedOutsideTasks(ctx, client, custodyTestIssue, []store.SavedTaskLaunch{parked}); err != nil || closes.Load() != 1 {
+		t.Fatalf("park must retain the standing Close for exact predecessor settlement: closes %d, error %v", closes.Load(), err)
+	}
+}

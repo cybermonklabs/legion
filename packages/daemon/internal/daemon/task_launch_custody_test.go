@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -225,6 +226,12 @@ func TestTaskReleaseClosesBeforeStopAndStaysClosedAfterDurableEnd(t *testing.T) 
 
 func TestOutsideTaskOpenRetriesTheExactExecutionEndAfterLosingTheReply(t *testing.T) {
 	t.Parallel()
+	t.Run("active", func(t *testing.T) { checkOutsideTaskOpenAfterLosingExecutionEndReply(t, false) })
+	t.Run("retired", func(t *testing.T) { checkOutsideTaskOpenAfterLosingExecutionEndReply(t, true) })
+}
+
+func checkOutsideTaskOpenAfterLosingExecutionEndReply(t *testing.T, retired bool) {
+	t.Helper()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
 	team, err := st.ReserveTaskTake(ctx, custodyTestIssue, "@plan", 1)
@@ -250,8 +257,15 @@ func TestOutsideTaskOpenRetriesTheExactExecutionEndAfterLosingTheReply(t *testin
 		saved.BindingID, parkedAt); err != nil {
 		t.Fatal(err)
 	}
-	closed := dispatch.TaskRelease{Task: key.Task, ReleaseID: custodyTestRelease, ClosedAt: &parkedAt,
-		Launches: []dispatch.TaskLaunchEnd{{Attempt: key.Attempt, Number: key.Launch}}}
+	closed := dispatch.TaskRelease{Task: key.Task, ReleaseID: custodyTestRelease, ClosedAt: &parkedAt, Launches: []dispatch.TaskLaunchEnd{}}
+	var wantOpen []dispatch.TaskLaunchEnd
+	census := []dispatch.TaskLaunchEnd{{Attempt: key.Attempt, Number: key.Launch}}
+	if retired {
+		closed.RetiredWithoutEnd = census
+	} else {
+		closed.Launches = census
+		wantOpen = []dispatch.TaskLaunchEnd{{Attempt: key.Attempt, Number: key.Launch, BindingID: saved.BindingID}}
+	}
 	var mu sync.Mutex
 	var puts, opens int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -271,8 +285,7 @@ func TestOutsideTaskOpenRetriesTheExactExecutionEndAfterLosingTheReply(t *testin
 		case "POST /api/v2/issues/" + source + "/tasks/build/release/open":
 			var input dispatch.TaskReleaseOpen
 			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || puts != 2 || input.TeamRun != team.TeamRun ||
-				input.ReleaseID != custodyTestRelease || len(input.Ended) != 1 ||
-				input.Ended[0] != (dispatch.TaskLaunchEnd{Attempt: key.Attempt, Number: key.Launch, BindingID: saved.BindingID}) {
+				input.ReleaseID != custodyTestRelease || input.Ended == nil || !slices.Equal(input.Ended, wantOpen) {
 				t.Errorf("Open after %d execution writes = %+v, %v", puts, input, err)
 				w.WriteHeader(http.StatusConflict)
 				return

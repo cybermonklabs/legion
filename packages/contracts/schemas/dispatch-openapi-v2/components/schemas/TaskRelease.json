@@ -14,6 +14,12 @@
     "release_id": {
       "type": "string"
     },
+    "retired_without_end": {
+      "items": {
+        "$ref": "#/components/schemas/LaunchEnd"
+      },
+      "type": "array"
+    },
     "task": {
       "type": "string"
     },

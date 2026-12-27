@@ -1066,7 +1066,7 @@ func (w *workflowRuntime) openTaskGrant(ctx context.Context, client dispatch.Tas
 
 func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, issue, team string, closed dispatch.TaskRelease) error {
 	proof := make([]dispatch.TaskLaunchEnd, 0, len(closed.Launches))
-	for _, ended := range closed.Launches {
+	for i, ended := range slices.Concat(closed.Launches, closed.RetiredWithoutEnd) {
 		saved, err := w.bootStore.ReadTaskLaunch(ctx, claim.TaskLaunch{
 			Issue: issue, Task: closed.Task, Attempt: ended.Attempt, Launch: ended.Number,
 		}, team)
@@ -1100,8 +1100,10 @@ func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatc
 				return fmt.Errorf("record execution end for release %s attempt %s launch %d: %w", closed.ReleaseID, ended.Attempt, ended.Number, err)
 			}
 		}
-		ended.BindingID = saved.BindingID
-		proof = append(proof, ended)
+		if i < len(closed.Launches) {
+			ended.BindingID = saved.BindingID
+			proof = append(proof, ended)
+		}
 	}
 	opened, err := client.OpenTaskRelease(ctx, issue, closed.Task, dispatch.TaskReleaseOpen{
 		TeamRun: team, ReleaseID: closed.ReleaseID, Ended: proof,

@@ -196,7 +196,7 @@ func (w *workflowRuntime) releaseUnstartedOutsideTasks(ctx context.Context, clie
 		if err != nil {
 			return err
 		}
-		if !owned || len(receipt.Launches) != 1 || receipt.Launches[0].Attempt != launch.Attempt ||
+		if !owned || len(receipt.RetiredWithoutEnd) != 0 || len(receipt.Launches) != 1 || receipt.Launches[0].Attempt != launch.Attempt ||
 			receipt.Launches[0].Number != launch.Launch ||
 			receipt.Launches[0].BindingID != "" && receipt.Launches[0].BindingID != launch.BindingID {
 			continue

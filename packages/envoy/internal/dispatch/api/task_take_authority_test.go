@@ -320,6 +320,249 @@ func TestOutsideTaskLegacyOpenRequiresTheRecordedLaunchEnd(t *testing.T) {
 		source.call(t, http.MethodPost, "/tasks/other/release/open", taker.daemon, otherOpen), http.StatusOK)
 }
 
+func TestOutsideTaskOpenRequiresRecordedEndAfterOrdinaryRetirement(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name              string
+		retireBeforeClose bool
+	}{
+		{name: "retired before close", retireBeforeClose: true},
+		{name: "retired after close"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			source := newTaskWorkflowRig(t)
+			source.setPlan(t, map[string]any{"id": "work", "role": "implementer"})
+			setDefaultRepository(t, source.handler, legionProjectOf(source.issue.Key), "acme/source")
+			setIssueStatus(t, source.handler, source.issue.Key, "backlog")
+			taker, team := activeTaskTeam(t, source.routeTour)
+			worker := taker.worker(t, "session-retired-open-worker")
+			const taskPath = "/tasks/work"
+			grant := decodeBody[taskTakeResult](t, wantStatus(t, "take the outside task", source.call(t, http.MethodPost, taskPath+"/take",
+				taker.daemon, outsideTaskTakeBody(taker.issue.Key, team, source.revision(t, "work"), "acme/source", "implementer")), http.StatusOK))
+			binding := uuid.NewString()
+			launchPath := "/runs/" + grant.Attempt + "/launches/1"
+			wantStatus(t, "confirm the worker's launch", source.call(t, http.MethodPut, launchPath, taker.daemon, map[string]any{
+				"team_run": team, "session": worker.Token, "binding_id": binding, "readiness_revision": source.launchRevision(t, grant.Attempt),
+			}), http.StatusOK)
+			retire := func() {
+				t.Helper()
+				wantStatus(t, "retire the launch without recording an execution end",
+					source.call(t, http.MethodDelete, launchPath, taker.daemon, nil), http.StatusOK)
+			}
+			if test.retireBeforeClose {
+				retire()
+			}
+			closeBody := map[string]any{"team_run": team, "attempt": grant.Attempt, "release_id": uuid.NewString()}
+			close := func() workflowstore.TaskRelease {
+				t.Helper()
+				return decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "read the standing Close", source.call(t, http.MethodPost,
+					taskPath+"/release/close", taker.daemon, closeBody), http.StatusOK))
+			}
+			closed := close()
+			if closed.ClosedAt == nil || closed.ReleaseID == "" {
+				t.Fatalf("Close did not return a standing release: %+v", closed)
+			}
+			if !test.retireBeforeClose {
+				if len(closed.Launches) != 1 || closed.Launches[0] != (workflowstore.LaunchEnd{Attempt: grant.Attempt, Number: 1}) {
+					t.Fatalf("initial Close did not name the active launch: %+v", closed)
+				}
+				retire()
+			}
+			open := map[string]any{"team_run": team, "release_id": closed.ReleaseID, "ended": []workflowstore.LaunchEnd{}}
+			wantStatus(t, "ordinary retirement alone cannot Open the outside grant",
+				source.call(t, http.MethodPost, taskPath+"/release/open", taker.daemon, open), http.StatusConflict)
+			held := taskSlotIn(t, *readDependencyWorkflow(t, source).TaskWorkflow, "work")
+			if held.Attempt != grant.Attempt || held.ClosedAt == nil || held.ReleaseID != closed.ReleaseID {
+				t.Fatalf("refused Open changed the held release: %+v", held)
+			}
+			replayed := decodeBody[struct {
+				workflowstore.TaskRelease
+				RetiredWithoutEnd []workflowstore.LaunchEnd `json:"retired_without_end"`
+			}](t, wantStatus(t, "replay Close after retirement", source.call(t, http.MethodPost,
+				taskPath+"/release/close", taker.daemon, closeBody), http.StatusOK))
+			if replayed.ReleaseID != closed.ReleaseID || replayed.ClosedAt == nil || !replayed.ClosedAt.Equal(*closed.ClosedAt) ||
+				len(replayed.Launches) != 0 || len(replayed.RetiredWithoutEnd) != 1 ||
+				replayed.RetiredWithoutEnd[0] != (workflowstore.LaunchEnd{Attempt: grant.Attempt, Number: 1}) {
+				t.Fatalf("Close replay lost the standing release or its retired launch: %+v", replayed)
+			}
+			endedAt := closed.ClosedAt.Add(time.Second)
+			end := report.LaunchExecution{TeamRun: team, BindingID: binding, EndedAt: &endedAt}
+			for range 2 {
+				wantStatus(t, "record or replay the exact retired launch end",
+					source.call(t, http.MethodPut, launchPath+"/execution", taker.daemon, end), http.StatusOK)
+			}
+			wantStatus(t, "Open the same release after recording the retired launch end",
+				source.call(t, http.MethodPost, taskPath+"/release/open", taker.daemon, open), http.StatusOK)
+			opened := taskSlotIn(t, *readDependencyWorkflow(t, source).TaskWorkflow, "work")
+			if opened.Attempt != "" || opened.ClosedAt != nil || opened.ReleaseID != closed.ReleaseID {
+				t.Fatalf("Open did not settle the exact release: %+v", opened)
+			}
+		})
+	}
+}
+
+func TestOutsideTaskOpenRequiresRetiredPredecessorEndAfterCIRepair(t *testing.T) {
+	for _, beforeClose := range []bool{true, false} {
+		name := "retire after Close"
+		if beforeClose {
+			name = "retire before Close"
+		}
+		t.Run(name, func(t *testing.T) {
+			source := newTaskSettlementFixture(t, joinedTask())
+			setDefaultRepository(t, source.handler, legionProjectOf(source.issue.Key), settlementRepo)
+			taker, team := activeTaskTeam(t, source.routeTour)
+			const path = "/tasks/join/release/"
+			grant := decodeBody[taskTakeResult](t, wantStatus(t, "take the outside join", source.call(t, http.MethodPost,
+				"/tasks/join/take", taker.daemon, outsideTaskTakeBody(taker.issue.Key, team, source.revision(t, "join"), settlementRepo, "joiner")), http.StatusOK))
+			worker := taker.worker(t, "session-outside-repair-joiner")
+			binding := uuid.NewString()
+			launchPath := "/runs/" + grant.Attempt + "/launches/1"
+			wantStatus(t, "confirm the original outside join", source.call(t, http.MethodPut, launchPath, taker.daemon, map[string]any{
+				"team_run": team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
+				"repository": settlementRepo, "pull_request": settlementPull, "revision": taskWorkflowHead,
+				"readiness_revision": source.launchRevision(t, grant.Attempt),
+			}), http.StatusOK)
+			source.reportFor(t, grant.Attempt, binding, worker,
+				report.Facts{Summary: "Joined the work", Verdict: "pass", Commit: taskWorkflowHead})
+			source.publishAt(t, taskWorkflowHead, nil, failedBuild())
+			workflow := source.workflow(t)
+			slot := taskSlotIn(t, workflow, "join")
+			fix := taskAttemptIn(t, workflow, slot.Attempt)
+			if len(workflow.CIFailures) != 1 || workflow.CIFailures[0].Fix != fix.ID || fix.Previous != grant.Attempt ||
+				fix.TeamIssue != taker.issue.Key || fix.TeamRun != team || fix.FixCheck != "build" || len(fix.Launches) != 0 {
+				t.Fatalf("CI did not replace the original attempt under its held outside grant: %+v, failures %+v", fix, workflow.CIFailures)
+			}
+			retire := func() {
+				t.Helper()
+				wantStatus(t, "retire the predecessor launch while keeping its report",
+					source.call(t, http.MethodDelete, launchPath+"?cancel=true", taker.daemon, nil), http.StatusOK)
+				previous := taskAttemptIn(t, source.workflow(t), grant.Attempt)
+				launch := previous.LatestLaunch()
+				if launch == nil || !launch.Retired || launch.EndResult != "" || launch.EndedAt != nil {
+					t.Fatalf("retirement changed the predecessor's exact end evidence: %+v", launch)
+				}
+			}
+			closeBody := map[string]any{"team_run": team, "attempt": fix.ID, "release_id": uuid.NewString()}
+			close := func() workflowstore.TaskRelease {
+				t.Helper()
+				return decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "close the held CI repair",
+					source.call(t, http.MethodPost, path+"close", taker.daemon, closeBody), http.StatusOK))
+			}
+			if beforeClose {
+				retire()
+			}
+			closed := close()
+			if closed.ClosedAt == nil || closed.ReleaseID == "" {
+				t.Fatalf("the CI repair did not close: %+v", closed)
+			}
+			if !beforeClose {
+				retire()
+			}
+			open := map[string]any{"team_run": team, "release_id": closed.ReleaseID, "ended": []workflowstore.LaunchEnd{}}
+			wantStatus(t, "a retired predecessor with no recorded end cannot release its CI replacement",
+				source.call(t, http.MethodPost, path+"open", taker.daemon, open), http.StatusConflict)
+			held := taskSlotIn(t, source.workflow(t), "join")
+			if held.Attempt != fix.ID || held.ReleaseID != closed.ReleaseID || held.ClosedAt == nil {
+				t.Fatalf("refused Open changed the closed CI repair: %+v", held)
+			}
+			replayed := close()
+			if replayed.ReleaseID != closed.ReleaseID || replayed.ClosedAt == nil || !replayed.ClosedAt.Equal(*closed.ClosedAt) ||
+				len(replayed.Launches) != 0 || len(replayed.RetiredWithoutEnd) != 1 ||
+				replayed.RetiredWithoutEnd[0] != (workflowstore.LaunchEnd{Attempt: grant.Attempt, Number: 1}) {
+				t.Fatalf("Close replay lost the retired predecessor or the release: %+v", replayed)
+			}
+			endedAt := closed.ClosedAt.Add(time.Second)
+			end := report.LaunchExecution{TeamRun: team, BindingID: binding, EndedAt: &endedAt}
+			for range 2 {
+				wantStatus(t, "record or replay the predecessor's exact end",
+					source.call(t, http.MethodPut, launchPath+"/execution", taker.daemon, end), http.StatusOK)
+			}
+			changed := endedAt.Add(time.Second)
+			end.EndedAt = &changed
+			wantStatus(t, "changing the predecessor's recorded end is refused",
+				source.call(t, http.MethodPut, launchPath+"/execution", taker.daemon, end), http.StatusConflict)
+			for range 2 {
+				wantStatus(t, "open or replay the repair's exact release",
+					source.call(t, http.MethodPost, path+"open", taker.daemon, open), http.StatusOK)
+			}
+			released := taskSlotIn(t, source.workflow(t), "join")
+			if released.Attempt != "" || released.ClosedAt != nil || released.ReleaseID != closed.ReleaseID {
+				t.Fatalf("the exact recorded end did not settle the repair's release: %+v", released)
+			}
+		})
+	}
+}
+
+func TestOutsideRetiredEndObligationStopsAtCompletedRelease(t *testing.T) {
+	source, taker, team, take := manualOutsideTask(t)
+	attempt := take()
+	worker := taker.worker(t, "session-retired-prior-grant")
+	binding := uuid.NewString()
+	launchPath := "/runs/" + attempt + "/launches/1"
+	wantStatus(t, "confirm the original outside grant", source.call(t, http.MethodPut, launchPath, taker.daemon, map[string]any{
+		"team_run": team, "session": worker.Token, "binding_id": binding, "readiness_revision": source.launchRevision(t, attempt),
+	}), http.StatusOK)
+	wantStatus(t, "retire the original launch without an execution observation",
+		source.call(t, http.MethodDelete, launchPath, taker.daemon, nil), http.StatusOK)
+	const path = "/tasks/work/release/"
+	closed := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "close the original grant", source.call(t, http.MethodPost,
+		path+"close", taker.daemon, map[string]any{"team_run": team, "attempt": attempt}), http.StatusOK))
+	wantStatus(t, "a person independently verifies the registered worker and daemon stopped", source.call(t, http.MethodPost,
+		path+"open", tourPerson("alice"), map[string]any{
+			"team_run": team, "release_id": closed.ReleaseID, "ended": closed.Launches, "verified_team_stop": true,
+		}), http.StatusOK)
+	next := take()
+	workflow := readDependencyWorkflow(t, source).TaskWorkflow
+	later := taskAttemptIn(t, *workflow, next)
+	if next == attempt || later.Previous != attempt || later.FixCheck != "" || later.TeamRun != team {
+		t.Fatalf("the later grant does not retain historical ancestry and a fresh custody boundary: %+v", later)
+	}
+	again := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "close the later same-team grant", source.call(t, http.MethodPost,
+		path+"close", taker.daemon, map[string]any{"team_run": team, "attempt": next}), http.StatusOK))
+	if len(again.Launches) != 0 || len(again.RetiredWithoutEnd) != 0 {
+		t.Fatalf("a completed grant's retired launch leaked into the later grant: %+v", again)
+	}
+	wantStatus(t, "the later grant opens without the prior grant's execution timestamp", source.call(t, http.MethodPost,
+		path+"open", taker.daemon, map[string]any{"team_run": team, "release_id": again.ReleaseID, "ended": []workflowstore.LaunchEnd{}}), http.StatusOK)
+}
+
+func TestPersonOpenOfRetiredOutsideLaunchKeepsSessionlessEndRequirement(t *testing.T) {
+	for _, registered := range []bool{false, true} {
+		name := "sessionless"
+		if registered {
+			name = "registered"
+		}
+		t.Run(name, func(t *testing.T) {
+			source, taker, team, take := manualOutsideTask(t)
+			attempt := take()
+			session := ""
+			if registered {
+				session = taker.worker(t, "session-manually-stopped-retired-worker").Token
+			}
+			binding := uuid.NewString()
+			launchPath := "/runs/" + attempt + "/launches/1"
+			wantStatus(t, "confirm the launch before retiring it", source.call(t, http.MethodPut, launchPath, taker.daemon, map[string]any{
+				"team_run": team, "session": session, "binding_id": binding, "readiness_revision": source.launchRevision(t, attempt),
+			}), http.StatusOK)
+			wantStatus(t, "retire the launch without its exact end",
+				source.call(t, http.MethodDelete, launchPath, taker.daemon, nil), http.StatusOK)
+			const path = "/tasks/work/release/"
+			closed := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "close the retired outside grant", source.call(t,
+				http.MethodPost, path+"close", taker.daemon, map[string]any{"team_run": team, "attempt": attempt}), http.StatusOK))
+			open := map[string]any{"team_run": team, "release_id": closed.ReleaseID, "ended": closed.Launches, "verified_team_stop": true}
+			if !registered {
+				wantStatus(t, "a verified stop still needs the retired sessionless launch's exact end",
+					source.call(t, http.MethodPost, path+"open", tourPerson("alice"), open), http.StatusConflict)
+				ended := closed.ClosedAt.Add(time.Second)
+				wantStatus(t, "record the retired sessionless launch's exact end", source.call(t, http.MethodPut,
+					launchPath+"/execution", taker.daemon, report.LaunchExecution{TeamRun: team, BindingID: binding, EndedAt: &ended}), http.StatusOK)
+			}
+			wantStatus(t, "the independently verified stop opens the same release",
+				source.call(t, http.MethodPost, path+"open", tourPerson("alice"), open), http.StatusOK)
+		})
+	}
+}
+
 func activeTaskTeam(t *testing.T, tour *routeTour) (taskWorkflowRig, string) {
 	t.Helper()
 	issue := tour.issue(t)

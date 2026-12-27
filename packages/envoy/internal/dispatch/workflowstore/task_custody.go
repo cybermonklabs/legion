@@ -62,10 +62,11 @@ type TaskGrant struct {
 }
 
 type TaskRelease struct {
-	Task      string      `json:"task"`
-	ReleaseID string      `json:"release_id"`
-	ClosedAt  *time.Time  `json:"closed_at,omitempty"`
-	Launches  []LaunchEnd `json:"launches" nullable:"false"`
+	Task              string      `json:"task"`
+	ReleaseID         string      `json:"release_id"`
+	ClosedAt          *time.Time  `json:"closed_at,omitempty"`
+	Launches          []LaunchEnd `json:"launches" nullable:"false"`
+	RetiredWithoutEnd []LaunchEnd `json:"retired_without_end,omitempty" nullable:"false"`
 }
 
 type LaunchEnd struct {
@@ -395,6 +396,27 @@ func (w *TaskWorkflow) taskLaunchEnds(key string) (active, recorded []LaunchEnd)
 	return active, recorded
 }
 
+func (w *TaskWorkflow) retiredOutsideLaunchesWithoutEnd(slot *TaskSlot, personAttested bool) []LaunchEnd {
+	held := w.Attempt(slot.Attempt)
+	if held == nil || held.TeamIssue == "" || held.TeamIssue == w.Issue {
+		return nil
+	}
+	var pending []LaunchEnd
+	for attempt := held; attempt != nil && attempt.TaskKey == held.TaskKey && attempt.TeamRun == held.TeamRun &&
+		attempt.TeamProject == held.TeamProject && attempt.TeamIssue == held.TeamIssue && attempt.Authority.matches(held.Authority); attempt = w.Attempt(attempt.Previous) {
+		for _, launch := range attempt.Launches {
+			if launch.Retired && launch.EndResult == "" && launch.EndedAt == nil && (!personAttested || launch.Session == "") {
+				pending = append(pending, LaunchEnd{Attempt: attempt.ID, Number: launch.Number})
+			}
+		}
+		// Previous also crosses completed releases. A fresh take starts without a CI repair.
+		if attempt.FixCheck == "" {
+			break
+		}
+	}
+	return pending
+}
+
 func (w *TaskWorkflow) ReleaseOwner(slot *TaskSlot) *TaskAttempt {
 	if a := w.Attempt(slot.Attempt); a != nil {
 		return a
@@ -430,7 +452,8 @@ func (w *TaskWorkflow) SelectedTaskSlot(key string) *TaskSlot {
 
 func (w *TaskWorkflow) CloseTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, releaseID string) (TaskRelease, bool, error) {
 	active, _ := w.taskLaunchEnds(slot.Key)
-	result := TaskRelease{Task: slot.Key, ReleaseID: slot.ReleaseID, ClosedAt: slot.ClosedAt, Launches: active}
+	result := TaskRelease{Task: slot.Key, ReleaseID: slot.ReleaseID, ClosedAt: slot.ClosedAt,
+		Launches: active, RetiredWithoutEnd: w.retiredOutsideLaunchesWithoutEnd(slot, false)}
 	if slot.Cancelled {
 		return result, false, ErrTaskStale
 	}
@@ -453,6 +476,9 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 	}
 	if slot.ClosedAt == nil {
 		return result, false, nil
+	}
+	if len(w.retiredOutsideLaunchesWithoutEnd(slot, personAttested)) != 0 {
+		return result, false, fmt.Errorf("%w: a retired outside launch needs an exact recorded end", ErrTaskStale)
 	}
 	actual, recorded := w.taskLaunchEnds(slot.Key)
 	if ended == nil || len(actual) != len(ended) {

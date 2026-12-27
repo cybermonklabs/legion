@@ -471,10 +471,11 @@ type TaskReleaseOpen struct {
 }
 
 type TaskRelease struct {
-	Task      string          `json:"task"`
-	ReleaseID string          `json:"release_id"`
-	ClosedAt  *time.Time      `json:"closed_at"`
-	Launches  []TaskLaunchEnd `json:"launches"`
+	Task              string          `json:"task"`
+	ReleaseID         string          `json:"release_id"`
+	ClosedAt          *time.Time      `json:"closed_at"`
+	Launches          []TaskLaunchEnd `json:"launches"`
+	RetiredWithoutEnd []TaskLaunchEnd `json:"retired_without_end,omitempty"`
 }
 
 type TaskLaunchEnd struct {
