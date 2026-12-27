@@ -11,7 +11,7 @@ Their declared `rig_plugins` output packs both plugins through `scripts/e2e/lib/
 The rig accepts those packs only for the matching current-tree key, then unpacks each into the isolated profile and runs the pinned Oh My Pi's real install and inventory commands.
 Historical or changed label trees do not inherit another tree's packs.
 Each test stages the five fixture sources that `label-texts.sh` requires instead of the transitive Go build sources.
-Together they still execute `TestRigWorld`, `TestRigLaunch` and `TestRigPlanCheck`.
+The T36 target executes `TestRigWorld`, `TestRigLaunch` and `TestRigPlanCheck`; the T37 target runs none of them.
 Each Git index stores object ids without duplicate blob objects; the tree key hashes changed working-tree contents without reading the absent old blobs.
 
 Owner-walk's `capture-scored` records canonical plan tasks beside each document's versions in `captured.json`.
