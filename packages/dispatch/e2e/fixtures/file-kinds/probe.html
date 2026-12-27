@@ -57,6 +57,13 @@
           }
         };
       });
+      settle('identity', (resolve) =>
+        resolve(
+          fetch('/auth/whoami', { credentials: 'include' }).then(async (response) =>
+            response.ok && (await response.text()).length > 0 ? 'readable' : 'no answer'
+          )
+        )
+      );
 
       document.getElementById('open-tab').addEventListener('click', () => {
         settle('open-tab', (resolve) => resolve(window.open('__RECORDER__/tab') === null ? 'null' : 'opened'));
