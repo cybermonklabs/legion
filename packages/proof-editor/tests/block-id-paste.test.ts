@@ -306,6 +306,20 @@ describe("a paste of HTML", () => {
     });
   });
 
+  test("a paste of HTML that names its block id in upper case gives the block a new id", async () => {
+    await withEditor(DOCUMENT, ({ view }) => {
+      caretAtEndOf(view, "End.");
+      pasteEvent(view, {
+        html: '<p DATA-PM-SLICE="0 0 []" DATA-BLOCK-ID="foreign">Copy</p>',
+        text: "Copy",
+      });
+
+      expect(blocks(view.state.doc)).toEqual([...BLOCKS, ["paragraph", "Copy"]]);
+      expect(idOf(view.state.doc, "Copy")).not.toBe("foreign");
+      expect(holdersOf(view.state.doc, "foreign")).toEqual([]);
+    });
+  });
+
   test("a cut and a paste of a block in one editor keep its id", async () => {
     await withEditor(DOCUMENT, ({ view }) => {
       const beta = idOf(view.state.doc, "Beta gamma.");
@@ -1126,6 +1140,38 @@ describe("a paste of a table's cells", () => {
         const pasted = ["P1", "P2", "Q1", "Q2"].map((text) => cellIds(view, text));
         expect(pasted.map((ids) => ids.cell)).toEqual(cut.map((ids) => ids.cell));
         expect(pasted.map((ids) => ids.paragraph)).toEqual(cut.map((ids) => ids.paragraph));
+      }
+    );
+  });
+
+  test("a cut whole table pasted into another table's cells keeps each cell's paragraph id by its place, an empty cell's included", async () => {
+    await withEditor(
+      "| H1 | H2 |\n| --- | --- |\n| A1 |  |\n\n| W1 | W2 |\n| --- | --- |\n| X1 | X2 |\n",
+      ({ view }) => {
+        const paragraphIds = (table: ProseMirrorNode | null): unknown[][] => {
+          const rows: unknown[][] = [];
+          table?.forEach((row) => {
+            const cells: unknown[] = [];
+            row.forEach((cell) => {
+              cells.push(cell.firstChild?.attrs.blockId);
+            });
+            rows.push(cells);
+          });
+          return rows;
+        };
+        const cut = paragraphIds(view.state.doc.firstChild);
+        expect(view.state.doc.firstChild?.child(1).child(1).textContent).toBe("");
+        expect(new Set(cut.flat().filter((id) => typeof id === "string" && id !== "")).size).toBe(
+          4
+        );
+        view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, 0)));
+        const clipboard = cutSelection(view);
+        const { doc } = view.state;
+        selectCells(view, cellHolding(doc, "W1"), cellHolding(doc, "X2"));
+        withHTMLElementGlobal(() => pasteEvent(view, clipboard));
+
+        expect(blocks(view.state.doc)).toEqual([["table", "H1H2A1"]]);
+        expect(paragraphIds(view.state.doc.firstChild)).toEqual(cut);
       }
     );
   });

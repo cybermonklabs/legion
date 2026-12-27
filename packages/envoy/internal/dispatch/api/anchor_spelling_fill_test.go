@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"strings"
 	"testing"
 )
 
@@ -53,7 +52,7 @@ func storeLegacyAnchorSpelling(t *testing.T, rig *anchorRig, table, id string) {
 	t.Helper()
 	if _, err := rig.database.Pool.Exec(context.Background(), `
 		update `+table+` set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text)) where id = $1
-	`, id, strings.ToUpper(rig.spec)); err != nil {
+	`, id, "{"+rig.spec+"}"); err != nil {
 		t.Fatalf("store the %s row's document in a legacy spelling: %v", table, err)
 	}
 }

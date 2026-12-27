@@ -662,7 +662,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			advice.SessionWritesSinceHuman = nil
 		}
 	}
-	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, markKind, rowID, actor)
+	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, markKind, rowID, actor, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -806,8 +806,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		events = append(events, snapshotEvent)
 	}
 	if reopenedRoot != nil {
-		anchorAsTheWriteLeftIt(ledger, reopenedRoot)
-		payload, err := s.commentEventPayload(r.Context(), tx, reopenedRoot, reopenedArtifactName, commentEventThread{}, model.ReferenceChanges{})
+		payload, err := s.commentEventPayload(r.Context(), tx, ledger, reopenedRoot, reopenedArtifactName, commentEventThread{}, model.ReferenceChanges{})
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1012,7 +1011,7 @@ func (s *server) queueCommentCreated(
 	thread commentThreadTarget, waitingOn string, references model.ReferenceChanges, resolved commentResolution,
 	stored commentStoreWrite, reads commentReads,
 ) (*model.Event, error) {
-	payload, err := s.commentEventPayload(ctx, tx, comment, artifactName, thread.eventThread(waitingOn), references)
+	payload, err := s.commentEventPayload(ctx, tx, ledger, comment, artifactName, thread.eventThread(waitingOn), references)
 	if err != nil {
 		return nil, err
 	}

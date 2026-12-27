@@ -59,17 +59,16 @@ func TestContentTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite(t *testing.
 	}
 }
 
-type anchorQueryCounter struct{ open, closed atomic.Int64 }
+type anchorQueryCounter struct{ open, closed, cleared atomic.Int64 }
 
 func (c *anchorQueryCounter) counts(sql string) {
-	if !strings.Contains(sql, "anchor->>'artifact_id' = $1") {
-		return
-	}
-	switch {
-	case strings.Contains(sql, openAnchorsMarker):
+	switch sql {
+	case openAnchoredMarksQuery(asksAnchorTarget), openAnchoredMarksQuery(commentsAnchorTarget):
 		c.open.Add(1)
-	case strings.Contains(sql, closedAnchorsMarker):
+	case closedAnchoredRowsQuery:
 		c.closed.Add(1)
+	case clearedClosedRowsQuery:
+		c.cleared.Add(1)
 	}
 }
 
@@ -78,11 +77,14 @@ func (c *anchorQueryCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d
 	return ctx
 }
 
-func (c *anchorQueryCounter) reads() (int64, int64) { return c.open.Load(), c.closed.Load() }
+func (c *anchorQueryCounter) reads() (open, closed, cleared int64) {
+	return c.open.Load(), c.closed.Load(), c.cleared.Load()
+}
 
 func (c *anchorQueryCounter) reset() {
 	c.open.Store(0)
 	c.closed.Store(0)
+	c.cleared.Store(0)
 }
 
 func (c *anchorQueryCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
@@ -165,7 +167,7 @@ func seedAnchoredAsk(t *testing.T, service *Service, artifactID, askID, quote, s
 
 const (
 	openAnchorReadsPerRefresh   = 2
-	closedAnchorReadsPerRefresh = 2
+	closedAnchorReadsPerRefresh = 1
 )
 
 func TestAnEditRefreshesItsAnchorsOncePerTransaction(t *testing.T) {
@@ -195,9 +197,9 @@ func TestAnEditRefreshesItsAnchorsOncePerTransaction(t *testing.T) {
 	if _, err := service.SnapshotVersion(joinedCtx, artifactID, alice); err != nil {
 		t.Fatalf("snapshot version: %v", err)
 	}
-	if open, closed := counter.reads(); open != openAnchorReadsPerRefresh || closed != closedAnchorReadsPerRefresh {
-		t.Fatalf("anchor reads = %d open and %d closed, want %d and %d: one refresh pass per edit",
-			open, closed, openAnchorReadsPerRefresh, closedAnchorReadsPerRefresh)
+	if open, closed, cleared := counter.reads(); open != openAnchorReadsPerRefresh || closed != closedAnchorReadsPerRefresh || cleared != 0 {
+		t.Fatalf("anchor reads = %d open, %d closed and %d unplaced closed, want %d, %d and none: one refresh pass per edit",
+			open, closed, cleared, openAnchorReadsPerRefresh, closedAnchorReadsPerRefresh)
 	}
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the edit: %v", err)
@@ -280,9 +282,9 @@ func TestANamedVersionRefreshesAnchorsWithNoLiveWriteOfItsOwn(t *testing.T) {
 	if _, err := namedVersion(t, service, artifactID, "rewritten", alice); err != nil {
 		t.Fatalf("write named version: %v", err)
 	}
-	if open, closed := counter.reads(); open != openAnchorReadsPerRefresh || closed != closedAnchorReadsPerRefresh {
-		t.Fatalf("anchor reads = %d open and %d closed, want %d and %d: a named version refreshes anchors",
-			open, closed, openAnchorReadsPerRefresh, closedAnchorReadsPerRefresh)
+	if open, closed, cleared := counter.reads(); open != openAnchorReadsPerRefresh || closed != closedAnchorReadsPerRefresh || cleared != 0 {
+		t.Fatalf("anchor reads = %d open, %d closed and %d unplaced closed, want %d, %d and none: a named version refreshes anchors",
+			open, closed, cleared, openAnchorReadsPerRefresh, closedAnchorReadsPerRefresh)
 	}
 
 	var encoded []byte
@@ -295,6 +297,27 @@ func TestANamedVersionRefreshesAnchorsWithNoLiveWriteOfItsOwn(t *testing.T) {
 	}
 	if !refreshed.Orphaned {
 		t.Fatalf("refreshed anchor = %#v, want it orphaned by the rewrite", refreshed)
+	}
+}
+
+func TestOnlyASettlementReadsTheClosedAnchorsAClearLeftUnplaced(t *testing.T) {
+	t.Parallel()
+	service, artifactID, counter := countedService(t)
+	seedServiceText(t, service, artifactID, "before the anchored quote and after")
+	seedAnchoredAsk(t, service, artifactID, "00000000-0000-4000-8000-0000000000a4", "anchored quote", "anchored quote")
+
+	counter.reset()
+	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{
+		Op: "replace", Find: "before", With: "BEFORE",
+	}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+		t.Fatalf("edit the document: %v", err)
+	}
+	if _, _, cleared := counter.reads(); cleared != 0 {
+		t.Fatalf("the edit read the unplaced closed anchors %d time(s), want none", cleared)
+	}
+	settleCurrentGeneration(t, service, artifactID)
+	if _, _, cleared := counter.reads(); cleared != 1 {
+		t.Fatalf("the settlement read the unplaced closed anchors %d time(s), want once", cleared)
 	}
 }
 

@@ -30,7 +30,7 @@ The live-stream relay also writes agent-stop and late-answer diagnostic lines.
 
 ## Upload alignment
 
-Each successful whole-document Markdown upload writes an INFO line:
+Each whole-document Markdown upload that replaces a document's text writes an INFO line once its transaction commits:
 
 ```text
 msg="dispatch: an upload orphaned the open anchors of blocks its alignment's bound left undecided" artifact=<artifact-id> orphans=<count>
@@ -40,6 +40,7 @@ msg="dispatch: an upload orphaned the open anchors of blocks its alignment's bou
 It includes fallen-back parts and unfinished searches in degraded parts, not anchors whose text the upload deleted elsewhere.
 A markless open anchor counts when its stored block id identifies one such live block.
 An upload under the bound logs zero, even when it deletes anchored text.
+An upload whose transaction rolls back writes no line, and a document created from Markdown, which holds no anchors yet, writes none.
 
 
 ## Handler error lines

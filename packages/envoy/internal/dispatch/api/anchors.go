@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, input *model.AnchorInput, kind docs.MarkKind, rowID string, actor model.Actor) (*model.Anchor, string, *docs.VersionResult, error) {
+func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, input *model.AnchorInput, kind docs.MarkKind, rowID string, actor model.Actor, pending func(model.Anchor)) (*model.Anchor, string, *docs.VersionResult, error) {
 	if input == nil {
 		return nil, "", nil, nil
 	}
@@ -77,6 +77,9 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 	if anchored.BlockID != "" {
 		anchor.BlockID = &anchored.BlockID
 	}
+	if pending != nil {
+		pending(anchor)
+	}
 
 	snapshot, err := s.deps.Docs.SnapshotVersion(ctx, artifact.ID, actor)
 	if err != nil {
@@ -87,6 +90,23 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 		return &anchor, artifact.Name, &snapshot, nil
 	}
 	return &anchor, artifact.Name, nil, nil
+}
+
+func anchorTheWriteLeft(ledger *docs.Ledger, id string, anchor *model.Anchor) *model.Anchor {
+	if ledger == nil || anchor == nil {
+		return anchor
+	}
+	refreshed, moved := ledger.RefreshedAnchor(anchor.ArtifactID, id)
+	if !moved {
+		return anchor
+	}
+	left := withRefreshedPlace(*anchor, refreshed)
+	return &left
+}
+
+func withRefreshedPlace(anchor, refreshed model.Anchor) model.Anchor {
+	anchor.Quote, anchor.Orphaned, anchor.BlockID = refreshed.Quote, refreshed.Orphaned, refreshed.BlockID
+	return anchor
 }
 
 func (s *server) loadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner, artifactRef string) (model.Artifact, error) {

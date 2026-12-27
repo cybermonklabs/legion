@@ -163,12 +163,6 @@ func blockRunText(block *pmdoc.Node) string {
 	return text.String()
 }
 
-func awaitDurableRoomUpdates(t *testing.T, service *Service, artifactID string) {
-	t.Helper()
-	awaitRoomAppends(t, service, artifactID, "reach persistence", service.waitForPendingUpdates)
-	awaitRoomAppends(t, service, artifactID, "become durable", service.waitForDurableAppends)
-}
-
 func uploadCommittedNotPublished(t *testing.T, service *Service, artifactID, markdown string) {
 	t.Helper()
 	precondition := liveDocumentToken(t, service, artifactID)
@@ -228,7 +222,7 @@ func TestTheStampOnlySettlementRefreshesItsAnchors(t *testing.T) {
 		held := anchorCommentOn(t, service, artifactID, "beta")
 
 		editAsPeer(t, service, artifactID, splitKeepingTheBlockID(t, "beta"))
-		awaitDurableRoomUpdates(t, service, artifactID)
+		waitForLandedAppends(t, service, artifactID)
 
 		commitTheStampAlone(t, service, artifactID, func() {
 			state := service.room(artifactID)
@@ -266,7 +260,7 @@ func TestTheStampOnlySettlementRefreshesItsAnchors(t *testing.T) {
 		held := anchorCommentOn(t, service, artifactID, "beta")
 
 		editAsPeer(t, service, artifactID, repeatTheBlockID(t, "Tail.", "Other."))
-		awaitDurableRoomUpdates(t, service, artifactID)
+		waitForLandedAppends(t, service, artifactID)
 		uploadCommittedNotPublished(t, service, artifactID, "Other.\n\nTail.\n")
 		switch block, cleared := anchorBlockAndClear(t, service, "comments", anchoredStageComment); {
 		case block != "":
@@ -294,7 +288,7 @@ func TestTheStampOnlySettlementRefreshesItsAnchors(t *testing.T) {
 		held := anchorCommentOn(t, service, artifactID, "beta")
 
 		editAsPeer(t, service, artifactID, repeatTheBlockID(t, "Tail.", "Other."))
-		awaitDurableRoomUpdates(t, service, artifactID)
+		waitForLandedAppends(t, service, artifactID)
 		uploadCommittedNotPublished(t, service, artifactID, "Other.\n\nTail.\n")
 
 		requireBackfilledBlockIDs(t, service, artifactID, 1)

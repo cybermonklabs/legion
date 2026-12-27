@@ -68,7 +68,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 
 - The editing session owns a document's typed input, above the editor view (`src/editing-session.ts`):
   a host opens each connection and mounts each view through it, and a view goes only through it, so a teardown cannot drop input the editor has not read.
-  Before a view goes, the session has it take that input, an open composition and a DOM change ProseMirror's observer has not read among it, through the construction's `saveInputBeforeTeardown` (`src/flush-input.ts`), which reads `EditorView`'s undeclared DOM observer, whose members `tests/flush-input.test.ts` holds.
+  Before a view goes, the session has it take that input, an open composition, a DOM change ProseMirror's observer has not read and a paste the editor put off past a composition (`src/composition-paste.ts`) among it, through the construction's `saveInputBeforeTeardown` (`src/flush-input.ts`), which reads `EditorView`'s undeclared DOM observer, whose members `tests/flush-input.test.ts` holds.
   A host that can wait, as after a socket close, tears down once the session's save settles.
   A host that cannot, as on an unmount, only starts the save:
   its row is still stored, because the store's close is queued after each write already asked of it (`src/pending-sync.ts`, `destroy`).

@@ -111,20 +111,20 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 	}
 	event := &e
 	var ownerProject *string
-	if locked == nil {
-		lockEventOwner(batch, event, &event.Project)
-	} else if owner, owned := eventOwnerLock(e); !owned {
-		lockEventOwner(batch, event, &event.Project)
-	} else if project, held := (*locked)[owner]; held {
-		ownerProject = project
-	} else {
-		project := new(string)
-		lockEventOwner(batch, event, project)
-		if *locked == nil {
-			*locked = make(map[store.Owner]*string, 1)
+	if owner, owned := eventOwnerLock(e); locked != nil && owned {
+		if project, held := (*locked)[owner]; held {
+			ownerProject = project
+		} else {
+			project := new(string)
+			lockEventOwner(batch, event, project)
+			if *locked == nil {
+				*locked = make(map[store.Owner]*string, 1)
+			}
+			(*locked)[owner] = project
+			ownerProject = project
 		}
-		(*locked)[owner] = project
-		ownerProject = project
+	} else {
+		lockEventOwner(batch, event, &event.Project)
 	}
 	storedPayload, storedLogins, storedClosedAt := `$6`, `null::jsonb`, `null::timestamptz`
 	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify}

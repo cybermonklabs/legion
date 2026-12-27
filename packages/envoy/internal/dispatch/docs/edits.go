@@ -3435,9 +3435,7 @@ func carryReplacedBlockIDs(next *pmdoc.Node, at pmdoc.TextblockAt, r pmdoc.Range
 	}
 	blocks := writtenBlockOrder(next)
 	if halves := heldHalves(blocks, held, at, r, fragment); len(halves) > 0 {
-		for _, half := range halves[1:] {
-			half.SetID(pmdoc.MintBlockID())
-		}
+		pmdoc.StampFreshBlockIDs(next, halves[1:]...)
 		return
 	}
 	if at.Node.Type != "paragraph" || len(fragment.Children) == 0 || fragment.Children[0].Type != "paragraph" {
@@ -3461,17 +3459,7 @@ func stampWrittenBlockIDs(before, after *pmdoc.Node) {
 	for last >= first && behind >= first && before.Children[behind].EqualWithBlockIDs(after.Children[last]) {
 		last, behind = last-1, behind-1
 	}
-	for index := first; index <= last; index++ {
-		pmdoc.Walk(after.Children[index], func(node *pmdoc.Node) bool {
-			if node.Type == "text" || isInlineLeaf(node) {
-				return true
-			}
-			if node.ID() == "" {
-				node.SetID(pmdoc.MintBlockID())
-			}
-			return true
-		})
-	}
+	pmdoc.EnsureBlockIDsInRange(after, first, last)
 }
 
 func blockSpliceRefusal(with, written string, err error) error {

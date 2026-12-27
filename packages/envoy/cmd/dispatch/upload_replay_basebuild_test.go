@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -173,14 +172,10 @@ func heldInPlace(before, after []replayBlock) [][2]replayBlock {
 
 func settledReplay(t *testing.T, ctx context.Context, p *dispatchProcess, database *pgx.Conn, artifactID string) {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Minute)
 	owes := func() bool {
 		var owed bool
 		if err := database.QueryRow(ctx, `select exists (select 1 from doc_settlements_pending where artifact_id = $1::uuid)`, artifactID).Scan(&owed); err != nil {
 			t.Fatalf("read whether %s owes a settlement: %v", artifactID, err)
-		}
-		if owed && time.Now().After(deadline) {
-			t.Fatalf("%s still owes a settlement after 15m", artifactID)
 		}
 		return owed
 	}
@@ -188,8 +183,8 @@ func settledReplay(t *testing.T, ctx context.Context, p *dispatchProcess, databa
 		testwait.UntilPolling(t, 2*oneAnswerSettleDelay, fmt.Sprintf("%s to owe no settlement", artifactID), func() (string, bool) {
 			return "owed", !owes()
 		})
-		answer := quiesceWithin(t, ctx, p, 2*time.Minute)
-		if answer.status == http.StatusGatewayTimeout && answer.code() == "TEST_HOOK_TIMEOUT" && time.Now().Before(deadline) {
+		answer := quiesceReplay(t, p)
+		if answer.status == http.StatusGatewayTimeout && answer.code() == "TEST_HOOK_TIMEOUT" {
 			continue
 		}
 		if answer.status != http.StatusOK {
@@ -201,11 +196,9 @@ func settledReplay(t *testing.T, ctx context.Context, p *dispatchProcess, databa
 	}
 }
 
-func quiesceWithin(t *testing.T, ctx context.Context, p *dispatchProcess, bound time.Duration) httpAnswer {
+func quiesceReplay(t *testing.T, p *dispatchProcess) httpAnswer {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, bound)
-	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, p.url("/api/v1/artifacts/_test/quiesce"), nil)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, p.url("/api/v1/artifacts/_test/quiesce"), nil)
 	if err != nil {
 		t.Fatalf("build the quiesce request: %v", err)
 	}
@@ -214,7 +207,7 @@ func quiesceWithin(t *testing.T, ctx context.Context, p *dispatchProcess, bound 
 	}
 	response, err := dispatchTestClient.Do(request)
 	if err != nil {
-		t.Fatalf("POST /api/v1/artifacts/_test/quiesce: no answer within %s: %v", bound, err)
+		t.Fatalf("POST /api/v1/artifacts/_test/quiesce: no answer by the test's give-up: %v", err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	body, err := io.ReadAll(response.Body)

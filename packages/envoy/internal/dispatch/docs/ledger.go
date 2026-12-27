@@ -36,6 +36,7 @@ type Ledger struct {
 	rebuilds        []string
 	readBacks       map[string]pmdoc.WrittenReadBack
 	wholeTexts      map[string]wholeText
+	uploads         []uploadOrphans
 	owedSettlements []string
 	announced       []ledgerAnnouncement
 	flushes         []*RoomFlush
@@ -834,6 +835,7 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	l.noteAppended()
 	l.flushes = nil
 	l.creditRooms()
+	l.logUploads()
 	return nil
 }
 
@@ -949,6 +951,7 @@ func (l *Ledger) Discard() {
 	l.flushes = nil
 	l.readBacks = nil
 	l.wholeTexts = nil
+	l.uploads = nil
 	l.latest = nil
 	l.blockIndexes = nil
 	l.referenced = nil
@@ -1193,6 +1196,27 @@ func (l *Ledger) wroteWholeText(artifactID, markdown string, tree *pmdoc.Node, r
 		l.wholeTexts = make(map[string]wholeText, 1)
 	}
 	l.wholeTexts[artifactID] = wholeText{markdown: markdown, schemaVersion: pmdoc.DocumentSince(tree), repaired: repaired}
+}
+
+type uploadOrphans struct {
+	artifactID string
+	orphans    int
+}
+
+func (l *Ledger) uploaded(artifactID string, orphans int) {
+	if l == nil {
+		return
+	}
+	l.uploads = append(l.uploads, uploadOrphans{artifactID: artifactID, orphans: orphans})
+}
+
+func (l *Ledger) logUploads() {
+	uploads := l.uploads
+	l.uploads = nil
+	for _, upload := range uploads {
+		l.service.log().Info("dispatch: an upload orphaned the open anchors of blocks its alignment's bound left undecided",
+			"artifact", upload.artifactID, "orphans", upload.orphans)
+	}
 }
 
 func (l *Ledger) SchemaVersionOf(artifactID, markdown string) int {

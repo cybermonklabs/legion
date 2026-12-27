@@ -611,8 +611,13 @@ const markSweepTTL = time.Minute
 
 func newUnrecordedMarkService(t *testing.T) (*Service, string, func(age time.Duration)) {
 	t.Helper()
+	return newUnrecordedMarkServiceAs(t, "")
+}
+
+func newUnrecordedMarkServiceAs(t *testing.T, id string) (*Service, string, func(age time.Duration)) {
+	t.Helper()
 	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "")
+	artifactID := createIssueDocumentAs(t, database, 1, id, "")
 	service := New(Deps{
 		Store:             database,
 		Events:            events.NewBroker(),
@@ -1739,7 +1744,7 @@ func refreshLiveAnchors(t *testing.T, service *Service, artifactID string) ([]an
 	defer tx.Rollback(ctx)
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	rows, _, err := service.anchoredMarks(joined, tx, artifactID)
+	rows, err := service.openAnchoredMarks(joined, tx, artifactID)
 	if err != nil {
 		t.Fatalf("list open anchors: %v", err)
 	}

@@ -182,9 +182,10 @@ func (s *Service) FillAnchorArtifactSpellings(ctx context.Context) (int64, error
 		slog.Info("dispatch: the anchor artifact spelling fill has nothing to do: every anchor names its document in the canonical spelling")
 		return 0, nil
 	}
-	if _, err := s.store.Pool.Exec(ctx, `
+	if err := s.store.Pool.QueryRow(ctx, `
 		update anchor_artifact_spelling_fill set started_at = coalesce(started_at, now())
-	`); err != nil {
+		returning started_at
+	`).Scan(new(time.Time)); err != nil {
 		return 0, fmt.Errorf("record the start of the anchor artifact spelling fill: %w",
 			store.ProgressRowGone(ErrAnchorArtifactSpellingFillGone, err))
 	}
@@ -295,9 +296,10 @@ func (s *Service) respellAnchorArtifact(ctx context.Context, table string, kind 
 		}
 	}
 
-	if _, err := tx.Exec(ctx, fmt.Sprintf(`
+	if err := tx.QueryRow(ctx, fmt.Sprintf(`
 		update anchor_artifact_spelling_fill set %s = %s + 1
-	`, table, table)); err != nil {
+		returning %s
+	`, table, table, table)).Scan(new(int64)); err != nil {
 		return false, fmt.Errorf("count the %s anchor %s on the spelling fill's record: %w",
 			table, id, store.ProgressRowGone(ErrAnchorArtifactSpellingFillGone, err))
 	}

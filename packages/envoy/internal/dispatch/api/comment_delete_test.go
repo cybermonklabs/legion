@@ -132,6 +132,81 @@ func TestDeleteCommentClearsEveryCopyOfItsBody(t *testing.T) {
 	}
 }
 
+func TestAWriteOfAResolvedCommentBuildsItsRefreshEventFromTheWrite(t *testing.T) {
+	t.Parallel()
+	const claim, replaceWith, rewritten = "The withdrawn claim about beta.", "the withdrawn replacement", "The claim about beta, rewritten."
+	for _, write := range []struct {
+		name   string
+		make   func(t *testing.T, rig *anchorRig) model.Comment
+		run    func(t *testing.T, rig *anchorRig, id string)
+		body   string
+		absent []string
+	}{
+		{name: "the delete of a resolved comment", body: "", absent: []string{claim},
+			make: func(t *testing.T, rig *anchorRig) model.Comment {
+				comment := rig.comment(t, claim, "beta", nil)
+				rig.post(t, "resolve the comment", "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{})
+				return comment
+			},
+			run: func(t *testing.T, rig *anchorRig, id string) { deleteThreadComment(t, rig.handler, id, "alice") }},
+		{name: "the delete of a rejected suggestion", body: "", absent: []string{"Suggested.", replaceWith},
+			make: func(t *testing.T, rig *anchorRig) model.Comment {
+				suggestion := rig.suggestion(t, "beta", replaceWith, nil)
+				rig.post(t, "reject the suggestion", "/api/v1/comments/"+suggestion.ID+"/reject", map[string]any{})
+				return suggestion
+			},
+			run: func(t *testing.T, rig *anchorRig, id string) { deleteThreadComment(t, rig.handler, id, "") }},
+		{name: "the edit of a resolved comment", body: rewritten, absent: []string{claim},
+			make: func(t *testing.T, rig *anchorRig) model.Comment {
+				comment := rig.comment(t, claim, "beta", nil)
+				rig.post(t, "resolve the comment", "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{})
+				return comment
+			},
+			run: func(t *testing.T, rig *anchorRig, id string) {
+				rig.postPatch(t, "edit the resolved comment's body", "/api/v1/comments/"+id, map[string]any{"body": rewritten})
+			}},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			rig := newPeerAnchorRig(t, anchorEventSpec)
+			comment := write.make(t, rig)
+			peerDeletesTheAnchoredBlock(t, rig)
+			after := lastEventID(t, rig.database)
+
+			write.run(t, rig, comment.ID)
+
+			var raw []byte
+			if err := rig.database.Pool.QueryRow(context.Background(), `
+				select payload from events
+				where type = 'comment.anchor_refreshed' and payload->>'id' = $1 and id > $2 order by id desc limit 1
+			`, comment.ID, after).Scan(&raw); err != nil {
+				t.Fatalf("the write stored no comment.anchor_refreshed of %s after the event %d: %v", comment.ID, after, err)
+			}
+			var payload struct {
+				Body       string          `json:"body"`
+				Suggestion json.RawMessage `json:"suggestion"`
+				Anchor     *anchorFields   `json:"anchor"`
+			}
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				t.Fatalf("decode the stored comment.anchor_refreshed %s: %v", raw, err)
+			}
+			if payload.Body != write.body {
+				t.Errorf("the stored comment.anchor_refreshed carries the body %q, want %q, the body the write left", payload.Body, write.body)
+			}
+			if len(payload.Suggestion) > 0 && string(payload.Suggestion) != "null" {
+				t.Errorf("the stored comment.anchor_refreshed carries the suggestion %s, want none", payload.Suggestion)
+			}
+			if payload.Anchor == nil || payload.Anchor.BlockID != nil {
+				t.Errorf("the stored comment.anchor_refreshed carries the anchor %v, want one naming no block once the peer deleted it", payload.Anchor)
+			}
+			for _, text := range write.absent {
+				if strings.Contains(string(raw), text) {
+					t.Errorf("the stored comment.anchor_refreshed holds %q, text the write took away: %s", text, raw)
+				}
+			}
+		})
+	}
+}
+
 func TestDeleteCommentClearsItsSuggestion(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

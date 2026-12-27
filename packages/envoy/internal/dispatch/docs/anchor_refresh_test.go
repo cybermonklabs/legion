@@ -744,8 +744,7 @@ func TestAWriteBesideThousandsOfAnchoredCommentsCostsAtMostTwiceOneBesideNone(t 
 		t.Fatalf("insert the anchored comments: %v", err)
 	}
 	for _, document := range []string{plain, anchored} {
-		waitForLandedAppends(t, service, document)
-		service.settleRoom(document, 0)
+		settleCurrentGeneration(t, service, document)
 	}
 	placed := func() int {
 		t.Helper()
@@ -791,5 +790,62 @@ func TestAWriteBesideThousandsOfAnchoredCommentsCostsAtMostTwiceOneBesideNone(t 
 	}
 	if count := placed(); count != writeCostComments {
 		t.Errorf("%d of the %d anchored comments read their mark found on its paragraph after the writes, want every one", count, writeCostComments)
+	}
+}
+
+func TestASettlementPlacesAClosedAnchorAgainOnceItRepairsTheRepeatedIDThatClearedIt(t *testing.T) {
+	t.Parallel()
+	for _, closed := range []struct {
+		name, table, insert string
+		kind                MarkKind
+	}{
+		{name: "a resolved comment", table: "comments", kind: MarkComment, insert: resolvedCommentInsert},
+		{name: "an answered ask", table: "asks", kind: MarkAsk, insert: answeredAskInsert},
+	} {
+		t.Run(closed.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			alice := model.Actor{Kind: "user", ID: "alice"}
+			seedServiceText(t, service, artifactID, "Alpha beta.\n\nOutro.\n")
+			settleCurrentGeneration(t, service, artifactID)
+			const id = "00000000-0000-4000-8000-0000000000d2"
+			anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: closed.kind, ID: id, By: alice}, "beta", nil)
+			if err != nil {
+				t.Fatalf("mark beta with the %s mark %s: %v", closed.kind, id, err)
+			}
+			held := anchored.BlockID
+			if held == "" {
+				t.Fatal("the mark's create recorded no block id")
+			}
+			insertUploadRow(t, service, closed.table, closed.insert, id, map[string]any{
+				"artifact_id": artifactID, "mark_id": id, "version": 1,
+				"quote": "beta", "orphaned": false, "block_id": held,
+			})
+
+			editAsPeer(t, service, artifactID, splitKeepingTheBlockID(t, "beta"))
+			waitForLandedAppends(t, service, artifactID)
+			if _, err := namedVersion(t, service, artifactID, "Named before the settlement", alice); err != nil {
+				t.Fatalf("name a version before the settlement: %v", err)
+			}
+			if block, cleared := anchorBlockAndClear(t, service, closed.table, id); block != "" || cleared != held {
+				t.Fatalf("after the named version %s names the block %q and records cleared_block_id %q, want none and the clear of %q: its mark lies in the second holder of the repeated id",
+					closed.name, block, cleared, held)
+			}
+
+			settleCurrentGeneration(t, service, artifactID)
+			repaired := persistedProofTree(t, service.store, artifactID)
+			if len(repaired.Children) != 3 {
+				t.Fatalf("the stored document holds %d blocks, want the two halves of the split and the paragraph after them", len(repaired.Children))
+			}
+			later := repaired.Children[1].ID()
+			if later == "" || later == held {
+				t.Fatalf("the settlement left the marked half holding %q, want an id of its own", later)
+			}
+			if block, cleared := anchorBlockAndClear(t, service, closed.table, id); block != later || cleared != held {
+				t.Errorf("after the settlement repaired the repeat %s names the block %q and records cleared_block_id %q, want %q, the half its mark lies in, and the earlier clear of %q",
+					closed.name, block, cleared, later, held)
+			}
+		})
 	}
 }

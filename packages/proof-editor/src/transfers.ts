@@ -3,9 +3,10 @@
  * copy, a cut, a paste, a paste onto selected table cells (a grid paste), a drop of a drag of this
  * editor's own, a drop from another editor or window, and a move of blocks by a block's handle.
  * Every plugin whose rule turns on how text arrived reads this one decision rather than inferring
- * it from the state: the block ids' (./editor/schema/block-ids-plugin.ts), the record marks'
- * (./record-mark-copies.ts), the clipboard's (./clipboard-paste.ts), the paste put off past a
- * composition (./composition-paste.ts) and the block handle's (./outliner-controls.ts).
+ * it from the state: the block ids' (./editor/schema/block-ids-plugin.ts, ./block-id-transfers.ts),
+ * the record marks' (./record-mark-copies.ts), the clipboard's (./clipboard-paste.ts), the paste
+ * put off past a composition (./composition-paste.ts) and the block handle's
+ * (./outliner-controls.ts).
  *
  * The plugin's `handleDOMEvents.paste` and `.drop`, which run before every later plugin's and
  * before prosemirror-view's own handlers, classify each paste and drop event and run its handling
@@ -51,7 +52,9 @@ export interface Arrival {
   /** A drop of this editor's own drag (`view.dragging`) or of a block's handle, rather than of
    *  another editor's or window's; false for every paste. */
   readonly local: boolean;
-  /** A local drop that deletes what it drags where it stood. */
+  /** A local drop that deletes what it drags where it stood. prosemirror-view decides this again
+   *  from the drop event's own keys (`dragMoves`), whatever was held as the drag began, so the
+   *  drop of the editor's own drag reads it there too (`dropMoves`). */
   readonly move: boolean;
   /** Read from the clipboard's plain text alone, as prosemirror-view parses a paste that prefers
    *  plain text, a clipboard with no HTML and a paste into code. */
@@ -162,17 +165,33 @@ function pasteArrival(
   };
 }
 
+const NAVIGATOR = typeof navigator === "undefined" ? null : navigator;
+
+const COPY_MODIFIER =
+  NAVIGATOR !== null &&
+  ((/Apple Computer/.test(NAVIGATOR.vendor) &&
+    (/Mobile\/\w+/.test(NAVIGATOR.userAgent) || NAVIGATOR.maxTouchPoints > 2)) ||
+    /Mac/.test(NAVIGATOR.platform))
+    ? "altKey"
+    : "ctrlKey";
+
+function dropMoves(view: EditorView, event: DragEvent): boolean {
+  const moves = view.someProp("dragCopies", (copies) => !copies(event));
+  return moves ?? !event[COPY_MODIFIER];
+}
+
 function dropArrival(
   view: EditorView,
   plain: boolean,
   html: string,
-  spent: OpenCut | null
+  spent: OpenCut | null,
+  event: DragEvent | null
 ): Arrival {
   const dragging = view.dragging;
   return {
     kind: "drop",
     local: dragging !== null,
-    move: dragging?.move === true,
+    move: dragging !== null && (event === null ? dragging.move : dropMoves(view, event)),
     plain: dragging === null && plain,
     grid: false,
     handle: false,
@@ -262,7 +281,7 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
     if (open !== null) return;
     const spent = spend(view.state);
     const arrival = view.dragging
-      ? dropArrival(view, false, "", spent)
+      ? dropArrival(view, false, "", spent, null)
       : pasteArrival(view, plain, html, spent);
     const record: Open = { arrival, event: null, deferred: false };
     open = record;
@@ -381,7 +400,7 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
             const data: DataTransfer | null | undefined = event.dataTransfer;
             const html = data?.getData("text/html") ?? "";
             const plain = data ? clipboardText(data) !== "" && html === "" : false;
-            return dropArrival(view, plain, html, spent);
+            return dropArrival(view, plain, html, spent, event);
           }),
       },
       transformPastedHTML(html, view) {

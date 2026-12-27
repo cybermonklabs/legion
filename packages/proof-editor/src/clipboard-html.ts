@@ -100,7 +100,8 @@ export function decideClipboardBlockIds(
   html: string,
   keeps: ((id: string, place: number) => boolean) | null
 ): string {
-  if (!html.includes(BLOCK_ID_DOM_ATTR) && !html.includes(SLICE_ATTR)) return html;
+  const names = html.toLowerCase();
+  if (!names.includes(BLOCK_ID_DOM_ATTR) && !names.includes(SLICE_ATTR)) return html;
   const fragment = parseFragment(TEMPLATE_CONTEXT, html, { scriptingEnabled: false });
   const places = new Map<string, number>();
   let changed = false;
@@ -120,7 +121,7 @@ export function decideClipboardBlockIds(
     element.attrs.splice(index, 1);
     changed = true;
   }
-  return changed ? serialize(fragment) : html;
+  return changed ? serialize(fragment, { scriptingEnabled: false }) : html;
 }
 
 function cellRows(node: HtmlParent, rows: HtmlElement[]): HtmlElement[] {

@@ -378,7 +378,7 @@ func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcom
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
-	if err := s.refreshAnchors(ctx, tx, room, settled, SettlementActor, ""); err != nil {
+	if err := s.refreshSettledAnchors(ctx, tx, room, settled, SettlementActor); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	if err := st.ledger.runQueue(ctx, nil); err != nil {

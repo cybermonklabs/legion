@@ -189,6 +189,20 @@ describe("a copy of marked words", () => {
     });
   });
 
+  test("a drag begun without the copy modifier and dropped with it copies: the source keeps the mark, and the copy carries none", async () => {
+    await withEditor(DOCUMENT, ({ view }) => {
+      const id = commentOn(view, BETA_GAMMA);
+      select(view, BETA_GAMMA.from, BETA_GAMMA.to);
+      replayDrag(view, true, () => afterBlock(view, "Other text."), undefined, false);
+
+      expect(view.state.doc.child(0).textContent).toBe("Alpha beta gamma.");
+      expect(view.state.doc.child(2).textContent).toBe("beta gamma");
+      expect(markedIn(view.state.doc, "Alpha beta gamma.", id)).toBe("beta gamma");
+      expect(markedIn(view.state.doc, "beta gamma", id)).toBe("");
+      expect(spansOf(view.state.doc, id)).toEqual(["beta gamma"]);
+    });
+  });
+
   test("copy into the next paragraph's start: the pasted words carry no mark of the comment", async () => {
     await withEditor(DOCUMENT, ({ view }) => {
       const id = commentOn(view, { from: 7, to: 18 });
@@ -353,6 +367,19 @@ describe("marked words put back", () => {
       const id = commentOn(view, BETA_GAMMA);
       select(view, BETA_GAMMA.from, BETA_GAMMA.to);
       replayDrag(view, true, () => afterBlock(view, "Other text."));
+
+      expect(view.state.doc.child(0).textContent).toBe("Alpha .");
+      expect(view.state.doc.child(2).textContent).toBe("beta gamma");
+      expect(markedIn(view.state.doc, "beta gamma", id)).toBe("beta gamma");
+      expect(spansOf(view.state.doc, id)).toEqual(["beta gamma"]);
+    });
+  });
+
+  test("a drag begun with the copy modifier and dropped without it moves: the moved words carry the mark", async () => {
+    await withEditor(DOCUMENT, ({ view }) => {
+      const id = commentOn(view, BETA_GAMMA);
+      select(view, BETA_GAMMA.from, BETA_GAMMA.to);
+      replayDrag(view, false, () => afterBlock(view, "Other text."), undefined, true);
 
       expect(view.state.doc.child(0).textContent).toBe("Alpha .");
       expect(view.state.doc.child(2).textContent).toBe("beta gamma");

@@ -1368,7 +1368,17 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 			t.Run(half.name, func(t *testing.T) {
 				rig := newPeerAnchorRig(t, seedShort)
 				comment := rig.comment(t, "On "+half.quote+".", half.quote, nil)
+				resolved := rig.comment(t, "Resolved on "+half.quote+".", half.quote, nil)
+				rig.post(t, "resolve the comment", "/api/v1/comments/"+resolved.ID+"/resolve", map[string]any{})
+				ask := rig.ask(t, "Is "+half.quote+" right?", half.quote)
+				rig.post(t, "resolve the ask", "/api/v1/asks/"+ask.ID+"/resolve",
+					map[string]any{"kind": "resolved", "reason": "Decided elsewhere."})
 				held := *comment.Anchor.BlockID
+				requireAll := func(when string, want placement) {
+					rig.requireComment(t, when+" (open comment)", comment.ID, want)
+					rig.requireComment(t, when+" (resolved comment)", resolved.ID, want)
+					rig.requireAsk(t, when+" (closed ask)", ask.ID, want)
+				}
 				peer := rig.peer(t)
 
 				peer.edit(t, func(tree *pmdoc.Node) error { return splitPeerBlock(tree, "beta", held) })
@@ -1377,24 +1387,25 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 					map[string]any{"summary": "Named before the settlement"})
 
 				if half.quote == "Alpha" {
-					rig.requireComment(t, "after a named version written before the repeat was repaired",
-						comment.ID, placement{quote: "Alpha", block: new(held), anchorBlock: held})
+					requireAll("after a named version written before the repeat was repaired",
+						placement{quote: "Alpha", block: new(held), anchorBlock: held})
 					rig.settlePeerUpdates(t)
-					rig.requireComment(t, "after the settlement repaired the repeat", comment.ID,
+					requireAll("after the settlement repaired the repeat",
 						placement{quote: "Alpha", block: new(held), anchorBlock: held})
 					return
 				}
-				rig.requireComment(t, "after a named version written before the repeat was repaired",
-					comment.ID, placement{quote: "beta"})
-				rig.requireCleared(t, "after a named version written before the repeat was repaired",
-					"comments", comment.ID, held)
+				const beforeRepair = "after a named version written before the repeat was repaired"
+				requireAll(beforeRepair, placement{quote: "beta"})
+				rig.requireCleared(t, beforeRepair+" (open comment)", "comments", comment.ID, held)
+				rig.requireCleared(t, beforeRepair+" (resolved comment)", "comments", resolved.ID, held)
+				rig.requireCleared(t, beforeRepair+" (closed ask)", "asks", ask.ID, held)
 
 				rig.settlePeerUpdates(t)
 				repaired := rig.blockID(t, "beta.")
 				if repaired == held {
 					t.Fatalf("the settlement left the repeated id %q on the later half", held)
 				}
-				rig.requireComment(t, "after the settlement repaired the repeat", comment.ID,
+				requireAll("after the settlement repaired the repeat",
 					placement{quote: "beta", block: new(repaired), anchorBlock: repaired})
 			})
 		}
@@ -1442,8 +1453,14 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 
 		peer.edit(t, func(tree *pmdoc.Node) error { return splitPeerBlock(tree, "beta", held) })
 		peer.barrier(t)
-		if _, err := rig.documents.BackfillBlockIDs(context.Background()); err != nil {
+		reports, err := rig.documents.BackfillBlockIDs(context.Background())
+		if err != nil {
 			t.Fatalf("run the block id backfill: %v", err)
+		}
+		for _, report := range reports {
+			if report.Err != nil {
+				t.Fatalf("backfill document %s: %v", report.ArtifactID, report.Err)
+			}
 		}
 
 		repaired := rig.blockID(t, "beta.")
@@ -2036,6 +2053,15 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 				}
 			}
 			t.Fatalf("no table row of the document opens with the cell Alpha one")
+			return ""
+		}},
+		{name: "two table rows", blocks: "| Key | Value |\n| --- | --- |\n| First | Alpha one |\n| Bravo two | Second |\n", holder: func(t *testing.T, rig *anchorRig) string {
+			for _, block := range *rig.blocks(t).Blocks {
+				if block.Table != nil {
+					return block.ID
+				}
+			}
+			t.Fatalf("the document holds no table block")
 			return ""
 		}},
 	} {

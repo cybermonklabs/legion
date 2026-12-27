@@ -487,6 +487,7 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
+	ask.Anchor = anchorTheWriteLeft(ledger, ask.ID, ask.Anchor)
 	if login := directPersonLogin(actor); login != "" {
 		var closedAt *time.Time
 		switch {

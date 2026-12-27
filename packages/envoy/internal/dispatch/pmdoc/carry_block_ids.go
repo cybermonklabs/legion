@@ -68,25 +68,51 @@ func carryBlockIDsWithin(next, live *Node, written map[string]string, budget int
 	if next == nil || live == nil {
 		return nil, nil
 	}
-	compared := StripAnchorMarks(live)
-	held, err := twinBlocks(compared, live)
-	if err != nil {
-		return nil, fmt.Errorf("pmdoc: the live document without its anchor marks holds other blocks: %w", err)
+	comparedLive := stripAnchorMarksShared(live)
+	var held map[*Node]*Node
+	if comparedLive != live {
+		var err error
+		held, err = twinBlocks(comparedLive, live)
+		if err != nil {
+			return nil, fmt.Errorf("pmdoc: the live document without its anchor marks holds other blocks: %w", err)
+		}
+	}
+	liveOf := func(block *Node) *Node {
+		if held == nil {
+			return block
+		}
+		return held[block]
+	}
+	comparedNext := stripAnchorMarksShared(next)
+	var uploaded map[*Node]*Node
+	if comparedNext != next {
+		var err error
+		uploaded, err = twinBlocks(comparedNext, next)
+		if err != nil {
+			return nil, fmt.Errorf("pmdoc: the uploaded document without its anchor marks holds other blocks: %w", err)
+		}
+	}
+	nextOf := func(block *Node) *Node {
+		if uploaded == nil {
+			return block
+		}
+		return uploaded[block]
 	}
 	named := blockIDCounts(next)
 	stands := &StandIns{live: live, parsed: next, blocks: map[*Node]*Node{}, unread: map[*Node]bool{}}
-	alignment := alignUpload(compared, next, written, budget)
+	alignment := alignUpload(comparedLive, comparedNext, written, budget)
 	for block, pair := range alignment.pairs {
+		heldBlock := liveOf(block)
 		if pair.standsIn {
-			stands.blocks[held[block]] = pair.next
+			stands.blocks[heldBlock] = nextOf(pair.next)
 		}
 		if pair.carry == nil {
 			continue
 		}
-		carryID(pair.carry, block, named)
+		carryID(nextOf(pair.carry), heldBlock, named)
 	}
 	for block := range alignment.unread {
-		stands.unread[held[block]] = true
+		stands.unread[liveOf(block)] = true
 	}
 	return stands, nil
 }
@@ -103,7 +129,7 @@ func carryID(next, live *Node, named map[string]int) {
 }
 
 func UnchangedUploadedBlock(next, live *Node) bool {
-	return equalNodeMarks(next, StripAnchorMarks(live), unchangedWrittenAttrs, sameWrittenMark)
+	return equalNodeMarks(stripAnchorMarksShared(next), stripAnchorMarksShared(live), unchangedWrittenAttrs, sameWrittenMark)
 }
 
 func unchangedWrittenAttrs(n, o *Node) bool {

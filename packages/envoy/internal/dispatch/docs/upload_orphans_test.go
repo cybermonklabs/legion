@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -91,16 +92,7 @@ func TestAnUploadLogsOnlyTheOrphansOfBlocksItsBoundLeavesUnread(t *testing.T) {
 			if _, err := joinedReplaceText(service, artifactID, row.upload+keptOutside, model.Actor{Kind: "user", ID: "alice"}); err != nil {
 				t.Fatalf("upload: %v", err)
 			}
-			var counts []int
-			for line := range strings.Lines(logs.String()[start:]) {
-				var logged struct {
-					Artifact string `json:"artifact"`
-					Orphans  *int   `json:"orphans"`
-				}
-				if err := json.Unmarshal([]byte(line), &logged); err == nil && logged.Artifact == artifactID && logged.Orphans != nil {
-					counts = append(counts, *logged.Orphans)
-				}
-			}
+			counts := loggedOrphanCounts(logs.String()[start:], artifactID)
 			if len(counts) != 1 || counts[0] != row.orphans {
 				t.Errorf("upload's orphan counts = %v, want exactly [%d]", counts, row.orphans)
 			}
@@ -113,4 +105,40 @@ func TestAnUploadLogsOnlyTheOrphansOfBlocksItsBoundLeavesUnread(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAnUploadWhoseTransactionRollsBackLogsNoOrphanCount(t *testing.T) {
+	t.Parallel()
+	logs, _ := testLogger(slog.LevelInfo)
+	service, artifactID := newTestServiceTo(t, slog.New(slog.NewJSONHandler(logs, nil)))
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Kept paragraph.\n")
+	precondition := liveDocumentToken(t, service, artifactID)
+	start := logs.Len()
+	refused := errors.New("the caller refuses the transaction after the upload")
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		if _, err := service.ReplaceText(ctx, artifactID, "Changed paragraph.\n", model.Actor{Kind: "user", ID: "alice"}, precondition); err != nil {
+			return err
+		}
+		return refused
+	}); !errors.Is(err, refused) {
+		t.Fatalf("the rolled-back upload = %v, want the caller's refusal", err)
+	}
+	if counts := loggedOrphanCounts(logs.String()[start:], artifactID); len(counts) != 0 {
+		t.Errorf("the rolled-back upload logged the orphan counts %v, want none", counts)
+	}
+}
+
+func loggedOrphanCounts(logs, artifactID string) []int {
+	var counts []int
+	for line := range strings.Lines(logs) {
+		var logged struct {
+			Artifact string `json:"artifact"`
+			Orphans  *int   `json:"orphans"`
+		}
+		if err := json.Unmarshal([]byte(line), &logged); err == nil && logged.Artifact == artifactID && logged.Orphans != nil {
+			counts = append(counts, *logged.Orphans)
+		}
+	}
+	return counts
 }

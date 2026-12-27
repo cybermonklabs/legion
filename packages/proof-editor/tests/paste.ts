@@ -1,7 +1,6 @@
 import { type Node as ProseMirrorNode, type ResolvedPos, Slice } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import { CellSelection, cellAround } from "@milkdown/kit/prose/tables";
-import { dropPoint } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import * as proseView from "@milkdown/kit/prose/view";
 import * as Y from "yjs";
@@ -173,14 +172,20 @@ export function pointerBelow(view: EditorView, pos: number): { clientX: number; 
   return { clientX: pointers, clientY: below };
 }
 
+/**
+ * Drags `view`'s selection and drops it where `landing` says, through the view's own drop
+ * handling: `move` is whether the drag began without the copy modifier, as `view.dragging` keeps
+ * it, and `moveAtDrop` whether the drop event came without it, which prosemirror-view reads again
+ * at the drop. The drop event holds both platforms' copy modifiers or neither.
+ */
 export function replayDrag(
   view: EditorView,
   move: boolean,
   landing: () => { after: number; pointer?: number },
-  during?: () => void
+  during?: () => void,
+  moveAtDrop = move
 ): void {
-  const dragged = view.state.selection.content();
-  view.dragging = { slice: dragged, move };
+  view.dragging = { slice: view.state.selection.content(), move };
   try {
     during?.();
     const { after, pointer } = landing();
@@ -189,21 +194,15 @@ export function replayDrag(
     const to = pointer ?? after + block.nodeSize;
     const { clientX, clientY } = pointerBelow(view, after);
     view.posAtCoords = () => ({ inside: -1, pos: to });
-    let slice = dragged;
-    view.someProp("transformPasted", (transform) => {
-      slice = transform(slice, view, false);
-    });
     const event = new window.DragEvent("drop", { cancelable: true });
-    Object.defineProperties(event, { clientX: { value: clientX }, clientY: { value: clientY } });
-    if (view.someProp("handleDrop", (handleDrop) => handleDrop(view, event, slice, move))) return;
-    const insertAt = dropPoint(view.state.doc, to, slice) ?? to;
-    const tr = view.state.tr;
-    if (move) tr.deleteSelection();
-    const pos = tr.mapping.map(insertAt);
-    const single = slice.openStart === 0 && slice.openEnd === 0 && slice.content.childCount === 1;
-    if (single && slice.content.firstChild) tr.replaceRangeWith(pos, pos, slice.content.firstChild);
-    else tr.replaceRange(pos, pos, slice);
-    view.dispatch(tr.setMeta("uiEvent", "drop"));
+    Object.defineProperties(event, {
+      altKey: { value: !moveAtDrop },
+      clientX: { value: clientX },
+      clientY: { value: clientY },
+      ctrlKey: { value: !moveAtDrop },
+      dataTransfer: { value: new window.DataTransfer() },
+    });
+    view.dispatchEvent(event);
   } finally {
     view.dragging = null;
   }

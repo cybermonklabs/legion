@@ -452,9 +452,9 @@ export interface ProofEditorConstruction {
   setAccess(access: ProofEditorAccess): void;
   destroy(): Promise<void>;
   /** Has the editor take the input its page holds that it has not read yet, an open
-   *  composition's text among it, and answers once `saved` says that input is a saved row
-   *  (`./flush-input.ts`). A host calls it before it tears the editor down: the teardown would
-   *  lose that input. */
+   *  composition's text and a paste put off past it among it, and answers once `saved` says that
+   *  input is a saved row (`./flush-input.ts`). A host calls it before it tears the editor down:
+   *  the teardown would lose that input. */
   saveInputBeforeTeardown(saved: () => Promise<void>): Promise<void>;
   readonly view: EditorView;
 }

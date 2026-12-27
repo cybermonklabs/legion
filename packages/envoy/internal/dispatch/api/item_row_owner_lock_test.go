@@ -805,7 +805,7 @@ func readyAnchorArtifactSpellingFill(t *testing.T) lockedItemWrite {
 	other := uploadVersionsTo(t, fixture.handler, fixture.issueKey, "other.md", "Another passage.\n")
 	if _, err := fixture.database.Pool.Exec(ctx,
 		`update asks set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text)) where id = $1`,
-		askID, strings.ToUpper(fixture.artifactID)); err != nil {
+		askID, "{"+fixture.artifactID+"}"); err != nil {
 		t.Fatalf("store the ask's document in a legacy spelling: %v", err)
 	}
 
@@ -824,7 +824,7 @@ func readyAnchorArtifactSpellingFill(t *testing.T) lockedItemWrite {
 		meanwhile: func(t *testing.T, holder pgx.Tx) {
 			if _, err := holder.Exec(ctx,
 				`update asks set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text)) where id = $1`,
-				askID, strings.ToUpper(other)); err != nil {
+				askID, "{"+other+"}"); err != nil {
 				t.Fatalf("re-anchor the ask to the other document while the fill waits: %v", err)
 			}
 		},

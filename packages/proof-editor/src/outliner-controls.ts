@@ -446,7 +446,6 @@ export const outlinerControlsPlugin = $prose(
           if (!source) return;
           event.preventDefault();
           event.stopPropagation();
-          // The editor's own drop handlers never see this drop, so it is classified here.
           const arrival = handleDrop(view);
           const at = destination(event);
           hideLine();

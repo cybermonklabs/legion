@@ -287,11 +287,14 @@ func (s *server) openAsk(
 			r.Context(), tx, routeName(r.Context()), *owner.IssueKey, actor, adviceAsks{excluded: []string{rowID}}, *status, "ask.opened", true,
 		)
 	}
-	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, docs.MarkAsk, rowID, actor)
+	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, docs.MarkAsk, rowID, actor, func(anchor model.Anchor) {
+		registerNewAskAnchor(ledger, &ask, anchor, deref(issueSpec), actor)
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
+	anchor = anchorTheWriteLeft(ledger, rowID, anchor)
 
 	options, err := encodeJSON(input.Options)
 	if err != nil {
@@ -426,6 +429,26 @@ func (s *server) openAsk(
 		text: ask.Question, title: ask.Question, source: source, question: true, record: true,
 	})
 	return ask, advice, suggestions, true
+}
+
+func registerNewAskAnchor(ledger *docs.Ledger, ask *model.Ask, anchor model.Anchor, spec string, actor model.Actor) {
+	ledger.RegisterPendingAnchor(docs.PendingAnchor{
+		ID: ask.ID, Kind: docs.MarkAsk, Anchor: anchor, Open: true,
+		Event: func(context.Context, pgx.Tx) (func(docs.AnchorRefresh) (model.Event, error), error) {
+			return func(refreshed docs.AnchorRefresh) (model.Event, error) {
+				row := *ask
+				moved := withRefreshedPlace(*row.Anchor, refreshed.Anchor)
+				row.Anchor = &moved
+				payload := model.NewAskEventPayload(row, model.ReferenceChanges{}, refs.AskScopeOf(row, spec))
+				orphanedBefore := refreshed.OrphanedBefore
+				payload.ClearedBlockID, payload.OrphanedBefore = refreshed.ClearedBlockID, &orphanedBefore
+				return model.Event{
+					IssueKey: row.IssueKey, ArtifactID: row.ArtifactID,
+					Type: "ask.anchor_refreshed", Actor: actor, Payload: payload,
+				}, nil
+			}, nil
+		},
+	})
 }
 
 type editAskInput struct {
@@ -678,7 +701,6 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 	if err != nil {
 		return model.Ask{}, previous, nil, err
 	}
-	// An edit of an ask's words made for a run (store.WithRun, which withinGoingRun puts on a
 	var askNode graphstore.Uncaused
 	if askWordsChanged(previous, ask) {
 		askNode, err = graphstore.PlanChangedForRun(ctx, editedAt, actor, func() (graphstore.Node, error) {
@@ -698,6 +720,7 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 			return model.Ask{}, previous, nil, err
 		}
 	}
+	ask.Anchor = anchorTheWriteLeft(ledger, ask.ID, ask.Anchor)
 	payload := model.NewAskEditEventPayload(ask, previous, actor, askChanges, scope)
 	if rewrite != nil {
 		payload.Rewrite, payload.Quiet = rewrite, true

@@ -837,22 +837,6 @@ func listItemAttrs(item *Node) Attrs {
 	return Attrs{Core: core}
 }
 
-func holdsBlockID(fragment, block *Node) bool {
-	if fragment == nil || block == nil {
-		return false
-	}
-	id, ok := storedBlockID(block)
-	if !ok {
-		return false
-	}
-	held := false
-	walkBlockIDs(fragment, func(other string) bool {
-		held = other == id
-		return !held
-	})
-	return held
-}
-
 func normalizeCut(out, original *Node, rows *CutRows) *Node {
 	switch out.Type {
 	case "blockquote", "bullet_list", "ordered_list", "footnote_definition", "table_row", "table_cell", "table_header":

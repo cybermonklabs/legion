@@ -72,7 +72,6 @@ func (s *server) lockedCommentForCorrection(
 	return comment, true
 }
 
-// refuseNotTheAuthor answers 403 NOT_AUTHOR to a correction of a post - kind is "comment" or
 func refuseNotTheAuthor(w http.ResponseWriter, r *http.Request, kind, verb string, author, writer model.Actor) {
 	writeError(w, r, apicode.NotAuthor, fmt.Sprintf(
 		"only the %s author may %s it: Dispatch records %s as its author, and this request writes as %s",
@@ -152,8 +151,7 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	anchorAsTheWriteLeftIt(ledger, &comment)
-	payload, err := s.commentEventPayload(r.Context(), tx, &comment, artifactName, commentEventThread{}, model.ReferenceChanges{})
+	payload, err := s.commentEventPayload(r.Context(), tx, ledger, &comment, artifactName, commentEventThread{}, model.ReferenceChanges{})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -167,7 +165,7 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	comment, err = s.hydrateWrittenComment(r.Context(), tx, actor, comment)
+	comment, err = s.hydrateWrittenComment(r.Context(), tx, ledger, actor, comment)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -325,7 +323,6 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	anchorAsTheWriteLeftIt(ledger, &comment)
 	var commentNode graphstore.Uncaused
 	if previousBody != comment.Body {
 		if commentNode, err = planCommentChangedForRun(r.Context(), tx, comment, editedAt, actor); err != nil {
@@ -340,7 +337,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			return
 		}
 	}
-	payload, logins, err := s.commentCorrectionPayload(r.Context(), tx, &comment, artifactName, referenceChanges)
+	payload, logins, err := s.commentCorrectionPayload(r.Context(), tx, ledger, &comment, artifactName, referenceChanges)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -419,7 +416,6 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
 }
 
-// (deleteComment), each made for a run (store.WithRun, which withinGoingRun puts on a request
 func planCommentChangedForRun(ctx context.Context, tx pgx.Tx, comment model.Comment, at time.Time, by model.Actor) (graphstore.Uncaused, error) {
 	if store.RunOf(ctx) == "" {
 		return graphstore.Uncaused{}, nil
@@ -718,8 +714,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		}
 		events = append(events, versionEvent)
 	}
-	anchorAsTheWriteLeftIt(ledger, &comment)
-	payload, err := s.commentEventPayload(r.Context(), tx, &comment, artifactName, commentEventThread{}, model.ReferenceChanges{})
+	payload, err := s.commentEventPayload(r.Context(), tx, ledger, &comment, artifactName, commentEventThread{}, model.ReferenceChanges{})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -734,7 +729,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	events = append(events, event)
-	comment, err = s.hydrateWrittenComment(r.Context(), tx, actor, comment)
+	comment, err = s.hydrateWrittenComment(r.Context(), tx, ledger, actor, comment)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

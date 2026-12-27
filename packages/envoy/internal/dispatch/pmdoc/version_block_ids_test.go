@@ -118,7 +118,7 @@ func TestAVersionsBlocksTakeIDsDerivedFromTheArtifactAndTheirContent(t *testing.
 			},
 		},
 		{
-			name: "two blocks of equal content take ranks 0 and 1",
+			name: "two blocks of equal content take ranks 0 and 1, and deleting one leaves rank 0",
 			check: func(t *testing.T) {
 				twice := stampedIDs(t, stampedArtifact, "Same.\n\nSame.\n\nTail.\n")
 				if twice["0"] == twice["1"] {
@@ -126,6 +126,7 @@ func TestAVersionsBlocksTakeIDsDerivedFromTheArtifactAndTheirContent(t *testing.
 				}
 				once := stampedIDs(t, stampedArtifact, "Same.\n\nTail.\n")
 				requireStampedID(t, "rank 0 of one paragraph of that content", once, "0", twice["0"])
+				requireStampedID(t, "the paragraph after them", once, "1", twice["2"])
 			},
 		},
 		{
@@ -136,14 +137,6 @@ func TestAVersionsBlocksTakeIDsDerivedFromTheArtifactAndTheirContent(t *testing.
 				requireStampedID(t, "the paragraph that moved", after, "1", before["0"])
 				requireStampedID(t, "the paragraph it moved past", after, "0", before["1"])
 				requireStampedID(t, "the paragraph that did not move", after, "2", before["2"])
-			},
-		},
-		{
-			name: "the first of two equal paragraphs deleted: the one left takes rank 0's id",
-			check: func(t *testing.T) {
-				before := stampedIDs(t, stampedArtifact, "Same.\n\nSame.\n\nTail.\n")
-				after := stampedIDs(t, stampedArtifact, "Same.\n\nTail.\n")
-				requireStampedID(t, "the paragraph left", after, "0", before["0"])
 			},
 		},
 		{

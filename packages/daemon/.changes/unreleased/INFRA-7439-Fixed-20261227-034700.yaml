@@ -1,5 +1,0 @@
-kind: Fixed
-body: Work-back hooks accept valid same-phase testing and review returns when the task reads prior work without an implementation step.
-time: 2026-12-27T03:47:00Z
-custom:
-    Issue: INFRA-7439

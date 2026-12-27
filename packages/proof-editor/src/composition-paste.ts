@@ -7,9 +7,11 @@
  * a difference, so no paste rule of the editor sees it: neither the block-id plugin's
  * (./editor/schema/block-ids-plugin.ts) nor the copied-mark plugin's (./record-mark-copies.ts).
  * This plugin's `handleDOMEvents.paste` runs before prosemirror-view's own handler and takes such
- * a paste instead: it keeps the clipboard's `text/html` and `text/plain`, prevents the browser's
- * paste, and pastes them through the view's own paste once the composition has ended and the
- * page is read (`afterTheComposition`, `readThePage`), as every other paste goes.
+ * a paste instead: where the file intake takes no file of it (./file-insertion.ts), it keeps the
+ * clipboard's `text/html` and `text/plain`, prevents the browser's paste, and pastes them through
+ * the view's own paste once the composition has ended and the page is read
+ * (`afterTheComposition`, `readThePage`), as every other paste goes, or at once where the view's
+ * input is taken before a teardown first (`pasteWhatWaits`).
  *
  * A paste whose event carries no clipboard data is one prosemirror-view captures through a hidden
  * element it reads 50 ms later (`capturePaste`), with the original event, whose missing data the
@@ -33,6 +35,7 @@ import {
   type EditorView,
 } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import { takePastedFiles } from "./file-insertion";
 import { afterTheComposition, readThePage } from "./progressive-build";
 import { arriveLater, deferArrival, type PasteData } from "./transfers";
 
@@ -62,15 +65,27 @@ function replay(view: EditorView, { html, text, prefers }: PasteData): void {
   else view.pasteHTML(html, event);
 }
 
-async function replayAfterTheComposition(
-  view: EditorView,
-  event: ClipboardEvent,
-  captured: PasteData
-): Promise<void> {
+const waiting = new WeakMap<EditorView, { event: ClipboardEvent; captured: PasteData }[]>();
+
+/**
+ * Pastes now, in the order they came, the pastes `view` put off past a composition that have not
+ * gone in yet, so a teardown loses none of them (./flush-input.ts). Each goes in once: here, or
+ * when its composition ends.
+ */
+export function pasteWhatWaits(view: EditorView): void {
+  const pastes = waiting.get(view);
+  if (pastes === undefined) return;
+  waiting.delete(view);
+  for (const { event, captured } of pastes) {
+    arriveLater(view, event, captured, () => replay(view, captured));
+  }
+}
+
+async function pasteAfterTheComposition(view: EditorView): Promise<void> {
   await afterTheComposition(view);
   if (view.isDestroyed) return;
   readThePage(view);
-  arriveLater(view, event, captured, () => replay(view, captured));
+  pasteWhatWaits(view);
 }
 
 /** prosemirror-view's own test for Android, where a paste during a composition is the editor's. */
@@ -121,6 +136,7 @@ export const compositionPastePlugin = $prose(
             const data: DataTransfer | null | undefined = event.clipboardData;
             if (view.composing && !ANDROID) {
               if (!data) return false;
+              if (takePastedFiles(view, event)) return true;
               const captured: PasteData = {
                 html: data.getData("text/html"),
                 text: data.getData("text/plain"),
@@ -128,7 +144,10 @@ export const compositionPastePlugin = $prose(
               };
               event.preventDefault();
               deferArrival(view, event);
-              void replayAfterTheComposition(view, event, captured);
+              const pastes = waiting.get(view);
+              if (pastes === undefined) waiting.set(view, [{ event, captured }]);
+              else pastes.push({ event, captured });
+              void pasteAfterTheComposition(view);
               return true;
             }
             return data ? false : capture(view, event);

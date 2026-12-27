@@ -8,10 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -41,19 +41,10 @@ type pastVersionAnswer struct {
 	Tree     *pastVersionNode `json:"markdown_tree"`
 }
 
-func pastVersionInline(nodeType string) bool {
-	switch nodeType {
-	case "text", "hardbreak", "image", "html", "footnote_reference":
-		return true
-	default:
-		return false
-	}
-}
-
 func blockIDsOf(tree *pastVersionNode) (ids, paths []string) {
 	var walk func(node *pastVersionNode, path string, root bool)
 	walk = func(node *pastVersionNode, path string, root bool) {
-		if !root && !pastVersionInline(node.Type) {
+		if !root && !slices.Contains(inlineNodeTypes, node.Type) {
 			id, _ := node.Attrs["blockId"].(string)
 			ids = append(ids, id)
 			paths = append(paths, node.Type+" at "+path)
@@ -86,18 +77,28 @@ func readPastVersion(t *testing.T, p *dispatchProcess, artifactID string, number
 	t.Helper()
 	header := asUser(dispatchTestLogin)
 	header.Set("Dispatch-Trees", "1")
-	answer := p.send(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/versions/"+strconv.Itoa(number), "", header)
-	if answer.status != http.StatusOK {
-		t.Fatalf("read version %d: %s", number, answer)
+	var reads [2]pastVersionAnswer
+	for index, query := range []string{"", "?blocks=true"} {
+		target := "/api/v1/artifacts/" + artifactID + "/versions/" + strconv.Itoa(number) + query
+		answer := p.send(t, http.MethodGet, target, "", header)
+		if answer.status != http.StatusOK {
+			t.Fatalf("read %s: %s", target, answer)
+		}
+		if err := json.Unmarshal(answer.body, &reads[index]); err != nil {
+			t.Fatalf("decode %s: %v: %s", target, err, answer.body)
+		}
+		if reads[index].Tree == nil {
+			t.Fatalf("%s answers no markdown_tree: %s", target, answer.body)
+		}
 	}
-	var read pastVersionAnswer
-	if err := json.Unmarshal(answer.body, &read); err != nil {
-		t.Fatalf("decode version %d: %v: %s", number, err, answer.body)
+	plain, blocked := reads[0], reads[1]
+	plainIDs, paths := blockIDsOf(plain.Tree)
+	blockedIDs, _ := blockIDsOf(blocked.Tree)
+	if plain.Markdown != blocked.Markdown || !slices.Equal(plainIDs, blockedIDs) {
+		t.Errorf("version %d reads %q with the block ids %q (%q) without blocks=true, and %q with the block ids %q with it; want one text and one id for each block",
+			number, plain.Markdown, plainIDs, paths, blocked.Markdown, blockedIDs)
 	}
-	if read.Tree == nil {
-		t.Fatalf("version %d answers no markdown_tree: %s", number, answer.body)
-	}
-	return read
+	return plain
 }
 
 func downloadPastVersion(t *testing.T, p *dispatchProcess, artifactID string, number int) string {
@@ -127,13 +128,8 @@ func storedVersionTree(t *testing.T, ctx context.Context, database *pgx.Conn, te
 
 func awaitStoredVersionTree(t *testing.T, ctx context.Context, database *pgx.Conn, text string) []byte {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
 	return testwait.Until(t, fmt.Sprintf("the text_trees row of %q", text), func() ([]byte, bool) {
-		tree, held := storedVersionTree(t, ctx, database, text)
-		if !held && time.Now().After(deadline) {
-			t.Fatalf("no text_trees row of %q after 30s", text)
-		}
-		return tree, held
+		return storedVersionTree(t, ctx, database, text)
 	})
 }
 

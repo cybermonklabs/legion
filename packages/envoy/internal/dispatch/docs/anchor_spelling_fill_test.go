@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -10,7 +11,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -20,20 +23,32 @@ const (
 	anchorSpellingFillNothing  = "dispatch: the anchor artifact spelling fill has nothing to do: every anchor names its document in the canonical spelling"
 )
 
+const (
+	letteredDocumentID     = "abcdef01-2345-4678-9abc-def012345678"
+	letteredLongDocumentID = "fedcba98-7654-4321-8fed-cba987654321"
+)
+
+func newServiceOnALetteredDocument(t *testing.T) (*Service, string) {
+	t.Helper()
+	database := storetest.Open(t)
+	document := createIssueDocumentAs(t, database, 1, letteredDocumentID, "# First")
+	return newTestServiceOnTo(t, database, nil), document
+}
+
 //nolint:paralleltest // it sets the process's default logger (logtest.SetDefault).
 func TestTheAnchorArtifactSpellingFillCanonicalisesEveryCastableSpelling(t *testing.T) {
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	ctx := context.Background()
-	service, document := newTestService(t)
+	service, document := newServiceOnALetteredDocument(t)
 	seedServiceText(t, service, document, "Alpha beta.\n")
 
 	var longDocument string
 	if err := service.store.Pool.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-		values ('DOC-1', 'DOC', $1, 'Long', 'doc', '{"kind":"user","id":"alice"}')
+		insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
+		values ($2, 'DOC-1', 'DOC', $1, 'Long', 'doc', '{"kind":"user","id":"alice"}')
 		returning id::text
-	`, strings.Repeat("s", graphstore.MaxAddressBytes)).Scan(&longDocument); err != nil {
+	`, strings.Repeat("s", graphstore.MaxAddressBytes), letteredLongDocumentID).Scan(&longDocument); err != nil {
 		t.Fatalf("seed the document whose address is past the store's bound: %v", err)
 	}
 
@@ -169,7 +184,7 @@ func TestTheAnchorArtifactSpellingFillCountsTheWholeRewriteAcrossAStop(t *testin
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	ctx := context.Background()
-	service, document := newTestService(t)
+	service, document := newServiceOnALetteredDocument(t)
 	seedServiceText(t, service, document, "Alpha beta.\n")
 	createIssueDocument(t, service.store, 2, "Other.\n")
 
@@ -242,7 +257,7 @@ func TestTheAnchorArtifactSpellingFillCountsTheWholeRewriteAcrossAStop(t *testin
 func TestTheSweepKeepsARewrittenRowsRestoredMark(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	service, artifactID, age := newUnrecordedMarkService(t)
+	service, artifactID, age := newUnrecordedMarkServiceAs(t, letteredDocumentID)
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	commentID := insertAnchoredComment(t, service, artifactID, "brown")
 	if _, err := service.store.Pool.Exec(ctx, `
@@ -270,6 +285,30 @@ func TestTheSweepKeepsARewrittenRowsRestoredMark(t *testing.T) {
 	}
 	if anchor := loadCommentAnchor(t, service, commentID); anchor.Quote != "brown" || anchor.Orphaned {
 		t.Fatalf("the comment after the sweep = %#v, want it on %q and not orphaned", anchor, "brown")
+	}
+}
+
+func TestARespellWhoseFillRecordIsGoneCommitsNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	service, document := newServiceOnALetteredDocument(t)
+	seedServiceText(t, service, document, "Alpha beta.\n")
+	const commentID = "00000000-0000-4000-8000-0000000000b3"
+	legacy := `"` + strings.ToUpper(document) + `"`
+	if _, err := service.store.Pool.Exec(ctx, `
+		insert into comments (id, issue_key, author, body, anchor)
+		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'A comment', $2::jsonb)
+	`, commentID, fmt.Sprintf(`{"artifact_id":%s,"mark_id":"m-gone-record","version":1,"quote":"beta"}`, legacy)); err != nil {
+		t.Fatalf("seed the comment spelled in upper case: %v", err)
+	}
+	if _, err := service.store.Pool.Exec(ctx, `delete from anchor_artifact_spelling_fill`); err != nil {
+		t.Fatalf("delete the fill's record: %v", err)
+	}
+	if _, err := service.respellAnchorArtifact(ctx, "comments", refs.ItemComment, commentID); !errors.Is(err, ErrAnchorArtifactSpellingFillGone) {
+		t.Fatalf("the respell with no fill record = %v, want ErrAnchorArtifactSpellingFillGone", err)
+	}
+	if held := anchorArtifactID(t, service, "comments", commentID); held != legacy {
+		t.Errorf("the comment holds artifact_id %s after the refused respell, want %s, its spelling before", held, legacy)
 	}
 }
 

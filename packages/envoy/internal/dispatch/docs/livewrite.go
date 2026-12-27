@@ -38,6 +38,7 @@ type liveWrite struct {
 	forkRead           forkReadMark
 	anchorsTree        *pmdoc.Node
 	removedMarkBlocks  map[pmdoc.MarkRef]markRecord
+	uploadVerdicts     map[anchorRowKey]markRecord
 	readTree           *pmdoc.Node
 	credits            map[string]model.Actor
 	creditedBy         map[string]persistence.Version
@@ -85,6 +86,26 @@ func (w *liveWrite) recordRemovedMarks(removed map[pmdoc.MarkRef]markRecord) {
 		if _, recorded := w.removedMarkBlocks[ref]; !recorded {
 			w.removedMarkBlocks[ref] = record
 		}
+	}
+}
+
+func (w *liveWrite) recordUploadVerdicts(rows []anchoredMark, decided map[anchorRowKey]markRecord) {
+	for _, row := range rows {
+		key := row.rowKey()
+		verdict, judged := decided[key]
+		if !judged {
+			continue
+		}
+		if _, removed := w.removedMarkBlocks[row.markRef()]; removed {
+			continue
+		}
+		if _, recorded := w.uploadVerdicts[key]; recorded {
+			continue
+		}
+		if w.uploadVerdicts == nil {
+			w.uploadVerdicts = make(map[anchorRowKey]markRecord, len(decided))
+		}
+		w.uploadVerdicts[key] = verdict
 	}
 }
 

@@ -135,7 +135,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		return settleDone, st.abandon(err)
 	}
 	if !versioning {
-		if err := s.refreshAnchors(ctx, tx, room, st.versioned, st.credit.versionActor(), ""); err != nil {
+		if err := s.refreshSettledAnchors(ctx, tx, room, st.versioned, st.credit.versionActor()); err != nil {
 			return settleDone, st.abandon(err)
 		}
 	}

@@ -1501,9 +1501,10 @@ func TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould(t *testing.T) {
 				if err != nil {
 					t.Fatalf("parse the upload: %v", err)
 				}
-				compared := StripAnchorMarks(live)
+				compared := stripAnchorMarksShared(live)
+				comparedNext := stripAnchorMarksShared(unstamped)
 				written := writtenBlockIDs(unstamped)
-				if failure := theWholeSearchAgrees(compared, unstamped, written, alignForTest(compared, unstamped, written, alignBudget)); failure != "" {
+				if failure := theWholeSearchAgrees(compared, comparedNext, written, alignForTest(compared, comparedNext, written, alignBudget)); failure != "" {
 					t.Errorf("the search's pools and bounds change its answer: %s", failure)
 				}
 			}
@@ -1792,5 +1793,71 @@ func TestTheParsesStandInsRefuseATreeWhoseBlocksStandElsewhere(t *testing.T) {
 	}
 	if _, err := none.In(live, asUploadedCopy(fresh)); err == nil {
 		t.Error("a parse over no live document reads stand-ins for a live one, want a refusal")
+	}
+}
+
+func TestAnUploadSupplyingAnAnchorSpanKeepsTheOriginalParagraphsIDAndStandIn(t *testing.T) {
+	t.Parallel()
+	const liveMD = "# Original\n\nred Q\n\n# Copies\n"
+	for _, row := range []struct {
+		name   string
+		upload string
+	}{
+		{
+			name:   "comment span",
+			upload: "# Original\n\nred <span data-proof=\"comment\" data-id=\"c1\" data-by=\"user:x\">Q</span>\n\n# Copies\n\nred Q\n",
+		},
+		{
+			name:   "suggestion span",
+			upload: "# Original\n\nred <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"user:x\" data-kind=\"replace\">Q</span>\n\n# Copies\n\nred Q\n",
+		},
+		{
+			name:   "ask span",
+			upload: "# Original\n\nred <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"user:x\">Q</span>\n\n# Copies\n\nred Q\n",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, _, live, _ := liveMarkdown(t, liveMD)
+			if stripAnchorMarksShared(live) != live {
+				t.Fatal("stripAnchorMarksShared cloned a live document that holds no anchor marks")
+			}
+			parsed, aligned, _, err := ParseWritten(row.upload, live)
+			if err != nil {
+				t.Fatalf("ParseWritten: %v", err)
+			}
+			if stripAnchorMarksShared(parsed) == parsed {
+				t.Fatal("stripAnchorMarksShared returned the marked upload node unchanged")
+			}
+			if len(parsed.Children) != 4 {
+				t.Fatalf("parsed upload holds %d blocks, want 4", len(parsed.Children))
+			}
+			for index := range 3 {
+				if got, want := parsed.Children[index].ID(), live.Children[index].ID(); got != want {
+					t.Errorf("block %d has id %q, want live id %q", index, got, want)
+				}
+			}
+			copyID := parsed.Children[3].ID()
+			if copyID == "" {
+				t.Fatal("the inserted copy holds no id, want a fresh id")
+			}
+			for index, held := range live.Children {
+				if copyID == held.ID() {
+					t.Errorf("the inserted copy took live block %d's id %q, want a fresh id", index, copyID)
+				}
+			}
+			uploaded := asUploadedCopy(parsed)
+			stands, err := aligned.In(live, uploaded)
+			if err != nil {
+				t.Fatalf("the parse's stand-ins: %v", err)
+			}
+			wantStands := map[string]string{"0": "0", "1": "1", "2": "2"}
+			if got := alignStandPaths(live, uploaded, stands); !maps.Equal(got, wantStands) {
+				t.Errorf("the parse's stand-ins are %v, want %v", standInPaths(got), standInPaths(wantStands))
+			}
+			if !UnchangedUploadedBlock(parsed.Children[1], live.Children[1]) {
+				t.Error("UnchangedUploadedBlock = false for the marked original paragraph, want true")
+			}
+		})
 	}
 }

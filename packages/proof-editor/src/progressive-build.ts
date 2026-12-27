@@ -12,7 +12,7 @@ import type * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
 import { fragmentDiff } from "./fragment-diff";
 import { DOCUMENT_LOAD_META } from "./table-editing";
-import { publishUndrawnBlocks, type UndrawnNode } from "./undrawn-blocks";
+import { publishUndrawnBlocks, undrawnBlocksChanged, type UndrawnNode } from "./undrawn-blocks";
 
 // biome-ignore lint/suspicious/noExplicitAny: y-prosemirror's own key type.
 export type ProsemirrorMapping = Map<Y.AbstractType<any>, ProseMirrorNode | ProseMirrorNode[]>;
@@ -374,6 +374,7 @@ export async function buildTheDocumentInBatches({
     transaction: Y.Transaction
   ): void => {
     if (transaction.origin === ySyncPluginKey || view.isDestroyed) return;
+    undrawnBlocksChanged(view);
     writing = true;
     try {
       readThePage(view);
@@ -425,6 +426,7 @@ export async function buildTheDocumentInBatches({
       const content = convert(batch);
       built += content.childCount;
       place(content, batchesDone === 0);
+      undrawnBlocksChanged(view);
       if (batch.length > 0 && !open) {
         open = true;
         installTheWritePath();

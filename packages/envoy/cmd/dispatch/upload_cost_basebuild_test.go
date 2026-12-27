@@ -203,15 +203,11 @@ func startTimedServer(t *testing.T, ctx context.Context, binary string) timedSer
 func settledAndIndexed(t *testing.T, ctx context.Context, server timedServer, artifactID string) {
 	t.Helper()
 	settledReplay(t, ctx, server.process, server.database, artifactID)
-	deadline := time.Now().Add(15 * time.Minute)
 	testwait.UntilPolling(t, time.Second, fmt.Sprintf("%s to owe no block index", artifactID), func() (string, bool) {
 		var owed bool
 		if err := server.database.QueryRow(ctx, `select exists (select 1 from document_block_versions
 			where artifact_id = $1::uuid and (version is null or store_owed_at is not null))`, artifactID).Scan(&owed); err != nil {
 			t.Fatalf("read whether %s owes a block index: %v", artifactID, err)
-		}
-		if owed && time.Now().After(deadline) {
-			t.Fatalf("%s still owes a block index after 15m", artifactID)
 		}
 		return "owed", !owed
 	})

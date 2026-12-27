@@ -13,8 +13,9 @@ import * as Y from "yjs";
 import { constructProofEditor, createProofEditor, type ProofEditorConstruction } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { endOfTask } from "../src/progressive-build";
+import { serverBlockSchema } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
-import { pasteHtml, pastePlainText, withHTMLElementGlobal } from "./paste";
+import { pasteEvent, pasteHtml, pastePlainText, withHTMLElementGlobal } from "./paste";
 import {
   type Batch,
   BLOCKS,
@@ -209,6 +210,7 @@ interface MidBuild {
 
 interface Hooks {
   readonly afterwards?: (what: MidBuild) => void;
+  readonly blockSchema?: typeof serverBlockSchema;
   readonly heldAfterTheFirstBatch?: (what: MidBuild) => void;
   readonly inTheGap?: (what: MidBuild) => void;
   readonly seed?: (fragment: Y.XmlFragment) => void;
@@ -219,7 +221,7 @@ async function build(
   act: (what: MidBuild) => void = () => {},
   hooks: Hooks = {}
 ): Promise<Built> {
-  const { parseMarkdown } = await createHeadlessProof({});
+  const { parseMarkdown } = await createHeadlessProof({ blockSchema: hooks.blockSchema });
   const ydoc = new Y.Doc();
   const fragment = ydoc.getXmlFragment("prosemirror");
   prosemirrorToYXmlFragment(parseMarkdown(markdown), fragment);
@@ -250,6 +252,7 @@ async function build(
               if (view === undefined) throw new Error("the build never handed its view over");
               held({ fragment, root, view, ydoc });
             },
+      blockSchema: hooks.blockSchema,
       heatMapMode: "hidden",
       onBatch: (ids) => {
         const before = blocksBuilt(root);
@@ -536,6 +539,34 @@ describe("a document built in batches", () => {
     expect(written[1]?.blockId, "the block the id was set on holds none").not.toBe("");
     expect(written[1]?.blockId, "the id was left where it was set").not.toBe(undrawn);
     expect(holdersOf(written, undrawn)).toEqual([paragraph(UNDRAWN_PARAGRAPH)]);
+  });
+
+  test("a plain-text paste of a typed block whose id a peer gave a block not drawn yet, after a split read the undrawn ids, gives the paste a fresh id", async () => {
+    let written: WrittenBlock[] = [];
+    await build(paragraphs(UNDRAWN_DOCUMENT_BLOCKS), () => {}, {
+      blockSchema: serverBlockSchema,
+      heldAfterTheFirstBatch: ({ fragment, view, ydoc }) => {
+        if (view.state.doc.childCount >= UNDRAWN_DOCUMENT_BLOCKS) {
+          throw new Error("the build had drawn the whole document when the row acted");
+        }
+        caretIn(view, 0, paragraph(0).length);
+        view.dispatch(view.state.tr.split(view.state.selection.from));
+        const peer = peerOf(ydoc);
+        const blocks = peer.getXmlFragment("prosemirror");
+        (blocks.get(blocks.length - 1) as Y.XmlElement).setAttribute("blockId", "k");
+        sendToTheEditor(peer, ydoc);
+        caretIn(view, 0, paragraph(0).length);
+        withHTMLElementGlobal(() =>
+          pasteEvent(view, { text: ':::callout{#k kind="note" title="T"}\nPasted.\n:::\n' })
+        );
+        written = writtenBlocks(fragment);
+      },
+    });
+
+    const pasted = written.find((block) => block.text === "Pasted.");
+    expect(pasted, "the pasted callout in the Yjs document").toBeDefined();
+    expect(pasted?.blockId, "the pasted callout holds no id").not.toBe("");
+    expect(holdersOf(written, "k")).toEqual([paragraph(UNDRAWN_DOCUMENT_BLOCKS - 1)]);
   });
 
   test("a copy pasted while the build runs carries no mark of a comment on a block not drawn yet", async () => {

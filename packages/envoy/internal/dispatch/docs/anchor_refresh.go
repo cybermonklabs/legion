@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -28,30 +29,73 @@ func (m anchoredMark) markRef() pmdoc.MarkRef {
 	return pmdoc.MarkRef{Type: m.markType, ID: m.anchor.MarkID}
 }
 
-const (
-	openAnchorsMarker   = `/* open anchors */`
-	closedAnchorsMarker = `/* closed anchors */`
-)
+type anchorRowKey struct{ table, id string }
+
+func (m anchoredMark) rowKey() anchorRowKey {
+	return anchorRowKey{table: anchorTable(m.markType), id: m.id}
+}
 
 func openAnchoredMarksQuery(target anchorTarget) string {
 	return fmt.Sprintf(`
-			select `+openAnchorsMarker+` id::text, anchor, %s
+			select id::text, anchor, %s
 			from %s
 			where %s and %s
 			order by created_at, id
 		`, commentMarkType(target.table), target.table, target.anchoredOn(), target.open)
 }
 
-func closedAnchoredRowsQuery(target anchorTarget) string {
-	return fmt.Sprintf(`
-			select `+closedAnchorsMarker+` id::text, anchor, %s
-			from %s
-			where %s and (not (%s) or id = any($2::uuid[])) and not id = any($3::uuid[])
-			order by created_at, id
-		`, commentMarkType(target.table), target.table, namingABlock, target.open)
+var (
+	closedAnchoredRowsQuery = anchorTablesUnion(func(target anchorTarget) string {
+		return fmt.Sprintf(`%s and (not (%s) or id = any($2::uuid[])) and not id = any($3::uuid[])`, namingABlock, target.open)
+	})
+	clearedClosedRowsQuery = anchorTablesUnion(func(target anchorTarget) string {
+		return fmt.Sprintf(`%s and not (%s) and anchor->>'block_id' is null and anchor ? 'cleared_block_id'
+					and anchor->>'mark_id' = any($2::text[])`, target.anchoredOn(), target.open)
+	})
+)
+
+func anchorTablesUnion(where func(anchorTarget) string) string {
+	branches := make([]string, len(anchorTargets))
+	for index, target := range anchorTargets {
+		branches[index] = fmt.Sprintf(`
+				select %d as branch, id, created_at, anchor, %s as mark_type
+				from %s
+				where %s`, index, commentMarkType(target.table), target.table, where(target))
+	}
+	return `
+			select listed.id::text, listed.anchor, listed.mark_type
+			from (` + strings.Join(branches, `
+				union all`) + `
+			) as listed
+			order by listed.branch, listed.created_at, listed.id
+		`
 }
 
-func (s *Service) anchoredMarks(ctx context.Context, tx pgx.Tx, artifactID string) (open, closed []anchoredMark, err error) {
+func (s *Service) openAnchoredMarks(ctx context.Context, tx pgx.Tx, artifactID string) ([]anchoredMark, error) {
+	listed := make([][]anchoredMark, len(anchorTargets))
+	b := &pgx.Batch{}
+	queueOpenAnchoredMarks(b, artifactID, listed)
+	if err := tx.SendBatch(ctx, b).Close(); err != nil {
+		return nil, err
+	}
+	return mergeOpenAnchors(listed, pendingAnchorsOf(ctx, artifactID)), nil
+}
+
+func queueOpenAnchoredMarks(b *pgx.Batch, artifactID string, into [][]anchoredMark) {
+	for index, target := range anchorTargets {
+		b.Queue(openAnchoredMarksQuery(target), artifactID).Query(scanAnchoredRows(target.table, false, &into[index]))
+	}
+}
+
+func mergeOpenAnchors(listed [][]anchoredMark, pending []*PendingAnchor) []anchoredMark {
+	var open []anchoredMark
+	for index, target := range anchorTargets {
+		open = append(open, mergePendingAnchors(listed[index], pending, target.table, true)...)
+	}
+	return open
+}
+
+func (s *Service) anchoredMarks(ctx context.Context, tx pgx.Tx, artifactID string, surviving []string) (open, closed []anchoredMark, err error) {
 	pending := pendingAnchorsOf(ctx, artifactID)
 	closing, reopening := []string{}, []string{}
 	for _, row := range pending {
@@ -62,40 +106,43 @@ func (s *Service) anchoredMarks(ctx context.Context, tx pgx.Tx, artifactID strin
 		}
 	}
 	openRows := make([][]anchoredMark, len(anchorTargets))
-	closedRows := make([][]anchoredMark, len(anchorTargets))
+	var closedRows, clearedRows []anchoredMark
 	b := &pgx.Batch{}
-	for index, target := range anchorTargets {
-		b.Queue(openAnchoredMarksQuery(target), artifactID).Query(scanAnchoredRows(target.table, false, &openRows[index]))
-		b.Queue(closedAnchoredRowsQuery(target), artifactID, closing, reopening).
-			Query(scanAnchoredRows(target.table, true, &closedRows[index]))
+	queueOpenAnchoredMarks(b, artifactID, openRows)
+	b.Queue(closedAnchoredRowsQuery, artifactID, closing, reopening).Query(scanAnchoredRows("closed", true, &closedRows))
+	if len(surviving) > 0 {
+		b.Queue(clearedClosedRowsQuery, artifactID, surviving).Query(scanAnchoredRows("unplaced closed", true, &clearedRows))
 	}
 	if err := tx.SendBatch(ctx, b).Close(); err != nil {
 		return nil, nil, err
 	}
-	for index, target := range anchorTargets {
-		open = append(open, mergePendingAnchors(openRows[index], pending, target.table, true)...)
+	open = mergeOpenAnchors(openRows, pending)
+	for _, target := range anchorTargets {
+		closed = append(closed, mergePendingAnchors(closedRows, pending, target.table, false)...)
 	}
-	for index, target := range anchorTargets {
-		closed = append(closed, mergePendingAnchors(closedRows[index], pending, target.table, false)...)
+	for _, mark := range clearedRows {
+		if pendingAnchor(pending, mark.id) == nil {
+			closed = append(closed, mark)
+		}
 	}
 	return open, closed, nil
 }
 
-func scanAnchoredRows(table string, closed bool, into *[]anchoredMark) func(pgx.Rows) error {
+func scanAnchoredRows(what string, closed bool, into *[]anchoredMark) func(pgx.Rows) error {
 	return func(rows pgx.Rows) error {
 		for rows.Next() {
 			mark := anchoredMark{closed: closed}
 			var encoded []byte
 			if err := rows.Scan(&mark.id, &encoded, &mark.markType); err != nil {
-				return fmt.Errorf("scan %s anchor: %w", table, err)
+				return fmt.Errorf("scan %s anchor: %w", what, err)
 			}
 			if err := model.DecodeAnchor(encoded, &mark.anchor); err != nil {
-				return fmt.Errorf("decode %s anchor: %w", table, err)
+				return fmt.Errorf("decode %s anchor: %w", what, err)
 			}
 			*into = append(*into, mark)
 		}
 		if err := rows.Err(); err != nil {
-			return fmt.Errorf("list %s anchors: %w", table, err)
+			return fmt.Errorf("list %s anchors: %w", what, err)
 		}
 		return nil
 	}
@@ -111,6 +158,9 @@ func mergePendingAnchors(listed []anchoredMark, pending []*PendingAnchor, table 
 	marks := make([]anchoredMark, 0, len(listed))
 	stored := make(map[string]struct{}, len(listed))
 	for _, mark := range listed {
+		if anchorTable(mark.markType) != table {
+			continue
+		}
 		stored[mark.id] = struct{}{}
 		if row := pendingAnchor(pending, mark.id); row != nil {
 			var kept bool
@@ -275,11 +325,21 @@ func recordRemovedMarkBlocks(
 	return removed, nil
 }
 
-func removedMarkBlocks(ctx context.Context, artifactID string) map[pmdoc.MarkRef]markRecord {
+func removedMarkBlocks(ctx context.Context, artifactID string) (map[pmdoc.MarkRef]markRecord, map[anchorRowKey]markRecord) {
 	if write := joinedLiveWrite(ctx, artifactID); write != nil {
-		return write.removedMarkBlocks
+		return write.removedMarkBlocks, write.uploadVerdicts
 	}
-	return nil
+	return nil, nil
+}
+
+func anchorMarkIDs(tree *pmdoc.Node) []string {
+	var ids []string
+	for _, mark := range pmdoc.ListMarks(tree) {
+		if _, anchors := anchorKinds[mark.Type]; anchors {
+			ids = append(ids, mark.ID)
+		}
+	}
+	return ids
 }
 
 type changedAnchor struct {
@@ -300,7 +360,19 @@ type refreshedAnchors struct {
 }
 
 func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor, decided string) error {
-	open, closed, err := s.anchoredMarks(ctx, tx, artifactID)
+	return s.refreshAnchorsOf(ctx, tx, artifactID, tree, actor, decided, false)
+}
+
+func (s *Service) refreshSettledAnchors(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor) error {
+	return s.refreshAnchorsOf(ctx, tx, artifactID, tree, actor, "", true)
+}
+
+func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor, decided string, settled bool) error {
+	var surviving []string
+	if settled {
+		surviving = anchorMarkIDs(tree)
+	}
+	open, closed, err := s.anchoredMarks(ctx, tx, artifactID, surviving)
 	if err != nil {
 		return err
 	}
@@ -323,12 +395,15 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 			return fmt.Errorf("read the blocks of the anchored marks of %s: %w", artifactID, err)
 		}
 	}
-	removed := removedMarkBlocks(ctx, artifactID)
+	removed, verdicts := removedMarkBlocks(ctx, artifactID)
 	var changed []changedAnchor
 	for _, mark := range anchors {
 		refreshed := mark.anchor
 		hit, ok := found[mark.markRef()]
-		record := removed[mark.markRef()]
+		record, judged := verdicts[mark.rowKey()]
+		if !judged {
+			record = removed[mark.markRef()]
+		}
 		if ok {
 			record = markRecord{kind: markFound, at: blocks[placed[mark.markRef()]]}
 		}
@@ -394,7 +469,7 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 				ID: anchor.mark.id, Kind: MarkKind(anchor.mark.markType),
 				Anchor: anchor.refreshed, Open: !anchor.mark.closed,
 			}
-			if anchor.mark.pending != nil && row.Open {
+			if anchor.mark.pending != nil {
 				row.Event = anchor.mark.pending.Event
 			}
 			ledger.RegisterPendingAnchor(row)

@@ -120,9 +120,13 @@ function textLines(fragment: Fragment): TextLine[] {
   return lines;
 }
 
-function firstLineId(fragment: Fragment): string | null {
-  const block = textLines(fragment)[0]?.block;
-  return block ? blockIdOf(block) : null;
+function firstParagraphId(fragment: Fragment): string | null {
+  let first: ProseMirrorNode | null = null;
+  fragment.descendants((node) => {
+    if (first === null && node.isTextblock) first = node;
+    return first === null;
+  });
+  return first === null ? null : blockIdOf(first);
 }
 
 function inlineSlice(fragment: Fragment, schema: Schema): Slice {
@@ -229,7 +233,7 @@ function fitCells(cells: __Area, rect: TableRect): __Area {
       const fitted: ProseMirrorNode[] = [];
       row.forEach((cell, _offset, column) => {
         const alignment = pastedAlignment(cell, rect, rect.top + index, rect.left + column);
-        const paragraphId = firstLineId(cell.content);
+        const paragraphId = firstParagraphId(cell.content);
         fitted.push(
           type.create(
             { ...cell.attrs, alignment },
@@ -259,7 +263,7 @@ function copiedCells(html: string, schema: Schema): __Area | null {
             cell,
             inlineSlice(content, schema),
             { alignment, [BLOCK_ID_ATTR]: blockId },
-            firstLineId(content)
+            firstParagraphId(content)
           )
         )
       )

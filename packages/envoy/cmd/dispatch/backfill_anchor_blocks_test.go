@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,9 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -32,130 +34,151 @@ type anchorCommandWorld struct {
 	database   *store.Store
 	url        string
 	documents  *docs.Service
+	handler    http.Handler
+	issue      string
 	artifactID string
 }
 
 func newAnchorCommandWorld(t *testing.T, markdown string) *anchorCommandWorld {
 	t.Helper()
 	database := storetest.Open(t)
-	ctx := context.Background()
-	for _, seed := range []struct {
-		what, query string
-	}{
-		{"the project", `insert into projects (key, name, default_assignee) values ('DOC', 'Documents', 'alice')`},
-		{"the issue", `insert into issues (key, project_key, number, title, created_by, rank)
-			values ('DOC-1', 'DOC', 1, 'Document', '{"kind":"user","id":"alice"}', 'U')`},
-	} {
-		if _, err := database.Pool.Exec(ctx, seed.query); err != nil {
-			t.Fatalf("seed %s: %v", seed.what, err)
-		}
-	}
-	var artifactID string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ('DOC-1', 'DOC', 'spec-md', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')
-		returning id::text
-	`).Scan(&artifactID); err != nil {
-		t.Fatalf("seed the artifact: %v", err)
-	}
+	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{
-		Store: database, Events: events.NewBroker(), Settle: time.Hour, Identity: anchorCommandIdentity{},
+		Store: database, Events: broker, Settle: time.Hour, Identity: anchorCommandIdentity{},
 	})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
-	world := &anchorCommandWorld{
-		database: database, url: database.Pool.Config().ConnString(), documents: documents, artifactID: artifactID,
+	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	if err := people.Record(t.Context(), "alice"); err != nil {
+		t.Fatalf("record alice: %v", err)
 	}
-	world.write(t, "seed the document's text", func(ctx context.Context) error {
-		_, err := documents.SeedText(ctx, artifactID, markdown, model.Actor{Kind: "user", ID: "alice"})
-		return err
-	})
+	world := &anchorCommandWorld{
+		database: database, url: database.Pool.Config().ConnString(), documents: documents,
+		handler: routerFor(t, resolveWith(t, nil), routes.AppContextOptions{
+			Store: database, Docs: documents, Events: broker, People: people,
+		}),
+	}
+	world.send(t, "create the project", http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": "DOC", "name": "Documents"}, http.StatusCreated, nil)
+	var issue struct {
+		Key               string `json:"key"`
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}
+	world.send(t, "create the issue", http.MethodPost, "/api/v1/issues",
+		map[string]string{"project": "DOC", "title": "Document", "spec": markdown}, http.StatusCreated, &issue)
+	world.issue, world.artifactID = issue.Key, issue.PrimaryArtifactID
 	return world
 }
 
-func (w *anchorCommandWorld) write(t *testing.T, what string, run func(ctx context.Context) error) {
+func (w *anchorCommandWorld) send(t *testing.T, what, method, target string, body any, status int, into any) {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := w.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction to %s: %v", what, err)
+	response := serve(w.handler, personRequest(t, method, target, body, "alice"))
+	if response.Code != status {
+		t.Fatalf("%s: %s %s answered %d %s, want %d", what, method, target, response.Code, response.Body.String(), status)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	joined, ledger := w.documents.Join(ctx, tx)
-	defer ledger.Discard()
-	if err := run(joined); err != nil {
-		t.Fatalf("%s: %v", what, err)
+	if into == nil {
+		return
 	}
-	if err := ledger.Commit(ctx); err != nil {
-		t.Fatalf("commit the transaction to %s: %v", what, err)
+	if err := json.Unmarshal(response.Body.Bytes(), into); err != nil {
+		t.Fatalf("%s: decode %s: %v", what, response.Body.String(), err)
 	}
 }
 
-func (w *anchorCommandWorld) mark(t *testing.T, markID, quote string) string {
+func (w *anchorCommandWorld) comment(t *testing.T, quote string) (string, *string) {
 	t.Helper()
-	var anchored docs.Anchored
-	w.write(t, fmt.Sprintf("mark %q", quote), func(ctx context.Context) (err error) {
-		anchored, err = w.documents.MarkQuote(ctx, w.artifactID, docs.MarkSpec{
-			Kind: docs.MarkComment, ID: markID, By: model.Actor{Kind: "user", ID: "alice"},
-		}, quote, nil)
-		return err
-	})
-	return anchored.BlockID
+	var created struct {
+		ID     string `json:"id"`
+		Anchor *struct {
+			BlockID *string `json:"block_id"`
+		} `json:"anchor"`
+	}
+	w.send(t, "comment on "+strconv.Quote(quote), http.MethodPost, "/api/v1/issues/"+w.issue+"/comments", map[string]any{
+		"body": "On " + quote + ".", "anchor": map[string]any{"artifact": "spec", "quote": quote},
+	}, http.StatusCreated, &created)
+	if created.ID == "" || created.Anchor == nil {
+		t.Fatalf("the comment on %q answers no id or no anchor", quote)
+	}
+	return created.ID, created.Anchor.BlockID
 }
 
-func (w *anchorCommandWorld) comment(t *testing.T, id, markID, quote string, resolved, orphaned bool) string {
+func (w *anchorCommandWorld) edit(t *testing.T, what string, ops ...map[string]any) {
+	t.Helper()
+	w.send(t, what, http.MethodPost, "/api/v1/artifacts/"+w.artifactID+"/edits", map[string]any{"ops": ops}, http.StatusOK, nil)
+}
+
+func (w *anchorCommandWorld) legacy(t *testing.T, id string, orphaned bool) {
 	t.Helper()
 	if _, err := w.database.Pool.Exec(context.Background(), `
-		insert into comments (id, issue_key, author, body, resolved, anchor)
-		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored comment', $2,
-			jsonb_build_object('artifact_id', $3::text, 'mark_id', $4::text, 'version', 1,
-				'quote', $5::text, 'orphaned', $6::boolean))
-	`, id, resolved, w.artifactID, markID, quote, orphaned); err != nil {
-		t.Fatalf("insert the comment %s: %v", id, err)
+		update comments
+		set anchor = jsonb_set(anchor - 'block_id' - 'cleared_block_id', '{orphaned}', to_jsonb($2::boolean))
+		where id = $1
+	`, id, orphaned); err != nil {
+		t.Fatalf("store the comment %s as a release before block ids wrote it: %v", id, err)
 	}
-	return id
-}
-
-func (w *anchorCommandWorld) edit(t *testing.T, what string, ops ...model.EditOp) {
-	t.Helper()
-	w.write(t, what, func(ctx context.Context) error {
-		_, err := w.documents.ApplyOps(ctx, w.artifactID, ops, model.Actor{Kind: "user", ID: "alice"}, nil)
-		return err
-	})
 }
 
 func (w *anchorCommandWorld) blockOf(t *testing.T, quote string) string {
 	t.Helper()
-	markdown, blocks, err := w.documents.TextWithBlocks(context.Background(), w.artifactID)
-	if err != nil {
-		t.Fatalf("read the blocks of the document to find %q: %v", quote, err)
+	var read struct {
+		Markdown string `json:"markdown"`
+		Blocks   []struct {
+			ID   string `json:"id"`
+			From int    `json:"from"`
+			To   int    `json:"to"`
+		} `json:"blocks"`
 	}
+	w.send(t, "read the blocks of the document", http.MethodGet, "/api/v1/artifacts/"+w.artifactID+"/text?blocks=true",
+		nil, http.StatusOK, &read)
 	found := -1
-	for index, block := range blocks {
-		if !strings.Contains(markdown[block.From:block.To], quote) {
+	for index, block := range read.Blocks {
+		if !strings.Contains(read.Markdown[block.From:block.To], quote) {
 			continue
 		}
-		if found < 0 || block.To-block.From < blocks[found].To-blocks[found].From {
+		if found < 0 || block.To-block.From < read.Blocks[found].To-read.Blocks[found].From {
 			found = index
 		}
 	}
 	if found < 0 {
-		t.Fatalf("no block of %q holds %q", markdown, quote)
+		t.Fatalf("no block of %q holds %q", read.Markdown, quote)
 	}
-	return blocks[found].ID
+	return read.Blocks[found].ID
 }
 
-func (w *anchorCommandWorld) blockNamed(t *testing.T, id string) string {
+type anchorCommandRead struct {
+	block, anchorBlock string
+}
+
+func (w *anchorCommandWorld) read(t *testing.T, id string) anchorCommandRead {
 	t.Helper()
-	var block string
-	if err := w.database.Pool.QueryRow(context.Background(),
-		`select coalesce(anchor->>'block_id', '') from comments where id = $1`, id).Scan(&block); err != nil {
-		t.Fatalf("read the block id of the comment %s: %v", id, err)
+	var read struct {
+		Comment struct {
+			Anchor *struct {
+				BlockID *string `json:"block_id"`
+			} `json:"anchor"`
+			AnchorBlock *struct {
+				ID string `json:"id"`
+			} `json:"anchor_block"`
+			AnchorBlockError string `json:"anchor_block_error"`
+		} `json:"comment"`
 	}
-	return block
+	w.send(t, "read the comment "+id, http.MethodGet, "/api/v1/comments/"+id, nil, http.StatusOK, &read)
+	if read.Comment.AnchorBlockError != "" {
+		t.Fatalf("the read of the comment %s answers anchor_block_error %q, so it could not read the document", id, read.Comment.AnchorBlockError)
+	}
+	var got anchorCommandRead
+	if read.Comment.Anchor != nil && read.Comment.Anchor.BlockID != nil {
+		got.block = *read.Comment.Anchor.BlockID
+	}
+	if read.Comment.AnchorBlock != nil {
+		got.anchorBlock = read.Comment.AnchorBlock.ID
+	}
+	return got
 }
 
 func (w *anchorCommandWorld) run(t *testing.T) string {
 	t.Helper()
+	if err := w.documents.Quiesce(context.Background()); err != nil {
+		t.Fatalf("quiesce the document service before the command: %v", err)
+	}
 	var out bytes.Buffer
 	if status := backfillAnchorBlocks(context.Background(), w.url, "", text.Origins{}, &out); status != 0 {
 		t.Fatalf("backfill-anchor-blocks exited %d, want 0:\n%s", status, out.String())
@@ -257,80 +280,106 @@ func TestTheBackfillAnchorBlocksCommandLeavesAnOrphanWithoutABlock(t *testing.T)
 	t.Run("an orphaned row whose quote stands once", func(t *testing.T) {
 		t.Parallel()
 		world := newAnchorCommandWorld(t, "Introduction.\n\nTarget passage.\n")
-		comment := world.comment(t, "00000000-0000-4000-8000-000000000201", "m-orphan", "Target passage", false, true)
+		comment, block := world.comment(t, "Target passage")
+		if block == nil {
+			t.Fatal("the comment on Target passage pinned no block")
+		}
+		world.edit(t, "delete the anchored block", map[string]any{"op": "delete", "block": *block})
+		world.edit(t, "write the quote again, unmarked, in a paragraph of its own",
+			map[string]any{"op": "insert", "markdown": "Target passage.", "after": "end"})
+		world.legacy(t, comment, true)
 
 		world.run(t)
 
-		if block := world.blockNamed(t, comment); block != "" {
-			t.Errorf("the command pinned the orphan to %q, want it left with no block", block)
+		if read := world.read(t, comment); read != (anchorCommandRead{}) {
+			t.Errorf("after the command the orphan reads block_id %q, anchor_block %q, want neither", read.block, read.anchorBlock)
 		}
 	})
 
 	t.Run("a resolved row whose quote a later edit wrote again", func(t *testing.T) {
 		t.Parallel()
 		world := newAnchorCommandWorld(t, "one\n\ntwo\n\nOther passage.\n")
-		if block := world.mark(t, "m-resolved", "one two"); block != "" {
-			t.Fatalf("the mark across the two paragraphs pinned the block %q, want none", block)
+		comment, block := world.comment(t, "one two")
+		if block != nil {
+			t.Fatalf("the comment across the two paragraphs pinned the block %q, want none", *block)
 		}
-		comment := world.comment(t, "00000000-0000-4000-8000-000000000202", "m-resolved", "one two", true, false)
+		world.send(t, "resolve the comment", http.MethodPost, "/api/v1/comments/"+comment+"/resolve",
+			map[string]any{}, http.StatusOK, nil)
 		first, second := world.blockOf(t, "one"), world.blockOf(t, "two")
 		world.edit(t, "delete both marked paragraphs",
-			model.EditOp{Op: "delete", Block: first}, model.EditOp{Op: "delete", Block: second})
+			map[string]any{"op": "delete", "block": first}, map[string]any{"op": "delete", "block": second})
 		world.edit(t, "write the quote again, unmarked, in a paragraph of its own",
-			model.EditOp{Op: "insert", Markdown: "one two", After: "end"})
+			map[string]any{"op": "insert", "markdown": "one two", "after": "end"})
 
 		world.run(t)
 
-		if block := world.blockNamed(t, comment); block != "" {
-			t.Errorf("the command pinned the resolved row to %q, the copy of its quote, want it left with no block", block)
+		if read := world.read(t, comment); read != (anchorCommandRead{}) {
+			t.Errorf("after the command the resolved row reads block_id %q, anchor_block %q, the copy of its quote; want neither",
+				read.block, read.anchorBlock)
 		}
 	})
 
 	t.Run("a legacy row whose mark stands", func(t *testing.T) {
 		t.Parallel()
 		world := newAnchorCommandWorld(t, "Introduction.\n\nTarget passage.\n")
-		world.mark(t, "m-standing", "Target passage")
-		comment := world.comment(t, "00000000-0000-4000-8000-000000000203", "m-standing", "Target passage", false, false)
+		comment, _ := world.comment(t, "Target passage")
+		world.legacy(t, comment, false)
 
 		world.run(t)
 
-		if block, want := world.blockNamed(t, comment), world.blockOf(t, "Target passage"); block != want {
-			t.Errorf("the command pinned the row to %q, want %q, the block that holds its mark", block, want)
+		want := world.blockOf(t, "Target passage")
+		if read := world.read(t, comment); read != (anchorCommandRead{block: want, anchorBlock: want}) {
+			t.Errorf("after the command the row reads block_id %q, anchor_block %q, want %q, the block that holds its mark",
+				read.block, read.anchorBlock, want)
 		}
 	})
 
 	t.Run("two orphaned rows, one whose mark was restored", func(t *testing.T) {
 		t.Parallel()
 		world := newAnchorCommandWorld(t, "Introduction.\n\nRestored passage.\n\nCopied passage.\n")
-		world.mark(t, "m-restored", "Restored passage")
-		restored := world.comment(t, "00000000-0000-4000-8000-000000000204", "m-restored", "Restored passage", false, true)
-		copied := world.comment(t, "00000000-0000-4000-8000-000000000205", "m-copied", "Copied passage", false, true)
+		restored, _ := world.comment(t, "Restored passage")
+		copied, block := world.comment(t, "Copied passage")
+		if block == nil {
+			t.Fatal("the comment on Copied passage pinned no block")
+		}
+		world.edit(t, "delete the copied row's block", map[string]any{"op": "delete", "block": *block})
+		world.edit(t, "write its quote again, unmarked, in a paragraph of its own",
+			map[string]any{"op": "insert", "markdown": "Copied passage.", "after": "end"})
+		world.legacy(t, restored, true)
+		world.legacy(t, copied, true)
 
 		world.run(t)
 
-		if block, want := world.blockNamed(t, restored), world.blockOf(t, "Restored passage"); block != want {
-			t.Errorf("the command pinned the restored row to %q, want %q, the block that holds its own mark", block, want)
+		want := world.blockOf(t, "Restored passage")
+		if read := world.read(t, restored); read != (anchorCommandRead{block: want, anchorBlock: want}) {
+			t.Errorf("after the command the restored row reads block_id %q, anchor_block %q, want %q, the block that holds its own mark",
+				read.block, read.anchorBlock, want)
 		}
-		if block := world.blockNamed(t, copied); block != "" {
-			t.Errorf("the command pinned the orphan to %q, the block of a copy of its quote, want it left with no block", block)
+		if read := world.read(t, copied); read != (anchorCommandRead{}) {
+			t.Errorf("after the command the orphan reads block_id %q, anchor_block %q, the block of a copy of its quote; want neither",
+				read.block, read.anchorBlock)
 		}
 	})
 
 	t.Run("a row whose mark lies in the second of two halves holding one id", func(t *testing.T) {
 		t.Parallel()
 		world := newAnchorCommandWorld(t, "Introduction.\n\nAlpha beta.\n")
-		held := world.mark(t, "m-repeat", "beta")
-		comment := world.comment(t, "00000000-0000-4000-8000-000000000206", "m-repeat", "beta", false, false)
+		comment, held := world.comment(t, "beta")
+		if held == nil {
+			t.Fatal("the comment on beta pinned no block")
+		}
+		world.legacy(t, comment, false)
 		world.peerEdit(t, "Introduction.\n\nAlpha beta.\n", splitUnderOneBlockID("beta"))
 
 		world.run(t)
 
-		block := world.blockNamed(t, comment)
-		if block == held {
-			t.Errorf("the command pinned the row to %q, the id both halves held, want the second half's new id", block)
+		read := world.read(t, comment)
+		if read.block == *held {
+			t.Errorf("the command pinned the row to %q, the id both halves held, want the second half's new id", read.block)
 		}
-		if want := world.blockOf(t, "beta"); block != want {
-			t.Errorf("the command pinned the row to %q, want %q, the block that holds its mark once the repeat was repaired", block, want)
+		if want := world.blockOf(t, "beta"); read != (anchorCommandRead{block: want, anchorBlock: want}) {
+			t.Errorf("after the command the row reads block_id %q, anchor_block %q, want %q, the block that holds its mark once the repeat was repaired",
+				read.block, read.anchorBlock, want)
 		}
 	})
 }

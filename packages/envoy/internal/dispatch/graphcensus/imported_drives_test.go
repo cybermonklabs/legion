@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -154,7 +153,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Ready: func(t *testing.T) {
 			if _, err := r.database.Pool.Exec(ctx, `
 				update comments set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text)) where id = $1
-			`, r.mentioned, strings.ToUpper(r.notes)); err != nil {
+			`, r.mentioned, "{"+r.notes+"}"); err != nil {
 				t.Fatalf("spell the anchored comment's document as a release before migration 0148 did: %v", err)
 			}
 		},

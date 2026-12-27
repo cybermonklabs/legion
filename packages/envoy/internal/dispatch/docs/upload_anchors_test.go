@@ -133,6 +133,7 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 		name, seed, upload string
 		anchors            []uploadAnchor
 		orphaned           []string
+		keeps              []int
 	}{
 		{
 			name:   "anchors in table cells",
@@ -171,6 +172,27 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 				{kind: MarkComment, quote: "run the tests"},
 			},
 		},
+		{
+			name:    "a supplied comment span on the quote, and a copy of its paragraph",
+			seed:    "# Original\n\nred Q\n\n# Copies\n",
+			upload:  "# Original\n\nred " + suppliedCommentSpan + "\n\n# Copies\n\nred Q\n",
+			anchors: []uploadAnchor{{kind: MarkComment, quote: "Q"}},
+			keeps:   []int{1},
+		},
+		{
+			name:    "a supplied suggestion span on the quote, and a copy of its paragraph",
+			seed:    "# Original\n\nred Q\n\n# Copies\n",
+			upload:  "# Original\n\nred " + suppliedSuggestionSpan + "\n\n# Copies\n\nred Q\n",
+			anchors: []uploadAnchor{{kind: MarkComment, quote: "Q"}},
+			keeps:   []int{1},
+		},
+		{
+			name:    "a supplied ask span on the quote, and a copy of its paragraph",
+			seed:    "# Original\n\nred Q\n\n# Copies\n",
+			upload:  "# Original\n\nred " + suppliedAskSpan + "\n\n# Copies\n\nred Q\n",
+			anchors: []uploadAnchor{{kind: MarkComment, quote: "Q"}},
+			keeps:   []int{1},
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
@@ -189,6 +211,16 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 			after := liveTree(t, service, artifactID)
 			if got, want := pmdoc.StripAnchorMarks(after), pmdoc.StripAnchorMarks(target); !got.Equal(want) {
 				t.Fatalf("the room after the upload, its anchors stripped =\n%s\nwant the upload's tree\n%s", treeMarkdown(got), treeMarkdown(want))
+			}
+			for _, index := range test.keeps {
+				if index >= len(before.Children) || index >= len(after.Children) {
+					t.Fatalf("the case keeps top-level block %d, but the room holds %d blocks before the upload and %d after",
+						index, len(before.Children), len(after.Children))
+				}
+				if got, want := after.Children[index].ID(), before.Children[index].ID(); got != want {
+					t.Errorf("top-level block %d holds the id %q after the upload, want its live id %q:\n%s",
+						index, got, want, treeMarkdown(after))
+				}
 			}
 			orphaned := map[string]bool{}
 			for _, quote := range test.orphaned {
@@ -264,6 +296,12 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 		}
 	})
 }
+
+const (
+	suppliedCommentSpan    = `<span data-proof="comment" data-id="x" data-by="user:alice">Q</span>`
+	suppliedSuggestionSpan = `<span data-proof="suggestion" data-id="x" data-by="user:alice" data-kind="replace">Q</span>`
+	suppliedAskSpan        = `<span data-dispatch="ask" data-id="x" data-by="user:alice">Q</span>`
+)
 
 func TestAnUploadMovingAnAnchorsQuoteWhereItsMarkIsNotAllowedIsRefused(t *testing.T) {
 	t.Parallel()
@@ -685,38 +723,39 @@ func calloutHoldingText(id, text string) string {
 func TestAnUploadMarksAQuoteAgainOnlyAtTheOccurrenceThatStandsForIt(t *testing.T) {
 	t.Parallel()
 
-	t.Run("Q then Q uploaded as Q", func(t *testing.T) {
-		service, artifactID := newUploadOccurrenceService(t, "Q then Q\n")
-		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "Q", new(0))
-		uploadOver(t, service, artifactID, "Q\n")
-		requireClearedByTheUpload(t, service, artifactID, placed)
-	})
+	for _, row := range []struct {
+		name, seed, quote, upload string
+		occurrence                *int
+	}{
+		{name: "Q then Q uploaded as Q", seed: "Q then Q\n", quote: "Q", occurrence: new(0), upload: "Q\n"},
+		{name: "Q then Q uploaded changed", seed: "Q then Q\n", quote: "Q", occurrence: new(0), upload: "Q then Q!\n"},
+		{
+			name: "two links swapped", seed: "[red Q](/red); [blue Q](/blue)\n", quote: "Q", occurrence: new(0),
+			upload: "[blue Q](/blue); [red Q](/red)\n",
+		},
+		{name: "Q uploaded as Q Q", seed: "Q\n", quote: "Q", upload: "Q Q\n"},
+		{name: "a mark across top-level blocks, the second deleted", seed: "A\n\nB\n", quote: "A B", upload: "A\n"},
+		{
+			name: "red Q deleted, blue Q changed and a paragraph added", seed: "red Q\n\nblue Q\n", quote: "Q", occurrence: new(0),
+			upload: "blue Q!\n\nUnrelated.\n",
+		},
+		{
+			name: "two items swapped and edited", seed: "- TBD\n\n  see alpha\n- TBD\n\n  see beta\n", quote: "see", occurrence: new(0),
+			upload: "- TBD\n\n  see beta!\n- TBD\n\n  see alpha!\n",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			service, artifactID := newUploadOccurrenceService(t, row.seed)
+			placed := markOccurrence(t, service, artifactID, uploadCommentID(0), row.quote, row.occurrence)
+			uploadOver(t, service, artifactID, row.upload)
+			requireClearedByTheUpload(t, service, artifactID, placed)
+		})
+	}
 
 	t.Run("a callout under the paragraph's id holding one Q", func(t *testing.T) {
 		service, artifactID := newUploadOccurrenceService(t, "Q then Q\n")
 		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "Q", new(0))
 		uploadOver(t, service, artifactID, calloutHoldingText(placed.held, "Q"))
-		requireClearedByTheUpload(t, service, artifactID, placed)
-	})
-
-	t.Run("Q then Q uploaded changed", func(t *testing.T) {
-		service, artifactID := newUploadOccurrenceService(t, "Q then Q\n")
-		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "Q", new(0))
-		uploadOver(t, service, artifactID, "Q then Q!\n")
-		requireClearedByTheUpload(t, service, artifactID, placed)
-	})
-
-	t.Run("two links swapped", func(t *testing.T) {
-		service, artifactID := newUploadOccurrenceService(t, "[red Q](/red); [blue Q](/blue)\n")
-		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "Q", new(0))
-		uploadOver(t, service, artifactID, "[blue Q](/blue); [red Q](/red)\n")
-		requireClearedByTheUpload(t, service, artifactID, placed)
-	})
-
-	t.Run("Q uploaded as Q Q", func(t *testing.T) {
-		service, artifactID := newUploadOccurrenceService(t, "Q\n")
-		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "Q", nil)
-		uploadOver(t, service, artifactID, "Q Q\n")
 		requireClearedByTheUpload(t, service, artifactID, placed)
 	})
 
@@ -728,27 +767,6 @@ func TestAnUploadMarksAQuoteAgainOnlyAtTheOccurrenceThatStandsForIt(t *testing.T
 		}
 		uploadOver(t, service, artifactID, "A\n\nB\n")
 		requireMarkedAcrossBlocks(t, service, artifactID, placed)
-	})
-
-	t.Run("a mark across top-level blocks, the second deleted", func(t *testing.T) {
-		service, artifactID := newUploadOccurrenceService(t, "A\n\nB\n")
-		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "A B", nil)
-		uploadOver(t, service, artifactID, "A\n")
-		requireClearedByTheUpload(t, service, artifactID, placed)
-	})
-
-	t.Run("red Q deleted, blue Q changed and a paragraph added", func(t *testing.T) {
-		service, artifactID := newUploadOccurrenceService(t, "red Q\n\nblue Q\n")
-		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "Q", new(0))
-		uploadOver(t, service, artifactID, "blue Q!\n\nUnrelated.\n")
-		requireClearedByTheUpload(t, service, artifactID, placed)
-	})
-
-	t.Run("two items swapped and edited", func(t *testing.T) {
-		service, artifactID := newUploadOccurrenceService(t, "- TBD\n\n  see alpha\n- TBD\n\n  see beta\n")
-		placed := markOccurrence(t, service, artifactID, uploadCommentID(0), "see", new(0))
-		uploadOver(t, service, artifactID, "- TBD\n\n  see beta!\n- TBD\n\n  see alpha!\n")
-		requireClearedByTheUpload(t, service, artifactID, placed)
 	})
 
 	t.Run("two paragraphs holding one block id", func(t *testing.T) {
@@ -920,6 +938,68 @@ func TestAClosedRowOnAnOpenRowsMarkKeepsItsBlockIDWhereTheUploadClearsTheOpenRow
 			}
 		})
 	}
+}
+
+func TestAnUploadDecidesEachRowOnAMarkByItsOwnBlockID(t *testing.T) {
+	t.Parallel()
+	anchorOn := func(artifactID, markID, quote string, block any) map[string]any {
+		anchor := map[string]any{"artifact_id": artifactID, "mark_id": markID, "version": 1, "quote": quote, "orphaned": false}
+		if block != nil {
+			anchor["block_id"] = block
+		}
+		return anchor
+	}
+
+	t.Run("a row naming the marked block beside an earlier row naming none", func(t *testing.T) {
+		t.Parallel()
+		const (
+			namesNone  = "00000000-0000-4000-8000-0000000000f1"
+			namesFirst = "00000000-0000-4000-8000-0000000000f2"
+		)
+		service, artifactID, first := newTwoEqualParagraphsService(t)
+		markFirstSame(t, service, artifactID, MarkComment, "m1", first)
+		insertUploadRow(t, service, "comments", openCommentInsert, namesNone, anchorOn(artifactID, "m1", "Same.", nil))
+		insertUploadRow(t, service, "comments", openCommentInsert, namesFirst, anchorOn(artifactID, "m1", "Same.", first))
+
+		uploadOver(t, service, artifactID, "Same.\n\nOther.\n")
+
+		requireUploadedSameHolds(t, service, artifactID, first)
+		if block, cleared := anchorBlockAndClear(t, service, "comments", namesFirst); block != "" || cleared != first {
+			t.Errorf("the comment naming the first Same. names the block %q and records cleared_block_id %q after the upload, want none and the clear of %q: the upload gives its mark no place",
+				block, cleared, first)
+		}
+		if block, cleared := anchorBlockAndClear(t, service, "comments", namesNone); block != "" || cleared != "" {
+			t.Errorf("the comment naming no block names the block %q and records cleared_block_id %q after the upload, want neither", block, cleared)
+		}
+	})
+
+	t.Run("a row whose block stands beside an earlier row naming a block none holds", func(t *testing.T) {
+		t.Parallel()
+		const (
+			namesGone  = "00000000-0000-4000-8000-0000000000f3"
+			namesAlpha = "00000000-0000-4000-8000-0000000000f4"
+		)
+		service, artifactID := newUploadOccurrenceService(t, "Alpha.\n\nBeta.\n")
+		alpha := liveTree(t, service, artifactID).Children[0].ID()
+		if alpha == "" {
+			t.Fatal("the paragraph Alpha. carries no block id")
+		}
+		insertUploadRow(t, service, "comments", openCommentInsert, namesGone, anchorOn(artifactID, "m-gone", "Alpha.", "no-such-block"))
+		insertUploadRow(t, service, "comments", openCommentInsert, namesAlpha, anchorOn(artifactID, "m-gone", "Alpha.", alpha))
+
+		uploadOver(t, service, artifactID, "Alpha.\n\nGamma.\n")
+
+		if after := liveTree(t, service, artifactID); after.Children[0].ID() != alpha {
+			t.Fatalf("the uploaded Alpha. holds the id %q, want the live Alpha.'s %q", after.Children[0].ID(), alpha)
+		}
+		if block, _ := anchorBlockAndClear(t, service, "comments", namesAlpha); block != alpha {
+			t.Errorf("the comment naming Alpha. names the block %q after the upload, want %q, which the uploaded Alpha. stands for and holds", block, alpha)
+		}
+		if block, cleared := anchorBlockAndClear(t, service, "comments", namesGone); block != "" || cleared != "no-such-block" {
+			t.Errorf("the comment naming a block no block holds names the block %q and records cleared_block_id %q after the upload, want none and the clear of %q",
+				block, cleared, "no-such-block")
+		}
+	})
 }
 
 const (

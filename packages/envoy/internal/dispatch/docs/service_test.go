@@ -6592,14 +6592,15 @@ func TestTheBlockIDBackfillAndASettlementBothFinish(t *testing.T) {
 	held := anchorCommentOn(t, service, artifactID, "beta")
 
 	editAsPeer(t, service, artifactID, splitKeepingTheBlockID(t, "beta"))
-	awaitDurableRoomUpdates(t, service, artifactID)
+	waitForLandedAppends(t, service, artifactID)
 
 	var both sync.WaitGroup
 	both.Add(2)
+	var reports []BlockIDBackfill
 	var backfillErr error
 	go func() {
 		defer both.Done()
-		_, backfillErr = service.BackfillBlockIDs(context.Background())
+		reports, backfillErr = service.BackfillBlockIDs(context.Background())
 	}()
 	go func() {
 		defer both.Done()
@@ -6608,6 +6609,11 @@ func TestTheBlockIDBackfillAndASettlementBothFinish(t *testing.T) {
 	both.Wait()
 	if backfillErr != nil {
 		t.Fatalf("run the block id backfill beside the settlement: %v", backfillErr)
+	}
+	for _, report := range reports {
+		if report.Err != nil {
+			t.Fatalf("the block id backfill beside the settlement reported %v for document %s", report.Err, report.ArtifactID)
+		}
 	}
 	requireNoSuppressedSlots(t, service, artifactID, "after the backfill and the settlement both finished")
 
