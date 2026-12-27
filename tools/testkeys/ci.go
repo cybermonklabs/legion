@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
@@ -36,10 +37,36 @@ type passRecord struct {
 	Binary  string    `json:"binary"`
 	Commit  string    `json:"commit"`
 	Run     string    `json:"run"`
+	Event   string    `json:"event"`
 	Shard   int       `json:"shard"`
 	Attempt int       `json:"attempt"`
 	Inputs  any       `json:"inputs"`
 	At      time.Time `json:"at"`
+}
+
+// rank says how far a pass written by a run of this GitHub event can be taken. A run on a branch
+// of this repository is pushed by its own automation, so it ranks above a pull request's job,
+// which anyone who opens a pull request can start; a record written before this field existed
+// carries no event and ranks below both, so the next run writes over it. A fork's run gets no
+// cache credential (.github/actions/setup-bazel/remote-cache.sh) and writes nothing at all.
+func rank(event string) int {
+	switch event {
+	case "":
+		return 0
+	case "pull_request":
+		return 1
+	default:
+		return 2
+	}
+}
+
+// stands reports whether the pass the store already holds stands for the one this run would
+// write, so that the run leaves the write out: the stored record must come from a run whose
+// passes this run could itself take. A run on a branch writes over a pull request's record; a
+// pull request's job leaves a branch run's record as it is, since overwriting it would throw away
+// the only kind of pass a run on a branch may take.
+func stands(stored, mine string) bool {
+	return rank(stored) > 0 && rank(stored) >= rank(mine)
 }
 
 func passKey(target, test, key string) string {
@@ -191,6 +218,7 @@ type report struct {
 	covered  []string
 	wrong    []string
 	written  int
+	kept     int
 	local    bool
 	failures int
 	err      error
@@ -432,39 +460,98 @@ func readJUnit(path string) (map[string]string, error) {
 	return out, nil
 }
 
+// storeWorkers is how many store calls compare makes at once. A job's store is a bazel-remote
+// cache that reads and writes an R2 bucket over the network, so a call waits far longer than it
+// computes and the count is not bounded by the processors. Measured over cistore_test's 371
+// tests against a local bazel-remote with 30 ms added to each request, where the code that made
+// the calls one at a time took 52 s: 50.8 s with one worker, 12.8 s with four, 4.4 s with twelve
+// and 2.3 s with twenty-four. Twelve takes the gain that counts for a step whose limit is five
+// minutes, and six jobs sharing one bucket then ask it for 72 requests at once rather than 144.
+// Where that one store served two requests at a time, more workers bought nothing (157 s against
+// the 163 s of one at a time) and only the writes left out did (83 s).
+const storeWorkers = 12
+
+// compared is what the store said about one test, as the table counts it. Each worker fills its
+// own, and compare folds them in the order of the tests, so the report does not turn on which
+// worker answered first.
+type compared struct {
+	covered  bool
+	wrong    bool
+	written  bool
+	kept     bool
+	failures int
+}
+
 func (r *report) compare(ctx context.Context, st store.Store, target, commit string) {
 	if r.local {
 		return
 	}
 	run := strings.Join([]string{os.Getenv("GITHUB_REPOSITORY"), os.Getenv("GITHUB_RUN_ID"), os.Getenv("GITHUB_RUN_ATTEMPT")}, "/")
-	for _, t := range r.keys.Tests {
+	event := os.Getenv("GITHUB_EVENT_NAME")
+	said := make([]compared, len(r.keys.Tests))
+	sem := make(chan struct{}, storeWorkers)
+	var wg sync.WaitGroup
+	for i, t := range r.keys.Tests {
 		if t.Key == "" {
 			continue
 		}
-		o, ran := r.outcome[t.Name]
-		b, ok, err := st.Get(ctx, passKey(target, t.Name, t.Key))
-		if err != nil {
-			r.failures++
-		}
-		var prev passRecord
-		if ok && json.Unmarshal(b, &prev) == nil && prev.Format == passFormat && prev.Key == t.Key && prev.Test == t.Name {
-			r.covered = append(r.covered, t.Name)
-			if ran && o.fresh && o.result == "failed" {
-				r.wrong = append(r.wrong, t.Name)
-			}
-		}
-		if !ran || !o.fresh || !o.whole || o.result != "passed" {
-			continue
-		}
-		rec := passRecord{Format: passFormat, State: "candidate", Target: target, Test: t.Name, Key: t.Key, Binary: r.keys.Binary, Commit: commit,
-			Run: run, Shard: o.shard, Attempt: o.attempt, At: time.Now().UTC()}
-		value, _ := json.Marshal(rec)
-		if err := st.Put(ctx, passKey(target, t.Name, t.Key), value); err != nil {
-			r.failures++
-			continue
-		}
-		r.written++
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			said[i] = r.pass(ctx, st, target, commit, run, event, t)
+		})
 	}
+	wg.Wait()
+	for i, c := range said {
+		name := r.keys.Tests[i].Name
+		if c.covered {
+			r.covered = append(r.covered, name)
+		}
+		if c.wrong {
+			r.wrong = append(r.wrong, name)
+		}
+		if c.written {
+			r.written++
+		}
+		if c.kept {
+			r.kept++
+		}
+		r.failures += c.failures
+	}
+}
+
+// pass reads the store's pass for one test and writes this job's where the store holds none that
+// stands. It only reads r, so the workers of compare share nothing they write.
+func (r *report) pass(ctx context.Context, st store.Store, target, commit, run, event string, t keys.TestKey) compared {
+	var c compared
+	o, ran := r.outcome[t.Name]
+	key := passKey(target, t.Name, t.Key)
+	b, ok, err := st.Get(ctx, key)
+	if err != nil {
+		c.failures++
+	}
+	var prev passRecord
+	held := ok && json.Unmarshal(b, &prev) == nil && prev.Format == passFormat && prev.Key == t.Key && prev.Test == t.Name
+	if held {
+		c.covered = true
+		c.wrong = ran && o.fresh && o.result == "failed"
+	}
+	if !ran || !o.fresh || !o.whole || o.result != "passed" {
+		return c
+	}
+	if held && stands(prev.Event, event) {
+		c.kept = true
+		return c
+	}
+	rec := passRecord{Format: passFormat, State: "candidate", Target: target, Test: t.Name, Key: t.Key, Binary: r.keys.Binary, Commit: commit,
+		Run: run, Event: event, Shard: o.shard, Attempt: o.attempt, At: time.Now().UTC()}
+	value, _ := json.Marshal(rec)
+	if err := st.Put(ctx, key, value); err != nil {
+		c.failures++
+		return c
+	}
+	c.written = true
+	return c
 }
 
 func (r *report) groupRows(b *strings.Builder) []keys.Join {
@@ -549,7 +636,8 @@ func (r *report) markdown() string {
 	fmt.Fprintf(&b, "| An unchanged key would have covered | %d |\n", len(r.covered))
 	fmt.Fprintf(&b, "| Of those, failed in this job | %d |\n", len(r.wrong))
 	joins := r.groupRows(&b)
-	fmt.Fprintf(&b, "| Candidate passes written | %d |\n\n", r.written)
+	fmt.Fprintf(&b, "| Candidate passes written | %d |\n", r.written)
+	fmt.Fprintf(&b, "| Already stored, not written again | %d |\n\n", r.kept)
 	fmt.Fprintf(&b, "| Packages in the test binary | %d |\n|---|---:|\n", s.Packages)
 	fmt.Fprintf(&b, "| Of our own modules | %d |\n", s.Own)
 	fmt.Fprintf(&b, "| Analysed in this job | %d |\n", s.Analysed)

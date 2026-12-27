@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -12,7 +14,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/testkeys/internal/keys"
 	"github.com/sjawhar/legion/tools/testkeys/internal/store"
@@ -740,5 +744,216 @@ func TestAReportWithNoKeyAtAllSaysSoFirst(t *testing.T) {
 	}
 	if got := first(&report{target: target, err: os.ErrNotExist}); !strings.HasPrefix(got, "**No test has a key, so none could be reused:** file does not exist") {
 		t.Errorf("the report of a build that could not be read starts with\n%s", got)
+	}
+}
+
+// storeFake answers compare's calls, counts them, and remembers how many were in flight at once.
+// Its enter holds each caller until want of them have arrived, so that a test of the workers
+// fails on the count rather than hanging when the calls come one at a time: the first caller
+// waits two seconds, gives up for all of them, and the run goes on with most at 1.
+type storeFake struct {
+	mu       sync.Mutex
+	records  map[string][]byte
+	inFlight int
+	most     int
+	gets     int
+	puts     int
+	want     int
+	gaveUp   bool
+	failGet  func(key string) bool
+	failPut  func(key string) bool
+}
+
+func (f *storeFake) enter() {
+	f.mu.Lock()
+	f.inFlight++
+	f.most = max(f.most, f.inFlight)
+	f.mu.Unlock()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		f.mu.Lock()
+		enough := f.most >= f.want || f.gaveUp
+		if !enough && time.Now().After(deadline) {
+			f.gaveUp, enough = true, true
+		}
+		f.mu.Unlock()
+		if enough {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func (f *storeFake) leave() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.inFlight--
+}
+
+func (f *storeFake) Get(_ context.Context, key string) ([]byte, bool, error) {
+	f.enter()
+	defer f.leave()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.gets++
+	if f.failGet != nil && f.failGet(key) {
+		return nil, false, errors.New("the store could not be read")
+	}
+	v, ok := f.records[key]
+	return v, ok, nil
+}
+
+func (f *storeFake) Put(_ context.Context, key string, value []byte) error {
+	f.enter()
+	defer f.leave()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.puts++
+	if f.failPut != nil && f.failPut(key) {
+		return errors.New("the store could not be written")
+	}
+	f.records[key] = bytes.Clone(value)
+	return nil
+}
+
+// manyTests gives n keyed tests that all ran whole and passed in the first shard.
+func manyTests(n int) ([]keys.TestKey, map[string]outcome) {
+	var tests []keys.TestKey
+	out := map[string]outcome{}
+	for i := range n {
+		name := fmt.Sprintf("TestNumber%03d", i)
+		tests = append(tests, keys.TestKey{Name: name, Key: fmt.Sprintf("key-%03d", i)})
+		out[name] = outcome{result: "passed", fresh: true, whole: true, shard: 1, attempt: 1}
+	}
+	return tests, out
+}
+
+func compareOver(tests []keys.TestKey, out map[string]outcome, st store.Store, commit string) *report {
+	r := &report{target: target, keys: &keys.Result{Tests: tests, Binary: "binary"}, outcome: out}
+	r.compare(context.Background(), st, target, commit)
+	return r
+}
+
+func storedPass(t *testing.T, st store.Store, k keys.TestKey) passRecord {
+	t.Helper()
+	b, ok, err := st.Get(context.Background(), passKey(target, k.Name, k.Key))
+	if err != nil || !ok {
+		t.Fatalf("the store holds no pass of %s: %v", k.Name, err)
+	}
+	var rec passRecord
+	if err := json.Unmarshal(b, &rec); err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+
+// A record that is not this test's pass covers nothing and is written over, however many workers
+// read the store at once.
+func TestADamagedStoredPassIsNeverTakenUnderManyWorkers(t *testing.T) {
+	tests, out := manyTests(200)
+	f := &storeFake{records: map[string][]byte{}, want: storeWorkers}
+	for i, k := range tests {
+		var damaged []byte
+		switch i % 4 {
+		case 0:
+			damaged = []byte("not a record")
+		case 1:
+			damaged, _ = json.Marshal(passRecord{Format: passFormat, State: "candidate", Target: target,
+				Test: "TestSomeoneElse", Key: k.Key, Event: "push"})
+		case 2:
+			damaged, _ = json.Marshal(passRecord{Format: passFormat, State: "candidate", Target: target,
+				Test: k.Name, Key: "another key", Event: "push"})
+		default:
+			damaged, _ = json.Marshal(passRecord{Format: passFormat + 1, State: "candidate", Target: target,
+				Test: k.Name, Key: k.Key, Event: "push"})
+		}
+		f.records[passKey(target, k.Name, k.Key)] = damaged
+	}
+	t.Setenv("GITHUB_EVENT_NAME", "pull_request")
+	r := compareOver(tests, out, f, "abc123")
+	if len(r.covered) != 0 || len(r.wrong) != 0 {
+		t.Fatalf("damaged records covered %d tests and marked %d wrong, want none taken", len(r.covered), len(r.wrong))
+	}
+	if r.written != len(tests) || r.kept != 0 {
+		t.Fatalf("the run wrote %d passes and kept %d, want all %d written over the damaged records", r.written, r.kept, len(tests))
+	}
+	if f.most < 2 {
+		t.Fatalf("the store had %d calls in flight at once, want the workers of compare to overlap", f.most)
+	}
+	if got := storedPass(t, f, tests[0]); got.Test != tests[0].Name || got.Key != tests[0].Key || got.Commit != "abc123" {
+		t.Fatalf("the store now holds %+v for %s, want this run's own pass", got, tests[0].Name)
+	}
+}
+
+// Every store call that failed is counted, whichever worker made it.
+func TestEveryStoreCallThatFailedIsCountedUnderManyWorkers(t *testing.T) {
+	tests, out := manyTests(60)
+	unread, unwritten := map[string]bool{}, map[string]bool{}
+	for i, k := range tests[:17] {
+		if i < 10 {
+			unread[passKey(target, k.Name, k.Key)] = true
+		} else {
+			unwritten[passKey(target, k.Name, k.Key)] = true
+		}
+	}
+	f := &storeFake{records: map[string][]byte{}, want: storeWorkers,
+		failGet: func(key string) bool { return unread[key] },
+		failPut: func(key string) bool { return unwritten[key] }}
+	r := compareOver(tests, out, f, "abc123")
+	if r.failures != 17 {
+		t.Fatalf("the run counted %d failed store calls, want 10 reads and 7 writes", r.failures)
+	}
+	if r.written != len(tests)-7 {
+		t.Fatalf("the run wrote %d passes, want %d: a write that failed is no pass", r.written, len(tests)-7)
+	}
+	if text := r.markdown(); !strings.Contains(text, "| Store calls that failed | 17 |") {
+		t.Fatalf("the table does not count the failed calls:\n%s", text)
+	}
+	if f.most < 2 {
+		t.Fatalf("the store had %d calls in flight at once, want the workers of compare to overlap", f.most)
+	}
+}
+
+// A pass the store already holds is written again only by a run whose own passes rank above it: a
+// run on a branch of the repository writes over a pull request's record, and no run writes over
+// one that stands. The two table rows together count every pass the run would have written before.
+func TestARunOnABranchWritesOverAPullRequestsPass(t *testing.T) {
+	tests, out := manyTests(1)
+	st := store.NewMemory()
+	before, _ := json.Marshal(passRecord{Format: passFormat, State: "candidate", Target: target,
+		Test: tests[0].Name, Key: tests[0].Key, Commit: "older"})
+	if err := st.Put(context.Background(), passKey(target, tests[0].Name, tests[0].Key), before); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GITHUB_EVENT_NAME", "pull_request")
+	if r := compareOver(tests, out, st, "commit-pr"); r.written != 1 || r.kept != 0 {
+		t.Fatalf("a pull request's job wrote %d passes and kept %d over a record that names no event, want it written again", r.written, r.kept)
+	}
+	if got := storedPass(t, st, tests[0]); got.Event != "pull_request" || got.Commit != "commit-pr" {
+		t.Fatalf("the stored pass is %+v, want the pull request's own", got)
+	}
+	t.Setenv("GITHUB_EVENT_NAME", "push")
+	if r := compareOver(tests, out, st, "commit-main"); r.written != 1 || r.kept != 0 {
+		t.Fatalf("a run on a branch wrote %d passes and kept %d over a pull request's record, want it written over", r.written, r.kept)
+	}
+	if got := storedPass(t, st, tests[0]); got.Event != "push" || got.Commit != "commit-main" {
+		t.Fatalf("the stored pass is %+v, want the run on the branch to have written its own", got)
+	}
+	if r := compareOver(tests, out, st, "commit-main-again"); r.written != 0 || r.kept != 1 {
+		t.Fatalf("a second run on the branch wrote %d passes and kept %d, want its own record left as it is", r.written, r.kept)
+	}
+	t.Setenv("GITHUB_EVENT_NAME", "pull_request")
+	last := compareOver(tests, out, st, "commit-pr-again")
+	if last.written != 0 || last.kept != 1 {
+		t.Fatalf("a pull request's job wrote %d passes and kept %d over a branch run's record, want the record left as it is", last.written, last.kept)
+	}
+	if got := storedPass(t, st, tests[0]); got.Event != "push" || got.Commit != "commit-main" {
+		t.Fatalf("the stored pass is %+v, want the run on the branch's own, which a pull request's job may take", got)
+	}
+	text := last.markdown()
+	for _, want := range []string{"| Candidate passes written | 0 |", "| Already stored, not written again | 1 |", "| An unchanged key would have covered | 1 |"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("the table lacks %q:\n%s", want, text)
+		}
 	}
 }

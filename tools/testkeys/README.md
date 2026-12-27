@@ -164,5 +164,8 @@ A new option of CI's `bazel test`, in `.bazelrc`, `setup-bazel` or the two workf
 ## Records
 
 The store holds the summaries, the keys of each binary and the candidate passes, each under a key that starts with its kind and format.
-A candidate pass names its target, test, key, binary, commit, run, shard and attempt; it is written only when the whole shard attempt passed.
+A candidate pass names its target, test, key, binary, commit, run, shard, attempt and the GitHub event that started the run (`pull_request`, or `push` for a run on a branch of this repository); it is written only when the whole shard attempt passed.
+A pass the store already holds under the same key is written again only by a run whose own passes rank at least as high as the stored one's: a run on a branch writes over a pull request's record, a pull request's job leaves a branch run's record as it is, and a record written before the event was recorded carries none and is written over by either.
+The table counts both, as "Candidate passes written" and "Already stored, not written again"; their sum is every pass the run would store.
+A job's store calls run twelve at a time, since each waits on the network.
 Any job that writes the store can write a pass, so none counts as a skip until a pull request cannot have written it.
