@@ -476,7 +476,9 @@ func s3SendHeld(impl s3Impl) error {
 	mismatch.DigestOK = false
 	wrongSubject := s3Evidence(24, recDigest)
 	wrongSubject.SubjectOK = false
+	tooLarge := &rolelease.FenceBinding{Digest: recDigest, Kind: rolelease.BindingRefused, Answer: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonTooLarge}}
 	runs := []held{
+		{name: "too-large-binding", kind: rolelease.ActionForward, ev: rolelease.MoveSendEvidence{Binding: tooLarge}, state: rolelease.SendRefused, reason: rolelease.ReasonTooLarge},
 		{name: "repeat-binding", kind: rolelease.ActionKeep, ev: rolelease.MoveSendEvidence{Binding: s3Bound(rolelease.BindingRepeat, 11)}, state: rolelease.SendStored, seq: 11},
 		{name: "foreign-duplicate-binding", kind: rolelease.ActionForward, ev: rolelease.MoveSendEvidence{Binding: s3Bound(rolelease.BindingForeignDuplicate, 12)}, state: rolelease.SendStored, seq: 12},
 		{name: "refused-binding", kind: rolelease.ActionKeep, ev: rolelease.MoveSendEvidence{Binding: s3Bound(rolelease.BindingRefused, 0)}, state: rolelease.SendRefused, reason: rolelease.ReasonSessionStopped},

@@ -155,6 +155,10 @@ const FenceBindingMaxBytes = len(`{"digest":"`) + 64 + len(`","kind":"refused","
 	len(`","process":"`) + 2*native.PresenceClientInstanceIDMaxBytes + len(`","holder_state":"`) +
 	len(HolderUnresponsive) + len(`"}}}`)
 
+// bindingRefusals are the reasons of a refusal that an act binds, which a move that finds the
+// binding takes over as its decision.
+var bindingRefusals = []RefusalReason{ReasonSessionStopped, ReasonUnclaimed, ReasonHolderLapsed, ReasonTooLarge}
+
 type fenceBindingWire struct {
 	Digest *string     `json:"digest,omitzero"`
 	Kind   *string     `json:"kind,omitzero"`
@@ -200,7 +204,7 @@ func DecodeFenceBinding(data []byte) (FenceBinding, error) {
 		switch {
 		case binding.Answer == nil || binding.Copy != nil:
 			c.fail("a refused binding holds its answer and no copy")
-		case binding.Answer.Outcome != OutcomeRefused || !slices.Contains([]RefusalReason{ReasonSessionStopped, ReasonUnclaimed, ReasonHolderLapsed, ReasonTooLarge}, binding.Answer.Reason):
+		case binding.Answer.Outcome != OutcomeRefused || !slices.Contains(bindingRefusals, binding.Answer.Reason):
 			c.fail("a refused binding holds a refusal session_stopped, unclaimed, holder_lapsed or too_large")
 		case binding.Answer.Holder != nil && binding.Answer.Holder.Pair != (Pair{}):
 			c.fail("a binding is of a role with no lease, whose holder has no epoch pair")
