@@ -12,7 +12,7 @@ its 480 s deadline beside go_vet_linux, which compiled the module from nothing a
 
 Here one action builds the binary, and the test holds it in its runfiles and runs it. Bazel keeps
 the binary in its action cache and the remote cache until an input changes, and reserves for the
-action the CPUs and the memory its compiles take (_resources). The srcs are the Go source files the
+action the CPUs and the memory its compiles take (memory). The srcs are the Go source files the
 build reads, a go_srcs over the package's test (bazel/go/srcs.bzl), and //:go_work, so an edit to
 a file no Go build reads builds no new binary. The action copies the srcs, links dereferenced (a
 go:embed refuses a link), to their workspace paths in a temporary tree, and runs the
@@ -26,8 +26,16 @@ modules emits the go list mapping of every non-standard dependency to its module
 list selects the instrumented packages, so counts grouped by module cannot drift from the build.
 """
 
-def _resources(_os, _inputs_size):
+def _memory_1500(_os, _inputs_size):
+    return {"cpu": 2, "memory": 1500}
+
+def _memory_8500(_os, _inputs_size):
     return {"cpu": 4, "memory": 8500}
+
+_MEMORY = {
+    1500: _memory_1500,
+    8500: _memory_8500,
+}
 
 def _source_pair(src):
     return "%s\t%s" % (src.path, src.short_path)
@@ -68,7 +76,7 @@ def _go_coverage_test_binary_impl(ctx):
             "GOARCH": toolchain.default_goarch,
             "GOOS": toolchain.default_goos,
         },
-        resource_set = _resources,
+        resource_set = _MEMORY[ctx.attr.memory],
         mnemonic = "GoCoverageTestBinary",
         progress_message = "Building the coverage test binary %{label}",
     )
@@ -79,6 +87,11 @@ go_coverage_test_binary = rule(
     attrs = {
         "covermode": attr.string(default = "atomic", values = ["atomic", "count"], doc = "The Go coverage counter mode."),
         "coverpkg": attr.string_list(doc = "The packages whose statements the binary counts, go test's -coverpkg."),
+        "memory": attr.int(
+            default = 1500,
+            values = sorted(_MEMORY.keys()),
+            doc = "The MB of memory the build holds at its peak, reserved from Bazel's local resources. An action that reserves more than Bazel's whole budget runs only when no other does.",
+        ),
         "modules": attr.output(doc = "Instead of coverpkg, count every non-standard dependency and write the package to module mapping to this file."),
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The source files the build reads, at their workspace paths: a go_srcs over the package's test (bazel/go/srcs.bzl) and //:go_work."),
         "_proxy": attr.label(default = Label("@go_module_proxy//:proxy"), allow_single_file = True, doc = "The declared module tree, go's one module source."),

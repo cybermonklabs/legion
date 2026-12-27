@@ -522,7 +522,7 @@ fi
 readonly max_builds=40
 if [ -n "$census_name" ] && [ -s "$work/census-lines.jsonl" ]; then
   jq -r -L "$here/lib" -s 'include "legacy-subjects-gate-forms";
-    [.[] | select(.leg == "census") | .out | split("\n")[] | select(length > 0) | try fromjson catch empty
+    [.[] | select(.leg == "census") | .out | split("\n")[] | select(length > 0) | try fromjson catch empty | objects
       | .data.connections[]? | .name | build_token | strings] | unique[]' "$work/census-lines.jsonl" >"$work/builds" 2>/dev/null || : >"$work/builds"
   : >"$work/build-verdicts.jsonl"
   builds=$(wc -l <"$work/builds")

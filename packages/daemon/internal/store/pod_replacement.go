@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -15,13 +14,12 @@ import (
 )
 
 type PodReplacement struct {
-	Operation   string
-	Issue       string
-	PodUID      string
-	Act         runtime.RecordedAct
-	WithPod     bool
-	PauseHoldID int64
-	Record      []byte
+	Operation string
+	Issue     string
+	PodUID    string
+	Act       runtime.RecordedAct
+	WithPod   bool
+	Record    []byte
 }
 
 func (r PodReplacement) Targets() []runtime.RecordedAct {
@@ -31,22 +29,13 @@ func (r PodReplacement) Targets() []runtime.RecordedAct {
 	return []runtime.RecordedAct{r.Act}
 }
 
-func (s *Store) RecordPodReplacement(ctx context.Context, project string, r PodReplacement, allHeadsClean bool) error {
+func (s *Store) RecordPodReplacement(ctx context.Context, project string, r PodReplacement) error {
 	if project == "" || r.Operation == "" || r.Issue == "" || r.Act.Takes == "" || r.Act.Target == "" || len(r.Record) == 0 {
 		return errors.New("the record of a pod's replacement needs its project, its operation, its issue, what it takes, its target and the record")
 	}
-	fence := PauseStopFence{Pod: r.PodUID, AllHeadsClean: allHeadsClean}
 	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		stopped, err := fence.refusesTx(ctx, tx, project, r.Issue)
-		if err != nil {
-			return err
-		}
-		if stopped {
-			return runtime.ErrPauseStopCovers
-		}
-		_, err = tx.Exec(ctx, `insert into pod_replacements (project, operation, issue, pod_uid, takes, target_uid, with_pod, record, written_at, pause_hold_id)
-			values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, now(),
-				(select id from project_pause_pod_holds where lower(project) = $1 and issue = $3 and ended_at is null))
+		_, err := tx.Exec(ctx, `insert into pod_replacements (project, operation, issue, pod_uid, takes, target_uid, with_pod, record, written_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, now())
 			on conflict (project, operation) do nothing`,
 			project, r.Operation, r.Issue, r.PodUID, string(r.Act.Takes), r.Act.Target, r.WithPod, string(r.Record))
 		return err
@@ -56,7 +45,7 @@ func (s *Store) RecordPodReplacement(ctx context.Context, project string, r PodR
 	return nil
 }
 
-const replacementColumns = `operation, issue, pod_uid, takes, target_uid, with_pod, coalesce(pause_hold_id, 0), record::text`
+const replacementColumns = `operation, issue, pod_uid, takes, target_uid, with_pod, record::text`
 
 func scanReplacements(rows pgx.Rows) ([]PodReplacement, error) {
 	defer rows.Close()
@@ -66,7 +55,7 @@ func scanReplacements(rows pgx.Rows) ([]PodReplacement, error) {
 			r             PodReplacement
 			takes, record string
 		)
-		if err := rows.Scan(&r.Operation, &r.Issue, &r.PodUID, &takes, &r.Act.Target, &r.WithPod, &r.PauseHoldID, &record); err != nil {
+		if err := rows.Scan(&r.Operation, &r.Issue, &r.PodUID, &takes, &r.Act.Target, &r.WithPod, &record); err != nil {
 			return nil, err
 		}
 		r.Act.Takes, r.Record = runtime.Takes(takes), []byte(record)
@@ -95,6 +84,15 @@ func (s *Store) PodReplacements(ctx context.Context, project string) ([]PodRepla
 	return standing, nil
 }
 
+func (s *Store) PodReplacementStands(ctx context.Context, project, issue string) (bool, error) {
+	var stands bool
+	if err := s.pool.QueryRow(ctx, `select exists (select 1 from pod_replacements where project = $1 and issue = $2)`,
+		project, issue).Scan(&stands); err != nil {
+		return false, fmt.Errorf("read whether a record of %s's pod replacement stands: %w", issue, err)
+	}
+	return stands, nil
+}
+
 type PodReplacementFinish struct {
 	Found   bool
 	Yielded bool
@@ -104,8 +102,7 @@ type PodReplacementFinish struct {
 
 func (s *Store) FinishPodReplacement(ctx context.Context, project, issue, operation string,
 	yield func(onto PodReplacement, both []PodReplacement) ([]byte, error),
-	notice func(took []PodReplacement) (*IdleReleaseRow, error),
-	wakeTask func(kind, detail, task string) string) (PodReplacementFinish, error) {
+	notice func(took []PodReplacement) (*IdleReleaseRow, error)) (PodReplacementFinish, error) {
 	var finish PodReplacementFinish
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		finish = PodReplacementFinish{}
@@ -134,15 +131,10 @@ func (s *Store) FinishPodReplacement(ctx context.Context, project, issue, operat
 			if err != nil {
 				return err
 			}
-			if record != nil || finished.PauseHoldID > onto.PauseHoldID {
-				var written any
-				if record != nil {
-					written = string(record)
-				}
-				if _, err := tx.Exec(ctx, `update pod_replacements set record = coalesce($4::jsonb, record),
-					pause_hold_id = greatest(pause_hold_id, nullif($5::bigint, 0))
+			if record != nil {
+				if _, err := tx.Exec(ctx, `update pod_replacements set record = $4::jsonb
 					where project = $1 and issue = $2 and operation = $3`,
-					project, issue, onto.Operation, written, finished.PauseHoldID); err != nil {
+					project, issue, onto.Operation, string(record)); err != nil {
 					return err
 				}
 			}
@@ -154,9 +146,6 @@ func (s *Store) FinishPodReplacement(ctx context.Context, project, issue, operat
 			return nil
 		}
 		took := takenWith(finished, standing)
-		if err := endTakenPodHold(ctx, tx, project, issue, finished, took, wakeTask); err != nil {
-			return err
-		}
 		operations := make([]string, 0, len(took))
 		for _, r := range took {
 			operations = append(operations, r.Operation)
@@ -232,40 +221,4 @@ func (s *Store) ForgetPodReplacement(ctx context.Context, project, issue, operat
 		return fmt.Errorf("forget the replacement %s of %s's pod: %w", operation, issue, err)
 	}
 	return nil
-}
-
-func endTakenPodHold(ctx context.Context, tx pgx.Tx, project, issue string, finished PodReplacement, took []PodReplacement,
-	wakeTask func(kind, detail, task string) string) error {
-	pod := runtime.PodAct(finished.PodUID)
-	if finished.PodUID == "" || !slices.Contains(finished.Targets(), pod) {
-		return nil
-	}
-	var hold int64
-	for _, r := range took {
-		if slices.Contains(r.Targets(), pod) {
-			hold = max(hold, r.PauseHoldID)
-		}
-	}
-	if hold == 0 {
-		return nil
-	}
-	var key string
-	var at time.Time
-	err := tx.QueryRow(ctx, `select project, greatest(clock_timestamp(), held_at) from project_pause_pod_holds
-		where id = $1 and lower(project) = $2 and issue = $3 and ended_at is null`, hold, project, issue).Scan(&key, &at)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read pause hold %d of %s's pod: %w", hold, issue, err)
-	}
-	if _, err := EndPausePodHoldTx(ctx, tx, key, issue, PausePodHoldDeleted, at); err != nil {
-		return err
-	}
-	if wakeTask == nil {
-		return nil
-	}
-	return retellStarts(ctx, tx, issue, wakeTask, `where outbox.issue = $1 and `+wakeStartRow+`
-		and exists (select 1 from pod_resumes r where r.project = $2 and r.issue = $1
-			and `+startNamesClaim("r.claim")+` and r.first_turn_at is null and r.closed_at is null)`, issue, project)
 }

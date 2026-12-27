@@ -37,9 +37,25 @@ type SessionRun struct {
 	Ends          int             `json:"ends,omitempty"`
 	Endings       []string        `json:"endings,omitempty"`
 	TurnFinished  bool            `json:"turnFinished,omitempty"`
+
+	CodexFreshGeneration uint64 `json:"codexFreshGeneration,omitempty"`
+	CodexHomeGeneration  uint64 `json:"codexHomeGeneration,omitempty"`
 }
 
-func (c *Claim) recordedSessionBackend() runtime.Backend {
+func (s *SessionRun) resetCodexHome(generation uint64) {
+	s.CodexFreshGeneration = generation
+	s.CodexHomeGeneration = 0
+}
+
+func (c *Claim) authorizeFreshCodexLaunch() bool {
+	if c.Role != claim.RoleImplementer || c.SessionRun.CodexFreshGeneration > c.Generation {
+		return false
+	}
+	c.SessionRun.resetCodexHome(c.Generation + 1)
+	return true
+}
+
+func (c *Claim) RecordedSessionBackend() runtime.Backend {
 	if b := c.SessionRun.Backend; b != "" || c.SessionFile == "" {
 		return b
 	}

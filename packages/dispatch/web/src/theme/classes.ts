@@ -935,7 +935,6 @@ export const progressBarFill = "bg-focus";
 export const switchOnBg = "bg-switch-on";
 export const switchOffBg = "bg-line-strong";
 export const switchThumbBg = "bg-on-accent";
-export const brushBand = "border-quote-accent/70 bg-quote-accent/15";
 
 export const answerChart = {
   bar: "fill-focus",

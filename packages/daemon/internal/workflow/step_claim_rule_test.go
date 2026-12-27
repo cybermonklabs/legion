@@ -131,6 +131,7 @@ func TestOnlyBuiltInRoleNamesAreReservedForAnIssue(t *testing.T) {
 				planTask{id: "a", steps: []string{"tester:k"}, agents: []claim.Agent{tc.retained}, state: record.TaskWaiting},
 				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskWaiting},
 				planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			ranBefore(t, pool, root.Key, root.Generation, "a", "earlier-a")
 
 			firstStep(t, pool, engine, root.Key)
 
