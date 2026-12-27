@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -332,8 +333,12 @@ func TestThePhaseIsJudgedOnTheRoomsItHeldAtTheStop(t *testing.T) {
 		for name, phase := range map[string]string{backgroundBeforeFile: backgroundPhaseBefore, backgroundDrainFile: backgroundPhaseDrain, backgroundHeldFile: backgroundPhaseHeld} {
 			writeJudgeStepJSON(t, step, name, backgroundFile{Phase: phase, Multiple: 10})
 		}
-		writeStepJSON(t, filepath.Join(step, prewindowWritesDir, "meta.json"), metaFile{Step: "phase", WindowStart: stopped.Add(-10 * time.Minute), WindowEnd: stopped})
-		writeStepJSON(t, filepath.Join(step, prewindowWritesDir, summaryFileName), summary{Requests: requestsSummary{LastSent: &stopped}})
+		writes := filepath.Join(step, prewindowWritesDir)
+		if err := os.MkdirAll(writes, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeJudgeStepJSON(t, writes, "meta.json", metaFile{Step: "phase", WindowStart: stopped.Add(-10 * time.Minute), WindowEnd: stopped})
+		writeJudgeStepJSON(t, writes, summaryFileName, summary{Requests: requestsSummary{LastSent: &stopped}})
 		readAssembledInput(t, step)
 		in, _, err := readJudgeInput(step)
 		if err != nil {

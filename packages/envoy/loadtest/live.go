@@ -153,6 +153,10 @@ func readLive(conn *websocket.Conn, nonce, since int64, now func() time.Time, on
 
 const liveSocketDevBuild = "dev"
 
+type servedDashboardBuilds struct {
+	Serving string `json:"serving"`
+}
+
 func servedWebBuild(ctx context.Context, dispatch string, header http.Header) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dispatch+"/api/v1/dashboard/builds", nil)
 	if err != nil {
@@ -172,9 +176,7 @@ func servedWebBuild(ctx context.Context, dispatch string, header http.Header) (s
 	default:
 		return "", fmt.Errorf("read the dashboard build the Dispatch at %s serves: GET /api/v1/dashboard/builds answered %s", redactURL(dispatch), resp.Status)
 	}
-	var builds struct {
-		Serving string `json:"serving"`
-	}
+	var builds servedDashboardBuilds
 	if err := json.NewDecoder(resp.Body).Decode(&builds); err != nil {
 		return "", fmt.Errorf("read the dashboard build the Dispatch at %s serves: %w", redactURL(dispatch), err)
 	}

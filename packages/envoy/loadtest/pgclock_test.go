@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -107,10 +106,4 @@ func TestMetaRecordsAFailedPGClockRead(t *testing.T) {
 	if !strings.Contains(logged.String(), "meta: pg clock at the start:") {
 		t.Errorf("the failed reading is not logged:\n%s", logged.String())
 	}
-}
-
-func missingPostgresForProbe(t *testing.T) string {
-	t.Helper()
-	q := url.Values{"host": {t.TempDir()}, "sslmode": {"disable"}}
-	return "postgres:///dispatch?" + q.Encode()
 }
