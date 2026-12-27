@@ -136,7 +136,7 @@ func TestReplayStopsBeforeUnreadableEvent(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, pg.Write(`update sessions set head_seq=3,quarantined=true,fault_reason='unsupported version',unreadable_at=2 where id=$1`, sid))
+		_, err = tx.Exec(ctx, pg.Write(`update sessions set head_seq=3,quarantined=true,fault_reason='unsupported version',fault_count=1,unreadable_at=2 where id=$1`, sid))
 		return err
 	})
 	if err != nil {
@@ -210,7 +210,7 @@ func TestReplaySelectsSafeCheckpointForCursor(t *testing.T) {
 			return err
 		}
 		_, err = tx.Exec(ctx, pg.Write(`update sessions set head_seq=5,checkpoint_seq=5,
-			quarantined=true,fault_reason='unsupported version',unreadable_at=4 where id=$1`, sid))
+			quarantined=true,fault_reason='unsupported version',fault_count=1,unreadable_at=4 where id=$1`, sid))
 		return err
 	})
 	if err != nil {

@@ -915,7 +915,7 @@ func TestACreateWithAKeyTheParentHoldsMakesOneChild(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range drivers {
 		wg.Go(func() {
-			id, err := l.Create(ctx, testOwner, child)
+			id, err := createUnder(t, l, testOwner, child)
 			if err != nil {
 				t.Errorf("create %d: %v", i, err)
 			}
@@ -1152,12 +1152,18 @@ func TestNULAndInvalidUTF8KeepTheirBytesInChunksAndBecomeFFFDInBodies(t *testing
 		t.Fatalf("the input's text read back %q, want %q", got, want)
 	}
 	for _, pair := range [][2]json.RawMessage{{in.Body, evs[2].Body}, {planned.Body, evs[0].Body}} {
-		var held, read any
+		var held, read map[string]any
 		if err := json.Unmarshal(pair[0], &held); err != nil {
 			t.Fatal(err)
 		}
 		if err := json.Unmarshal(pair[1], &read); err != nil {
 			t.Fatal(err)
+		}
+		// The log fills an input's receipt mark and settlement itself, so compare what the
+		// writer sent, not what the log added to it.
+		for _, written := range []string{"received_after", "settled_by"} {
+			delete(held, written)
+			delete(read, written)
 		}
 		heldJSON, _ := json.Marshal(held)
 		readJSON, _ := json.Marshal(read)
@@ -1407,7 +1413,7 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	close(stop)
 	chatter.Wait()
 
-	child, err := l.Create(ctx, testOwner, SessionSpec{Parent: &first, Agent: "reviewer", AgentDigest: "sha256:test", Depth: 1})
+	child, err := createUnder(t, l, testOwner, SessionSpec{Parent: &first, Agent: "reviewer", AgentDigest: "sha256:test", Depth: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

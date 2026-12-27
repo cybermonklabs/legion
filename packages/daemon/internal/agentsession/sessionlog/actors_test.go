@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -48,13 +49,40 @@ func migratedActorLog(t *testing.T, operators ...string) *PG {
 	return l
 }
 
+// createAs creates a session as actor. A child needs its parent's live lease, as production does,
+// so the fixture takes or reuses that lease rather than the log relaxing the rule.
 func createAs(t *testing.T, l *PG, actor event.Actor, spec SessionSpec) uuid.UUID {
 	t.Helper()
-	sid, err := l.Create(testwait.Context(t), actor, spec)
+	opts := CreateOpts{}
+	if spec.Parent != nil {
+		epoch := parentLease(t, l, *spec.Parent)
+		opts.ParentEpoch = &epoch
+	}
+	sid, err := l.CreateWithOpts(testwait.Context(t), actor, spec, opts)
 	if err != nil {
 		t.Fatalf("create as %s: %v", actor, err)
 	}
 	return sid
+}
+
+// parentLease answers the parent's live lease epoch, taking one when no holder has it.
+func parentLease(t *testing.T, l *PG, parent uuid.UUID) int64 {
+	t.Helper()
+	head, err := l.Head(testwait.Context(t), parent)
+	if err != nil {
+		t.Fatalf("read the parent %s: %v", parent, err)
+	}
+	if head.Epoch > 0 && head.ExpiresAt.After(time.Now()) {
+		return head.Epoch
+	}
+	return acquire(t, l, parent, "parent-driver")
+}
+
+// createUnder creates a child with its parent's live lease and answers the log's own refusal.
+func createUnder(t *testing.T, l *PG, actor event.Actor, spec SessionSpec) (uuid.UUID, error) {
+	t.Helper()
+	epoch := parentLease(t, l, *spec.Parent)
+	return l.CreateWithOpts(testwait.Context(t), actor, spec, CreateOpts{ParentEpoch: &epoch})
 }
 
 func actorHead(t *testing.T, l *PG, sid uuid.UUID) Head {
@@ -90,7 +118,7 @@ func TestCannotCreateUnderStoppingParent(t *testing.T) {
 	if _, _, err := l.AppendInput(t.Context(), parent, event.Person("owner@example.com"), stop, AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
-	_, err := l.Create(t.Context(), event.SessionActor(parent), SessionSpec{Parent: &parent, Key: "late"})
+	_, err := createUnder(t, l, event.SessionActor(parent), SessionSpec{Parent: &parent, Key: "late"})
 	if !errors.Is(err, ErrStopping) {
 		t.Fatalf("create child under a stopping parent: %v; want ErrStopping", err)
 	}
@@ -146,8 +174,8 @@ func TestRootSharesChildCapacityAcrossConcurrentParents(t *testing.T) {
 	if len(admitted) != 4 || denied != 12 {
 		t.Fatalf("admitted %d grandchildren, denied %d; want four slots left in the shared six-child budget", len(admitted), denied)
 	}
-	if id, err := l.Create(ctx, owner, SessionSpec{Parent: &root, Key: "left"}); err != nil || id != left {
-		t.Fatalf("replaying a creation with a full budget = %s, %v; want %s", id, err, left)
+	if id := createAs(t, l, owner, SessionSpec{Parent: &root, Key: "left"}); id != left {
+		t.Fatalf("replaying a creation with a full budget = %s; want %s", id, left)
 	}
 	createAs(t, l, owner, SessionSpec{Parent: &other, Key: "different-root"})
 	mustEnd(t, l, admitted[0].id)
@@ -172,8 +200,8 @@ func TestCapacityCountsDescendantsWithWork(t *testing.T) {
 			mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}),
 			mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeDone}))
 	}
-	ctx := testwait.Context(t)
-	if _, err := l.Create(ctx, owner, SessionSpec{Parent: &root, Key: "beside-idle"}); err != nil {
+	_ = testwait.Context(t)
+	if _, err := createUnder(t, l, owner, SessionSpec{Parent: &root, Key: "beside-idle"}); err != nil {
 		t.Fatalf("creating a fifth child beside four idle ones: %v; an idle child must hold no slot", err)
 	}
 	for i, child := range children {
@@ -181,20 +209,20 @@ func TestCapacityCountsDescendantsWithWork(t *testing.T) {
 	}
 	full := func(what string) {
 		t.Helper()
-		_, err := l.Create(ctx, owner, SessionSpec{Parent: &root, Key: "beside-busy"})
+		_, err := createUnder(t, l, owner, SessionSpec{Parent: &root, Key: "beside-busy"})
 		if !errors.Is(err, ErrForbidden) || err == nil ||
 			!strings.Contains(err.Error(), "active descendant limit 4: 4 descendants have work") {
 			t.Fatalf("creating a child %s: %v; want the limit's refusal naming 4 descendants with work", what, err)
 		}
 	}
 	full("beside four children with running turns")
-	if id, err := l.Create(ctx, owner, SessionSpec{Parent: &root, Key: "child-0"}); err != nil || id != children[0] {
-		t.Fatalf("retrying an admitted child's create key at capacity = %s, %v; want %s", id, err, children[0])
+	if id := createAs(t, l, owner, SessionSpec{Parent: &root, Key: "child-0"}); id != children[0] {
+		t.Fatalf("retrying an admitted child's create key at capacity = %s; want %s", id, children[0])
 	}
 	mustWrite(t, l, children[0], epochs[0],
 		mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 2, Code: event.CodeDone}))
 	mustEnd(t, l, children[0])
-	if _, err := l.Create(ctx, owner, SessionSpec{Parent: &root, Key: "beside-busy"}); err != nil {
+	if _, err := createUnder(t, l, owner, SessionSpec{Parent: &root, Key: "beside-busy"}); err != nil {
 		t.Fatalf("creating a child once a stopped child had nothing left to do: %v; want its slot free", err)
 	}
 }
@@ -415,12 +443,12 @@ func TestActorTable(t *testing.T) {
 		}
 	}
 	for _, actor := range []event.Actor{event.SessionActor(r), stranger} {
-		if _, err := l.Create(ctx, actor, SessionSpec{Parent: &c}); !errors.Is(err, ErrForbidden) {
+		if _, err := createUnder(t, l, actor, SessionSpec{Parent: &c}); !errors.Is(err, ErrForbidden) {
 			t.Fatalf("%s creating a child of %s: %v; want ErrForbidden", actor, c, err)
 		}
 	}
-	missing := uuid.New()
-	if _, err := l.Create(ctx, owner, SessionSpec{Parent: &missing}); !errors.Is(err, ErrNoSession) {
+	missing, missingEpoch := uuid.New(), int64(1)
+	if _, err := l.CreateWithOpts(ctx, owner, SessionSpec{Parent: &missing}, CreateOpts{ParentEpoch: &missingEpoch}); !errors.Is(err, ErrNoSession) {
 		t.Fatalf("create with a missing parent: %v; want ErrNoSession", err)
 	}
 	for _, sid := range []uuid.UUID{r, c, g} {
@@ -727,7 +755,7 @@ func TestWorkspaceOfAnotherOwner(t *testing.T) {
 	same := createAs(t, l, a, SessionSpec{Workspace: e1s})
 	operator := createAs(t, l, op, SessionSpec{Workspace: e1s})
 	sub := &event.WorkspaceRef{ExecutorID: "E1", Dir: "/w/s/sub"}
-	if _, err := l.Create(ctx, event.SessionActor(s), SessionSpec{Parent: &s, Workspace: sub}); !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), operator.String()) {
+	if _, err := createUnder(t, l, event.SessionActor(s), SessionSpec{Parent: &s, Workspace: sub}); !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), operator.String()) {
 		t.Fatalf("the child naming a different directory in the shared workspace: %v; want ErrForbidden naming %s", err, operator)
 	}
 	fork := createAs(t, l, event.SessionActor(s), SessionSpec{Workspace: e1s})
@@ -998,7 +1026,7 @@ func TestActorsMigration(t *testing.T) {
 	if _, err := l.Create(ctx, event.Service("dispatch"), SessionSpec{Workspace: legacyWorkspace}); !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), root.String()) {
 		t.Fatalf("service claiming the migrated root's directory: %v; want ErrForbidden naming %s", err, root)
 	}
-	if _, err := l.Create(ctx, event.SessionActor(root), SessionSpec{Parent: &root, Workspace: legacyWorkspace}); err != nil {
+	if _, err := createUnder(t, l, event.SessionActor(root), SessionSpec{Parent: &root, Workspace: legacyWorkspace}); err != nil {
 		t.Errorf("the migrated root's child could not share its workspace: %v", err)
 	}
 	fork, err := l.Create(ctx, event.SessionActor(root), SessionSpec{Workspace: legacyWorkspace})

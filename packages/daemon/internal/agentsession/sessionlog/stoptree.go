@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -44,6 +46,50 @@ func (h *lockedHead) localCut(ctx context.Context, tx pg.Tx) (int64, error) {
 		cut = *held
 	}
 	return cut, nil
+}
+
+// holdForAncestors keeps a woken descendant from working while a stop above it is pending: the
+// origins of that block become its holds, recorded before the input they would otherwise wake.
+func (h *lockedHead) holdForAncestors(ctx context.Context, tx pg.Tx) error {
+	rows, err := tx.Query(ctx, pg.Write(`select id, cardinality(stop_pending) > 0, held_by
+		from sessions where id = any($1::uuid[]) order by id for share`, h.ancestors))
+	if err != nil {
+		return err
+	}
+	var origins []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		var stopping bool
+		var holds []uuid.UUID
+		if err := rows.Scan(&id, &stopping, &holds); err != nil {
+			rows.Close()
+			return err
+		}
+		if stopping {
+			origins = append(origins, id)
+		}
+		origins = append(origins, holds...)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	added := false
+	for _, origin := range origins {
+		if !slices.Contains(h.heldBy, origin) {
+			h.heldBy = append(h.heldBy, origin)
+			added = true
+		}
+	}
+	if !added {
+		return nil
+	}
+	ev, err := event.New(event.KindHoldSet, event.AuthorDriver, event.HoldSet{Origins: h.heldBy})
+	if err != nil {
+		return err
+	}
+	_, err = h.insert(ctx, tx, ev)
+	return err
 }
 
 // stopTree asks each session of the stopping session's active tree, depth first, each child
@@ -175,7 +221,120 @@ func (h *lockedHead) completeStop(ctx context.Context, tx pg.Tx, ev event.Event)
 		return 0, false, err
 	}
 	h.settleStop(b, seq)
+	if err := h.releaseWorkspace(ctx, tx, b.RequestSeq); err != nil {
+		return 0, false, err
+	}
+	if len(h.stopPending) == 0 {
+		if err := releaseOrigin(ctx, tx, h.sid); err != nil {
+			return 0, false, err
+		}
+	}
+	if err := tellTheParent(ctx, tx, h.sid, b.RequestSeq, seq); err != nil {
+		return 0, false, err
+	}
 	return seq, false, nil
+}
+
+// releaseOrigin frees every session this one holds, once it has no pending stop left.
+func releaseOrigin(ctx context.Context, tx pg.Tx, origin uuid.UUID) error {
+	rows, err := tx.Query(ctx, pg.Write(`select id from sessions where held_by @> array[$1::uuid] order by id`, origin))
+	if err != nil {
+		return err
+	}
+	var holders []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		holders = append(holders, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	released, err := event.New(event.KindHoldReleased, event.AuthorDriver, event.HoldReleased{Origin: origin})
+	if err != nil {
+		return err
+	}
+	for _, id := range holders {
+		holder, err := lockHead(ctx, tx, id, nil)
+		if err != nil {
+			return err
+		}
+		holder.heldBy = slices.DeleteFunc(holder.heldBy, func(o uuid.UUID) bool { return o == origin })
+		if _, err := holder.insert(ctx, tx, released); err != nil {
+			return err
+		}
+		if err := commitSession(ctx, tx, holder); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// releaseWorkspace gives up the session's workspace when its stop request asked for it. The
+// record carries the request's actor, since the log writes it on that actor's behalf.
+func (h *lockedHead) releaseWorkspace(ctx context.Context, tx pg.Tx, requestSeq int64) error {
+	var actor string
+	var asked bool
+	if err := tx.QueryRow(ctx, pg.Read(`select coalesce(actor, ''),
+		coalesce((body ->> 'release_workspace')::boolean, false)
+		from events where session_id = $1 and seq = $2`, h.sid, requestSeq)).Scan(&actor, &asked); err != nil {
+		return err
+	}
+	if !asked {
+		return nil
+	}
+	ev, err := event.New(event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{
+		DeliveryID: "stop-release:" + h.sid.String() + ":" + strconv.FormatInt(requestSeq, 10),
+		Reason:     event.WorkspaceRelease})
+	if err != nil {
+		return err
+	}
+	if ev.Actor, err = event.ParseActor(actor); err != nil {
+		return fmt.Errorf("%w: stop actor %q: %w", ErrHistory, actor, err)
+	}
+	if _, err := h.insert(ctx, tx, ev); err != nil {
+		return err
+	}
+	h.workspace, h.workspaceSet = nil, true
+	return nil
+}
+
+// tellTheParent answers the stop its parent asked for, and stops waiting for this session.
+func tellTheParent(ctx context.Context, tx pg.Tx, sid uuid.UUID, requestSeq, completeSeq int64) error {
+	var actor, delivery string
+	if err := tx.QueryRow(ctx, pg.Read(`select coalesce(actor, ''), coalesce(delivery_id, '')
+		from events where session_id = $1 and seq = $2`, sid, requestSeq)).Scan(&actor, &delivery); err != nil {
+		return err
+	}
+	parent, ok := strings.CutPrefix(actor, "session:")
+	if !ok {
+		return nil
+	}
+	id, err := uuid.Parse(parent)
+	if err != nil {
+		return fmt.Errorf("%w: stop actor %q: %w", ErrHistory, actor, err)
+	}
+	asked, err := event.New(event.KindChildStopped, event.AuthorDriver, event.ChildStopped{
+		Child: sid, ChildRequestSeq: requestSeq, ChildCompleteSeq: completeSeq})
+	if err != nil {
+		return err
+	}
+	h, err := lockHead(ctx, tx, id, nil)
+	if err != nil {
+		return err
+	}
+	if _, err := h.insert(ctx, tx, asked); err != nil {
+		return err
+	}
+	if h.stopAwaiting > 0 {
+		h.stopAwaiting--
+	}
+	h.activeChildren = slices.DeleteFunc(h.activeChildren, func(c uuid.UUID) bool { return c == sid })
+	return commitSession(ctx, tx, h)
 }
 
 func (h *lockedHead) readyToComplete(ctx context.Context, tx pg.Tx, b event.StopComplete) error {
