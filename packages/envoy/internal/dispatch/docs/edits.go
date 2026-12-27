@@ -715,8 +715,7 @@ func documentTokens(tree pmdoc.ValidDocument) treeTokens {
 	return tokens
 }
 
-// ValidateEditPrecondition is the refusal of a precondition that names neither or both of a
-// document token and its blocks' tokens.
+// ValidateEditPrecondition is the refusal of a malformed precondition.
 func ValidateEditPrecondition(precondition model.EditPrecondition) error {
 	return validateEditPrecondition(precondition)
 }

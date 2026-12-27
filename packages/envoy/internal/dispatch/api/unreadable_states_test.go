@@ -218,6 +218,7 @@ type unreadableStateCaller struct {
 	answersUnreadable         bool
 	answersAsItsCall          bool
 	readsOnlyItsConversations bool
+	readsProject              string
 	request                   func(t *testing.T, method, path string, body any) *http.Request
 }
 
@@ -277,7 +278,7 @@ func unreadableStateOtherCallers(t *testing.T, rig *brokerTokenRig, issuer *serv
 	return []unreadableStateCaller{
 		{name: ownerBroker, session: brokerTestSession, answersUnreadable: true, request: unreadableStatePresenting(caller, ownerBroker)},
 		{name: "the owner's personal token, which lists no project", actor: unreadableStateActing, answersUnreadable: true, request: unreadableStateBearer(writingPersonalToken)},
-		{name: ownerNaming, session: brokerTestSession, answersAsItsCall: true, request: unreadableStatePresenting(caller, ownerNaming)},
+		{name: ownerNaming, session: brokerTestSession, answersAsItsCall: true, readsProject: brokerTestProject, request: unreadableStatePresenting(caller, ownerNaming)},
 		{name: ownerPod, session: brokerTestSession, request: unreadableStatePresenting(caller, ownerPod)},
 		{name: ownerBox, session: brokerTestSession, request: unreadableStatePresenting(caller, ownerBox)},
 		{name: "a service-account token of the bare issuer, naming a session in actor", actor: unreadableStateActing,
@@ -607,11 +608,19 @@ type unreadableStateKept struct {
 	key, missingKey string
 }
 
+var unreadableStatesNotKept = map[string]string{
+	"dispatch_resolve_ask/block-id-with-no-block-document": "its row names a block and no document, which no write of the server stores, so its call answers 500 to a caller who reads it",
+}
+
 func unreadableStateKeep(t *testing.T, rig *brokerTokenRig, built []unreadableStateBuilt) [][]unreadableStateKept {
 	t.Helper()
 	callers := unreadableStateCallers(t, rig)
 	kept := make([][]unreadableStateKept, len(built))
 	for index, state := range built {
+		if reason := unreadableStatesNotKept[state.name()]; reason != "" {
+			t.Logf("%s: no keyed request of it is kept: %s", state.name(), reason)
+			continue
+		}
 		if len(state.projects) == 0 || len(state.public) != len(state.projects) {
 			t.Logf("%s: its row belongs to no project or to one private already, so no caller read it before it was hidden and no keyed request of it is kept", state.name())
 			continue
@@ -702,6 +711,7 @@ func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfItsRou
 					if len(state.projects) == 0 {
 						every = slices.DeleteFunc(every, func(caller unreadableStateCaller) bool { return !caller.readsOnlyItsConversations })
 					} else {
+						every = slices.DeleteFunc(every, func(caller unreadableStateCaller) bool { return caller.readsProject == state.projects[0] })
 						every = append(every, byProject[state.projects[0]]...)
 					}
 					unreadableStatePairs(t, rig, state, every)

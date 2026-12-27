@@ -31,7 +31,7 @@ func noDeclarationGap(command, why string) capabilityGapAnswer {
 
 func inputNotDeclaredGap(input string) capabilityGapAnswer {
 	return capabilityGapAnswer{Reason: gapInputNotDeclared, Input: input,
-		Message: input + " is an input no declared step of the call reads, so no verdict here says what the call does with it"}
+		Message: input + " is no declared input of the call's step: a step that refuses it says so, and otherwise no verdict covers it"}
 }
 
 func routeNotChosenGap(wanted string) capabilityGapAnswer {

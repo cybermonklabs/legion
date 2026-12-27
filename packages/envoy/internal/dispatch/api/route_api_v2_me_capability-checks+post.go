@@ -27,7 +27,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"input, and RULE_AT_CALL, with that rule's code, for a rule only the write itself or an outside read " +
 			"decides, and for one that reads a value the request leaves out. Each gap is a part of the call no " +
 			"step covers: NO_DECLARATION for a command no declaration " +
-			"holds, or a step's route no judge covers, INPUT_NOT_DECLARED for an argument no step reads, and " +
+			"holds, or a step's route no judge covers, INPUT_NOT_DECLARED for an argument no step declares, and " +
 			"ROUTE_NOT_CHOSEN where the arguments fill no route. decision is denied if a step is denied, else " +
 			"at-call if a step is at-call or a gap exists, else allowed. A body that names no command, a value the " +
 			"tool spec refuses, a call naming more or fewer than one of a set of arguments it takes one of, a name in " +

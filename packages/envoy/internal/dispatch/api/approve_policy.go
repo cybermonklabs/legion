@@ -205,33 +205,28 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 	if !route.ApproveApprovalAsks {
 		return next
 	}
-	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
-		credential := resolvedCredential(r.Context())
-		if _, keyed, _ := requestKeyHeader(r); !keyed || credential == nil || !credential.ApproveOnly {
+		if _, keyed, _ := requestKeyHeader(r); !keyed || !approveOnlyRequest(r) {
 			next(w, r)
 			return
 		}
-		caller, _, err := s.optionalActor(r)
-		if err != nil {
-			s.writeAuthenticationError(w, r, err)
+		id := r.PathValue("id")
+		if route.Version != apiV2 && !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 			return
 		}
-		pool, err := s.readyPool()
-		readable := false
-		var reads model.Viewer
-		if err == nil {
-			reads, err = s.requestViewer(requestWithViewer(r, caller).Context())
+		missing := error(pgx.ErrNoRows)
+		if route.Version == apiV2 {
+			missing = askNotFoundV2(id)
 		}
-		if err == nil {
-			readable, err = approveOnlyAskAnswerRefusal(r.Context(), pool, reads, &mounted, r)
+		if !s.requireCallerReads(w, r, missing, projectPathAsk) {
+			return
 		}
-		if err == nil && !readable {
-			missing := error(pgx.ErrNoRows)
-			if mounted.Version == apiV2 {
-				missing = askNotFoundV2(r.PathValue("id"))
-			}
-			err = s.hiddenRowRefusal(r, missing)
+		kind, err := s.askKind(r.Context(), id)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows) && route.Version == apiV2:
+			err = askNotFoundV2(id)
+		case err == nil:
+			err = approveOnlyAnswerRefusal(true, kind)
 		}
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -241,36 +236,19 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 	}
 }
 
-func approveOnlyAskAnswerRefusal(ctx context.Context, q queryer, reads model.Viewer, route *apiRoute, path pathValues) (readable bool, err error) {
-	id := path.PathValue("id")
-	if route.Version != apiV2 {
-		if _, err := uuid.Parse(id); err != nil {
-			return true, &apiError{code: apicode.AskIDInput, message: idPathProblem("ask")}
-		}
-	}
-	found, readable, err := readSightRow(ctx, q, projectPathAsk, path, reads)
-	if err != nil || !found || !readable {
-		return false, err
-	}
-	kind, err := askKind(ctx, q, id)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows) && route.Version == apiV2:
-		return true, askNotFoundV2(id)
-	case err == nil:
-		return true, approveOnlyAnswerRefusal(true, kind)
-	}
-	return true, err
-}
-
-func askKind(ctx context.Context, q queryer, id string) (string, error) {
+func (s *server) askKind(ctx context.Context, id string) (string, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return "", pgx.ErrNoRows
+	}
+	pool, err := s.readyPool()
+	if err != nil {
+		return "", err
 	}
 	if hidesID(ctx, id) {
 		return "", pgx.ErrNoRows
 	}
 	var kind string
-	switch err := q.QueryRow(ctx, `select kind from asks where id = $1`, id).Scan(&kind); {
+	switch err := pool.QueryRow(ctx, `select kind from asks where id = $1`, id).Scan(&kind); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return "", err
 	case err != nil:

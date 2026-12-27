@@ -345,6 +345,10 @@ func jsonMembersOf(body requestBody) map[string]bool {
 	return members
 }
 
+var goingRoutesRefusingUndeclared = map[string]func(*testing.T){
+	"POST /api/v2/issues/{key}/result-carries": TestAGoingCarryRefusesFieldsItsRouteDoesNotTake,
+}
+
 func TestEveryV2GoingArgumentReachesAMemberItsRouteDeclares(t *testing.T) {
 	t.Parallel()
 	served := (&server{}).routes()
@@ -393,6 +397,9 @@ func TestEveryV2GoingArgumentReachesAMemberItsRouteDeclares(t *testing.T) {
 			var body map[string]any
 			if err := json.Unmarshal(encoded, &body); err != nil {
 				t.Fatal(err)
+			}
+			if goingRoutesRefusingUndeclared[row.Method+" "+row.Pattern] != nil {
+				continue
 			}
 			for _, member := range undeclaredGoingMembers(body, arm, "") {
 				faults = append(faults, fmt.Sprintf("%s %s %s sends %s, which %s declares no member for", action.Action, row.Method, row.Pattern, member, arm))
