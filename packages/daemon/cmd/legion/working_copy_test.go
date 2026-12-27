@@ -750,3 +750,65 @@ func TestWorkingCopyRefusesWhatItCannotActOn(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexWorkingCopyGitKeepsTheSharedClonesObjectFormat(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		format    string
+		named     string
+		version   string
+		extension string
+		says      string
+	}{
+		{name: "SHA-1 the clone leaves unnamed", format: "sha1", version: "0", extension: "unset"},
+		{name: "SHA-1 the clone names in quotes", format: "sha1", named: `"sha1"`, version: "0", extension: "unset"},
+		{name: "SHA-256", format: "sha256", version: "1", extension: "sha256"},
+		{name: "a format Legion does not work", format: "sha1", named: "sha3", says: "unsupported object format"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, view := t.TempDir(), t.TempDir()
+			git := fixturegit.Isolated(t, t.TempDir())
+			shared := filepath.Join(root, "shared.git")
+			git.Run(root, append(fixturegit.InitBare(shared, "main"), "--object-format="+tc.format)...)
+			if tc.named != "" {
+				config := filepath.Join(shared, "config")
+				written, err := os.ReadFile(config)
+				if err != nil {
+					t.Fatal(err)
+				}
+				named := "[core]\n\trepositoryFormatVersion = 1\n[extensions]\n\tobjectFormat = " + tc.named + "\n"
+				if err := os.WriteFile(config, append(written, named...), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			err := writeCodexWorkingCopyGit(view, shared, fixturegit.CompiledGit(t), "/usr/local/bin/legion", "https://github.com/acme/widgets", workspace.GitOrigin{})
+			if tc.says != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.says) {
+					t.Fatalf("the private Git view of a clone that names its object format %s = %v, want a refusal naming %q", tc.named, err, tc.says)
+				}
+				for _, name := range []string{"config", "git"} {
+					if _, err := os.Lstat(filepath.Join(view, name)); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("the refused view holds %s (%v), want none", name, err)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, dir := range []string{shared, view} {
+				if got := git.Run(root, "git", "--git-dir="+dir, "rev-parse", "--show-object-format"); got != tc.format {
+					t.Errorf("Git reads the object format of %s as %s, want %s", dir, got, tc.format)
+				}
+			}
+			for key, want := range map[string]string{"core.repositoryFormatVersion": tc.version, "extensions.objectFormat": tc.extension} {
+				if got := git.Run(root, "git", "--git-dir="+view, "config", "--default", "unset", "--get", key); got != want {
+					t.Errorf("Git reads %s of the private view as %s, want %s", key, got, want)
+				}
+			}
+		})
+	}
+}
