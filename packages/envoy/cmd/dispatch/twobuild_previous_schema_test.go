@@ -15,11 +15,20 @@ func TestThePreviousReleaseServesTheSchemaOfThisTree(t *testing.T) {
 	build := openPreviousBuild(t)
 	b := &twoBuilds{dispatchPair: newPairOn(t, storetest.Open(t)), build: build}
 	previous := b.startPrevious(t, nil)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the previous release's output:\n%s", previous.Output.String())
+		}
+	})
 	waitReadyz(t, previous)
 	t.Logf("the build of %s is ready", shortCommit(build.commit))
 	const project = "PREV"
 	previous.createProject(t, project, "Written by the previous release")
 	issue, document := previous.createIssueIn(t, project, "Written by the previous release", "It writes a document too.")
+	previous.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		`{"body":"A comment for the pages to show."}`, http.StatusCreated)
+	previous.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks",
+		`{"question":"Ship it?","options":[{"label":"Ship"},{"label":"Hold"}]}`, http.StatusCreated)
 	for _, page := range []string{
 		"/",
 		"/api/v1/inbox",
