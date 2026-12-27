@@ -170,27 +170,29 @@ func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 	)
 	for _, wait := range []struct {
 		name string
-		wait func(context.Context, pgx.Tx) error
+		wait func(lockSQL string) func(context.Context, pgx.Tx) error
 	}{
-		{name: "ExecLockWait", wait: func(ctx context.Context, tx pgx.Tx) error { return ExecLockWait(ctx, tx, lockSQL) }},
-		{name: "WriteBatch.QueueLockWait", wait: func(ctx context.Context, tx pgx.Tx) error {
-			return RunWrite(ctx, tx, func(b *WriteBatch) error {
-				b.QueueLockWait("take the test's lock", lockSQL)
-				return nil
-			})
+		{name: "ExecLockWait", wait: execLockWait},
+		{name: "WriteBatch.QueueLockWait", wait: func(lockSQL string) func(context.Context, pgx.Tx) error {
+			return func(ctx context.Context, tx pgx.Tx) error {
+				return RunWrite(ctx, tx, func(b *WriteBatch) error {
+					b.QueueLockWait("take the test's lock", lockSQL)
+					return nil
+				})
+			}
 		}},
 	} {
 		t.Run(wait.name+" ends at the transaction's own bound", func(t *testing.T) {
 			assertLockWaitKeepsOwnBound(t, bounded.Pool, lockWaitConnection(t, bounded.Pool), lockSQL, wait.wait, RoleStatementTimeout, ownBound)
 		})
 		t.Run(wait.name+" keeps the transaction's own bound after a wait that succeeds", func(t *testing.T) {
-			holder, waiter := beginLockWaitPair(t, bounded.Pool, execLock(lockSQL), lockWaitConnection(t, bounded.Pool), wait.wait)
+			holder, waiter := beginLockWaitPair(t, bounded.Pool, execLock(lockSQL), lockWaitConnection(t, bounded.Pool), wait.wait(lockSQL))
 			if _, err := waiter.Exec(ctx, StatementTimeoutSetting(keptBound)); err != nil {
 				t.Fatalf("set the waiter transaction's own bound: %v", err)
 			}
 			pid := waiter.Conn().PgConn().PID()
 			waited := make(chan error, 1)
-			go func() { waited <- wait.wait(ctx, waiter) }()
+			go func() { waited <- wait.wait(lockSQL)(ctx, waiter) }()
 			testwait.Until(t, "the waiter to queue behind the held lock", func() (bool, bool) {
 				select {
 				case err := <-waited:
@@ -314,7 +316,7 @@ func TestALockWaitFallsBackToPgSettingsWhenTheRecordedDefaultIsAbsent(t *testing
 		})
 		t.Run(tc.name+" keeps a transaction's own bound", func(t *testing.T) {
 			waiterConn := tc.openWaiter(t)
-			assertLockWaitKeepsOwnBound(t, slow.Pool, waiterConn, lockSQL, execLockWait(lockSQL), lockWaitRoleDefault, ownBound)
+			assertLockWaitKeepsOwnBound(t, slow.Pool, waiterConn, lockSQL, execLockWait, lockWaitRoleDefault, ownBound)
 		})
 	}
 }
@@ -337,7 +339,7 @@ func TestConnectionsAcrossARoleDefaultChangeEachLiftTheirOwnDefault(t *testing.T
 		beforeDefault = 200 * time.Millisecond
 		afterDefault  = 300 * time.Millisecond
 		waitPastBoth  = 500 * time.Millisecond
-		ownBound      = 400 * time.Millisecond
+		ownBound      = 150 * time.Millisecond
 		lockSQL       = `select pg_advisory_xact_lock(hashtext('dispatch-test-role-default-change'))`
 	)
 	if _, err := s.Pool.Exec(ctx, testdb.WithRoleStatementTimeout(name, beforeDefault)); err != nil {
@@ -390,10 +392,10 @@ func TestConnectionsAcrossARoleDefaultChangeEachLiftTheirOwnDefault(t *testing.T
 		assertLockWaitLiftsDefault(t, s.Pool, afterConn, lockSQL, afterDefault, waitPastBoth)
 	})
 	t.Run("connection opened before the change keeps a transaction's own bound", func(t *testing.T) {
-		assertLockWaitKeepsOwnBound(t, s.Pool, beforeConn, lockSQL, execLockWait(lockSQL), beforeDefault, ownBound)
+		assertLockWaitKeepsOwnBound(t, s.Pool, beforeConn, lockSQL, execLockWait, beforeDefault, ownBound)
 	})
 	t.Run("connection opened at 0 before the migration keeps a transaction's own bound", func(t *testing.T) {
-		assertLockWaitKeepsOwnBound(t, s.Pool, zeroConn, lockSQL, execLockWait(lockSQL), 0, ownBound)
+		assertLockWaitKeepsOwnBound(t, s.Pool, zeroConn, lockSQL, execLockWait, 0, ownBound)
 	})
 }
 
@@ -495,26 +497,32 @@ func assertLockWaitLiftsDefault(t *testing.T, holderPool *Pool, waiterConn lockW
 	}
 }
 
-// assertLockWaitKeepsOwnBound runs wait behind a held lock, in a transaction that set a
-// statement_timeout of its own (ownBound). The holder keeps the lock, so only a statement_timeout
-// ends the wait, and a wait that lifted the bound lasts until the test gives up (testwait.Context).
-//
-// The time the wait took tells which bound ended it, since Postgres cuts no statement before its
-// bound is up. A wait that took the session's default (wantDefault) in place of ownBound ends before
-// ownBound where the default is the shorter, and no sooner than the default where it is the longer.
-// A longer default must be so much longer that no slow machine delays the answer that far.
-func assertLockWaitKeepsOwnBound(t *testing.T, holderPool *Pool, waiterConn lockWaitBeginner, lockSQL string, wait func(context.Context, pgx.Tx) error, wantDefault, ownBound time.Duration) {
+func assertLockWaitKeepsOwnBound(t *testing.T, holderPool *Pool, waiterConn lockWaitBeginner, lockSQL string, wait func(lockSQL string) func(context.Context, pgx.Tx) error, wantDefault, ownBound time.Duration) {
 	t.Helper()
 	ctx := context.Background()
-	_, waiter := beginLockWaitPair(t, holderPool, execLock(lockSQL), waiterConn, wait)
+	_, waiter := beginLockWaitPair(t, holderPool, execLock(lockSQL), waiterConn, wait(lockSQL))
 	if initial := lockWaitTimeoutIn(t, waiter); initial != wantDefault {
 		t.Fatalf("the waiter's transaction starts at statement_timeout %s, want the session's default %s, or this test reads nothing", initial, wantDefault)
+	}
+	const readBound = time.Hour
+	if _, err := waiter.Exec(ctx, StatementTimeoutSetting(readBound)); err != nil {
+		t.Fatalf("set the waiter transaction's own bound: %v", err)
+	}
+	if err := wait(`select set_config('dispatch.test_lock_wait_bound', setting, true) from pg_settings where name = 'statement_timeout'`)(ctx, waiter); err != nil {
+		t.Fatalf("run a statement in the lock's place that keeps the statement_timeout it runs under: %v", err)
+	}
+	var milliseconds int64
+	if err := waiter.QueryRow(ctx, `select current_setting('dispatch.test_lock_wait_bound')::bigint`).Scan(&milliseconds); err != nil {
+		t.Fatalf("read the statement_timeout the statement in the lock's place ran under: %v", err)
+	}
+	if inPlace := time.Duration(milliseconds) * time.Millisecond; inPlace != readBound {
+		t.Fatalf("a statement in the lock's place runs under statement_timeout %s, want the transaction's own bound of %s", inPlace, readBound)
 	}
 	if _, err := waiter.Exec(ctx, StatementTimeoutSetting(ownBound)); err != nil {
 		t.Fatalf("set the waiter transaction's own bound: %v", err)
 	}
 	began := time.Now()
-	errWait := wait(testwait.Context(t), waiter)
+	errWait := wait(lockSQL)(testwait.Context(t), waiter)
 	elapsed := time.Since(began)
 	var pgErr *pgconn.PgError
 	if !errors.As(errWait, &pgErr) || pgErr.Code != "57014" || !strings.Contains(pgErr.Message, "statement timeout") {
@@ -522,8 +530,5 @@ func assertLockWaitKeepsOwnBound(t *testing.T, holderPool *Pool, waiterConn lock
 	}
 	if elapsed < ownBound {
 		t.Fatalf("the wait ended with 57014 after %s, before the transaction's own bound of %s", elapsed, ownBound)
-	}
-	if wantDefault > ownBound && elapsed >= wantDefault {
-		t.Fatalf("the wait ended with 57014 after %s, at the session's default of %s, want the transaction's own bound of %s", elapsed, wantDefault, ownBound)
 	}
 }
