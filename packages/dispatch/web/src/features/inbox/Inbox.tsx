@@ -4874,13 +4874,7 @@ function InboxBody({
           />
         </HeadReviewsContext>
       );
-    return frame(listColumn, subject, readingPane, left, {
-      above: aboveList(credentialElementTiming),
-      bar: selectionBar,
-      controls: listControls,
-      notices: notices(someLeft),
-      status: selectionStatus,
-    });
+    return frame(listColumn, subject, readingPane, left, { credentialElementTiming, someLeft });
   };
 
   function frame(
@@ -4888,13 +4882,7 @@ function InboxBody({
     subject: InboxListRow | undefined,
     readingPane: ReactNode,
     left: ReadonlySet<string>,
-    chrome?: {
-      above: ReactNode;
-      bar: ReactNode;
-      controls: ReactNode;
-      notices: ReactNode;
-      status: ReactNode;
-    }
+    loaded?: { credentialElementTiming: string | undefined; someLeft: boolean }
   ): ReactNode {
     const readingView = mode === "reading" && subject !== undefined;
     const content = (
@@ -4906,7 +4894,7 @@ function InboxBody({
             bar's own Snooze write is out over its ask (`SnoozeControl`). */}
           <DoneViewContext value={doneView}>
             <BulkSnoozingContext value={bulkSnoozing}>
-              {chrome?.status}
+              {loaded === undefined ? null : selectionStatus}
               <section
                 {...pressHandlers}
                 aria-label="Inbox"
@@ -4926,15 +4914,17 @@ function InboxBody({
                 {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
                 it takes the usual 44 px slot, in flow above any notices. The wrapper keeps the
                 region's spacing off the fixed bar without adding a layout box. */}
-                {columns ? headerLineOf(chrome?.controls, true) : null}
+                {columns ? headerLineOf(loaded === undefined ? undefined : listControls, true) : null}
                 <div
                   className={columns
                     ? `col-span-full flex min-w-0 flex-col ${tightHead ? "row-start-1 mb-2 gap-2" : "row-start-2 mb-4 gap-4"}`
                     : "contents"}
                 >
-                  <div className="contents">{chrome?.bar}</div>
-                  <div hidden={readingView}>{chrome?.above}</div>
-                  {chrome?.notices}
+                  <div className="contents">{loaded === undefined ? null : selectionBar}</div>
+                  <div hidden={readingView}>
+                    {loaded === undefined ? null : aboveList(loaded.credentialElementTiming)}
+                  </div>
+                  {loaded === undefined ? null : notices(loaded.someLeft)}
                 </div>
                 {mode === "columns" ? (
                   <>

@@ -266,7 +266,13 @@ export function PhoneReadingView({
         tabIndex={-1}
       />
       <div
-        className={!strip ? "contents" : `min-h-0 min-w-0 ${selectionShown ? "" : "[&_[data-testid=inbox-pane-scroller]]:pt-11"}`}
+        className={
+          !strip
+            ? "contents"
+            : selectionShown
+              ? "min-h-0 min-w-0"
+              : "min-h-0 min-w-0 [--inbox-strip-height:--spacing(11)] [&_[data-testid=inbox-pane-scroller]]:pt-(--inbox-strip-height)"
+        }
         ref={body}
       >
         <ReadingViewSlotsContext value={strip ? slots : null}>{children}</ReadingViewSlotsContext>
