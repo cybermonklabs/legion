@@ -254,10 +254,10 @@ func TestALateCompletionCannotClearATakenOverClaim(t *testing.T) {
 			case "mark":
 				withoutClaim := h.claimed
 				withoutClaim.Claim = nil
-				if marked, err := h.s.MarkSettled(verifyRecordKey, withoutClaim); err != nil || marked {
+				if marked, err := h.s.MarkSettled(verifyRecordKey, withoutClaim, withoutClaim); err != nil || marked {
 					t.Errorf("a publication with no claim marked B's record: %v, %v; want false, nil", marked, err)
 				}
-				changed, err = h.s.MarkSettled(verifyRecordKey, h.claimed)
+				changed, err = h.s.MarkSettled(verifyRecordKey, h.claimed, h.claimed)
 			}
 			if err != nil || changed {
 				t.Errorf("A's late %s = %v, %v; want false, nil after B took the claim over", completion, changed, err)
@@ -440,7 +440,7 @@ func TestAnEarlierIncarnationCannotPublishOrChangeTheCurrentClaim(t *testing.T) 
 			if released, err := h.s.ReleaseClaim(verifyRecordKey, oldWait.generation, oldWait.claimID, oldWait.claimedAt); err != nil || released {
 				t.Fatalf("the earlier holder released the current claim: %v, %v", released, err)
 			}
-			if marked, err := h.s.MarkSettled(verifyRecordKey, h.claimed); err != nil || marked {
+			if marked, err := h.s.MarkSettled(verifyRecordKey, h.claimed, h.claimed); err != nil || marked {
 				t.Fatalf("the earlier holder marked the current claim: %v, %v", marked, err)
 			}
 			cached, ok := h.s.cached(verifyRecordKey)

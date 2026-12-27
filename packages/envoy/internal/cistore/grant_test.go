@@ -69,6 +69,9 @@ func TestTheHeldLineUnderTheWebhookListenersGrantNamesWhatHoldsTheHead(t *testin
 	if err := recordCheck(s, h.owner, h.repo, h.number, h.sha, "build", "904", "https://example.test/904", "in_progress", "", "2026-11-22T00:05:00Z"); err != nil {
 		t.Fatalf("record the running check: %v", err)
 	}
+	if err := s.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("cache not ready: %v", err)
+	}
 	quiet := time.Now().Add(-heldAfter - time.Minute).UnixMilli()
 	if _, _, err := s.casState(h.key(), func(st *State) (bool, error) {
 		st.LastEventAt = quiet

@@ -180,6 +180,9 @@ const (
 )
 
 func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses string) {
+	if report := pr.CurrentReport(); report != nil {
+		return detailedCIListed(pr, report, statusesUnread)
+	}
 	view := settledViewOf(pr)
 	runs := make(map[string]record.AttemptRun, len(pr.CheckRuns))
 	for _, run := range pr.CheckRuns {
@@ -269,6 +272,7 @@ func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses stri
 	if left := len(names) - len(listedChecks); left > 0 {
 		checks += fmt.Sprintf(listedLeftOut, left)
 	}
+	checks += "; " + runResultUnknown
 	if len(kept) > 0 {
 		statuses = listedStatusesLead + strings.Join(listedStatuses, ", ")
 	}

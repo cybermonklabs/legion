@@ -125,15 +125,16 @@ func maxCheckRunID(runs []CheckRunRef) uint64 {
 func recordSuite(s *Store, owner, repo, number, sha, suiteID, status, conclusion, appID, observedAt string) error {
 	return recordFor(fmt.Sprintf("RecordSuite of suite %s (%s) on %s to return", suiteID, status, Key(owner, repo, number, sha)), func() error {
 		return s.RecordSuite(context.Background(), contracts.CIObservation{
-			Owner:      owner,
-			Repo:       repo,
-			Number:     number,
-			SHA:        sha,
-			SuiteID:    suiteID,
-			AppID:      appID,
-			Status:     status,
-			Conclusion: conclusion,
-			ObservedAt: observedAt,
+			Owner:       owner,
+			Repo:        repo,
+			Number:      number,
+			SHA:         sha,
+			SuiteID:     suiteID,
+			AppID:       appID,
+			Status:      status,
+			Conclusion:  conclusion,
+			ObservedAt:  observedAt,
+			SuiteNoRuns: status == "completed",
 		})
 	})
 }
@@ -464,7 +465,7 @@ func TestRecordIgnoresOlderObservationForSameRunAndSuite(t *testing.T) {
 	if !claimed {
 		t.Fatal("claim settlement did not claim completed state")
 	}
-	marked, err := s.MarkSettled(Key(owner, repo, number, sha), claimedState)
+	marked, err := s.MarkSettled(Key(owner, repo, number, sha), claimedState, claimedState)
 	if err != nil {
 		t.Fatalf("mark settled: %v", err)
 	}
@@ -895,7 +896,7 @@ func TestMarkSettledCacheWriteDoesNotOverwriteNewerWatcherRevision(t *testing.T)
 		},
 	})
 
-	marked, err := s.MarkSettled(Key(owner, repo, pr, sha), claimedState)
+	marked, err := s.MarkSettled(Key(owner, repo, pr, sha), claimedState, claimedState)
 	if err != nil {
 		t.Fatalf("mark settled: %v", err)
 	}

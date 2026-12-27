@@ -15,7 +15,10 @@ const (
 	heldSuiteMissing heldReason = "run's suite missing"
 	heldSuiteShort   heldReason = "suite short of its runs"
 	heldSuiteRunning heldReason = "suite's newest attempt running"
+	heldSuiteUnknown heldReason = "suite's run count unknown"
 )
+
+const countedNoRuns = -1
 
 type suiteGap struct {
 	suite  string
@@ -25,12 +28,12 @@ type suiteGap struct {
 // SettlementReady reports whether st can settle: every check it holds is terminal, one check has
 // a run id, no suite holds it (suiteHolds), every suite that can hold it is whole (suitesWhole),
 // and the record holds every check of its commit, which an overflowed one does not. It is exported
-// for a reader of the bucket in another package, which tells a record the listener will settle
-// from one it will not by the listener's own rule, read with no verdict App: where the listener's
-// verdict App is GitHub Actions (WithVerdictApp), it calls some records not ready that the
-// listener settles.
+// for a reader of the bucket in another package, and reads one run of each name and no verdict App.
+// The listener's own rule differs both ways: it also holds a head for a run of a repeated name, for
+// a finished suite whose run count GitHub never gave and for the head's other records, and where its
+// verdict App is GitHub Actions (WithVerdictApp) it settles some records this calls not ready.
 func SettlementReady(st State) bool {
-	return settlementReady(st, "")
+	return namesReady(st) && suitesWhole(st, "")
 }
 
 // HeldOnlyForSuites reports whether st is ready to settle by every rule but the whole-suite one,
@@ -41,15 +44,19 @@ func SettlementReady(st State) bool {
 // the listener's settlement waits for it, as it waits through the listener's quiet period. It is
 // exported for Dispatch's record watch, which marks no issue for such a write.
 func HeldOnlyForSuites(st State) bool {
-	return readyButSuites(st) && !suitesWhole(st, "")
+	return namesReady(st) && !suitesWhole(st, "")
 }
 
-func settlementReady(st State, verdictApp string) bool {
-	return readyButSuites(st) && suitesWhole(st, verdictApp)
+func namesReady(st State) bool {
+	runs := make([]projectedRun, 0, len(st.Checks))
+	for _, check := range st.Checks {
+		runs = append(runs, projectedRun{Check: check})
+	}
+	return readyWithRuns(st, runs)
 }
 
-func readyButSuites(st State) bool {
-	if st.Overflowed || !terminal(st) || !hasCheckRunID(st) {
+func readyWithRuns(st State, runs []projectedRun) bool {
+	if st.Overflowed || waitsOnRun(runs) || !hasCheckRunID(runs) {
 		return false
 	}
 	for _, suite := range st.Suites {
@@ -64,8 +71,42 @@ func suitesWhole(st State, verdictApp string) bool {
 	return len(suiteGaps(st, verdictApp)) == 0
 }
 
-func suiteGaps(st State, verdictApp string) []suiteGap {
+func membershipGaps(st State, verdictApp string) []suiteGap {
 	runs := suiteRuns(st, verdictApp)
+	gaps := gapsOf(st, runs)
+	short := map[string]bool{}
+	for _, gap := range gaps {
+		short[gap.suite] = true
+	}
+	for id, suite := range st.Suites {
+		if short[id] || suite.Status != "completed" || !contracts.GithubSuiteCanHold(suite.AppID) || verdictApp != "" && suite.AppID == verdictApp {
+			continue
+		}
+		if suite.LatestRuns == 0 || suite.LatestRuns == countedNoRuns && heldInAttempt(st, id, newestAttemptOf(st, id, runs[id]), runs[id]) > 0 {
+			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteUnknown})
+		}
+	}
+	slices.SortFunc(gaps, func(a, b suiteGap) int { return strings.Compare(a.suite, b.suite) })
+	return gaps
+}
+
+func owesCount(st State, verdictApp string, gaps []suiteGap) bool {
+	runs := suiteRuns(st, verdictApp)
+	return slices.ContainsFunc(gaps, func(gap suiteGap) bool {
+		return gap.reason == heldSuiteUnknown && st.Suites[gap.suite].LatestRuns == 0 &&
+			(len(st.SuiteFacts[gap.suite].Attempts) > 0 || slices.ContainsFunc(runs[gap.suite], func(run Check) bool { return placedAttempt(st, run) > 0 }))
+	})
+}
+
+func publishable(st State, verdictApp string) bool {
+	return readyWithRuns(st, observedRuns(st, currentRuns(st))) && len(membershipGaps(st, verdictApp)) == 0
+}
+
+func suiteGaps(st State, verdictApp string) []suiteGap {
+	return gapsOf(st, suiteRuns(st, verdictApp))
+}
+
+func gapsOf(st State, runs map[string][]Check) []suiteGap {
 	var gaps []suiteGap
 	for id := range runs {
 		if _, held := st.Suites[id]; !held {

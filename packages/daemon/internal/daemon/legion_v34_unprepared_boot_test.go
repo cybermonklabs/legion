@@ -982,6 +982,10 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 				return err
 			}
 			if !c.pull.branchless() {
+				// The writer names check_run_report, a column that legion-v34.1.0 does not have.
+				if _, err := tx.Exec(ctx, `alter table pull_requests add column check_run_report jsonb`); err != nil {
+					return err
+				}
 				for _, row := range c.pull.rowsOf() {
 					seeded := record.PullRequest{State: row.state, Issue: key, Generation: row.generation,
 						Repo: startedAgainRepo, Number: row.number, Branch: taskBranch, Base: "main", HeadSHA: row.head,
@@ -992,6 +996,9 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 					if err := records.PutPullRequest(ctx, tx, seeded); err != nil {
 						return err
 					}
+				}
+				if _, err := tx.Exec(ctx, `alter table pull_requests drop column check_run_report`); err != nil {
+					return err
 				}
 			}
 			return nil

@@ -88,6 +88,8 @@ func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 		Status:     "completed",
 		Conclusion: "success",
 		ObservedAt: "2026-09-07T03:01:05Z",
+
+		SuiteNoRuns: true,
 	}); err != nil {
 		t.Fatalf("the writer's check suite: %v", err)
 	}
@@ -290,7 +292,8 @@ func TestCarriesHeadSaysWhetherTheAskedRecordWaitsOnARunItDoesNotCarry(t *testin
 		want   bool
 	}{
 		{"an asked record no webhook marked", "60", func(running contracts.CIObservation) error {
-			_, err := writer.RecordRuns(ctx, []contracts.CIObservation{running})
+			_, err := writer.RecordHeadRuns(ctx, contracts.CIHead{Owner: running.Owner, Repo: running.Repo, Number: running.Number, SHA: running.SHA},
+				cistore.HeadListing{Runs: []contracts.CIObservation{running}})
 			return err
 		}, true},
 		{"an asked record a webhook marked", "61", func(running contracts.CIObservation) error {

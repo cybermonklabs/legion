@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
@@ -108,6 +109,153 @@ func TestAHeldHeadWaitingOnAnEndAsksDispatchToReadItOnABackoff(t *testing.T) {
 	}
 }
 
+func TestATerminalIncompleteRunCensusAsksDispatchOnTheHeldReadBackoff(t *testing.T) {
+	for _, emitted := range []bool{false, true} {
+		t.Run("emitted="+strconv.FormatBool(emitted), func(t *testing.T) {
+			r, fake := newHeldRigOnFake(t)
+			h := head{"example-org", "example-repo", "62", "5e1d000000000000000000000000000000000062"}
+			run := h.check("test", 101, "completed", "success", "2026-11-19T15:59:00Z")
+			r.record(run)
+			awaitRowAtStored(t, r.store, h)
+			complete := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			r.pass(complete.LastEventAt)
+			incomplete := complete
+			incomplete.Runs, incomplete.RunsWhole, incomplete.SuiteFacts = nil, false, nil
+			incomplete.SettledEmitted = emitted
+			raw, err := json.Marshal(incomplete)
+			if err != nil {
+				t.Fatalf("encode the incomplete terminal record: %v", err)
+			}
+			if _, err := r.store.watcher.KV().WatchHandle().Put(testnats.Context(t), h.key(), raw); err != nil {
+				t.Fatalf("rewrite the terminal record without its census: %v", err)
+			}
+			awaitRowAtStored(t, r.store, h)
+			if incomplete.Hash() != complete.Hash() || !SettlementReady(incomplete) || waitsOnAnEnd(incomplete) {
+				t.Fatalf("census loss changed canonical evidence or legacy terminal/waiting decisions: complete %+v, incomplete %+v", complete, incomplete)
+			}
+			writer := &Writer{store: r.store}
+			head := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+			none := func(why string) {
+				t.Helper()
+				if entry, held := readRequestOf(t, r.store, h); held {
+					t.Fatalf("%s: an unexpected read request remains at revision %d", why, entry.Revision())
+				}
+			}
+			answer := func(why string) {
+				t.Helper()
+				entry, held := readRequestOf(t, r.store, h)
+				if !held {
+					t.Fatalf("%s: terminal incomplete census generated no read request; emitted=%t", why, emitted)
+				}
+				var request readRequest
+				if err := json.Unmarshal(entry.Value(), &request); err != nil ||
+					request != (readRequest{Kind: "read", Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}) {
+					t.Fatalf("%s: unexpected read request %s (%v)", why, entry.Value(), err)
+				}
+				if err := writer.DoneReading(t.Context(), head, entry.Revision()); err != nil {
+					t.Fatalf("%s: answer the read request: %v", why, err)
+				}
+			}
+			bound := incomplete.LastEventAt + heldBound.Milliseconds()
+			r.pass(bound - 1)
+			none("before the existing ten-minute hold")
+			r.pass(bound)
+			answer("at the existing ten-minute hold")
+			r.pass(bound + (20 * time.Minute).Milliseconds() - 1)
+			none("before the existing twenty-minute read backoff")
+			r.pass(bound + (20 * time.Minute).Milliseconds())
+			answer("at the existing twenty-minute read backoff")
+			r.pass(bound + (60 * time.Minute).Milliseconds())
+			pending, held := readRequestOf(t, r.store, h)
+			if !held {
+				t.Fatal("the next incomplete-census read was not requested after forty more minutes")
+			}
+			r.pass(bound + (140 * time.Minute).Milliseconds())
+			if again, held := readRequestOf(t, r.store, h); !held || again.Revision() != pending.Revision() {
+				t.Fatalf("a pending incomplete-census read was replaced: got %v, want revision %d", again, pending.Revision())
+			}
+			answer("the still-pending read")
+			published := 1
+			if emitted {
+				published = 0
+			}
+			if got := r.pub.count(); got != published {
+				t.Fatalf("the incomplete census published %d settlements, want %d: %+v", got, published, r.pub.all())
+			}
+			if _, err := writer.RecordHeadRuns(t.Context(), head, HeadListing{Runs: []contracts.CIObservation{run}}); err != nil {
+				t.Fatalf("restore the complete run census: %v", err)
+			}
+			awaitRowAtStored(t, r.store, h)
+			recovered := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			if !recovered.RunsWhole || recovered.Generation <= incomplete.Generation ||
+				recovered.SettledEmitted || recovered.LastEventAt != fake.Now().UnixMilli() {
+				t.Fatalf("full-head recovery did not rearm the census: before %+v, after %+v", incomplete, recovered)
+			}
+			r.pass(bound + (300 * time.Minute).Milliseconds())
+			none("after full-head recovery")
+			if got := r.pub.count(); got != published+1 {
+				t.Fatalf("full-head recovery left %d settlements, want one more than %d", got, published)
+			}
+		})
+	}
+}
+
+func TestIncompleteRunCensusReadsPreserveWebhookOverflowAndStopGuards(t *testing.T) {
+	for _, row := range []struct {
+		name      string
+		webhook   bool
+		overflow  bool
+		stopped   bool
+		retryable bool
+	}{
+		{name: "standalone_unmarked"},
+		{name: "overflowed", webhook: true, overflow: true},
+		{name: "permanently_stopped", webhook: true, stopped: true},
+		{name: "retry_deadline", webhook: true, stopped: true, retryable: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, _ := newHeldRigOnFake(t)
+			h := head{"example-org", "example-repo", "63", "5e1d000000000000000000000000000000000063"}
+			r.record(h.check("test", 102, "completed", "success", "2026-11-19T15:59:00Z"))
+			awaitRowAtStored(t, r.store, h)
+			st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			st.RunsWhole, st.SettledEmitted, st.Webhook, st.Overflowed = false, true, row.webhook, row.overflow
+			bound := st.LastEventAt + heldBound.Milliseconds()
+			if row.stopped {
+				st.VerifyStopped, st.VerifyStops = st.Hash(), 1
+			}
+			if row.retryable {
+				st.VerifyRetryAt = bound + time.Minute.Milliseconds()
+			}
+			raw, err := json.Marshal(st)
+			if err != nil {
+				t.Fatalf("encode the guarded incomplete record: %v", err)
+			}
+			if _, err := r.store.watcher.KV().WatchHandle().Put(testnats.Context(t), h.key(), raw); err != nil {
+				t.Fatalf("store the guarded incomplete record: %v", err)
+			}
+			awaitRowAtStored(t, r.store, h)
+			at := bound + time.Hour.Milliseconds()
+			if row.retryable {
+				at = st.VerifyRetryAt - 1
+			}
+			r.pass(at)
+			if entry, held := readRequestOf(t, r.store, h); held {
+				t.Fatalf("the %s guard allowed an incomplete-census read at revision %d", row.name, entry.Revision())
+			}
+			if row.retryable {
+				r.pass(st.VerifyRetryAt)
+				if _, held := readRequestOf(t, r.store, h); !held {
+					t.Fatal("the incomplete census asked no read when its existing retry deadline expired")
+				}
+			}
+			if r.pub.count() != 0 {
+				t.Fatalf("a guarded incomplete census published settlements: %+v", r.pub.all())
+			}
+		})
+	}
+}
+
 func TestARecordOnlyDispatchsReadWroteCarriesNothingAndAsksNoRead(t *testing.T) {
 	r := newHeldRig(t)
 	h := head{"example-org", "example-repo", "59", "5e1d000000000000000000000000000000000059"}
@@ -157,7 +305,7 @@ func TestARecordWrittenWithoutTheWebhookMarkAsksNoReadUntilAWebhookMarksIt(t *te
 	lastEventAt := fake.Now().Add(-time.Minute).UnixMilli()
 	raw := `{"owner":"` + h.owner + `","repo":"` + h.repo + `","number":"` + h.number + `","sha":"` + h.sha + `",` +
 		`"checks":{"deploy":{"name":"deploy","check_run_id":9602,"url":"https://example-host/runs/9602","status":"in_progress","conclusion":"","observed_at":"2026-11-30T01:01:00Z"}},` +
-		`"suites":{},"last_event_at":` + strconv.FormatInt(lastEventAt, 10) + `,"generation":1,"emitted_count":0,"settled_emitted":false,"schema":1}`
+		`"suites":{},"last_event_at":` + strconv.FormatInt(lastEventAt, 10) + `,"generation":1,"emitted_count":0,"settled_emitted":false,"schema":1,"runs_whole":true}`
 	if _, err := r.store.watcher.KV().WatchHandle().Put(testnats.Context(t), h.key(), []byte(raw)); err != nil {
 		t.Fatalf("store the record written without the mark: %v", err)
 	}
@@ -344,7 +492,7 @@ func TestAHeldHeadThatWaitsOnNoEndAsksNoRead(t *testing.T) {
 		h := head{"example-org", "example-repo", "52", "5e1d000000000000000000000000000000000052"}
 		r.record(h.check("deploy", 9601, "in_progress", "", "2026-11-30T01:01:00Z"))
 		cachedAsStored(t, r.store, h)
-		if err := r.store.markOverflowed(h.key()); err != nil {
+		if err := r.store.markOverflowed(h.key(), getState(t, r.store, h.owner, h.repo, h.number, h.sha)); err != nil {
 			t.Fatalf("mark the record overflowed: %v", err)
 		}
 		st := cachedAsStored(t, r.store, h)
@@ -370,6 +518,77 @@ func TestAHeldHeadThatWaitsOnNoEndAsksNoRead(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
+func TestAHeadThatLacksOnlyASuitesRunCountAsksForItOnTheHeldReadBackoff(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*State)
+		asks bool
+	}{
+		{"a suite with a recorded attempt and no count", nil, true},
+		{"no recorded attempt", func(st *State) { st.SuiteFacts = nil }, false},
+		{"a count of zero beside its run", func(st *State) {
+			suite := st.Suites["501"]
+			suite.LatestRuns = countedNoRuns
+			st.Suites["501"] = suite
+		}, false},
+		{"a count", func(st *State) {
+			suite := st.Suites["501"]
+			suite.LatestRuns = 1
+			st.Suites["501"] = suite
+			facts := st.SuiteFacts["501"]
+			facts.Path, facts.Event = "", ""
+			st.SuiteFacts["501"] = facts
+		}, false},
+		{"a head already settled", func(st *State) { st.SettledEmitted = true }, false},
+		{"a head no webhook wrote", func(st *State) { st.Webhook, st.WebhookAt = false, 0 }, false},
+		{"an overflowed record", func(st *State) { st.Overflowed = true }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMissedRig(t)
+			h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+			r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+			r.record(actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"), completedSuite(h, "501", 0, "2026-11-19T15:37:00Z"))
+			if tc.edit != nil {
+				st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+				tc.edit(&st)
+				raw, err := json.Marshal(st)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.store.watcher.KV().WatchHandle().Put(testnats.Context(t), h.key(), raw); err != nil {
+					t.Fatal(err)
+				}
+			}
+			awaitRowAtStored(t, r.store, h)
+			tick := func() bool {
+				runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+				_, asked := readRequestOf(t, r.store, h)
+				return asked
+			}
+			if tick() {
+				t.Fatal("the head asked for a read before the held-head bound")
+			}
+			r.fake.Advance(heldBound)
+			if asked := tick(); asked != tc.asks {
+				t.Fatalf("at the held-head bound the head asked for a read: %t, want %t", asked, tc.asks)
+			}
+			if !tc.asks {
+				return
+			}
+			listed := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+			if changed, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), listed, HeadListing{
+				Runs:   []contracts.CIObservation{actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z")},
+				Suites: []contracts.CIObservation{completedSuite(h, "501", 1, "2026-11-19T15:37:00Z")},
+			}); err != nil || !changed {
+				t.Fatalf("the listing that gives the count changed the record: %t, %v", changed, err)
+			}
+			if got := r.settle(h); got != 1 || !reflect.DeepEqual(r.settled().RunCounts, &RunCounts{Passed: 1}) {
+				t.Fatalf("once the count is known the head published %d settlements, want 1 with its run passed", got)
+			}
+		})
+	}
+}
+
 func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()

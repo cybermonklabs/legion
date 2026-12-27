@@ -2,20 +2,24 @@ package cistore
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
 const (
 	maxRecordBytes     = 384 << 10
+	maxEvidenceBytes   = maxRecordBytes - 1<<10
 	maxSettlementBytes = 1<<20 - 64<<10
 )
 
@@ -81,13 +85,14 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		if err != nil {
 			return err
 		}
-		beforeHash := st.Hash()
+		before := s.evidenceOf(st)
 		generation := st.Generation
 		if !b.apply(&st, true, rev != 0) {
 			return nil
 		}
+		s.rearmChangedReport(&st, before)
 		checks = len(st.Checks)
-		buf, err := sealRecord(key, &st, rev != 0, beforeHash, generation)
+		buf, err := sealRecord(key, &st, rev != 0, before.hash, generation)
 		var bounded boundWrite
 		if errors.Is(err, bus.ErrTooLarge) {
 			if bounded, err = s.atBounds(key, stored, rev != 0, b, err); err != nil {
@@ -135,7 +140,7 @@ func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error)
 
 func sealRecord(key string, st *State, existing bool, hash string, generation uint64) ([]byte, error) {
 	if existing && st.Hash() != hash {
-		st.SettledHash = ""
+		st.unverify()
 		if st.Generation == generation {
 			bumpGeneration(st)
 		}
@@ -148,10 +153,50 @@ func sealRecord(key string, st *State, existing bool, hash string, generation ui
 	if err != nil {
 		return nil, err
 	}
-	if err := boundsRefusal(key, len(buf), settlement); err != nil {
+	if err := evidenceRefusal(key, *st, len(buf)); err != nil {
+		return nil, err
+	}
+	if err := settlementRefusal(key, settlement); err != nil {
 		return nil, err
 	}
 	return buf, nil
+}
+
+type recordEvidence struct {
+	hash     string
+	proven   bool
+	held     map[checkRunID]bool
+	replaced []checkRunID
+	observed string
+}
+
+func (s *Store) evidenceOf(st State) recordEvidence {
+	view := projectRuns(st)
+	snapshot := st.snapshotOf(view.runs)
+	evidence := recordEvidence{hash: hex.EncodeToString(snapshot[:]), proven: len(membershipGaps(st, s.verdictApp)) == 0, held: map[checkRunID]bool{}}
+	for run := range st.eachRun() {
+		evidence.held[run.CheckRunID] = true
+	}
+	if st.RunsWhole {
+		evidence.replaced = unmerged(st, view.superseded)
+	} else {
+		evidence.observed = digestOf(st, observed(st, view))
+	}
+	return evidence
+}
+
+func (s *Store) rearmChangedReport(st *State, before recordEvidence) {
+	after := s.evidenceOf(*st)
+	changed := after.hash != before.hash
+	if !changed && after.proven == before.proven && after.observed == before.observed &&
+		!slices.ContainsFunc(after.replaced, func(id checkRunID) bool { return !before.held[id] }) {
+		return
+	}
+	rearm(st)
+	if changed {
+		st.unverify()
+	}
+	st.LastEventAt = s.clock.Now().UnixMilli()
 }
 
 type boundWrite struct {
@@ -195,14 +240,15 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		if err != nil {
 			return nil, err
 		}
-		hash, generation := st.Hash(), st.Generation
+		before, generation := s.evidenceOf(st), st.Generation
 		if drop {
 			st.Statuses = nil
 		}
 		if !b.apply(&st, false, existing) {
 			return nil, nil
 		}
-		return sealRecord(key, &st, existing, hash, generation)
+		s.rearmChangedReport(&st, before)
+		return sealRecord(key, &st, existing, before.hash, generation)
 	}
 	if len(bounded.refusedStatuses) > 0 || len(bounded.refusedNotes) > 0 {
 		buf, err := fit(false)
@@ -219,7 +265,11 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 	if err != nil {
 		return boundWrite{}, err
 	}
-	if held := len(st.Statuses); held > 0 {
+	record, err := encodeRecord(&st)
+	if err != nil {
+		return boundWrite{}, err
+	}
+	if held := len(st.Statuses); held > 0 && evidenceRefusal(key, st, len(record)) == nil {
 		buf, err := fit(true)
 		if err == nil {
 			if buf != nil {
@@ -238,22 +288,71 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		return bounded, nil
 	}
 	st.Overflowed = true
-	if bounded.buf, err = encodeRecord(&st); err != nil {
+	stopped, err := encodeRecord(&st)
+	if err != nil {
 		return boundWrite{}, err
+	}
+	if len(stopped) <= maxRecordBytes {
+		bounded.buf = stopped
 	}
 	return bounded, nil
 }
 
-func boundsRefusal(key string, record, settlement int) error {
-	switch {
-	case record > maxRecordBytes:
-		return fmt.Errorf("%w: head %s's record would be %d bytes, past its %d-byte bound",
-			bus.ErrTooLarge, key, record, maxRecordBytes)
-	case settlement > maxSettlementBytes:
-		return fmt.Errorf("%w: head %s's settlement would be %d bytes, past its %d-byte bound",
-			bus.ErrTooLarge, key, settlement, maxSettlementBytes)
+func evidenceRefusal(key string, st State, record int) error {
+	if record <= maxEvidenceBytes {
+		return nil
 	}
-	return nil
+	st.Claim, st.SettledEmitted, st.Overflowed = nil, true, false
+	st.VerifiedRev, st.VerifiedStream = 0, 0
+	st.VerifyHeldRev, st.VerifyHeldStream, st.VerifyHeldAt = 0, 0, 0
+	st.VerifyStopped, st.VerifyStops, st.VerifyRetryAt = "", 0, 0
+	evidence, err := encodeRecord(&st)
+	if err != nil {
+		return err
+	}
+	return recordRefusal(key, len(evidence), maxEvidenceBytes)
+}
+
+func recordRefusal(key string, record, bound int) error {
+	if record <= bound {
+		return nil
+	}
+	return fmt.Errorf("%w: head %s's record would be %d bytes, past its %d-byte bound", bus.ErrTooLarge, key, record, bound)
+}
+
+func settlementRefusal(key string, settlement int) error {
+	if settlement <= maxSettlementBytes {
+		return nil
+	}
+	return fmt.Errorf("%w: head %s's settlement would be %d bytes, past its %d-byte bound",
+		bus.ErrTooLarge, key, settlement, maxSettlementBytes)
+}
+
+func (s *Store) editOrStop(key string, current func(*State) bool, edit func(*State)) (st State, edited bool, err error) {
+	var refused error
+	st, edited, err = s.casState(key, func(st *State) (bool, error) {
+		refused = nil
+		if !current(st) {
+			return false, nil
+		}
+		kept := *st
+		edit(st)
+		record, err := encodeRecord(st)
+		if err != nil {
+			return false, err
+		}
+		err = evidenceRefusal(key, *st, len(record))
+		if errors.Is(err, bus.ErrTooLarge) {
+			*st, refused, err = kept, err, nil
+			st.Overflowed = true
+		}
+		return true, err
+	})
+	if err != nil || refused == nil {
+		return st, edited, err
+	}
+	s.logger.Error("checks head stopped: its record is full", slog.String("sha", st.SHA), slog.String("error", refused.Error()))
+	return st, false, nil
 }
 
 func settlementSize(st State) (int, error) {
@@ -261,11 +360,29 @@ func settlementSize(st State) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	return envelopeSize(env)
+}
+
+func envelopeSize(env contracts.Envelope) (int, error) {
 	data, err := json.Marshal(env)
+	return len(data), err
+}
+
+func publicationBound(key string, env contracts.Envelope, read, published State) error {
+	size, err := envelopeSize(env)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	return len(data), nil
+	settled := read
+	settled.settle(read, published)
+	record, err := encodeRecord(&settled)
+	if err != nil {
+		return err
+	}
+	if err := evidenceRefusal(key, settled, len(record)); err != nil {
+		return err
+	}
+	return settlementRefusal(key, size)
 }
 
 var errKVRewatched = errors.New("cistore: store rewatched before the KV call was answered")

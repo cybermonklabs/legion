@@ -103,11 +103,17 @@ func TestCIRecordKeepsTheNewestRunOfEachApp(t *testing.T) {
 
 			recordAll(t, s, appsRun(90, appsActions, "completed", "failure", at+"2:00Z"))
 			archived, archiveRevision := recordRunsStored(t, s)
-			if archiveRevision <= written || archived.Hash() != st.Hash() || archived.Generation != st.Generation ||
-				archived.LastEventAt != st.LastEventAt || !slices.Equal(SummaryOf(archived).CheckRuns, wantRuns) ||
-				!slices.Equal(settledRunsByApp(t, archived), wantByApp) ||
+			if archiveRevision <= written || archived.Hash() == st.Hash() || archived.Generation <= st.Generation ||
+				!slices.Equal(settledRunsByApp(t, archived), wantByApp) || !slices.Equal(SummaryOf(archived).CheckRuns, wantRuns) ||
 				!slices.ContainsFunc(archived.Runs[appsCIOK], func(run Check) bool { return run.CheckRunID == 90 }) {
-				t.Fatalf("archiving App %s's older run 90 changed its published evidence, or left it out of the name's other runs: before %+v, after %+v", appsActions, st, archived)
+				t.Fatalf("the ambiguous Actions run did not change reporting while preserving the App and name fences: before %+v, after %+v", st, archived)
+			}
+			report := SummaryOf(archived)
+			if report.RunCounts == nil || report.RunCounts.Unresolved != 2 ||
+				!slices.ContainsFunc(report.CheckRunDetails, func(run CheckRunDetail) bool {
+					return run.ID == 90 && run.Conclusion == "failure" && run.Disposition == dispositionUnresolved
+				}) {
+				t.Fatalf("the Actions run without attempt facts was hidden instead of unresolved: %+v", report.CheckRunDetails)
 			}
 			recordAll(t, s, row.then)
 			if _, again := recordRunsStored(t, s); again != archiveRevision {
@@ -179,8 +185,8 @@ func TestARecordOfTheReleaseBeforeReadsByItsChecksAlone(t *testing.T) {
 
 // Under another App's newer run of the window's or the bot's name, the record keeps the App's own
 // displaced run 300 and another App's older run 350 among the name's other runs (State.Runs), and
-// neither run 300's completion nor run 350 changes the published evidence: run 300 keeps its mark,
-// and run 350 is of the App of the name's run.
+// neither run 300's completion nor run 350 changes the snapshot: run 300 keeps its mark, and run 350
+// is replaced by its App's run 400, which one more settlement says.
 func TestTheWindowsAndTheBotsArchivedRunsDoNotChangeSettlement(t *testing.T) {
 	const at = "2026-12-20T00:0"
 	for _, row := range []struct {
@@ -226,9 +232,9 @@ func TestTheWindowsAndTheBotsArchivedRunsDoNotChangeSettlement(t *testing.T) {
 				t.Fatalf("App %s's older run 350 of %s left the record at revision %d (was %d) with the name's other runs %+v; want it written and runs 300 and 350 kept",
 					foreignApp, row.name, again, completed, got)
 			}
-			if st.Hash() != settled.Hash() || st.Generation != settled.Generation || st.LastEventAt != settled.LastEventAt || !st.SettledEmitted ||
-				len(st.ChecksByApp[row.name]) != 0 {
-				t.Fatalf("keeping App %s's older run 350 of %s changed its published evidence: before %+v, after %+v", foreignApp, row.name, settled, st)
+			if st.Hash() != settled.Hash() || st.Generation != settled.Generation+1 || st.SettledEmitted || len(st.ChecksByApp[row.name]) != 0 ||
+				!slices.Equal(SummaryOf(st).SupersededRunIDs, []uint64{350}) {
+				t.Fatalf("keeping App %s's older run 350 of %s did more than name it as replaced: before %+v, after %+v", foreignApp, row.name, settled, st)
 			}
 		})
 	}

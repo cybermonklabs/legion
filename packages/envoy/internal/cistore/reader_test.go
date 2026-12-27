@@ -133,7 +133,7 @@ func (r *readerRig) settle(h readerHead) {
 	if err != nil || !ok {
 		r.t.Fatalf("claim the settlement of %s: claimed %t (%v)", h.key(), ok, err)
 	}
-	if marked, err := r.store.MarkSettled(h.key(), claimed); err != nil || !marked {
+	if marked, err := r.store.MarkSettled(h.key(), claimed, claimed); err != nil || !marked {
 		r.t.Fatalf("mark %s settled: marked %t (%v)", h.key(), marked, err)
 	}
 }
@@ -400,6 +400,72 @@ func TestCarriesHeadLeavesAHeadUncarriedWhileItsFoldedRunRunsInARecordNoListener
 			t.Fatalf("CarriesHead under %s/%s while the newer run runs in a marked record = %+v (%v), want carried at that record's put, %s",
 				asked[0], asked[1], carriage, err, waitingPut)
 		}
+	}
+}
+
+func TestCarriesHeadDoesNotHideAnIncompleteAliasBehindACompleteRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		marked     bool
+		running    bool
+		overflowed bool
+	}{
+		{name: "unmarked"},
+		{name: "marked", marked: true},
+		{name: "running_marked", marked: true, running: true},
+		{name: "overflowed", marked: true, overflowed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newReaderRig(t)
+			upper := readerHead{"Acme", "Widgets", "122"}
+			lower := readerHead{"acme", "widgets", "122"}
+			r.webhook(upper.run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
+			run := lower.run("lint", 8, "completed", "success", "2026-12-01T09:01:00Z")
+			if tc.running {
+				run.Status, run.Conclusion = "in_progress", ""
+			}
+			if tc.marked {
+				r.webhook(run)
+			} else {
+				r.read(run)
+			}
+			entry, err := ciBucket(t, r.conn).Get(testnats.Context(t), lower.key())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var incomplete cistore.State
+			if err := json.Unmarshal(entry.Value(), &incomplete); err != nil {
+				t.Fatal(err)
+			}
+			incomplete.RunsWhole, incomplete.Overflowed = false, tc.overflowed
+			raw, err := json.Marshal(incomplete)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.put(lower, string(raw))
+			for _, asked := range spellings {
+				carriage, err := r.writer.CarriesHead(asked[0], asked[1], upper.number, upper.sha())
+				if err != nil || carriage.Carried != tc.overflowed || carriage.Overflowed != tc.overflowed ||
+					(!tc.overflowed && !carriage.Created.IsZero()) {
+					t.Fatalf("CarriesHead under %s/%s hid the incomplete alias: %+v, %v", asked[0], asked[1], carriage, err)
+				}
+			}
+			if !tc.overflowed {
+				if changed, err := r.writer.RecordHeadRuns(testnats.Context(t), contracts.CIHead{
+					Owner: upper.owner, Repo: upper.repo, Number: upper.number, SHA: upper.sha(),
+				}, cistore.HeadListing{Runs: []contracts.CIObservation{
+					upper.run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"),
+					upper.run(run.CheckName, run.CheckRunID, run.Status, run.Conclusion, run.ObservedAt),
+				}}); err != nil || !changed {
+					t.Fatalf("restore the incomplete alias = %t, %v", changed, err)
+				}
+				for _, asked := range spellings {
+					if carriage, err := r.writer.CarriesHead(asked[0], asked[1], upper.number, upper.sha()); err != nil || !carriage.Carried || carriage.Overflowed {
+						t.Fatalf("recovered aliases under %s/%s remained uncarried: %+v, %v", asked[0], asked[1], carriage, err)
+					}
+				}
+			}
+		})
 	}
 }
 
