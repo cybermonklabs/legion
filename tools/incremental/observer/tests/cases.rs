@@ -705,6 +705,11 @@ const NOT_TRIED: &[(&str, &str)] = &[
     ("SYS_clone3", "as fork"),
 ];
 
+/// Calls that no case can rest on under gVisor. It does not know the first. A new attribute moves no time of the file there,
+/// so what the record says of the file is the same whether the call was seen or not.
+const NOT_ON_GVISOR: &[&str] =
+    &["SYS_fchmodat2", "SYS_setxattr", "SYS_lsetxattr", "SYS_removexattr", "SYS_lremovexattr"];
+
 macro_rules! numbers {
     ($($name:ident)*) => { &[$((stringify!($name), libc::$name)),*] };
 }
@@ -744,6 +749,9 @@ fn hiding_any_call_from_the_recorder_makes_a_case_fail() {
             match bad.first() {
                 Some((_, first)) => {
                     println!("{way}: blind to {name}: {}", first.split(": asked").next().unwrap_or(first))
+                }
+                None if !observer::can_notify() && NOT_ON_GVISOR.contains(&name.as_str()) => {
+                    println!("{way}: {name} changes nothing here that a record holds");
                 }
                 None => unseen.push(format!("{way}: {name}")),
             }

@@ -23,6 +23,9 @@ pub fn is_here(ip: IpAddr) -> bool {
         .or_insert_with(|| UdpSocket::bind((ip, 0)).is_ok())
 }
 
+/// Whether this is Linux itself. gVisor can not hold a call for somebody else.
+static LISTENERS_FIRST: std::sync::LazyLock<bool> = std::sync::LazyLock::new(crate::notify::works);
+
 /// The kernel's numbers of the sockets that a connection to this address can reach: the one that
 /// has the very address, else each one that takes any address. Empty where nobody listens. `who`
 /// is the process that connects: its network may be one of its own.
@@ -55,8 +58,9 @@ pub fn listeners(who: &str, protocol: i32, to: SocketAddr) -> Result<Vec<u64>, i
                 return Err(EIO); // a table of another shape says nothing
             };
             if u8::from_str_radix(state, 16) != Ok(waits) {
-                if protocol == IPPROTO_TCP {
-                    break; // the listeners come first; the open connections can be many
+                // Linux gives the listeners first, and the open connections can be many. gVisor has no order.
+                if protocol == IPPROTO_TCP && *LISTENERS_FIRST {
+                    break;
                 }
                 continue;
             }
