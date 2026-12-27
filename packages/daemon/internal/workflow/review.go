@@ -966,7 +966,7 @@ func reviewedCommitStays(review intake.PullRequestReview, entry record.Run) stri
 }
 
 func requestedBeforeEntry(submitted record.SubmittedReview, entry record.Run) bool {
-	return submitted.Entry != 0 && submitted.Entry != entry.Entry.Entry && !submitted.RecordedAt.IsZero() && submitted.RecordedAt.Before(entry.StartedAt)
+	return !submitted.RecordedAt.IsZero() && submitted.RecordedAt.Before(entry.StartedAt)
 }
 
 func earlierRound(review intake.PullRequestReview, entry record.Run, byApp bool, wait record.StepWait) (why string, seen bool) {
@@ -975,20 +975,13 @@ func earlierRound(review intake.PullRequestReview, entry record.Run, byApp bool,
 	}
 	raised := entry.StartedAt
 	if submitted := submission(review); requestedBeforeEntry(submitted, entry) {
-		return fmt.Sprintf("its reviewer asked for it at entry %d, at %s, before entry %d was raised at %s",
-			submitted.Entry, submitted.RecordedAt, entry.Entry.Entry, raised), false
+		return fmt.Sprintf("its reviewer asked for it at %s, before entry %d was raised at %s",
+			submitted.RecordedAt, entry.Entry.Entry, raised), false
 	}
-	if review.SubmittedAt.IsZero() || raised.IsZero() || !review.SubmittedAt.Before(raised.Add(-answerSkew)) {
+	if byApp || review.SubmittedAt.IsZero() || raised.IsZero() || !review.SubmittedAt.Before(raised.Add(-answerSkew)) {
 		return "", false
 	}
-	if !byApp {
-		return fmt.Sprintf("it was submitted at %s, before entry %d was raised at %s", review.SubmittedAt, entry.Entry.Entry, raised), false
-	}
-	if submitted := submission(review).Entry; submitted != 0 && submitted != entry.Entry.Entry {
-		return fmt.Sprintf("it was submitted at entry %d, at %s, before entry %d was raised at %s",
-			submitted, review.SubmittedAt, entry.Entry.Entry, raised), false
-	}
-	return "", false
+	return fmt.Sprintf("it was submitted at %s, before entry %d was raised at %s", review.SubmittedAt, entry.Entry.Entry, raised), false
 }
 
 func reviewFresh(pr record.PullRequest, review intake.PullRequestReview) bool {

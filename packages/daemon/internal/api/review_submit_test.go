@@ -999,6 +999,10 @@ func TestARequestForChangesOnAMergedPullRequestRecordsADefectAndEndsTheReviewRou
 			}
 			submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "request_changes",
 				"body": "The empty list is not covered.", "head": headSHA}))
+			told := capPrompts(t, h, "LEGION-208")
+			if len(told) != 1 || strings.Contains(told[0].Body, "naming those tasks") || !strings.Contains(told[0].Body, "Send no failed_tasks") {
+				t.Fatalf("the reviewer is told %+v, want one prompt that asks for no failed_tasks, which this completion is refused with", told)
+			}
 			assertIssuePhase(t, h, phase.Reviewing)
 
 			completion(t, h.complete(reviewCompletion(t, reviewer)))
@@ -1201,10 +1205,8 @@ func TestASubmissionStillInFlightWhenItsTaskEntersReviewingAgainDoesNotDecideThe
 	}
 }
 
-func TestAnAssignmentFromBeforeTheMergeDoesNotMoveAReviewOffTheMergedHead(t *testing.T) {
-	t.Parallel()
-	h, engine, _ := newReviewHarness(t)
-	reviewer := inReview(t, h)
+func assignThenMergeLater(t *testing.T, h *harness, engine *workflow.Engine) {
+	t.Helper()
 	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		var generation, treeGeneration int64
 		if err := tx.QueryRow(ctx, `select i.generation, r.tree_generation from issues i join issues r on r.key = i.tree where i.key = 'LEGION-208'`).
@@ -1219,12 +1221,205 @@ func TestAnAssignmentFromBeforeTheMergeDoesNotMoveAReviewOffTheMergedHead(t *tes
 		Base: "main", HeadSHA: pushedSHA, Before: headSHA, Sender: "legion-implementer[bot]"})
 	applyEntryFact(t, h, engine, "merged", intake.PullRequestMerged{Repo: "acme/widgets", Number: 42, Base: "main", HeadSHA: pushedSHA,
 		MergeSHA: strings.Repeat("c", 40), MergedAt: time.Now()})
+}
+
+func TestAnAssignmentFromBeforeTheMergeDoesNotMoveAReviewOffTheMergedHead(t *testing.T) {
+	t.Parallel()
+	h, engine, _ := newReviewHarness(t)
+	reviewer := inReview(t, h)
+	assignThenMergeLater(t, h, engine)
 
 	answer := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "Ship it.",
 		"head": pushedSHA, "pullRequest": map[string]any{"repo": "acme/widgets", "number": 42}}))
 
 	if answer.Head != pushedSHA {
 		t.Fatalf("the submission answered head %s, want the merged head %s", answer.Head, pushedSHA)
+	}
+}
+
+func TestAReviewNamingNoHeadIsRefusedWhereTheMergeLeftTheAssignedHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		named bool
+	}{{"naming the pull request", true}, {"naming none", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, engine, github := newReviewHarness(t)
+			reviewer := inReview(t, h)
+			assignThenMergeLater(t, h, engine)
+			request := map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "Ship it."}
+			if tc.named {
+				request["pullRequest"] = map[string]any{"repo": "acme/widgets", "number": 42}
+			}
+
+			message := refused(t, submitReview(h, request), http.StatusConflict, "REVIEW_HEAD_MOVED")
+
+			if !strings.Contains(message, headSHA) || !strings.Contains(message, pushedSHA) {
+				t.Fatalf("the refusal = %q, want both the assigned head %s and the merged head %s", message, headSHA, pushedSHA)
+			}
+			if creates := github.creates(); len(creates) != 0 {
+				t.Fatalf("a review of a head nobody read posted %+v", creates)
+			}
+			assertIssuePhase(t, h, phase.Reviewing)
+		})
+	}
+}
+
+type heldBody struct {
+	*io.PipeReader
+	once    sync.Once
+	reading chan struct{}
+}
+
+func (b *heldBody) Read(p []byte) (int, error) {
+	b.once.Do(func() { close(b.reading) })
+	return b.PipeReader.Read(p)
+}
+
+func TestAnApprovalAskedForBeforeItsRoundBeganDoesNotDecideIt(t *testing.T) {
+	t.Parallel()
+	t.Run("while its claim served no step", func(t *testing.T) {
+		h, engine, github := newReviewHarness(t)
+		owedIssue(t, h)
+		_, tester := implemented(t, h)
+		mergeReviewedPullRequest(t, h, engine)
+		reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
+		held, release := make(chan struct{}), make(chan struct{})
+		github.listing = func() { close(held); <-release }
+		request := map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "Ship it.", "head": headSHA}
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() { answered <- submitReview(h, request) }()
+		<-held
+
+		completion(t, h.complete(completionOf(t, tester, "test", headSHA, 1)))
+		takeStart(t, h, reviewer.token, "LEGION-208", claim.RoleReviewer)
+		close(release)
+
+		submitted(t, <-answered)
+		assertIssuePhase(t, h, phase.Reviewing)
+		if decision := reviewerDecision(t, h); decision != nil && decision.State != "" {
+			t.Fatalf("the round holds %+v, want no decision from a submission asked for before it began", decision)
+		}
+	})
+	t.Run("its body still arriving when the task entered reviewing again", func(t *testing.T) {
+		h, engine, _ := newReviewHarness(t)
+		owedIssue(t, h)
+		implementer, tester := implemented(t, h)
+		reviewer := tested(t, h, tester)
+		reader, writer := io.Pipe()
+		body := &heldBody{PipeReader: reader, reading: make(chan struct{})}
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			recorder := httptest.NewRecorder()
+			h.handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/legion/v1/reviews/submit", body))
+			answered <- recorder
+		}()
+		<-body.reading
+
+		movesBack(t, h, reviewer, phase.Implementing)
+		takeStart(t, h, implementer.token, "LEGION-208", claim.RoleImplementer)
+		completion(t, h.complete(completionOf(t, implementer, "implement", headSHA, 2)))
+		takeStart(t, h, tester.token, "LEGION-208", claim.RoleTester)
+		completion(t, h.complete(completionOf(t, tester, "test", headSHA, 2)))
+		takeStart(t, h, reviewer.token, "LEGION-208", claim.RoleReviewer)
+		mergeReviewedPullRequest(t, h, engine)
+		if err := json.NewEncoder(writer).Encode(map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "Ship it.",
+			"head": headSHA}); err != nil {
+			t.Fatal(err)
+		}
+		writer.Close()
+
+		submitted(t, <-answered)
+		assertIssuePhase(t, h, phase.Reviewing)
+		if decision := reviewerDecision(t, h); decision != nil && decision.State != "" {
+			t.Fatalf("the second round holds %+v, want no decision from a request begun in the first", decision)
+		}
+	})
+}
+
+func TestARetriedReviewCountsFromTheRetryOnlyWhereNoEarlierPostLanded(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		lost    bool
+		becomes phase.Phase
+	}{
+		{name: "GitHub refused the first post", becomes: phase.Accepting},
+		{name: "GitHub took the first post and its answer was lost", lost: true, becomes: phase.Reviewing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, engine, github := newReviewHarness(t)
+			owedIssue(t, h)
+			implementer, tester := implemented(t, h)
+			reviewer := tested(t, h, tester)
+			request := map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "Ship it.", "head": headSHA}
+			if tc.lost {
+				github.lose = true
+			} else {
+				github.reject = http.StatusUnprocessableEntity
+			}
+			refused(t, submitReview(h, request), http.StatusBadGateway, "GITHUB_WRITE_FAILED")
+			movesBack(t, h, reviewer, phase.Implementing)
+			takeStart(t, h, implementer.token, "LEGION-208", claim.RoleImplementer)
+			completion(t, h.complete(completionOf(t, implementer, "implement", headSHA, 2)))
+			takeStart(t, h, tester.token, "LEGION-208", claim.RoleTester)
+			completion(t, h.complete(completionOf(t, tester, "test", headSHA, 2)))
+			applyEntryFact(t, h, engine, "clean-head", intake.PullRequestMergeability{Repo: "acme/widgets", Number: 42, Base: "main",
+				HeadSHA: headSHA, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: time.Now()})
+
+			request["grantId"] = reviewer.grant(t)
+			submitted(t, submitReview(h, request))
+
+			assertIssuePhase(t, h, tc.becomes)
+			if creates := github.creates(); len(creates) != 1 {
+				t.Fatalf("GitHub was asked to create %+v, want the one review", creates)
+			}
+		})
+	}
+}
+
+func TestAReviewAskedForAfterItsRoundBeganDecidesItWhereGitHubsClockRunsBehind(t *testing.T) {
+	t.Parallel()
+	h, engine, github := newReviewHarness(t)
+	owedIssue(t, h)
+	implementer, tester := implemented(t, h)
+	reviewer := tested(t, h, tester)
+	movesBack(t, h, reviewer, phase.Implementing)
+	takeStart(t, h, implementer.token, "LEGION-208", claim.RoleImplementer)
+	completion(t, h.complete(completionOf(t, implementer, "implement", headSHA, 2)))
+	takeStart(t, h, tester.token, "LEGION-208", claim.RoleTester)
+	completion(t, h.complete(completionOf(t, tester, "test", headSHA, 2)))
+	applyEntryFact(t, h, engine, "clean-head", intake.PullRequestMergeability{Repo: "acme/widgets", Number: 42, Base: "main",
+		HeadSHA: headSHA, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: time.Now()})
+	github.at = time.Now().UTC().Add(-time.Minute)
+
+	submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "Ship it.", "head": headSHA}))
+
+	assertIssuePhase(t, h, phase.Accepting)
+}
+
+func TestACompletionRepeatedAfterItsRejectionWasDismissedIsNotTakenAgain(t *testing.T) {
+	t.Parallel()
+	h, engine, _ := newReviewHarness(t)
+	reviewer := inReview(t, h)
+	mergeReviewedPullRequest(t, h, engine)
+	rejected := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "request_changes",
+		"body": "The empty list is not covered.", "head": headSHA}))
+	h.handoffs.beforeHandoff = func() {
+		applyEntryFact(t, h, engine, "dismissed", intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: rejected.ReviewID,
+			SubmittedAt: time.Now(), State: "dismissed", HeadSHA: headSHA, CommitID: headSHA, Author: owedReviewApp})
+	}
+	completion(t, h.complete(reviewCompletion(t, reviewer)))
+	assertIssuePhase(t, h, phase.Reviewing)
+	if decision := reviewerDecision(t, h); decision != nil && decision.State != "" {
+		t.Fatalf("premise: the round holds %+v, want the dismissal taken while the report was written", decision)
+	}
+	written := handoffRecordsWritten(t, h)
+
+	refused(t, h.complete(reviewCompletion(t, reviewer)), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+
+	if again := handoffRecordsWritten(t, h); again != written {
+		t.Fatalf("the repeated completion wrote %d reports, want the first's %d alone", again, written)
 	}
 }
 

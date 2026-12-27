@@ -204,7 +204,6 @@ func mergeAttesterPullRequest(t *testing.T, h *harness, key string) {
 		if err != nil {
 			return err
 		}
-		// c's run opened before c had a branch; a run names the pull request of its own branch.
 		if _, err := tx.Exec(ctx, `update step_starts set branch = $2 where issue = $1 and task = 'c'`, key, branch); err != nil {
 			return err
 		}

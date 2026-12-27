@@ -288,7 +288,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			received += " at commit " + req.Commit
 		}
 	}
-	completionKey := func(pass int) string {
+	completionKey := func(pass int, rejection *record.ReviewDecision) string {
 		counted := fmt.Sprint(pass)
 		if position.task != "" {
 			counted = position.task + ":" + counted
@@ -301,11 +301,26 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		if len(req.FailedTasks) > 0 {
 			key += failedTasksKey(req.FailedTasks)
 		}
+		if rejection != nil {
+			key += fmt.Sprintf("%s%d", rejectedKeyMark, rejection.ReviewID)
+		}
 		return key
 	}
-	eventID := completionKey(pass)
-	if decision := position.roleRow(role).Decision; record.IssueMerged(position.pullRequest) && decision != nil && decision.State == coreworkflow.DecisionChangesRequested {
-		eventID += fmt.Sprintf("%s%d", rejectedKeyMark, decision.ReviewID)
+	eventID := completionKey(pass, nil)
+	if record.IssueMerged(position.pullRequest) {
+		if decision := position.roleRow(role).Decision; decision != nil && decision.State == coreworkflow.DecisionChangesRequested {
+			eventID = completionKey(pass, decision)
+		} else {
+			taken, err := s.takenAs(r.Context(), eventID)
+			if err != nil {
+				s.logRequestFailure(r, err, "api: read whether this completion was taken for a rejection", "issue", issue.Key)
+				s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
+				return
+			}
+			if len(taken) > 0 {
+				eventID = taken[len(taken)-1]
+			}
+		}
 	}
 	returnTo := 0
 	if req.ReturnTo != nil {

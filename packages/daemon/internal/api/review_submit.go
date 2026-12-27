@@ -154,6 +154,13 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 			req.Head, target.HeadSHA))
 		return
 	}
+	if req.Head == "" && target.assignedBeforeMerge != "" {
+		s.writeFailure(w, r, http.StatusConflict, "REVIEW_HEAD_MOVED", fmt.Sprintf(
+			"your review assignment names head %s, and the pull request merged at head %s; nothing was posted or recorded. "+
+				"Read %s and submit the review again, naming the pull request and that head.",
+			target.assignedBeforeMerge, target.HeadSHA, target.HeadSHA))
+		return
+	}
 	submitted := record.SubmittedReview{Issue: grant.Issue, Repo: target.Repo, Number: target.Number, Head: target.HeadSHA, Event: req.Event,
 		Claim: grant.Claim, Session: c.Session, Entry: entry, RecordedAt: asked}
 	submitted.Request = reviewRequestKey(submitted, req)
@@ -274,7 +281,8 @@ func reviewRequestKey(submitted record.SubmittedReview, req ReviewSubmitRequest)
 
 type reviewSubmissionTarget struct {
 	record.PullRequest
-	assignment *record.ReviewAssignment
+	assignment          *record.ReviewAssignment
+	assignedBeforeMerge string
 }
 
 func (s *server) reviewTarget(ctx context.Context, position completionPosition, role claim.Role, named *ReviewPullRequest) (reviewSubmissionTarget, *intake.Refusal, error) {
@@ -300,6 +308,7 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 		target = own
 	}
 	var completing *record.ReviewAssignment
+	var assignedBeforeMerge string
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		if target == nil && worksLinks(position) {
 			link, err := s.records.PullRequestLinkOf(ctx, tx, named.Repo, named.Number)
@@ -324,10 +333,14 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 		case role == claim.RoleReviewer:
 			assigned, err = record.ActiveReviewAssignment(ctx, s.records, tx, issue.Key)
 		}
-		// A merged pull request's head is final: an assignment recorded while it was open moves no review off it.
 		if named == nil || target != nil && target.State == record.PullRequestMerged {
-			if assigned != nil && assigned.Number == own.Number && strings.EqualFold(assigned.Repo, own.Repo) && assigned.Head == own.HeadSHA {
-				completing = assigned
+			if assigned != nil && assigned.Number == own.Number && strings.EqualFold(assigned.Repo, own.Repo) {
+				switch {
+				case assigned.Head == own.HeadSHA:
+					completing = assigned
+				case own.State == record.PullRequestMerged:
+					assignedBeforeMerge = assigned.Head
+				}
 			}
 			return err
 		}
@@ -345,7 +358,7 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 		return reviewSubmissionTarget{}, nil, err
 	}
 	if target != nil {
-		return reviewSubmissionTarget{PullRequest: *target, assignment: completing}, nil, nil
+		return reviewSubmissionTarget{PullRequest: *target, assignment: completing, assignedBeforeMerge: assignedBeforeMerge}, nil, nil
 	}
 	return reviewSubmissionTarget{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_PULL_REQUEST_NOT_ASSIGNED", Message: fmt.Sprintf(
 		"%s#%d is neither the pull request of this claim's task of %s, an open pull request the issue links that the task works, nor the pull request a review assignment of the issue records; nothing was posted",

@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-// rejectedKeyMark joins a completion's key to the review that had rejected merged work, so the
-// reviewer's completion after that review is a new one where it had completed the round before it.
 const rejectedKeyMark = ":rejected:"
 
 func failedTasksKey(tasks []string) string {
@@ -33,14 +31,12 @@ func failedTasksKey(tasks []string) string {
 	return ":failedTasks:" + string(encoded)
 }
 
-// takenBefore is each completion identity taken at a pass before pass: that pass's key, alone or
-// with any review's rejectedKeyMark, since a restarted step's cleared row no longer names the review.
-func (s *server) takenBefore(ctx context.Context, pass int, completionKey func(pass int) string) ([]string, error) {
+func (s *server) takenAs(ctx context.Context, keys ...string) ([]string, error) {
 	var taken []string
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		taken = nil
-		for earlier := range pass {
-			key := storetext.Text(completionKey(earlier))
+		for _, key := range keys {
+			key = storetext.Text(key)
 			under, err := record.ProcessedUnder(ctx, tx, "api", key)
 			if err != nil {
 				return err
@@ -63,7 +59,7 @@ func (p completionPosition) attestationPlace() record.TaskPlace {
 
 const AttestationCaller = "attestation"
 
-func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, req HandoffCompleteRequest, role claim.Role, entry int64, completionKey func(pass int) string) (*intake.AttestationRead, bool) {
+func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, req HandoffCompleteRequest, role claim.Role, entry int64, completionKey func(pass int, rejection *record.ReviewDecision) string) (*intake.AttestationRead, bool) {
 	head := req.Commit
 	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep {
 		return nil, true
@@ -84,7 +80,11 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 		return nil, true
 	}
 	if task.StepWait == record.StepWaitNone && record.AttestingStep(step) && !row.CompletedAt.IsZero() && p.pass > 0 {
-		earlier, err := s.takenBefore(r.Context(), p.pass, completionKey)
+		keys := make([]string, p.pass)
+		for pass := range p.pass {
+			keys[pass] = completionKey(pass, nil)
+		}
+		earlier, err := s.takenAs(r.Context(), keys...)
 		if err != nil {
 			s.logRequestFailure(r, err, "api: read whether an earlier pass took this completion", "issue", p.issue.Key)
 			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
