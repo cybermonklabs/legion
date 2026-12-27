@@ -249,6 +249,8 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.Admins = boot.Admins
 	built.AccessAccounts = boot.AccessAccounts
 	built.PrivacyStores = boot.PrivacyStores
+	built.ProjectVisibilityReaders = boot.ProjectVisibilityReaders
+	built.OIDCSTSIssuers = boot.OIDCSTSIssuers
 	built.NewIssueLabel = boot.NewIssueLabel
 	built.NewIssueSession = boot.NewIssueSession
 	built.ServedOrigins = boot.ServedOrigins

@@ -1,5 +1,6 @@
 // Package singlenode is `envoy-infra single-node`, the two one-shot jobs of Envoy's one-machine
-// setup (packages/envoy/deploy/compose/single-node.compose.yml) that need code.
+// setup (packages/envoy/deploy/compose/single-node.compose.yml) that need code, and the guard that
+// starts the setup's Dispatch.
 //
 // `init`, the one container of the setup that runs as root, gives each of the setup's named
 // volumes the setup's uid and mode 0700, since Docker makes a new volume owned by root. It writes
@@ -14,6 +15,13 @@
 //
 // `database` (database.go) then makes the databases and the users and sets each password from its
 // file, at each run.
+//
+// `dispatch-guard` (dispatch_guard.go) is the entrypoint of an installed Dispatch. Docker restarts
+// that container after a reboot with no Compose and no host script, so the checks that every start
+// needs run in the container: the settings, the mounts, the signing identity and the browser address
+// that the installation records, the credentials, and the database's migrations against the image's.
+// It starts Dispatch with DISPATCH_REQUIRE_KNOWN_SCHEMA=1, which keeps the last of them under the
+// migration lock until Dispatch serves.
 package singlenode
 
 import (
@@ -46,6 +54,8 @@ const usageText = `usage: envoy-infra single-node init --owner <uid>:<gid> --hub
            --provision-database <dir> --role-service-database <dir> [--volume <dir>]...
        envoy-infra single-node database --address <postgres URL> --broker-database <dir>
            --provision-database <dir> --role-service-database <dir> [--wait <d>]
+       envoy-infra single-node dispatch-guard record | check | serve | empty-database | new-identity
+           [--state <file>]
   init writes each secret of the one-machine setup that is not there, or does not parse, and
     renders the hub's configuration; a secret an earlier run wrote keeps its bytes, and every
     file and volume gets its owner and mode again. Every file is mode 0600, owned by --owner,
@@ -70,6 +80,14 @@ const usageText = `usage: envoy-infra single-node init --owner <uid>:<gid> --hub
     PUBLIC, gives each database's CONNECT to its users alone and sets synchronous_commit on for
     role_generation. A run over a made database changes nothing but a password its file changed.
     It tries to sign in for --wait (2m unless given) while Postgres does not answer.
+  dispatch-guard runs in an installed Dispatch's container, whose settings and mounts it reads.
+    record prints what single-node.sh keeps as the installation's record: a keyed digest of each
+    setting and of the signing key, and each mount. check refuses a container that differs from
+    the record --state names (/run/envoy/installation/guard.json unless given), an unapproved
+    browser address, a missing credential, settings that envoy-dispatch config check refuses, and a
+    database with a migration that the image does not hold. serve does the same and then runs
+    envoy-dispatch in its place. empty-database refuses a database that holds a table, and
+    new-identity writes a signing key into an empty data volume.
   Exit codes: 0 done; 1 a file could not be read or written, or a statement failed; 2 usage.
 `
 
@@ -87,6 +105,9 @@ var (
 // Command runs `envoy-infra single-node` with args, the words after "single-node", and returns
 // its exit code.
 func Command(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "dispatch-guard" {
+		return dispatchGuardCommand(args[1:], stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == "database" {
 		return databaseCommand(args[1:], stdout, stderr)
 	}

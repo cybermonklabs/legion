@@ -381,6 +381,10 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 		return mountRow(routeRow{Method: http.MethodGet, Pattern: pattern, Auth: authAny, Sight: sightPath,
 			PrivacyStoresReach: true, Versions: onlyV2})[0]
 	}
+	visibilityReach := func(method, pattern string) apiRoute {
+		return mountRow(routeRow{Method: method, Pattern: pattern, Auth: authBearer, Sight: sightPath,
+			PublicVisibilityReadersReach: true, Versions: onlyV2})[0]
+	}
 	for _, rule := range []struct {
 		name          string
 		breaks, keeps apiRoute
@@ -408,6 +412,10 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			reach("/projects/{key}/membership", false), "this route is not a project's membership answer"},
 		{"a privacy store reaches only privacy-state routes", privacyReach("/projects/{key}/issues"),
 			privacyReach(projectPrivacyStatePattern), "PrivacyStoresReach is permitted only"},
+		{"a visibility reader reaches only its exact GET", visibilityReach(http.MethodGet, "/projects/{key}/issues"),
+			visibilityReach(http.MethodGet, projectPublicVisibilityPattern), "PublicVisibilityReadersReach is permitted only"},
+		{"a visibility reader reaches no other method", visibilityReach(http.MethodPost, projectPublicVisibilityPattern),
+			visibilityReach(http.MethodGet, projectPublicVisibilityPattern), "PublicVisibilityReadersReach is permitted only"},
 	} {
 		if refused := sightClassRefusals([]apiRoute{rule.breaks}); len(refused) != 1 || !strings.Contains(refused[0], rule.says) {
 			t.Errorf("%s: the row that breaks it was refused %q, want one refusal saying %q", rule.name, refused, rule.says)

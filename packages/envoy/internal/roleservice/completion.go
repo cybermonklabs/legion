@@ -52,11 +52,7 @@ func (e *Engine) HandleCompletion(ctx context.Context, caller Caller, request na
 			return answer("refused")
 		}
 		a := record.Action
-		action := rolelease.ExecutorAction{Target: a.Target, Envelope: []byte(a.Envelope), MsgID: a.MessageID, Holder: a.Holder, Mode: a.Mode, Deadline: rolelease.LegacyActionDeadline(record.CreatedAt)}
-		if a.NonceSuffix != "" {
-			action.MsgID += ":" + a.NonceSuffix
-		}
-		expected, err := executeRequest(read.Key, record, action)
+		expected, err := recordedActionRequest(read.Key, record)
 		if err != nil || !native.RoleExecuteIdentityEqual(expected, request.Action) {
 			return answer("refused")
 		}
@@ -81,6 +77,11 @@ func (e *Engine) HandleCompletion(ctx context.Context, caller Caller, request na
 			observed := request.DuplicateAt
 			duplicateAt = &observed
 		}
+		settlement, err := executedSettlement(*a)
+		if err != nil {
+			return answer("unavailable")
+		}
+		settlement.Forward, settlement.DuplicateAt = forward, duplicateAt
 		var batch *rolelease.Batch
 		switch request.Outcome {
 		case "own_copy":
@@ -88,10 +89,11 @@ func (e *Engine) HandleCompletion(ctx context.Context, caller Caller, request na
 				return answer("refused")
 			}
 			copy := rolelease.StoredCopy{StreamID: request.Copy.StreamID, Sequence: request.Copy.Sequence, StoredAt: request.Copy.StoredAt, KeepUntil: request.Copy.KeepUntil}
-			if err := e.verifyOwnCopy(ctx, request.Action, copy); err != nil {
+			verified, verifyErr := e.verifyOwnCopy(ctx, request.Action, copy)
+			if verifyErr != nil {
 				return answer("unavailable")
 			}
-			batch, err = rolelease.SettleOwnCopy(read.Key, read, copy, forward, duplicateAt)
+			batch, err = rolelease.SettleOwnCopy(read.Key, read, verified, settlement)
 		case "binding":
 			binding, decodeErr := rolelease.DecodeFenceBinding(request.Binding)
 			if decodeErr != nil || binding.Digest != request.Action.PublicationDigest {
@@ -112,7 +114,10 @@ func (e *Engine) HandleCompletion(ctx context.Context, caller Caller, request na
 					return answer("unavailable")
 				}
 			}
-			batch, err = rolelease.SettleBinding(read.Key, read, binding, forward, duplicateAt)
+			if binding.Kind == rolelease.BindingRefused {
+				settlement.Selected, settlement.WakeID = nil, ""
+			}
+			batch, err = rolelease.SettleBinding(read.Key, read, binding, settlement)
 		case "preempt":
 			_, write, writeErr := rolelease.RecordPreemption(read.Key, read, request.Nonce)
 			batch, err = &write, writeErr
@@ -145,29 +150,51 @@ func (e *Engine) HandleCompletion(ctx context.Context, caller Caller, request na
 			}
 			return answer("unavailable")
 		}
+		if a.Kind == rolelease.ActionKeep {
+			_ = e.wake(ctx, started, read.Key)
+		}
 		return answer("accepted")
 	}
 	return answer("unavailable")
 }
 
-func (e *Engine) verifyOwnCopy(ctx context.Context, action native.RoleExecuteRequest, copy rolelease.StoredCopy) error {
+// executedSettlement holds what an execution that just ran selected: the action's recorded holder is
+// the one that it forwarded to, so a forward is delivered to it.
+func executedSettlement(action rolelease.LegacyAction) (rolelease.ActionSettlement, error) {
+	if action.Kind == rolelease.ActionForward {
+		return rolelease.ActionSettlement{Selected: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeDelivered, Holder: action.Holder}}, nil
+	}
+	wakeID, err := randomID()
+	return rolelease.ActionSettlement{Selected: &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored}, WakeID: wakeID}, err
+}
+
+func (e *Engine) verifyOwnCopy(ctx context.Context, action native.RoleExecuteRequest, copy rolelease.StoredCopy) (rolelease.EvidenceCopy, error) {
 	stored, err := e.cfg.Notifications.Get(ctx, copy.Sequence)
 	if err != nil {
-		return err
+		return rolelease.EvidenceCopy{}, err
 	}
-	if stored.StreamID != copy.StreamID || stored.Sequence != copy.Sequence || !stored.StoredAt.Equal(copy.StoredAt) || stored.Subject != action.Target {
-		return rolelease.ErrCopyUnverified
+	subjectOK := stored.Subject == action.Target
+	stamp := header(stored.Headers, native.HeaderPublicationDigest)
+	same := sameActionEnvelope(action, stored.Body)
+	if stored.StreamID != copy.StreamID || stored.Sequence != copy.Sequence || !stored.StoredAt.Equal(copy.StoredAt) || !subjectOK {
+		return rolelease.EvidenceCopy{}, rolelease.ErrCopyUnverified
 	}
-	if header(stored.Headers, native.HeaderPublicationDigest) != action.PublicationDigest {
-		return rolelease.ErrCopyUnverified
+	if stamp != action.PublicationDigest {
+		return rolelease.EvidenceCopy{}, rolelease.ErrCopyUnverified
 	}
 	if action.Kind == "forward" && stored.MsgID != action.MsgID {
-		return rolelease.ErrCopyUnverified
+		return rolelease.EvidenceCopy{}, rolelease.ErrCopyUnverified
 	}
-	if !sameActionEnvelope(action, stored.Body) {
-		return rolelease.ErrCopyUnverified
+	if !same {
+		return rolelease.EvidenceCopy{}, rolelease.ErrCopyUnverified
 	}
-	return nil
+	return rolelease.EvidenceCopy{
+		Copy:        copy,
+		Stamp:       stamp,
+		SubjectOK:   subjectOK,
+		DigestOK:    same,
+		SameMessage: same,
+	}, nil
 }
 
 func (e *Engine) verifyBoundCopy(ctx context.Context, action native.RoleExecuteRequest, copy rolelease.StoredCopy) error {

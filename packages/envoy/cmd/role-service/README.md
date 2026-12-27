@@ -14,7 +14,9 @@ The command accepts no positional arguments.
 | `ENVOY_ROLE_GENERATION_OBJECT` | A provisioned `gs://bucket/object` or password-free `postgres://` authority address. Missing configuration keeps health available and readiness at 503. A PostgreSQL password belongs in the URL's `passfile`, not in the URL. |
 | `ENVOY_ROLE_LISTEN_ADDR` | Health, readiness and metrics address; defaults to `:9040`. |
 | `ENVOY_ROLE_PROJECT_ACCESS_URL` | Optional Dispatch base HTTP(S) URL, paired with `ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE`. It must contain no credentials, query or fragment. |
-| `ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE` | The role service's own token for Dispatch's project-access API. Set both project-access inputs or neither. The shared account-token reader opens it on demand and refreshes its cached token after 30 seconds. |
+| `ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE` | The role service's own token for Dispatch's public-visibility route. Set both project-access inputs or neither. The shared account-token reader opens it on demand and refreshes its cached token after 30 seconds. |
+| `ENVOY_ROLE_PROJECT_ACCESS_SOCKET` | Optional absolute path of the Unix socket that carries every visibility request. The URL still supplies the HTTP origin. A stopped socket is an error: no TCP request replaces it. |
+| `ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL` | Optional `socks5://` or `socks5h://` `host:port` proxy that carries every visibility request and resolves the host. A stopped proxy is an error: no direct request replaces it. Set this or the socket, not both; each needs the URL and token file. |
 | `NATS_URLS` | Comma-separated hub URLs without user names or passwords. |
 | `NATS_SERVICE_TOKEN_FILE` | The service's own platform identity token file. Set this or `NATS_SERVICE_GOOGLE_AUDIENCE`, not both. The file can be absent during startup; the supervisor retries while its writer starts. |
 | `NATS_SERVICE_GOOGLE_AUDIENCE` | The Google service identity audience, instead of a token file. |
@@ -41,14 +43,16 @@ Session and listener rows are not accepted: those callers prove their scope thro
 
 Verified explicitly named projects remain usable without a local Dispatch, including private projects.
 Person and public scopes can reach an unlisted project only after Dispatch explicitly answers that it is public.
-Each such read asks `GET /api/v1/projects/{key}/membership` without a person query, using the shared `projectaccess.Client` and the role service's own account token.
-The client reads fresh project visibility for each authorization decision; cached public visibility does not extend reach during an outage.
-Missing configuration, an unreadable token, an unavailable Dispatch, an unknown visibility or a missing project adds no reach.
+Each such read asks `GET /api/v2/projects/{key}/public-visibility` with no query, using the shared `projectaccess.Client` and the role service's own account token.
+Dispatch answers `public` or `private`, and answers `private` for a missing, preparing or private project alike.
+The client neither reads nor writes the project answers that `projectaccess` caches or keeps, so an earlier public answer does not extend reach during an outage.
+It follows no redirect and takes no proxy from the environment.
+Missing configuration, an unreadable token, an unavailable Dispatch or any answer other than an exact classification of the asked project adds no reach.
 The listener's `envoy_private_projects` bucket and `synced` marker supply no authority to the role service.
 Project-less operations retain their scope's existing rule.
 
-Dispatch must trust the token's issuer and audience and list its exact service subject in `DISPATCH_ACCESS_ACCOUNTS`.
-With named issuers, the entry is `<subject>=<issuer name>`.
+Dispatch must trust the token's issuer and the audience `envoy-dispatch`, and list the service's exact account in `DISPATCH_PROJECT_VISIBILITY_READERS`.
+That list opens this one route; the account needs no entry in `DISPATCH_ACCESS_ACCOUNTS`.
 Provision a separate live token file for that audience; the NATS identity token is not a substitute.
 Each visibility request ends with its serving attempt or caller context and has a two-second upper bound; role READ and SEND retain their shorter one-second operation bound.
 

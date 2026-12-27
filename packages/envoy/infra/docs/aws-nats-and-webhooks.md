@@ -247,6 +247,9 @@ system), `logGroupName`, `taskDefinitionArn`, `metricNamespace`, `internalUrl`,
 `nats://<cloudMapServiceName>.<cloudMapNamespaceName>:4222`, and what it runs on: `vpcId`,
 `subnetIds`, `securityGroupId`, `clusterArn`, `cloudMapNamespaceId`, `cloudMapNamespaceName`,
 `executionRoleArn` and `taskRoleArn`.
+`serviceRevision` and `authConfig` resolve from the steady service and its task definition.
+The latter is the exact configuration used by its launch script, not a second render.
+Pass both to `aws:RoleService`; an explicit `waitForSteadyState: false` leaves the revision empty, which the coupled provisioning component refuses.
 
 ### `aws:NatsService`'s inputs
 
@@ -279,7 +282,7 @@ system), `logGroupName`, `taskDefinitionArn`, `metricNamespace`, `internalUrl`,
 | `baseTags` | `{}` | Tags on every tagged child, beside `service`, which the component sets. |
 | `metricNamespace` | `Envoy/<N>` | The namespace of the filters' metrics. |
 | `metricFilterLogicalNamePrefix` | `<N>` | What the filters' logical names start with. |
-| `waitForSteadyState` | unset | The ECS service's `waitForSteadyState`, set only when given. |
+| `waitForSteadyState` | `true` | Wait for the ECS service to become steady. Explicit `false` retains non-waiting behavior for independent deployments but supplies no usable `serviceRevision` to role-service provisioning. |
 | `adopt` | `false` | See [Moving an existing deployment onto them](#moving-an-existing-deployment-onto-them). |
 
 ### What `aws:WebhookListener` deploys

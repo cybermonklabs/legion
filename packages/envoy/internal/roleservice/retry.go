@@ -313,6 +313,18 @@ func (e *Engine) resumeAdmission(ctx context.Context, started generation.Result,
 	if err != nil {
 		return err
 	}
+	if record.Decision != nil && record.Decision.Owed {
+		start := e.pendingStart(ctx, key)
+		startOf := func(ctx context.Context, named string) pendingAdmissionStart {
+			if named == key {
+				return start
+			}
+			return e.pendingStart(ctx, named)
+		}
+		if _, err := e.finishOwed(ctx, started, key, startOf); err != nil {
+			return err
+		}
+	}
 	if record.WakePending {
 		if err := e.wake(ctx, started, key); err != nil {
 			return err
@@ -320,7 +332,7 @@ func (e *Engine) resumeAdmission(ctx context.Context, started generation.Result,
 	}
 	switch {
 	case openAction(record):
-		return e.execute(ctx, started, key, rolelease.CausePass)
+		return e.resumeAction(ctx, started, key, record)
 	case record.State == rolelease.SendAccepting:
 		if e.completeCanonical(ctx, started, key, read, record) != "" {
 			return ErrUnavailable

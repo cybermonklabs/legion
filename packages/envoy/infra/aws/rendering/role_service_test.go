@@ -16,6 +16,7 @@ func TestRoleServiceContainerDefinitionsRenderRuntimeAndWriter(t *testing.T) {
 		Image:    "example.registry/envoy@sha256:0000000000000000000000000000000000000000000000000000000000000000",
 		Audience: "envoy-nats", NatsURLs: []string{"nats://hub-a:4222", "nats://hub-b:4222"},
 		AuthorityAddress: address, LogGroup: "/ecs/roles", Region: "us-west-2",
+		ProjectAccess: rendering.ProjectAccess{Mode: new("named-only")},
 	})
 	require.NoError(t, err)
 	var list []map[string]any
@@ -46,6 +47,7 @@ func TestRoleServiceContainerDefinitionsRefuseInvalidSettings(t *testing.T) {
 		Audience: "envoy-nats", NatsURLs: []string{"nats://hub:4222"},
 		AuthorityAddress: "postgres://role_generation_service@authority:5432/role_generation?sslmode=verify-full",
 		LogGroup:         "/ecs/roles", Region: "us-west-2",
+		ProjectAccess: rendering.ProjectAccess{Mode: new("named-only")},
 	}
 	for _, row := range []struct {
 		name  string

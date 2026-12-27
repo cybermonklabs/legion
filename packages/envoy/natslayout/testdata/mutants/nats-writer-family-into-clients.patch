@@ -5,8 +5,8 @@
 # must fail: TestTheDeclaredStepsPass
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -489,7 +489,7 @@
- // write too, and its dead letters.
+@@ -591,7 +591,7 @@
+ // CLIENTS' listeners write too, its dead letters and its wakes of the owners of marked sessions.
  func writerFamilies() []writerFamily {
  	return []writerFamily{
 -		{FanoutAccount, native.MailboxStream, native.SessionMailboxPrefix + ">"},

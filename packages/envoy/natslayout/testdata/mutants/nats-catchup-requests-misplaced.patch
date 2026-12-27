@@ -7,7 +7,7 @@
 # must fail: TestTheCatchupStoreReachesItsStorageThroughItsImports
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -97,7 +97,11 @@
+@@ -93,7 +93,11 @@
  	bucket(native.ContextRecordsBucket, StoreAccount, false)
  	rows = append(rows, store{deliveries, StoreAccount, false}, store{bodies, StoreAccount, false})
  	for _, stream := range catchupStores() {
@@ -18,5 +18,5 @@
 +		}
 +		rows = append(rows, store{stream, account, false})
  	}
- 	return rows
- }
+ 	for _, declared := range topology.Declared() {
+ 		name := declared.Name()

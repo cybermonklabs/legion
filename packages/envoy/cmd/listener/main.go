@@ -71,6 +71,8 @@ type listenerDeps struct {
 	wakesWithoutProject          *metrics.Counter
 	senderLimit                  *senderLimit
 	dispatchPrincipal            string
+	dispatchListener             bool
+	roleControlCutover           bool
 	relaySockets                 *relaySockets
 	repositories                 *edgeRepositories
 	privateProjects              *privateProjects
@@ -1394,6 +1396,7 @@ func main() {
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
 		edge:                  edge,
+		roleControlCutover:     cfg.RoleControlCutover,
 		repositoryRenames:     renames,
 		forwardRole:           startRoleForward(client, clock.Real()),
 		registry:              registry,
@@ -1436,7 +1439,7 @@ func main() {
 		now:                    time.Now,
 		consumerGrant:          &consumerGrantAnswer{},
 	}
-	if edge == nil {
+	if edge == nil && (!cfg.RoleControlCutover || !cfg.DispatchListener) {
 		stopExecutor := newRoleExecutorAttempts(cfg.MachineID, deliveryConfig).start(wakesCtx)
 		client.AddDrainHook(func(context.Context) { stopExecutor() })
 	}
@@ -1579,6 +1582,8 @@ func main() {
 		wakesWithoutProject:  wakesWithoutProject,
 		senderLimit:          senderMessageLimit,
 		dispatchPrincipal:    dispatchPrincipal,
+		dispatchListener:     cfg.DispatchListener,
+		roleControlCutover:   cfg.RoleControlCutover,
 		relaySockets:         sockets,
 		repositories:         repositories,
 		privateProjects:      private,

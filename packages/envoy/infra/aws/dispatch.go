@@ -30,6 +30,11 @@ type DispatchArgs struct {
 	EnvoyUrl               pulumi.StringInput `pulumi:"envoyUrl"`
 	EnvoyApiTokenSecretArn pulumi.StringInput `pulumi:"envoyApiTokenSecretArn"`
 
+	OidcIssuer               string                  `pulumi:"oidcIssuer,optional"`
+	OidcAudience             string                  `pulumi:"oidcAudience,optional"`
+	OidcStsIssuers           []string                `pulumi:"oidcStsIssuers,optional"`
+	ProjectVisibilityReaders pulumi.StringArrayInput `pulumi:"projectVisibilityReaders,optional"`
+
 	EventStore *DispatchEventStoreArgs `pulumi:"eventStore,optional"`
 
 	NamePrefix              string            `pulumi:"namePrefix,optional"`
@@ -271,6 +276,20 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		if err := rendering.CheckNatsAudience("natsAudience", args.NatsAudience); err != nil {
 			return dispatchSettings{}, err
 		}
+	}
+	identity := rendering.DispatchServiceIdentity{Issuer: args.OidcIssuer, Audience: args.OidcAudience, STSIssuers: args.OidcStsIssuers}
+	if readers, ok := args.ProjectVisibilityReaders.(pulumi.StringArray); ok {
+		for _, reader := range readers {
+			if text, ok := reader.(pulumi.String); ok {
+				identity.ProjectVisibilityReaders = append(identity.ProjectVisibilityReaders, string(text))
+			}
+		}
+	}
+	if err := identity.Check(); err != nil {
+		return dispatchSettings{}, err
+	}
+	if args.ProjectVisibilityReaders != nil && args.OidcIssuer == "" {
+		return dispatchSettings{}, core.InputErrorf("projectVisibilityReaders", "projectVisibilityReaders requires named oidcIssuer entries and oidcAudience")
 	}
 	switch {
 	case args.Listener == nil && args.Tailnet == nil:

@@ -57,6 +57,7 @@ func pendingAtomicState(t *testing.T, r *engineRig, slot rolelease.PendingSlot, 
 			t.Fatalf("cleared batch retained pending slot: %+v", state.Pending)
 		}
 		original.State = rolelease.SendSettled
+		original.Decision = pendingTestDecision(slot)
 	} else if !reflect.DeepEqual(state.Pending, &slot) {
 		t.Fatalf("held pending slot=%+v want=%+v", state.Pending, slot)
 	}
@@ -322,7 +323,7 @@ func TestPendingDrainAtomicFoundNoticeWaitsForWake(t *testing.T) {
 				}
 				return nil
 			}}
-			if err := r.e.drainPending(t.Context(), r.gen.state, r.key(t), clearStart); err != nil && !errors.Is(err, rolelease.ErrRecordState) {
+			if err := r.e.drainPending(t.Context(), r.gen.state, testRole, "INFRA", clearStart); err != nil && !errors.Is(err, rolelease.ErrRecordState) {
 				t.Fatal(err)
 			}
 			pendingAtomicState(t, r, slot, pending, false)
@@ -342,7 +343,7 @@ func TestPendingDrainAtomicFoundNoticeWaitsForWake(t *testing.T) {
 				t.Fatalf("recorded wake attempts=%d stored=%+v", wakeAttempts, r.journal.Of(rolelease.WriteRoleWake))
 			}
 			pendingAtomicState(t, r, slot, original, false)
-			if err := r.e.drainPending(t.Context(), r.gen.state, r.key(t), heldStart); err != nil {
+			if err := r.e.drainPending(t.Context(), r.gen.state, testRole, "INFRA", heldStart); err != nil {
 				t.Fatal(err)
 			}
 			pendingAtomicState(t, r, slot, original, false)

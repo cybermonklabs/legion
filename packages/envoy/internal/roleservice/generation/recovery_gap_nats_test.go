@@ -57,7 +57,7 @@ func newRecoveryGapNATS(t *testing.T, descriptor bool) *recoveryGapNATS {
 	})
 	must(t, err)
 	_, err = js.CreateStream(ctx, jetstream.StreamConfig{
-		Name: bus.Stream, Subjects: []string{"notifications.envoy.kept.>"}, Storage: jetstream.MemoryStorage,
+		Name: bus.Stream, Subjects: []string{native.RoleDeadLetterPrefix + ">", bus.KeptTopicPrefix + ">"}, Storage: jetstream.MemoryStorage,
 		Metadata: map[string]string{bus.StreamIDMetadataKey: streamID},
 	})
 	must(t, err)
@@ -337,4 +337,30 @@ func TestRecoveryGapNATSRejectsARealDuplicateFromAnotherSubject(t *testing.T) {
 	}
 	r.notReady(t, r.driver, result)
 	r.tail(t, 3)
+}
+
+func TestRecoveryNATSKeepsTheDecisionThatStoredEvidenceNames(t *testing.T) {
+	send := storedSend(t, "gap-lost", gapOldStream, 99)
+	subject, err := bus.KeptSessionSubject(project, session)
+	must(t, err)
+	for want, evidence := range map[rolelease.NoticeReason]rolelease.Publish{
+		rolelease.NoticeExpired: senderNotice(t, send, subject, sessionLetter(t, send, "expired")),
+		rolelease.NoticeRefused: refusalLetter(t, send, rolelease.RefusalFacts{Reason: "not_mine", Holder: "ses_01holder", Pair: rolelease.Pair{Generation: 4, Count: 9}}),
+	} {
+		t.Run(string(want), func(t *testing.T) {
+			r := newRecoveryGapNATS(t, false)
+			_, err := r.notes.Publish(r.ctx, evidence)
+			must(t, err)
+			result, err := r.driver.Start(r.ctx)
+			must(t, err)
+			key := admissionKey(t, 5, rolelease.SendKeyHash(*send.Caller, send.PublicationID))
+			entry, err := r.bucket.Get(r.ctx, key)
+			must(t, err)
+			record, err := rolelease.DecodeAdmissionRecord(key, entry.Value)
+			must(t, err)
+			if decision := record.Send.Decision; !result.Serving() || decision == nil || decision.Reason != want {
+				t.Fatalf("the real-store recovery decided %+v, want the stored evidence's %s", decision, want)
+			}
+		})
+	}
 }

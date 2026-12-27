@@ -71,6 +71,7 @@ type DispatchContainers struct {
 	NatsURL, EnvoyURL, FilesBucket  string
 	LogGroup, Region, NatsAudience  string
 	EcsExec                         bool
+	ServiceIdentity                 DispatchServiceIdentity
 
 	CredentialsArn, SigningKeyArn, AgentTokenArn, EnvoyTokenArn string
 
@@ -114,6 +115,7 @@ func DispatchContainerDefinitions(c DispatchContainers) string {
 		environment("DISPATCH_PORT", strconv.Itoa(DispatchPort)),
 		environment("DISPATCH_IDENTITY", "cookie"),
 	}
+	env = append(env, c.ServiceIdentity.environment()...)
 	if s := c.SignIn; s != nil {
 		env = append(env,
 			environment("DISPATCH_SIGNIN_ISSUER", s.Issuer),

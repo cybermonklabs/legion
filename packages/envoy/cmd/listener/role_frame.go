@@ -27,6 +27,7 @@ type roleFrame struct {
 
 func readRoleFrame(data []byte) (roleFrame, error) {
 	frame := roleFrame{data: bytes.TrimPrefix(data, utf8BOM)}
+	var original json.RawMessage
 	err := eachTopLevelField(frame.data, func(key, value []byte) {
 		switch {
 		case keyNames(key, "topic"):
@@ -35,10 +36,18 @@ func readRoleFrame(data []byte) (roleFrame, error) {
 			frame.mark = value
 		case keyNames(key, "event_id"):
 			frame.eventID = value
+		case keyNames(key, "original_copy"):
+			original = value
 		}
 	})
 	if err != nil {
 		return roleFrame{}, fmt.Errorf("%w: it is not a JSON object: %w", errRoleFrameUnreadable, err)
+	}
+	if original != nil {
+		var coordinate contracts.EnvelopeOriginalCopy
+		if err := json.Unmarshal(original, &coordinate); err != nil {
+			return roleFrame{}, fmt.Errorf("%w: original_copy: %w", errRoleFrameUnreadable, err)
+		}
 	}
 	topic, topicErr := fieldText("topic", frame.topic)
 	mark, markErr := fieldText("role", frame.mark)

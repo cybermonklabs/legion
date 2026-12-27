@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,6 +33,33 @@ func HandoverSubject(role, previous, successor string) string {
 func TakeoverSuccessor(subject string) (string, bool) {
 	_, _, successor, ok := handoverOf(subject)
 	return successor, ok
+}
+
+const frameAttemptPrefix = "frame-"
+
+// FrameTakeoverSubject names the per-frame takeover record for stream sequence seq of role on previous's agent lane.
+func FrameTakeoverSubject(role, previous string, seq uint64) string {
+	return TakeoverSubject(role, previous, frameAttemptPrefix+strconv.FormatUint(seq, 10))
+}
+
+// TakeoverFrameSequence parses the target stream sequence from a per-frame takeover subject.
+func TakeoverFrameSequence(subject string) (uint64, bool) {
+	rest, found := strings.CutPrefix(subject, TakeoverSubjectPrefix)
+	last := strings.LastIndexByte(rest, '.')
+	if !found || last < 0 {
+		return 0, false
+	}
+	raw, named := strings.CutPrefix(rest[last+1:], frameAttemptPrefix)
+	rest = rest[:last]
+	before := strings.LastIndexByte(rest, '.')
+	if !named || raw == "" || before <= 0 || before == len(rest)-1 {
+		return 0, false
+	}
+	seq, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil || seq == 0 {
+		return 0, false
+	}
+	return seq, true
 }
 
 func handoverOf(subject string) (role, previous, successor string, ok bool) {
@@ -221,6 +249,26 @@ func (c *Client) WriteHandoverRecord(ctx context.Context, subject string, record
 		}
 	}
 	return fmt.Errorf("bus: write the handover record %s: %w", subject, err)
+}
+
+// EnsureFrameTakeoverRecord creates a per-frame takeover record on subject while empty, returning nil if one already exists.
+func (c *Client) EnsureFrameTakeoverRecord(ctx context.Context, subject string, record TakeoverRecord) error {
+	data, err := takeoverBody(subject, record)
+	if err != nil {
+		return err
+	}
+	_, err = CreateIfAbsent(ctx, c.subjectGuard(), Stream, subject, takeoverRecordWriter, func(ctx context.Context, expected uint64) (StoredAck, error) {
+		return c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(expected))
+	})
+	if err == nil || errors.Is(err, ErrSubjectExists) {
+		return nil
+	}
+	if errors.Is(err, ErrUnacknowledged) {
+		if _, readErr := c.LastStoredMessage(ctx, subject); readErr == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("bus: write the frame takeover record %s: %w", subject, err)
 }
 
 func (c *Client) WriteTakeoverRecordAt(ctx context.Context, stored StoredTakeoverRecord, record TakeoverRecord) (uint64, error) {

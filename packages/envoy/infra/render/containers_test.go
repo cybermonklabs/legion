@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/infra/aws/rendering"
 )
 
 const exampleImage = "example.registry/envoy@sha256:0000000000000000000000000000000000000000000000000000000000000000"
@@ -153,18 +155,27 @@ func TestRoleServiceProvisionContainersRenderTheProvisioningJob(t *testing.T) {
 	const bucketsSeed = placeholderArn + "nats/buckets"
 	containers := renderedContainers(t, "role-service-provision-containers", "--image", exampleImage,
 		"--nats-url", "nats://example-nats.internal.example:4222", "--nats-audience", "envoy-nats", "--authority-address", address,
-		"--buckets-seed-secret-arn", bucketsSeed, "--region", "example-region-1", "--log-group", "/ecs/example-roles-provision")
+		"--buckets-seed-secret-arn", bucketsSeed, "--hub-auth-config", "authorization { users: [] }",
+		"--region", "example-region-1", "--log-group", "/ecs/example-roles-provision")
 	require.Len(t, containers, 2)
 	require.Equal(t, false, containers["nats-token-writer"]["essential"])
 	job := containers["provision"]
 	require.Equal(t, []any{map[string]any{"name": "PROVISION_BUCKETS_NKEY_SEED", "valueFrom": bucketsSeed}}, job["secrets"])
-	lines := strings.Split(commandOf(job), "\n")
-	require.Len(t, lines, 5)
-	require.True(t, strings.HasPrefix(lines[1], `NATS_NKEY_SEED="$seed" envoy-infra buckets create --nats nats://example-nats.internal.example:4222 --replicas 1 `), lines[1])
-	require.Equal(t, "envoy-infra topology apply --servers nats://example-nats.internal.example:4222 --token-file /run/envoy-nats-token/token", lines[3])
-	require.Equal(t, "envoy-infra roles generation advance --object '"+address+"' --recovery-id bootstrap --create-at 1", lines[4])
+	require.Equal(t, "aws", envOf(job)["ENVOY_TOPOLOGY_SETUP"])
+	require.Equal(t, "own-release", envOf(job)["ENVOY_TOPOLOGY_DENIED_FAMILIES"])
+	require.Equal(t, "/tmp/envoy-provision-auth.conf", envOf(job)["ENVOY_TOPOLOGY_AUTH_CONF_FILE"])
+	stdout, stderr, code := run("role-service-provision-containers", "--image", exampleImage,
+		"--nats-url", "nats://example-nats.internal.example:4222", "--nats-audience", "envoy-nats", "--authority-address", address,
+		"--buckets-seed-secret-arn", bucketsSeed, "--hub-auth-config", "authorization { users: [] }",
+		"--region", "example-region-1", "--log-group", "/ecs/example-roles-provision")
+	require.Equal(t, 0, code, stderr)
+	require.Equal(t, rendering.ProvisionContainerDefinitions(rendering.Provision{
+		Image: exampleImage, Audience: "envoy-nats", NatsURLs: []string{"nats://example-nats.internal.example:4222"},
+		AuthorityAddress: address, BucketsSeedArn: bucketsSeed, HubAuthConfig: "authorization { users: [] }",
+		Region: "example-region-1", LogGroup: "/ecs/example-roles-provision",
+	})+"\n", stdout)
 
-	_, stderr, code := run("role-service-provision-containers", "--image", exampleImage,
+	_, stderr, code = run("role-service-provision-containers", "--image", exampleImage,
 		"--nats-url", "nats://example-nats.internal.example:4222", "--nats-audience", "envoy-nats", "--authority-address", address,
 		"--region", "example-region-1", "--log-group", "/ecs/example-roles-provision")
 	require.Equal(t, 2, code)

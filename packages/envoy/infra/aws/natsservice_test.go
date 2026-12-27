@@ -379,6 +379,7 @@ func exampleChildren(t *testing.T, golden string) map[string]child {
 			"launchType":                      "FARGATE",
 			"platformVersion":                 "LATEST",
 			"availabilityZoneRebalancing":     "DISABLED",
+			"waitForSteadyState":              true,
 			"deploymentMaximumPercent":        float64(100),
 			"deploymentMinimumHealthyPercent": float64(0),
 			"enableExecuteCommand":            true,
@@ -470,10 +471,10 @@ func TestNatsServiceRegistersTheReferenceChildren(t *testing.T) {
 }
 
 func TestNatsServiceWaitForSteadyState(t *testing.T) {
-	t.Run("unset leaves the service's input unset", func(t *testing.T) {
+	t.Run("unset waits for the service to be steady", func(t *testing.T) {
 		m, _, err := run(t, exampleArgs(), true)
 		require.NoError(t, err)
-		require.NotContains(t, m.One(t, ecsServiceType).Inputs, resource.PropertyKey("waitForSteadyState"))
+		require.Equal(t, resource.NewProperty(true), m.One(t, ecsServiceType).Inputs["waitForSteadyState"])
 	})
 	for _, v := range []bool{true, false} {
 		t.Run(fmt.Sprintf("%v reaches the service", v), func(t *testing.T) {

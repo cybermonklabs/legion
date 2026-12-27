@@ -25,13 +25,25 @@ func keptCopySweepWarnAge(window time.Duration) time.Duration {
 const roleKeepWakeMargin = 20 * time.Minute
 
 func startKeptRoleSweep(ctx context.Context, cfg listenerDeliveryHandlerConfig, interval, phase time.Duration) <-chan struct{} {
-	if cfg.edge != nil {
+	if cfg.edge != nil || (cfg.roleControlCutover && cfg.roleTurns == nil) {
 		done := make(chan struct{})
 		close(done)
 		return done
 	}
 	sweep := newKeptRoleSweep()
-	return startSweep(ctx, cfg.clk(), interval, phase, func(ctx context.Context) { sweepKeptRoleLanes(ctx, cfg, sweep) })
+	passes := startSweep(ctx, cfg.clk(), interval, phase, func(ctx context.Context) { sweepKeptRoleLanes(ctx, cfg, sweep) })
+	if !cfg.roleControlCutover {
+		return passes
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		<-passes
+		for range roleKeepSweepHandovers {
+			sweep.slots <- struct{}{}
+		}
+	}()
+	return done
 }
 
 type keptRoleSweep struct {
@@ -388,6 +400,17 @@ func handOverSweptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 }
 
 func sweptRoleHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, records []bus.StoredTakeoverRecord, lanes []keptLane, guard *keptRoleGuard) ([]keptLaneWait, error) {
+	if cfg.roleControlCutover && cfg.roleTurns != nil {
+		if step, _ := ctx.Value(rolePayloadStepKey{}).(*rolePayloadStep); step == nil || step.role != role {
+			var waiting []keptLaneWait
+			err := withRolePayload(ctx, cfg, role, func(step context.Context) error {
+				var err error
+				waiting, err = sweptRoleHandover(step, cfg, role, records, lanes, guard)
+				return err
+			})
+			return waiting, err
+		}
+	}
 	locked := bus.WithLockHeld(ctx)
 	mayHaveCopied, err := runTakeoverPasses(locked, cfg, records)
 	for err != nil {

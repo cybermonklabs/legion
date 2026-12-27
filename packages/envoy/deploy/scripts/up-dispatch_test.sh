@@ -100,6 +100,12 @@ for line in "DATABASE_URL=\"postgres://dispatch:$canary@db.test:5432/dispatch" \
   [[ "$output" != *cret* && "$output" != *CANARY* ]] || fail "the refusal carries a value of ${line%%=*}: $output"
 done
 
+if output=$(up_with $'ENVOY_ACCOUNT_GOOGLE_AUDIENCE=envoy-listener\nENVOY_INSTALLATION_STATE=/srv/state.json'); then
+  fail "started a Dispatch that belongs to an installation"
+fi
+[[ "$output" == *"only that installation's single-node.sh starts it"* && ! -s "$log" ]] ||
+  fail "did not refuse a Dispatch that belongs to an installation, naming what starts it"
+
 if output=$(test_real_docker=/bin/false up_with "ENVOY_ACCOUNT_GOOGLE_AUDIENCE=envoy-listener"); then
   fail "started Dispatch when docker compose cannot run"
 fi
@@ -162,4 +168,4 @@ for docker in "$docker_direct" "$root/docker-2.12"; do
 done
 [[ "$judged" == 14 ]] || fail "UNKNOWN: judged $judged verdict App cases, want 14"
 
-printf 'up-dispatch: refusal and start for each spelling, the shell override, Compose'"'"'s refusal, no Compose, Compose 2.12.2 and the verdict App ids: PASS\n'
+printf 'up-dispatch: refusal and start for each spelling, the shell override, an installation, Compose'"'"'s refusal, no Compose, Compose 2.12.2 and the verdict App ids: PASS\n'

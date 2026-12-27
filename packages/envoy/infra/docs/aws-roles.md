@@ -13,8 +13,8 @@ A program sets them up in this order:
 2. Make a task role for the listener, one for Dispatch, one for the provisioning job and one for the role service, and a seed for the hub's buckets user in Secrets Manager ([NATS seeds](nats-seeds.md)).
 3. `aws:NatsService` with the auth service's `callout`, the buckets user's public key in `bucketsNkey`, and the default `natsImage`.
 4. `aws:SecretsBroker` with the NATS inputs, naming each service's role in `natsServices` (including `role-service-rpc` and `role-service-storage` for the role service's task role).
-5. `aws:RoleService`, with its `taskRoleArn` and `provisionTaskRoleArn`, the authority's outputs from `aws:SecretsBroker`, the hub's `efsId` and the buckets user's seed secret.
-6. `aws:WebhookListener` and `aws:Dispatch`, each with its `taskRoleArn`, `natsAudience` and `natsProvisioned`.
+5. `aws:RoleService`, with its `taskRoleArn` and `provisionTaskRoleArn`, the authority's outputs and the `releaseImage` and `serviceRevision` of `aws:SecretsBroker`, the hub's `efsId`, `serviceRevision` and `authConfig`, the buckets user's seed secret, and Dispatch's address ([Public projects](#public-projects)).
+6. `aws:WebhookListener` and `aws:Dispatch`, each with its `taskRoleArn`, `natsAudience` and `natsProvisioned`; Dispatch also takes the account's STS issuer and the role service's role.
 
 ### The account's outbound identity federation
 
@@ -101,6 +101,12 @@ The component's outputs `authorityEndpoint`, `authorityResourceId` and `authorit
 The runtime service starts only after `<N>-provision` succeeds and the port 5432 peer rules to `authoritySecurityGroupId` are in place.
 `natsProvisioned` resolves from `<N>-provision` alone, so `aws:WebhookListener` and `aws:Dispatch` wait on provisioning without creating a dependency cycle with `<N>-service`.
 `envoy-infra render role-service-containers` prints the exact `containerDefinitions` JSON that `aws:RoleService` registers for `<N>-task`.
+
+The job starts after the auth service and the hub are steady: `brokerServiceRevision` and `hubServiceRevision` resolve only then, and a changed revision runs the job again.
+`aws:NatsService` waits for its steady state unless `waitForSteadyState` is `false`, and then its `serviceRevision` is empty, which `aws:RoleService` refuses.
+The job and the auth service run one release: a `brokerReleaseImage` other than `image` is refused before the job runs, since the auth service must already deny the subject families that this release's stores capture.
+Pass the components' outputs, not literals: a literal revision proves no steady service.
+
 The job runs under `/bin/sh -ec`:
 
 ```text
@@ -114,8 +120,12 @@ envoy-infra roles generation advance --object '<address>' --recovery-id bootstra
 The bucket step connects as the buckets user, with the seed in its own environment alone: no token file is named there, and no later step holds the seed.
 `topology apply` connects through the callout as the `topology` service with the writer's token, and makes each declared store with one copy, since it reads from the hub that a server in no cluster holds one.
 `<address>` is `postgres://role_generation_provision@<authorityEndpoint>:5432/role_generation?sslmode=verify-full&sslrootcert=/etc/ssl/rds/global-bundle.pem`, signed in with an RDS IAM token.
+The job writes `hubAuthConfig` to a file of its own, and `topology apply` reads from it the static users that the running hub admits (`ENVOY_TOPOLOGY_SETUP=aws`, `ENVOY_TOPOLOGY_DENIED_FAMILIES=own-release`, `ENVOY_TOPOLOGY_AUTH_CONF_FILE`).
+Before a new protected capture is created or added to an existing store, `topology apply` waits for connections admitted under older auth-service rules to end.
+AWS supplies no historical no-old-broker exemption, including for a first installation or an empty filesystem.
+The job's waiter permits 40 minutes, and its Pulumi step ends at 40 minutes.
 Over a provisioned store each step changes nothing and exits 0.
-The task runs again when its task definition, `hubFileSystemId` or `authorityEndpoint` changes, so a release that declares a new store makes it.
+The task runs again when its task definition, `hubFileSystemId`, `authorityEndpoint` or either service's revision changes, so a release that declares a new store makes it.
 
 | Input | Default | What it is |
 | --- | --- | --- |
@@ -126,6 +136,10 @@ The task runs again when its task definition, `hubFileSystemId` or `authorityEnd
 | `authorityEndpoint`, `authorityResourceId`, `authoritySecurityGroupId` | required | `aws:SecretsBroker`'s outputs of the same names. |
 | `hubFileSystemId` | required | `aws:NatsService`'s `efsId`: a new store runs the job again. |
 | `bucketsSeedSecretArn` | required | The secret holding the seed of the hub's buckets user, whose public key `aws:NatsService`'s `bucketsNkey` names. |
+| `brokerReleaseImage`, `brokerServiceRevision` | required | `aws:SecretsBroker`'s `releaseImage` and `serviceRevision`. |
+| `hubServiceRevision`, `hubAuthConfig` | required | `aws:NatsService`'s `serviceRevision` and `authConfig`. |
+| `projectAccessMode`, `projectAccessUrl`, `projectAccessAudience`, `projectAccessSecurityGroupId`, `projectAccessTailnet` | `public` | How the role service asks Dispatch whether a project is public ([Public projects](#public-projects)). |
+| `cpu`, `memory` | by form | The role service task's size: `256` and `512` for `named-only`, `512` and `1024` for public over HTTPS, `1024` and `2048` for public over a tailnet. No measurement backs these defaults. |
 | `clusterArn`, `subnetIds`, `securityGroupId` | required | Where the task runs. The group must reach the hub on 4222 (make it a `clients` entry of `aws:NatsService`) and STS on 443. |
 | `region` | the provider's | The task's region. |
 | `permissionsBoundaryArn`, `iamPath`, `namePrefix`, `baseTags`, `logRetentionDays` | none, `/`, none, `{}`, `30` | As for `aws:NatsService`; the component makes only the two tasks' execution roles (`<N>-provision-execution-role` and `<N>-execution-role`). |
@@ -134,6 +148,38 @@ The component opens port 5432 from `securityGroupId` to `authoritySecurityGroupI
 Its outputs are `provisionTaskDefinitionArn`, `provisionLogGroupName`, `natsProvisioned` (which resolves once `<N>-provision` has succeeded), `taskDefinitionArn`, `serviceArn` and `logGroupName`.
 Pass `natsProvisioned` to `aws:WebhookListener`'s and `aws:Dispatch`'s `natsProvisioned`, so that each service starts after the provisioning job.
 It refuses, naming the input, a missing required input, an image not by digest, and an audience that is empty or holds a space or a control character.
+
+### Public projects
+
+A session whose scope names its projects needs no Dispatch.
+A session of public scope reaches a project only after Dispatch answers that the project is public, so the role service asks Dispatch, with a token of its own, at each such read and send.
+
+`projectAccessMode` is `public` unless you set `named-only`; an empty or unknown value is refused.
+In `public` mode give:
+
+- `projectAccessUrl`: Dispatch's HTTPS origin, on port 443.
+
+- `projectAccessAudience`: `envoy-dispatch`, and never the value of `natsAudience`.
+
+- One network form.
+  `projectAccessSecurityGroupId` names the group of Dispatch's load balancer, and the component opens port 443 from the role service's group to it.
+  `projectAccessTailnet` runs a Tailscale client beside the role service instead, with its own OAuth client secret, tags and hostname; your tailnet policy must let those tags reach Dispatch on port 443.
+
+The task then runs a second essential token writer, `dispatch-token-writer`, on a volume of its own, and its role may ask STS for the audience `envoy-dispatch` alone beside `natsAudience`.
+In `named-only` mode the component makes none of these, refuses each `projectAccess…` input, and a public session's send to a project it does not name is answered `unavailable`.
+
+Dispatch must take that token and let that role ask:
+
+- `oidcIssuer`: `aws=<the account's STS issuer>`.
+
+- `oidcAudience`: `envoy-dispatch`.
+  Dispatch verifies one service audience, so an installation whose service clients use another cannot turn this on without moving them.
+
+- `oidcStsIssuers`: `aws`, which makes Dispatch read the role from the token's `principal_id`.
+
+- `projectVisibilityReaders`: `<the role service's role ARN>=aws`.
+
+That list opens `GET /api/v2/projects/{key}/public-visibility` and no other route, and the answer is the same for a project that is private and for one that does not exist.
 
 ### Restores
 

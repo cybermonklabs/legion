@@ -10,7 +10,7 @@ transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
-cases=(straight-send restore durable-write database-user callout principal Dispatch-credential renewal running-hub)
+cases=(straight-send restore durable-write database-user callout principal Dispatch-credential renewal running-hub same-release-mismatch broker-first named-only-public-unavailable public-authority public-privacy public-authority-outage public-authority-restart public-principal public-discovery-unavailable public-renewal public-https-wrong-host public-tailnet)
 run=$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')
 image=
 check=prerequisites

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // The OAuth scopes a credential can hold. ScopePerson is "this credential acts as its person",
@@ -153,6 +154,8 @@ type Credential struct {
 	DeploysOnly          bool
 	ServiceAccount       bool
 	ServiceAccountIssuer string
+	// STSRole is the stable role read from verified claims, separately from Actor.Service's subject.
+	STSRole oidc.STSRole
 }
 
 // Holds reports whether the credential holds one scope. A nil Credential holds none, so a

@@ -43,10 +43,9 @@ const (
 // markRefusalReasons is every word of MARK_REFUSAL_REASONS, in its order.
 var markRefusalReasons = []string{MarkRefusalOff, MarkRefusalNotOwner, MarkRefusalFull, MarkRefusalBadPublicationID}
 
-// The words that begin the Nats-Msg-Id of a message fan-out stores on an owner lane, and the kinds
-// of message among them: a re-store is stored as a marked_mail message, and its id takes the word
-// marked_mail_rewake, since its inputs have the form of a copy wake's. Generated from
-// LANE_MSG_ID_KINDS and LANE_MESSAGE_KINDS.
+// The words that begin the Nats-Msg-Id of a message fan-out stores on an owner lane: a re-store is
+// stored as a marked_mail message, and its id takes the word marked_mail_rewake, since its inputs
+// have the form of a copy wake's. Generated from LANE_MSG_ID_KINDS.
 const (
 	LaneKindMarkAnswer       = "mark_answer"
 	LaneKindEndAnswer        = "end_answer"
@@ -58,8 +57,23 @@ const (
 // laneMsgIDKinds is every word of LANE_MSG_ID_KINDS, in its order.
 var laneMsgIDKinds = []string{LaneKindMarkAnswer, LaneKindEndAnswer, LaneKindMarkedMail, LaneKindMarksRestored, LaneKindMarkedMailRewake}
 
+// The words that begin the Nats-Msg-Id of a message the role service stores on an owner lane.
+// Generated from ROLE_LANE_MSG_ID_KINDS.
+const (
+	LaneKindNonewaits = "nonewaits"
+	LaneKindWake      = "wake"
+)
+
+// roleLaneMsgIDKinds is every word of ROLE_LANE_MSG_ID_KINDS, in its order.
+var roleLaneMsgIDKinds = []string{LaneKindNonewaits, LaneKindWake}
+
+// RoleLaneMsgIDPrefix is the role service's owner-lane message-id namespace. Generated from
+// ROLE_LANE_MSG_ID_PREFIX.
+const RoleLaneMsgIDPrefix = "envoy-roles:"
+
+// Every kind of message on an owner lane. Generated from LANE_MESSAGE_KINDS.
 // laneMessageKinds is every word of LANE_MESSAGE_KINDS, in its order.
-var laneMessageKinds = []string{LaneKindMarkAnswer, LaneKindEndAnswer, LaneKindMarkedMail, LaneKindMarksRestored}
+var laneMessageKinds = []string{LaneKindMarkAnswer, LaneKindEndAnswer, LaneKindMarkedMail, LaneKindMarksRestored, LaneKindNonewaits, LaneKindWake}
 
 // What a reconcile after a new identity of envoy_fanout alone found of the session's record.
 // Generated from MARK_FANOUT_RECORDS.

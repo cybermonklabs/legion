@@ -37,6 +37,7 @@ type Store struct {
 	inBaseline                     func(ctx context.Context) error
 	retirementHooks                retirementHooks
 	locking                        pgmigrate.Locking
+	installedSchemaGuard           bool
 }
 
 func (s *Store) clk() clock.Clock {
@@ -64,10 +65,11 @@ const DSNSetting = "DATABASE_URL"
 type OpenOption func(*openOptions)
 
 type openOptions struct {
-	budget             int
-	hasBudget          bool
-	maxConnIdleTime    time.Duration
-	hasMaxConnIdleTime bool
+	budget               int
+	hasBudget            bool
+	maxConnIdleTime      time.Duration
+	hasMaxConnIdleTime   bool
+	installedSchemaGuard bool
 }
 
 func WithPoolBudget(budget int) OpenOption {
@@ -102,7 +104,12 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, sizes, options.maxConnIdleTime)
+	store, err := open(ctx, databaseURL, sizes, options.maxConnIdleTime)
+	if err != nil {
+		return nil, err
+	}
+	store.installedSchemaGuard = options.installedSchemaGuard
+	return store, nil
 }
 
 func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration) (*Store, error) {
@@ -469,7 +476,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			return applied, fmt.Errorf("apply migration %d: %w", plan.Baseline.Version, err)
 		}
 		applied = append(applied, versions...)
-		if err := s.vacuumRewritten(ctx, run, *plan.Baseline, rewritten); err != nil {
+		if err := s.vacuumRewritten(ctx, run, migrations, *plan.Baseline, rewritten); err != nil {
 			return applied, fmt.Errorf("apply migration %d: %w", plan.Baseline.Version, err)
 		}
 		if recorded, err = s.prepareVersionTableWith(ctx, run, migrations); err != nil {
@@ -495,6 +502,9 @@ func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locki
 		return s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			if err := locking.Pin(ctx, tx); err != nil {
 				return fmt.Errorf("pin the runner's settings: %w", err)
+			}
+			if err := s.checkInstalledSchema(ctx, tx, migrations, false); err != nil {
+				return err
 			}
 			var recordsAny bool
 			if err := tx.QueryRow(ctx, "select exists (select from schema_migrations)", pgx.QueryExecModeExec).Scan(&recordsAny); err != nil {
@@ -550,13 +560,16 @@ func rewrittenTables(ctx context.Context, tx pgx.Tx) ([]pgx.Identifier, error) {
 	return tables, nil
 }
 
-func (s *Store) vacuumRewritten(ctx context.Context, locking pgmigrate.Locking, baseline pgmigrate.Migration, tables []pgx.Identifier) error {
+func (s *Store) vacuumRewritten(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, baseline pgmigrate.Migration, tables []pgx.Identifier) error {
 	for _, table := range tables {
 		name := table.Sanitize()
 		err := locking.RetryTableLockTimeouts(ctx, "a runner's vacuum of a table a baseline rewrote", name, func(ctx context.Context) error {
 			return s.withSessionKey(ctx, migrationLockKey, migrationLockName, func(ctx context.Context, conn *pgxpool.Conn) error {
 				if err := locking.PinSession(ctx, conn.Conn()); err != nil {
 					return fmt.Errorf("pin the runner's settings: %w", err)
+				}
+				if err := s.checkInstalledSchema(ctx, conn, migrations, false); err != nil {
+					return err
 				}
 				var exists bool
 				if err := conn.QueryRow(ctx, "select to_regclass($1) is not null", pgx.QueryExecModeExec, name).Scan(&exists); err != nil {
@@ -706,6 +719,9 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 			if err := refuseAnotherSchema(ctx, tx); err != nil {
 				return err
 			}
+			if err := s.checkInstalledSchema(ctx, tx, migrations, false); err != nil {
+				return err
+			}
 			if _, err := tx.Exec(ctx, `
 				create table if not exists schema_migrations (
 					version bigint primary key,
@@ -773,6 +789,9 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 	err := s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := locking.Pin(ctx, tx); err != nil {
 			return fmt.Errorf("pin the runner's settings: %w", err)
+		}
+		if err := s.checkInstalledSchema(ctx, tx, migrations, false); err != nil {
+			return err
 		}
 		applied, recorded, err := pgmigrate.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
 		if err != nil {
@@ -843,6 +862,9 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	}()
 	if err := locking.PinSession(ctx, conn); err != nil {
 		return false, fmt.Errorf("pin the runner's settings: %w", err)
+	}
+	if err := s.checkInstalledSchema(ctx, conn, migrations, false); err != nil {
+		return false, err
 	}
 	applied, fixes, err := pgmigrate.RecheckRecorded(ctx, conn, versionTable, migrations, migration)
 	if err != nil {

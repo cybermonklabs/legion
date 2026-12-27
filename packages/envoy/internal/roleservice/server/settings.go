@@ -8,17 +8,18 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/senderbudget"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/rolegeneration"
-	"github.com/sjawhar/envoy/internal/senderbudget"
 )
 
 const defaultListen = ":9040"
@@ -30,6 +31,8 @@ func Settings() []serviceboot.Setting {
 		{Name: "ENVOY_ROLE_LISTEN_ADDR", Type: "listen address", Default: defaultListen, RuleText: "host:port, port 1 to 65535", Description: "health, readiness and metrics HTTP address"},
 		{Name: "ENVOY_ROLE_PROJECT_ACCESS_URL", Type: "URL", Default: "unset", Required: "with project-access token file", RuleText: "absolute http(s) base URL without credentials, query or fragment", Description: "Dispatch authority for projects outside verified named scope"},
 		{Name: "ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE", Type: "file", Default: "unset", Required: "with project-access URL", RuleText: "read at request time through the shared account-token reader", Description: "the role service's own Dispatch access-account token file"},
+		{Name: "ENVOY_ROLE_PROJECT_ACCESS_SOCKET", Type: "Unix socket path", Default: "unset", Required: "only with project-access URL and token file", RuleText: "absolute path; mutually exclusive with project-access proxy", Description: "socket-only Dispatch classification transport retaining the configured origin"},
+		{Name: "ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL", Type: "SOCKS proxy URL", Default: "unset", Required: "only with project-access URL and token file", RuleText: "socks5(h)://host:port without path, query or fragment; mutually exclusive with project-access socket", Description: "dedicated Dispatch classification proxy with remote DNS and no direct fallback"},
 		{Name: "NATS_URLS", Type: "URL list", Default: "unset", Required: "always", RuleText: "comma-separated NATS URLs without credentials", Description: "the provisioned hub"},
 		{Name: "NATS_SERVICE_TOKEN_FILE", Type: "file", Default: "unset", Required: "unless Google audience is set", RuleText: "one service credential source only", Description: "the role service's platform identity token file"},
 		{Name: "NATS_SERVICE_GOOGLE_AUDIENCE", Type: "string", Default: "unset", Required: "unless token file is set", RuleText: "one service credential source only", Description: "the role service's Google identity audience"},
@@ -41,18 +44,20 @@ func Settings() []serviceboot.Setting {
 	}
 }
 
-type serviceIdentity struct { kind, identity string }
+type serviceIdentity struct{ kind, identity string }
 
 // Values holds validated runtime settings; credentials remain in their source.
 type Values struct {
-	GenerationObject string
-	ProjectAccessURL string
+	GenerationObject       string
+	ProjectAccessURL       string
 	ProjectAccessTokenFile string
-	Listen string
-	NATSURLs []string
-	SenderLimit senderbudget.Limit
-	environment map[string]string
-	trusted map[serviceIdentity]native.CanonicalScope
+	ProjectAccessSocket    string
+	ProjectAccessProxyURL  string
+	Listen                 string
+	NATSURLs               []string
+	SenderLimit            senderbudget.Limit
+	environment            map[string]string
+	trusted                map[serviceIdentity]native.CanonicalScope
 }
 
 // Lookup supplies the bus's transport settings without exposing an alternate credential.
@@ -70,7 +75,9 @@ func (v Values) credential() natscred.TokenReader {
 
 func (v Values) trustedScope(caller native.RoleServiceCaller) *native.CanonicalScope {
 	scope, found := v.trusted[serviceIdentity{caller.Kind, caller.Identity}]
-	if !found { return nil }
+	if !found {
+		return nil
+	}
 	scope.Projects = slices.Clone(scope.Projects)
 	return &scope
 }
@@ -78,11 +85,15 @@ func (v Values) trustedScope(caller native.RoleServiceCaller) *native.CanonicalS
 // ReadSettings refuses static credentials, setup controls and emulator inputs.
 func ReadSettings(environ []string) (Values, error) {
 	known := map[string]bool{}
-	for _, row := range Settings() { known[row.Name] = true }
+	for _, row := range Settings() {
+		known[row.Name] = true
+	}
 	values := Values{Listen: defaultListen, environment: map[string]string{}, trusted: map[serviceIdentity]native.CanonicalScope{}}
 	for _, entry := range environ {
 		name, value, found := strings.Cut(entry, "=")
-		if !found { continue }
+		if !found {
+			continue
+		}
 		if strings.Contains(name, "EMULATOR") || strings.HasPrefix(name, "ENVOY_") && !known[name] || strings.HasPrefix(name, "NATS_") && !known[name] {
 			return Values{}, fmt.Errorf("role service refuses setting %s", name)
 		}
@@ -91,10 +102,16 @@ func ReadSettings(environ []string) (Values, error) {
 		}
 	}
 	get := func(name string) string { return values.environment[name] }
-	if raw, set := values.environment["ENVOY_ROLE_LISTEN_ADDR"]; set { values.Listen = raw }
+	if raw, set := values.environment["ENVOY_ROLE_LISTEN_ADDR"]; set {
+		values.Listen = raw
+	}
 	_, port, err := net.SplitHostPort(values.Listen)
-	if err != nil { return Values{}, errors.New("ENVOY_ROLE_LISTEN_ADDR must be host:port") }
-	if _, err := serviceboot.ParsePort("ENVOY_ROLE_LISTEN_ADDR", port); err != nil { return Values{}, err }
+	if err != nil {
+		return Values{}, errors.New("ENVOY_ROLE_LISTEN_ADDR must be host:port")
+	}
+	if _, err := serviceboot.ParsePort("ENVOY_ROLE_LISTEN_ADDR", port); err != nil {
+		return Values{}, err
+	}
 	if raw, set := values.environment["ENVOY_ROLE_FIRST_USE_MOVES"]; set && raw != "false" {
 		return Values{}, errors.New("ENVOY_ROLE_FIRST_USE_MOVES must be false until first-lease prerequisites are deployed")
 	}
@@ -110,8 +127,12 @@ func ReadSettings(environ []string) (Values, error) {
 				return Values{}, errors.New("ENVOY_ROLE_GENERATION_OBJECT must name one gs:// object")
 			}
 		case "postgres", "postgresql":
-			if err := pgdsn.Refusal("ENVOY_ROLE_GENERATION_OBJECT", values.GenerationObject); err != nil { return Values{}, err }
-			if pgdsn.URLHasPassword(values.GenerationObject) { return Values{}, errors.New("ENVOY_ROLE_GENERATION_OBJECT must use a passfile or workload identity, not a password") }
+			if err := pgdsn.Refusal("ENVOY_ROLE_GENERATION_OBJECT", values.GenerationObject); err != nil {
+				return Values{}, err
+			}
+			if pgdsn.URLHasPassword(values.GenerationObject) {
+				return Values{}, errors.New("ENVOY_ROLE_GENERATION_OBJECT must use a passfile or workload identity, not a password")
+			}
 		default:
 			return Values{}, errors.New("ENVOY_ROLE_GENERATION_OBJECT must use gs:// or postgres://")
 		}
@@ -126,20 +147,60 @@ func ReadSettings(environ []string) (Values, error) {
 		if err != nil || address.Hostname() == "" || address.User != nil || address.RawQuery != "" || address.ForceQuery || address.Fragment != "" || !slices.Contains([]string{"http", "https"}, address.Scheme) {
 			return Values{}, errors.New("ENVOY_ROLE_PROJECT_ACCESS_URL must be an absolute http(s) base URL without credentials, query or fragment")
 		}
+		if strings.HasSuffix(address.Host, ":") {
+			return Values{}, errors.New("ENVOY_ROLE_PROJECT_ACCESS_URL must not have an empty port")
+		}
+		if port := address.Port(); port != "" {
+			if _, err := serviceboot.ParsePort("ENVOY_ROLE_PROJECT_ACCESS_URL", port); err != nil {
+				return Values{}, err
+			}
+		}
+	}
+	values.ProjectAccessSocket = strings.TrimSpace(get("ENVOY_ROLE_PROJECT_ACCESS_SOCKET"))
+	values.ProjectAccessProxyURL = strings.TrimSpace(get("ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL"))
+	_, socketSet := values.environment["ENVOY_ROLE_PROJECT_ACCESS_SOCKET"]
+	_, proxySet := values.environment["ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL"]
+	if socketSet && proxySet {
+		return Values{}, errors.New("ENVOY_ROLE_PROJECT_ACCESS_SOCKET and ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL are mutually exclusive")
+	}
+	if (socketSet || proxySet) && values.ProjectAccessURL == "" {
+		return Values{}, errors.New("ENVOY_ROLE_PROJECT_ACCESS_SOCKET and ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL require ENVOY_ROLE_PROJECT_ACCESS_URL and ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE")
+	}
+	if socketSet && (!filepath.IsAbs(values.ProjectAccessSocket) || strings.ContainsRune(values.ProjectAccessSocket, 0)) {
+		return Values{}, errors.New("ENVOY_ROLE_PROJECT_ACCESS_SOCKET must be an absolute Unix socket path")
+	}
+	if proxySet {
+		proxy, err := url.Parse(values.ProjectAccessProxyURL)
+		if err != nil || proxy == nil || !slices.Contains([]string{"socks5", "socks5h"}, proxy.Scheme) || proxy.User != nil || proxy.Path != "" || proxy.RawQuery != "" || proxy.ForceQuery || proxy.Fragment != "" || strings.Contains(values.ProjectAccessProxyURL, "#") {
+			return Values{}, errors.New("ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL must be a socks5 or socks5h URL without credentials, path, query or fragment")
+		}
+		if err := natscred.CheckSOCKS5Proxy(proxy.Host); err != nil {
+			return Values{}, errors.New("ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL must name a valid SOCKS proxy host and port")
+		}
 	}
 	raw := get("NATS_URLS")
-	if strings.TrimSpace(raw) == "" { return Values{}, errors.New("NATS_URLS is required") }
+	if strings.TrimSpace(raw) == "" {
+		return Values{}, errors.New("NATS_URLS is required")
+	}
 	urls, position, reason := natsurl.Check(strings.Split(raw, ","))
-	if reason != "" { return Values{}, fmt.Errorf("NATS_URLS entry %d: %s", position, reason) }
-	if len(urls) == 0 { return Values{}, errors.New("NATS_URLS must name a server") }
+	if reason != "" {
+		return Values{}, fmt.Errorf("NATS_URLS entry %d: %s", position, reason)
+	}
+	if len(urls) == 0 {
+		return Values{}, errors.New("NATS_URLS must name a server")
+	}
 	for i, server := range urls {
-		if !strings.Contains(server, "://") { server = "nats://" + server }
+		if !strings.Contains(server, "://") {
+			server = "nats://" + server
+		}
 		parsed, err := url.Parse(server)
 		if err != nil || parsed.Hostname() == "" || parsed.User != nil || !slices.Contains([]string{"nats", "tls", "ws", "wss"}, parsed.Scheme) {
 			return Values{}, fmt.Errorf("NATS_URLS entry %d must be a NATS URL without credentials", i+1)
 		}
 		if parsed.Port() != "" {
-			if _, err := serviceboot.ParsePort("NATS_URLS", parsed.Port()); err != nil { return Values{}, err }
+			if _, err := serviceboot.ParsePort("NATS_URLS", parsed.Port()); err != nil {
+				return Values{}, err
+			}
 		}
 	}
 	values.NATSURLs = urls
@@ -149,32 +210,56 @@ func ReadSettings(environ []string) (Values, error) {
 		return Values{}, errors.New("set exactly one nonblank NATS_SERVICE_TOKEN_FILE or NATS_SERVICE_GOOGLE_AUDIENCE")
 	}
 	perMinute, burst, err := bus.ParseSenderLimit(get)
-	if err != nil { return Values{}, err }
-	if err := senderbudget.CheckBurst(perMinute, burst); err != nil { return Values{}, err }
+	if err != nil {
+		return Values{}, err
+	}
+	if err := senderbudget.CheckBurst(perMinute, burst); err != nil {
+		return Values{}, err
+	}
 	values.SenderLimit = senderbudget.Limit{PerMinute: perMinute, Burst: burst}
 	if table, set := values.environment["ENVOY_ROLE_TRUSTED_SCOPES"]; set {
 		values.trusted, err = readTrustedScopes([]byte(table))
-		if err != nil { return Values{}, fmt.Errorf("ENVOY_ROLE_TRUSTED_SCOPES: %w", err) }
+		if err != nil {
+			return Values{}, fmt.Errorf("ENVOY_ROLE_TRUSTED_SCOPES: %w", err)
+		}
 	}
 	return values, nil
 }
 
 func readTrustedScopes(raw []byte) (map[serviceIdentity]native.CanonicalScope, error) {
-	if err := uniqueJSON(json.NewDecoder(bytes.NewReader(raw))); err != nil { return nil, err }
+	if err := uniqueJSON(json.NewDecoder(bytes.NewReader(raw))); err != nil {
+		return nil, err
+	}
 	var rows []json.RawMessage
-	if err := json.Unmarshal(raw, &rows); err != nil || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) { return nil, errors.New("want a JSON array") }
+	if err := json.Unmarshal(raw, &rows); err != nil || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil, errors.New("want a JSON array")
+	}
 	result := make(map[serviceIdentity]native.CanonicalScope, len(rows))
 	for _, rawRow := range rows {
-		var row struct { Kind string `json:"kind"`; Identity string `json:"identity"`; Scope json.RawMessage `json:"scope"` }
+		var row struct {
+			Kind     string          `json:"kind"`
+			Identity string          `json:"identity"`
+			Scope    json.RawMessage `json:"scope"`
+		}
 		decoder := json.NewDecoder(bytes.NewReader(rawRow))
 		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&row); err != nil { return nil, errors.New("each row must hold only kind, identity and scope") }
-		if !slices.Contains([]string{"dispatch", "daemon", "operator"}, row.Kind) { return nil, errors.New("kind must be dispatch, daemon or operator") }
-		if _, err := native.RoleServiceReplyPrefix(row.Kind, row.Identity, ""); err != nil { return nil, errors.New("identity must be one literal service identity") }
+		if err := decoder.Decode(&row); err != nil {
+			return nil, errors.New("each row must hold only kind, identity and scope")
+		}
+		if !slices.Contains([]string{"dispatch", "daemon", "operator"}, row.Kind) {
+			return nil, errors.New("kind must be dispatch, daemon or operator")
+		}
+		if _, err := native.RoleServiceReplyPrefix(row.Kind, row.Identity, ""); err != nil {
+			return nil, errors.New("identity must be one literal service identity")
+		}
 		authority, err := native.DecodeRoleRequestAuthority(append(append([]byte(`{"scope":`), row.Scope...), '}'))
-		if err != nil || authority.Scope == nil { return nil, errors.New("scope is not a canonical authority scope") }
+		if err != nil || authority.Scope == nil {
+			return nil, errors.New("scope is not a canonical authority scope")
+		}
 		key := serviceIdentity{row.Kind, row.Identity}
-		if _, duplicate := result[key]; duplicate { return nil, errors.New("duplicate kind and identity") }
+		if _, duplicate := result[key]; duplicate {
+			return nil, errors.New("duplicate kind and identity")
+		}
 		result[key] = *authority.Scope
 	}
 	return result, nil
@@ -184,26 +269,46 @@ func uniqueJSON(decoder *json.Decoder) error {
 	var value func() error
 	value = func() error {
 		token, err := decoder.Token()
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		delim, container := token.(json.Delim)
-		if !container { return nil }
+		if !container {
+			return nil
+		}
 		if delim == '{' {
 			keys := map[string]bool{}
 			for decoder.More() {
 				key, err := decoder.Token()
-				if err != nil { return err }
+				if err != nil {
+					return err
+				}
 				name, ok := key.(string)
-				if !ok || keys[name] { return errors.New("duplicate JSON field") }
+				if !ok || keys[name] {
+					return errors.New("duplicate JSON field")
+				}
 				keys[name] = true
-				if err := value(); err != nil { return err }
+				if err := value(); err != nil {
+					return err
+				}
 			}
 		} else if delim == '[' {
-			for decoder.More() { if err := value(); err != nil { return err } }
-		} else { return errors.New("unexpected JSON delimiter") }
+			for decoder.More() {
+				if err := value(); err != nil {
+					return err
+				}
+			}
+		} else {
+			return errors.New("unexpected JSON delimiter")
+		}
 		_, err = decoder.Token()
 		return err
 	}
-	if err := value(); err != nil { return err }
-	if _, err := decoder.Token(); err != io.EOF { return errors.New("trailing JSON value") }
+	if err := value(); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return errors.New("trailing JSON value")
+	}
 	return nil
 }

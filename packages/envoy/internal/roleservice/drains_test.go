@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolenotice"
@@ -140,7 +141,7 @@ func newPendingReasonTestRig(t *testing.T, reason string) *engineRig {
 		batch = d.Write
 	} else {
 		r.clock.now = r.clock.now.Add(rolelease.ExpiryWindow)
-		d, err := rolelease.DecideExpiry(read, copy, &record, r.clock.now)
+		d, err := rolelease.DecideExpiry(read, copy, record, r.clock.now)
 		if err != nil || d.Outcome != rolelease.ExpiryDecided {
 			t.Fatalf("expiry=%+v err=%v", d, err)
 		}
@@ -164,7 +165,16 @@ func newPendingReasonTestRig(t *testing.T, reason string) *engineRig {
 func pendingTestRun(t *testing.T, r *engineRig) error {
 	t.Helper()
 	start := r.e.pendingStart(t.Context(), r.key(t))
-	return r.e.drainPending(t.Context(), r.gen.state, r.key(t), start)
+	return r.e.drainPending(t.Context(), r.gen.state, testRole, "INFRA", start)
+}
+
+func pendingTestDecision(slot rolelease.PendingSlot) *rolelease.SendDecision {
+	if n := slot.Notice; n != nil {
+		return &rolelease.SendDecision{Reason: n.Reason, Nonce: n.Nonce, ReadState: n.ReadState}
+	}
+	f := slot.Refusal
+	return &rolelease.SendDecision{Reason: rolelease.NoticeRefused, Nonce: f.Nonce,
+		Refusal: &rolelease.RefusalFacts{Reason: f.Reason, Holder: f.Holder, Pair: f.Pair}}
 }
 
 func pendingTestNotice(t *testing.T, r *engineRig) rolelease.MailboxCopy {
@@ -220,7 +230,7 @@ func pendingTestCompleteReason(t *testing.T, r *engineRig, reason native.DeadLet
 			},
 			MailboxStreamID: original.Copy.StreamID,
 			Reason:          reason,
-			SenderRouting:   native.DeadLetterSenderRouting{SessionID: testSession, Subject: original.OriginSubject},
+			SenderRouting:   native.DeadLetterSenderRouting{SessionID: testSession, Subject: "notifications.envoy.kept.session.INFRA.ses_02sender"},
 		}
 		letters := 0
 		for _, copy := range r.notes.Stored() {
@@ -372,7 +382,7 @@ func TestPendingDrainDeadLetterConflictRereadsSubject(t *testing.T) {
 			_, original := r.record(t)
 			before := pendingTestLease(t, r).Active.Projects["INFRA"]
 			refusal := *before.Pending.Refusal
-			in := rolelease.DeadLetterInput{Role: testRole, Project: "INFRA", Refusal: refusal, Routing: native.DeadLetterSenderRouting{SessionID: testSession, Subject: original.OriginSubject}}
+			in := rolelease.DeadLetterInput{Role: testRole, Project: "INFRA", Refusal: refusal, Routing: native.DeadLetterSenderRouting{SessionID: testSession, Subject: "notifications.envoy.kept.session.INFRA.ses_02sender"}}
 			deadSubject, err := native.RoleDeadLetterSubject("INFRA", "reviewer")
 			if err != nil {
 				t.Fatal(err)
@@ -459,6 +469,7 @@ func TestPendingDrainDeadLetterConflictRereadsSubject(t *testing.T) {
 			_, settled := r.record(t)
 			want := original
 			want.State = rolelease.SendSettled
+			want.Decision = pendingTestDecision(rolelease.PendingSlot{Refusal: &refusal})
 			if !reflect.DeepEqual(settled, want) {
 				t.Fatalf("exact dead letter changed admission: %+v", settled)
 			}
@@ -499,7 +510,7 @@ func TestPendingDrainHoldsNoticeAcrossWakeAndFailedStartRead(t *testing.T) {
 				if err := r.e.wake(t.Context(), r.gen.state, r.key(t)); err != nil {
 					t.Fatal(err)
 				}
-				if err := r.e.drainPending(t.Context(), r.gen.state, r.key(t), start); err != nil && !failed {
+				if err := r.e.drainPending(t.Context(), r.gen.state, testRole, "INFRA", start); err != nil && !failed {
 					t.Fatal(err)
 				}
 				if len(r.journal.Of(rolelease.WriteSenderNotice)) != 0 || pendingTestLease(t, r).Active.Projects["INFRA"].Pending == nil {
@@ -668,14 +679,14 @@ func TestPendingDrainBuildsExistingDispatchAndDaemonNoticeForms(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.clock.now = r.clock.now.Add(rolelease.ExpiryWindow)
-			decision, err := rolelease.DecideExpiry(read, *copy, &record, r.clock.now)
+			decision, err := rolelease.DecideExpiry(read, *copy, record, r.clock.now)
 			if err != nil || decision.Write == nil {
 				t.Fatalf("expiry=%+v err=%v", decision, err)
 			}
 			if _, err := r.store.Apply(t.Context(), *decision.Write); err != nil {
 				t.Fatal(err)
 			}
-			if err := r.e.drainPending(t.Context(), r.gen.state, key, r.e.pendingStart(t.Context(), key)); err != nil {
+			if err := r.e.drainPending(t.Context(), r.gen.state, testRole, "INFRA", r.e.pendingStart(t.Context(), key)); err != nil {
 				t.Fatal(err)
 			}
 			stored := pendingTestNotice(t, r)
@@ -739,7 +750,7 @@ func pendingTestTrustedSend(t *testing.T, kind rolelease.CallerKind, store bool)
 	if kind == rolelease.CallerDaemon {
 		send.Notice = &rolelease.DaemonNotice{Topic: item.Topic, Summary: item.PayloadSummary, Payload: item.Payload, DedupeKey: item.DedupeKey}
 	}
-	record, batch, err := rolelease.AdmitSend(key, send)
+	record, batch, err := rolelease.AdmitSend(key, send, rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -797,17 +808,6 @@ func TestPendingDrainLostRecordKeepsMissingOriginalPending(t *testing.T) {
 	for _, kind := range []rolelease.CallerKind{rolelease.CallerSession, rolelease.CallerDispatch, rolelease.CallerDaemon} {
 		t.Run(string(kind), func(t *testing.T) {
 			r, key, record, _ := pendingTestTrustedSend(t, kind, false)
-			read, err := r.e.leaseRead(t.Context(), 1, testRole)
-			if err != nil {
-				t.Fatal(err)
-			}
-			loss, err := rolelease.DecideRecordLoss(read, record, testStream)
-			if err != nil || loss.Write == nil {
-				t.Fatalf("loss=%+v err=%v", loss, err)
-			}
-			if _, err := r.store.Apply(t.Context(), *loss.Write); err != nil {
-				t.Fatal(err)
-			}
 			entry, _ := r.store.Peek(key)
 			r.clock.now = record.CreatedAt.Add(rolelease.OldRecordAge)
 			_, ended, err := rolelease.EndRecord(key, entry, r.clock.now)
@@ -817,13 +817,33 @@ func TestPendingDrainLostRecordKeepsMissingOriginalPending(t *testing.T) {
 			if _, err := r.store.Apply(t.Context(), ended); err != nil {
 				t.Fatal(err)
 			}
+			entry, _ = r.store.Peek(key)
+			read, err := r.e.leaseRead(t.Context(), 1, testRole)
+			if err != nil {
+				t.Fatal(err)
+			}
+			owed, err := rolelease.DecideOwed(read, key, entry, rolelease.PrefixScan{}, testStream)
+			if err != nil || owed.Step != rolelease.OwedInstall || owed.Write == nil {
+				t.Fatalf("owed=%+v err=%v", owed, err)
+			}
+			if _, err := r.store.Apply(t.Context(), *owed.Write); err != nil {
+				t.Fatal(err)
+			}
 			for range 2 {
-				err := r.e.drainPending(t.Context(), r.gen.state, key, r.e.pendingStart(t.Context(), key))
-				if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "original envelope") {
-					t.Fatalf("missing original=%v", err)
+				err := r.e.drainPending(t.Context(), r.gen.state, testRole, "INFRA", r.e.pendingStart(t.Context(), key))
+				if kind == rolelease.CallerDaemon {
+					if err != nil {
+						t.Fatal(err)
+					}
+				} else if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "original storage time") {
+					t.Fatalf("missing original storage time=%v", err)
 				}
 			}
-			if len(r.journal.Markers()) != 1 || len(r.journal.Of(rolelease.WriteSenderNotice)) != 0 || pendingTestLease(t, r).Active.Projects["INFRA"].Pending == nil || len(r.journal.DataStores()) != 0 {
+			wantNotices, wantPending := 0, true
+			if kind == rolelease.CallerDaemon {
+				wantNotices, wantPending = 1, false
+			}
+			if len(r.journal.Markers()) != 1 || len(r.journal.Of(rolelease.WriteSenderNotice)) != wantNotices || (pendingTestLease(t, r).Active.Projects["INFRA"].Pending != nil) != wantPending || len(r.journal.DataStores()) != 0 {
 				t.Fatalf("missing original changed evidence: %+v", r.journal.Landed())
 			}
 			entry, _ = r.store.Peek(key)
@@ -837,18 +857,32 @@ func TestPendingDrainLostRecordKeepsMissingOriginalPending(t *testing.T) {
 
 func TestPendingDrainOpenLostRecordStoresMarkerButHoldsNotice(t *testing.T) {
 	r, key, record, _ := pendingTestTrustedSend(t, rolelease.CallerSession, false)
+	openValue, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Send: &record})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, _ := r.store.Peek(key)
+	_, ended, err := rolelease.EndRecord(key, entry, record.CreatedAt.Add(rolelease.OldRecordAge))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.store.Apply(t.Context(), ended); err != nil {
+		t.Fatal(err)
+	}
+	entry, _ = r.store.Peek(key)
 	read, err := r.e.leaseRead(t.Context(), 1, testRole)
 	if err != nil {
 		t.Fatal(err)
 	}
-	loss, err := rolelease.DecideRecordLoss(read, record, testStream)
-	if err != nil || loss.Write == nil {
-		t.Fatalf("loss=%+v err=%v", loss, err)
+	owed, err := rolelease.DecideOwed(read, key, entry, rolelease.PrefixScan{}, testStream)
+	if err != nil || owed.Step != rolelease.OwedInstall || owed.Write == nil {
+		t.Fatalf("owed=%+v err=%v", owed, err)
 	}
-	if _, err := r.store.Apply(t.Context(), *loss.Write); err != nil {
+	if _, err := r.store.Apply(t.Context(), *owed.Write); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.e.drainPending(t.Context(), r.gen.state, key, r.e.pendingStart(t.Context(), key)); err != nil {
+	r.store.Put(key, openValue)
+	if err := r.e.drainPending(t.Context(), r.gen.state, testRole, "INFRA", r.e.pendingStart(t.Context(), key)); err != nil {
 		t.Fatal(err)
 	}
 	if len(r.journal.Markers()) != 1 || len(r.journal.Of(rolelease.WriteSenderNotice)) != 0 || pendingTestLease(t, r).Active.Projects["INFRA"].Pending == nil {
@@ -856,38 +890,122 @@ func TestPendingDrainOpenLostRecordStoresMarkerButHoldsNotice(t *testing.T) {
 	}
 }
 
-func TestPendingDrainRefusalWithNoSenderSessionKeepsSlot(t *testing.T) {
-	r, key, record, copy := pendingTestTrustedSend(t, rolelease.CallerDispatch, true)
-	read, err := r.e.leaseRead(t.Context(), 1, testRole)
-	if err != nil {
-		t.Fatal(err)
-	}
-	scope, err := (rolelease.ReadCaller{Projects: []string{"INFRA"}}).Scope()
-	if err != nil {
-		t.Fatal(err)
-	}
-	scan, err := rolelease.NewPrefixScan(pendingTestLease(t, r), "INFRA", copy.Sequence)
-	if err != nil {
-		t.Fatal(err)
-	}
-	decision, err := rolelease.DecideRefusal(read, rolelease.RefusalRequest{Receipt: rolelease.ReceiptRequest{
-		Session: "ses_holder", ClientInstanceID: "holder-process", Pair: rolelease.Pair{Generation: 1, Count: 4}, Scope: scope,
-		Project: "INFRA", PublicationID: record.PublicationID, Sequence: copy.Sequence,
-	}, Reason: "unsupported_input"}, rolelease.CopyEvidence{Stored: copy, Record: &record}, scan)
-	if err != nil || decision.Write == nil {
-		t.Fatalf("refusal=%+v err=%v", decision, err)
-	}
-	if _, err := r.store.Apply(t.Context(), *decision.Write); err != nil {
-		t.Fatal(err)
-	}
-	before := len(r.journal.Landed())
-	err = r.e.drainPending(t.Context(), r.gen.state, key, r.e.pendingStart(t.Context(), key))
-	if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "sender routing") {
-		t.Fatalf("missing session route=%v", err)
-	}
-	if len(r.journal.Landed()) != before || pendingTestLease(t, r).Active.Projects["INFRA"].Pending == nil {
-		t.Fatal("missing sender routing moved or cleared refusal")
-	}
+func TestPendingDrainRefusalRoutesDispatchAndUnaddressedSenders(t *testing.T) {
+	t.Run("dispatch", func(t *testing.T) {
+		r, key, record, copy := pendingTestTrustedSend(t, rolelease.CallerDispatch, true)
+		read, err := r.e.leaseRead(t.Context(), 1, testRole)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scope, err := (rolelease.ReadCaller{Projects: []string{"INFRA"}}).Scope()
+		if err != nil {
+			t.Fatal(err)
+		}
+		scan, err := rolelease.NewPrefixScan(pendingTestLease(t, r), "INFRA", copy.Sequence)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decision, err := rolelease.DecideRefusal(read, rolelease.RefusalRequest{Receipt: rolelease.ReceiptRequest{
+			Session: "ses_holder", ClientInstanceID: "holder-process", Pair: rolelease.Pair{Generation: 1, Count: 4}, Scope: scope,
+			Project: "INFRA", PublicationID: record.PublicationID, Sequence: copy.Sequence,
+		}, Reason: "unsupported_input"}, rolelease.CopyEvidence{Stored: copy, Record: &record}, scan)
+		if err != nil || decision.Write == nil {
+			t.Fatalf("refusal=%+v err=%v", decision, err)
+		}
+		if _, err := r.store.Apply(t.Context(), *decision.Write); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.e.drainPending(t.Context(), r.gen.state, testRole, "INFRA", r.e.pendingStart(t.Context(), key)); err != nil {
+			t.Fatalf("dispatch refusal=%v", err)
+		}
+		state := pendingTestLease(t, r).Active.Projects["INFRA"]
+		if state.Pending != nil || state.Handled != copy.Sequence || len(r.journal.Of(rolelease.WriteDeadLetter)) != 1 || len(r.journal.Of(rolelease.WriteSenderNotice)) != 1 {
+			t.Fatalf("dispatch refusal state=%+v journal=%+v", state, r.journal.Landed())
+		}
+		deadSubject, err := native.RoleDeadLetterSubject("INFRA", "reviewer")
+		if err != nil {
+			t.Fatal(err)
+		}
+		foundLetter := false
+		for _, stored := range r.notes.Stored() {
+			if stored.Subject != deadSubject {
+				continue
+			}
+			letter, err := native.DecodeDeadLetter(stored.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantRouting := native.DeadLetterSenderRouting{Kind: "dispatch", Subject: "notifications.envoy.kept.expired.INFRA.reviewer"}
+			if letter.SenderRouting != wantRouting {
+				t.Fatalf("dispatch dead letter routing=%+v want=%+v", letter.SenderRouting, wantRouting)
+			}
+			foundLetter = true
+		}
+		if !foundLetter {
+			t.Fatal("dispatch refusal stored no dead letter")
+		}
+		storedNotice := pendingTestNotice(t, r)
+		var expiry struct {
+			FinalReason string `json:"final_reason"`
+		}
+		if err := json.Unmarshal(storedNotice.Body, &expiry); err != nil || storedNotice.Subject != "notifications.envoy.kept.expired.INFRA.reviewer" || expiry.FinalReason != "recipient_refused" {
+			t.Fatalf("dispatch refusal notice=%+v body=%+v err=%v", storedNotice, expiry, err)
+		}
+	})
+	t.Run("unaddressed-operator", func(t *testing.T) {
+		r, key, record, copy := pendingTestTrustedSend(t, rolelease.CallerOperator, true)
+		read, err := r.e.leaseRead(t.Context(), 1, testRole)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scope, err := (rolelease.ReadCaller{Projects: []string{"INFRA"}}).Scope()
+		if err != nil {
+			t.Fatal(err)
+		}
+		scan, err := rolelease.NewPrefixScan(pendingTestLease(t, r), "INFRA", copy.Sequence)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decision, err := rolelease.DecideRefusal(read, rolelease.RefusalRequest{Receipt: rolelease.ReceiptRequest{
+			Session: "ses_holder", ClientInstanceID: "holder-process", Pair: rolelease.Pair{Generation: 1, Count: 4}, Scope: scope,
+			Project: "INFRA", PublicationID: record.PublicationID, Sequence: copy.Sequence,
+		}, Reason: "unsupported_input"}, rolelease.CopyEvidence{Stored: copy, Record: &record}, scan)
+		if err != nil || decision.Write == nil {
+			t.Fatalf("refusal=%+v err=%v", decision, err)
+		}
+		if _, err := r.store.Apply(t.Context(), *decision.Write); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.e.drainPending(t.Context(), r.gen.state, testRole, "INFRA", r.e.pendingStart(t.Context(), key)); err != nil {
+			t.Fatalf("unaddressed refusal=%v", err)
+		}
+		state := pendingTestLease(t, r).Active.Projects["INFRA"]
+		if state.Pending != nil || state.Handled != copy.Sequence || len(r.journal.Of(rolelease.WriteDeadLetter)) != 1 || len(r.journal.Of(rolelease.WriteSenderNotice)) != 0 {
+			t.Fatalf("unaddressed refusal state=%+v journal=%+v", state, r.journal.Landed())
+		}
+		deadSubject, err := native.RoleDeadLetterSubject("INFRA", "reviewer")
+		if err != nil {
+			t.Fatal(err)
+		}
+		foundLetter := false
+		for _, stored := range r.notes.Stored() {
+			if stored.Subject != deadSubject {
+				continue
+			}
+			letter, err := native.DecodeDeadLetter(stored.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantRouting := native.DeadLetterSenderRouting{Kind: native.DeadLetterUnknownKind}
+			if letter.SenderRouting != wantRouting {
+				t.Fatalf("unaddressed dead letter routing=%+v want=%+v", letter.SenderRouting, wantRouting)
+			}
+			foundLetter = true
+		}
+		if !foundLetter {
+			t.Fatal("unaddressed refusal stored no dead letter")
+		}
+	})
 }
 
 func TestPendingDrainLostConvertedActionResumesEveryStage(t *testing.T) {
@@ -899,22 +1017,12 @@ func TestPendingDrainLostConvertedActionResumesEveryStage(t *testing.T) {
 				Envelope: record.Message, MessageID: "original-keep", Mode: rolelease.ModeOrdinary}
 			record.Message = ""
 			record.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored}
+			record.Converted = true
 			value, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Send: &record})
 			if err != nil {
 				t.Fatal(err)
 			}
 			r.store.Put(key, value)
-			read, err := r.e.leaseRead(t.Context(), 1, testRole)
-			if err != nil {
-				t.Fatal(err)
-			}
-			loss, err := rolelease.DecideRecordLoss(read, record, testStream)
-			if err != nil || loss.Write == nil {
-				t.Fatalf("loss=%+v err=%v", loss, err)
-			}
-			if _, err := r.store.Apply(t.Context(), *loss.Write); err != nil {
-				t.Fatal(err)
-			}
 			entry, _ := r.store.Peek(key)
 			r.clock.now = record.CreatedAt.Add(rolelease.OldRecordAge)
 			_, ended, err := rolelease.EndRecord(key, entry, r.clock.now)
@@ -922,6 +1030,18 @@ func TestPendingDrainLostConvertedActionResumesEveryStage(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, err := r.store.Apply(t.Context(), ended); err != nil {
+				t.Fatal(err)
+			}
+			entry, _ = r.store.Peek(key)
+			read, err := r.e.leaseRead(t.Context(), 1, testRole)
+			if err != nil {
+				t.Fatal(err)
+			}
+			owed, err := rolelease.DecideOwed(read, key, entry, rolelease.PrefixScan{}, testStream)
+			if err != nil || owed.Step != rolelease.OwedInstall || owed.Write == nil {
+				t.Fatalf("owed=%+v err=%v", owed, err)
+			}
+			if _, err := r.store.Apply(t.Context(), *owed.Write); err != nil {
 				t.Fatal(err)
 			}
 			crashed := false
@@ -944,11 +1064,11 @@ func TestPendingDrainLostConvertedActionResumesEveryStage(t *testing.T) {
 				return pendingTestMailbox{Mailbox: mailbox, after: func(p rolelease.Publish) error { return stop(p.Kind) }}
 			}
 			r.e.cfg.Mailbox, r.e.cfg.Notifications = wrap(r.mail), wrap(r.notes)
-			if err := r.e.drainPending(t.Context(), r.gen.state, key, r.e.pendingStart(t.Context(), key)); !errors.Is(err, errPendingCrash) {
+			if err := r.e.drainPending(t.Context(), r.gen.state, testRole, "INFRA", r.e.pendingStart(t.Context(), key)); !errors.Is(err, errPendingCrash) {
 				t.Fatalf("interruption=%v", err)
 			}
 			r.e.cfg.Store, r.e.cfg.Mailbox, r.e.cfg.Notifications = r.store, r.mail, r.notes
-			if err := r.e.drainPending(t.Context(), r.gen.state, key, r.e.pendingStart(t.Context(), key)); err != nil {
+			if err := r.e.drainPending(t.Context(), r.gen.state, testRole, "INFRA", r.e.pendingStart(t.Context(), key)); err != nil {
 				t.Fatal(err)
 			}
 			stored := pendingTestNotice(t, r)
@@ -1025,7 +1145,7 @@ func TestPendingDrainRetriesLeaseConflictAndLostAnswer(t *testing.T) {
 
 func TestPendingDrainHelpResolvesInstalledSlotWithoutSendingHeldNotice(t *testing.T) {
 	r := newPendingTestRig(t, true)
-	progressed, err := r.e.drainPendingSlot(t.Context(), r.gen.state, testRole, "INFRA")
+	progressed, err := r.e.drainPendingSlot(t.Context(), r.gen.state, testRole, "INFRA", unreadPendingStart)
 	if err != nil || !progressed {
 		t.Fatalf("receipt help progressed=%t err=%v", progressed, err)
 	}
@@ -1033,7 +1153,7 @@ func TestPendingDrainHelpResolvesInstalledSlotWithoutSendingHeldNotice(t *testin
 	if state.Handled != 1 || state.Pending == nil || len(r.journal.Of(rolelease.WriteDeadLetter)) != 1 || len(r.journal.Of(rolelease.WriteSenderNotice)) != 0 {
 		t.Fatalf("receipt help state=%+v journal=%+v", state, r.journal.Landed())
 	}
-	progressed, err = r.e.drainPendingSlot(t.Context(), r.gen.state, testRole, "INFRA")
+	progressed, err = r.e.drainPendingSlot(t.Context(), r.gen.state, testRole, "INFRA", unreadPendingStart)
 	if err != nil || progressed {
 		t.Fatalf("held receipt help progressed=%t err=%v", progressed, err)
 	}
@@ -1088,7 +1208,7 @@ func TestPendingDrainRestoredCopyKeepsOriginalDeadLetterIdentity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			in := rolelease.DeadLetterInput{Role: testRole, Project: "INFRA", Refusal: refusal, Routing: native.DeadLetterSenderRouting{SessionID: testSession, Subject: original.OriginSubject}}
+			in := rolelease.DeadLetterInput{Role: testRole, Project: "INFRA", Refusal: refusal, Routing: native.DeadLetterSenderRouting{SessionID: testSession, Subject: "notifications.envoy.kept.session.INFRA.ses_02sender"}}
 			if tc.recorded {
 				publish, err := rolelease.RefusalDeadLetter(in, 0)
 				if err != nil {
@@ -1108,6 +1228,7 @@ func TestPendingDrainRestoredCopyKeepsOriginalDeadLetterIdentity(t *testing.T) {
 				original.Action = &rolelease.LegacyAction{Kind: rolelease.ActionKeep, Target: "notifications.envoy.kept.role.INFRA.reviewer",
 					Envelope: string(r.request.Envelope), MessageID: "original-keep", Mode: rolelease.ModeOrdinary}
 				original.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored}
+				original.Converted, original.Source = true, nil
 				pendingTestPutRecord(t, r, original)
 				r.mail.Recreate(newStream)
 				r.mail.NextStoredAt(r.clock.now)
@@ -1136,8 +1257,12 @@ func TestPendingDrainRestoredCopyKeepsOriginalDeadLetterIdentity(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
+					deadLetters, err := r.notes.Copies(t.Context(), deadSubject, 0, 1000)
+					if err != nil {
+						t.Fatal(err)
+					}
 					step, err := rolelease.DecideRecovery(rolelease.RecoveryInput{
-						Basis: basis, Role: testRole, Lease: read, Keys: keys, Copies: r.mail.Stored(), Notices: r.notes.Stored(),
+						Basis: basis, Role: testRole, Lease: read, Keys: keys, Copies: r.mail.Stored(), DeadLetters: deadLetters,
 					})
 					if err != nil || step.Action != action {
 						t.Fatalf("recovery action=%s want=%s err=%v", step.Action, action, err)
@@ -1228,6 +1353,7 @@ func TestPendingDrainRestoredCopyKeepsOriginalDeadLetterIdentity(t *testing.T) {
 			_, record := r.record(t)
 			settled := original
 			settled.State = rolelease.SendSettled
+			settled.Decision = pendingTestDecision(rolelease.PendingSlot{Refusal: &refusal})
 			if state.Handled != wantHandled || state.Floor != 0 || state.Pending != nil || !reflect.DeepEqual(record, settled) || len(r.journal.Of(rolelease.WriteReceipt)) != 0 || len(r.journal.DataStores()) != 1 || r.charges != 1 {
 				t.Fatalf("restored refusal state=%+v record=%+v", state, record)
 			}
@@ -1262,6 +1388,7 @@ func TestPendingDrainRecoveredExpiryReusesMarker(t *testing.T) {
 				record.Action = &rolelease.LegacyAction{Kind: rolelease.ActionKeep, Target: "notifications.envoy.kept.role.INFRA.reviewer",
 					Envelope: string(envelope), MessageID: "original-keep", Mode: rolelease.ModeOrdinary}
 				record.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored}
+				record.Converted, record.Source = true, nil
 				value, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Send: &record})
 				if err != nil {
 					t.Fatal(err)
@@ -1273,7 +1400,7 @@ func TestPendingDrainRecoveredExpiryReusesMarker(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.clock.now = r.clock.now.Add(rolelease.ExpiryWindow)
-			expiry, err := rolelease.DecideExpiry(read, *copy, &record, r.clock.now)
+			expiry, err := rolelease.DecideExpiry(read, *copy, record, r.clock.now)
 			if err != nil || expiry.Write == nil || expiry.Notice == nil || expiry.Outcome != rolelease.ExpiryDecided {
 				t.Fatalf("expiry=%+v err=%v", expiry, err)
 			}
@@ -1295,7 +1422,7 @@ func TestPendingDrainRecoveredExpiryReusesMarker(t *testing.T) {
 					}
 					return nil
 				}}
-				if err := r.e.drainPending(t.Context(), r.gen.state, key, r.e.pendingStart(t.Context(), key)); !errors.Is(err, errPendingCrash) {
+				if err := r.e.drainPending(t.Context(), r.gen.state, testRole, "INFRA", r.e.pendingStart(t.Context(), key)); !errors.Is(err, errPendingCrash) {
 					t.Fatalf("marker interruption=%v", err)
 				}
 				r.e.cfg.Mailbox = r.mail
@@ -1318,7 +1445,7 @@ func TestPendingDrainRecoveredExpiryReusesMarker(t *testing.T) {
 			moving := rolelease.GenerationCopy{Body: rolelease.GenerationBody{
 				Generation: 2, RecoveryID: "mailbox-recovery", State: rolelease.GenerationMoving, From: &from,
 			}, Token: "version-two"}
-			plan, err := rolelease.MoveCopy(moving, keys.LastSequence, keys, r.clock.now)
+			plan, err := rolelease.MoveCopy(moving, keys.LastSequence, keys, basis)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1345,7 +1472,7 @@ func TestPendingDrainRecoveredExpiryReusesMarker(t *testing.T) {
 					t.Fatal(err)
 				}
 				step, err := rolelease.DecideRecovery(rolelease.RecoveryInput{
-					Basis: basis, Role: testRole, Lease: read, Keys: keys, Copies: r.mail.Stored(), Notices: r.notes.Stored(),
+					Basis: basis, Role: testRole, Lease: read, Keys: keys, Copies: r.mail.Stored(),
 				})
 				if err != nil || step.Action != action {
 					t.Fatalf("recovery action=%s want=%s err=%v", step.Action, action, err)
@@ -1431,7 +1558,7 @@ func TestPendingDrainRecoveredExpiryReusesMarker(t *testing.T) {
 			if len(r.journal.Markers()) != 1 || len(r.journal.Of(rolelease.WriteSenderNotice)) != 0 {
 				t.Fatalf("before drain journal=%+v", r.journal.Landed())
 			}
-			if err := r.e.drainPending(t.Context(), r.gen.state, key, r.e.pendingStart(t.Context(), key)); err != nil {
+			if err := r.e.drainPending(t.Context(), r.gen.state, testRole, "INFRA", r.e.pendingStart(t.Context(), key)); err != nil {
 				t.Fatalf("drain recovered expiry: %v", err)
 			}
 			stored := pendingTestNotice(t, r)
@@ -1467,6 +1594,7 @@ func TestPendingDrainRecoveredExpiryReusesMarker(t *testing.T) {
 			}
 			wantSettled := before
 			wantSettled.State = rolelease.SendSettled
+			wantSettled.Decision = pendingTestDecision(rolelease.PendingSlot{Notice: &wantNotice})
 			if state.Pending != nil || state.Handled != 0 || state.Floor != wantNotice.Sequence || !reflect.DeepEqual(settled, wantSettled) {
 				t.Fatalf("after drain state=%+v admission=%+v want=%+v", state, settled, wantSettled)
 			}
@@ -1475,7 +1603,7 @@ func TestPendingDrainRecoveredExpiryReusesMarker(t *testing.T) {
 				t.Fatalf("drain replaced marker or duplicated delivery: %+v", r.journal.Landed())
 			}
 			writes := len(r.journal.Landed())
-			if err := r.e.drainPending(t.Context(), r.gen.state, key, r.e.pendingStart(t.Context(), key)); err != nil {
+			if err := r.e.drainPending(t.Context(), r.gen.state, testRole, "INFRA", r.e.pendingStart(t.Context(), key)); err != nil {
 				t.Fatal(err)
 			}
 			if len(r.journal.Landed()) != writes {
@@ -1515,7 +1643,7 @@ func TestPendingDrainRefusesMarkerOfAnotherCoordinateOrHistory(t *testing.T) {
 			if tc.lost {
 				notice.Reason = rolelease.NoticeLost
 			}
-			marker, err := rolelease.GapMarker(testRole, "INFRA", notice, digest)
+			marker, err := rolelease.GapMarker(testRole, "INFRA", notice)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1577,4 +1705,157 @@ func TestPendingDrainFullMailboxKeepsMarkerAheadOfNotice(t *testing.T) {
 		t.Fatal(err)
 	}
 	pendingTestComplete(t, r, false, original)
+}
+
+func TestPendingDrainRoutesRetainedSourceWithoutWholeEnvelope(t *testing.T) {
+	for _, imported := range []bool{false, true} {
+		t.Run(fmt.Sprintf("imported=%t", imported), func(t *testing.T) {
+			r := newEngineRig(t)
+			putEngineLease(t, r, mutationLease(r, false))
+			caller := rolelease.SendingCaller{Kind: rolelease.CallerOperator, Identity: "operator-one"}
+			key, err := rolelease.FormatKey(rolelease.KeyInfo{Kind: rolelease.KindAdmission, Generation: 1, IDHash: rolelease.SendKeyHash(caller, r.request.PublicationID)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			record, _, err := rolelease.AdmitSend(key, rolelease.CanonicalSend{
+				PublicationID: r.request.PublicationID, OriginSubject: "notifications.role.INFRA.reviewer", StatedSender: testSession,
+				SenderKind: rolelease.CallerOperator, Route: rolelease.RouteDirect, Caller: &caller, Role: testRole, Project: "INFRA",
+				Envelope: r.request.Envelope, CreatedAt: r.clock.now,
+			}, rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if imported {
+				key, err = rolelease.FormatKey(rolelease.KeyInfo{Kind: rolelease.KindAdmission, Generation: 1, IDHash: rolelease.ImportedKeyHash(record.PublicationID)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				record.Caller = nil
+				record.Anchor = &rolelease.ImportAnchor{StreamID: testStream, Sequence: 9, StoredAt: r.clock.now.Add(-time.Hour)}
+			}
+			value, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Send: &record})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.store.Put(key, value)
+			entry, _ := r.store.Peek(key)
+			r.mail.NextStoredAt(r.clock.now)
+			if condition := r.e.completeCanonical(t.Context(), r.gen.state, key, entry, record); condition != "" {
+				t.Fatalf("complete retained-source record=%s", condition)
+			}
+			entry, _ = r.store.Peek(key)
+			record, err = admission(entry)
+			if err != nil || record.Message != "" || record.Source == nil || record.Source.SourceSession != testSession || imported && (record.Caller != nil || record.Anchor == nil) {
+				t.Fatalf("retained source setup=%+v err=%v", record, err)
+			}
+			copy, err := r.mail.Get(t.Context(), record.Copy.Sequence)
+			if err != nil {
+				t.Fatal(err)
+			}
+			read, err := r.e.leaseRead(t.Context(), 1, testRole)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.clock.now = r.clock.now.Add(rolelease.ExpiryWindow)
+			expiry, err := rolelease.DecideExpiry(read, copy, record, r.clock.now)
+			if err != nil || expiry.Write == nil {
+				t.Fatalf("expiry=%+v err=%v", expiry, err)
+			}
+			if _, err := r.store.Apply(t.Context(), *expiry.Write); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.e.drainPending(t.Context(), r.gen.state, testRole, "INFRA", r.e.pendingStart(t.Context(), key)); err != nil {
+				t.Fatal(err)
+			}
+			notice := pendingTestNotice(t, r)
+			letter, err := rolenotice.DecodeSenderNotice(notice.Subject, notice.Body)
+			if err != nil || notice.Subject != "notifications.envoy.kept.session.INFRA.ses_02sender" ||
+				letter.SourceEventID != "e-1" || letter.Topic != "notifications.agent.ses_02sender" || !strings.Contains(letter.Payload, "a summary") {
+				t.Fatalf("retained-source notice=%+v stored=%+v err=%v", letter, notice, err)
+			}
+			entry, _ = r.store.Peek(key)
+			settled, err := admission(entry)
+			if err != nil || settled.State != rolelease.SendSettled || settled.Decision == nil || settled.Decision.Owed || pendingTestLease(t, r).Active.Projects["INFRA"].Pending != nil {
+				t.Fatalf("retained-source settlement=%+v err=%v", settled, err)
+			}
+		})
+	}
+}
+
+func TestPendingDrainInstallsOwedDecisionOnPassAndReceiptHelp(t *testing.T) {
+	for _, refusal := range []bool{false, true} {
+		for _, receiptHelp := range []bool{false, true} {
+			t.Run(fmt.Sprintf("refusal=%t/receipt=%t", refusal, receiptHelp), func(t *testing.T) {
+				r := newPendingTestRig(t, refusal)
+				lease := pendingTestLease(t, r)
+				state := lease.Active.Projects["INFRA"]
+				slot := *state.Pending
+				state.Pending, state.Floor = nil, 0
+				lease.Active.Projects["INFRA"] = state
+				putEngineLease(t, r, lease)
+				_, record := r.record(t)
+				record.Decision = pendingTestDecision(slot)
+				record.Decision.Owed = true
+				pendingTestPutRecord(t, r, record)
+				if receiptHelp {
+					caller := r.caller
+					caller.Effective.Identity, caller.Effective.Session, caller.Effective.Process = "ses_holder", "ses_holder", "holder-process"
+					copy, err := r.mail.Get(t.Context(), record.Copy.Sequence)
+					if err != nil {
+						t.Fatal(err)
+					}
+					request := mutationReceipt(copy)
+					request.ClientInstanceID = "holder-process"
+					answer, err := r.e.receipt(t.Context(), caller, testRole, request)
+					if err != nil || answer.Credit || answer.Outcome == rolelease.ReceiptCommitted {
+						t.Fatalf("owed receipt=%+v err=%v", answer, err)
+					}
+					if len(r.journal.Of(rolelease.WriteSenderNotice)) != 0 || pendingTestLease(t, r).Active.Projects["INFRA"].Pending == nil {
+						t.Fatal("receipt help bypassed the pass-start notice barrier")
+					}
+				}
+				if err := r.e.Pass(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				_, settled := r.record(t)
+				want := record
+				want.State = rolelease.SendSettled
+				want.Decision = pendingTestDecision(slot)
+				if !reflect.DeepEqual(settled, want) || pendingTestLease(t, r).Active.Projects["INFRA"].Pending != nil || len(r.journal.Of(rolelease.WriteSenderNotice)) != 1 {
+					t.Fatalf("owed decision not discharged: record=%+v want=%+v", settled, want)
+				}
+			})
+		}
+	}
+}
+
+func TestPendingDrainClearsGoneSendWithoutInventingNotice(t *testing.T) {
+	for _, refusal := range []bool{false, true} {
+		for _, replaced := range []bool{false, true} {
+			t.Run(fmt.Sprintf("refusal=%t/replaced=%t", refusal, replaced), func(t *testing.T) {
+				r := newPendingTestRig(t, refusal)
+				entry, record := r.record(t)
+				if replaced {
+					record.State, record.Copy, record.Source = rolelease.SendRefused, nil, nil
+					record.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeRefused, Reason: rolelease.ReasonUnclaimed}
+					record.AnsweredAt = r.clock.now
+					pendingTestPutRecord(t, r, record)
+				} else if _, err := r.store.Apply(t.Context(), rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{rolelease.WriteAdmissionPurge}, rolelease.DeleteOp(entry.Key, entry.Revision))); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.e.Pass(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if pendingTestLease(t, r).Active.Projects["INFRA"].Pending != nil || len(r.journal.Of(rolelease.WriteSenderNotice, rolelease.WriteDeadLetter)) != 0 {
+					t.Fatalf("gone send created sender evidence: %+v", r.journal.Landed())
+				}
+				if replaced {
+					_, after := r.record(t)
+					if !reflect.DeepEqual(after, record) {
+						t.Fatalf("gone send overwrote replacement: %+v want=%+v", after, record)
+					}
+				}
+			})
+		}
+	}
 }

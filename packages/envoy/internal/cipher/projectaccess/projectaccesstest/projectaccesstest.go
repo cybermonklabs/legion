@@ -16,6 +16,8 @@ import (
 const (
 	membershipPrefix   = "/api/v1/projects/"
 	membershipSuffix   = "/membership"
+	visibilityPrefix   = "/api/v2/projects/"
+	visibilitySuffix   = "/public-visibility"
 	repositoriesPath   = "/api/v2/access/projects/"
 	repositoriesSuffix = "/repositories"
 	personPath         = "/api/v1/access/person"
@@ -172,7 +174,7 @@ func (s *Server) SetRow(key string, row Row) {
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.calls++
-	projectRoute := strings.HasPrefix(r.URL.Path, membershipPrefix) || strings.HasPrefix(r.URL.Path, repositoriesPath)
+	projectRoute := strings.HasPrefix(r.URL.Path, membershipPrefix) || strings.HasPrefix(r.URL.Path, repositoriesPath) || strings.HasPrefix(r.URL.Path, visibilityPrefix)
 	if projectRoute {
 		s.projectCalls++
 	}
@@ -212,7 +214,23 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	if repositories {
 		repositoriesKey, repositories = strings.CutSuffix(repositoriesKey, repositoriesSuffix)
 	}
+	visibilityKey, visibility := strings.CutPrefix(r.URL.Path, visibilityPrefix)
+	if visibility {
+		visibilityKey, visibility = strings.CutSuffix(visibilityKey, visibilitySuffix)
+	}
 	switch {
+	case visibility:
+		if r.URL.RawQuery != "" || r.URL.ForceQuery || visibilityKey == "" || strings.Contains(visibilityKey, "/") {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"code": "INVALID_QUERY"})
+			return
+		}
+		row, found := s.row(visibilityKey)
+		state := row.Visibility
+		if !found {
+			state = "private"
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]any{"project": visibilityKey, "visibility": state})
 	case r.URL.Path == personPath:
 		if person == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"code": "INVALID_QUERY", "error": "person is required"})

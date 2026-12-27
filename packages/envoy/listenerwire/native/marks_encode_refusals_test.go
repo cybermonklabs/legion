@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -65,6 +66,8 @@ const (
 	anIdentity        = "an identity"
 	retireRequest     = "a retire request"
 	retireDone        = "done"
+	roleNoneWaits     = "a role nonewaits answer"
+	roleWake          = "a role wake naming only the session and oldest waiting time"
 )
 
 var markRefusalBuilders = map[string]map[string]markRefusalBuilder{
@@ -190,8 +193,20 @@ var markRefusalBuilders = map[string]map[string]markRefusalBuilder{
 		"a message of two kinds": {markedMail, func(m *native.LaneMessage) {
 			m.MarksRestored = &native.MarksRestored{Bucket: native.FanoutBucket, StreamID: "FANOUT5c2W"}
 		}},
-		"a message of no kind":             {markedMail, func(m *native.LaneMessage) { m.MarkedMail = nil }},
-		"a restore wake of another bucket": {"a restore wake of envoy_session_marks", func(m *native.LaneMessage) { m.MarksRestored.Bucket = "envoy_presence" }},
+		"a message of no kind":                            {markedMail, func(m *native.LaneMessage) { m.MarkedMail = nil }},
+		"a restore wake of another bucket":                {"a restore wake of envoy_session_marks", func(m *native.LaneMessage) { m.MarksRestored.Bucket = "envoy_presence" }},
+		"a role nonewaits answer with N zero":             {roleNoneWaits, func(m *native.LaneMessage) { m.NoneWaits.N = 0 }},
+		"a role nonewaits answer with order zero":         {roleNoneWaits, func(m *native.LaneMessage) { m.NoneWaits.Order = 0 }},
+		"a role nonewaits answer with unsafe N":           {roleNoneWaits, func(m *native.LaneMessage) { m.NoneWaits.N = native.JSONSequenceMax + 1 }},
+		"a role nonewaits answer with unsafe order":       {roleNoneWaits, func(m *native.LaneMessage) { m.NoneWaits.Order = native.JSONSequenceMax + 1 }},
+		"a role nonewaits answer with an invalid session": {roleNoneWaits, func(m *native.LaneMessage) { m.NoneWaits.Session = "ses.invalid" }},
+		"a role wake with the zero time":                  {roleWake, func(m *native.LaneMessage) { m.Wake.OldestWaitingAt = time.Time{} }},
+		"a role answer mixed with a fan-out wake": {roleNoneWaits, func(m *native.LaneMessage) {
+			m.MarkedMail = &native.MarkedMail{Session: m.NoneWaits.Session, OldestWaitingAt: time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)}
+		}},
+		"both role owner forms": {roleNoneWaits, func(m *native.LaneMessage) {
+			m.Wake = &native.RoleWake{Session: m.NoneWaits.Session, OldestWaitingAt: time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)}
+		}},
 	}),
 	"MarkHeld": markRefusals(bodyOnly(native.DecodeMarkHeld), native.EncodeMarkHeld, map[string]markChange[native.MarkHeld]{
 		"a change of envoy_fanout alone without fanout_record":     {fanoutFound, func(h *native.MarkHeld) { h.FanoutRecord = "" }},
@@ -311,6 +326,16 @@ var markWireOnlyRefusals = map[string]map[string]string{
 		"a message of kind marked_mail_rewake, the id word of a re-store": wireUnknownField,
 		"version 2":              wireVersion,
 		"a planted second value": wireSecondValue,
+		"a role nonewaits answer with fractional order": wireNumber,
+		"a role nonewaits answer without order":         wireAlwaysWritten,
+		"a role nonewaits answer with a project field":  wireUnknownField,
+		"a role nonewaits answer with a role field":     wireUnknownField,
+		"the misspelled none_waits form":                wireUnknownField,
+		"a role wake with a project field":              wireUnknownField,
+		"a role wake with a role field":                 wireUnknownField,
+		"a role wake without its time":                  wireAlwaysWritten,
+		"a role wake with a noncanonical time":          wireTimeText,
+		"a role answer with an envelope project field":  wireUnknownField,
 	},
 	"MarkHeld": {
 		"a change of two forms":  "two change forms, where Changed is one word",

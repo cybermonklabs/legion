@@ -83,7 +83,7 @@ type SecretsBrokerArgs struct {
 	StsIssuer               string                         `pulumi:"stsIssuer,optional"`
 	NatsAudience            string                         `pulumi:"natsAudience,optional"`
 	NatsServices            []SecretsBrokerNatsServiceArgs `pulumi:"natsServices,optional"`
-	ProtectedConsumers *nats.ProtectedConsumersArgs `pulumi:"protectedConsumers,optional"`
+	ProtectedConsumers      *nats.ProtectedConsumersArgs   `pulumi:"protectedConsumers,optional"`
 
 	SignInClientId        string             `pulumi:"signInClientId,optional"`
 	SignInClientSecretArn pulumi.StringInput `pulumi:"signInClientSecretArn,optional"`
@@ -165,6 +165,8 @@ type SecretsBroker struct {
 	TaskRoleArn              pulumi.StringOutput `pulumi:"taskRoleArn"`
 	LogGroupName             pulumi.StringOutput `pulumi:"logGroupName"`
 	ServiceName              pulumi.StringOutput `pulumi:"serviceName"`
+	ReleaseImage             pulumi.StringOutput `pulumi:"releaseImage"`
+	ServiceRevision          pulumi.StringOutput `pulumi:"serviceRevision"`
 	ClusterArn               pulumi.StringOutput `pulumi:"clusterArn"`
 	AlbArn                   pulumi.StringOutput `pulumi:"albArn"`
 	AlbListenerArn           pulumi.StringOutput `pulumi:"albListenerArn"`
@@ -482,6 +484,10 @@ func NewSecretsBroker(ctx *pulumi.Context, name string, args *SecretsBrokerArgs,
 	comp.TaskRoleArn = b.roles.task.Arn
 	comp.LogGroupName = b.logs.Name
 	comp.ServiceName = b.service.Name
+	comp.ServiceRevision = pulumi.All(b.service.ID().ToStringOutput(), b.task.Arn).ApplyT(func(v []any) string {
+		return v[0].(string) + "/" + v[1].(string)
+	}).(pulumi.StringOutput)
+	comp.ReleaseImage = comp.ServiceRevision.ApplyT(func(string) string { return args.Image }).(pulumi.StringOutput)
 	comp.ClusterArn = b.cluster
 	comp.AlbArn, comp.AlbListenerArn, comp.TargetGroupArn, comp.ListenerRuleArn, comp.CertificateArn, comp.CloudmapServiceArn =
 		empty, empty, empty, empty, empty, empty

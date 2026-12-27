@@ -1,8 +1,10 @@
 kind: Added
 body: |-
-  Added the shared role-service wire contracts (`envoy-native-role-service`), extended `contextId` to
-  the seven-element owner-and-binding hash, added additive `holder_generation` and `read_state`
-  envelope fields, and added the lease-read and role-claim wire companions.
+  Added the shared role-service wire contracts (`envoy-native-role-service`, including `too_large`
+  and vacant-role `session_stopped` refusals), extended `contextId` to the seven-element
+  owner-and-binding hash, added additive `holder_generation` and `read_state` envelope fields,
+  added the lease-read and role-claim wire companions, and added the OpenAPI v2 schema for
+  `GET /api/v2/projects/{key}/public-visibility` and `PROJECT_VISIBILITY_READER_REQUIRED`.
 time: 2026-12-26T02:30:00Z
 custom:
     Issue: INFRA-9913

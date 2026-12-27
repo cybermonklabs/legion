@@ -51,6 +51,10 @@
             "value": "example-dispatch-tailnet.dispatch.svc.cluster.local:1055"
           },
           {
+            "name": "ENVOY_LISTENER_ROLE",
+            "value": "dispatch"
+          },
+          {
             "name": "NATS_NKEY_SEED_FILE",
             "value": "/var/run/secrets/envoy/nats-seed"
           },

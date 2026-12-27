@@ -1162,3 +1162,367 @@ func TestEffectiveImportSubjectMatchesTheServersTransform(t *testing.T) {
 		require.Equal(t, c.want, got, "%s onto %+v", c.subject, c.local)
 	}
 }
+
+func setJudgedGrant(in *Input, o natslayout.Occupant, grant natsgrant.Permissions) {
+	in.Grants[o] = grant
+	delete(in.CutWriters, o)
+}
+
+func TestRoleExecuteGrantRefusesUnauthorizedEffectiveAuthority(t *testing.T) {
+	rule := RuleRoleExecuteGrant
+	const (
+		executeSubject = "envoy.roles.v1.execute"
+		executeQueued  = "envoy.roles.v1.execute envoy-role-executors"
+		replyPrefix    = "_INBOX_envoy.role-storage.service.>"
+	)
+	for _, step := range []natslayout.Step{firstHold, containment} {
+		t.Run(string(step), func(t *testing.T) {
+			for _, row := range []struct {
+				name, kind, user, subject string
+				grant                     natsgrant.Permissions
+			}{
+				{"static-sub-execute", natslayout.KindStatic, "custom", executeSubject, natsgrant.Permissions{Publish: []string{"example.unused"}, Subscribe: []string{executeSubject}}},
+				{"static-sub-queued-execute", natslayout.KindStatic, "custom", "envoy.roles.v1.execute *", natsgrant.Permissions{Publish: []string{"example.unused"}, Subscribe: []string{"envoy.roles.v1.execute *"}}},
+				{"static-sub-wildcard-execute", natslayout.KindStatic, "custom", "envoy.roles.>", natsgrant.Permissions{Publish: []string{"example.unused"}, Subscribe: []string{"envoy.roles.>"}}},
+				{"static-sub-broad", natslayout.KindStatic, "custom", ">", natsgrant.Permissions{Publish: []string{"example.unused"}, Subscribe: []string{">"}}},
+				{"static-pub-execute", natslayout.KindStatic, "custom", executeSubject, natsgrant.Permissions{Publish: []string{executeSubject}, Subscribe: []string{"example.unused"}}},
+				{"static-pub-wildcard-execute", natslayout.KindStatic, "custom", "envoy.roles.>", natsgrant.Permissions{Publish: []string{"envoy.roles.>"}, Subscribe: []string{"example.unused"}}},
+				{"static-pub-exact-reply", natslayout.KindStatic, "custom", "_INBOX_envoy.role-storage.service.reply", natsgrant.Permissions{Publish: []string{"_INBOX_envoy.role-storage.service.reply"}, Subscribe: []string{"example.unused"}}},
+				{"static-pub-wildcard-reply", natslayout.KindStatic, "custom", "_INBOX_envoy.*.service.>", natsgrant.Permissions{Publish: []string{"_INBOX_envoy.*.service.>"}, Subscribe: []string{"example.unused"}}},
+				{"static-pub-broad", natslayout.KindStatic, "custom", ">", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"example.unused"}}},
+				{"static-sub-exact-reply", natslayout.KindStatic, "custom", "_INBOX_envoy.role-storage.service.reply", natsgrant.Permissions{Publish: []string{"example.unused"}, Subscribe: []string{"_INBOX_envoy.role-storage.service.reply"}}},
+				{"static-sub-prefix-reply", natslayout.KindStatic, "custom", "_INBOX_envoy.>", natsgrant.Permissions{Publish: []string{"example.unused"}, Subscribe: []string{"_INBOX_envoy.>"}}},
+				{"static-sub-wildcard-reply", natslayout.KindStatic, "custom", "_INBOX_envoy.*.service.>", natsgrant.Permissions{Publish: []string{"example.unused"}, Subscribe: []string{"_INBOX_envoy.*.service.>"}}},
+				{"static-broad-missing-pub-execute-deny", natslayout.KindStatic, "custom", ">", natsgrant.Permissions{Publish: []string{">"}, PublishDeny: []string{replyPrefix}, Subscribe: []string{">"}, SubscribeDeny: []string{executeSubject, replyPrefix}}},
+				{"static-broad-missing-pub-reply-deny", natslayout.KindStatic, "custom", ">", natsgrant.Permissions{Publish: []string{">"}, PublishDeny: []string{executeSubject}, Subscribe: []string{">"}, SubscribeDeny: []string{executeSubject, replyPrefix}}},
+				{"static-broad-missing-sub-execute-deny", natslayout.KindStatic, "custom", ">", natsgrant.Permissions{Publish: []string{">"}, PublishDeny: []string{executeSubject, replyPrefix}, Subscribe: []string{">"}, SubscribeDeny: []string{replyPrefix}}},
+				{"static-broad-missing-sub-reply-deny", natslayout.KindStatic, "custom", ">", natsgrant.Permissions{Publish: []string{">"}, PublishDeny: []string{executeSubject, replyPrefix}, Subscribe: []string{">"}, SubscribeDeny: []string{executeSubject}}},
+				{"static-partial-pub-reply-deny", natslayout.KindStatic, "custom", "_INBOX_envoy.>", natsgrant.Permissions{Publish: []string{"_INBOX_envoy.>"}, PublishDeny: []string{"_INBOX_envoy.role-storage.service.*"}, Subscribe: []string{"example.unused"}}},
+				{"static-partial-sub-reply-deny", natslayout.KindStatic, "custom", "_INBOX_envoy.>", natsgrant.Permissions{Publish: []string{"example.unused"}, Subscribe: []string{"_INBOX_envoy.>"}, SubscribeDeny: []string{"_INBOX_envoy.role-storage.service.*"}}},
+				{"static-unrelated-execute-deny", natslayout.KindStatic, "custom", "envoy.roles.>", natsgrant.Permissions{Publish: []string{"example.unused"}, Subscribe: []string{"envoy.roles.>"}, SubscribeDeny: []string{"envoy.roles.v1.execute.extra"}}},
+				{"listener-broad-execute", natsgrant.KindListener, "service", ">", natsgrant.Permissions{Publish: []string{"example.unused"}, Subscribe: []string{">"}}},
+				{"listener-broad-reply", natsgrant.KindListener, "service", ">", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"example.unused"}}},
+				{"listener-execute-without-delta", natsgrant.KindListener, "service", executeQueued, natsgrant.Permissions{Publish: []string{"example.unused"}, Subscribe: []string{executeQueued}}},
+				{"listener-reply-without-delta", natsgrant.KindListener, "service", replyPrefix, natsgrant.Permissions{Publish: []string{replyPrefix}, Subscribe: []string{"example.unused"}}},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					in := productionInput(t, step)
+					setJudgedGrant(&in, natslayout.Occupant{Kind: row.kind, User: row.user}, row.grant)
+					requireRefusal(t, Check(in), rule, row.subject)
+				})
+			}
+			executor, err := natsgrant.ListenerExecutor(testMachine)
+			require.NoError(t, err)
+			for _, row := range []struct{ name, kind, user string }{
+				{"edge-copied-executor", natsgrant.KindEdgeListener, "service"},
+				{"static-copied-executor", natslayout.KindStatic, "listener-host"},
+				{"webhook-copied-executor", natsgrant.KindWebhookListener, "service"},
+				{"unknown-copied-executor", "host", "service"},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					in := productionInput(t, step)
+					setJudgedGrant(&in, natslayout.Occupant{Kind: row.kind, User: row.user}, executor)
+					refusals := Check(in)
+					requireRefusal(t, refusals, rule, executeQueued)
+					requireRefusal(t, refusals, rule, replyPrefix)
+				})
+			}
+			for _, mutation := range []struct {
+				name string
+				edit func(*natsgrant.Permissions)
+			}{
+				{"broad-subscribe", func(p *natsgrant.Permissions) { p.Subscribe = append(p.Subscribe, ">") }},
+				{"broad-publish", func(p *natsgrant.Permissions) { p.Publish = append(p.Publish, ">") }},
+				{"pub-execute", func(p *natsgrant.Permissions) { p.Publish = append(p.Publish, executeSubject) }},
+				{"sub-reply", func(p *natsgrant.Permissions) { p.Subscribe = append(p.Subscribe, replyPrefix) }},
+				{"wrong-completion-id", func(p *natsgrant.Permissions) {
+					p.Publish[0] = strings.Replace(p.Publish[0], ".listener.m1.", ".listener.other.", 1)
+				}},
+				{"wrong-execute-queue", func(p *natsgrant.Permissions) { p.Subscribe[0] = executeSubject + " another-queue" }},
+			} {
+				t.Run("listener-"+mutation.name, func(t *testing.T) {
+					in := productionInput(t, step)
+					grant, err := natsgrant.ListenerExecutor(testMachine)
+					require.NoError(t, err)
+					mutation.edit(&grant)
+					setJudgedGrant(&in, natslayout.Occupant{Kind: natsgrant.KindListener, User: "service"}, grant)
+					require.True(t, slices.ContainsFunc(Check(in), func(r Refusal) bool { return r.Rule == rule }))
+				})
+			}
+			for _, row := range []struct {
+				name, subject string
+				mutate        func(*testing.T, *Input)
+			}{
+				{"old-service-import-kept", executeSubject, func(t *testing.T, in *Input) {
+					role := mustAccount(t, &in.Layout, natslayout.RoleAccount)
+					if !slices.ContainsFunc(role.ServiceImports, func(i natslayout.ServiceImport) bool { return i.Subject == executeSubject }) {
+						importService(t, &in.Layout, natslayout.RoleAccount, natslayout.ClientsAccount, executeSubject, "")
+					}
+				}},
+				{"reply-stream-into-serving", replyPrefix, func(t *testing.T, in *Input) {
+					importStream(t, &in.Layout, natslayout.ServingAccount, natslayout.ClientsAccount, replyPrefix, natslayout.SameName())
+				}},
+				{"execute-stream-into-serving", executeSubject, func(t *testing.T, in *Input) {
+					importStream(t, &in.Layout, natslayout.ServingAccount, natslayout.RoleAccount, executeSubject, natslayout.SameName())
+				}},
+				{"reply-stream-aliased", "alt." + replyPrefix, func(t *testing.T, in *Input) {
+					importStream(t, &in.Layout, natslayout.RoleAccount, natslayout.ClientsAccount, replyPrefix, natslayout.WithPrefix("alt"))
+				}},
+				{"execute-stream-aliased", "alt." + executeSubject, func(t *testing.T, in *Input) {
+					importStream(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, executeSubject, natslayout.WithPrefix("alt"))
+				}},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					in := productionInput(t, step)
+					row.mutate(t, &in)
+					requireRefusal(t, Check(in), rule, row.subject)
+				})
+			}
+		})
+	}
+}
+
+func TestRoleExecuteGrantKeepsCanonicalExecutorAndEffectiveDenies(t *testing.T) {
+	rule := RuleRoleExecuteGrant
+	const (
+		executeSubject = "envoy.roles.v1.execute"
+		replyPrefix    = "_INBOX_envoy.role-storage.service.>"
+	)
+	for _, step := range []natslayout.Step{firstHold, containment} {
+		t.Run(string(step), func(t *testing.T) {
+			t.Run("canonical-listener", func(t *testing.T) {
+				in := productionInput(t, step)
+				grant := natsgrant.Listener(testMachine)
+				executor, err := natsgrant.ListenerExecutor(testMachine)
+				require.NoError(t, err)
+				grant.Publish = append(grant.Publish, executor.Publish...)
+				grant.Subscribe = append(grant.Subscribe, executor.Subscribe...)
+				grant.PublishDeny = append(grant.PublishDeny, executor.PublishDeny...)
+				grant.SubscribeDeny = append(grant.SubscribeDeny, executor.SubscribeDeny...)
+				setJudgedGrant(&in, natslayout.Occupant{Kind: natsgrant.KindListener, User: "service"}, grant)
+				requireNoRefusal(t, Check(in), rule)
+			})
+			for _, row := range []struct {
+				name  string
+				grant natsgrant.Permissions
+			}{
+				{"exact-denies", natsgrant.Permissions{
+					Publish:       []string{">"},
+					PublishDeny:   []string{executeSubject, replyPrefix},
+					Subscribe:     []string{">"},
+					SubscribeDeny: []string{executeSubject, replyPrefix},
+				}},
+				{"overlap-with-full-denies", natsgrant.Permissions{
+					Publish:       []string{"_INBOX_envoy.*.service.>", "envoy.roles.v1.*"},
+					PublishDeny:   []string{executeSubject, replyPrefix},
+					Subscribe:     []string{"envoy.roles.v1.* envoy-role-executors", "_INBOX_envoy.>"},
+					SubscribeDeny: []string{executeSubject, replyPrefix},
+				}},
+				{"only-reply-overlap-denied", natsgrant.Permissions{
+					Publish:     []string{"_INBOX_envoy.role-storage.service.reply"},
+					PublishDeny: []string{"_INBOX_envoy.role-storage.service.reply"},
+					Subscribe:   []string{"example.unused"},
+				}},
+				{"unrelated-subjects", natsgrant.Permissions{
+					Publish:   []string{"_INBOX_envoy.role-storage-other.service.reply"},
+					Subscribe: []string{"envoy.roles.v1.execute.extra"},
+				}},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					in := productionInput(t, step)
+					setJudgedGrant(&in, natslayout.Occupant{Kind: natslayout.KindStatic, User: "custom"}, row.grant)
+					requireNoRefusal(t, Check(in), rule)
+				})
+			}
+		})
+	}
+}
+
+func TestRoleSharedWakeCrossingIsExactAndAccountBound(t *testing.T) {
+	for _, step := range []natslayout.Step{firstHold, containment} {
+		t.Run(string(step), func(t *testing.T) {
+			t.Run("role-shared-wake", func(t *testing.T) {
+				in := productionInput(t, step)
+				role := mustAccount(t, &in.Layout, natslayout.RoleAccount)
+				if !slices.ContainsFunc(role.ServiceImports, func(i natslayout.ServiceImport) bool { return i.Subject == bus.LegionWakeTopic }) {
+					importService(t, &in.Layout, natslayout.RoleAccount, natslayout.JetStreamAccount, bus.LegionWakeTopic, "")
+				}
+				requireNoRefusal(t, Check(in), RuleWakeCrossing)
+			})
+			t.Run("role-second-occupant", func(t *testing.T) {
+				in := productionInput(t, step)
+				role := mustAccount(t, &in.Layout, natslayout.RoleAccount)
+				if !slices.ContainsFunc(role.ServiceImports, func(i natslayout.ServiceImport) bool { return i.Subject == bus.LegionWakeTopic }) {
+					importService(t, &in.Layout, natslayout.RoleAccount, natslayout.JetStreamAccount, bus.LegionWakeTopic, "")
+				}
+				place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindRoleRPC, User: natscred.RoleRPCUser}, natslayout.RoleAccount)
+				requireRefusal(t, Check(in), RuleWakeCrossing, bus.LegionWakeTopic)
+			})
+			for _, row := range []struct {
+				name, from, subject, alias string
+				stream                     bool
+			}{
+				{"fanout-shared-wake", natslayout.FanoutAccount, "notifications.legion.wake", "", false},
+				{"serving-shared-wake", natslayout.ServingAccount, "notifications.legion.wake", "", false},
+				{"role-aliased-wake", natslayout.RoleAccount, "notifications.legion.wake", "other.wake", false},
+				{"role-broad-wake", natslayout.RoleAccount, "notifications.legion.>", "", false},
+				{"role-project-wake", natslayout.RoleAccount, "notifications.legion.*.wake", "", false},
+				{"role-private-wake", natslayout.RoleAccount, bus.PrivateLegionWakeSubjects(), "", false},
+				{"role-stream-wake", natslayout.RoleAccount, "notifications.legion.wake", "", true},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					in := productionInput(t, step)
+					if row.stream {
+						importStream(t, &in.Layout, natslayout.JetStreamAccount, row.from, row.subject, natslayout.SameName())
+					} else {
+						importService(t, &in.Layout, row.from, natslayout.JetStreamAccount, row.subject, row.alias)
+					}
+					requireRefusal(t, Check(in), RuleWakeCrossing, row.subject)
+				})
+			}
+		})
+	}
+}
+
+func TestTheVerifierAcceptsOnlyRoleMarksReconciledLiteral(t *testing.T) {
+	const get = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.marks-reconciled"
+	for _, step := range []natslayout.Step{firstHold, containment} {
+		t.Run(string(step), func(t *testing.T) {
+			holder := natslayout.StoreAccount
+			if step == firstHold {
+				holder = natslayout.JetStreamAccount
+			}
+			in := productionInput(t, step)
+			role := mustAccount(t, &in.Layout, natslayout.RoleAccount)
+			if !slices.ContainsFunc(role.ServiceImports, func(i natslayout.ServiceImport) bool { return i.Subject == get }) {
+				importService(t, &in.Layout, natslayout.RoleAccount, holder, get, "")
+			}
+			refusals := Check(in)
+			requireNoRefusal(t, refusals, RuleFanoutCrossing)
+			requireNoRefusal(t, refusals, RuleBookingImport)
+			for _, row := range []struct{ name, account, from, subject, alias string }{
+				{"clients", natslayout.ClientsAccount, holder, get, ""},
+				{"serving", natslayout.ServingAccount, holder, get, ""},
+				{"fanout", natslayout.FanoutAccount, holder, get, ""},
+				{"wrong-holder", natslayout.RoleAccount, natslayout.ServingAccount, get, ""},
+				{"aliased", natslayout.RoleAccount, holder, get, "other.reconciled"},
+				{"wildcard-key", natslayout.RoleAccount, holder, fanoutStreamGet + ".$KV.envoy_fanout.*", ""},
+				{"wildcard-tail", natslayout.RoleAccount, holder, fanoutStreamGet + ".$KV.envoy_fanout.>", ""},
+				{"wildcard-stream", natslayout.RoleAccount, holder, "$JS.API.DIRECT.GET.*.$KV.envoy_fanout.marks-reconciled", ""},
+				{"stream-level", natslayout.RoleAccount, holder, fanoutStreamGet, ""},
+				{"fanout-info", natslayout.RoleAccount, holder, "$JS.API.STREAM.INFO.KV_envoy_fanout", ""},
+				{"fanout-msg-get", natslayout.RoleAccount, holder, "$JS.API.STREAM.MSG.GET.KV_envoy_fanout", ""},
+				{"other-key", natslayout.RoleAccount, holder, fanoutStreamGet + ".$KV.envoy_fanout.wake-key", ""},
+				{"checkpoint", natslayout.RoleAccount, holder, checkpointOneKeyGet, ""},
+				{"put", natslayout.RoleAccount, holder, "$KV.envoy_fanout.marks-reconciled", ""},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					in := productionInput(t, step)
+					importService(t, &in.Layout, row.account, row.from, row.subject, row.alias)
+					requireRefusal(t, Check(in), RuleFanoutCrossing, row.subject)
+				})
+			}
+			t.Run("stream-import", func(t *testing.T) {
+				in := productionInput(t, step)
+				importStream(t, &in.Layout, natslayout.RoleAccount, holder, get, natslayout.SameName())
+				requireRefusal(t, Check(in), RuleFanoutCrossing, get)
+			})
+		})
+	}
+}
+
+func TestTheVerifierRefusesOwnerWakeImportsOutsideItsWriters(t *testing.T) {
+	const wake = "notifications.envoy.ownerwake.*"
+	type shape struct {
+		name, from, subject, alias, refused string
+		local                               natslayout.Local
+		stream                              bool
+	}
+	var shapes []shape
+	for _, pattern := range []string{wake, "notifications.envoy.ownerwake.owner", "notifications.envoy.ownerwake.>", "notifications.envoy.*.*", "notifications.>", ">"} {
+		shapes = append(shapes, shape{name: pattern, from: natslayout.JetStreamAccount, subject: pattern, refused: pattern})
+	}
+	shapes = append(shapes,
+		shape{name: "aliased-target", from: natslayout.JetStreamAccount, subject: wake, alias: "ordinary.wake", refused: wake},
+		shape{name: "aliased-local", from: natslayout.JetStreamAccount, subject: "ordinary.wake", alias: "notifications.envoy.ownerwake.owner", refused: "ordinary.wake"},
+		shape{name: "stream", from: natslayout.FanoutAccount, subject: wake, stream: true, local: natslayout.SameName(), refused: wake},
+		shape{name: "mapped-stream", from: natslayout.FanoutAccount, subject: "ordinary.wake", stream: true, local: natslayout.MapTo("notifications.envoy.ownerwake.owner"), refused: "notifications.envoy.ownerwake.owner"},
+		shape{name: "through-role", from: natslayout.RoleAccount, subject: wake, refused: wake},
+	)
+	for _, step := range []natslayout.Step{firstHold, containment} {
+		t.Run(string(step), func(t *testing.T) {
+			base := productionInput(t, step)
+			for _, account := range base.Layout.Accounts {
+				if account.Name == natslayout.RoleAccount || account.Name == natslayout.FanoutAccount {
+					continue
+				}
+				for _, shape := range shapes {
+					t.Run(account.Name+"/"+shape.name, func(t *testing.T) {
+						in, reached := base, shape.from
+						in.Layout.Accounts = slices.Clone(base.Layout.Accounts)
+						importer := mustAccount(t, &in.Layout, account.Name)
+						if shape.stream {
+							reached = account.Name
+							importer.StreamImports = append(slices.Clone(importer.StreamImports), natslayout.StreamImport{Subject: shape.subject, From: shape.from, Local: shape.local})
+						} else {
+							importer.ServiceImports = append(slices.Clone(importer.ServiceImports), natslayout.ServiceImport{Subject: shape.subject, From: shape.from, Alias: shape.alias})
+						}
+						j := newJudge(in)
+						ownerWakeCrossing(j)
+						require.Len(t, j.refusals, 1)
+						require.Equal(t, RuleWakeCrossing, j.refusals[0].Rule)
+						require.Equal(t, reached, j.refusals[0].Account)
+						require.Equal(t, shape.refused, j.refusals[0].Subject)
+					})
+				}
+			}
+			for _, account := range []string{natslayout.RoleAccount, natslayout.FanoutAccount} {
+				t.Run(account+"/exact", func(t *testing.T) {
+					in := productionInput(t, step)
+					a := mustAccount(t, &in.Layout, account)
+					if !slices.ContainsFunc(a.ServiceImports, func(i natslayout.ServiceImport) bool { return i.Subject == wake }) {
+						importService(t, &in.Layout, account, natslayout.JetStreamAccount, wake, "")
+					}
+					requireNoRefusal(t, Check(in), RuleWakeCrossing)
+				})
+				t.Run(account+"/second-occupant", func(t *testing.T) {
+					in := productionInput(t, step)
+					a := mustAccount(t, &in.Layout, account)
+					if !slices.ContainsFunc(a.ServiceImports, func(i natslayout.ServiceImport) bool { return i.Subject == wake }) {
+						importService(t, &in.Layout, account, natslayout.JetStreamAccount, wake, "")
+					}
+					place(&in.Layout, roleNonWriter, account)
+					requireRefusal(t, Check(in), RuleWakeCrossing, wake)
+				})
+				for _, row := range []struct{ name, subject, alias, from string }{
+					{"broad", "notifications.envoy.ownerwake.>", "", natslayout.JetStreamAccount},
+					{"alias", wake, "ordinary.wake", natslayout.JetStreamAccount},
+					{"local-alias", "ordinary.wake", "notifications.envoy.ownerwake.owner", natslayout.JetStreamAccount},
+					{"wrong-holder", wake, "", natslayout.ServingAccount},
+				} {
+					t.Run(account+"/"+row.name, func(t *testing.T) {
+						in := productionInput(t, step)
+						importService(t, &in.Layout, account, row.from, row.subject, row.alias)
+						requireRefusal(t, Check(in), RuleWakeCrossing, row.subject)
+					})
+				}
+			}
+		})
+	}
+}
+
+func TestRoleMarksOwnerWakeFamilyNamesBothWriterAccounts(t *testing.T) {
+	require.Empty(t, UncoveredCaptures([]string{"notifications.envoy.ownerwake.>"}))
+	family, ok := Covered("notifications.envoy.ownerwake.owner")
+	require.True(t, ok)
+	require.Equal(t, reviewed.ClassNeverJoins, family.Class)
+	require.ElementsMatch(t, []string{"fanout", "role-storage"}, family.Writers)
+	for _, step := range []string{"first-hold", "containment"} {
+		require.ElementsMatch(t, []string{"FANOUT", "ROLE"}, family.WriterAccounts[step])
+		require.Equal(t, "JETSTREAM", family.CaptureAccount[step])
+	}
+	require.NotContains(t, reviewed.ClosedCrossings(), "notifications.envoy.ownerwake.*")
+	require.NotContains(t, reviewed.ClosedCrossings(), "notifications.envoy.ownerwake.>")
+	grant := reviewed.WriterGrants()[reviewed.IdentityRoleStorage]
+	require.True(t, publishes(grant, "notifications.envoy.ownerwake.owner"))
+}

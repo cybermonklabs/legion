@@ -190,6 +190,8 @@ func (i *Issuer) Handle(pattern string, handler http.Handler) {
 	i.mux.Handle(pattern, handler)
 }
 
+func (i *Issuer) ServeHTTP(w http.ResponseWriter, r *http.Request) { i.mux.ServeHTTP(w, r) }
+
 func (i *Issuer) PublishKey(t TB, kid string) *Key {
 	t.Helper()
 	key := NewKey(t, kid)

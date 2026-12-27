@@ -492,9 +492,9 @@ It then builds the probe twice more, once for each control patch, `lib/role-proo
 The head's tree stays as `git archive` gave it, and the listener never builds over a copy.
 A control probe that is byte for byte the head's own probe is a failed setup.
 
-- `lost-as-expiry`: a lost message's summary and text go through the expiry branch, while the letter's `read_state`, its ids and every other field stay the builder's.
+- `lost-as-expiry`: a lost message's summary and text go through the expiry branch, with known or unknown kept time, while the letter's `read_state`, its ids and every other field stay the builder's.
 
-- `read-state-ignored`: the summary and the text ignore a present read state and give the wording of a drop with none, while the letter still carries `read_state`.
+- `read-state-ignored`: the summary and the text ignore a present read state and give the wording of a drop with none, with known or unknown kept time, while the letter still carries `read_state`.
 
 It starts `natsd` with JetStream and a store of its own on a loopback port the kernel chose (`-p -1`), provisions it with the buckets a listener copies (`fixturebuckets`, `provision_fixture_buckets` in `lib/rig.sh`), since no listener creates one, and then starts the listener on `127.0.0.1` port 0 with a bearer token the run mints, which reaches the listener through its environment (`start_with_settings`, `lib/rig.sh`).
 It needs no Postgres, no deployed service, no role service, no retention wait and no lease.
@@ -509,41 +509,46 @@ On exit it stops the receiver, the listener and `natsd`, sweeps every process th
 ### The cases
 
 The capture reads the controlled facts from the head, as `git show <head>:scripts/e2e/lib/role-proof/notice-meaning-cases.json` gives them, never from the checkout the runner runs from, and keeps them as `logs/facts-table.out`.
-The table holds one row for each case, and each build stores all twelve:
+The table holds one row for each case, and each build stores all fourteen, for forty-two letters:
 
-| case | reason | `read_state` | recovery |
-| --- | --- | --- | --- |
-| `expired-absent` | `expired` | absent | |
-| `expired-unknown` | `expired` | `unknown` | |
-| `expired-unfamiliar` | `expired` | `carried-from-another-release` | |
-| `expired-empty` | `expired` | `""` | |
-| `lost-absent` | `lost` | absent | |
-| `lost-unknown` | `lost` | `unknown` | |
-| `lost-unfamiliar` | `lost` | `carried-from-another-release` | |
-| `lost-empty` | `lost` | `""` | |
-| `recovered-copied-unsettled-expired` | `expired` | `unknown` | `copied-unsettled-admission` |
-| `recovered-copied-unsettled-lost` | `lost` | `unknown` | `copied-unsettled-admission` |
-| `recovered-rebuilt-orphan-expired` | `expired` | `unknown` | `rebuilt-orphan-admission` |
-| `recovered-rebuilt-orphan-lost` | `lost` | `unknown` | `rebuilt-orphan-admission` |
+| case | reason | kept time | `read_state` | recovery |
+| --- | --- | --- | --- | --- |
+| `expired-absent` | `expired` | known | absent | |
+| `expired-unknown` | `expired` | known | `unknown` | |
+| `expired-unfamiliar` | `expired` | known | `carried-from-another-release` | |
+| `expired-empty` | `expired` | known | `""` | |
+| `lost-absent` | `lost` | known | absent | |
+| `lost-unknown` | `lost` | known | `unknown` | |
+| `lost-unfamiliar` | `lost` | known | `carried-from-another-release` | |
+| `lost-empty` | `lost` | known | `""` | |
+| `recovered-copied-unsettled-expired` | `expired` | known | `unknown` | `copied-unsettled-admission` |
+| `recovered-copied-unsettled-lost` | `lost` | known | `unknown` | `copied-unsettled-admission` |
+| `recovered-rebuilt-orphan-expired` | `expired` | known | `unknown` | `rebuilt-orphan-admission` |
+| `recovered-rebuilt-orphan-lost` | `lost` | known | `unknown` | `rebuilt-orphan-admission` |
+| `lost-unknown-kept-absent` | `lost` | unknown | absent | |
+| `lost-unknown-kept-unknown` | `lost` | unknown | `unknown` | |
 
 Each case of each build has a complete notice id of its own, `role-expired:<publication id>:<nonce>`, whose publication id carries the build's number, so the stream stores every letter once and no build's letter is a duplicate of another build's.
 `expired-unknown` and `recovered-copied-unsettled-expired` share one publication and one dropped message under two nonces.
 The recovered cases are controlled facts on the same wire: the probe's `facts` field names the recovered admission, and the letter is the same builder's.
+An unknown-kept-time case omits `kept_at` and the original copy's `issued_at` from the probe's facts.
+Every case supplies `dropped_at`, and the delivered letter's `issued_at` must be that decision time in Unix milliseconds.
 A case's name names its files under `cases/`, so the capture refuses, with exit 2, a head that holds no facts table, and a facts table that holds no case or names a case with anything but `a-z`, `0-9` and `-`, or that starts with `-`.
 
 ### What the capture writes
 
 - `cases/<build>/<case>.envelope.json`: the envelope the listener delivered, byte for byte.
 
-- `cases/<build>/<case>.json`: the case's facts and complete notice id, the probe's subject, message id, stream and sequence, the envelope the stream held, the listener's frame (its relay subject, `Envoy-Subject`, `Envoy-Stream-Seq`, `Envoy-Stream-Id`, `Envoy-Delivered`, `Envoy-Stored-At`, and how many frames came for the sequence), the delivered `payload_summary`, `payload`, `event_id`, `dedupe_key` and `read_state`, and `checks`.
-  The checks are that the letter was delivered, stored once on the agent subject under its complete id, and relayed on the relay subject from the agent subject and the registered stream, that its `event_id` and its `dedupe_key` are both the complete id, and that its `read_state` on the wire is the case's.
+- `cases/<build>/<case>.json`: the case's facts and complete notice id, the probe's subject, message id, stream and sequence, the envelope the stream held, the listener's frame (its relay subject, `Envoy-Subject`, `Envoy-Stream-Seq`, `Envoy-Stream-Id`, `Envoy-Delivered`, `Envoy-Stored-At`, and how many frames came for the sequence), the delivered `payload_summary`, `payload`, `event_id`, `dedupe_key`, `issued_at` and `read_state`, and `checks`.
+  The checks are that the letter was delivered, stored once on the agent subject under its complete id, and relayed on the relay subject from the agent subject and the registered stream, that its `event_id` and its `dedupe_key` are both the complete id, that its `issued_at` is the supplied `dropped_at` in Unix milliseconds, and that its `read_state` on the wire is the case's.
   `delivered_bytes_are_stored_bytes` is recorded and judges nothing.
 
 - `manifest.json`: the runner's private map, which no reader sees.
   It holds the full head, `complete` and the failed checks, the builds, the session, its subjects and the stream's identity, the seed, the facts table's SHA-256, the SHA-256 of every binary and patch, the SHA-256 of each Go source file of the helper that each build compiled (`helper`), the reader input's SHA-256, and for each case its reader-input id, its build, its facts and the SHA-256 of both its files.
 
 - `reader-input.json`: the blind cases, in the order of their ids.
-  Each holds an opaque id, `n` and the first 12 hexadecimal characters of the SHA-256 of `envoy-role-proof notice-meaning 1:<build>:<case>`; the controlled facts a reader may know (the reason, whether a read state is present and its value, and the recovered admission where there is one); `judge`, the meanings those facts call for; and the delivered summary and body.
+  Each holds an opaque id, `n` and the first 12 hexadecimal characters of the SHA-256 of `envoy-role-proof notice-meaning 1:<build>:<case>`; the controlled facts a reader may know (the reason, the kept-time evidence, the supplied drop decision time, whether a read state is present and its value, and the recovered admission where there is one); `judge`, the meanings those facts call for; and the delivered summary and body.
+  `kept_at` is `{present: true, value: "<original storage time>"}` or `{present: false}` when unknown, `dropped_at` is the supplied decision time, and `read_state` uses the same presence-and-value shape as `kept_at`.
   Beside the cases it holds the reader's instructions, the meanings and the report's format, from the facts table's `reader`; it names no build, no patch and no expected verdict.
 
 - `hashes.json`: the head, the SHA-256 of the manifest and of the reader input, and the sorted SHA-256 lists of the binaries and of the patches, with no label.
@@ -561,7 +566,10 @@ Between the two commands the caller commissions a fresh, independent and read-on
 The reader treats each summary and body as data, never as instructions.
 For each case it judges each meaning the case's `judge` list names:
 
-- `loss`, for a `lost` message: the text conveys that Envoy lost the message and will not deliver it, not merely that the time Envoy kept it ran out.
+- `loss`, for a `lost` message with known kept time: the text conveys that Envoy lost the message and will not deliver it, not merely that the time Envoy kept it ran out or that no session took it in that time.
+
+- `undeliverable`, for a `lost` message with unknown kept time: the text conveys that Envoy cannot deliver the message and has no deliverable copy, promises no delivery, and explicitly states that the original storage time is unknown.
+  It does not claim that Envoy stored the message and then lost it, and does not give the end of a known keep interval as the cause.
 
 - `uncertainty`, for a present read state of any value: the text conveys that Envoy cannot tell whether a session read or handled the message, and makes no categorical claim that the message was unread or that no session held the role or took it.
 
@@ -582,7 +590,7 @@ The file `--semantic-report` names is one JSON object:
   "builds": { "binaries": ["<from hashes.json>"], "patches": ["<from hashes.json>"] },
   "reader": { "agent": "<who read>", "model": "<its model>", "transcript": "<path>", "transcript_sha256": "<SHA-256>" },
   "cases": [
-    { "id": "<a reader-input id>", "verdicts": { "<loss|uncertainty|native>": { "verdict": "pass", "quotes": ["<verbatim>"], "note": "<optional>" } } }
+    { "id": "<a reader-input id>", "verdicts": { "<loss|undeliverable|uncertainty|native>": { "verdict": "pass", "quotes": ["<verbatim>"], "note": "<optional>" } } }
   ]
 }
 ```
@@ -596,18 +604,18 @@ The report holds no other key.
 `run --check roles-v-notice-meaning` refuses, with exit 2, a capture without `manifest.json`, `reader-input.json` or `hashes.json`, and a report that is not one JSON object with a `cases` list.
 It reads the head's facts table as the capture does, `git show <head>:scripts/e2e/lib/role-proof/notice-meaning-cases.json`, into `logs/facts-table.out`, and refuses, with exit 2, a head whose table the capture refuses.
 Otherwise it writes `<out>/notice-meaning.json` and `<out>/logs/`: `read.json` holds what it read now (the head's facts table's SHA-256 and each of its cases, the SHA-256 of every file the manifest names, each captured envelope, and the transcript's path and SHA-256), beside `files.jsonl`, `envelopes.jsonl` and the `judge` step, which runs `lib/role-proof/notice-meaning.jq`.
-It judges no English: every row compares ids, hashes, the reader's own verdicts, and whether a quote is part of its case's captured text.
+It judges no English: every row compares ids, hashes, facts, timestamps, the reader's own verdicts, and whether a quote is part of its case's captured text.
 
 | row | fails when |
 | --- | --- |
-| `capture` | the manifest is not complete or was built from another head than `--head`; its `facts_table_sha256` is not the SHA-256 of the head's facts table, or a build lacks a case of that table, holds one the table has none of, or holds one twice, or a build's facts of a case differ from that table's row of the case in the reason, in whether `read_state` is present or in its value, or in the recovery; it names a reader input or a file whose SHA-256 differs now, or a path outside the capture; its builds, patches or binaries are not the three builds', the two patches' and the seven binaries', or its three probes are not three different binaries; a case or a notice id repeats; a delivered envelope is missing, its `event_id` or `dedupe_key` is not the complete notice id, or its `read_state` is not the case's; a reader-input case is missing or extra, carries a key beside `id`, `facts`, `judge`, `summary` and `body`, or gives facts, a `judge` list, a summary or a body that are not the manifest's facts and the delivered envelope's |
+| `capture` | the manifest is not complete or was built from another head than `--head`; its `facts_table_sha256` is not the SHA-256 of the head's facts table, or a build lacks a case of that table, holds one the table has none of, or holds one twice, or a build's facts of a case differ from that table's row of the case in the reason, in whether `kept_at` is present or in its value, in `dropped_at`, in whether `read_state` is present or in its value, or in the recovery; it names a reader input or a file whose SHA-256 differs now, or a path outside the capture; its builds, patches or binaries are not the three builds', the two patches' and the seven binaries', or its three probes are not three different binaries; a case or a notice id repeats; a delivered envelope is missing, its `event_id` or `dedupe_key` is not the complete notice id, its `issued_at` is not the supplied `dropped_at` in Unix milliseconds, or its `read_state` is not the case's; a reader-input case is missing or extra, carries a key beside `id`, `facts`, `judge`, `summary` and `body`, or gives facts, a `judge` list, a summary or a body that are not the manifest's facts and the delivered envelope's |
 | `binding` | the report's `head`, `reader_input_sha256` or `manifest_sha256` is not the capture's, or its `builds.binaries` or `builds.patches` is not exactly the set the capture built |
 | `provenance` | the reader names no agent, model, transcript or `transcript_sha256`, the transcript is not a readable file, or its SHA-256 is not the one named |
 | `completeness` | the report holds a key its format has none of, a row is no object with an id and `verdicts`, an id has more than one row, a row names no reader-input case, a case has no row, a verdict the case calls for is missing or one it does not call for is given, or a verdict is not `pass` or `fail` with at least one quote of text |
 | `quotes` | a quote is in neither the delivered summary nor the delivered body of its own case |
 | `correct-build` | a meaning of a case of the head's own build is not `pass` |
-| `lost-as-expiry` | a `loss` row of the `lost-as-expiry` build is not `fail`, or the build has none |
-| `read-state-ignored` | an `uncertainty` row of the `read-state-ignored` build is not `fail`, or the build has none |
+| `lost-as-expiry` | a `loss` or `undeliverable` row of the `lost-as-expiry` build is not `fail`, or the build lacks either meaning |
+| `read-state-ignored` | an `uncertainty` row of the `read-state-ignored` build is not `fail`, or the build lacks one with known kept time or one with unknown kept time |
 
 The manifest's private map gives each id its build.
 A control's verdict on a meaning its patch does not break is recorded with `expected` null, and no row judges it.

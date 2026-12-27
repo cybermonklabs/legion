@@ -61,7 +61,11 @@ func serviceTokenVerifier(boot bootConfig, options ...oidc.LazyOption) *oidc.Ver
 	if len(boot.OIDCIssuers) == 0 {
 		return nil
 	}
-	return oidc.NewVerifierSet(boot.OIDCIssuers, boot.OIDCAudience, append(oidcOptions(boot), options...)...)
+	configured := oidcOptions(boot)
+	if len(boot.OIDCIssuerSockets) > 0 {
+		configured = append(configured, oidc.WithIssuerSockets(boot.OIDCIssuerSockets))
+	}
+	return oidc.NewVerifierSet(boot.OIDCIssuers, boot.OIDCAudience, append(configured, options...)...)
 }
 
 func oidcOptions(boot bootConfig) []oidc.LazyOption {

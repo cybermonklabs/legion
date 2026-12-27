@@ -300,70 +300,6 @@ func roleOfTopic(topic string) (string, bool) {
 	return role, true
 }
 
-// renewRoleClaim writes role's claim back with its renewal moved to registeredAt, or to now where
-// registeredAt is zero (RenewRoleClaims says why), conditional on the very
-// revision this call read it at, and only while the stored claim still names sessionID as its
-// holder and the process it names answers to clientInstanceID. It reports whether it wrote. Which
-// roles it is asked about is RenewRoleClaims' set, from the registration's interest record and
-// the role claim copy; whether one is renewed is this read of its record alone. A registration
-// that states a process renews the claim naming that very process (RoleClaim.HeldByProcess), and
-// adopts one naming none by writing its instance in, while no registration that states no
-// process has renewed it (RoleClaim.RenewedWithoutProcess): the first registration of its
-// session after it was written, after which every renewal takes the first arm. A registration
-// that states no process renews the claims of its session that name none, leaving them naming
-// none and noting that renewal, and matches no claim that names one - an absent instance names
-// no process, so it can neither be a holder's heartbeat nor adopt what another process holds.
-// Once its holder has renewed a claim that names no process so, a registration that states a
-// process is no longer the claim's first heartbeat: it may be a second process that resumed the
-// session's id while the holder still answers, and it leaves the claim as it stands.
-//
-// A claim marked handed back (RoleClaim.HandedBack) is renewed by nobody, its own process
-// included: the mark is the release's word that the holder gave the role up, so the claim ages
-// out and the role claim reaper frees the role one live window and up to one reap interval
-// later. A claim naming another session or another process is left exactly as it stands - the
-// renewal is the holder's own heartbeat, and no other process's heartbeat may move it - and so
-// is a role with no claim record at all, which the read answers as a zero claim and so a zero
-// revision (RoleClaim).
-//
-// A renewal writes RenewedAt, on adoption ClientInstanceID, and on a renewal that states no
-// process RenewedWithoutProcess. An adoption, and a renewal of a claim that carries no epoch
-// (RoleClaim.HolderEpoch 0, granted by a build before the holder epoch), which binds one to it,
-// also write a raised epoch (raiseHolderEpoch, applyRaisedEpoch): into the grant id's prefix
-// where the grant id carries one, else into BoundEpoch (holder_epoch) paired with BoundGrantID
-// (holder_epoch_grant_id), raising from claim.epochFloor(), with RenewedAt registeredAt as for
-// any renewal, or where registeredAt is zero the registry's clock. A raise whose clock wait
-// outlasts ctx writes nothing and is a failure
-// of the renewal (ErrRoleEpochAheadOfClock). HolderSessionID, ClaimedAt, PreviousSessionID and
-// the grant id's random part are the claim's own provenance and are carried over untouched, so a
-// renewal never re-dates a claim, rewrites who took it from whom, or reads as a grant of its own
-// to a hand-back that read the claim before it (Registry.markRoleClaimHandedBack,
-// RoleClaim.sameGrant). A claim with no grant id, which an earlier build wrote, keeps none.
-//
-// A lost compare-and-swap (bus.IsCASConflict for the wrong last sequence, nats.ErrKeyNotFound for
-// a claim deleted in between) means another claim landed after this call read the record. The
-// renewal is dropped and reported, never retried over a fresh read: the record is now another
-// claimant's, and a renewal retried into it would stamp this process's heartbeat on a claim it
-// does not hold. The next registration renews the claim that stands, if it is still this
-// session's. That is what this write says by allowing one attempt of writeRoleClaim, the loop
-// the release's delete and the hand-back's mark send their writes through, where each of those
-// reads a lost race as a record to weigh again. The drop is answered too, with the role and the
-// revision of the claim it read (DroppedRenewal); every other renewal answers nil there.
-//
-// stated is the holder epoch the registration states for role (HolderEpochs.of). A statement
-// reads the claim from the role bucket stream's leader, refuses a claim that carries a later
-// epoch before the write, and after a write that lost its compare-and-swap reads the claim once
-// more from the leader rather than only reporting the lost write (writeRoleClaim): either refusal
-// writes nothing and answers errRoleEffectSuperseded, which is no renewal failure and is not
-// recorded as one. The zero statement states none: its claim is read with a direct get and is
-// never refused as superseded.
-//
-// A read of the claim that did not answer or failed - ErrMalformedRoleClaim and a key the bus
-// refuses included - and a write that did not answer or failed are this renewal's failures: each
-// is returned naming role and recorded against role and sessionID (renewalFailures.record),
-// since such a claim may be sessionID's and is then not renewed. A lost compare-and-swap, a claim
-// of another session or process, a handed-back claim and a role with no claim record are none:
-// the record said what stands, and nothing of sessionID's went unrenewed. A write that landed
-// clears the record of role for sessionID (renewalFailures.clear).
 func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientInstanceID string, registeredAt int64, stated roleEpochStatement) (bool, *DroppedRenewal, error) {
 	key := renewalFailureKey{role: role, sessionID: sessionID}
 	claim, err := stated.readClaim(ctx, r, role)
@@ -385,27 +321,27 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 			}
 			return claim.HeldByProcess(clientInstanceID)
 		},
-		send: func(ctx context.Context, claim RoleClaim) (uint64, error) {
+		build: func(ctx context.Context, claim RoleClaim) (roleMutation, error) {
 			renewed := claim
+			kind := roleMutationRenewal
 			adopting := claim.ClientInstanceID == "" && clientInstanceID != ""
+			if adopting {
+				kind = roleMutationAdoption
+			}
 			renewed.ClientInstanceID = clientInstanceID
 			renewed.RenewedWithoutProcess = clientInstanceID == ""
 			renewed.RenewedAt = registeredAt
 			if adopting || claim.HolderEpoch() == 0 {
 				newEpoch, _, raiseErr := r.raiseHolderEpoch(ctx, claim.epochFloor())
 				if raiseErr != nil {
-					return 0, fmt.Errorf("%w: %w", ErrRoleEpochAheadOfClock, raiseErr)
+					return roleMutation{}, fmt.Errorf("%w: %w", ErrRoleEpochAheadOfClock, raiseErr)
 				}
 				applyRaisedEpoch(&renewed, newEpoch)
 			}
 			if registeredAt == 0 {
 				renewed.RenewedAt = r.now().UnixMilli()
 			}
-			data, err := encodeRoleClaim(renewed)
-			if err != nil {
-				return 0, err
-			}
-			return r.roles().UpdateWithin(ctx, role, data, claim.Revision)
+			return roleMutation{kind: kind, after: knownRoleClaim(renewed)}, nil
 		},
 		landed: func(_ RoleClaim, revision, epoch uint64) { r.setOwnRoleHolder(role, sessionID, revision, epoch) },
 	})

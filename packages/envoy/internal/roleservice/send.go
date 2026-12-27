@@ -6,11 +6,63 @@ import (
 	"errors"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roleservice/generation"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
+
+func (e *Engine) admissionHolder(ctx context.Context, caller Caller, active rolelease.Active, now time.Time, in *rolelease.SendAdmissionInput) error {
+	if active.Holder == nil {
+		return nil
+	}
+	state, mark, err := e.holderState(ctx, *active.Holder, now)
+	if err != nil {
+		return err
+	}
+	in.Holder = rolelease.SnapshotHolder(active, state)
+	in.ReadsMarked = e.cfg.Mark != nil && caller.Effective.Kind == native.RoleCallerDaemon
+	if !in.ReadsMarked || state == rolelease.HolderLive {
+		return nil
+	}
+	if mark.State == rolelease.MarkUnknown {
+		// A full marks bucket refuses only a new fence, and a send takes no role, so the standing
+		// fence is enough for it.
+		mark = e.markEvidence(ctx, active.Holder.Session, false)
+	}
+	in.Mark = mark
+	if mark.State == rolelease.MarkStanding {
+		in.MarkApplies = e.markApplicability(ctx, active.Holder.Session, in.Project)
+	}
+	return nil
+}
+
+// copyTooLarge measures the copy with the longest predecessor, so no later tail of its subject
+// makes an admitted copy pass the limit.
+func (e *Engine) copyTooLarge(ctx context.Context, record rolelease.SendRecord) (bool, error) {
+	mailbox, limited := e.cfg.Mailbox.(interface {
+		MaxMessageBytes(context.Context) (int64, error)
+	})
+	if !limited {
+		return false, nil
+	}
+	limit, err := mailbox.MaxMessageBytes(ctx)
+	if err != nil {
+		return false, err
+	}
+	info, err := e.cfg.Mailbox.Info(ctx)
+	if err != nil {
+		return false, err
+	}
+	publish, err := rolelease.SendCopy(record, info.StreamID, rolelease.MaxCounter)
+	if err != nil {
+		return false, err
+	}
+	return int64(bus.MessageBytes(&nats.Msg{Header: nats.Header(publish.Headers.Map()), Data: publish.Body})) > limit, nil
+}
 
 // HandleSend debits the shared budget before lookup and exposes an outcome only after its retention anchor commits.
 func (e *Engine) HandleSend(ctx context.Context, caller Caller, request native.RoleSendRequest) (native.RoleSendAnswer, error) {
@@ -104,22 +156,18 @@ func (e *Engine) HandleSend(ctx context.Context, caller Caller, request native.R
 		if err != nil {
 			return pending(), nil
 		}
-		authority := rolelease.AuthorityMoving
-		var holder *rolelease.HolderSnapshot
+		now := e.cfg.Clock.Now()
+		in := rolelease.SendAdmissionInput{Sender: identity.Sender, Project: request.Project, SourceSession: item.SourceSession, Mode: rolelease.SendMode(request.DeliveryMode), Authority: rolelease.AuthorityMoving}
 		switch record.Mutation() {
 		case rolelease.MutationNoLease:
-			authority = rolelease.AuthorityNoLease
+			in.Authority = rolelease.AuthorityNoLease
 		case rolelease.MutationLeased:
-			authority = rolelease.AuthorityLease
-			if h := record.Authority().Holder; h != nil {
-				state, err := rolelease.HolderStateOf(ctx, *h, e.cfg.Presence, e.cfg.Clock.Now())
-				if err != nil {
-					return pending(), nil
-				}
-				holder = &rolelease.HolderSnapshot{Session: h.Session, Process: h.ClientInstanceID, State: state}
+			in.Authority = rolelease.AuthorityLease
+			if err := e.admissionHolder(ctx, caller, *record.Authority(), now, &in); err != nil {
+				return pending(), nil
 			}
 		}
-		decision, err := rolelease.DecideSendAdmission(rolelease.SendAdmissionInput{Sender: identity.Sender, Project: request.Project, Mode: rolelease.SendMode(request.DeliveryMode), Authority: authority, Holder: holder})
+		decision, err := rolelease.DecideSendAdmission(in)
 		if err != nil {
 			return pending(), nil
 		}
@@ -133,7 +181,7 @@ func (e *Engine) HandleSend(ctx context.Context, caller Caller, request native.R
 		if err != nil {
 			return native.RoleSendAnswer{}, &RequestError{Status: 400, Message: err.Error()}
 		}
-		send := rolelease.CanonicalSend{PublicationID: request.PublicationID, OriginSubject: origin, StatedSender: stated, SenderKind: decision.Caller.Kind, Route: decision.Route, Caller: &decision.Caller, Role: role, Project: request.Project, Envelope: request.Envelope, CreatedAt: e.cfg.Clock.Now()}
+		send := rolelease.CanonicalSend{PublicationID: request.PublicationID, OriginSubject: origin, StatedSender: stated, SenderKind: decision.Caller.Kind, Route: decision.Route, Caller: &decision.Caller, Role: role, Project: request.Project, Envelope: request.Envelope, CreatedAt: now}
 		if send.SenderKind == rolelease.CallerDaemon {
 			send.Notice = &rolelease.DaemonNotice{Topic: item.Topic, Summary: item.PayloadSummary, Payload: item.Payload, DedupeKey: item.DedupeKey}
 		}
@@ -146,7 +194,19 @@ func (e *Engine) HandleSend(ctx context.Context, caller Caller, request native.R
 		case rolelease.ChooseRefusal:
 			_, batch, err = rolelease.AdmitRefusal(lookup.Key, send, *decision.Answer)
 		case rolelease.ChooseCanonical:
-			_, batch, err = rolelease.AdmitSend(lookup.Key, send)
+			var admitted rolelease.SendRecord
+			if admitted, batch, err = rolelease.AdmitSend(lookup.Key, send, *decision.Answer); err != nil {
+				return pending(), nil
+			}
+			if in.TooLarge, err = e.copyTooLarge(ctx, admitted); err != nil {
+				return pending(), nil
+			}
+			if in.TooLarge {
+				if decision, err = rolelease.DecideSendAdmission(in); err != nil {
+					return pending(), nil
+				}
+				_, batch, err = rolelease.AdmitRefusal(lookup.Key, send, *decision.Answer)
+			}
 		case rolelease.ChooseAction:
 			_, batch, err = e.admitAction(ctx, started, lookup.Key, send, rolelease.SendMode(request.DeliveryMode), item)
 		default:
@@ -189,7 +249,15 @@ func (e *Engine) answer(ctx context.Context, started generation.Result, caller C
 		if err != nil {
 			return unavailable(id, rolelease.ConditionPending, e.cfg.LegacyRoleRoute), nil
 		}
-		decision, err := rolelease.AnswerSendRetry(key, read, rolelease.SendRetry{Projects: allowed, Waiting: waiting, LegacyRoleRoute: e.cfg.LegacyRoleRoute}, e.cfg.Clock.Now())
+		retry := rolelease.SendRetry{Projects: allowed, Waiting: waiting, LegacyRoleRoute: e.cfg.LegacyRoleRoute}
+		if record.StagedBy != "" {
+			leaseRecord, leaseErr := rolelease.ReadRoleRecord(ctx, e.cfg.Store, started.Copy.Body.Generation, record.Role)
+			if leaseErr != nil {
+				return unavailable(id, rolelease.ConditionPending, e.cfg.LegacyRoleRoute), nil
+			}
+			retry.Lease = leaseRecord
+		}
+		decision, err := rolelease.AnswerSendRetry(key, read, retry, e.cfg.Clock.Now())
 		if err != nil {
 			return unavailable(id, rolelease.ConditionPending, e.cfg.LegacyRoleRoute), nil
 		}
@@ -230,18 +298,12 @@ func (e *Engine) answer(ctx context.Context, started generation.Result, caller C
 				if h.State == rolelease.HolderStopped {
 					state = string(native.HolderGone)
 				}
-				answer.Holder = &native.RoleSendHolder{Session: h.Session, Process: h.Process, HolderState: state}
-				info, err := rolelease.ParseKey(key)
-				if err != nil {
-					return unavailable(id, rolelease.ConditionPending, e.cfg.LegacyRoleRoute), nil
-				}
-				lease, err := rolelease.ReadRoleRecord(ctx, e.cfg.Store, info.Generation, record.Role)
-				if err != nil {
-					return unavailable(id, rolelease.ConditionPending, e.cfg.LegacyRoleRoute), nil
-				}
-				if active := lease.Authority(); active != nil {
-					answer.Holder.HolderGeneration = active.Pair.Generation
-					answer.Holder.HolderEpoch = active.Pair.Count
+				answer.Holder = &native.RoleSendHolder{
+					Session:          h.Session,
+					Process:          h.Process,
+					HolderGeneration: h.Pair.Generation,
+					HolderEpoch:      h.Pair.Count,
+					HolderState:      state,
 				}
 			}
 			if err := e.right(ctx, started, read.Revision); err != nil {

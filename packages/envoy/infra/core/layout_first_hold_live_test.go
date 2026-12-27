@@ -1387,12 +1387,13 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 						if strings.HasPrefix(local, "envoy.roles.v1.") {
 							switch a.Name {
 							case natslayout.ClientsAccount:
-								require.Equal(t, natslayout.ServingAccount, imp.Account)
-								requireRoleRPCExchange(t, conn(drivers[a.Name]), rpcProvider, send, "driven "+send, true)
-							case natslayout.RoleAccount:
-								require.Equal(t, natslayout.ClientsAccount, imp.Account)
-								require.Equal(t, native.RoleExecuteSubject, send)
-								requireExecuteImport(t, storageRequester, executorProvider)
+								if send == native.RoleExecuteSubject && imp.Type == jwt.Stream {
+									require.Equal(t, natslayout.RoleAccount, imp.Account)
+									requireExecuteImport(t, storageRequester, executorProvider)
+								} else {
+									require.Equal(t, natslayout.ServingAccount, imp.Account)
+									requireRoleRPCExchange(t, conn(drivers[a.Name]), rpcProvider, send, "driven "+send, true)
+								}
 							default:
 								t.Fatalf("no role-service provider for %s's import of %s", a.Name, local)
 							}
@@ -1507,6 +1508,9 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 func importSend(t *testing.T, step, account string, kind jwt.ExportType, local string) string {
 	t.Helper()
 	if kind == jwt.Stream {
+		if account == natslayout.ClientsAccount && local == native.RoleExecuteSubject {
+			return local
+		}
 		if strings.HasPrefix(local, natsgo.InboxPrefix) || strings.HasPrefix(local, natsgrant.ReplyRoot+".") || slices.Contains(natsgrant.CICopyAdvisories(), local) {
 			return instance(local)
 		}
@@ -1538,10 +1542,13 @@ func importSend(t *testing.T, step, account string, kind jwt.ExportType, local s
 			"envoy.roles.v1.read.operator.operator-import",
 			"envoy.roles.v1.send.operator.operator-import",
 			"envoy.roles.v1.complete.listener.listener-import."+strings.Repeat("a", 64),
+			"envoy.roles.v1.claim.listener.listener-import."+strings.Repeat("a", 64),
+			"envoy.roles.v1.release.listener.listener-import."+strings.Repeat("a", 64),
+			natsgrant.RoleStorageInbox+".probe",
 		)
 	}
 	if account == natslayout.RoleAccount {
-		sends = append(sends, native.RoleExecuteSubject)
+		sends = append(sends, bus.LegionWakeTopic)
 	}
 	if account == natslayout.ClientsAccount {
 		for _, carried := range bus.StreamCarriedSubjects() {
@@ -1587,10 +1594,11 @@ func requireExecuteImport(t *testing.T, storage, executor *rigClient) {
 	require.NoError(t, err)
 	require.Equal(t, native.RoleExecuteSubject, execution.Subject)
 	require.Equal(t, "execute through import", string(execution.Data))
-	require.True(t, strings.HasPrefix(execution.Reply, "_R_."), "%s", execution.Reply)
-	require.False(t, strings.HasPrefix(execution.Reply, natsgrant.RoleStorageInbox+"."))
-	requireRefusedPublish(t, executor, execution.Reply, "", []byte("not-authorized"))
-	require.Empty(t, storage.errs.String())
+	require.Equal(t, inbox, execution.Reply)
+	require.NoError(t, executor.Publish(execution.Reply, []byte("executed")))
+	reply, err := replies.NextMsgWithContext(rigContext(t))
+	require.NoError(t, err)
+	require.Equal(t, "executed", string(reply.Data))
 }
 
 func requireOtherRoleCollector(t *testing.T, client, admin *natsgo.Conn, stream jetstream.Stream, operation, sample string) {

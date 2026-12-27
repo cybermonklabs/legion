@@ -227,7 +227,7 @@ Postgres can go on refusing a write that repeats a key through that INVALID inde
 **A migration must leave the release before it able to read and write the schema.**
 The app Deployment in `envoy-infra:gcp:Dispatch` rolls above one replica (`minDispatchReplicas` in `infra/gcp/dispatch.go`) unless `replaceUnderHold` selects `Recreate` in `infra/gcp/dispatch_kube.go`.
 During a roll the new build's migrations run, in `envoy-dispatch migrate` before the rollout or at the new build's boot with `DISPATCH_MIGRATE_STEP` off, while the previous build is still serving, and the previous build's queries also run against the new schema if that build is restarted for a compatible rollback.
-The runner leaves versions it has no file for alone and supplies no compatibility shim (`migrateSet` and `pgmigrate.Reconcile`).
+The ordinary runner leaves versions it has no file for alone and supplies no compatibility shim (`migrateSet` and `pgmigrate.Reconcile`).
 A later build records the first file's identity for a version, which an earlier file in the replaces chain accepts, but an older build can still refuse a different applied checksum.
 Make a schema change in two releases: the expanding migration adds with a default or a backfill, and its release writes both shapes.
 In the same release as the code that depends on a migration, only add: a table, index, trigger, nullable or defaulted column, or a constraint declared `NOT VALID`.
@@ -248,6 +248,15 @@ Ship the contraction no earlier than the following release, once no running buil
 
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
 See the headers of migrations [`0113`](migrations/0113_repo_projects_default_and_issue_repo.up.sql), [`0117`](migrations/0117_architecture_sources_per_repo.up.sql) and [`20261111210103`](migrations/20261111210103_projects_default_assignee_not_null.up.sql) for the stop-the-world upgrade requirements when crossing them.
+
+The installed one-machine lifecycle opts into `WithInstalledSchemaGuard` through `DISPATCH_REQUIRE_KNOWN_SCHEMA=1`.
+That store refuses unknown recorded versions and incompatible recorded identities or applied text under each migration-key acquisition, before migration effects.
+A fresh database may still migrate.
+Before serving, `WithInstalledSchemaReady` checks the recorded schema again under the migration key and opens readiness while holding it.
+Registration and required-assets waits finish before this short callback; holding the key during those waits would block the migrate process that supplies the assets.
+The final check requires recorded versions and uses the canonical identity and baseline rules.
+Connection acquisition, the final key wait and the schema read share `pgmigrate.LockTimeout`; expiration refuses startup before the callback opens readiness.
+It does not freeze the schema after readiness opens or replace deployment quiescence; deferred index builds retain their separate key.
 
 The author must check compatibility; the `twobuild` tests in `cmd/dispatch` boot and exercise the previous release on the migrated schema.
 During a roll the old build's connections may still hold locks that the new build needs, so `pgmigrate.LockTimeout` can fail a step-off boot that would succeed against an idle database after `Recreate` stopped the old pods; a migrate run meets those locks under either strategy, since its Job runs before the Deployment changes.

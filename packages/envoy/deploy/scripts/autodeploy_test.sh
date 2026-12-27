@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 group_names=(env-spellings-1 env-spellings-2 env-reads token-directories env-writer-1 env-writer-2 rollback-1 rollback-2
-  schema-key url-refused-1 url-refused-2 url-accepted latest-selector)
+  schema-key url-refused-1 url-refused-2 url-accepted latest-selector installation)
 if (($# == 1)) && [[ "$1" == --groups ]]; then
   printf '%s\n' "${group_names[@]}"
   exit 0
@@ -75,6 +75,10 @@ EOF
 
 cat >"$bin/jj" <<'EOF'
 #!/usr/bin/env bash
+if [[ "$*" == *'ancestors('*') & commit_id('* ]]; then
+  printf '%s\n' "${AUTODEPLOY_TEST_ANCESTOR:-}"
+  exit 0
+fi
 case "$*" in
   # Like jj's, this fetch writes to standard error when nothing changed, and names a failure there.
   *" git fetch"*)
@@ -1065,6 +1069,60 @@ latest_refused 'non-string revision' 'could not read latest image'
 
 export AUTODEPLOY_TEST_MANIFESTS="$default_manifests"
 unset AUTODEPLOY_TEST_COMMITS
+}
+
+group_installation() {
+  local release="$root/release" state="$root/state.json" calls="$root/lifecycle.log" deployed=2222222222222222222222222222222222222222 waiting tries
+  mkdir -p "$release"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>%q\n' "$calls" >"$release/single-node.sh"
+  chmod +x "$release/single-node.sh"
+  printf '{"release_dir": "%s", "dispatch_image": "%s"}\n' "$release" "$deployed" >"$state"
+  : >"$calls"
+
+  output=$(run_deployer --installation-env) || fail 'the deployer did not name its env file'
+  [[ "$output" == "$compose/.env" ]] || fail "the deployer names $output as its env file, want $compose/.env"
+  printf 'PASS: %s\n' 'the deployer names the env file it follows'
+
+  fresh_env
+  with_line ENVOY_INSTALLATION_STATE "ENVOY_INSTALLATION_STATE=$state"
+  output=$(AUTODEPLOY_TEST_ANCESTOR="$deployed" deploy_once) || fail 'the deployer failed over an installation'
+  if [[ $(<"$calls") != "update --state-file $state --image-tag $default_ref --from-updater" || -s "$log" ]] || grep -q '^pg_dump ' "$argv"; then
+    fail "the deployer did not hand an installation's Dispatch to its lifecycle alone; the lifecycle got: $(<"$calls")"
+  fi
+  printf 'PASS: %s\n' "an installation's Dispatch moves through its lifecycle, and the deployer touches nothing itself"
+
+  : >"$calls"
+  output=$(deploy_once) || fail 'the deployer failed over an installation ahead of main'
+  if [[ "$output" != *"is no ancestor of new-image"* || -s "$calls" || -s "$log" ]]; then
+    fail 'the deployer moved an installation back'
+  fi
+  printf 'PASS: %s\n' 'an installation whose image is no ancestor of the published one is left as it is'
+
+  printf '{"release_dir": "%s", "dispatch_image": "%s"}\n' "$release" "$default_ref" >"$state"
+  output=$(AUTODEPLOY_TEST_ANCESTOR=new-image deploy_once) || fail 'the deployer failed over a current installation'
+  [[ ! -s "$calls" && ! -s "$log" ]] || fail 'the deployer deployed the image that an installation already runs'
+  printf 'PASS: %s\n' 'an installation that runs the published image is left as it is'
+
+  fresh_env
+  exec 8<"$compose"
+  flock 8
+  deploy_once >"$root/waiting.out" 2>&1 8<&- &
+  waiting=$!
+  for ((tries = 0; tries < 300; tries++)); do
+    ! grep -q 'main has a newer published image' "$root/waiting.out" || break
+    sleep 0.1
+  done
+  with_line ENVOY_INSTALLATION_STATE "ENVOY_INSTALLATION_STATE=$state"
+  exec 8<&-
+  if wait "$waiting"; then
+    output=$(<"$root/waiting.out")
+    fail 'the deployer deployed over an installation that took the env file while it waited'
+  fi
+  output=$(<"$root/waiting.out")
+  if [[ "$output" != *"changed while this deploy waited for the deployment lock"* || -s "$log" ]] || grep -q '^pg_dump ' "$argv"; then
+    fail 'the deployer did not wait for the deployment lock, or did not read the env file again after it'
+  fi
+  printf 'PASS: %s\n' 'a deploy waits for the deployment lock and refuses an env file that changed meanwhile'
 }
 
 "group_${group//-/_}"

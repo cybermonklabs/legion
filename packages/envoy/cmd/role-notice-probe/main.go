@@ -13,6 +13,9 @@
 // message id, the stream, the sequence, whether the stream already held a message under that id,
 // and the stored envelope's bytes.
 //
+// A lost case may leave out kept_at, or set it to null, for a message whose storage time is
+// unknown. Every other case needs kept_at, every case needs dropped_at, and a zero time is refused.
+//
 // It reads the NATS servers from envoy.natsUrls in ${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json,
 // or from NATS_URLS, and connects as the nkey user NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names,
 // as natstail does. It touches no stream configuration: the stream is the deployment's.
@@ -114,7 +117,7 @@ type probeCase struct {
 	Unreadable bool               `json:"unreadable,omitempty"`
 	Forwarded  bool               `json:"forwarded,omitempty"`
 	Key        string             `json:"key"`
-	KeptAt     time.Time          `json:"kept_at"`
+	KeptAt     *time.Time         `json:"kept_at"`
 	DroppedAt  time.Time          `json:"dropped_at"`
 	Copy       contracts.Envelope `json:"copy"`
 }
@@ -162,10 +165,11 @@ func readFacts(in io.Reader) ([]probeCase, error) {
 			return nil, fmt.Errorf("case %s is named twice", c.Name)
 		case c.NoticeID == "", c.Role == "", c.Reason == "", c.Key == "":
 			return nil, fmt.Errorf("case %s needs notice_id, role, reason and key", c.Name)
-		case c.KeptAt.IsZero(), c.DroppedAt.IsZero():
-			return nil, fmt.Errorf("case %s needs kept_at and dropped_at", c.Name)
 		case c.Copy.EventID == "", c.Copy.SourceSession == "":
 			return nil, fmt.Errorf("case %s needs the copy's event_id and source_session", c.Name)
+		}
+		if _, err := rolenotice.ServiceDeadLetter(c.notice(), c.NoticeID); err != nil {
+			return nil, fmt.Errorf("case %s: %w", c.Name, err)
 		}
 		named[c.Name] = true
 	}
@@ -187,7 +191,10 @@ func store(ctx context.Context, client *bus.Client, cases []probeCase, out io.Wr
 	encoder := json.NewEncoder(out)
 	encoder.SetEscapeHTML(false)
 	for _, c := range cases {
-		letter := rolenotice.ServiceDeadLetter(c.notice(), c.NoticeID)
+		letter, err := rolenotice.ServiceDeadLetter(c.notice(), c.NoticeID)
+		if err != nil {
+			return fmt.Errorf("case %s: build the dead letter: %w", c.Name, err)
+		}
 		if err := letter.Validate(); err != nil {
 			return fmt.Errorf("case %s: the dead letter is no valid envelope: %w", c.Name, err)
 		}

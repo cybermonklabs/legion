@@ -1020,6 +1020,8 @@ var (
 	// DISPATCH_PROJECT_REPOSITORY_READERS lists. The rule is the api package's
 	// listsServiceAccount (project_repositories.go).
 	ProjectRepositoryReaderRequired = v2Only("PROJECT_REPOSITORY_READER_REQUIRED", http.StatusForbidden)
+	// ProjectVisibilityReaderRequired refuses classification to a caller outside its dedicated reader list.
+	ProjectVisibilityReaderRequired = v2Only("PROJECT_VISIBILITY_READER_REQUIRED", http.StatusForbidden)
 	// SessionMoveConsumerRequired refuses POST /api/v2/session-moves/consume and /assign
 	// to an authenticated caller other than a verified service account in DISPATCH_SESSION_MOVE_CONSUMERS.
 	// The session watch uses both routes to retain a session's id on its Sandbox.

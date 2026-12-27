@@ -25,6 +25,7 @@ go_test(
     name = "manifest_test",
     size = "small",  # keep
     srcs = [
+        "depth_routing_test.go",
         "family_test.go",
         "fault_module_test.go",
         "fit_test.go",

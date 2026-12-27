@@ -115,7 +115,7 @@ func NewIssuerSet(issuers []NamedIssuer, failureSpacing time.Duration, options .
 		set.entries = append(set.entries, issuerEntry{
 			issuer: issuer,
 			keys: newDiscovery(issuer.URL, func(ctx context.Context) (*Keys, error) {
-				keys, err := newKeys(ctx, issuer.URL, settings.arm)
+				keys, err := newKeys(ctx, issuer.URL, settings)
 				if err != nil {
 					return nil, err
 				}

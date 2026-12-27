@@ -388,7 +388,10 @@ func TestALossOrRefusalWhoseEndTheBusRefusedUnsentIsEndedAgainForItsReason(t *te
 				t.Fatalf("read role %s's kept copy at %d: %v", row.role, rig.kept.sequence, err)
 			}
 			drop := rolenotice.Drop{Reason: row.reason, Forwarded: row.forwarded}
-			want, msgID := keptRoleDeadLetter(row.role, keptAt, rig.kept.item, pastTheClaim, drop)
+			want, msgID, err := keptRoleDeadLetter(row.role, keptAt, rig.kept.item, pastTheClaim, drop)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if stored[0].MsgID != msgID || !reflect.DeepEqual(letter, want) {
 				t.Fatalf("the sender's subject holds %+v under message id %q, want the dead letter of the drop %+v, %+v under %q",
 					letter, stored[0].MsgID, drop, want, msgID)

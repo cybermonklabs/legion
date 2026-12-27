@@ -1,24 +1,36 @@
 The read-state-ignored control of the notice-meaning capture (lib/role-proof/notice-meaning.sh):
-the summary and the text ignore a present read state and give the wording of a drop with none,
-while the letter still carries the read state on the wire (letter reads it from the notice, not
-from this copy of the drop). The capture applies it to a scratch copy of internal/rolenotice and
-builds the probe over it with go build -overlay, never the listener.
+the summary and the text, with known or unknown kept time, ignore a present read state and give
+the wording of a drop with none, while the letter still carries the read state on the wire.
+The rendering methods change their own copy of the drop, not the one letter uses for the wire.
+The capture applies it to a scratch copy of internal/rolenotice and builds the probe over it with
+go build -overlay, never the listener.
 
 --- a/packages/envoy/internal/rolenotice/rolenotice.go
 +++ b/packages/envoy/internal/rolenotice/rolenotice.go
-@@ -86,6 +86,7 @@
- // place of who held the role while Envoy kept it.
+@@ -172,4 +172,5 @@
  func (d Drop) Summary() string {
  	d = d.known()
 +	d.ReadState = nil
  	switch {
  	case d.Reason == KeyConflict:
- 		return "its key is already in use for another role"
-@@ -129,6 +130,7 @@
- // refusal is the holder's own answer to the message.
+@@ -197,7 +198,3 @@
+ func (d Drop) unknownKeptSummary() string {
+-	text := "Envoy cannot deliver it"
+-	if d.ReadState != nil {
+-		text += ", and Envoy cannot tell whether a session read it first"
+-	}
+-	return text
++	return "Envoy cannot deliver it"
+ }
+@@ -220,4 +217,5 @@
  func (d Drop) Explanation() string {
  	d = d.known()
 +	d.ReadState = nil
  	switch d.Reason {
  	case KeyConflict:
- 		text := "Envoy could not send this copy because its key names a withdrawn forward for another role."
+@@ -279,4 +277,5 @@
+ func (d Drop) lostExplanation(text string) string {
++	d.ReadState = nil
+ 	if d.Forwarded {
+ 		text += forwardedThen
+ 	}

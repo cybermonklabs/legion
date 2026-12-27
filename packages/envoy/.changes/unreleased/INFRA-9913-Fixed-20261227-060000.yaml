@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Owner-mark recovery confirms an omitted mark at the stream leader before
+  retiring owed wake work without a marks-fence write. An omitted standing mark
+  keeps work owed. Owed none-waits answers require the ordinary standing fence
+  before confirmed absence can retire them without publishing an answer.
+time: 2026-12-27T06:00:00Z
+custom:
+    Issue: INFRA-9913

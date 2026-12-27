@@ -1,10 +1,11 @@
 // The views a replica of the role service keeps beside the lease bucket: whether it serves, a
 // paused expiry decision, a private prefix continuation, an attempt that started under an older
-// view of the generation, the move helpers and whether recovery holds admission. Later corpora
-// add the views of a leader, a lagging follower and a deposed leader here.
+// view of the generation, the move helpers, whether recovery holds admission, and the suspend mark
+// with its leader, follower and snapshot views.
 module lease_replica {
   import role_epoch.* from "./role_epoch"
   import lease_log.* from "./lease_log"
+  import lease_mark_log.* from "./lease_mark_log"
 
   // An expiry decision that read the lease at revision rev and has not made its compare-and-set
   // (seq 0 when none).
@@ -21,14 +22,14 @@ module lease_replica {
   // its own attempt's nonce, the object token it read, and the revision of the moving stamp that its
   // put replaces.
   type Helper = { stamp: Stamp, token: int, rev: int }
-  // serving: the replica serves the role. helpers: each move helper's acknowledgement.
-  type Replicas = { serving: bool, recovering: bool, expiry: Paused, scan: Scan, attempt: Run, helpers: int -> Helper }
+  // serving: the replica serves the role. helpers: each move helper's acknowledgement. marks: the suspend-mark concern.
+  type Replicas = { serving: bool, recovering: bool, expiry: Paused, scan: Scan, attempt: Run, helpers: int -> Helper, marks: Marks }
 
   var replicas: Replicas
 
   pure val NO_PAUSED: Paused = { project: "", seq: 0, rev: 0 }
   pure val NO_RUN: Run = { state: "none", generation: 0, rev: 0, stamp: NO_STAMP, write: 0, ack: 0 }
-  pure val IDLE: Replicas = { serving: true, recovering: false, expiry: NO_PAUSED, scan: NO_SCAN, attempt: NO_RUN, helpers: Map() }
+  pure val IDLE: Replicas = { serving: true, recovering: false, expiry: NO_PAUSED, scan: NO_SCAN, attempt: NO_RUN, helpers: Map(), marks: initialMarks("", 0) }
   pure val NO_SCAN: Scan = { project: "", target: 0, start: 0, position: 0, base: FRESH_PROJECT, history: 0, rev: 0 }
 
   // Every lease variable at once, which each lease action changes as one value.
@@ -39,6 +40,18 @@ module lease_replica {
   }
 
   action apply(n: Now): bool = all {
+    lease' = n.lease,
+    bucket' = n.bucket,
+    mailbox' = n.mailbox,
+    world' = n.world,
+    ledger' = n.ledger,
+    outcome' = n.outcome,
+    replicas' = n.replicas,
+  }
+
+  // The start assigns every lease variable. Quint turns these assignments into equations for TLA+,
+  // so the start cannot use apply, which steps use.
+  action startLease(n: Now): bool = all {
     lease' = n.lease,
     bucket' = n.bucket,
     mailbox' = n.mailbox,

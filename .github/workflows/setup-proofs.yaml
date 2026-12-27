@@ -1,22 +1,6 @@
 name: Setup proofs
 run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
-# The proofs of Envoy's one-machine setup and its AWS components, at the exact commit a run starts
-# on, on a runner with Docker and passwordless sudo. Each proof runs for minutes, past the
-# 60-second limit of a Bazel test, so neither is a Bazel test, and no pull request or push to main
-# starts one. scripts/e2e/docs/<script>.md says what each proves.
-#
-# Starts:
-#
-#   * a push of a branch under setup-proofs/, which runs both proofs at the pushed commit:
-#     `git push origin <commit>:refs/heads/setup-proofs/<commit>`, then delete that branch once the
-#     run ends. GitHub dispatches a workflow only from the copy on the default branch, so this is
-#     the start for a commit before this file is on main.
-#   * `workflow_dispatch`, once this file is on main: `gh workflow run setup-proofs.yaml --ref
-#     <branch>`, optionally with `-f script=<name>` for one of the two.
-#
-# Each job uploads its proof's evidence directory, cases.tsv among it, whatever the outcome.
-
 on:
   push:
     branches:
@@ -29,7 +13,7 @@ on:
         required: false
         default: ""
       request_id:
-        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
+        description: The id legion gh gives a dispatch; leave empty
         type: string
         required: false
         default: ""
@@ -42,41 +26,209 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  proof:
-    name: ${{ matrix.script }}
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      compose: ${{ steps.select.outputs.compose }}
+      aws: ${{ steps.select.outputs.aws }}
+    steps:
+      - id: select
+        env:
+          SCRIPT: ${{ inputs.script }}
+        run: |
+          case "$SCRIPT" in
+            '') printf 'compose=true\naws=true\n' >> "$GITHUB_OUTPUT" ;;
+            one-machine-compose-role-send) printf 'compose=true\naws=false\n' >> "$GITHUB_OUTPUT" ;;
+            aws-rendered-role-send) printf 'compose=false\naws=true\n' >> "$GITHUB_OUTPUT" ;;
+            *) echo '::error::unknown setup proof script' >&2; exit 2 ;;
+          esac
+
+  compose-image:
+    needs: select
+    if: needs.select.outputs.compose == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        script: ${{ fromJSON(inputs.script && format('["{0}"]', inputs.script) || '["one-machine-compose-role-send","aws-rendered-role-send"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the exact-head Compose image
+        run: |
+          docker build -f packages/envoy/docker/Dockerfile --build-arg "LEGION_COMMIT=$GITHUB_SHA" -t "legion-e2e-setup:$GITHUB_SHA" .
+          docker save -o "$RUNNER_TEMP/envoy-image.tar" "legion-e2e-setup:$GITHUB_SHA"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: setup-image-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/envoy-image.tar
+          compression-level: 0
+          if-no-files-found: error
+
+  compose-seed:
+    name: one-machine first-install seed
+    needs: [select, compose-image]
+    if: needs.select.outputs.compose == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    outputs:
+      artifact-id: ${{ steps.snapshot.outputs.artifact-id }}
     env:
-      EVIDENCE_DIR: ${{ github.workspace }}/setup-proof-evidence
+      ONE_MACHINE_COMPOSE_ROLE_SEND_EVIDENCE_DIR: ${{ github.workspace }}/setup-seed-evidence
+      ONEMACHINE_AUTHORITY_PATH: integrated
+      ONEMACHINE_ENVOY_IMAGE: legion-e2e-setup:${{ github.sha }}
+      ONEMACHINE_SEED_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: ${{ matrix.script == 'aws-rendered-role-send' && 'packages/envoy/infra/go.mod' || 'packages/envoy/go.mod' }}
+          go-version-file: packages/envoy/go.mod
           cache: false
-      - name: Run the proof
-        shell: bash
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: setup-image-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/setup-image
+      - name: Load the same-run exact-head image
+        run: docker load -i "$RUNNER_TEMP/setup-image/envoy-image.tar"
+      - name: Prove the first install and export its stopped volumes
         env:
-          SCRIPT: ${{ matrix.script }}
+          ONEMACHINE_SEED_OUTPUT: ${{ runner.temp }}/compose-seed
+        shell: bash
         run: |
-          case $SCRIPT in
-            one-machine-compose-role-send) evidence_variable=ONE_MACHINE_COMPOSE_ROLE_SEND_EVIDENCE_DIR ;;
-            aws-rendered-role-send) evidence_variable=AWS_RENDERED_ROLE_SEND_EVIDENCE_DIR ;;
-            *) echo "::error::script is $SCRIPT, not one-machine-compose-role-send or aws-rendered-role-send" >&2; exit 2 ;;
-          esac
-          mkdir -p "$EVIDENCE_DIR"
-          export "$evidence_variable=$EVIDENCE_DIR"
-          bash "scripts/e2e/$SCRIPT.sh" 2>&1 | tee "$EVIDENCE_DIR/output.log"
-      - name: Upload the proof's evidence
+          mkdir -p "$ONE_MACHINE_COMPOSE_ROLE_SEND_EVIDENCE_DIR"
+          bash scripts/e2e/one-machine-compose-role-send.sh 2>&1 | tee "$ONE_MACHINE_COMPOSE_ROLE_SEND_EVIDENCE_DIR/output.log"
+      - id: snapshot
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: setup-seed-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/compose-seed
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload first-install evidence without the snapshot
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: setup-proof-${{ matrix.script }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: setup-proof-one-machine-seed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: setup-seed-evidence
+          if-no-files-found: error
+
+  compose:
+    name: one-machine-compose-role-send (${{ matrix.authority }})
+    needs: [select, compose-image, compose-seed]
+    if: needs.select.outputs.compose == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        authority: [integrated, host, host-disabled, named]
+    env:
+      ONE_MACHINE_COMPOSE_ROLE_SEND_EVIDENCE_DIR: ${{ github.workspace }}/setup-proof-evidence
+      ONEMACHINE_AUTHORITY_PATH: ${{ matrix.authority }}
+      ONEMACHINE_ENVOY_IMAGE: legion-e2e-setup:${{ github.sha }}
+      ONEMACHINE_SEED_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          cache: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: setup-image-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/setup-image
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: setup-seed-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/compose-seed
+      - name: Load the same-run exact-head image
+        run: docker load -i "$RUNNER_TEMP/setup-image/envoy-image.tar"
+      - name: Run the Compose partition
+        env:
+          ONEMACHINE_SEED_INPUT: ${{ runner.temp }}/compose-seed
+        shell: bash
+        run: |
+          mkdir -p "$ONE_MACHINE_COMPOSE_ROLE_SEND_EVIDENCE_DIR"
+          bash scripts/e2e/one-machine-compose-role-send.sh 2>&1 | tee "$ONE_MACHINE_COMPOSE_ROLE_SEND_EVIDENCE_DIR/output.log"
+      - name: Upload the partition's evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: setup-proof-one-machine-${{ matrix.authority }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: setup-proof-evidence
           if-no-files-found: error
+
+  aws:
+    name: aws-rendered-role-send
+    needs: select
+    if: needs.select.outputs.aws == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      AWS_RENDERED_ROLE_SEND_EVIDENCE_DIR: ${{ github.workspace }}/setup-proof-evidence
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/infra/go.mod
+          cache: false
+      - name: Run the AWS proof
+        shell: bash
+        run: |
+          mkdir -p "$AWS_RENDERED_ROLE_SEND_EVIDENCE_DIR"
+          bash scripts/e2e/aws-rendered-role-send.sh 2>&1 | tee "$AWS_RENDERED_ROLE_SEND_EVIDENCE_DIR/output.log"
+      - name: Upload the AWS evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: setup-proof-aws-rendered-role-send-${{ github.run_id }}-${{ github.run_attempt }}
+          path: setup-proof-evidence
+          if-no-files-found: error
+
+  discard-compose-seed:
+    needs: [select, compose-seed, compose]
+    if: ${{ always() && needs.select.outputs.compose == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete this attempt's disposable snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEED_ARTIFACT_ID: ${{ needs.compose-seed.outputs.artifact-id }}
+        run: |
+          if [[ -n $SEED_ARTIFACT_ID ]]; then
+            [[ $SEED_ARTIFACT_ID =~ ^[0-9]+$ ]]
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$SEED_ARTIFACT_ID"
+          fi
+
+  complete:
+    name: setup-proofs-complete
+    if: always()
+    needs: [select, compose-image, compose-seed, compose, discard-compose-seed, aws]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      NEEDS: ${{ toJSON(needs) }}
+    steps:
+      - name: Require every selected proof
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          needs = json.loads(os.environ['NEEDS'])
+          if needs['select']['result'] != 'success':
+              raise SystemExit('setup proof selection did not succeed')
+          selected = needs['select']['outputs']
+          for name, enabled in [('compose-image', selected['compose']), ('compose-seed', selected['compose']), ('compose', selected['compose']), ('discard-compose-seed', selected['compose']), ('aws', selected['aws'])]:
+              expected = 'success' if enabled == 'true' else 'skipped'
+              if needs[name]['result'] != expected:
+                  raise SystemExit(f"{name}: {needs[name]['result']}, expected {expected}")
+          PY

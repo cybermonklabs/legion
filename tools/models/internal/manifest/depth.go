@@ -36,6 +36,70 @@ type modelFacts struct {
 	faults    []fault
 }
 
+func (facts modelFacts) atDepth(name string, d object) modelFacts {
+	bounds := d.obj("exhaustive")
+	if name != "ci" || !bounds.has("properties") {
+		return facts
+	}
+	depth := Depth{Exhaustive: &Search{Properties: texts(bounds, "properties")}}
+	facts.props = slices.Clone(facts.props)
+	for i, p := range facts.props {
+		facts.props[i].stage = p.routing().AtDepth(name, depth).Stage
+	}
+	return facts
+}
+
+func (v validator) exhaustiveProperties(depths object, facts modelFacts) error {
+	ci, deep := depths.obj("ci"), depths.obj("deep")
+	bounds := ci.obj("exhaustive")
+	if !bounds.has("properties") {
+		return nil
+	}
+	field := "depths.ci.exhaustive.properties"
+	items, err := v.array(bounds, "properties", field)
+	if err != nil {
+		return err
+	}
+	if len(items) == 0 {
+		return v.error(field, "expected a non-empty array")
+	}
+	selected := make(set)
+	for i, item := range items {
+		entry := fmt.Sprintf("%s[%d]", field, i)
+		if err := v.unique(item, selected, entry, identPattern); err != nil {
+			return err
+		}
+		name := item.(string)
+		if !slices.ContainsFunc(facts.props, func(p property) bool {
+			prop := p.routing()
+			return prop.Name == name && prop.ChecksAt("ci") && prop.ChecksStage("exhaustive")
+		}) {
+			return v.error(entry, name+" is not a CI-active Quint property that runs in exhaustive")
+		}
+	}
+	for _, p := range facts.props {
+		prop := p.routing()
+		if !prop.ChecksAt("ci") || !prop.ChecksStage("exhaustive") || selected[p.name] {
+			continue
+		}
+		if prop.Temporal || prop.Stage == "exhaustive" {
+			return v.error(field, "cannot omit exhaustive obligation "+p.name)
+		}
+		if !ci.has("simulate") {
+			return v.error(field, "omitted property "+p.name+" requires CI simulation")
+		}
+		if !prop.ChecksAt("deep") || !deep.has("exhaustive") {
+			return v.error(field, "omitted property "+p.name+" requires DEEP exhaustive coverage")
+		}
+		for _, f := range facts.faults {
+			if f.violates == p.name && !f.routing().InTest() && (f.stage == "exhaustive" || p.kind == "witness") {
+				return v.error(field, "cannot omit "+p.name+": fault "+f.name+" requires exhaustive at CI")
+			}
+		}
+	}
+	return nil
+}
+
 func duration(value any) time.Duration {
 	s, _ := value.(string)
 	d, _ := time.ParseDuration(s)
@@ -68,6 +132,9 @@ func (v validator) depths(value any, facts modelFacts) error {
 	}
 	depths, err := v.fields(value, "depths", "ci deep", optionalDepth)
 	if err != nil {
+		return err
+	}
+	if err := v.exhaustiveProperties(depths, facts); err != nil {
 		return err
 	}
 	inTLC := make(set)
@@ -125,6 +192,7 @@ func (v validator) depths(value any, facts modelFacts) error {
 		if !d.has("simulate") && !d.has("exhaustive") {
 			return v.error(field, "a Quint depth needs simulate or exhaustive")
 		}
+		facts := facts.atDepth(name, d)
 		var requiredBy []string
 		for i, p := range facts.props {
 			if !p.routing().ChecksAt(name) {
@@ -294,7 +362,11 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 		}
 		ints = []string{"samples", "steps"}
 	} else {
-		bounds, err = v.fields(value, field, "workers heap", "main module temporal_module timeout timeouts view")
+		optional := "main module temporal_module timeout timeouts view"
+		if depth == "ci" {
+			optional += " properties"
+		}
+		bounds, err = v.fields(value, field, "workers heap", optional)
 		if err != nil {
 			return err
 		}

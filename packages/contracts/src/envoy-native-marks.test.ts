@@ -68,6 +68,9 @@ import {
   parseLaneMsgId,
   parseMarkSubject,
   RECONCILE_GEN_MAX_BYTES,
+  roleNoneWaitsMsgId,
+  roleRestoreWakeMsgId,
+  roleWakeMsgId,
   WAKE_KEY_VALUE_MAX_BYTES,
 } from "./envoy-native-marks";
 import { textBytes } from "./envoy-native-text";
@@ -86,6 +89,21 @@ interface Row {
   readonly wake_field?: string;
 }
 
+interface RoleLaneIdRow {
+  readonly name: string;
+  readonly key: string;
+  readonly operation: "nonewaits" | "wake" | "restore";
+  readonly session: string;
+  readonly lane: string;
+  readonly n: number;
+  readonly order?: number;
+  readonly lease_stream_id?: string;
+  readonly oldest_publication_digest?: string;
+  readonly interval_index?: number;
+  readonly id: string;
+  readonly distinct_from?: string;
+}
+
 interface Vectors {
   readonly types: Record<string, { readonly valid: Row[]; readonly refused: Row[] }>;
   readonly lane_msg_ids: {
@@ -97,6 +115,12 @@ interface Vectors {
     readonly distinct_from?: string;
   }[];
   readonly lane_msg_id_refused: { readonly name: string; readonly id: string }[];
+  readonly role_lane_msg_ids: RoleLaneIdRow[];
+  readonly role_lane_msg_id_refused: {
+    readonly name: string;
+    readonly from: string;
+    readonly change: Partial<RoleLaneIdRow>;
+  }[];
   readonly mark_subjects: {
     readonly valid: { readonly subject: string; readonly owner: string; readonly sid: string }[];
     readonly refused: { readonly name: string; readonly subject: string }[];
@@ -318,7 +342,11 @@ describe("TestEveryMarkVectorRoundTrips", () => {
         const value = refusedValue(type, row);
         if (value !== undefined) {
           test(`refused at encode: ${row.name}`, () => {
-            expect(() => codec.encode(value, row)).toThrow(row.reason);
+            if (row.reason === undefined) {
+              expect(() => codec.encode(value, row)).toThrow();
+            } else {
+              expect(() => codec.encode(value, row)).toThrow(row.reason);
+            }
           });
         }
       }
@@ -500,4 +528,63 @@ describe("TestARecordWithNoVisibilityReadsUnknown", () => {
     const row = rows.find((r) => r.encoded?.includes('"visibility":{"projects":[]}')) as Row;
     expect(markRecordVisibility(decodeMarkRecord(row.encoded ?? ""))).toEqual({ projects: [] });
   });
+});
+
+function roleId(row: RoleLaneIdRow): string {
+  const key = hexBytes(row.key);
+  switch (row.operation) {
+    case "nonewaits":
+      return roleNoneWaitsMsgId(
+        key,
+        row.session,
+        row.lane,
+        row.n,
+        row.order as number,
+        row.lease_stream_id as string
+      );
+    case "wake":
+      return roleWakeMsgId(
+        key,
+        row.session,
+        row.lane,
+        row.n,
+        row.oldest_publication_digest as string
+      );
+    case "restore":
+      return roleRestoreWakeMsgId(key, row.session, row.lane, row.n, row.interval_index as number);
+  }
+}
+
+describe("TestRoleOwnerLaneMessages", () => {
+  for (const row of vectors.types.LaneMessage?.valid ?? []) {
+    const { v: _, ...message } = JSON.parse(row.encoded ?? "");
+    if (!("nonewaits" in message || "wake" in message)) continue;
+    test(row.name, () => {
+      expect(decodeLaneMessage(body(row))).toEqual(message);
+    });
+  }
+
+  for (const row of vectors.role_lane_msg_ids) {
+    test(row.name, () => {
+      const id = roleId(row);
+      const kind = row.operation === "nonewaits" ? "nonewaits" : "wake";
+      expect(id).toBe(row.id);
+      expect(parseLaneMsgId(id)).toEqual({ kind, part: row.id.split(":")[2] });
+      if (row.distinct_from !== undefined) {
+        const other = vectors.role_lane_msg_ids.find(
+          (candidate) => candidate.name === row.distinct_from
+        );
+        expect(other).toBeDefined();
+        expect(id).not.toBe(roleId(other as RoleLaneIdRow));
+      }
+    });
+  }
+
+  for (const row of vectors.role_lane_msg_id_refused) {
+    test(row.name, () => {
+      const from = vectors.role_lane_msg_ids.find((candidate) => candidate.name === row.from);
+      expect(from).toBeDefined();
+      expect(() => roleId({ ...from, ...row.change } as RoleLaneIdRow)).toThrow();
+    });
+  }
 });

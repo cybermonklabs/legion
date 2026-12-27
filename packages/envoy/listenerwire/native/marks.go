@@ -175,6 +175,8 @@ type LaneMessage struct {
 	EndAnswer     *EndAnswer
 	MarkedMail    *MarkedMail
 	MarksRestored *MarksRestored
+	NoneWaits     *RoleNoneWaits
+	Wake          *RoleWake
 }
 
 // MarkEcho is a mark answer's echo of its mark: PublicationID is empty only for a mark refused
@@ -259,6 +261,19 @@ type EndAnswer struct {
 
 // MarkedMail is a wake: the session and its oldest waiting time, and nothing else.
 type MarkedMail struct {
+	Session         string
+	OldestWaitingAt time.Time
+}
+
+// RoleNoneWaits is a role-service answer naming its mark and acknowledged lease-bucket fence order.
+type RoleNoneWaits struct {
+	Session string
+	N       uint64
+	Order   uint64
+}
+
+// RoleWake is a role-service wake that names only its session and oldest waiting time.
+type RoleWake struct {
 	Session         string
 	OldestWaitingAt time.Time
 }
@@ -713,8 +728,8 @@ func ParseEndKey(key string) (EndKey, error) {
 	return EndKey{Owner: parts[0], Session: parts[1], Operator: operator}, nil
 }
 
-// LaneMsgID is the Nats-Msg-Id of a message that fan-out stores on an owner lane, under kind, a
-// LaneKind word: envoy-fanout:<kind>:<part>, where part is the lowercase hexadecimal
+// LaneMsgID is the Nats-Msg-Id of a message that fan-out stores on an owner lane, under kind, one
+// of fan-out's LaneKind words: envoy-fanout:<kind>:<part>, where part is the lowercase hexadecimal
 // HMAC-SHA256, keyed by key, the bytes of wake-key, of the JSON array of kind and inputs, each
 // number in its decimal text. A wake's inputs are the session, the lane, P and the lowest
 // unhandled record, and for a presence-lapse wake the presence key's last revision, under
@@ -725,20 +740,82 @@ func ParseEndKey(key string) (EndKey, error) {
 // and envoy_session_ends' stream identity, and where it has none (an end (c) or (m)), the ended
 // mark's binding generation, since N need not rise across bindings.
 func LaneMsgID(key []byte, kind string, inputs ...string) string {
-	message := appendJSONString([]byte{'['}, kind)
+	return laneMsgID(key, FanoutMsgIDPrefix, kind, kind, inputs...)
+}
+
+func laneMsgID(key []byte, prefix, idKind, inputKind string, inputs ...string) string {
+	message := appendJSONString([]byte{'['}, inputKind)
 	for _, input := range inputs {
 		message = appendJSONString(append(message, ','), input)
 	}
 	mac := hmac.New(sha256.New, key)
 	mac.Write(append(message, ']'))
-	return FanoutMsgIDPrefix + kind + ":" + hex.EncodeToString(mac.Sum(nil))
+	return prefix + idKind + ":" + hex.EncodeToString(mac.Sum(nil))
 }
 
-// ParseLaneMsgID takes the kind and the part of a LaneMsgID.
+func roleLaneInputs(key []byte, session, lane string, n uint64) error {
+	if len(key) != WakeKeyBytes {
+		return errors.New("native: role lane id: invalid wake-key length")
+	}
+	if !ValidNativeSessionID(session) {
+		return errors.New("native: role lane id: invalid session")
+	}
+	owner, ok := strings.CutPrefix(lane, OwnerWakePrefix)
+	if !ok || !markOwnerPattern.MatchString(owner) {
+		return errors.New("native: role lane id: invalid owner lane")
+	}
+	if n == 0 || n > JSONSequenceMax {
+		return errors.New("native: role lane id: invalid n")
+	}
+	return nil
+}
+
+// RoleNoneWaitsMsgID identifies a role-service answer under its acknowledged lease-stream fence.
+func RoleNoneWaitsMsgID(key []byte, session, lane string, n, order uint64, leaseStreamID string) (string, error) {
+	if err := roleLaneInputs(key, session, lane, n); err != nil {
+		return "", err
+	}
+	if order == 0 || order > JSONSequenceMax {
+		return "", errors.New("native: role lane id: invalid order")
+	}
+	if !ValidStreamID(leaseStreamID) {
+		return "", errors.New("native: role lane id: invalid lease stream identity")
+	}
+	return laneMsgID(key, RoleLaneMsgIDPrefix, LaneKindNonewaits, LaneKindNonewaits, session, lane, strconv.FormatUint(n, 10), strconv.FormatUint(order, 10), leaseStreamID), nil
+}
+
+// RoleWakeMsgID identifies a first role wake by its oldest waiting publication's digest.
+func RoleWakeMsgID(key []byte, session, lane string, n uint64, oldestPublicationDigest string) (string, error) {
+	if err := roleLaneInputs(key, session, lane, n); err != nil {
+		return "", err
+	}
+	if !isDigestHex(oldestPublicationDigest) {
+		return "", errors.New("native: role lane id: invalid publication digest")
+	}
+	return laneMsgID(key, RoleLaneMsgIDPrefix, LaneKindWake, LaneKindWake, session, lane, strconv.FormatUint(n, 10), oldestPublicationDigest), nil
+}
+
+// RoleRestoreWakeMsgID identifies a re-store at intervalIndex, floor(Unix seconds / interval).
+func RoleRestoreWakeMsgID(key []byte, session, lane string, n, intervalIndex uint64) (string, error) {
+	if err := roleLaneInputs(key, session, lane, n); err != nil {
+		return "", err
+	}
+	if intervalIndex > JSONSequenceMax {
+		return "", errors.New("native: role lane id: invalid interval index")
+	}
+	return laneMsgID(key, RoleLaneMsgIDPrefix, LaneKindWake, "restore", session, lane, strconv.FormatUint(n, 10), strconv.FormatUint(intervalIndex, 10)), nil
+}
+
+// ParseLaneMsgID takes the kind and the part of a fan-out or role-service owner-lane message id.
 func ParseLaneMsgID(id string) (kind, part string, err error) {
 	rest, ok := strings.CutPrefix(id, FanoutMsgIDPrefix)
+	kinds := laneMsgIDKinds
+	if !ok {
+		rest, ok = strings.CutPrefix(id, RoleLaneMsgIDPrefix)
+		kinds = roleLaneMsgIDKinds
+	}
 	kind, part, cut := strings.Cut(rest, ":")
-	if !ok || !cut || !slices.Contains(laneMsgIDKinds, kind) || !isDigestHex(part) {
+	if !ok || !cut || !slices.Contains(kinds, kind) || !isDigestHex(part) {
 		return "", "", fmt.Errorf("native: %q is not a lane message id", id)
 	}
 	return kind, part, nil
@@ -1038,6 +1115,12 @@ func DecodeLaneMessage(raw []byte) (LaneMessage, error) {
 	case LaneKindEndAnswer:
 		answer := b.endAnswer()
 		m.EndAnswer = &answer
+	case LaneKindNonewaits:
+		b.keys([]string{"session", "n", "order"})
+		m.NoneWaits = &RoleNoneWaits{Session: b.session("session"), N: b.positive("n"), Order: b.positive("order")}
+	case LaneKindWake:
+		b.keys([]string{"session", "oldest_waiting_at"})
+		m.Wake = &RoleWake{Session: b.session("session"), OldestWaitingAt: b.time("oldest_waiting_at")}
 	case LaneKindMarkedMail:
 		b.keys([]string{"session", "oldest_waiting_at"})
 		m.MarkedMail = &MarkedMail{Session: b.session("session"), OldestWaitingAt: b.time("oldest_waiting_at")}
@@ -1121,6 +1204,12 @@ func EncodeLaneMessage(m LaneMessage) ([]byte, error) {
 	}
 	if m.MarksRestored != nil {
 		o.raw(LaneKindMarksRestored, newMarkObject().text("bucket", m.MarksRestored.Bucket).text("stream_id", m.MarksRestored.StreamID).bytes())
+	}
+	if m.NoneWaits != nil {
+		o.raw(LaneKindNonewaits, newMarkObject().text("session", m.NoneWaits.Session).number("n", m.NoneWaits.N).number("order", m.NoneWaits.Order).bytes())
+	}
+	if m.Wake != nil {
+		o.raw(LaneKindWake, newMarkObject().text("session", m.Wake.Session).time("oldest_waiting_at", m.Wake.OldestWaitingAt).bytes())
 	}
 	return checked(o.bytes(), DecodeLaneMessage)
 }

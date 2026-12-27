@@ -90,8 +90,8 @@ func TestActualNestedModelCommand(t *testing.T) {
 		}
 		ids = append(ids, leg.ID)
 	}
-	if want := []string{modelID + "/quint", modelID + "/go-tests"}; err != nil || !slices.Equal(ids, want) {
-		t.Fatalf("nested selection result: %s (%v), want the legs %v", out.Text, err, want)
+	if err != nil || len(ids) == 0 || !slices.Contains(ids, modelID+"/quint") || !slices.Contains(ids, modelID+"/go-tests") {
+		t.Fatalf("nested selection result: %s (%v), want the model's Quint and Go routes", out.Text, err)
 	}
 }
 

@@ -16,7 +16,7 @@ func TestRenderAppliesCanonicalFamilyDeniesToStaticUsers(t *testing.T) {
 	for _, name := range []string{"gke", "envoy-hub", "dispatch", "dispatch-stg", "host", "session", "custom"} {
 		_, public := testnats.User(t)
 		users = append(users, core.User{Name: name, NKey: public,
-			Publish: &core.Rules{Allow: []string{"notifications.>"}},
+			Publish:   &core.Rules{Allow: []string{"notifications.>"}},
 			Subscribe: &core.Rules{Allow: []string{"_INBOX.>"}}})
 	}
 	text, err := (core.Authorization{Users: users, FamilyDenies: true}).Render(nil)

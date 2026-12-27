@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleholder"
+	"github.com/sjawhar/envoy/roleturn"
 )
 
 const roleKeepWindow = roleholder.KeptRoleWindow
@@ -563,7 +564,11 @@ type keptRoleCopy struct {
 type keptRolePublish func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error)
 
 func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, keep bus.Keep) (keptRoleCopy, error) {
-	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), roleKeepPublishWindow)
+	parent := context.Background()
+	if cfg.roleControlCutover {
+		parent = cfg.roleWorkContext()
+	}
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), parent, roleKeepPublishWindow)
 	defer cancel()
 	kept, err := storeKeptRoleCopy(ctx, cfg, role, item, cfg.keepPublish, keep)
 	if err != nil {
@@ -750,6 +755,9 @@ func runKeptRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 }
 
 func startHandover(cfg listenerDeliveryHandlerConfig, role string, run func(context.Context, listenerDeliveryHandlerConfig, string)) {
+	if cfg.roleControlCutover && cfg.roleTurns == nil {
+		return
+	}
 	started := cfg.roleKeepDrains.begin(role)
 	admitted := cfg.roleKeepDrains.run(func(ctx context.Context) {
 		if started != nil {
@@ -1322,13 +1330,13 @@ func claimReason(d rolenotice.Drop) string {
 
 const receiptKeyPrefix = "envoy.receipt."
 
-func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, drop rolenotice.Drop) (contracts.Envelope, string) {
+func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, drop rolenotice.Drop) (contracts.Envelope, string, error) {
 	reportTo, _ := daemonReports(item, stored.Keep)
 	return rolenotice.ListenerDeadLetter(rolenotice.Notice{
 		Role:      role,
 		Copy:      item,
-		Key:       keptCopyKey(item, stored.MsgID, role),
-		KeptAt:    keptCopyStart(stored),
+		Key:       roleturn.OriginalSenderKey(item, stored.MsgID, role),
+		KeptAt:    new(keptCopyStart(stored)),
 		DroppedAt: dropped,
 		Drop:      drop,
 		ReportTo:  reportTo,
@@ -1344,7 +1352,7 @@ func daemonReports(item contracts.Envelope, keep bus.Keep) (string, bool) {
 }
 
 func keptCopyReceipt(role, msgID string, stored bus.StoredMessage, item contracts.Envelope) bus.KeptReceipt {
-	return owedReceipt(role, msgID, keptCopyKey(item, stored.MsgID, role), item, stored.Keep)
+	return owedReceipt(role, msgID, roleturn.OriginalSenderKey(item, stored.MsgID, role), item, stored.Keep)
 }
 
 func owedReceipt(role, msgID, key string, item contracts.Envelope, keep bus.Keep) bus.KeptReceipt {
@@ -1385,14 +1393,6 @@ func keptRoleReceipt(owed bus.KeptReceipt, item contracts.Envelope, holder strin
 	}, owed.ID, true
 }
 
-func keptCopyKey(item contracts.Envelope, msgID, role string) string {
-	return sendersKey(takenFrameOriginal(item, msgID, role).DedupeKey)
-}
-
-func sendersKey(dedupeKey string) string {
-	return strings.TrimPrefix(strings.TrimPrefix(dedupeKey, contracts.RoleForwardDedupePrefix), bus.PublishDedupePrefix)
-}
-
 func deadLetterRefusal(sender string, letter contracts.Envelope) error {
 	if !native.ValidSubjectToken(sender) {
 		return fmt.Errorf("source_session %q is not one subject token", sender)
@@ -1402,7 +1402,10 @@ func deadLetterRefusal(sender string, letter contracts.Envelope) error {
 
 func endKeptCopyWithDeadLetter(ctx context.Context, lane *roleKeepLaneCursor, kept uint64, stored bus.StoredMessage, judged keptCopyVerdict) (ended, unconfirmed bool, err error) {
 	cfg, role, item := lane.cfg, lane.role, judged.item
-	letter, msgID := keptRoleDeadLetter(role, stored, item, judged.at, judged.drop)
+	letter, msgID, err := keptRoleDeadLetter(role, stored, item, judged.at, judged.drop)
+	if err != nil {
+		return false, false, fmt.Errorf("build the dead letter of role %s's kept message %s: %w", role, item.EventID, err)
+	}
 	report := keptCopyEndReport{
 		counter:     cfg.roleDeadLetters,
 		deadLetter:  true,
@@ -1558,7 +1561,7 @@ var keptRoleRefusalLines = roleForwardRefusalLines{
 }
 
 func keptRoleRefusalReport(cfg listenerDeliveryHandlerConfig, role, holder string, item contracts.Envelope, msgID string, verdict forwardVerdict, untold keptCopyUntold) func() {
-	reported := takenFrameOriginal(item, msgID, role)
+	reported := roleturn.OriginalEnvelope(item, msgID, role)
 	attrs := []slog.Attr{slog.String("role", role), slog.String("source_session", item.SourceSession)}
 	outcome := refusedRoleForwardOutcome(verdict, reported, holder, keptRoleRefusalLines,
 		untold.level(slog.LevelWarn), append(attrs, untold.attrs()...)...)

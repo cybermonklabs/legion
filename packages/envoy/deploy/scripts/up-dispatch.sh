@@ -23,17 +23,22 @@ if ((status != 0)); then
   exit 1
 fi
 rm -f "$err_file"
-read -r identity token_dir < <(python3 -c '
+read -r identity token_dir installation < <(python3 -c '
 import json, sys
 try:
     environment = json.load(sys.stdin)["services"]["dispatch"].get("environment") or {}
 except (ValueError, KeyError, TypeError, AttributeError):
     sys.exit(2)
 print("set" if environment.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE") or environment.get("ENVOY_ACCOUNT_TOKEN_FILE") or environment.get("ENVOY_ACCOUNT_TOKEN_DIR") else "unset",
-    "set" if environment.get("NATS_SERVICE_TOKEN_FILE") or environment.get("ENVOY_ACCOUNT_TOKEN_DIR") else "unset")
+    "set" if environment.get("NATS_SERVICE_TOKEN_FILE") or environment.get("ENVOY_ACCOUNT_TOKEN_DIR") else "unset",
+    "set" if environment.get("ENVOY_INSTALLATION_STATE") else "unset")
 ' <<<"$answer" || echo failed)
 if [[ "$identity" == failed ]]; then
   echo "up-dispatch.sh: could not read the dispatch service's environment from docker compose config" >&2
+  exit 1
+fi
+if [[ "$installation" == set ]]; then
+  echo "up-dispatch.sh: the env file beside compose/dispatch.compose.yml sets ENVOY_INSTALLATION_STATE: this Dispatch belongs to an installation, and only that installation's single-node.sh starts it" >&2
   exit 1
 fi
 if [[ "$identity" != set ]]; then

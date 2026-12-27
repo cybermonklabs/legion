@@ -33,10 +33,14 @@ RUN bun install --frozen-lockfile --ignore-scripts \
     --filter './' \
     --filter './packages/dispatch' \
     --filter './packages/contracts' \
+    --filter './packages/envoy-client' \
+    --filter './packages/cipher-client' \
     --filter './packages/proof-editor' \
     --filter './scripts'
 
 COPY packages/contracts packages/contracts
+COPY packages/envoy-client packages/envoy-client
+COPY packages/cipher-client packages/cipher-client
 COPY packages/dispatch packages/dispatch
 COPY packages/proof-editor packages/proof-editor
 COPY packages/design/src packages/design/src
@@ -44,6 +48,10 @@ COPY packages/envoy/internal/dispatch/pmdoc/schema/blocks.json packages/envoy/in
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 WORKDIR /repo/packages/contracts
 RUN bun run gen:go
+WORKDIR /repo
+RUN mkdir -p /out \
+    && bun build packages/envoy-client/bin/single-node-role.ts --outfile=/out/single-node-role.js --target=bun --format=esm --packages=bundle --reject-unresolved --metafile=/out/single-node-role.meta.json \
+    && bun scripts/third-party-notices.ts /out/single-node-role.meta.json /out/single-node-role.NOTICES
 WORKDIR /repo/packages/dispatch
 ARG DISPATCH_TEST_HOOKS=
 RUN DISPATCH_TEST_HOOKS="$DISPATCH_TEST_HOOKS" bun run build:web
@@ -67,6 +75,7 @@ COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/
 COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listenerwire/envelope_generated.go
 
 COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
+COPY --from=web /out/single-node-role.NOTICES /tmp/single-node-role-notices
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices \
       ./cmd/listener ./cmd/envoy-probe ./cmd/dispatch ./cmd/cipherd ./cmd/cipher ./cmd/event-jobs ./cmd/envoy-identity ./cmd/role-service \
@@ -76,6 +85,7 @@ RUN mkdir -p /out \
       "Go modules compiled into /usr/local/bin/envoy-listener, envoy-probe, envoy-dispatch, envoy-broker, agent-secrets, event-jobs, envoy-identity and envoy-role-service" /tmp/go-notices \
       "Go modules compiled into /usr/local/bin/envoy-infra" /tmp/infra-notices \
       "npm packages inlined into, and the typeface shipped with, the Dispatch web app, /srv/dispatch-web (served as /THIRD_PARTY_NOTICES.txt)" /tmp/dispatch-web-notices \
+      "npm packages inlined into /usr/local/share/legion/single-node-role.js" /tmp/single-node-role-notices \
       "The plain-words rules embedded in envoy-dispatch: ce-noslop (EveryInc/compound-engineering-plugin, skills/ce-noslop at ee46dde75a40)" ./internal/dispatch/writingcheck/plainwords/skill/LICENSE
 
 ARG LEGION_COMMIT=
@@ -132,6 +142,7 @@ COPY --from=build /out/envoy-identity /usr/local/bin/envoy-identity
 COPY --from=build /out/envoy-role-service /usr/local/bin/envoy-role-service
 COPY --from=build /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES
 COPY --from=web --chown=envoy:envoy /repo/packages/dispatch/web/dist /srv/dispatch-web
+COPY --from=web --chmod=0644 /out/single-node-role.js /usr/local/share/legion/single-node-role.js
 COPY packages/envoy/docker/rds-global-bundle.pem /etc/ssl/rds/global-bundle.pem
 COPY packages/envoy/internal/dispatch/telemetry/reader/redpanda-connect.yaml /usr/local/share/legion/telemetry/redpanda-connect.yaml
 

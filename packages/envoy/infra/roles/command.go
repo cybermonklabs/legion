@@ -14,6 +14,7 @@ import (
 
 const usageText = `usage: envoy-infra roles generation advance --object <address> --recovery-id <id> [--create-at <n>]
        envoy-infra roles generation show --object <address>
+       envoy-infra roles admission show --session <id> --publication <id> --servers <urls> --token-file <path>
   The address names the generation authority: gs://<bucket>/<name>, a Cloud Storage object, or a
     postgres:// or postgresql:// address of the database that holds the authority's tables.
   advance raises the role's holder generation in the authority by one for the recovery
@@ -26,19 +27,37 @@ const usageText = `usage: envoy-infra roles generation advance --object <address
     and prints that copy's generation. On Postgres it first makes the authority's tables where they
     are missing, owned by the address's user, granting role_generation_writer, which must exist, what
     the role service needs.
-  show prints one JSON object on one line: the body's generation, recovery_id, state, from and
-    stamp (from and stamp null when unset), and the store's token of the copy, which is never
-    written to the copy: for a Cloud Storage object, object_generation, its generation as a decimal
-    string; for Postgres, token, the version's UUID.
-  --object, the authority's address, is required by both commands, and --recovery-id by advance;
-    neither has a default.
+  generation show prints one JSON object on one line: the body's generation, recovery_id, state,
+    from and stamp (from and stamp null when unset), and the store's token of the copy, which is
+    never written to the copy: for a Cloud Storage object, object_generation, its generation as a
+    decimal string; for Postgres, token, the version's UUID.
+  --object, the authority's address, is required by both generation commands, and --recovery-id by
+    advance; neither has a default.
   Credentials: for Cloud Storage, Application Default Credentials, as the Cloud Storage client finds
     them; for Postgres, the address holds no password: a password file that its passfile=<path>
     names, or an RDS IAM token, minted for each connection, where it names an Aurora or RDS host with
-    a user. Neither command opens a NATS connection or needs the role service.
+    a user. Neither generation command opens a NATS connection or needs the role service.
+  admission show prints the admission record of one role send as one JSON object on one line. It
+    takes the generation from the lease bucket's serving stamp and finds the record there by its
+    sending session and publication id, then in each earlier generation that the complete keys link
+    to it. It never picks a record by the largest generation. It only reads, and ends within 30
+    seconds.
+  --session is the sending session, --publication the id it sent under, --servers the hub's NATS
+    URLs, comma-separated and with no credential, and --token-file the file that holds the role
+    service's token. admission show requires each; none has a default.
+  serving_stamp is the bucket's stamp, which generation show prints as the authority holds it. answer
+    is null where the record holds none. action is what the role service asked of a listener, not its
+    result. copy is the stored message that the record settled on, with the stream's name and its
+    opaque identity: present is false where the stream no longer holds the message, and relation is
+    own, or, where the action's binding names another publication's message, repeat or
+    foreign_duplicate. admission show prints no envelope, payload or token, and its answer proves no
+    receipt by a holder.
+  admission show exits 1 and prints no record on a missing or moving stamp, a deleted record, a value
+    that does not decode, a missing link, an imported record, whose projects it cannot check, and a
+    stored message that is not the record's copy.
   --help prints this help.
-  Exit codes: 0 printed; 1 a refusal, an unreadable body, a failed request or a failed print;
-    2 usage.
+  Exit codes: 0 printed; 1 a refusal, an unreadable body, no record, a failed request or a failed
+    print; 2 usage.
 `
 
 type shownBody struct {
@@ -69,8 +88,10 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, usageText)
 		return 0
 	case "generation":
+	case "admission":
+		return admission(ctx, args[1:], stdout, stderr)
 	default:
-		fmt.Fprintln(stderr, "envoy-infra roles: the command is generation")
+		fmt.Fprintln(stderr, "envoy-infra roles: the command is generation or admission")
 		fmt.Fprint(stderr, usageText)
 		return 2
 	}
@@ -184,13 +205,17 @@ func show(ctx context.Context, program string, authority *rolegeneration.Authori
 	if cloudStorage {
 		shown = shownObject{shownBody: shownBody(read.Body), ObjectGeneration: read.Token}
 	}
-	line, err := json.Marshal(shown)
+	return printObject(program, "the copy", shown, stdout, stderr)
+}
+
+func printObject(program, what string, object any, stdout, stderr io.Writer) int {
+	line, err := json.Marshal(object)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", program, err)
 		return 1
 	}
 	if _, err := stdout.Write(append(line, '\n')); err != nil {
-		fmt.Fprintf(stderr, "%s: could not print the copy: %v\n", program, err)
+		fmt.Fprintf(stderr, "%s: could not print %s: %v\n", program, what, err)
 		return 1
 	}
 	return 0

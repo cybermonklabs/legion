@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  At role-control cutover, retained role forwarding and takeover copies run only
+  on the trusted listener executor's physical connection and protected role turn.
+  Relays wait for the exact stored frame copy before acknowledging its source,
+  and cancellation stops retained work without changing ordinary takeover ages.
+time: 2026-12-27T06:32:00Z
+custom:
+    Issue: INFRA-9913

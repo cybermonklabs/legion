@@ -2,9 +2,11 @@ package jsstore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -23,13 +25,6 @@ const (
 // among them rolelease.ErrStoreFull, a context's error and nats.ErrConnectionClosed.
 var ErrMarksUnavailable = errors.New("jsstore: mark evidence is unavailable")
 
-// FanoutIdentitySource answers the current stream identity of envoy_fanout, read over conn within
-// ctx, or an error where it is unknown. A configured or caller-supplied string proves no identity,
-// and neither does marks-reconciled, the record that the identity checks. This package supplies no
-// source: the literal read of marks-reconciled cannot vouch for the stream that holds the key.
-// The source must honor ctx and be safe for concurrent calls.
-type FanoutIdentitySource func(ctx context.Context, conn *nats.Conn) (string, error)
-
 // MarkReadMode says which fence a read rests on and what an omitted mark means. It is no claim
 // policy.
 type MarkReadMode uint8
@@ -45,18 +40,21 @@ const (
 	MarkReadWithhold
 )
 
-// MarkReadOptions says what a read is for. Observed is the position of the mark record that
-// started the work, if any: its sequence raises the read's minimum under the same stream identity
+// MarkReadOptions says what a read is for.
+// Observed is the qualified observation position that started the work, if any; it need not be a
+// mark record's revision. Its sequence raises the read's minimum under the same stream identity
 // and is ignored under another, whose sequences are not comparable.
 type MarkReadOptions struct {
 	Mode     MarkReadMode
 	Observed native.MarkPosition
 }
 
-// MarkOrigin is where evidence was read. Fence is the reader's own acknowledged put, Minimum the
-// higher of it and the observed sequence, and UpTo the answer's Nats-UpTo-Sequence. An absence
-// sequence is the leader's last sequence when it confirmed the key absent, and 0 where it
-// confirmed nothing. ReconcileSequence and MarkSequence are 0 where the answer omitted the key.
+// MarkOrigin is where evidence was read. Fence is the reader's own acknowledged put, or zero for
+// wake recovery. Minimum includes the observed position under the same identity. UpTo is the
+// direct answer's Nats-UpTo-Sequence or the recovery read's stable leader tail. An absence sequence
+// is the leader's last sequence when it confirmed the key absent, and zero where it confirmed none.
+// ReconcileSequence and MarkSequence are zero where the answer omitted the key.
+// FanoutStreamID is diagnostic data from marks-reconciled, not an independently read identity.
 type MarkOrigin struct {
 	MarksStreamID            string
 	FanoutStreamID           string
@@ -82,37 +80,34 @@ type MarkEvidence struct {
 }
 
 // MarksReader reads mark evidence over one physical connection for the life of one attempt. It
-// creates no store and no consumer. Reads run concurrently; a hold or identity change invalidates
-// every fence taken before it was observed.
+// creates no store and no consumer. Reads run concurrently; a hold, identity change or replacement
+// history invalidates every fence taken before it was observed.
 type MarksReader struct {
 	connection *connection
 	marks      *Bucket
-	identity   FanoutIdentitySource
 	mu         sync.Mutex
 	marksID    string
-	fanoutID   string
+	created    time.Time
 	epoch      uint64
 	fence      uint64
+	discovered marksDiscovered
 }
 
 type marksFence struct {
 	marksID  string
-	fanoutID string
+	created  time.Time
 	epoch    uint64
 	sequence uint64
 }
 
 // NewMarksReader binds the existing mark stores for the life of attempt. conn must use NoReconnect
 // and ReconnectBufSize(-1). It makes no request.
-func NewMarksReader(attempt context.Context, conn *nats.Conn, identity FanoutIdentitySource) (*MarksReader, error) {
-	if identity == nil {
-		return nil, errors.New("jsstore: a marks reader requires a source of envoy_fanout's identity")
-	}
+func NewMarksReader(attempt context.Context, conn *nats.Conn) (*MarksReader, error) {
 	marks, err := NewBucket(attempt, conn, native.MarksBucket)
 	if err != nil {
 		return nil, err
 	}
-	return &MarksReader{connection: marks.connection, marks: marks, identity: identity}, nil
+	return &MarksReader{connection: marks.connection, marks: marks}, nil
 }
 
 // Read answers the mark evidence of session sid, or ErrMarksUnavailable. It reads marks-reconciled
@@ -121,13 +116,20 @@ func NewMarksReader(attempt context.Context, conn *nats.Conn, identity FanoutIde
 // three times in all; a refused fence put, a hold, a held session and an unreadable record fail at
 // once.
 func (r *MarksReader) Read(ctx context.Context, sid string, options MarkReadOptions) (MarkEvidence, error) {
-	if !native.ValidNativeSessionID(sid) {
-		return MarkEvidence{}, fmt.Errorf("jsstore: %q is no session id", sid)
-	}
 	if options.Mode > MarkReadWithhold {
 		return MarkEvidence{}, fmt.Errorf("jsstore: %d is no mark read mode", options.Mode)
 	}
-	if (options.Observed.StreamID == "") != (options.Observed.Seq == 0) {
+	var fence marksFence
+	return r.readBound(ctx, sid, options.Observed, func(ctx context.Context) (MarkEvidence, bool, error) {
+		return r.read(ctx, sid, options, &fence)
+	})
+}
+
+func (r *MarksReader) readBound(ctx context.Context, sid string, observed native.MarkPosition, read func(context.Context) (MarkEvidence, bool, error)) (MarkEvidence, error) {
+	if !native.ValidNativeSessionID(sid) {
+		return MarkEvidence{}, fmt.Errorf("jsstore: %q is no session id", sid)
+	}
+	if (observed.StreamID == "") != (observed.Seq == 0) {
 		return MarkEvidence{}, errors.New("jsstore: an observed mark position requires both its stream identity and its sequence")
 	}
 	ctx, done, err := r.connection.begin(ctx)
@@ -135,19 +137,12 @@ func (r *MarksReader) Read(ctx context.Context, sid string, options MarkReadOpti
 		return MarkEvidence{}, fmt.Errorf("%w: %w", ErrMarksUnavailable, err)
 	}
 	defer done()
-	var fence marksFence
 	var failed error
 	for range marksReadTries {
-		evidence, again, err := r.read(ctx, sid, options, &fence)
+		evidence, again, err := read(ctx)
 		if err == nil {
-			if err := r.connection.attempt.Err(); err != nil {
+			if err := r.connection.active(ctx); err != nil {
 				return MarkEvidence{}, fmt.Errorf("%w: %w", ErrMarksUnavailable, err)
-			}
-			if err := ctx.Err(); err != nil {
-				return MarkEvidence{}, fmt.Errorf("%w: %w", ErrMarksUnavailable, err)
-			}
-			if !r.connection.conn.IsConnected() {
-				return MarkEvidence{}, fmt.Errorf("%w: %w", ErrMarksUnavailable, nats.ErrConnectionClosed)
 			}
 			return evidence, nil
 		}
@@ -159,20 +154,20 @@ func (r *MarksReader) Read(ctx context.Context, sid string, options MarkReadOpti
 	return MarkEvidence{}, fmt.Errorf("%w: %w", ErrMarksUnavailable, failed)
 }
 
-func (r *MarksReader) read(ctx context.Context, sid string, options MarkReadOptions, fence *marksFence) (evidence MarkEvidence, again bool, err error) {
-	marksID, fanoutID, err := r.identities(ctx)
+func (r *MarksReader) read(ctx context.Context, sid string, options MarkReadOptions, fence *marksFence) (MarkEvidence, bool, error) {
+	marksID, created, err := r.marksIdentity(ctx)
 	if err != nil {
 		return MarkEvidence{}, false, err
 	}
-	if again, err := r.fenceFor(ctx, marksID, fanoutID, options.Mode, fence); err != nil {
+	if again, err := r.fenceFor(ctx, marksID, created, options.Mode, fence); err != nil {
 		return MarkEvidence{}, again, err
 	}
 	reconciled, reconciledSequence, err := r.reconciled(ctx)
 	if err != nil {
 		return MarkEvidence{}, false, err
 	}
-	if reconciled.MarksStreamID != marksID || reconciled.FanoutStreamID != fanoutID {
-		return MarkEvidence{}, true, errors.New("jsstore: marks-reconciled does not name the current stream identities")
+	if reconciled.MarksStreamID != marksID {
+		return MarkEvidence{}, true, errors.New("jsstore: marks-reconciled does not name the current marks identity")
 	}
 	markKey, heldKey := native.MarkRecordKeyPrefix+sid, native.HeldKeyPrefix+sid
 	page, err := r.marks.direct(ctx, []string{native.ReconcileGenKey, rolelease.HoldBarrierKey, markKey, heldKey})
@@ -190,74 +185,88 @@ func (r *MarksReader) read(ctx context.Context, sid string, options MarkReadOpti
 	if page.upTo < minimum {
 		return MarkEvidence{}, true, fmt.Errorf("jsstore: marks answer reflects %d below fence %d", page.upTo, minimum)
 	}
-	if _, stands := page.entries[heldKey]; stands {
+	evidence, again, err := r.evidence(ctx, sid, options.Mode != MarkReadWithhold, page.entries, MarkOrigin{
+		MarksStreamID: marksID, FanoutStreamID: reconciled.FanoutStreamID, Generation: reconciled.Generation,
+		Fence: fence.sequence, Minimum: minimum, UpTo: page.upTo, ReconciledSequence: reconciledSequence,
+	})
+	if err != nil {
+		return MarkEvidence{}, again, err
+	}
+	marksNow, createdNow, err := r.marksIdentity(ctx)
+	if err != nil {
+		return MarkEvidence{}, false, err
+	}
+	if marksNow != marksID {
+		r.invalidate()
+		return MarkEvidence{}, true, errors.New("jsstore: the marks identity changed during the read")
+	}
+	if !created.Equal(createdNow) {
+		r.invalidate()
+		return MarkEvidence{}, false, errors.New("jsstore: marks history was replaced during the read")
+	}
+	if !r.current(*fence) {
+		return MarkEvidence{}, true, errors.New("jsstore: another read invalidated the marks fence")
+	}
+	return evidence, false, nil
+}
+
+func (r *MarksReader) evidence(ctx context.Context, sid string, confirmMark bool, entries map[string]rolelease.Entry, origin MarkOrigin) (MarkEvidence, bool, error) {
+	markKey, heldKey := native.MarkRecordKeyPrefix+sid, native.HeldKeyPrefix+sid
+	if _, stands := entries[heldKey]; stands {
 		return MarkEvidence{}, false, fmt.Errorf("jsstore: the marks of session %s are held", sid)
 	}
-	origin := MarkOrigin{
-		MarksStreamID: marksID, FanoutStreamID: fanoutID, Generation: reconciled.Generation,
-		Fence: fence.sequence, Minimum: minimum, UpTo: page.upTo, ReconciledSequence: reconciledSequence,
-	}
+	var evidence MarkEvidence
+	var err error
 	generation := native.ReconcileGen{Ended: true}
-	if entry, found := page.entries[native.ReconcileGenKey]; found {
+	if entry, found := entries[native.ReconcileGenKey]; found {
 		if generation, err = decodeMarksEntry(entry, native.DecodeReconcileGen); err != nil {
 			return MarkEvidence{}, false, err
 		}
 		origin.ReconcileSequence = entry.Revision
-	} else if origin.ReconcileAbsenceSequence, err = r.confirmAbsent(ctx, native.ReconcileGenKey, page.upTo); err != nil {
+	} else if origin.ReconcileAbsenceSequence, err = r.confirmAbsent(ctx, native.ReconcileGenKey, origin.UpTo); err != nil {
 		return MarkEvidence{}, true, err
 	}
-	if !generation.Ended || generation.Generation != reconciled.Generation {
-		return MarkEvidence{}, true, fmt.Errorf("jsstore: marks generation %d (ended %t) is not the ended generation %d", generation.Generation, generation.Ended, reconciled.Generation)
+	if !generation.Ended || generation.Generation != origin.Generation {
+		return MarkEvidence{}, true, fmt.Errorf("jsstore: marks generation %d (ended %t) is not the ended generation %d", generation.Generation, generation.Ended, origin.Generation)
 	}
-	if origin.HeldAbsenceSequence, err = r.confirmAbsent(ctx, heldKey, page.upTo); err != nil {
+	if origin.HeldAbsenceSequence, err = r.confirmAbsent(ctx, heldKey, origin.UpTo); err != nil {
 		return MarkEvidence{}, true, err
 	}
-	if entry, found := page.entries[markKey]; found {
+	if entry, found := entries[markKey]; found {
 		record, err := decodeMarksEntry(entry, native.DecodeMarkRecord)
 		if err != nil {
 			return MarkEvidence{}, false, err
 		}
 		evidence.Record, origin.MarkSequence = &record, entry.Revision
-	} else if options.Mode != MarkReadWithhold {
-		if origin.MarkAbsenceSequence, err = r.confirmAbsent(ctx, markKey, page.upTo); err != nil {
+	} else if confirmMark {
+		if origin.MarkAbsenceSequence, err = r.confirmAbsent(ctx, markKey, origin.UpTo); err != nil {
 			return MarkEvidence{}, true, err
 		}
 		evidence.Absent = true
-	}
-	marksNow, fanoutNow, err := r.identities(ctx)
-	if err != nil {
-		return MarkEvidence{}, false, err
-	}
-	if marksNow != marksID || fanoutNow != fanoutID {
-		r.invalidate()
-		return MarkEvidence{}, true, errors.New("jsstore: a mark store's identity changed during the read")
-	}
-	if !r.current(*fence) {
-		return MarkEvidence{}, true, errors.New("jsstore: another read invalidated the marks fence")
 	}
 	evidence.Origin = origin
 	return evidence, false, nil
 }
 
-func (r *MarksReader) fenceFor(ctx context.Context, marksID, fanoutID string, mode MarkReadMode, local *marksFence) (bool, error) {
+func (r *MarksReader) fenceFor(ctx context.Context, marksID string, created time.Time, mode MarkReadMode, local *marksFence) (bool, error) {
 	r.mu.Lock()
-	if r.marksID != marksID || r.fanoutID != fanoutID {
-		r.marksID, r.fanoutID, r.fence = marksID, fanoutID, 0
+	if r.marksID != marksID || !r.created.Equal(created) {
+		r.marksID, r.created, r.fence = marksID, created, 0
 		r.epoch++
 	}
 	epoch := r.epoch
-	if local.sequence != 0 && local.marksID == marksID && local.fanoutID == fanoutID && local.epoch == epoch {
+	if local.sequence != 0 && local.marksID == marksID && local.created.Equal(created) && local.epoch == epoch {
 		local.sequence = max(local.sequence, r.fence)
 		r.mu.Unlock()
 		return false, nil
 	}
 	if mode != MarkReadFresh && r.fence != 0 {
-		*local = marksFence{marksID: marksID, fanoutID: fanoutID, epoch: epoch, sequence: r.fence}
+		*local = marksFence{marksID: marksID, created: created, epoch: epoch, sequence: r.fence}
 		r.mu.Unlock()
 		return false, nil
 	}
 	r.mu.Unlock()
-	sequence, err := r.putFence(ctx)
+	sequence, err := r.marks.putPlainRolesFence(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -267,7 +276,7 @@ func (r *MarksReader) fenceFor(ctx context.Context, marksID, fanoutID string, mo
 		return true, errors.New("jsstore: marks fence invalidated during its put")
 	}
 	r.fence = max(r.fence, sequence)
-	*local = marksFence{marksID: marksID, fanoutID: fanoutID, epoch: epoch, sequence: r.fence}
+	*local = marksFence{marksID: marksID, created: created, epoch: epoch, sequence: r.fence}
 	return false, nil
 }
 
@@ -281,41 +290,22 @@ func (r *MarksReader) invalidate() {
 func (r *MarksReader) current(fence marksFence) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return fence.epoch == r.epoch && fence.marksID == r.marksID && fence.fanoutID == r.fanoutID
+	return fence.epoch == r.epoch && fence.marksID == r.marksID && fence.created.Equal(r.created)
 }
 
-func (r *MarksReader) identities(ctx context.Context) (marksID, fanoutID string, err error) {
-	fanoutID, err = r.identity(ctx, r.connection.conn)
-	if err != nil {
-		return "", "", fmt.Errorf("jsstore: read envoy_fanout's identity: %w", err)
-	}
-	if !native.ValidStreamID(fanoutID) {
-		return "", "", fmt.Errorf("jsstore: %q is no identity of envoy_fanout", fanoutID)
-	}
+func (r *MarksReader) marksIdentity(ctx context.Context) (string, time.Time, error) {
 	page, err := r.connection.info(ctx, r.marks.stream, "", 0)
 	if err != nil {
-		return "", "", err
+		return "", time.Time{}, err
 	}
-	marksID = page.Config.Metadata[bus.StreamIDMetadataKey]
+	marksID := page.Config.Metadata[bus.StreamIDMetadataKey]
 	if !native.ValidStreamID(marksID) {
-		return "", "", fmt.Errorf("jsstore: stream %s has no valid %s metadata", r.marks.stream, bus.StreamIDMetadataKey)
+		return "", time.Time{}, fmt.Errorf("jsstore: stream %s has no valid %s metadata", r.marks.stream, bus.StreamIDMetadataKey)
 	}
-	return marksID, fanoutID, nil
-}
-
-func (r *MarksReader) putFence(ctx context.Context) (uint64, error) {
-	answer, err := r.connection.request(ctx, &nats.Msg{Subject: r.marks.subject(rolelease.RolesFenceKey)})
-	if err != nil {
-		return 0, fmt.Errorf("%w: marks fence put: %w", rolelease.ErrAnswerLost, err)
+	if page.Created.IsZero() {
+		return "", time.Time{}, errors.New("jsstore: marks leader omitted its creation time")
 	}
-	ack, err := decodeAck(answer.Data)
-	if err != nil {
-		return 0, err
-	}
-	if ack.Stream != r.marks.stream || ack.Sequence == 0 || ack.Duplicate || ack.Batch != "" || ack.Count != 0 {
-		return 0, fmt.Errorf("%w: inconsistent marks fence acknowledgement", rolelease.ErrAnswerLost)
-	}
-	return ack.Sequence, nil
+	return marksID, page.Created, nil
 }
 
 func (r *MarksReader) reconciled(ctx context.Context) (native.MarksReconciled, uint64, error) {
@@ -351,7 +341,7 @@ func (r *MarksReader) confirmAbsent(ctx context.Context, key string, upTo uint64
 		return 0, err
 	}
 	if read.Listed {
-		return 0, fmt.Errorf("jsstore: the leader holds marks key %s, which the direct answer omitted", key)
+		return 0, fmt.Errorf("jsstore: the leader holds marks key %s, which the answer omitted", key)
 	}
 	return last, nil
 }
@@ -362,4 +352,126 @@ func decodeMarksEntry[T any](entry rolelease.Entry, decode func([]byte) (T, erro
 		return none, fmt.Errorf("jsstore: marks key %s holds a delete marker at %d", entry.Key, entry.Revision)
 	}
 	return decode(entry.Value)
+}
+
+// ReadForWakeRecovery reads marks at the leader without putting, requiring or installing a fence.
+// Its evidence is only for recovering withheld wakes, never a role-taking decision or a none-waits
+// answer. Fence remains zero; a missing mark confirms absence at the leader inside the same
+// history bracket, setting Absent true and Origin.MarkAbsenceSequence to the leader's sequence.
+func (r *MarksReader) ReadForWakeRecovery(ctx context.Context, sid string, observed native.MarkPosition) (MarkEvidence, error) {
+	return r.readBound(ctx, sid, observed, func(ctx context.Context) (MarkEvidence, bool, error) {
+		return r.readRecovery(ctx, sid, observed)
+	})
+}
+
+type marksLeaderHistory struct {
+	marksID  string
+	created  time.Time
+	last     uint64
+	messages uint64
+}
+
+func (r *MarksReader) leaderHistory(ctx context.Context) (marksLeaderHistory, error) {
+	answer, err := r.connection.request(ctx, &nats.Msg{Subject: "$JS.API.STREAM.INFO." + r.marks.stream})
+	if err != nil {
+		return marksLeaderHistory{}, err
+	}
+	var page struct {
+		streamPage
+		State struct {
+			Last     uint64  `json:"last_seq"`
+			Messages *uint64 `json:"messages"`
+		} `json:"state"`
+	}
+	if err := json.Unmarshal(answer.Data, &page); err != nil {
+		return marksLeaderHistory{}, err
+	}
+	if err := r.connection.checkInfo(r.marks.stream, page.streamPage); err != nil {
+		return marksLeaderHistory{}, err
+	}
+	marksID := page.Config.Metadata[bus.StreamIDMetadataKey]
+	if !native.ValidStreamID(marksID) || page.Created.IsZero() || page.State.Messages == nil {
+		return marksLeaderHistory{}, errors.New("jsstore: marks leader omitted its identity, creation time or message count")
+	}
+	return marksLeaderHistory{
+		marksID: marksID, created: page.Created,
+		last: page.State.Last, messages: *page.State.Messages,
+	}, nil
+}
+
+func (r *MarksReader) readRecovery(ctx context.Context, sid string, observed native.MarkPosition) (MarkEvidence, bool, error) {
+	before, err := r.leaderHistory(ctx)
+	if err != nil {
+		return MarkEvidence{}, false, err
+	}
+	r.mu.Lock()
+	if r.marksID != before.marksID || !r.created.Equal(before.created) {
+		r.marksID, r.created, r.fence = before.marksID, before.created, 0
+		r.epoch++
+	}
+	epoch := r.epoch
+	r.mu.Unlock()
+	minimum := uint64(0)
+	if observed.StreamID == before.marksID {
+		minimum = observed.Seq
+	}
+	if before.last < minimum {
+		return MarkEvidence{}, true, fmt.Errorf("jsstore: marks leader reflects %d below observed position %d", before.last, minimum)
+	}
+	reconciled, sequence, err := r.reconciled(ctx)
+	if err != nil {
+		return MarkEvidence{}, false, err
+	}
+	if reconciled.MarksStreamID != before.marksID {
+		return MarkEvidence{}, true, errors.New("jsstore: marks-reconciled does not name the current marks identity")
+	}
+	entries := make(map[string]rolelease.Entry, 4)
+	for _, key := range []string{native.ReconcileGenKey, rolelease.HoldBarrierKey, native.HeldKeyPrefix + sid, native.MarkRecordKeyPrefix + sid} {
+		entry, err := r.marks.GetFromLeader(ctx, key)
+		if errors.Is(err, rolelease.ErrNotFound) {
+			if key == rolelease.HoldBarrierKey {
+				if _, err := r.confirmAbsent(ctx, key, before.last); err != nil {
+					return MarkEvidence{}, true, err
+				}
+			}
+			continue
+		}
+		if err != nil {
+			return MarkEvidence{}, false, err
+		}
+		if entry.Revision > before.last {
+			return MarkEvidence{}, true, errors.New("jsstore: marks changed after the opening leader read")
+		}
+		if key == rolelease.HoldBarrierKey {
+			r.invalidate()
+			return MarkEvidence{}, false, errors.New("jsstore: a hold of the marks bucket stands")
+		}
+		entries[key] = entry
+	}
+	evidence, again, err := r.evidence(ctx, sid, true, entries, MarkOrigin{
+		MarksStreamID: before.marksID, FanoutStreamID: reconciled.FanoutStreamID, Generation: reconciled.Generation,
+		Minimum: minimum, UpTo: before.last, ReconciledSequence: sequence,
+	})
+	if err != nil {
+		return MarkEvidence{}, again, err
+	}
+	after, err := r.leaderHistory(ctx)
+	if err != nil {
+		return MarkEvidence{}, false, err
+	}
+	if before.marksID != after.marksID {
+		r.invalidate()
+		return MarkEvidence{}, true, errors.New("jsstore: the marks identity changed during recovery")
+	}
+	if !before.created.Equal(after.created) {
+		r.invalidate()
+		return MarkEvidence{}, false, errors.New("jsstore: marks history was replaced during recovery")
+	}
+	if before.last != after.last || before.messages != after.messages {
+		return MarkEvidence{}, true, errors.New("jsstore: marks changed during the leader reads")
+	}
+	if !r.current(marksFence{marksID: before.marksID, created: before.created, epoch: epoch}) {
+		return MarkEvidence{}, true, errors.New("jsstore: another read invalidated mark recovery")
+	}
+	return evidence, false, nil
 }

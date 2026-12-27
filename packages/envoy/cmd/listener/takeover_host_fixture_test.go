@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleturn"
 )
 
 const takeoverHostFixturePath = "../../../contracts/fixtures/takeover-host-frames.json"
@@ -102,7 +103,7 @@ func TestTheTakeoverHostFixtureIsTheListenersOwn(t *testing.T) {
 	callerNew := callerMain
 	callerNew.EventID = "takeover-caller-new-event"
 	callerNew.SourceEventID = "takeover-caller-new-source"
-	callerNew.DedupeKey = takenFrameDedupeKey(frame.DedupeKey, frame.Source, seq)
+	callerNew.DedupeKey = roleturn.TakeoverDedupeKey(frame.DedupeKey, frame.Source, seq)
 	callerNew.PayloadSummary = "Caller message under the takeover copy's key"
 	callerNew.Payload = callerNew.PayloadSummary
 	callerNew.TraceID = "takeover-caller-new-trace"

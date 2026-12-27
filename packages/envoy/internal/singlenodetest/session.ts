@@ -166,7 +166,6 @@ async function files(op: Op): Promise<Reply> {
 function found(args: string[]): Promise<string[]> {
   const { promise, resolve, reject } = Promise.withResolvers<string[]>();
   execFile("find", args, { maxBuffer: 256 << 20, timeout: SCAN_MS }, (error, stdout) => {
-    // find exits 1 where it may not enter a directory, which an unprivileged scan always meets.
     if (error !== null && (error.killed || error.code !== 1)) {
       reject(new Error(`find failed: ${error.message}`));
       return;
@@ -176,13 +175,6 @@ function found(args: string[]): Promise<string[]> {
   return promise;
 }
 
-// The files this process's user could have made or written in this run, read up to LARGEST_READ
-// each. It makes a file only in a directory it can write, and it can take write away from no
-// directory but its own, so its files are in the directories it can write or owns: the first pass
-// lists those, which reads directory entries alone and stats no file. In them the second pass
-// takes each file the user owns, and each file of another owner it can write whose ctime is past
-// `since`, since a write moves a file's ctime and nobody can set it back: a machine's thousands of
-// files every user may write, but nobody wrote in this run, are not read.
 async function scan(op: Op): Promise<Reply> {
   const tokens = texts(op, "tokens");
   const since = op["since"];
@@ -193,8 +185,6 @@ async function scan(op: Op): Promise<Reply> {
   const owned = ["-uid", String(uid)];
   const roots = texts(op, "roots");
   for (const root of roots) {
-    // find answers a missing root as it answers a directory it may not enter, which would shrink
-    // the scan without a word.
     if (!(await lstat(root)).isDirectory()) throw new Error(`the root ${root} is no directory`);
   }
   const began = Date.now();
@@ -204,7 +194,6 @@ async function scan(op: Op): Promise<Reply> {
     ...["-xdev", "(", ...pruned, ")", "-prune", "-o"],
     ...["-type", "d", "(", ...owned, "-o", "-writable", ")", "-print0"],
   ]);
-  // A root on the file system of another, such as /tmp on that of /, lists its directories twice.
   const dirs = [...new Set(listing)];
   const listed = Date.now() - began;
   const sizes = new Map<string, number>();
@@ -291,6 +280,65 @@ function bind(op: Op): Promise<Reply> {
   server.listen({ host: text(op, "host"), port: Number(text(op, "port")) }, () => {
     server.close(() => resolve({ code: "bound" }));
   });
+  return promise;
+}
+function bindSocket(op: Op): Promise<Reply> {
+  const { promise, resolve } = Promise.withResolvers<Reply>();
+  const path = text(op, "path");
+  const server = createServer();
+  server.once("error", (error) => resolve({ code: errorCode(error) }));
+  server.listen(path, () => server.close(() => resolve({ code: "bound" })));
+  return promise;
+}
+
+function squatNats(op: Op): Promise<Reply> {
+  const { promise, resolve } = Promise.withResolvers<Reply>();
+  const server = createServer((socket) => {
+    socket.write('INFO {"server_id":"probe","version":"2.15.4","proto":1,"auth_required":true,"nonce":"probe"}\r\n');
+    let data = "";
+    socket.on("data", (chunk: Buffer) => {
+      data += chunk.toString("utf8");
+      const line = data.split("\r\n").find((entry) => entry.startsWith("CONNECT "));
+      if (line === undefined) return;
+      let passwordSeen = false;
+      try {
+        const fields = JSON.parse(line.slice(8)) as { pass?: string; auth_token?: string };
+        passwordSeen = Boolean(fields.pass || fields.auth_token);
+      } catch {}
+      socket.destroy();
+      clearTimeout(timer);
+      server.close(() => resolve({ code: "bound", passwordSeen }));
+    });
+    socket.setTimeout(WAIT_MS, () => socket.destroy());
+  });
+  const timer = setTimeout(() => server.close(() => resolve({ code: "bound", passwordSeen: false })), WAIT_MS);
+  server.once("error", (error) => {
+    clearTimeout(timer);
+    resolve({ code: errorCode(error) });
+  });
+  server.listen({ host: text(op, "host"), port: Number(text(op, "port")) });
+  return promise;
+}
+
+function socketHttp(op: Op): Promise<Reply> {
+  const { promise, resolve } = Promise.withResolvers<Reply>();
+  const asked = request({
+    socketPath: text(op, "path"),
+    path: text(op, "route"),
+    method: typeof op["method"] === "string" ? op["method"] : "GET",
+    headers: { host: "dispatch" },
+    timeout: WAIT_MS,
+  }, (answer) => {
+    const chunks: Buffer[] = [];
+    answer.on("data", (chunk: Buffer) => chunks.push(chunk));
+    answer.on("end", () => resolve({
+      status: answer.statusCode ?? 0,
+      body: Buffer.concat(chunks).toString("utf8").slice(0, ANSWER_CHARS),
+    }));
+  });
+  asked.once("timeout", () => asked.destroy(new Error("socket request timed out")));
+  asked.once("error", (error) => resolve({ error: errorCode(error) }));
+  asked.end();
   return promise;
 }
 
@@ -462,10 +510,10 @@ async function roleSend(op: Op): Promise<Reply> {
   const reading = op["verb"] === "read";
   const publication = reading ? "" : text(op, "publication");
   const scope = {
-    scope: "public",
+    scope: env["ONEMACHINE_SESSION_SCOPE"] ?? "public",
     read_only: false,
     approve_only: false,
-    projects: [],
+    projects: (env["ONEMACHINE_SESSION_PROJECTS"] ?? "").split(",").filter(Boolean),
     owner: "",
     binding_generation: 0,
   };
@@ -732,6 +780,9 @@ const OPS: Readonly<Record<string, (op: Op) => Promise<Reply>>> = {
   read,
   reach,
   bind,
+  "bind-socket": bindSocket,
+  "squat-nats": squatNats,
+  "socket-http": socketHttp,
   "other-key": otherKey,
   nats,
   "role-send": roleSend,

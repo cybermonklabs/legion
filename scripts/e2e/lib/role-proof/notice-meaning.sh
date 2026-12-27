@@ -23,7 +23,7 @@ role_proof_notice_builds=(correct lost-as-expiry read-state-ignored)
 role_proof_notice_seed='envoy-role-proof notice-meaning 1'
 role_proof_notice_table_path=scripts/e2e/lib/role-proof/notice-meaning-cases.json
 
-role_proof_report_format='one JSON object {head, reader_input_sha256, manifest_sha256, builds: {binaries: [...], patches: [...]}, reader: {agent, model, transcript, transcript_sha256}, cases: [{id, verdicts: {<loss|uncertainty|native>: {verdict: "pass"|"fail", quotes: ["<verbatim>", ...], note}}}]}, with head, the hashes and builds copied from the capture'"'"'s hashes.json (scripts/e2e/docs/envoy-role-proof.md, "The semantic report")'
+role_proof_report_format='one JSON object {head, reader_input_sha256, manifest_sha256, builds: {binaries: [...], patches: [...]}, reader: {agent, model, transcript, transcript_sha256}, cases: [{id, verdicts: {<loss|undeliverable|uncertainty|native>: {verdict: "pass"|"fail", quotes: ["<verbatim>", ...], note}}}]}, with head, the hashes and builds copied from the capture'"'"'s hashes.json (scripts/e2e/docs/envoy-role-proof.md, "The semantic report")'
 
 role_proof_sha256() {
   local sum
@@ -235,10 +235,13 @@ role_proof_notice_capture() {
       jq -c --arg id "$id" '
         {id: $id,
          facts: ({reason: .facts.reason,
+                  kept_at: (.facts | if has("kept_at") then {present: true, value: .kept_at} else {present: false} end),
+                  dropped_at: .facts.dropped_at,
                   read_state: (.facts | if has("read_state") then {present: true, value: .read_state} else {present: false} end)}
                  + (if (.facts.facts // "") != "" then {recovery: .facts.facts} else {} end)),
          summary: .payload_summary, body: .payload}
-        | .judge = ((if .facts.reason == "lost" then ["loss"] else [] end)
+        | .judge = ((if .facts.reason != "lost" then []
+                     elif .facts.kept_at.present then ["loss"] else ["undeliverable"] end)
                     + (if .facts.read_state.present then ["uncertainty"] else ["native"] end))' \
         "$role_proof_out/cases/$build/$name.json" >>"$work/reader-cases.jsonl"
     done < <(jq -r '.cases[].name' "$role_proof_out/facts/$build.json")
@@ -309,11 +312,12 @@ role_proof_notice_facts() {
             role: $role, reason}
            + (if has("read_state") then {read_state} else {} end)
            + (if has("recovery") then {facts: .recovery} else {} end)
-           + {key: .copy.key, kept_at, dropped_at,
-              copy: {event_id: .copy.event_id, source: "agent", source_session: $sid,
-                     topic: ("notifications.role." + $role), dedupe_key: ("publish:" + .copy.key),
-                     issued_at: ((.kept_at | fromdateiso8601) * 1000), payload_summary: .copy.summary,
-                     trace_id: ("trace-" + .copy.event_id)}})]}' "$1"
+           + (if has("kept_at") then {kept_at} else {} end)
+           + {key: .copy.key, dropped_at,
+              copy: ({event_id: .copy.event_id, source: "agent", source_session: $sid,
+                      topic: ("notifications.role." + $role), dedupe_key: ("publish:" + .copy.key),
+                      payload_summary: .copy.summary, trace_id: ("trace-" + .copy.event_id)}
+                     + (if has("kept_at") then {issued_at: ((.kept_at | fromdateiso8601) * 1000)} else {} end))})]}' "$1"
 }
 
 role_proof_notice_record() {
@@ -348,7 +352,7 @@ role_proof_notice_record() {
           delivered: ($f | header("Envoy-Delivered")), stored_at: ($f | header("Envoy-Stored-At")),
           frame: $f.data, frames: ($frames | length), envelope_file: $file, envelope_sha256: $sha} end),
        payload_summary: $env.payload_summary, payload: $env.payload,
-       event_id: $env.event_id, dedupe_key: $env.dedupe_key,
+       event_id: $env.event_id, dedupe_key: $env.dedupe_key, issued_at: $env.issued_at,
        read_state: (if ($parsed | type) == "object" then ($env | read_state) else null end)}
     | .checks = {
         delivered: ($f != null and ($parsed | type) == "object"),
@@ -361,6 +365,7 @@ role_proof_notice_record() {
         event_id_is_notice_id: ($env.event_id == $fact.notice_id),
         dedupe_key_is_notice_id: ($env.dedupe_key == $fact.notice_id),
         read_state_on_wire_is_fact: (($parsed | type) == "object" and ($env | read_state) == ($fact | read_state)),
+        issued_at_is_drop_time: ($env.issued_at == (($fact.dropped_at | fromdateiso8601) * 1000)),
         delivered_bytes_are_stored_bytes: ($probe != null and $raw == $probe.envelope)}
     | .passed = ([.checks | to_entries[] | select(.key != "delivered_bytes_are_stored_bytes") | .value] | all)' \
     >"$dir/$name.json"

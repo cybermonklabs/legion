@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "project": {
+      "description": "The exact project key requested.",
+      "type": "string"
+    },
+    "visibility": {
+      "description": "Public only while current project authority permits public access; private otherwise, including a missing project.",
+      "enum": [
+        "public",
+        "private"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "project",
+    "visibility"
+  ],
+  "type": "object"
+}

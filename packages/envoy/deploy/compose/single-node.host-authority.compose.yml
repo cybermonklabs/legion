@@ -1,0 +1,43 @@
+services:
+  issuer:
+    command:
+      - issuer
+      - --key=/run/envoy/issuer-key/key.pem
+      - --url=http://issuer:8080
+      - --listen=:8080
+      - --token=envoy-nats=system:serviceaccount:envoy:listener=/run/envoy/tokens/listener/nats
+      - --token=envoy-broker=system:serviceaccount:envoy:listener=/run/envoy/tokens/listener/broker
+      - --token=envoy-nats=system:serviceaccount:envoy:topology=/run/envoy/tokens/provision/nats
+      - --token=envoy-nats=system:serviceaccount:envoy:role-service=/run/envoy/tokens/role-service/nats
+      - --token=envoy-dispatch=system:serviceaccount:envoy:role-service=/run/envoy/tokens/role-service/dispatch
+      - --readable-token=envoy-nats=system:serviceaccount:envoy:dispatch=/run/envoy/tokens/dispatch/token
+      - --readable-token=envoy-listener=system:serviceaccount:envoy:dispatch=/run/envoy/tokens/dispatch-account/token
+      - --socket=/run/envoy/sessions/issuer.sock
+      - --discovery-socket=/run/envoy/issuer-public/issuer.sock
+      - --broker=http://broker:9030
+      - --registrar=system:serviceaccount:envoy:identity
+      - --registrar-audience=envoy-broker
+      - --sessions=system:serviceaccount:envoy:sessions
+      - --registration-audience=envoy-pod-registration
+      - --exchange-audience=envoy-exchange
+    volumes:
+      - type: bind
+        source: ${ENVOY_ISSUER_PUBLIC_SOCKET_DIR:?run single-node-install.sh, which sets ENVOY_ISSUER_PUBLIC_SOCKET_DIR}
+        target: /run/envoy/issuer-public
+        bind:
+          create_host_path: false
+
+  role-service:
+    group_add:
+      - "${ENVOY_PROJECT_AUTHORITY_GID:?run single-node-install.sh, which sets ENVOY_PROJECT_AUTHORITY_GID}"
+    environment:
+      ENVOY_ROLE_PROJECT_ACCESS_URL: http://dispatch
+      ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE: /run/envoy/token/dispatch
+      ENVOY_ROLE_PROJECT_ACCESS_SOCKET: /run/envoy/project-authority/dispatch.sock
+    volumes:
+      - type: bind
+        source: ${DISPATCH_PROJECT_VISIBILITY_SOCKET_DIR:?run single-node-install.sh, which sets DISPATCH_PROJECT_VISIBILITY_SOCKET_DIR}
+        target: /run/envoy/project-authority
+        read_only: true
+        bind:
+          create_host_path: false

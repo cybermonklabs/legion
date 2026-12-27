@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nuid"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -197,12 +198,17 @@ func executorRecord(a native.RoleExecuteRequest) rolelease.SendRecord {
 			State:   rolelease.HolderState(a.Holder.HolderState),
 		}
 	}
+	var caller *rolelease.SendingCaller
+	if rolelease.CallerKind(a.SenderKind) == rolelease.CallerOperator {
+		caller = &rolelease.SendingCaller{Kind: rolelease.CallerOperator}
+	}
 	return rolelease.SendRecord{
 		State:         rolelease.SendAccepting,
 		PublicationID: a.PublicationID,
 		OriginSubject: a.OriginSubject,
 		StatedSender:  a.StatedSender,
 		SenderKind:    rolelease.CallerKind(a.SenderKind),
+		Caller:        caller,
 		Role:          a.Role,
 		Project:       a.Project,
 		Path:          rolelease.PathAction,
@@ -295,7 +301,7 @@ func (e roleExecutor) execute(ctx context.Context, a native.RoleExecuteRequest) 
 	act = context.WithValue(act, rolePayloadStepKey{}, &rolePayloadStep{role: a.Role, turn: turn})
 	act = context.WithValue(act, roleExecutionDigestKey{}, a.PublicationDigest)
 	record := executorRecord(a)
-	decision, err := rolelease.DecideAct(record, a.PublicationDigest, ev)
+	decision, err := rolelease.DecideAct(record, ev)
 	if err != nil {
 		return result, err
 	}
@@ -314,21 +320,25 @@ func (e roleExecutor) execute(ctx context.Context, a native.RoleExecuteRequest) 
 				return pending.Wait()
 			})
 		}
-		if err != nil {
+		switch {
+		case err == nil:
+			stored, readErr := e.cfg.client.NextStoredMessage(act, ">", ack.Sequence)
+			if readErr != nil || stored.Sequence != ack.Sequence {
+				result.Outcome = "uncertain"
+				return result, nil
+			}
+			copyEv, readErr := e.copyEvidence(act, streamID, a, item, stored)
+			if readErr != nil {
+				return result, readErr
+			}
+			ev = rolelease.ExecutionEvidence{Published: true, Copies: []rolelease.EvidenceCopy{copyEv}}
+		case executionTooLarge(err):
+			ev.TooLarge = true
+		default:
 			result.Outcome = classifyExecutionPublishError(a.Kind, err)
 			return result, nil
 		}
-		stored, readErr := e.cfg.client.NextStoredMessage(act, ">", ack.Sequence)
-		if readErr != nil || stored.Sequence != ack.Sequence {
-			result.Outcome = "uncertain"
-			return result, nil
-		}
-		copyEv, readErr := e.copyEvidence(act, streamID, a, item, stored)
-		if readErr != nil {
-			return result, readErr
-		}
-		ev = rolelease.ExecutionEvidence{Published: true, Copies: []rolelease.EvidenceCopy{copyEv}}
-		decision, err = rolelease.DecideAct(record, a.PublicationDigest, ev)
+		decision, err = rolelease.DecideAct(record, ev)
 		if err != nil {
 			return result, err
 		}
@@ -398,6 +408,17 @@ func classifyExecutionPublishError(kind string, err error) string {
 	default:
 		return "not_sent"
 	}
+}
+
+// A publish under the same message id that was still in process may yet store its copy, so a size
+// refusal that follows it does not show that nothing is stored.
+func executionTooLarge(err error) bool {
+	if mayHaveStored(err) || earlierAttemptInProcess(err) {
+		return false
+	}
+	refused, answered := errors.AsType[*nats.APIError](err)
+	return errors.Is(err, bus.ErrTooLarge) ||
+		answered && refused.ErrorCode == nats.ErrorCode(jetstream.JSErrCodeStreamMessageExceedsMaximum)
 }
 
 func (e roleExecutor) evidence(ctx context.Context, a native.RoleExecuteRequest, item contracts.Envelope) (rolelease.ExecutionEvidence, string, error) {

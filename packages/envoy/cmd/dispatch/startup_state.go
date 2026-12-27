@@ -55,12 +55,13 @@ type startupState struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
 
-	listener     net.Listener
-	server       *http.Server
-	serveErr     <-chan error
-	gate         *readinessGate
-	observer     *accesslog.Observer
-	registration *processes.Registration
+	listener           net.Listener
+	visibilityListener net.Listener
+	server             *http.Server
+	serveErr           chan error
+	gate               *readinessGate
+	observer           *accesslog.Observer
+	registration       *processes.Registration
 
 	natsClient         *bus.Client
 	unreadableSubjects *metrics.Counter

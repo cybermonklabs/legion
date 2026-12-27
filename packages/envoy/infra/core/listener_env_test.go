@@ -333,6 +333,45 @@ func TestListenerConfigEnvRendersTheHostRoleLast(t *testing.T) {
 	}
 }
 
+func TestListenerConfigCheckAndEnvForDispatchRoleAndRoleControlCutover(t *testing.T) {
+	t.Parallel()
+	base := []string{"PORT=9020", "ENVOY_MACHINE_ID=m", "NATS_URLS=nats://127.0.0.1:4222"}
+	for _, c := range []struct {
+		name string
+		in   core.ListenerConfig
+		want []string
+	}{
+		{
+			"dispatch listener without cutover renders dispatch role only",
+			core.ListenerConfig{MachineID: "m", Port: 9020, DispatchListener: true},
+			slices.Concat(base, []string{"ENVOY_LISTENER_ROLE=dispatch"}),
+		},
+		{
+			"cutover enabled on ordinary listener renders cutover setting",
+			core.ListenerConfig{MachineID: "m", Port: 9020, RoleControlCutover: true},
+			slices.Concat(base, []string{"ENVOY_ROLE_CONTROL_CUTOVER=true"}),
+		},
+		{
+			"dispatch listener with cutover renders both settings",
+			core.ListenerConfig{MachineID: "m", Port: 9020, DispatchListener: true, RoleControlCutover: true},
+			slices.Concat(base, []string{"ENVOY_LISTENER_ROLE=dispatch", "ENVOY_ROLE_CONTROL_CUTOVER=true"}),
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			require.NoError(t, c.in.Check())
+			got, err := c.in.Env([]string{"nats://127.0.0.1:4222"})
+			require.NoError(t, err)
+			require.Equal(t, c.want, got)
+		})
+	}
+	both := core.ListenerConfig{MachineID: "m", Port: 9020, HostListener: true, DispatchListener: true}
+	requireInputError(t, both.Check(), "dispatchListener", "ENVOY_LISTENER_ROLE")
+	env, err := both.Env([]string{"nats://127.0.0.1:4222"})
+	require.Nil(t, env)
+	requireInputError(t, err, "dispatchListener", "ENVOY_LISTENER_ROLE")
+}
+
 func TestCheckSenderLimitRefusesEachSenderMessageInputByItsPath(t *testing.T) {
 	t.Parallel()
 	n := func(v int) *int { return &v }

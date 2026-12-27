@@ -106,7 +106,7 @@ module role_epoch {
     raises' = raises,
   }
 
-  action init = all {
+  action claimsInit = all {
     store' = ROLES.mapBy(_ => NOTHING),
     backup' = ROLES.mapBy(_ => NOTHING),
     clock' = 0,
@@ -368,7 +368,7 @@ module role_epoch {
     }
   }
 
-  action step = any {
+  action claimsNext = any {
     nondet role = ROLES.oneOf()
     nondet session = SESSIONS.oneOf()
     nondet process = PROCESSES.union(Set(NO_PROCESS)).oneOf()
@@ -396,20 +396,25 @@ module role_epoch {
   // The properties are vals: `quint run` checks each declared invariant by itself, and a planted
   // fault's run must still write its traces, which TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt
   // reads. `models run` names each property to Quint itself.
+  //
+  // The start, the step and the properties of this module carry names of their own because the
+  // composition imports the module unqualified, beside a step and properties of its own. Quint's
+  // compiler to TLA+ copies a definition once for each name it is reached by and then loses one of
+  // the copies, so no module that it compiles may reach a definition by two names.
 
   // For each role and destination, no effect of a former holder commits after the new holder's
   // first effect committed there.
-  val noFormerHolderAfterTheNewHoldersFirstCommit =
+  val claimsNoFormerHolderAfterTheNewHoldersFirstCommit =
     DESTINATIONS.forall(d => ROLES.forall(r => committed.get(d).get(r).forall(c => c.holder.tenure >= c.prior)))
 
   // At each Envoy route on the list, no effect of a former holder commits after Envoy answered the
   // new holder's claim.
-  val noFormerHolderAtAnEnvoyRouteAfterTheAnswer =
+  val claimsNoFormerHolderAtAnEnvoyRouteAfterTheAnswer =
     ROLES.forall(r => routeCommits.get(r).forall(c => c.holder.tenure >= c.prior))
 
   // No epoch of a role repeats or goes down, after a restore too: the epochs given to a role rise
   // strictly, and while Envoy serves, a role's standing claim carries the latest of them.
-  val epochNeverRepeatsOrFalls = ROLES.forall(r => {
+  val claimsEpochNeverRepeatsOrFalls = ROLES.forall(r => {
     val epochs = given.get(r)
     all {
       epochs.indices().forall(i => i == 0 or epochs[i - 1] < epochs[i]),
@@ -418,19 +423,19 @@ module role_epoch {
   })
 
   // A role passed from one holder to another.
-  observation holderChanged = ROLES.exists(r =>
+  observation claimsHolderChanged = ROLES.exists(r =>
     tuples(answered.get(r), answered.get(r)).exists(((a, b)) => a.session != b.session or a.process != b.process)
   )
 
   // A raise lifted a restored claim from an epoch below one given before it.
-  observation restoredAndRaised = ROLES.exists(r =>
+  observation claimsRestoredAndRaised = ROLES.exists(r =>
     raises.get(r).exists(x => given.get(r).indices().exists(i => x.from < given.get(r)[i] and given.get(r)[i] < x.to))
   )
 
   // The destination still stores the former holder's epoch, the former holder's request read the
   // new epoch from Envoy, no effect of the new epoch has committed there, and the commit of the
   // former holder's effect is refused.
-  observation refusedByTheEpochItRead = {
+  observation claimsRefusedByTheEpochItRead = {
     val q = lastCommit.request
     all {
       lastCommit.result == "refused",
@@ -443,7 +448,7 @@ module role_epoch {
   // The gap the properties allow: a former holder's effect commits at a destination after Envoy
   // answered the new claim, in a request that read Envoy before that claim landed and before the
   // new holder's first effect committed there.
-  observation formerHolderCommitsInsideOneRead = {
+  observation claimsFormerHolderCommitsInsideOneRead = {
     val q = lastCommit.request
     all {
       lastCommit.result == "committed",
@@ -453,14 +458,14 @@ module role_epoch {
     }
   }
 
-  def holdsEverywhere: bool = noFormerHolderAfterTheNewHoldersFirstCommit and noFormerHolderAtAnEnvoyRouteAfterTheAnswer and epochNeverRepeatsOrFalls
+  def holdsEverywhere: bool = claimsNoFormerHolderAfterTheNewHoldersFirstCommit and claimsNoFormerHolderAtAnEnvoyRouteAfterTheAnswer and claimsEpochNeverRepeatsOrFalls
 
   pure val S1_EPOCH_1: Holder = { session: "s1", process: "p1", generation: 0, epoch: 1, tenure: 1 }
   pure val S2_EPOCH_2: Holder = { session: "s2", process: "p1", generation: 0, epoch: 2, tenure: 2 }
 
   // A renewal, a presence write, a read and a hand-back mark keep the epoch; an adoption raises it.
   run keepsAndRaisesTest =
-    init
+    claimsInit
       .then(claim("r1", "s1", "p1"))
       .then(renew("r1"))
       .then(writePresence("s1"))
@@ -474,24 +479,24 @@ module role_epoch {
   // s1's effect commits at Dispatch at epoch 1; s2's claim lands at epoch 2; s1's next request
   // reads epoch 2, and Dispatch refuses its effect though it stores epoch 1.
   run refusedByTheEpochItReadTest =
-    init
+    claimsInit
       .then(claim("r1", "s1", "p1"))
       .then(destinationRead("dispatch", "r1", S1_EPOCH_1))
       .then(destinationCommit("dispatch", "r1", { holder: S1_EPOCH_1, read: legacyPair(1) }))
       .then(claim("r1", "s2", "p1"))
       .then(destinationRead("dispatch", "r1", S1_EPOCH_1))
       .then(destinationCommit("dispatch", "r1", { holder: S1_EPOCH_1, read: legacyPair(2) }))
-      .expect(refusedByTheEpochItRead and holderChanged and holdsEverywhere)
+      .expect(claimsRefusedByTheEpochItRead and claimsHolderChanged and holdsEverywhere)
 
   // s1's request reads epoch 1 before s2's claim lands, and its effect commits after Envoy
   // answered s2. Once s2's effect commits, s1's next effect is refused.
   run formerHolderCommitsInsideOneReadTest =
-    init
+    claimsInit
       .then(claim("r1", "s1", "p1"))
       .then(destinationRead("daemon", "r1", S1_EPOCH_1))
       .then(claim("r1", "s2", "p1"))
       .then(destinationCommit("daemon", "r1", { holder: S1_EPOCH_1, read: legacyPair(1) }))
-      .expect(formerHolderCommitsInsideOneRead and holdsEverywhere)
+      .expect(claimsFormerHolderCommitsInsideOneRead and holdsEverywhere)
       .then(destinationRead("daemon", "r1", S2_EPOCH_2))
       .then(destinationCommit("daemon", "r1", { holder: S2_EPOCH_2, read: legacyPair(2) }))
       .then(destinationRead("daemon", "r1", S1_EPOCH_1))
@@ -500,7 +505,7 @@ module role_epoch {
 
   // An Envoy route refuses the former holder's effect and commits the new holder's.
   run envoyRouteTest =
-    init
+    claimsInit
       .then(claim("r1", "s1", "p1"))
       .then(claim("r1", "s2", "p1"))
       .then(routeEffect("r1", S1_EPOCH_1))
@@ -509,12 +514,12 @@ module role_epoch {
 
   // A restore brings back s1's claim at epoch 1 after s2 got epoch 2; the raise gives it epoch 3.
   run restoredAndRaisedTest =
-    init
+    claimsInit
       .then(claim("r1", "s1", "p1"))
       .then(copyStore)
       .then(claim("r1", "s2", "p1"))
       .then(restore)
       .expect(phase == RESTORED and store.get("r1").epoch == 1)
       .then(raiseEpochs)
-      .expect(restoredAndRaised and store.get("r1").epoch == 3 and given.get("r1") == [1, 2, 3] and holdsEverywhere)
+      .expect(claimsRestoredAndRaised and store.get("r1").epoch == 3 and given.get("r1") == [1, 2, 3] and holdsEverywhere)
 }

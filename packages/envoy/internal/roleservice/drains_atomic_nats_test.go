@@ -163,6 +163,7 @@ func TestPendingDrainAtomicNATSReplicasLostClearAcknowledgement(t *testing.T) {
 	state.Pending = nil
 	lease.Active.Projects["INFRA"] = state
 	wantRecord.State = rolelease.SendSettled
+	wantRecord.Decision = pendingTestDecision(*r.installed.Active.Projects["INFRA"].Pending)
 	committed := r.tails(t)
 	if !reflect.DeepEqual(settledLease, lease) || !reflect.DeepEqual(settledRecord, wantRecord) ||
 		committed != ([3]uint64{before[0] + 2, 1, 3}) ||

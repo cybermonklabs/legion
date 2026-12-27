@@ -13,7 +13,7 @@ plugin and work with any Pulumi language.
 | [`aws:WebhookListener`](docs/aws-nats-and-webhooks.md#what-awswebhooklistener-deploys) | The webhook listener on Fargate, with a load balancer target and alarms. |
 | <a name="awsdispatch"></a>[`aws:Dispatch`](docs/aws-dispatch.md) | Dispatch on Fargate, with PostgreSQL, object storage, and backups. |
 | <a name="awssecretsbroker"></a>[`aws:SecretsBroker`](docs/aws-secrets-broker.md) | The secrets broker on Fargate, with Aurora PostgreSQL and nightly dumps. |
-| <a name="awsroleservice"></a>[`aws:RoleService`](docs/aws-roles.md#the-provisioning-job) | The provisioning job on Fargate that makes the hub's stores and the generation authority, run once per release; see [the auth callout on AWS](docs/aws-roles.md). |
+| <a name="awsroleservice"></a>[`aws:RoleService`](docs/aws-roles.md#the-provisioning-job-and-the-role-service) | The production role runtime and the separate provisioning job on Fargate, with callout identities and optional public-project authority; see [the auth callout on AWS](docs/aws-roles.md). |
 | <a name="awseventstore"></a>[`aws:EventStore`](docs/aws-event-store.md) | ClickHouse and its event reader on one Amazon EC2 instance, with a retained disk. |
 | [`gcp:NatsHub`](docs/nats-hub.md) | NATS with JetStream on one Google Cloud virtual machine on a tailnet. |
 | <a name="gcpclusterednatshub"></a>[`gcp:ClusteredNatsHub`](docs/clustered-nats-hub.md) | Three NATS servers on Google Kubernetes Engine (GKE), with an optional session listener and tailnet entry. |
@@ -28,7 +28,7 @@ Component names use the `envoy-infra:` prefix in Pulumi, for example `envoy-infr
 - <a name="envoy-infra-topology"></a>[`envoy-infra topology`](docs/topology.md): list, check and apply declared JetStream stores and consumers.
 - [`envoy-infra routes`](docs/nats-hub.md#route-authorization): check a clustered hub's routes after an authorization change.
 - [`envoy-infra barrier-read` and `step-read`](docs/barrier-read.md): check a clustered hub stack, read-only, before a barrier capture or a layout step.
-- [Role holder generation](docs/roles-generation.md): advance or read the generation in Cloud Storage before recovery.
+- [Role holder generation](docs/roles-generation.md): advance or read the generation authority before recovery, and [inspect a session's role send](docs/roles-generation.md#inspect-a-role-send) with the existing role-storage credential.
 - <a name="envoy-infra-fanout"></a>[`envoy-infra fanout marks check-read`](docs/fanout-check-read.md): check, before an owner-serves file names an owner, that the turn-on read's credential reaches the owner's Deployment and is refused another.
 - <a name="nats-seeds"></a>[NATS seeds](docs/nats-seeds.md): create a seed in a secret store and verify the stored key.
 - <a name="envoy-infra-render"></a>[`envoy-infra render`](docs/render.md): print AWS startup scripts, the one-server hub's configuration, listener environment, metric filters or a task's container definitions without Pulumi.

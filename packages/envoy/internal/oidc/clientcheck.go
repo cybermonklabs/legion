@@ -21,9 +21,9 @@ const (
 )
 
 func CheckClient(ctx context.Context, issuer, clientID, clientSecret string, options ...LazyOption) (ClientCheck, error) {
-	arm := lazyOptionsOf(options).arm
-	client := tokenClient(arm)
-	flow, err := discoverCodeFlow(gooidc.ClientContext(ctx, client), issuer, clientID, clientSecret, arm)
+	settings := lazyOptionsOf(options)
+	client := tokenClient(settings.arm)
+	flow, err := discoverCodeFlow(gooidc.ClientContext(ctx, client), issuer, clientID, clientSecret, settings)
 	if err != nil {
 		return ClientCheckIssuerUnreachable, err
 	}

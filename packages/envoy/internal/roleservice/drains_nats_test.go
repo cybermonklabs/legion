@@ -250,7 +250,7 @@ func (r *pendingNATSRig) seed(t *testing.T, reason native.DeadLetterReason, wake
 		PublicationID: "publication-one", OriginSubject: origin, StatedSender: native.StatedSender(body),
 		SenderKind: rolelease.CallerSession, Route: rolelease.RouteListener, Caller: &caller,
 		Role: testRole, Project: "INFRA", Envelope: body, CreatedAt: time.Now().UTC(),
-	})
+	}, rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -364,7 +364,7 @@ func (r *pendingNATSRig) seed(t *testing.T, reason native.DeadLetterReason, wake
 		Recipient:        native.DeadLetterRecipient{Project: "INFRA", Role: "reviewer"},
 		DeadLetterHolder: &native.DeadLetterHolder{Holder: "ses_holder", HolderGeneration: 1, HolderEpoch: 4},
 		MailboxStreamID:  testStream, Reason: reason,
-		SenderRouting: native.DeadLetterSenderRouting{SessionID: testSession, Subject: origin},
+		SenderRouting: native.DeadLetterSenderRouting{SessionID: testSession, Subject: "notifications.envoy.kept.session.INFRA.ses_02sender"},
 	}
 }
 
@@ -443,6 +443,7 @@ func (r *pendingNATSRig) complete(t *testing.T) {
 	_, record := r.record(t)
 	want := r.original
 	want.State, want.WakePending, want.WakeID = rolelease.SendSettled, false, ""
+	want.Decision = pendingTestDecision(*r.installed.Active.Projects["INFRA"].Pending)
 	if !reflect.DeepEqual(record, want) {
 		t.Fatalf("settled real admission = %+v; want %+v", record, want)
 	}

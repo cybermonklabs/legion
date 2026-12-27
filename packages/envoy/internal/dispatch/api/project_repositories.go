@@ -37,12 +37,13 @@ type serviceSubjectList struct {
 
 var projectRepositoriesRoutes = []string{projectRepositoriesRoute}
 
-func (s *server) serviceSubjectLists() [4]serviceSubjectList {
+func (s *server) serviceSubjectLists() [5]serviceSubjectList {
 	return [...]serviceSubjectList{
 		{entries: s.deps.ProjectRepositoryReaders, routes: projectRepositoriesRoutes},
 		{entries: s.deps.AccessAccounts, routes: accessAnswerRoutes},
 		{stores: s.deps.PrivacyStores, routes: privacyStoreRoutes},
 		{entries: s.deps.SessionMoveConsumers, routes: sessionMoveWatchRoutes},
+		{entries: s.deps.ProjectVisibilityReaders, routes: projectPublicVisibilityRoutes},
 	}
 }
 
@@ -52,7 +53,7 @@ func listsAnySubject(lists []serviceSubjectList) bool {
 
 func servesServiceToken(ctx context.Context, lists []serviceSubjectList, issuer, subject string) bool {
 	route := routeName(ctx)
-	if !listsAnySubject(lists) && !slices.Contains(privacyStoreRoutes, route) {
+	if !listsAnySubject(lists) && !slices.Contains(privacyStoreRoutes, route) && route != projectPublicVisibilityRoute {
 		return issuer == ""
 	}
 	pair := ServiceSubject{Issuer: issuer, Subject: subject}
@@ -66,7 +67,8 @@ func servesServiceToken(ctx context.Context, lists []serviceSubjectList, issuer,
 
 func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if lists := s.serviceSubjectLists(); !listsAnySubject(lists[:]) && !slices.Contains(privacyStoreRoutes, routeName(r.Context())) {
+		if lists := s.serviceSubjectLists(); !listsAnySubject(lists[:]) && !slices.Contains(privacyStoreRoutes, routeName(r.Context())) &&
+			routeName(r.Context()) != projectPublicVisibilityRoute {
 			handler(w, r)
 			return
 		}

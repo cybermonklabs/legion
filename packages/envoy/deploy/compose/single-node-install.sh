@@ -6,12 +6,14 @@ usage() {
 usage: sudo single-node-install.sh --sessions-user <user> --dispatch-user <user> [--state-dir <dir>]
                                    [--env-file <file>]
 
-Run it as root, through sudo, from a copy of the compose directory that only root and the user who
-starts Dispatch can write (the release's packages/envoy/deploy/compose copied into, for example,
-/opt/envoy-single-node), once before the first `docker compose -f single-node.compose.yml up`
-there, and again after you change the machine's users or ports. It needs the env file (.env beside
-this script unless --env-file names another) to set ENVOY_IMAGE_TAG, the release the copy came
-from.
+Run it as root, through sudo, from a copy of the release's packages/envoy/deploy/compose and
+packages/envoy/deploy/scripts, side by side in a directory that only root and the user who starts
+Dispatch can write (for example /opt/envoy-single-node/compose and /opt/envoy-single-node/scripts),
+once before `single-node.sh install` or `single-node.sh adopt` there, and again after you change the
+machine's users or ports or copy another release. It needs the env file (.env beside this script
+unless --env-file names another) to set ENVOY_IMAGE_TAG, the release the copy came from. It starts
+nothing: single-node.sh, run as the user who starts Dispatch, does. single-node.sh keeps the image
+pins in the env file, so in public mode the env file's directory must belong to that user.
 
 It reserves the setup's uid, the system user envoy-single-node with a group of its own, other than
 the uid of the image's user envoy, which Dispatch's container runs as. It makes the group
@@ -29,30 +31,48 @@ every user can pass through and none but root can list or write, and, in it:
                               setup's uid, mode 0755
   private/dispatch-account/   Dispatch's token directory for the listener, ENVOY_ACCOUNT_TOKEN_DIR:
                               owner the setup's uid, mode 0755
+  project-authority/          the directory of an adopted Dispatch's socket for the role service,
+                              DISPATCH_PROJECT_VISIBILITY_SOCKET_DIR: owner the image's uid envoy,
+                              group envoy-project-authority, mode 2750, so only Dispatch makes an
+                              entry there and only the role service connects
+  issuer-public/              the directory of the issuer's socket for its public keys,
+                              ENVOY_ISSUER_PUBLIC_SOCKET_DIR: owner the setup's uid, group
+                              envoy-issuer-public, mode 2750, so only the issuer makes an entry
+                              there and only Dispatch connects
+  installation/               what single-node.sh records of the installation: owner the user who
+                              starts Dispatch, mode 0700
+  installation/guard/         the record that Dispatch's container checks at each start: the same
+                              owner, the group of the image's user envoy, mode 2750
 
-and writes into the env file each of ENVOY_UID, ENVOY_GID, ENVOY_STATE_DIR, ENVOY_SOCKET_DIR,
-DISPATCH_NATS_TOKEN_DIR and ENVOY_ACCOUNT_TOKEN_DIR that it does not set yet; a setting the file
-holds with another value is refused, naming it.
+The two groups have no member but the setup's own user, and give their numbers to containers alone.
+It writes the directories, the uids and the gids into the env file: ENVOY_UID, ENVOY_GID,
+ENVOY_STATE_DIR, ENVOY_SOCKET_DIR, DISPATCH_NATS_TOKEN_DIR, ENVOY_ACCOUNT_TOKEN_DIR,
+ENVOY_DISPATCH_UID, ENVOY_DISPATCH_GID, ENVOY_DISPATCH_OPERATOR_UID, ENVOY_PROJECT_AUTHORITY_GID,
+ENVOY_ISSUER_PUBLIC_GID, DISPATCH_PROJECT_VISIBILITY_SOCKET_DIR and ENVOY_ISSUER_PUBLIC_SOCKET_DIR,
+each where the file does not set it yet; a setting the file holds with another value is refused,
+naming it.
 
 It refuses, before it changes anything:
   - a run that is not root's;
   - a Docker Engine that runs rootless or with a user-namespace remap (docker info's security
     options), since a container's uid would then be another host uid;
-  - a published port (NATS_PORT, ENVOY_BROKER_PORT, ENVOY_LISTENER_PORT, from the env file or
-    their defaults 422, 930 and 920) at or above net.ipv4.ip_unprivileged_port_start, where any
+  - an ENVOY_PROJECT_ACCESS_MODE that is set and is neither public nor named-only, empty included;
+  - a published port (NATS_PORT, ENVOY_BROKER_PORT, ENVOY_LISTENER_PORT and, unless
+    ENVOY_PROJECT_ACCESS_MODE is named-only, ENVOY_DISPATCH_PORT, from the env file or their
+    defaults 422, 930, 920 and 910) at or above net.ipv4.ip_unprivileged_port_start, where any
     local user could take the port while its service is down;
   - a sessions' user whose uid is the setup's or the image's envoy uid;
   - a user who starts Dispatch who is the sessions' user;
-  - a group envoy-sessions or envoy-dispatch with a member other than its one user, or that is
-    another user's own group;
+  - one of its four groups with a member other than its one user, or that is another user's own
+    group;
   - a state directory that is not absolute, that a symlink reaches, that is under /run, /dev/shm,
     /tmp or /var/tmp, or that is on a tmpfs or a ramfs, since Dispatch's token directories in it
     must last across reboots and logouts;
   - an ENVOY_ACCOUNT_TOKEN_DIR that is the same directory as DISPATCH_NATS_TOKEN_DIR;
   - a state, token or socket directory that a user other than root and the setup's uid can write,
     itself or through a directory above it;
-  - a compose directory or env file that a user other than root, the setup's uid and the user who
-    starts Dispatch can write, itself or through a directory above it.
+  - a compose directory, scripts directory or env file that a user other than root, the setup's uid
+    and the user who starts Dispatch can write, itself or through a directory above it.
 It warns, and goes on, where the sessions' user is root or a member of the group docker, since the
 setup then separates no principal from that user. A run over an installation checks and sets each
 owner, mode and membership again, and never removes or makes again a directory that is there.
@@ -67,7 +87,9 @@ fail() {
 warn() { printf 'single-node-install: warning: %s\n' "$*" >&2; }
 
 here=$(cd "$(dirname "$0")" && pwd)
+scripts=$(dirname "$here")/scripts
 setup_user=envoy-single-node sessions_group=envoy-sessions dispatch_group=envoy-dispatch
+authority_group=envoy-project-authority issuer_group=envoy-issuer-public
 sessions_user='' dispatch_user='' state_dir=/var/lib/envoy-single-node env_file=$here/.env
 while [ "$#" -gt 0 ]; do
   case $1 in
@@ -127,15 +149,29 @@ setting_of() {
 }
 image_tag=$(setting_of ENVOY_IMAGE_TAG)
 [ -n "$image_tag" ] || fail "$env_file sets no ENVOY_IMAGE_TAG, and the image's envoy uid is read from that image"
+mode=public
+for line in "${lines[@]}"; do
+  if [[ $line =~ ^[[:space:]]*(export[[:space:]]+)?ENVOY_PROJECT_ACCESS_MODE= ]]; then
+    mode=$(setting_of ENVOY_PROJECT_ACCESS_MODE)
+  fi
+done
+case $mode in
+  public | named-only) ;;
+  *) fail "$env_file sets ENVOY_PROJECT_ACCESS_MODE to ${mode:-nothing}; it is public or named-only, and public when the file does not set it" ;;
+esac
 envoy_uid=$(docker run --rm --entrypoint id "ghcr.io/cybermonklabs/legion/envoy:$image_tag" -u) ||
   fail "could not read the uid of the user envoy in ghcr.io/cybermonklabs/legion/envoy:$image_tag"
+envoy_gid=$(docker run --rm --entrypoint id "ghcr.io/cybermonklabs/legion/envoy:$image_tag" -g) ||
+  fail "could not read the gid of the user envoy in ghcr.io/cybermonklabs/legion/envoy:$image_tag"
 
 # A container off the host's network reads its own namespace's value, which Docker sets to 0, so the
 # value is read where the published ports are bound: on the host's network.
 unprivileged=$(docker run --rm --network host --entrypoint cat "ghcr.io/cybermonklabs/legion/envoy:$image_tag" /proc/sys/net/ipv4/ip_unprivileged_port_start) ||
   fail "could not read the host's net.ipv4.ip_unprivileged_port_start, below which only root binds a port, through ghcr.io/cybermonklabs/legion/envoy:$image_tag on the host's network"
 [[ $unprivileged =~ ^[0-9]+$ ]] || fail "net.ipv4.ip_unprivileged_port_start is $unprivileged, which is no port"
-for published in NATS_PORT:422 ENVOY_BROKER_PORT:930 ENVOY_LISTENER_PORT:920; do
+publications=(NATS_PORT:422 ENVOY_BROKER_PORT:930 ENVOY_LISTENER_PORT:920)
+[ "$mode" = named-only ] || publications+=(ENVOY_DISPATCH_PORT:910)
+for published in "${publications[@]}"; do
   name=${published%%:*}
   port=$(setting_of "$name")
   told="$env_file sets $name to $port"
@@ -189,6 +225,8 @@ lone_member() {
 }
 lone_member "$sessions_group" "$sessions_user" "the issuer's socket directory"
 lone_member "$dispatch_group" "$dispatch_user" "the directory above Dispatch's token directory"
+lone_member "$authority_group" "$setup_user" "the directory of Dispatch's socket for the role service"
+lone_member "$issuer_group" "$setup_user" "the directory of the issuer's socket for its public keys"
 
 case $state_dir in
   /*) ;;
@@ -208,7 +246,8 @@ case $filesystem in
   tmpfs | ramfs) fail "the state directory $state is on a $filesystem ($existing), which a reboot empties; Dispatch's token directory must be on the machine's disk" ;;
 esac
 socket_dir=$state/sessions private=$state/private token_dir=$state/private/dispatch-nats account_dir=$state/private/dispatch-account
-for dir in "$socket_dir" "$private" "$token_dir" "$account_dir"; do
+authority_dir=$state/project-authority issuer_dir=$state/issuer-public installation=$state/installation guard_dir=$state/installation/guard
+for dir in "$socket_dir" "$private" "$token_dir" "$account_dir" "$authority_dir" "$issuer_dir" "$installation" "$guard_dir"; do
   if [ -L "$dir" ]; then fail "$dir is a symlink; the install makes and names the directory itself"; fi
 done
 
@@ -238,7 +277,7 @@ writer_other_than_setup() {
 check_writers() {
   local path writer advice="choose a state directory whose every parent only root can write"
   case $1 in
-    "$here" | "$env_file") advice="copy the compose directory into a directory only root, the setup's uid and the user who starts Dispatch can write (sudo install -d -m 0755 /opt/envoy-single-node, then sudo cp <checkout>/packages/envoy/deploy/compose/* /opt/envoy-single-node/) and run this script and docker compose from there" ;;
+    "$here" | "$scripts" | "$env_file") advice="copy the compose directory into a directory only root, the setup's uid and the user who starts Dispatch can write (sudo install -d -m 0755 /opt/envoy-single-node, then sudo cp -r --no-preserve=ownership <checkout>/packages/envoy/deploy/compose <checkout>/packages/envoy/deploy/scripts /opt/envoy-single-node/) and run this script and single-node.sh from there" ;;
   esac
   path=$(realpath -m -- "$1")
   while :; do
@@ -250,7 +289,8 @@ check_writers() {
   done
 }
 check_writers "$state" "$setup_uid" "$setup_gid"
-for path in "$here" "$env_file"; do
+[ -d "$scripts" ] || fail "there is no $scripts; copy packages/envoy/deploy/scripts of the same release beside the compose directory, since single-node.sh runs its checks"
+for path in "$here" "$scripts" "$env_file"; do
   check_writers "$path" "$setup_uid" "$setup_gid" "$dispatch_uid"
 done
 
@@ -262,12 +302,19 @@ same=$(realpath -m -- "${held_nats:-$token_dir}")
 held_conflict() {
   local held
   held=$(setting_of "$1")
-  [ -z "$held" ] || [ "$held" = "$2" ] || fail "$env_file sets $1 to $held, and this installation's is $2; correct or remove that line"
+  [ -z "$held" ] || [ "$held" = "$2" ] || fail "$env_file sets $1 to $held, and this installation's is ${2:-not made yet}; correct or remove that line"
 }
 held_conflict ENVOY_STATE_DIR "$state"
 held_conflict ENVOY_SOCKET_DIR "$socket_dir"
 held_conflict DISPATCH_NATS_TOKEN_DIR "$token_dir"
 held_conflict ENVOY_ACCOUNT_TOKEN_DIR "$account_dir"
+held_conflict DISPATCH_PROJECT_VISIBILITY_SOCKET_DIR "$authority_dir"
+held_conflict ENVOY_ISSUER_PUBLIC_SOCKET_DIR "$issuer_dir"
+held_conflict ENVOY_DISPATCH_UID "$envoy_uid"
+held_conflict ENVOY_DISPATCH_GID "$envoy_gid"
+held_conflict ENVOY_DISPATCH_OPERATOR_UID "$dispatch_uid"
+held_conflict ENVOY_PROJECT_AUTHORITY_GID "$(getent group "$authority_group" | cut -d: -f3)"
+held_conflict ENVOY_ISSUER_PUBLIC_GID "$(getent group "$issuer_group" | cut -d: -f3)"
 if [ -z "$reserve" ]; then
   held_conflict ENVOY_UID "$setup_uid"
   held_conflict ENVOY_GID "$setup_gid"
@@ -290,16 +337,26 @@ join_group() {
 }
 join_group "$sessions_group" "$sessions_user"
 join_group "$dispatch_group" "$dispatch_user"
+join_group "$authority_group" "$setup_user"
+join_group "$issuer_group" "$setup_user"
 sessions_gid=$(getent group "$sessions_group" | cut -d: -f3)
 dispatch_gid=$(getent group "$dispatch_group" | cut -d: -f3)
+authority_gid=$(getent group "$authority_group" | cut -d: -f3)
+issuer_gid=$(getent group "$issuer_group" | cut -d: -f3)
 
-desired=("ENVOY_UID=$setup_uid" "ENVOY_GID=$setup_gid" "ENVOY_STATE_DIR=$state" "ENVOY_SOCKET_DIR=$socket_dir" "DISPATCH_NATS_TOKEN_DIR=$token_dir" "ENVOY_ACCOUNT_TOKEN_DIR=$account_dir")
+desired=("ENVOY_UID=$setup_uid" "ENVOY_GID=$setup_gid" "ENVOY_STATE_DIR=$state" "ENVOY_SOCKET_DIR=$socket_dir" "DISPATCH_NATS_TOKEN_DIR=$token_dir" "ENVOY_ACCOUNT_TOKEN_DIR=$account_dir"
+  "ENVOY_DISPATCH_UID=$envoy_uid" "ENVOY_DISPATCH_GID=$envoy_gid" "ENVOY_DISPATCH_OPERATOR_UID=$dispatch_uid" "ENVOY_PROJECT_AUTHORITY_GID=$authority_gid" "ENVOY_ISSUER_PUBLIC_GID=$issuer_gid"
+  "DISPATCH_PROJECT_VISIBILITY_SOCKET_DIR=$authority_dir" "ENVOY_ISSUER_PUBLIC_SOCKET_DIR=$issuer_dir")
 
 [ -d "$state" ] || mkdir -p -- "$state"
 [ -d "$socket_dir" ] || mkdir -- "$socket_dir"
 [ -d "$private" ] || mkdir -- "$private"
 [ -d "$token_dir" ] || mkdir -- "$token_dir"
 [ -d "$account_dir" ] || mkdir -- "$account_dir"
+[ -d "$authority_dir" ] || mkdir -- "$authority_dir"
+[ -d "$issuer_dir" ] || mkdir -- "$issuer_dir"
+[ -d "$installation" ] || mkdir -- "$installation"
+[ -d "$guard_dir" ] || mkdir -- "$guard_dir"
 chown -- 0:0 "$state"
 chmod 0711 -- "$state"
 chown -- "$setup_uid:$sessions_gid" "$socket_dir"
@@ -310,10 +367,20 @@ chown -- "$setup_uid:$setup_gid" "$account_dir"
 chmod 0755 -- "$account_dir"
 chown -- "$setup_uid:$dispatch_gid" "$private"
 chmod 0750 -- "$private"
-for path in "$state" "$socket_dir" "$private" "$token_dir" "$account_dir"; do
+chown -- "$envoy_uid:$authority_gid" "$authority_dir"
+chmod 2750 -- "$authority_dir"
+chown -- "$setup_uid:$issuer_gid" "$issuer_dir"
+chmod 2750 -- "$issuer_dir"
+chown -- "$dispatch_uid:$envoy_gid" "$guard_dir"
+chmod 2750 -- "$guard_dir"
+chown -- "$dispatch_uid:$dispatch_gid" "$installation"
+chmod 0700 -- "$installation"
+for path in "$state" "$socket_dir" "$private" "$token_dir" "$account_dir" "$issuer_dir"; do
   check_writers "$path" "$setup_uid" "$setup_gid"
 done
-for path in "$here" "$env_file"; do
+check_writers "$authority_dir" "$setup_uid" "$setup_gid" "$envoy_uid"
+check_writers "$guard_dir" "$setup_uid" "$setup_gid" "$dispatch_uid"
+for path in "$here" "$scripts" "$env_file"; do
   check_writers "$path" "$setup_uid" "$setup_gid" "$dispatch_uid"
 done
 

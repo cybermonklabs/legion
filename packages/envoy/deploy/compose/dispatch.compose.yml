@@ -9,6 +9,11 @@ services:
       - /bin/sh
       - -c
       - |
+        if [ -n "$${ENVOY_INSTALLATION_STATE}" ]; then
+          echo "dispatch: compose/.env says this Dispatch belongs to an installation ($${ENVOY_INSTALLATION_STATE}); start it with that installation's single-node.sh, which checks its image, schema and credentials" >&2
+          exit 78
+        fi
+        unset ENVOY_INSTALLATION_STATE
         if [ -n "$${ENVOY_ACCOUNT_TOKEN_DIR}" ] && [ -n "$${ENVOY_ACCOUNT_TOKEN_FILE}" ]; then
           echo "dispatch: ENVOY_ACCOUNT_TOKEN_DIR and ENVOY_ACCOUNT_TOKEN_FILE cannot both be set" >&2
           exit 78
@@ -58,6 +63,7 @@ services:
       ENVOY_ACCOUNT_TOKEN_DIR: ${ENVOY_ACCOUNT_TOKEN_DIR:+/run/envoy-listener}
       ENVOY_ACCOUNT_TOKEN_FILE: ${ENVOY_ACCOUNT_TOKEN_FILE:+/run/envoy-listener-file/token}
       DISPATCH_INSECURE_COOKIE: ${DISPATCH_INSECURE_COOKIE:-}
+      ENVOY_INSTALLATION_STATE: ${ENVOY_INSTALLATION_STATE:-}
     volumes:
       - dispatch-data:/home/envoy/.local/share/dispatch
       - type: bind

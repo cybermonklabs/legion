@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 )
 
-// The token writer's container, the task volume it shares with the containers that read its token, the file it
-// keeps there, and the line it logs at each token it writes, which the stale-token alarms count.
 const (
 	NatsTokenWriterName  = "nats-token-writer"
 	NatsTokenVolume      = "nats-token"
@@ -38,20 +36,25 @@ type TokenWriter struct {
 }
 
 func (w TokenWriter) container() core.Object {
+	return w.containerAt(NatsTokenWriterName, NatsTokenVolume, natsTokenDir)
+}
+
+func (w TokenWriter) containerAt(name, volume, directory string) core.Object {
+	file := directory + "/token"
 	return core.Object{
-		{Key: "name", Value: NatsTokenWriterName},
+		{Key: "name", Value: name},
 		{Key: "image", Value: w.Image},
 		{Key: "essential", Value: w.Essential},
 		{Key: "user", Value: "0"},
 		{Key: "entryPoint", Value: []string{"/usr/local/bin/envoy-identity"}},
-		{Key: "command", Value: []string{"sts", "--audience", w.Audience, "--token-file", NatsTokenFile}},
+		{Key: "command", Value: []string{"sts", "--audience", w.Audience, "--token-file", file}},
 		{Key: "environment", Value: []core.Object{environment("AWS_REGION", w.Region)}},
-		{Key: "mountPoints", Value: []core.Object{mountPoint(NatsTokenVolume, natsTokenDir)}},
+		{Key: "mountPoints", Value: []core.Object{mountPoint(volume, directory)}},
 		{Key: "healthCheck", Value: core.Object{
-			{Key: "command", Value: []string{"CMD-SHELL", "test -s " + NatsTokenFile}},
+			{Key: "command", Value: []string{"CMD-SHELL", "test -s " + file}},
 			{Key: "interval", Value: 5}, {Key: "timeout", Value: 2}, {Key: "retries", Value: 3}, {Key: "startPeriod", Value: 10},
 		}},
-		{Key: "logConfiguration", Value: logConfiguration(w.LogGroup, w.Region, NatsTokenWriterName)},
+		{Key: "logConfiguration", Value: logConfiguration(w.LogGroup, w.Region, name)},
 	}
 }
 

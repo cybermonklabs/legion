@@ -18,7 +18,7 @@ func roleRuntimeFlags(rest ...string) []string {
 	return append([]string{"role-service-containers", "--image", exampleImage,
 		"--nats-url", "nats://hub:4222", "--nats-audience", "envoy-nats",
 		"--authority-address", "postgres://role_generation_service@authority:5432/role_generation?sslmode=verify-full",
-		"--region", "us-west-2", "--log-group", "/ecs/roles"}, rest...)
+		"--region", "us-west-2", "--log-group", "/ecs/roles", "--project-access-mode", "named-only"}, rest...)
 }
 
 func TestRoleServiceContainersRunProductionWithTheirOwnWriter(t *testing.T) {
@@ -105,6 +105,11 @@ func TestRoleServiceContainersMatchTheComponent(t *testing.T) {
 			Image:                    exampleImage,
 			NatsUrls:                 pulumi.StringArray{pulumi.String("nats://example-nats.internal.example:4222")},
 			NatsAudience:             "envoy-nats",
+			ProjectAccessMode:        new("named-only"),
+			BrokerReleaseImage:       pulumi.String(exampleImage),
+			BrokerServiceRevision:    pulumi.String("broker/task-definition:7"),
+			HubServiceRevision:       pulumi.String("hub/task-definition:7"),
+			HubAuthConfig:            pulumi.String("authorization { users: [] }"),
 			TaskRoleArn:              pulumi.String(runtimeRole),
 			ProvisionTaskRoleArn:     pulumi.String(provisionRole),
 			AuthorityEndpoint:        pulumi.String(authorityHost),
@@ -126,6 +131,7 @@ func TestRoleServiceContainersMatchTheComponent(t *testing.T) {
 		"--nats-url", "nats://example-nats.internal.example:4222",
 		"--nats-audience", "envoy-nats",
 		"--authority-address", authorityAddr,
+		"--project-access-mode", "named-only",
 		"--region", "example-region-1",
 		"--log-group", "/ecs/example-roles")
 	require.Equal(t, 0, code, stderr)

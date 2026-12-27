@@ -77,6 +77,7 @@ func (s *syncBuffer) String() string {
 type running struct {
 	url    string
 	stderr *syncBuffer
+	stop   func() int
 }
 
 func loopback(t *testing.T) (net.Listener, string) {
@@ -110,16 +111,18 @@ func start(t *testing.T, c clock.Clock, args ...string) *running {
 		stop()
 		t.Fatalf("the issuer was not ready within 20 s:\n%s", r.stderr)
 	}
-	t.Cleanup(func() {
+	r.stop = sync.OnceValue(func() int {
 		stop()
-		<-done
+		return <-done
 	})
+	t.Cleanup(func() { r.stop() })
 	return r
 }
 
 func refused(t *testing.T, c clock.Clock, args ...string) (int, string) {
 	t.Helper()
 	ln, url := loopback(t)
+	defer func() { _ = ln.Close() }()
 	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stop()
 	var stderr syncBuffer

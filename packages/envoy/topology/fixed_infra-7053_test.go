@@ -112,7 +112,7 @@ func TestNativeFixedSettingsStayOutsideDeclaredTable(t *testing.T) {
 				t.Fatal("the active table is empty")
 			}
 			for _, store := range table.stores {
-				if name := store.Name(); name == "KV_envoy_transfers" || name == "KV_envoy_session_consumers" {
+				if name := store.Name(); name == "KV_envoy_transfers" || name == "KV_envoy_session_consumers" || name == "KV_envoy_session_marks" {
 					t.Errorf("%s became provisionable before its owner supplied capacity", name)
 				}
 			}

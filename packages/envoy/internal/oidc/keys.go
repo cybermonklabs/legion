@@ -59,13 +59,14 @@ type keysFetch struct {
 }
 
 func NewKeys(ctx context.Context, issuer string, options ...LazyOption) (*Keys, error) {
-	return newKeys(ctx, issuer, lazyOptionsOf(options).arm)
+	return newKeys(ctx, issuer, lazyOptionsOf(options))
 }
 
-func newKeys(ctx context.Context, issuer string, arm WaitArm) (*Keys, error) {
-	provider, err := gooidc.NewProvider(ctx, issuer)
+func newKeys(ctx context.Context, issuer string, settings lazyOptions) (*Keys, error) {
+	client := settings.socketClient(issuer)
+	provider, err := discoverProvider(ctx, issuer, client)
 	if err != nil {
-		return nil, fmt.Errorf("oidc: discovering issuer %s: %w", redact.URL(issuer), issuerError(issuer, err))
+		return nil, err
 	}
 	var discovery struct {
 		JWKSURI string `json:"jwks_uri"`
@@ -73,15 +74,32 @@ func newKeys(ctx context.Context, issuer string, arm WaitArm) (*Keys, error) {
 	if err := provider.Claims(&discovery); err != nil {
 		return nil, fmt.Errorf("oidc: reading issuer %s discovery document: %w", redact.URL(issuer), issuerError(issuer, err))
 	}
-	return keysAt(issuer, discovery.JWKSURI, arm)
+	return keysAt(issuer, discovery.JWKSURI, client, settings.arm)
 }
 
-func keysAt(issuer, jwksURI string, arm WaitArm) (*Keys, error) {
+func discoverProvider(ctx context.Context, issuer string, socketClient *http.Client) (*gooidc.Provider, error) {
+	if socketClient != nil {
+		ctx = gooidc.ClientContext(ctx, socketClient)
+	}
+	provider, err := gooidc.NewProvider(ctx, issuer)
+	if err != nil {
+		return nil, fmt.Errorf("oidc: discovering issuer %s: %w", redact.URL(issuer), issuerError(issuer, err))
+	}
+	return provider, nil
+}
+
+func keysAt(issuer, jwksURI string, socketClient *http.Client, arm WaitArm) (*Keys, error) {
 	if jwksURI == "" {
 		return nil, fmt.Errorf("oidc: issuer %s names no jwks_uri in its discovery document", redact.URL(issuer))
 	}
 	keys := NewKeysAt(jwksURI)
 	keys.arm = arm
+	if socketClient != nil {
+		if !sameOrigin(issuer, jwksURI) {
+			return nil, fmt.Errorf("oidc: issuer %s is read through a socket and names a jwks_uri outside its own origin: %s", redact.URL(issuer), redact.URL(jwksURI))
+		}
+		keys.HTTPClient = socketClient
+	}
 	return keys, nil
 }
 

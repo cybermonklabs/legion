@@ -23,18 +23,39 @@ const (
 const MaxSenderMessagesPerMinute = 60000
 
 const (
-	ListenerRoleEnvVar = "ENVOY_LISTENER_ROLE"
-	ListenerRoleHost   = "host"
+	ListenerRoleEnvVar   = "ENVOY_LISTENER_ROLE"
+	ListenerRoleHost     = "host"
+	ListenerRoleDispatch = "dispatch"
 )
 
-func ParseListenerRole(value string) (bool, error) {
+type ListenerRole string
+
+func (r ListenerRole) IsHost() bool     { return r == ListenerRoleHost }
+func (r ListenerRole) IsDispatch() bool { return r == ListenerRoleDispatch }
+
+func ParseListenerRole(value string) (ListenerRole, error) {
 	switch value {
 	case "":
-		return false, nil
+		return "", nil
 	case ListenerRoleHost:
+		return ListenerRoleHost, nil
+	case ListenerRoleDispatch:
+		return ListenerRoleDispatch, nil
+	default:
+		return "", fmt.Errorf("invalid %s %q: want %s or %s, or leave it unset", ListenerRoleEnvVar, value, ListenerRoleHost, ListenerRoleDispatch)
+	}
+}
+
+const RoleControlCutoverEnvVar = "ENVOY_ROLE_CONTROL_CUTOVER"
+
+func ParseRoleControlCutover(value string) (bool, error) {
+	switch value {
+	case "", "false":
+		return false, nil
+	case "true":
 		return true, nil
 	default:
-		return false, fmt.Errorf("invalid %s %q: want %s, or leave it unset", ListenerRoleEnvVar, value, ListenerRoleHost)
+		return false, fmt.Errorf("%s must be true or false, got %q", RoleControlCutoverEnvVar, value)
 	}
 }
 

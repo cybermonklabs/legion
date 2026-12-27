@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roleturn"
 )
 
 const publishDeliveryWindow = 4 * time.Second
@@ -76,7 +77,11 @@ func (cfg listenerDeliveryHandlerConfig) forwardAndWait(ctx context.Context, sub
 		return run(ctx)
 	}
 	var ack bus.StoredAck
-	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), window)
+	parent := ctx
+	if !cfg.roleControlCutover {
+		parent = context.WithoutCancel(ctx)
+	}
+	bounded, cancel := context.WithTimeout(parent, window)
 	defer cancel()
 	err := withRolePayload(bounded, cfg, role, func(step context.Context) error {
 		var err error
@@ -542,7 +547,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			stampClaimEpoch(&attempt, send.holderEpoch)
 			keep := past.keep
 			if past.msgID == "" && send.keep {
-				keep.Receipt = owedReceipt(role, msgID, sendersKey(item.DedupeKey), send.item, retention)
+				keep.Receipt = owedReceipt(role, msgID, roleturn.OriginalSenderKey(item, "", role), send.item, retention)
 			}
 			if err := d.client.RelayFrameTooLarge(subject, attempt, msgID, keep); err != nil {
 				if inProcess != nil || send.unacknowledged != nil {

@@ -110,7 +110,7 @@ func NewCodeFlowOn(issuer, clientID, clientSecret, hostedDomain string, c clock.
 	tokenArm := settings.arm.or(c.WithTimeout)
 	return &CodeFlow{
 		discovery: newDiscovery(issuer, func(ctx context.Context) (*codeFlowIssuer, error) {
-			return discoverCodeFlow(ctx, issuer, clientID, clientSecret, settings.arm)
+			return discoverCodeFlow(ctx, issuer, clientID, clientSecret, settings)
 		}, settings),
 		hostedDomain:  hostedDomain,
 		http:          tokenClient(settings.arm),
@@ -122,10 +122,11 @@ func NewCodeFlowOn(issuer, clientID, clientSecret, hostedDomain string, c clock.
 
 func (f *CodeFlow) SpaceFailuresOn(c clock.Clock) { f.discovery.now = c.Now }
 
-func discoverCodeFlow(ctx context.Context, issuer, clientID, clientSecret string, arm WaitArm) (*codeFlowIssuer, error) {
-	provider, err := gooidc.NewProvider(ctx, issuer)
+func discoverCodeFlow(ctx context.Context, issuer, clientID, clientSecret string, settings lazyOptions) (*codeFlowIssuer, error) {
+	client := settings.socketClient(issuer)
+	provider, err := discoverProvider(ctx, issuer, client)
 	if err != nil {
-		return nil, fmt.Errorf("oidc: discovering issuer %s: %w", redact.URL(issuer), issuerError(issuer, err))
+		return nil, err
 	}
 	endpoint := provider.Endpoint()
 	if endpoint.AuthURL == "" || endpoint.TokenURL == "" {
@@ -139,7 +140,7 @@ func discoverCodeFlow(ctx context.Context, issuer, clientID, clientSecret string
 	if err := provider.Claims(&metadata); err != nil {
 		return nil, fmt.Errorf("oidc: read issuer %s's jwks_uri, revocation_endpoint and token_endpoint_auth_methods_supported: %w", redact.URL(issuer), issuerError(issuer, err))
 	}
-	keys, err := keysAt(issuer, metadata.JWKSURI, arm)
+	keys, err := keysAt(issuer, metadata.JWKSURI, client, settings.arm)
 	if err != nil {
 		return nil, err
 	}

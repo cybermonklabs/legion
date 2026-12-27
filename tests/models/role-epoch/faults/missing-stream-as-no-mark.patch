@@ -1,0 +1,7 @@
+--- a/tests/models/role-epoch/lease_marks.qnt
++++ b/tests/models/role-epoch/lease_marks.qnt
+@@ -31,3 +31,3 @@
+   }
+-  pure def decisionMarkRead(m: Marks, r: int): MarkRead = readMarks(m, r, "fresh")
++  pure def decisionMarkRead(m: Marks, r: int): MarkRead = if (not(m.log.present)) { ...NO_MARK_READ, state: "absent" } else readMarks(m, r, "fresh")
+   pure def afterMarkRead(m: Marks, r: int, e: MarkRead): Marks = {

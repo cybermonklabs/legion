@@ -531,6 +531,70 @@ func TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges(t *testing.T) {
 			t.Fatalf("after hand-back mark: %+v, want HandedBack=true, grant_id %q, BoundEpoch 0", marked, initial.GrantID)
 		}
 		ledger.recordSame(t, "hand-back mark", marked, true)
+
+		clk.Advance(time.Second)
+		renewal, err := renewRoleClaims(t, reg, holderA, roleClaimInstance)
+		if err != nil || len(renewal.Renewed) != 0 || len(renewal.Dropped) != 0 {
+			t.Fatalf("heartbeat renewed a handed-back claim: %+v, %v", renewal, err)
+		}
+		if stood := storedRoleClaim(t, reg, role); !reflect.DeepEqual(stood, marked) {
+			t.Fatalf("heartbeat changed a handed-back claim: %+v, want unchanged %+v", stood, marked)
+		}
+
+		reclaimed := claimWithEpoch(t, reg, RoleClaimRequest{
+			SessionID:        holderA,
+			MachineID:        "example-host",
+			ClientInstanceID: roleClaimInstance,
+			Role:             role,
+		})
+		if reclaimed.HandedBack || reclaimed.GrantID == marked.GrantID || reclaimed.ClaimedAt != clk.Now().UnixMilli() {
+			t.Fatalf("explicit reclaim did not replace the handed-back grant: %+v", reclaimed)
+		}
+		ledger.recordSame(t, "explicit reclaim after hand-back", reclaimed, true)
+
+		clk.Advance(time.Second)
+		renewal, err = renewRoleClaims(t, reg, holderA, roleClaimInstance)
+		if err != nil || !reflect.DeepEqual(renewal.Renewed, []string{role}) {
+			t.Fatalf("heartbeat after explicit reclaim = %+v, %v; want %s renewed", renewal, err, role)
+		}
+		renewed := storedRoleClaim(t, reg, role)
+		wantRenewed := reclaimed
+		wantRenewed.Revision = renewed.Revision
+		wantRenewed.RenewedAt = clk.Now().UnixMilli()
+		if !reflect.DeepEqual(renewed, wantRenewed) {
+			t.Fatalf("ordinary heartbeat changed grant state instead of only its renewal: %+v, want %+v", renewed, wantRenewed)
+		}
+		ledger.recordSame(t, "heartbeat after explicit reclaim", renewed, true)
+
+		if _, err := reg.Remove(testwait.Context(t), holderA, []string{contracts.RoleTopicPrefix + role}, releasedByItsProcess, nil); err != nil {
+			t.Fatalf("release after explicit reclaim: %v", err)
+		}
+		marker, err := reg.roles().ReadFromLeader(testwait.Context(t), role)
+		if err != nil || marker.Kind != bus.LeaderMarker || marker.Revision <= renewed.Revision || parseHeaderEpoch(marker.Header) != renewed.HolderEpoch() {
+			t.Fatalf("release lost its revision or epoch floor: %+v, %v; released %+v", marker, err, renewed)
+		}
+
+		clk.Advance(time.Second)
+		afterRelease := claimWithEpoch(t, reg, RoleClaimRequest{
+			SessionID:        holderB,
+			MachineID:        "example-host",
+			ClientInstanceID: roleClaimSecondInstance,
+			Role:             role,
+		})
+		if afterRelease.Revision <= marker.Revision {
+			t.Fatalf("claim did not replace the exact release marker: %+v, marker %+v", afterRelease, marker)
+		}
+		ledger.recordRaised(t, "claim after release", afterRelease)
+
+		clk.Advance(2 * time.Minute)
+		sweep, err := reg.ReapRoleClaims(testwait.Context(t), func(string) bool { return false }, 0, time.Minute)
+		if err != nil || sweep.Reaped != 1 || sweep.Skipped != 0 {
+			t.Fatalf("expiry after release and reclaim = %+v, %v; want one reaped claim", sweep, err)
+		}
+		marker, err = reg.roles().ReadFromLeader(testwait.Context(t), role)
+		if err != nil || marker.Kind != bus.LeaderMarker || marker.Revision <= afterRelease.Revision || parseHeaderEpoch(marker.Header) != afterRelease.HolderEpoch() {
+			t.Fatalf("expiry lost its revision or epoch floor: %+v, %v; expired %+v", marker, err, afterRelease)
+		}
 	})
 
 	t.Run("the holding process claims again: same epoch, new id", func(t *testing.T) {
@@ -675,6 +739,28 @@ func TestARoleClaimsEpochRisesOnlyWhenItsHolderChanges(t *testing.T) {
 			t.Fatalf("adopted claim = %+v, want process %q and ClaimedAt %d", adopted, roleClaimInstance, initial.ClaimedAt)
 		}
 		ledger.recordRaised(t, "adoption", adopted)
+
+		clk.Advance(time.Second)
+		renewal, err = renewRoleClaims(t, reg, holderA, roleClaimInstance)
+		if err != nil || !reflect.DeepEqual(renewal.Renewed, []string{role}) {
+			t.Fatalf("heartbeat after adoption = %+v, %v; want %s renewed", renewal, err, role)
+		}
+		renewed := storedRoleClaim(t, reg, role)
+		wantRenewed := adopted
+		wantRenewed.Revision = renewed.Revision
+		wantRenewed.RenewedAt = clk.Now().UnixMilli()
+		if !reflect.DeepEqual(renewed, wantRenewed) {
+			t.Fatalf("ordinary heartbeat repeated adoption or changed provenance: %+v, want %+v", renewed, wantRenewed)
+		}
+		ledger.recordSame(t, "heartbeat after adoption", renewed, true)
+
+		renewal, err = renewRoleClaims(t, reg, holderA, roleClaimSecondInstance)
+		if err != nil || len(renewal.Renewed) != 0 {
+			t.Fatalf("another process renewed an adopted claim: %+v, %v", renewal, err)
+		}
+		if stood := storedRoleClaim(t, reg, role); !reflect.DeepEqual(stood, renewed) {
+			t.Fatalf("another process changed the adopted grant: %+v, want %+v", stood, renewed)
+		}
 	})
 
 	t.Run("an adoption whose wait outlasts its context", func(t *testing.T) {

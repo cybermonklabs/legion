@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/pulumi/pulumi-command/sdk/go/command"
+	"github.com/pulumi/pulumi-random/sdk/v4/go/random"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
@@ -24,6 +25,11 @@ func exampleRoleServiceArgs() *envoyaws.RoleServiceArgs {
 		Image:                    exampleDispatchImage,
 		NatsUrls:                 pulumi.StringArray{pulumi.String("nats://example-nats.internal.example:4222")},
 		NatsAudience:             "envoy-nats",
+		ProjectAccessMode:        new("named-only"),
+		BrokerReleaseImage:       pulumi.String(exampleDispatchImage),
+		BrokerServiceRevision:    pulumi.String("broker/task-definition:7"),
+		HubServiceRevision:       pulumi.String("hub/task-definition:7"),
+		HubAuthConfig:            pulumi.String(roleHubAuthConfig),
 		TaskRoleArn:              pulumi.String(roleRuntimeArn),
 		ProvisionTaskRoleArn:     pulumi.String(provisionRoleArn),
 		AuthorityEndpoint:        pulumi.String(authorityEndpoint),
@@ -72,16 +78,7 @@ func TestRoleServiceProvisionsAsItsOwnTaskRole(t *testing.T) {
 	require.Equal(t, []any{map[string]any{"containerName": "nats-token-writer", "condition": "HEALTHY"}}, job["dependsOn"],
 		"the job starts once its writer reports a token")
 	require.Equal(t, true, mountsOf(job)["nats-token"]["readOnly"])
-	script := toStrings(job["command"])[0]
-	require.Equal(t, strings.Join([]string{
-		`seed=$PROVISION_BUCKETS_NKEY_SEED; unset PROVISION_BUCKETS_NKEY_SEED`,
-		`NATS_NKEY_SEED="$seed" envoy-infra buckets create --nats nats://example-nats.internal.example:4222 --replicas 1` +
-			" --bucket envoy_interests --bucket envoy_roles --bucket envoy_sessions --bucket envoy_known_sessions --bucket envoy_ci_state",
-		`unset seed`,
-		"envoy-infra topology apply --servers nats://example-nats.internal.example:4222 --token-file /run/envoy-nats-token/token",
-		"envoy-infra roles generation advance --object 'postgres://role_generation_provision@" + authorityEndpoint +
-			":5432/role_generation?sslmode=verify-full&sslrootcert=/etc/ssl/rds/global-bundle.pem' --recovery-id bootstrap --create-at 1",
-	}, "\n"), script, "the buckets step alone holds the buckets user's seed, and the topology step alone the token")
+	requireProvisionBehavior(t, job, roleHubAuthConfig, "nats://example-nats.internal.example:4222")
 	require.Equal(t, []any{map[string]any{"name": "PROVISION_BUCKETS_NKEY_SEED", "valueFrom": bucketsSeedArn}}, job["secrets"])
 	for _, e := range job["environment"].([]any) {
 		require.NotContains(t, e.(map[string]any)["name"], "NATS_", "the job's environment names no NATS credential")
@@ -189,8 +186,6 @@ func TestRoleServiceRefusesWhatItCannotRun(t *testing.T) {
 	}
 }
 
-// TestEachAWSServiceIsAdmittedAsItsOwnTaskRole renders the listener, Dispatch, provisioner and runtime with separate
-// task roles. Only the runtime's two CONNECT profiles share its principal.
 func TestEachAWSServiceIsAdmittedAsItsOwnTaskRole(t *testing.T) {
 	listenerArgs := exampleListenerArgs()
 	noWebhooks(listenerArgs)
@@ -230,4 +225,87 @@ func TestEachAWSServiceIsAdmittedAsItsOwnTaskRole(t *testing.T) {
 	shared.NatsServices[1].RoleArn = pulumi.String(listenerRoleArn)
 	_, err = runDefaultBroker(t, shared)
 	require.ErrorContains(t, err, "give each service a task role of its own", "an auth service listing one role for two services is refused")
+}
+
+func TestRoleServiceProvisioningWaitsForSteadyBrokerAndHub(t *testing.T) {
+	m := wiredMocks(t)
+	m.ProviderVersions = newMocks().ProviderVersions
+	var hubOutputs map[string]string
+	err := m.Run(func(ctx *pulumi.Context) error {
+		awsProvider, err := newAWSProvider(ctx)
+		if err != nil {
+			return err
+		}
+		commandProvider, err := command.NewProvider(ctx, "example-command", nil)
+		if err != nil {
+			return err
+		}
+		randomProvider, err := random.NewProvider(ctx, "example-random", nil)
+		if err != nil {
+			return err
+		}
+		opts := pulumi.Providers(awsProvider, commandProvider, randomProvider)
+		hubArgs := privateNatsService()
+		hub, err := envoyaws.NewNatsService(ctx, "example-nats", hubArgs, opts)
+		if err != nil {
+			return err
+		}
+		brokerArgs := natsBrokerArgs()
+		brokerArgs.NatsUrls = pulumi.StringArray{hub.InternalUrl}
+		broker, err := envoyaws.NewSecretsBroker(ctx, "agent-secrets", brokerArgs, opts)
+		if err != nil {
+			return err
+		}
+		args := publicRoleServiceArgs()
+		args.NatsUrls = pulumi.StringArray{hub.InternalUrl}
+		args.BrokerReleaseImage, args.BrokerServiceRevision = broker.ReleaseImage, broker.ServiceRevision
+		args.HubServiceRevision, args.HubAuthConfig, args.HubFileSystemId = hub.ServiceRevision, hub.AuthConfig, hub.EfsId
+		roles, err := envoyaws.NewRoleService(ctx, "example-roles", args, opts)
+		if err != nil {
+			return err
+		}
+		listenerArgs := exampleListenerArgs()
+		noWebhooks(listenerArgs)
+		listenerArgs.SeedSecretArn, listenerArgs.NatsAudience, listenerArgs.TaskRoleArn = nil, "envoy-nats", pulumi.String(listenerRoleArn)
+		listenerArgs.NatsProvisioned = roles.NatsProvisioned
+		if _, err := envoyaws.NewWebhookListener(ctx, "example-listener", listenerArgs, opts); err != nil {
+			return err
+		}
+		dispatchArgs := minimalDispatchArgs()
+		dispatchArgs.NatsProvisioned = roles.NatsProvisioned
+		if _, err := envoyaws.NewDispatch(ctx, "dispatch", dispatchArgs, opts); err != nil {
+			return err
+		}
+		hubOutputs, err = awaitOutputs(ctx, map[string]pulumi.StringOutput{"authConfig": hub.AuthConfig, "url": hub.InternalUrl})
+		return err
+	})
+	require.NoError(t, err)
+	children := childrenOf(t, m)
+	require.Equal(t, true, inputsOf(t, children, "example-nats-service")["waitForSteadyState"])
+	require.Equal(t, true, inputsOf(t, children, "agent-secrets-broker-service")["waitForSteadyState"])
+	waits := strings.Join(children["example-roles-provision"].RPC.GetDependencies(), " ")
+	for _, name := range []string{"agent-secrets-broker-service", "agent-secrets-broker-task", "example-nats-service", "example-nats-task"} {
+		require.Contains(t, waits, "::"+name)
+	}
+	for _, name := range []string{"dispatch-service", "example-listener-service"} {
+		waits := strings.Join(children[name].RPC.GetDependencies(), " ")
+		require.Contains(t, waits, "::example-roles-provision")
+		require.NotContains(t, waits, "::example-roles-service")
+	}
+	for _, name := range []string{"example-roles-provision", "agent-secrets-broker-service", "example-nats-service"} {
+		require.NotContains(t, strings.Join(children[name].RPC.GetDependencies(), " "), "::example-roles-service")
+	}
+	triggers := inputsOf(t, children, "example-roles-provision")["triggers"].([]any)
+	require.Contains(t, triggers, exampleDispatchImage)
+	var revisions []string
+	for _, trigger := range triggers {
+		if text, ok := trigger.(string); ok && (strings.Contains(text, "agent-secrets-broker-task") || strings.Contains(text, "example-nats-task")) {
+			revisions = append(revisions, text)
+		}
+	}
+	require.Len(t, revisions, 2)
+	provision := renderedTaskOf(t, children, "example-roles-provision-task")
+	require.Equal(t, "aws", provision.env("provision")["ENVOY_TOPOLOGY_SETUP"])
+	requireProvisionBehavior(t, provision.containers["provision"], hubOutputs["authConfig"], hubOutputs["url"])
+	requireHubWritesItsExportedConfig(t, renderedTaskOf(t, children, "example-nats-task").containers["nats"], "/tmp/nats-server.conf", hubOutputs["authConfig"])
 }

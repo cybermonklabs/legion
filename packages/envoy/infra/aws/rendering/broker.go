@@ -40,9 +40,9 @@ type BrokerSignIn struct{ Issuer, ClientID, Domain, ClientSecretArn string }
 // (BROKER_AWS_STS_ISSUER), the audience each service's token carries (BROKER_NATS_AWS_AUDIENCE) and
 // BROKER_NATS_SERVICES (NatsServicesSetting).
 type BrokerNats struct {
-	URLs                                []string
-	SeedArn, IssuerSeedArn, XkeySeedArn string
-	StsIssuer, Audience, Services       string
+	URLs                                           []string
+	SeedArn, IssuerSeedArn, XkeySeedArn            string
+	StsIssuer, Audience, Services                  string
 	ProtectedProjects, ProtectedListenerMachineIDs []string
 }
 

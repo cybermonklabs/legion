@@ -43,10 +43,20 @@ type rpcImportRig struct {
 	authority  native.RoleRequestAuthority
 	directSeed string
 	importSeed string
+	budget     senderbudget.Limit
 }
 
-func newRPCImportRig(t *testing.T) *rpcImportRig {
+type rpcImportOptions struct {
+	maxPayload int
+	budget     senderbudget.Limit
+}
+
+func newRPCImportRig(t *testing.T, options ...rpcImportOptions) *rpcImportRig {
 	t.Helper()
+	var option rpcImportOptions
+	if len(options) != 0 {
+		option = options[0]
+	}
 	scope := native.CanonicalScope{Scope: "named", Projects: []string{"INFRA"}}
 	contextID, err := native.ContextID("ses_server", scope.Scope, false, scope.Projects, "", 0)
 	if err != nil {
@@ -131,10 +141,14 @@ accounts {
   }
 }
 `, user(rpcKey, natsgrant.RoleRPC()), user(directKey, callerGrant), strings.Join(exports, ","), user(importKey, callerGrant), strings.Join(imports, ","), user(storageKey, natsgrant.RoleStorage()))
+	if option.maxPayload != 0 {
+		config = fmt.Sprintf("max_payload: %d\n", option.maxPayload) + config
+	}
 	_, url := testnats.StartConfig(t, config, nil, false)
 	f := &rpcImportRig{
 		url: url, read: read, send: send, prefix: prefix,
 		authority: native.RoleRequestAuthority{Scope: &scope}, directSeed: directSeed, importSeed: importSeed,
+		budget: option.budget,
 	}
 	f.startComponent(t, rpcSeed, storageSeed)
 	f.serving, err = nats.Connect(url, nats.NoReconnect(), nats.UserInfo("rpc-admin", "rpc-admin"), nats.CustomInboxPrefix("_INBOX_envoy.rpc-import.admin"))
@@ -227,7 +241,7 @@ func (f *rpcImportRig) startComponent(t *testing.T, rpcSeed, storageSeed string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	budget, err := senderbudget.NewOn(attempt, storage, senderbudget.Limit{}, timer.Now)
+	budget, err := senderbudget.NewOn(attempt, storage, f.budget, timer.Now)
 	if err != nil {
 		t.Fatal(err)
 	}

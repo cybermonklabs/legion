@@ -129,13 +129,28 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		if err != nil {
 			return Interest{}, RoleClaim{}, err
 		}
+		kind := roleMutationClaim
+		if sameHolder {
+			kind = roleMutationReclaim
+		}
+		var before roleClaimSnapshot
+		if oldClaim.Revision != 0 {
+			before = knownRoleClaim(oldClaim)
+		}
+		mutation := roleMutation{
+			kind:       kind,
+			role:       req.Role,
+			revision:   writeRev,
+			before:     before,
+			after:      knownRoleClaim(claim),
+			epochFloor: floorEpoch,
+			body:       data,
+			guard:      r.subjectGuard(roles),
+		}
 		epoch = r.roleViewEpoch()
 		var answered bool
 		revision, answered, err = bus.BoundedOn(tries, roles, func() (uint64, error) {
-			if writeRev == 0 {
-				return r.createRoleClaim(tries, roles, req.Role, data)
-			}
-			return roles.UpdateWithin(tries, req.Role, data, writeRev)
+			return writeRoleMutation(tries, roles, mutation)
 		})
 		if !answered {
 			err = fmt.Errorf("write role %s's claim: %w", req.Role, err)
@@ -248,10 +263,6 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 
 const roleClaimWriter = "role_claim"
 
-func roleClaimStream(roles bus.KeyValue) string {
-	return "KV_" + roles.Bucket()
-}
-
 type roleGuardRequests interface {
 	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
 }
@@ -261,16 +272,6 @@ func (r *Registry) subjectGuard(roles bus.KeyValue) bus.JetStreamAPI {
 		return bus.JetStreamAPI{Requests: r.subjectGuardRequests, Unreadable: r.unreadableSubjects}
 	}
 	return bus.JetStreamAPI{Requests: bus.ConnRequester{Conn: roles.Conn()}, Unreadable: r.unreadableSubjects}
-}
-
-func (r *Registry) createRoleClaim(ctx context.Context, roles bus.KeyValue, role string, data []byte) (uint64, error) {
-	revision, err := bus.CreateIfAbsentKeepingRead(ctx, r.subjectGuard(roles), roleClaimStream(roles), "$KV."+roles.Bucket()+"."+role, roleClaimWriter, func(ctx context.Context) (uint64, error) {
-		return roles.UpdateWithin(ctx, role, data, 0)
-	})
-	if errors.Is(err, bus.ErrSubjectExists) || errors.Is(err, bus.ErrChangedSinceRead) {
-		return 0, fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
-	}
-	return revision, err
 }
 
 const claimCleanupWindow = time.Second

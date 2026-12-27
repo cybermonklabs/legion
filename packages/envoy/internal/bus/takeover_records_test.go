@@ -206,3 +206,58 @@ func TestHandoverSuccessorsAreTheSessionsTheHandoverRecordsOfASessionName(t *tes
 		}
 	}
 }
+
+func TestFrameTakeoverRecordUsesSequenceAttemptAndIsIdempotent(t *testing.T) {
+	t.Parallel()
+	subject := FrameTakeoverSubject("ACME.reviewer", "ses_prev", 41)
+	if got, ok := TakeoverFrameSequence(subject); !ok || got != 41 {
+		t.Fatalf("TakeoverFrameSequence(%q) = (%d, %t), want (41, true)", subject, got, ok)
+	}
+	if succ, ok := TakeoverSuccessor(subject); ok || succ != "" {
+		t.Fatalf("TakeoverSuccessor(%q) = (%q, %t), want none", subject, succ, ok)
+	}
+	for _, bad := range []string{
+		TakeoverSubject("ACME.reviewer", "ses_prev", "attempt1"),
+		HandoverSubject("ACME.reviewer", "ses_prev", "ses_next"),
+		TakeoverSubject("ACME.reviewer", "ses_prev", "frame-0"),
+		TakeoverSubject("ACME.reviewer", "ses_prev", "frame-abc"),
+		TakeoverSubject("ACME.reviewer", "ses_prev", "frame-"),
+		TakeoverSubjectPrefix + "frame-41",
+	} {
+		if got, ok := TakeoverFrameSequence(bad); ok || got != 0 {
+			t.Errorf("TakeoverFrameSequence(%q) = (%d, %t), want (0, false)", bad, got, ok)
+		}
+	}
+
+	uri := testnats.URL(t)
+	client, err := ConnectOwningStream([]string{uri}, WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+
+	rec41 := TakeoverRecord{Role: "ACME.reviewer", Previous: "ses_prev", ClaimedAt: 1000, Next: 41}
+	if err := client.EnsureFrameTakeoverRecord(ctx, subject, rec41); err != nil {
+		t.Fatalf("first EnsureFrameTakeoverRecord(41): %v", err)
+	}
+	if err := client.EnsureFrameTakeoverRecord(ctx, subject, TakeoverRecord{Role: "ACME.reviewer", Previous: "ses_prev", ClaimedAt: 9999, Next: 41}); err != nil {
+		t.Fatalf("second EnsureFrameTakeoverRecord(41): %v", err)
+	}
+	subject42 := FrameTakeoverSubject("ACME.reviewer", "ses_prev", 42)
+	rec42 := TakeoverRecord{Role: "ACME.reviewer", Previous: "ses_prev", ClaimedAt: 2000, Next: 42}
+	if err := client.EnsureFrameTakeoverRecord(ctx, subject42, rec42); err != nil {
+		t.Fatalf("EnsureFrameTakeoverRecord(42): %v", err)
+	}
+	records, err := client.TakeoverRecords(ctx, "ACME.reviewer")
+	if err != nil {
+		t.Fatalf("TakeoverRecords: %v", err)
+	}
+	bySubject := map[string]TakeoverRecord{}
+	for _, stored := range records {
+		bySubject[stored.Subject] = stored.Record
+	}
+	if len(bySubject) != 2 || bySubject[subject] != rec41 || bySubject[subject42] != rec42 {
+		t.Fatalf("stored frame takeover records = %+v, want %q=%+v and %q=%+v", bySubject, subject, rec41, subject42, rec42)
+	}
+}

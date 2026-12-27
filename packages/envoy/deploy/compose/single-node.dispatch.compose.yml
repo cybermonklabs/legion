@@ -1,0 +1,97 @@
+services:
+  issuer:
+    command:
+      - issuer
+      - --key=/run/envoy/issuer-key/key.pem
+      - --url=http://issuer:8080
+      - --listen=:8080
+      - --token=envoy-nats=system:serviceaccount:envoy:listener=/run/envoy/tokens/listener/nats
+      - --token=envoy-broker=system:serviceaccount:envoy:listener=/run/envoy/tokens/listener/broker
+      - --token=envoy-nats=system:serviceaccount:envoy:topology=/run/envoy/tokens/provision/nats
+      - --token=envoy-nats=system:serviceaccount:envoy:role-service=/run/envoy/tokens/role-service/nats
+      - --token=envoy-dispatch=system:serviceaccount:envoy:role-service=/run/envoy/tokens/role-service/dispatch
+      - --readable-token=envoy-nats=system:serviceaccount:envoy:dispatch=/run/envoy/tokens/dispatch/token
+      - --readable-token=envoy-listener=system:serviceaccount:envoy:dispatch=/run/envoy/tokens/dispatch-account/token
+      - --socket=/run/envoy/sessions/issuer.sock
+      - --broker=http://broker:9030
+      - --registrar=system:serviceaccount:envoy:identity
+      - --registrar-audience=envoy-broker
+      - --sessions=system:serviceaccount:envoy:sessions
+      - --registration-audience=envoy-pod-registration
+      - --exchange-audience=envoy-exchange
+
+  role-service:
+    environment:
+      ENVOY_ROLE_PROJECT_ACCESS_URL: http://dispatch:8766
+      ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE: /run/envoy/token/dispatch
+
+  dispatch:
+    image: ghcr.io/cybermonklabs/legion/envoy:${ENVOY_DISPATCH_IMAGE_TAG:-${ENVOY_IMAGE_TAG}}
+    user: "${ENVOY_DISPATCH_UID:?run single-node-install.sh, which sets ENVOY_DISPATCH_UID}:${ENVOY_DISPATCH_GID:?run single-node-install.sh, which sets ENVOY_DISPATCH_GID}"
+    networks: [envoy]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    entrypoint: ["envoy-infra", "single-node", "dispatch-guard", "serve"]
+    ports:
+      - "127.0.0.1:${ENVOY_DISPATCH_PORT:-910}:8766"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8766/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 30s
+    environment:
+      HOME: /home/envoy
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL (the external Dispatch Postgres URL, reachable from the setup's network)}
+      DISPATCH_LISTEN_HOST: 0.0.0.0
+      DISPATCH_PORT: "8766"
+      ENVOY_INSTALLATION_PUBLICATION: 127.0.0.1:${ENVOY_DISPATCH_PORT:-910}
+      DISPATCH_AGENT_TOKEN: ${DISPATCH_AGENT_TOKEN:?set DISPATCH_AGENT_TOKEN}
+      DISPATCH_SERVER_URL: ${DISPATCH_SERVER_URL:?set DISPATCH_SERVER_URL (the browser origin)}
+      DISPATCH_SERVED_ORIGINS: ${DISPATCH_SERVED_ORIGINS:-}
+      DISPATCH_FORMER_ORIGINS: ${DISPATCH_FORMER_ORIGINS:-}
+      DISPATCH_TRUSTED_PROXY_RANGES: ${DISPATCH_TRUSTED_PROXY_RANGES:-}
+      DISPATCH_APP_CLIENT_ID: ${DISPATCH_APP_CLIENT_ID:-}
+      DISPATCH_VERDICT_APP_ID: ${DISPATCH_VERDICT_APP_ID:-}
+      DISPATCH_SIGNIN_ISSUER: ${DISPATCH_SIGNIN_ISSUER:-}
+      DISPATCH_SIGNIN_CLIENT_ID: ${DISPATCH_SIGNIN_CLIENT_ID:-}
+      DISPATCH_SIGNIN_CLIENT_SECRET: ${DISPATCH_SIGNIN_CLIENT_SECRET:-}
+      DISPATCH_SIGNIN_GROUP: ${DISPATCH_SIGNIN_GROUP:-}
+      DISPATCH_SIGNIN_DOMAIN: ${DISPATCH_SIGNIN_DOMAIN:-}
+      DISPATCH_IDENTITY: ${DISPATCH_IDENTITY:-cookie}
+      DISPATCH_IDENTITY_HEADER_TRUSTED: ${DISPATCH_IDENTITY_HEADER_TRUSTED:-}
+      DISPATCH_INSECURE_COOKIE: ${DISPATCH_INSECURE_COOKIE:-}
+      DISPATCH_ACCESS_ACCOUNTS: ${DISPATCH_ACCESS_ACCOUNTS:-}
+      DISPATCH_OIDC_ISSUER: machine=http://issuer:8080
+      DISPATCH_OIDC_AUDIENCE: envoy-dispatch
+      DISPATCH_PROJECT_VISIBILITY_READERS: system:serviceaccount:envoy:role-service=machine
+      NATS_URLS: nats://nats:4222
+      ENVOY_ALLOW_REMOTE_NATS: "1"
+      NATS_SERVICE_TOKEN_FILE: /run/dispatch-nats/token
+      ENVOY_URL: http://listener:9020
+      ENVOY_ACCOUNT_TOKEN_DIR: /run/envoy-listener
+    volumes:
+      - dispatch-data:/home/envoy/.local/share/dispatch
+      - type: bind
+        source: ${DISPATCH_NATS_TOKEN_DIR:?run single-node-install.sh, which sets DISPATCH_NATS_TOKEN_DIR}
+        target: /run/dispatch-nats
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ENVOY_ACCOUNT_TOKEN_DIR:?run single-node-install.sh, which sets ENVOY_ACCOUNT_TOKEN_DIR}
+        target: /run/envoy-listener
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ENVOY_STATE_DIR:?run single-node-install.sh, which sets ENVOY_STATE_DIR}/installation/guard
+        target: /run/envoy/installation
+        read_only: true
+        bind:
+          create_host_path: false
+
+volumes:
+  dispatch-data:
+    external: true
+    name: ${ENVOY_DISPATCH_DATA_VOLUME:?set ENVOY_DISPATCH_DATA_VOLUME (a Docker volume of Dispatch's own, which this setup never deletes)}

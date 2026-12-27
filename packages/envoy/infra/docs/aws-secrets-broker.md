@@ -78,6 +78,8 @@ with `privateDns`, `cloudmapServiceArn` (each empty otherwise). With the NATS in
 `authorityEndpoint`, `authorityResourceId` and `authoritySecurityGroupId` name the generation
 authority's cluster endpoint, its resource id and its store's security group, for `aws:RoleService`
 (each empty otherwise).
+`releaseImage` and `serviceRevision` resolve from the actual steady broker service and its task definition.
+Pass them to `aws:RoleService` as `brokerReleaseImage` and `brokerServiceRevision`, so provisioning waits for that service and refuses another release image.
 
 ### Role names
 

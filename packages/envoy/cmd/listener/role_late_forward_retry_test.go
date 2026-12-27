@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roleturn"
 )
 
 type lateRetryOn int
@@ -715,7 +716,7 @@ func TestADeadLetterNamesTheMessagesKeyAndAsksForANewOne(t *testing.T) {
 		contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+idempotencyKey)
 	const frameSeq = 3
 	copied := item
-	copied.DedupeKey = takenFrameDedupeKey(item.DedupeKey, item.Source, frameSeq)
+	copied.DedupeKey = roleturn.TakeoverDedupeKey(item.DedupeKey, item.Source, frameSeq)
 	for _, tc := range []struct {
 		name  string
 		item  contracts.Envelope
@@ -726,7 +727,10 @@ func TestADeadLetterNamesTheMessagesKeyAndAsksForANewOne(t *testing.T) {
 	} {
 		at := stored
 		at.MsgID = tc.msgID
-		letter, _ := keptRoleDeadLetter(role, at, tc.item, dropped, rolenotice.Drop{Reason: rolenotice.Expired})
+		letter, _, err := keptRoleDeadLetter(role, at, tc.item, dropped, rolenotice.Drop{Reason: rolenotice.Expired})
+		if err != nil {
+			t.Fatal(err)
+		}
 		for _, want := range []string{"The key of the message is " + idempotencyKey + ".", "send it as a new message with a new key"} {
 			if !strings.Contains(letter.Payload, want) {
 				t.Fatalf("%s: the dead letter does not say %q:\n%s", tc.name, want, letter.Payload)

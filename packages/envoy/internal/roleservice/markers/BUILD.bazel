@@ -14,13 +14,21 @@ go_library(
 
 go_test(
     name = "markers_test",
-    srcs = ["collector_test.go"],
+    srcs = [
+        "collector_grant_test.go",
+        "collector_test.go",
+        "control_collection_test.go",
+    ],
     deps = [
         ":markers",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/roleservice/jsstore",
+        "//packages/envoy/internal/testnats",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/rolelease",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )

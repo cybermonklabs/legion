@@ -86,6 +86,7 @@ func stores() []store {
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, true)
 	rows = append(rows, store{topology.ControlStream, StoreAccount, false})
 	deliveries, bodies, _ := intakeStores()
+	bucket(native.MarksBucket, StoreAccount, false)
 	bucket(topology.FanoutStateBucket, StoreAccount, false)
 	bucket(topology.FanoutLivenessBucket, StoreAccount, false)
 	bucket(native.PositionsBucket, StoreAccount, false)
@@ -242,6 +243,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 	fanoutStream := kvStream + topology.FanoutStateBucket
 	readiness := jsAPI + "DIRECT.GET." + fanoutStream + "." + kvKeys + topology.FanoutStateBucket + "." + bus.FanoutReadinessKey
 	contextStream := kvStream + native.ContextRecordsBucket
+	marks := kvStream + native.MarksBucket
 	deliveries, bodies, routes := intakeStores()
 
 	// CLIENTS: at the first hold every JetStream call through JETSTREAM's whole API; at the
@@ -256,7 +258,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(JetStreamAccount, ClientsAccount, subject, readResponse)
 		}
 		for _, st := range table {
-			if st.stream != contextStream && st.stream != deliveries && st.stream != bodies && st.stream != topology.ControlStream && !slices.Contains(catchupStores(), st.stream) {
+			if st.stream != contextStream && st.stream != marks && st.stream != deliveries && st.stream != bodies && st.stream != topology.ControlStream && !slices.Contains(catchupStores(), st.stream) {
 				b.service(holder(st.stream), ClientsAccount, jsFlow+st.stream+".>", Response{})
 			}
 			if st.today {
@@ -299,8 +301,11 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(ServingAccount, ClientsAccount, native.RoleServicePrefix+verb+"."+suffix, singleResponse)
 		}
 	}
-	b.service(ServingAccount, ClientsAccount, native.RoleServicePrefix+native.RoleCompleteVerb+"."+native.RoleCallerListener+".*.*", singleResponse)
-	b.service(ClientsAccount, RoleAccount, native.RoleExecuteSubject, singleResponse)
+	for _, verb := range []string{native.RoleCompleteVerb, native.RoleClaimVerb, native.RoleReleaseVerb} {
+		b.service(ServingAccount, ClientsAccount, native.RoleServicePrefix+verb+"."+native.RoleCallerListener+".*.*", singleResponse)
+	}
+	b.stream(RoleAccount, ClientsAccount, native.RoleExecuteSubject)
+	b.stream(ClientsAccount, RoleAccount, natsgrant.RoleStorageInbox+".>")
 	for _, live := range in.CatchupLiveSubjects {
 		b.stream(ServingAccount, ClientsAccount, live)
 	}
@@ -417,6 +422,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 	b.service(holder(bus.Stream), FanoutAccount, bus.PrivateLegionWakeSubjects(), Response{})
 
 	b.service(holder(native.MailboxStream), RoleAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
+	b.service(holder(bus.Stream), RoleAccount, bus.LegionWakeTopic, Response{})
 	b.service(holder(fanoutStream), RoleAccount, readiness, singleResponse)
 	for _, bucket := range []string{topology.RoleLeaseBucket, topology.RoleSuccessionBucket} {
 		stream := kvStream + bucket
@@ -434,12 +440,17 @@ func declare(step Step, in Inputs) (Layout, error) {
 		b.service(holder(stream), RoleAccount, jsAPI+"STREAM.INFO."+stream, Response{})
 		b.service(holder(stream), RoleAccount, jsAPI+"STREAM.MSG.GET."+stream, Response{})
 	}
-	for _, bucket := range []string{bus.RoleClaimBucket, bus.SessionBucket, bus.KnownSessionBucket, bus.InterestBucket, bus.PrivateProjectsBucket, native.PresenceBucket, topology.SenderBudgetBucket} {
+	for _, bucket := range []string{bus.RoleClaimBucket, bus.SessionBucket, bus.KnownSessionBucket, bus.InterestBucket, bus.PrivateProjectsBucket, native.PresenceBucket, topology.SenderBudgetBucket, native.MarksBucket} {
 		for _, read := range natsgrant.KVRead(bucket) {
 			b.service(holder(kvStream+bucket), RoleAccount, read, Response{})
 		}
 	}
 	b.service(holder(kvStream+topology.SenderBudgetBucket), RoleAccount, kvKeys+topology.SenderBudgetBucket+".*", Response{})
+	b.service(holder(fanoutStream), RoleAccount, jsAPI+"DIRECT.GET."+fanoutStream+"."+kvKeys+topology.FanoutStateBucket+"."+native.MarksReconciledKey, singleResponse)
+	b.service(holder(marks), RoleAccount, natsgrant.RoleMarksFence, Response{})
+	b.service(holder(marks), RoleAccount, jsAPI+"DIRECT.GET."+marks, streamedResponse)
+	b.service(holder(marks), RoleAccount, jsAPI+"CONSUMER.INFO."+marks+"."+natsgrant.RoleMarksReader, Response{})
+	b.service(holder(marks), RoleAccount, jsAPI+"CONSUMER.MSG.NEXT."+marks+"."+natsgrant.RoleMarksReader, streamedResponse)
 
 	// CATCHUP_STORE: each of catch-up's storage calls, same-name from the account that holds the
 	// store it targets, a durable's stream for a durable.
@@ -577,7 +588,7 @@ type writerFamily struct{ account, stream, subject string }
 // write, each crossing into its writer's account: fan-out's session mailboxes and their fences, its
 // own lane, its authority records and its retirement records; the role service's role mailboxes,
 // its kept lanes of sessions and daemons, the kept lane's role fences and expiry notices, which
-// CLIENTS' listeners write too, and its dead letters.
+// CLIENTS' listeners write too, its dead letters and its wakes of the owners of marked sessions.
 func writerFamilies() []writerFamily {
 	return []writerFamily{
 		{FanoutAccount, native.MailboxStream, native.SessionMailboxPrefix + ">"},
@@ -591,6 +602,7 @@ func writerFamilies() []writerFamily {
 		{RoleAccount, bus.Stream, bus.KeptTopicPrefix + "fence.>"},
 		{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},
 		{RoleAccount, bus.Stream, bus.RoleDeadLetterSubjects},
+		{RoleAccount, bus.Stream, native.OwnerWakePrefix + "*"},
 	}
 }
 

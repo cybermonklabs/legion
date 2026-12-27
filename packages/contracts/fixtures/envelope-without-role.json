@@ -10,6 +10,10 @@
   "issued_at": 1794992400000,
   "expires_at": 1794996000000,
   "kept_at": 1794992700000,
+  "original_copy": {
+    "stream_id": "0123456789abcdef0123456789abcdef",
+    "sequence": 17
+  },
   "holder_epoch": 1794992400000000,
   "holder_generation": 3,
   "read_state": "unknown",

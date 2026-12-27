@@ -145,3 +145,136 @@ func TestListenerExecutorGrantDoesNotReachHostOrEdge(t *testing.T) {
 		require.Error(t, err)
 	}
 }
+
+func TestListenerClaimReleaseGrantsBindOwnListenerID(t *testing.T) {
+	edgeGrant, err := natsgrant.Edge("listener.a", []string{"PRIV"})
+	require.NoError(t, err)
+	session, err := natsgrant.RoleSession("ses_a", strings.Repeat("a", 64))
+	require.NoError(t, err)
+	for name, grant := range map[string]natsgrant.Permissions{
+		"listener":              natsgrant.Listener("listener.a"),
+		"listener-host":         natsgrant.ListenerHost("listener.a"),
+		"webhook-listener":      natsgrant.WebhookListener("listener.a"),
+		"webhook-listener-host": natsgrant.WebhookListenerHost("listener.a"),
+		"edge":                  edgeGrant,
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, verb := range []string{"claim", "release"} {
+				for _, contextID := range []string{strings.Repeat("a", 64), strings.Repeat("b", 64)} {
+					own := "envoy.roles.v1." + verb + ".listener.listener%2Ea." + contextID
+					require.True(t, rolePublishes(grant, own), own)
+					for _, suffix := range []string{
+						"listener.other." + contextID,
+						"listener.listener.a." + contextID,
+						"listener.listener%2Ea",
+						"listener.listener%2Ea." + contextID + ".extra",
+						"session.listener%2Ea." + contextID,
+						"dispatch.listener%2Ea",
+					} {
+						subject := "envoy.roles.v1." + verb + "." + suffix
+						require.False(t, rolePublishes(grant, subject), subject)
+					}
+				}
+			}
+		})
+	}
+	for name, grant := range map[string]natsgrant.Permissions{
+		"host":     natsgrant.Host("listener.a"),
+		"dispatch": natsgrant.Dispatch("listener.a"),
+		"daemon":   natsgrant.Daemon(),
+		"session":  session,
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, verb := range []string{"claim", "release"} {
+				subject := "envoy.roles.v1." + verb + ".listener.listener%2Ea." + strings.Repeat("a", 64)
+				require.False(t, rolePublishes(grant, subject), subject)
+			}
+		})
+	}
+}
+
+func TestRoleRPCReceivesOnlyListenerClaimReleaseForms(t *testing.T) {
+	rpc, storage := natsgrant.RoleRPC(), natsgrant.RoleStorage()
+	for _, verb := range []string{"claim", "release"} {
+		for _, id := range []string{"listener-a", "listener%2Ea"} {
+			subject := "envoy.roles.v1." + verb + ".listener." + id + "." + strings.Repeat("a", 64)
+			require.True(t, subscribes(t, rpc, subject), subject)
+			require.False(t, subscribes(t, storage, subject), subject)
+		}
+		for _, suffix := range []string{
+			"session.ses_a." + strings.Repeat("a", 64),
+			"dispatch.dispatch-a",
+			"daemon.daemon-a",
+			"operator.operator-a",
+		} {
+			subject := "envoy.roles.v1." + verb + "." + suffix
+			require.False(t, subscribes(t, rpc, subject), subject)
+		}
+	}
+}
+
+func TestRoleStorageMarksGrantIsExact(t *testing.T) {
+	rpc, storage := natsgrant.RoleRPC(), natsgrant.RoleStorage()
+	for _, subject := range []string{
+		"$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.marks-reconciled",
+		"$KV.envoy_session_marks.roles-fence",
+		"$JS.API.STREAM.INFO.KV_envoy_session_marks",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_session_marks",
+		"$JS.API.DIRECT.GET.KV_envoy_session_marks",
+		"$JS.API.CONSUMER.INFO.KV_envoy_session_marks.envoy-roles-envoy_session_marks",
+		"$JS.API.CONSUMER.MSG.NEXT.KV_envoy_session_marks.envoy-roles-envoy_session_marks",
+		"notifications.envoy.ownerwake.owner",
+		"$KV.envoy_role_leases.gen.ses_marks",
+		"$KV.envoy_role_leases.wake-key",
+	} {
+		t.Run("allowed/"+subject, func(t *testing.T) {
+			require.True(t, rolePublishes(storage, subject), subject)
+			require.False(t, rolePublishes(rpc, subject), subject)
+		})
+	}
+	for _, subject := range []string{
+		"$JS.API.STREAM.INFO.KV_envoy_fanout",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_fanout",
+		"$JS.API.DIRECT.GET.KV_envoy_fanout",
+		"$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.checkpoint.0",
+		"$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.wake-key",
+		"$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.marks-identity",
+		"$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.marks-reconciled.extra",
+		"$KV.envoy_fanout.marks-reconciled",
+		"$KV.envoy_fanout.wake-key",
+		"$KV.envoy_session_marks.mark.ses_marks",
+		"$KV.envoy_session_marks.held.ses_marks",
+		"$KV.envoy_session_marks.reconcile-gen",
+		"$KV.envoy_session_marks.fanout-fence",
+		"$KV.envoy_session_marks.hold.barrier",
+		"$KV.envoy_session_marks.roles-fence.extra",
+		"$JS.API.DIRECT.GET.KV_envoy_session_marks.$KV.envoy_session_marks.mark.ses_marks",
+		"$JS.API.CONSUMER.INFO.KV_envoy_session_marks.other",
+		"$JS.API.CONSUMER.MSG.NEXT.KV_envoy_session_marks.other",
+		"$JS.API.CONSUMER.CREATE.KV_envoy_session_marks",
+		"$JS.API.CONSUMER.CREATE.KV_envoy_session_marks.rogue",
+		"$JS.API.CONSUMER.CREATE.KV_envoy_session_marks.envoy-roles-envoy_session_marks",
+		"$JS.API.CONSUMER.DURABLE.CREATE.KV_envoy_session_marks.rogue",
+		"$JS.API.CONSUMER.RESET.KV_envoy_session_marks.envoy-roles-envoy_session_marks",
+		"$JS.API.CONSUMER.DELETE.KV_envoy_session_marks.envoy-roles-envoy_session_marks",
+		"$JS.ACK.KV_envoy_session_marks.envoy-roles-envoy_session_marks.1.1.1.1.0",
+		"$JS.ACK._.account.KV_envoy_session_marks.envoy-roles-envoy_session_marks.1.1.1.1.0",
+		"$JS.API.STREAM.CREATE.KV_envoy_session_marks",
+		"$JS.API.STREAM.UPDATE.KV_envoy_session_marks",
+		"$JS.API.STREAM.PURGE.KV_envoy_session_marks",
+		"$JS.API.STREAM.MSG.DELETE.KV_envoy_session_marks",
+		"$JS.API.STREAM.INFO.KV_envoy_session_ends",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_session_ends",
+		"$JS.API.DIRECT.GET.KV_envoy_session_ends",
+		"$JS.API.DIRECT.GET.KV_envoy_session_ends.$KV.envoy_session_ends.end.owner.ses_marks",
+		"$JS.API.CONSUMER.INFO.KV_envoy_session_ends.reader",
+		"$JS.API.CONSUMER.MSG.NEXT.KV_envoy_session_ends.reader",
+		"notifications.envoy.ownerwake.owner.extra",
+		"$JS.alias.API.STREAM.INFO.KV_envoy_session_marks",
+	} {
+		t.Run("refused/"+subject, func(t *testing.T) {
+			require.False(t, rolePublishes(storage, subject), subject)
+			require.False(t, rolePublishes(rpc, subject), subject)
+		})
+	}
+}

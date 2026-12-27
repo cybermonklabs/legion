@@ -46,11 +46,12 @@ var _ = declareSettingGroup(settingGroup{
 				"included, is refused `403 PROJECT_REPOSITORY_READER_REQUIRED` there; unset, every caller is. " +
 				"When any service-account list has entries, a verified token is admitted only on the routes for a list " +
 				"that names its subject and issuer: repository reads here, membership and person reads for " +
-				"`DISPATCH_ACCESS_ACCOUNTS`, consume and assign for `DISPATCH_SESSION_MOVE_CONSUMERS`, and privacy state and " +
-				"acknowledgements for `DISPATCH_PRIVACY_STORES`. Other API routes and `GET /ws/live` return `401 UNAUTHORIZED`. " +
-				"Paths that read no credentials are unchanged. With all lists empty, a token from one bare issuer URL is " +
-				"not restricted by these lists outside the privacy-store routes, which always require an entry. With named issuers, " +
-				"only listed tokens are admitted: an actor records its subject alone, and two clusters can run " +
+				"`DISPATCH_ACCESS_ACCOUNTS`, public classification for `DISPATCH_PROJECT_VISIBILITY_READERS`, consume and assign for " +
+				"`DISPATCH_SESSION_MOVE_CONSUMERS`, and privacy state and acknowledgements for `DISPATCH_PRIVACY_STORES`. " +
+				"Other API routes and `GET /ws/live` return `401 UNAUTHORIZED`. Paths that read no credentials are unchanged. " +
+				"With all lists empty, a token from one bare issuer URL is not restricted by these lists outside privacy-store " +
+				"and public-visibility routes, which always require an entry. With named issuers, only listed tokens are admitted: " +
+				"an actor records its subject alone, and two clusters can run " +
 				"service accounts of the same name."},
 		{Name: "DISPATCH_SESSION_MOVE_CONSUMERS", Required: "no",
 			Description: "Whitespace-separated entries, written as `DISPATCH_PROJECT_REPOSITORY_READERS` entries are, naming the " +

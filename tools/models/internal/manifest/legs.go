@@ -40,6 +40,7 @@ func (v validator) legs(m object, facts modelFacts) error {
 		if facts.kind != "quint" {
 			return v.error(field, "only a Quint model's depth runs in legs; every Lean stage needs the model's one build")
 		}
+		facts := facts.atDepth(name, d)
 		items, err := v.array(d, "legs", field)
 		if err != nil {
 			return err

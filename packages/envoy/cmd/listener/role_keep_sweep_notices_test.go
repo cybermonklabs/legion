@@ -62,10 +62,13 @@ func TestTheListenerSweepSkipsTheKeptDaemonLane(t *testing.T) {
 		t.Helper()
 		id := noticeID()
 		now := time.Now()
-		letter := rolenotice.ServiceDeadLetter(rolenotice.Notice{
+		letter, err := rolenotice.ServiceDeadLetter(rolenotice.Notice{
 			Role: role, Copy: contracts.Envelope{EventID: "evt_session_notice_" + strconv.Itoa(len(notices)), Source: "agent", SourceSession: sender, PayloadSummary: "a message to the role"},
-			Key: "session-notice-" + strconv.Itoa(len(notices)), KeptAt: now.Add(-time.Hour), DroppedAt: now, Drop: rolenotice.Drop{Reason: rolenotice.Lost},
+			Key: "session-notice-" + strconv.Itoa(len(notices)), KeptAt: new(now.Add(-time.Hour)), DroppedAt: now, Drop: rolenotice.Drop{Reason: rolenotice.Lost},
 		}, id)
+		if err != nil {
+			t.Fatal(err)
+		}
 		subject, err := bus.KeptSessionSubject(project, sender)
 		if err != nil {
 			t.Fatalf("the kept session subject of %s: %v", sender, err)

@@ -62,6 +62,9 @@ See the [shared network example](aws-nats-and-webhooks.md#the-defaults).
 | `natsUrl`, `envoyUrl`, `envoyApiTokenSecretArn` | required | the Envoy Dispatch talks to |
 | `natsAudience` | none: no token writer | the audience Dispatch's STS token carries, the NATS auth service's `natsAudience`: the task gets a `nats-token-writer` container and the `nats-token` volume, Dispatch's container gets `NATS_SERVICE_TOKEN_FILE=/run/envoy-nats-token/token` and starts once the writer has a token, the task role gets `sts:GetWebIdentityToken` for this audience alone, and `<N>-nats-token-stale` pages when the writer writes no token for 30 minutes ([The auth callout and the role service on AWS](aws-roles.md)) |
 | `natsProvisioned` | none | `aws:RoleService`'s `natsProvisioned` output: the service starts after the provisioning job |
+| `oidcIssuer`, `oidcAudience` | none | Named service-token issuers and one service-token audience, separate from browser sign-in. Public classification requires audience `envoy-dispatch`. |
+| `oidcStsIssuers` | `[]` | Explicit configured issuer aliases whose visibility-reader identity is the verified stable STS `principal_id` role ARN, not the JWT subject. |
+| `projectVisibilityReaders` | `[]` | Exact `<subject>=<issuer alias>` entries, or stable role ARNs for explicit STS aliases, permitted only on `GET /api/v2/projects/{key}/public-visibility`; no membership, content or privacy acknowledgement permission. |
 | `webDist` | the image's default | the web app folder served (`DISPATCH_WEB_DIST`) and copied to the assets bucket |
 | `namePrefix` | `""` | prefix of every physical name: `<namePrefix><N>-<part>` |
 | `secretNamePrefix` | `<namePrefix><N>/` | prefix of the secrets the component makes |

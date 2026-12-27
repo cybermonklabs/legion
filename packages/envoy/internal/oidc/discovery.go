@@ -46,6 +46,7 @@ type lazyOptions struct {
 	spacing    time.Duration
 	retryFirst time.Duration
 	arm        WaitArm
+	sockets    map[string]string
 }
 
 func lazyOptionsOf(options []LazyOption) lazyOptions {
@@ -189,7 +190,7 @@ type LazyVerifier struct {
 func NewLazyVerifier(issuer, audience string, options ...LazyOption) *LazyVerifier {
 	settings := lazyOptionsOf(options)
 	return &LazyVerifier{discovery: newDiscovery(issuer, func(ctx context.Context) (*Verifier, error) {
-		keys, err := newKeys(ctx, issuer, settings.arm)
+		keys, err := newKeys(ctx, issuer, settings)
 		if err != nil {
 			return nil, err
 		}

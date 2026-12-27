@@ -10,6 +10,7 @@ filegroup(
             "autodeploy_test.sh",
             "compose-nats-token_test.sh",
             "single-node-install_test.sh",
+            "single-node-lifecycle_test.sh",
             "up-dispatch_test.sh",
         ],
     ),
@@ -83,6 +84,52 @@ tool_harness_test(
     tools = [
         "docker_compose_2_12_2",
         "docker_compose_2_40_3",
+    ],
+)
+
+_SINGLE_NODE_LIFECYCLE_GROUPS = [
+    "fresh-install",
+    "start-checks",
+    "image-changes",
+    "install-refusals",
+    "named-only",
+    "earlier-setup",
+    "interrupted-install",
+    "adoption",
+    "adoption-forms",
+    "adoption-approval",
+    "adoption-refusals",
+    "adoption-rollback",
+    "adoption-recovery",
+    "adoption-interrupted",
+]
+
+# keep
+[
+    tool_harness_test(
+        name = "single_node_lifecycle_" + group.replace("-", "_") + "_test",
+        size = "small",
+        src = "single-node-lifecycle_test.sh",
+        args = [group],
+        data = [
+            ":files",
+            "//packages/envoy:deploy_compose",
+        ],
+        tags = ["x86_64"],
+        target_compatible_with = ["@platforms//os:linux"],
+        tools = [
+            "docker_compose_2_12_2",
+            "docker_compose_2_40_3",
+        ],
+    )
+    for group in _SINGLE_NODE_LIFECYCLE_GROUPS
+]
+
+test_suite(
+    name = "single_node_lifecycle_test",
+    tests = [
+        ":single_node_lifecycle_" + group.replace("-", "_") + "_test"
+        for group in _SINGLE_NODE_LIFECYCLE_GROUPS
     ],
 )
 

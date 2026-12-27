@@ -67,6 +67,7 @@ const (
 	RuleClosedListCrossed      Rule = "closed-list-crossed"
 	RuleExportDestination      Rule = "export-destination"
 	RuleControlDirectGet       Rule = "control-direct-get"
+	RuleRoleExecuteGrant       Rule = "role-execute-grant"
 )
 
 // Refusal is one fault of a step: the rule it breaks, the account it is in, the subject or

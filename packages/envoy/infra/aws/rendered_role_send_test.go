@@ -110,9 +110,8 @@ const (
 // Dispatch's migrations need it, Aurora PostgreSQL offers no such extension
 // (https://docs.aws.amazon.com/AmazonRDS/latest/AuroraPostgreSQLReleaseNotes/AuroraPostgreSQL.Extensions.html), and
 // aws:Dispatch's bootstrap makes vector alone. The auth service runs with BROKER_SECRETS_STORE=none in place of
-// Secrets Manager, without its KMS key's variable, which that store refuses. Each container has a network
-// namespace of its own, where a Fargate task's containers share one. On a case's failure, and at the end of the
-// bring-up where a long-running container has stopped, the test prints each container's state and the end of its log.
+// Secrets Manager, without its KMS key's variable, which that store refuses. The tailnet transport case shares
+// its task's network namespace so that the rendered localhost proxy address has the same meaning as in ECS.
 func TestAwsRenderedRoleSend(t *testing.T) {
 	envoyImage, natsImage, postgresImage := scenarioImages(t)
 	r := newScenarioRig(t, envoyImage)
@@ -145,6 +144,11 @@ func TestAwsRenderedRoleSend(t *testing.T) {
 
 	r.run(t, "straight-send", func(t *testing.T) {
 		ready := r.awaitRoleServiceReady(t, r.roleService, 3*time.Minute)
+		r.awaitHealthy(t, r.dispatch, dispatchName, 3*time.Minute)
+		r.superuserSQL(t, "dispatch", "INSERT INTO projects(key,name,default_assignee,visibility) VALUES ('"+scenarioProject+"','AWS named private proof','proof@example.com','private')")
+		require.Equal(t, "private", r.superuserSQL(t, "dispatch", "SELECT visibility FROM projects WHERE key='"+scenarioProject+"'"))
+		require.NoError(t, r.dispatch.running[dispatchName].Stop(r.ctx, nil))
+		defer func() { require.NoError(t, r.dispatch.running[dispatchName].Start(r.ctx)) }()
 		storageToken := r.token(t, r.roleService)
 
 		unclaimedPub := "aws-unclaimed-" + randomHex(t, 6)
@@ -537,6 +541,8 @@ func TestAwsRenderedRoleSend(t *testing.T) {
 		require.NotNil(t, renewalRec.Copy)
 		require.Equal(t, renewalAns.Sequence, renewalRec.Copy.Sequence)
 	})
+
+	r.publicAuthorityCases(t)
 }
 
 var calloutName = regexp.MustCompile(`^(listener|dispatch)/` + regexp.QuoteMeta(scenarioMachine) + `$|^(topology|role-service-rpc|role-service-storage)/arn:aws:iam::|^session/`)
@@ -707,14 +713,16 @@ func ecsContainers(t *testing.T, definitions string) []ecsContainer {
 }
 
 type ecsTask struct {
-	family       string
-	containers   []ecsContainer
-	env          map[string]string
-	secrets      map[string]string
-	aliases      map[string]string
-	exposedPorts map[string][]string
-	volumes      map[string]string
-	running      map[string]testcontainers.Container
+	family           string
+	containers       []ecsContainer
+	env              map[string]string
+	secrets          map[string]string
+	aliases          map[string]string
+	exposedPorts     map[string][]string
+	volumes          map[string]string
+	running          map[string]testcontainers.Container
+	networkNamespace testcontainers.Container
+	files            map[string][]testcontainers.ContainerFile
 }
 
 func (task *ecsTask) container(t *testing.T, name string) ecsContainer {
@@ -752,14 +760,16 @@ func (c hubConnection) String() string {
 }
 
 type scenarioRig struct {
-	ctx        context.Context
-	network    string
-	suffix     string
-	envoyImage string
-	ca         scenarioCA
-	serials    int64
-	tasks      int
-	volumes    []string
+	ctx           context.Context
+	network       string
+	suffix        string
+	envoyImage    string
+	ca            scenarioCA
+	serials       int64
+	hubAuthConfig string
+	fixtureBinary string
+	tasks         int
+	volumes       []string
 
 	secretKey        string
 	accessKeys       map[string]string
@@ -771,16 +781,19 @@ type scenarioRig struct {
 	dispatchSecrets  map[string]string
 	listenerToken    string
 
-	containers    []scenarioContainer
-	broughtUp     bool
-	pg, sts, hub  testcontainers.Container
-	broker        ecsContainer
-	sessionIssuer testcontainers.Container
-	brokerTask    *ecsTask
-	roleService   *ecsTask
-	session       *awsProofSession
-	listener      *ecsTask
-	dispatch      *ecsTask
+	containers       []scenarioContainer
+	broughtUp        bool
+	pg, sts, hub     testcontainers.Container
+	broker           ecsContainer
+	sessionIssuer    testcontainers.Container
+	publicNats       testcontainers.Container
+	sessionIssuerKey []byte
+	sharedNetworks   map[string]testcontainers.Container
+	brokerTask       *ecsTask
+	roleService      *ecsTask
+	session          *awsProofSession
+	listener         *ecsTask
+	dispatch         *ecsTask
 }
 
 type scenarioContainer struct {
@@ -796,7 +809,7 @@ func newScenarioRig(t *testing.T, envoyImage string) *scenarioRig {
 	r := &scenarioRig{
 		ctx: ctx, suffix: cmp.Or(os.Getenv(scenarioRunVariable), strconv.FormatInt(time.Now().UnixNano(), 36)), envoyImage: envoyImage, ca: newScenarioCA(t), serials: 1,
 		secretKey: randomHex(t, 20), masterPassword: randomHex(t, 16), dispatchPassword: randomHex(t, 16),
-		accessKeys: map[string]string{}, users: map[string]string{},
+		accessKeys: map[string]string{}, users: map[string]string{}, sharedNetworks: map[string]testcontainers.Container{},
 	}
 	t.Cleanup(func() {
 		for _, volume := range r.volumes {
@@ -852,7 +865,9 @@ func limited(cpus float64, memory int64) func(*container.HostConfig) {
 
 func (r *scenarioRig) start(t *testing.T, name string, req testcontainers.ContainerRequest) testcontainers.Container {
 	t.Helper()
-	req.Networks = []string{r.network}
+	if req.Networks == nil {
+		req.Networks = []string{r.network}
+	}
 	req.Labels = map[string]string{scenarioRunLabel: r.suffix}
 	if req.HostConfigModifier == nil {
 		req.HostConfigModifier = limited(1, 512<<20)
@@ -975,6 +990,9 @@ func (r *scenarioRig) requireRunning(t *testing.T, c testcontainers.Container, w
 
 func (r *scenarioRig) ip(t *testing.T, c testcontainers.Container) string {
 	t.Helper()
+	if namespace := r.sharedNetworks[c.GetContainerID()]; namespace != nil {
+		c = namespace
+	}
 	info, err := c.Inspect(r.ctx)
 	require.NoError(t, err)
 	settings, ok := info.NetworkSettings.Networks[r.network]
@@ -1097,9 +1115,10 @@ func (r *scenarioRig) startFakeSTS(t *testing.T) {
 		Cmd:            args,
 		NetworkAliases: map[string][]string{r.network: {scenarioSTSHost}},
 		Files: []testcontainers.ContainerFile{
-			{HostFilePath: fakeSTSBinary(t), ContainerFilePath: "/fakests/fakests", FileMode: 0o755},
+			{HostFilePath: r.proofBinary(t), ContainerFilePath: "/fakests/fakests", FileMode: 0o755},
 			{Reader: strings.NewReader(cert), ContainerFilePath: "/fakests/cert.pem", FileMode: 0o644},
 			{Reader: strings.NewReader(key), ContainerFilePath: "/fakests/key.pem", FileMode: 0o600},
+			{Reader: strings.NewReader(r.ca.pem), ContainerFilePath: "/fakests/ca.pem", FileMode: 0o644},
 		},
 		WaitingFor:         wait.ForLog("fakests: serving").WithStartupTimeout(time.Minute),
 		HostConfigModifier: limited(0.5, 256<<20),
@@ -1172,6 +1191,9 @@ func (r *scenarioRig) startHub(t *testing.T, image, authorization string) {
 		code, out := execIn(t, r.hub, nil, "wget", "-qO-", "http://127.0.0.1:8222/healthz")
 		return out, code == 0
 	})
+	code, config := execIn(t, r.hub, nil, "cat", scenarioHubConfig)
+	require.Zero(t, code, config)
+	r.hubAuthConfig = config
 }
 
 func (r *scenarioRig) monitor(t *testing.T, path string, into any) {
@@ -1249,7 +1271,23 @@ func (r *scenarioRig) startContainer(t *testing.T, task *ecsTask, c ecsContainer
 	if c.Image == r.envoyImage {
 		req.Files = r.trust()
 	}
-	return r.start(t, task.family+"/"+c.Name, req)
+	req.Files = append(req.Files, task.files[c.Name]...)
+	if task.networkNamespace != nil {
+		req.Networks = []string{}
+		req.NetworkAliases = nil
+		req.HostConfigModifier = func(hc *container.HostConfig) {
+			limited(1, 512<<20)(hc)
+			hc.NetworkMode = container.NetworkMode("container:" + task.networkNamespace.GetContainerID())
+		}
+	}
+	if task.files != nil && c.Name == "project-access-tailnet" {
+		req.ConfigModifier = func(config *container.Config) { config.User = "0" }
+	}
+	started := r.start(t, task.family+"/"+c.Name, req)
+	if task.networkNamespace != nil {
+		r.sharedNetworks[started.GetContainerID()] = task.networkNamespace
+	}
+	return started
 }
 
 func (r *scenarioRig) runTask(t *testing.T, task *ecsTask) *ecsTask {
@@ -1286,8 +1324,12 @@ func (r *scenarioRig) awaitHealthy(t *testing.T, task *ecsTask, name string, bou
 
 func (r *scenarioRig) stopTask(t *testing.T, task *ecsTask) {
 	t.Helper()
-	for _, name := range slices.Sorted(maps.Keys(task.running)) {
-		r.terminate(t, task.running[name])
+	for _, dependent := range []bool{true, false} {
+		for _, name := range slices.Sorted(maps.Keys(task.running)) {
+			if (len(task.container(t, name).DependsOn) > 0) == dependent {
+				r.terminate(t, task.running[name])
+			}
+		}
 	}
 }
 
@@ -1318,10 +1360,10 @@ func (r *scenarioRig) startBroker(t *testing.T, databaseURL string) {
 			"BROKER_K8S_OIDC_AUDIENCE":         "envoy-broker",
 			"BROKER_API_ACCOUNTS":              "listener=system:serviceaccount:envoy:proof-inspector",
 			"BROKER_SERVICE_LOGINS":            "envoy-identity=system:serviceaccount:envoy:identity",
-			"BROKER_POD_REGISTRARS":            "system:serviceaccount:envoy:identity=system:serviceaccount:envoy:sessions",
+			"BROKER_POD_REGISTRARS":            "system:serviceaccount:envoy:identity=system:serviceaccount:envoy:sessions system:serviceaccount:envoy:identity=system:serviceaccount:envoy:public-sessions",
 			"BROKER_POD_REGISTRATION_AUDIENCE": "envoy-pod-registration",
 			"BROKER_EXCHANGE_K8S_AUDIENCE":     "envoy-exchange",
-			"BROKER_EXCHANGE_JOB_ACCOUNTS":     "system:serviceaccount:envoy:sessions=" + scenarioProject,
+			"BROKER_EXCHANGE_JOB_ACCOUNTS":     "system:serviceaccount:envoy:sessions=" + scenarioProject + " system:serviceaccount:envoy:public-sessions=public",
 			"BROKER_ACCESS_TOKEN_SECONDS":      "3600",
 		},
 		r.seeds, map[string]string{brokerName: "broker"})
@@ -1340,7 +1382,8 @@ func (r *scenarioRig) provision(t *testing.T) {
 	address := r.authorityAddress(t)
 	containers := ecsContainers(t, rendered(t, "role-service-provision-containers", "--image", r.envoyImage,
 		"--nats-url", scenarioHubURL, "--nats-audience", scenarioAudience, "--authority-address", address,
-		"--buckets-seed-secret-arn", scenarioBucketsSeedArn, "--region", scenarioRegion, "--log-group", "/ecs/example-roles-provision"))
+		"--buckets-seed-secret-arn", scenarioBucketsSeedArn, "--region", scenarioRegion, "--log-group", "/ecs/example-roles-provision",
+		"--hub-auth-config", r.hubAuthConfig))
 	env := r.taskEnv(provisionRoleArn)
 	env["PGPASSWORD"] = r.users[userOf(t, address)]
 	task := r.runTask(t, r.newTask("provision", containers, env, map[string]string{scenarioBucketsSeedArn: r.seeds[scenarioBucketsSeedArn]}, nil))
@@ -1447,6 +1490,9 @@ func (r *scenarioRig) awaitAdmitted(t *testing.T, task *ecsTask, name, entry str
 	c := task.running[name]
 	r.requireRunning(t, c, task.family+"/"+name)
 	ip := r.ip(t, c)
+	if task.family == "public-role-service" {
+		ip = r.ip(t, r.publicNats)
+	}
 	return within(t, bound, fmt.Sprintf("%s/%s connected through the callout as %s after %s", task.family, name, entry, after.Format(time.RFC3339)),
 		func() (hubConnection, bool) {
 			r.requireRunning(t, c, task.family+"/"+name)

@@ -2,7 +2,12 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library")
 
 go_library(
     name = "fakests_lib",
-    srcs = ["main.go"],
+    srcs = [
+        "main.go",
+        "nats.go",
+        "proof.go",
+        "transport.go",
+    ],
     importpath = "github.com/sjawhar/envoy/infra/aws/internal/fakests",
     visibility = ["//visibility:private"],
     deps = [

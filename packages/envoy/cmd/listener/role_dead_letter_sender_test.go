@@ -31,7 +31,10 @@ func TestTheDeadLetterOfALongSenderGoesToItsWholeSubject(t *testing.T) {
 	copied.SourceSession = sender
 	kept := time.Now().Add(-2 * time.Hour)
 	stored := bus.StoredMessage{Sequence: 9, Time: kept, MsgID: bus.KeptMsgID(copied.DedupeKey, role)}
-	letter, msgID := keptRoleDeadLetter(role, stored, copied, kept.Add(time.Hour+time.Minute), rolenotice.Drop{Reason: rolenotice.Expired})
+	letter, msgID, err := keptRoleDeadLetter(role, stored, copied, kept.Add(time.Hour+time.Minute), rolenotice.Drop{Reason: rolenotice.Expired})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if letter.Topic != subject {
 		t.Fatalf("the letter's topic is %q, want the sender's whole agent subject %q", letter.Topic, subject)
 	}

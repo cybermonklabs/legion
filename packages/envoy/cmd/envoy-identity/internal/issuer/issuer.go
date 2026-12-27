@@ -9,6 +9,7 @@
 // for a reader of another uid whose directory guards the file, as Dispatch's does.
 //
 // With --socket it is also the registrar of the machine's sessions (sessions.go).
+// With --discovery-socket it also serves only public discovery and JWKS to local clients.
 package issuer
 
 import (
@@ -27,6 +28,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +49,7 @@ const (
 
 const usageText = `usage: envoy-identity issuer --key <file> --url <issuer URL> --listen <address> [--lifetime <d>]
     [--token <audience>=<account>=<file>]... [--readable-token <audience>=<account>=<file>]...
+    [--discovery-socket <absolute path>]
     [--socket <path> --broker <url> --registrar <account> --registrar-audience <audience>
      --sessions <account> --registration-audience <audience> --exchange-audience <audience>]
   --key the installation's ES256 key, a PKCS #8 PEM P-256 private key.
@@ -56,6 +59,9 @@ const usageText = `usage: envoy-identity issuer --key <file> --url <issuer URL> 
     sixth of its life, and 30 s after a failed write.
   --token keeps <account>'s token for <audience> in <file>, mode 0600; --readable-token in mode
     0644. Neither makes a directory.
+  --discovery-socket additionally serves only discovery and JWKS on a Unix socket of mode 0660.
+    Its existing parent must belong to the issuer uid, with no group or other write permission;
+    use a setgid directory for the client service group. Mount the directory read-only in clients.
   --socket serves sessions' tokens on a Unix socket there, registering each session at --broker
     as --registrar, with a token of --registrar-audience, for a pod of --sessions whose token of
     --registration-audience the registration carries; the session gets its pod's token of
@@ -101,6 +107,14 @@ func run(ctx context.Context, args []string, stderr io.Writer, c clock.Clock, li
 	issuerURL := fs.String("url", "", "")
 	listen := fs.String("listen", "", "")
 	lifetime := fs.Duration("lifetime", longestLifetime, "")
+	var discoverySocket string
+	fs.Func("discovery-socket", "", func(path string) error {
+		if !filepath.IsAbs(path) {
+			return errors.New("--discovery-socket requires an absolute path")
+		}
+		discoverySocket = filepath.Clean(path)
+		return nil
+	})
 	var outputs []output
 	fs.Var(outputFlags{&outputs, 0o600}, "token", "")
 	fs.Var(outputFlags{&outputs, 0o644}, "readable-token", "")
@@ -158,19 +172,49 @@ func run(ctx context.Context, args []string, stderr io.Writer, c clock.Clock, li
 
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	failed := make(chan error, 2+len(outputs))
+	failed := make(chan error, 3+len(outputs))
 	keys, err := listenOn("tcp", *listen)
 	if err != nil {
 		fmt.Fprintf(stderr, "envoy-identity issuer: %v\n", err)
 		return 1
 	}
-	servers := []*http.Server{{Handler: iss.handler(), ReadHeaderTimeout: 10 * time.Second}}
-	go func() { failed <- servers[0].Serve(keys) }()
+	discovery := iss.handler()
+	servers := []*http.Server{{Handler: discovery, ReadHeaderTimeout: 10 * time.Second}}
+	listeners := []net.Listener{keys}
+	var kept, served sync.WaitGroup
+	defer func() {
+		stop()
+		for _, server := range servers {
+			_ = server.Close()
+		}
+		for _, listener := range listeners {
+			_ = listener.Close()
+		}
+		kept.Wait()
+		served.Wait()
+	}()
 	var logged sync.Mutex
 	logf := func(format string, a ...any) {
 		logged.Lock()
 		defer logged.Unlock()
 		fmt.Fprintf(stderr, "envoy-identity issuer: "+format+"\n", a...)
+	}
+	if discoverySocket != "" {
+		privatePaths := make([]string, 0, len(outputs)+1)
+		if *socket != "" {
+			privatePaths = append(privatePaths, *socket)
+		}
+		for _, o := range outputs {
+			privatePaths = append(privatePaths, o.file)
+		}
+		sock, err := listenDiscoverySocket(discoverySocket, privatePaths)
+		if err != nil {
+			fmt.Fprintf(stderr, "envoy-identity issuer: %v\n", err)
+			return 1
+		}
+		listeners = append(listeners, sock)
+		servers = append(servers, &http.Server{Handler: discovery, ReadHeaderTimeout: 10 * time.Second})
+		logf("%s serves issuer discovery and the public key set", discoverySocket)
 	}
 	if *socket != "" {
 		s.issuer = iss
@@ -184,15 +228,16 @@ func run(ctx context.Context, args []string, stderr io.Writer, c clock.Clock, li
 		}
 		server := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second, ConnContext: withPeer}
 		servers = append(servers, server)
-		go func() { failed <- server.Serve(sock) }()
+		listeners = append(listeners, sock)
 		logf("%s serves the tokens of the sessions of %s, each registered at %s", *socket, s.account, s.broker)
 	}
-	defer func() {
-		for _, server := range servers {
-			_ = server.Close()
-		}
-	}()
-	var kept sync.WaitGroup
+	for n, server := range servers {
+		served.Add(1)
+		go func() {
+			defer served.Done()
+			failed <- server.Serve(listeners[n])
+		}()
+	}
 	for _, o := range outputs {
 		kept.Add(1)
 		go func() {
@@ -206,7 +251,6 @@ func run(ctx context.Context, args []string, stderr io.Writer, c clock.Clock, li
 			}
 		}()
 	}
-	defer kept.Wait()
 	logf("issuer %s serves its key set on %s", iss.url, keys.Addr())
 	ready()
 	select {

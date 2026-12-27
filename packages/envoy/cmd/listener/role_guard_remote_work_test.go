@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleturn"
 )
 
 func (r *sweptGuardRig) handedCount(key string) int {
@@ -150,7 +151,7 @@ func TestTheClaimHandoverReadsTheTakeoverRecordsHoldingNoGuard(t *testing.T) {
 	if !free {
 		t.Fatal("the role's guard was held while the claim route's handover read the role's takeover records: the handover reads them under the guard")
 	}
-	rig.requireHanded(t, takenFrameDedupeKey(taken.DedupeKey, taken.Source, seq))
+	rig.requireHanded(t, roleturn.TakeoverDedupeKey(taken.DedupeKey, taken.Source, seq))
 }
 
 func TestAClaimHandoverPassMadeFromAMovedRecordWritesNothingOverIt(t *testing.T) {
@@ -204,7 +205,7 @@ func TestAClaimHandoverPassMadeFromAMovedRecordWritesNothingOverIt(t *testing.T)
 	if got, want := records[0].Sequence, movedAt.Load(); got != want {
 		t.Fatalf("the takeover record is the write stored at %d, want the other pass's at %d: the pass made from the record before it wrote over it", got, want)
 	}
-	if n := rig.handedCount(takenFrameDedupeKey(taken.DedupeKey, taken.Source, seq)); n != 1 {
+	if n := rig.handedCount(roleturn.TakeoverDedupeKey(taken.DedupeKey, taken.Source, seq)); n != 1 {
 		t.Fatalf("the holder was handed the previous holder's unread message %d times, want once; the listener log says why:\n%s", n, rig.harness.logs.String())
 	}
 }

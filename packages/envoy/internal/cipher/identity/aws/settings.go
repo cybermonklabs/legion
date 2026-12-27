@@ -3,7 +3,6 @@ package aws
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
@@ -21,8 +20,6 @@ var (
 // AccountForm is how an IAM role is written wherever the broker's settings name one.
 const AccountForm = "arn:aws:iam::<account id>:role/<path/><name>"
 
-var rolePattern = regexp.MustCompile(`^arn:aws:iam::[0-9]{12}:role/(?:[A-Za-z0-9+.@_-]+/)*[A-Za-z0-9+.@_-]{1,64}$`)
-
 func LoadConfig(getenv func(string) string) (Config, error) {
 	issuer, audience, err := oidc.ConfigFromEnv(getenv, "BROKER_AWS_STS_ISSUER", "BROKER_NATS_AWS_AUDIENCE")
 	if err != nil {
@@ -38,10 +35,11 @@ func ParseAccount(setting, text, account string) (identity.Account, bool, error)
 	if !strings.HasPrefix(account, "arn:") {
 		return identity.Account{}, false, nil
 	}
-	if !rolePattern.MatchString(account) {
+	role, err := oidc.ParseSTSRole(account)
+	if err != nil {
 		return identity.Account{}, true, fmt.Errorf("%s names an ARN that is no IAM role's, got %q: name the role as %s, its path and name of letters, digits and +.@_- alone, and never an assumed-role session", setting, text, AccountForm)
 	}
-	return identity.Account{Kind: Kind, Address: account}, true, nil
+	return identity.Account{Kind: Kind, Address: string(role)}, true, nil
 }
 
 func (c Config) Serves(use identity.Use, site identity.Site) error {

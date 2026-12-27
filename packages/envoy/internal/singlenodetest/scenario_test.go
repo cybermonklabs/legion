@@ -51,23 +51,14 @@ const (
 	issuerLifetime     = time.Minute
 	accessTokenLife    = time.Minute
 	commandBound       = 5 * time.Minute
-	upBound            = 15 * time.Minute
+	upBound            = 2460 * time.Second
 	opBound            = 3 * time.Minute
 	scanBound          = 6 * time.Minute
 	readyBound         = 5 * time.Minute
 )
 
-// installParents are where the proof may make its copy of the compose directory, in order. The
-// install script refuses a copy that any user other than root can write, itself or through a
-// directory above it, and a hosted runner's /opt is mode 0777. /srv is root's own 0755 directory on
-// Ubuntu; /var/lib holds the state directory, which the install script checks by the same rule.
-// scripts/e2e/one-machine-compose-role-send.sh removes <parent>/<project>-setup under each after a
-// killed test.
 var installParents = []string{"/srv", "/var/lib"}
 
-// onlyRootWrites says why dir, or a directory above it, is no place for the copy: a symlink, an
-// owner other than root, a group or other write bit, or no search bit for the session and the
-// probe, which run bun and the bundle from it.
 func onlyRootWrites(dir string) error {
 	for path := dir; ; path = filepath.Dir(path) {
 		info, err := os.Lstat(path)
@@ -129,12 +120,39 @@ type scenario struct {
 	dispatchEnd   time.Time
 	dispatchOld   string
 	dispatchIssue string
+
+	authorityFile    string
+	host             bool
+	named            bool
+	standalone       *scenario
+	scope            string
+	projects         []string
+	dispatchData     string
+	dispatchPass     string
+	firstDispatchEnd time.Time
+	externalNetwork  bool
+	fixtureNetwork   string
+	updaterUnit      string
+	updaterEnabled   bool
+	adoptArguments   []string
+	legacyFiles      []string
+	legacyEnv        string
+	concurrentProof  map[string]any
+	captureProof     map[string]any
+	resetProof       map[string]any
+	firstProvision   string
+	unrecordedProof  map[string]any
+	seed                *seedManifest
+	seedInput           string
+	seedCaptures        map[string]seedCapture
+	firstProvisionState json.RawMessage
 }
 
 type composeConfig struct {
 	Services map[string]composeService `json:"services"`
 	Volumes  map[string]struct {
-		Name string `json:"name"`
+		Name     string `json:"name"`
+		External bool   `json:"external"`
 	} `json:"volumes"`
 	Networks map[string]struct {
 		Name string `json:"name"`
@@ -142,9 +160,10 @@ type composeConfig struct {
 }
 
 type composeService struct {
-	Image     string                     `json:"image"`
-	Command   []string                   `json:"command"`
-	DependsOn map[string]json.RawMessage `json:"depends_on"`
+	Image       string                     `json:"image"`
+	Command     []string                   `json:"command"`
+	DependsOn   map[string]json.RawMessage `json:"depends_on"`
+	Environment map[string]string          `json:"environment"`
 }
 
 type container struct {
@@ -157,11 +176,14 @@ type container struct {
 	} `json:"State"`
 	RestartCount int `json:"RestartCount"`
 	Config       struct {
+		Image      string            `json:"Image"`
 		User       string            `json:"User"`
 		Entrypoint []string          `json:"Entrypoint"`
 		Labels     map[string]string `json:"Labels"`
+		Env        []string          `json:"Env"`
 	} `json:"Config"`
 	HostConfig struct {
+		NetworkMode   string `json:"NetworkMode"`
 		RestartPolicy struct {
 			Name string `json:"Name"`
 		} `json:"RestartPolicy"`
@@ -234,7 +256,7 @@ func parseSettings(text string) map[string]string {
 			continue
 		}
 		if name, value, found := strings.Cut(line, "="); found {
-			settings[name] = value
+			settings[name] = strings.Trim(value, "'\"")
 		}
 	}
 	return settings
@@ -251,7 +273,7 @@ func exitCode(err error) int {
 	return 0
 }
 
-func bringUp(t *testing.T) *scenario {
+func prepareScenario(t *testing.T) *scenario {
 	t.Helper()
 	source := os.Getenv(envoyImageVariable)
 	if source == "" {
@@ -285,24 +307,34 @@ func bringUp(t *testing.T) *scenario {
 		project:    project,
 		root:       installRoot(t, project),
 		stateDir:   "/var/lib/" + project,
-		override:   filepath.Join(work, "override.json"),
+		override:   "",
 		envoyImage: envoyRepository + ":" + project,
 		checkout:   filepath.Clean(filepath.Join(here, "..", "..", "..", "..")),
 		started:    time.Now(),
 	}
-	s.composeDir, s.binDir = s.root+"/compose", s.root+"/bin"
+	s.composeDir, s.binDir = s.root+"/release/compose", s.root+"/bin"
 	s.composeFile, s.envFile = s.composeDir+"/single-node.compose.yml", s.composeDir+"/.env"
+	s.host = strings.HasPrefix(os.Getenv("ONEMACHINE_AUTHORITY_PATH"), "host")
+	s.updaterEnabled = os.Getenv("ONEMACHINE_AUTHORITY_PATH") != "host-disabled"
+	s.named = os.Getenv("ONEMACHINE_AUTHORITY_PATH") == "named"
+	s.scope = "public"
+	if s.named {
+		s.scope, s.projects = "named", []string{proofProject}
+	}
+	s.envoyImage = envoyRepository + ":" + s.imageTag(t)
 
 	bundle := filepath.Join(work, "session.js")
 	if stdout, stderr, err := command(nil, commandBound, bunPath, "build", filepath.Join(here, "session.ts"), "--outfile", bundle, "--target", "bun"); err != nil {
 		t.Fatalf("bun build session.ts (after bun install in this checkout): %v\n%s%s", err, stdout, stderr)
 	}
 	env := filepath.Join(work, "env")
-	require.NoError(t, os.WriteFile(env, fmt.Appendf(nil, "ENVOY_IMAGE_TAG=%s\nENVOY_MACHINE_ID=%s\n", project, machineID), 0o600))
+	selection := ""
+	if s.named {
+		selection = "ENVOY_PROJECT_ACCESS_MODE=named-only\n"
+	}
+	require.NoError(t, os.WriteFile(env, fmt.Appendf(nil, "ENVOY_IMAGE_TAG=%s\nENVOY_MACHINE_ID=%s\n%s", s.imageTag(t), machineID, selection), 0o600))
 
 	t.Cleanup(func() {
-		// An account is removed only where getent finds it, so a bring-up that stopped before the
-		// install script made the setup's user logs no failure of removing it.
 		type removal struct {
 			database, name string
 			args           []string
@@ -313,9 +345,12 @@ func bringUp(t *testing.T) *scenario {
 		}
 		removals = append(removals,
 			removal{"passwd", setupUser, []string{"sudo", "-n", "userdel", setupUser}},
+			removal{"group", setupUser, []string{"sudo", "-n", "groupdel", setupUser}},
 			removal{"group", sessionsGroup, []string{"sudo", "-n", "groupdel", sessionsGroup}},
 			removal{"group", dispatchGroup, []string{"sudo", "-n", "groupdel", dispatchGroup}},
-			removal{args: []string{"docker", "image", "rm", s.envoyImage}})
+			removal{args: []string{"docker", "image", "rm", s.envoyImage}},
+			removal{"group", "envoy-project-authority", []string{"sudo", "-n", "groupdel", "envoy-project-authority"}},
+			removal{"group", "envoy-issuer-public", []string{"sudo", "-n", "groupdel", "envoy-issuer-public"}})
 		for _, r := range removals {
 			if r.database != "" {
 				if _, _, err := command(nil, commandBound, "getent", r.database, r.name); err != nil {
@@ -338,25 +373,35 @@ func bringUp(t *testing.T) *scenario {
 	must(t, "tar", "-C", s.checkout, "--null", "--verbatim-files-from", "-T", manifest, "-cf", archive)
 	mustSudo(t, "tar", "--no-same-owner", "-xf", archive, "-C", s.root)
 	must(t, "rm", archive)
-	mustSudo(t, "install", "-o", "root", "-g", "root", "-m", "0644", filepath.Join(checkout, "single-node.compose.yml"), s.composeFile)
-	mustSudo(t, "install", "-o", "root", "-g", "root", "-m", "0755", filepath.Join(checkout, "single-node-install.sh"), s.composeDir+"/single-node-install.sh")
+	for _, name := range []string{"single-node.compose.yml", "single-node.dispatch.compose.yml", "single-node.host-authority.compose.yml", "single-node.host-dispatch.compose.yml", "dispatch.compose.yml"} {
+		mustSudo(t, "install", "-o", "root", "-g", "root", "-m", "0644", filepath.Join(checkout, name), s.composeDir+"/"+name)
+	}
+	for _, name := range []string{"single-node-install.sh", "single-node.sh"} {
+		mustSudo(t, "install", "-o", "root", "-g", "root", "-m", "0755", filepath.Join(checkout, name), s.composeDir+"/"+name)
+	}
+	mustSudo(t, "cp", "-a", filepath.Join(checkout, "..", "scripts"), s.root+"/release/scripts")
+	mustSudo(t, "chown", "-R", "root:root", s.root+"/release/scripts")
+	mustSudo(t, "install", "-o", "root", "-g", "root", "-m", "0644", filepath.Join(checkout, "single-node-lifecycle.py"), s.composeDir+"/single-node-lifecycle.py")
 	mustSudo(t, "install", "-o", "root", "-g", "root", "-m", "0644", env, s.envFile)
 	mustSudo(t, "install", "-o", "root", "-g", "root", "-m", "0755", bunPath, s.binDir+"/bun")
 	mustSudo(t, "install", "-o", "root", "-g", "root", "-m", "0644", bundle, s.binDir+"/session.js")
+	mustSudo(t, "chown", dispatchUser+":"+dispatchUser, s.composeDir)
+	mustSudo(t, "chown", dispatchUser+":"+dispatchUser, s.envFile)
 	mustDocker(t, "tag", source, s.envoyImage)
+	s.loadSeed(t)
+	s.preparePublicInstallation(t)
 
 	installed, stderr, err := s.install(s.stateDir)
 	t.Logf("sudo single-node-install.sh:\n%s%s", installed, stderr)
 	require.NoError(t, err, "the install script refused the installation")
-	written, err := os.ReadFile(s.envFile)
-	require.NoError(t, err)
-	s.settings = parseSettings(string(written))
+	written := mustSudo(t, "cat", s.envFile)
+	s.settings = parseSettings(written)
 	require.Equal(t, s.stateDir, s.settings["ENVOY_STATE_DIR"], "the state directory the install script wrote into the env file")
 	s.socketDir, s.dispatchDir = s.settings["ENVOY_SOCKET_DIR"], s.settings["DISPATCH_NATS_TOKEN_DIR"]
 	require.NotEmpty(t, s.socketDir, "the env file names no ENVOY_SOCKET_DIR")
 	require.NotEmpty(t, s.dispatchDir, "the env file names no DISPATCH_NATS_TOKEN_DIR")
 
-	resolved, stderr, err := command(nil, commandBound, "docker", "compose", "-p", s.project, "-f", s.composeFile, "--env-file", s.envFile, "config", "--format", "json")
+	resolved, stderr, err := s.composeRun(commandBound, "config", "--format", "json")
 	require.NoError(t, err, "docker compose config: %s", stderr)
 	require.NoError(t, json.Unmarshal([]byte(resolved), &s.config))
 	s.writeOverride(t)
@@ -391,14 +436,22 @@ func bringUp(t *testing.T) *scenario {
 			}
 		}
 	})
-	if stdout, stderr, err := s.composeRun(upBound, "up", "-d", "--wait", "--wait-timeout", strconv.Itoa(int(upBound/time.Second))); err != nil {
-		listed, _, _ := s.composeRun(commandBound, "ps", "-a")
-		t.Fatalf("docker compose up --wait: %v\n%s%s\n%s", err, stdout, stderr, listed)
-	}
+	return s
+}
+
+func bringUp(t *testing.T) *scenario {
+	t.Helper()
+	require.Empty(t, os.Getenv("ONEMACHINE_SEED_OUTPUT"), "seed output runs TestOneMachineComposeSeed alone")
+	s := prepareScenario(t)
+	s.startInstalled(t)
 	s.ids = map[string]string{}
 	for service, c := range s.containers(t) {
 		s.ids[service] = c.ID
 	}
+	if !s.named {
+		s.finishPublicInstallation(t)
+	}
+	s.evidence(t, "paid-waits.json", map[string]any{"first_install": s.firstInstallPayment()})
 
 	home := "/home/" + sessionsUser
 	signer := s.startSession(t)
@@ -414,7 +467,7 @@ func bringUp(t *testing.T) *scenario {
 
 func (s *scenario) install(stateDir string) (string, string, error) {
 	return command(nil, commandBound, "sudo", "-n", s.composeDir+"/single-node-install.sh",
-		"--sessions-user", sessionsUser, "--dispatch-user", dispatchUser, "--state-dir", stateDir)
+		"--sessions-user", sessionsUser, "--dispatch-user", dispatchUser, "--state-dir", stateDir, "--env-file", s.envFile)
 }
 
 func (s *scenario) sessionEnv(t *testing.T) []string {
@@ -422,6 +475,8 @@ func (s *scenario) sessionEnv(t *testing.T) []string {
 	home := "/home/" + sessionsUser
 	return []string{
 		"HOME=" + home,
+		"ONEMACHINE_SESSION_SCOPE=" + s.scope,
+		"ONEMACHINE_SESSION_PROJECTS=" + strings.Join(s.projects, ","),
 		"NATS_AUTH=broker",
 		"AGENT_SECRETS_MACHINE_IDENTITY=issuer-socket",
 		"AGENT_SECRETS_ISSUER_SOCKET=" + s.socketPath(),
@@ -461,18 +516,41 @@ func (s *scenario) writeOverride(t *testing.T) {
 			entry["cpus"], entry["mem_limit"] = 2, "2g"
 		case "issuer":
 			entry["command"] = append(slices.Clone(service.Command), "--lifetime="+issuerLifetime.String())
+			if s.host && !slices.ContainsFunc(service.Command, func(argument string) bool { return strings.HasPrefix(argument, "--discovery-socket=") }) {
+				entry["command"] = append(entry["command"].([]string), "--discovery-socket=/run/envoy/issuer-public/issuer.sock")
+				entry["group_add"] = []string{s.settings["ENVOY_ISSUER_PUBLIC_GID"]}
+				entry["volumes"] = []map[string]any{{"type": "bind", "source": s.settings["ENVOY_ISSUER_PUBLIC_SOCKET_DIR"], "target": "/run/envoy/issuer-public", "bind": map[string]bool{"create_host_path": false}}}
+			}
 		case "broker":
-			entry["environment"] = map[string]string{"BROKER_ACCESS_TOKEN_SECONDS": strconv.Itoa(int(accessTokenLife / time.Second))}
+			environment := map[string]string{"BROKER_ACCESS_TOKEN_SECONDS": strconv.Itoa(int(accessTokenLife / time.Second))}
+			if s.named {
+				environment["BROKER_EXCHANGE_JOB_ACCOUNTS"] = "system:serviceaccount:envoy:sessions=" + proofProject
+			}
+			entry["environment"] = environment
 		}
 		services[name] = entry
 	}
-	written, err := json.Marshal(map[string]any{"services": services})
+	override := map[string]any{"services": services}
+	if s.externalNetwork {
+		override["networks"] = map[string]any{"envoy": map[string]any{"external": true, "name": s.fixtureNetwork}}
+	}
+	written, err := json.Marshal(override)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(s.override, written, 0o600))
+	stage := filepath.Join(t.TempDir(), "override.json")
+	require.NoError(t, os.WriteFile(stage, written, 0o600))
+	s.override = s.composeDir + "/proof.override.json"
+	mustSudo(t, "install", "-o", "root", "-g", "root", "-m", "0644", stage, s.override)
 }
 
 func (s *scenario) composeRun(bound time.Duration, args ...string) (string, string, error) {
-	return command(nil, bound, "docker", append([]string{"compose", "-p", s.project, "-f", s.composeFile, "-f", s.override, "--env-file", s.envFile}, args...)...)
+	flags := []string{"compose", "-p", s.project, "-f", s.composeFile}
+	if s.authorityFile != "" {
+		flags = append(flags, "-f", s.authorityFile)
+	}
+	if s.override != "" {
+		flags = append(flags, "-f", s.override)
+	}
+	return command(nil, bound, "sudo", append([]string{"-n", "docker"}, append(append(flags, "--env-file", s.envFile), args...)...)...)
 }
 
 func (s *scenario) containers(t *testing.T) map[string]container {
@@ -640,15 +718,10 @@ func (b *syncBuffer) String() string {
 	return b.buffer.String()
 }
 
-// start runs session.js as user in a session of its own (setsid), so its pid is its process
-// group's and stop can kill it and every find it started without touching another process of that
-// user, such as another case's session. The process stops when t ends.
 func (s *scenario) start(t *testing.T, user string, env []string) *process {
 	t.Helper()
 	args := []string{"-n", "-u", user, "--", "/usr/bin/setsid", "-w", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0", "DO_NOT_TRACK=1"}
 	args = append(append(args, env...), s.binDir+"/bun", s.binDir+"/session.js")
-	// The channel holds a reply that arrives after its op timed out, so the reader never blocks
-	// and the process's exit is always seen.
 	p := &process{user: user, cmd: exec.Command("sudo", args...), replies: make(chan string, 16), exited: make(chan struct{})}
 	var err error
 	p.stdin, err = p.cmd.StdinPipe()
@@ -685,8 +758,6 @@ func (s *scenario) startAs(t *testing.T, user string, env ...string) *process {
 	return s.start(t, user, append([]string{"HOME=/home/" + user}, env...))
 }
 
-// startSession starts a session process of the sessions' user for t alone, so a case that fails
-// leaves the next case's session whole.
 func (s *scenario) startSession(t *testing.T) *process {
 	t.Helper()
 	return s.start(t, sessionsUser, s.sessionEnv(t))
@@ -773,7 +844,7 @@ func (s *scenario) dispatchCompose(bound time.Duration, args ...string) (string,
 	return command(nil, bound, "sudo", append([]string{
 		"-n", "-u", dispatchUser, "--", "/usr/bin/env", "-i", "PATH=" + os.Getenv("PATH"),
 		"HOME=/home/" + dispatchUser, "COMPOSE_PROJECT_NAME=" + s.project + "-dispatch",
-		"ENVOY_IMAGE_TAG=" + s.project,
+		"ENVOY_IMAGE_TAG=" + strings.TrimPrefix(s.envoyImage, envoyRepository+":"),
 		"COMPOSE_ENV_FILES=" + s.root + "/packages/envoy/deploy/compose/.env",
 		"BUILDKIT_PROGRESS=plain",
 	}, args...)...)

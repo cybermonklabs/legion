@@ -13,6 +13,15 @@ func (p Property) ChecksAt(depth string) bool {
 	return depth == "" || len(p.Depths) == 0 || slices.Contains(p.Depths, depth)
 }
 
+// AtDepth returns the property's effective routing without changing its declaration.
+func (p Property) AtDepth(depth string, d Depth) Property {
+	if (depth == "ci" || depth == "sim") && d.Exhaustive != nil && d.Exhaustive.Properties != nil &&
+		p.Stage == "" && !p.Temporal && p.ChecksStage("exhaustive") && !slices.Contains(d.Exhaustive.Properties, p.Name) {
+		p.Stage = "simulate"
+	}
+	return p
+}
+
 func InputAt(inputDepth, depth string) bool { return inputDepth == "ci" || depth == "deep" }
 
 func (p Property) ChecksStage(stage string) bool {

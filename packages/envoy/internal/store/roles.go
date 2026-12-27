@@ -583,7 +583,7 @@ type roleClaimWrite struct {
 	attempts int
 	stated   roleEpochStatement
 	writes   func(claim RoleClaim) bool
-	send     func(ctx context.Context, claim RoleClaim) (uint64, error)
+	build    func(ctx context.Context, claim RoleClaim) (roleMutation, error)
 	landed   func(claim RoleClaim, revision, epoch uint64)
 }
 
@@ -611,7 +611,18 @@ func (r *Registry) writeRoleClaim(ctx context.Context, claim RoleClaim, w roleCl
 		}
 		at := claim
 		epoch := r.roleViewEpoch()
-		revision, answered, err := bus.BoundedOn(ctx, r.roles(), func() (uint64, error) { return w.send(ctx, at) })
+		roles := r.roles()
+		revision, answered, err := bus.BoundedOn(ctx, roles, func() (uint64, error) {
+			mutation, err := w.build(ctx, at)
+			if err != nil {
+				return 0, err
+			}
+			mutation.role = w.role
+			mutation.revision = at.Revision
+			mutation.before = knownRoleClaim(at)
+			mutation.epochFloor = at.epochFloor()
+			return writeRoleMutation(ctx, roles, mutation)
+		})
 		switch {
 		case !answered:
 			return roleClaimWriteFailed, claim, err

@@ -139,9 +139,14 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 				}
 			}
 		}
+		profile := o.Depth
+		if sim {
+			profile = "ci"
+		}
 		var props []manifest.Property
 		for _, p := range m.Properties {
 			propertyNames[p.Name] = true
+			p = p.AtDepth(o.Depth, m.Depths[profile])
 			if p.ChecksAt(o.Depth) && (len(o.Properties) == 0 || slices.Contains(o.Properties, p.Name)) {
 				props = append(props, p)
 			}

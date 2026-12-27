@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Legacy role-source inspection preserves raw kept and holder-agent candidates through
+  a fixed notification-stream boundary, including messages whose former holder has no
+  retained membership record. Empty intervals remain distinct from unavailable history.
+  Candidate presence does not establish ownership or authorize import or retirement.
+time: 2026-12-27T03:20:00Z
+custom:
+    Issue: INFRA-9913

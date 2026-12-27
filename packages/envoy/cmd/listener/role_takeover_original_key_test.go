@@ -11,22 +11,23 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roleturn"
 )
 
 func TestAnExceptionAboutATakeoverCopyNamesTheMessagesOwnKey(t *testing.T) {
 	t.Parallel()
 	const role = "architect"
 	const original = "legion.notice.ISSUE-1.0123456789abcdef"
-	copied := contracts.Envelope{EventID: "evt-notice", Topic: contracts.RoleTopicPrefix + role, DedupeKey: takenFrameDedupeKey(original, "", 41)}
-	if got := takenFrameOriginal(copied, takenFrameMsgID(original, role, 41), role); got.DedupeKey != original || got.EventID != copied.EventID {
+	copied := contracts.Envelope{EventID: "evt-notice", Topic: contracts.RoleTopicPrefix + role, DedupeKey: roleturn.TakeoverDedupeKey(original, "", 41)}
+	if got := roleturn.OriginalEnvelope(copied, takenFrameMsgID(original, role, 41), role); got.DedupeKey != original || got.EventID != copied.EventID {
 		t.Fatalf("the exception's envelope for a takeover copy = %+v, want the message's own key %q and the same event", got, original)
 	}
 
 	kept := contracts.Envelope{EventID: "evt-kept", Topic: contracts.RoleTopicPrefix + role, DedupeKey: original}
-	if got := takenFrameOriginal(kept, takenFrameMsgID(original, role, 41), role); got.DedupeKey != original {
+	if got := roleturn.OriginalEnvelope(kept, takenFrameMsgID(original, role, 41), role); got.DedupeKey != original {
 		t.Fatalf("control: a kept copy that is no takeover copy names %q, want its own key %q", got.DedupeKey, original)
 	}
-	if got := takenFrameOriginal(copied, "some-other-message-id", role); got.DedupeKey != copied.DedupeKey {
+	if got := roleturn.OriginalEnvelope(copied, "some-other-message-id", role); got.DedupeKey != copied.DedupeKey {
 		t.Fatalf("control: a copy whose message id names no frame names %q, want the copy's own key %q", got.DedupeKey, copied.DedupeKey)
 	}
 }
@@ -45,9 +46,9 @@ func TestATakeoverCopyIsClassifiedByItsOwnKeyAfterEveryMove(t *testing.T) {
 		{"control: a copy of an outbox frame is the outbox's", "dispatch-0123456789abcdef", "42", bus.KeptCopyOutbox},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			once := contracts.Envelope{EventID: "evt", Source: "dispatch", SourceEventID: row.sourceEventID, Topic: contracts.RoleTopicPrefix + role, DedupeKey: takenFrameDedupeKey(row.key, "dispatch", 7)}
+			once := contracts.Envelope{EventID: "evt", Source: "dispatch", SourceEventID: row.sourceEventID, Topic: contracts.RoleTopicPrefix + role, DedupeKey: roleturn.TakeoverDedupeKey(row.key, "dispatch", 7)}
 			twice := once
-			twice.DedupeKey = takenFrameDedupeKey(once.DedupeKey, once.Source, 9)
+			twice.DedupeKey = roleturn.TakeoverDedupeKey(once.DedupeKey, once.Source, 9)
 			for move, copied := range []contracts.Envelope{once, twice} {
 				if got := bus.ClassifyKeptCopy(copied); got != row.want {
 					t.Fatalf("kind after takeover %d of key %q (copy key %q) = %d, want %d", move+1, row.key, copied.DedupeKey, got, row.want)

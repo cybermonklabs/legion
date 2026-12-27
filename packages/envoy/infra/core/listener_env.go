@@ -30,6 +30,8 @@ type ListenerConfig struct {
 	AgentSecretsAudience    string
 	PublicURL               string
 	HostListener            bool
+	DispatchListener        bool
+	RoleControlCutover      bool
 	ConsumerNames           string
 }
 
@@ -195,6 +197,10 @@ func (c ListenerConfig) Check() error {
 	if err := CheckBroker("", c.AgentSecretsURL, c.AgentSecretsAudience, c.PublicURL); err != nil {
 		return err
 	}
+	if c.HostListener && c.DispatchListener {
+		return InputErrorf("dispatchListener", "hostListener and dispatchListener cannot both be set (%s takes one of %s or %s)",
+			bus.ListenerRoleEnvVar, bus.ListenerRoleHost, bus.ListenerRoleDispatch)
+	}
 	return CheckConsumerNames("consumerNames", c.ConsumerNames)
 }
 
@@ -265,6 +271,12 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 	}
 	if c.HostListener {
 		env = append(env, bus.ListenerRoleEnvVar+"="+bus.ListenerRoleHost)
+	}
+	if c.DispatchListener {
+		env = append(env, bus.ListenerRoleEnvVar+"="+bus.ListenerRoleDispatch)
+	}
+	if c.RoleControlCutover {
+		env = append(env, bus.RoleControlCutoverEnvVar+"=true")
 	}
 	if c.ConsumerNames != "" {
 		env = append(env, EnvConsumerNames+"="+c.ConsumerNames)

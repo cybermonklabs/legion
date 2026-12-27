@@ -142,8 +142,8 @@ whose `natsAudience` is set; this adds its token writer's filter,
 ```text
 envoy-infra render dispatch-containers --name <n> --image <ref> --public-url <url> --nats-url <url> --envoy-url <url> --files-bucket <b> --region <r> --log-group <g> --credentials-secret-arn <arn> --signing-key-secret-arn <arn> --agent-token-secret-arn <arn> --envoy-api-token-secret-arn <arn> [--nats-audience <aud>] [--event-store-url <url> --event-store-schema-user <user> --event-store-schema-password-secret-arn <arn> [--event-store-read-user <user> --event-store-read-password-secret-arn <arn>]] [flags]
 envoy-infra render secrets-broker-containers --name <n> --image <ref> --public-url <url> --secrets-prefix <p> --kms-key-arn <arn> --database-url <url> --region <r> --log-group <g> [--nats-url <url>... --nats-seed-secret-arn <arn> --nats-issuer-seed-secret-arn <arn> --nats-xkey-seed-secret-arn <arn> --sts-issuer <url> --nats-audience <aud> [--nats-service <kind>/<machine id or ->=<role ARN>]...] [flags]
-envoy-infra render role-service-provision-containers --image <ref> --nats-url <url>... --nats-audience <aud> --authority-address <address> --buckets-seed-secret-arn <arn> --region <r> --log-group <g>
-envoy-infra render role-service-containers --image <ref> --nats-url <url>... --nats-audience <aud> --authority-address <address> --region <r> --log-group <g>
+envoy-infra render role-service-provision-containers --image <ref> --nats-url <url>... --nats-audience <aud> --authority-address <address> --buckets-seed-secret-arn <arn> --hub-auth-config <actual final config text> --region <r> --log-group <g>
+envoy-infra render role-service-containers --image <ref> --nats-url <url>... --nats-audience <aud> --authority-address <address> --region <r> --log-group <g> [--project-access-mode public|named-only] [flags]
 ```
 
 Each prints the `containerDefinitions` JSON of one task, exactly as its component registers it, then a newline: `aws:Dispatch`'s service task, `aws:SecretsBroker`'s service task, or `aws:RoleService`'s provisioning or runtime task.
@@ -152,6 +152,11 @@ A flag group the component takes whole, such as `dispatch-containers`' sign-in, 
 
 With `--nats-audience`, `dispatch-containers` prints Dispatch's container with `NATS_SERVICE_TOKEN_FILE=/run/envoy-nats-token/token`, the `nats-token` volume mounted read-only and a start that waits for the writer, and the `nats-token-writer` container that runs `/usr/local/bin/envoy-identity sts --audience <aud> --token-file /run/envoy-nats-token/token` ([The token writer](aws-roles.md#the-token-writer)).
 
+`dispatch-containers` also takes `--oidc-issuer`, `--oidc-audience`, repeatable `--oidc-sts-issuer` and repeatable `--project-visibility-reader`.
+These configure service-token verification, independently of browser sign-in.
+A reader entry is `<subject>=<issuer alias>`, or `<role ARN>=<issuer alias>` when that alias is explicitly configured as STS.
+Nonempty visibility readers require the audience `envoy-dispatch`; they grant only the restricted public-visibility GET, not membership or privacy-acknowledgement access.
+
 `dispatch-containers`' `--event-store-read-user` and `--event-store-read-password-secret-arn` set `eventStore.readUser` and `eventStore.readPasswordSecretArn`.
 Give both or neither, and only with `--event-store-url`, `--event-store-schema-user` and `--event-store-schema-password-secret-arn`; an incomplete pair or a pair without the event store is a usage error.
 The read user is `DISPATCH_CLICKHOUSE_READ_USER` in the environment; the read password ARN is `DISPATCH_CLICKHOUSE_READ_PASSWORD` in ECS `secrets` as `valueFrom`, never in the environment.
@@ -159,10 +164,18 @@ Without the read pair, the event store still supplies the schema login, but no r
 
 `secrets-broker-containers` with the NATS flags prints the auth service's `BROKER_NATS_*`, `BROKER_AWS_STS_ISSUER` and `BROKER_NATS_SERVICES` settings.
 It refuses services sharing a task role except the role service's `role-service-rpc` and `role-service-storage` pair, whose separate CONNECT users retain separate grants.
-`role-service-provision-containers` prints the provisioning job, which runs the steps in [The provisioning job](aws-roles.md#the-provisioning-job) against `--authority-address`, with the buckets user's seed from `--buckets-seed-secret-arn` as its one secret, `PROVISION_BUCKETS_NKEY_SEED`, and its writer, which is not essential.
+`role-service-provision-containers` prints the provisioning job, which runs the steps in [The provisioning job and the role service](aws-roles.md#the-provisioning-job-and-the-role-service) against `--authority-address`, with the buckets user's seed from `--buckets-seed-secret-arn` as its one secret, `PROVISION_BUCKETS_NKEY_SEED`, and its writer, which is not essential.
+It writes `--hub-auth-config` to a private task-local file and supplies the common topology command's `aws`/`own-release` source inputs.
+The configuration must be the same final render that the hub actually runs; the component supplies its `authConfig` output.
 
-`role-service-containers` prints the production `envoy-role-service` runtime and its essential STS token writer.
-The runtime reads its own token volume read-only, starts after the writer is healthy and uses `--authority-address` with its own database user.
+`role-service-containers` defaults to public-project authority.
+Supply `--project-access-url https://<Dispatch host>`, `--project-access-audience envoy-dispatch` and exactly one network form.
+The HTTPS front-door form uses `--project-access-security-group-id`.
+The tailnet form uses all of `--project-access-tailnet-image`, `--project-access-tailnet-client-secret-arn`, `--project-access-tailnet-hostname` and one or more `--project-access-tailnet-tag` flags.
+Public mode renders separate essential NATS and Dispatch token writers, separate volumes, read-only runtime token mounts and both writer-health dependencies.
+Only the tailnet form adds its client-only SOCKS transport; it publishes no application port.
+`--project-access-mode named-only` omits all Dispatch authority resources and rejects supplied authority flags.
+The runtime then retains its independent NATS writer, uses `--authority-address` with its own database user and adds no unlisted-public reach.
 It creates no authority tables or hub stores and enables no first-use lease moves.
 
 A program can run what these print under Docker: give each writer `AWS_ENDPOINT_URL_STS` naming a fake issuer that answers `GetWebIdentityToken`, credentials for it, and `AWS_REGION`, and give each container the secrets as plain variables.

@@ -22,6 +22,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "containers_test.go",
+        "project_access_test.go",
         "render_test.go",
         "role_service_test.go",
     ],
@@ -30,6 +31,7 @@ go_test(
         ":render",
         "//packages/envoy/infra/aws",
         "//packages/envoy/infra/aws-provider",
+        "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/infra/nats",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws",

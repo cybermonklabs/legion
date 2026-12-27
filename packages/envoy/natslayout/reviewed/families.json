@@ -208,6 +208,14 @@
     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
+    "pattern": "notifications.envoy.ownerwake.>",
+    "writers": ["fanout", "role-storage"],
+    "except": [],
+    "class": "never-joins",
+    "writer_accounts": { "first-hold": ["FANOUT", "ROLE"], "containment": ["FANOUT", "ROLE"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
+  },
+  {
     "pattern": "notifications.envoy.catchup.visibility",
     "writers": ["catchup-store"],
     "except": [],

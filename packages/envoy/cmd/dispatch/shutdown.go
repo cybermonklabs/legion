@@ -63,8 +63,13 @@ func shutdownProbes(probe time.Duration) silenceBounds {
 
 var processStarted = time.Now()
 
-func startServing(cancel context.CancelFunc, server *http.Server, listener net.Listener) <-chan error {
-	serveErr := make(chan error, 1)
+func startServing(cancel context.CancelFunc, server *http.Server, listener net.Listener) chan error {
+	serveErr := make(chan error, 2)
+	startServingOn(cancel, server, serveErr, listener)
+	return serveErr
+}
+
+func startServingOn(cancel context.CancelFunc, server *http.Server, serveErr chan<- error, listener net.Listener) {
 	go func() {
 		slog.Info("dispatch: listening", "addr", listener.Addr().String(), "since_start_ms", time.Since(processStarted).Milliseconds())
 		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -73,7 +78,6 @@ func startServing(cancel context.CancelFunc, server *http.Server, listener net.L
 			cancel()
 		}
 	}()
-	return serveErr
 }
 
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, serveErr <-chan error,

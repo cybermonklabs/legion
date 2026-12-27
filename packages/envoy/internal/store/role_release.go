@@ -71,8 +71,8 @@ func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role str
 		attempts: roleClaimReleaseAttempts,
 		stated:   stated,
 		writes:   func(claim RoleClaim) bool { return release.frees(claim, sessionID) && claim.sameGrant(read) },
-		send: func(ctx context.Context, claim RoleClaim) (uint64, error) {
-			return 0, r.roles().DeleteWithHeader(ctx, role, claim.Revision, epochDeleteHeader(claim.epochFloor()))
+		build: func(_ context.Context, _ RoleClaim) (roleMutation, error) {
+			return roleMutation{kind: roleMutationRelease}, nil
 		},
 		landed: func(claim RoleClaim, _, epoch uint64) { r.forgetRoleHolder(role, claim.Revision, epoch) },
 	})
@@ -102,14 +102,10 @@ func (r *Registry) markRoleClaimHandedBack(ctx context.Context, sessionID, role 
 			return claim.HolderSessionID == sessionID && !claim.HandedBack && claim.sameGrant(read) &&
 				(read.ClientInstanceID == "" || claim.ClientInstanceID == read.ClientInstanceID)
 		},
-		send: func(ctx context.Context, claim RoleClaim) (uint64, error) {
+		build: func(_ context.Context, claim RoleClaim) (roleMutation, error) {
 			marked := claim
 			marked.HandedBack = true
-			data, err := encodeRoleClaim(marked)
-			if err != nil {
-				return 0, err
-			}
-			return r.roles().UpdateWithin(ctx, role, data, claim.Revision)
+			return roleMutation{kind: roleMutationHandback, after: knownRoleClaim(marked)}, nil
 		},
 		landed: func(_ RoleClaim, revision, epoch uint64) { r.setOwnRoleHolder(role, sessionID, revision, epoch) },
 	})
@@ -136,8 +132,14 @@ func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string,
 	}
 	epoch := r.roleViewEpoch()
 	roles := r.roles()
-	_, _, err := bus.BoundedOn(ctx, roles, func() (struct{}, error) {
-		return struct{}{}, roles.DeleteWithHeader(ctx, role, claim.Revision, epochDeleteHeader(claim.epochFloor()))
+	_, _, err := bus.BoundedOn(ctx, roles, func() (uint64, error) {
+		return writeRoleMutation(ctx, roles, roleMutation{
+			kind:       roleMutationExpiryReap,
+			role:       role,
+			revision:   claim.Revision,
+			before:     knownRoleClaim(claim),
+			epochFloor: claim.epochFloor(),
+		})
 	})
 	switch {
 	case err == nil:

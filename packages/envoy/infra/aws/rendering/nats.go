@@ -85,8 +85,12 @@ func NatsContainerDefinitions(c NatsContainers) string {
 
 type Launch struct {
 	fields            []core.Field
+	config            string
 	monitorOnLoopback bool
 }
+
+// AuthConfig is the exact final configuration the launch script writes.
+func (l Launch) AuthConfig() string { return l.config }
 
 func (l Launch) monitorHost() string {
 	if l.monitorOnLoopback {
@@ -99,7 +103,7 @@ func NatsLaunch(authorization *core.Authorization, header, serverArgs []string, 
 	if authorization == nil {
 		return Launch{fields: []core.Field{{Key: "command", Value: append([]string{"nats-server"}, serverArgs...)}}}, nil
 	}
-	script, err := authorization.StartScript(header, serverArgs, configPath)
+	script, config, err := authorization.StartScriptWithConfig(header, serverArgs, configPath)
 	if err != nil {
 		return Launch{}, err
 	}
@@ -109,5 +113,6 @@ func NatsLaunch(authorization *core.Authorization, header, serverArgs []string, 
 			{Key: "command", Value: []string{script}},
 		},
 		monitorOnLoopback: authorization.PrivateProjects,
+		config:            config,
 	}, nil
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -28,7 +29,11 @@ const probeFactsDocument = `{"cases":[
  "role":"legion-infra-infra-12-architect","reason":"expired","read_state":"","key":"infra-12-design-approved",
  "kept_at":"2026-11-30T09:00:00Z","dropped_at":"2026-12-03T09:00:00Z",
  "copy":{"event_id":"evt_probe_1","source":"agent","source_session":"ses_probe_sender","topic":"notifications.agent.role.legion-infra-infra-12-architect",
-  "dedupe_key":"publish:infra-12-design-approved","issued_at":1796029200000,"payload_summary":"design-approved on INFRA-12","trace_id":"trace-probe-1"}}
+  "dedupe_key":"publish:infra-12-design-approved","issued_at":1796029200000,"payload_summary":"design-approved on INFRA-12","trace_id":"trace-probe-1"}},
+{"name":"lost-unknown-kept","notice_id":"role-expired:01a26a0e-7c41-7d2f-9b8e-000000005002:d81a3e5c7f9b0246",
+ "role":"legion-infra-infra-12-architect","reason":"lost","read_state":"unknown","key":"unknown-kept-key",
+ "dropped_at":"2026-12-03T09:00:00Z",
+ "copy":{"event_id":"evt_probe_2","source":"agent","source_session":"ses_probe_sender","payload_summary":"a message with no proved store"}}
 ]}`
 
 // The probe stores the production builder's dead letter of each case on the sender's agent
@@ -85,9 +90,15 @@ func TestTheProbeStoresTheBuildersLetterUnderItsCompleteID(t *testing.T) {
 		if err := json.Unmarshal([]byte(result.Envelope), &letter); err != nil {
 			t.Fatalf("%s's envelope does not decode: %v", c.Name, err)
 		}
-		built := rolenotice.ServiceDeadLetter(c.notice(), c.NoticeID)
+		built, err := rolenotice.ServiceDeadLetter(c.notice(), c.NoticeID)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if c.Name == "lost-redelivered" {
-			built = rolenotice.ServiceDeadLetter(cases[0].notice(), cases[0].NoticeID)
+			built, err = rolenotice.ServiceDeadLetter(cases[0].notice(), cases[0].NoticeID)
+			if err != nil {
+				t.Fatal(err)
+			}
 		}
 		want, err := json.Marshal(built)
 		if err != nil {
@@ -111,11 +122,32 @@ func TestTheProbeStoresTheBuildersLetterUnderItsCompleteID(t *testing.T) {
 	if results[0].Duplicate || results[2].Duplicate || results[2].Sequence == results[0].Sequence {
 		t.Fatalf("the first id is stored at %d (duplicate %t) and another nonce of its publication at %d (duplicate %t), want two letters", results[0].Sequence, results[0].Duplicate, results[2].Sequence, results[2].Duplicate)
 	}
+	for _, missingKept := range []bool{false, true} {
+		invalid := cases[0]
+		invalid.Name, invalid.NoticeID = "invalid-time", "role-expired:invalid:time"
+		if missingKept {
+			invalid.KeptAt = new(time.Time{})
+		} else {
+			invalid.DroppedAt = time.Time{}
+		}
+		before, err := owner.JS().StreamInfo(bus.Stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		if err := store(ctx, client, []probeCase{invalid}, &out); err == nil || out.Len() != 0 {
+			t.Errorf("invalid time stored a notice: %v, output %q", err, out.String())
+		}
+		after, err := owner.JS().StreamInfo(bus.Stream)
+		if err != nil || after.State.Msgs != before.State.Msgs || after.State.LastSeq != before.State.LastSeq {
+			t.Errorf("invalid time changed the stream: %+v, %v; want %d messages through %d", after, err, before.State.Msgs, before.State.LastSeq)
+		}
+	}
 }
 
 // The probe refuses a document that does not hold every fact a letter needs, whole, before it
 // stores anything: a key it does not read, no case, a case with no name or named twice, a case
-// missing its notice id, its key, its times or its copy's sender, and any input after the document.
+// missing its notice id, its key, its drop time or its copy's sender, and any input after the document.
 func TestTheProbeRefusesIncompleteFacts(t *testing.T) {
 	t.Parallel()
 	const whole = `"notice_id":"role-expired:p:n","role":"r","reason":"lost","key":"k","kept_at":"2026-11-30T09:00:00Z","dropped_at":"2026-12-03T09:00:00Z","copy":{"event_id":"e","source":"agent","source_session":"s"}`
@@ -138,5 +170,20 @@ func TestTheProbeRefusesIncompleteFacts(t *testing.T) {
 	}
 	if cases, err := readFacts(strings.NewReader(`{"cases":[{"name":"a",` + whole + `}]}`)); err != nil || len(cases) != 1 || cases[0].ReadState != nil {
 		t.Fatalf("the whole document reads as %+v, %v; want its one case, with no read state", cases, err)
+	}
+}
+
+func TestTheProbeAcceptsUnknownKeptTimeOnlyForLost(t *testing.T) {
+	t.Parallel()
+	const fields = `"name":"unknown-kept","notice_id":"role-expired:p:n","role":"r","key":"k","dropped_at":"2026-12-03T09:00:00Z","copy":{"event_id":"e","source":"agent","source_session":"s"}`
+	for _, reason := range []string{"lost", "expired", "recipient_refused", "delivery_mode", "key_conflict", "later"} {
+		for _, kept := range []string{"", `,"kept_at":null`, `,"kept_at":"0001-01-01T00:00:00Z"`} {
+			document := `{"cases":[{` + fields + `,"reason":"` + reason + `"` + kept + `}]}`
+			cases, err := readFacts(strings.NewReader(document))
+			want := reason == "lost" && !strings.Contains(kept, "0001")
+			if (err == nil) != want {
+				t.Errorf("reason=%s kept=%q reads %d cases, %v; accepted=%t, want %t", reason, kept, len(cases), err, err == nil, want)
+			}
+		}
 	}
 }

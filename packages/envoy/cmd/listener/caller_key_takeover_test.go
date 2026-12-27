@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleturn"
 )
 
 func TestCallerKeyTakeoverReadersTakeBothForms(t *testing.T) {
@@ -34,7 +35,7 @@ func TestCallerKeyTakeoverReadersTakeBothForms(t *testing.T) {
 			t.Run(prefix, func(t *testing.T) {
 				copy := listenerTestEnvelope(contracts.RoleTopicPrefix+role, spelledTakeoverKey(prefix, key, seq))
 				copy.Source = "dispatch"
-				if original := takenFrameOriginal(copy, msgID, role); original.DedupeKey != key || original.EventID != copy.EventID {
+				if original := roleturn.OriginalEnvelope(copy, msgID, role); original.DedupeKey != key || original.EventID != copy.EventID {
 					t.Errorf("reader of %q returned %+v, want original key %q and event %q", copy.DedupeKey, original, key, copy.EventID)
 				}
 				if !isWithdrawnFrame("withdrawn."+copy.DedupeKey, msgID, role) {
@@ -42,7 +43,7 @@ func TestCallerKeyTakeoverReadersTakeBothForms(t *testing.T) {
 				}
 				other := copy
 				other.DedupeKey = spelledTakeoverKey(prefix, key, seq+1)
-				if got := takenFrameOriginal(other, msgID, role); got.DedupeKey != other.DedupeKey {
+				if got := roleturn.OriginalEnvelope(other, msgID, role); got.DedupeKey != other.DedupeKey {
 					t.Errorf("reader treated another sequence's copy %q as %q", other.DedupeKey, got.DedupeKey)
 				}
 				if isWithdrawnFrame("withdrawn."+other.DedupeKey, msgID, role) {
@@ -247,7 +248,10 @@ func TestCallerKeyBoundaryAndRetainedRecords(t *testing.T) {
 			stored := bus.StoredMessage{Sequence: 9, Time: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC), Keep: bus.Keep{Receipts: true},
 				MsgID: takenFrameMsgID(item.DedupeKey, role, seq)}
 			at := stored.Time.Add(time.Minute)
-			letter, _ := keptRoleDeadLetter(role, stored, frozen, at, rolenotice.Drop{Reason: rolenotice.Expired})
+			letter, _, err := keptRoleDeadLetter(role, stored, frozen, at, rolenotice.Drop{Reason: rolenotice.Expired})
+			if err != nil {
+				t.Fatal(err)
+			}
 			if letter.SourceDedupeKey != sendersKey {
 				t.Errorf("the expired copy's dead letter names key %q, want the sender's %q", letter.SourceDedupeKey, sendersKey)
 			}

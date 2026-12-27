@@ -314,6 +314,7 @@ type Search struct {
 	SimulateTimeout                                       time.Duration
 	Timeouts                                              map[string]string
 	View                                                  string
+	Properties                                            []string
 }
 
 // The inductive stage's bounds where the manifest omits them.
@@ -406,6 +407,9 @@ func runnerDepth(o object) Depth {
 			bounds.SimulateTimeout = duration(s.get("timeout"))
 		case "exhaustive":
 			bounds.View = s.text("view")
+			if s.has("properties") {
+				bounds.Properties = texts(s, "properties")
+			}
 			bounds.Timeouts = make(map[string]string, len(tlcKinds))
 			for _, kind := range tlcKinds {
 				bounds.Timeouts[kind] = tlcTimeout(s, kind)

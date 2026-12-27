@@ -101,6 +101,8 @@ func dispatchContainers(args []string, stdout, stderr io.Writer) int {
 		{"web-dist", "webDist", "webDist"},
 		{"nats-audience", "natsAudience", "natsAudience: with it, the task's token writer and NATS_SERVICE_TOKEN_FILE"},
 		{"sign-in-issuer", "signIn.issuer", "signIn.issuer"},
+		{"oidc-issuer", "oidcIssuer", "named service-token issuers, <alias>=<https URL>[,<alias>=<https URL>...]"},
+		{"oidc-audience", "oidcAudience", "the service-token audience, separate from browser sign-in"},
 		{"sign-in-client-id", "", "the sign-in client the component makes"},
 		{"sign-in-group", "signIn.group", "signIn.group"},
 		{"sign-in-client-secret-arn", "signInClientSecretArn", "signInClientSecretArn"},
@@ -120,7 +122,11 @@ func dispatchContainers(args []string, stdout, stderr io.Writer) int {
 		{"eks-cluster-ca-data", "broker.eksClusterCaData", "broker.eksClusterCaData"},
 	}, commonContainerFlags...), tailnetFlags...)
 	c := newContainerFlags("dispatch-containers", "--name <n> --image <ref> --public-url <url> --nats-url <url> --envoy-url <url> ... [flags]",
-		stderr, values, []stringFlag{{"tailnet-tag", "tailnet.tags", "tailnet.tags: one tag; give it once per tag"}})
+		stderr, values, []stringFlag{
+			{"tailnet-tag", "tailnet.tags", "tailnet.tags: one tag; give it once per tag"},
+			{"oidc-sts-issuer", "oidcStsIssuers", "one configured alias whose verified principal_id supplies the stable AWS role"},
+			{"project-visibility-reader", "projectVisibilityReaders", "one exact <subject or STS role ARN>=<issuer alias> for the public-visibility route only"},
+		})
 	ecsExec := c.s.fs.Bool("ecs-exec", false, "ecsExec")
 	if code, stop := c.parse(args, "name", "image", "public-url", "nats-url", "envoy-url", "files-bucket", "region", "log-group",
 		"credentials-secret-arn", "signing-key-secret-arn", "agent-token-secret-arn", "envoy-api-token-secret-arn"); stop {
@@ -137,6 +143,13 @@ func dispatchContainers(args []string, stdout, stderr io.Writer) int {
 		LogGroup: c.get("log-group"), Region: c.get("region"), NatsAudience: c.get("nats-audience"), EcsExec: *ecsExec,
 		CredentialsArn: c.get("credentials-secret-arn"), SigningKeyArn: c.get("signing-key-secret-arn"),
 		AgentTokenArn: c.get("agent-token-secret-arn"), EnvoyTokenArn: c.get("envoy-api-token-secret-arn"),
+		ServiceIdentity: rendering.DispatchServiceIdentity{
+			Issuer: c.get("oidc-issuer"), Audience: c.get("oidc-audience"),
+			STSIssuers: *c.lists["oidc-sts-issuer"], ProjectVisibilityReaders: *c.lists["project-visibility-reader"],
+		},
+	}
+	if err := d.ServiceIdentity.Check(); err != nil {
+		return c.s.refusedInput(err)
 	}
 	groups := []struct {
 		names []string
@@ -283,14 +296,15 @@ func secretsBrokerContainers(args []string, stdout, stderr io.Writer) int {
 
 func roleServiceProvisionContainers(args []string, stdout, stderr io.Writer) int {
 	c := newContainerFlags("role-service-provision-containers",
-		"--image <ref> --nats-url <url>... --nats-audience <aud> --authority-address <address> --buckets-seed-secret-arn <arn> --region <r> --log-group <g>", stderr,
+		"--image <ref> --nats-url <url>... --nats-audience <aud> --authority-address <address> --buckets-seed-secret-arn <arn> --hub-auth-config <text> --region <r> --log-group <g>", stderr,
 		append([]stringFlag{
 			{"nats-audience", "natsAudience", "natsAudience: the audience the job's token writer asks STS for"},
 			{"authority-address", "", "the generation authority's address, postgres://role_generation_provision@<authorityEndpoint>:5432/role_generation?sslmode=verify-full&sslrootcert=/etc/ssl/rds/global-bundle.pem in the component"},
 			{"buckets-seed-secret-arn", "bucketsSeedSecretArn", "bucketsSeedSecretArn: the secret holding the hub's buckets user's seed, which ECS injects"},
+			{"hub-auth-config", "hubAuthConfig", "the hub's actual final resolved authorization configuration text"},
 		}, commonContainerFlags...),
 		[]stringFlag{{"nats-url", "natsUrls", "natsUrls: one hub URL; give it once per URL"}})
-	if code, stop := c.parse(args, "image", "nats-url", "nats-audience", "authority-address", "buckets-seed-secret-arn", "region", "log-group"); stop {
+	if code, stop := c.parse(args, "image", "nats-url", "nats-audience", "authority-address", "buckets-seed-secret-arn", "hub-auth-config", "region", "log-group"); stop {
 		return code
 	}
 	if err := rendering.CheckNatsAudience("natsAudience", c.get("nats-audience")); err != nil {
@@ -299,9 +313,13 @@ func roleServiceProvisionContainers(args []string, stdout, stderr io.Writer) int
 	if strings.ContainsAny(c.get("authority-address"), "\r\n") {
 		return c.s.refused("authority-address", errors.New("holds a line break"))
 	}
+	if strings.TrimSpace(c.get("hub-auth-config")) == "" {
+		return c.s.refused("hub-auth-config", errors.New("hubAuthConfig must contain the hub's actual final resolved configuration"))
+	}
 	return c.print(stdout, rendering.ProvisionContainerDefinitions(rendering.Provision{
 		Image: c.get("image"), Audience: c.get("nats-audience"), NatsURLs: *c.lists["nats-url"],
 		AuthorityAddress: c.get("authority-address"), BucketsSeedArn: c.get("buckets-seed-secret-arn"),
 		LogGroup: c.get("log-group"), Region: c.get("region"),
+		HubAuthConfig: c.get("hub-auth-config"),
 	}))
 }

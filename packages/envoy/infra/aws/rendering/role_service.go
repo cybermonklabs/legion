@@ -25,11 +25,15 @@ type RoleService struct {
 	NatsURLs         []string
 	AuthorityAddress string
 	LogGroup, Region string
+	ProjectAccess    ProjectAccess
 }
 
 func (s RoleService) Check() error {
 	if err := CheckNatsAudience("natsAudience", s.Audience); err != nil {
 		return err
+	}
+	if s.ProjectAccess.URL != nil && s.ProjectAccess.Audience != nil && s.Audience == *s.ProjectAccess.Audience {
+		return core.InputErrorf("projectAccessAudience", "projectAccessAudience and natsAudience must differ: each writer requests a token for its own receiver")
 	}
 	if len(s.NatsURLs) == 0 {
 		return core.InputErrorf("natsUrls", "natsUrls must name the hub")
@@ -55,35 +59,52 @@ func (s RoleService) Check() error {
 	default:
 		return core.InputErrorf("authorityAddress", "authorityAddress must use postgres://, postgresql:// or gs://")
 	}
-	return nil
+	return s.ProjectAccess.Check()
 }
 
-// RoleServiceContainerDefinitions renders the production runtime beside its essential STS writer.
+// RoleServiceContainerDefinitions renders the runtime and its independently renewable service credentials.
 func RoleServiceContainerDefinitions(s RoleService) (string, error) {
 	if err := s.Check(); err != nil {
 		return "", err
 	}
 	reader := tokenReader{}
+	env := []core.Object{
+		environment("AWS_REGION", s.Region),
+		environment("ENVOY_ALLOW_REMOTE_NATS", "1"),
+		environment("NATS_URLS", strings.Join(s.NatsURLs, ",")),
+		reader.environment(),
+		environment("ENVOY_ROLE_GENERATION_OBJECT", s.AuthorityAddress),
+		environment("ENVOY_ROLE_LISTEN_ADDR", ":9040"),
+		environment("ENVOY_ROLE_FIRST_USE_MOVES", "false"),
+	}
+	mounts := []core.Object{reader.mount()}
+	dependencies := []core.Object{{{Key: "containerName", Value: NatsTokenWriterName}, {Key: "condition", Value: "HEALTHY"}}}
+	writer := TokenWriter{Image: s.Image, Audience: s.Audience, LogGroup: s.LogGroup, Region: s.Region, Essential: true}
+	containers := []core.Object{nil, writer.container()}
+	if p := s.ProjectAccess; p.URL != nil {
+		env = append(env, environment("ENVOY_ROLE_PROJECT_ACCESS_URL", *p.URL),
+			environment("ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE", DispatchTokenFile))
+		mounts = append(mounts, mountAt(DispatchTokenVolume, dispatchTokenDir, true))
+		dependencies = append(dependencies, core.Object{{Key: "containerName", Value: DispatchTokenWriterName}, {Key: "condition", Value: "HEALTHY"}})
+		writer.Audience = *p.Audience
+		containers = append(containers, writer.containerAt(DispatchTokenWriterName, DispatchTokenVolume, dispatchTokenDir))
+		if p.Tailnet != nil {
+			env = append(env, environment("ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL", ProjectAccessProxyURL))
+			containers = append(containers, projectAccessTailnet(*p.Tailnet, s.LogGroup, s.Region))
+		}
+	}
 	service := core.Object{
 		{Key: "name", Value: RoleServiceContainerName},
 		{Key: "image", Value: s.Image},
 		{Key: "essential", Value: true},
 		{Key: "entryPoint", Value: []string{"/usr/local/bin/envoy-role-service"}},
 		{Key: "portMappings", Value: []core.Object{portMapping(RoleServicePort)}},
-		{Key: "environment", Value: []core.Object{
-			environment("AWS_REGION", s.Region),
-			environment("ENVOY_ALLOW_REMOTE_NATS", "1"),
-			environment("NATS_URLS", strings.Join(s.NatsURLs, ",")),
-			reader.environment(),
-			environment("ENVOY_ROLE_GENERATION_OBJECT", s.AuthorityAddress),
-			environment("ENVOY_ROLE_LISTEN_ADDR", ":9040"),
-			environment("ENVOY_ROLE_FIRST_USE_MOVES", "false"),
-		}},
-		{Key: "mountPoints", Value: []core.Object{reader.mount()}},
-		reader.dependsOn(),
+		{Key: "environment", Value: env},
+		{Key: "mountPoints", Value: mounts},
+		{Key: "dependsOn", Value: dependencies},
 		{Key: "healthCheck", Value: healthCheck("curl -sf http://127.0.0.1:9040/healthz || exit 1", 30)},
 		{Key: "logConfiguration", Value: logConfiguration(s.LogGroup, s.Region, RoleServiceContainerName)},
 	}
-	writer := TokenWriter{Image: s.Image, Audience: s.Audience, LogGroup: s.LogGroup, Region: s.Region, Essential: true}.container()
-	return core.PyJSON([]core.Object{service, writer}, core.PyJSONOptions{EnsureASCII: true}), nil
+	containers[0] = service
+	return core.PyJSON(containers, core.PyJSONOptions{EnsureASCII: true}), nil
 }

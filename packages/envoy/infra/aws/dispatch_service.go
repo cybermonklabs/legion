@@ -249,7 +249,12 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			inputs["eventStoreReadUser"], inputs["eventStoreReadPassword"] = es.ReadUser, es.ReadPasswordSecretArn
 		}
 	}
-	return inputs.ToStringMapOutput().ApplyT(func(v map[string]string) (string, error) {
+	readers := pulumi.StringArray{}.ToStringArrayOutput()
+	if args.ProjectVisibilityReaders != nil {
+		readers = args.ProjectVisibilityReaders.ToStringArrayOutput()
+	}
+	return pulumi.All(inputs.ToStringMapOutput(), readers).ApplyT(func(all []any) (string, error) {
+		v := all[0].(map[string]string)
 		var missing []string
 		str := func(name string) string {
 			value, ok := v[name]
@@ -264,6 +269,13 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			LogGroup: str("logGroup"), Region: str("region"), EcsExec: args.EcsExec, NatsAudience: args.NatsAudience,
 			CredentialsArn: str("credentials"), SigningKeyArn: str("signingKey"), AgentTokenArn: str("agentToken"),
 			EnvoyTokenArn: str("envoyToken"),
+			ServiceIdentity: rendering.DispatchServiceIdentity{
+				Issuer: args.OidcIssuer, Audience: args.OidcAudience, STSIssuers: args.OidcStsIssuers,
+				ProjectVisibilityReaders: all[1].([]string),
+			},
+		}
+		if err := c.ServiceIdentity.Check(); err != nil {
+			return "", err
 		}
 		if si := args.SignIn; si != nil {
 			c.SignIn = &rendering.DispatchSignIn{Issuer: str("issuer"), ClientID: str("clientId"), Group: si.Group, ClientSecretArn: str("clientSecret")}

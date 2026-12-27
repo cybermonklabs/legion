@@ -44,7 +44,7 @@ func (e *Engine) HandleRead(ctx context.Context, caller Caller, request native.R
 	}
 	answer := native.RoleLeaseRead{Result: native.LeaseResultLease, HolderGeneration: active.Pair.Generation, HolderEpoch: active.Pair.Count, ServingSide: native.ServingSide(active.Side)}
 	if h := active.Holder; h != nil {
-		state, err := rolelease.HolderStateOf(ctx, *h, e.cfg.Presence, e.cfg.Clock.Now())
+		state, _, err := e.holderState(ctx, *h, e.cfg.Clock.Now())
 		if err != nil {
 			return native.RoleLeaseRead{}, unavailableError(err)
 		}

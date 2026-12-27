@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Added the standalone public role example bundled into the Envoy image. Sessions
+  run the copied same-release Bun program on the host with their own key and identity
+  for a direct role send or an independently observed holder receipt, without Docker
+  access or separately installed workspace packages.
+time: 2026-12-26T23:21:00Z
+custom:
+    Issue: INFRA-9913

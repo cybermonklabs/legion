@@ -171,6 +171,74 @@ func writeJSONError(w http.ResponseWriter, status int, message string, expected 
 	writeJSON(w, status, listenerwire.APIError{Error: message, Expected: expected})
 }
 
+const useSessionListenerMessage = "This listener cannot change role claims. Use the session's own listener."
+
+func (d *listenerDeps) dispatchRoleCutoff() bool {
+	return d != nil && d.dispatchListener && d.roleControlCutover
+}
+
+func writeUseSessionListener(w http.ResponseWriter) {
+	writeJSON(w, http.StatusForbidden, listenerwire.APIError{
+		Code:  listenerwire.CodeUseSessionListener,
+		Error: useSessionListenerMessage,
+	})
+}
+
+func roleOfTopicForCutoff(topic string) (string, bool) {
+	if lane, found := strings.CutPrefix(topic, contracts.RoleTopicPrefix); found && !strings.ContainsAny(lane, "*>") {
+		if _, _, legacy := contracts.CanonicalRole(lane); !legacy {
+			return store.RoleClaimKeyOf(lane), true
+		}
+	}
+	if twin, ok := contracts.LegacyTwin(topic); ok {
+		topic = twin
+	}
+	role, ok := strings.CutPrefix(topic, contracts.RoleTopicPrefix)
+	if !ok || role == "" || strings.ContainsAny(role, "*>") {
+		return "", false
+	}
+	return role, true
+}
+
+func unsubscribeTouchesRole(topics []string) bool {
+	if len(topics) == 0 {
+		return true
+	}
+	for _, topic := range topics {
+		if _, ok := roleOfTopicForCutoff(topic); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func sessionHoldsRoleForCutoff(ctx context.Context, registry *store.Registry, sessionID string) (bool, error) {
+	held, err := registry.RolesHeldBy(sessionID)
+	if err != nil {
+		return false, err
+	}
+	candidates := slices.Clone(held)
+	record, err := registry.ReadInterestFromLeader(ctx, sessionID)
+	if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+		return false, err
+	}
+	for _, topic := range record.Topics {
+		if role, ok := roleOfTopicForCutoff(topic); ok && !slices.Contains(candidates, role) {
+			candidates = append(candidates, role)
+		}
+	}
+	for _, role := range candidates {
+		claim, err := registry.RoleClaimFromLeader(ctx, role)
+		if err != nil {
+			return false, err
+		}
+		if claim.Revision != 0 && claim.HolderSessionID == sessionID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 const (
 	listRefillingCode       = "refilling"
 	listRefillingMessage    = "envoy: the agent list is refilling; try again in a moment"
@@ -1715,7 +1783,7 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 	return row
 }
 
-func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string) error, logger *logging.Logger, checkCounters productionCheckCounters, private *privateProjects, known *session.KnownSessions) http.HandlerFunc {
+func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string) error, logger *logging.Logger, checkCounters productionCheckCounters, private *privateProjects, known *session.KnownSessions, dispatchCutoff func() bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/interests/")
 
@@ -1809,7 +1877,20 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 			}
 			ctx, cancel := clock.WithShownTimeout(clk, r.Context(), listenerSendRequestBudget)
 			defer cancel()
-			if _, err := registry.Remove(ctx, sessionID, nil, store.RoleReleaseAuthority{Force: true}, sentSeries(checkCounters.RecordWrites, "term", "interest_admin_delete")); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+			release := store.RoleReleaseAuthority{Force: true}
+			if dispatchCutoff != nil && dispatchCutoff() {
+				holdsRole, err := sessionHoldsRoleForCutoff(ctx, registry, sessionID)
+				if err != nil {
+					writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
+					return
+				}
+				if holdsRole {
+					writeUseSessionListener(w)
+					return
+				}
+				release = store.RoleReleaseAuthority{}
+			}
+			if _, err := registry.Remove(ctx, sessionID, nil, release, sentSeries(checkCounters.RecordWrites, "term", "interest_admin_delete")); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
 				writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 				return
 			}
@@ -1962,6 +2043,10 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		if d.dispatchRoleCutoff() {
+			writeUseSessionListener(w)
 			return
 		}
 		var body listenerwire.RoleSetRequest
@@ -3107,6 +3192,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			refusals.writeError(w, r, refusedMethod, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
+		if d.dispatchRoleCutoff() {
+			writeUseSessionListener(w)
+			return
+		}
 		var body listenerwire.SubscribeRequest
 		if !decodeRegistrationBody(w, r, refusals, &body) {
 			return
@@ -3598,6 +3687,10 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 			writeJSONError(w, http.StatusForbidden, refusal, "session_id")
 			return
 		}
+		if d.dispatchRoleCutoff() && unsubscribeTouchesRole(body.Topics) {
+			writeUseSessionListener(w)
+			return
+		}
 		logger.Info("listener unsubscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics))
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
@@ -3649,7 +3742,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 	v1.Handle("/v1/interests/", adminInterestsHandler(routesTimeouts{d}, d.registry, d.sessions, d.repositories, func(ctx context.Context, sessionID string) error {
 		recordFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "interest_admin_delete"), logger)
 		return d.consumers.refollow(ctx, d, sessionID)
-	}, logger, d.checkCounters, d.privateProjects, d.known))
+	}, logger, d.checkCounters, d.privateProjects, d.known, d.dispatchRoleCutoff))
 	v1.Handle("/v1/sessions", sessionsHandler(d.registry, d.sessions, d.repositories, d.privateProjects))
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))

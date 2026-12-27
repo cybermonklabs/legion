@@ -4,6 +4,7 @@ go_library(
     name = "singlenode",
     srcs = [
         "database.go",
+        "dispatch_guard.go",
         "init.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/singlenode",
@@ -23,6 +24,7 @@ go_test(
     size = "small",
     srcs = [
         "database_test.go",
+        "dispatch_guard_test.go",
         "init_test.go",
     ],
     embed = [":singlenode"],

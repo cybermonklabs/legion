@@ -309,7 +309,6 @@ func TestStartScriptAcceptsOtherArguments(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// If this test fails because it is brittle, delete it.
 func TestStartScriptWritesRenderTextAndExecsTheServer(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -321,15 +320,16 @@ func TestStartScriptWritesRenderTextAndExecsTheServer(t *testing.T) {
 	path := filepath.Join(dir, "nats server's.conf")
 
 	a := placeholder()
-	script, err := a.StartScript(header, []string{"-js", "--store_dir", "/data", "-m", "8222"}, path)
+	script, text, err := a.StartScriptWithConfig(header, []string{"-js", "--store_dir", "/data", "-m", "8222"}, path)
 	require.NoError(t, err)
+	original, err := a.StartScript(header, []string{"-js", "--store_dir", "/data", "-m", "8222"}, path)
+	require.NoError(t, err)
+	require.Equal(t, original, script)
 	cmd := exec.Command("/bin/sh", "-c", script)
 	cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "RECORD=" + recorded}
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "sh -c: %s", out)
 
-	text, err := a.ServerConfig(header)
-	require.NoError(t, err)
 	written, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, text, string(written))

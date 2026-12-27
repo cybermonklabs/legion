@@ -1,11 +1,9 @@
 # Deploy
 
-Compose definitions run the on-prem Envoy listener, the Dispatch server against an external
-database, and a single-node Envoy with its own NATS. The listener and Dispatch use host networking;
-the single-node setup runs on a Docker network of its own and publishes its ports on loopback. The
-listener serves `127.0.0.1:9020` for local session registration and webhook ingress; Dispatch
-serves `127.0.0.1:8766` by default for the SPA, Google sign-in through a Cognito sign-in pool or
-with Google directly, and the native Dispatch API.
+Compose definitions run the on-prem Envoy listener and the Dispatch server against an external database, each on the host's network, and Envoy on one machine with its own NATS.
+The one-machine setup runs on a Docker network of its own and publishes its ports on loopback; it runs a new Dispatch on that network, or adopts one that the host's network already runs.
+The listener serves `127.0.0.1:9020` for local session registration and webhook ingress.
+Dispatch serves `127.0.0.1:8766` by default for the web app, sign-in through a Cognito sign-in pool or with Google directly, and the native Dispatch API.
 
 **Every Dispatch send needs Dispatch's identity and a listener that names it.** Dispatch sends
 every direct message, a message or mention to a `session:` or a `role:` route and a broadcast
@@ -33,9 +31,9 @@ cp compose/dispatch.env.example compose/.env
 $EDITOR compose/.env
 ```
 
-`compose/single-node.env.example` is the template for `single-node.compose.yml`, and
-`compose/single-node-install.sh` adds the installation's settings to `compose/.env`;
-the site's Envoy page ("Running Envoy on one machine") uses both.
+The one-machine setup has a procedure of its own, on the site's Envoy page ([Running Envoy on one machine](../../../docs/site/src/content/docs/dispatch/envoy.md#running-envoy-on-one-machine)).
+It runs from a copy of a release's `compose/` and `scripts/`, side by side: `compose/single-node.env.example` is the template for its `.env`, `compose/single-node-install.sh` prepares the machine as root, and `compose/single-node.sh` starts, stops and changes it.
+Do not start it with `scripts/up-dispatch.sh` or with `docker compose up` on the release's own files.
 
 For browser access over the tailnet, bind Dispatch to the host's Tailscale
 IPv4 address and allow the plain-HTTP session cookie. The tailnet link is
@@ -106,13 +104,12 @@ Add `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` and `DISPATCH_TRUSTED_P
   of its own, the one-shot `init`, database and provisioning jobs, the role service and the listener.
   The role service keeps its generation authority in Postgres under its own database user and
   has separate RPC and storage callout connections.
-  Sessions use the existing public job-account policy, which grants no private project.
-  The Docker network publishes only the hub's, the auth service's and the listener's ports, on
-  `127.0.0.1` and below 1024 (422, 930 and 920 by default).
-  `compose/single-node-install.sh` prepares the machine once, as root, for the sessions' OS user
-  and the user who starts Dispatch; it and `docker compose` run from a copy of `compose/` that
-  only root can write, taken from the release that `ENVOY_IMAGE_TAG` names.
-  The site's Envoy page ("Running Envoy on one machine") walks through it.
+  Sessions use the public job-account policy, which grants no private project.
+  It publishes only the hub's, the auth service's and the listener's ports, on `127.0.0.1` and below 1024 (422, 930 and 920 by default).
+- `compose/single-node.dispatch.compose.yml` — adds a new Dispatch on the setup's network, with an external database, an external data volume and its browser port on `127.0.0.1` (910 by default).
+- `compose/single-node.host-authority.compose.yml` and `compose/single-node.host-dispatch.compose.yml` — the setup's side and Dispatch's side of an adopted Dispatch, which stays on the host's network and meets the setup over two Unix sockets.
+- `compose/single-node-install.sh` — prepares the machine for the setup, as root.
+- `compose/single-node.sh` — installs, starts, stops, upgrades, updates, adopts and recovers the setup, as the user who starts Dispatch.
 - `compose/dispatch.compose.yml` — the production Dispatch server against an external database
   (`DATABASE_URL`).
 - `compose/dispatch.acceptance.compose.yml` — isolated Postgres and Dispatch services for a
@@ -178,6 +175,9 @@ docker compose -f compose/dispatch.compose.yml pull
 docker compose -f compose/dispatch.compose.yml up -d
 ```
 
+The one-machine setup takes a release version or a full commit, with or without a digest, and refuses `local` and `latest`.
+`compose/single-node.sh upgrade` moves its `ENVOY_IMAGE_TAG`, and `compose/single-node.sh update` moves Dispatch alone, in `ENVOY_DISPATCH_IMAGE_TAG` and `ENVOY_DISPATCH_IMAGE_SCHEMA`.
+
 ## Webhook intake receiver
 
 The separate image `ghcr.io/<repository>/envoy-intake-receiver` runs `envoy-intake-receiver`.
@@ -220,6 +220,10 @@ On the first stop signal readiness becomes 503 and HTTP shutdown begins without 
 The Slack app manifest is `packages/envoy/internal/intake/receiver/legion-app-manifest.yaml`; its steps point Slack at the listener, because a delivery the receiver stores reaches no session until the intake processor runs.
 
 ## Auto-deployer
+
+For a Dispatch of the one-machine setup, `scripts/autodeploy.sh` runs that installation's `single-node.sh update` in place of the deploy this section describes.
+It does so where Dispatch's `.env` sets `ENVOY_INSTALLATION_STATE`, which `single-node.sh` writes.
+The pins, the checks and the way back are in [Running Envoy on one machine](../../../docs/site/src/content/docs/dispatch/envoy.md#running-envoy-on-one-machine).
 
 `scripts/autodeploy.sh` reads the manifest digest and the `org.opencontainers.image.revision`
 annotation from the same image index behind `latest`. It leaves the service unchanged if the
@@ -368,8 +372,9 @@ deployment's operator makes them with `envoy-infra buckets create`
 waits, every route answering 503 and `/healthz` 503 `waiting` (its health check fails), and logs
 the ERROR `listener KV bucket is missing` until the bucket exists, but for `envoy_known_sessions`:
 a listener starts and serves without it, `/healthz` 200 `degraded` naming it, and logs it once at
-WARN. `compose/single-node.compose.yml`
-runs that command itself, in its one-shot provisioning job, through the auth callout, since its NATS is its own.
+WARN.
+The one-machine setup runs that command in its provisioning job, as the hub's static user `buckets`, whose grant is only what that step needs.
+The job's next step, `envoy-infra topology apply`, makes the declared stores through the auth callout.
 
 The base Compose files do not pass `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` or
 `ENVOY_PROXY_PORT` to the container. Setting either value only in `.env` does not enable it.
@@ -457,7 +462,8 @@ A Dispatch that connects as one writes no bucket and logs `dispatch: the private
 | `ENVOY_SENDER_MESSAGES_PER_MINUTE` | no | How many messages one agent session may send through this listener in a minute, `/v1/messages/send` and `/v1/messages/publish` together: a whole number from 0 to 60000. Unset, blank or `0` sets no limit, and the routes answer as they do without the setting. The listener keeps one count for each sending session. The count starts at the burst and gains one message every 60 seconds divided by the rate, up to the burst. The counts are this process's own: each listener, and each replica of one, keeps its own, and a restart fills each count again. A message that finds its sender's count at 0 is answered `429` before the listener reads a session, finds a role's holder, reports a wake or stores it. `Retry-After` gives the whole seconds, rounded up and at least 1, until the count holds one message again. The JSON body holds `reason: "sender_rate_limited"`, `retry_after_seconds` (the same seconds), `messages_per_minute`, `burst` and an `error` that is this sentence with the values filled in: `Your sending is rate limited. This message was not sent. This listener lets one session send <rate> messages a minute and <burst> at once. You can send it again after <seconds> seconds.` Where a value in the sentence is 1, its noun is singular: `1 message a minute`, `after 1 second`. The request's log line has the outcome `sender_rate_limited` and the field `sender`, the session the limit counted. The sender is the session a secrets-broker token proves, else the request's `source_session`. A caller that presents a token and names another session in the body gets `403`. A caller that the listener admits on a bearer, or with no credential where `/v1` is open, names the sender itself in `source_session`. Such a caller can send under another session's id and spend that session's count, which then takes up to `burst × 60 ÷ rate` seconds to fill again. That caller can already send messages as that session. A message with another `source`, such as `dispatch` or `envoy`, is not counted, with a token or without one, and neither is a message with no sender, which is how the Legion daemon sends its notices. The agents' own Envoy tools send the source `agent` and give the agent no argument for it, so the limit counts each of their messages that has a sender. A caller that writes its own request can give another source, so the limit is not a security boundary. A counted message costs one when the listener stores it, may have stored it (any answer after an earlier forward of the same role send, or a `503` after the listener sent the message to the stream and no acknowledgement came: the write's did not arrive in time, or the connection's loss took it and no resend answered) or reports a wake for it. When the connection's loss takes a publish's acknowledgement, the bus sends the publish again under the same `Nats-Msg-Id` once the connection is back, within the request's budget, so the stream keeps one copy. A write under an expected sequence and a write with no `Nats-Msg-Id` are sent once and answer the loss. Under a held lock, or on the session consumers' client, whose callers all hold one, the caller sends the publish again itself once the connection is back; a send there that went to a connection the client had already replaced sent nothing, and is made at once on the current connection when it is up, or answers the loss, unsent, when it is down. `/v1/messages/send` and `/v1/messages/publish` answer that `503` with `code: "maybe_stored"` and `Retry-After: 1`. A retry under the same event-naming key answers the stored copy with `duplicate: true` and costs nothing if the first send landed; otherwise it stores the first copy and costs one. A role send's `504` costs one whether or not a forward went out, also when the window ended before the first forward. The listener does not tell a `504` that forwarded nothing from one whose forward the stream may hold. A refusal before any store or wake report, such as a `400`, `403`, `413` or a `503` before the listener sent anything (one while it waits for NATS to reconnect), costs nothing. A repeat the listener recognises costs nothing too: the stream's `duplicate` answer, a repeat of a role message kept for the role's next holder, and a repeat of a role forward the route made in the last 10 minutes. So does an echo, a role message from the session that holds the role. A `duplicate` that answers the listener's own second send, the bus's resend after the connection's loss took the first send's answer or a publish made again after an unanswered send was refused as still in process, costs one, since the first may have stored the message. A role send's echo, repeat or `403` costs nothing only while the send has made no forward, since an earlier forward may have stored the message. A repeat that finds the count at 0 is refused as a new message is. The clients show the sentence and do not send the message again by themselves, except the Legion stall notice, which waits the seconds and sends it again at most 3 times. The start log has one line: `listener sender limit: <rate> messages a minute, <burst> at once, for each agent session in this process`, or `listener sender limit: none`. Where the rate is 1, the line reads `1 message a minute`. Any other value refuses startup naming the variable and the value. |
 | `ENVOY_SENDER_MESSAGE_BURST` | no | How many of those messages one session may send at once: a whole number of 1 or more. Unset, it equals the rate. Set with no `ENVOY_SENDER_MESSAGES_PER_MINUTE`, or with a rate of `0`, it refuses startup naming the variable, and so does any other value. |
 | `ENVOY_CONSUMER_NAMES` | no | How the listener names its session consumers and its own durable: `fixed` (the default, and the value when unset) keeps today's names, `s-<session id>` and `listener-<machine id>`; `fresh` gives each creation a new name, `<prefix>~<random>` (22 characters drawn from `crypto/rand`), which a selection record in the `envoy_session_consumers` bucket names, and refuses every consumer call (`503 consumer_error`, `/healthz` `degraded` naming what is missing) until that bucket, its sentinel and the cutover's `done` marker exist. While a fresh listener has not bound its durable because the bucket is missing, its cutover is not done, or its sentinel `envoy.bucket` is absent, malformed or of another family, `/healthz` answers `503` with `status` `not_ready`, `bucket` and `reason` (and `key` for each but the missing bucket), and the start logs a sentinel's state once each time it changes. Read once at start and reported by `/healthz` as `consumer_names`, which reads `UNKNOWN`, with `consumer_names_unknown` saying why, when the durable's read fails; any other value refuses startup naming the variable and the value. The start logs it before its first NATS connect, in the line `session consumer naming mode` (`consumer_names`), which also carries `ENVOY_STREAMS_OPERATOR_MADE` as set (`streams_operator_made`, `null` when unset). In the fixed mode the start reads the bucket's marker and refuses to run over a bucket the cutover converted, naming this variable; after each reconnect the listener reads the marker again before it makes any session-consumer call or creates or binds its durable, answering registrations `503 consumer_error` naming the marker until that read says the bucket is not converted, and stops on a converted one. The listener beside Dispatch, which connects as Dispatch's NATS user, stays `fixed` until that user's grant reads the bucket (Dispatch's fresh-names change adds the read): run `fresh` before that and its start's durable check is refused and it exits; and run the session consumers' convert before that, and its refused read of the marker counts as no marker, so it creates its converted `listener-<machine id>` again, a create of the same name. |
-| `ENVOY_LISTENER_ROLE` | no | `host` for the listener of a host, which connects as the NATS user that host's sessions share (`HostPermissions`); unset otherwise. A host's listener runs fixed names for good and reads no cutover marker, which its user may not read; `ENVOY_CONSUMER_NAMES=fresh` beside it refuses startup naming both, and any other value, a padded one among them, refuses startup naming the variable. Its user holds no stream's create or update, so it owns no stream: its start reads `ENVOY_NOTIFICATIONS` and ends naming it when the server holds none, and it opens only the buckets it finds at `ENVOY_NATS_REPLICAS` copies, so a listener of a user of its own must have made them. For the same reason `ENVOY_SESSION_MAX_AGE` beside it refuses startup naming both: the host's listener adopts the age the session bucket carries. `host:Listener` renders it only under its `hostUser: true` input. |
+| `ENVOY_LISTENER_ROLE` | no | `host` for the listener of a host, which connects as the NATS user that host's sessions share (`HostPermissions`); `dispatch` for the listener serving Dispatch alone; unset otherwise. A host's listener runs fixed names for good and reads no cutover marker, which its user may not read; `ENVOY_CONSUMER_NAMES=fresh` beside it refuses startup naming both, and any other value, a padded one among them, refuses startup naming the variable. Its user holds no stream's create or update, so it owns no stream: its start reads `ENVOY_NOTIFICATIONS` and ends naming it when the server holds none, and it opens only the buckets it finds at `ENVOY_NATS_REPLICAS` copies, so a listener of a user of its own must have made them. For the same reason `ENVOY_SESSION_MAX_AGE` beside it refuses startup naming both: the host's listener adopts the age the session bucket carries. `host:Listener` renders `host` only under its `hostUser: true` input. `dispatch` stays distinct from `host` so it keeps stream ownership, `ENVOY_CONSUMER_NAMES=fresh`, and `ENVOY_SESSION_MAX_AGE`; `gcp:Dispatch` renders `ENVOY_LISTENER_ROLE=dispatch` on its listener, while one-machine Compose and AWS session listeners leave it unset. |
+| `ENVOY_ROLE_CONTROL_CUTOVER` | no | `false` (default, also when unset) or `true`; any other value refuses startup naming the variable. Shared listener cutover switch for role-control cutover. When `true` beside `ENVOY_LISTENER_ROLE=dispatch`, the listener refuses `POST /v1/roles/set`, `POST /v1/roles/set-if-holder`, `POST /v1/interests/subscribe`, `POST /v1/interests/unsubscribe` when topics are empty or include any role topic, and `DELETE /v1/interests/{session}` for a role-holding session with `403` `use_session_listener` and no `Retry-After` header before any write (`DELETE /v1/interests/{session}` fails closed with `503` without writing if the role view or claim read fails); non-role unsubscribes still succeed and leave held roles intact. When `false`, or without `ENVOY_LISTENER_ROLE=dispatch`, these routes keep their existing behavior. |
 | `ENVOY_LISTENER_PORT` | no | Defaults to `9020`. |
 | `ENVOY_LISTEN_HOST` | no | Defaults to `127.0.0.1`. |
 | `ENVOY_LISTEN_FD` | no | An inherited listening TCP socket, by descriptor number, the listener serves on instead of binding, for a process a test harness starts: the harness opens the socket on port 0 and holds the port the kernel chose until the listener serves on it. Not for a container, since Docker cannot pass a host descriptor into one. `ENVOY_LISTEN_HOST` and the listener's `PORT` (which the compose files set from `ENVOY_LISTENER_PORT`), when set, must name the socket's address (`PORT=0` never does); a descriptor that is not a listening TCP socket, or a setting that names another address, refuses startup naming the variable, with nothing bound in its place. The API auth rule below judges the socket's own address. |
@@ -491,6 +497,14 @@ A Dispatch that connects as one writes no bucket and logs `dispatch: the private
 | `ENVOY_SLACK_SIGNING_SECRET` | conditional | Required when Slack webhooks are enabled. |
 | `ENVOY_WEBHOOK_BODY_BUDGET` | no | The bytes of webhook body the listener holds at once across every webhook route, a positive whole number; defaults to `67108864` (64 MiB). A body is charged as its bytes arrive and held until its handler returns; a delivery that finds no room within its route's wait (Slack 1 s, GitHub 5 s) is answered `503` with `Retry-After: 1`. The start logs the value (`listener webhook body budget: ...`), and any other value refuses startup naming the variable. |
 | `ENVOY_ABSENCE_CENSUS` | no | `off`, the default, or exactly `gke,envoy-hub` (either order). Enabled, one listener holds the `census.clock` lease in `envoy_known_sessions` and writes session state under `census.s.<SHA-256 of its id>`, with every write conditional on the clock's last sequence. Only a fresh owner exports the aggregate gauges on `/metrics`; disabled and nonowner processes export only `envoy_absence_census_owner 0` and their per-process refusal counters, `envoy_absence_census_write_refused_total` and `envoy_absence_census_records_refused_total`. Other machine ids keep the window incomplete, and a registry write with `written_at` absent or different from `updated_at` restarts it. Any other setting refuses startup naming the variable. See "Capturing the absence census" below before enabling or using a report. |
+
+
+With `ENVOY_ROLE_CONTROL_CUTOVER=true`, only the eligible all-project listener executor runs role-lane forwarding, kept-copy sweeps and takeover payload writes.
+Its retained work uses one non-reconnecting connection per attempt and stops with that connection.
+A session relay writes no takeover payload itself: if the exact frame's kept copy is absent, it records a per-frame takeover and retries without acknowledging the source.
+The executor copies only that source sequence and preserves its original retention time.
+Ordinary takeover passes keep their existing age limit.
+Before enabling the cutover, deploy the eligible executor and its protected-turn grants; an unavailable executor leaves retained work waiting rather than moving it back to an ordinary connection.
 
 Once it serves, the listener logs one JSON line `"msg":"envoy-listener listening"` whose `addr` is
 the address it is bound to, in either mode: the port the kernel chose for `PORT=0` or for an
@@ -782,13 +796,14 @@ since Dispatch publishes it on the session's subject itself (`queueForUnknownSes
   It must be a different directory from `DISPATCH_NATS_TOKEN_DIR`, since each token has its own audience.
   Set the listener's `ENVOY_DISPATCH_PRINCIPAL` to the token's subject (`system:serviceaccount:<namespace>:<name>` for a Kubernetes token).
   To keep a one-file bind, use `ENVOY_ACCOUNT_TOKEN_FILE` instead; a writer must update that file in place before expiry, or restart the container after replacing it by rename.
-- **On the one-machine setup:** `single-node.compose.yml` sets this for you. Its listener trusts
-  the setup's own issuer (`ENVOY_OIDC_ISSUER=http://issuer:8080`, `ENVOY_OIDC_AUDIENCE=envoy-listener`)
+- **On the one-machine setup:** the setup makes both of Dispatch's credentials.
+  Its listener trusts the setup's own issuer (`ENVOY_OIDC_ISSUER=http://issuer:8080`, `ENVOY_OIDC_AUDIENCE=envoy-listener`)
   for one account, `system:serviceaccount:envoy:dispatch`, which is also Dispatch's account at the
   hub (`ENVOY_OIDC_ACCOUNTS` and `ENVOY_DISPATCH_PRINCIPAL`). The issuer writes Dispatch's token for
   it as `token` in `ENVOY_ACCOUNT_TOKEN_DIR`, the directory that `single-node-install.sh` makes beside `DISPATCH_NATS_TOKEN_DIR` and writes into `compose/.env`.
   The same [token-directory writer duties](#dispatchs-nats-credential) apply, and the two are never one directory.
   The token's audience is not the callout's, so the hub refuses it.
+  The role service asks Dispatch about a project with a third token, its own, which Dispatch never reads from a file.
 
 Every one of Dispatch's direct messages needs both, `session:` routes included. The listener's
 start log names whom its send route takes source `dispatch` from on its `listener role marks:`
@@ -806,8 +821,8 @@ It selects `/run/envoy-listener/token` for a directory input and `/run/envoy-lis
 Under `restart: unless-stopped` a refused container restart-loops rather than stays down, while `docker compose up -d` itself exits 0.
 `scripts/up-dispatch.sh` refuses before start, and the auto-deployer refuses before its backup and leaves the serving image in place, when identity is absent, the host token inputs conflict, or either token-directory check fails.
 Both scripts read the settings from `docker compose config`, so `NAME=""` and `NAME="${UNSET:-}"` count as unset, as the container would get them.
-They apply the [NATS directory preflight](#dispatchs-nats-credential) to `ENVOY_ACCOUNT_TOKEN_DIR` too, and refuse when the two directory inputs name the same inode, including a normalized path or symlink alias, without printing either value.
-A direct Compose start runs the entrypoint checks but not the host filesystem preflight; its refusal shows only in `docker compose ps` and `logs`.
+The standalone `dispatch.compose.yml` entrypoint runs its identity checks on a direct Compose start, but not the host filesystem preflight; its refusal shows only in `docker compose ps` and `logs`.
+An installed Dispatch of the one-machine setup runs `envoy-infra single-node dispatch-guard` at every start instead, which checks its credentials, its settings and the database's migrations.
 `listener.compose.yml` passes the listener's verifier, principal and shared token from the same file; `single-node.compose.yml` sets its verifier and principal from the setup's own issuer, and no shared token, since its listener takes a session only on that session's broker token.
 On a Google Cloud VM, whose service account is Dispatch's identity:
 
@@ -887,6 +902,5 @@ restore tooling. `scripts/autodeploy.sh` still takes its own pre-deploy dump of
 ./packages/envoy/deploy/scripts/sync-host.sh user@hostname
 ```
 
-This ships only `deploy/`; the remote runs a pinned image and does not build
-the listener or Dispatch image locally. `compose/single-node.compose.yml` runs
-on such a host too: every image it runs is pinned.
+This ships only `deploy/`; the remote runs a pinned image and does not build the listener or Dispatch image locally.
+`compose/single-node.compose.yml` runs on such a host too: every image it runs is pinned, and `sync-host.sh` ships the `compose/` and `scripts/` directories that it needs.

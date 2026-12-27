@@ -38,7 +38,9 @@ var rules = []func(*judge){
 	deleteImport,
 	bookingImport,
 	controlDirectGet,
+	roleExecuteGrant,
 	wakeCrossing,
+	ownerWakeCrossing,
 	familyCoverage,
 	captureResidual,
 	containmentAccount,
@@ -68,6 +70,7 @@ var (
 	readinessGet          = jsAPI + "DIRECT.GET." + fanoutStream + "." + kvKeys + topology.FanoutStateBucket + "." + bus.FanoutReadinessKey
 	streamLevelGet        = jsAPI + "DIRECT.GET." + fanoutStream
 	checkpointGet         = streamLevelGet + "." + kvKeys + topology.FanoutStateBucket + "." + bus.FanoutCheckpointKeyPrefix + "*"
+	marksReconciledGet    = streamLevelGet + "." + kvKeys + topology.FanoutStateBucket + "." + native.MarksReconciledKey
 	mailboxMsgDelete      = jsAPI + "STREAM.MSG.DELETE." + native.MailboxStream
 	notificationMsgDelete = jsAPI + "STREAM.MSG.DELETE." + bus.Stream
 	controlGets           = []string{jsAPI + "DIRECT.GET." + topology.ControlStream, jsAPI + "DIRECT.GET." + topology.ControlStream + ".>"}
@@ -508,8 +511,8 @@ func (j *judge) dispatch(o natslayout.Occupant) bool {
 }
 
 // A wake crossing into the account that holds the notification stream is one of the wake lanes'
-// same-name service imports from its writers' accounts; the shared wake crosses only from CLIENTS,
-// as its same-name lane.
+// same-name service imports from its writers' accounts; the shared wake crosses only from CLIENTS
+// or ROLE (holding role-storage alone), as its same-name lane.
 func wakeCrossing(j *judge) {
 	notifications := j.holder(bus.Stream)
 	wakes := []string{contracts.LegionWakeSubject("*"), bus.PrivateLegionWakeSubjects()}
@@ -527,10 +530,185 @@ func wakeCrossing(j *judge) {
 				j.refuse(RuleWakeCrossing, x.Account, x.Subject, "a wake crossing from %s that is no same-name service import of %s from its writers' accounts", x.From, wake)
 			}
 		}
-		if natsgrant.SubjectsOverlap(x.Subject, bus.LegionWakeTopic) && !(sameName && x.From == natslayout.ClientsAccount && x.Subject == bus.LegionWakeTopic) {
+		allowedSharedWake := sameName && x.Subject == bus.LegionWakeTopic &&
+			(x.From == natslayout.ClientsAccount || (x.From == natslayout.RoleAccount && j.holdsOnly(natslayout.RoleAccount, natsgrant.KindRoleStorage)))
+		if natsgrant.SubjectsOverlap(x.Subject, bus.LegionWakeTopic) && !allowedSharedWake {
 			j.refuse(RuleWakeCrossing, x.Account, x.Subject, "the crossing from %s reaches the shared wake %s", x.From, bus.LegionWakeTopic)
 		}
 	}
+}
+
+// holdsOnly reports whether account holds an occupant and none of another kind.
+func (j *judge) holdsOnly(account, kind string) bool {
+	occupants := j.placed(account)
+	return len(occupants) > 0 && !slices.ContainsFunc(occupants, func(o occupant) bool { return o.Kind != kind })
+}
+
+// ownerWakeCrossing: the owner wakes cross only as their same-name service import from the account
+// that holds the notification stream into ROLE and FANOUT, each holding its writer alone. An answer
+// a responder aims passes its publish deny and carries any header it chooses, so neither a grant
+// nor the owner's reader refuses a forged wake from an account that imports the lane. Imports
+// chain across accounts, so every import is judged, whichever account exports it, on the subject
+// it reaches and on its local one.
+func ownerWakeCrossing(j *judge) {
+	notifications := j.holder(bus.Stream)
+	lane, crossing := native.OwnerWakePrefix+">", native.OwnerWakePrefix+"*"
+	writers := map[string]string{natslayout.RoleAccount: natsgrant.KindRoleStorage, natslayout.FanoutAccount: natsgrant.KindFanout}
+	for _, x := range j.arrivals {
+		exported, local := x.Subject, x.Subject
+		if x.Service != nil {
+			local = x.Service.LocalSubject()
+		} else {
+			exported = x.Stream.Subject
+		}
+		if !natsgrant.SubjectsOverlap(exported, lane) && !natsgrant.SubjectsOverlap(local, lane) {
+			continue
+		}
+		if x.Service != nil && x.Service.Alias == "" && x.Subject == crossing && x.Account == notifications && j.holdsOnly(x.From, writers[x.From]) {
+			continue
+		}
+		j.refuse(RuleWakeCrossing, x.Account, x.Subject, "a crossing with %s reaches the owner wakes %s other than as their same-name service import into an account that holds their writer alone", x.From, lane)
+	}
+}
+
+func roleExecuteGrant(j *judge) {
+	executeSubject := native.RoleExecuteSubject
+	executeQueued := native.RoleExecuteSubject + " " + native.RoleExecuteQueue
+	executeReply := natsgrant.RoleStorageInbox + ".>"
+
+	for _, a := range j.l.Accounts {
+		for _, i := range a.ServiceImports {
+			if natsgrant.SubjectsOverlap(i.Subject, executeSubject) || natsgrant.SubjectsOverlap(i.LocalSubject(), executeSubject) {
+				j.refuse(RuleRoleExecuteGrant, a.Name, i.Subject, "the service import from %s overlaps %s; execute crosses only as a core stream import", i.From, executeSubject)
+			}
+			if natsgrant.SubjectsOverlap(i.Subject, executeReply) || natsgrant.SubjectsOverlap(i.LocalSubject(), executeReply) {
+				j.refuse(RuleRoleExecuteGrant, a.Name, i.Subject, "the service import from %s overlaps %s; execute replies cross only as a core stream import", i.From, executeReply)
+			}
+		}
+	}
+
+	for _, x := range j.arrivals {
+		if x.Stream == nil {
+			continue
+		}
+		if natsgrant.SubjectsOverlap(x.Stream.Subject, executeSubject) || natsgrant.SubjectsOverlap(x.Subject, executeSubject) {
+			exact := x.Account == natslayout.ClientsAccount && x.From == natslayout.RoleAccount &&
+				x.Stream.Subject == executeSubject && x.Subject == executeSubject && x.Stream.Local == natslayout.SameName()
+			if !exact {
+				j.refuse(RuleRoleExecuteGrant, x.Account, x.Subject, "the stream import %s from %s reaches %s outside the exact same-name %s -> %s crossing", x.Stream.Subject, x.From, executeSubject, natslayout.RoleAccount, natslayout.ClientsAccount)
+			}
+		}
+		if natsgrant.SubjectsOverlap(x.Stream.Subject, executeReply) || natsgrant.SubjectsOverlap(x.Subject, executeReply) {
+			exactReply := x.Account == natslayout.RoleAccount && x.From == natslayout.ClientsAccount &&
+				x.Stream.Subject == executeReply && x.Subject == executeReply && x.Stream.Local == natslayout.SameName()
+			firstHoldPush := j.l.Step == natslayout.StepFirstHold && x.Account == natslayout.ClientsAccount && x.From == j.holder(bus.Stream) &&
+				x.Stream.Subject == natsgrant.ReplyRoot+".>" && x.Stream.Local == natslayout.SameName()
+			if !exactReply && !firstHoldPush {
+				j.refuse(RuleRoleExecuteGrant, x.Account, x.Subject, "the stream import %s from %s reaches %s outside the exact same-name %s -> %s crossing", x.Stream.Subject, x.From, executeReply, natslayout.ClientsAccount, natslayout.RoleAccount)
+			}
+		}
+	}
+
+	for _, o := range j.placed(natslayout.ClientsAccount) {
+		if !o.hasGrant {
+			continue
+		}
+		canonical := isCanonicalListenerExecutor(o)
+		pubAllows := o.grant.Publish
+		if len(pubAllows) == 0 {
+			pubAllows = []string{">"}
+		}
+		for _, allow := range pubAllows {
+			if meet, ok := natsgrant.SubjectsMeet(allow, executeSubject); ok &&
+				!slices.ContainsFunc(o.grant.PublishDeny, func(deny string) bool { return subjectUnder(meet, deny) }) {
+				j.refuse(RuleRoleExecuteGrant, o.account, allow, "%s publishes a subject overlapping %s", occupantName(o.Occupant), executeSubject)
+			}
+			if meet, ok := natsgrant.SubjectsMeet(allow, executeReply); ok &&
+				!slices.ContainsFunc(o.grant.PublishDeny, func(deny string) bool { return subjectUnder(meet, deny) }) {
+				if !(canonical && allow == executeReply) {
+					j.refuse(RuleRoleExecuteGrant, o.account, allow, "%s publishes a subject overlapping %s", occupantName(o.Occupant), executeReply)
+				}
+			}
+		}
+		subAllows := o.grant.Subscribe
+		if len(subAllows) == 0 {
+			subAllows = []string{">"}
+		}
+		for _, allow := range subAllows {
+			allowSubj, allowQueue := splitSubscribeEntry(allow)
+			if allowSubj == "" {
+				continue
+			}
+			if meet, ok := natsgrant.SubjectsMeet(allowSubj, executeSubject); ok &&
+				!denyCoversSubscribe(o.grant.SubscribeDeny, meet, allowQueue) {
+				if !(canonical && allow == executeQueued) {
+					j.refuse(RuleRoleExecuteGrant, o.account, allow, "%s subscribes a subject overlapping %s", occupantName(o.Occupant), executeSubject)
+				}
+			}
+			if meet, ok := natsgrant.SubjectsMeet(allowSubj, executeReply); ok &&
+				!denyCoversSubscribe(o.grant.SubscribeDeny, meet, allowQueue) {
+				j.refuse(RuleRoleExecuteGrant, o.account, allow, "%s subscribes a subject overlapping %s", occupantName(o.Occupant), executeReply)
+			}
+		}
+	}
+}
+
+func isCanonicalListenerExecutor(o occupant) bool {
+	if o.Kind != natsgrant.KindListener {
+		return false
+	}
+	executeQueued := native.RoleExecuteSubject + " " + native.RoleExecuteQueue
+	executeReply := natsgrant.RoleStorageInbox + ".>"
+	leaseInfo := jsAPI + "STREAM.INFO." + kvStream + topology.RoleLeaseBucket
+	leaseGet := jsAPI + "STREAM.MSG.GET." + kvStream + topology.RoleLeaseBucket
+	if !slices.Contains(o.grant.Subscribe, executeQueued) ||
+		!slices.Contains(o.grant.Publish, executeReply) ||
+		!slices.Contains(o.grant.Publish, leaseInfo) ||
+		!slices.Contains(o.grant.Publish, leaseGet) {
+		return false
+	}
+	for _, entry := range o.grant.Publish {
+		verb, caller, ok := native.ParseRoleServiceSubject(entry)
+		if !ok || verb != native.RoleCompleteVerb || caller.Kind != native.RoleCallerListener {
+			continue
+		}
+		wantCtx, err := native.ListenerContextID(caller.Identity, native.CanonicalScope{Scope: "all"})
+		if err != nil || caller.ContextID != wantCtx {
+			continue
+		}
+		wantReply, err := native.RoleServiceReplyPrefix(native.RoleCallerListener, caller.Identity, caller.ContextID)
+		if err == nil && slices.Contains(o.grant.Subscribe, wantReply+".>") {
+			return true
+		}
+	}
+	return false
+}
+
+func splitSubscribeEntry(entry string) (subject, queue string) {
+	fields := strings.Fields(entry)
+	if len(fields) == 0 {
+		return "", ""
+	}
+	if len(fields) == 1 {
+		return fields[0], ""
+	}
+	return fields[0], fields[1]
+}
+
+func denyCoversSubscribe(denies []string, meet, allowQueue string) bool {
+	for _, entry := range denies {
+		denySubj, denyQueue := splitSubscribeEntry(entry)
+		if denySubj == "" {
+			continue
+		}
+		if denyQueue != "" && (allowQueue == "" || !subjectUnder(allowQueue, denyQueue)) {
+			continue
+		}
+		if subjectUnder(meet, denySubj) {
+			return true
+		}
+	}
+	return false
 }
 
 func familyCoverage(j *judge) {
@@ -1154,10 +1332,10 @@ func streamTokens(tokens []string) []int {
 }
 
 // fanoutCrossing: fan-out's state crosses only from the account that holds it, as the stream-level
-// direct get into the fan-out account and the readiness key's literal get into the role account
-// and, at the containment cut, CLIENTS; and as the readers' patterns into each reader account from
-// its store account and, at the first hold, the whole JetStream API into CLIENTS; no other import
-// reaches it.
+// direct get into the fan-out account, the readiness key's literal get into the role account and,
+// at the containment cut, CLIENTS, and the marks-reconciled key's literal get into the role account;
+// and as the readers' patterns into each reader account from its store account and, at the first
+// hold, the whole JetStream API into CLIENTS; no other import reaches it.
 func fanoutCrossing(j *judge) {
 	holder := j.holder(fanoutStream)
 	readers := j.readerAccounts()
@@ -1175,6 +1353,7 @@ func fanoutCrossing(j *judge) {
 			case readers[a.Name] == i.From && slices.Contains(reads, i.Subject):
 			case a.Name == notificationsReader && readers[a.Name] == i.From && slices.Contains(stepDowns, i.Subject):
 			case j.firstHoldAPI(a.Name, i):
+			case i.Subject == marksReconciledGet && sameName && i.From == holder && a.Name == natslayout.RoleAccount:
 			default:
 				j.refuse(RuleFanoutCrossing, a.Name, i.Subject, "an import from %s reaches %s", i.From, topology.FanoutStateBucket)
 			}

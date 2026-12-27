@@ -56,7 +56,7 @@ func newMarksFixture(t *testing.T) marksFixture {
 			t.Fatal(err)
 		}
 	}
-	reader, err := NewMarksReader(t.Context(), conn, fanoutTestIdentity)
+	reader, err := NewMarksReader(t.Context(), conn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,18 +64,6 @@ func newMarksFixture(t *testing.T) marksFixture {
 	f.generation(t, 0, true)
 	f.reconciled(t, marksTestID, fanoutTestID, 0)
 	return f
-}
-
-func fanoutTestIdentity(ctx context.Context, conn *nats.Conn) (string, error) {
-	captured, err := capture(ctx, conn)
-	if err != nil {
-		return "", err
-	}
-	page, err := captured.info(ctx, "KV_"+native.FanoutBucket, "", 0)
-	if err != nil {
-		return "", err
-	}
-	return page.Config.Metadata[bus.StreamIDMetadataKey], nil
 }
 
 func (f marksFixture) put(t *testing.T, bucket, key string, value []byte, headers nats.Header) uint64 {
@@ -160,6 +148,29 @@ func (f marksFixture) identify(t *testing.T, bucket, identity string) {
 	f.configure(t, bucket, func(config *jetstream.StreamConfig) {
 		config.Metadata[bus.StreamIDMetadataKey] = identity
 	})
+}
+
+func (f marksFixture) recreate(t *testing.T, bucket, identity string, entries ...*jetstream.RawStreamMsg) {
+	t.Helper()
+	config := f.stream(t, bucket).CachedInfo().Config
+	config.Metadata = map[string]string{bus.StreamIDMetadataKey: identity}
+	if err := f.js.DeleteStream(t.Context(), config.Name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.js.CreateStream(t.Context(), config); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		headers := make(nats.Header, len(entry.Header))
+		for name, values := range entry.Header {
+			switch name {
+			case "Nats-Stream", "Nats-Subject", "Nats-Sequence", "Nats-Time-Stamp":
+			default:
+				headers[name] = values
+			}
+		}
+		f.put(t, bucket, strings.TrimPrefix(entry.Subject, "$KV."+bucket+"."), entry.Data, headers)
+	}
 }
 
 func (f marksFixture) countFences() *int {
@@ -398,80 +409,257 @@ func TestMarksReaderTakesAnAbsentGenerationOnlyFromTheLeader(t *testing.T) {
 }
 
 func TestMarksReaderRetakesItsFenceAfterANewIdentityAndAHold(t *testing.T) {
-	for _, bucket := range []string{native.MarksBucket, native.FanoutBucket} {
-		t.Run(bucket, func(t *testing.T) {
-			t.Parallel()
-			f := newMarksFixture(t)
-			fences := f.countFences()
-			cached := MarkReadOptions{Mode: MarkReadCached}
-			for range 2 {
-				if _, err := f.reader.Read(t.Context(), marksTestSession, cached); err != nil || *fences != 1 {
-					t.Fatalf("the reads under one identity put %d fences: %v", *fences, err)
-				}
-			}
-			f.identify(t, bucket, "replaced")
-			got, err := f.reader.Read(t.Context(), marksTestSession, cached)
-			wantNoMarkEvidence(t, got, err)
-			marks, fanout := "replaced", fanoutTestID
-			if bucket == native.FanoutBucket {
-				marks, fanout = marksTestID, "replaced"
-			}
-			f.reconciled(t, marks, fanout, 0)
-			got, err = f.reader.Read(t.Context(), marksTestSession, cached)
-			if err != nil || *fences != 2 || got.Origin.MarksStreamID != marks || got.Origin.FanoutStreamID != fanout {
-				t.Fatalf("the read under the new identity = %+v, %v, %d fences", got, err, *fences)
-			}
-			barrier := f.put(t, native.MarksBucket, rolelease.HoldBarrierKey, []byte("hold-1"), nil)
-			got, err = f.reader.Read(t.Context(), marksTestSession, cached)
-			wantNoMarkEvidence(t, got, err)
-			f.remove(t, native.MarksBucket, barrier)
-			got, err = f.reader.Read(t.Context(), marksTestSession, cached)
-			if err != nil || *fences != 3 || got.Origin.Fence <= barrier {
-				t.Fatalf("the read after the hold = %+v, %v, %d fences", got, err, *fences)
-			}
-		})
+	t.Parallel()
+	f := newMarksFixture(t)
+	fences := f.countFences()
+	cached := MarkReadOptions{Mode: MarkReadCached}
+	for range 2 {
+		if _, err := f.reader.Read(t.Context(), marksTestSession, cached); err != nil || *fences != 1 {
+			t.Fatalf("the reads under one marks identity put %d fences: %v", *fences, err)
+		}
+	}
+	f.identify(t, native.MarksBucket, "marks-replaced")
+	got, err := f.reader.Read(t.Context(), marksTestSession, cached)
+	wantNoMarkEvidence(t, got, err)
+	f.reconciled(t, "marks-replaced", fanoutTestID, 0)
+	got, err = f.reader.Read(t.Context(), marksTestSession, cached)
+	if err != nil || *fences != 2 || got.Origin.MarksStreamID != "marks-replaced" {
+		t.Fatalf("the read under the new marks identity = %+v, %v, %d fences", got, err, *fences)
+	}
+	barrier := f.put(t, native.MarksBucket, rolelease.HoldBarrierKey, []byte("hold-1"), nil)
+	got, err = f.reader.Read(t.Context(), marksTestSession, cached)
+	wantNoMarkEvidence(t, got, err)
+	f.remove(t, native.MarksBucket, barrier)
+	got, err = f.reader.Read(t.Context(), marksTestSession, cached)
+	if err != nil || *fences != 3 || got.Origin.Fence <= barrier {
+		t.Fatalf("the read after the hold = %+v, %v, %d fences", got, err, *fences)
+	}
+}
+
+func TestMarksReaderRetakesCachedFenceAfterSameIdentityRecreation(t *testing.T) {
+	t.Parallel()
+	f := newMarksFixture(t)
+	f.mark(t, false)
+	fences := f.countFences()
+	cached := MarkReadOptions{Mode: MarkReadCached}
+	first, err := f.reader.Read(t.Context(), marksTestSession, cached)
+	if err != nil || first.Record == nil || first.Record.Ended != nil || first.Origin.Fence != 3 || *fences != 1 {
+		t.Fatalf("the initial standing mark = %+v, %v, %d fence puts", first, err, *fences)
+	}
+	before, err := f.stream(t, native.MarksBucket).Info(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.recreate(t, native.MarksBucket, marksTestID)
+	f.generation(t, 0, true)
+	marked := f.mark(t, false)
+	f.put(t, native.MarksBucket, "fanout-fence", nil, nil)
+	replacement := f.stream(t, native.MarksBucket)
+	after, err := replacement.Info(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Config.Metadata[bus.StreamIDMetadataKey] != marksTestID || after.Created.IsZero() || after.Created.Equal(before.Created) ||
+		after.State.LastSeq != first.Origin.Fence {
+		t.Fatalf("replacement history has identity %q, creation %v (previous %v), tail %d; want the same identity, a new creation and tail %d",
+			after.Config.Metadata[bus.StreamIDMetadataKey], after.Created, before.Created, after.State.LastSeq, first.Origin.Fence)
+	}
+	if _, err := replacement.GetLastMsgForSubject(t.Context(), marksTestFence); !errors.Is(err, jetstream.ErrMsgNotFound) {
+		t.Fatalf("the replacement history already holds a roles fence: %v", err)
+	}
+	got, err := f.reader.Read(t.Context(), marksTestSession, cached)
+	if err != nil || got.Record == nil || got.Record.Ended != nil || got.Absent ||
+		got.Origin.MarkSequence != marked || got.Origin.Fence != 4 || *fences != 2 {
+		t.Fatalf("the cached read reused a fence from the replaced history: %+v, %v, %d fence puts", got, err, *fences)
+	}
+	fence, err := f.reader.marks.GetFromLeader(t.Context(), rolelease.RolesFenceKey)
+	if err != nil || fence.Revision != got.Origin.Fence || fence.Deleted || len(fence.Value) != 0 {
+		t.Fatalf("the replacement history's acknowledged fence = %+v, %v", fence, err)
 	}
 }
 
 func TestMarksReaderStartsAgainWhenAnIdentityChangesDuringTheRead(t *testing.T) {
 	t.Parallel()
 	f := newMarksFixture(t)
-	reads := 0
-	f.reader.identity = func(ctx context.Context, conn *nats.Conn) (string, error) {
-		if reads++; reads == 2 {
-			f.identify(t, native.FanoutBucket, "replaced")
-			f.reconciled(t, marksTestID, "replaced", 0)
+	marked := f.mark(t, false)
+	fences := f.countFences()
+	request := f.reader.connection.requests
+	changed := false
+	f.reader.connection.requests = func(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+		answer, err := request(ctx, msg)
+		if err == nil && !changed && msg.Subject == "$JS.API.STREAM.INFO."+marksTestStream &&
+			strings.Contains(string(msg.Data), marksTestPrefix+marksTestHeld) {
+			changed = true
+			f.identify(t, native.MarksBucket, "marks-replaced")
+			f.reconciled(t, "marks-replaced", fanoutTestID, 0)
 		}
-		return fanoutTestIdentity(ctx, conn)
+		return answer, err
 	}
 	got, err := f.reader.Read(t.Context(), marksTestSession, MarkReadOptions{})
-	if err != nil || !got.Absent || got.Origin.FanoutStreamID != "replaced" || got.Origin.Fence != 3 {
-		t.Fatalf("the read across an identity change = %+v, %v", got, err)
+	if err != nil || !changed || got.Record == nil || got.Origin.MarksStreamID != "marks-replaced" ||
+		got.Origin.MarkSequence != marked || *fences != 2 {
+		t.Fatalf("the read across a marks identity change = %+v, %v, changed %t, %d fences", got, err, changed, *fences)
 	}
 }
 
-func TestMarksReaderRequiresAProvenFanoutIdentity(t *testing.T) {
-	t.Parallel()
-	f := newMarksFixture(t)
-	if _, err := NewMarksReader(t.Context(), f.conn, nil); err == nil {
-		t.Fatal("a reader was built with no source of the identity")
-	}
-	unread := errors.New("the identity cannot be read")
+func TestMarksReaderRequiresActualMarksIdentity(t *testing.T) {
+	unread := errors.New("the marks identity cannot be read")
 	for _, row := range []struct {
+		name     string
 		identity string
 		err      error
-	}{{identity: ""}, {identity: "another-stream"}, {identity: fanoutTestID, err: unread}} {
-		f.reader.identity = func(_ context.Context, conn *nats.Conn) (string, error) {
-			if conn != f.conn {
-				t.Error("the identity source was given another connection")
+	}{
+		{name: "missing", identity: ""},
+		{name: "malformed", identity: "*"},
+		{name: "unreadable", identity: marksTestID, err: unread},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := newMarksFixture(t)
+			f.identify(t, native.MarksBucket, row.identity)
+			request := f.reader.connection.requests
+			f.reader.connection.requests = func(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+				if row.err != nil && msg.Subject == "$JS.API.STREAM.INFO."+marksTestStream {
+					return nil, row.err
+				}
+				return request(ctx, msg)
 			}
-			return row.identity, row.err
+			got, err := f.reader.Read(t.Context(), marksTestSession, MarkReadOptions{})
+			wantNoMarkEvidence(t, got, err)
+			if row.err != nil && !errors.Is(err, row.err) {
+				t.Fatalf("the unread marks identity lost its cause: %v", err)
+			}
+			got, err = f.reader.ReadForWakeRecovery(t.Context(), marksTestSession, native.MarkPosition{})
+			wantNoMarkEvidence(t, got, err)
+			if row.err != nil && !errors.Is(err, row.err) {
+				t.Fatalf("recovery lost the unread marks identity's cause: %v", err)
+			}
+		})
+	}
+}
+
+func TestMarksReaderReadsStandingMarkAfterFanoutOnlyRestore(t *testing.T) {
+	for _, recovery := range []bool{false, true} {
+		t.Run("recovery="+strconv.FormatBool(recovery), func(t *testing.T) {
+			t.Parallel()
+			f := newMarksFixture(t)
+			marked := f.mark(t, false)
+			older, err := f.stream(t, native.FanoutBucket).GetLastMsgForSubject(t.Context(), reconciledSubject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.identify(t, native.FanoutBucket, "fanout-newer")
+			f.reconciled(t, marksTestID, "fanout-newer", 0)
+			fences := f.countFences()
+			cached := MarkReadOptions{Mode: MarkReadCached}
+			standing, err := f.reader.Read(t.Context(), marksTestSession, cached)
+			if err != nil || standing.Record == nil || standing.Record.Ended != nil || *fences != 1 {
+				t.Fatalf("the mark before the fanout restore = %+v, %v, %d fences", standing, err, *fences)
+			}
+			f.recreate(t, native.FanoutBucket, "fanout-restored", older)
+			request := f.reader.connection.requests
+			f.reader.connection.requests = func(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+				if msg.Subject == "$JS.API.STREAM.INFO."+fanoutStream || msg.Subject == "$JS.API.STREAM.MSG.GET."+fanoutStream ||
+					(strings.HasPrefix(msg.Subject, "$JS.API.DIRECT.GET."+fanoutStream) && msg.Subject != reconciledTestGet) {
+					t.Errorf("the role reader requested extra fanout state at %s", msg.Subject)
+					return nil, errors.New("extra fanout reads are unavailable")
+				}
+				return request(ctx, msg)
+			}
+			var got MarkEvidence
+			if recovery {
+				got, err = f.reader.ReadForWakeRecovery(t.Context(), marksTestSession, native.MarkPosition{StreamID: marksTestID, Seq: marked})
+			} else {
+				got, err = f.reader.Read(t.Context(), marksTestSession, cached)
+			}
+			if err != nil || got.Record == nil || got.Record.Ended != nil || got.Record.N != 7 || got.Absent ||
+				got.Origin.MarksStreamID != marksTestID || got.Origin.MarkSequence != marked ||
+				got.Origin.FanoutStreamID != fanoutTestID || *fences != 1 {
+				t.Fatalf("the standing mark after a fanout-only restore = %+v, %v, %d fences", got, err, *fences)
+			}
+			wantFence := standing.Origin.Fence
+			if recovery {
+				wantFence = 0
+			}
+			if got.Origin.Fence != wantFence {
+				t.Fatalf("the fanout-only restore changed the read's fence from %d to %d", wantFence, got.Origin.Fence)
+			}
+			got, err = f.reader.Read(t.Context(), marksTestSession, cached)
+			if err != nil || got.Record == nil || got.Origin.Fence != standing.Origin.Fence || *fences != 1 {
+				t.Fatalf("the fanout-only restore invalidated the standing fence: %+v, %v, %d fences", got, err, *fences)
+			}
+		})
+	}
+}
+
+func TestMarksReaderReadsMarksWithoutFanoutMetadata(t *testing.T) {
+	t.Parallel()
+	f := newMarksFixture(t)
+	marked := f.mark(t, false)
+	f.configure(t, native.FanoutBucket, func(config *jetstream.StreamConfig) { config.Metadata = nil })
+	request := f.reader.connection.requests
+	f.reader.connection.requests = func(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+		if msg.Subject == "$JS.API.STREAM.INFO."+fanoutStream || msg.Subject == "$JS.API.STREAM.MSG.GET."+fanoutStream ||
+			(strings.HasPrefix(msg.Subject, "$JS.API.DIRECT.GET."+fanoutStream) && msg.Subject != reconciledTestGet) {
+			t.Errorf("the role reader requested extra fanout state at %s", msg.Subject)
+			return nil, errors.New("fanout metadata is unavailable")
 		}
-		got, err := f.reader.Read(t.Context(), marksTestSession, MarkReadOptions{})
-		wantNoMarkEvidence(t, got, err)
-		if row.err != nil && !errors.Is(err, row.err) {
-			t.Fatalf("the unread identity lost its cause: %v", err)
+		return request(ctx, msg)
+	}
+	for _, mode := range []MarkReadMode{MarkReadFresh, MarkReadCached, MarkReadWithhold} {
+		got, err := f.reader.Read(t.Context(), marksTestSession, MarkReadOptions{Mode: mode})
+		if err != nil || got.Record == nil || got.Record.Ended != nil || got.Origin.MarkSequence != marked || got.Absent {
+			t.Fatalf("read mode %d required fanout metadata: %+v, %v", mode, got, err)
 		}
+	}
+	got, err := f.reader.ReadForWakeRecovery(t.Context(), marksTestSession, native.MarkPosition{})
+	if err != nil || got.Record == nil || got.Record.Ended != nil || got.Origin.MarkSequence != marked || got.Origin.Fence != 0 {
+		t.Fatalf("wake recovery required fanout metadata: %+v, %v", got, err)
+	}
+}
+
+func TestMarksReaderRejectsRestoredMarksUntilReconciledIdentityMatches(t *testing.T) {
+	t.Parallel()
+	f := newMarksFixture(t)
+	f.mark(t, false)
+	fences := f.countFences()
+	cached := MarkReadOptions{Mode: MarkReadCached}
+	if got, err := f.reader.Read(t.Context(), marksTestSession, cached); err != nil || got.Record == nil || *fences != 1 {
+		t.Fatalf("the mark before restoring both stores = %+v, %v, %d fences", got, err, *fences)
+	}
+	marks := f.stream(t, native.MarksBucket)
+	generation, err := marks.GetLastMsgForSubject(t.Context(), marksTestPrefix+native.ReconcileGenKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mark, err := marks.GetLastMsgForSubject(t.Context(), marksTestPrefix+marksTestMark)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconciled, err := f.stream(t, native.FanoutBucket).GetLastMsgForSubject(t.Context(), reconciledSubject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.recreate(t, native.MarksBucket, "marks-restored", generation, mark)
+	f.recreate(t, native.FanoutBucket, fanoutTestID, reconciled)
+	got, err := f.reader.Read(t.Context(), marksTestSession, cached)
+	wantNoMarkEvidence(t, got, err)
+	got, err = f.reader.ReadForWakeRecovery(t.Context(), marksTestSession, native.MarkPosition{})
+	wantNoMarkEvidence(t, got, err)
+	if *fences != 2 {
+		t.Fatalf("restoring the marks identity left %d fence puts, want 2", *fences)
+	}
+	f.reconciled(t, "marks-restored", fanoutTestID, 0)
+	cached.Observed = native.MarkPosition{StreamID: marksTestID, Seq: 900}
+	got, err = f.reader.Read(t.Context(), marksTestSession, cached)
+	if err != nil || got.Record == nil || got.Record.Ended != nil || got.Origin.MarksStreamID != "marks-restored" ||
+		got.Origin.Minimum != got.Origin.Fence || got.Origin.Fence != 3 || *fences != 2 {
+		t.Fatalf("matching reconciliation did not recover behind a new marks fence: %+v, %v, %d fences", got, err, *fences)
+	}
+	got, err = f.reader.ReadForWakeRecovery(t.Context(), marksTestSession, cached.Observed)
+	if err != nil || got.Record == nil || got.Origin.MarksStreamID != "marks-restored" ||
+		got.Origin.Minimum != 0 || got.Origin.Fence != 0 || *fences != 2 {
+		t.Fatalf("recovery reused an old marks position or installed a fence: %+v, %v, %d fences", got, err, *fences)
 	}
 }
 
@@ -499,7 +687,7 @@ func TestMarksReaderRefusesAReconnectableConnection(t *testing.T) {
 	t.Parallel()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	if _, err := NewMarksReader(t.Context(), conn, fanoutTestIdentity); err == nil {
+	if _, err := NewMarksReader(t.Context(), conn); err == nil {
 		t.Fatal("the marks reader accepted a connection that can reconnect")
 	}
 }
@@ -509,7 +697,7 @@ func TestMarksReaderEndsWithItsAttemptAndConnection(t *testing.T) {
 	f := newMarksFixture(t)
 	attempt, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	reader, err := NewMarksReader(attempt, f.conn, fanoutTestIdentity)
+	reader, err := NewMarksReader(attempt, f.conn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -542,16 +730,17 @@ func TestMarksReaderAStalledReadDoesNotBlockAnotherDecision(t *testing.T) {
 	f := newMarksFixture(t)
 	entered, release := make(chan struct{}), make(chan struct{})
 	var held atomic.Bool
-	f.reader.identity = func(ctx context.Context, conn *nats.Conn) (string, error) {
-		if !held.Swap(true) {
+	request := f.reader.connection.requests
+	f.reader.connection.requests = func(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+		if msg.Subject == "$JS.API.STREAM.INFO."+marksTestStream && !held.Swap(true) {
 			close(entered)
 			select {
 			case <-release:
 			case <-ctx.Done():
-				return "", ctx.Err()
+				return nil, ctx.Err()
 			}
 		}
-		return fanoutTestIdentity(ctx, conn)
+		return request(ctx, msg)
 	}
 	running := make(chan error, 1)
 	go func() {
@@ -561,14 +750,14 @@ func TestMarksReaderAStalledReadDoesNotBlockAnotherDecision(t *testing.T) {
 	select {
 	case <-entered:
 	case <-t.Context().Done():
-		t.Fatal("the running read never reached its identity source")
+		t.Fatal("the running read never reached its marks INFO request")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	got, err := f.reader.Read(ctx, marksTestSession, MarkReadOptions{})
 	close(release)
 	if err != nil || !got.Absent {
-		t.Fatalf("another read blocked behind the stalled identity source: %+v, %v", got, err)
+		t.Fatalf("another read blocked behind the stalled marks request: %+v, %v", got, err)
 	}
 	if err := <-running; err != nil {
 		t.Fatalf("the running read = %v", err)
@@ -579,17 +768,25 @@ func TestMarksReaderAHoldInvalidatesAFenceAnotherReadIsUsing(t *testing.T) {
 	t.Parallel()
 	f := newMarksFixture(t)
 	entered, release := make(chan struct{}), make(chan struct{})
-	var reads atomic.Int32
-	f.reader.identity = func(ctx context.Context, conn *nats.Conn) (string, error) {
-		if reads.Add(1) == 2 {
+	var heldRead, stalled atomic.Bool
+	request := f.reader.connection.requests
+	f.reader.connection.requests = func(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+		answer, err := request(ctx, msg)
+		if err != nil || msg.Subject != "$JS.API.STREAM.INFO."+marksTestStream {
+			return answer, err
+		}
+		if strings.Contains(string(msg.Data), marksTestPrefix+marksTestHeld) {
+			heldRead.Store(true)
+		}
+		if heldRead.Load() && !strings.Contains(string(msg.Data), "subjects_filter") && !stalled.Swap(true) {
 			close(entered)
 			select {
 			case <-release:
 			case <-ctx.Done():
-				return "", ctx.Err()
+				return nil, ctx.Err()
 			}
 		}
-		return fanoutTestIdentity(ctx, conn)
+		return answer, nil
 	}
 	type result struct {
 		evidence MarkEvidence
@@ -603,7 +800,7 @@ func TestMarksReaderAHoldInvalidatesAFenceAnotherReadIsUsing(t *testing.T) {
 	select {
 	case <-entered:
 	case <-t.Context().Done():
-		t.Fatal("the running read never reached its closing identity read")
+		t.Fatal("the running read never reached its closing marks INFO request")
 	}
 	barrier := f.put(t, native.MarksBucket, rolelease.HoldBarrierKey, []byte("hold-1"), nil)
 	got, err := f.reader.Read(t.Context(), marksTestSession, MarkReadOptions{Mode: MarkReadCached})
@@ -643,17 +840,23 @@ func TestMarksReaderFullBucketRefusesTheFreshFenceAlone(t *testing.T) {
 func TestMarksReaderHeldAndUnreadableStateIsUnavailable(t *testing.T) {
 	marker := nats.Header{"KV-Operation": {"DEL"}}
 	for name, arrange := range map[string]func(*testing.T, marksFixture){
-		"held":                func(t *testing.T, f marksFixture) { f.put(t, native.MarksBucket, marksTestHeld, nil, nil) },
-		"held delete marker":  func(t *testing.T, f marksFixture) { f.put(t, native.MarksBucket, marksTestHeld, nil, marker) },
-		"held with a body":    func(t *testing.T, f marksFixture) { f.put(t, native.MarksBucket, marksTestHeld, []byte("x"), nil) },
-		"mark undecodable":    func(t *testing.T, f marksFixture) { f.put(t, native.MarksBucket, marksTestMark, []byte("{}"), nil) },
-		"mark delete marker":  func(t *testing.T, f marksFixture) { f.put(t, native.MarksBucket, marksTestMark, nil, marker) },
-		"generation bad":      func(t *testing.T, f marksFixture) { f.put(t, native.MarksBucket, native.ReconcileGenKey, []byte("{}"), nil) },
-		"generation marker":   func(t *testing.T, f marksFixture) { f.put(t, native.MarksBucket, native.ReconcileGenKey, nil, marker) },
-		"reconcile running":   func(t *testing.T, f marksFixture) { f.generation(t, 0, false) },
-		"generation ahead":    func(t *testing.T, f marksFixture) { f.generation(t, 1, true) },
-		"reconciled bad":      func(t *testing.T, f marksFixture) { f.put(t, native.FanoutBucket, native.MarksReconciledKey, []byte("{}"), nil) },
-		"reconciled marker":   func(t *testing.T, f marksFixture) { f.put(t, native.FanoutBucket, native.MarksReconciledKey, nil, marker) },
+		"held":               func(t *testing.T, f marksFixture) { f.put(t, native.MarksBucket, marksTestHeld, nil, nil) },
+		"held delete marker": func(t *testing.T, f marksFixture) { f.put(t, native.MarksBucket, marksTestHeld, nil, marker) },
+		"held with a body":   func(t *testing.T, f marksFixture) { f.put(t, native.MarksBucket, marksTestHeld, []byte("x"), nil) },
+		"mark undecodable":   func(t *testing.T, f marksFixture) { f.put(t, native.MarksBucket, marksTestMark, []byte("{}"), nil) },
+		"mark delete marker": func(t *testing.T, f marksFixture) { f.put(t, native.MarksBucket, marksTestMark, nil, marker) },
+		"generation bad": func(t *testing.T, f marksFixture) {
+			f.put(t, native.MarksBucket, native.ReconcileGenKey, []byte("{}"), nil)
+		},
+		"generation marker": func(t *testing.T, f marksFixture) { f.put(t, native.MarksBucket, native.ReconcileGenKey, nil, marker) },
+		"reconcile running": func(t *testing.T, f marksFixture) { f.generation(t, 0, false) },
+		"generation ahead":  func(t *testing.T, f marksFixture) { f.generation(t, 1, true) },
+		"reconciled bad": func(t *testing.T, f marksFixture) {
+			f.put(t, native.FanoutBucket, native.MarksReconciledKey, []byte("{}"), nil)
+		},
+		"reconciled marker": func(t *testing.T, f marksFixture) {
+			f.put(t, native.FanoutBucket, native.MarksReconciledKey, nil, marker)
+		},
 		"reconciled no marks": func(t *testing.T, f marksFixture) { f.reconciled(t, "", fanoutTestID, 0) },
 		"reconciled absent":   func(t *testing.T, f marksFixture) { f.remove(t, native.FanoutBucket, 1) },
 	} {
@@ -665,6 +868,8 @@ func TestMarksReaderHeldAndUnreadableStateIsUnavailable(t *testing.T) {
 				got, err := f.reader.Read(t.Context(), marksTestSession, MarkReadOptions{Mode: mode})
 				wantNoMarkEvidence(t, got, err)
 			}
+			got, err := f.reader.ReadForWakeRecovery(t.Context(), marksTestSession, native.MarkPosition{})
+			wantNoMarkEvidence(t, got, err)
 		})
 	}
 }
@@ -788,6 +993,458 @@ func TestMarksReaderActsOnNoAbsenceTheLeaderDoesNotConfirm(t *testing.T) {
 			if calls.Load() != 3 {
 				t.Fatalf("the unconfirmed absence was read %d times", calls.Load())
 			}
+		})
+	}
+}
+
+func TestMarksReaderWakeRecoveryReadsAtFullStoreWithoutFence(t *testing.T) {
+	t.Parallel()
+	f := newMarksFixture(t)
+	marked := f.mark(t, false)
+	stream := f.stream(t, native.MarksBucket)
+	before, err := stream.Info(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.configure(t, native.MarksBucket, func(config *jetstream.StreamConfig) {
+		config.MaxBytes = int64(before.State.Bytes)
+	})
+	fences := f.countFences()
+	got, err := f.reader.ReadForWakeRecovery(t.Context(), marksTestSession, native.MarkPosition{StreamID: marksTestID, Seq: marked})
+	if err != nil || got.Record == nil || got.Record.Ended != nil || got.Record.N != 7 || got.Absent ||
+		got.Origin.Fence != 0 || got.Origin.MarkSequence != marked || got.Origin.Minimum < marked || *fences != 0 {
+		t.Fatalf("fresh-reader recovery at a full marks store = %+v, %v, %d fence puts", got, err, *fences)
+	}
+	after, err := stream.Info(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.State.LastSeq != before.State.LastSeq || after.State.Bytes != before.State.Bytes {
+		t.Fatalf("recovery changed the marks stream from seq/bytes %d/%d to %d/%d",
+			before.State.LastSeq, before.State.Bytes, after.State.LastSeq, after.State.Bytes)
+	}
+	if _, err := stream.GetLastMsgForSubject(t.Context(), marksTestFence); !errors.Is(err, jetstream.ErrMsgNotFound) {
+		t.Fatalf("no-write recovery installed a stored fence: %v", err)
+	}
+}
+
+func TestMarksReaderWakeRecoveryReadsCurrentLeaderInsteadOfStaleDirectMark(t *testing.T) {
+	t.Parallel()
+	f := newMarksFixture(t)
+	f.mark(t, true)
+	calls := f.scriptDirect(t, func(int) marksAnswer { return marksAnswer{upTo: 100} })
+	marked := f.mark(t, false)
+	fences := f.countFences()
+	got, err := f.reader.ReadForWakeRecovery(t.Context(), marksTestSession, native.MarkPosition{})
+	if err != nil || got.Record == nil || got.Record.Ended != nil || got.Origin.MarkSequence != marked ||
+		got.Origin.Fence != 0 || *fences != 0 {
+		t.Fatalf("leader recovery behind a stale direct answer = %+v, %v, %d fence puts", got, err, *fences)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("recovery used %d replica-direct mark reads", calls.Load())
+	}
+}
+
+func TestMarksReaderWakeRecoveryConfirmsAbsenceAtLeaderWithoutFence(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		writeReconcile bool
+		wantLastSeq    uint64
+	}{
+		{name: "never-written mark", writeReconcile: true, wantLastSeq: 1},
+		{name: "all-four-keys-missing", writeReconcile: false, wantLastSeq: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			conn := testConnection(t)
+			js, err := jetstream.New(conn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for bucket, identity := range map[string]string{native.MarksBucket: marksTestID, native.FanoutBucket: fanoutTestID} {
+				_, err := js.CreateStream(t.Context(), jetstream.StreamConfig{
+					Name: "KV_" + bucket, Subjects: []string{"$KV." + bucket + ".>"},
+					Storage: jetstream.MemoryStorage, MaxMsgsPerSubject: 1, Discard: jetstream.DiscardNew,
+					AllowDirect: true, Metadata: map[string]string{bus.StreamIDMetadataKey: identity},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			reader, err := NewMarksReader(t.Context(), conn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := marksFixture{reader: reader, conn: conn, js: js}
+			if tc.writeReconcile {
+				f.generation(t, 0, true)
+			}
+			f.reconciled(t, marksTestID, fanoutTestID, 0)
+			stream := f.stream(t, native.MarksBucket)
+			before, err := stream.Info(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if before.State.LastSeq != tc.wantLastSeq {
+				t.Fatalf("initial marks last_seq = %d, want %d", before.State.LastSeq, tc.wantLastSeq)
+			}
+			fences := f.countFences()
+			got, err := f.reader.ReadForWakeRecovery(t.Context(), marksTestSession, native.MarkPosition{})
+			if err != nil || got.Record != nil || !got.Absent || got.Origin.Fence != 0 ||
+				got.Origin.MarkAbsenceSequence != tc.wantLastSeq || *fences != 0 {
+				t.Fatalf("recovery absence = %+v, %v, %d fences; want Absent=true, MarkAbsenceSequence=%d, Fence=0",
+					got, err, *fences, tc.wantLastSeq)
+			}
+			if !tc.writeReconcile && got.Origin.ReconcileAbsenceSequence != 0 {
+				t.Fatalf("all-four-keys-missing ReconcileAbsenceSequence = %d, want actual 0", got.Origin.ReconcileAbsenceSequence)
+			}
+			after, err := stream.Info(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.State.LastSeq != before.State.LastSeq || after.State.Bytes != before.State.Bytes {
+				t.Fatalf("recovery changed marks stream from %d/%d to %d/%d",
+					before.State.LastSeq, before.State.Bytes, after.State.LastSeq, after.State.Bytes)
+			}
+			withheld, err := f.reader.Read(t.Context(), marksTestSession, MarkReadOptions{Mode: MarkReadWithhold})
+			if tc.writeReconcile {
+				if err != nil || withheld.Record != nil || withheld.Absent || withheld.Origin.MarkAbsenceSequence != 0 || withheld.Origin.Fence == 0 {
+					t.Fatalf("ordinary MarkReadWithhold omission = %+v, %v; must remain unconfirmed", withheld, err)
+				}
+			} else {
+				wantNoMarkEvidence(t, withheld, err)
+			}
+		})
+	}
+}
+
+func TestMarksReaderWakeRecoveryDoesNotInstallFenceAcrossIdentityAndHold(t *testing.T) {
+	t.Parallel()
+	f := newMarksFixture(t)
+	f.mark(t, false)
+	fences := f.countFences()
+	recoverMark := func(wantID string) {
+		t.Helper()
+		got, err := f.reader.ReadForWakeRecovery(t.Context(), marksTestSession, native.MarkPosition{})
+		if err != nil || got.Record == nil || got.Origin.MarksStreamID != wantID || got.Origin.Fence != 0 || *fences != 0 {
+			t.Fatalf("recovery under identity %s = %+v, %v, %d fence puts", wantID, got, err, *fences)
+		}
+	}
+	recoverMark(marksTestID)
+	f.identify(t, native.MarksBucket, "marks-replaced")
+	f.reconciled(t, "marks-replaced", fanoutTestID, 0)
+	recoverMark("marks-replaced")
+	barrier := f.put(t, native.MarksBucket, rolelease.HoldBarrierKey, []byte("hold-1"), nil)
+	got, err := f.reader.ReadForWakeRecovery(t.Context(), marksTestSession, native.MarkPosition{})
+	wantNoMarkEvidence(t, got, err)
+	f.remove(t, native.MarksBucket, barrier)
+	recoverMark("marks-replaced")
+	got, err = f.reader.Read(t.Context(), marksTestSession, MarkReadOptions{Mode: MarkReadCached})
+	if err != nil || got.Record == nil || got.Origin.Fence == 0 || *fences != 1 {
+		t.Fatalf("recovery installed a standing fence for a later fenced read: %+v, %v, %d fence puts", got, err, *fences)
+	}
+}
+
+func TestMarksReaderWakeRecoveryRejectsUnqualifiedLeaderEvidence(t *testing.T) {
+	for _, mutation := range []string{
+		"observed position ahead", "wrong subject", "malformed mark", "unreadable held",
+		"marks creation changed", "reconciled marks mismatch", "marks identity changed", "leader absent",
+	} {
+		t.Run(mutation, func(t *testing.T) {
+			t.Parallel()
+			f := newMarksFixture(t)
+			f.mark(t, false)
+			if mutation == "reconciled marks mismatch" {
+				f.reconciled(t, "marks-other", fanoutTestID, 0)
+			}
+			observed := native.MarkPosition{}
+			if mutation == "observed position ahead" {
+				observed = native.MarkPosition{StreamID: marksTestID, Seq: 100}
+			}
+			request := f.reader.connection.requests
+			markRead := false
+			f.reader.connection.requests = func(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+				if mutation == "unreadable held" && strings.Contains(string(msg.Data), marksTestPrefix+marksTestHeld) {
+					return nil, errors.New("the held key cannot be read")
+				}
+				response, err := request(ctx, msg)
+				if err != nil {
+					return response, err
+				}
+				if msg.Subject == "$JS.API.STREAM.MSG.GET."+marksTestStream {
+					var answer struct {
+						Error   *jetstream.APIError `json:"error,omitempty"`
+						Message *storedMessage      `json:"message,omitempty"`
+					}
+					if err := json.Unmarshal(response.Data, &answer); err != nil {
+						return nil, err
+					}
+					if answer.Message != nil && answer.Message.Subject == marksTestPrefix+marksTestMark {
+						markRead = true
+						switch mutation {
+						case "wrong subject":
+							answer.Message.Subject = marksTestPrefix + "mark.ses_other"
+						case "malformed mark":
+							answer.Message.Data = []byte("{}")
+						}
+						response.Data, err = json.Marshal(answer)
+					}
+				}
+				if strings.HasPrefix(msg.Subject, "$JS.API.STREAM.INFO.") {
+					var page streamPage
+					if err := json.Unmarshal(response.Data, &page); err != nil {
+						return nil, err
+					}
+					var original struct {
+						State json.RawMessage `json:"state"`
+					}
+					if err := json.Unmarshal(response.Data, &original); err != nil {
+						return nil, err
+					}
+					switch {
+					case mutation == "leader absent":
+						page.Cluster = &jetstream.ClusterInfo{}
+					case markRead && mutation == "marks creation changed" && page.Config.Name == marksTestStream:
+						page.Created = page.Created.Add(time.Second)
+					case markRead && mutation == "marks identity changed" && page.Config.Name == marksTestStream:
+						page.Config.Metadata[bus.StreamIDMetadataKey] = "marks-replaced"
+					}
+					response.Data, err = json.Marshal(struct {
+						streamPage
+						State json.RawMessage `json:"state"`
+					}{page, original.State})
+				}
+				return response, err
+			}
+			got, err := f.reader.ReadForWakeRecovery(t.Context(), marksTestSession, observed)
+			wantNoMarkEvidence(t, got, err)
+		})
+	}
+}
+
+func TestMarksReaderWakeRecoveryEndsWithContextAttemptAndConnection(t *testing.T) {
+	for _, mutation := range []string{"caller before", "attempt before", "caller answer", "attempt answer", "disconnect answer"} {
+		t.Run(mutation, func(t *testing.T) {
+			t.Parallel()
+			f := newMarksFixture(t)
+			f.mark(t, false)
+			attempt, endAttempt := context.WithCancel(t.Context())
+			defer endAttempt()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			reader, err := NewMarksReader(attempt, f.conn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := reader.connection.requests
+			reader.connection.requests = func(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+				answer, err := request(ctx, msg)
+				if err == nil && msg.Subject == "$JS.API.STREAM.MSG.GET."+marksTestStream {
+					switch mutation {
+					case "caller answer":
+						cancel()
+					case "attempt answer":
+						endAttempt()
+					case "disconnect answer":
+						f.conn.Close()
+					}
+				}
+				return answer, err
+			}
+			switch mutation {
+			case "caller before":
+				cancel()
+			case "attempt before":
+				endAttempt()
+			}
+			got, err := reader.ReadForWakeRecovery(ctx, marksTestSession, native.MarkPosition{})
+			wantNoMarkEvidence(t, got, err)
+		})
+	}
+}
+
+func TestMarksReaderWakeRecoveryDiscardsEvidenceInvalidatedByConcurrentHold(t *testing.T) {
+	t.Parallel()
+	f := newMarksFixture(t)
+	f.mark(t, false)
+	if _, err := f.reader.ReadForWakeRecovery(t.Context(), marksTestSession, native.MarkPosition{}); err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	var markRead, stalled atomic.Bool
+	request := f.reader.connection.requests
+	f.reader.connection.requests = func(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+		answer, err := request(ctx, msg)
+		if err != nil {
+			return answer, err
+		}
+		if msg.Subject == "$JS.API.STREAM.MSG.GET."+marksTestStream && strings.Contains(string(msg.Data), marksTestPrefix+marksTestMark) {
+			markRead.Store(true)
+		}
+		if msg.Subject == "$JS.API.STREAM.INFO."+marksTestStream && markRead.Load() &&
+			!strings.Contains(string(msg.Data), "subjects_filter") && !stalled.Swap(true) {
+			close(entered)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return answer, nil
+	}
+	type result struct {
+		evidence MarkEvidence
+		err      error
+	}
+	running := make(chan result, 1)
+	go func() {
+		evidence, err := f.reader.ReadForWakeRecovery(t.Context(), marksTestSession, native.MarkPosition{})
+		running <- result{evidence: evidence, err: err}
+	}()
+	select {
+	case <-entered:
+	case <-t.Context().Done():
+		t.Fatal("recovery never reached its closing marks INFO request")
+	}
+	barrier := f.put(t, native.MarksBucket, rolelease.HoldBarrierKey, []byte("hold-1"), nil)
+	got, err := f.reader.ReadForWakeRecovery(t.Context(), marksTestSession, native.MarkPosition{})
+	wantNoMarkEvidence(t, got, err)
+	f.remove(t, native.MarksBucket, barrier)
+	ended := f.mark(t, true)
+	close(release)
+	resumed := <-running
+	if resumed.err != nil {
+		wantNoMarkEvidence(t, resumed.evidence, resumed.err)
+	} else if resumed.evidence.Record == nil || resumed.evidence.Record.Ended == nil ||
+		resumed.evidence.Origin.MarkSequence != ended || resumed.evidence.Origin.Fence != 0 {
+		t.Fatalf("recovery returned its pre-hold evidence: %+v", resumed.evidence)
+	}
+}
+
+func TestMarksReaderWakeRecoveryRefusesInvalidInputBeforeStorage(t *testing.T) {
+	t.Parallel()
+	f := newMarksFixture(t)
+	request := f.reader.connection.requests
+	requests := 0
+	f.reader.connection.requests = func(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+		requests++
+		return request(ctx, msg)
+	}
+	for _, row := range []struct {
+		sid      string
+		observed native.MarkPosition
+	}{
+		{sid: ""},
+		{sid: "ses_*"},
+		{sid: marksTestSession, observed: native.MarkPosition{Seq: 1}},
+		{sid: marksTestSession, observed: native.MarkPosition{StreamID: marksTestID}},
+	} {
+		got, err := f.reader.ReadForWakeRecovery(t.Context(), row.sid, row.observed)
+		if err == nil || got != (MarkEvidence{}) || errors.Is(err, ErrMarksUnavailable) || requests != 0 {
+			t.Fatalf("invalid recovery input %q %+v = %+v, %v, %d requests", row.sid, row.observed, got, err, requests)
+		}
+	}
+}
+
+func TestMarksReaderWakeRecoveryReadsItsKeysAtOnePointOfTheLog(t *testing.T) {
+	for name, row := range map[string]struct {
+		change   func(*testing.T, marksFixture)
+		evidence bool
+	}{
+		"a hold begins": {change: func(t *testing.T, f marksFixture) {
+			f.put(t, native.MarksBucket, rolelease.HoldBarrierKey, []byte("hold-1"), nil)
+		}},
+		"the session is held":  {change: func(t *testing.T, f marksFixture) { f.put(t, native.MarksBucket, marksTestHeld, nil, nil) }},
+		"a reconcile begins":   {change: func(t *testing.T, f marksFixture) { f.generation(t, 1, false) }},
+		"another key is put":   {change: func(t *testing.T, f marksFixture) { f.put(t, native.MarksBucket, "fanout-fence", nil, nil) }, evidence: true},
+		"another read refuses": {change: func(_ *testing.T, f marksFixture) { f.reader.invalidate() }, evidence: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newMarksFixture(t)
+			marked := f.mark(t, false)
+			request := f.reader.connection.requests
+			changed, tries := false, 0
+			f.reader.connection.requests = func(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+				if msg.Subject == reconciledTestGet {
+					tries++
+				}
+				answer, err := request(ctx, msg)
+				if !changed && msg.Subject == "$JS.API.STREAM.MSG.GET."+marksTestStream && strings.Contains(string(msg.Data), marksTestPrefix+marksTestMark) {
+					changed = true
+					row.change(t, f)
+				}
+				return answer, err
+			}
+			got, err := f.reader.ReadForWakeRecovery(t.Context(), marksTestSession, native.MarkPosition{})
+			if !changed {
+				t.Fatal("the recovery never read the mark at the leader")
+			}
+			if !row.evidence {
+				wantNoMarkEvidence(t, got, err)
+				return
+			}
+			if err != nil || got.Record == nil || got.Origin.MarkSequence != marked || tries != 2 {
+				t.Fatalf("the recovery across a change = %+v, %v, %d tries", got, err, tries)
+			}
+		})
+	}
+}
+
+func TestMarksReaderWakeRecoveryRefusesListedKeyWhoseLeaderGetAnswers404(t *testing.T) {
+	notFound := `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
+	for name, row := range map[string]struct {
+		key     string
+		arrange func(*testing.T, marksFixture)
+	}{
+		"hold barrier": {
+			key: rolelease.HoldBarrierKey,
+			arrange: func(t *testing.T, f marksFixture) {
+				f.put(t, native.MarksBucket, rolelease.HoldBarrierKey, []byte("hold-1"), nil)
+			},
+		},
+		"held session": {
+			key: marksTestHeld,
+			arrange: func(t *testing.T, f marksFixture) {
+				f.put(t, native.MarksBucket, marksTestHeld, nil, nil)
+			},
+		},
+		"reconcile generation": {
+			key: native.ReconcileGenKey,
+			arrange: func(t *testing.T, f marksFixture) {
+				f.generation(t, 1, false)
+			},
+		},
+		"standing mark": {
+			key:     marksTestMark,
+			arrange: func(*testing.T, marksFixture) {},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newMarksFixture(t)
+			f.mark(t, false)
+			row.arrange(t, f)
+			request := f.reader.connection.requests
+			intercepted := 0
+			f.reader.connection.requests = func(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+				if msg.Subject == "$JS.API.STREAM.MSG.GET."+marksTestStream {
+					var req getRequest
+					if err := json.Unmarshal(msg.Data, &req); err != nil {
+						return nil, err
+					}
+					if req.Last == marksTestPrefix+row.key {
+						intercepted++
+						return &nats.Msg{Data: []byte(notFound)}, nil
+					}
+				}
+				return request(ctx, msg)
+			}
+			got, err := f.reader.ReadForWakeRecovery(t.Context(), marksTestSession, native.MarkPosition{})
+			if intercepted == 0 {
+				t.Fatalf("recovery never sent leader MSG.GET for %s", row.key)
+			}
+			wantNoMarkEvidence(t, got, err)
 		})
 	}
 }

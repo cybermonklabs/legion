@@ -11,10 +11,12 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/roleturn"
 )
 
 func TestExecutorKeepDuplicateStopsAtOwnEndedStampedLink(t *testing.T) {
@@ -63,8 +65,8 @@ func TestExecutorBindingRetainsDecisionAfterHolderPolicyChanges(t *testing.T) {
 		t.Fatalf("initial refusal = %+v, %v", first, err)
 	}
 	binding, err := rolelease.DecodeFenceBinding(first.Binding)
-	if err != nil || binding.Kind != rolelease.BindingRefused || binding.Answer.Reason != rolelease.ReasonUnclaimed {
-		t.Fatalf("initial refusal binding = %+v, %v", binding, err)
+	if err != nil || binding.Kind != rolelease.BindingRefused || binding.Answer.Reason != rolelease.ReasonSessionStopped || binding.Answer.Holder != nil {
+		t.Fatalf("initial refusal binding = %s, %v; want it refused as session_stopped with no holder", first.Binding, err)
 	}
 	e.cfg.executorHolder = nil
 	replay, err := e.execute(ctx, a)
@@ -187,11 +189,104 @@ func TestExecutorRejectsWorkAboveItsInFlightBound(t *testing.T) {
 
 func TestExecutionPublishUncertaintyTakesPrecedenceOverLaterCASRefusal(t *testing.T) {
 	t.Parallel()
-	err := fmt.Errorf("%w: %w", bus.ErrUnacknowledged, nats.ErrKeyExists)
 	for _, kind := range []string{"keep", "forward"} {
-		if got := classifyExecutionPublishError(kind, err); got != "uncertain" {
-			t.Errorf("%s outcome = %s, want uncertain after lost earlier acknowledgement", kind, got)
+		connection := &bus.MessageTooLargeError{Size: 2, MaxPayload: 1}
+		connectionInProcess := "not_sent"
+		stream := error(&nats.APIError{Code: 400, ErrorCode: 10054, Description: "message size exceeds maximum allowed"})
+		if kind == "forward" {
+			connectionInProcess = "uncertain"
+			stream = fmt.Errorf("%w: %w", bus.ErrForwardNotStored, stream)
 		}
+		for _, refusal := range []error{connection, stream} {
+			if !executionTooLarge(refusal) {
+				t.Errorf("%s refused by %v is not too large, want a size refusal alone to be definite", kind, refusal)
+			}
+		}
+		for _, row := range []struct {
+			name, want string
+			err        error
+		}{
+			{"turn conflict after a lost acknowledgement", "uncertain", fmt.Errorf("%w: %w", bus.ErrUnacknowledged, nats.ErrKeyExists)},
+			{"connection size refusal after a lost acknowledgement", "uncertain", fmt.Errorf("%w: %w", bus.ErrUnacknowledged, connection)},
+			{"stream size refusal after a lost acknowledgement", "uncertain", fmt.Errorf("%w: %w", bus.ErrUnacknowledged, stream)},
+			{"connection size refusal after a publish in process", connectionInProcess, fmt.Errorf("%w: %w", errEarlierAttemptInProcess, connection)},
+			{"stream size refusal after a publish in process", "not_sent", fmt.Errorf("%w: %w", errEarlierAttemptInProcess, stream)},
+		} {
+			if got := classifyExecutionPublishError(kind, row.err); got != row.want {
+				t.Errorf("%s outcome of a %s = %s, want %s", kind, row.name, got, row.want)
+			}
+			if executionTooLarge(row.err) {
+				t.Errorf("%s is too large on a %s, want no definite size refusal while a copy may be stored", kind, row.name)
+			}
+		}
+	}
+}
+
+func TestExecutorBindsNoTooLargeWhereAnEarlierPublishMayBeStored(t *testing.T) {
+	t.Parallel()
+	refusal := &bus.MessageTooLargeError{Size: 2, MaxPayload: 1}
+	for _, row := range []struct {
+		name, want string
+		answers    []error
+	}{
+		{"lost acknowledgement", "uncertain", []error{fmt.Errorf("%w: %w", bus.ErrUnacknowledged, refusal)}},
+		{"publish in process", "not_sent", []error{bus.ErrDuplicateInProcess, refusal}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			e, client := executorRig(t)
+			ctx := testwait.Context(t)
+			a := executorAction(t, "executor-size-uncertain", "", "size-uncertain")
+			publishes := 0
+			e.cfg.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
+				err := row.answers[min(publishes, len(row.answers)-1)]
+				publishes++
+				return bus.StoredAck{}, err
+			}
+			result, err := e.execute(ctx, a)
+			if err != nil || result.Outcome != row.want || len(result.Binding) != 0 || publishes != len(row.answers) {
+				t.Fatalf("execution after %d publishes = %q with binding %s, %v; want %s and no binding after %d", publishes, result.Outcome, result.Binding, err, row.want, len(row.answers))
+			}
+			if stored, err := client.LastStoredMessage(ctx, roleturn.BindingSubject(a.PublicationDigest)); !errors.Is(err, nats.ErrMsgNotFound) {
+				t.Fatalf("execution whose copy may be stored bound %s: %v", stored.Data, err)
+			}
+		})
+	}
+}
+
+func TestExecutorDecidesRequiredHolderBeforeTooLarge(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		holder    roles.Resolution
+		want      rolelease.RefusalReason
+		publishes int
+	}{
+		{"live holder", roles.Resolution{State: roles.Live, Holder: "ses_size_live"}, rolelease.ReasonTooLarge, 1},
+		{"no holder", roles.Resolution{State: roles.Unclaimed}, rolelease.ReasonSessionStopped, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			e, client := executorRig(t)
+			ctx := testwait.Context(t)
+			a := executorAction(t, "executor-size-holder", "", "size-holder")
+			a.DeliveryMode = "connected_only"
+			e.cfg.executorHolder = func(context.Context, string) (roles.Resolution, error) { return row.holder, nil }
+			publishes := 0
+			e.cfg.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
+				publishes++
+				return bus.StoredAck{}, &bus.MessageTooLargeError{Size: 2, MaxPayload: 1}
+			}
+			result, err := e.execute(ctx, a)
+			if err != nil || result.Outcome != "binding" || publishes != row.publishes {
+				t.Fatalf("execution = %q after %d publishes, %v; want a binding after %d", result.Outcome, publishes, err, row.publishes)
+			}
+			binding, err := rolelease.DecodeFenceBinding(result.Binding)
+			if err != nil || binding.Kind != rolelease.BindingRefused || binding.Answer.Reason != row.want {
+				t.Fatalf("binding = %s, %v; want it refused as %s", result.Binding, err, row.want)
+			}
+			if stored, err := client.LastStoredMessage(ctx, roleturn.BindingSubject(a.PublicationDigest)); err != nil || string(stored.Data) != string(result.Binding) {
+				t.Fatalf("stored binding = %s, %v; want the answered %s", stored.Data, err, result.Binding)
+			}
+		})
 	}
 }
 

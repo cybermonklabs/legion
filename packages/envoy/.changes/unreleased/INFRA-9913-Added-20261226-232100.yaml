@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Public-scope role delivery on the one-machine setup and AWS uses a fresh restricted
+  Dispatch public-visibility read with a separate renewable service credential. Host
+  installations retain their Dispatch composition through protected classification and
+  issuer-discovery sockets. Installed starts check their recorded image, identity,
+  token directories and schema; updates preserve the intended updater mode and refuse
+  unsafe rollback. Broker and provisioning releases are coupled, and provisioning
+  waits for the broker and hub before changing protected captures. The image includes
+  a standalone Bun role example for a session's own identity and a read-only operator
+  admission decoder; neither grants a session Docker access.
+time: 2026-12-26T23:21:00Z
+custom:
+    Issue: INFRA-9913

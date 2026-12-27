@@ -112,6 +112,187 @@ func TestDeleteMarkerDiffersFrom404AndCanBeCreatedAgain(t *testing.T) {
 	}
 }
 
+func TestAtomicAbsentDeleteGuardUpdatesLease(t *testing.T) {
+	t.Parallel()
+	bucket, _ := testBucket(t)
+	apply(t, bucket, rolelease.CreateOp("lease", []byte("pending")))
+	got := apply(t, bucket,
+		rolelease.UpdateOp("lease", []byte("cleared"), 1),
+		rolelease.DeleteOp("send", 0))
+	if !slices.Equal(got.Revisions, []uint64{2, 3}) {
+		t.Fatalf("guarded batch revisions = %v, want [2 3]", got.Revisions)
+	}
+	lease, err := bucket.Get(t.Context(), "lease")
+	if err != nil || lease.Deleted || lease.Revision != 2 || string(lease.Value) != "cleared" {
+		t.Fatalf("lease after absent guard = %+v, %v", lease, err)
+	}
+	send, err := bucket.Get(t.Context(), "send")
+	if err != nil || !send.Deleted || send.Revision != 3 || len(send.Value) != 0 {
+		t.Fatalf("absent guard marker = %+v, %v", send, err)
+	}
+}
+
+func TestAtomicAbsentDeleteGuardRefusesConcurrentSend(t *testing.T) {
+	for _, deleted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("deleted=%t", deleted), func(t *testing.T) {
+			t.Parallel()
+			bucket, conn := testBucket(t)
+			writer, err := NewBucket(t.Context(), conn, rolelease.LeaseBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			apply(t, bucket,
+				rolelease.CreateOp("lease", []byte("pending")),
+				rolelease.CreateOp("other", []byte("old")))
+			apply(t, bucket, rolelease.DeleteOp("other", 2))
+			if absent, err := bucket.Absent(t.Context(), "send"); err != nil || !absent {
+				t.Fatalf("initial SEND absence = %v, %v", absent, err)
+			}
+			request := bucket.connection.requests
+			raced := false
+			bucket.connection.requests = func(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+				answer, err := request(ctx, msg)
+				if err == nil && !raced && msg.Header.Get("Nats-Batch-Sequence") == "1" {
+					raced = true
+					apply(t, writer, rolelease.CreateOp("send", []byte("concurrent")))
+					if deleted {
+						apply(t, writer, rolelease.DeleteOp("send", 4))
+					}
+				}
+				return answer, err
+			}
+			_, err = bucket.Apply(t.Context(), rolelease.NewBatch(rolelease.LeaseBucket, nil,
+				rolelease.UpdateOp("lease", []byte("cleared"), 1),
+				rolelease.DeleteOp("send", 0),
+				rolelease.CreateOp("other", []byte("new"))))
+			if !errors.Is(err, rolelease.ErrConditionFailed) {
+				t.Fatalf("stale absence batch = %v, want ErrConditionFailed", err)
+			}
+			lease, err := bucket.Get(t.Context(), "lease")
+			if err != nil || lease.Deleted || lease.Revision != 1 || string(lease.Value) != "pending" {
+				t.Fatalf("lease after stale absence = %+v, %v", lease, err)
+			}
+			other, err := bucket.Get(t.Context(), "other")
+			if err != nil || !other.Deleted || other.Revision != 3 {
+				t.Fatalf("other member after stale absence = %+v, %v", other, err)
+			}
+			send, err := bucket.Get(t.Context(), "send")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if deleted {
+				if !send.Deleted || send.Revision != 5 || len(send.Value) != 0 {
+					t.Fatalf("concurrent SEND marker = %+v", send)
+				}
+			} else if send.Deleted || send.Revision != 4 || string(send.Value) != "concurrent" {
+				t.Fatalf("concurrent SEND = %+v", send)
+			}
+		})
+	}
+}
+
+func TestAtomicAbsentDeleteGuardRequiresDeleteMarkerRevision(t *testing.T) {
+	t.Parallel()
+	bucket, _ := testBucket(t)
+	apply(t, bucket,
+		rolelease.CreateOp("lease", []byte("pending")),
+		rolelease.CreateOp("send", []byte("old")))
+	apply(t, bucket, rolelease.DeleteOp("send", 2))
+	_, err := bucket.Apply(t.Context(), rolelease.NewBatch(rolelease.LeaseBucket, nil,
+		rolelease.UpdateOp("lease", []byte("cleared"), 1),
+		rolelease.DeleteOp("send", 0)))
+	if !errors.Is(err, rolelease.ErrConditionFailed) {
+		t.Fatalf("zero guard over marker = %v, want ErrConditionFailed", err)
+	}
+	lease, err := bucket.Get(t.Context(), "lease")
+	if err != nil || lease.Deleted || lease.Revision != 1 || string(lease.Value) != "pending" {
+		t.Fatalf("lease after refused marker guard = %+v, %v", lease, err)
+	}
+	marker, err := bucket.Get(t.Context(), "send")
+	if err != nil || !marker.Deleted || marker.Revision != 3 {
+		t.Fatalf("marker after refused zero guard = %+v, %v", marker, err)
+	}
+	got := apply(t, bucket,
+		rolelease.UpdateOp("lease", []byte("cleared"), 1),
+		rolelease.DeleteOp("send", marker.Revision))
+	if !slices.Equal(got.Revisions, []uint64{4, 5}) {
+		t.Fatalf("marker guard batch revisions = %v, want [4 5]", got.Revisions)
+	}
+	lease, err = bucket.Get(t.Context(), "lease")
+	if err != nil || lease.Deleted || lease.Revision != 4 || string(lease.Value) != "cleared" {
+		t.Fatalf("lease after marker guard = %+v, %v", lease, err)
+	}
+	marker, err = bucket.Get(t.Context(), "send")
+	if err != nil || !marker.Deleted || marker.Revision != 5 || len(marker.Value) != 0 {
+		t.Fatalf("marker after revision guard = %+v, %v", marker, err)
+	}
+}
+
+func TestAtomicAbsentDeleteGuardSurvivesGuardedCreateRecheck(t *testing.T) {
+	t.Parallel()
+	bucket, conn := testBucket(t)
+	writer, err := NewBucket(t.Context(), conn, rolelease.LeaseBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply(t, bucket,
+		rolelease.CreateOp("lease", []byte("pending")),
+		rolelease.CreateOp("other", []byte("old")))
+	apply(t, bucket, rolelease.DeleteOp("other", 2))
+	request := bucket.connection.requests
+	raced := false
+	bucket.connection.requests = func(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+		answer, err := request(ctx, msg)
+		if err == nil && !raced && msg.Header.Get("Nats-Batch-Sequence") == "1" {
+			raced = true
+			apply(t, writer, rolelease.CreateOp("other", []byte("concurrent")))
+			apply(t, writer, rolelease.DeleteOp("other", 4))
+		}
+		return answer, err
+	}
+	got := apply(t, bucket,
+		rolelease.UpdateOp("lease", []byte("cleared"), 1),
+		rolelease.DeleteOp("send", 0),
+		rolelease.CreateOp("other", []byte("new")))
+	if !slices.Equal(got.Revisions, []uint64{6, 7, 8}) {
+		t.Fatalf("rechecked batch revisions = %v, want [6 7 8]", got.Revisions)
+	}
+	for _, row := range []struct {
+		key      string
+		value    string
+		revision uint64
+		deleted  bool
+	}{
+		{"lease", "cleared", 6, false},
+		{"send", "", 7, true},
+		{"other", "new", 8, false},
+	} {
+		entry, err := bucket.Get(t.Context(), row.key)
+		if err != nil || entry.Deleted != row.deleted || entry.Revision != row.revision || string(entry.Value) != row.value {
+			t.Fatalf("%s after guarded-create recheck = %+v, %v", row.key, entry, err)
+		}
+	}
+}
+
+func TestAtomicUpdateWithoutRevisionRefusesWholeBatch(t *testing.T) {
+	t.Parallel()
+	bucket, _ := testBucket(t)
+	apply(t, bucket, rolelease.CreateOp("lease", []byte("pending")))
+	_, err := bucket.Apply(t.Context(), rolelease.NewBatch(rolelease.LeaseBucket, nil,
+		rolelease.UpdateOp("lease", []byte("cleared"), 1),
+		rolelease.UpdateOp("send", []byte("unexpected"), 0)))
+	if err == nil {
+		t.Fatal("zero-revision update was accepted")
+	}
+	lease, err := bucket.Get(t.Context(), "lease")
+	if err != nil || lease.Deleted || lease.Revision != 1 || string(lease.Value) != "pending" {
+		t.Fatalf("lease after zero-revision update = %+v, %v", lease, err)
+	}
+	if send, err := bucket.Get(t.Context(), "send"); !errors.Is(err, rolelease.ErrNotFound) {
+		t.Fatalf("zero-revision update left SEND = %+v, %v", send, err)
+	}
+}
+
 func TestStableListingSplitsMultiLastPagesAndCapturesFencedUpTo(t *testing.T) {
 	t.Parallel()
 	bucket, conn := testBucket(t)

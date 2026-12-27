@@ -30,9 +30,13 @@ func (e *Engine) Pass(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var failures []error
+	if err := e.passOwnerMarks(ctx, started); err != nil {
+		failures = append(failures, err)
+	}
 	listing, err := e.cfg.Store.List(ctx, fmt.Sprintf("adm.%d.*", started.Copy.Body.Generation))
 	if err != nil {
-		return err
+		return errors.Join(append(failures, err)...)
 	}
 	starts := make(map[string]pendingAdmissionStart, len(listing.Entries))
 	for _, entry := range listing.Entries {
@@ -41,9 +45,28 @@ func (e *Engine) Pass(ctx context.Context) error {
 		}
 		starts[entry.Key] = e.pendingStart(ctx, entry.Key)
 	}
-	var failures []error
 	if err := e.passPending(ctx, started, starts); err != nil {
 		failures = append(failures, err)
+	}
+	startOf := func(ctx context.Context, key string) pendingAdmissionStart {
+		if start, ok := starts[key]; ok {
+			return start
+		}
+		start := e.pendingStart(ctx, key)
+		starts[key] = start
+		return start
+	}
+	for _, entry := range listing.Entries {
+		if entry.Deleted {
+			continue
+		}
+		record, err := rolelease.DecodeAdmissionRecord(entry.Key, entry.Value)
+		if err == nil && record.Send != nil && record.Send.Decision != nil && record.Send.Decision.Owed {
+			workCtx := e.retryAdmission(ctx, started, entry.Key, false)
+			if _, err := e.finishOwed(workCtx, started, entry.Key, startOf); err != nil {
+				failures = append(failures, err)
+			}
+		}
 	}
 	for _, entry := range listing.Entries {
 		if err := ctx.Err(); err != nil {
@@ -69,9 +92,7 @@ func (e *Engine) Pass(ctx context.Context) error {
 		}
 		switch {
 		case openAction(send):
-			step, done := context.WithTimeout(workCtx, 5*time.Second)
-			err := e.execute(step, started, entry.Key, rolelease.CausePass)
-			done()
+			err := e.resumeAction(workCtx, started, entry.Key, send)
 			if err != nil {
 				failures = append(failures, err)
 			}
@@ -122,61 +143,21 @@ func (e *Engine) passPending(ctx context.Context, started generation.Result, sta
 			if state.Pending == nil {
 				continue
 			}
-			key, err := e.pendingSlotKey(ctx, gen, lease.Role, project, *state.Pending, max(entry.Revision, entry.UpTo), starts)
+			key, err := state.Pending.AdmissionKey(gen)
 			if err != nil {
 				failures = append(failures, err)
 				continue
 			}
-			if key == "" {
-				continue
-			}
 			start, ok := starts[key]
 			if !ok {
-				start = pendingAdmissionStart{key: key}
+				start = e.pendingStart(ctx, key)
 			}
-			if err := e.drainPending(ctx, started, key, start); err != nil {
+			if err := e.drainPending(ctx, started, lease.Role, project, start); err != nil {
 				failures = append(failures, err)
 			}
 		}
 	}
 	return errors.Join(failures...)
-}
-
-func (e *Engine) pendingSlotKey(ctx context.Context, gen uint64, role, project string, slot rolelease.PendingSlot, upTo uint64, starts map[string]pendingAdmissionStart) (string, error) {
-	var seq uint64
-	switch {
-	case slot.Refusal != nil:
-		seq = slot.Refusal.Sequence
-		if slot.Refusal.Evidence.Sequence > 0 {
-			seq = slot.Refusal.Evidence.Sequence
-		}
-	case slot.Notice != nil:
-		seq = slot.Notice.Sequence
-	}
-	if seq > 0 {
-		key, indexedProject, err := e.indexedRecord(ctx, gen, role, seq, upTo)
-		if err != nil || indexedProject != project {
-			return "", err
-		}
-		return key, nil
-	}
-	var matched string
-	for key, start := range starts {
-		if !start.notice.Read || start.record.Role != role || start.record.Project != project {
-			continue
-		}
-		ok, err := pendingNamesRecord(slot, start.record)
-		if err != nil {
-			return "", err
-		}
-		if ok {
-			if matched != "" {
-				return "", rolelease.ErrCopyUnverified
-			}
-			matched = key
-		}
-	}
-	return matched, nil
 }
 
 func (e *Engine) settle(ctx context.Context, started generation.Result, key string) error {
@@ -191,6 +172,9 @@ func (e *Engine) settle(ctx context.Context, started generation.Result, key stri
 	record, err := admission(read)
 	if err != nil {
 		return err
+	}
+	if record.Path == rolelease.PathAction && !record.Converted {
+		return e.settleAction(ctx, started, key, read, record)
 	}
 	info, err := rolelease.ParseKey(key)
 	if err != nil {
@@ -248,7 +232,7 @@ func (e *Engine) purge(ctx context.Context, started generation.Result, key strin
 		return err
 	}
 	var index *rolelease.Entry
-	if record.Copy != nil && (record.Path == rolelease.PathCanonical || record.Converted()) {
+	if record.Copy != nil && (record.Path == rolelease.PathCanonical || record.Converted) {
 		write, err := rolelease.IndexWrite(key, record, *record.Copy)
 		if err != nil {
 			return err
@@ -269,4 +253,67 @@ func (e *Engine) purge(ctx context.Context, started generation.Result, key strin
 		return err
 	}
 	return e.apply(ctx, started, batch)
+}
+
+func (e *Engine) finishOwed(ctx context.Context, started generation.Result, key string, startOf func(context.Context, string) pendingAdmissionStart) (bool, error) {
+	var scan rolelease.PrefixScan
+	progressed := false
+	for {
+		entry, found, err := e.get(ctx, key)
+		if err != nil || !found {
+			return progressed, err
+		}
+		record, err := admission(entry)
+		if err != nil {
+			return progressed, err
+		}
+		if record.Decision == nil || !record.Decision.Owed {
+			return progressed, nil
+		}
+		read, err := e.leaseRead(ctx, started.Copy.Body.Generation, record.Role)
+		if err != nil {
+			return progressed, err
+		}
+		held, err := read.Record()
+		if err != nil {
+			return progressed, err
+		}
+		if held.State == rolelease.RecordAbsent {
+			err := e.dischargeActionNotice(ctx, started, key, entry, read, record)
+			return progressed, err
+		}
+		if held.Authority() == nil {
+			return progressed, nil
+		}
+		info, err := e.cfg.Mailbox.Info(ctx)
+		if err != nil {
+			return progressed, err
+		}
+		decision, err := rolelease.DecideOwed(read, key, entry, scan, info.StreamID)
+		if err != nil {
+			return progressed, err
+		}
+		switch decision.Step {
+		case rolelease.OwedScan:
+			scan, err = rolelease.ScanPrefix(ctx, e.cfg.Mailbox, decision.Scan, scanPage)
+			if err != nil {
+				return progressed, err
+			}
+		case rolelease.OwedInstall:
+			if err := e.apply(ctx, started, *decision.Write); errors.Is(err, rolelease.ErrConditionFailed) || errors.Is(err, rolelease.ErrAnswerLost) {
+				continue
+			} else if err != nil {
+				return progressed, err
+			}
+			progressed = true
+		case rolelease.OwedDrain:
+			drained, err := e.drainPendingSlot(ctx, started, record.Role, record.Project, startOf)
+			if err != nil || !drained {
+				return progressed, err
+			}
+			progressed = true
+		default:
+			return progressed, nil
+		}
+	}
 }

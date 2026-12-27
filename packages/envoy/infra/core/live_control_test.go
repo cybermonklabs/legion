@@ -20,17 +20,6 @@ type storedMessage struct {
 	} `json:"message"`
 }
 
-// Dispatch reads the control store through CLIENTS at each step, on one server started from the
-// step's render. ENVOY_CONTROL is made in the account that holds it, capturing
-// topology.ControlSubjects with no allow_direct, holding a canary. The render's Dispatch user, under
-// natsgrant.Dispatch's grant in CLIENTS, gets the stream's info and the canary by its stored-message
-// get, last by subject and by sequence, at the stream's leader: through CLIENTS' whole-API import at
-// the first hold and its two literal imports at the containment cut. Its direct get of the stream,
-// by subject and stream-level, is refused by its own grant, and the canary stays. Its publish on a
-// control subject, which its grant allows, draws no responders and stores nothing, where the store
-// side's own publish there is stored. At the containment cut a CLIENTS client allowed every subject
-// draws no responders on the stream's consumer create and stored-message delete, and the stream
-// keeps its consumers and messages, where the store side's own create and delete succeed.
 func TestDispatchReadsTheControlStoreThroughCLIENTS(t *testing.T) {
 	t.Parallel()
 	const (
@@ -83,13 +72,15 @@ func TestDispatchReadsTheControlStoreThroughCLIENTS(t *testing.T) {
 				require.Equal(t, stored, streamMsgs(t, stream), "Dispatch's direct get changed %s", control)
 			}
 
-			requireNotStored(t, dispatch.Conn, stream, witness)
+			requireRefusedPublish(t, dispatch, witness, dispatch.NewInbox(), []byte("refused"))
+			require.Equal(t, stored, streamMsgs(t, stream))
+			clients := static(t, s.url, everything.name, everything.seed)
+			requireNotStored(t, clients.Conn, stream, witness)
 			requireStored(t, side.Conn, stream, witness)
 
 			if step != natslayout.StepContainment {
 				return
 			}
-			clients := static(t, s.url, everything.name, everything.seed)
 			const reader = "fixture-control-reader"
 			create := "$JS.API.CONSUMER.CREATE." + control + "." + reader
 			config := []byte(`{"stream_name":"` + control + `","config":{"name":"` + reader + `","ack_policy":"explicit"}}`)

@@ -2,25 +2,41 @@ import { expect, test } from "bun:test";
 import vectors from "../fixtures/envoy-native/role-service.json";
 import { contextId } from "./envoy-native-context";
 import {
+  type CanonicalScope,
+  decodeRoleCompletionAnswer,
+  decodeRoleCompletionMessage,
   decodeRoleCompletionRequest,
+  decodeRoleControlAnswer,
+  decodeRoleControlClaimRequest,
+  decodeRoleControlReleaseRequest,
+  decodeRoleExecuteMessage,
   decodeRoleExecuteRequest,
   decodeRoleRequestAuthority,
   decodeRoleSendAnswer,
   decodeRoleSendRequest,
+  encodeRoleCompletionAnswer,
+  encodeRoleCompletionMessage,
   encodeRoleCompletionRequest,
+  encodeRoleControlAnswer,
+  encodeRoleControlClaimRequest,
+  encodeRoleControlReleaseRequest,
+  encodeRoleExecuteMessage,
   encodeRoleExecuteRequest,
   encodeRoleRequestAuthority,
   encodeRoleSendAnswer,
   encodeRoleSendRequest,
   listenerContextId,
   parseRoleServiceSubject,
+  ROLE_SERVICE_ANSWER_MAX_BYTES,
+  ROLE_SERVICE_TEXT_MAX_BYTES,
+  roleClaimSubject,
+  rolePublisherSourceStatus,
+  roleReleaseSubject,
+  roleScopeMaySend,
   roleServiceReplyPrefix,
   roleServiceSubject,
-  rolePublisherSourceStatus,
-  roleScopeMaySend,
   validateRoleAuthority,
   validRoleServiceReply,
-  type CanonicalScope,
 } from "./envoy-native-role-service";
 
 const codecs = {
@@ -46,8 +62,169 @@ for (const row of vectors.codecs) {
   });
 }
 
+interface ControlVectors {
+  readonly accepted: readonly {
+    readonly name: string;
+    readonly codec: string;
+    readonly arm?: string;
+    readonly body: Readonly<Record<string, unknown>>;
+  }[];
+  readonly refused: readonly {
+    readonly name: string;
+    readonly from: string;
+    readonly set?: Readonly<Record<string, unknown>>;
+    readonly unset?: readonly string[];
+    readonly refusal: string;
+  }[];
+  readonly bounds: readonly {
+    readonly name: string;
+    readonly from: string;
+    readonly member: string;
+    readonly unit: string;
+    readonly count: number;
+    readonly refusal?: string;
+  }[];
+}
+
+interface WireCodec {
+  readonly decode: (body: string | Uint8Array) => unknown;
+  readonly reencode: (body: string | Uint8Array) => string;
+}
+
+function wireCodec<T>(
+  decode: (body: string | Uint8Array) => T,
+  encode: (value: T) => string
+): WireCodec {
+  return { decode, reencode: (body) => encode(decode(body)) };
+}
+
+const control: ControlVectors = vectors.control;
+
+const controlCodecs: Readonly<Record<string, WireCodec>> = {
+  control_claim: wireCodec(decodeRoleControlClaimRequest, encodeRoleControlClaimRequest),
+  control_release: wireCodec(decodeRoleControlReleaseRequest, encodeRoleControlReleaseRequest),
+  control_answer: wireCodec(decodeRoleControlAnswer, encodeRoleControlAnswer),
+  execute_message: wireCodec(decodeRoleExecuteMessage, encodeRoleExecuteMessage),
+  completion_message: wireCodec(decodeRoleCompletionMessage, encodeRoleCompletionMessage),
+  completion_answer: wireCodec(decodeRoleCompletionAnswer, encodeRoleCompletionAnswer),
+};
+
+const sendCodecs: Readonly<Record<string, WireCodec | undefined>> = {
+  execute_message: wireCodec(decodeRoleExecuteRequest, encodeRoleExecuteRequest),
+  completion_message: wireCodec(decodeRoleCompletionRequest, encodeRoleCompletionRequest),
+};
+
+function acceptedControl(name: string): ControlVectors["accepted"][number] {
+  const row = control.accepted.find((candidate) => candidate.name === name);
+  if (row === undefined) throw new Error(`no accepted vector is named ${name}`);
+  return row;
+}
+
+for (const row of control.accepted) {
+  test(`role control takes ${row.name}`, () => {
+    const { decode, reencode } = controlCodecs[row.codec] as WireCodec;
+    const body = JSON.stringify(row.body);
+    const decoded = decode(body);
+    expect(JSON.parse(reencode(body))).toEqual(row.body);
+    expect(decode(new TextEncoder().encode(body))).toEqual(decoded);
+    if (row.arm !== undefined) expect(Object.keys(decoded as object)).toEqual([row.arm]);
+    expect(() => decode(JSON.stringify({ ...row.body, unexpected: true }))).toThrow(
+      "unknown field unexpected"
+    );
+  });
+}
+
+for (const row of control.refused) {
+  test(`role control refuses ${row.name}`, () => {
+    const from = acceptedControl(row.from);
+    const { decode } = controlCodecs[from.codec] as WireCodec;
+    const body: Record<string, unknown> = { ...from.body, ...row.set };
+    for (const key of row.unset ?? []) delete body[key];
+    expect(() => decode(JSON.stringify(body))).toThrow(row.refusal);
+  });
+}
+
+for (const row of control.bounds) {
+  test(`role control bounds ${row.name}`, () => {
+    const from = acceptedControl(row.from);
+    const { decode, reencode } = controlCodecs[from.codec] as WireCodec;
+    const body = JSON.stringify({ ...from.body, [row.member]: "@" }).replace(
+      '"@"',
+      `"${row.unit.repeat(row.count)}"`
+    );
+    if (row.refusal === undefined) {
+      expect(JSON.parse(reencode(body))).toEqual(JSON.parse(body));
+    } else {
+      expect(() => decode(body)).toThrow(row.refusal);
+    }
+  });
+}
+
+test("the unions carry a SEND's bytes unchanged, and a SEND reader takes no CONTROL arm", () => {
+  for (const row of control.accepted) {
+    const send = sendCodecs[row.codec];
+    if (send === undefined) continue;
+    const body = JSON.stringify(row.body);
+    if (row.arm === "send") {
+      expect(controlCodecs[row.codec]?.reencode(body)).toBe(send.reencode(body));
+    } else {
+      expect(() => send.decode(body)).toThrow();
+    }
+  }
+});
+
+test("a claim and a release have subjects of their own", () => {
+  const cctx = vectors.listener_context;
+  const caller = { kind: "listener", identity: "edge-a", context_id: cctx };
+  const claim = roleClaimSubject("listener", "edge-a", cctx);
+  const release = roleReleaseSubject("listener", "edge-a", cctx);
+  expect(claim).toBe(`envoy.roles.v1.claim.listener.edge-a.${cctx}`);
+  expect(release).toBe(`envoy.roles.v1.release.listener.edge-a.${cctx}`);
+  expect(parseRoleServiceSubject(claim)).toEqual({ verb: "claim", caller });
+  expect(parseRoleServiceSubject(release)).toEqual({ verb: "release", caller });
+  expect(() => roleClaimSubject("listener", "edge-a", "")).toThrow();
+  expect(() => roleReleaseSubject("listener", "edge.a", cctx)).toThrow();
+});
+
+test("a claim at revision 0 keeps the condition that an unconditional claim leaves out", () => {
+  const unconditional = decodeRoleControlClaimRequest(
+    JSON.stringify(acceptedControl("claim").body)
+  );
+  expect("if_claim_revision" in unconditional).toBe(false);
+  const unclaimed = { ...unconditional, if_claim_revision: 0 };
+  const body = encodeRoleControlClaimRequest(unclaimed);
+  expect(JSON.parse(body).if_claim_revision).toBe(0);
+  expect(decodeRoleControlClaimRequest(body)).toEqual(unclaimed);
+});
+
+test("every result that a callback carries fits a CONTROL answer", () => {
+  const result = '"'.repeat(ROLE_SERVICE_ANSWER_MAX_BYTES);
+  const { control_result } = decodeRoleCompletionMessage(
+    JSON.stringify(acceptedControl("control result").body)
+  );
+  if (control_result === undefined) throw new Error("the control result has another arm");
+  const callback = { control_result: { ...control_result, result } };
+  expect(decodeRoleCompletionMessage(encodeRoleCompletionMessage(callback))).toEqual(callback);
+  const control_id = '"'.repeat(ROLE_SERVICE_TEXT_MAX_BYTES);
+  const answer = { control_id, outcome: "done", result };
+  expect(decodeRoleControlAnswer(encodeRoleControlAnswer(answer))).toEqual(answer);
+
+  const longer = `${result}"`;
+  expect(() =>
+    encodeRoleCompletionMessage({ control_result: { ...control_result, result: longer } })
+  ).toThrow("result is longer than 16384 bytes");
+  expect(() => encodeRoleControlAnswer({ ...answer, result: longer })).toThrow(
+    "result is longer than 16384 bytes"
+  );
+});
+
 const scope: CanonicalScope = {
-  scope: "named", read_only: false, approve_only: false, projects: ["INFRA"], owner: "", binding_generation: 0,
+  scope: "named",
+  read_only: false,
+  approve_only: false,
+  projects: ["INFRA"],
+  owner: "",
+  binding_generation: 0,
 };
 
 test("session subjects and original replies bind the exact context", () => {
@@ -63,7 +240,9 @@ test("session subjects and original replies bind the exact context", () => {
   for (const reply of ["", prefix, `${prefix}x.reply`, "_R_.managed", `${prefix}.x.*`]) {
     expect(validRoleServiceReply(reply, parsed.caller)).toBe(false);
   }
-  expect(() => validateRoleAuthority(parsed.caller, { scope: { ...scope, owner: "other" } }, null)).toThrow();
+  expect(() =>
+    validateRoleAuthority(parsed.caller, { scope: { ...scope, owner: "other" } }, null)
+  ).toThrow();
 });
 
 test("listener ceiling cannot delegate above its verified project authority", () => {
@@ -74,17 +253,31 @@ test("listener ceiling cannot delegate above its verified project authority", ()
   for (const word of vectors.account_words) expect(cctx).not.toBe(word);
   const caller = { kind: "listener", identity: "edge-a", context_id: cctx };
   const delegated = { kind: "session", identity: "ses_a", session: "ses_a", process: "", scope };
-  expect(validateRoleAuthority(caller, { ceiling, delegated }, null).scope.projects).toEqual(["INFRA"]);
-  expect(() => validateRoleAuthority(caller, { ceiling, delegated: { ...delegated, scope: { ...scope, projects: ["OTHER"] } } }, null)).toThrow();
-  expect(() => validateRoleAuthority(caller, { ceiling, delegated: { ...delegated, kind: "listener" } }, null)).toThrow();
-  expect(() => decodeRoleRequestAuthority(JSON.stringify({ ceiling, delegated: { ...delegated, caller: {} } }))).toThrow();
+  expect(validateRoleAuthority(caller, { ceiling, delegated }, null).scope.projects).toEqual([
+    "INFRA",
+  ]);
+  expect(() =>
+    validateRoleAuthority(
+      caller,
+      { ceiling, delegated: { ...delegated, scope: { ...scope, projects: ["OTHER"] } } },
+      null
+    )
+  ).toThrow();
+  expect(() =>
+    validateRoleAuthority(caller, { ceiling, delegated: { ...delegated, kind: "listener" } }, null)
+  ).toThrow();
+  expect(() =>
+    decodeRoleRequestAuthority(JSON.stringify({ ceiling, delegated: { ...delegated, caller: {} } }))
+  ).toThrow();
 });
 
 test("trusted service scope is configured rather than asserted by the request", () => {
   const caller = { kind: "dispatch", identity: "dispatch-a", context_id: "" };
   expect(() => validateRoleAuthority(caller, { scope }, null)).toThrow();
   expect(validateRoleAuthority(caller, { scope }, scope).scope.projects).toEqual(["INFRA"]);
-  expect(() => validateRoleAuthority(caller, { scope: { ...scope, projects: ["OTHER"] } }, scope)).toThrow();
+  expect(() =>
+    validateRoleAuthority(caller, { scope: { ...scope, projects: ["OTHER"] } }, scope)
+  ).toThrow();
 });
 
 test("strict codecs reject unknown fields at every action boundary", () => {
@@ -95,9 +288,21 @@ test("strict codecs reject unknown fields at every action boundary", () => {
 });
 
 test("send request preserves the original envelope and refuses malformed nested input", () => {
-  const request = { publication_id: "publication-a", role: "controller", project: "INFRA", envelope: vectors.envelope, delivery_mode: "ordinary", authority: { scope } };
+  const request = {
+    publication_id: "publication-a",
+    role: "controller",
+    project: "INFRA",
+    envelope: vectors.envelope,
+    delivery_mode: "ordinary",
+    authority: { scope },
+  };
   expect(decodeRoleSendRequest(encodeRoleSendRequest(request))).toEqual(request);
-  for (const invalid of [{ ...request, envelope: "{}" }, { ...request, delivery_mode: "unknown" }, { ...request, project: "infra" }, { ...request, publication_id: "" }]) {
+  for (const invalid of [
+    { ...request, envelope: "{}" },
+    { ...request, delivery_mode: "unknown" },
+    { ...request, project: "infra" },
+    { ...request, publication_id: "" },
+  ]) {
     expect(() => encodeRoleSendRequest(invalid)).toThrow();
   }
 });
@@ -111,7 +316,18 @@ test("execute and completion retain every immutable action field", () => {
   const authority = { ceiling: { ...scope, scope: "all", projects: [] } };
   for (const evidence of [
     { outcome: "own_copy", copy: vectors.copy, duplicate_at: "2026-12-26T00:00:02Z" },
-    { outcome: "binding", binding: JSON.stringify({ digest: action.publication_digest, kind: "repeat", copy: { ...vectors.copy, stored_at: "2026-12-26T00:00:01.000000000Z", keep_until: "2026-12-29T00:00:01.000000000Z" } }) },
+    {
+      outcome: "binding",
+      binding: JSON.stringify({
+        digest: action.publication_digest,
+        kind: "repeat",
+        copy: {
+          ...vectors.copy,
+          stored_at: "2026-12-26T00:00:01.000000000Z",
+          keep_until: "2026-12-29T00:00:01.000000000Z",
+        },
+      }),
+    },
     { outcome: "preempt", nonce: "0123456789abcdef0123456789abcdef" },
     { outcome: "uncertain" },
     { outcome: "not_sent" },
@@ -120,7 +336,9 @@ test("execute and completion retain every immutable action field", () => {
     { outcome: "turn_refused" },
   ]) {
     const completion = { action, authority, ...evidence };
-    expect(decodeRoleCompletionRequest(encodeRoleCompletionRequest(completion))).toEqual(completion);
+    expect(decodeRoleCompletionRequest(encodeRoleCompletionRequest(completion))).toEqual(
+      completion
+    );
   }
   for (const changed of [
     { ...vectors.action, generation: 2 },
@@ -134,14 +352,27 @@ test("execute and completion retain every immutable action field", () => {
     { ...vectors.action, role: "INFRA.legion-infra-controller" },
     { ...vectors.action, role: "LEGION.controller" },
     { ...vectors.action, role: "INFRA.Controller" },
-  ]) expect(() => decodeRoleExecuteRequest(JSON.stringify(changed))).toThrow();
+  ])
+    expect(() => decodeRoleExecuteRequest(JSON.stringify(changed))).toThrow();
   for (const valid of [
     { ...vectors.action, role: "legion-infra-controller", project: "INFRA" },
     { ...vectors.action, role: "controller", project: "_" },
-  ]) expect(decodeRoleExecuteRequest(JSON.stringify(valid)).role).toBe(valid.role);
-  expect(() => encodeRoleCompletionRequest({ action, authority, outcome: "uncertain", copy: vectors.copy })).toThrow();
-  expect(() => encodeRoleCompletionRequest({ action, authority, outcome: "preempt", nonce: "short" })).toThrow();
-  expect(() => encodeRoleCompletionRequest({ action, authority, outcome: "binding", binding: JSON.stringify({ digest: "0".repeat(64) }) })).toThrow();
+  ])
+    expect(decodeRoleExecuteRequest(JSON.stringify(valid)).role).toBe(valid.role);
+  expect(() =>
+    encodeRoleCompletionRequest({ action, authority, outcome: "uncertain", copy: vectors.copy })
+  ).toThrow();
+  expect(() =>
+    encodeRoleCompletionRequest({ action, authority, outcome: "preempt", nonce: "short" })
+  ).toThrow();
+  expect(() =>
+    encodeRoleCompletionRequest({
+      action,
+      authority,
+      outcome: "binding",
+      binding: JSON.stringify({ digest: "0".repeat(64) }),
+    })
+  ).toThrow();
 });
 
 test("a listener context cannot be mistaken for any store account reply suffix", () => {
@@ -158,8 +389,19 @@ test("read authority authenticates restricted scopes without granting SEND", () 
     { ...scope, scope: "none", projects: [] },
     { ...scope, scope: "results", projects: [] },
   ]) {
-    const ctx = contextId("ses_a", restricted.scope, restricted.read_only, restricted.projects, restricted.owner, restricted.binding_generation);
-    const verified = validateRoleAuthority({ kind: "session", identity: "ses_a", context_id: ctx }, { scope: restricted }, null);
+    const ctx = contextId(
+      "ses_a",
+      restricted.scope,
+      restricted.read_only,
+      restricted.projects,
+      restricted.owner,
+      restricted.binding_generation
+    );
+    const verified = validateRoleAuthority(
+      { kind: "session", identity: "ses_a", context_id: ctx },
+      { scope: restricted },
+      null
+    );
     expect(verified.scope).toEqual(restricted);
     expect(roleScopeMaySend(verified.scope)).toBe(false);
   }

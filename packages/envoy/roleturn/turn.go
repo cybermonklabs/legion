@@ -79,9 +79,9 @@ func (r Runner) Acquire(ctx context.Context, role string) (*Turn, error) {
 		if err != nil {
 			return nil, err
 		}
-		decision := rolelease.DecideTurn(read, lease, false, time.Now())
+		decision := rolelease.DecideTurn(read, lease, time.Now())
 		if !decision.Admit {
-			if lease != nil && (lease.Active != nil || lease.Activating != nil) {
+			if lease != nil && (lease.Active != nil || lease.Activating != nil) || read.Message != nil && read.Message.Kind == rolelease.TurnCommit {
 				return nil, ErrLeased
 			}
 			if err := backoff(ctx); err != nil {

@@ -1,0 +1,7 @@
+--- a/tests/models/role-epoch/lease_marks.qnt
++++ b/tests/models/role-epoch/lease_marks.qnt
+@@ -153,3 +153,3 @@
+     val read = afterMarkRead(marks, r, e)
+-    val current = { ...mail, stage: "stored", storedAt: marks.phase + 1 }
++    val current = { ...mail, stage: "stored", storedAt: marks.phase + 1, ignored: e.state == "unknown" }
+     val owed = lease.holder == "s1" and marks.log.owner.state == "standing" and marks.log.owner.projects.contains(mail.project)

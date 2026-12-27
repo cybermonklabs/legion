@@ -201,6 +201,10 @@ type roleLane struct {
 }
 
 func startRoleLane(cfg config.Service, edge *edgeGrant, handler nats.MsgHandler, forwards *roleForwarder, met *metrics.Registry, logger *logging.Logger, start *natsStart) (roleLane, error) {
+	if cfg.RoleControlCutover {
+		logger.Info("role lane not subscribed on the ordinary connection: the trusted executor owns role forwarding")
+		return roleLane{forwards: forwards}, nil
+	}
 	if edge != nil {
 		logger.Info("role lane not subscribed: an edge listener takes no role message; a shared listener forwards each to its holder's agent subject")
 		return roleLane{forwards: forwards}, nil

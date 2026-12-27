@@ -5,11 +5,12 @@
 # must fail: TestEachFamilysNamedWriterPublishesAndOthersAreRefused
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -497,7 +497,6 @@
- 		{RoleAccount, native.MailboxStream, native.RoleMailboxPrefix + ">"},
+@@ -600,8 +600,7 @@
  		{RoleAccount, bus.Stream, bus.KeptSessionSubjectPrefix + ">"},
  		{RoleAccount, bus.Stream, bus.KeptDaemonSubjectPrefix + ">"},
+ 		{RoleAccount, bus.Stream, bus.KeptTopicPrefix + "fence.>"},
 -		{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},
  		{RoleAccount, bus.Stream, bus.RoleDeadLetterSubjects},
+ 		{RoleAccount, bus.Stream, native.OwnerWakePrefix + "*"},
  	}
  }

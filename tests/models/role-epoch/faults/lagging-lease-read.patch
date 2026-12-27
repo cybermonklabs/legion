@@ -1,0 +1,7 @@
+--- a/tests/models/role-epoch/lease_marks.qnt
++++ b/tests/models/role-epoch/lease_marks.qnt
+@@ -175,3 +175,3 @@
+     val upTo = if (v.kind == "leader" or v.kind == "snapshot") fence else v.leaseSeq
+-    val accepted = upTo >= fence and v.kind != "snapshot"
++    val accepted = true
+     val visible = if (v.kind == "leader") indexedMail(marks, lease, marks.log.owner.projects) else v.indexed.filter(pub => marks.log.owner.projects.contains(marks.mail.get(pub).project))

@@ -34,8 +34,8 @@ func (b *Bucket) Apply(ctx context.Context, batch rolelease.Batch) (rolelease.Ap
 		switch op.Op {
 		case rolelease.OpCreate:
 			hasCreate = true
-		case rolelease.OpPut:
-		case rolelease.OpUpdate, rolelease.OpDelete:
+		case rolelease.OpPut, rolelease.OpDelete:
+		case rolelease.OpUpdate:
 			if op.Revision == 0 {
 				return rolelease.Applied{}, fmt.Errorf("jsstore: %s of %s has no revision", op.Op, op.Key)
 			}
@@ -84,7 +84,7 @@ func (b *Bucket) conditions(ctx context.Context, ops []rolelease.KeyOp, recheck 
 				return nil, fmt.Errorf("%w: %s holds a value at revision %d", rolelease.ErrConditionFailed, op.Key, read.Seq)
 			}
 			expected[i] = read.Seq
-		} else if !read.Listed || read.Seq != op.Revision {
+		} else if read.Seq != op.Revision {
 			return nil, fmt.Errorf("%w: %s is no longer at revision %d", rolelease.ErrConditionFailed, op.Key, op.Revision)
 		}
 	}

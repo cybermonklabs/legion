@@ -79,7 +79,7 @@ func (e *Engine) completeCanonical(ctx context.Context, started generation.Resul
 			return rolelease.ConditionPending
 		}
 	case rolelease.PassEnd:
-		if err := e.endCanonical(ctx, started, key, read, record, info.StreamID); err != nil {
+		if err := e.endCanonical(ctx, started, key, read); err != nil {
 			return rolelease.ConditionPending
 		}
 		return ""
@@ -118,6 +118,7 @@ func (e *Engine) completeCanonical(ctx context.Context, started generation.Resul
 		}
 		return rolelease.ConditionPending
 	}
+	e.reconcileOwnerMarkOnStored(ctx, started, record.Role)
 	_ = e.wake(ctx, started, key)
 	return ""
 }
@@ -212,50 +213,15 @@ func (e *Engine) wake(ctx context.Context, started generation.Result, key string
 	return e.apply(ctx, started, batch)
 }
 
-func (e *Engine) endCanonical(ctx context.Context, started generation.Result, key string, read rolelease.Entry, record rolelease.SendRecord, stream string) error {
+func (e *Engine) endCanonical(ctx context.Context, started generation.Result, key string, read rolelease.Entry) error {
 	ctx = e.retryAdmission(ctx, started, key, false)
-	info, err := rolelease.ParseKey(key)
-	if err != nil {
-		return err
-	}
-	lease, err := e.leaseRead(ctx, info.Generation, record.Role)
-	if err != nil {
-		return err
-	}
-	loss, err := rolelease.DecideRecordLoss(lease, record, stream)
-	if err != nil {
-		return err
-	}
-	if loss.Write != nil {
-		if err := e.apply(ctx, started, *loss.Write); err != nil {
-			return err
-		}
-	}
-	if loss.Outcome != rolelease.ExpiryDecided && loss.Outcome != rolelease.ExpiryLossPending {
-		return ErrUnavailable
-	}
-	if loss.Notice == nil {
-		return ErrUnavailable
-	}
-	digest, err := rolelease.RecordDigest(record)
-	if err != nil {
-		return err
-	}
-	publish, marker, err := e.pendingMarker(ctx, record, rolelease.PendingSlot{Notice: loss.Notice}, digest, nil)
-	if err != nil {
-		return err
-	}
-	if marker == nil {
-		if err := e.right(ctx, started, read.Revision); err != nil {
-			return err
-		}
-		if _, err := e.pendingPublish(ctx, e.cfg.Mailbox, publish); err != nil {
-			return err
-		}
-	}
 	_, batch, err := rolelease.EndRecord(key, read, e.cfg.Clock.Now())
 	if err != nil {
 		return err
 	}
-	return e.apply(ctx, started, batch)
+	if err := e.apply(ctx, started, batch); err != nil {
+		return err
+	}
+	_, err = e.finishOwed(ctx, started, key, e.pendingStart)
+	return err
 }

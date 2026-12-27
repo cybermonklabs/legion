@@ -948,6 +948,8 @@ var (
 	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The handler
 	// checks the resolved caller with listsServiceAccount before reading anything.
 	CallerReadsNoProjectRepositories = Condition{"caller reads no project repositories"}
+	// CallerReadsNoProjectVisibility is a classification read by an authenticated caller outside its dedicated reader list.
+	CallerReadsNoProjectVisibility = Condition{"caller reads no project public visibility"}
 	// CallerConsumesNoSessionMoves is a move assignment or consume by an authenticated caller
 	// that is not a listed session watch.
 	CallerConsumesNoSessionMoves = Condition{"caller consumes no session moves"}

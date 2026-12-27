@@ -26,6 +26,9 @@ import (
 
 func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error) {
 	var opts []store.OpenOption
+	if boot.RequireKnownSchema {
+		opts = append(opts, store.WithInstalledSchemaGuard())
+	}
 	if boot.PoolBudget > 0 {
 		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
 	}

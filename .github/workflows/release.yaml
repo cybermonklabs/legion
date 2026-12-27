@@ -103,7 +103,9 @@ env:
     --patch-path tools/pinned/go-licenses/go.mod --patch-path tools/pinned/go-licenses/go.sum
     --patch-path scripts/assemble-third-party-notices.sh --patch-path .github/go-release-targets.json
     --patch-path .github/agent-secrets-client-targets.json
+    --patch-path packages/envoy-client/ --patch-path packages/cipher-client/
     -- :(exclude)packages/envoy/infra packages/envoy/ packages/contracts/ scripts/third-party-notices.ts
+    packages/envoy-client/ packages/cipher-client/
     scripts/go-third-party-notices.sh tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum
     scripts/assemble-third-party-notices.sh
     .github/go-release-targets.json .github/agent-secrets-client-targets.json

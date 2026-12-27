@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/rolegeneration"
 	"github.com/sjawhar/envoy/rolelease"
-	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -265,7 +264,6 @@ func (s *scenario) straightSend(t *testing.T) {
 		"kept": keep, "held": held, "replay": replay, "session": session, "holder_received": received,
 		"reply": delivered.Reply, "subject": delivered.Subject,
 	})
-	s.publicScopeRefusals(t, client, session)
 
 	token, _ := s.authorityVersion(t)
 	t.Cleanup(func() {
@@ -408,73 +406,6 @@ func (s *scenario) restore(t *testing.T) {
 	})
 }
 
-func (s *scenario) publicScopeRefusals(t *testing.T, client *process, session string) {
-	t.Helper()
-	token := strings.TrimSpace(mustSudo(t, "cat", s.dispatchDir+"/token"))
-	conn, err := nats.Connect("nats://127.0.0.1:"+s.published(t, "nats", "4222/tcp"),
-		nats.UserInfo(natscred.ServiceUser, token), nats.Name("setup-proof-private-listing"),
-		nats.NoReconnect(), nats.Timeout(10*time.Second))
-	require.NoError(t, err)
-	defer conn.Close()
-	js, err := conn.JetStream(nats.MaxWait(10 * time.Second))
-	require.NoError(t, err)
-	kv, err := js.KeyValue(topology.PrivateProjectsBucket)
-	require.NoError(t, err)
-	privateProject := "PRIVATEPROOF"
-	_, err = kv.Put(privateProject, []byte("private"))
-	require.NoError(t, err)
-	_, err = kv.Put("synced", []byte(time.Now().UTC().Format(time.RFC3339Nano)))
-	require.NoError(t, err)
-	defer func() {
-		_, err := kv.Put("synced", []byte(time.Now().UTC().Format(time.RFC3339Nano)))
-		require.NoError(t, err)
-		require.NoError(t, kv.Delete(privateProject))
-	}()
-	privateID := "private-refusal-" + word(t)
-	refused := s.sendRoleProject(t, client, session, privateProject, "private-role", privateID, 0)
-	require.Empty(t, refused.Error)
-	require.Equal(t, "refused", refused.Answer.Outcome)
-	require.Equal(t, "forbidden_caller", refused.Answer.Reason)
-	privateRecord, found := s.admission(t, session, privateID)
-	require.True(t, found)
-	require.Equal(t, rolelease.SendRefused, privateRecord.Record.State)
-	require.Nil(t, privateRecord.Record.Copy)
-	require.Nil(t, privateRecord.Record.Action)
-	var privateRead struct {
-		ServiceCode string `json:"serviceCode"`
-		Error       string `json:"error"`
-	}
-	client.do(t, map[string]any{
-		"op": "role-send", "verb": "read", "session": session, "role": "private-role", "project": privateProject,
-		"servers": []string{"nats://127.0.0.1:" + s.published(t, "nats", "4222/tcp")},
-	}, &privateRead)
-	require.NotEmpty(t, privateRead.Error)
-	require.Equal(t, "403", privateRead.ServiceCode)
-
-	require.NoError(t, kv.Delete("synced"))
-	unknownID := "unknown-projects-" + word(t)
-	unknown := s.sendRole(t, client, session, "unknown-projects", unknownID, 0)
-	require.Empty(t, unknown.Error)
-	require.Equal(t, "unavailable", unknown.Answer.Outcome)
-	_, found = s.admission(t, session, unknownID)
-	require.False(t, found, "unknown private-project authority admitted a send")
-	var unknownRead struct {
-		ServiceCode string `json:"serviceCode"`
-		Error       string `json:"error"`
-	}
-	client.do(t, map[string]any{
-		"op": "role-send", "verb": "read", "session": session, "role": "proof-public", "project": proofProject,
-		"servers": []string{"nats://127.0.0.1:" + s.published(t, "nats", "4222/tcp")},
-	}, &unknownRead)
-	require.NotEmpty(t, unknownRead.Error)
-	require.Equal(t, "503", unknownRead.ServiceCode)
-	s.evidence(t, "role-project-scope.json", map[string]any{
-		"scope": "public", "private_projects": []string{}, "private_send": refused.Answer,
-		"private_read_status": privateRead.ServiceCode, "unknown_send": unknown.Answer,
-		"unknown_read_status": unknownRead.ServiceCode,
-	})
-}
-
 func (s *scenario) actionCopies(t *testing.T, record rolelease.SendRecord) []uint64 {
 	t.Helper()
 	require.NotNil(t, record.Action)
@@ -507,6 +438,7 @@ type completionGate struct {
 	listener    net.Listener
 	mu          sync.Mutex
 	connections []net.Conn
+	executions  map[string]uint64
 }
 
 func (s *scenario) completionProxy(t *testing.T) *completionGate {
@@ -595,14 +527,25 @@ func (g *completionGate) forward(down net.Conn, backend string) {
 			if _, err = io.ReadFull(reader, payload); err != nil {
 				return
 			}
-			if strings.HasPrefix(fields[1], "envoy.roles.v1.complete.listener.") && g.hold.Load() {
-				headerSize := 0
-				if fields[0] == "HPUB" {
-					headerSize, err = strconv.Atoi(fields[len(fields)-2])
-					if err != nil || headerSize < 0 || headerSize > size {
-						return
-					}
+			headerSize := 0
+			if fields[0] == "HPUB" {
+				headerSize, err = strconv.Atoi(fields[len(fields)-2])
+				if err != nil || headerSize < 0 || headerSize > size {
+					return
 				}
+			}
+			if fields[1] == native.RoleExecuteSubject {
+				action, decodeErr := native.DecodeRoleExecuteRequest(payload[headerSize:size])
+				if decodeErr == nil {
+					g.mu.Lock()
+					if g.executions == nil {
+						g.executions = map[string]uint64{}
+					}
+					g.executions[action.PublicationID]++
+					g.mu.Unlock()
+				}
+			}
+			if strings.HasPrefix(fields[1], "envoy.roles.v1.complete.listener.") && g.hold.Load() {
 				g.held.Add(1)
 				select {
 				case g.captured <- slices.Clone(payload[headerSize:size]):

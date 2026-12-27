@@ -154,14 +154,14 @@ func (g *readinessGate) noteFailedRead() {
 	g.mu.Unlock()
 }
 
-func (g *readinessGate) openAfterRegistration(ctx context.Context, handler http.Handler) bool {
+func (g *readinessGate) awaitRegistration(ctx context.Context, handler http.Handler) bool {
 	select {
 	case g.registeredHandler <- handler:
 	case <-ctx.Done():
 		return false
 	}
 	<-g.pollDone
-	return g.served.Load() != nil
+	return ctx.Err() == nil
 }
 
 func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readiness.Build) {
@@ -207,7 +207,6 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readin
 			}
 		}
 		if handler != nil && err == nil && !g.assetsMissing {
-			g.served.Store(&handler)
 			g.mu.Unlock()
 			return
 		}

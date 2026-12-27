@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/roleservice/generation"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -90,23 +89,10 @@ func gapRig(t *testing.T, descriptor bool) (*rig, *gapMailbox) {
 		must(t, err)
 		state.Retention = &rolelease.RetentionDescriptor{From: 0, Through: 99, StreamID: gapOldStream, RangeID: rangeID}
 	} else {
-		lost := rolelease.SendRecord{
-			State: rolelease.SendStored, PublicationID: "gap-lost", OriginSubject: "envoy.roles.v1.send.session." + session,
-			SenderKind: rolelease.CallerSession, Route: rolelease.RouteDirect, Caller: sendCaller(), Role: role, Project: project,
-			Path: rolelease.PathCanonical, CreatedAt: now.Add(-time.Hour),
-			Copy: &rolelease.StoredCopy{StreamID: gapOldStream, Sequence: 99, StoredAt: now.Add(-time.Hour)},
-		}
+		lost := storedSend(t, "gap-lost", gapOldStream, 99)
 		r.putRecord(t, 4, rolelease.AdmissionRecord{Send: &lost})
 	}
-	lease := rolelease.Lease{Generation: 4, Role: role, Active: &rolelease.Active{
-		Pair: rolelease.Pair{Generation: 4, Count: 9}, Side: rolelease.SideRoleService,
-		Projects: map[string]rolelease.ProjectState{project: state},
-	}}
-	key, err := lease.Key()
-	must(t, err)
-	value, err := rolelease.EncodeLease(lease)
-	must(t, err)
-	r.s.Put(key, value)
+	r.putLease(t, 4, state)
 	mailbox := &gapMailbox{Mailbox: r.mail}
 	r.d = generation.New(r.o, r.s, mailbox, r.notes, fixedClock{})
 	return r, mailbox
@@ -610,7 +596,7 @@ func TestRecoveryGapRejectsADuplicateBoundBeforeAnInterveningWrite(t *testing.T)
 }
 
 func TestRecoveryGapKeepsAPersistedScalarNonceDifferentFromItsTemplate(t *testing.T) {
-	for _, mode := range []string{"existing", "old-existing", "duplicate-ack"} {
+	for _, mode := range []string{"existing", "duplicate-ack"} {
 		t.Run(mode, func(t *testing.T) {
 			r, mailbox := gapRig(t, false)
 			gapSeed(t, r, gapSubject(t), "target-seed")
@@ -627,11 +613,7 @@ func TestRecoveryGapKeepsAPersistedScalarNonceDifferentFromItsTemplate(t *testin
 				if slices.Equal(stored.Body, p.Body) {
 					stored.Body = []byte(`{"nonce":"0123456789abcdef0123456789abcdef"}`)
 				}
-				storedAt := now
-				if mode == "old-existing" {
-					storedAt = now.Add(-2 * rolelease.CopyWindow)
-				}
-				r.mail.NextStoredAt(storedAt)
+				r.mail.NextStoredAt(now)
 				ack, err := r.mail.Publish(ctx, stored)
 				must(t, err)
 				original, err = r.mail.Get(ctx, ack.Sequence)
@@ -651,6 +633,35 @@ func TestRecoveryGapKeepsAPersistedScalarNonceDifferentFromItsTemplate(t *testin
 			}
 			assertGapFrame(t, stored[1], 1)
 		})
+	}
+}
+
+func TestRecoveryGapStoresItsOwnMarkerBesideAnEarlierSendsOldOne(t *testing.T) {
+	r, _ := gapRig(t, false)
+	gapSeed(t, r, gapSubject(t), "target-seed")
+	hash := rolelease.SendKeyHash(*sendCaller(), "gap-lost")
+	digest, err := rolelease.RecordDigest(*r.record(t, 4, hash).Send)
+	must(t, err)
+	old, err := rolelease.GapMarker(role, project, rolelease.PendingNotice{
+		PublicationID: "gap-lost", Digest: digest.String(), Reason: rolelease.NoticeLost, Nonce: nonce, EvidenceStreamID: streamID,
+	})
+	must(t, err)
+	old, err = rolelease.BindRoleGapPredecessor(old, 1)
+	must(t, err)
+	r.mail.NextStoredAt(now.Add(-2 * rolelease.CopyWindow))
+	_, err = r.mail.Publish(context.Background(), old)
+	must(t, err)
+	r.mail.NextStoredAt(now)
+	result, err := r.d.Start(context.Background())
+	must(t, err)
+	stored := r.mail.Stored()
+	if !result.Serving() || len(stored) != 3 || stored[2].MsgID != old.MsgID {
+		t.Fatalf("the recovery did not store its own marker beside the earlier send's: %+v / %+v", result, stored)
+	}
+	assertGapFrame(t, stored[2], 2)
+	decision := r.record(t, 5, hash).Send.Decision
+	if decision == nil || decision.Evidence == nil || decision.Evidence.Sequence != 3 || decision.Nonce == nonce {
+		t.Fatalf("the loss took the earlier send's marker for its own: %+v", decision)
 	}
 }
 

@@ -52,6 +52,9 @@ func (state *startupState) stopEarlyHTTP() {
 		_ = state.server.Shutdown(drain)
 		_ = state.listener.Close()
 	}
+	if state.visibilityListener != nil {
+		_ = state.visibilityListener.Close()
+	}
 }
 
 func (state *startupState) exitBoot() {
@@ -236,6 +239,9 @@ func (state *startupState) serve() {
 		// kept for one release: decisions-step
 		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
+	if boot.ProjectVisibilitySocket != "" {
+		handler = projectVisibilityTransport(handler, background.PublicVisibility)
+	}
 	if !boot.MigrateStep {
 		state.server = newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
 		if boot.TestHooksEnabled {
@@ -266,14 +272,24 @@ func (state *startupState) serve() {
 	refreshRegistrySchema(ctx, registration)
 	registerPoolMetrics(met, database.Pool, registration)
 	ciInstance.set(registration.ID)
+	if boot.ProjectVisibilitySocket != "" {
+		listener, err := listenProjectVisibility(boot.ProjectVisibilitySocket)
+		if err != nil {
+			slog.Error("dispatch: listen for public visibility", "setting", projectVisibilitySocketSetting, "error", err)
+			exitAfterIntakes()
+		}
+		state.visibilityListener = listener
+	}
 	state.startEmbeddingQueue()
 	go processes.RunPrune(ctx, database.Pool, leases.registryPrune)
 	if !boot.MigrateStep {
 		state.startAnnouncer()
 	}
 	if boot.MigrateStep {
-		state.observer.Mount(mountedMethods())
-		if !state.gate.openAfterRegistration(ctx, handler) {
+		if err := state.startApplicationServing(handler); err != nil {
+			if ctx.Err() == nil {
+				slog.Error("dispatch: open application serving", "error", err)
+			}
 			exitAfterIntakes()
 		}
 		slog.Info("dispatch: readiness gate opened")
@@ -323,7 +339,12 @@ func (state *startupState) serve() {
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	if !boot.MigrateStep {
-		state.serveErr = startServing(cancel, state.server, state.listener)
+		if err := state.startApplicationServing(handler); err != nil {
+			if ctx.Err() == nil {
+				slog.Error("dispatch: open application serving", "error", err)
+			}
+			exitAfterIntakes()
+		}
 	}
 	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
 		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe))

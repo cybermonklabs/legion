@@ -26,7 +26,7 @@ type User struct {
 	// Kind is how a hub component built the user's grant, "" for a user no component built; a
 	// ClickHouse user's is KindClickHouse, whoever built it (User.granted). It is never rendered:
 	// the held render, the layout steps' refusal and the snapshot comparison read it.
-	Kind UserKind `json:"-"`
+	Kind          UserKind                `json:"-"`
 	ConsumerOwner natsgrant.ConsumerOwner `json:"-"`
 }
 
@@ -118,9 +118,9 @@ type Authorization struct {
 	// StaticPublishDeny are publish denies the render adds to every user's rules that lacks them,
 	// after the held render gives its grants, so a held grant keeps them too (WithPublishDeny).
 	// No aws:Authorization input and no start script sets it.
-	StaticPublishDeny []string `json:"-"`
-	FamilyDenies bool `json:"-"`
-	Protected *natsgrant.ProtectedConsumers `json:"-"`
+	StaticPublishDeny []string                      `json:"-"`
+	FamilyDenies      bool                          `json:"-"`
+	Protected         *natsgrant.ProtectedConsumers `json:"-"`
 }
 
 var userName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`)
@@ -515,31 +515,37 @@ func (r *Rules) object() Object {
 }
 
 func (a Authorization) StartScript(configHeader, serverArgs []string, configPath string) (string, error) {
+	script, _, err := a.StartScriptWithConfig(configHeader, serverArgs, configPath)
+	return script, err
+}
+
+// StartScriptWithConfig returns the startup script and the exact configuration it writes from one render.
+func (a Authorization) StartScriptWithConfig(configHeader, serverArgs []string, configPath string) (string, string, error) {
 	granted, err := a.validated()
 	if err != nil {
-		return "", InputErrorf("authorization", "authorization: %w", err)
+		return "", "", InputErrorf("authorization", "authorization: %w", err)
 	}
 	if configPath == "" {
-		return "", InputErrorf("configPath", "configPath is required with authorization: the start script writes the configuration there")
+		return "", "", InputErrorf("configPath", "configPath is required with authorization: the start script writes the configuration there")
 	}
 	if bus.HoldsSeed(configPath) {
-		return "", InputErrorf("configPath", "%w", SeedRefusal("configPath"))
+		return "", "", InputErrorf("configPath", "%w", SeedRefusal("configPath"))
 	}
 	for i, arg := range serverArgs {
 		if bus.HoldsSeed(arg) {
-			return "", InputErrorf("serverArgs", "%w", SeedRefusal(fmt.Sprintf("serverArgs[%d]", i)))
+			return "", "", InputErrorf("serverArgs", "%w", SeedRefusal(fmt.Sprintf("serverArgs[%d]", i)))
 		}
 		name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
 		if why, ok := authorizationFlags[name]; ok && strings.HasPrefix(arg, "-") {
-			return "", InputErrorf("serverArgs", "serverArgs[%d] sets nats-server's -%s, which %s", i, name, why)
+			return "", "", InputErrorf("serverArgs", "serverArgs[%d] sets nats-server's -%s, which %s", i, name, why)
 		}
 	}
 	if err := checkHeader(configHeader); err != nil {
-		return "", InputErrorf("configHeader", "configHeader: %w", err)
+		return "", "", InputErrorf("configHeader", "configHeader: %w", err)
 	}
 	config := granted.serverConfig(configHeader)
 	command := append([]string{"nats-server", "--config", configPath}, serverArgs...)
-	return "set -eu; printf '%s' " + ShellQuote(config) + " > " + ShellQuote(configPath) + "; exec " + ShellJoin(command), nil
+	return "set -eu; printf '%s' " + ShellQuote(config) + " > " + ShellQuote(configPath) + "; exec " + ShellJoin(command), config, nil
 }
 
 const PrivateMonitorHost = "127.0.0.1"

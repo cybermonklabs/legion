@@ -2,23 +2,55 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "roles",
-    srcs = ["command.go"],
+    srcs = [
+        "admission.go",
+        "command.go",
+    ],
     importpath = "github.com/sjawhar/envoy/infra/roles",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/rolegeneration"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/roleservice/jsstore",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsconn",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natsurl",
+        "//packages/envoy/rolegeneration",
+        "//packages/envoy/rolelease",
+        "//packages/envoy/roleturn",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
 )
 
 go_test(
     name = "roles_test",
     size = "small",
-    srcs = ["command_test.go"],
+    srcs = [
+        "admission_test.go",
+        "command_test.go",
+    ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     services = ["postgres"],  # keep
     deps = [
         ":roles",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/roleservice/jsstore",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/rolegeneration",
+        "//packages/envoy/rolelease",
+        "//packages/envoy/roleturn",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//require",
     ],
 )

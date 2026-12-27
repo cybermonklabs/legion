@@ -6,14 +6,13 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// The generation authority's database on aws:SecretsBroker's cluster, the IAM database user the provisioning job
-// makes its tables as, and the variable ECS injects the buckets user's seed into.
 const (
-	AuthorityDatabase      = "role_generation"
-	AuthorityProvisionUser = "role_generation_provision"
-	ProvisionContainerName = "provision"
-	ProvisionBucketsSeed   = "PROVISION_BUCKETS_NKEY_SEED"
-	rdsCABundle            = "/etc/ssl/rds/global-bundle.pem"
+	AuthorityDatabase       = "role_generation"
+	AuthorityProvisionUser  = "role_generation_provision"
+	ProvisionContainerName  = "provision"
+	ProvisionBucketsSeed    = "PROVISION_BUCKETS_NKEY_SEED"
+	rdsCABundle             = "/etc/ssl/rds/global-bundle.pem"
+	ProvisionAuthConfigFile = "/tmp/envoy-provision-auth.conf"
 )
 
 var provisionBuckets = []string{"envoy_interests", "envoy_roles", "envoy_sessions", "envoy_known_sessions", "envoy_ci_state"}
@@ -25,17 +24,15 @@ func AuthorityAddress(endpoint string) string {
 		"?sslmode=verify-full&sslrootcert=" + rdsCABundle
 }
 
-// ProvisionScript is what the provisioning job runs under /bin/sh -ec: the buckets the listener copies, as the hub's
-// static buckets user, whose seed only that step's environment holds, since a token file in the same environment would
-// be read first; then, as the topology service through the callout with its own token, the declared topology; then the
-// authority, created at generation 1 where it is missing. Over a provisioned store each step changes nothing and exits 0.
-func ProvisionScript(natsURLs []string, authorityAddress string) string {
+// ProvisionScript isolates the buckets credential, then applies the topology and initializes the authority.
+func ProvisionScript(natsURLs []string, authorityAddress, hubAuthConfig string) string {
 	servers := core.ShellQuote(strings.Join(natsURLs, ","))
 	buckets := ""
 	for _, b := range provisionBuckets {
 		buckets += " --bucket " + b
 	}
 	return strings.Join([]string{
+		"umask 077; printf '%s' " + core.ShellQuote(hubAuthConfig) + " > " + ProvisionAuthConfigFile,
 		"seed=$" + ProvisionBucketsSeed + "; unset " + ProvisionBucketsSeed,
 		`NATS_NKEY_SEED="$seed" envoy-infra buckets create --nats ` + servers + " --replicas 1" + buckets,
 		"unset seed",
@@ -53,6 +50,7 @@ type Provision struct {
 	AuthorityAddress string
 	BucketsSeedArn   string
 	LogGroup, Region string
+	HubAuthConfig    string
 }
 
 func ProvisionContainerDefinitions(p Provision) string {
@@ -62,8 +60,13 @@ func ProvisionContainerDefinitions(p Provision) string {
 		{Key: "image", Value: p.Image},
 		{Key: "essential", Value: true},
 		{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
-		{Key: "command", Value: []string{ProvisionScript(p.NatsURLs, p.AuthorityAddress)}},
-		{Key: "environment", Value: []core.Object{environment("AWS_REGION", p.Region)}},
+		{Key: "command", Value: []string{ProvisionScript(p.NatsURLs, p.AuthorityAddress, p.HubAuthConfig)}},
+		{Key: "environment", Value: []core.Object{
+			environment("AWS_REGION", p.Region),
+			environment("ENVOY_TOPOLOGY_SETUP", "aws"),
+			environment("ENVOY_TOPOLOGY_DENIED_FAMILIES", "own-release"),
+			environment("ENVOY_TOPOLOGY_AUTH_CONF_FILE", ProvisionAuthConfigFile),
+		}},
 		{Key: "secrets", Value: []core.Object{secret(ProvisionBucketsSeed, p.BucketsSeedArn)}},
 		{Key: "mountPoints", Value: []core.Object{reader.mount()}},
 		reader.dependsOn(),

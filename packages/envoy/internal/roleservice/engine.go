@@ -55,29 +55,43 @@ type Mailbox interface {
 // Execute waits for the listener acknowledgement, not an outcome supplied by that acknowledgement.
 // Wake builds the existing wake protocol for a canonical send's pending wake.
 // IsPublicProject adds unlisted reach only after an authoritative public answer; nil adds no reach.
+// Mark reads a session's suspend mark behind a fence that the call itself takes, or behind a standing
+// one where its last argument is false. A daemon's send to a lapsed holder then waits on the mark, so
+// set it only once every daemon that sends takes a stored answer for a marked holder. MarkApplies
+// answers whether that mark covers a project, from the holder's projects and never from the caller's.
+// KeptLane reads the cursor of the kept lane on a subject.
+// OwnerMarks enables R11 owner-lane mark reconciliation when non-nil.
+// Without Mark, MarkApplies or KeptLane, what it would have shown stays unknown.
 type Config struct {
-	Attempt          context.Context
-	Generation       GenerationDriver
-	Store            rolelease.Bucket
-	Mailbox          Mailbox
-	Notifications    Mailbox
-	Presence         rolelease.Presence
-	RetryClock       clock.Clock
-	Capacity         func(context.Context, string) (int64, error)
-	Clock            rolelease.Clock
-	Legacy           func(context.Context, string) (*rolelease.HolderSnapshot, error)
-	Budget           func(context.Context, string) (bool, time.Duration, error)
-	Execute          func(context.Context, native.RoleExecuteRequest) error
-	Wake             func(context.Context, rolelease.SendRecord) (string, []byte, error)
-	IsPublicProject  func(context.Context, string) (bool, error)
-	StoreTimeout     time.Duration
-	LegacyRoleRoute  bool
+	Attempt         context.Context
+	Generation      GenerationDriver
+	Store           rolelease.Bucket
+	Mailbox         Mailbox
+	Notifications   Mailbox
+	Presence        rolelease.Presence
+	RetryClock      clock.Clock
+	Capacity        func(context.Context, string) (int64, error)
+	Clock           rolelease.Clock
+	Legacy          func(context.Context, string) (*rolelease.HolderSnapshot, error)
+	Budget          func(context.Context, string) (bool, time.Duration, error)
+	Execute         func(context.Context, native.RoleExecuteRequest) error
+	Wake            func(context.Context, rolelease.SendRecord) (string, []byte, error)
+	IsPublicProject func(context.Context, string) (bool, error)
+	Mark            func(context.Context, string, bool) (rolelease.MarkEvidence, error)
+	MarkApplies     func(context.Context, string, string) (rolelease.MarkApplicability, error)
+	KeptLane        func(context.Context, string, string) (*rolelease.LaneCursor, error)
+	OwnerMarks      *OwnerMarksConfig
+	ControlLimit    uint64
+	ControlEnded    func(context.Context, rolelease.Entry, rolelease.ControlOperation) (bool, error)
+	StoreTimeout    time.Duration
+	LegacyRoleRoute bool
 }
 
 // Engine owns no connection and survives no serving-attempt replacement.
 type Engine struct {
-	cfg Config
-	retries *storeRetries
+	cfg        Config
+	retries    *storeRetries
+	ownerMarks *ownerMarksState
 }
 
 // New requires attempt dependencies and creates no durable state; public authority is optional.
@@ -88,7 +102,16 @@ func New(cfg Config) (*Engine, error) {
 	if (cfg.RetryClock == nil) != (cfg.Capacity == nil) {
 		return nil, errors.New("roleservice: retry clock and capacity reader must be supplied together")
 	}
+	if cfg.OwnerMarks != nil {
+		interval := cfg.OwnerMarks.RestoreInterval
+		if interval < 0 || interval >= rolelease.CopyWindow || interval != 0 && interval%time.Second != 0 {
+			return nil, errors.New("roleservice: owner wake restore interval must be whole seconds below 72 hours, or zero for the default")
+		}
+	}
 	e := &Engine{cfg: cfg}
+	if cfg.OwnerMarks != nil {
+		e.ownerMarks = newOwnerMarksState()
+	}
 	if cfg.RetryClock != nil {
 		e.retries = newStoreRetries(cfg.Attempt, cfg.RetryClock, cfg.StoreTimeout, cfg.Capacity)
 	}
@@ -183,6 +206,9 @@ func (e *Engine) get(ctx context.Context, key string) (rolelease.Entry, bool, er
 		return rolelease.Entry{}, false, err
 	}
 	entry, err = e.cfg.Store.Get(ctx, key)
+	if errors.Is(err, rolelease.ErrNotFound) {
+		return rolelease.Entry{}, false, fmt.Errorf("%w: the leader did not confirm that %s is absent: %v", ErrUnavailable, key, err)
+	}
 	return entry, err == nil && !entry.Deleted, err
 }
 
@@ -243,6 +269,39 @@ func (e *Engine) projects(ctx context.Context, c Caller, project string) ([]stri
 	}
 }
 
+func (e *Engine) markEvidence(ctx context.Context, session string, decisionFence bool) rolelease.MarkEvidence {
+	if e.cfg.Mark == nil {
+		return rolelease.MarkEvidence{}
+	}
+	evidence, err := e.cfg.Mark(ctx, session, decisionFence)
+	if err != nil {
+		return rolelease.MarkEvidence{}
+	}
+	return evidence
+}
+
+// holderState reads the mark only of a holder that is not live, since each fresh read stores a fence.
+func (e *Engine) holderState(ctx context.Context, holder rolelease.Holder, now time.Time) (rolelease.HolderState, rolelease.MarkEvidence, error) {
+	state, err := rolelease.HolderStateOf(ctx, holder, e.cfg.Presence, rolelease.MarkEvidence{}, now)
+	if err != nil || state == rolelease.HolderLive || e.cfg.Mark == nil {
+		return state, rolelease.MarkEvidence{}, err
+	}
+	mark := e.markEvidence(ctx, holder.Session, true)
+	state, err = rolelease.HolderStateOf(ctx, holder, e.cfg.Presence, mark, now)
+	return state, mark, err
+}
+
+func (e *Engine) markApplicability(ctx context.Context, session, project string) rolelease.MarkApplicability {
+	if e.cfg.MarkApplies == nil {
+		return rolelease.MarkApplicability{}
+	}
+	applies, err := e.cfg.MarkApplies(ctx, session, project)
+	if err != nil {
+		return rolelease.MarkApplicability{}
+	}
+	return applies
+}
+
 func sender(c Caller, projects []string) rolelease.VerifiedSender {
 	effective := rolelease.VerifiedCaller{Kind: rolelease.CallerKind(c.Effective.Kind), Identity: c.Effective.Identity, Session: c.Effective.Session, Process: c.Effective.Process, Projects: projects}
 	if c.Outer.Kind == "listener" && c.Effective.Kind != "listener" {
@@ -283,7 +342,7 @@ func admission(read rolelease.Entry) (rolelease.SendRecord, error) {
 }
 
 func openAction(record rolelease.SendRecord) bool {
-	return record.Path == rolelease.PathAction && !record.Converted() && (record.State == rolelease.SendAccepting || record.State == rolelease.SendUncertain)
+	return record.Path == rolelease.PathAction && !record.Converted && (record.State == rolelease.SendAccepting || record.State == rolelease.SendUncertain)
 }
 
 func unavailable(id string, condition rolelease.SendCondition, legacy bool) native.RoleSendAnswer {

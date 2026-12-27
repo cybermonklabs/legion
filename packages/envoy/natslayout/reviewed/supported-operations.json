@@ -1893,6 +1893,48 @@
   },
   {
     "kind": "role-service-storage",
+    "operation": "request",
+    "subject": "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.readiness",
+    "crosses": true
+  },
+  {
+    "kind": "role-service-storage",
+    "operation": "request",
+    "subject": "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.marks-reconciled",
+    "crosses": true
+  },
+  {
+    "kind": "role-service-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_session_marks",
+    "crosses": true
+  },
+  {
+    "kind": "role-service-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_marks",
+    "crosses": true
+  },
+  {
+    "kind": "role-service-storage",
+    "operation": "request",
+    "subject": "$JS.API.DIRECT.GET.KV_envoy_session_marks",
+    "crosses": true
+  },
+  {
+    "kind": "role-service-storage",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.KV_envoy_session_marks.envoy-roles-envoy_session_marks",
+    "crosses": true
+  },
+  {
+    "kind": "role-service-storage",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_session_marks.envoy-roles-envoy_session_marks",
+    "crosses": true
+  },
+  {
+    "kind": "role-service-storage",
     "operation": "kv-put",
     "subject": "$KV.envoy_role_leases.adm.1.oracle",
     "crosses": true
@@ -1907,6 +1949,12 @@
     "kind": "role-service-storage",
     "operation": "kv-put",
     "subject": "$KV.envoy_sender_budget.ses_oracle",
+    "crosses": true
+  },
+  {
+    "kind": "role-service-storage",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_session_marks.roles-fence",
     "crosses": true
   },
   {
@@ -2063,13 +2111,13 @@
     "kind": "role-service-storage",
     "operation": "stored-publish",
     "subject": "notifications.legion.wake",
-    "crosses": false
+    "crosses": true
   },
   {
     "kind": "role-service-storage",
     "operation": "stored-publish",
     "subject": "notifications.envoy.ownerwake.owner",
-    "crosses": false
+    "crosses": true
   },
 
   { "kind": "operator", "operation": "request", "subject": "$JS.API.INFO", "crosses": true },

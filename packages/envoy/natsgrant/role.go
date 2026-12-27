@@ -11,6 +11,12 @@ import (
 const (
 	RoleRPCInbox     = ReplyRoot + ".role-rpc.service"
 	RoleStorageInbox = ReplyRoot + ".role-storage.service"
+	// RoleMarksReader is the role service's durable on the marks stream. The role service reads it
+	// and never creates it: no ordinary identity creates a consumer in the account that holds the
+	// marks, so provisioning makes it.
+	RoleMarksReader = "envoy-roles-" + native.MarksBucket
+	// RoleMarksFence is the only key of the marks bucket the role service writes.
+	RoleMarksFence = kvSubjects + native.MarksBucket + ".roles-fence"
 )
 
 var roleReplyAccountWords = []string{
@@ -38,6 +44,8 @@ func RoleRPC() Permissions {
 		native.RoleServicePrefix + native.RoleReadVerb + ".>",
 		native.RoleServicePrefix + native.RoleSendVerb + ".>",
 		native.RoleServicePrefix + native.RoleCompleteVerb + ".listener.>",
+		native.RoleServicePrefix + native.RoleClaimVerb + "." + native.RoleCallerListener + ".*.*",
+		native.RoleServicePrefix + native.RoleReleaseVerb + "." + native.RoleCallerListener + ".*.*",
 	}
 	for _, verb := range []string{"PING", "INFO", "STATS"} {
 		subscribe = append(subscribe,
@@ -89,10 +97,20 @@ func RoleStorage() Permissions {
 		native.OwnerWakePrefix+"*",
 		native.RoleExecuteSubject,
 	)
-	for _, bucket := range []string{bus.RoleClaimBucket, bus.SessionBucket, bus.KnownSessionBucket, bus.InterestBucket, bus.PrivateProjectsBucket, native.PresenceBucket, topology.SenderBudgetBucket} {
+	for _, bucket := range []string{bus.RoleClaimBucket, bus.SessionBucket, bus.KnownSessionBucket, bus.InterestBucket, bus.PrivateProjectsBucket, native.PresenceBucket, topology.SenderBudgetBucket, native.MarksBucket} {
 		publish = append(publish, KVRead(bucket)...)
 	}
 	publish = append(publish, kvSubjects+topology.SenderBudgetBucket+".*")
+	marks := kvStream + native.MarksBucket
+	fanoutKeyGet := jsAPI + "DIRECT.GET." + kvStream + topology.FanoutStateBucket + "." + kvSubjects + topology.FanoutStateBucket + "."
+	publish = append(publish,
+		fanoutKeyGet+bus.FanoutReadinessKey,
+		fanoutKeyGet+native.MarksReconciledKey,
+		RoleMarksFence,
+		jsAPI+"DIRECT.GET."+marks,
+		jsAPI+"CONSUMER.INFO."+marks+"."+RoleMarksReader,
+		jsAPI+"CONSUMER.MSG.NEXT."+marks+"."+RoleMarksReader,
+	)
 	return built(Permissions{
 		Publish:     publish,
 		Subscribe:   []string{RoleStorageInbox + ".>"},
@@ -151,4 +169,12 @@ func ListenerExecutor(machineID string) (Permissions, error) {
 			reply + ".>",
 		},
 	}), nil
+}
+
+func listenerControlSubjects(machineID string) []string {
+	id := bus.ListenerSpelling(machineID)
+	return []string{
+		native.RoleServicePrefix + native.RoleClaimVerb + "." + native.RoleCallerListener + "." + id + ".*",
+		native.RoleServicePrefix + native.RoleReleaseVerb + "." + native.RoleCallerListener + "." + id + ".*",
+	}
 }

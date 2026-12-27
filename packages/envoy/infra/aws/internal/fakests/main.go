@@ -5,10 +5,9 @@
 // SigningAlgorithm, one other than RS256 or ES384, no audience, or a lifetime outside 60 to 3600 seconds (300 where
 // none is named), and it signs with the algorithm the request names. It reads the caller's access key from the
 // credential of the request's SigV4 Authorization header, and names the IAM role that --role maps that key to in the
-// token's sub and in the principal_id of its https://sts.amazonaws.com/ claim; it refuses a key no --role names with
-// InvalidClientTokenId, as STS refuses an unknown key. It does not verify the signature. It serves its discovery
-// document and its key set, one RS256 key and one ES384 key, under --issuer, and writes one JSON line to stdout for
-// each call it answers.
+// principal_id of its https://sts.amazonaws.com/ claim. Its sub is independently session-shaped. It refuses a key
+// no --role names with InvalidClientTokenId. It does not verify SigV4. Its proof endpoints control signed claims
+// and discovery availability so the rendered receiver exercises its real verifier.
 package main
 
 import (
@@ -51,6 +50,9 @@ func (r roles) Set(value string) error {
 }
 
 func main() {
+	if runTransportMode() {
+		return
+	}
 	mapped := roles{}
 	listen := flag.String("listen", ":443", "the address it serves HTTPS on")
 	certFile := flag.String("cert", "", "the server certificate's PEM file")
@@ -86,8 +88,10 @@ type server struct {
 	signers map[string]jose.Signer
 	keys    jose.JSONWebKeySet
 
-	mu  sync.Mutex
-	log *json.Encoder
+	discoveryDown bool
+	jwksDown      bool
+	mu            sync.Mutex
+	log           *json.Encoder
 }
 
 func newServer(issuer string, mapped roles, log io.Writer) (*server, error) {
@@ -121,7 +125,17 @@ func newServer(issuer string, mapped roles, log io.Writer) (*server, error) {
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
+	case strings.HasPrefix(r.URL.Path, "/proof/"):
+		s.proof(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/.well-known/openid-configuration":
+		s.mu.Lock()
+		down := s.discoveryDown
+		s.mu.Unlock()
+		fmt.Fprintf(os.Stderr, "proof-issuer-read discovery unavailable=%t\n", down)
+		if down {
+			http.Error(w, "discovery unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		writeJSON(w, map[string]any{
 			"issuer":                                s.issuer,
 			"jwks_uri":                              s.issuer + "/.well-known/jwks.json",
@@ -130,6 +144,14 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"id_token_signing_alg_values_supported": []string{"RS256", "ES384"},
 		})
 	case r.Method == http.MethodGet && r.URL.Path == "/.well-known/jwks.json":
+		s.mu.Lock()
+		down := s.jwksDown
+		s.mu.Unlock()
+		fmt.Fprintf(os.Stderr, "proof-issuer-read jwks unavailable=%t\n", down)
+		if down {
+			http.Error(w, "keys unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		writeJSON(w, s.keys)
 	case r.Method == http.MethodPost && r.URL.Path == "/":
 		s.answer(w, r)
@@ -216,7 +238,7 @@ func (s *server) answer(w http.ResponseWriter, r *http.Request) {
 	}
 	account, _, _ := strings.Cut(strings.TrimPrefix(call.Role, "arn:aws:iam::"), ":")
 	token, err := jwt.Signed(signer).Claims(map[string]any{
-		"iss": s.issuer, "sub": call.Role, "aud": audience, "iat": call.IssuedAt, "exp": call.Expires, "jti": randomID(),
+		"iss": s.issuer, "sub": "sts-session:" + call.Role, "aud": audience, "iat": call.IssuedAt, "exp": call.Expires, "jti": randomID(),
 		"https://sts.amazonaws.com/": map[string]any{
 			"aws_account": account, "principal_id": call.Role, "source_region": region(r.Header.Get("Authorization")),
 		},

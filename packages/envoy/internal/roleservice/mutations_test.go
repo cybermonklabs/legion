@@ -56,7 +56,7 @@ func mutationCopy(t *testing.T, r *engineRig, publication string, accepting bool
 		PublicationID: publication, OriginSubject: "envoy.roles.v1.send.session." + testSession + "." + r.caller.Outer.ContextID,
 		StatedSender: testSession, SenderKind: rolelease.CallerSession, Route: rolelease.RouteDirect, Caller: &caller,
 		Role: testRole, Project: "INFRA", Envelope: r.request.Envelope, CreatedAt: r.clock.now,
-	})
+	}, rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -529,8 +529,10 @@ func mutationPendingRefusal(t *testing.T, r *engineRig, copy rolelease.MailboxCo
 	t.Helper()
 	lease := mutationStoredLease(t, r)
 	state := lease.Active.Projects["INFRA"]
+	caller := rolelease.SendingCaller{Kind: rolelease.CallerSession, Identity: testSession, Session: testSession}
 	state.Pending = &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
-		PublicationID: copy.PublicationID, StreamID: testStream, Subject: copy.Subject, Sequence: copy.Sequence,
+		PublicationID: copy.PublicationID, Digest: copy.Digest.String(), IDHash: rolelease.SendKeyHash(caller, copy.PublicationID),
+		StreamID: testStream, Subject: copy.Subject, Sequence: copy.Sequence,
 		Reason: "unsupported_input", Nonce: strings.Repeat("c", 32), Holder: testSession, Pair: lease.Active.Pair,
 	}}
 	lease.Active.Projects["INFRA"] = state

@@ -85,29 +85,38 @@ func TestLoadHoldsTheMachineIDToItsModesDurableName(t *testing.T) {
 
 func TestLoadReadsTheListenerRole(t *testing.T) {
 	for _, test := range []struct {
-		role, names, maxAge string
-		host                bool
-		refused             []string
+		role, names, maxAge, allowMsgTTL string
+		host, dispatch                   bool
+		refused                          []string
 	}{
 		{role: "", host: false},
 		{role: "host", host: true},
 		{role: "host", names: "fixed", host: true},
 		{role: "", names: "fresh", host: false},
 		{role: "", maxAge: "24h", host: false},
+		{role: "dispatch", dispatch: true},
+		{role: "dispatch", names: "fresh", dispatch: true},
+		{role: "dispatch", maxAge: "24h", dispatch: true},
+		{role: "dispatch", allowMsgTTL: "true", dispatch: true},
 		{role: "Host", refused: []string{"ENVOY_LISTENER_ROLE", `"Host"`}},
+		{role: "Dispatch", refused: []string{"ENVOY_LISTENER_ROLE", `"Dispatch"`}},
 		{role: "hub", refused: []string{"ENVOY_LISTENER_ROLE", `"hub"`}},
 		{role: " host", refused: []string{"ENVOY_LISTENER_ROLE", `" host"`}},
+		{role: " dispatch", refused: []string{"ENVOY_LISTENER_ROLE", `" dispatch"`}},
 		{role: "host\n", refused: []string{"ENVOY_LISTENER_ROLE", `"host\n"`}},
+		{role: "dispatch\n", refused: []string{"ENVOY_LISTENER_ROLE", `"dispatch\n"`}},
 		{role: " ", refused: []string{"ENVOY_LISTENER_ROLE", `" "`}},
 		{role: "host", names: "fresh", refused: []string{"ENVOY_LISTENER_ROLE=host", consumernames.ModeEnvVar + "=fresh"}},
 		{role: "host", maxAge: "24h", refused: []string{"ENVOY_LISTENER_ROLE=host", bus.SessionMaxAgeEnvVar + "=24h"}},
+		{role: "host", allowMsgTTL: "true", refused: []string{bus.NotificationsAllowMsgTTLEnvVar}},
 	} {
-		t.Run(fmt.Sprintf("role %q names %q max age %q", test.role, test.names, test.maxAge), func(t *testing.T) {
+		t.Run(fmt.Sprintf("role %q names %q max age %q ttl %q", test.role, test.names, test.maxAge, test.allowMsgTTL), func(t *testing.T) {
 			t.Setenv("ENVOY_MACHINE_ID", "test-machine")
 			t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
 			t.Setenv("ENVOY_LISTENER_ROLE", test.role)
 			t.Setenv(consumernames.ModeEnvVar, test.names)
 			t.Setenv(bus.SessionMaxAgeEnvVar, test.maxAge)
+			t.Setenv(bus.NotificationsAllowMsgTTLEnvVar, test.allowMsgTTL)
 			service, err := Load(9020)
 			if test.refused != nil {
 				if err == nil {
@@ -120,8 +129,37 @@ func TestLoadReadsTheListenerRole(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || service.HostListener != test.host {
-				t.Fatalf("Load = host listener %v, %v; want %v", service.HostListener, err, test.host)
+			if err != nil || service.HostListener != test.host || service.DispatchListener != test.dispatch {
+				t.Fatalf("Load = host %v dispatch %v, %v; want host %v dispatch %v",
+					service.HostListener, service.DispatchListener, err, test.host, test.dispatch)
+			}
+		})
+	}
+}
+
+func TestLoadReadsRoleControlCutover(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		values map[string]string
+		want   bool
+	}{
+		{"unset", nil, false},
+		{"empty", map[string]string{bus.RoleControlCutoverEnvVar: ""}, false},
+		{"false", map[string]string{bus.RoleControlCutoverEnvVar: "false"}, false},
+		{"true", map[string]string{bus.RoleControlCutoverEnvVar: "true"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service, err := loadWith(t, tc.values)
+			if err != nil || service.RoleControlCutover != tc.want {
+				t.Fatalf("Load = RoleControlCutover %t, err %v; want %t", service.RoleControlCutover, err, tc.want)
+			}
+		})
+	}
+	for _, value := range []string{"TRUE", "FALSE", "1", "0", "on", "off", " true", "false\n"} {
+		t.Run(bus.RoleControlCutoverEnvVar+"="+value, func(t *testing.T) {
+			_, err := loadWith(t, map[string]string{bus.RoleControlCutoverEnvVar: value})
+			if err == nil || !strings.Contains(err.Error(), bus.RoleControlCutoverEnvVar) || !strings.Contains(err.Error(), strconv.Quote(value)) {
+				t.Fatalf("Load error = %v; want refusal naming %s and %q", err, bus.RoleControlCutoverEnvVar, value)
 			}
 		})
 	}
@@ -238,7 +276,7 @@ func loadWith(t *testing.T, values map[string]string) (Service, error) {
 	t.Helper()
 	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
 	t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
-	for _, name := range []string{"ENVOY_NATS_REPLICAS", "ENVOY_STREAM_MAX_BYTES", "ENVOY_SESSION_MAX_AGE", "ENVOY_NOTIFICATIONS_RETENTION", ProfilePortEnvVar, RelayLogEnvVar, "ENVOY_LISTEN_HOST"} {
+	for _, name := range []string{"ENVOY_NATS_REPLICAS", "ENVOY_STREAM_MAX_BYTES", "ENVOY_SESSION_MAX_AGE", "ENVOY_NOTIFICATIONS_RETENTION", bus.NotificationsAllowMsgTTLEnvVar, bus.ListenerRoleEnvVar, bus.RoleControlCutoverEnvVar, ProfilePortEnvVar, RelayLogEnvVar, "ENVOY_LISTEN_HOST"} {
 		if value, ok := values[name]; ok {
 			t.Setenv(name, value)
 		} else {

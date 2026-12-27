@@ -219,6 +219,9 @@ type routeRow struct {
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
+
+	PublicVisibilityReadersReach bool
+
 	// (`session_id`), which withinSessionScope holds a credential that proved a session to;
 	SessionPath string
 	IDs         *idRoute

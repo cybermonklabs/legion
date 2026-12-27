@@ -1,0 +1,9 @@
+--- a/tests/models/role-epoch/lease_marks.qnt
++++ b/tests/models/role-epoch/lease_marks.qnt
+@@ -66,4 +66,4 @@
+     val scope = mark.projects
+-    val duplicate = woke(m, id)
+-    val wake = { pub: pub, binding: mark.binding, n: mark.n, project: m.mail.get(pub).project, revision: 0 }
++    val duplicate = false
++    val wake = { pub: pub, binding: mark.binding, n: mark.n, project: m.mail.get(pub).project, revision: m.log.seq }
+     if (not(scope.contains(m.mail.get(pub).project)) or duplicate) m

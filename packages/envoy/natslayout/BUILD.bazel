@@ -30,17 +30,20 @@ go_test(
     srcs = [
         "layout_test.go",
         "role_graph_test.go",
+        "role_marks_live_test.go",
         "step_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":natslayout"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout/reviewed",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
         "@com_github_stretchr_testify//require",
     ],
 )

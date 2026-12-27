@@ -95,6 +95,7 @@ type brokerBuild struct {
 	logs                                                   *cloudwatch.LogGroup
 	lb                                                     *brokerLoadBalancer
 	service                                                *ecs.Service
+	task                                                   *ecs.TaskDefinition
 	cloudmap                                               *servicediscovery.Service
 }
 
@@ -398,6 +399,7 @@ func (b *brokerBuild) newService() error {
 	if err != nil {
 		return err
 	}
+	b.task = task
 	if b.db.writer != nil {
 		serviceWaits = append(serviceWaits, b.db.writer)
 	}

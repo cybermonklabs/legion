@@ -10,11 +10,14 @@ const (
 	RoleReadVerb               = "read"
 	RoleSendVerb               = "send"
 	RoleCompleteVerb           = "complete"
+	RoleClaimVerb              = "claim"
+	RoleReleaseVerb            = "release"
 	HeaderRoleAuthority        = "Envoy-Role-Authority"
 	RoleListenerContextDomain  = "envoy-listener-context-v1"
 	RoleServiceProtocol        = 1
 	RoleServiceRequestMaxBytes = 1048576
 	RoleServiceAnswerMaxBytes  = 16384
+	RoleControlAnswerMaxBytes  = 131072
 	RoleAuthorityMaxBytes      = 16384
 	RoleServiceTextMaxBytes    = 4096
 	RoleActionWindowMS         = 255600000
@@ -71,10 +74,11 @@ const (
 	RoleSendRefusalForbiddenCaller = "forbidden_caller"
 	RoleSendRefusalForbiddenMode   = "forbidden_mode"
 	RoleSendRefusalNoSourceSession = "no_source_session"
+	RoleSendRefusalTooLarge        = "too_large"
 )
 
 // roleSendRefusals is every word, in ROLE_SEND_REFUSALS's order.
-var roleSendRefusals = []string{RoleSendRefusalSessionStopped, RoleSendRefusalUnclaimed, RoleSendRefusalHolderLapsed, RoleSendRefusalLost, RoleSendRefusalSenderMismatch, RoleSendRefusalForbiddenCaller, RoleSendRefusalForbiddenMode, RoleSendRefusalNoSourceSession}
+var roleSendRefusals = []string{RoleSendRefusalSessionStopped, RoleSendRefusalUnclaimed, RoleSendRefusalHolderLapsed, RoleSendRefusalLost, RoleSendRefusalSenderMismatch, RoleSendRefusalForbiddenCaller, RoleSendRefusalForbiddenMode, RoleSendRefusalNoSourceSession, RoleSendRefusalTooLarge}
 
 const (
 	RoleUnavailableSenderRateLimited = "sender_rate_limited"
@@ -112,7 +116,49 @@ const (
 	RoleCompletionAnswerAccepted    = "accepted"
 	RoleCompletionAnswerUnavailable = "unavailable"
 	RoleCompletionAnswerRefused     = "refused"
+	RoleCompletionAnswerClosed      = "closed"
 )
 
 // roleCompletionAnswers is every word, in ROLE_COMPLETION_ANSWERS's order.
-var roleCompletionAnswers = []string{RoleCompletionAnswerAccepted, RoleCompletionAnswerUnavailable, RoleCompletionAnswerRefused}
+var roleCompletionAnswers = []string{RoleCompletionAnswerAccepted, RoleCompletionAnswerUnavailable, RoleCompletionAnswerRefused, RoleCompletionAnswerClosed}
+
+const (
+	RoleCompletionCallbackControlStart  = "control_start"
+	RoleCompletionCallbackControlResult = "control_result"
+	RoleCompletionCallbackExecutorEnded = "executor_ended"
+)
+
+// roleCompletionCallbacks is every word, in ROLE_COMPLETION_CALLBACKS's order.
+var roleCompletionCallbacks = []string{RoleCompletionCallbackControlStart, RoleCompletionCallbackControlResult, RoleCompletionCallbackExecutorEnded}
+
+const (
+	RoleControlOutcomeDone        = "done"
+	RoleControlOutcomeRefused     = "refused"
+	RoleControlOutcomeUnavailable = "unavailable"
+)
+
+// roleControlOutcomes is every word, in ROLE_CONTROL_OUTCOMES's order.
+var roleControlOutcomes = []string{RoleControlOutcomeDone, RoleControlOutcomeRefused, RoleControlOutcomeUnavailable}
+
+const (
+	RoleControlUnavailablePending        = "pending"
+	RoleControlUnavailableEffectUnknown  = "effect_unknown"
+	RoleControlUnavailableLeaseStoreFull = "lease_store_full"
+	RoleControlUnavailableNoExecutor     = "no_executor"
+	RoleControlUnavailableHeadClosed     = "head_closed"
+)
+
+// roleControlUnavailableReasons is every word, in ROLE_CONTROL_UNAVAILABLE_REASONS's order.
+var roleControlUnavailableReasons = []string{RoleControlUnavailablePending, RoleControlUnavailableEffectUnknown, RoleControlUnavailableLeaseStoreFull, RoleControlUnavailableNoExecutor, RoleControlUnavailableHeadClosed}
+
+const (
+	RoleControlKindControl       = "control"
+	RoleControlKindRenewal       = "renewal"
+	RoleControlKindReap          = "reap"
+	RoleControlKindTakeover      = "takeover"
+	RoleControlKindClearingReset = "clearing_reset"
+	RoleControlKindMoveReset     = "move_reset"
+)
+
+// roleControlExecuteKinds is every word, in ROLE_CONTROL_EXECUTE_KINDS's order.
+var roleControlExecuteKinds = []string{RoleControlKindControl, RoleControlKindRenewal, RoleControlKindReap, RoleControlKindTakeover, RoleControlKindClearingReset, RoleControlKindMoveReset}

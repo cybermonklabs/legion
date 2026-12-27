@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Role marks reads qualify their own stream identity, creation history and ended
+  reconciliation generation without requiring fan-out metadata access. Discovery
+  finds existing-key rewrites and restarts its scan after a replaced history.
+  The role storage profile imports only its declared marks calls and owner-wake
+  publication; role-service wake keys use guarded persistent lease-bucket storage.
+time: 2026-12-27T06:41:00Z
+custom:
+    Issue: INFRA-9913

@@ -189,6 +189,64 @@ The four recipient-refusal faults:
 - `expiry-decides-pending-refusal`: expiry takes a pending refusal's slot as empty; `oneDecisionPerMessage`.
 - `refusal-earns-delivery-credit`: a handled receipt credits a copy whose refusal is pending; `refusalEarnsNoCredit`.
 
+## Suspend marks and mark reads
+
+The suspend-mark and mark-read corpora use the same lease, mailbox, admission records, epoch history and replica value as the baseline model.
+`lease_mark_log.qnt` holds the mark state, `lease_marks.qnt` the decisions and `lease_mark_schedules.qnt` the schedules and fairness.
+The properties are in `role_epoch_lease.qnt` with the other properties of the composed model.
+A trace takes one of 10 suspend-mark or 18 mark-read scenarios: a fixed run of 24 steps, after which only the minute pass, the soft claim's one retry, view catch-up and repair go on.
+The focus modules `role_epoch_lease_suspend` and `role_epoch_lease_markread` start one corpus each, and `role_epoch_lease_marks_finite` starts either, for TLC.
+The baseline focus list and sample draw do not include them.
+
+Modules that feed the TLA+ compiler reach each definition and state variable by one name.
+The composition therefore imports `role_epoch` and the mark modules unqualified, and the claims model's start, step and properties have names that do not clash with the composition's.
+The main and finite modules import the composed model as `S` and come after the focus modules in the compiler's order.
+Without this, the compiler gives one definition two copies and can lose the copy that a property names.
+
+The start uses `startLease`, while each step uses `apply`, because the TLA+ compiler rewrites start assignments as equations.
+Both assign the same seven lease variables, but no action serves both parts of the model.
+
+The supplied project set belongs to the mark that stands.
+It is an approved model input, not a choice of runtime entitlement authority.
+Two marks of one session use different project sets, and a rewrite of the same binding and N keeps the first wake identity.
+A second binding can start again at N = 1; an end of the earlier binding does not end that mark.
+
+`suspendMarkClaims` keeps the standing mark out of the lease and epoch, permits only another session's hard takeover while it stands, and restores ordinary soft-claim and reap rules when it reads ended or confirmed absent.
+The holder's own claims and releases keep the lease claim rules.
+`suspendMarkWakes` checks project scope and one first wake per publication, binding and N.
+The five separate faults are `soft-claim-takes-marked-holder`, `reap-takes-marked-holder`, `mark-protects-after-end`, `wake-scoped-by-other-mark` and `same-n-retry-wakes-again`.
+
+The mark-read corpus separates admission, mailbox copy storage, the index write and the SEND compare-and-set to stored.
+A mark learned before that last step therefore changes the store-time wake decision without changing the committed send answer.
+Each replica can read a leader, a lagging follower, an incomplete snapshot or a deposed leader.
+The marks stream can be full, missing, held by `hold.barrier`, session-held, unreconciled, undecodable or unreadable.
+A repair deletes and restores the stream under a new identity; the owner writes the mark back before reconciliation finishes.
+
+| Property | Outcome |
+| --- | --- |
+| `P0` | No none-waits answer while visible pre-mark mail waits; each answer uses its own fresh lease fence and at-or-above read. |
+| `P1a` | A visible standing mark in the read taken at CAS-to-stored requires its wake at that step. If no read was taken, the leader view is the basis. |
+| `P1b` | Visible waiting mail eventually gets its wake unless that mark ends, the mail is handled or expires, or a hard takeover takes the role. |
+| `P2` | A standing mark applied before a decision protects its holder against a soft claim, reap or gone result. |
+| `P3` | Withheld wake and answer work is eventually given or dropped; a drop does not excuse `P1b`. |
+| `P4` | Each role-taking decision has its own landed fresh marks fence and accepted at-or-above read, even at a full bucket. |
+| `P5` | A lapsed unmarked holder's soft claim proceeds under ordinary rules once its fresh fence lands after room and readability return. |
+
+The temporal properties assume weak fairness on each replica's minute pass, view catch-up and soft-claim retry, on the end of unreadability, the owner's writeback and the restore, and on the schedule's own steps: ten terms.
+`P1b` and `P3` state their formula for each message, binding and N.
+After the 24 steps only the retry and the owner's writeback allocate a sequence number, each at most once, so the state space is finite.
+
+The six safety properties are `temporal` as `always` of a state predicate in the main and finite modules, so that TLC checks them there with the other three and the baseline's exhaustive module stays as it is.
+The manifest's `marks` leg at `ci`, and its `suspend-marks` and `mark-reads` legs at `deep`, check the nine properties and the sixteen faults.
+
+`TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItSuspendMarks` and `TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksItMarkReads` check the safety properties in Go on every state of 200 traces, that the traces reach every scenario and that each reaches its last step, and that each safety fault gives a trace that breaks its property.
+TLC alone decides `P1b`, `P3`, `P5` and their faults, since a finite trace shows no liveness.
+`TestTheRoleEpochCodeFollowsTheOneHolderModelSuspendMarks` and `TestTheRoleEpochCodeFollowsTheOneHolderModelMarkReads` replay up to two traces of each scenario against `rolelease`'s decisions and `jsstore.MarksReader` over NATS.
+A responder in the test answers the reader's direct gets from the stored records, or from a cut of them for a lagging, deposed or incomplete view; the leader's reads, the fence puts and the full bucket are the server's.
+
+The replay runs no code for the owner's steps, "none waits", the learned mark's wakes and the minute pass, since no role-service code decides them yet: it compares the lease, the mailbox and the admission records after them, and logs which of them a trace held.
+So `P0`, `P1a`, `P1b`, `P3` and `suspendMarkWakes` are checked on the model alone.
+
 ## Checks
 
 `modelHoldsAndEachFaultBreaksIt` is the tests whose names begin with [`TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt`](../../../packages/envoy/modelreplay/roleepoch/role_epoch_model_test.go): twelve holding cases, one per focus, and four groups of faults.
@@ -204,7 +262,7 @@ go test -count=1 -v -run '^(TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksI
 
 The model leaves out the renewal that states no process, the time a claim's renewal lapses (a reap frees the claims of a session that no longer runs and the claims handed back), the marker purge, two listeners' clocks (one clock stands for both, which the clock condition bounds), both listener builds running together, and the write across a new creation of the bucket, which is left open.
 An Envoy route's effect is recorded as committed or refused and does not change the claim; the claim's own renewal, hand-back mark and release are separate actions.
-Of the lease it leaves out:
+Of the baseline lease concerns it leaves out:
 
 - CONTROL: its records, its head, and their serialization with an activation. The core's own tests cover them.
 - The import of a legacy role's mail after activation: a trace of `migrate` ends with the pending import descriptor that the commit writes, and no imported copy, group or coverage record exists. So the replay gives the commit a stage read that holds nothing, and it takes no commit mark, retirement or completion of a move.
@@ -215,5 +273,4 @@ Of the lease it leaves out:
 - A pending slot whose send has neither record nor copy, and a race on the atomic clear of a slot and its record: no trace reaches the first, and the clear is one step.
 - The sweep watermark, and a lease value per generation: a move carries the latest lease, and a resumed move reads only the last pair granted at its generation.
 - The outcome of the host's own steps, such as a native admission or a local stop, and the time a copy ages, which the replay takes as given: no decision of the core makes them.
-
 The protocol excludes an outside rollback of the object together with a loss of the lease bucket, so a trace has at most one of them, and a bucket is recreated only while the object serves.

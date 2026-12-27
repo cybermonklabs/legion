@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Dispatch-only listeners have a distinct dispatch role and an opt-in role-control
+  cutover. At that cut they reject role-changing requests before changing stored
+  registrations, topics or claims, while non-role topic removal stays available.
+  The GCP Dispatch component renders the listener role and exposes the cutover input.
+time: 2026-12-27T05:45:00Z
+custom:
+    Issue: INFRA-9913

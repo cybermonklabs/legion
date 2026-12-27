@@ -52,7 +52,7 @@ Neither command opens a NATS connection or reaches the role service, so a recove
 A usage error prints the error and the usage, and echoes no word or value given; `--help` prints the usage and exits 0.
 Exit `0` means the command printed its line.
 Exit `1` means a refusal (no copy for `advance` without `--create-at`, a copy at the highest generation), an unreadable body, a failed request, a credential the client cannot use among them, or a failed print.
-Exit `2` means a usage error: a word other than `generation`, a subcommand other than `advance` or `show`, a flag the subcommand does not take or a value it cannot parse, a word after the flags, a missing `--object` or `--recovery-id`, an `--object` that is neither `gs://<bucket>/<name>` nor a `postgres://` address with no password, or a `--create-at` outside 1 to 9007199254740991.
+Exit `2` means a usage error: a subcommand other than `advance` or `show` under `generation`, a flag the subcommand does not take or a value it cannot parse, a word after the flags, a missing `--object` or `--recovery-id`, an `--object` that is neither `gs://<bucket>/<name>` nor a `postgres://` address with no password, or a `--create-at` outside 1 to 9007199254740991.
 
 ### The stores
 
@@ -88,3 +88,55 @@ The copy's body is compact JSON with exactly five keys, in this order:
 `advance` refuses, with exit 1 and before any write, a body that would be over 64 KiB, such as one with a recovery id that long, so no write stores a body the commands then refuse to read; its error identifies a refused write and the encoded size, not an unreadable copy.
 
 Both commands read the body whole and refuse, with exit 1, a body that is not exactly this, and neither writes over it: anything but valid UTF-8 holding one JSON object with exactly the five keys, each once, then only white space; a `generation` that is not an integer literal of digits alone from 1 to 9007199254740991; a `from` that is neither null nor such a literal from 0 to 9007199254740991; an empty `recovery_id`; a `state` other than `moving` or `serving`; a `stamp` that is neither null nor a string; and a body over 64 KiB.
+
+## Inspect a role send
+
+`envoy-infra roles admission show` reads one session's SEND admission, its listener action and the copy on which it settled.
+Run it in the role-service container with that service's existing storage token:
+
+```sh
+envoy-infra roles admission show --session <session> --publication <publication> \
+  --servers nats://nats:4222 --token-file /run/envoy/token/nats
+```
+
+All four flags are required.
+`--servers` takes comma-separated NATS URLs with no credential.
+The command reads the lease bucket's serving stamp and follows the canonical `complete.<generation>` links to find the sending session's record; it never selects the largest generation.
+It reads through the stream leader, creates no consumer and changes no record, grant or stream.
+The whole command, connection included, has a 30-second bound.
+
+Exit `0` prints one JSON object.
+`serving_generation` and `serving_stamp` describe the bucket; compare the stamp with `roles generation show` to check it against the authority.
+`key`, `generation` and `revision` identify the admission, and `publication_id`, `publication_digest`, `caller`, `role` and `project` identify its send.
+`answer` is the outcome the record holds, or null when it holds none.
+`action` is what the service asked a listener to do, not proof that it did it.
+`copy` names the stream, its opaque `stream_id`, the sequence and stored time; `present` says whether that message remains, and `relation` identifies an own copy or a duplicate named by the action's binding.
+The command prints no envelope, payload or token, and neither an admission nor a stored copy proves that the holder received it.
+
+Exit `1` prints no record when the stamp is missing or moving, the record or a generation link is missing or undecodable, an imported record would require the session's project authority, the stored message does not match the record's copy, or the record changes during the read.
+A failed connection, read or print also exits `1`.
+Exit `2` is a usage error.
+
+## Marks storage boundary
+
+The role service's storage profile can read the `envoy_session_marks` stream's leader metadata, walk its records and read a fenced group of keys.
+Its only write to that bucket is the literal `roles-fence` key.
+It can bind the provisioned `envoy-roles-envoy_session_marks` pull durable through INFO and NEXT; it cannot create, reset, delete or acknowledge that consumer.
+Provisioning, not the serving process, owns the durable.
+
+The profile reads only the literal `marks-reconciled` key from `envoy_fanout`, beside its separately declared readiness read.
+It gets no fan-out stream INFO, broad MSG.GET, other fan-out key or fan-out wake key.
+The role marks reader checks the actual marks-stream identity and matching ended reconciliation generation.
+The fan-out identity inside `marks-reconciled` is diagnostic for this reader.
+The service's own raw 32-byte `wake-key` lives in `envoy_role_leases`; guarded creation never replaces a concurrent creator's key.
+
+Mark deliveries schedule a new qualified read; their bodies authorize no decision.
+Startup discovery lists held and marked sessions, and later discovery walks record sequences so an existing mark's rewrite is not missed.
+Discovery compares the marks stream's identity and creation time, not its numerical tail alone.
+When that history changes, old positions no longer constrain its reads and owed decisions remain pending.
+A missing or unreadable mark leaves its dependent decision unavailable; it creates neither a store nor a replacement credential.
+The owner-wake publication crossing is restricted to its writer account and does not grant the RPC identity access to marks.
+
+Enabling marked-holder SEND decisions requires every sending daemon to accept the corresponding stored answer.
+Enabling owner-lane publications separately requires compatible deployed receivers; unknown holder applicability is not a publication barrier for a session with no roles.
+Neither condition replaces the generation, topology or capacity checks.

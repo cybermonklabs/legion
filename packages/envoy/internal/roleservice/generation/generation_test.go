@@ -194,6 +194,36 @@ func sendCaller() *rolelease.SendingCaller {
 	return &rolelease.SendingCaller{Kind: rolelease.CallerSession, Identity: "agent-1", Session: session}
 }
 
+func (r *rig) putLease(t *testing.T, generation uint64, state rolelease.ProjectState) {
+	t.Helper()
+	lease := rolelease.Lease{Generation: generation, Role: role, Active: &rolelease.Active{
+		Pair: rolelease.Pair{Generation: generation, Count: 9}, Side: rolelease.SideRoleService,
+		Projects: map[string]rolelease.ProjectState{project: state},
+	}}
+	key, err := lease.Key()
+	must(t, err)
+	value, err := rolelease.EncodeLease(lease)
+	must(t, err)
+	r.s.Put(key, value)
+}
+
+func noticeSource(t *testing.T) *rolelease.NoticeSource {
+	t.Helper()
+	source, err := rolelease.SendRecord{Message: envelope}.NoticeInputs()
+	must(t, err)
+	return &source
+}
+
+func storedSend(t *testing.T, publicationID, copyStream string, sequence uint64) rolelease.SendRecord {
+	t.Helper()
+	return rolelease.SendRecord{
+		State: rolelease.SendStored, PublicationID: publicationID, OriginSubject: "envoy.roles.v1.send.session." + session,
+		SenderKind: rolelease.CallerSession, Route: rolelease.RouteDirect, Caller: sendCaller(), Role: role, Project: project,
+		Path: rolelease.PathCanonical, CreatedAt: now.Add(-time.Hour), Source: noticeSource(t),
+		Copy: &rolelease.StoredCopy{StreamID: copyStream, Sequence: sequence, StoredAt: now.Add(-time.Hour)},
+	}
+}
+
 func TestStartOrdersReadsAndPinsTheServingAnchor(t *testing.T) {
 	r := newRig()
 	copy := r.serving(t)
@@ -299,6 +329,7 @@ func TestMoveKeepsImmutableIdentityTimesAndControlRecords(t *testing.T) {
 	ack, err := r.mail.Publish(context.Background(), publication)
 	must(t, err)
 	stored.Copy = &rolelease.StoredCopy{StreamID: streamID, Sequence: ack.Sequence, StoredAt: ack.StoredAt}
+	stored.Source = noticeSource(t)
 	storedHash := r.putRecord(t, 4, rolelease.AdmissionRecord{Send: &stored})
 
 	result, err := r.d.Start(context.Background())
@@ -334,21 +365,8 @@ func TestRecoveryEndsALostRecordBeforeTheMoveCompletes(t *testing.T) {
 	r := newRig()
 	r.moving(t, 5)
 	r.complete(t, 4, 0)
-	lease := rolelease.Lease{Generation: 4, Role: role, Active: &rolelease.Active{
-		Pair: rolelease.Pair{Generation: 4, Count: 9}, Side: rolelease.SideRoleService,
-		Projects: map[string]rolelease.ProjectState{project: {Handled: 88, Floor: 80, StreamID: streamID, ExposedThrough: 88}},
-	}}
-	key, err := lease.Key()
-	must(t, err)
-	value, err := rolelease.EncodeLease(lease)
-	must(t, err)
-	r.s.Put(key, value)
-	lost := rolelease.SendRecord{
-		State: rolelease.SendStored, PublicationID: "pub-lost", OriginSubject: "envoy.roles.v1.send.session." + session,
-		SenderKind: rolelease.CallerSession, Route: rolelease.RouteDirect, Caller: sendCaller(), Role: role, Project: project,
-		Path: rolelease.PathCanonical, CreatedAt: now.Add(-time.Hour),
-		Copy: &rolelease.StoredCopy{StreamID: streamID, Sequence: 99, StoredAt: now.Add(-time.Hour)},
-	}
+	r.putLease(t, 4, rolelease.ProjectState{Handled: 88, Floor: 80, StreamID: streamID, ExposedThrough: 88})
+	lost := storedSend(t, "pub-lost", streamID, 99)
 	hash := r.putRecord(t, 4, rolelease.AdmissionRecord{Send: &lost})
 	var completedEarly error
 	r.s.beforeApply = func(batch rolelease.Batch) {
@@ -382,7 +400,7 @@ func TestRecoveryEndsALostRecordBeforeTheMoveCompletes(t *testing.T) {
 	if recovered.State != rolelease.SendEnded || recovered.Copy != nil {
 		t.Fatalf("the lost record is %+v", recovered)
 	}
-	key, err = rolelease.LeaseKey(5, role)
+	key, err := rolelease.LeaseKey(5, role)
 	must(t, err)
 	entry, _ := r.s.Peek(key)
 	carried, err := rolelease.DecodeLease(key, entry.Value)

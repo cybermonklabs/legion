@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -76,6 +77,19 @@ const latestPrivacyPreparation = `
 	select revision, state from project_privacy_preparations
 	where project_key = $1 order by revision desc limit 1`
 
+func readProjectPrivacyState(ctx context.Context, q store.Queryer, key string) (projectPrivacyState, error) {
+	answer := projectPrivacyState{Project: key}
+	err := q.QueryRow(ctx, `
+		select case
+			when p.visibility = 'private' or prep.state = 'committed' then 'private'
+			when prep.state = 'preparing' then 'preparing'
+			else 'public'
+		end, coalesce(prep.revision, 0)
+		from projects p left join (`+latestPrivacyPreparation+`) prep on true
+		where p.key = $1`, key).Scan(&answer.State, &answer.Revision)
+	return answer, err
+}
+
 func (s *server) getProjectPrivacyState(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePrivacyStore(w, r, "") {
 		return
@@ -85,15 +99,7 @@ func (s *server) getProjectPrivacyState(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := projectPrivacyState{Project: r.PathValue("key")}
-	err = pool.QueryRow(r.Context(), `
-		select case
-			when p.visibility = 'private' or prep.state = 'committed' then 'private'
-			when prep.state = 'preparing' then 'preparing'
-			else 'public'
-		end, coalesce(prep.revision, 0)
-		from projects p left join (`+latestPrivacyPreparation+`) prep on true
-		where p.key = $1`, answer.Project).Scan(&answer.State, &answer.Revision)
+	answer, err := readProjectPrivacyState(r.Context(), pool, r.PathValue("key"))
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.ProjectNotFound, "project not found")
 		return

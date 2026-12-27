@@ -28,6 +28,20 @@ func accessTourSteps() []tourStep {
 	const listed = "listed@example.com"
 	return []tourStep{
 		{
+			Method: http.MethodGet, Pattern: projectPublicVisibilityPattern, Status: http.StatusOK,
+			SetupIsolated: func(t *testing.T) (*routeTour, tourRequest) {
+				issuer := newServiceTokenIssuer(t)
+				handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+					oidc:                     visibilityTestVerifier(t, issuer),
+					projectVisibilityReaders: []ServiceSubject{{Issuer: "machine", Subject: visibilityTestSubject}},
+				})
+				return &routeTour{handler: handler, database: database, served: served, routes: tourRouteIndex(served)}, tourRequest{
+					Path: map[string]string{"key": "MISSING"},
+					As:   tourBearer(privacyTestToken(t, issuer, visibilityTestSubject)),
+				}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/access", Status: http.StatusOK,
 			Setup: onProject(nil, nil), Missing: projectMissing,
 		},

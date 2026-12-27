@@ -103,6 +103,8 @@ const CodeRoleNotKept = "role_not_kept"
 
 const CodeMalformedRecord = "malformed_record"
 
+const CodeUseSessionListener = "use_session_listener"
+
 const (
 	ReadsHeader   = "Envoy-Reads"
 	ReadsKeyTaken = "key-taken"

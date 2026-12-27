@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roleturn"
 )
 
 func keepFrameRoutes(t *testing.T, d *listenerDeps) func(string, map[string]any) *httptest.ResponseRecorder {
@@ -48,7 +49,7 @@ func requireTakeoverKeepFrame(t *testing.T, rig *crashRig, role, key string, fra
 		if err != nil {
 			t.Fatal(err)
 		}
-		original, seq, ok := takenFrameOf(raw.Header.Get("Nats-Msg-Id"), role)
+		original, seq, ok := roleturn.TakeoverFrame(raw.Header.Get("Nats-Msg-Id"), role)
 		if !ok || seq != frame.seq {
 			continue
 		}

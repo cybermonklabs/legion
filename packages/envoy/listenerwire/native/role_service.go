@@ -142,6 +142,124 @@ type RoleCompletionAnswer struct {
 	Outcome string
 }
 
+// RoleControlClaimRequest is a listener's claim of a role for the session that it delegates.
+// ControlID names one HTTP request across the listener's own retries of it, and ClientInstanceID
+// the claiming process, empty for a session that names none. IfClaimRevision is nil for a claim
+// with no revision condition, and 0 for one that requires that the role has no claim record.
+// RegisteredAt is in Unix milliseconds, nil when the claim states no registration.
+type RoleControlClaimRequest struct {
+	ControlID          string
+	AttemptID          string
+	Role               string
+	Project            string
+	ClientInstanceID   string
+	Soft               bool
+	PreviousSessionID  string
+	IfClaimRevision    *uint64
+	IfHolderIsClaimant bool
+	RegisteredAt       *uint64
+	Authority          RoleRequestAuthority
+}
+
+// RoleControlReleaseRequest is a listener's release of a role for the session that it delegates.
+// HolderEpoch is 0 when the release states no holder epoch, as in an unsubscribe's holder_epochs,
+// and the wire then leaves it out.
+type RoleControlReleaseRequest struct {
+	ControlID        string
+	AttemptID        string
+	Role             string
+	Project          string
+	ClientInstanceID string
+	Force            bool
+	HandsBack        bool
+	HolderEpoch      uint64
+	Authority        RoleRequestAuthority
+}
+
+// RoleControlAnswer is the service's answer to a claim or a release. Result is the recorded
+// result of the legacy operation, unchanged.
+type RoleControlAnswer struct {
+	ControlID    string
+	Outcome      string
+	Result       string
+	Reason       string
+	RetryAfterMS uint64
+}
+
+// RoleControlExecuteRequest asks a trusted listener to run one legacy CONTROL operation or reset.
+// Its Kind sets which of the fields after Deadline it states: AdmissionKey, ControlID, AttemptID
+// and Command for a control, Command alone for a renewal, reap or takeover, Clears for a clearing
+// reset and ActivationID for a move reset.
+type RoleControlExecuteRequest struct {
+	Kind         string
+	Generation   uint64
+	Role         string
+	Project      string
+	OperationID  string
+	Deadline     time.Time
+	AdmissionKey string
+	ControlID    string
+	AttemptID    string
+	Command      string
+	Clears       string
+	ActivationID string
+}
+
+// RoleExecuteMessage is a message on RoleExecuteSubject. Exactly one arm is set.
+type RoleExecuteMessage struct {
+	Send    *RoleExecuteRequest
+	Control *RoleControlExecuteRequest
+}
+
+// RoleControlStartRequest asks for the one permission to run an operation. ExecutorAttempt is the
+// id of the executor's physical connection, and Instance of its process, which no restart repeats.
+// AdmissionKey is set for a control alone, and Clears for a clearing reset alone.
+type RoleControlStartRequest struct {
+	Generation      uint64
+	Role            string
+	Project         string
+	Kind            string
+	OperationID     string
+	ExecutorAttempt string
+	Instance        string
+	AdmissionKey    string
+	Clears          string
+	Authority       RoleRequestAuthority
+}
+
+// RoleControlResultRequest reports the real result of an operation. AdmissionKey and AttemptID,
+// the original attempt, are set for a control alone.
+type RoleControlResultRequest struct {
+	Generation      uint64
+	Role            string
+	Project         string
+	Kind            string
+	OperationID     string
+	ExecutorAttempt string
+	Instance        string
+	AdmissionKey    string
+	AttemptID       string
+	Result          string
+	Authority       RoleRequestAuthority
+}
+
+// RoleExecutorEndedRequest reports that the process Instance closed the physical connection
+// ExecutorAttempt.
+type RoleExecutorEndedRequest struct {
+	ExecutorAttempt string
+	Instance        string
+	Authority       RoleRequestAuthority
+}
+
+// RoleCompletionMessage is a message on a listener's RoleCompletionSubject. Exactly one arm is
+// set.
+type RoleCompletionMessage struct {
+	Send          *RoleCompletionRequest
+	ControlStart  *RoleControlStartRequest
+	ControlResult *RoleControlResultRequest
+	ExecutorEnded *RoleExecutorEndedRequest
+}
+
 var roleServiceVerbPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
 var roleOwnerPattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
@@ -159,6 +277,47 @@ var roleExecuteFields = []string{
 	"origin_subject", "publication_digest", "stated_sender", "sender_kind", "created_at",
 	"deadline", "kind", "target", "envelope", "message_id", "msg_id", "delivery_mode",
 	"holder", "id_form", "nonce_suffix",
+}
+
+var roleExecuteMessageKinds = slices.Concat(roleActionKinds, roleControlExecuteKinds)
+
+var roleControlOperationKinds = []string{
+	RoleControlKindControl, RoleControlKindRenewal, RoleControlKindReap, RoleControlKindTakeover,
+	RoleControlKindClearingReset,
+}
+
+var roleControlRequestFields = []string{
+	"protocol", "control_id", "attempt_id", "role", "project", "client_instance_id", "authority",
+}
+
+var roleControlExecuteFields = []string{
+	"protocol", "kind", "generation", "role", "project", "operation_id", "deadline",
+}
+
+var roleControlExecuteOperands = map[string][]string{
+	RoleControlKindControl:       {"admission_key", "control_id", "attempt_id", "command"},
+	RoleControlKindRenewal:       {"command"},
+	RoleControlKindReap:          {"command"},
+	RoleControlKindTakeover:      {"command"},
+	RoleControlKindClearingReset: {"clears"},
+	RoleControlKindMoveReset:     {"activation_id"},
+}
+
+var roleExecutorFields = []string{"protocol", "callback", "executor_attempt", "instance", "authority"}
+
+var roleControlStartFields = slices.Concat(roleExecutorFields, []string{
+	"generation", "role", "project", "kind", "operation_id",
+})
+
+var roleControlStartOperands = map[string][]string{
+	RoleControlKindControl:       {"admission_key"},
+	RoleControlKindClearingReset: {"clears"},
+}
+
+var roleControlResultFields = slices.Concat(roleControlStartFields, []string{"result"})
+
+var roleControlResultOperands = map[string][]string{
+	RoleControlKindControl: {"admission_key", "attempt_id"},
 }
 
 func roleCallerSuffix(kind, identity, contextID string) (string, error) {
@@ -199,6 +358,16 @@ func RoleReadSubject(kind, identity, contextID string) (string, error) {
 // RoleSendSubject is a caller's role send subject.
 func RoleSendSubject(kind, identity, contextID string) (string, error) {
 	return RoleServiceSubject(RoleSendVerb, kind, identity, contextID)
+}
+
+// RoleClaimSubject is a caller's role claim subject.
+func RoleClaimSubject(kind, identity, contextID string) (string, error) {
+	return RoleServiceSubject(RoleClaimVerb, kind, identity, contextID)
+}
+
+// RoleReleaseSubject is a caller's role release subject.
+func RoleReleaseSubject(kind, identity, contextID string) (string, error) {
+	return RoleServiceSubject(RoleReleaseVerb, kind, identity, contextID)
 }
 
 // RoleCompletionSubject is the subject on which a listener reports an execution.
@@ -634,11 +803,18 @@ func DecodeRoleSendAnswer(raw []byte) (RoleSendAnswer, error) {
 	case RoleSendOutcomeRefused:
 		answer.Reason = r.text("reason", RoleServiceTextMaxBytes, true)
 		required = append(required, "reason")
-		if answer.Reason == RoleSendRefusalSessionStopped || answer.Reason == RoleSendRefusalHolderLapsed {
+		var optional []string
+		switch answer.Reason {
+		case RoleSendRefusalHolderLapsed:
 			required = append(required, "holder")
 			answer.Holder = readRoleSendHolder(r.object("holder", r.fields["holder"]))
+		case RoleSendRefusalSessionStopped:
+			optional = append(optional, "holder")
+			if r.has("holder") {
+				answer.Holder = readRoleSendHolder(r.object("holder", r.fields["holder"]))
+			}
 		}
-		r.keys(required)
+		r.keys(required, optional...)
 	case RoleSendOutcomeUnavailable:
 		r.keys(append(required, "retry_after_ms"), "reason")
 		if r.has("reason") {
@@ -849,10 +1025,15 @@ func readRoleExecutionCopy(r *recordReader) *RoleExecutionCopy {
 	return stored
 }
 
-// DecodeRoleCompletionRequest strictly decodes a completion. It checks only that a binding names
-// the action's digest: the service decodes the binding with rolelease.DecodeFenceBinding.
-func DecodeRoleCompletionRequest(raw []byte) (RoleCompletionRequest, error) {
-	r := readRecord("role completion request", raw, RoleServiceRequestMaxBytes)
+func readRoleCompletionAuthority(r *recordReader) RoleRequestAuthority {
+	authority := readRoleAuthority(r.object("authority", r.fields["authority"]))
+	if authority.Ceiling == nil || authority.Delegated != nil {
+		r.fail("a completion states its listener's ceiling and no delegation")
+	}
+	return authority
+}
+
+func readRoleCompletion(r *recordReader) RoleCompletionRequest {
 	r.protocol(RoleServiceProtocol)
 	request := RoleCompletionRequest{Outcome: r.word("outcome", roleCompletionOutcomes)}
 	required := []string{"protocol", "action", "outcome", "authority"}
@@ -872,10 +1053,7 @@ func DecodeRoleCompletionRequest(raw []byte) (RoleCompletionRequest, error) {
 	}
 	r.keys(required, optional...)
 	request.Action = readRoleExecute(r.object("action", r.fields["action"]))
-	request.Authority = readRoleAuthority(r.object("authority", r.fields["authority"]))
-	if request.Authority.Ceiling == nil || request.Authority.Delegated != nil {
-		r.fail("a completion states its listener's ceiling and no delegation")
-	}
+	request.Authority = readRoleCompletionAuthority(r)
 	if request.Outcome == RoleCompletionBinding && r.failed() == nil {
 		binding := readRecord("role execution binding", request.Binding, RoleServiceAnswerMaxBytes)
 		if digest := binding.matching("digest", isDigestHex, "a digest"); binding.failed() != nil || digest != request.Action.PublicationDigest {
@@ -885,6 +1063,14 @@ func DecodeRoleCompletionRequest(raw []byte) (RoleCompletionRequest, error) {
 	if r.has("duplicate_at") {
 		request.DuplicateAt = r.time("duplicate_at")
 	}
+	return request
+}
+
+// DecodeRoleCompletionRequest strictly decodes a completion. It checks only that a binding names
+// the action's digest: the service decodes the binding with rolelease.DecodeFenceBinding.
+func DecodeRoleCompletionRequest(raw []byte) (RoleCompletionRequest, error) {
+	r := readRecord("role completion request", raw, RoleServiceRequestMaxBytes)
+	request := readRoleCompletion(r)
 	if err := r.failed(); err != nil {
 		return RoleCompletionRequest{}, err
 	}
@@ -952,6 +1138,473 @@ func EncodeRoleCompletionAnswer(answer RoleCompletionAnswer) ([]byte, error) {
 		return nil, err
 	}
 	return body, nil
+}
+
+func setRoleText(wire map[string]any, key, value string) {
+	if value != "" {
+		wire[key] = value
+	}
+}
+
+func encodeRoleRecord[T any](wire map[string]any, decode func([]byte) (T, error), texts ...string) ([]byte, error) {
+	body, err := encodeRecord(wire, texts...)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := decode(body); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+type roleControlRequest struct {
+	controlID        string
+	attemptID        string
+	role             string
+	project          string
+	clientInstanceID string
+	authority        RoleRequestAuthority
+}
+
+func readRoleControlRequest(r *recordReader, required []string, optional ...string) roleControlRequest {
+	r.keys(slices.Concat(roleControlRequestFields, required), optional...)
+	r.protocol(RoleServiceProtocol)
+	request := roleControlRequest{
+		controlID:        r.text("control_id", RoleServiceTextMaxBytes, true),
+		attemptID:        r.text("attempt_id", RoleServiceTextMaxBytes, true),
+		clientInstanceID: r.text("client_instance_id", PresenceClientInstanceIDMaxBytes, false),
+		authority:        readRoleAuthority(r.object("authority", r.fields["authority"])),
+	}
+	request.role, request.project = readExecuteRoleProject(r)
+	if request.authority.Ceiling == nil || request.authority.Delegated == nil || request.authority.Delegated.Kind != RoleCallerSession {
+		r.fail("a CONTROL request states its listener's ceiling and the session that it delegates")
+	}
+	return request
+}
+
+func (request roleControlRequest) wire() (map[string]any, error) {
+	authority, err := EncodeRoleRequestAuthority(request.authority)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"protocol":           RoleServiceProtocol,
+		"control_id":         request.controlID,
+		"attempt_id":         request.attemptID,
+		"role":               request.role,
+		"project":            request.project,
+		"client_instance_id": request.clientInstanceID,
+		"authority":          json.RawMessage(authority),
+	}, nil
+}
+
+// DecodeRoleControlClaimRequest strictly decodes a listener's role claim.
+func DecodeRoleControlClaimRequest(raw []byte) (RoleControlClaimRequest, error) {
+	r := readRecord("role control claim", raw, RoleServiceRequestMaxBytes)
+	common := readRoleControlRequest(r, []string{"soft"}, "previous_session_id", "if_claim_revision", "if_holder_is_claimant", "registered_at")
+	request := RoleControlClaimRequest{
+		ControlID:        common.controlID,
+		AttemptID:        common.attemptID,
+		Role:             common.role,
+		Project:          common.project,
+		ClientInstanceID: common.clientInstanceID,
+		Soft:             r.boolean("soft"),
+		Authority:        common.authority,
+	}
+	if r.has("previous_session_id") {
+		request.PreviousSessionID = r.session("previous_session_id")
+	}
+	if r.has("if_claim_revision") {
+		request.IfClaimRevision = new(r.integer("if_claim_revision", JSONSequenceMax))
+	}
+	if r.has("if_holder_is_claimant") {
+		request.IfHolderIsClaimant = r.boolean("if_holder_is_claimant")
+		switch {
+		case request.IfClaimRevision != nil:
+			r.fail("if_claim_revision beside if_holder_is_claimant")
+		case !request.IfHolderIsClaimant:
+			r.fail("if_holder_is_claimant is not true")
+		}
+	}
+	if r.has("registered_at") {
+		request.RegisteredAt = new(r.integer("registered_at", JSONSequenceMax))
+	}
+	if err := r.failed(); err != nil {
+		return RoleControlClaimRequest{}, err
+	}
+	return request, nil
+}
+
+// EncodeRoleControlClaimRequest encodes a claim that DecodeRoleControlClaimRequest takes back.
+func EncodeRoleControlClaimRequest(request RoleControlClaimRequest) ([]byte, error) {
+	wire, err := roleControlRequest{
+		controlID:        request.ControlID,
+		attemptID:        request.AttemptID,
+		role:             request.Role,
+		project:          request.Project,
+		clientInstanceID: request.ClientInstanceID,
+		authority:        request.Authority,
+	}.wire()
+	if err != nil {
+		return nil, err
+	}
+	wire["soft"] = request.Soft
+	setRoleText(wire, "previous_session_id", request.PreviousSessionID)
+	if request.IfClaimRevision != nil {
+		wire["if_claim_revision"] = *request.IfClaimRevision
+	}
+	if request.IfHolderIsClaimant {
+		wire["if_holder_is_claimant"] = true
+	}
+	if request.RegisteredAt != nil {
+		wire["registered_at"] = *request.RegisteredAt
+	}
+	return encodeRoleRecord(wire, DecodeRoleControlClaimRequest, request.ControlID, request.AttemptID, request.ClientInstanceID)
+}
+
+// DecodeRoleControlReleaseRequest strictly decodes a listener's role release.
+func DecodeRoleControlReleaseRequest(raw []byte) (RoleControlReleaseRequest, error) {
+	r := readRecord("role control release", raw, RoleServiceRequestMaxBytes)
+	common := readRoleControlRequest(r, []string{"force", "hands_back"}, "holder_epoch")
+	request := RoleControlReleaseRequest{
+		ControlID:        common.controlID,
+		AttemptID:        common.attemptID,
+		Role:             common.role,
+		Project:          common.project,
+		ClientInstanceID: common.clientInstanceID,
+		Force:            r.boolean("force"),
+		HandsBack:        r.boolean("hands_back"),
+		Authority:        common.authority,
+	}
+	if r.has("holder_epoch") {
+		request.HolderEpoch = r.integerWithin("holder_epoch", 1, JSONSequenceMax)
+	}
+	if err := r.failed(); err != nil {
+		return RoleControlReleaseRequest{}, err
+	}
+	return request, nil
+}
+
+// EncodeRoleControlReleaseRequest encodes a release that DecodeRoleControlReleaseRequest takes
+// back.
+func EncodeRoleControlReleaseRequest(request RoleControlReleaseRequest) ([]byte, error) {
+	wire, err := roleControlRequest{
+		controlID:        request.ControlID,
+		attemptID:        request.AttemptID,
+		role:             request.Role,
+		project:          request.Project,
+		clientInstanceID: request.ClientInstanceID,
+		authority:        request.Authority,
+	}.wire()
+	if err != nil {
+		return nil, err
+	}
+	wire["force"] = request.Force
+	wire["hands_back"] = request.HandsBack
+	if request.HolderEpoch != 0 {
+		wire["holder_epoch"] = request.HolderEpoch
+	}
+	return encodeRoleRecord(wire, DecodeRoleControlReleaseRequest, request.ControlID, request.AttemptID, request.ClientInstanceID)
+}
+
+// DecodeRoleControlAnswer strictly decodes the answer to a claim or a release.
+func DecodeRoleControlAnswer(raw []byte) (RoleControlAnswer, error) {
+	r := readRecord("role control answer", raw, RoleControlAnswerMaxBytes)
+	answer := RoleControlAnswer{Outcome: r.word("outcome", roleControlOutcomes)}
+	required := []string{"protocol", "control_id", "outcome"}
+	switch answer.Outcome {
+	case RoleControlOutcomeDone:
+		r.keys(append(required, "result"))
+		answer.Result = r.text("result", RoleServiceAnswerMaxBytes, true)
+	case RoleControlOutcomeRefused:
+		r.keys(append(required, "reason"))
+		answer.Reason = r.text("reason", RoleServiceTextMaxBytes, true)
+	case RoleControlOutcomeUnavailable:
+		r.keys(append(required, "retry_after_ms"), "reason")
+		answer.RetryAfterMS = r.integerWithin("retry_after_ms", 1, JSONSequenceMax)
+		if r.has("reason") {
+			answer.Reason = r.word("reason", roleControlUnavailableReasons)
+		}
+	}
+	r.protocol(RoleServiceProtocol)
+	answer.ControlID = r.text("control_id", RoleServiceTextMaxBytes, true)
+	if err := r.failed(); err != nil {
+		return RoleControlAnswer{}, err
+	}
+	return answer, nil
+}
+
+// EncodeRoleControlAnswer encodes an answer that DecodeRoleControlAnswer takes back.
+func EncodeRoleControlAnswer(answer RoleControlAnswer) ([]byte, error) {
+	wire := map[string]any{
+		"protocol":   RoleServiceProtocol,
+		"control_id": answer.ControlID,
+		"outcome":    answer.Outcome,
+	}
+	setRoleText(wire, "result", answer.Result)
+	setRoleText(wire, "reason", answer.Reason)
+	if answer.RetryAfterMS != 0 {
+		wire["retry_after_ms"] = answer.RetryAfterMS
+	}
+	return encodeRoleRecord(wire, DecodeRoleControlAnswer, answer.ControlID, answer.Result, answer.Reason)
+}
+
+type roleControlOperation struct {
+	kind         string
+	generation   uint64
+	role         string
+	project      string
+	operationID  string
+	admissionKey string
+	attemptID    string
+	clears       string
+}
+
+func readRoleControlOperation(r *recordReader, fields, kinds []string, operands map[string][]string) roleControlOperation {
+	var optional []string
+	for _, kind := range kinds {
+		optional = append(optional, operands[kind]...)
+	}
+	r.keys(fields, optional...)
+	kind := r.word("kind", kinds)
+	r.keys(slices.Concat(fields, operands[kind]))
+	r.protocol(RoleServiceProtocol)
+	operation := roleControlOperation{kind: kind, generation: r.integerWithin("generation", 1, JSONSequenceMax)}
+	validID, length := isRandomID, randomIDHexLength
+	if kind == RoleControlKindControl {
+		validID, length = isDigestHex, digestHexLength
+	}
+	operation.operationID = r.matching("operation_id", validID, strconv.Itoa(length)+" lowercase hexadecimal characters")
+	operation.role, operation.project = readExecuteRoleProject(r)
+	if r.has("admission_key") {
+		want := "adm." + strconv.FormatUint(operation.generation, 10) + "." + operation.operationID
+		operation.admissionKey = r.matching("admission_key", func(value string) bool { return value == want }, "the admission key of its generation and operation")
+	}
+	if r.has("attempt_id") {
+		operation.attemptID = r.text("attempt_id", RoleServiceTextMaxBytes, true)
+	}
+	if r.has("clears") {
+		operation.clears = r.matching("clears", func(value string) bool {
+			return isRandomID(value) || isDigestHex(value)
+		}, "32 or 64 lowercase hexadecimal characters")
+	}
+	return operation
+}
+
+func (operation roleControlOperation) put(wire map[string]any) {
+	wire["kind"] = operation.kind
+	wire["generation"] = operation.generation
+	wire["role"] = operation.role
+	wire["project"] = operation.project
+	wire["operation_id"] = operation.operationID
+	setRoleText(wire, "admission_key", operation.admissionKey)
+	setRoleText(wire, "attempt_id", operation.attemptID)
+	setRoleText(wire, "clears", operation.clears)
+}
+
+func readRoleControlExecute(r *recordReader) RoleControlExecuteRequest {
+	operation := readRoleControlOperation(r, roleControlExecuteFields, roleControlExecuteKinds, roleControlExecuteOperands)
+	request := RoleControlExecuteRequest{
+		Kind:         operation.kind,
+		Generation:   operation.generation,
+		Role:         operation.role,
+		Project:      operation.project,
+		OperationID:  operation.operationID,
+		Deadline:     r.time("deadline"),
+		AdmissionKey: operation.admissionKey,
+		AttemptID:    operation.attemptID,
+		Clears:       operation.clears,
+	}
+	if r.has("control_id") {
+		request.ControlID = r.text("control_id", RoleServiceTextMaxBytes, true)
+	}
+	if r.has("command") {
+		request.Command = r.text("command", RoleServiceRequestMaxBytes, true)
+	}
+	if r.has("activation_id") {
+		request.ActivationID = r.matching("activation_id", isRandomID, "32 lowercase hexadecimal characters")
+	}
+	return request
+}
+
+// DecodeRoleExecuteMessage strictly decodes a message on RoleExecuteSubject. Its kind alone
+// selects the arm, so a message that mixes the fields of two arms is refused.
+func DecodeRoleExecuteMessage(raw []byte) (RoleExecuteMessage, error) {
+	r := readRecord("role execute message", raw, RoleServiceRequestMaxBytes)
+	var message RoleExecuteMessage
+	if slices.Contains(roleActionKinds, r.word("kind", roleExecuteMessageKinds)) {
+		message.Send = new(readRoleExecute(r))
+	} else {
+		message.Control = new(readRoleControlExecute(r))
+	}
+	if err := r.failed(); err != nil {
+		return RoleExecuteMessage{}, err
+	}
+	return message, nil
+}
+
+// EncodeRoleExecuteMessage encodes the one arm that message sets, a SEND as
+// EncodeRoleExecuteRequest does.
+func EncodeRoleExecuteMessage(message RoleExecuteMessage) ([]byte, error) {
+	if (message.Send == nil) == (message.Control == nil) {
+		return nil, fmt.Errorf("native: role execute message: not exactly one arm")
+	}
+	if message.Send != nil {
+		return EncodeRoleExecuteRequest(*message.Send)
+	}
+	request := message.Control
+	wire := map[string]any{"protocol": RoleServiceProtocol, "deadline": canonicalTime(request.Deadline)}
+	roleControlOperation{
+		kind:         request.Kind,
+		generation:   request.Generation,
+		role:         request.Role,
+		project:      request.Project,
+		operationID:  request.OperationID,
+		admissionKey: request.AdmissionKey,
+		attemptID:    request.AttemptID,
+		clears:       request.Clears,
+	}.put(wire)
+	setRoleText(wire, "control_id", request.ControlID)
+	setRoleText(wire, "command", request.Command)
+	setRoleText(wire, "activation_id", request.ActivationID)
+	return encodeRoleRecord(wire, DecodeRoleExecuteMessage, request.ControlID, request.AttemptID, request.Command)
+}
+
+func readRoleExecutor(r *recordReader) RoleExecutorEndedRequest {
+	return RoleExecutorEndedRequest{
+		ExecutorAttempt: r.text("executor_attempt", RoleServiceTextMaxBytes, true),
+		Instance:        r.text("instance", RoleServiceTextMaxBytes, true),
+		Authority:       readRoleCompletionAuthority(r),
+	}
+}
+
+func readRoleControlStart(r *recordReader) RoleControlStartRequest {
+	operation := readRoleControlOperation(r, roleControlStartFields, roleControlOperationKinds, roleControlStartOperands)
+	executor := readRoleExecutor(r)
+	return RoleControlStartRequest{
+		Generation:      operation.generation,
+		Role:            operation.role,
+		Project:         operation.project,
+		Kind:            operation.kind,
+		OperationID:     operation.operationID,
+		ExecutorAttempt: executor.ExecutorAttempt,
+		Instance:        executor.Instance,
+		AdmissionKey:    operation.admissionKey,
+		Clears:          operation.clears,
+		Authority:       executor.Authority,
+	}
+}
+
+func readRoleControlResult(r *recordReader) RoleControlResultRequest {
+	operation := readRoleControlOperation(r, roleControlResultFields, roleControlOperationKinds, roleControlResultOperands)
+	executor := readRoleExecutor(r)
+	return RoleControlResultRequest{
+		Generation:      operation.generation,
+		Role:            operation.role,
+		Project:         operation.project,
+		Kind:            operation.kind,
+		OperationID:     operation.operationID,
+		ExecutorAttempt: executor.ExecutorAttempt,
+		Instance:        executor.Instance,
+		AdmissionKey:    operation.admissionKey,
+		AttemptID:       operation.attemptID,
+		Result:          r.text("result", RoleServiceAnswerMaxBytes, true),
+		Authority:       executor.Authority,
+	}
+}
+
+// DecodeRoleCompletionMessage strictly decodes a message on a listener's RoleCompletionSubject.
+// Its callback alone selects the arm, and a message that states none is a SEND's completion.
+func DecodeRoleCompletionMessage(raw []byte) (RoleCompletionMessage, error) {
+	r := readRecord("role completion message", raw, RoleServiceRequestMaxBytes)
+	var message RoleCompletionMessage
+	if !r.has("callback") {
+		message.Send = new(readRoleCompletion(r))
+	} else {
+		switch r.word("callback", roleCompletionCallbacks) {
+		case RoleCompletionCallbackControlStart:
+			message.ControlStart = new(readRoleControlStart(r))
+		case RoleCompletionCallbackControlResult:
+			message.ControlResult = new(readRoleControlResult(r))
+		case RoleCompletionCallbackExecutorEnded:
+			r.keys(roleExecutorFields)
+			r.protocol(RoleServiceProtocol)
+			message.ExecutorEnded = new(readRoleExecutor(r))
+		}
+	}
+	if err := r.failed(); err != nil {
+		return RoleCompletionMessage{}, err
+	}
+	return message, nil
+}
+
+func encodeRoleCallback(callback string, executor RoleExecutorEndedRequest, operation *roleControlOperation, result string) ([]byte, error) {
+	authority, err := EncodeRoleRequestAuthority(executor.Authority)
+	if err != nil {
+		return nil, err
+	}
+	wire := map[string]any{
+		"protocol":         RoleServiceProtocol,
+		"callback":         callback,
+		"executor_attempt": executor.ExecutorAttempt,
+		"instance":         executor.Instance,
+		"authority":        json.RawMessage(authority),
+	}
+	texts := []string{executor.ExecutorAttempt, executor.Instance, result}
+	if operation != nil {
+		operation.put(wire)
+		texts = append(texts, operation.attemptID)
+	}
+	setRoleText(wire, "result", result)
+	return encodeRoleRecord(wire, DecodeRoleCompletionMessage, texts...)
+}
+
+// EncodeRoleCompletionMessage encodes the one arm that message sets, a SEND's completion as
+// EncodeRoleCompletionRequest does.
+func EncodeRoleCompletionMessage(message RoleCompletionMessage) ([]byte, error) {
+	arms := 0
+	for _, set := range [...]bool{message.Send != nil, message.ControlStart != nil, message.ControlResult != nil, message.ExecutorEnded != nil} {
+		if set {
+			arms++
+		}
+	}
+	if arms != 1 {
+		return nil, fmt.Errorf("native: role completion message: not exactly one arm")
+	}
+	if message.Send != nil {
+		return EncodeRoleCompletionRequest(*message.Send)
+	}
+	if request := message.ControlStart; request != nil {
+		return encodeRoleCallback(RoleCompletionCallbackControlStart, RoleExecutorEndedRequest{
+			ExecutorAttempt: request.ExecutorAttempt,
+			Instance:        request.Instance,
+			Authority:       request.Authority,
+		}, &roleControlOperation{
+			kind:         request.Kind,
+			generation:   request.Generation,
+			role:         request.Role,
+			project:      request.Project,
+			operationID:  request.OperationID,
+			admissionKey: request.AdmissionKey,
+			clears:       request.Clears,
+		}, "")
+	}
+	if request := message.ControlResult; request != nil {
+		return encodeRoleCallback(RoleCompletionCallbackControlResult, RoleExecutorEndedRequest{
+			ExecutorAttempt: request.ExecutorAttempt,
+			Instance:        request.Instance,
+			Authority:       request.Authority,
+		}, &roleControlOperation{
+			kind:         request.Kind,
+			generation:   request.Generation,
+			role:         request.Role,
+			project:      request.Project,
+			operationID:  request.OperationID,
+			admissionKey: request.AdmissionKey,
+			attemptID:    request.AttemptID,
+		}, request.Result)
+	}
+	return encodeRoleCallback(RoleCompletionCallbackExecutorEnded, *message.ExecutorEnded, nil, "")
 }
 
 // RolePublisherSourceStatus is the status that the service answers a send's envelope source

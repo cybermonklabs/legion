@@ -52,6 +52,7 @@ var containmentHolders = map[string]string{
 	"KV_envoy_consumer_repairs":   "STORE",
 	"KV_envoy_session_positions":  "STORE",
 	"KV_envoy_context_records":    "STORE",
+	"KV_envoy_session_marks":      "STORE",
 	"ENVOY_CATCHUP_REQUESTS":      "STORE",
 	"KV_envoy_transfers":          "STORE",
 	"KV_envoy_sender_budget":      "STORE",
@@ -896,12 +897,12 @@ func TestAMoveRefusesInvalidEndpoints(t *testing.T) {
 func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 	t.Parallel()
 	first := declared(t, StepFirstHold, Inputs{})
-	require.ElementsMatch(t, append([]streamRow{
+	require.ElementsMatch(t, slices.Concat([]streamRow{
 		{"JETSTREAM", "export", "_INBOX.>", "CLIENTS"},
 		{"JETSTREAM", "export", "_INBOX_envoy.>", "CLIENTS"},
 		{"CLIENTS", "import", "_INBOX.>", "JETSTREAM"},
 		{"CLIENTS", "import", "_INBOX_envoy.>", "JETSTREAM"},
-	}, ciCopyAdvisoryRows("JETSTREAM")...), streamRows(first))
+	}, ciCopyAdvisoryRows("JETSTREAM"), roleExecuteStreamRows()), streamRows(first))
 
 	want := []streamRow{
 		{"JETSTREAM", "export", "_INBOX.notifications.>", "CLIENTS"},
@@ -920,7 +921,17 @@ func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 		want = append(want, streamRow{account, "export", subject, "CLIENTS"}, streamRow{"CLIENTS", "import", subject, account})
 	}
 	want = append(want, ciCopyAdvisoryRows("STORE")...)
+	want = append(want, roleExecuteStreamRows()...)
 	require.ElementsMatch(t, want, streamRows(declared(t, StepContainment, Inputs{})))
+}
+
+func roleExecuteStreamRows() []streamRow {
+	return []streamRow{
+		{"ROLE", "export", "envoy.roles.v1.execute", "CLIENTS"},
+		{"CLIENTS", "import", "envoy.roles.v1.execute", "ROLE"},
+		{"CLIENTS", "export", "_INBOX_envoy.role-storage.service.>", "ROLE"},
+		{"ROLE", "import", "_INBOX_envoy.role-storage.service.>", "CLIENTS"},
+	}
 }
 
 func ciCopyAdvisoryRows(holder string) []streamRow {

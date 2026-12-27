@@ -19,6 +19,7 @@ go_test(
     name = "selection_test",
     size = "small",  # keep
     srcs = [
+        "depth_routing_test.go",
         "depths_test.go",
         "legs_test.go",
         "matrix_test.go",

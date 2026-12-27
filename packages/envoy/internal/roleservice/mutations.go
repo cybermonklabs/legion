@@ -140,7 +140,12 @@ func (e *Engine) claim(ctx context.Context, caller Caller, role string, request 
 		if request.Projects, err = e.claimProjects(ctx, caller, role, record); err != nil {
 			return pending, err
 		}
-		decision, err := rolelease.DecideClaim(ctx, read, request, e.cfg.Presence, e.cfg.Clock.Now(), false)
+		now := e.cfg.Clock.Now()
+		decision, err := rolelease.DecideClaim(ctx, read, request, e.cfg.Presence, rolelease.MarkEvidence{}, now, false)
+		if err == nil && decision.Outcome == rolelease.ClaimUnavailable && decision.Lease != nil && e.cfg.Mark != nil {
+			mark := e.markEvidence(ctx, decision.Lease.Active.Holder.Session, true)
+			decision, err = rolelease.DecideClaim(ctx, read, request, e.cfg.Presence, mark, now, false)
+		}
 		if err != nil {
 			return pending, mutationError(err)
 		}
@@ -152,6 +157,39 @@ func (e *Engine) claim(ctx context.Context, caller Caller, role string, request 
 			return pending, nil
 		case err != nil:
 			return pending, unavailableError(err)
+		}
+		return decision, nil
+	}
+}
+
+// reap vacates a role whose holder is due, only behind this decision's own fence on its suspend mark.
+func (e *Engine) reap(ctx context.Context, role string) (rolelease.ReapDecision, error) {
+	ctx, cancel := e.operation(ctx, time.Second)
+	defer cancel()
+	started, err := e.serving(ctx)
+	if err != nil {
+		return rolelease.ReapDecision{}, unavailableError(err)
+	}
+	for {
+		read, err := e.leaseRead(ctx, started.Copy.Body.Generation, role)
+		if err != nil {
+			return rolelease.ReapDecision{}, unavailableError(err)
+		}
+		now := e.cfg.Clock.Now()
+		decision, err := rolelease.DecideReap(ctx, read, e.cfg.Presence, rolelease.MarkEvidence{}, now)
+		if err == nil && decision.Outcome == rolelease.ReapWithheld && e.cfg.Mark != nil {
+			mark := e.markEvidence(ctx, decision.Lease.Active.Holder.Session, true)
+			decision, err = rolelease.DecideReap(ctx, read, e.cfg.Presence, mark, now)
+		}
+		if err != nil {
+			return rolelease.ReapDecision{}, mutationError(err)
+		}
+		err = e.mutationApply(ctx, started, read, decision.Write)
+		if errors.Is(err, rolelease.ErrConditionFailed) && ctx.Err() == nil {
+			continue
+		}
+		if err != nil {
+			return rolelease.ReapDecision{}, unavailableError(err)
 		}
 		return decision, nil
 	}
@@ -395,7 +433,7 @@ func (e *Engine) completeReceiptRecord(ctx context.Context, started generation.R
 	if record == nil || record.State != rolelease.SendAccepting {
 		return false
 	}
-	if record.Path != rolelease.PathCanonical && !record.Converted() {
+	if record.Path != rolelease.PathCanonical && !record.Converted {
 		return false
 	}
 	if condition := e.completeCanonical(ctx, started, entry.Key, entry, *record); condition != "" {
@@ -469,7 +507,10 @@ func (e *Engine) receipt(ctx context.Context, caller Caller, role string, reques
 				continue
 			}
 		case rolelease.HelpDrain:
-			progressed, err := e.drainPendingSlot(ctx, started, role, request.Project)
+			progressed, err := e.drainPendingSlot(ctx, started, role, request.Project, unreadPendingStart)
+			if err == nil && !progressed && evidence.Record != nil {
+				progressed, err = e.finishOwed(ctx, started, entry.Key, unreadPendingStart)
+			}
 			if err != nil && !errors.Is(err, rolelease.ErrStoreFull) {
 				return pending, unavailableError(err)
 			}
@@ -526,17 +567,17 @@ func (e *Engine) inputClaim(ctx context.Context, caller Caller, request roleleas
 		if err != nil {
 			return pending, unavailableError(err)
 		}
-		decision, err := rolelease.DecideInputClaim(read, request, nil)
+		decision, err := rolelease.DecideInputClaim(read, request, nil, nil)
 		if err != nil {
 			return pending, mutationError(err)
 		}
 		if decision.Outcome == rolelease.InputUnresolved {
-			stored, err := e.cfg.Mailbox.Get(ctx, request.Binding.Sequence)
-			if err != nil && !errors.Is(err, rolelease.ErrNotFound) {
+			evidence, _, err := e.receiptEvidence(ctx, started.Copy.Body.Generation, request.Binding.Role, request.Binding.Project, request.Binding.Sequence, read.Entry.UpTo)
+			if err != nil {
 				return pending, unavailableError(err)
 			}
-			if err == nil {
-				if decision, err = rolelease.DecideInputClaim(read, request, &stored); err != nil {
+			if evidence.Stored != nil {
+				if decision, err = rolelease.DecideInputClaim(read, request, evidence.Stored, evidence.Record); err != nil {
 					return pending, mutationError(err)
 				}
 			}

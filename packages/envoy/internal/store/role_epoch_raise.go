@@ -55,7 +55,15 @@ func (r *Registry) RaiseHolderEpochs(ctx context.Context) (HolderEpochRaise, err
 		viewEpoch := r.roleViewEpoch()
 		roles := r.roles()
 		revision, answered, err := bus.BoundedOn(ctx, roles, func() (uint64, error) {
-			return roles.UpdateWithin(ctx, scanned.Role, data, claim.Revision)
+			return writeRoleMutation(ctx, roles, roleMutation{
+				kind:       roleMutationEpochRewrite,
+				role:       scanned.Role,
+				revision:   claim.Revision,
+				before:     knownRoleClaim(claim),
+				after:      knownRoleClaim(raised),
+				epochFloor: claim.epochFloor(),
+				body:       data,
+			})
 		})
 		switch {
 		case !answered:

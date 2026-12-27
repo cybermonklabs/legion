@@ -163,7 +163,7 @@ func TestCanonicalLongHistoryOldRecordEndsOnlyAfterCertifiedAbsence(t *testing.T
 	if waiting.State != rolelease.SendAccepting || len(r.journal.Markers()) != 0 || len(r.journal.DataStores()) != 1025 {
 		t.Fatalf("copy-window wait changed record=%+v", waiting)
 	}
-	markerBeforeEnd := false
+	owedOnEnd := false
 	r.store.beforeApply = func(batch rolelease.Batch) error {
 		for _, op := range batch.Ops {
 			if op.Key != r.key(t) || len(op.Value) == 0 {
@@ -174,10 +174,10 @@ func TestCanonicalLongHistoryOldRecordEndsOnlyAfterCertifiedAbsence(t *testing.T
 				t.Fatal(err)
 			}
 			if record.Send != nil && record.Send.State == rolelease.SendEnded {
-				if len(r.journal.Markers()) != 1 {
-					t.Fatal("old record ended before its loss marker was stored")
+				if record.Send.Decision == nil || record.Send.Decision.Reason != rolelease.NoticeLost || record.Send.Decision.Origin != rolelease.LossOldRecord || !record.Send.Decision.Owed {
+					t.Fatalf("old record ended without recording its owed loss decision: %+v", record.Send.Decision)
 				}
-				markerBeforeEnd = true
+				owedOnEnd = true
 			}
 		}
 		return nil
@@ -187,8 +187,8 @@ func TestCanonicalLongHistoryOldRecordEndsOnlyAfterCertifiedAbsence(t *testing.T
 		t.Fatal(err)
 	}
 	_, ended := r.record(t)
-	if ended.State != rolelease.SendEnded || ended.Copy != nil || ended.Answer == nil || ended.Answer.Outcome != rolelease.OutcomeRefused || ended.Answer.Reason != rolelease.ReasonLost || !ended.AnsweredAt.IsZero() || !ended.CreatedAt.Equal(original.CreatedAt) || !markerBeforeEnd {
-		t.Fatalf("old-record end=%+v marker-first=%t", ended, markerBeforeEnd)
+	if ended.State != rolelease.SendEnded || ended.Copy != nil || ended.Answer == nil || ended.Answer.Outcome != rolelease.OutcomeRefused || ended.Answer.Reason != rolelease.ReasonLost || !ended.AnsweredAt.IsZero() || !ended.CreatedAt.Equal(original.CreatedAt) || !owedOnEnd || pendingTestLease(t, r).Active.Projects["INFRA"].Pending == nil {
+		t.Fatalf("old-record end=%+v owed-on-end=%t", ended, owedOnEnd)
 	}
 	marker, err := r.mail.Get(t.Context(), 1026)
 	if err != nil || pendingHeader(marker.Headers, native.HeaderGapKind) != native.GapKindLost || len(r.journal.Markers()) != 1 || len(r.journal.DataStores()) != 1025 || len(r.journal.Of(rolelease.WriteSenderNotice, rolelease.WriteRoleWake)) != 0 {
@@ -311,13 +311,14 @@ func TestCanonicalConvertedSettlementRequiresLeaderCopyIdentity(t *testing.T) {
 			converted.Action = &rolelease.LegacyAction{Kind: rolelease.ActionKeep, Target: "notifications.envoy.kept.role.INFRA.reviewer", Envelope: converted.Message, MessageID: "original-keep", Mode: rolelease.ModeOrdinary}
 			converted.Message = ""
 			converted.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored}
+			converted.Converted = true
 			pendingTestPutRecord(t, r, converted)
 			r.clock.now = original.CreatedAt.Add(r.e.cfg.StoreTimeout)
 			if err := r.e.Pass(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			_, stored := r.record(t)
-			if !stored.Converted() || stored.State != rolelease.SendStored || stored.Copy == nil || stored.Copy.Sequence != 1 || stored.WakePending {
+			if !stored.Converted || stored.State != rolelease.SendStored || stored.Copy == nil || stored.Copy.Sequence != 1 || stored.WakePending {
 				t.Fatalf("converted setup=%+v", stored)
 			}
 			answer, err := r.e.HandleSend(t.Context(), r.caller, r.request)

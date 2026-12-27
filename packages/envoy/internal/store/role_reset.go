@@ -82,6 +82,7 @@ func ResetRoleClaim(ctx context.Context, owner *bus.Client, role string) (ClaimR
 			if err != nil {
 				return ClaimReset{}, err
 			}
+			result.Claim.Revision = read.Seq
 			result.Absent = false
 			body = raw.Data
 		case "DEL", "PURGE":
@@ -106,12 +107,20 @@ func ResetRoleClaim(ctx context.Context, owner *bus.Client, role string) (ClaimR
 			return ClaimReset{}, fmt.Errorf("%w: role %s's reset revision has KV operation %q", ErrMalformedRoleClaim, role, operation)
 		}
 	}
-	var revision uint64
-	if result.Absent {
-		revision, err = roles.DeleteWithHeaderAck(ctx, role, read.Seq, header)
-	} else {
-		revision, err = roles.UpdateWithin(ctx, role, body, read.Seq)
+	mutation := roleMutation{
+		kind:       roleMutationReset,
+		role:       role,
+		revision:   read.Seq,
+		epochFloor: parseHeaderEpoch(header),
+		body:       body,
+		header:     header,
 	}
+	if !result.Absent {
+		mutation.before = knownRoleClaim(result.Claim)
+		mutation.after = knownRoleClaim(result.Claim)
+		mutation.epochFloor = result.Claim.epochFloor()
+	}
+	revision, err := writeRoleMutation(ctx, roles, mutation)
 	if err != nil {
 		return ClaimReset{}, fmt.Errorf("write role %s's claim reset: %w", role, err)
 	}

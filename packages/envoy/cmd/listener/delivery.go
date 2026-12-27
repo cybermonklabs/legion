@@ -49,6 +49,8 @@ func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
 type listenerDeliveryHandlerConfig struct {
 	client                     *bus.Client
 	edge                       *edgeGrant
+	roleControlCutover         bool
+	roleContext                context.Context
 	repositoryRenames          ghrename.Renames
 	forwardRole                roleForwardStart
 	roleForwards               *roleForwarder
@@ -109,6 +111,13 @@ func (cfg listenerDeliveryHandlerConfig) keptScanBound() int {
 		return cfg.keptScanMax
 	}
 	return roleKeepScanMax
+}
+
+func (cfg listenerDeliveryHandlerConfig) roleWorkContext() context.Context {
+	if cfg.roleContext != nil {
+		return cfg.roleContext
+	}
+	return context.Background()
 }
 
 func (cfg listenerDeliveryHandlerConfig) keptDrainBound() int {
@@ -384,7 +393,13 @@ func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleC
 }
 
 func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role string) (string, uint64, session.SessionEntry, bool) {
-	resolved, err := roles.ResolveHolder(context.Background(), roleLaneClaims{cfg.registry, cfg.clk()}, roleHolderSessions{cfg.sessions, cfg.clk()}, role)
+	var resolved roles.Resolution
+	var err error
+	if cfg.roleControlCutover && cfg.roleTurns != nil {
+		resolved, err = cfg.executorHolder(cfg.roleWorkContext(), role)
+	} else {
+		resolved, err = roles.ResolveHolder(context.Background(), roleLaneClaims{cfg.registry, cfg.clk()}, roleHolderSessions{cfg.sessions, cfg.clk()}, role)
+	}
 	sessionID := resolved.Holder
 	var failure *roles.ReadError
 	if err != nil && !errors.As(err, &failure) {
@@ -447,6 +462,35 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 }
 
 func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
+	if cfg.roleControlCutover {
+		if cfg.roleTurns == nil {
+			message.finalize(false)
+			return
+		}
+		role, ok := roleOfLaneTopic(item.Topic)
+		if !ok || strings.HasPrefix(item.DedupeKey, roleForwardDedupePrefix) {
+			message.finalize(false)
+			return
+		}
+		err := withRolePayload(cfg.roleWorkContext(), cfg, role, func(step context.Context) error {
+			stepCfg := cfg
+			stepCfg.roleContext = step
+			forward, ok := resolveRoleForward(stepCfg, item)
+			if !ok {
+				return nil
+			}
+			subject := contracts.LegacyAgentSubject(forward.sessionID)
+			_, err := stepCfg.forwardAndWait(step, subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, bus.Keep{})
+			finishRoleForward(stepCfg, forward, err)
+			return err
+		})
+		if err != nil {
+			cfg.logger.Warn("executor role lane could not finish its protected delivery",
+				slog.String("role", role), slog.String("event_id", item.EventID), slog.String("error", err.Error()))
+		}
+		message.finalize(false)
+		return
+	}
 	if strings.HasPrefix(item.DedupeKey, roleForwardDedupePrefix) {
 		message.finalize(false)
 		return

@@ -3,12 +3,15 @@ package roleservice
 import (
 	"context"
 	"errors"
+	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roleservice/generation"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/roleturn"
 )
 
 var errNoSourceSession = errors.New("roleservice: kept send names no source session for its expiry notice")
@@ -56,6 +59,18 @@ func executeRequest(key string, record rolelease.SendRecord, action rolelease.Ex
 		return native.RoleExecuteRequest{}, err
 	}
 	return request, nil
+}
+
+func recordedActionRequest(key string, record rolelease.SendRecord) (native.RoleExecuteRequest, error) {
+	a := record.Action
+	msgID := a.MessageID
+	if a.NonceSuffix != "" {
+		msgID += ":" + a.NonceSuffix
+	}
+	return executeRequest(key, record, rolelease.ExecutorAction{
+		Target: a.Target, Envelope: []byte(a.Envelope), MsgID: msgID, Holder: a.Holder,
+		Mode: a.Mode, Deadline: rolelease.LegacyActionDeadline(record.CreatedAt),
+	})
 }
 
 func (e *Engine) execute(ctx context.Context, started generation.Result, key string, cause rolelease.ExecutionCause) error {
@@ -117,4 +132,301 @@ func (e *Engine) execute(ctx context.Context, started generation.Result, key str
 		}
 	}
 	return nil
+}
+
+func (e *Engine) resumeAction(ctx context.Context, started generation.Result, key string, record rolelease.SendRecord) error {
+	if e.cfg.Clock.Now().Sub(record.CreatedAt) >= rolelease.OldRecordAge {
+		return e.endOldAction(ctx, started, key)
+	}
+	step, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return e.execute(step, started, key, rolelease.CausePass)
+}
+
+func (e *Engine) actionEvidence(ctx context.Context, key string, record rolelease.SendRecord) (rolelease.ActionRead, error) {
+	found := rolelease.ActionRead{CapturedAt: e.cfg.Clock.Now()}
+	action, err := recordedActionRequest(key, record)
+	if err != nil {
+		return found, err
+	}
+	bindingSubject := roleturn.BindingSubject(action.PublicationDigest)
+	stored, err := e.cfg.Notifications.Last(ctx, bindingSubject)
+	if err == nil {
+		if stored.Subject != bindingSubject || stored.Sequence == 0 || stored.StoredAt.IsZero() {
+			return found, rolelease.ErrCopyUnverified
+		}
+		binding, err := rolelease.DecodeFenceBinding(stored.Body)
+		if err != nil {
+			return found, err
+		}
+		if binding.Digest != action.PublicationDigest {
+			return found, rolelease.ErrCopyUnverified
+		}
+		if binding.Copy != nil {
+			if err := e.verifyBoundCopy(ctx, action, *binding.Copy); err != nil && !errors.Is(err, rolelease.ErrNotFound) {
+				return found, err
+			}
+		}
+		found.Binding = &binding
+	} else if !errors.Is(err, rolelease.ErrNotFound) {
+		return found, err
+	}
+	info, err := e.cfg.Notifications.Info(ctx)
+	if err != nil {
+		return found, err
+	}
+	var after uint64
+	for {
+		if err := ctx.Err(); err != nil {
+			return found, err
+		}
+		page, err := e.cfg.Notifications.Copies(ctx, action.Target, after, scanPage)
+		if err != nil {
+			return found, err
+		}
+		if len(page) > scanPage {
+			return found, rolelease.ErrCopyUnverified
+		}
+		for _, copy := range page {
+			if copy.Subject != action.Target || copy.StreamID != info.StreamID || copy.Sequence <= after || copy.Sequence > native.JSONSequenceMax || copy.StoredAt.IsZero() {
+				return found, rolelease.ErrCopyUnverified
+			}
+			after = copy.Sequence
+			stamp := header(copy.Headers, native.HeaderPublicationDigest)
+			matchingID := copy.MsgID == action.MsgID
+			if action.Kind == string(rolelease.ActionKeep) {
+				matchingID = matchingID || strings.HasPrefix(copy.MsgID, action.MsgID+":after:")
+			}
+			own := stamp == action.PublicationDigest
+			if !own && !matchingID {
+				continue
+			}
+			same := sameActionEnvelope(action, copy.Body)
+			if own && (!same || !matchingID) {
+				return found, rolelease.ErrCopyUnverified
+			}
+			found.Copies = append(found.Copies, rolelease.EvidenceCopy{
+				Copy:  rolelease.StoredCopy{StreamID: copy.StreamID, Sequence: copy.Sequence, StoredAt: copy.StoredAt, KeepUntil: copy.StoredAt.Add(rolelease.CopyWindow)},
+				Stamp: stamp, SubjectOK: true, DigestOK: same, SameMessage: same,
+			})
+		}
+		if len(page) < scanPage {
+			found.Complete = true
+			return found, nil
+		}
+	}
+}
+
+func (e *Engine) endOldAction(ctx context.Context, started generation.Result, key string) error {
+	for {
+		read, found, err := e.get(ctx, key)
+		if err != nil || !found {
+			return err
+		}
+		record, err := admission(read)
+		if err != nil || !openAction(record) {
+			return err
+		}
+		lease, err := e.leaseRead(ctx, started.Copy.Body.Generation, record.Role)
+		if err != nil {
+			return err
+		}
+		held, err := lease.Record()
+		if err != nil || held.State != rolelease.RecordAbsent {
+			return err
+		}
+		evidence, err := e.actionEvidence(ctx, key, record)
+		if err != nil {
+			return err
+		}
+		var forward *rolelease.ForwardRead
+		if record.Action.Kind == rolelease.ActionForward && record.Action.IDForm == rolelease.ForwardIDLegacy {
+			forward, err = e.forward(ctx, started.Copy.Body.Generation)
+			if err != nil {
+				return err
+			}
+		}
+		decision, err := rolelease.DecideAct(record, rolelease.ExecutionEvidence{Binding: evidence.Binding, Copies: evidence.Copies})
+		if err != nil {
+			return err
+		}
+		settlement := rolelease.ActionSettlement{Forward: forward}
+		if record.Action.Kind == rolelease.ActionKeep && (decision.Step == rolelease.ActOwnCopy || decision.Binding != nil && decision.Binding.Kind != rolelease.BindingRefused) {
+			settlement.WakeID, err = randomID()
+			if err != nil {
+				return err
+			}
+		}
+		var batch *rolelease.Batch
+		switch {
+		case decision.Binding != nil && (evidence.Binding != nil || decision.Binding.Copy != nil):
+			batch, err = rolelease.SettleBinding(key, read, *decision.Binding, settlement)
+		case decision.Step == rolelease.ActOwnCopy:
+			own, ok := matchingEvidenceCopy(evidence.Copies, *decision.Copy)
+			if !ok {
+				return rolelease.ErrCopyUnverified
+			}
+			batch, err = rolelease.SettleOwnCopy(key, read, own, settlement)
+		default:
+			batch, err = rolelease.EndAction(key, read, lease, evidence, forward, e.cfg.Clock.Now())
+		}
+		if err != nil || batch == nil {
+			return err
+		}
+		if err := e.apply(ctx, started, *batch); errors.Is(err, rolelease.ErrConditionFailed) || errors.Is(err, rolelease.ErrAnswerLost) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if settlement.WakeID != "" {
+			return e.wake(ctx, started, key)
+		}
+		_, err = e.finishOwed(ctx, started, key, e.pendingStart)
+		return err
+	}
+}
+
+func matchingEvidenceCopy(copies []rolelease.EvidenceCopy, target rolelease.StoredCopy) (rolelease.EvidenceCopy, bool) {
+	for _, copy := range copies {
+		if copy.Copy.StreamID == target.StreamID && copy.Copy.Sequence == target.Sequence && copy.Copy.StoredAt.Equal(target.StoredAt) && copy.Copy.KeepUntil.Equal(target.KeepUntil) {
+			return copy, true
+		}
+	}
+	return rolelease.EvidenceCopy{}, false
+}
+
+func (e *Engine) dischargeActionNotice(ctx context.Context, started generation.Result, key string, read rolelease.Entry, lease rolelease.LeaseRead, record rolelease.SendRecord) error {
+	for {
+		if record.Path != rolelease.PathAction && !(record.StageDebt && record.Anchor != nil && record.Decision != nil && record.Decision.Reason == rolelease.NoticeLost && record.Decision.Origin == rolelease.LossRecovery) || record.Converted || record.State != rolelease.SendEnded {
+			return ErrUnavailable
+		}
+		info, err := e.cfg.Mailbox.Info(ctx)
+		if err != nil {
+			return err
+		}
+		slot, err := rolelease.NoticeSlot(record, info.StreamID)
+		if err != nil {
+			return err
+		}
+		publish, marker, err := e.pendingMarker(ctx, record.Role, record.Project, *slot.Notice, nil)
+		if err != nil {
+			return err
+		}
+		if marker == nil {
+			if err := e.right(ctx, started, max(read.Revision, read.UpTo)); err != nil {
+				return err
+			}
+			marker, err = e.pendingPublish(ctx, e.cfg.Mailbox, publish)
+			if err != nil {
+				return err
+			}
+		}
+		var storedNotice rolelease.MailboxCopy
+		if !record.Unaddressed() {
+			if record.SenderKind == rolelease.CallerDispatch {
+				return nil
+			}
+			subject, err := pendingNoticeSubject(record)
+			if err != nil {
+				return err
+			}
+			notice, err := e.pendingNoticeEvidence(ctx, subject, slot)
+			if err != nil {
+				return err
+			}
+			if notice == nil {
+				publish, err := e.buildPendingNotice(record, slot)
+				if err != nil {
+					return err
+				}
+				if err := e.right(ctx, started, max(read.Revision, read.UpTo)); err != nil {
+					return err
+				}
+				notice, err = e.pendingPublish(ctx, e.cfg.Notifications, publish)
+				if errors.Is(err, rolelease.ErrCopyUnverified) {
+					batch, replaceErr := rolelease.ReplaceOwedNonce(key, read, lease, slot.Notice.Nonce)
+					if replaceErr != nil || batch == nil {
+						return replaceErr
+					}
+					if err := e.apply(ctx, started, *batch); err != nil && !errors.Is(err, rolelease.ErrConditionFailed) && !errors.Is(err, rolelease.ErrAnswerLost) {
+						return err
+					}
+					var found bool
+					read, found, err = e.get(ctx, key)
+					if err != nil || !found {
+						return err
+					}
+					record, err = admission(read)
+					if err != nil || record.Decision == nil || !record.Decision.Owed {
+						return err
+					}
+					lease, err = e.leaseRead(ctx, started.Copy.Body.Generation, record.Role)
+					if err != nil {
+						return err
+					}
+					held, err := lease.Record()
+					if err != nil || held.State != rolelease.RecordAbsent {
+						return err
+					}
+					continue
+				}
+				if err != nil {
+					return err
+				}
+			}
+			storedNotice = *notice
+		}
+		batch, err := rolelease.DischargeNotice(key, read, lease, *marker, storedNotice)
+		if err != nil || batch == nil {
+			return err
+		}
+		return e.apply(ctx, started, *batch)
+	}
+}
+
+func (e *Engine) settleAction(ctx context.Context, started generation.Result, key string, read rolelease.Entry, record rolelease.SendRecord) error {
+	if record.State != rolelease.SendStored || record.WakePending {
+		return nil
+	}
+	var done rolelease.ActionDone
+	if record.Action.Kind == rolelease.ActionForward {
+		action, err := recordedActionRequest(key, record)
+		if err != nil {
+			return err
+		}
+		if err := e.verifyBoundCopy(ctx, action, *record.Copy); err != nil {
+			if errors.Is(err, rolelease.ErrNotFound) || errors.Is(err, rolelease.ErrCopyUnverified) {
+				return nil
+			}
+			return err
+		}
+		done.Forwarded = &rolelease.EvidenceCopy{Copy: *record.Copy, SubjectOK: true, DigestOK: true}
+	} else if record.Retired == nil {
+		if e.cfg.KeptLane != nil {
+			var err error
+			done.Lane, err = e.cfg.KeptLane(ctx, record.Role, record.Action.Target)
+			if err != nil {
+				return err
+			}
+		}
+		until := record.Copy.KeepUntil
+		if until.IsZero() {
+			until = record.Copy.StoredAt.Add(rolelease.ExpiryWindow)
+		}
+		if !e.cfg.Clock.Now().Before(until) {
+			_, err := e.cfg.Notifications.Get(ctx, record.Copy.Sequence)
+			if err != nil && !errors.Is(err, rolelease.ErrNotFound) {
+				return err
+			}
+			done.Gone = errors.Is(err, rolelease.ErrNotFound)
+		}
+	}
+	_, batch, err := rolelease.SettleAction(key, read, done, e.cfg.Clock.Now())
+	if errors.Is(err, rolelease.ErrRecordState) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return e.apply(ctx, started, batch)
 }

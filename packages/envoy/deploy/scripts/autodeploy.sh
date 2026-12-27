@@ -11,29 +11,28 @@ COMPOSE_FILE="$COMPOSE_DIR/dispatch.compose.yml"
 PG_DUMP_IMAGE="${PG_DUMP_IMAGE:-postgres:16.11-alpine}"
 SCHEMA_READ_DEADLINE="${SCHEMA_READ_DEADLINE:-60}"
 
-case "$#" in
-  0)
-    once=false
-    ;;
-  1)
-    if [[ "$1" != "--once" ]]; then
-      printf 'usage: %s [--once]\n' "$0" >&2
+env_stage=
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  case "$*" in
+    "")
+      once=false
+      ;;
+    --once)
+      once=true
+      ;;
+    --installation-env)
+      printf '%s\n' "$COMPOSE_DIR/.env"
+      exit 0
+      ;;
+    *)
+      printf 'usage: %s [--once | --installation-env]\n' "$0" >&2
       exit 2
-    fi
-    once=true
-    ;;
-  *)
-    printf 'usage: %s [--once]\n' "$0" >&2
-    exit 2
-    ;;
-esac
-
-mkdir -p "$BACKUPS"
+      ;;
+  esac
+  trap 'rm -f -- "${env_stage:-}"' EXIT
+fi
 
 unset ENVOY_IMAGE_TAG
-
-env_stage=
-trap 'rm -f -- "${env_stage:-}"' EXIT
 
 exec 3>&1
 
@@ -217,7 +216,7 @@ database_url_split() {
 
 pg_client() {
   PGPASSWORD="$db_password" DATABASE_URL="$db_url" timeout "$1" \
-    docker run --init --rm --network host -e PGPASSWORD -e DATABASE_URL "$PG_DUMP_IMAGE" sh -c "$2"
+    docker run --init --rm --network "${PG_CLIENT_NETWORK:-host}" -e PGPASSWORD -e DATABASE_URL "$PG_DUMP_IMAGE" sh -c "$2"
 }
 
 schema_applied() {
@@ -336,19 +335,19 @@ prune_backups() {
 
 oauth_redirect_uri() {
   local origin="$1"
-  local port="$2"
+  local base="$2"
   local host="${origin#http://}"
   host="${host#https://}"
-  curl -s -o /dev/null -w '%{redirect_url}' -H "Host: $host" "http://127.0.0.1:$port/auth/start" |
+  curl -s --max-time 30 -o /dev/null -w '%{redirect_url}' -H "Host: $host" "$base/auth/start" |
     python3 -c 'import sys, urllib.parse as u; query = u.parse_qs(u.urlparse(sys.stdin.read()).query); print(query.get("redirect_uri", [""])[0])'
 }
 
 wait_for_health() {
-  local port="$1"
+  local base="$1"
   local attempt
   for ((attempt = 0; attempt < 30; attempt++)); do
     sleep 3
-    if curl -sf --max-time 3 "http://127.0.0.1:$port/healthz" |
+    if curl -sf --max-time 3 "$base/healthz" |
       python3 -c 'import json, sys; sys.exit(json.load(sys.stdin).get("nats") is False)' 2>/dev/null; then
       return 0
     fi
@@ -365,7 +364,7 @@ rollback() {
     log "rollback compose failed for $previous"
     return 1
   fi
-  if ! wait_for_health "$dispatchPort"; then
+  if ! wait_for_health "http://127.0.0.1:$dispatchPort"; then
     log "rollback to $previous did not become healthy within 90s"
     return 1
   fi
@@ -403,6 +402,14 @@ roll_back_or_stop() {
 }
 
 deploy() {
+  flock 9 || {
+    log "could not take the deployment lock on $COMPOSE_DIR; not deploying ${1%@*}"
+    return 1
+  }
+  deploy_alone "$@"
+} 9<"$COMPOSE_DIR"
+
+deploy_alone() {
   local image_ref="$1"
   local sha="${image_ref%@*}"
   local previous
@@ -418,8 +425,16 @@ deploy() {
   local origin
   local redirect
   local expected
+  local held
+  local installation
 
   previous=$2
+  held=$(compose_values "not deploying $sha" ENVOY_IMAGE_TAG ENVOY_INSTALLATION_STATE) || return 1
+  { IFS= read -r held && IFS= read -r installation; } <<<"$held"
+  if [[ "$installation" != "=" || "$held" != "=$previous" ]]; then
+    log "the env file in $COMPOSE_DIR changed while this deploy waited for the deployment lock; not deploying $sha"
+    return 1
+  fi
   resolved_settings "$sha" "$image_ref" || return 1
   origin=${resolved[DISPATCH_SERVER_URL]}
   if [[ -z "$origin" ]]; then
@@ -471,6 +486,7 @@ deploy() {
       return 1
     fi
   fi
+  mkdir -p "$BACKUPS"
   dump="$BACKUPS/pre-${sha:0:12}-$(date -u +%Y%m%dT%H%M%SZ).dump"
   # shellcheck disable=SC2016 # $DATABASE_URL expands in the container's shell, from its environment
   if ! pg_client 0 'pg_dump -Fc "$DATABASE_URL"' >"$dump"; then
@@ -488,12 +504,12 @@ deploy() {
     roll_back_or_stop "$sha" "$previous" "$baseline" "$dispatchPort"
     return 1
   fi
-  if ! wait_for_health "$dispatchPort"; then
+  if ! wait_for_health "http://127.0.0.1:$dispatchPort"; then
     log "deployed $sha but /healthz did not answer 200 with NATS connected within 90s"
     roll_back_or_stop "$sha" "$previous" "$baseline" "$dispatchPort"
     return 1
   fi
-  redirect=$(oauth_redirect_uri "$origin" "$dispatchPort")
+  redirect=$(oauth_redirect_uri "$origin" "http://127.0.0.1:$dispatchPort")
   expected="$origin/auth/callback"
   if [[ "$redirect" != "$expected" ]]; then
     log "deployed $sha but the OAuth redirect_uri is '$redirect', expected '$expected' - login would break"
@@ -508,13 +524,45 @@ deploy() {
   log "deployed $sha ($(jj -R "$REPO" log -r "$sha" --no-graph -T 'description.first_line()' | cut -c1-90)); login origin $origin verified; backup $dump"
 }
 
+update_installation() {
+  local state="$1" image_ref="$2" sha="${2%@*}" facts lifecycle current current_sha
+  facts=$(python3 -c '
+import json, sys
+state = json.load(open(sys.argv[1], encoding="utf-8"))
+print(state["release_dir"])
+print(state["dispatch_image"])
+' "$state") || {
+    log "could not read the installation $state; not deploying $sha"
+    return 1
+  }
+  { IFS= read -r lifecycle && IFS= read -r current; } <<<"$facts"
+  if [[ "$current" == "$image_ref" || "$current" == "$sha" ]]; then
+    return 0
+  fi
+  current_sha=${current%@*}
+  if [[ ! "$current_sha" =~ ^[0-9a-f]{40}$ ]]; then
+    current_sha=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE:$current") || current_sha=
+  fi
+  if [[ -z "$current_sha" ]] || ! jj --ignore-working-copy -R "$REPO" log --no-graph -T 'commit_id ++ "\n"' \
+    -r "ancestors(commit_id(\"$sha\")) & commit_id(\"$current_sha\")" | grep -qx "$current_sha"; then
+    log "the installed Dispatch runs $current, which is no ancestor of $sha; not deploying $sha over it"
+    return 0
+  fi
+  log "main has a newer published image: $image_ref (deployed $current)"
+  "$lifecycle/single-node.sh" update --state-file "$state" --image-tag "$image_ref" --from-updater
+}
+
 run_once() {
-  local image_ref sha deployed recorded values
+  local image_ref sha deployed recorded values installation
   if image_ref=$(newest_published_main); then
     sha=${image_ref%@*}
     python3_ready "not deploying $sha" || return 1
-    values=$(compose_values "could not read the deployed ENVOY_IMAGE_TAG; not deploying $sha" ENVOY_IMAGE_TAG ENVOY_IMAGE_SCHEMA) || return 1
-    { IFS= read -r deployed && IFS= read -r recorded; } <<<"$values"
+    values=$(compose_values "could not read the deployed ENVOY_IMAGE_TAG; not deploying $sha" ENVOY_IMAGE_TAG ENVOY_IMAGE_SCHEMA ENVOY_INSTALLATION_STATE) || return 1
+    { IFS= read -r deployed && IFS= read -r recorded && IFS= read -r installation; } <<<"$values"
+    if [[ "$installation" != "=" ]]; then
+      update_installation "${installation#=}" "$image_ref"
+      return
+    fi
     deployed=${deployed#=}
     if [[ "$deployed" != "$image_ref" && "$deployed" != "$sha" ]]; then
       log "main has a newer published image: $image_ref (deployed $deployed)"
@@ -522,6 +570,10 @@ run_once() {
     fi
   fi
 }
+
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  return 0
+fi
 
 env_file sweep || log "could not remove a staging file a stopped deployer left in $COMPOSE_DIR"
 

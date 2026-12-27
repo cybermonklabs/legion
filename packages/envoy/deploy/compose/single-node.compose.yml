@@ -28,6 +28,7 @@ services:
       - --role-service-database=/init/role-service-database
       - --volume=/init/postgres-data
       - --volume=/init/nats-data
+      - --volume=/init/hub-applied
       - --volume=/init/listener-token
       - --volume=/init/provision-token
       - --volume=/init/role-service-token
@@ -42,6 +43,7 @@ services:
       - role-service-database:/init/role-service-database
       - postgres-data:/init/postgres-data
       - nats-data:/init/nats-data
+      - hub-applied:/init/hub-applied
       - listener-token:/init/listener-token
       - provision-token:/init/provision-token
       - role-service-token:/init/role-service-token
@@ -97,8 +99,20 @@ services:
       init:
         condition: service_completed_successfully
     restart: unless-stopped
+    # init can render a newer configuration while the hub runs, so the hub runs a copy that it makes at
+    # its start, and provision judges that copy.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        for file in rendered.conf nats.conf; do
+          cp "/etc/envoy-hub/$$file" "/run/envoy-hub-applied/$$file.new"
+          mv "/run/envoy-hub-applied/$$file.new" "/run/envoy-hub-applied/$$file"
+        done
+        exec nats-server "$$@"
+      - nats-server
     command:
-      - --config=/etc/envoy-hub/nats.conf
+      - --config=/run/envoy-hub-applied/nats.conf
       - --name=envoy-nats
       - --port=4222
       - --jetstream
@@ -114,6 +128,7 @@ services:
     volumes:
       - nats-data:/data
       - hub-config:/etc/envoy-hub:ro
+      - hub-applied:/run/envoy-hub-applied
 
   issuer:
     <<: *envoy
@@ -234,14 +249,21 @@ services:
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
+        for file in rendered.conf nats.conf; do
+          cmp -s "/etc/envoy-hub-rendered/$$file" "/etc/envoy-hub/$$file" || {
+            echo "provision: the hub runs an older configuration than init rendered; restart it (docker compose restart nats), then run this again" >&2
+            exit 1
+          }
+        done
         NATS_NKEY_SEED_FILE=/run/envoy/seed/buckets.seed envoy-infra buckets create --nats nats://nats:4222 --replicas 1 --bucket envoy_interests --bucket envoy_roles --bucket envoy_sessions --bucket envoy_known_sessions --bucket envoy_ci_state
-        envoy-infra topology apply --servers nats://nats:4222 --token-file /run/envoy/token/nats --admit-wait 2m
+        ENVOY_TOPOLOGY_SETUP=compose ENVOY_TOPOLOGY_DENIED_FAMILIES=own-release ENVOY_TOPOLOGY_AUTH_CONF_FILE=/etc/envoy-hub/rendered.conf envoy-infra topology apply --servers nats://nats:4222 --token-file /run/envoy/token/nats --admit-wait 2m
         envoy-infra roles generation advance --object 'postgres://role_generation@postgres:5432/role_generation?sslmode=disable&passfile=/run/envoy/database/pgpass' --recovery-id bootstrap --create-at 1
     volumes:
       - provision-seed:/run/envoy/seed:ro
       - provision-token:/run/envoy/token:ro
       - provision-database:/run/envoy/database:ro
-      - hub-config:/etc/envoy-hub:ro
+      - hub-config:/etc/envoy-hub-rendered:ro
+      - hub-applied:/etc/envoy-hub:ro
 
   role-service:
     <<: *envoy
@@ -302,6 +324,7 @@ services:
 
 volumes:
   hub-config:
+  hub-applied:
   callout-keys:
   provision-seed:
   issuer-key:

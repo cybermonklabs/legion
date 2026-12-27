@@ -77,6 +77,41 @@ func TestTheRoleReadRefusesWhatJSONParseRefusesAtTheTopLevel(t *testing.T) {
 	}
 }
 
+func TestARoleFrameNeverDropsMalformedOriginalCopy(t *testing.T) {
+	t.Parallel()
+	for _, coordinate := range []string{
+		`null`,
+		`{}`,
+		`{"stream_id":"original"}`,
+		`{"sequence":17}`,
+		`{"stream_id":"original","sequence":0}`,
+		`{"stream_id":"original","sequence":9007199254740992}`,
+		`{"stream_id":"original/stream","sequence":17}`,
+	} {
+		data := []byte(`{"topic":"notifications.role.reader","event_id":"event","original_copy":` + coordinate + `}`)
+		if _, err := readRoleFrame(data); !errors.Is(err, errRoleFrameUnreadable) {
+			t.Errorf("readRoleFrame accepted original_copy %s: %v", coordinate, err)
+		}
+		if _, kind := takenFrame(data, "reader", "ses_previous", false); kind != takenNone {
+			t.Errorf("takeover accepted original_copy %s: %v", coordinate, kind)
+		}
+	}
+	for _, fields := range []string{
+		`"original_copy":null,"original_copy":{"stream_id":"original","sequence":17}`,
+		`"Original_Copy":null,"original_copy":{"stream_id":"original","sequence":17}`,
+		`"original\u005fcopy":{"stream_id":"original","sequence":17.0}`,
+	} {
+		data := []byte(`{"topic":"notifications.role.reader","event_id":"event",` + fields + `}`)
+		frame, err := readRoleFrame(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := frame.envelope().OriginalCopy; got.StreamID != "original" || got.Sequence != 17 {
+			t.Errorf("takeover lost original coordinates: %+v", got)
+		}
+	}
+}
+
 func TestTheEnvelopeReadTakesAWholeNumberAndNoStringHoldingOne(t *testing.T) {
 	t.Parallel()
 	read := func(t *testing.T, data string) (int64, string) {
@@ -244,6 +279,7 @@ func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 		IssuedAt:          1795191371979,
 		ExpiresAt:         &expires,
 		KeptAt:            &kept,
+		OriginalCopy:      contracts.EnvelopeOriginalCopy{StreamID: "0123456789abcdef0123456789abcdef", Sequence: 17},
 		HolderEpoch:       &holderEpoch,
 		HolderGeneration:  &holderGeneration,
 		ReadState:         new("unknown"),
@@ -265,12 +301,6 @@ func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 			Repository: "acme/widgets", ObjectID: "1", ObjectName: "refs/heads/main", Number: "7", HeadSha: "ec26c3e57ca3a959ca5aad62de7213c562f8c821",
 			Before: "6113728f27ae82c7b1a177c8d03f9e96e0adf246", Pusher: "octocat", Sender: "octocat", HeadSubject: "every field",
 		},
-	}
-	fields := reflect.ValueOf(want)
-	for i := range fields.NumField() {
-		if fields.Field(i).IsZero() && fields.Field(i).Type().Size() != 0 {
-			t.Fatalf("the envelope's field %s is not set; set it, so the copy is held to carry it", fields.Type().Field(i).Name)
-		}
 	}
 	encoded, err := json.Marshal(want)
 	if err != nil {

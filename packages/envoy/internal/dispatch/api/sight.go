@@ -429,6 +429,10 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				next(w, r)
 				return
 			}
+			if route.PublicVisibilityReadersReach && s.isProjectVisibilityReader(r) {
+				next(w, r)
+				return
+			}
 			r, viewer, resolved, err := s.requestViewerOf(r)
 			if err != nil {
 				s.writeAuthenticationError(w, r, err)
@@ -609,6 +613,9 @@ func sightClassRefusals(routes []apiRoute) []string {
 				"and this route is not a project's membership answer (accessAccountsReachRows)")
 		case route.PrivacyStoresReach && !slices.Contains(privacyStoreRoutes, name):
 			refused = append(refused, name+": PrivacyStoresReach is permitted only for a project's privacy-state and acknowledgement routes")
+		case route.PublicVisibilityReadersReach && (name != projectPublicVisibilityRoute ||
+			route.Sight != sightPath || route.ProjectOf != projectPathProject):
+			refused = append(refused, name+": PublicVisibilityReadersReach is permitted only for the public-visibility GET")
 		}
 	}
 	return refused

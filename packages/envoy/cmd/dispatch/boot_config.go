@@ -27,11 +27,16 @@ type bootConfig struct {
 	DatabaseURL                   string
 	ConnectionBudget              connectionBudget
 	MigrateStep                   bool
+	RequireKnownSchema            bool
 	AgentTokens                   *auth.SharedAgentTokens
 	ProjectOwnerFallback          string
 	Admins                        []string
 	AccessAccounts                []api.ServiceSubject
 	PrivacyStores                 api.PrivacyStores
+	ProjectVisibilityReaders      []api.ServiceSubject
+	ProjectVisibilitySocket       string
+	OIDCSTSIssuers                []string
+	OIDCIssuerSockets             map[string]string
 	ParentStatusRuleProjects      []string
 	NewIssueLabel                 string
 	NewIssueSession               string

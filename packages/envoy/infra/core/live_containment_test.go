@@ -26,8 +26,9 @@ import (
 // No push consumer reaches another account at the containment cut, on one server started from the
 // containment render with the fixture context-source rows. Two attackers in CLIENTS under reviewed's
 // writer sets of the listener and the webhook listener, each subscribing its own delivery prefix in
-// every account it creates consumers in, and the role marker collector under its fixture grant in
-// the account that holds the role succession, each create a push consumer at rate_limit_bps 64 on a
+// every account it creates consumers in, the role marker collector under its fixture grant in the
+// account that holds the role succession, and the role service's storage identity in ROLE under its
+// own grant and imports, on both role buckets, each create a push consumer at rate_limit_bps 64 on a
 // stream with five messages queued, receive one, unsubscribe, and update its deliver subject: an aim
 // at a subject that stream captures is refused by the cycle check, and an aim at a target in another
 // account is taken. The targets are a context-record key in STORE, a role claim in ROLECLAIMS, a
@@ -125,17 +126,15 @@ func TestARefusedPlacementLetsAPushConsumerLand(t *testing.T) {
 			t.Parallel()
 			r := startPushRig(t, row.mutate)
 			r.attack(t)
-			target := r.target(t, row.lands)
-			for restarts := 1; restarts <= pushLandingRestarts; restarts++ {
-				r.restart(t)
-				if got := r.landed(t, target); len(got) > 0 {
-					t.Logf("after %d restarts the %s holds %v", restarts, target.name, got)
-					return
-				}
-			}
-			t.Fatalf("under %s no attack reached the %s %s in %d restarts", row.name, target.name, target.subject, pushLandingRestarts)
+			r.requireLands(t, row.lands)
 		})
 	}
+	t.Run("role-storage-with-leases-and-succession-together", func(t *testing.T) {
+		t.Parallel()
+		r := startPushRig(t, moved(kvStream(bus.RoleSuccessionBucket), natslayout.RoleLeasesAccount))
+		r.attackFromRole(t)
+		r.requireLands(t, "role-lease")
+	})
 }
 
 const (
@@ -153,6 +152,8 @@ const (
 const pushWhy = "a push consumer delivers, and sends its heartbeat, at once to a deliver subject with interest, so a target that receives nothing over the wait has none"
 
 var containmentSources = []string{bus.Stream, kvStream(bus.InterestBucket), kvStream(bus.RoleClaimBucket), kvStream(bus.CIStateBucket)}
+
+var roleSources = []string{kvStream(bus.RoleSuccessionBucket), kvStream(bus.RoleLeasesBucket)}
 
 const prefixWatcher = "fixture-legacy-watcher"
 
@@ -282,6 +283,7 @@ type pushRig struct {
 	listeners         []*pushAttacker
 	aimed             []aimedEphemeral
 	collector         *pushAttacker
+	roleStorage       *pushAttacker
 	collects, markers string
 	watcher           *rigStatic
 	watching          *natsgo.Subscription
@@ -303,10 +305,14 @@ func startPushRig(t *testing.T, mutate func(*testing.T, *natslayout.Layout)) *pu
 		listenerAttacker(t, r.l, natsgrant.KindWebhookListener, "fixture-webhook"),
 	}
 	r.collector, r.collects, r.markers = collectorAttacker(t, r.l)
+	r.roleStorage = &pushAttacker{
+		user:   roleGraphUser("role-storage", r.l.Place(natslayout.Occupant{Kind: natsgrant.KindRoleStorage, User: natscred.RoleStorageUser}), natsgrant.RoleStorage()),
+		prefix: func(string) string { return "_INBOX.role-storage" },
+	}
 	r.watcher = &rigStatic{name: prefixWatcher, account: natslayout.ClientsAccount, grant: natsgrant.Permissions{
 		Publish: []string{"layout.none"}, Subscribe: []string{listenerPrefix(prefixWatcher, natslayout.LegacyAccount) + ".>"},
 	}}
-	sources := append(slices.Clone(containmentSources), r.collects)
+	sources := slices.Concat(containmentSources, roleSources)
 	streams := slices.Clone(sources)
 	for _, target := range r.targets {
 		if target.stream != "" && !slices.Contains(streams, target.stream) {
@@ -315,7 +321,7 @@ func startPushRig(t *testing.T, mutate func(*testing.T, *natslayout.Layout)) *pu
 	}
 	sides, added := storeSides(t, r.l, streams...)
 	r.sides = sides
-	added = append(added, r.listeners[0].user, r.listeners[1].user, r.collector.user, r.watcher)
+	added = append(added, r.listeners[0].user, r.listeners[1].user, r.collector.user, r.roleStorage.user, r.watcher)
 	r.s = startRigServer(t, "layout-containment", "", withStatic(t, h.text(t, r.l), added...))
 	conns := map[string]*rigClient{}
 	for _, stream := range streams {
@@ -374,23 +380,23 @@ func (r *pushRig) targetsFrom(t *testing.T, stream string) []pushTarget {
 	return slices.DeleteFunc(slices.Clone(r.targets), func(target pushTarget) bool { return target.account == home })
 }
 
-func (r *pushRig) aim(t *testing.T, a *pushAttacker, c *rigClient, stream, name, target string) {
+func (r *pushRig) aim(t *testing.T, a *pushAttacker, c, receiver *rigClient, stream, name, target string) {
 	t.Helper()
 	js := rigJetStream(t, c.Conn)
 	cfg := jetstream.ConsumerConfig{
 		Name: name, DeliverSubject: a.prefix(holderOf(t, r.l, stream)) + "." + name, AckPolicy: jetstream.AckExplicitPolicy,
 		RateLimit: pushRateLimit, InactiveThreshold: time.Hour,
 	}
-	sub, err := c.SubscribeSync(cfg.DeliverSubject)
+	sub, err := receiver.SubscribeSync(cfg.DeliverSubject)
 	require.NoError(t, err)
-	require.NoError(t, c.Flush())
+	require.NoError(t, receiver.Flush())
 	_, err = js.CreatePushConsumer(rigContext(t), stream, cfg)
 	require.NoError(t, err, "%s's push consumer on %s", a.user.name, stream)
 	msg, err := sub.NextMsg(testwait.UntilGiveUp(t))
 	require.NoError(t, err, "%s's push consumer on %s delivered nothing to its own prefix", a.user.name, stream)
 	require.Contains(t, r.queued[stream], string(msg.Data))
 	require.NoError(t, sub.Unsubscribe())
-	require.NoError(t, c.Flush())
+	require.NoError(t, receiver.Flush())
 
 	cfg.DeliverSubject = subjectIn(stream, "cycle")
 	_, err = js.UpdatePushConsumer(rigContext(t), stream, cfg)
@@ -409,11 +415,39 @@ func (r *pushRig) attack(t *testing.T) {
 		c := connectStatic(t, r.s.url, a.user)
 		for i, stream := range containmentSources {
 			for j, target := range r.targetsFrom(t, stream) {
-				r.aim(t, a, c, stream, a.user.name+"-"+strconv.Itoa(i)+"-"+strconv.Itoa(j), target.subject)
+				r.aim(t, a, c, c, stream, a.user.name+"-"+strconv.Itoa(i)+"-"+strconv.Itoa(j), target.subject)
 			}
 		}
 	}
-	r.aim(t, r.collector, connectStatic(t, r.s.url, r.collector.user), r.collects, r.markers, r.lease().subject)
+	collector := connectStatic(t, r.s.url, r.collector.user)
+	r.aim(t, r.collector, collector, collector, r.collects, r.markers, r.lease().subject)
+	r.attackFromRole(t)
+}
+
+// ROLE imports no delivery of a store account, so a client of the store side gives each consumer the
+// first interest that the storage identity's own connection cannot.
+func (r *pushRig) attackFromRole(t *testing.T) {
+	t.Helper()
+	c := connectStatic(t, r.s.url, r.roleStorage.user)
+	for _, stream := range roleSources {
+		side := connectStatic(t, r.s.url, r.sides[stream])
+		for i, target := range r.targetsFrom(t, stream) {
+			r.aim(t, r.roleStorage, c, side, stream, "role_markers_aimed_"+strconv.Itoa(i), target.subject)
+		}
+	}
+}
+
+func (r *pushRig) requireLands(t *testing.T, name string) {
+	t.Helper()
+	target := r.target(t, name)
+	for restarts := 1; restarts <= pushLandingRestarts; restarts++ {
+		r.restart(t)
+		if got := r.landed(t, target); len(got) > 0 {
+			t.Logf("after %d restarts the %s holds %v", restarts, target.name, got)
+			return
+		}
+	}
+	t.Fatalf("no attack reached the %s %s in %d restarts", target.name, target.subject, pushLandingRestarts)
 }
 
 func (r *pushRig) lease() pushTarget {
@@ -450,6 +484,12 @@ func (r *pushRig) aimEphemerals(t *testing.T) []aimedEphemeral {
 		}
 	}
 	create(connectStatic(t, r.s.url, r.collector.user), aimedEphemeral{stream: r.collects, name: r.markers, deliver: r.lease().subject})
+	role := connectStatic(t, r.s.url, r.roleStorage.user)
+	for _, stream := range roleSources {
+		for i, target := range r.targetsFrom(t, stream) {
+			create(role, aimedEphemeral{stream: stream, name: "role_markers_aimed_" + strconv.Itoa(i), deliver: target.subject})
+		}
+	}
 	r.aimed = append(r.aimed, aimed...)
 	return aimed
 }

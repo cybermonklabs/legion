@@ -30,6 +30,8 @@ type Service struct {
 	AllowedHosts             []string
 	ConsumerNames            consumernames.Mode
 	HostListener             bool
+	DispatchListener         bool
+	RoleControlCutover       bool
 	EdgeProjects             []string
 	ProfileAddress           string
 	RelayLog                 bool
@@ -122,7 +124,12 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 	if err != nil {
 		return Service{}, err
 	}
-	hostListener, err := bus.ParseListenerRole(getenv(bus.ListenerRoleEnvVar))
+	listenerRole, err := bus.ParseListenerRole(getenv(bus.ListenerRoleEnvVar))
+	if err != nil {
+		return Service{}, err
+	}
+	hostListener, dispatchListener := listenerRole.IsHost(), listenerRole.IsDispatch()
+	roleControlCutover, err := bus.ParseRoleControlCutover(getenv(bus.RoleControlCutoverEnvVar))
 	if err != nil {
 		return Service{}, err
 	}
@@ -166,6 +173,8 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 		ListenSocket:             listenSocket,
 		ConsumerNames:            consumerNames,
 		HostListener:             hostListener,
+		DispatchListener:         dispatchListener,
+		RoleControlCutover:       roleControlCutover,
 		EdgeProjects:             edgeProjects,
 		ProfileAddress:           profileAddress,
 		RelayLog:                 relayLog,

@@ -113,3 +113,62 @@ func TestParseSessionMaxAgeRefusesAnAgeThatIsNotAPositiveDuration(t *testing.T) 
 		})
 	}
 }
+
+func TestParseListenerRoleReadsHostDispatchAndUnset(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		raw      string
+		host     bool
+		dispatch bool
+	}{
+		{"", false, false},
+		{bus.ListenerRoleHost, true, false},
+		{bus.ListenerRoleDispatch, false, true},
+	} {
+		t.Run(fmt.Sprintf("%q", tc.raw), func(t *testing.T) {
+			got, err := bus.ParseListenerRole(tc.raw)
+			if err != nil || string(got) != tc.raw || got.IsHost() != tc.host || got.IsDispatch() != tc.dispatch {
+				t.Fatalf("ParseListenerRole(%q) = %q (host=%t dispatch=%t), %v; want %q (host=%t dispatch=%t)",
+					tc.raw, got, got.IsHost(), got.IsDispatch(), err, tc.raw, tc.host, tc.dispatch)
+			}
+		})
+	}
+	for _, value := range []string{"Host", "Dispatch", "DISPATCH", " host", " dispatch", "dispatch\n", "hub", " "} {
+		t.Run(fmt.Sprintf("invalid_%q", value), func(t *testing.T) {
+			_, err := bus.ParseListenerRole(value)
+			if err == nil || !strings.Contains(err.Error(), bus.ListenerRoleEnvVar) || !strings.Contains(err.Error(), fmt.Sprintf("%q", value)) ||
+				!strings.Contains(err.Error(), bus.ListenerRoleHost) || !strings.Contains(err.Error(), bus.ListenerRoleDispatch) {
+				t.Fatalf("ParseListenerRole(%q) error = %v; want refusal naming %s, %q, %s and %s",
+					value, err, bus.ListenerRoleEnvVar, value, bus.ListenerRoleHost, bus.ListenerRoleDispatch)
+			}
+		})
+	}
+}
+
+func TestParseRoleControlCutoverReadsTrueFalseAndUnset(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{"", false},
+		{"false", false},
+		{"true", true},
+	} {
+		t.Run(fmt.Sprintf("%q", tc.raw), func(t *testing.T) {
+			got, err := bus.ParseRoleControlCutover(tc.raw)
+			if err != nil || got != tc.want {
+				t.Fatalf("ParseRoleControlCutover(%q) = %t, %v; want %t", tc.raw, got, err, tc.want)
+			}
+		})
+	}
+	for _, value := range []string{"TRUE", "FALSE", "1", "0", "on", "off", " true", "false\n", "yes"} {
+		t.Run(fmt.Sprintf("invalid_%q", value), func(t *testing.T) {
+			_, err := bus.ParseRoleControlCutover(value)
+			if err == nil || !strings.Contains(err.Error(), bus.RoleControlCutoverEnvVar) || !strings.Contains(err.Error(), fmt.Sprintf("%q", value)) {
+				t.Fatalf("ParseRoleControlCutover(%q) error = %v; want refusal naming %s and %q",
+					value, err, bus.RoleControlCutoverEnvVar, value)
+			}
+		})
+	}
+}

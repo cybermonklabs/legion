@@ -106,7 +106,8 @@
 // Before applying anything, the runner reads the table and calls [ReconcileRecorded], which
 // uses [Reconcile] to judge every row against this build's file of the same version:
 //
-//   - A version with no file in the set is left alone, as in a rollback to an older image.
+//   - A version with no file in the set is left alone by an ordinary runner, as in a rollback
+//     to an older image. Dispatch's opt-in installed-schema guard refuses it before effects.
 //   - A row whose name is NULL is filled with the recorded identity and no applied checksum;
 //     the runner cannot know which text ran. An empty but non-NULL name is judged as an
 //     identity. Each committed fill is logged at INFO with the table, version, name and
@@ -211,8 +212,8 @@
 // report, in a read-only transaction, what the next boot would do with each row. They exit 1 if
 // any recorded version has no file, any row is refused, or the table has no rows or does not
 // exist on the connection's search_path (NOTHING CHECKED). A search_path that names no existing
-// schema is an error, exit 2. A recorded version with no file is reported here even though boot
-// leaves it alone.
+// schema is an error, exit 2. A recorded version with no file is reported here even though an
+// ordinary boot leaves it alone; Dispatch's opt-in installed-schema guard also refuses it at boot.
 //
 // # Non-transactional migrations
 //

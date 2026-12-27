@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/roleturn"
 )
 
 const handoverRecordLife = contracts.DeliveryDuplicateWindow
@@ -404,7 +405,7 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	item := frame.envelope()
 	handed := item
 	handed.Topic = contracts.LegacyAgentSubject(successor)
-	handed.DedupeKey = takenFrameDedupeKey(item.DedupeKey, item.Source, seq)
+	handed.DedupeKey = roleturn.TakeoverDedupeKey(item.DedupeKey, item.Source, seq)
 	if handed.EventID == "" {
 		handed.EventID = handedOverEventID(previous, seq)
 	}

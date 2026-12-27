@@ -25,7 +25,8 @@
       "notifications.envoy.kept.daemon.>",
       "notifications.envoy.kept.fence.>",
       "notifications.envoy.kept.expired.>",
-      "notifications.envoy.deadletter.r.*.*"
+      "notifications.envoy.deadletter.r.*.*",
+      "notifications.envoy.ownerwake.*"
     ],
     "subscribe": ["_INBOX_envoy._role_storage_fixture.>"],
     "publish_deny": [],

@@ -8,11 +8,14 @@ const scalars = [
   ["RoleReadVerb", "ROLE_READ_VERB"],
   ["RoleSendVerb", "ROLE_SEND_VERB"],
   ["RoleCompleteVerb", "ROLE_COMPLETE_VERB"],
+  ["RoleClaimVerb", "ROLE_CLAIM_VERB"],
+  ["RoleReleaseVerb", "ROLE_RELEASE_VERB"],
   ["HeaderRoleAuthority", "ROLE_AUTHORITY_HEADER"],
   ["RoleListenerContextDomain", "ROLE_LISTENER_CONTEXT_DOMAIN"],
   ["RoleServiceProtocol", "ROLE_SERVICE_PROTOCOL"],
   ["RoleServiceRequestMaxBytes", "ROLE_SERVICE_REQUEST_MAX_BYTES"],
   ["RoleServiceAnswerMaxBytes", "ROLE_SERVICE_ANSWER_MAX_BYTES"],
+  ["RoleControlAnswerMaxBytes", "ROLE_CONTROL_ANSWER_MAX_BYTES"],
   ["RoleAuthorityMaxBytes", "ROLE_AUTHORITY_MAX_BYTES"],
   ["RoleServiceTextMaxBytes", "ROLE_SERVICE_TEXT_MAX_BYTES"],
   ["RoleActionWindowMS", "ROLE_ACTION_WINDOW_MS"],
@@ -28,6 +31,10 @@ const lists = [
   ["RoleAction", "roleActionKinds", "ROLE_ACTION_KINDS"],
   ["RoleCompletion", "roleCompletionOutcomes", "ROLE_COMPLETION_OUTCOMES"],
   ["RoleCompletionAnswer", "roleCompletionAnswers", "ROLE_COMPLETION_ANSWERS"],
+  ["RoleCompletionCallback", "roleCompletionCallbacks", "ROLE_COMPLETION_CALLBACKS"],
+  ["RoleControlOutcome", "roleControlOutcomes", "ROLE_CONTROL_OUTCOMES"],
+  ["RoleControlUnavailable", "roleControlUnavailableReasons", "ROLE_CONTROL_UNAVAILABLE_REASONS"],
+  ["RoleControlKind", "roleControlExecuteKinds", "ROLE_CONTROL_EXECUTE_KINDS"],
 ] as const;
 
 export function renderEnvoyNativeRoleServiceGo(): string {

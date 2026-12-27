@@ -28,6 +28,21 @@ type markRow struct {
 	WakeField string      `json:"wake_field"`
 }
 
+type roleLaneIDRow struct {
+	Name                    string `json:"name"`
+	Key                     string `json:"key"`
+	Operation               string `json:"operation"`
+	Session                 string `json:"session"`
+	Lane                    string `json:"lane"`
+	N                       uint64 `json:"n"`
+	Order                   uint64 `json:"order"`
+	LeaseStreamID           string `json:"lease_stream_id"`
+	OldestPublicationDigest string `json:"oldest_publication_digest"`
+	IntervalIndex           uint64 `json:"interval_index"`
+	ID                      string `json:"id"`
+	DistinctFrom            string `json:"distinct_from"`
+}
+
 type markVectors struct {
 	Types map[string]struct {
 		Valid   []markRow `json:"valid"`
@@ -45,6 +60,12 @@ type markVectors struct {
 		Name string `json:"name"`
 		ID   string `json:"id"`
 	} `json:"lane_msg_id_refused"`
+	RoleLaneMsgIDs       []roleLaneIDRow `json:"role_lane_msg_ids"`
+	RoleLaneMsgIDRefused []struct {
+		Name   string          `json:"name"`
+		From   string          `json:"from"`
+		Change json.RawMessage `json:"change"`
+	} `json:"role_lane_msg_id_refused"`
 	MarkSubjects struct {
 		Valid []struct {
 			Subject string `json:"subject"`
@@ -233,6 +254,12 @@ func TestEveryMarkVectorRoundTrips(t *testing.T) {
 						_, err = native.DecodeMarkRecord(row.body(t))
 					case "MarkCopy":
 						_, err = native.DecodeMarkCopy(row.body(t))
+					case "LaneMessage":
+						var message native.LaneMessage
+						message, err = native.DecodeLaneMessage(row.body(t))
+						if err != nil && message != (native.LaneMessage{}) {
+							t.Fatalf("refused input returned partial lane evidence: %+v", message)
+						}
 					default:
 						_, err = codec.roundTrip(row, row.body(t))
 					}
@@ -386,8 +413,8 @@ func TestEveryMarkVectorRoundTrips(t *testing.T) {
 		}
 		atLeast(t, "lane_msg_ids pairs", pairs, 2)
 		for _, row := range v.LaneMsgIDRefused {
-			if kind, part, err := native.ParseLaneMsgID(row.ID); err == nil {
-				t.Errorf("%s: taken as %q, %q", row.Name, kind, part)
+			if kind, part, err := native.ParseLaneMsgID(row.ID); err == nil || kind != "" || part != "" {
+				t.Errorf("%s: ParseLaneMsgID = %q, %q, %v; want error and zero values", row.Name, kind, part, err)
 			}
 		}
 	})
@@ -528,5 +555,108 @@ func TestARecordWithNoVisibilityReadsUnknown(t *testing.T) {
 	}
 	if got := record.Visibility(); !got.Known || len(got.Projects) != 0 {
 		t.Fatalf("%s: Visibility() %+v, want an empty project list", empty.Name, got)
+	}
+}
+
+func roleLaneID(row roleLaneIDRow) (string, error) {
+	key, err := hex.DecodeString(row.Key)
+	if err != nil {
+		return "", err
+	}
+	switch row.Operation {
+	case "nonewaits":
+		return native.RoleNoneWaitsMsgID(key, row.Session, row.Lane, row.N, row.Order, row.LeaseStreamID)
+	case "wake":
+		return native.RoleWakeMsgID(key, row.Session, row.Lane, row.N, row.OldestPublicationDigest)
+	default:
+		return native.RoleRestoreWakeMsgID(key, row.Session, row.Lane, row.N, row.IntervalIndex)
+	}
+}
+
+func TestRoleOwnerLaneMessages(t *testing.T) {
+	t.Parallel()
+	v := readMarkVectors(t)
+	for _, row := range v.Types["LaneMessage"].Valid {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(row.body(t), &fields); err != nil {
+			t.Fatal(err)
+		}
+		if fields["nonewaits"] == nil && fields["wake"] == nil {
+			continue
+		}
+		t.Run(row.Name, func(t *testing.T) {
+			message, err := native.DecodeLaneMessage(row.body(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if message.MarkAnswer != nil || message.EndAnswer != nil || message.MarkedMail != nil || message.MarksRestored != nil {
+				t.Fatalf("a role message decoded as a fan-out form: %+v", message)
+			}
+			if fields["nonewaits"] != nil {
+				var want native.RoleNoneWaits
+				if err := json.Unmarshal(fields["nonewaits"], &want); err != nil {
+					t.Fatal(err)
+				}
+				if message.NoneWaits == nil || *message.NoneWaits != want || message.Wake != nil {
+					t.Fatalf("decoded %+v, want nonewaits %+v alone", message, want)
+				}
+			} else {
+				var want struct {
+					Session string `json:"session"`
+					At      string `json:"oldest_waiting_at"`
+				}
+				if err := json.Unmarshal(fields["wake"], &want); err != nil {
+					t.Fatal(err)
+				}
+				if message.Wake == nil || message.Wake.Session != want.Session || message.Wake.OldestWaitingAt.Format(time.RFC3339Nano) != want.At || message.NoneWaits != nil {
+					t.Fatalf("decoded %+v, want wake %+v alone", message, want)
+				}
+			}
+		})
+	}
+
+	rows := make(map[string]roleLaneIDRow, len(v.RoleLaneMsgIDs))
+	for _, row := range v.RoleLaneMsgIDs {
+		rows[row.Name] = row
+	}
+	for _, row := range v.RoleLaneMsgIDs {
+		t.Run(row.Name, func(t *testing.T) {
+			id, err := roleLaneID(row)
+			if err != nil || id != row.ID {
+				t.Fatalf("role id = %q, %v; want %q", id, err, row.ID)
+			}
+			want := "wake"
+			if row.Operation == "nonewaits" {
+				want = "nonewaits"
+			}
+			kind, part, err := native.ParseLaneMsgID(id)
+			if err != nil || kind != want || native.RoleLaneMsgIDPrefix+kind+":"+part != id {
+				t.Fatalf("parsed role id = %q, %q, %v", kind, part, err)
+			}
+			if row.DistinctFrom != "" {
+				other, ok := rows[row.DistinctFrom]
+				if !ok {
+					t.Fatalf("no distinct_from row %q", row.DistinctFrom)
+				}
+				otherID, err := roleLaneID(other)
+				if err != nil || otherID == id {
+					t.Fatalf("distinct_from %q produced %q (%v), want distinct from %q", row.DistinctFrom, otherID, err, id)
+				}
+			}
+		})
+	}
+	for _, refused := range v.RoleLaneMsgIDRefused {
+		t.Run(refused.Name, func(t *testing.T) {
+			row, ok := rows[refused.From]
+			if !ok {
+				t.Fatalf("no source row %q", refused.From)
+			}
+			if err := json.Unmarshal(refused.Change, &row); err != nil {
+				t.Fatal(err)
+			}
+			if id, err := roleLaneID(row); err == nil || id != "" {
+				t.Fatalf("refused inputs returned %q, %v", id, err)
+			}
+		})
 	}
 }

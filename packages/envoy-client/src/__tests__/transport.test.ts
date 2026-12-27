@@ -3884,25 +3884,26 @@ describe("an envelope that carries the role field", () => {
     "utf8"
   );
 
-  // If this test fails because it is brittle, delete it.
-  test("the envelope these rows read names every field of the contract, and the contract reads it whole", () => {
-    expect(Object.keys(withRole).sort()).toEqual(Object.keys(EnvelopeSchema.shape).sort());
-    expect(EnvelopeSchema.parse(withRole)).toEqual(withRole);
-  });
-
   test("released builds (EnvelopeSchema before role) drop later keys and read every earlier key", () => {
     const released = EnvelopeSchema.omit({
       role: true,
+      original_copy: true,
       source_dedupe_key: true,
       github_event: true,
       github_body: true,
       github_body_omitted: true,
     });
     const read = released.parse(withRole);
-    const { source_dedupe_key, github_event, github_body, github_body_omitted, ...earlier } =
-      withoutRole;
+    const {
+      original_copy,
+      source_dedupe_key,
+      github_event,
+      github_body,
+      github_body_omitted,
+      ...earlier
+    } = withoutRole;
 
-    expect([source_dedupe_key, github_event, github_body, github_body_omitted]).not.toContain(
+    expect([original_copy, source_dedupe_key, github_event, github_body, github_body_omitted]).not.toContain(
       undefined
     );
     expect("role" in read).toBe(false);

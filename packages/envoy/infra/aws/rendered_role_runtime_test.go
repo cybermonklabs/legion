@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -101,6 +102,7 @@ func (r *scenarioRig) startSessionIssuer(t *testing.T) {
 	require.NoError(t, err)
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	require.NoError(t, err)
+	r.sessionIssuerKey = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
 	r.sessionIssuer = r.start(t, "session-issuer", testcontainers.ContainerRequest{
 		Image:          r.envoyImage,
 		ConfigModifier: func(c *container.Config) { c.User = "0" },
@@ -122,7 +124,7 @@ func (r *scenarioRig) startSessionIssuer(t *testing.T) {
 		},
 		NetworkAliases: map[string][]string{r.network: {"session-issuer"}},
 		Files: []testcontainers.ContainerFile{
-			{Reader: bytes.NewReader(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})), ContainerFilePath: "/tmp/issuer-key.pem", FileMode: 0o600},
+			{Reader: bytes.NewReader(r.sessionIssuerKey), ContainerFilePath: "/tmp/issuer-key.pem", FileMode: 0o600},
 		},
 		WaitingFor:         wait.ForLog("serves its key set").WithStartupTimeout(time.Minute),
 		HostConfigModifier: limited(0.5, 256<<20),
@@ -137,7 +139,7 @@ func (r *scenarioRig) roleServiceDefinitions(t *testing.T, authorityAddress stri
 		"--nats-audience", scenarioAudience,
 		"--authority-address", authorityAddress,
 		"--region", scenarioRegion,
-		"--log-group", "/ecs/example-roles"))
+		"--log-group", "/ecs/example-roles", "--project-access-mode", "named-only"))
 	require.Len(t, containers, 2, "the role service's task is the runtime and its token writer")
 	require.Equal(t, roleServiceName, containers[0].Name)
 	require.Equal(t, writerName, containers[1].Name)
@@ -207,7 +209,7 @@ func (r *scenarioRig) requireRoleServiceNotReady(t *testing.T, task *ecsTask, bo
 	require.False(t, answer.Ready)
 }
 
-func (r *scenarioRig) introspectSession(t *testing.T, sessionID, token string) native.CanonicalScope {
+func (r *scenarioRig) introspectSession(t *testing.T, sessionID, token string, expected native.CanonicalScope) native.CanonicalScope {
 	t.Helper()
 	code, bearer := execIn(t, r.sessionIssuer, nil, "cat", "/tmp/introspection-token")
 	require.Zero(t, code, "read the proof inspector's own API token")
@@ -232,8 +234,7 @@ func (r *scenarioRig) introspectSession(t *testing.T, sessionID, token string) n
 		Scope: caller.ProjectScope, ReadOnly: caller.ReadOnly, ApproveOnly: caller.ApproveOnly,
 		Projects: slices.Clone(caller.Projects), Owner: answer.Owner, BindingGeneration: uint64(answer.BindingGeneration),
 	}
-	require.Equal(t, native.CanonicalScope{Scope: "named", Projects: []string{scenarioProject}}, scope,
-		"the configured SETUP job entry must mint exactly the session authority used by SEND")
+	require.Equal(t, expected, scope, "the broker must mint exactly the session authority exercised by SEND")
 	return scope
 }
 
@@ -246,6 +247,8 @@ type awsProofSession struct {
 	contextID   string
 	conn        *nats.Conn
 	issuedAt    int64
+	receiptMu   sync.Mutex
+	receipts    map[string]uint64
 }
 
 type awsDeliveredFrame struct {
@@ -280,6 +283,12 @@ func (s *awsProofSession) watchDelivery(t *testing.T) (<-chan awsDeliveredFrame,
 				return
 			}
 		}
+		s.receiptMu.Lock()
+		if s.receipts == nil {
+			s.receipts = map[string]uint64{}
+		}
+		s.receipts[frame.Envelope.EventID] = frame.Sequence
+		s.receiptMu.Unlock()
 		select {
 		case frames <- frame:
 		default:
@@ -309,6 +318,11 @@ func (s *awsProofSession) awaitDelivery(t *testing.T, frames <-chan awsDelivered
 
 func (r *scenarioRig) newProofSession(t *testing.T, sessionID string) *awsProofSession {
 	t.Helper()
+	return r.newProofSessionOn(t, sessionID, r.sessionIssuer, native.CanonicalScope{Scope: "named", Projects: []string{scenarioProject}})
+}
+
+func (r *scenarioRig) newProofSessionOn(t *testing.T, sessionID string, issuer testcontainers.Container, expected native.CanonicalScope) *awsProofSession {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	jwk := jose.JSONWebKey{Key: key.Public()}
@@ -318,7 +332,7 @@ func (r *scenarioRig) newProofSession(t *testing.T, sessionID string) *awsProofS
 
 	reqBody, err := json.Marshal(map[string]string{"session": sessionID, "thumbprint": jkt})
 	require.NoError(t, err)
-	code, out := execIn(t, r.sessionIssuer, nil, "curl", "-fsS",
+	code, out := execIn(t, issuer, nil, "curl", "-fsS",
 		"--unix-socket", scenarioSessionSocket,
 		"-H", "Content-Type: application/json",
 		"-d", string(reqBody),
@@ -331,7 +345,7 @@ func (r *scenarioRig) newProofSession(t *testing.T, sessionID string) *awsProofS
 	require.NotEmpty(t, issued.Token)
 
 	accessToken := r.exchangeSessionToken(t, key, sessionID, issued.Token)
-	scope := r.introspectSession(t, sessionID, accessToken)
+	scope := r.introspectSession(t, sessionID, accessToken, expected)
 	contextID, err := native.ContextID(sessionID, scope.Scope, scope.ReadOnly, scope.Projects, scope.Owner, scope.BindingGeneration)
 	require.NoError(t, err)
 
@@ -514,6 +528,10 @@ type staticTokenReader struct{ token string }
 func (s staticTokenReader) Read() (string, error) { return s.token, nil }
 
 func (r *scenarioRig) openRoleStorage(t *testing.T, token string) (*jsstore.Bucket, *jsstore.Mailbox, func()) {
+	return r.openRoleStorageStream(t, token, bus.Stream)
+}
+
+func (r *scenarioRig) openRoleStorageStream(t *testing.T, token, stream string) (*jsstore.Bucket, *jsstore.Mailbox, func()) {
 	t.Helper()
 	opt, _ := natscred.RoleStorage(staticTokenReader{token: token})
 	conn, err := nats.Connect(r.hubClientURL(t),
@@ -531,7 +549,7 @@ func (r *scenarioRig) openRoleStorage(t *testing.T, token string) (*jsstore.Buck
 		conn.Close()
 		require.NoError(t, err)
 	}
-	notifications, err := jsstore.NewMailbox(attempt, conn, bus.Stream)
+	notifications, err := jsstore.NewMailbox(attempt, conn, stream)
 	if err != nil {
 		cancel()
 		conn.Close()
@@ -563,7 +581,12 @@ func (r *scenarioRig) readAdmission(t *testing.T, token string, generation uint6
 
 func (r *scenarioRig) matchingCopies(t *testing.T, token, subject, pubID string) []rolelease.MailboxCopy {
 	t.Helper()
-	_, notifications, closeStorage := r.openRoleStorage(t, token)
+	return r.matchingCopiesIn(t, token, bus.Stream, subject, pubID)
+}
+
+func (r *scenarioRig) matchingCopiesIn(t *testing.T, token, stream, subject, pubID string) []rolelease.MailboxCopy {
+	t.Helper()
+	_, notifications, closeStorage := r.openRoleStorageStream(t, token, stream)
 	defer closeStorage()
 	ctx, cancel := context.WithTimeout(r.ctx, 15*time.Second)
 	defer cancel()
@@ -571,14 +594,14 @@ func (r *scenarioRig) matchingCopies(t *testing.T, token, subject, pubID string)
 	var after uint64
 	for {
 		copies, err := notifications.Copies(ctx, subject, after, 64)
-		require.NoError(t, err, "scan %s in %s", subject, bus.Stream)
+		require.NoError(t, err, "scan %s in %s", subject, stream)
 		if len(copies) == 0 {
 			return matched
 		}
 		for _, c := range copies {
 			after = c.Sequence
 			var env contracts.Envelope
-			if json.Unmarshal(c.Body, &env) == nil && (env.EventID == pubID || env.DedupeKey == pubID) {
+			if c.PublicationID == pubID || json.Unmarshal(c.Body, &env) == nil && (env.EventID == pubID || env.DedupeKey == pubID) {
 				matched = append(matched, c)
 			}
 		}

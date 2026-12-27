@@ -87,7 +87,10 @@ func TestTheListenerReadsLostAndUnknownDeadLetterReasons(t *testing.T) {
 			if got := claimReason(verdict.drop); got != tc.rewritten {
 				t.Fatalf("%s, taken over %s after the keep: the drop is claimed as %q, want %q", tc.name, at, got, tc.rewritten)
 			}
-			letter, msgID := keptRoleDeadLetter(role, stored, verdict.item, verdict.at, verdict.drop)
+			letter, msgID, err := keptRoleDeadLetter(role, stored, verdict.item, verdict.at, verdict.drop)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if msgID != key || letter.DedupeKey != key || letter.EventID != rolenotice.KeyedEventID(key) {
 				t.Fatalf("%s: the dead letter goes under message id %q with dedupe key %q and event id %q, want the copy's own key %q and its keyed event id",
 					tc.name, msgID, letter.DedupeKey, letter.EventID, key)
@@ -216,7 +219,7 @@ func TestRoleDeadLetterReadStateIsOptionalAndOpen(t *testing.T) {
 	}
 	notice := func(reason rolenotice.Reason, state *string) rolenotice.Notice {
 		return rolenotice.Notice{
-			Role: role, Copy: copied, Key: "read-state-key", KeptAt: kept, DroppedAt: kept.Add(72 * time.Hour),
+			Role: role, Copy: copied, Key: "read-state-key", KeptAt: &kept, DroppedAt: kept.Add(72 * time.Hour),
 			Drop: rolenotice.Drop{Reason: reason, ReadState: state},
 		}
 	}
@@ -259,7 +262,10 @@ func TestRoleDeadLetterReadStateIsOptionalAndOpen(t *testing.T) {
 		letters[reason] = map[string]string{}
 		for _, form := range readStateForms {
 			name := string(reason) + " with read state " + form.name
-			letter := rolenotice.ServiceDeadLetter(notice(reason, form.state), noticeID)
+			letter, err := rolenotice.ServiceDeadLetter(notice(reason, form.state), noticeID)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if letter.EventID != noticeID || letter.DedupeKey != noticeID {
 				t.Fatalf("%s: event id %q and dedupe key %q, want both the complete notice id %q", name, letter.EventID, letter.DedupeKey, noticeID)
 			}
@@ -292,7 +298,10 @@ func TestRoleDeadLetterReadStateIsOptionalAndOpen(t *testing.T) {
 	sum := sha256.Sum256([]byte(key))
 	for _, form := range readStateForms {
 		name := "the listener's letter with read state " + form.name
-		letter, msgID := keptRoleDeadLetter(role, stored, copied, kept.Add(time.Hour+time.Minute), rolenotice.Drop{Reason: rolenotice.Expired, ReadState: form.state})
+		letter, msgID, err := keptRoleDeadLetter(role, stored, copied, kept.Add(time.Hour+time.Minute), rolenotice.Drop{Reason: rolenotice.Expired, ReadState: form.state})
+		if err != nil {
+			t.Fatal(err)
+		}
 		if msgID != key || letter.DedupeKey != key || letter.EventID != hex.EncodeToString(sum[:16]) {
 			t.Fatalf("%s: message id %q, dedupe key %q and event id %q, want %q, %q and %q", name, msgID, letter.DedupeKey, letter.EventID, key, key, hex.EncodeToString(sum[:16]))
 		}
@@ -346,16 +355,25 @@ func TestRoleDeadLetterOfARefusalIsNotTheLetterOfAnExpiry(t *testing.T) {
 		name  string
 		build func(rolenotice.Notice) contracts.Envelope
 	}{
-		{"the service's letter", func(n rolenotice.Notice) contracts.Envelope { return rolenotice.ServiceDeadLetter(n, noticeID) }},
+		{"the service's letter", func(n rolenotice.Notice) contracts.Envelope {
+			letter, err := rolenotice.ServiceDeadLetter(n, noticeID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return letter
+		}},
 		{"the listener's letter", func(n rolenotice.Notice) contracts.Envelope {
-			letter, _ := rolenotice.ListenerDeadLetter(n, 9)
+			letter, _, err := rolenotice.ListenerDeadLetter(n, 9)
+			if err != nil {
+				t.Fatal(err)
+			}
 			return letter
 		}},
 	}
 	for _, holder := range []string{"", "ses_refusal_letter_holder"} {
 		notice := func(reason rolenotice.Reason) rolenotice.Notice {
 			return rolenotice.Notice{
-				Role: role, Copy: copied, Key: "refusal-letter-key", KeptAt: kept, DroppedAt: kept.Add(20 * time.Minute),
+				Role: role, Copy: copied, Key: "refusal-letter-key", KeptAt: &kept, DroppedAt: kept.Add(20 * time.Minute),
 				Drop: rolenotice.Drop{Reason: reason, Holder: holder},
 			}
 		}
@@ -463,16 +481,22 @@ func TestWriteTheRoleDeadLetterFixture(t *testing.T) {
 	states := map[string]*string{}
 	for _, c := range service {
 		id := roleDeadLetterNoticeID(c.publication, c.nonce)
-		letter := rolenotice.ServiceDeadLetter(rolenotice.Notice{
+		letter, err := rolenotice.ServiceDeadLetter(rolenotice.Notice{
 			Role: role, Copy: copyOf(c.n), Key: "infra-12-design-approved-" + strconv.Itoa(c.n),
-			KeptAt: kept.Add(time.Duration(c.n) * time.Minute), DroppedAt: kept.Add(time.Duration(c.n)*time.Minute + time.Hour + time.Minute), Drop: c.drop,
+			KeptAt: new(kept.Add(time.Duration(c.n) * time.Minute)), DroppedAt: kept.Add(time.Duration(c.n)*time.Minute + time.Hour + time.Minute), Drop: c.drop,
 		}, id)
+		if err != nil {
+			t.Fatal(err)
+		}
 		cases = append(cases, roleDeadLetterCase{Name: c.name, Facts: c.facts, Subject: letter.Topic, NatsMsgID: id, Body: encoded(t, c.name, letter)})
 		states[c.name] = c.drop.ReadState
 	}
 	droppedCopy := copyOf(31)
 	stored := bus.StoredMessage{Sequence: 31, Time: kept.Add(31 * time.Minute), MsgID: bus.KeptMsgID(droppedCopy.DedupeKey, role)}
-	letter, msgID := keptRoleDeadLetter(role, stored, droppedCopy, stored.Time.Add(time.Hour+time.Minute), rolenotice.Drop{Reason: rolenotice.Expired})
+	letter, msgID, err := keptRoleDeadLetter(role, stored, droppedCopy, stored.Time.Add(time.Hour+time.Minute), rolenotice.Drop{Reason: rolenotice.Expired})
+	if err != nil {
+		t.Fatal(err)
+	}
 	cases = append(cases, roleDeadLetterCase{Name: "listener-dead-letter", Subject: letter.Topic, NatsMsgID: msgID, Body: encoded(t, "listener-dead-letter", letter)})
 
 	var rendered bytes.Buffer
@@ -543,5 +567,48 @@ func TestWriteTheRoleDeadLetterFixture(t *testing.T) {
 			t.Errorf("%s and %s both go under %q, though only the redelivery repeats an id", earlier, c.Name, c.NatsMsgID)
 		}
 		seen[c.NatsMsgID] = c.Name
+	}
+}
+
+func TestListenerRenderingFailureLeavesCopyPending(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		missingKept bool
+	}{{"zero drop time", false}, {"zero kept time", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			harness := newListenerDeliveryHarness(t)
+			cfg := harness.config
+			ctx := t.Context()
+			const role = "invalid-dead-letter-time"
+			lane := &roleKeepLaneCursor{cfg: cfg, role: role, subject: bus.KeptRoleCursorSubject(role)}
+			pending := bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "lost"}
+			if err := lane.write(ctx, pending); err != nil {
+				t.Fatal(err)
+			}
+			revision := lane.seq
+			at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+			stored := bus.StoredMessage{Sequence: 7, Time: at, MsgID: "original-key"}
+			dropped := at.Add(time.Hour)
+			if row.missingKept {
+				stored.Time = time.Time{}
+			} else {
+				dropped = time.Time{}
+			}
+			item := contracts.Envelope{EventID: "evt-original", Source: "agent", SourceSession: "ses_invalid_notice_sender", PayloadSummary: "the first line"}
+			ended, unconfirmed, err := endKeptCopyWithDeadLetter(ctx, lane, 6, stored, keptCopyVerdict{
+				step: keptCopyDeadLetter, item: item, at: dropped, drop: rolenotice.Drop{Reason: rolenotice.Lost},
+			})
+			if err == nil || ended || unconfirmed {
+				t.Errorf("invalid time ended=%t unconfirmed=%t error=%v; want a failed render and the copy still pending", ended, unconfirmed, err)
+			}
+			held, err := cfg.client.ReadKeptRoleCursor(ctx, role)
+			if err != nil || held.Cursor != pending || held.Sequence != revision || lane.seq != revision {
+				t.Errorf("the pending cursor changed: %+v, %v; want %+v at %d", held, err, pending, revision)
+			}
+			if count := storedForwards(t, cfg.client, contracts.LegacyAgentSubject(item.SourceSession)); count != 0 {
+				t.Errorf("invalid timing published %d sender notices, want none", count)
+			}
+		})
 	}
 }

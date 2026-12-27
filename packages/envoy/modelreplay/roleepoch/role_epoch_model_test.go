@@ -761,6 +761,7 @@ type replicas struct {
 	Scan       scan             `json:"scan"`
 	Attempt    attemptRun       `json:"attempt"`
 	Helpers    map[int64]helper `json:"helpers"`
+	Marks      markState        `json:"marks"`
 }
 
 var claimVariables = []string{
@@ -1628,6 +1629,9 @@ func readModelEntry(t *testing.T, root string) modelEntry {
 		}
 		entry := modelEntry{Dir: model.Dir, Main: model.Dir + "/" + model.Quint.Main}
 		for _, fault := range model.Faults {
+			if _, markFault := markFaults[fault.Name]; markFault {
+				continue
+			}
 			want, ok := wantFaults[fault.Name]
 			if !ok || want.property != fault.Violates {
 				t.Fatalf("%s lists the fault %s violating %s, want one of %v", manifestPath, fault.Name, fault.Violates, wantFaults)

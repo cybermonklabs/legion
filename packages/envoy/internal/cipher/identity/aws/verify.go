@@ -9,24 +9,22 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-const stsClaim = "https://sts.amazonaws.com/"
-
 const (
 	noRole      = "the STS web identity token's https://sts.amazonaws.com/ principal_id is no IAM role's ARN, so it names no caller"
 	noRoleBrief = "the STS web identity token names no IAM role"
 )
 
-// ReadRole reads the IAM role a verified STS web identity token names: the principal_id of its
-// https://sts.amazonaws.com/ claim, which STS sets to the ARN of the role whose session asked for
-// the token, never the session's own, whatever the token's sub holds. A principal_id that is
-// absent, no string or no role's ARN in AccountForm is refused with an identity.NoAccountError.
+// ReadRole reads the IAM role a verified STS web identity token names, as oidc.ReadSTSRole does:
+// the principal_id of its https://sts.amazonaws.com/ claim, which STS sets to the ARN of the role
+// whose session asked for the token, never the session's own, whatever the token's sub holds. A
+// principal_id that is absent, no string or no role's ARN in AccountForm is refused with an
+// identity.NoAccountError.
 func ReadRole(claims map[string]any) (string, error) {
-	sts, _ := claims[stsClaim].(map[string]any)
-	role, _ := sts["principal_id"].(string)
-	if !rolePattern.MatchString(role) {
+	role, err := oidc.ReadSTSRole(claims)
+	if err != nil {
 		return "", &identity.NoAccountError{Reason: noRole, Brief: noRoleBrief}
 	}
-	return role, nil
+	return string(role), nil
 }
 
 type callerVerifier struct {

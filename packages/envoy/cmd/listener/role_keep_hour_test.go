@@ -1613,7 +1613,10 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 	}
 	named := func(t *testing.T, item contracts.Envelope) (string, contracts.Envelope) {
 		t.Helper()
-		letter, _ := keptRoleDeadLetter(role, stored, item, dropped, drop)
+		letter, _, err := keptRoleDeadLetter(role, stored, item, dropped, drop)
+		if err != nil {
+			t.Fatal(err)
+		}
 		lines := strings.Split(letter.Payload, "\n")
 		want := []string{
 			"Envoy dropped a message that you published to role " + role + ".",

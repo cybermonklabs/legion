@@ -1744,7 +1744,7 @@ dead letter for a copy inside its hour whose live holder does not take the copy'
 and `envoy_role_dead_letters_total` counts both. The dead letter is
 a stored envelope from source `envoy` on the sender's agent subject, and it names the role, the copy's
 event id, its first line, why Envoy dropped it, when Envoy kept it and dropped it, and the key the
-sender gave the message (`keptCopyKey`: a takeover copy's names the key of the message it copied),
+sender gave the message (`roleturn.OriginalSenderKey`: a takeover copy's names the key of the message it copied),
 and tells the sender to send the message again as a new message with a new key, since a send
 under the same key is answered as the first one was. The summary
 of a copy from source `dispatch` is the head of a Dispatch comment's or message's body, which its
@@ -1813,7 +1813,15 @@ refusal's that
 Envoy cannot tell whether a session read or handled the message, and the text of an expired
 message that Envoy did not start to forward then says only that its hour ended, with the session
 that holds the role now where a walk found one, never that no session held the role or that the
-holder did not take it. A lost message's text says that Envoy lost it and will not deliver it. The
+holder did not take it.
+A lost message with known storage time says that Envoy lost it and will not deliver it.
+When the original storage time is unknown, a service's lost letter says that Envoy has no deliverable copy and does not know that time.
+Both forms use the caller's supplied drop decision time.
+The builders refuse zero times, and only a service's lost letter accepts an absent kept time.
+The recovery reader accepts both lost summaries, including each form with a present read state.
+A service letter can carry `original_copy`, the qualified original DATA stream identity and sequence.
+It omits that coordinate when none is proved; a marker's position is not an original copy.
+The
 listener writes no read state, and no claim of `lost` or `recipient_refused` either: a walk that
 takes such a claim over from the drain cursor (`keptCopyClaimOf`) ends the copy for that reason
 whatever its age, keeping an `_unconfirmed` qualifier, and a cursor reason this build does not know
@@ -1823,7 +1831,7 @@ The builder refuses no field for its length, and every body it builds stays with
 `rolenotice.MaxBody(sender)` as `json.Marshal` writes it: 4,096 bytes plus the sender's escaped
 bytes past 128. Each field it copies renders unchanged within
 its cap, measured on its escaped JSON bytes: 128 bytes for the role, the holder and the source event
-id, 256 for the key in the text and 128 for it in `source_dedupe_key`, 64 for the delivery mode and
+id, 256 for the key in the text (131 when an original-copy coordinate reserves 125 bytes) and 128 for it in `source_dedupe_key`, 64 for the delivery mode and
 192 for a service notice id. Past its cap a field
 renders as its longest rune-whole prefix that leaves room, then `…~sha256:` and the first 32
 hexadecimal digits of the SHA-256 of the whole value. The line that names the message keeps the

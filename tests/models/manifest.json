@@ -25,7 +25,7 @@
       "quint": {
         "main": "role_epoch_lease.qnt",
         "module": "role_epoch_lease",
-        "tests": ["role_epoch.qnt", "lease_schedules.qnt"]
+        "tests": ["role_epoch.qnt", "lease_schedules.qnt", "lease_mark_schedules_test.qnt"]
       },
       "properties": [
         { "name": "noFormerHolderAfterTheNewHoldersFirstCommit", "kind": "hold" },
@@ -65,6 +65,15 @@
         { "name": "validClaimAuthorized", "kind": "hold" },
         { "name": "noticeKeepsFrozenReadState", "kind": "hold" },
         { "name": "activationGrantsNothingUntilCommit", "kind": "hold" },
+        { "name": "suspendMarkClaims", "kind": "hold", "temporal": true, "stage": "exhaustive" },
+        { "name": "suspendMarkWakes", "kind": "hold", "temporal": true, "stage": "exhaustive" },
+        { "name": "P0", "kind": "hold", "temporal": true, "stage": "exhaustive" },
+        { "name": "P1a", "kind": "hold", "temporal": true, "stage": "exhaustive" },
+        { "name": "P1b", "kind": "hold", "temporal": true, "stage": "exhaustive" },
+        { "name": "P2", "kind": "hold", "temporal": true, "stage": "exhaustive" },
+        { "name": "P3", "kind": "hold", "temporal": true, "stage": "exhaustive" },
+        { "name": "P4", "kind": "hold", "temporal": true, "stage": "exhaustive" },
+        { "name": "P5", "kind": "hold", "temporal": true, "stage": "exhaustive" },
         { "name": "holderChanged", "kind": "witness" },
         { "name": "restoredAndRaised", "kind": "witness" },
         { "name": "refusedByTheEpochItRead", "kind": "witness" },
@@ -380,6 +389,86 @@
           "name": "refusal-earns-delivery-credit",
           "patch": "tests/models/role-epoch/faults/refusal-earns-delivery-credit.patch",
           "violates": "refusalEarnsNoCredit"
+        },
+        {
+          "name": "soft-claim-takes-marked-holder",
+          "patch": "tests/models/role-epoch/faults/soft-claim-takes-marked-holder.patch",
+          "violates": "suspendMarkClaims"
+        },
+        {
+          "name": "reap-takes-marked-holder",
+          "patch": "tests/models/role-epoch/faults/reap-takes-marked-holder.patch",
+          "violates": "suspendMarkClaims"
+        },
+        {
+          "name": "mark-protects-after-end",
+          "patch": "tests/models/role-epoch/faults/mark-protects-after-end.patch",
+          "violates": "suspendMarkClaims"
+        },
+        {
+          "name": "wake-scoped-by-other-mark",
+          "patch": "tests/models/role-epoch/faults/wake-scoped-by-other-mark.patch",
+          "violates": "suspendMarkWakes"
+        },
+        {
+          "name": "same-n-retry-wakes-again",
+          "patch": "tests/models/role-epoch/faults/same-n-retry-wakes-again.patch",
+          "violates": "suspendMarkWakes"
+        },
+        {
+          "name": "lagging-lease-read",
+          "patch": "tests/models/role-epoch/faults/lagging-lease-read.patch",
+          "violates": "P0"
+        },
+        {
+          "name": "stale-none-waits-fence",
+          "patch": "tests/models/role-epoch/faults/stale-none-waits-fence.patch",
+          "violates": "P0"
+        },
+        {
+          "name": "wake-at-admission",
+          "patch": "tests/models/role-epoch/faults/wake-at-admission.patch",
+          "violates": "P1a"
+        },
+        {
+          "name": "missing-stream-as-no-mark",
+          "patch": "tests/models/role-epoch/faults/missing-stream-as-no-mark.patch",
+          "violates": "P2"
+        },
+        {
+          "name": "withheld-wake-never-given",
+          "patch": "tests/models/role-epoch/faults/withheld-wake-never-given.patch",
+          "violates": "P1b"
+        },
+        {
+          "name": "soft-claim-on-unread-mark",
+          "patch": "tests/models/role-epoch/faults/soft-claim-on-unread-mark.patch",
+          "violates": "P2"
+        },
+        {
+          "name": "soft-claim-on-stale-ended-mark",
+          "patch": "tests/models/role-epoch/faults/soft-claim-on-stale-ended-mark.patch",
+          "violates": "P2"
+        },
+        {
+          "name": "wake-dropped-on-lagging-mark-read",
+          "patch": "tests/models/role-epoch/faults/wake-dropped-on-lagging-mark-read.patch",
+          "violates": "P1b"
+        },
+        {
+          "name": "role-taken-without-f-at-full-bucket",
+          "patch": "tests/models/role-epoch/faults/role-taken-without-f-at-full-bucket.patch",
+          "violates": "P4"
+        },
+        {
+          "name": "role-taken-at-full-bucket",
+          "patch": "tests/models/role-epoch/faults/role-taken-at-full-bucket.patch",
+          "violates": "P4"
+        },
+        {
+          "name": "takeover-stays-unavailable-after-room",
+          "patch": "tests/models/role-epoch/faults/takeover-stays-unavailable-after-room.patch",
+          "violates": "P5"
         }
       ],
       "depths": {
@@ -387,9 +476,16 @@
           "limit": "5m",
           "legs": [
             { "name": "quint", "stages": ["typecheck", "test", "simulate"] },
-            { "name": "go-tests", "stages": ["go-tests"] }
+            { "name": "go-tests", "stages": ["go-tests"] },
+            { "name": "marks", "stages": ["exhaustive"] }
           ],
-          "simulate": { "seed": "0x7348", "samples": 10000, "steps": 30 }
+          "simulate": { "seed": "0x7348", "samples": 10000, "steps": 30 },
+          "exhaustive": {
+            "workers": 1,
+            "heap": "1G",
+            "temporal_module": "role_epoch_lease_marks_finite",
+            "properties": ["suspendMarkClaims", "suspendMarkWakes", "P0", "P1a", "P1b", "P2", "P3", "P4", "P5"]
+          }
         },
         "deep": {
           "legs": [
@@ -518,13 +614,23 @@
               ]
             },
             {
+              "name": "suspend-marks",
+              "stages": ["exhaustive"],
+              "properties": ["suspendMarkClaims", "suspendMarkWakes"]
+            },
+            {
+              "name": "mark-reads",
+              "stages": ["exhaustive"],
+              "properties": ["P0", "P1a", "P1b", "P2", "P3", "P4", "P5"]
+            },
+            {
               "name": "go-tests",
               "stages": ["go-tests"],
               "properties": ["epochCodeAgrees", "modelHoldsAndEachFaultBreaksIt"]
             }
           ],
           "simulate": { "samples": 200000, "steps": 40 },
-          "exhaustive": { "workers": 2, "heap": "4G" }
+          "exhaustive": { "workers": 2, "heap": "4G", "temporal_module": "role_epoch_lease_marks_finite" }
         }
       },
       "inputs": []

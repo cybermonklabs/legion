@@ -5,14 +5,18 @@ def row($name; $findings):
   {row: $name, verdict: (if ($findings | length) == 0 then "pass" else "fail" end), findings: $findings};
 def read_state:
   if type == "object" and has("read_state") then {present: true, value: .read_state} else {present: false} end;
+def kept_time:
+  if type == "object" and has("kept_at") then {present: true, value: .kept_at} else {present: false} end;
 def reader_facts:
-  {reason: .reason, read_state: read_state} + (if (.facts // "") != "" then {recovery: .facts} else {} end);
+  {reason: .reason, kept_at: kept_time, dropped_at: .dropped_at, read_state: read_state}
+  + (if (.facts // "") != "" then {recovery: .facts} else {} end);
 def table_facts: . + {facts: .recovery} | reader_facts;
 def required:
-  (if .reason == "lost" then ["loss"] else [] end) + (if .read_state.present then ["uncertainty"] else ["native"] end);
+  (if .reason != "lost" then [] elif .kept_at.present then ["loss"] else ["undeliverable"] end)
+  + (if .read_state.present then ["uncertainty"] else ["native"] end);
 def expected($build; $meaning):
   if $build == "correct" then "pass"
-  elif $build == "lost-as-expiry" and $meaning == "loss" then "fail"
+  elif $build == "lost-as-expiry" and ($meaning == "loss" or $meaning == "undeliverable") then "fail"
   elif $build == "read-state-ignored" and $meaning == "uncertainty" then "fail"
   else null end;
 def unsafe: type != "string" or test("^/") or test("(^|/)\\.\\.(/|$)");
@@ -92,13 +96,15 @@ $manifest[0] as $m
          | ($c.facts | reader_facts) as $f
          | ([$rd.facts_table.cases[] | select(.name == $c.case) | table_facts][0]) as $want
          | (if $want == null then empty
-            else ["reason", "read_state", "recovery"][] | select($f[.] != $want[.])
+            else ["reason", "kept_at", "dropped_at", "read_state", "recovery"][] | select($f[.] != $want[.])
               | "\($at): the manifest's facts give the \(.) \($f[.] | q), not the head's facts table's \($want[.] | q)"
             end),
            if ($e | type) != "object" then "\($at): its captured envelope is missing or no JSON object"
            else
              (if $e.event_id != $c.notice_id then "\($at): the delivered event_id is \($e.event_id | q), not the complete notice id \($c.notice_id)" else empty end),
              (if $e.dedupe_key != $c.notice_id then "\($at): the delivered dedupe_key is \($e.dedupe_key | q), not the complete notice id \($c.notice_id)" else empty end),
+             ((try ($f.dropped_at | fromdateiso8601) catch null) as $dropped
+              | if $dropped == null or $e.issued_at != ($dropped * 1000) then "\($at): the delivered issued_at is \($e.issued_at | q), not dropped_at \($f.dropped_at | q) in Unix milliseconds" else empty end),
              (if ($e | read_state) != $f.read_state then "\($at): the delivered read_state is \($e | read_state | q), not the case's \($f.read_state | q)" else empty end)
            end,
            ($iby[$c.id] // null) as $i
@@ -211,16 +217,20 @@ $manifest[0] as $m
     $results[] | select(.build == "correct") | . as $c | .meanings[] | select(.met != true)
     | "\($c.id) (\($c.case)) \(.meaning): the reader's verdict is \(.verdict | q), and every case of the head's own build must pass every meaning it calls for"
   ] as $correct_findings
-| ([$results[] | select(.build == "lost-as-expiry") | . as $c | .meanings[] | select(.meaning == "loss") | {id: $c.id, case: $c.case} + .]
-   | if length == 0 then ["the lost-as-expiry build has no loss row, so its control judged nothing"]
-     else [.[] | select(.met != true)
-       | "\(.id) (\(.case)) loss: the reader's verdict is \(.verdict | q); the lost-as-expiry control must fail every loss row, or the reading does not tell a lost message's wording from an expiry's"]
-     end) as $lost_findings
-| ([$results[] | select(.build == "read-state-ignored") | . as $c | .meanings[] | select(.meaning == "uncertainty") | {id: $c.id, case: $c.case} + .]
-   | if length == 0 then ["the read-state-ignored build has no uncertainty row, so its control judged nothing"]
-     else [.[] | select(.met != true)
-       | "\(.id) (\(.case)) uncertainty: the reader's verdict is \(.verdict | q); the read-state-ignored control must fail every uncertainty row, or the reading does not tell uncertain wording from the wording of a drop with no read state"]
-     end) as $ignored_findings
+| ([$results[] | select(.build == "lost-as-expiry") | . as $c | .meanings[]
+    | select(.meaning == "loss" or .meaning == "undeliverable") | {id: $c.id, case: $c.case} + .] as $controlled
+   | [(["loss", "undeliverable"][] as $meaning
+       | if any($controlled[]; .meaning == $meaning) then empty
+         else "the lost-as-expiry build has no \($meaning) row, so its control judged no \($meaning)" end),
+      ($controlled[] | select(.met != true)
+       | "\(.id) (\(.case)) \(.meaning): the reader's verdict is \(.verdict | q); the lost-as-expiry control must fail every loss and undeliverable row, or the reading does not tell their wording from an expiry's")]) as $lost_findings
+| ([$results[] | select(.build == "read-state-ignored") | . as $c | .meanings[] | select(.meaning == "uncertainty")
+    | {id: $c.id, case: $c.case, kept_at: $c.facts.kept_at} + .] as $controlled
+   | [([true, false][] as $present
+       | if any($controlled[]; .kept_at.present == $present) then empty
+         else "the read-state-ignored build has no uncertainty row with \(if $present then "known" else "unknown" end) kept time, so its control judged none" end),
+      ($controlled[] | select(.met != true)
+       | "\(.id) (\(.case)) uncertainty: the reader's verdict is \(.verdict | q); the read-state-ignored control must fail every uncertainty row, or the reading does not tell uncertain wording from the wording of a drop with no read state")]) as $ignored_findings
 
 | [row("capture"; $capture_findings), row("binding"; $binding_findings), row("provenance"; $provenance_findings),
    row("completeness"; $completeness_findings), row("quotes"; $quote_findings), row("correct-build"; $correct_findings),

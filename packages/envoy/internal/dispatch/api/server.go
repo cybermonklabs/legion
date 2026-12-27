@@ -130,6 +130,10 @@ type Deps struct {
 	AccessAccounts []ServiceSubject
 	// PrivacyStores maps verified service-account pairs to the stores they represent.
 	PrivacyStores PrivacyStores
+	// ProjectVisibilityReaders names the exact issuer/principal pairs allowed to classify public usability.
+	ProjectVisibilityReaders []ServiceSubject
+	// OIDCSTSIssuers names issuers whose visibility-reader entries match verified stable STS roles.
+	OIDCSTSIssuers []string
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
 	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
@@ -569,6 +573,9 @@ type DepsInput struct {
 	AccessAccounts []ServiceSubject
 	// PrivacyStores is the configured service-account-to-store list. See Deps.
 	PrivacyStores PrivacyStores
+	// ProjectVisibilityReaders and OIDCSTSIssuers configure restricted classification. See Deps.
+	ProjectVisibilityReaders []ServiceSubject
+	OIDCSTSIssuers           []string
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
@@ -866,6 +873,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Admins:                       input.Admins,
 		AccessAccounts:               input.AccessAccounts,
 		PrivacyStores:                input.PrivacyStores,
+		ProjectVisibilityReaders:     input.ProjectVisibilityReaders,
+		OIDCSTSIssuers:               input.OIDCSTSIssuers,
 		NewIssueLabel:                newIssue.Label,
 		NewIssueSession:              newIssue.Session,
 		SpecForm:                     *specForm,
@@ -1149,6 +1158,7 @@ func (s *server) background() Background {
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
+		PublicVisibility:          s.publicVisibility,
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
 		},
@@ -1162,6 +1172,8 @@ type Background struct {
 	Wait func()
 	// ListenAgent binds the private socket the worker supervisor uses.
 	ListenAgent func(runtime string) (*AgentListener, error)
+	// PublicVisibility serves only the public-visibility route through its normal wrapped handler.
+	PublicVisibility http.Handler
 	// ArmExit starts the absolute deadline for any agent-stream join or queued publish.
 	// Call it once, before draining HTTP.
 	ArmExit func(time.Time)
@@ -1580,6 +1592,11 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		mux.HandleFunc(route.Method+" "+route.Pattern, handler)
 		if route.Method == http.MethodGet && goingAgentReadRoute(route.Pattern) {
 			agentReads.HandleFunc(route.Method+" "+route.Pattern, handler)
+		}
+		if route.Method+" "+route.Pattern == projectPublicVisibilityRoute {
+			narrow := http.NewServeMux()
+			narrow.HandleFunc(projectPublicVisibilityRoute, handler)
+			s.publicVisibility = narrow
 		}
 		if goingWriteRoute(route.Method, route.Pattern) {
 			goingWrites.HandleFunc(route.Method+" "+route.Pattern, handler)
@@ -2509,7 +2526,16 @@ func verifyServiceToken(ctx context.Context, verifier ServiceTokenVerifier, raw 
 // subject alone, so a named issuer's token must match a listed issuer and subject even when the
 // lists are empty: two trusted clusters can run accounts of one name.
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
-	issuer, claims, extra, err := verifyServiceToken(r.Context(), s.deps.OIDC, token)
+	var issuer string
+	var claims oidc.Claims
+	var extra serviceTokenClaims
+	var private map[string]any
+	var err error
+	if len(s.deps.OIDCSTSIssuers) > 0 && routeName(r.Context()) == projectPublicVisibilityRoute {
+		issuer, claims, err = s.deps.OIDC.VerifyClaims(r.Context(), token, &extra, &private)
+	} else {
+		issuer, claims, extra, err = verifyServiceToken(r.Context(), s.deps.OIDC, token)
+	}
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
 		return model.Actor{}, false, errorf(apicode.OIDCIssuerUnavailable,
 			"the service-account token issuer cannot be reached; try again in a minute")
@@ -2525,15 +2551,24 @@ func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 			"service-account token rejected (%s)", reason)
 	}
 	accesslog.NoteToken(r.Context(), accesslog.KindService, serviceCaller(issuer, claims.Subject), extra.tokenID())
+	var role oidc.STSRole
+	principal := claims.Subject
+	if routeName(r.Context()) == projectPublicVisibilityRoute && slices.Contains(s.deps.OIDCSTSIssuers, issuer) {
+		role, err = oidc.ReadSTSRole(private)
+		if err != nil {
+			return model.Actor{}, false, errServiceTokenOffItsRoute
+		}
+		principal = string(role)
+	}
 	lists := s.serviceSubjectLists()
-	if !servesServiceToken(r.Context(), lists[:], issuer, claims.Subject) {
+	if !servesServiceToken(r.Context(), lists[:], issuer, principal) {
 		return model.Actor{}, false, errServiceTokenOffItsRoute
 	}
 	// A credential that holds no scope, not the absence of one: a pod's projected token proves a
 	// workload and no person, so it acts as nobody.
 	credential := serviceAccountCredential
 	if issuer != "" {
-		credential = &model.Credential{ServiceAccount: true, ServiceAccountIssuer: issuer}
+		credential = &model.Credential{ServiceAccount: true, ServiceAccountIssuer: issuer, STSRole: role}
 	}
 	return model.Actor{Service: &claims.Subject, Credential: credential}, false, nil
 }

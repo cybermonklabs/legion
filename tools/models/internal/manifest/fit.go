@@ -151,6 +151,7 @@ func FitAt(m Model, depth, leg string, r Runner, jobs int) FitResult {
 func WorstCase(m Model, depth string, stages []string, jobs int) time.Duration {
 	var props []Property
 	for _, p := range m.Properties {
+		p = p.AtDepth(depth, m.Depths[depth])
 		if p.ChecksAt(depth) {
 			props = append(props, p)
 		}
@@ -192,6 +193,7 @@ func selected(m Model, depth, leg string) ([]string, []Property, error) {
 	}
 	var props []Property
 	for _, p := range m.Properties {
+		p = p.AtDepth(depth, d)
 		if p.ChecksAt(depth) {
 			props = append(props, p)
 		}

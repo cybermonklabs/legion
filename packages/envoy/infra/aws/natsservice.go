@@ -107,6 +107,8 @@ type NatsService struct {
 	pulumi.ResourceState
 	ServiceArn            pulumi.StringOutput      `pulumi:"serviceArn"`
 	ServiceName           pulumi.StringOutput      `pulumi:"serviceName"`
+	ServiceRevision       pulumi.StringOutput      `pulumi:"serviceRevision"`
+	AuthConfig            pulumi.StringOutput      `pulumi:"authConfig"`
 	EfsId                 pulumi.StringOutput      `pulumi:"efsId"`
 	LogGroupName          pulumi.StringOutput      `pulumi:"logGroupName"`
 	TaskDefinitionArn     pulumi.StringOutput      `pulumi:"taskDefinitionArn"`
@@ -302,6 +304,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 
 	serviceArgs := &ecs.ServiceArgs{
 		Cluster:                         cluster,
+		WaitForSteadyState:              pulumi.Bool(args.WaitForSteadyState == nil || *args.WaitForSteadyState),
 		TaskDefinition:                  task.Arn,
 		DesiredCount:                    pulumi.Int(1),
 		LaunchType:                      pulumi.String("FARGATE"),
@@ -317,9 +320,6 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		},
 		ServiceRegistries: ecs.ServiceServiceRegistriesArgs{RegistryArn: cloudMap.Arn},
 		Tags:              tags(name),
-	}
-	if args.WaitForSteadyState != nil {
-		serviceArgs.WaitForSteadyState = pulumi.Bool(*args.WaitForSteadyState)
 	}
 	waits := append(append(data.ready(), tsnet.ready()...), network.egress()...)
 	waits = append(waits, groupRules...)
@@ -337,6 +337,13 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 
 	comp.ServiceArn = service.ID().ToStringOutput()
 	comp.ServiceName = service.Name
+	comp.ServiceRevision = pulumi.All(service.ID().ToStringOutput(), task.Arn).ApplyT(func(v []any) string {
+		if args.WaitForSteadyState != nil && !*args.WaitForSteadyState {
+			return ""
+		}
+		return v[0].(string) + "/" + v[1].(string)
+	}).(pulumi.StringOutput)
+	comp.AuthConfig = comp.ServiceRevision.ApplyT(func(string) string { return s.launch.AuthConfig() }).(pulumi.StringOutput)
 	comp.EfsId = data.fileSystem.ID().ToStringOutput()
 	comp.LogGroupName = logGroup.Name
 	comp.TaskDefinitionArn = task.Arn

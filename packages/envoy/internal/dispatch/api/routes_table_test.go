@@ -287,8 +287,9 @@ func authRefusal(response *httptest.ResponseRecorder) (bool, string) {
 }
 
 var bearerOwnCookieRefusals = map[string]apicode.Code{
-	"/access/person":             apicode.AccessAccountRequired,
-	"/projects/{key}/membership": apicode.AccessAccountRequired,
+	"/access/person":                    apicode.AccessAccountRequired,
+	"/projects/{key}/public-visibility": apicode.ProjectVisibilityReaderRequired,
+	"/projects/{key}/membership":        apicode.AccessAccountRequired,
 }
 
 func refusedWithItsOwnCode(route apiRoute, response *httptest.ResponseRecorder) bool {

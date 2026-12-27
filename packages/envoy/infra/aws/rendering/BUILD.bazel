@@ -6,9 +6,11 @@ go_library(
         "broker.go",
         "containers.go",
         "dispatch.go",
+        "dispatch_identity.go",
         "listener.go",
         "metricfilters.go",
         "nats.go",
+        "project_access.go",
         "provision.go",
         "rendering.go",
         "role_service.go",
@@ -20,6 +22,7 @@ go_library(
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/oidc",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
     ],
@@ -29,9 +32,11 @@ go_test(
     name = "rendering_test",
     size = "small",  # keep
     srcs = [
+        "dispatch_identity_test.go",
         "hubpin_test.go",
         "listener_test.go",
         "metricfilters_test.go",
+        "project_access_test.go",
         "role_service_test.go",
     ],
     data = ["//packages/envoy:deploy_compose"],  # keep

@@ -101,3 +101,56 @@ func TestSettingsProjectAccessRequiresPairedHTTPAuthority(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsProjectAccessTransport(t *testing.T) {
+	const authority = "ENVOY_ROLE_PROJECT_ACCESS_URL=https://dispatch.example"
+	const token = "ENVOY_ROLE_PROJECT_ACCESS_TOKEN_FILE=/run/role/dispatch"
+	const socket = "ENVOY_ROLE_PROJECT_ACCESS_SOCKET"
+	const proxy = "ENVOY_ROLE_PROJECT_ACCESS_PROXY_URL"
+	for _, row := range []struct {
+		name       string
+		extra      []string
+		wantSocket string
+		wantProxy  string
+	}{
+		{"direct", nil, "", ""},
+		{"socket", []string{socket + "=/run/dispatch/public.sock"}, "/run/dispatch/public.sock", ""},
+		{"proxy", []string{proxy + "=socks5h://127.0.0.1:1055"}, "", "socks5h://127.0.0.1:1055"},
+		{"socks5", []string{proxy + "=socks5://localhost:1080"}, "", "socks5://localhost:1080"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			values, err := ReadSettings(settingsEnvironment(append([]string{authority, token}, row.extra...)...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if values.ProjectAccessSocket != row.wantSocket || values.ProjectAccessProxyURL != row.wantProxy {
+				t.Fatalf("transport settings = %q, %q", values.ProjectAccessSocket, values.ProjectAccessProxyURL)
+			}
+		})
+	}
+	for _, extra := range [][]string{
+		{socket + "=/run/dispatch/public.sock"},
+		{proxy + "=socks5h://127.0.0.1:1055"},
+		{authority, socket + "=/run/dispatch/public.sock"},
+		{token, proxy + "=socks5h://127.0.0.1:1055"},
+		{authority, token, socket + "="},
+		{authority, token, proxy + "="},
+		{authority, token, socket + "=relative/public.sock"},
+		{authority, token, socket + "=/run/dispatch/public.sock", proxy + "=socks5h://127.0.0.1:1055"},
+		{authority, token, proxy + "=http://127.0.0.1:1055"},
+		{authority, token, proxy + "=socks5h://"},
+		{authority, token, proxy + "=socks5h://127.0.0.1"},
+		{authority, token, proxy + "=socks5h://127.0.0.1:0"},
+		{authority, token, proxy + "=socks5h://127.0.0.1:65536"},
+		{authority, token, proxy + "=socks5h://127.0.0.1:1055/path"},
+		{authority, token, proxy + "=socks5h://127.0.0.1:1055?secret=do-not-print"},
+		{authority, token, proxy + "=socks5h://127.0.0.1:1055#fragment"},
+		{authority, token, proxy + "=socks5h://user:do-not-print@127.0.0.1:1055"},
+		{"ENVOY_ROLE_PROJECT_ACCESS_URL=https://dispatch.example:0", token},
+		{"ENVOY_ROLE_PROJECT_ACCESS_MODE=named-only"},
+	} {
+		if _, err := ReadSettings(settingsEnvironment(extra...)); err == nil || strings.Contains(err.Error(), "do-not-print") {
+			t.Fatalf("invalid transport configuration = %v", err)
+		}
+	}
+}

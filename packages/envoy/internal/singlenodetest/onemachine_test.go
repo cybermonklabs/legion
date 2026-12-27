@@ -1,18 +1,5 @@
 //go:build onemachine
 
-// Package singlenodetest is the scenario OneMachineComposeRoleSend: it runs the real
-// packages/envoy/deploy/compose/single-node.compose.yml with the role service and proves, case by
-// case, what INFRA-7055's roles-v-setups and this setup's setups-v-* checks require.
-//
-// It runs on a disposable Linux machine with a rootful Docker Engine and Compose, passwordless
-// sudo, and bun with this checkout's node_modules: scripts/e2e/one-machine-compose-role-send.sh
-// gives it all of them and sets ONEMACHINE_ENVOY_IMAGE to the Envoy image it builds from the
-// checkout. Without that variable the test skips. The sessions' user and the probe have no Docker
-// access; the user who starts Dispatch has access to the rootful Engine. The install script and
-// Dispatch's real start script run from a root-owned checkout under /srv or /var/lib because a
-// hosted runner's workspace may not be readable by those users. Dispatch's external Postgres
-// fixture uses the repository's pgvector-textsearch image. The issuer and session access tokens
-// last one minute, so renewal needs no hour-long wait.
 package singlenodetest
 
 import (
@@ -98,22 +85,81 @@ type tradeReply struct {
 
 const hubRefusal = "-ERR 'Authorization Violation'"
 
-// TestOneMachineComposeRoleSend brings the one-machine setup up once and runs each named case of
-// roles-v-setups and the setups-v-* checks as a subtest named by its row; restart, which stops the
-// whole setup, runs last.
+// TestOneMachineComposeRoleSend exercises copied installed releases and separate standalone compatibility.
 func TestOneMachineComposeRoleSend(t *testing.T) {
 	s := bringUp(t)
+	if s.seed != nil {
+		name := "seeded-install"
+		switch {
+		case s.named:
+			name = "named-" + name
+		case s.host && !s.updaterEnabled:
+			name = "host-disabled-" + name
+		case s.host:
+			name = "host-" + name
+		}
+		t.Run(name, s.seededInstall)
+	}
+	if s.named {
+		t.Run("named-private", s.namedPrivate)
+		t.Run("named-settings", s.namedSettings)
+		t.Run("named-unlisted", s.namedScopeRefusals)
+		t.Run("standalone-dispatch-credential", s.standaloneCredential)
+		t.Run("standalone-reconnect", s.standaloneReconnect)
+		return
+	}
+	if s.host {
+		if !s.updaterEnabled {
+			t.Run("host-disabled-adoption", s.installedLifecycle)
+			t.Run("host-disabled-updater-policy", s.updaterPolicy)
+			t.Run("host-disabled-public-authority", s.publicAuthority)
+			return
+		}
+		t.Run("host-adoption", s.installedLifecycle)
+		t.Run("host-adoption-delivery-incomplete", s.adoptionDeliveryIncomplete)
+		t.Run("host-release-pins", s.releasePins)
+		t.Run("host-public-authority", s.publicAuthority)
+		t.Run("host-operator-example", s.operatorExample)
+		t.Run("host-private-projection-controls", s.privateProjection)
+		t.Run("host-authority-routes", s.authorityRoutes)
+		t.Run("host-socket-protection", s.socketProtection)
+		t.Run("host-socket-transport", s.socketTransport)
+		t.Run("host-direct-preflight", s.directPreflight)
+		t.Run("host-interrupted-lifecycle", s.interruptedLifecycle)
+		t.Run("host-failed-replacement", s.failedReplacement)
+		t.Run("host-updater-policy", s.updaterPolicy)
+		t.Run("host-concurrent-deploy", s.concurrentDeploy)
+		t.Run("host-issuer-required-reads", s.issuerRequiredReads)
+		t.Run("host-renewal", s.renewal)
+		t.Run("host-restart", s.restart)
+		t.Run("host-hub-config-reload", s.hubConfigReload)
+		t.Run("host-reset", s.resetIdentity)
+		t.Run("host-capture-authority", s.captureAuthority)
+		return
+	}
+	t.Run("installed-lifecycle", s.installedLifecycle)
+	t.Run("release-pins", s.releasePins)
 	t.Run("straight-send", s.straightSend)
+	t.Run("public-authority", s.publicAuthority)
+	t.Run("operator-example", s.operatorExample)
+	t.Run("private-projection-controls", s.privateProjection)
+	t.Run("authority-routes", s.authorityRoutes)
 	t.Run("restore", s.restore)
 	t.Run("durable-write", s.durableWrite)
 	t.Run("running-hub", s.runningHub)
 	t.Run("callout", s.callout)
 	t.Run("database-user", s.databaseUser)
 	t.Run("token-file", s.tokenFile)
+	t.Run("direct-preflight", s.directPreflight)
 	t.Run("local-user", s.localUser)
+	t.Run("same-release", s.sameRelease)
+	t.Run("broker-first", s.brokerFirst)
 	t.Run("provisioning-rerun", s.provisioningRerun)
 	t.Run("renewal", s.renewal)
 	t.Run("restart", s.restart)
+	t.Run("hub-config-reload", s.hubConfigReload)
+	t.Run("reset", s.resetIdentity)
+	t.Run("capture-authority", s.captureAuthority)
 }
 
 func (s *scenario) durableWrite(t *testing.T) {
@@ -210,12 +256,13 @@ func (s *scenario) tokenFile(t *testing.T) {
 	session := s.startSession(t)
 	called := s.call(t, session, "token-file-"+word(t))
 	require.Equal(t, 2, called.Status/100, "the listener refused the session's broker token: %d %s", called.Status, called.Body)
-	s.startDispatch(t)
+	require.NotEmpty(t, s.dispatchID, "installed lifecycle did not start Dispatch")
+	s.freshTokenIsolation(t)
 	dispatch := s.dispatchContainer(t)
 	require.True(t, dispatch.State.Running, "the Dispatch process is not running")
 	require.NotEmpty(t, dispatch.Config.User)
 	require.NotContains(t, []string{"0", "0:0", "root"}, dispatch.Config.User, "Dispatch runs as root")
-	require.Contains(t, strings.Join(dispatch.Config.Entrypoint, " "), "/usr/local/bin/envoy-dispatch")
+	require.Contains(t, strings.Join(dispatch.Config.Entrypoint, " "), "dispatch-guard")
 	require.Equal(t, "envoy-dispatch", strings.TrimSpace(mustDocker(t, "exec", s.dispatchID, "cat", "/proc/1/comm")))
 	require.Equal(t, "/run/dispatch-nats/token", strings.TrimSpace(mustDocker(t, "exec", s.dispatchID, "printenv", "NATS_SERVICE_TOKEN_FILE")))
 	require.Equal(t, "/run/envoy-listener/token", strings.TrimSpace(mustDocker(t, "exec", s.dispatchID, "sh", "-c",
@@ -229,11 +276,16 @@ func (s *scenario) tokenFile(t *testing.T) {
 		require.False(t, mount.RW, "Dispatch has a writable credential bind")
 		binds[mount.Destination] = mount.Source
 	}
-	require.Equal(t, map[string]string{
-		"/run/dispatch-nats":             s.dispatchDir,
-		"/run/envoy-listener":            s.settings["ENVOY_ACCOUNT_TOKEN_DIR"],
-		"/run/envoy-listener-file/token": "/dev/null",
-	}, binds, "Dispatch mounts another service's credential or does not bind both directories")
+	wantBinds := map[string]string{
+		"/run/dispatch-nats":  s.dispatchDir,
+		"/run/envoy-listener": s.settings["ENVOY_ACCOUNT_TOKEN_DIR"],
+	}
+	for target, source := range wantBinds {
+		require.Equal(t, source, binds[target], "Dispatch does not bind its credential directory")
+	}
+	for target := range binds {
+		require.Contains(t, []string{"/run/dispatch-nats", "/run/envoy-listener", "/run/envoy-listener-file/token", "/run/envoy/installation", "/run/envoy/host-port-floor"}, target, "Dispatch mounts another service's credential")
+	}
 	require.NotEqual(t, binds["/run/dispatch-nats"], binds["/run/envoy-listener"])
 	require.Equal(t, []string{"token"}, strings.Fields(mustDocker(t, "exec", s.dispatchID, "find", "/run/dispatch-nats", "-maxdepth", "1", "-type", "f", "!", "-name", ".*", "-printf", "%f\n")))
 	require.Equal(t, []string{"token"}, strings.Fields(mustDocker(t, "exec", s.dispatchID, "find", "/run/envoy-listener", "-maxdepth", "1", "-type", "f", "!", "-name", ".*", "-printf", "%f\n")))
@@ -274,7 +326,9 @@ func (s *scenario) tokenFile(t *testing.T) {
 		if mount.Type == "bind" {
 			key = mount.Source
 		}
-		owners[key] = append(owners[key], "dispatch")
+		if s.host {
+			owners[key] = append(owners[key], "dispatch")
+		}
 		if mount.Source != "/dev/null" && !slices.Contains(sources, mount.Source) {
 			sources = append(sources, mount.Source)
 		}
@@ -362,7 +416,7 @@ func (s *scenario) localUser(t *testing.T) {
 	t.Run("port-squat", s.portSquat)
 	t.Run("port-refusal", s.portRefusal)
 	t.Run("token-scan", s.tokenScan)
-	require.True(t, s.dispatchContainer(t).State.Running, "up-dispatch.sh did not leave Dispatch running")
+	require.True(t, s.dispatchContainer(t).State.Running, "installed lifecycle did not leave Dispatch running")
 	s.publishedRefusals(t, s.startAs(t, probeUser))
 
 	var traded struct {
@@ -408,7 +462,12 @@ func (s *scenario) publishedRefusals(t *testing.T, probe *process) {
 		"nats":     {"4222/tcp on 127.0.0.1"},
 		"broker":   {"9030/tcp on 127.0.0.1"},
 		"listener": {"9020/tcp on 127.0.0.1"},
+		"dispatch": {"8766/tcp on 127.0.0.1"},
 	}, published, "the ports the setup publishes")
+	var dispatch httpReply
+	probe.do(t, map[string]any{"op": "http", "method": "GET", "url": s.dispatchURL + "/api/v2/projects/SETUP/membership"}, &dispatch)
+	require.Equal(t, http.StatusUnauthorized, dispatch.Status, "integrated Dispatch accepted an unauthenticated membership read: %s", dispatch.Body)
+	require.Empty(t, dispatch.Error, "the probe reached no actual Dispatch refusal")
 
 	var hub natsReply
 	probe.do(t, map[string]any{"op": "nats", "host": "127.0.0.1", "port": s.published(t, "nats", "4222/tcp")}, &hub)
@@ -539,10 +598,6 @@ func (s *scenario) tokenScan(t *testing.T) {
 		WalkedMs int `json:"walkedMs"`
 		Ms       int `json:"ms"`
 	}
-	// Every file the sessions' user owns, and every file of another owner it can write whose
-	// ctime is past the setup's start, which the setup's users did not exist before, in the
-	// directories that user owns or can write: the files a client of that user could have made
-	// or written in this run.
 	session.doWithin(t, scanBound, map[string]any{
 		"op": "scan", "roots": []string{"/", "/dev/shm", "/run", "/tmp", "/var/tmp"},
 		"since": s.started.Unix() - 1, "tokens": []string{current.AccessToken},
@@ -567,7 +622,8 @@ func (s *scenario) tokenScan(t *testing.T) {
 func (s *scenario) provisioningRerun(t *testing.T) {
 	stores, authority := s.hubStores(t), s.authority(t)
 	before := s.containers(t)
-	stdout, stderr, err := command(nil, commandBound, "docker", "start", "-a", s.ids["provision"])
+	stdout, stderr, err := command(nil, upBound, "docker", "start", "-a", s.ids["provision"])
+	require.NoError(t, err, "provisioning command did not finish: %s%s", stdout, stderr)
 	t.Logf("the provisioning job, run again (error %v):\n%s%s", err, stdout, stderr)
 	code, err := strconv.Atoi(strings.TrimSpace(mustDocker(t, "inspect", "-f", "{{.State.ExitCode}}", s.ids["provision"])))
 	require.NoError(t, err)
@@ -606,7 +662,9 @@ func (s *scenario) renewal(t *testing.T) {
 	require.False(t, s.dispatchEnd.IsZero(), "token-file did not record Dispatch's first listener token")
 	dispatchBefore := s.dispatchContainer(t)
 	dispatchStarted := parseTime(t, dispatchBefore.State.StartedAt, "Dispatch's start")
-	for _, other := range []time.Time{traded.Add(issuerLifetime), listenerStarted.Add(2 * issuerLifetime), roleStarted.Add(issuerLifetime), roleTokenEnd, s.dispatchEnd, dispatchStarted.Add(issuerLifetime)} {
+	roleOldDispatch := s.roleDispatchToken(t)
+	roleDispatchEnd := tokenEnd(t, roleOldDispatch)
+	for _, other := range []time.Time{traded.Add(issuerLifetime), listenerStarted.Add(2 * issuerLifetime), roleStarted.Add(issuerLifetime), roleTokenEnd, roleDispatchEnd, s.firstDispatchEnd, s.dispatchEnd, dispatchStarted.Add(issuerLifetime)} {
 		if other.After(end) {
 			end = other
 		}
@@ -625,6 +683,10 @@ func (s *scenario) renewal(t *testing.T) {
 	s.roleReady(t, readyBound)
 	secondRole, _ := s.answeredRole(t, client, session, role, "renewal-second-"+word(t))
 	require.NotEqual(t, firstRole.Token, secondRole.Token, "the session reused its expired access token for the renewed role send")
+	currentDispatch := s.roleDispatchToken(t)
+	require.NotEqual(t, roleOldDispatch, currentDispatch, "role service Dispatch token did not renew")
+	require.True(t, tokenEnd(t, currentDispatch).After(time.Now()))
+	s.evidence(t, "renewed-public-delivery.json", s.delivery(t, client, session, proofProject, "renewed-held-"+word(t), "renewed-public"))
 	roleAfter := s.containers(t)["role-service"]
 	require.Equal(t, roleBefore.State.StartedAt, roleAfter.State.StartedAt, "role service restarted during token renewal")
 	require.Equal(t, roleBefore.RestartCount, roleAfter.RestartCount, "role service restarted during token renewal")
@@ -660,29 +722,50 @@ func (s *scenario) restart(t *testing.T) {
 	beforeRole, _ := s.answeredRole(t, client, session, role, "restart-before-"+word(t))
 	accessEnd := parseTime(t, before.ExpiresAt, "the end of the access token the session traded before the stop")
 	containers := s.containers(t)
+	containers["dispatch"] = s.dispatchContainer(t)
+	var external []container
+	require.NoError(t, json.Unmarshal([]byte(mustDocker(t, "inspect", s.dispatchPG)), &external))
+	require.Len(t, external, 1)
+	containers["external-dispatch-postgres"] = external[0]
+	services := make(map[string]composeService, len(s.config.Services)+2)
+	for name, service := range s.config.Services {
+		services[name] = service
+	}
+	services["dispatch"] = composeService{DependsOn: map[string]json.RawMessage{
+		"issuer": nil, "listener": nil, "nats": nil, "external-dispatch-postgres": nil,
+	}}
+	services["external-dispatch-postgres"] = composeService{}
 	oneShots := map[string]string{}
 	for service, c := range containers {
-		if !c.longRunning() {
+		if _, permanent := map[string]bool{"postgres": true, "nats": true, "issuer": true, "broker": true, "role-service": true, "listener": true, "dispatch": true, "external-dispatch-postgres": true}[service]; permanent {
+			require.True(t, c.longRunning(), "%s will not restart at Docker boot", service)
+		} else {
 			oneShots[service] = c.State.StartedAt
 		}
 	}
-	if stdout, stderr, err := s.composeRun(upBound, "stop"); err != nil {
-		t.Fatalf("docker compose stop: %v\n%s%s", err, stdout, stderr)
+	stopOrder := startOrder(services)
+	slices.Reverse(stopOrder)
+	for _, service := range stopOrder {
+		if c, exists := containers[service]; exists {
+			mustDocker(t, "stop", "--time", "30", c.ID)
+		}
 	}
 	waitPast(t, time.Now().Add(issuerLifetime+10*time.Second), "the end of every token on disk")
-
-	order := startOrder(s.config.Services)
-	slices.Reverse(order)
 	var started []string
-	for _, service := range order {
+	for _, service := range stopOrder {
 		if c, found := containers[service]; found && c.longRunning() {
 			mustDocker(t, "start", c.ID)
 			started = append(started, service)
 		}
 	}
-	require.Contains(t, started, "role-service", "role service is not a long-running container started by Docker alone")
-	t.Logf("started with docker alone, in this order: %s", strings.Join(started, ", "))
+	require.Contains(t, started, "dispatch", "actual Dispatch did not take the Docker-only restart")
+	require.Contains(t, started, "external-dispatch-postgres")
+	require.Contains(t, started, "role-service")
+	t.Logf("started with Docker alone, in reverse dependency order: %s", strings.Join(started, ", "))
+	s.waitDispatch(t)
 	s.waitReady(t, readyBound, "after the restart")
+	dispatchAfter := s.dispatchContainer(t)
+	require.NotEqual(t, containers["dispatch"].State.StartedAt, dispatchAfter.State.StartedAt)
 	waitPast(t, accessEnd.Add(5*time.Second), "the end of the access token the session traded before the stop")
 
 	after := s.call(t, client, session)
@@ -690,6 +773,7 @@ func (s *scenario) restart(t *testing.T) {
 	require.NotEqual(t, before.Token, after.Token, "the session presented the access token it traded before the stop")
 	afterRole, _ := s.answeredRole(t, client, session, role, "restart-after-"+word(t))
 	require.NotEqual(t, beforeRole.Token, afterRole.Token, "the session reused its pre-restart token for the post-restart role send")
+	s.evidence(t, "restarted-public-delivery.json", s.delivery(t, client, session, proofProject, "restart-held-"+word(t), "restarted-public"))
 	now := s.containers(t)
 	for service, startedAt := range oneShots {
 		require.Equal(t, startedAt, now[service].State.StartedAt, "the one-shot service %s ran again", service)

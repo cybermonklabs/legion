@@ -114,13 +114,15 @@ type streamPage struct {
 	Offset  int                 `json:"offset"`
 	Limit   int                 `json:"limit"`
 	Config  struct {
-		Name     string            `json:"name"`
-		Metadata map[string]string `json:"metadata"`
-		MaxBytes *int64            `json:"max_bytes"`
+		Name       string            `json:"name"`
+		Metadata   map[string]string `json:"metadata"`
+		MaxBytes   *int64            `json:"max_bytes"`
+		MaxMsgSize *int64            `json:"max_msg_size"`
 	} `json:"config"`
 	State struct {
 		FirstSeq uint64            `json:"first_seq"`
 		LastSeq  uint64            `json:"last_seq"`
+		Messages *uint64           `json:"messages"`
 		Subjects map[string]uint64 `json:"subjects"`
 		Bytes    *uint64           `json:"bytes"`
 	} `json:"state"`
@@ -143,16 +145,20 @@ func (c *connection) info(ctx context.Context, stream, filter string, offset int
 	if err := json.Unmarshal(msg.Data, &page); err != nil {
 		return streamPage{}, fmt.Errorf("jsstore: decode stream %s info: %w", stream, err)
 	}
-	if page.Error != nil {
-		return streamPage{}, page.Error
-	}
-	if page.Config.Name != stream {
-		return streamPage{}, fmt.Errorf("jsstore: stream info names %q, not %q", page.Config.Name, stream)
-	}
-	if err := leader(page.Cluster, c.conn.ConnectedClusterName() == ""); err != nil {
+	if err := c.checkInfo(stream, page); err != nil {
 		return streamPage{}, err
 	}
 	return page, nil
+}
+
+func (c *connection) checkInfo(stream string, page streamPage) error {
+	if page.Error != nil {
+		return page.Error
+	}
+	if page.Config.Name != stream {
+		return fmt.Errorf("jsstore: stream info names %q, not %q", page.Config.Name, stream)
+	}
+	return leader(page.Cluster, c.conn.ConnectedClusterName() == "")
 }
 
 func leader(cluster *jetstream.ClusterInfo, unclustered bool) error {

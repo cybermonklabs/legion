@@ -1,0 +1,7 @@
+--- a/tests/models/role-epoch/lease_marks.qnt
++++ b/tests/models/role-epoch/lease_marks.qnt
+@@ -65,3 +65,3 @@
+     val id = obligation(pub, mark)
+-    val scope = mark.projects
++    val scope = if (mark.n == 2) Set("a") else mark.projects
+     val duplicate = woke(m, id)

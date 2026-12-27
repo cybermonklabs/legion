@@ -20,14 +20,29 @@ The three share one module, which pins their dependency versions, and one image;
 - The role service (`cmd/role-service`, `internal/roleservice`) serves authenticated role reads, sends and trusted-executor completions over two separate non-reconnecting NATS connections (`role-rpc` and `role-storage`), each bound to one serving attempt and one `rolegeneration` authority.
   Its pure state machine lives in `rolelease`, its attempt-bound JetStream adapters and bounded delete-marker collector live in `internal/roleservice/jsstore` and `internal/roleservice/markers`, and its agent-session send budget shares `internal/senderbudget` on `envoy_sender_budget`.
   Before a role's first lease, the service records immutable no-lease actions and delegates execution to all-project listeners (`cmd/listener`), which fence legacy role payload writes through `roleturn` and settle through the completion route.
-  Each listener's executor owns a separate, non-reconnecting physical connection per attempt, using the listener's identity.
+
+- Each listener's executor owns a separate, non-reconnecting physical connection per attempt, using the listener's identity.
   Its turn, holder-policy and copy reads, payload and binding writes, completions and replies remain on that connection; loss cancels accepted work rather than transferring it to the next attempt.
+  At the role-control cutover, this connection also owns role-lane forwarding, retained-copy sweeps and takeover payload writes, each within the role's protected turn.
+  Ordinary connections stop those writers; a session relay records a missing frame takeover and retries, acknowledging only after the executor's exact frame copy is stored on its kept lane.
+  A per-frame takeover copies only its named source sequence, preserving the original retention anchor without extending ordinary takeover age limits.
+  The account layout carries execution from `ROLE` to `CLIENTS` and its static reply prefix back through exact same-name core stream imports, so neither crossing rewrites the reply.
+  Only a verified all-project listener executor may subscribe to that execution queue or publish those replies; a wider static allow must deny both families in both directions.
+  Listener, listener-host, webhook-listener, webhook-listener-host and Edge grants may request claims and releases only under their own listener id; these requests confer no executor or lease-read authority, and Host and Dispatch receive none.
+  The storage-only `ROLE` account may publish the shared Legion wake through its own same-name service import, not a project wake.
+  A legacy claim reset owns another fresh non-reconnecting connection, preserves the leader-read holder bytes or epoch marker, and returns only its acknowledged frozen snapshot.
+  An unknown acknowledgement or changed stream history supplies no snapshot; the reset fences old conditional writes but does not stop an issuer from reading again.
+  The shared legacy-source census certifies a fixed notification-stream interval and retains unknown agent candidates, because a released or reaped holder need leave no membership record.
+  Candidate presence proves neither role ownership nor import eligibility; a failed required read returns no census.
   Ordinary listener delivery keeps its own connection and recovery, so an unavailable or unauthorized executor does not disable legacy routes.
-  Accepted settling work shares one attempt-owned full-store hold per physical stream, across request continuations and start/minute passes.
+
+- Accepted role-service settling work shares one attempt-owned full-store hold per physical stream, across request continuations and start/minute passes.
   Capacity comes from a leader's finite byte limit and stored-byte count; only increased positive room releases the oldest waiting work, which rereads durable state before deciding again.
   An ended caller does not erase accepted work, but an ended serving attempt never transfers its connections or continuations to the replacement.
   Clearing a pending expiry, loss or refusal and settling its stored SEND share one revision-guarded lease-bucket batch, so a crash cannot erase the pending decision before the SEND records completion.
   For a stored SEND, a pending wake holds that batch even when the sender notice is already stored.
+  Unlisted public-project reach comes only from a fresh restricted Dispatch classification under the role service's own credential, not the listener's private-project list or a cached answer.
+  The dedicated client binds to the configured direct, Unix-socket or SOCKS transport without redirect, environment proxy or fallback to another route.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 
@@ -47,6 +62,12 @@ The three share one module, which pins their dependency versions, and one image;
   A send's answer is selected once, before its copy is published, and its record and its copy's wrapper keep it with the holder and epoch pair observed then; no retry, move or recovery selects it again or takes the pair from the current lease.
   A send to a role that has no lease finishes in its own record: the record owes the loss's marker and notice, and an executed action's answer does not make it a canonical send, which only a move does.
   A holder's suspend mark reaches the decisions as evidence that the role service qualifies; the core checks only that it names the holder and that its basis suffices, and what does not suffice grants, removes and refuses nothing.
+  The storage adapter's fence-free leader absence proof serves only missed owner-wake recovery: it clears older wake debt, never none-waits answers or role-taking decisions.
+  Owed none-waits answers retire silently on confirmed absence only behind the ordinary reader's standing marks fence; a concurrently learned mark retains its new debt.
+  The role service qualifies marks against the marks bucket's actual identity and ended reconciliation generation; the fan-out identity in the reconciliation record is diagnostic for this reader.
+  Startup discovers held and marked sessions; later discovery walks mark-record sequences so rewriting an existing key is not hidden by an unchanged subject list.
+  Marks-durable deliveries schedule fresh reads rather than supplying decision evidence, and the service's wake key belongs to the role lease bucket, not the fan-out bucket.
+  A replaced marks history preserves owed decisions but discards the old history's observation minima and mark bindings; delayed work carries its history token, so it cannot reintroduce them.
   Each marker-collection pass obtains its age sample from an acknowledged conditional checkpoint write against fresh leader-observed stream history and bounds.
   The core selects the starting frontier; the runtime owns age samples, cancellation and purging.
   Role-gap constructors return templates; the runtime supplies a fresh leader-observed subject predecessor immediately before storage.
@@ -80,6 +101,14 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Only required migrations gate readiness.
   Deferred index builds run after the server starts serving, without holding the advisory lock another server needs to prepare its schema.
+  The installed one-machine lifecycle opts into refusing recorded migrations that its image does not cover, under the runner's existing migration keys and before effects.
+  Its final compatibility read and readiness opening share the migration key; registration and asset waits finish before that short critical section.
+  Ordinary rolling releases retain their existing unknown-version policy, and the installed check does not freeze the schema once serving starts.
+
+- Restricted project classification and the privacy-state API use one preparation-aware database query.
+  Missing, preparing and private projects give the classifier the same non-public result, while a failed read remains unavailable.
+  Only the configured issuer and subject, or an explicitly enabled issuer's verified stable STS role, may use the dedicated route.
+  Optional Unix classification and issuer-discovery listeners preserve the logical HTTP origins and normal token verification without publishing another TCP port or granting authority from filesystem access.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
@@ -193,6 +222,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The Envoy image (`docker/Dockerfile`) also builds `envoy-infra`, so a Kubernetes Job runs `envoy-infra buckets create` from the image a deployment already pins.
   Its build stage holds no copy of the root `go.work`, so it makes a workspace of this module and the Envoy module in `infra` alone, and the image's other binaries build from `packages/envoy/go.mod`.
+  It bundles the session's standalone role example from `envoy-client` into a static Bun asset of the same release; the operator copies it out without giving the session access to Docker.
 
 - A session reads every message through its own durable consumer on `ENVOY_NOTIFICATIONS`, which keeps its place while it is away and acks only what it took: add no plain NATS subscription and no fallback.
   Delivery is at least once, and topics are not ordered against each other.

@@ -185,7 +185,11 @@ func TestV2RouteTour(t *testing.T) {
 				}
 				response := tour.serve(sending)
 				refusal := decodeBody[queryKeyUnknownBody](t, response)
-				if want := declaredQueryKeys(route.Query); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
+				want := declaredQueryKeys(route.Query)
+				if route.NoSession {
+					want = slices.DeleteFunc(want, func(key string) bool { return key == "session" })
+				}
+				if response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
 					refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
 					t.Fatalf("answered %d %s, want 400 QUERY_KEY_UNKNOWN naming zz_undeclared and %v", response.Code, response.Body.String(), want)
 				}

@@ -1,0 +1,34 @@
+services:
+  dispatch:
+    image: ghcr.io/cybermonklabs/legion/envoy:${ENVOY_DISPATCH_IMAGE_TAG:?single-node.sh adopt sets ENVOY_DISPATCH_IMAGE_TAG, Dispatch's own image pin}
+    network_mode: host
+    entrypoint: ["envoy-infra", "single-node", "dispatch-guard", "serve"]
+    environment:
+      DISPATCH_OIDC_ISSUER: ${DISPATCH_OIDC_ISSUER:-machine=http://issuer:8080}
+      DISPATCH_OIDC_AUDIENCE: envoy-dispatch
+      DISPATCH_OIDC_ISSUER_SOCKETS: ${DISPATCH_OIDC_ISSUER_SOCKETS:-machine=/run/envoy/issuer-public/issuer.sock}
+      DISPATCH_PROJECT_VISIBILITY_READERS: ${DISPATCH_PROJECT_VISIBILITY_READERS:-system:serviceaccount:envoy:role-service=machine}
+      DISPATCH_PROJECT_VISIBILITY_SOCKET: /run/envoy/project-authority/dispatch.sock
+    volumes:
+      - type: bind
+        source: ${DISPATCH_PROJECT_VISIBILITY_SOCKET_DIR:?run single-node-install.sh, which sets DISPATCH_PROJECT_VISIBILITY_SOCKET_DIR}
+        target: /run/envoy/project-authority
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ENVOY_ISSUER_PUBLIC_SOCKET_DIR:?run single-node-install.sh, which sets ENVOY_ISSUER_PUBLIC_SOCKET_DIR}
+        target: /run/envoy/issuer-public
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ENVOY_STATE_DIR:?run single-node-install.sh, which sets ENVOY_STATE_DIR}/installation/guard
+        target: /run/envoy/installation
+        read_only: true
+        bind:
+          create_host_path: false
+
+volumes:
+  dispatch-data:
+    external: true
+    name: ${ENVOY_DISPATCH_DATA_VOLUME:?single-node.sh adopt names Dispatch's own data volume}

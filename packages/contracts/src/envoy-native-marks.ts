@@ -2,6 +2,7 @@ import { utf8Bytes } from "./dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 import {
   FANOUT_MSG_ID_PREFIX,
+  isStreamId,
   JSON_SEQUENCE_MAX,
   PROJECT_KEY_MAX_BYTES,
   SESSION_CONTEXTS_MAX_IDS,
@@ -15,7 +16,13 @@ import {
   isContextId,
   isNativeSessionId,
 } from "./envoy-native-subjects";
-import { isDigestHex, isRandomId, isWellFormedText, textBytes } from "./envoy-native-text";
+import {
+  isDigestHex,
+  isRandomId,
+  isWellFormedText,
+  isWholeNumber,
+  textBytes,
+} from "./envoy-native-text";
 import { sha256Hex } from "./sha256";
 
 /** The version of every record here that carries `v`. */
@@ -68,12 +75,14 @@ export const MARK_UNKEYED_END_CASES = ["c", "m"] as const;
 export const MARK_REFUSAL_REASONS = ["off", "not_owner", "full", "bad_publication_id"] as const;
 export type MarkRefusalReason = (typeof MARK_REFUSAL_REASONS)[number];
 
-/** The kinds of message fan-out stores on an owner lane. */
+/** The kinds of message on an owner lane. */
 export const LANE_MESSAGE_KINDS = [
   "mark_answer",
   "end_answer",
   "marked_mail",
   "marks_restored",
+  "nonewaits",
+  "wake",
 ] as const;
 export type LaneMessageKind = (typeof LANE_MESSAGE_KINDS)[number];
 
@@ -81,8 +90,20 @@ export type LaneMessageKind = (typeof LANE_MESSAGE_KINDS)[number];
  *  except for a re-store. A re-store is stored as a `marked_mail` message, and its id takes the
  *  word `marked_mail_rewake`, since its inputs have the form of a copy wake's and an equal
  *  index would otherwise give the same id. */
-export const LANE_MSG_ID_KINDS = [...LANE_MESSAGE_KINDS, "marked_mail_rewake"] as const;
+export const LANE_MSG_ID_KINDS = [
+  "mark_answer",
+  "end_answer",
+  "marked_mail",
+  "marks_restored",
+  "marked_mail_rewake",
+] as const;
 export type LaneMsgIdKind = (typeof LANE_MSG_ID_KINDS)[number];
+
+/** The role service's owner-lane message-id kinds. */
+export const ROLE_LANE_MSG_ID_KINDS = ["nonewaits", "wake"] as const;
+export type RoleLaneMsgIdKind = (typeof ROLE_LANE_MSG_ID_KINDS)[number];
+/** The role service's owner-lane message-id namespace. */
+export const ROLE_LANE_MSG_ID_PREFIX = "envoy-roles:";
 
 /** What a reconcile after a new identity of `envoy_fanout` alone found of the session's record. */
 export const MARK_FANOUT_RECORDS = ["found", "absent", "unread"] as const;
@@ -522,7 +543,22 @@ export type LaneMessage =
   | { readonly mark_answer: MarkAnswer & MarkAnswerOutcome }
   | { readonly end_answer: EndAnswer & EndAnswerReport }
   | { readonly marked_mail: { readonly session: string; readonly oldest_waiting_at: string } }
-  | { readonly marks_restored: { readonly bucket: string; readonly stream_id: string } };
+  | { readonly marks_restored: { readonly bucket: string; readonly stream_id: string } }
+  | { readonly nonewaits: RoleNoneWaits }
+  | { readonly wake: RoleWake };
+
+/** A role-service answer naming the current mark and its lease-bucket fence order. */
+export interface RoleNoneWaits {
+  readonly session: string;
+  readonly n: number;
+  readonly order: number;
+}
+
+/** A role-service wake that discloses only its session and oldest waiting time. */
+export interface RoleWake {
+  readonly session: string;
+  readonly oldest_waiting_at: string;
+}
 
 /** Both stores' identities on one side of a change; an identity whose record was missing is
  *  absent. */
@@ -941,18 +977,115 @@ function hmacSha256Hex(key: Uint8Array, message: Uint8Array): string {
  * mark's binding generation, since N need not rise across bindings.
  */
 export function laneMsgId(key: Uint8Array, kind: LaneMsgIdKind, inputs: readonly string[]): string {
-  return `${FANOUT_MSG_ID_PREFIX}${kind}:${hmacSha256Hex(key, textBytes(JSON.stringify([kind, ...inputs])))}`;
+  return ownerLaneMsgId(key, FANOUT_MSG_ID_PREFIX, kind, kind, inputs);
 }
 
+function ownerLaneMsgId(
+  key: Uint8Array,
+  prefix: string,
+  idKind: string,
+  inputKind: string,
+  inputs: readonly string[]
+): string {
+  const digest = hmacSha256Hex(key, textBytes(JSON.stringify([inputKind, ...inputs])));
+  return `${prefix}${idKind}:${digest}`;
+}
+
+function roleLaneInputs(key: Uint8Array, session: string, lane: string, markN: number): void {
+  if (key.length !== WAKE_KEY_BYTES) throw new Error("role lane id: invalid wake-key length");
+  if (!isNativeSessionId(session)) throw new Error("role lane id: invalid session");
+  if (
+    !lane.startsWith(ENVOY_OWNER_WAKE_PREFIX) ||
+    !MARK_OWNER_PATTERN.test(lane.slice(ENVOY_OWNER_WAKE_PREFIX.length))
+  ) {
+    throw new Error("role lane id: invalid owner lane");
+  }
+  if (!isWholeNumber(markN, JSON_SEQUENCE_MAX) || markN < 1) {
+    throw new Error("role lane id: invalid n");
+  }
+}
+
+/** The identity of a role-service nonewaits answer under its acknowledged lease-stream fence. */
+export function roleNoneWaitsMsgId(
+  key: Uint8Array,
+  session: string,
+  lane: string,
+  markN: number,
+  order: number,
+  leaseStreamId: string
+): string {
+  roleLaneInputs(key, session, lane, markN);
+  if (!isWholeNumber(order, JSON_SEQUENCE_MAX) || order < 1) {
+    throw new Error("role lane id: invalid order");
+  }
+  if (!isStreamId(leaseStreamId)) throw new Error("role lane id: invalid lease stream identity");
+  return ownerLaneMsgId(key, ROLE_LANE_MSG_ID_PREFIX, "nonewaits", "nonewaits", [
+    session,
+    lane,
+    String(markN),
+    String(order),
+    leaseStreamId,
+  ]);
+}
+
+/** The identity of a first role wake, bound to its oldest waiting publication's digest. */
+export function roleWakeMsgId(
+  key: Uint8Array,
+  session: string,
+  lane: string,
+  markN: number,
+  oldestPublicationDigest: string
+): string {
+  roleLaneInputs(key, session, lane, markN);
+  if (!isDigestHex(oldestPublicationDigest)) {
+    throw new Error("role lane id: invalid publication digest");
+  }
+  return ownerLaneMsgId(key, ROLE_LANE_MSG_ID_PREFIX, "wake", "wake", [
+    session,
+    lane,
+    String(markN),
+    oldestPublicationDigest,
+  ]);
+}
+
+/** The identity of a re-stored role wake, with floor(Unix seconds / interval) as intervalIndex. */
+export function roleRestoreWakeMsgId(
+  key: Uint8Array,
+  session: string,
+  lane: string,
+  markN: number,
+  intervalIndex: number
+): string {
+  roleLaneInputs(key, session, lane, markN);
+  if (!isWholeNumber(intervalIndex, JSON_SEQUENCE_MAX)) {
+    throw new Error("role lane id: invalid interval index");
+  }
+  return ownerLaneMsgId(key, ROLE_LANE_MSG_ID_PREFIX, "wake", "restore", [
+    session,
+    lane,
+    String(markN),
+    String(intervalIndex),
+  ]);
+}
+
+/** Parses a fan-out (`envoy-fanout:`) or role-service (`envoy-roles:`) owner-lane message id. */
 export function parseLaneMsgId(
   id: string
-): { readonly kind: LaneMsgIdKind; readonly part: string } | undefined {
-  if (!id.startsWith(FANOUT_MSG_ID_PREFIX)) return undefined;
-  const [kind = "", part = "", ...rest] = id.slice(FANOUT_MSG_ID_PREFIX.length).split(":");
-  if (rest.length > 0 || !(LANE_MSG_ID_KINDS as readonly string[]).includes(kind)) {
+): { readonly kind: LaneMsgIdKind | RoleLaneMsgIdKind; readonly part: string } | undefined {
+  let rest: string;
+  let kinds: readonly string[];
+  if (id.startsWith(FANOUT_MSG_ID_PREFIX)) {
+    rest = id.slice(FANOUT_MSG_ID_PREFIX.length);
+    kinds = LANE_MSG_ID_KINDS;
+  } else if (id.startsWith(ROLE_LANE_MSG_ID_PREFIX)) {
+    rest = id.slice(ROLE_LANE_MSG_ID_PREFIX.length);
+    kinds = ROLE_LANE_MSG_ID_KINDS;
+  } else {
     return undefined;
   }
-  return isDigestHex(part) ? { kind: kind as LaneMsgIdKind, part } : undefined;
+  const [kind = "", part = "", ...extra] = rest.split(":");
+  if (extra.length > 0 || !kinds.includes(kind)) return undefined;
+  return isDigestHex(part) ? { kind: kind as LaneMsgIdKind | RoleLaneMsgIdKind, part } : undefined;
 }
 
 export function decodeMarkSource(subject: string, body: string | Uint8Array): MarkSource {
@@ -1185,6 +1318,17 @@ export function decodeLaneMessage(body: string | Uint8Array): LaneMessage {
       return { mark_answer: markAnswer(b) };
     case "end_answer":
       return { end_answer: endAnswer(b) };
+    case "nonewaits":
+      b.keys(["session", "n", "order"]);
+      return { nonewaits: { session: b.session("session"), n: n(b), order: n(b, "order") } };
+    case "wake":
+      b.keys(["session", "oldest_waiting_at"]);
+      return {
+        wake: {
+          session: b.session("session"),
+          oldest_waiting_at: b.time("oldest_waiting_at"),
+        },
+      };
     case "marked_mail":
       b.keys(["session", "oldest_waiting_at"]);
       return {
