@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
   Plugin tests wait for their named facts under the command's row deadline, including promises observed while fake time is held. Existing result assertions and main's shared-owner cleanup remain.
+  Real-Codex turn-completion checks use the matching notification's receipt time, so a delayed fixture reply cannot hide a completion received after the original ten-second deadline.
   Real-reference test cleanup releases row resources before removing their directory, attempts every release after a rejection, and reports retained cleanup errors after directory removal without replacing the row's original failure.
 time: 2026-12-26T22:49:00Z
 custom:

@@ -432,7 +432,7 @@ interface RpcMessage {
 class ControlClient {
   private nextID = 0
   private readonly replies = new Map<number, RpcMessage>()
-  readonly notifications: RpcMessage[] = []
+  readonly notifications: (RpcMessage & { readonly receivedAt: number })[] = []
   private readonly socket: WebSocket
   private failure: Error | undefined
 
@@ -448,7 +448,7 @@ class ControlClient {
     this.socket.addEventListener("message", ({ data }) => {
       try {
         const packet = JSON.parse(String(data)) as RpcMessage
-        if (packet.id === undefined) this.notifications.push(packet)
+        if (packet.id === undefined) this.notifications.push({ ...packet, receivedAt: Date.now() })
         else this.replies.set(packet.id, packet)
       } catch (cause) {
         this.failure = new Error("Codex sent an invalid RPC reply", { cause })
@@ -1061,13 +1061,13 @@ async function turn(thread: Thread, prompt: string) {
   return { at, id: turn.id }
 }
 
-function completed(thread: Thread, turnID: string) {
-  return thread.control.notifications.some(({ method, params }) => {
+function completed(thread: Thread, turnID: string, deadline: number) {
+  return thread.control.notifications.some(({ method, params, receivedAt }) => {
     if (method !== "turn/completed") return false
     const data = params as { threadId: string; turn: { id: string; status: string } }
     if (data.threadId !== thread.id || data.turn.id !== turnID) return false
     expect(data.turn.status).toBe("completed")
-    return true
+    return receivedAt <= deadline
   })
 }
 
@@ -1076,7 +1076,7 @@ async function idle(thread: Thread, prompt = marker("ready")) {
   await until(
     `turn ${started.id} to complete`,
     started.at + bound,
-    () => completed(thread, started.id) || undefined,
+    (_what, deadline) => completed(thread, started.id, deadline) || undefined,
   )
   if (ephemeralThreads.has(thread.id))
     await roster(`ephemeral thread ${thread.id} to stay off both rosters after turn ${started.id}`)
@@ -1451,7 +1451,7 @@ scenario("delivered", () =>
     await until(
       `delivery turn ${idleTurn} to finish`,
       Date.now() + bound,
-      () => completed(a, idleTurn) || undefined,
+      (_what, deadline) => completed(a, idleTurn, deadline) || undefined,
     )
 
     const shell = marker("sleep")
@@ -1464,7 +1464,7 @@ scenario("delivered", () =>
     await until(
       `tool turn ${running.id} to finish`,
       Date.now() + bound,
-      () => completed(a, running.id) || undefined,
+      (_what, deadline) => completed(a, running.id, deadline) || undefined,
     )
 
     const hold = marker("no-tool")
@@ -1525,7 +1525,7 @@ scenario("isolated", () =>
         return until(
           `${thread.id} to finish delivery`,
           Date.now() + bound,
-          () => completed(thread, turnID) || undefined,
+          (_what, deadline) => completed(thread, turnID, deadline) || undefined,
         )
       }),
     )
@@ -1548,7 +1548,7 @@ scenario("isolated", () =>
         return until(
           `${thread.id} to finish its tool turn`,
           Date.now() + bound,
-          () => completed(thread, turnID) || undefined,
+          (_what, deadline) => completed(thread, turnID, deadline) || undefined,
         )
       }),
     )
