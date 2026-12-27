@@ -1,7 +1,7 @@
 ---
 title: Dispatch platform
 parent: dispatch-server
-depends_on: {dispatch-lib: build, clock: build, contracts: build, dispatch-web: runtime, envoy-client: runtime, envoy-listener: build, weborigin: build, dispatch-auth: build, pgmigrate: build, dispatch-versions: build, dispatch-delivery: build, dispatch-docs: build, dispatch-duty: build, dispatch-embedqueue: build, dispatch-events: build, dispatch-pmdoc: build, dispatch-store: build, dispatch-telemetry: build, dispatch-text: build, envoy: build}
+depends_on: {dispatch-lib: build, clock: build, contracts: build, dispatch-web: runtime, envoy-client: runtime, envoy-listener: build, weborigin: build, dispatch-auth: build, pgmigrate: build, dispatch-versions: build, dispatch-duty: build, dispatch-events: build, dispatch-pmdoc: build, dispatch-store: build, dispatch-text: build, envoy: build}
 paths:
   - packages/envoy/internal/dispatch/accesslog
   - packages/envoy/internal/dispatch/processes
@@ -9,8 +9,6 @@ paths:
   - packages/envoy/internal/dispatch/startup
   - packages/envoy/internal/dispatch/files
   - packages/envoy/internal/dispatch/config
-  - packages/envoy/internal/dispatch/dashboard
-  - packages/envoy/internal/dispatch/routes
   - packages/envoy/internal/dispatch/githuboauth
   - packages/envoy/internal/dispatch/platform/routing
   - packages/envoy/internal/dispatch/horizontest
