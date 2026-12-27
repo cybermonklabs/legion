@@ -499,6 +499,7 @@ func TestACreditedSessionsPendingMentionDefersTheEventOfAClaimedIssue(t *testing
 	event := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{
 		ID: commentID, Anchor: &model.Anchor{ArtifactID: notes}, Body: "@session-writer look at this.",
 	}, writer.ID)
+	unmark(t, database, event.ID)
 	seedMentionDelivery(t, database, commentID, writer.ID, "pending")
 
 	publisher := &recordingPublisher{}
@@ -550,6 +551,7 @@ func TestACreditedSessionWhoseMentionFailsAfterTheBatchReadsItTakesTheCopy(t *te
 	event := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{
 		ID: commentID, Anchor: &model.Anchor{ArtifactID: notes}, Body: "@session-writer look at this.",
 	}, writer.ID)
+	unmark(t, database, event.ID)
 	seedMentionDelivery(t, database, commentID, writer.ID, "pending")
 
 	publisher := &recordingPublisher{}
@@ -708,6 +710,7 @@ func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 					ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Ship it.",
 				}},
 			})
+			unmark(t, database, event.ID)
 			publisher := &recordingPublisher{failTopic: "notifications.agent.session-old"}
 			deps := Deps{Store: database, Publisher: publisher}
 			holder := holding(t, deps).instance

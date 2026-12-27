@@ -2,16 +2,19 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (f *answersFixture) newestEvent(t *testing.T) (int64, time.Time) {
@@ -40,6 +43,32 @@ func (f *answersFixture) changesAfter(t *testing.T, session, cursor string) disp
 	return decodeBody[displaymodel.SessionAnswersChanges](t, response)
 }
 
+// catchUpAnswers runs the recipients' catch-up pass until its cursor passes every published
+// person's event: a pass moves the cursor only below the oldest start of another transaction open
+// in the database that can write events, and not at all while it cannot read such a start.
+func (f *answersFixture) catchUpAnswers(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "the answers catch-up pass to pass every published person's event", func() (struct{}, bool) {
+		if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
+			t.Fatalf("run the answers catch-up pass: %v", err)
+		}
+		var passed bool
+		if err := f.database.Pool.QueryRow(t.Context(), `
+			select not exists (
+				select from events e
+				where e.actor->>'kind' = 'user' and e.type in `+model.PersonWordsEventTypesSQL+`
+				  and e.published_at is not null
+				  and not exists (
+					select from event_recipients_catch_up k where (k.published_at, k.event_id) >= (e.published_at, e.id)
+				  )
+			)
+		`).Scan(&passed); err != nil {
+			t.Fatalf("read whether the catch-up cursor passed every published person's event: %v", err)
+		}
+		return struct{}{}, passed
+	})
+}
+
 func requireAnswersRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 	if response.Code != status {
@@ -50,15 +79,13 @@ func requireAnswersRefusal(t *testing.T, what string, response *httptest.Respons
 	}
 }
 
-// A read of the present that names no max_chars carries a cursor at the event log's horizon: the
-// newest event the log holds once every event written before the read is final, with that event's
-// created_at, and no publication left unsettled once the outbox published everything.
 func TestAFullReadCarriesACursorAtTheHorizon(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
 	f.route(t, "session:"+answersSession)
 	f.comment(t, map[string]any{"body": "The queue needs an index."}, "alice")
 	f.publishOutbox(t)
+	f.catchUpAnswers(t)
 	id, createdAt := f.newestEvent(t)
 
 	full := f.list(t, answersSession, "")
@@ -71,6 +98,42 @@ func TestAFullReadCarriesACursorAtTheHorizon(t *testing.T) {
 	}
 	if position.ID != id || !position.CreatedAt.Equal(createdAt) || !position.Unsettled.IsZero() {
 		t.Fatalf("the full read's cursor is %+v, want event %d of %s with nothing unsettled", position, id, createdAt)
+	}
+
+	quiet := f.changesAfter(t, answersSession, full.Cursor)
+	if len(quiet.Changed) != 0 || len(quiet.Removed) != 0 || quiet.Cursor != full.Cursor {
+		t.Fatalf("the caught-up session's idle delta is %+v, want no changes and cursor %q", quiet, full.Cursor)
+	}
+}
+
+func TestALegacyAnswersCursorAnswers409WithWholeListRecovery(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	f.route(t, "session:"+answersSession)
+	f.comment(t, map[string]any{"body": "The queue needs an index."}, "alice")
+	f.publishOutbox(t)
+	id, createdAt := f.newestEvent(t)
+	legacy := fmt.Sprintf("%d.%d", id, createdAt.UnixMicro())
+
+	for _, cursor := range []string{legacy, legacy + "." + fmt.Sprint(createdAt.UnixMicro())} {
+		response := f.answersRead(t, answersSession, "?after="+url.QueryEscape(cursor))
+		requireAnswersRefusal(t, "legacy cursor "+cursor, response, http.StatusConflict, "ANSWERS_CURSOR_STALE")
+		if body := decodeBody[errorBody](t, response); !strings.Contains(body.Error, "read the whole list again, with no after") {
+			t.Errorf("the legacy cursor refusal %q gives no whole-list recovery instruction", body.Error)
+		}
+	}
+}
+
+func TestMalformedAnswersCursorsAnswer400(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	for _, cursor := range []string{
+		"", "not-a-cursor", "41.x", "01.5", "41.5.0", "9223372036854775808.5",
+		"r1:", "r1:41", "r1:41.x", "r1:01.5", "r1:41.5.0", "r1:41.5.6.7", "r1:r1:41.5", "r2:41.5",
+		"r1:9223372036854775808.5", "r1:41.9223372036854775808", "r1:41.5.9223372036854775808",
+	} {
+		requireAnswersRefusal(t, "cursor "+cursor, f.answersRead(t, answersSession, "?after="+url.QueryEscape(cursor)),
+			http.StatusBadRequest, "INVALID_QUERY")
 	}
 }
 
@@ -113,6 +176,7 @@ func TestAnAfterReadAnswersWhatAPersonWroteSinceTheCursor(t *testing.T) {
 	older := f.comment(t, map[string]any{"body": "The queue needs an index."}, "alice")
 	askID := f.ask(t, answersSession, "Which database backs the queue?")
 	f.publishOutbox(t)
+	f.catchUpAnswers(t)
 	full := f.list(t, answersSession, "")
 	if full.Cursor == "" || len(full.Items) != 1 {
 		t.Fatalf("the full read lists %+v with cursor %q, want the comment and a cursor", full.Items, full.Cursor)
@@ -140,6 +204,7 @@ func TestAnAfterReadAnswersWhatAPersonWroteSinceTheCursor(t *testing.T) {
 
 	f.answer(t, askID, []string{"Postgres"}, "Postgres 18.", nil)
 	f.publishOutbox(t)
+	f.catchUpAnswers(t)
 	answered := f.changesAfter(t, answersSession, full.Cursor)
 	requireOnly(answered, model.SessionAnswerKindAnswer, askID)
 
@@ -147,6 +212,7 @@ func TestAnAfterReadAnswersWhatAPersonWroteSinceTheCursor(t *testing.T) {
 		t.Fatalf("edit comment %s: status=%d body=%s", older, edited.Code, edited.Body.String())
 	}
 	f.publishOutbox(t)
+	f.catchUpAnswers(t)
 	edits := f.changesAfter(t, answersSession, answered.Cursor)
 	requireOnly(edits, model.SessionAnswerKindComment, older)
 	if edits.Changed[0].Text != "The queue needs two indexes." {
@@ -346,5 +412,46 @@ func TestAnAfterReadCarriesTheAskACommentInItsThreadMadeTheSessionsOwn(t *testin
 	}
 	if got := itemOf(t, changes.Changed, model.SessionAnswerKindComment, reply); got.Relation != model.SessionAnswerRelationRepliedOnYourAsk {
 		t.Fatalf("the after read names the person's reply as %s, want %s", got.Relation, model.SessionAnswerRelationRepliedOnYourAsk)
+	}
+}
+
+// An after read renders the session's list of the 7 days before it, whatever start the full read
+// that took its cursor named, so that read's cursor holds at an earlier published event the
+// catch-up pass has not passed even where the event falls before the read's own start
+// (sessionanswers.PositionAt's floor): once the pass writes the event's row, the next after read
+// names the comment, with and without a catch-up cursor.
+func TestAnAfterReadNamesACatchUpRowBeforeItsFullReadsStart(t *testing.T) {
+	t.Parallel()
+	for _, hasCursor := range []bool{false, true} {
+		t.Run(fmt.Sprintf("catch-up-cursor=%t", hasCursor), func(t *testing.T) {
+			t.Parallel()
+			f := newAnswersFixture(t)
+			f.route(t, "session:"+answersSession)
+			comment := f.comment(t, map[string]any{"body": "The shard moved."}, "alice")
+			f.publishOutbox(t)
+			id := commentEventID(t, f.database, comment)
+			unmark(t, f.database, id)
+			earlier := time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Microsecond)
+			seedExec(t, f.database, "date the comment and its published event two hours back",
+				`update events set created_at = $2, published_at = $2 where id = $1`, id, earlier)
+			seedExec(t, f.database, "date the comment two hours back",
+				`update comments set created_at = $2 where id = $1::uuid`, comment, earlier)
+			seedExec(t, f.database, "clear the catch-up cursor", `delete from event_recipients_catch_up`)
+			if hasCursor {
+				seedExec(t, f.database, "hold the catch-up cursor before the event",
+					`insert into event_recipients_catch_up (published_at, event_id) values ($1, 0)`, earlier.Add(-time.Second))
+			}
+
+			full := f.list(t, answersSession, "?since="+url.QueryEscape(time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)))
+			if len(full.Items) != 0 {
+				t.Fatalf("the full read from an hour back lists %d items, want none before its start", len(full.Items))
+			}
+			f.catchUpAnswers(t)
+
+			change := f.changesAfter(t, answersSession, full.Cursor)
+			if len(change.Changed) != 1 || change.Changed[0].ID != comment {
+				t.Fatalf("the after read names %+v changed, want the comment %s whose row the catch-up pass wrote", change.Changed, comment)
+			}
+		})
 	}
 }
