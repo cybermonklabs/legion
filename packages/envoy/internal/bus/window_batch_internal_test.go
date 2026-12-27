@@ -330,7 +330,7 @@ func TestAFastBatchRefusesItsActualMessageIDBeforePinning(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	items := internalBatchItems()
-	sizeEnvelopeJSON(t, &items[4], 2030)
+	sizeEnvelopeJSON(t, &items[4], 2048-MessageBytes(&nats.Msg{Header: windowHeader("")}))
 	if refused, whole := client.WindowUntil(nil).BatchRefusals(items); whole != nil || !errors.Is(refused[4], ErrTooLarge) {
 		t.Fatalf("actual-id preflight = %v (the window's %v), want too large", refused, whole)
 	}
