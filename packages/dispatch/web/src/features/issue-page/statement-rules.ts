@@ -57,7 +57,9 @@ function checkState(check: CheckStateReads, standing: readonly CheckResult[]): C
   if (check.pass_stands.answer === "yes") return "passed";
   if (check.pass_stands.answer === "unknown") return "unmarked";
   const newest = standing[0];
-  if (newest === undefined) return "retracted";
+  if (newest === undefined) {
+    return (check.results ?? []).some(standsAsEvidence) ? "no-result" : "retracted";
+  }
   if (newest.check_words_moved === true) return "older";
   return newest.commit_stands?.answer === "other_commit" ? "older" : "failed";
 }
@@ -120,7 +122,17 @@ export function standsAsEvidence(result: CheckResult): boolean {
 }
 
 export function standingResults(check: CheckStateReads): readonly CheckResult[] {
-  return (check.results ?? []).filter(standsAsEvidence);
+  const answer = check.pass_stands;
+  return (check.results ?? []).filter((result) => {
+    if (!standsAsEvidence(result)) return false;
+    if (check.when !== "after_merge" || answer === undefined || !standsAtBasis(result)) {
+      return true;
+    }
+    // An original merge can still be current without deciding the delivery check.
+    if (answer.reason === "no_result") return false;
+    if (answer.answer === "unknown" && answer.reason !== "pass_and_fail") return false;
+    return answer.results?.includes(result.id) ?? true;
+  });
 }
 
 export function newestFirst(results: readonly CheckResult[]): readonly CheckResult[] {

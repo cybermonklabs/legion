@@ -25,7 +25,7 @@ func (c *comparisonReader) placeAfterMergeResults(ctx context.Context, check *di
 	}
 	for i := range check.Results {
 		result := &check.Results[i]
-		if result.CommitStands.Answer != model.CommitOtherCommit {
+		if result.CommitStands.Answer == model.CommitAtBasis {
 			continue
 		}
 		owner := c.commitRepositoryOf(ctx, check.IssueKey, result.CommitRepo)
@@ -38,39 +38,42 @@ func (c *comparisonReader) placeAfterMergeResults(ctx context.Context, check *di
 		}
 		key := [2]string{check.IssueKey, mergeRepoKey(repo, owner.linked != "")}
 		selection := c.afterMerges[key]
-		if selection.recorded.branch == "" || c.discoveryFailedFor(check.IssueKey, strings.ToLower(repo)) {
+		if len(selection.recorded) == 0 || c.discoveryFailedFor(check.IssueKey, strings.ToLower(repo)) {
 			continue
 		}
-		if selection.merge.state == mergeHeld && selection.recorded.commit != result.CommitSHA {
-			continue
-		}
-		*result.CommitStands = c.onRecordedBase(ctx, repo, owner.named, result.CommitSHA, selection)
+		*result.CommitStands = c.onRecordedBase(ctx, repo, owner.named, result.CommitSHA, selection, *result.CommitStands)
 	}
 }
 
-func (c *comparisonReader) onRecordedBase(ctx context.Context, repo, named, commit string, selection afterMergeSelection) model.ResultCommitStands {
-	other := model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: named}
+func (c *comparisonReader) onRecordedBase(ctx context.Context, repo, named, commit string, selection afterMergeSelection, answer model.ResultCommitStands) model.ResultCommitStands {
 	unknown := model.ResultCommitStands{Answer: model.CommitUnknown, Repo: named, Reason: model.ReasonReadFailed}
-	base := selection.recorded
-	if base.commit == "" {
-		return unknown
+	for _, base := range selection.recorded {
+		if commit == base.commit && commit != "" {
+			return atRecordedBase(named, base.branch, commit)
+		}
 	}
-	if commit == base.commit {
-		return atRecordedBase(named, base.branch, commit)
-	}
-	answer := other
-	for _, branch := range [...]string{base.branch, selection.branch} {
-		switch c.onBranch(ctx, repo, branch, commit) {
-		case delivery.BranchCarries:
-			switch c.holds(ctx, repo, commit, base.commit) {
-			case delivery.Holds:
-				return atRecordedBase(named, branch, base.commit)
-			case delivery.DoesNotHold:
-				return other
-			default:
-				return unknown
+	for _, base := range selection.recorded {
+		branch := base.branch
+		membership := c.onBranch(ctx, repo, branch, commit)
+		// Once the work lands, the default branch has its own required merge.
+		if membership != delivery.BranchCarries && selection.merge.state == mergeAbsent {
+			branch = selection.branch
+			fallback := c.onBranch(ctx, repo, branch, commit)
+			if fallback == delivery.BranchCarries || membership == delivery.BranchDoesNotCarry {
+				membership = fallback
 			}
-		case delivery.BranchUnknown, delivery.BranchUnseen:
+		}
+		if membership == delivery.BranchDoesNotCarry {
+			continue
+		}
+		if membership != delivery.BranchCarries || base.commit == "" {
+			answer = unknown
+			continue
+		}
+		switch c.holds(ctx, repo, commit, base.commit) {
+		case delivery.Holds:
+			return atRecordedBase(named, branch, base.commit)
+		case delivery.HoldUnknown:
 			answer = unknown
 		}
 	}

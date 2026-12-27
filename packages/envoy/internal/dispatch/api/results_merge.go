@@ -164,7 +164,7 @@ func (c *comparisonReader) mergesIn(ctx context.Context, issueKey, repo string, 
 type afterMergeSelection struct {
 	branch      string
 	merge       mergeAnswer
-	recorded    recordedBase
+	recorded    []recordedBase
 	unread      string
 	storeFailed bool
 }
@@ -237,10 +237,10 @@ func (c *comparisonReader) newestAfterMerge(ctx context.Context, repo, branch st
 		if len(sideMerges) != 0 {
 			// MergeOfIssue and MergeIn return newest first, missing times last.
 			// An unordered set cannot identify a required commit for a descendant.
-			first := sideMerges[0].pull
-			selection.recorded.branch = first.BaseRef
+			pull := sideMerges[0].pull
+			selection.recorded = []recordedBase{{branch: pull.BaseRef}}
 			if len(sideMerges) == 1 || sideMerges[len(sideMerges)-1].pull.MergedAt != nil {
-				selection.recorded.commit, _ = c.mergeCommitOf(ctx, first)
+				selection.recorded[0].commit, _ = c.mergeCommitOf(ctx, pull)
 			}
 		}
 		return selection
@@ -254,7 +254,7 @@ func (c *comparisonReader) newestAfterMerge(ctx context.Context, repo, branch st
 	}
 	return afterMergeSelection{
 		branch: branch, merge: mergeAnswer{state: mergeHeld, commit: commit},
-		recorded: visits[candidates[0].Number].origin,
+		recorded: sourcesOfLanding(visits, candidates[0].Number, sideMerges),
 	}
 }
 
@@ -267,8 +267,40 @@ func (c *comparisonReader) afterMergePullBase(ctx context.Context, pull delivery
 }
 
 type landingVisit struct {
-	state  mergeState
-	origin recordedBase
+	state    mergeState
+	commit   string
+	parents  []int
+	included bool
+}
+
+// A landing can also be attributed to the issue directly. Discovering it as
+// a candidate and proving which original merges it carried are different facts.
+func sourcesOfLanding(visits map[int]landingVisit, landing int, originals []afterMergeStep) []recordedBase {
+	if len(visits[landing].parents) == 0 {
+		return nil
+	}
+	pending := []int{landing}
+	for depth := 0; depth < mergeLandings && len(pending) > 0; depth++ {
+		level := len(pending)
+		for _, number := range pending[:level] {
+			for _, parent := range visits[number].parents {
+				visit := visits[parent]
+				if !visit.included {
+					visit.included = true
+					visits[parent] = visit
+					pending = append(pending, parent)
+				}
+			}
+		}
+		pending = pending[level:]
+	}
+	var sources []recordedBase
+	for _, step := range originals {
+		if visit := visits[step.pull.Number]; visit.included {
+			sources = append(sources, recordedBase{branch: step.pull.BaseRef, commit: visit.commit})
+		}
+	}
+	return sources
 }
 
 func (c *comparisonReader) afterMergeLandings(ctx context.Context, repo, branch string, queue []afterMergeStep, candidates []delivery.MergedPullRequest) ([]delivery.MergedPullRequest, map[int]landingVisit) {
@@ -289,7 +321,7 @@ func (c *comparisonReader) afterMergeLandings(ctx context.Context, repo, branch 
 		var source string
 		var sourceRead bool
 		for _, landing := range set.pulls {
-			if visits[landing.Number].state == mergeHeld ||
+			if landing.Number == step.pull.Number ||
 				depth == mergeLandings && landing.BaseRef != branch && landing.BaseRef != noMergedBranch {
 				continue
 			}
@@ -298,28 +330,37 @@ func (c *comparisonReader) afterMergeLandings(ctx context.Context, repo, branch 
 			}
 			if !sourceRead {
 				source, _ = c.mergeCommitOf(ctx, step.pull)
+				original := visits[step.pull.Number]
+				original.commit = source
+				visits[step.pull.Number] = original
 				sourceRead = true
 			}
-			if source == "" {
-				visits[landing.Number] = landingVisit{state: mergeUnknown}
-				continue
+			visit := visits[landing.Number]
+			held := delivery.HoldUnknown
+			if source != "" {
+				held = c.holds(ctx, repo, landing.HeadSHA, source)
 			}
-			switch c.holds(ctx, repo, landing.HeadSHA, source) {
+			switch held {
 			case delivery.DoesNotHold:
 				continue
 			case delivery.HoldUnknown:
+				if visit.state == mergeHeld {
+					continue
+				}
 				visits[landing.Number] = landingVisit{state: mergeUnknown}
+				continue
+			}
+			visit.parents = append(visit.parents, step.pull.Number)
+			if visit.state == mergeHeld {
+				visits[landing.Number] = visit
 				continue
 			}
 			landing, known := c.afterMergePullBase(ctx, landing)
 			if !known {
 				return nil, nil
 			}
-			origin := visits[step.pull.Number].origin
-			if step.depth == 0 {
-				origin = recordedBase{branch: step.pull.BaseRef, commit: source}
-			}
-			visits[landing.Number] = landingVisit{state: mergeHeld, origin: origin}
+			visit.state = mergeHeld
+			visits[landing.Number] = visit
 			if landing.BaseRef == branch {
 				candidates = append(candidates, landing)
 			} else if depth < mergeLandings {

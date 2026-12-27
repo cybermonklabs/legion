@@ -4067,8 +4067,8 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 
 		readOnly, writer := readOnlyThenWriter(t, fixture, issue.Key, readOnlyDrive{
 			pullAsks:    1,
-			compareAsks: 3,
-			stored:      storedRows{heads: 1, branches: 4, events: 1},
+			compareAsks: 4,
+			stored:      storedRows{heads: 1, branches: 5, events: 1},
 		})
 		for _, answered := range []struct {
 			who  string

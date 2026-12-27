@@ -513,6 +513,49 @@ test("a check reads one state on its row, in the fold, in the filter row and in 
   });
 });
 
+test("a current result on the merge base is not a passing check or a met statement", () => {
+  const intermediate = result({
+    commit_sha: OTHER_COMMIT,
+    commit_stands: {
+      answer: "at_basis",
+      basis: { branch: "maintenance", kind: "branch", merge_commit: OTHER_COMMIT },
+    },
+    id: "pass-on-base",
+  });
+  const pending = check({
+    block_id: "c-one",
+    compared_nothing: "not_merged",
+    compared_with: [],
+    pass_stands: { answer: "no", reason: "no_result" },
+    results: [intermediate],
+    when: "after_merge",
+  });
+  const tree = issueTree([pending]);
+  const statement = blockNodeId(SPEC_SLUG, "r1");
+  const row = tree.children.find((child) => child.id === statement)?.children[0];
+  expect(row?.state).toBe("no-result");
+  expect(row?.children[0]?.facts.find((fact) => fact.name === "stands")?.value).toBe(
+    RESULT_STANDS_WORDS.at_basis
+  );
+  expect(statementStandings(tree, [pending]).get(statement)?.state).toBe("unknown");
+
+  const delivered = result({
+    created_at: "2026-11-13T09:00:00Z",
+    failed: 1,
+    id: "fail-on-main",
+    verdict: "fail",
+  });
+  const failed = check({
+    block_id: "c-one",
+    compared_with: [{ branch: "main", kind: "branch", merge_commit: COMMIT }],
+    pass_stands: { answer: "no", commit: COMMIT, reason: "fail", results: [delivered.id] },
+    results: [intermediate, delivered],
+    when: "after_merge",
+  });
+  expect(namedCommit([failed])).toBe(COMMIT);
+  expect(statementStandings(issueTree([failed]), [failed]).get(statement)?.state).toBe("not_met");
+});
+
 test("a before_merge pass at the head reads Passed beside another check's newer result elsewhere", () => {
   const atHead = check({
     block_id: "c-one",
