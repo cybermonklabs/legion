@@ -796,6 +796,11 @@ var (
 	IdentityError     = both("IDENTITY_ERROR", http.StatusInternalServerError)
 )
 
+var (
+	MembershipHeld      = both("MEMBERSHIP_HELD", http.StatusUnauthorized)
+	IdentityUnavailable = both("IDENTITY_UNAVAILABLE", http.StatusServiceUnavailable)
+)
+
 // The router's codes, which it writes in front of the routes, /api/v2 and /api/v1 alike.
 var (
 	// OriginRefused is the cookie-origin guard's 403 for a write a session cookie carries from

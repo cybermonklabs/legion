@@ -16,18 +16,27 @@ const keepPersonStandingSQL = `insert into person_standing (person, held, answer
 	on conflict (person) do update set held = excluded.held, answered_at = excluded.answered_at, not_held_until = excluded.not_held_until
 	where person_standing.answered_at < excluded.answered_at`
 
-func (s *Store) KeepPersonAnswer(ctx context.Context, person, memberKind string, held *bool, asOf time.Time, notHeldUntil *time.Time) error {
+func (s *Store) KeepPersonAnswer(ctx context.Context, person, memberKind string, kindAsOf time.Time, held *bool, asOf time.Time, notHeldUntil *time.Time) (bool, error) {
 	if held == nil {
-		_, err := s.Pool.Exec(ctx, keepMemberKindSQL, person, memberKind, asOf)
-		return err
+		tag, err := s.Pool.Exec(ctx, keepMemberKindSQL, person, memberKind, kindAsOf)
+		return err == nil && tag.RowsAffected() != 0, err
 	}
-	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, keepMemberKindSQL, person, memberKind, asOf); err != nil {
+	var kindWritten bool
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, keepMemberKindSQL, person, memberKind, kindAsOf)
+		if err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, keepPersonStandingSQL, person, *held, asOf, notHeldUntil)
+		kindWritten = tag.RowsAffected() != 0
+		_, err = tx.Exec(ctx, keepPersonStandingSQL, person, *held, asOf, notHeldUntil)
 		return err
 	})
+	return err == nil && kindWritten, err
+}
+
+func (s *Store) ForgetMemberKind(ctx context.Context, person string) error {
+	_, err := s.Pool.Exec(ctx, `delete from person_member_kind where person = $1`, person)
+	return err
 }
 
 type MemberKind struct {

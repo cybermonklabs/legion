@@ -46,11 +46,15 @@ func (r GroupRule) CanRefresh(stored string) bool {
 	return true
 }
 
+func (r GroupRule) Holds() bool {
+	return false
+}
+
 func (r GroupRule) ConfirmSubject(claims oidc.Claims, stored string) (string, error) {
 	return "", nil
 }
 
-func (r GroupRule) End(ctx context.Context, people auth.PeopleStore, sessions auth.SessionStore, email, subject, reason string) error {
+func (r GroupRule) End(ctx context.Context, people auth.PeopleStore, sessions auth.SessionStore, email, subject, tokenRead string, mode auth.EndMode, reason string) error {
 	slog.Warn("dispatch: sign-in ended: the sign-in pool did not confirm the person's membership", "email", email, "reason", reason)
 	if err := sessions.RevokeSessions(ctx, email); err != nil {
 		return err
@@ -58,22 +62,22 @@ func (r GroupRule) End(ctx context.Context, people auth.PeopleStore, sessions au
 	if err := people.End(ctx, email); err != nil {
 		return err
 	}
-	return ErrNoIdentity
+	return ErrEndedForgot
 }
 
 func (r GroupRule) ConfirmCookie(ctx context.Context, people auth.PeopleStore, email, subject string) error {
 	return nil
 }
 
-func (r GroupRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name string) error {
+func (r GroupRule) WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name, hostedDomain string, outlives auth.SignInOutlivingAsk) error {
 	return people.SignIn(ctx, email, refreshToken, name)
 }
 
-func (r GroupRule) WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name string, principal auth.Principal) (string, error) {
-	return people.SignInPrincipal(ctx, email, refreshToken, name, principal)
+func (r GroupRule) WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name, hostedDomain string, outlives auth.SignInOutlivingAsk, principal auth.Principal) (string, error) {
+	return people.SignInPrincipal(ctx, email, refreshToken, name, hostedDomain, principal)
 }
 
-func (r GroupRule) WriteConfirm(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken string) error {
+func (r GroupRule) WriteConfirm(ctx context.Context, people auth.PeopleStore, email, subject, tokenRead, refreshToken, hostedDomain string) error {
 	return people.Confirm(ctx, email, refreshToken)
 }
 

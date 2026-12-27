@@ -19,8 +19,8 @@ func (p Principal) Valid() bool {
 }
 
 type PrincipalStore interface {
-	SignInPrincipal(ctx context.Context, email, refreshToken, name string, principal Principal) (run string, err error)
-	SignInSubjectPrincipal(ctx context.Context, email, subject, refreshToken, name string, principal Principal) (run string, err error)
+	SignInPrincipal(ctx context.Context, email, refreshToken, name, hostedDomain string, principal Principal) (run string, err error)
+	SignInSubjectPrincipal(ctx context.Context, email, subject, refreshToken, name, hostedDomain string, outlives SignInOutlivingAsk, principal Principal) (run string, held bool, err error)
 	BoundPrincipal(ctx context.Context, email, run string) (principal Principal, found bool, err error)
 }
 

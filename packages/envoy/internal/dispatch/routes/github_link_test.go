@@ -21,12 +21,12 @@ type linkPrincipals struct {
 	principal  auth.Principal
 }
 
-func (s linkPrincipals) SignInPrincipal(context.Context, string, string, string, auth.Principal) (string, error) {
+func (s linkPrincipals) SignInPrincipal(context.Context, string, string, string, string, auth.Principal) (string, error) {
 	return "", errors.New("the link start records no sign-in")
 }
 
-func (s linkPrincipals) SignInSubjectPrincipal(context.Context, string, string, string, string, auth.Principal) (string, error) {
-	return "", errors.New("the link start records no sign-in")
+func (s linkPrincipals) SignInSubjectPrincipal(context.Context, string, string, string, string, string, auth.SignInOutlivingAsk, auth.Principal) (string, bool, error) {
+	return "", false, errors.New("the link start records no sign-in")
 }
 
 func (s linkPrincipals) BoundPrincipal(_ context.Context, email, run string) (auth.Principal, bool, error) {

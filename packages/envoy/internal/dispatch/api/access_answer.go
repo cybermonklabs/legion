@@ -78,7 +78,9 @@ func (s *server) getPersonAccessAnswer(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	held := false
-	answer.Held = &held
+	if standing, err := s.standing(r.Context(), answer.Person); err == nil && !standing.AsOf.IsZero() {
+		answer.Held = new(standing.Held)
+		answer.AsOf = standing.AsOf
+	}
 	WriteJSON(w, http.StatusOK, answer)
 }

@@ -486,17 +486,17 @@ func TestWhoamiNamesHumanPersonalTokenOwnerAndSharedToken(t *testing.T) {
 // GET /whoami answers every caller the OAuth scopes its own credential holds, which is what
 // decides the routes it may call (gateRouteScopes): every scope of a person's own credential for a
 // person at a browser, p0 among them, the set its own row names for a personal token, p0 where its
-// maker gave it, none at all for the two credentials a deployment configures rather than a person,
-// and legion-status alone for a Legion daemon's own broker token, whose broker granted it. Of the
-// broker tokens only a Dispatch sign-in's holds p0, where its person ticked it, which
-// consented_token_test.go answers; no shared token or service-account token holds it. A named
-// broker token that names a person and no project holds none, even when its answer holds
-// legion-status: Dispatch reads that scope only on a token scoped to one project. A credential
-// holding none is answered an empty array and never null, so a reader need not tell "this
-// credential holds no scope" from "this build does not say". A personal token holding the person
-// scope is still kind `agent`, since the kind names the credential and the owner names the person
-// it acts for. Only an access token the secrets broker issued is answered a project_scope, its
-// own: the two broker rows answer named, and every other row answers none, which the dispatch
+// maker gave it, none at all for the shared token a deployment configures rather than a person, and
+// legion-status alone for a Legion daemon's own broker token, whose broker granted it; a pod's
+// service-account token is refused. Of the broker tokens only a Dispatch sign-in's holds p0, where
+// its person ticked it, which consented_token_test.go answers; no shared token or service-account
+// token holds it. A named broker token that names a person and no project holds none, even when its
+// answer holds legion-status: Dispatch reads that scope only on a token scoped to one project. A
+// credential holding none is answered an empty array and never null, so a reader need not tell
+// "this credential holds no scope" from "this build does not say". A personal token holding the
+// person scope is still kind `agent`, since the kind names the credential and the owner names the
+// person it acts for. Only an access token the secrets broker issued is answered a project_scope,
+// its own: the two broker rows answer named, and every other row answers none, which the dispatch
 // command reads as the credential carrying none. The server reads broker tokens through a stub
 // broker (newBrokerTokenRigOn), so one server answers every row.
 func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
@@ -586,8 +586,6 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			call: func() *httptest.ResponseRecorder {
 				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, issuer.mint(t, serviceTokenAudience))
 			},
-			kind:   "agent",
-			scopes: []string{},
 		},
 		{
 			name: "a Legion daemon's own broker token, named, whose broker granted legion-status",
@@ -616,6 +614,10 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			response := test.call()
+			if test.kind == "" {
+				requireServiceTokenRefused(t, response)
+				return
+			}
 			if response.Code != http.StatusOK {
 				t.Fatalf("whoami as %s: status=%d body=%s", test.name, response.Code, response.Body.String())
 			}

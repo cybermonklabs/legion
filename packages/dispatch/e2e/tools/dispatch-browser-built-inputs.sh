@@ -15,7 +15,7 @@ resolve() {
   printf '%s/%s' "$runfiles" "$1"
 }
 
-web_dist= binaries= verified=
+web_dist='' binaries='' verified=''
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
   [ "$#" -ge 2 ] || usage
   case $1 in
@@ -41,6 +41,5 @@ export DISPATCH_E2E_BROKER_BIN_DIR=$binaries
 export DISPATCH_E2E_PG_CONNECTIONS=$connections
 if [ -n "$verified" ]; then
   export DISPATCH_E2E_LISTENER_BIN=$verified/listener
-  export DISPATCH_E2E_IAP_SERVER_BIN=$verified/dispatch-iap-e2e
 fi
 exec "$@"

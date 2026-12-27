@@ -11,18 +11,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
-func (s *PgPeopleStore) SignInPrincipal(ctx context.Context, email, refreshToken, name string, principal auth.Principal) (string, error) {
+func (s *PgPeopleStore) SignInPrincipal(ctx context.Context, email, refreshToken, name, hostedDomain string, principal auth.Principal) (string, error) {
 	if !principal.Valid() {
 		return "", fmt.Errorf("record a verified sign-in: %w", errNoPrincipal)
 	}
-	return s.signIn(ctx, email, nil, refreshToken, name, &principal)
+	run, _, err := s.signIn(ctx, email, nil, refreshToken, name, hostedDomain, nil, &principal)
+	return run, err
 }
 
-func (s *PgPeopleStore) SignInSubjectPrincipal(ctx context.Context, email, subject, refreshToken, name string, principal auth.Principal) (string, error) {
+func (s *PgPeopleStore) SignInSubjectPrincipal(ctx context.Context, email, subject, refreshToken, name, hostedDomain string, outlives auth.SignInOutlivingAsk, principal auth.Principal) (string, bool, error) {
 	if !principal.Valid() {
-		return "", fmt.Errorf("record a verified sign-in: %w", errNoPrincipal)
+		return "", false, fmt.Errorf("record a verified sign-in: %w", errNoPrincipal)
 	}
-	return s.signIn(ctx, email, &subject, refreshToken, name, &principal)
+	return s.signIn(ctx, email, &subject, refreshToken, name, hostedDomain, outlives, &principal)
 }
 
 var errNoPrincipal = errors.New("the verified sign-in names no issuer and subject")

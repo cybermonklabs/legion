@@ -65,6 +65,7 @@ type testPerson struct {
 	RefreshToken string
 	Subject      string
 	ConfirmedAt  time.Time
+	SignedInAt   time.Time
 }
 
 func newTestPeopleStore(sessions *testSessionStore) *testPeopleStore {
@@ -92,30 +93,32 @@ func (s *testPeopleStore) SignIn(_ context.Context, email, refreshToken, _ strin
 	defer s.mu.Unlock()
 	person := s.people[email]
 	person.RefreshToken, person.ConfirmedAt = refreshToken, s.clock()
+	person.SignedInAt = person.ConfirmedAt
 	s.people[email] = person
 	return nil
 }
 
-func (s *testPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, _ string) error {
+func (s *testPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, _, _ string, _ auth.SignInOutlivingAsk) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person, existed := s.people[email]
 	if existed && person.Subject != subject {
 		if err := s.sessions.RevokeSessions(ctx, email); err != nil {
-			return err
+			return false, err
 		}
 	}
 	person.Subject = subject
 	person.RefreshToken, person.ConfirmedAt = refreshToken, s.clock()
+	person.SignedInAt = person.ConfirmedAt
 	s.people[email] = person
-	return nil
+	return false, nil
 }
 
 func (s *testPeopleStore) Membership(_ context.Context, email string) (auth.PersonMembership, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person, found := s.people[email]
-	membership := auth.PersonMembership{RefreshToken: person.RefreshToken, Subject: person.Subject}
+	membership := auth.PersonMembership{RefreshToken: person.RefreshToken, TokenRead: person.RefreshToken, Subject: person.Subject, SignedInAt: person.SignedInAt}
 	if !person.ConfirmedAt.IsZero() {
 		membership.Confirmed, membership.ConfirmedAge = true, s.clock().Sub(person.ConfirmedAt)
 	}
@@ -131,16 +134,34 @@ func (s *testPeopleStore) Confirm(_ context.Context, email, refreshToken string)
 	return nil
 }
 
-func (s *testPeopleStore) ConfirmSubject(_ context.Context, email, subject, refreshToken string) error {
+func (s *testPeopleStore) ConfirmSubject(_ context.Context, email, subject, tokenRead, refreshToken, _ string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person := s.people[email]
-	if person.Subject != subject {
-		return nil
+	if person.Subject != subject || person.RefreshToken != tokenRead {
+		return false, nil
 	}
 	person.RefreshToken, person.ConfirmedAt = refreshToken, s.clock()
 	s.people[email] = person
-	return nil
+	return true, nil
+}
+
+func (s *testPeopleStore) KeepAfterSignOut(_ context.Context, email string, signedInAt time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	person, found := s.people[email]
+	return found && person.SignedInAt.Equal(signedInAt), nil
+}
+
+func (s *testPeopleStore) ForgetAfterSignOut(_ context.Context, email string, signedInAt time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	person, found := s.people[email]
+	if !found || !person.SignedInAt.Equal(signedInAt) {
+		return false, nil
+	}
+	s.people[email] = testPerson{Subject: person.Subject, SignedInAt: person.SignedInAt}
+	return true, nil
 }
 
 func (s *testPeopleStore) End(_ context.Context, email string) error {
@@ -277,16 +298,21 @@ func TestWriteErrorMapsNoIdentityToUnauthorized(t *testing.T) {
 	}
 }
 
-func (s *testPeopleStore) EndSubject(ctx context.Context, email, subject string) (bool, error) {
+func (s *testPeopleStore) EndSubject(ctx context.Context, email, subject, tokenRead string, mode auth.EndMode) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person, found := s.people[email]
-	if !found || person.Subject != subject {
+	if !found || person.Subject != subject || person.RefreshToken != tokenRead {
 		return false, nil
 	}
 	if err := s.sessions.RevokeSessions(ctx, email); err != nil {
 		return false, err
 	}
-	s.people[email] = testPerson{Subject: person.Subject}
+	if mode == auth.EndKeep {
+		person.ConfirmedAt = s.clock()
+		s.people[email] = person
+		return true, nil
+	}
+	s.people[email] = testPerson{Subject: person.Subject, SignedInAt: person.SignedInAt}
 	return true, nil
 }
