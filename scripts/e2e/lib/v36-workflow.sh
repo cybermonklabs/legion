@@ -140,7 +140,7 @@ dispatch_token_broker: true
 envoy_url: "http://127.0.0.1:$(workflow_value listener)"
 envoy_token_file: $w/envoy-token
 nats_urls: ["nats://127.0.0.1:$(workflow_value nats)"]
-admission_cap: 2
+admission_cap: 4
 projects: {PROOF: {}}
 github_apps:
   implement: {app_id: "1", token_command: "cat $d/github-implement.json"}
@@ -199,8 +199,8 @@ workflow_owns_step() {
     (($c.session_agent // "") | startswith("step:"))'
 }
 
-workflow_open_step() {
-  local issue=$1 name=$2 d arch impl code plan spec
+workflow_plan() {
+  local issue=$1 name=$2 d arch code plan
   d=${d_dir[$name]}
   code=$(workflow_person POST /api/v1/issues "$(jq -cn --arg t "Fixture issue $issue" \
     '{project: "PROOF", title: $t, spec: "Make the fixture change."}')" "$d/issue-$issue.json")
@@ -225,22 +225,40 @@ Make the change the issue asks for.
     post "$name" /legion/v1/plans/register "$d/register-plan-$issue.json" none) || code=000
   driven "POST /legion/v1/plans/register {grantId: <architect grant>, issue: $issue, artifactId: $plan, version: 1} -> $code $(head -c 300 "$d/register-plan-$issue.json")"
   [ "$code" = 200 ] || fail "$name: register_plan of $issue answered $code: $(head -c 400 "$d/register-plan-$issue.json")"
+}
+
+workflow_gate() {
+  local issue=$1 name=$2 d arch code spec
+  d=${d_dir[$name]}
+  arch=$(token_of PROOF "$issue" architect)
   code=$(workflow_person GET "/api/v1/issues/$issue/summary" '' "$d/summary-$issue.json")
   spec=$(jq -r '[.documents[] | select(.slug == "spec") | .id][0] // ""' "$d/summary-$issue.json" 2>/dev/null)
   [ "$code" = 200 ] && [ -n "$spec" ] || fail "Dispatch's summary of $issue ($code) names no spec document"
   code=$(workflow_person POST "/api/v1/artifacts/$spec/reviews" '{"state":"approved"}' "$d/review-$issue.json")
   driven "Dispatch POST /api/v1/artifacts/$spec/reviews {state: approved} as the person -> $code"
   [ "$code" = 201 ] || fail "Dispatch answered the spec approval of $issue $code: $(head -c 300 "$d/review-$issue.json")"
-  impl=$(token_of PROOF "$issue" implementer)
-  spawn_at["$impl"]=$EPOCHREALTIME
   workflow_grant "$name" "$issue" "$arch" "$d/grant.json"
   code=$(jq -c --arg i "$issue" --arg a "$spec" '{grantId, issue: $i, artifactId: $a, version: 1}' "$d/grant.json" |
     post "$name" /legion/v1/gates/register "$d/register-gate-$issue.json" none) || code=000
   driven "POST /legion/v1/gates/register {grantId: <architect grant>, issue: $issue, artifactId: $spec, version: 1} -> $code"
   [ "$code" = 200 ] || fail "$name: register_gate of $issue answered $code: $(head -c 400 "$d/register-gate-$issue.json")"
+}
+
+workflow_open_step() {
+  local issue=$1 name=$2 impl
+  impl=$(token_of PROOF "$issue" implementer)
+  workflow_plan "$issue" "$name"
+  spawn_at["$impl"]=$EPOCHREALTIME
+  workflow_gate "$issue" "$name"
   await_running "$name" "$impl"
   poll "$launch_seconds" workflow_step_owned "${d_db[$name]}" "$issue" "$impl" ||
     fail "$issue's implementer did not come to own its open step: $(workflow_steps "${d_db[$name]}")"
+  poll "$launch_seconds" workflow_task_taken "${d_db[$name]}" "$impl" ||
+    fail "$impl did not take its phase task within $launch_seconds s"
+}
+
+workflow_task_taken() {
+  [ "$(sql "$1" "select count(*) from pending_task_deliveries where claim_token = '$(sql_text "$2")' and phase <> '' and confirmed_at is not null")" -gt 0 ]
 }
 
 workflow_step_owned() { [ "$(workflow_owns_step "$1" "$2" "$3")" = true ]; }
