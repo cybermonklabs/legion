@@ -19,6 +19,8 @@ HTTP requests have a 30-second deadline; the shared `post` and `get` methods ret
 `deliverDirectly` sends a relay-shaped frame to the host with an independent reply inbox and caller-selectable stream metadata.
 Its reply subject names the session, because a session that connects with a broker token may answer only on `_INBOX.*.<session>.>`.
 This direct path tests host decisions that stream or listener deduplication could otherwise conceal; it is not operator replay.
+`laterAttempt` builds a Retry's frame as the listener stores it once its 72-hour duplicate window has passed: the same dedupe key under a new event id.
+Within that window the listener answers the send with the first event and stores nothing.
 Unless the caller names another stream, the frame names the stream `direct-host-delivery`, so its high sequence never becomes a position in the real stream.
 The host therefore tells its agent, correctly, that the stream was recreated, and that notice in a transcript is no fault.
 `expireStreamThrough` temporarily shortens the real stream's retention and restores its original settings in `finally`.
