@@ -19,6 +19,7 @@ import CipherProof.Proof.ErrorfRows
 import CipherProof.Proof.Initialised
 import CipherProof.Proof.RowSteps
 import CipherProof.Proof.SetupLoops
+import CipherProof.Proof.ErrorfPolicy
 import CipherProof.Controls.ProfileRow
 import CipherProof.Controls.SliceRange
 

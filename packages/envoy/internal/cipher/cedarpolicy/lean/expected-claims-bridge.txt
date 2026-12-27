@@ -100,7 +100,8 @@ CipherProof.Controls.profileRow_eta
 
 # Go 1.27.3's own fmt.Errorf and the printer it runs, over its own strconv, on the formats of fmt.Fits.
 # wp_Errorf_printed is for a format with no %w and wp_Errorf_wrapping for one with one. The errorf_
-# theorems are the calls that compile and ParsePolicy make.
+# theorems are every call that compile makes, and the one of ParsePolicy that wraps an error. Its other two
+# are not here.
 Perennial.strconv.wp_AppendQuote
 Perennial.fmt.pp.wp_doPrintf
 Perennial.CipherBridge.errorString_methodArg
@@ -112,6 +113,7 @@ Perennial.CipherBridge.errorf_credential_name
 Perennial.CipherBridge.errorf_profile_name
 Perennial.CipherBridge.errorf_profile_credential
 Perennial.CipherBridge.errorf_policy_id
+Perennial.CipherBridge.errorf_policy_effect
 Perennial.CipherBridge.errorf_revision_wraps
 Perennial.CipherBridge.errorf_policy_wraps
 Perennial.CipherBridge.errorf_text_control
