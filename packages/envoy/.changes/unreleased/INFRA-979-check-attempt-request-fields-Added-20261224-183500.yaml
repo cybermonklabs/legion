@@ -6,7 +6,7 @@ body: |-
   recorded before. `next_check` links a comparable attempt by its `attempt_id` where it carries
   one, else by its result id as before. `events.issue_facts` computes `result_request`,
   `result_attempt` and `result_ran` from the payload, and `events.check_results` stores them as
-  `request_id`, `attempt_id` and `ran` (migration `20261224181500_check_attempt_request_fields`;
+  `request_id`, `attempt_id` and `ran` (migration `20261227063000_check_attempt_request_fields`;
   REFERENCE.md gives the one-time fill of the results stored before it).
 time: 2026-12-24T18:35:00Z
 custom:

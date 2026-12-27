@@ -54,7 +54,7 @@ ALTER TABLE events.issue_timeline_rows
         next_check Tuple(state String, id String, at Nullable(DateTime64(3, 'UTC'))),
         public_next_check Tuple(state String, id String, at Nullable(DateTime64(3, 'UTC')))));
 
--- Each stage visit of each issue, as 20261224105000_timeline_claims_linear writes it, with two
+-- Each stage visit of each issue, as 20261227012600_timeline_views_layered writes it, with two
 -- changes: each of checks' results carries its request_id, attempt_id and ran, as
 -- events.check_results holds them; and next_check and public_next_check link a comparable attempt
 -- by its attempt_id where it carries one, else by its result id, as before.
@@ -109,28 +109,6 @@ SELECT project, issue_key, issue_type, issue_done,
     nc AS next_check, pnc AS public_next_check
 FROM (
     SELECT project, issue_key, issue_type, issue_done, visits,
-        arrayMap(s -> multiIf(s = 'working', 1, s IN ('registered', 'ready', 'idle'), 2,
-            s IN ('queued', 'launch_uncertain', 'launching', 'shim_connected'), 3, 0), arrayMap(c -> c.state, claims)) AS claim_groups,
-        arrayMap(c -> c.started_at <= ifNull(c.ended_at, as_of), claims) AS ordered_claims,
-        arrayMap(y -> y.started_at IS NOT NULL AND assumeNotNull(y.started_at) < ifNull(y.ended_at, as_of), visits) AS ordered_visits,
-        arraySort(e -> (e.1, e.2, e.3), arrayConcat(
-            arrayMap((c, g) -> (c.role, ifNull(c.ended_at, as_of), toUInt8(0), toUInt32(0), g),
-                arrayFilter((c, ok) -> ok, claims, ordered_claims), arrayFilter((g, ok) -> ok, claim_groups, ordered_claims)),
-            arrayMap((c, g) -> (c.role, c.started_at, toUInt8(3), toUInt32(0), g),
-                arrayFilter((c, ok) -> ok, claims, ordered_claims), arrayFilter((g, ok) -> ok, claim_groups, ordered_claims)),
-            arrayMap((y, j) -> (y.stage, assumeNotNull(y.started_at), toUInt8(1), toUInt32(j), toUInt8(0)),
-                arrayFilter((y, ok) -> ok, visits, ordered_visits), arrayFilter((j, ok) -> ok, arrayEnumerate(visits), ordered_visits)),
-            arrayMap((y, j) -> (y.stage, ifNull(y.ended_at, as_of), toUInt8(2), toUInt32(j), toUInt8(0)),
-                arrayFilter((y, ok) -> ok, visits, ordered_visits), arrayFilter((j, ok) -> ok, arrayEnumerate(visits), ordered_visits)))) AS work_sweep,
-        arrayMap(e -> toUnixTimestamp64Milli(e.2), work_sweep) AS work_ms,
-        arrayMap(g -> arrayMap((t, n, s) -> t * n + s, work_ms,
-                arrayCumSum(arrayMap(e -> if(e.5 = g, multiIf(e.3 = 3, 1, e.3 = 0, -1, 0), 0), work_sweep)),
-                arrayCumSum(arrayMap((e, t) -> if(e.5 = g, multiIf(e.3 = 3, -t, e.3 = 0, t, 0), 0), work_sweep, work_ms))),
-            [1, 2, 3]) AS work_held,
-        arrayFilter(x -> x.2 IN (1, 2), arrayMap((e, starts, ends, h1, h2, h3) -> (e.4, e.3, starts, ends, [h1, h2, h3]), work_sweep,
-            arrayCumSum(arrayMap(e -> toInt64(e.3 = 3), work_sweep)), arrayCumSum(arrayMap(e -> toInt64(e.3 = 0), work_sweep)),
-            work_held[1], work_held[2], work_held[3])) AS work_marks,
-        arrayFilter((c, ok) -> NOT ok, claims, ordered_claims) AS disordered_claims,
         arraySort(x -> x.1, arrayConcat(
             arrayMap((a, b, y) -> (a.1, b.3 - a.4 > 0 OR arrayExists(c -> c.role = y.stage
                     AND c.started_at < ifNull(y.ended_at, as_of) AND ifNull(c.ended_at, as_of) > assumeNotNull(y.started_at), disordered_claims),
@@ -207,6 +185,38 @@ FROM (
                 empty(cs), CAST(('none', '', NULL), next_row), length(cs) > 1 AND cs[2].at = cs[1].at, CAST(('ambiguous', '', NULL), next_row),
                 CAST(('linked', if(cs[1].attempt_id != '', cs[1].attempt_id, cs[1].id), toNullable(cs[1].at)), next_row)),
             visits, public_next_keys, public_next_candidates) AS public_next_checks
+    FROM (
+    SELECT project, issue_key, issue_type, issue_done, claims, comment_list, visits, ordered_visits, disordered_claims,
+        arrayFilter(x -> x.2 IN (1, 2), arrayMap((e, starts, ends, h1, h2, h3) -> (e.4, e.3, starts, ends, [h1, h2, h3]), work_sweep,
+            arrayCumSum(arrayMap(e -> toInt64(e.3 = 3), work_sweep)), arrayCumSum(arrayMap(e -> toInt64(e.3 = 0), work_sweep)),
+            work_held[1], work_held[2], work_held[3])) AS work_marks
+    FROM (
+    SELECT project, issue_key, issue_type, issue_done, claims, comment_list, visits, ordered_visits, disordered_claims, work_sweep,
+        arrayMap(g -> arrayMap((t, n, s) -> t * n + s, work_ms,
+                arrayCumSum(arrayMap(e -> if(e.5 = g, multiIf(e.3 = 3, 1, e.3 = 0, -1, 0), 0), work_sweep)),
+                arrayCumSum(arrayMap((e, t) -> if(e.5 = g, multiIf(e.3 = 3, -t, e.3 = 0, t, 0), 0), work_sweep, work_ms))),
+            [1, 2, 3]) AS work_held
+    FROM (
+    SELECT project, issue_key, issue_type, issue_done, claims, comment_list, visits, ordered_visits, disordered_claims, work_sweep,
+        arrayMap(e -> toUnixTimestamp64Milli(e.2), work_sweep) AS work_ms
+    FROM (
+    SELECT project, issue_key, issue_type, issue_done, claims, comment_list, visits, ordered_visits,
+        arraySort(e -> (e.1, e.2, e.3), arrayConcat(
+            arrayMap((c, g) -> (c.role, ifNull(c.ended_at, as_of), toUInt8(0), toUInt32(0), g),
+                arrayFilter((c, ok) -> ok, claims, ordered_claims), arrayFilter((g, ok) -> ok, claim_groups, ordered_claims)),
+            arrayMap((c, g) -> (c.role, c.started_at, toUInt8(3), toUInt32(0), g),
+                arrayFilter((c, ok) -> ok, claims, ordered_claims), arrayFilter((g, ok) -> ok, claim_groups, ordered_claims)),
+            arrayMap((y, j) -> (y.stage, assumeNotNull(y.started_at), toUInt8(1), toUInt32(j), toUInt8(0)),
+                arrayFilter((y, ok) -> ok, visits, ordered_visits), arrayFilter((j, ok) -> ok, arrayEnumerate(visits), ordered_visits)),
+            arrayMap((y, j) -> (y.stage, ifNull(y.ended_at, as_of), toUInt8(2), toUInt32(j), toUInt8(0)),
+                arrayFilter((y, ok) -> ok, visits, ordered_visits), arrayFilter((j, ok) -> ok, arrayEnumerate(visits), ordered_visits)))) AS work_sweep,
+        arrayFilter((c, ok) -> NOT ok, claims, ordered_claims) AS disordered_claims
+    FROM (
+    SELECT project, issue_key, issue_type, issue_done, claims, comment_list, visits,
+        arrayMap(s -> multiIf(s = 'working', 1, s IN ('registered', 'ready', 'idle'), 2,
+            s IN ('queued', 'launch_uncertain', 'launching', 'shim_connected'), 3, 0), arrayMap(c -> c.state, claims)) AS claim_groups,
+        arrayMap(c -> c.started_at <= ifNull(c.ended_at, as_of), claims) AS ordered_claims,
+        arrayMap(y -> y.started_at IS NOT NULL AND assumeNotNull(y.started_at) < ifNull(y.ended_at, as_of), visits) AS ordered_visits
     FROM (
         SELECT project, issue_key, issue_type, issue_done, claims, comment_list,
             -- A visit with no start takes its place at its end, else at its first wait.
@@ -517,6 +527,11 @@ FROM (
         )
         )
         )
+    )
+    )
+    )
+    )
+    )
     )
 )
 ARRAY JOIN visits AS v, arrayEnumerate(visits) AS i, visit_work AS work, visit_returns AS r, next_stages AS next_stage, ranks AS rank,
