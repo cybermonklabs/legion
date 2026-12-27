@@ -59,16 +59,25 @@ func witnessReader(t *testing.T, endpoint string) {
 			case "texts":
 				a := r.start("a", 0, config)
 				topicKey := topicSubjects(t, c, []string{alphaTopic})[0]
+				witnessed := func() bool {
+					cur := r.writer.Head(c.sid, c.ctx)
+					return cur.Revision > before && cur.Value != nil && cur.Value.Registration.Witness != nil && cur.Value.Registration.Witness.ContextRetirementPair == pair
+				}
 				var witnessedBeforeRead atomic.Bool
 				answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
-					if read.Subject == topicKey {
-						if cur := r.writer.Head(c.sid, c.ctx); cur.Revision > before && cur.Value != nil && cur.Value.Registration.Witness != nil && cur.Value.Registration.Witness.ContextRetirementPair == pair {
-							witnessedBeforeRead.Store(true)
-						}
+					if read.Subject == topicKey && witnessed() {
+						witnessedBeforeRead.Store(true)
 					}
 					return leader()
 				})
 				answer := textsOf(t, c, topicDigests(t, []string{alphaTopic})...)
+				if answer.Refusal != nil && answer.Refusal.Code == listenerwire.CatchupRefusalUnavailable {
+					if !witnessed() {
+						t.Fatalf("the texts read was refused unavailable before it wrote the witness %+v", pair)
+					}
+					landedHead(t, r, c)
+					answer = textsOf(t, c, topicDigests(t, []string{alphaTopic})...)
+				}
 				if answer.Result == nil || !slices.Equal(answer.Result.Texts, []string{alphaTopic}) {
 					t.Fatalf("the texts read answered %+v, want alpha's text", answer)
 				}
@@ -113,6 +122,9 @@ func TestAFoundDispatchRemovalWritesItsWitnessBeforeItAnswers(t *testing.T) {
 	witnessReader(t, "dispatch")
 }
 
+// A texts read that wrote the witness reads the head again without waiting for the witness to land,
+// and answers unavailable where it has not. So the test takes one such answer, after the witness was
+// written, and asks once more when it has landed.
 func TestATextsReadWritesItsWitnessBeforeItAnswers(t *testing.T) {
 	witnessReader(t, "texts")
 }
