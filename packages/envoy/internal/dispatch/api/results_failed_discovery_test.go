@@ -1082,6 +1082,49 @@ func TestAnUnreadDefaultBranchDoesNotHideAFailedLinkedMergeDiscovery(t *testing.
 	})
 }
 
+func TestKnownScopedDeliveryDoesNotMakeUnscopedStandingUnknown(t *testing.T) {
+	t.Parallel()
+	rig := newDiscoveryRig(t, fixtureAppPEM(t), "FEX")
+	rig.upload(t, parityBeforeMergeCheck+"\n"+ciCheckBlock("part", `branches="slice/scoped"`))
+	db := rig.stack.rig.database
+	learned := rig.clock.now().Add(-time.Hour)
+	storeParityHead(t, db, 41, headCommit, rig.issue, learned)
+	if _, err := db.Pool.Exec(t.Context(), `update pull_request_heads set head_ref = 'slice/scoped' where repo = $1 and number = 41`, parityRepo); err != nil {
+		t.Fatalf("set the branch of the scoped head: %v", err)
+	}
+	storeParityHead(t, db, 42, secondUnheadedCommit, rig.issue, learned)
+	rig.record(t, passAtHead, "k1", "pass", headCommit)
+	repositoryRead := parityRepository + " of " + parityRepo
+	rig.github.answer(repositoryRead, discoveryServerError)
+
+	read, asked := rig.read(t, discoveryWriter, "both heads already known even though the repository is unreadable")
+	check := checkOf(t, read, "k1")
+	if len(check.ComparedWith) != 2 || len(check.PassStands.Subjects) != 1 {
+		t.Fatalf("want two visible bases and one applicable subject: %+v", check)
+	}
+	subject := check.PassStands.Subjects[0]
+	if check.PassStands.Answer != model.PassStandsNo || subject.Basis.Commit != secondUnheadedCommit ||
+		subject.Reason != model.PassSubjectReasonNoResult {
+		t.Fatalf("want the applicable head's known no_result, got %+v", check.PassStands)
+	}
+	rig.wantStands(t, read, "k1", passAtHead, model.CommitOtherCommit)
+	wantAsked(t, asked, repositoryRead, 0)
+
+	if _, err := db.Pool.Exec(t.Context(), `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, attribution_complete)
+		values ($1, 43, $2, 'legion/maybe-applicable', 'main', 'open', $3, false)`,
+		parityRepo, headCommit, learned); err != nil {
+		t.Fatalf("store a second head without attribution: %v", err)
+	}
+	rig.github.answer(repositoryRead, parityRepositoryAnswered)
+	commitPulls := pullsKey(parityRepo, headCommit)
+	rig.github.answer(commitPulls, discoveryBadGateway)
+	read, asked = rig.read(t, discoveryWriter, "a second request at the same head still needs attribution")
+	wantAsked(t, asked, commitPulls, pageAttempts)
+	wantPass(t, read, "k1", notKnownPass, "pull request 42 at "+secondUnheadedCommit[:7]+": no (no_result)")
+	rig.wantStands(t, read, "k1", passAtHead, model.CommitOtherCommit)
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 	t.Parallel()

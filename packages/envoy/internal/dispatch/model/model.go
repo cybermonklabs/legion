@@ -1721,6 +1721,8 @@ type ResultCommitStands struct {
 	Basis  *CheckBasis `json:"basis,omitempty"`
 	Reason string      `json:"reason,omitempty" enum:"repository_unreadable,read_failed"`
 	Repo   string      `json:"repo,omitempty"`
+	// ScopeExcluded distinguishes an inapplicable result from one at another commit.
+	ScopeExcluded bool `json:"-"`
 }
 
 // CheckResultRetracted is the retraction one result carries on a read of the results

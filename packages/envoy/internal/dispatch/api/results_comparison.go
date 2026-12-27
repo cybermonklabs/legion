@@ -504,9 +504,8 @@ func (c *comparisonReader) learn(ctx context.Context, checks []displaymodel.Chec
 		if check.When != docs.CheckWhenBeforeMerge {
 			continue
 		}
-		knownHeads := c.comparedWith(ctx, check).served()
 		for _, result := range check.Results {
-			if c.resultBasisAt(ctx, check.IssueKey, knownHeads, result) != nil {
+			if c.discoveryAlreadyHolds(ctx, check, result) {
 				continue
 			}
 			key := c.readThroughKey(ctx, result)
@@ -605,9 +604,8 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 		if check.When != docs.CheckWhenBeforeMerge {
 			continue
 		}
-		knownHeads := c.comparedWith(ctx, check).served()
 		for _, result := range check.Results {
-			if c.resultBasisAt(ctx, check.IssueKey, knownHeads, result) != nil {
+			if c.discoveryAlreadyHolds(ctx, check, result) {
 				continue
 			}
 			walk := c.readThroughKey(ctx, result)
@@ -691,7 +689,7 @@ func (c *comparisonReader) commitStands(
 ) model.ResultCommitStands {
 	scope, valid := checkapply.RepoScope(check.CIRepo)
 	if !valid {
-		return model.ResultCommitStands{Answer: model.CommitOtherCommit}
+		return model.ResultCommitStands{Answer: model.CommitOtherCommit, ScopeExcluded: true}
 	}
 	if scope != "" {
 		repo := c.commitRepositoryName(ctx, check.IssueKey, result.CommitRepo)
@@ -705,7 +703,7 @@ func (c *comparisonReader) commitStands(
 			}
 		}
 		if !strings.EqualFold(scope, repo) {
-			return model.ResultCommitStands{Answer: model.CommitOtherCommit}
+			return model.ResultCommitStands{Answer: model.CommitOtherCommit, ScopeExcluded: true}
 		}
 	}
 	if basis := compared.derivedAt(result); basis != nil {
@@ -713,6 +711,12 @@ func (c *comparisonReader) commitStands(
 	}
 	if basis := c.resultBasisAt(ctx, check.IssueKey, compared.bases, result); basis != nil {
 		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
+	}
+	if c.at == noCommitNamed && c.gateHeads == nil && check.When == docs.CheckWhenBeforeMerge &&
+		c.attributedResultRepository(ctx, check.IssueKey, result) != "" {
+		return model.ResultCommitStands{
+			Answer: model.CommitOtherCommit, Repo: c.rowRepository(ctx, check.IssueKey, result.CommitRepo), ScopeExcluded: true,
+		}
 	}
 	if compared.unread == "" && compared.mergeUnread == "" {
 		switch compared.reason {
@@ -787,6 +791,44 @@ func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, b
 		}
 	}
 	return nil
+}
+
+// Discovery uses attributed heads, not a check's display or standing scope.
+func (c *comparisonReader) discoveryAlreadyHolds(ctx context.Context, check displaymodel.CheckBlock, result displaymodel.CheckResult) bool {
+	if c.resultBasisAt(ctx, check.IssueKey, c.comparedWith(ctx, check).bases, result) != nil {
+		return true
+	}
+	if c.gateHeads != nil {
+		return false
+	}
+	repo := c.attributedResultRepository(ctx, check.IssueKey, result)
+	if repo == "" {
+		return false
+	}
+	// A second request at this head may still need attribution.
+	_, incomplete, err := c.headStoredAt(ctx, repo, result.CommitSHA, check.IssueKey)
+	return err == nil && !incomplete
+}
+
+func (c *comparisonReader) attributedResultRepository(ctx context.Context, issueKey string, result displaymodel.CheckResult) string {
+	heads, err := c.attributedHeads(ctx, issueKey)
+	if err != nil {
+		return ""
+	}
+	repo := c.rowRepository(ctx, issueKey, result.CommitRepo)
+	if repo == "" {
+		own, answered := c.repositoryOf(ctx, issueKey)
+		if !answered || own == nil {
+			return ""
+		}
+		repo = *own
+	}
+	if slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool {
+		return head.HeadSHA == result.CommitSHA && strings.EqualFold(head.Repo, repo)
+	}) {
+		return repo
+	}
+	return ""
 }
 
 func (c *comparisonReader) onNamedBranch(

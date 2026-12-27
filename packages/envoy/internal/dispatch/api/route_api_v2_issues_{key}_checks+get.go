@@ -18,7 +18,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"names none), its text - a link's text, never its target, and each dispatch:// address as written - the version " +
 			"its words last changed in and their digest, and results, the results recorded against it from any issue, " +
 			"newest first by when the recording transaction began. Each check carries compared_with, the commits and " +
-			"branches listed for the check: for a before_merge check the pull request heads Dispatch holds " +
+			"branches listed for the check: for a before_merge check, the pull request heads Dispatch holds " +
 			"for the issue, with merged true " +
 			"on a merged pull request's final head: the open and merged " +
 			"pull requests attributed to the issue, and those its external links name " +
@@ -30,7 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"Repository applicability restricts every check class to that repository's actual heads or branches, " +
 			"including the merge required on a branch and the current deploy of a production or graph check. " +
 			"Names ignore case and strip one trailing .git. " +
-			"A result of another repository never counts, even at the same SHA. Missing applicable heads " +
+			"With ci_repo, a result of another repository does not count, even at the same commit. Missing applicable heads " +
 			"or invalid nonempty scope do not fall back to the issue's repository. A blank ci_repo retains " +
 			"all unscoped required-head obligations. Ordinary checks derive no CI result. " +
 			"Where that list is empty the check carries compared_nothing: no_pull_request (the check's issue holds no pull request), no_repository (the issue " +
@@ -38,7 +38,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"read_failed (a read Dispatch makes did not answer), not_merged (an after_merge check whose issue " +
 			"Dispatch holds no attributed or linked merge into a default branch), " +
 			"or no_pull_request_on_branches (there are no applicable heads). With that reason, pass_stands answers no. A check can have that reason in pass_stands while its inventory is not empty. " +
-			"Without at, a before_merge check without branches lists all available pull request heads in its repository scope. Only heads on branches no check names apply to it. A check with branches lists and applies only to matching heads. A branch name in branches matches in every repository " +
+			"Without at, a before_merge check without branches lists all attributed pull request heads in its repository scope. Only heads on branches no check names can determine its standing. A check with branches lists and applies only to matching heads. A branch name in branches matches in every repository " +
 			"of the issue; `<owner>/<repo>:<branch>` matches only in that repository. Repository names ignore case. " +
 			"Branch names match exactly. Each check carries " +
 			"pass_stands, yes with the roles whose passes stand, and no_role true where a pass of a session that held " +
@@ -46,14 +46,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"before_merge check compared " +
 			"with pull request heads names its subjects, the heads a pass must stand at: the head of each open pull " +
 			"request the check applies to, or with none open the final head of the newest applicable merge, the one that merged " +
-			"last; its state from the results at its own commit " +
-			"alone: yes, no for fail or no_result, or unknown for pass_and_fail (a pass and a fail at that commit) or " +
+			"last. Its state comes from eligible results at that commit: yes, no for fail or no_result, " +
+			"or unknown for pass_and_fail (a pass and a fail there) or " +
 			"read_failed (a check CI proves whose check runs at that head could not be read). A pass of the check " +
 			"stands only where one stands at each subject; where Dispatch cannot tell which merged pull request " +
 			"merged last, it names no subject and answers unknown for read_failed. A before_merge check whose " +
 			"heads a failed discovery of a result commit's pull requests could add to also answers unknown for " +
 			"read_failed, whatever its subjects answer, except a subject holding a pass and a fail keeps " +
-			"pass_and_fail; each subject keeps its own state and each result no basis names is unknown for " +
+			"pass_and_fail; each subject keeps its own state. An excluded result on a known pull request head reads other_commit. Results Dispatch could not place read unknown for " +
 			"read_failed, except a result of an unreadable linked repository keeps repository_unreadable. " +
 			"For a branch check with no known eligible merge, a failed discovery in a repository used for " +
 			"merge selection leaves every result and pass_stands unknown for read_failed, except that " +
@@ -76,13 +76,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"parent that Dispatch read through the fork names the parent as repo, while its commit is the fork's, so a " +
 			"result recorded at that commit stands at it. Each result also carries check_words_moved, " +
 			"and retracted where a " +
-			"retraction stands against it, which makes it no evidence. A check CI proves carries ci, " +
-			"read from Dispatch's CI record of the head of each open pull request of " +
-			"the issue, each in that pull request's own repository, or with none open at the final head of the " +
-			"newest merged one. One that carries ci_repo is read at the heads of the issue's pull requests in " +
-			"that repository alone, compared without case: the head of each open one there, or with none open " +
-			"there the final head of the one that merged last there; those heads alone are what it is compared " +
-			"with and its subjects, and Dispatch reads no check run of another repository for it. " +
+			"retraction stands against it, which makes it no evidence. A check CI proves reads the run at each applicable subject: " +
+			"each applicable open head, or the final head of the last applicable merge if none is open. " +
+			"A check that carries ci_repo reads no runs in another repository. The compared_with list may include more heads than the subjects. " +
 			wholeCIJobAbsentText +
 			"An agent's record for a verified absent job counts only at the repository and commit Dispatch verified; " +
 			"it has no ci member at that head, and a later counted run takes precedence. ci is the read " +
