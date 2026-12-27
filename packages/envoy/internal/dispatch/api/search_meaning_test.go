@@ -198,6 +198,49 @@ func embedWindowsAs(t *testing.T, database *store.Store, embedder *fakeEmbedder,
 	}
 }
 
+func TestSearchSimilarIssueUsesTitleAndSpecWithoutSearchingTheKey(t *testing.T) {
+	t.Parallel()
+	const title, spec = "Clocks", "Private source wording about celestial navigation"
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		issueEmbeddingText(title, spec):                   queryVector(),
+		issueEmbeddingText("Sextants", "Optical sights"): angledVector(0.98, 2),
+		issueEmbeddingText("Charts", "Coastal surveys"):  angledVector(0.75, 3),
+	}}
+	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	source := createInteractionIssue(t, handler, "MEAN", title, spec)
+	near := createInteractionIssue(t, handler, "MEAN", "Sextants", "Optical sights")
+	far := createInteractionIssue(t, handler, "MEAN", "Charts", "Coastal surveys")
+	createInteractionIssue(t, handler, "MEAN", "Clocks and celestial navigation", source.Key)
+	processAllPending(t, database, embedder)
+	all := searchResponse(t, handler, "similar_to="+source.Key)
+	if len(all.Results) == 0 || all.Results[0].ID != near.Key {
+		t.Fatalf("the closest issue was not first: %+v", all)
+	}
+	for _, hit := range all.Results {
+		if hit.Owner.Key == source.Key || strings.Contains(hit.Snippet+hit.Href, spec) {
+			t.Fatalf("source context returned as a hit: %+v", hit)
+		}
+	}
+	query := "similar_to=" + source.Key + "&kind=issue&limit=1"
+	for offset, key := range []string{near.Key, far.Key} {
+		page := searchResponseOn(t, handler, "/api/v1/search/results", fmt.Sprintf("%s&offset=%d", query, offset))
+		if page.Total != 2 || page.Reachable != 2 || len(page.Results) != 1 || page.Results[0].ID != key {
+			t.Fatalf("page %d: got %+v, want %s of two similar issues", offset, page, key)
+		}
+	}
+	for _, invalid := range []string{"similar_to=bad", query + "&q=clocks", query + "&keywords_only=true",
+		query + "&similar_to=" + far.Key, query + "&as_of=2026-01-01T00:00:00Z"} {
+		if got := searchRequestOn(t, handler, "/api/v1/search/results", invalid); got.Code != http.StatusBadRequest {
+			t.Errorf("accepted %s: %d %s", invalid, got.Code, got.Body.String())
+		}
+	}
+	seedExec(t, database, "change the title without refreshing its vector",
+		`update issues set title = 'Unrelated replacement title' where key = $1`, source.Key)
+	if got := searchRequestOn(t, handler, "/api/v1/search/results", query); got.Code != http.StatusServiceUnavailable {
+		t.Fatalf("a stale source cannot answer by meaning: %d %s", got.Code, got.Body.String())
+	}
+}
+
 // TestSearchFindsAMeaningOnlyMatch is LEGION-549's acceptance criterion: a query sharing no word
 // with the right issue, that means the same thing, finds it - here via a fake embedder's
 // deterministic cosine match, since keyword search (websearch_to_tsquery) cannot match a query

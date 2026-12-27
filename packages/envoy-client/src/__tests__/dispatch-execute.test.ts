@@ -2076,6 +2076,42 @@ describe("executeDispatchTool", () => {
     expect(requests).toEqual(["/api/v1/search?q=the"]);
   });
 
+  test("dispatch_search sends only the source key and selected filters for a similar-issue search", async () => {
+    const requests: URL[] = [];
+    const run = (args: Record<string, unknown>) =>
+      executeDispatchTool({
+        tool: "dispatch_search",
+        args,
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: (async (url: RequestInfo | URL) => {
+          requests.push(new URL(String(url)));
+          return response(fakeSearchResponse([]));
+        }) as typeof fetch,
+      });
+    for (const args of [
+      {},
+      { similar_to: "bad" },
+      { query: "parcel", similar_to: "CORE-12" },
+      { similar_to: "CORE-12", as_of: "2026-01-01T00:00:00Z" },
+    ]) {
+      await expect(run(args)).rejects.toThrow(/similar_to/);
+    }
+    const answer = await run({ similar_to: "CORE-12", project: "OPEN", kind: ["issue"], limit: 5 });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.pathname).toBe("/api/v1/search/results");
+    expect(Object.fromEntries(requests[0]!.searchParams)).toEqual({
+      similar_to: "CORE-12",
+      project: "OPEN",
+      kind: "issue",
+      limit: "5",
+    });
+    expect(answer.text).toContain("CORE-12");
+  });
+
   test("dispatch_search rejects a one-character query before any request", async () => {
     let requests = 0;
     const fetchImpl = (() => {

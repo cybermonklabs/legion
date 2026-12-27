@@ -1,0 +1,4 @@
+kind: Added
+body: |-
+  `dispatch_search` accepts an issue key in `similar_to` instead of query text.
+time: 2026-12-27T08:09:53Z

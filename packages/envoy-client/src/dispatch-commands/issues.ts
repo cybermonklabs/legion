@@ -526,7 +526,8 @@ export async function searchCommand(
   context: ReadingContext<CommandContext>
 ): Promise<DispatchToolResult> {
   const { args, client, linkBase, reading } = context;
-  const query = stringArg(args, "query");
+  const similar = optionalString(args, "similar_to");
+  const query = similar === undefined ? stringArg(args, "query") : { similar_to: similar };
   const project = optionalString(args, "project");
   const limit = optionalNumber(args, "limit");
   const offset = optionalNumber(args, "offset");
@@ -545,7 +546,8 @@ export async function searchCommand(
     .catch((error: unknown) => {
       throw searchNotRun(error);
     });
-  return searchAnswer(search, query, offset, linkBase, reading.cut?.asOf);
+  const label = typeof query === "string" ? query : `similar to ${query.similar_to}`;
+  return searchAnswer(search, label, offset, linkBase, reading.cut?.asOf);
 }
 
 export async function relatedCommand(context: CommandContext): Promise<DispatchToolResult> {

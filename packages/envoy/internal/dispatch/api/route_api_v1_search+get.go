@@ -14,7 +14,7 @@ var _ = declareRoute(routeDecl{
 	Pattern: "/api/v1/search",
 	Auth:    authAny,
 	Sight:   sightFiltered,
-	Description: searchDescription(searchDeclaresFour) +
+	Description: searchDescription(searchDeclaresBasic) +
 		" All kinds share a ranking score. At the present time, hits include snippets with <mark> highlights " +
 		"and href links into the dashboard. A page contains results, total, reachable, limit, offset, " +
 		fmt.Sprintf("took_ms, and search_id. limit is %d to %d and defaults to %d. offset is non-negative and defaults to "+

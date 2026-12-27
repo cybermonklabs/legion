@@ -21,7 +21,7 @@ var _ = declareRow(func(s *server) routeRow {
 				"(runKeywordSearch, runMeaningSearch).",
 		},
 		List: listBounds{Default: searchDefaultLimit, Max: searchMaxLimit},
-		Refusals: listRefusals(queryProjectMalformedRefusal, numberProjectMalformedRefusal, issueStatusInvalidRefusal,
+		Refusals: listRefusals(issueMissingRefusal, queryProjectMalformedRefusal, numberProjectMalformedRefusal, issueStatusInvalidRefusal,
 			searchAuthorInvalidRefusal, valuePastBoundRefusal, searchTimedOutRefusal, searchBusyRefusal, searchItemsNotFilledRefusal),
 	}
 })

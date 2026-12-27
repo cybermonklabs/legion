@@ -15,6 +15,7 @@ import {
 } from "./dispatch-api-constants";
 import { DISPATCH_SETTINGS, type DispatchSetting } from "./dispatch-api-core";
 import { SPEC_CHECK_OBSERVED_MAX, SPEC_CHECK_RESULT_BOUND_MS } from "./dispatch-api-limits";
+import { ISSUE_KEY_PATTERN } from "./dispatch-block-ref";
 import { askFollowerWrites, issueFieldWrites } from "./dispatch-route-tools/writes-fields";
 import {
   ARTIFACT_ATTRIBUTE_SPELLING_RULE,
@@ -1135,6 +1136,19 @@ const projectKeyValidation: NonNullable<DispatchToolSpec["validation"]> = {
   },
   message: `project is not a project key: ${PROJECT_KEY_RULE}`,
 };
+
+function searchInputProblem(value: unknown): string | undefined {
+  const { project, query, similar_to, as_of } = value as Record<string, unknown>;
+  if (project !== "" && !projectKeyValidation.check(value)) return projectKeyValidation.message;
+  if ((query === undefined) === (similar_to === undefined)) return "Give either query or similar_to.";
+  if (similar_to !== undefined) {
+    if (typeof similar_to !== "string" || !ISSUE_KEY_PATTERN.test(similar_to)) {
+      return "similar_to must be an issue key, such as CORE-12.";
+    }
+    if (as_of !== undefined) return "similar_to searches the present only. Omit as_of.";
+  }
+  return undefined;
+}
 
 const DELIVERY_RANK_INPUT_RULE =
   "With project (a valid project key), body requires returned and starting and forbids issues; " +
@@ -2946,7 +2960,7 @@ export const dispatchToolSpecs = byOrderThenName([
     example: { query: "astrolabe" },
     description:
       "Search issues, documents, comments, asks and messages before filing work or to find where something was written. Results link to each match. " +
-      "An issue key alone puts that issue first.\n\n" +
+      "An issue key in query puts that issue first. Instead of query, use similar_to with an issue key to find other items by the meaning of its title and spec. This requires a current issue vector.\n\n" +
       "A live query of plain words can match any query word, or match by meaning alone. A phrase, exclusion or OR filters both kinds of match. " +
       "Each OR alternative has its own conditions. In `alpha OR beta gamma`, `alpha` alone can match. " +
       `If no item matches the conditions and a search by the positive words finds hits, Dispatch can drop the conditions and print: "${SEARCH_BROADENED_NOTICE}" ` +
@@ -2971,7 +2985,12 @@ export const dispatchToolSpecs = byOrderThenName([
         })
         .describe(
           `Enter 2 to ${SEARCH_QUERY_MAX} characters. Start with the subject and problem. Quote a "phrase", write -excluded to exclude a word, or join alternatives with uppercase OR. Other spellings of or are ordinary words.`
-        ),
+        )
+        .optional(),
+      similar_to: z
+        .string()
+        .describe("Issue key, such as CORE-12. Use instead of query, without as_of.")
+        .optional(),
       project: z.string().describe("Optional project key to search within.").optional(),
       kind: z
         .array(z.enum(SEARCH_KINDS), { min: 1, max: SEARCH_KINDS.length })
@@ -2991,11 +3010,9 @@ export const dispatchToolSpecs = byOrderThenName([
       ),
     }),
     validation: {
-      check: (value) => {
-        const { project } = value as { readonly project?: unknown };
-        return project === "" || projectKeyValidation.check(value);
-      },
-      message: projectKeyValidation.message,
+      check: (value) => searchInputProblem(value) === undefined,
+      message: "Give either query or similar_to.",
+      refusal: (value) => searchInputProblem(value) ?? "Give either query or similar_to.",
     },
   },
   {

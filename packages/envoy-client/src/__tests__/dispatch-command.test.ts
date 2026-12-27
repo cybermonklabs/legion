@@ -601,6 +601,15 @@ describe("the dispatch command surface", () => {
     });
   });
 
+  test("search accepts a similar issue instead of query words", () => {
+    expect(parseCommand(["search", "--similar-to", "CORE-12"], noFiles)).toEqual({
+      kind: "call",
+      tool: "dispatch_search",
+      args: { similar_to: "CORE-12" },
+      dryRun: false,
+    });
+  });
+
   test("a bare issue key is refused by a command without --issue", () => {
     expect(parseCommand(["search", "--query", "q", "ACME-12"], noFiles)).toMatchObject({
       kind: "refused",

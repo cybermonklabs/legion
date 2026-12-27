@@ -3,6 +3,11 @@ title: Search
 ---
 ## Search
 
+Use `dispatch search --similar-to CORE-12` to find items like an issue. On the search routes, send `similar_to=CORE-12` instead of `q`.
+Dispatch compares the current vector of the issue's title and primary document with the vectors of other items. It omits the issue and its own items before counting and paging.
+The source and results must be readable by the caller. An unreadable or missing source returns `404 ISSUE_NOT_FOUND`.
+Without a current source vector, the server returns `503 SEARCH_ITEMS_NOT_FILLED` instead of searching for words in the key. This search cannot use `as_of` or `keywords_only=true`.
+
 Migration 0010 added stored generated `search` columns.
 Migrations `0057`–`0061` made them plain columns that a `BEFORE INSERT OR UPDATE` trigger per table fills (`issues_search`, `artifact_versions_search`, `comments_search`, `asks_search`, `messages_search`), so no application code writes or refreshes a search vector.
 Every indexed text, headline, and duplicate-title comparison passes through `search_text` (0056), which puts a space after every sixteenth underscore-joined segment.

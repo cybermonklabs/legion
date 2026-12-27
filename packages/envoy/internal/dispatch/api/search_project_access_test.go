@@ -203,6 +203,28 @@ func (f projectAccessFixture) search(t *testing.T, target, login string) project
 	return answer
 }
 
+func TestSearchSimilarIssueChecksBothSourceAndResults(t *testing.T) {
+	t.Parallel()
+	f := seedProjectAccess(t, true)
+	for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
+		query := path + "?kind=issue&similar_to="
+		for _, key := range []string{"VAULT-1", "VAULT-999"} {
+			response := dispatchRequest(t, f.handler, http.MethodGet, query+key, nil, "bob")
+			if response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), projectAccessWord) {
+				t.Fatalf("%s: hidden or missing source: %d %s", path, response.Code, response.Body.String())
+			}
+		}
+		visible := f.search(t, query+"OPEN-1", "alice")
+		if !slices.Equal(visible.hits, []string{"issue VAULT-1"}) {
+			t.Errorf("%s: owner received %v", path, visible.hits)
+		}
+		restricted := f.search(t, query+"OPEN-1", "bob")
+		if restricted.total != 0 || restricted.reachable != 0 || len(restricted.hits) != 0 {
+			t.Errorf("%s: hidden results affected the answer: %+v", path, restricted)
+		}
+	}
+}
+
 func (f projectAccessFixture) asked(t *testing.T, login string) []going.Hit {
 	t.Helper()
 	body := map[string]any{"words": projectAccessQuestion}

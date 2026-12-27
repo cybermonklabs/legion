@@ -1,0 +1,4 @@
+kind: Added
+body: |-
+  The search routes accept `similar_to` to compare other items with a readable issue’s current title and spec vector.
+time: 2026-12-27T08:09:53Z

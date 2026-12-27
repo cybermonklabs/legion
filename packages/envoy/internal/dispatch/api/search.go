@@ -1389,6 +1389,9 @@ func (s *server) searchRequestKey(parameters searchParameters) string {
 	if parameters.versions != nil {
 		asOf = parameters.versions.Cut.UTC().Format(time.RFC3339Nano)
 	}
+	if parameters.similarTo != "" {
+		parameters.text = "similar_to:" + parameters.similarTo
+	}
 	normalized, _ := json.Marshal([]any{parameters.text, parameters.project, parameters.projects,
 		parameters.numberProject, parameters.status, parameters.author, since, until, parameters.kinds,
 		parameters.limit, parameters.offset, parameters.keywordsOnly, parameters.trees, asOf})
@@ -1417,7 +1420,8 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 
 	query := r.URL.Query()
 	searchText := strings.TrimSpace(query.Get("q"))
-	if problem := searchTextProblem(searchText); problem != nil {
+	similar, problem := searchSource(r, searchText)
+	if problem != nil {
 		writeError(w, r, problem.code, problem.message)
 		return
 	}
@@ -1439,6 +1443,10 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		keywordsOnly = parsed
+	}
+	if similar != "" && keywordsOnly {
+		writeError(w, r, apicode.InvalidQuery, "similar_to needs meaning search, not keywords_only")
+		return
 	}
 	status, author, since, ok := parseSearchFilters(w, r, query)
 	if !ok {
@@ -1468,7 +1476,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	}
 
 	reading := readSearchQuery(searchText)
-	parameters := searchParameters{text: searchText, project: project, numberProject: numberProject,
+	parameters := searchParameters{text: searchText, similarTo: similar, project: project, numberProject: numberProject,
 		status: status, author: author, since: since, kinds: kinds, limit: limit, offset: offset,
 		keywordsOnly: keywordsOnly, trees: wantsDisplayTrees(r), reading: &reading, who: who, viewer: viewer}
 	if cut, atCut := asof.CutFrom(r.Context()); atCut {
@@ -1494,6 +1502,21 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, response)
 }
 
+func searchSource(r *http.Request, words string) (string, *apiError) {
+	query := r.URL.Query()
+	keys, similar := query["similar_to"]
+	if !similar {
+		return "", searchTextProblem(words)
+	}
+	if query.Has("q") || len(keys) != 1 || !text.IsIssueKey(keys[0]) {
+		return "", errorf(apicode.InvalidQuery, "give q or one issue key in similar_to")
+	}
+	if _, cut := asof.CutFrom(r.Context()); cut || query.Has("as_of") {
+		return "", errorf(apicode.InvalidQuery, "similar_to searches the present only")
+	}
+	return keys[0], nil
+}
+
 func searchTextProblem(searchText string) *apiError {
 	if utf8.RuneCountInString(searchText) < 2 && !searchIssueNumberPattern.MatchString(searchText) {
 		return errorf(apicode.InvalidQuery, "q must be at least 2 characters")
@@ -1514,7 +1537,11 @@ func searchQueryTooComplex(err error) bool {
 
 func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters searchParameters) (displaymodel.SearchResponse, error) {
 	ctx := r.Context()
-	engine, err := readSearchEngine(asof.WithoutCut(ctx), s.deps.Store.Pool, parameters.text)
+	var engine searchEngine
+	var err error
+	if parameters.similarTo == "" {
+		engine, err = readSearchEngine(asof.WithoutCut(ctx), s.deps.Store.Pool, parameters.text)
+	}
 	if searchQueryTooComplex(err) {
 		return displaymodel.SearchResponse{}, errorf(apicode.InvalidQuery,
 			"q holds more operators before one word than Postgres's query parser can hold; one dash excludes a word, and two cancel")
@@ -1601,6 +1628,18 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	}
 	trace.take(origin, parameters)
 	defer func() { trace.settle(ctx, response, err) }()
+	if parameters.similarTo != "" {
+		trace.startStatement(searchStepStatement)
+		response, err = s.searchSimilar(ctx, parameters)
+		if err != nil {
+			err = searchFailed(ctx, err)
+		}
+		trace.endStatement(ctx, err)
+		if err != nil {
+			return displaymodel.SearchResponse{}, err
+		}
+		return s.finishSearchPage(ctx, response)
+	}
 	if parameters.versions == nil {
 		indexStep := trace.start(searchStepIndexes)
 		missing, err := s.prepareSearchOfThePresent(ctx)
@@ -1720,8 +1759,12 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	if parameters.missingIndexes != 0 && response.Degraded == "" {
 		response.Degraded = contracts.SearchDegradedIndexesBuilding
 	}
-	step = trace.start(searchStepPostMarks)
-	err = s.stampSearchPostMarks(ctx, response.Results)
+	return s.finishSearchPage(ctx, response)
+}
+
+func (s *server) finishSearchPage(ctx context.Context, response displaymodel.SearchResponse) (displaymodel.SearchResponse, error) {
+	step := searchTraceOf(ctx).start(searchStepPostMarks)
+	err := s.stampSearchPostMarks(ctx, response.Results)
 	step.endWith(ctx, err)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -1988,6 +2031,89 @@ func (p searchParameters) keywordStatement() string {
 		return statements.keywordUntil
 	}
 	return statements.keyword
+}
+
+func similarIssueStatement(p searchParameters) string {
+	scope, window, seen := meaningOneProjectJoined, searchSince, searchMeaningSeenParam
+	if p.projectScope() == searchSeveralProjects {
+		scope = meaningSeveralProjectsJoined
+	}
+	if p.until != nil {
+		window, seen = searchUntil, searchMeaningSeenParamUntil
+	}
+	var arms [len(searchIndexedKinds)]string
+	for index, kind := range searchIndexedKinds {
+		arms[index] = " select * from meaning_" + kind
+	}
+	return searchQOpenerIn(12, window, true, p.projectScope()) +
+		searchMeaningArms(seen, scope, window, p.kinds) +
+		searchMeaningRankedPage(joinKeywordSearchArms(p.kinds, arms), searchFusedSQL,
+			"coalesce(arms.issue_key = any($12::text[]), false)", searchPresentTexts, "", seen, searchNoKind)
+}
+
+func (s *server) searchSimilar(ctx context.Context, p searchParameters) (displaymodel.SearchResponse, error) {
+	started := time.Now()
+	slots := s.meaningSearchSlots()
+	if err := slots.waitInteractive(ctx, s.meaningSlotWaitBound()); err != nil {
+		if errors.Is(err, errMeaningSlotsBusy) {
+			problem := errorf(apicode.SearchBusy, "no meaning-search slot was available for similar_to")
+			problem.retryAfter = searchBusyRetryAfterSeconds
+			return displaymodel.SearchResponse{}, problem
+		}
+		return displaymodel.SearchResponse{}, err
+	}
+	defer slots.release()
+	bound, _ := s.searchBounds(ctx)
+	tx, err := s.beginMeaningRead(ctx, p, bound)
+	if err != nil {
+		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	ctx, p.viewer, err = snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	}
+	identity := ""
+	if s.deps.Embedder != nil {
+		identity = s.deps.Embedder.Identity()
+	}
+	var vector *string
+	err = tx.QueryRow(ctx, `
+		select e.embedding::text
+		  from issues i
+		  left join embeddings e on e.kind = 'issue' and e.id = i.key and e.model = $2
+		       and e.embedded_hash = e.content_hash
+		 where i.key = $1 and `+access.ProjectClause("i.project_key", "$3")+`
+		   and `+refs.VisibleKind("issue", "i.key", "$4")+`
+		   and not exists (
+		     select from artifacts a
+		      where a.issue_key = i.key and a.is_primary
+		        and (not `+refs.VisibleKind("artifact", "a.ref_key", "$4")+`
+		             or exists (select from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null))
+		   )`, p.similarTo, identity, access.VisibilityArgument(p.viewer), refs.VisibilityArg(p.who)).Scan(&vector)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return displaymodel.SearchResponse{}, errorf(apicode.IssueNotFound, "no issue %s", p.similarTo)
+	}
+	if err != nil {
+		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	}
+	if vector == nil || identity == "" {
+		return displaymodel.SearchResponse{}, errorf(apicode.SearchItemsNotFilled, "similar_to needs a current meaning vector for the issue")
+	}
+	searchTraceOf(ctx).noteVectorSet(identity)
+	p.noteShape(ctx, searchShapeMeaningJoined)
+	p.ownKeys = []string{p.similarTo}
+	rows, err := tx.Query(ctx, similarIssueStatement(p), searchVectorArguments(ctx, p, *vector, identity)...)
+	if err != nil {
+		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	}
+	defer rows.Close()
+	answer, err := scanSearchRows(rows, "", p.limit, p.offset, p.trees)
+	if err != nil {
+		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	}
+	answer.TookMS = time.Since(started).Milliseconds()
+	return answer, nil
 }
 
 func (s *server) runMeaningSearch(ctx context.Context, parameters searchParameters, embedding *queryEmbedding) (displaymodel.SearchResponse, error) {

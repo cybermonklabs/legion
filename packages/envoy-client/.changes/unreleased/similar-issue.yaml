@@ -1,0 +1,4 @@
+kind: Added
+body: |-
+  `dispatch search --similar-to CORE-12` finds other items by the meaning of the issue’s title and spec.
+time: 2026-12-27T08:09:53Z

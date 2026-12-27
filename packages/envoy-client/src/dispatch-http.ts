@@ -1538,11 +1538,11 @@ export class DispatchClient {
   }
 
   async search(
-    query: string,
+    query: string | { readonly similar_to: string },
     options: SearchOptions = {},
     read: AsOfRead = {}
   ): Promise<SearchResponse> {
-    const request = { q: query, ...options };
+    const request = { ...(typeof query === "string" ? { q: query } : query), ...options };
     const path = everyBuildReadsSearch({ ...request, as_of: read.asOf })
       ? ["api", "v1", "search"]
       : ["api", "v1", "search", "results"];

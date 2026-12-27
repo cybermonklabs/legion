@@ -202,14 +202,16 @@ type myRepliesQuery struct {
 }
 
 type searchRouteQuery struct {
-	Q       string `query:"q"`
-	Project string `query:"project"`
-	Limit   int    `query:"limit"`
-	Offset  int    `query:"offset"`
+	Q         string `query:"q"`
+	SimilarTo string `query:"similar_to"`
+	Project   string `query:"project"`
+	Limit     int    `query:"limit"`
+	Offset    int    `query:"offset"`
 }
 
 type searchResultsRouteQuery struct {
 	Q             string   `query:"q"`
+	SimilarTo     string   `query:"similar_to"`
 	Project       string   `query:"project"`
 	NumberProject string   `query:"number_project"`
 	Status        string   `query:"status"`

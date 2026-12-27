@@ -28,6 +28,7 @@ import (
 
 type searchParameters struct {
 	text           string
+	similarTo      string
 	project        string
 	projects       []string
 	numberProject  string
@@ -288,7 +289,11 @@ func searchQueryArguments(ctx context.Context, parameters searchParameters) []an
 }
 
 func searchMeaningQueryArguments(ctx context.Context, parameters searchParameters, vector []float32, identity string) []any {
-	arguments := append(searchQueryBase(parameters), embed.Literal(vector), searchMeaningFloor, identity)
+	return searchVectorArguments(ctx, parameters, embed.Literal(vector), identity)
+}
+
+func searchVectorArguments(ctx context.Context, parameters searchParameters, vector, identity string) []any {
+	arguments := append(searchQueryBase(parameters), vector, searchMeaningFloor, identity)
 	arguments = append(arguments, searchQOpenerArguments(parameters)...)
 	arguments = append(arguments, refs.VisibilityArg(parameters.who), access.VisibilityArgument(parameters.viewer))
 	return appendSearchOrigins(ctx, arguments, parameters.trees)

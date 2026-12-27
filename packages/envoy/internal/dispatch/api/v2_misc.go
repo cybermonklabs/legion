@@ -177,7 +177,7 @@ func referenceTargetsV2ETag(answer page[displaymodel.ReferenceTarget]) string {
 	return `"` + hex.EncodeToString(hash.Sum(nil)) + `"`
 }
 
-var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues, documents, asks, comments and "+
+var searchResultsV2Description = similarIssueDescription + fmt.Sprintf("Full-text search q= across issues, documents, asks, comments and "+
 	"messages: every match ranked on one list across the kinds, the keyword list ranked by BM25 and the meaning "+
 	"list by cosine similarity, fused by the reciprocal of each hit's place in each list, with total, how many "+
 	"items match: the items that hold a word q ranks by and meet the conditions it writes, or, where q ranks "+
@@ -225,6 +225,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 type searchResultsV2Query struct {
 	pageQuery
 	Q             string     `query:"q"`
+	SimilarTo     string     `query:"similar_to"`
 	Project       []string   `query:"project"`
 	NumberProject string     `query:"number_project"`
 	Status        *string    `query:"status"`
@@ -298,8 +299,12 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 
 func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchParameters, *apiError) {
 	text := strings.TrimSpace(query.Q)
-	if problem := searchTextProblem(text); problem != nil {
+	similar, problem := searchSource(r, text)
+	if problem != nil {
 		return searchParameters{}, problem
+	}
+	if similar != "" && query.KeywordsOnly {
+		return searchParameters{}, errorf(apicode.InvalidQuery, "similar_to needs meaning search, not keywords_only")
 	}
 	var projects []string
 	for _, value := range query.Project {
@@ -316,7 +321,7 @@ func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchPara
 		return searchParameters{}, errorf(apicode.InvalidNumberProject, "%s", projectKeyProblem("number_project", numberProject))
 	}
 	kinds, _ := parseSearchKinds(query.Kind)
-	parameters := searchParameters{text: text, numberProject: numberProject, since: query.From, until: query.To,
+	parameters := searchParameters{text: text, similarTo: similar, numberProject: numberProject, since: query.From, until: query.To,
 		kinds: kinds, limit: query.Limit, offset: query.Offset, keywordsOnly: query.KeywordsOnly, trees: wantsDisplayTrees(r)}
 	if query.Status != nil {
 		if parameters.status = strings.TrimSpace(*query.Status); !model.IsIssueStatus(parameters.status) {
