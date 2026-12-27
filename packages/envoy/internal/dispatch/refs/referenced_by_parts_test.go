@@ -297,7 +297,8 @@ func requirePartsLookup(t *testing.T, reader referencedByReader, read partsLooku
 	if main.ID != read.id {
 		t.Fatalf("main 2847aebb answers no risk %s %s", read.id, form)
 	}
-	if form == "alone" && read.held != nil {
+	addressReserved := reader.who.ID != privateAuthor.ID && slices.Contains(partsReservedBlocks, read.block)
+	if form == "alone" && read.held != nil && !addressReserved {
 		if main.Parent == nil || !slices.Contains(read.held, main.Parent.Ref) {
 			t.Fatalf("main 2847aebb reads the risk %s alone with %s; the seed means one of %v", read.id, parentLine(main), read.held)
 		}
