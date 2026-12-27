@@ -65,7 +65,7 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: trees,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		githubAPI: newBranchGitHub(t, nil, branchExists).url, notices: &outboxPublisher{},
-		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: childKey, Status: "todo", HandedOver: true, Labels: []string{"legion"}}},
+		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: childKey, Status: "todo", HandedOver: true, Labels: []string{"legion"}, Eligible: new(true)}},
 		handlers: []intake.Handler{engine, admission}, now: func() time.Time { return clock },
 		log: quietLogger(),
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
