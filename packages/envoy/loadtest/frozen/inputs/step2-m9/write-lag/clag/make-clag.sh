@@ -7,7 +7,8 @@
 # renders its Job with the pinned external runner in FROZEN_REMOTE_TEST_DIR, using --dry-run.
 # Writes <out prefix>.remote-test.receipt, <out prefix>.job.json and <out prefix>.timed.json.
 # The timed Job requests its limits and runs on a build-timing-n4d machine that no other timed Job and
-# no other pod of the namespace shares, as c-limits does.
+# no other pod of the namespace shares, with /work on a disk of its own, as c-limits does: on the
+# machine's own disk PostgreSQL would wait behind whatever else the machine writes there.
 set -euo pipefail
 usage='usage: FROZEN_REMOTE_TEST_DIR=<external directory> make-clag.sh <head> <base> <seed tree> <controls file> <out prefix>'
 head=${1:?$usage} base=${2:?$usage} seed=${3:?$usage} controls=${4:?$usage} out=${5:?$usage}
@@ -48,7 +49,10 @@ jq --arg name "$job_name" --arg class "$compute_class" '
       ((.spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution // [])
         + [{labelSelector: {matchLabels: {"infra-7290-freeze": "timed"}}, topologyKey: "kubernetes.io/hostname"},
            {labelSelector: {}, topologyKey: "kubernetes.io/hostname"}])
+  | .spec.template.spec.volumes |= map(if .name == "work" then {name, ephemeral: {volumeClaimTemplate: {spec:
+      {accessModes: ["ReadWriteOnce"], storageClassName: "build-scratch", resources: {requests: {storage: "200Gi"}}}}}} else . end)
   | .spec.template.spec.containers |= map(if .name == "test" then
+      (.resources.requests["ephemeral-storage"] = "20Gi" | .resources.limits["ephemeral-storage"] = "20Gi") |
       (.env += [{name: "PROOF_NODE_NAME", valueFrom: {fieldRef: {apiVersion: "v1", fieldPath: "spec.nodeName"}}}])
       | (.env |= map(if .name == "RT_CLASS" then .value = $class else . end))
       | (.command[-1] |= sub("\"PROOF_POD_NAME=\\$\\$PROOF_POD_NAME\""; "\"PROOF_NODE_NAME=$$PROOF_NODE_NAME\" \"PROOF_POD_NAME=$$PROOF_POD_NAME\""))
@@ -57,8 +61,9 @@ jq --arg name "$job_name" --arg class "$compute_class" '
 grep -c 'PROOF_NODE_NAME=\$\$PROOF_NODE_NAME' <(jq -r '.spec.template.spec.containers[] | select(.name == "test") | .command[-1]' "$out.timed.json") > /dev/null \
   || { echo "the command does not pass PROOF_NODE_NAME" >&2; exit 1; }
 jq -e --arg class "$compute_class" '.spec.template.spec | .nodeSelector["cloud.google.com/compute-class"] == $class
-  and any(.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[]; . == {labelSelector: {}, topologyKey: "kubernetes.io/hostname"})' \
-  "$out.timed.json" > /dev/null || { echo "the Job does not ask for a $compute_class machine of its own" >&2; exit 1; }
+  and any(.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[]; . == {labelSelector: {}, topologyKey: "kubernetes.io/hostname"})
+  and any(.volumes[]; .name == "work" and .ephemeral.volumeClaimTemplate.spec.storageClassName == "build-scratch")' \
+  "$out.timed.json" > /dev/null || { echo "the Job does not ask for a $compute_class machine and a disk of its own" >&2; exit 1; }
 jq -c '{generateName: .metadata.generateName, labels: .spec.template.metadata.labels, affinity: .spec.template.spec.affinity,
   runtime: .spec.template.spec.runtimeClassName, nodeSelector: .spec.template.spec.nodeSelector, deadline: .spec.activeDeadlineSeconds,
   cpu: [.spec.template.spec.initContainers[]?, .spec.template.spec.containers[] | {name, cpu: .resources.requests.cpu, limit: .resources.limits.cpu}]}' "$out.timed.json"

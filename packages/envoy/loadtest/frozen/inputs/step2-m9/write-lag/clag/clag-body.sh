@@ -669,6 +669,16 @@ done
 grep -h 'msg="dispatch: backlink count queue"' "$LAST_LOGS/dispatch-a.log" 2> /dev/null | head -n 3 | sed "s/^/$P-QUEUE-LINE-HEAD-A /"
 grep -h 'msg="dispatch: backlink count queue"' "$LAST_LOGS/dispatch-b.log" 2> /dev/null | head -n 3 | sed "s/^/$P-QUEUE-LINE-HEAD-B /"
 
+# The check's own eventless write of each issue and page is the one above. Nine more of each, every one
+# on a clone of its own as that one is, are recorded beside it and decide nothing.
+for repeat in $(seq 2 10); do
+  for issue in SHAPEA-1 SHAPEB-1 SHAPEC-1; do
+    for kind in today new; do
+      group "repeat-$repeat: an eventless write is drawn within 1 s — $issue ($kind)" "an eventless write is drawn within 1 s — $issue ($kind) @corpus"
+    done
+  done
+done
+
 # ---- the controls ----------------------------------------------------------------------------------
 control() {
   local name=$1 commit=$2 patch=$3 title=$4 files

@@ -36,19 +36,20 @@ out.with_suffix(".job.json").write_text(json.dumps({"metadata": {}, "spec": {"te
 POD = {
     "nodeSelector": {"cloud.google.com/compute-class": "build-nosandbox"},
     "tolerations": [],
-    "volumes": [{"name": "work", "emptyDir": {"sizeLimit": "80Gi"}}],
+    "volumes": [{"name": "work", "emptyDir": {"sizeLimit": "80Gi"}}, {"name": "shm", "emptyDir": {"medium": "Memory"}}],
     "containers": [{
         "name": "test",
         "env": [{"name": "RT_CLASS", "value": "build-nosandbox"}],
         "securityContext": {"allowPrivilegeEscalation": False},
         "volumeMounts": [{"name": "work", "mountPath": "/work"}],
+        "resources": {kind: {"cpu": "8", "ephemeral-storage": "80Gi"} for kind in ("requests", "limits")},
         "command": ['"PROOF_POD_NAME=$$PROOF_POD_NAME"'],
     }],
 }
 
 
 class Render(unittest.TestCase):
-    def test_the_job_has_a_timing_machine_to_itself_and_keeps_its_volumes(self):
+    def test_the_job_has_a_timing_machine_and_a_disk_to_itself(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             frozen = work / "frozen"
@@ -73,8 +74,12 @@ class Render(unittest.TestCase):
                 {"labelSelector": {}, "topologyKey": "kubernetes.io/hostname"}])
             test = pod["containers"][0]
             self.assertIn({"name": "RT_CLASS", "value": "build-timing-n4d"}, test["env"])
-            for kept in ("tolerations", "volumes"):
-                self.assertEqual(pod[kept], POD[kept])
+            self.assertEqual(pod["tolerations"], POD["tolerations"])
+            disk, shm = pod["volumes"]
+            self.assertEqual(shm, POD["volumes"][1])
+            self.assertEqual(disk, {"name": "work", "ephemeral": {"volumeClaimTemplate": {"spec": {
+                "accessModes": ["ReadWriteOnce"], "storageClassName": "build-scratch", "resources": {"requests": {"storage": "200Gi"}}}}}})
+            self.assertEqual({kind: test["resources"][kind]["ephemeral-storage"] for kind in test["resources"]}, {"requests": "20Gi", "limits": "20Gi"})
             for kept in ("securityContext", "volumeMounts"):
                 self.assertEqual(test[kept], POD["containers"][0][kept])
 
@@ -226,16 +231,24 @@ class Samples(unittest.TestCase):
                        f"generation={run} oldest_mark_at={stamp(claimed)} claimed_at={stamp(claimed)} committed_at={stamp(committed)}")
             records.append(json.dumps({"check": "c-lag:warm", "count_ms": ms(committed, claimed), "drawing_total_ms": ms(ended, claimed),
                                        "generation": run, "issue": "SHAPEA-1", "page": "new", "run": run, "wait_for_worker_ms": 0}, separators=(",", ":")))
+        for check, first in (("c-lag:recovery:times", "listening_again_ms"), ("c-lag:held-subscribe", "first_frame_at_ms")):
+            records.append(json.dumps({"check": check, first: round(held.timestamp() * 1000), "drawn_at_ms": round(drawn.timestamp() * 1000)}, separators=(",", ":")))
         (self.out / "dispatch-a.log").write_text("\n".join(log) + "\n")
         (self.out / "pw.log").write_text("Running 1 test\n" + "\n".join(records) + "\n")
         lines = self.summary()
         print(*lines, sep="\n")
-        self.assertEqual(len(lines), 2, lines)
+        self.assertEqual(len(lines), 4, lines)
         slowest = [float(re.search(r"slowest_small_ms=(\S+)", line)[1]) for line in lines]
         self.assertLess(slowest[0], 1000)
         self.assertGreater(slowest[1], 1000)
         self.assertRegex(lines[1], r"\bstatement=(read|write)\b")
         self.assertIn(f"count_ms={ms(held, quiet)} ", lines[0])
+        self.assertTrue(lines[0].endswith(" stalled_ms=0 limit_ms=1000 miss=no"), lines[0])
+        # The read and the write both stand still through the hold, which counts once.
+        for line in lines[1:]:
+            stalled, less = map(int, re.search(r" stalled_ms=(\d+) limit_ms=1000 miss=yes without_stalls_ms=(\d+) within_limit_without_stalls=yes$", line).groups())
+            self.assertGreater(stalled, 1000)
+            self.assertAlmostEqual(stalled + less, ms(drawn, held), delta=2)
 
         (self.out / "pw.log").write_text("Running 1 test\n")
         (line,) = self.summary()

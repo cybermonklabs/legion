@@ -15,7 +15,9 @@ database would read into memory the catalog pages that a cold run must find on d
 
 samples.py summary <directory> prints one line for each run that the case's pw.log records, with the
 slowest small statement between the comment's answer and the drawn number, or one line for the whole
-case where it records none.
+case where it records none. A run that the check holds to a limit also gets the time in which a small
+statement of STALL_MS or more stood, and, where it missed the limit, whether it would have met it
+without that time. A miss stays a miss: this says only whether the whole database stood still.
 
 A time is the start of what it names, in UTC as the servers' logs write it. A row with lost is a
 statement whose connection ended, or a connection that was refused; one with unfinished is a statement
@@ -59,6 +61,10 @@ PRESSURE = {
     **{"machine_" + kind: Path("/proc/pressure", kind) for kind in ("cpu", "io", "memory")},
 }
 RECONNECT_SECONDS = 0.25
+STALL_MS = 100
+LIMIT_MS = {"c-lag:warm": 1000, "c-lag:cold": 6000, "c-lag:eventless": 1000}
+# The runs whose limit does not start at the comment's answer: where it starts, and the limit.
+OTHER_START = {"c-lag:recovery:times": ("listening_again_ms", 1000), "c-lag:held-subscribe": ("first_frame_at_ms", 1000)}
 STOP = threading.Event()
 
 
@@ -203,6 +209,24 @@ def lines(path):
     return path.read_text(errors="replace").splitlines() if path.exists() else []
 
 
+def stalled(small, start, end):
+    """The ms from start to end in which a small statement of STALL_MS or more stood; the three run side by side, so an overlap counts once."""
+    total, reached = 0, start
+    for row in sorted((row for row in small if "lost" not in row and row["ms"] >= STALL_MS), key=lambda row: row["start"]):
+        low, high = max(row["start"], reached), min(row["start"] + row["ms"], end)
+        if high > low:
+            total, reached = total + high - low, high
+    return round(total)
+
+
+def verdict(small, start, took, limit):
+    still = stalled(small, start, start + took)
+    said = f" stalled_ms={still} limit_ms={limit} miss={'yes' if took > limit else 'no'}"
+    if took > limit:
+        said += f" without_stalls_ms={round(took - still)} within_limit_without_stalls={'yes' if took - still <= limit else 'no'}"
+    return said
+
+
 def summary(out):
     small = [json.loads(line) for line in lines(out / "small.jsonl")]
     for row in small:
@@ -214,20 +238,27 @@ def summary(out):
             field = dict(re.findall(r"(\w+)=(\S+)", line))
             counts[field["issue"], int(field["generation"])] = moment(field["claimed_at"]), moment(field["committed_at"])
 
-    def say(what, start, end):
+    def say(what, start, end, judged=""):
         inside = [row for row in small if row["start"] <= end and row["start"] + row["ms"] >= start]
         slowest = max((row for row in inside if "lost" not in row), key=lambda row: row["ms"], default=None)
         found = "slowest_small_ms=none" if slowest is None else f"slowest_small_ms={slowest['ms']:g} statement={slowest['statement']} at={slowest['at']}"
         window = "/".join(datetime.fromtimestamp(edge / 1000, timezone.utc).strftime("%H:%M:%S.%f")[:-3] for edge in (start, end))
         print(f"{what} {found} window={window} small_statements={len(inside)} lost={sum('lost' in row for row in inside)} "
-              f"sampler_cpu_pct={100 * load['cpu_ms'] / load['wall_ms']:.1f}")
+              f"sampler_cpu_pct={100 * load['cpu_ms'] / load['wall_ms']:.1f}{judged}")
 
-    runs = [json.loads(line) for line in lines(out / "pw.log") if line.startswith("{") and '"count_ms":' in line]
+    records = [json.loads(line) for line in lines(out / "pw.log") if line.startswith("{") and '"check":"c-lag' in line]
+    runs = [record for record in records if "count_ms" in record or record["check"] in OTHER_START]
     for run in runs:
+        if run["check"] in OTHER_START:
+            first, limit = OTHER_START[run["check"]]
+            took = run["drawn_at_ms"] - run[first]
+            say(f"check={run['check']} from={first} drawn_ms={took}", run[first], run["drawn_at_ms"], verdict(small, run[first], took, limit))
+            continue
         claimed, committed = counts[run["issue"], run["generation"]]
         answered = claimed - run["wait_for_worker_ms"]
         say(f"check={run['check']} run={run['run']} count_ms={run['count_ms']} drawn_ms={run['drawing_total_ms']}",
-            answered, max(committed, answered + run["drawing_total_ms"]))
+            answered, max(committed, answered + run["drawing_total_ms"]),
+            verdict(small, answered, run["drawing_total_ms"], LIMIT_MS[run["check"]]) if run["check"] in LIMIT_MS else "")
     if not runs and small:
         slowest = max((committed - claimed for claimed, committed in counts.values()), default=None)
         say(f"whole-case counts={len(counts)} slowest_count_ms={'none' if slowest is None else format(slowest, '.0f')}",
