@@ -194,6 +194,9 @@
     "status": {
       "type": "string"
     },
+    "step_count": {
+      "type": "integer"
+    },
     "steps": {
       "items": {
         "$ref": "#/components/schemas/StepRecord"

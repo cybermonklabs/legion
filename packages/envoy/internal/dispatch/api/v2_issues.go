@@ -171,10 +171,12 @@ var issueListText = fmt.Sprintf("status=, repeatable, keeps the issues standing 
 	"then creation time, then key in byte order. sort=-status and sort=-rank reverse every term of their order. "+
 	"Each is one row: its own fields (%s), its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
-	"{tasks, children}, tasks and children each null when it has none. include=steps adds steps to each row: every "+
-	"run of every step of the issue, the records GET /api/v2/issues/{key}/steps answers in its order, read for the "+
-	"page's issues together, [] for an issue no step ran on.",
-	issuePriorityFields)
+	"{tasks, children}, tasks and children each null when it has none. include=steps adds steps and step_count to "+
+	"each row: steps holds the issue's runs as GET /api/v2/issues/{key}/steps?limit=%[2]d answers them, the first "+
+	"%[2]d in that route's order, [] for an issue no step ran on, and step_count counts every run of the issue, as "+
+	"that route's total does, so where step_count is more than steps holds, that route at offset=%[2]d reads the "+
+	"rest. The runs of the page's issues are read together.",
+	issuePriorityFields, maxListLimit)
 
 const issueListTotalText = " total counts every issue the filters match."
 
@@ -214,7 +216,8 @@ type issueFiltersV2 struct {
 
 type issueSummaryV2 struct {
 	displaymodel.IssueSummary
-	Steps *[]model.StepRecord `json:"steps,omitempty"`
+	Steps     *[]model.StepRecord `json:"steps,omitempty"`
+	StepCount *int                `json:"step_count,omitempty"`
 }
 
 type issueListV2Query struct {
@@ -644,8 +647,8 @@ func (s *server) writeIssuePageV2(w http.ResponseWriter, r *http.Request, answer
 	}
 	rows := make([]issueSummaryV2, len(answer.Items))
 	for index, issue := range answer.Items {
-		records := stepRecordsOf(issueStepTasks(issue.Key, plans[issue.Key].Versions, steps[issue.Key]).Tasks)
-		rows[index] = issueSummaryV2{IssueSummary: issue, Steps: &records}
+		first := pageOf(stepRecordsOf(issueStepTasks(issue.Key, plans[issue.Key].Versions, steps[issue.Key]).Tasks), pageQuery{Limit: maxListLimit})
+		rows[index] = issueSummaryV2{IssueSummary: issue, Steps: &first.Items, StepCount: &first.Total}
 	}
 	WriteJSON(w, http.StatusOK, page[issueSummaryV2]{Items: rows, Total: answer.Total, Limit: answer.Limit, Offset: answer.Offset})
 }

@@ -1,13 +1,16 @@
 kind: Added
 body: |-
   `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` take `include=steps`, which adds
-  `steps` to each listed issue: every run of every step of the issue, the records
-  `GET /api/v2/issues/{key}/steps` answers in its order, `[]` for an issue no step ran on. The
-  steps of a page's issues are read together, so a caller reads a project's or a label's Legion
-  runs a page of 20 issues at a time instead of one request for each issue. A page with
-  `include=steps` holds at most 20 issues. The rows of both lists are now `IssueSummaryV2`, the
-  issue summary with the optional `steps`, and a list without `include=steps` answers the same
-  bytes as before.
+  `steps` and `step_count` to each listed issue. `steps` holds the issue's runs as
+  `GET /api/v2/issues/{key}/steps?limit=200` answers them: the first 200 runs, in that route's
+  order, `[]` for an issue no step ran on. `step_count` counts every run of the issue, as that
+  route's `total` does, so where it is more than `steps` holds, that route at `offset=200` reads
+  the rest. The steps of a page's issues are read together, so a caller reads a project's or a
+  label's Legion runs a page of 20 issues at a time instead of one request for each issue. A page
+  with `include=steps` holds at most 20 issues. The rows of both lists are now `IssueSummaryV2`,
+  the issue summary with the optional `steps` and `step_count`. A list without `include=steps`
+  answers the same bytes as before, except the `400 QUERY_KEY_UNKNOWN` refusal, whose `error`
+  and `declared` now name `include` among the route's keys.
 time: 2026-12-27T07:09:41Z
 custom:
     Issue: INFRA-9398
