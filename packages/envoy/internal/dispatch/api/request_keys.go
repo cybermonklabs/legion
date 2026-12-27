@@ -195,6 +195,7 @@ type replayedRefusal struct{ http.ResponseWriter }
 
 func (w replayedRefusal) WriteHeader(status int) {
 	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+	mergeWriteVary(w.Header(), nil)
 	w.ResponseWriter.WriteHeader(status)
 }
 
@@ -921,6 +922,7 @@ func (s *server) answerHeldKey(
 		s.writeKeyInFlight(w, r, route, key, held.recovery)
 		return true
 	case state == keyAnswered && held.answeredBeforeReadCheck:
+		held.headers.Del(tokenExpiresHeader)
 		s.replayAnswer(w, r, route, held)
 		return true
 	case state == keyExpired, state == keyAbandoned:

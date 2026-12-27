@@ -432,6 +432,96 @@ func TestAStatusChangeDryRunUsesTheProposedRepositoryAndParent(t *testing.T) {
 	}
 }
 
+func TestAStatusChangeDryRunWithASelfParentKeepsItsClosePreview(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Preview a close naming itself as parent").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+	settleIssue(t, deps.Docs.(*docs.Service), issue)
+	before := readIssueDetail(t, handler, issue).LastSeq
+	for _, route := range []struct{ method, path string }{
+		{http.MethodPost, legionStatusChangePath(issue)},
+		{http.MethodPatch, "/api/v2/issues/" + issue},
+	} {
+		t.Run(route.method, func(t *testing.T) {
+			preview := dispatchRequest(t, handler, route.method, route.path, map[string]any{
+				"status": "done", "dry_run": true, "parent": issue,
+			}, "alice")
+			requireTaken(t, "preview a close naming itself as parent", preview, http.StatusOK)
+			if got := preview.Header().Get("Content-Type"); got != "application/json" {
+				t.Errorf("preview Content-Type = %q, want application/json", got)
+			}
+			if got, want := changedOf(t, preview), []string{issue + " done under "}; !slices.Equal(got, want) {
+				t.Errorf("planned steps = %v, want %v", got, want)
+			}
+		})
+	}
+	closeCheckStatus(t, database, issue, "triage", false)
+	if got := readIssueDetail(t, handler, issue).LastSeq; got != before {
+		t.Errorf("preview moved the issue's sequence from %d to %d", before, got)
+	}
+	if got := countRows(t, database, `select count(*) from issues where key = $1 and parent_key is null`, issue); got != 1 {
+		t.Error("preview changed the issue's parent")
+	}
+}
+
+func TestAClosingPatchSettlesBrowserEditsBeforeRefusingAnInvalidParent(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Settle a browser edit before checking the close's parent")
+	documents := deps.Docs.(*docs.Service)
+	settleIssue(t, documents, issue.Key)
+	versions := documentVersions(t, handler, issue.PrimaryArtifactID)
+	if len(versions) == 0 {
+		t.Fatal("the original spec has no saved version")
+	}
+	version := versions[len(versions)-1].Number
+	sequence := readIssueDetail(t, handler, issue.Key).LastSeq
+	const pending = "A browser edit not settled yet.\n"
+	writeBrowserDocument(t, documents, issue.PrimaryArtifactID, pending)
+	testwait.Until(t, "the browser edit to owe settlement", func() (bool, bool) {
+		owed := documentOwesSettlement(t, database, issue.PrimaryArtifactID)
+		return owed, owed
+	})
+	if got := len(documentVersions(t, handler, issue.PrimaryArtifactID)); got != len(versions) {
+		t.Fatalf("before the close, the spec has %d saved versions, want %d", got, len(versions))
+	}
+	if got := readIssueDetail(t, handler, issue.Key).LastSeq; got != sequence {
+		t.Fatalf("before the close, the issue's sequence = %d, want %d", got, sequence)
+	}
+
+	answer := dispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{
+		"status": "done", "parent": issue.Key, "expected_sequence": sequence,
+	}, "alice")
+	closeCheckRefusal(t, answer, http.StatusConflict, "ISSUE_CHANGED")
+	if got := answer.Header().Get("Content-Type"); got != "application/json" {
+		t.Errorf("close refusal Content-Type = %q, want application/json", got)
+	}
+	closeCheckStatus(t, database, issue.Key, "triage", false)
+	if got := readIssueDetail(t, handler, issue.Key).LastSeq; got <= sequence {
+		t.Errorf("after settlement, the issue's sequence = %d, want more than %d", got, sequence)
+	}
+	if got := countRows(t, database, `select count(*) from issues where key = $1 and parent_key is null`, issue.Key); got != 1 {
+		t.Error("the refused close changed the issue's parent")
+	}
+	var number int
+	var saved string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select number, markdown from artifact_versions where artifact_id = $1 order by number desc limit 1
+	`, issue.PrimaryArtifactID).Scan(&number, &saved); err != nil {
+		t.Fatalf("read the latest saved spec version: %v", err)
+	}
+	if number != version+1 || saved != pending {
+		t.Errorf("latest spec version = %d, %q; want version %d holding %q", number, saved, version+1, pending)
+	}
+
+	retry := dispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{
+		"status": "done", "parent": issue.Key, "expected_sequence": readIssueDetail(t, handler, issue.Key).LastSeq,
+	}, "alice")
+	closeCheckRefusal(t, retry, http.StatusBadRequest, "PARENT_INPUT", "own parent")
+	closeCheckStatus(t, database, issue.Key, "triage", false)
+}
+
 func TestLinkingAMergedPullRequestWithoutVerificationCanCloseInOnePatch(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

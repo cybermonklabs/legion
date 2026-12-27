@@ -17,7 +17,6 @@ type corpusTable struct {
 	serveHTTP       map[corpusSite]string
 	carryHelpers    map[string]corpusResult
 	translations    map[corpusSite]corpusTranslation
-	guard           map[corpusSite]string
 	joins           map[corpusSite]corpusResult
 	results         map[corpusSite]corpusResult
 	rewrites        map[corpusSite]corpusResult
@@ -28,7 +27,6 @@ type corpusTable struct {
 	calls           map[corpusSite]corpusCall
 	contexts        map[string]corpusResult
 	seams           map[string]string
-	resultOnlyFuncs map[string]string
 	resultOnly      map[string]string
 	notFoundReads   map[string]string
 	mappings        []corpusMapping
@@ -51,12 +49,6 @@ const paramSentReason = "the corpus's timeouts.queueAround hands its func value 
 	"statement_timeout and of the placeholder dispatch.statement_timeout_before, which change nothing another transaction reads and write no row"
 
 var (
-	frameResultOnlyFuncs = map[string]string{
-		"fmt.Errorf":    "it answers a new error and writes nowhere else",
-		"errors.Is":     "it answers a bool and writes nothing",
-		"errors.Unwrap": "it answers the wrapped error and writes nothing",
-		"errors.Join":   "it answers a new error and writes nowhere else",
-	}
 	frameResultOnly = map[string]string{
 		"strings":                   "its functions compute their result from their arguments",
 		"strconv":                   "its functions compute their result from their arguments",
@@ -219,54 +211,44 @@ type corpusWrite struct {
 var corpusTables = map[string]corpusTable{
 	"sinkwrap": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 	},
 	"sinkmsg": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 	},
 	"sinkfall": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 	},
 	"sinkctx": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 	},
 	"sinkglobal": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 	},
 	"sinkreassign": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 	},
 	"sinkserved": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 	},
 	"rowparam": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 	},
 	"rowdispatch": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 	},
 	"builtsql": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 		built: map[string]map[string]string{
@@ -284,7 +266,6 @@ var corpusTables = map[string]corpusTable{
 	},
 	"sinkstore": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		walk: map[string]corpusStop{
 			"api.server.recordFailure":     {kind: corpusDrops, reason: "a corpus row of the sinkstore tree: it keeps the rule's error in a server field"},
@@ -299,13 +280,11 @@ var corpusTables = map[string]corpusTable{
 	},
 	"judgestep": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 	},
 	"judgecarry": judgeCarryTable,
 	"writes": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		walk: map[string]corpusStop{
 			"api.server.storeTreesDetached": {kind: corpusDrops,
@@ -396,61 +375,51 @@ var corpusTables = map[string]corpusTable{
 	},
 	"writesformat": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      writesFormatResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 	},
 	"writestee": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      writesTeeResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 	},
 	"writeshanded": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      writesHandedResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 	},
 	"writesrequest": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      writesRequestResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 	},
 	"writesslice": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      writesSliceResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 	},
 	"writeskept": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      writesKeptResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 	},
 	"writesboxed": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      writesBoxedResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 	},
 	"writesfunc": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      writesFuncResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 	},
 	"writespool": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      writesFuncResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 	},
 	"writesparam": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      writesFuncResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 		paramSent: map[string]ParamSent{
@@ -474,19 +443,16 @@ var corpusTables = map[string]corpusTable{
 	},
 	"writesmethodexpr": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      writesKeptResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 	},
 	"writeslog": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      writesLogResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 	},
 	"unread": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		seams: map[string]string{
 			"api.lockHook": "a hook only the package's test file stores, to stand in for the lock's holder in a test",
@@ -517,7 +483,6 @@ var corpusTables = map[string]corpusTable{
 	},
 	"sink": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		statusReaders: map[string]string{
 			"net/http.Error":        "argument 2",
@@ -544,7 +509,6 @@ var corpusTables = map[string]corpusTable{
 	},
 	"mapping": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		oneRow: map[string]map[string]string{
 			"api.readOneRowPinned": {"7e8dab0c9c5ac4b5": "the subselect (select 1 as x) answers one row, and limit 1 keeps it"},
@@ -571,12 +535,10 @@ var corpusTables = map[string]corpusTable{
 	},
 	"layers": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 	},
 	"site": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		sites: map[string]map[string]corpusCount{
 			"api.server.createProject":     {"PROJECT_EXISTS": {count: 2, reason: "a corpus row of the site tree"}},
@@ -585,7 +547,6 @@ var corpusTables = map[string]corpusTable{
 	},
 	"literal": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		walk: map[string]corpusStop{
 			"the function literal #1 in api.server.retryWalked": {kind: corpusHolds, reason: "a corpus row of the literal tree"},
@@ -607,7 +568,6 @@ var corpusTables = map[string]corpusTable{
 	},
 	"route": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		routes: map[string]map[string]corpusStop{
 			"POST /api/v2/route/plain": {"plantstore.Store.Mark": {kind: corpusHolds, reason: "a corpus row of the route tree"}},
@@ -623,7 +583,6 @@ var corpusTables = map[string]corpusTable{
 	},
 	"atcall": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		atCalls: map[corpusSite][]string{
 			{function: "api.server.judgeHeld", form: "ruleAtCallOf", ordinal: 1}:          {"plantstore.Store.Hold"},
@@ -698,7 +657,6 @@ var corpusTables = map[string]corpusTable{
 	},
 	"holds": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		walk: map[string]corpusStop{
 			"api.checkWords":             {kind: corpusHolds, reason: "a corpus row of the holds tree"},
@@ -721,7 +679,6 @@ var corpusTables = map[string]corpusTable{
 	},
 	"drops": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		walk: map[string]corpusStop{
 			"api.scanPage":                 {kind: corpusDrops, reason: "it refuses nothing a write answers: its caller logs a page it could not scan and goes on"},
@@ -773,7 +730,6 @@ var corpusTables = map[string]corpusTable{
 	},
 	"nostop": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		renderings: map[string]CarryEntry{
 			"api.namingLost.Error": {Code: "c85022b30069c1db", Reason: "viewerReads only filters which people of the project it renders; " +
@@ -820,7 +776,6 @@ var corpusTables = map[string]corpusTable{
 	},
 	"shared": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 		requestScoped: map[string]string{
@@ -833,7 +788,6 @@ var corpusTables = map[string]corpusTable{
 	},
 	"readfirst": {
 		statusAnswerers: frameStatusAnswerers,
-		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
 		rowIndependent:  map[string]string{},

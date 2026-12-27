@@ -308,10 +308,11 @@ func (o *readOrder) refusingCondition(statement *ast.IfStmt, previous ast.Stmt, 
 
 func (o *readOrder) refusingOperand(operand ast.Expr, assigned ast.Stmt, in branch) bool {
 	negated, ok := ast.Unparen(operand).(*ast.UnaryExpr)
-	if !ok || negated.Op != token.NOT {
-		return false
-	}
-	switch x := ast.Unparen(negated.X).(type) {
+	return ok && negated.Op == token.NOT && o.refusedWhereFalse(negated.X, assigned, in)
+}
+
+func (o *readOrder) refusedWhereFalse(value ast.Expr, assigned ast.Stmt, in branch) bool {
+	switch x := ast.Unparen(value).(type) {
 	case *ast.CallExpr:
 		return o.refuser(x, in.flags)
 	case *ast.Ident:
@@ -508,19 +509,15 @@ func (o *readOrder) checkStatement(n *node, statement ast.Stmt) (check string, b
 	if ifStmt.Init != nil {
 		before = append(before, ifStmt.Init)
 	}
-	fault := func(at ast.Expr, message string) {
-		faults = append(faults, finding{at: at.Pos(), check: checkRule, subject: n.function(), message: "an operand of the condition of its read check, " +
-			types.ExprString(at) + ", " + message + ": only a refusal may come of an operand of the check's condition, as of a return before it"})
-	}
 	var operands []ast.Expr
 	for _, term := range disjuncts(ifStmt.Cond) {
 		if check, c, skips := o.checkTerm(n, term); check != "" {
 			for _, guard := range skips {
-				fault(guard, "skips the check where it is false")
+				faults = append(faults, conditionFault(n, guard, "skips the check where it is false"))
 			}
 			for _, operand := range operands {
 				if !o.refusingOperand(operand, ifStmt.Init, branch{}) {
-					fault(operand, "takes the branch with no refusal of its own")
+					faults = append(faults, conditionFault(n, operand, "takes the branch with no refusal of its own"))
 				}
 			}
 			return check, before, append(faults, o.operandFaults(n, c)...), true
@@ -529,6 +526,11 @@ func (o *readOrder) checkStatement(n *node, statement ast.Stmt) (check string, b
 		operands = append(operands, term)
 	}
 	return "", nil, nil, false
+}
+
+func conditionFault(n *node, operand ast.Expr, message string) finding {
+	return finding{at: operand.Pos(), check: checkRule, subject: n.function(), message: "an operand of the condition of its read check, " +
+		types.ExprString(operand) + ", " + message + ": only a refusal may come of an operand of the check's condition, as of a return before it"}
 }
 
 func (o *readOrder) checkTerm(n *node, term ast.Expr) (check string, c *ast.CallExpr, skips []ast.Expr) {
@@ -659,11 +661,17 @@ func (o *readOrder) helperFirst(h *node) readFirstOf {
 		}
 		returned, isReturn := statement.(*ast.ReturnStmt)
 		if isReturn && len(returned.Results) == 1 {
-			var before []ast.Node
+			var before []ast.Expr
 			for _, term := range conjuncts(returned.Results[0]) {
 				if c, isCall := ast.Unparen(term).(*ast.CallExpr); isCall {
 					if fn := o.c.calledFunc(c); fn != nil && funcName(fn) == readCheckName {
-						read.faults = append(read.faults, o.before(h, before)...)
+						for _, operand := range before {
+							faults := o.before(h, []ast.Node{operand})
+							if len(faults) == 0 && !o.refusedWhereFalse(operand, in.previous, in) {
+								faults = []finding{conditionFault(h, operand, "skips the check where it is false")}
+							}
+							read.faults = append(read.faults, faults...)
+						}
 						read.faults = append(read.faults, o.operandFaults(h, c)...)
 						read.found = []string{h.name + " " + readCheckName}
 						return read

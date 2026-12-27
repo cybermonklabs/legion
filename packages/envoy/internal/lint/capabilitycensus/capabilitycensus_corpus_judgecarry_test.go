@@ -2,7 +2,6 @@ package capabilitycensus
 
 var judgeCarryTable = corpusTable{
 	statusAnswerers: frameStatusAnswerers,
-	resultOnlyFuncs: frameResultOnlyFuncs,
 	resultOnly:      frameResultOnly,
 	contexts: map[string]corpusResult{
 		"api.callerContext":      {reason: "it adds the caller's name, a plain string, which carries no refusal", code: "f042034d2ec1e6f7"},

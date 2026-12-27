@@ -659,7 +659,7 @@ func TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 		{ahead: new(0), issuePatchRow: issuePatchRow{name: "close-proposed-parent-depth", issue: matrixIssue(matrixAssigned),
 			body: map[string]any{"status": "done", "parent": matrixIssue(matrixDeepBottom)}, verdict: "denied", code: "PARENT_TOO_DEEP", status: http.StatusConflict, refusal: "PARENT_TOO_DEEP"}},
 		{ahead: new(0), issuePatchRow: issuePatchRow{name: "close-proposed-parent-cycle", issue: matrixIssue(matrixDeepRoot),
-			body: map[string]any{"status": "done", "parent": matrixIssue(matrixDeepRoot + 1)}, verdict: "denied", code: "ISSUE_CYCLE", status: http.StatusConflict, refusal: "ISSUE_CYCLE"}},
+			body: map[string]any{"status": "done", "parent": matrixIssue(matrixDeepRoot + 1)}, verdict: "at-call", code: "ISSUE_CHANGED", reason: "RULE_AT_CALL", status: http.StatusConflict, refusal: "ISSUE_CYCLE"}},
 		{ahead: new(0), issuePatchRow: issuePatchRow{name: "status-current-sequence", issue: matrixIssue(matrixCascadeParent),
 			body: map[string]any{"status": "done", "include_children": true}, verdict: "at-call", code: "ISSUE_CHANGED", reason: "RULE_AT_CALL", status: http.StatusOK}},
 		{edit: unsettledEdit, ahead: new(0), issuePatchRow: issuePatchRow{name: "status-current-sequence-pending", issue: matrixIssue(matrixAssigned),
@@ -691,7 +691,7 @@ func TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 				t.Fatalf("the check left settlement owed %t (%v), want %t", owed, err, row.edit != "")
 			}
 			call := rig.makeCall(t, rig.class, "dispatch_issue_update", callArguments(targets, row.body), nil)
-			requireStepAsCall(t, row.name, step, call, matrixWant{status: row.status})
+			requireStepAsCall(t, row.name, step, call, matrixWant{})
 			if call.status != row.status || call.code != row.refusal {
 				t.Errorf("the close call answered %d %s, want %d %s", call.status, call.body, row.status, row.refusal)
 			}
@@ -892,6 +892,40 @@ func TestACallValueTheToolSpecRefusesIsRefusedWithNoVerdict(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestACapabilityCheckRequiresACommandBeforeItPlansTheCall(t *testing.T) {
+	t.Parallel()
+	rig := newCapabilityRig(t, testServerOptions{})
+	writer := rig.class(t, "person-broker")
+	for _, row := range []struct {
+		name string
+		body map[string]any
+		code string
+	}{
+		{"an empty body", map[string]any{}, "INVALID_BODY"},
+		{"a call with no command", map[string]any{"targets": map[string]string{"issue": capabilityTitled}, "policy": map[string]any{"title": "Renamed by no command"}}, "INVALID_BODY"},
+		{"an empty command", map[string]any{"command": ""}, "INVALID_BODY"},
+		{"a null command", map[string]any{"command": nil}, "INVALID_BODY"},
+		{"no command and actor in targets", map[string]any{"targets": map[string]string{"actor": brokerTestSession}}, "INVALID_BODY"},
+		{"a command of the wrong kind", map[string]any{"command": 5}, "INVALID_JSON"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			response := rig.send(t, writer, row.body, nil).response
+			refusal := decodeBody[refusalAnswer](t, response)
+			if response.Code != http.StatusBadRequest || refusal.Code != row.code || !strings.Contains(refusal.Error, "command") {
+				t.Fatalf("%s answered %d %s, want 400 %s naming command", row.name, response.Code, response.Body, row.code)
+			}
+		})
+	}
+	t.Run("a command path no binding holds", func(t *testing.T) {
+		const command = "issue no-such-command"
+		answer := rig.ask(t, writer, command, map[string]string{"issue": capabilityTitled}, nil).answer
+		if answer.Command != command || answer.Decision != "at-call" || len(answer.Steps) != 0 ||
+			len(answer.Gaps) != 1 || answer.Gaps[0].Reason != "NO_DECLARATION" || answer.Gaps[0].Input != command {
+			t.Errorf("%s answered %+v, want decision at-call and one NO_DECLARATION gap naming the command", command, answer)
+		}
+	})
 }
 
 func TestACallWithoutItsProseIsJudged(t *testing.T) {

@@ -452,12 +452,13 @@ export const REFERENCE_TARGETS_MAX = 256;
 
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
- * different for every new press. Dispatch accepts it, optionally, on every `POST` and `PATCH`
- * route (`PUT` and `DELETE` are idempotent already): a repeat with the same key and the same
- * request, once the first has finished, is answered with the first's stored status and body and
- * `IDEMPOTENCY_REPLAYED_HEADER`, and runs nothing again; the same key with a different request is
- * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still running (within
- * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
+ * different for every new press. Dispatch accepts it, optionally, on `POST` and `PATCH` routes
+ * and v2-bound `PUT` and `DELETE` routes, unless declared with `NoRequestKey`. A repeat with the
+ * same key and request, once the first has finished and subject to the read checks below, is
+ * answered with the first's stored status and body and `IDEMPOTENCY_REPLAYED_HEADER`, and runs
+ * nothing again; the same key with a different request is `422 IDEMPOTENCY_KEY_REUSED`; the same key while the
+ * first is still running (within `IDEMPOTENCY_LEASE_MS`) is
+ * `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
  * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
  * again - unless the first attempt's write committed before its answer was lost, which a repeat
  * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A `POST /api/v1/definitions` that has called
@@ -477,8 +478,18 @@ export const REFERENCE_TARGETS_MAX = 256;
  * `409 IDEMPOTENCY_KEY_COMMITTED`. `POST /api/v1/issues/{key}/status-change` keeps a recovery
  * point too: a repeat of a finished call answers its `200` from what its steps stored, each issue
  * as its step's write answered it, and a repeat that takes the key of a call that stopped runs
- * only the steps the point does not hold. Where a first answer was a comment or an issue message,
- * eight routes answer its repeat with that post read afresh, under the first answer's status: a
+ * only the steps the point does not hold. On the comment, message, ask and result writes that
+ * hide unreadable rows, a repeat must pass the caller credential's current read check before
+ * replaying an answer kept after that check, recovering a key or answering a committed key.
+ * An unreadable row receives exactly the route's missing-row answer instead. A kept refusal
+ * made before the read check may replay without it because it reveals nothing of the row;
+ * `KEY_REUSED`, in-flight, expired and abandoned keys keep their ordinary handling. These rules
+ * apply only once the request reaches the keyed layer. An outer sight or approve-only gate may
+ * answer before looking up the key, with no key echo or replay header. Keys an older build kept
+ * without a read-check marker are treated as kept after the check. Thus a legacy kept refusal
+ * for a missing id can become the missing-row answer for the rest of its 24-hour key window.
+ * Where a first answer was a comment or an issue message, eight routes answer its repeat with
+ * that post read afresh, under the first answer's status, subject to those read checks: a
  * comment's edit, resolve, reopen, accept and reject, an issue message's edit, and a session's
  * reply to a comment or a message. Any other stored success is not replayed once it holds a
  * comment or an issue message that is deleted (an object whose own id is the post, such as a
@@ -486,9 +497,12 @@ export const REFERENCE_TARGETS_MAX = 256;
  * first answer's status with `IDEMPOTENCY_ANSWER_NOT_KEPT`, and where one of the five routes above
  * answers a repeat of an answer a delete so ended from what it made, that replay keeps none of the
  * first answer's other members, such as its `advice`. A post named only in a text, a citation,
- * holds no part of it and ends nothing, and a stored refusal is replayed as it was. A write
- * without the header is run as it always was, with no replay (the IETF `Idempotency-Key` draft;
- * Google AIP-155).
+ * holds no part of it and ends nothing. Stored refusals replay unchanged only where the read
+ * rules above permit them. On the pre-read kept-answer branch alone, the stored
+ * `Dispatch-Token-Expires` is omitted so the current caller's expiry header stands; the
+ * read-check refusal path normalizes `Vary` as the stored replay does. Other replay-header
+ * behavior is unchanged. A write without the header is run as it always was, with no replay
+ * (the IETF `Idempotency-Key` draft; Google AIP-155).
  */
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
 

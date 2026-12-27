@@ -10,7 +10,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/me/capability-checks", Auth: authAny, Versions: onlyV2,
 		Sight:    sightOwn,
-		Resource: "capability-checks", Kind: kindComputation, CallerIntrospection: true, NoRequestKey: true,
+		Resource: "capability-checks", Kind: kindComputation, CallerIntrospection: true, NoRequestKey: true, NoSession: true,
 		Description: "Ask whether this request's credential may make one command's call. command is a tool spec's " +
 			"name (dispatch_issue_update) or a route's command binding path (a path with a space); targets maps the " +
 			"call's arguments that name an object to the reference the caller would send, unresolved; policy maps its " +
@@ -26,11 +26,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"decides. Each gap is a part of the call no step covers: NO_DECLARATION for a command no declaration " +
 			"holds, or a step's route no judge covers, INPUT_NOT_DECLARED for an argument no step reads, and " +
 			"ROUTE_NOT_CHOSEN where the arguments fill no route. decision is denied if a step is denied, else " +
-			"at-call if a step is at-call or a gap exists, else allowed. A value the tool spec refuses, a call naming " +
-			"more or fewer than one of a set of arguments it takes one of, a name in both targets and policy, and an " +
-			"actor in targets are 400 INVALID_BODY, with no verdict. A required argument left out is judged as the " +
-			"call's body without it. Every credential class gets an answer; the answer is advice and authorizes no " +
-			"call. The route writes nothing, and an Idempotency-Key changes nothing and is stored nowhere.",
+			"at-call if a step is at-call or a gap exists, else allowed. A body that names no command, a value the " +
+			"tool spec refuses, a call naming more or fewer than one of a set of arguments it takes one of, a name in " +
+			"both targets and policy, and an actor in targets are 400 INVALID_BODY, with no verdict. The body of a " +
+			"comment, a message or a handoff may be left out: the verdict then assumes the call gives a valid one. " +
+			"Every credential class gets an answer; the answer is advice and authorizes no call. The route writes " +
+			"nothing, and an Idempotency-Key changes nothing and is stored nowhere.",
 		Handler: s.postCapabilityCheck,
 		Body:    requestBody{Kind: bodyJSON, Type: capabilityCheckRequest{}},
 		Shape:   routeShape{Status: http.StatusOK, Response: capabilityCheckAnswer{}},

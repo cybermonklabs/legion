@@ -447,17 +447,17 @@ func init() {
 	}
 }
 
-func handlerSite() string {
+func handlerSite(writers ...string) string {
 	var callers [32]uintptr
 	frames := runtime.CallersFrames(callers[:runtime.Callers(1, callers[:])])
 	writing := false
 	for {
 		frame, more := frames.Next()
+		function := frame.Function[strings.LastIndexByte(frame.Function, '/')+1:]
 		switch {
-		case handlerErrorWriters[frame.Function]:
+		case handlerErrorWriters[frame.Function], slices.Contains(writers, function):
 			writing = true
 		case writing:
-			function := frame.Function[strings.LastIndexByte(frame.Function, '/')+1:]
 			return function + ":" + strconv.Itoa(frame.Line)
 		}
 		if !more {

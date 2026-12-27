@@ -101,11 +101,14 @@ func (s *server) judgeAskHandOn(ctx context.Context, q queryer, caller ruleCalle
 	if err := askedOfRefusal(named); err != nil {
 		return err
 	}
-	if _, err := allowedProjectLogin(ctx, q, named, askProjectUnlessHidden(ctx, q, id)); err != nil {
-		return err
-	}
 	unlocked, err := s.loadAsk(ctx, q, id)
 	if err != nil {
+		return err
+	}
+	if _, err := allowedProjectLogin(ctx, q, named, func() (string, error) {
+		project, _, err := askProject(ctx, q, id)
+		return project, err
+	}); err != nil {
 		return err
 	}
 	if err := openOwnerRefusal(ctx, q, ownerOf(unlocked.IssueKey, unlocked.ArtifactID), refusedWhenClosed); err != nil {
@@ -144,7 +147,7 @@ func (s *server) judgeAskReword(ctx context.Context, q queryer, caller ruleCalle
 		}
 	}
 	var asThePerson *model.Actor
-	if caller.credential.Holds(model.ScopePerson) && !caller.personPod() {
+	if actsAsPerson(caller.credential.Holds(model.ScopePerson), caller.personPod()) {
 		person, err := stepActingPerson(caller, step)
 		if err != nil {
 			return nil, err
@@ -222,8 +225,7 @@ func (s *server) judgeAskResolve(ctx context.Context, q queryer, caller ruleCall
 	if err != nil {
 		return nil, err
 	}
-	if writer.actor.Kind == "session" && caller.credential.Holds(model.ScopePerson) && !caller.personPod() &&
-		!ask.Author.SameAs(writer.actor) {
+	if askCloserActsAsPerson(writer.actor, caller.credential.Holds(model.ScopePerson), caller.personPod()) && !ask.Author.SameAs(writer.actor) {
 		person, err := stepActingPerson(caller, step)
 		if err != nil {
 			return nil, err
@@ -398,9 +400,7 @@ func (s *server) judgeAskFollower(ctx context.Context, q queryer, caller ruleCal
 		input, _ := step.decoded.body.(actorInput)
 		named := input.Actor
 		asTheSession, sessionErr := sessionActorOf(caller.actor, named)
-		switch {
-		case sessionErr == nil && asTheSession.ID == sessionID:
-		case caller.credential.Holds(model.ScopePerson):
+		if askFollowerActsAsPerson(asTheSession, sessionErr, caller.credential.Holds(model.ScopePerson), sessionID) {
 			acting, err := stepActingPerson(caller, step)
 			if err != nil {
 				return nil, err
@@ -408,8 +408,8 @@ func (s *server) judgeAskFollower(ctx context.Context, q queryer, caller ruleCal
 			if _, err := actSessionOf(acting, named); err != nil {
 				return nil, err
 			}
-		default:
-			return nil, followerRefusal(asTheSession, sessionErr, sessionID)
+		} else if err := followerRefusal(asTheSession, sessionErr, sessionID); err != nil {
+			return nil, err
 		}
 	}
 	if _, _, err := s.loadAskOwnerAndScope(ctx, q, askID); err != nil {

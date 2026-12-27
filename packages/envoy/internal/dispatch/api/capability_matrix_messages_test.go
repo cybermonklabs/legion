@@ -91,6 +91,33 @@ func TestCapabilityMatrixMessages(t *testing.T) {
 	})
 }
 
+func TestCapabilityAgentMessageReplyUsesOriginalReadAuthority(t *testing.T) {
+	t.Parallel()
+	fill := capabilityMatrixFixture(t)
+	for _, row := range []struct {
+		name, parent string
+		want         matrixWant
+	}{
+		{"unreadable-conversation", matrixMessageID(matrixDirectMessage), matrixWant{
+			verdict: "at-call", reason: "TARGET_NOT_READABLE", status: http.StatusCreated}},
+		{"readable-conversation", matrixMessageID(matrixStatedDirectMessage), wantAllowed()},
+		{"another-conversation", matrixMessageID(matrixRootMessage), wantDenied("MESSAGE_INPUT")},
+		{"missing-parent", capabilityMissingID, wantDenied("MESSAGE_INPUT")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newCapabilityMatrixRig(t, fill, capabilityMatrixFamilies["messages"], "person-broker")
+			want := row.want
+			rig.run(t, capabilityMatrixCase{
+				tool: "dispatch_send_to_agent", state: row.name,
+				targets:  map[string]string{"session": matrixRecipient},
+				policy:   map[string]any{"delivery": "btw", "in_reply_to": row.parent},
+				withheld: matrixPostBody,
+				want:     func(credentialClass) matrixWant { return want },
+			})
+		})
+	}
+}
+
 func matrixMessagesListener(t *testing.T, calls *atomic.Int64) *httptest.Server {
 	t.Helper()
 	live := true
@@ -341,7 +368,8 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 		want: matrixMessagesWant(matrixPersonRouteGate, wantAllowed(), nil)},
 	{tool: "dispatch_send_to_agent", state: "reply-in-its-conversation",
 		targets: map[string]string{"session": matrixRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixDirectMessage)},
-		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate, wantAllowed(), nil)},
+		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate,
+			matrixWant{verdict: "at-call", reason: "TARGET_NOT_READABLE", status: http.StatusCreated}, nil)},
 	{tool: "dispatch_send_to_agent", state: "reply-outside-its-conversation",
 		targets: map[string]string{"session": matrixRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixRootMessage)},
 		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate, wantDenied("MESSAGE_INPUT"), nil)},

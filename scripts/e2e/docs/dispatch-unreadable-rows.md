@@ -3,7 +3,8 @@
 - `dispatch-unreadable-rows.sh`
 
   A caller who may not read a row, one of a project it does not read or one of no project whose conversation access refuses it, gets, from each Dispatch write route whose worker `/api/v1` and `/api/v2` share, the answer of an id that no row holds, and a caller who may read the row gets the base build's answer.
-  The base is the build of the head's merge base with `main`; the proof starts it and the head's build, and runs only by workflow dispatch on a branch.
+  The base is the build of the head's merge base with `main`; the proof starts it and the head's build when invoked as shown below.
+  No workflow invokes this script.
 
 ```sh
 LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable' \

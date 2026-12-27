@@ -29,7 +29,7 @@ func (s *server) judgeIssueMessage(ctx context.Context, q queryer, caller ruleCa
 		}
 	}
 	key := step.path.PathValue("key")
-	return s.judgeMessageCreate(ctx, q, actor, &key, input, step.memberSent("body"))
+	return s.judgeMessageCreate(ctx, q, caller, actor, &key, input, step.memberSent("body"))
 }
 
 func (s *server) judgeAgentMessage(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
@@ -41,10 +41,10 @@ func (s *server) judgeAgentMessage(ctx context.Context, q queryer, caller ruleCa
 	if !step.memberSent("delivery") {
 		input.Delivery = "btw"
 	}
-	return s.judgeMessageCreate(ctx, q, actor, nil, input.messageTo(step.path.PathValue("session_id")), step.memberSent("body"))
+	return s.judgeMessageCreate(ctx, q, caller, actor, nil, input.messageTo(step.path.PathValue("session_id")), step.memberSent("body"))
 }
 
-func (s *server) judgeMessageCreate(ctx context.Context, q queryer, actor model.Actor, issueKey *string, input createMessageInput, bodySent bool) (*ruleAtCall, error) {
+func (s *server) judgeMessageCreate(ctx context.Context, q queryer, caller ruleCaller, actor model.Actor, issueKey *string, input createMessageInput, bodySent bool) (*ruleAtCall, error) {
 	if bodySent {
 		body, err := messageBody(input.Body, apicode.InvalidMessage)
 		if err != nil {
@@ -58,6 +58,11 @@ func (s *server) judgeMessageCreate(ctx context.Context, q queryer, actor model.
 	parent, err := loadMessageReplyParent(ctx, q, issueKey, input.Target, input.InReplyTo)
 	if err != nil {
 		return nil, err
+	}
+	if parent.ID != "" {
+		if err := originalReferenceReadable(ctx, q, caller, projectPathMessage, stepPath{"id": parent.ID}); err != nil {
+			return nil, err
+		}
 	}
 	if err := withdrawnMessageRefusal(parent.Deleted); err != nil {
 		return nil, err

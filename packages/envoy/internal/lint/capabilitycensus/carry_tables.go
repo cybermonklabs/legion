@@ -450,9 +450,6 @@ var carryResults = map[SiteKey]ResultCarry{
 	{Function: "api.server.projectScopeRefusal", Form: "api.server.secondProjectResolverFor", Ordinal: 1}: {Reason: "projectResolver is a func whose error is the read of the row's project; the function calls it and returns its error before any other use of the result", Code: "f4f4b59f834e96c2"},
 	{Function: "api.server.controllerAdmissionFor", Form: "api.server.resolverOf", Ordinal: 1}: {Reason: "the projectResolver is called only after the addressed and " +
 		"caller-proof checks; its error is returned before controllerRole is read, and only the project's string is kept in the admission", Code: "35cb6827ac28a7ef"},
-	{Function: "api.server.judgeAskHandOn", Form: "api.askProjectUnlessHidden", Ordinal: 1}: {Reason: "the closure answers the path's ask's project, or " +
-		"\"\" where ctx marks the ask hidden, and askProject's read error; the judge hands it to allowedProjectLogin alone, which calls it only for a " +
-		"restricted member and returns its error at once, and the judge returns allowedProjectLogin's error", Code: "d399fcdad3667ff7"},
 	{Function: "api.server.judgeAskCreate", Form: "api.askOwnerProject", Ordinal: 1}: {Reason: "the closure answers the path's owner's project, or \"\" " +
 		"where ctx marks the path's target hidden, and graphstore.ScopeOf's read error; the judge hands it to allowedProjectLogin alone, which calls it " +
 		"only for a restricted member and returns its error at once, and the judge returns allowedProjectLogin's error", Code: "ac7891d4e094fa94"},

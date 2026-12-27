@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -43,6 +44,10 @@ func (s *server) postCapabilityCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request := v2Body[capabilityCheckRequest](r)
+	if request.Command == "" {
+		writeError(w, r, apicode.InvalidBody, "command is required")
+		return
+	}
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)

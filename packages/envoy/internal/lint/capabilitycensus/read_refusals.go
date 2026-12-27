@@ -152,18 +152,6 @@ type codeRef struct {
 	read  bool
 }
 
-func (c codeRef) withStatus(status int) codeRef {
-	codes := make([]code, len(c.codes))
-	for index, each := range c.codes {
-		if each.key() != "" {
-			each.status = status
-		}
-		codes[index] = each
-	}
-	c.codes = codes
-	return c
-}
-
 func (r *reader) madeIn(n *node, root ast.Node) []made {
 	info := r.pass.TypesInfo
 	excluded := map[*ast.Ident]bool{}

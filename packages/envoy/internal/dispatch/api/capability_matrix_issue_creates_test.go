@@ -33,6 +33,44 @@ func TestCapabilityMatrixIssueCreatesByNarrowedCredentials(t *testing.T) {
 	runCapabilityMatrixClassesApart(t, "issue-creates")
 }
 
+func TestCapabilityIssueCreateReferencesUseOriginalReadAuthority(t *testing.T) {
+	t.Parallel()
+	fill := capabilityMatrixFixture(t)
+	for _, reference := range []struct {
+		field, code string
+	}{
+		{"parent", "PARENT_INPUT"},
+		{"blocked_by", "BLOCKED_BY_INPUT"},
+	} {
+		t.Run(reference.field, func(t *testing.T) {
+			for _, row := range []struct {
+				name, class, target string
+				want                matrixWant
+			}{
+				{"listed-private-reference", "project-scoped-unseen", matrixIssueCreatesParent, wantDenied(reference.code)},
+				{"unlisted-private-reference", "person-broker", matrixIssueCreatesParent, wantDenied(reference.code)},
+				{"missing-reference", "project-scoped-unseen", matrixIssueCreatesPrivate + "-999", wantDenied(reference.code)},
+				{"readable-reference", "project-scoped-unseen", capabilityTitled, wantAllowed()},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					rig := newCapabilityMatrixRig(t, fill, capabilityMatrixFamilies["issue-creates"], row.class)
+					policy := map[string]any{"project": brokerTestProject, "title": "A create with a body reference", "force": true}
+					if reference.field == "parent" {
+						policy[reference.field] = row.target
+					} else {
+						policy[reference.field] = []any{row.target}
+					}
+					want := row.want
+					rig.run(t, capabilityMatrixCase{
+						tool: "dispatch_issue", state: row.name, policy: policy,
+						want: func(credentialClass) matrixWant { return want }, unseen: &want,
+					})
+				})
+			}
+		})
+	}
+}
+
 func fillCapabilityMatrixIssueCreates(t *testing.T, fill capabilityMatrixFill) error {
 	requireTaken(t, "create project "+matrixIssueCreatesPrivate, fill.asPerson(t, http.MethodPost, "/api/v1/projects",
 		map[string]any{"key": matrixIssueCreatesPrivate, "name": matrixIssueCreatesPrivate}), http.StatusCreated)

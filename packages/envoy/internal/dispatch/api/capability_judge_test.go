@@ -384,19 +384,23 @@ func TestACloseThatNamesAParentIsRefusedForTheParentByItsJudgeAndItsCall(t *test
 		verdict     string
 		code        string
 		status      int
+		previewCode string
 	}{
-		{"a parent at the depth cap", matrixIssue(matrixAssigned), matrixIssue(matrixDeepBottom), "denied", "PARENT_TOO_DEEP", http.StatusConflict},
-		{"its own child", matrixIssue(matrixDeepRoot), matrixIssue(matrixDeepRoot + 1), "denied", "ISSUE_CYCLE", http.StatusConflict},
-		{"itself", matrixIssue(matrixAssigned), matrixIssue(matrixAssigned), "denied", "PARENT_INPUT", http.StatusBadRequest},
-		{"a parent no issue has", matrixIssue(matrixAssigned), matrixIssue(999), "denied", "PARENT_INPUT", http.StatusBadRequest},
-		{"a parent its caller may not read", matrixIssue(matrixAssigned), matrixIssuesPrivate + "-1", "denied", "PARENT_INPUT", http.StatusBadRequest},
-		{"no parent", matrixIssue(matrixAssigned), nil, "allowed", "", http.StatusOK},
+		{"a parent at the depth cap", matrixIssue(matrixAssigned), matrixIssue(matrixDeepBottom), "denied", "PARENT_TOO_DEEP", http.StatusConflict, "PARENT_TOO_DEEP"},
+		{"its own child", matrixIssue(matrixDeepRoot), matrixIssue(matrixDeepRoot + 1), "denied", "ISSUE_CYCLE", http.StatusConflict, "PARENT_STATUS_CONFLICT"},
+		{"itself", matrixIssue(matrixAssigned), matrixIssue(matrixAssigned), "denied", "PARENT_INPUT", http.StatusBadRequest, ""},
+		{"a parent no issue has", matrixIssue(matrixAssigned), matrixIssue(999), "denied", "PARENT_INPUT", http.StatusBadRequest, ""},
+		{"a parent its caller may not read", matrixIssue(matrixAssigned), matrixIssuesPrivate + "-1", "denied", "PARENT_INPUT", http.StatusBadRequest, ""},
+		{"no parent", matrixIssue(matrixAssigned), nil, "allowed", "", http.StatusOK, ""},
 	} {
 		preview := issuePatchRow{name: "a dry run of a close under " + each.name, issue: each.issue,
-			body: map[string]any{"status": "done", "dry_run": true, "parent": each.parent}, verdict: each.verdict, code: each.code, status: each.status, refusal: each.code}
+			body: map[string]any{"status": "done", "dry_run": true, "parent": each.parent}, verdict: "allowed", status: http.StatusOK}
+		if each.previewCode != "" {
+			preview.verdict, preview.code, preview.status, preview.refusal = "denied", each.previewCode, http.StatusConflict, each.previewCode
+		}
 		preview.run(t, rig)
-		update := preview
-		update.name, update.body = "an update that closes under "+each.name, map[string]any{"status": "done", "parent": each.parent}
+		update := issuePatchRow{name: "an update that closes under " + each.name, issue: each.issue,
+			body: map[string]any{"status": "done", "parent": each.parent}, verdict: each.verdict, code: each.code, status: each.status, refusal: each.code}
 		update.run(t, rig)
 	}
 }

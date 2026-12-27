@@ -9,7 +9,7 @@ The dashboard mints one per press and the `dispatch` CLI one per command's write
 Their retry rules are defined in [`keyed-write.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/dispatch/web/src/features/writes/keyed-write.ts) and [`dispatch-http.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy-client/src/dispatch-http.ts), using the helpers in [`dispatch-api-constants.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/dispatch-api-constants.ts) and [`dispatch-api-limits.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/dispatch-api-limits.ts).
 No route requires the header: a write without one runs as it always did, unkeyed; Legion's outbox sends a key on comment posts.
 On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already;
-on `/api/v2` they are keyed unless declared with `NoRequestKey`, so a repeated keyed `PUT` or `DELETE` is answered as its first was.
+on `/api/v2` they are keyed unless declared with `NoRequestKey`, so a repeated keyed `PUT` or `DELETE` follows the replay and read-authority rules below.
 The legacy-shaped delivery and Legion routes (`/api/v2/settings/delivery`, `/api/v2/projects/{key}/legion/…`) and the test hooks keep `/api/v1`'s rule.
 The privacy acknowledgement also runs unkeyed: a retry must check whether the project still has that open revision.
 A `/api/v2` `PUT` whose whole body equals the object's present state and fields, sent by the caller the object records as having set them (anyone, for an object that records no setter; for a credential request, a caller the broker would let decide it, `record.MayDecide`), answers `200` with the object and writes nothing (`putChangesNothing`), and it is held first to the scopes and authorities the write it stands in for needs, so a caller the write would not let write is refused as the write refuses it;
@@ -89,9 +89,21 @@ Each item below names a status and code, then its meaning.
 
 - The first answer, with `Idempotency-Replayed: ?1`
 
-  When a repeat is answered by replaying a stored answer (with the same run named in `Dispatch-Going-Run` or none, method, route, path values, query, media type and body), the layer returns the stored status, headers and body without running the handler again.
+  When a repeat is answered by replaying a stored answer (with the same run named in `Dispatch-Going-Run` or none, method, route, path values, query, media type and body), the layer returns the stored status, headers and body without running the handler again, subject to the read checks and response adjustments below.
   The stored headers leave out those of the first answer's connection (RFC 9110 section 7.6.1, [`hopheader`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/hopheader/hopheader.go)): `Connection`, each header it names, `Keep-Alive` and the other hop-by-hop headers, so the `Connection: close` of a first answer on a connection past its age (`maxConnAge`) does not close the connection that asks again, and a row that holds them is replayed without them.
   A repeat of an array or bodiless answer that sends the recipients preference gets the object described above instead, its audience read again from the stored event ids (`replayedWriteRecipients`, `deliverWriteAnswer`).
+  On comment, message, ask and result writes that hide unreadable rows, Dispatch checks what the current credential may read before replaying an answer kept after the handler's read check, recovering a key or answering a committed key (`answerHeldKey`, `requireCallerReads`).
+  A caller that cannot read the row receives exactly the route's answer for an id that no row holds, rather than the stored answer or `KEY_COMMITTED`.
+  Where the keyed layer makes that refusal, it echoes the key and sets `Idempotency-Replayed: ?1`.
+  A kept refusal made before the read check may replay without that check because it reveals nothing of the row.
+  `KEY_REUSED`, in-flight, expired and abandoned keys keep their ordinary handling.
+  These rules apply only to requests that reach the keyed layer: an outer sight gate or the approve-only ask gate can refuse a hidden row and a missing id before looking up, claiming or keeping a key, with neither a key echo nor a replay header.
+  A first request is claimed only where the same caller's missing-id request would be claimed.
+  Keys an older build kept without a read-check marker are treated as kept after the check.
+  For the rest of those keys' 24-hour window, a repeat for a missing id can therefore receive the route's missing-row answer instead of a legacy stored refusal made before the row was read.
+  Only on the pre-read kept-answer branch, Dispatch leaves out the stored `Dispatch-Token-Expires`, preserving the current caller's expiry header instead.
+  The read-check refusal path merges `Vary` members into the same single, deduplicated value as a stored replay.
+  These two header adjustments leave ordinary keyed replay unchanged.
   Before replaying a successful command plan review, Dispatch checks that the signed-in person still owns the run and can see every part of the saved plan, including the issue relationships it shows.
   If any part has become hidden, Dispatch answers `404 GOING_PLAN_NOT_FOUND` instead of sending the saved response.
   The first reversal receipt includes only rows whose issue and changed parent or blocker links the signed-in owner can see.
@@ -154,7 +166,7 @@ A repeat of a write that committed can answer from its recovery point; if the ke
 This build's `test` handoff waits for nothing (the check states settler); the layer keeps the rule for a release whose handoff waits.
 Four kinds of write that deliver to sessions keep their own recovery point beside the key, so a repeat of `POST /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST /api/v1/issues/{key}/messages`, or a comment (`POST /api/v1/issues/{key}/comments`, `POST /api/v1/artifacts/{id}/comments`), and of the same paths under `/api/v2`, answers what it made as it stands now, under the first's `201`, however the first request ended, and puts on its way whatever delivery a dead process left owed;
 a broadcast's repeat answers at once and sends what it owes behind the answer.
-A comment's or an issue message's replay reads every member fresh and keeps from the first answer only its `advice` and `ask_waiting_on`, and only when that answer was a 2xx.
+A comment's or an issue message's replay reads every member fresh, subject to the current-credential read checks above, and keeps from the first answer only its `advice` and `ask_waiting_on`, and only when that answer was a 2xx.
 Neither send route takes a body `idempotency_key` any more.
 
 The issue, project and agent upload routes (`POST /api/v1/issues/{key}/artifacts`, `/projects/{key}/artifacts` and `/agents/{session_id}/artifacts`, and the same paths under `/api/v2`) keep the artifact id and version number in their recovery point.

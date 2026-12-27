@@ -1,9 +1,10 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -36,16 +37,6 @@ func (s *server) putAskAskedOf(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newShapedAsk(answer, wantsDisplayTrees(r)))
 }
 
-func askProjectUnlessHidden(ctx context.Context, q queryer, id string) func() (string, error) {
-	return func() (string, error) {
-		if hidesID(ctx, id) {
-			return "", nil
-		}
-		project, _, err := askProject(ctx, q, id)
-		return project, err
-	}
-}
-
 func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.Actor, askID, named string, readBack askReadBack) (model.Ask, bool) {
 	if err := personPodDecisionRefusal(personPodRequest(r), "handing the ask to another person"); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -55,12 +46,17 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	askedOf, err := allowedProjectLogin(r.Context(), s.deps.Store.Pool, named, askProjectUnlessHidden(r.Context(), s.deps.Store.Pool, askID))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
+	if !s.requireCallerReads(w, r, pgx.ErrNoRows, projectPathAsk, func() error {
+		return namedPersonRefusal(r.Context(), s.deps.Store.Pool, named)
+	}) {
 		return model.Ask{}, false
 	}
-	if !s.requireAskReads(w, r) {
+	askedOf, err := allowedProjectLogin(r.Context(), s.deps.Store.Pool, named, func() (string, error) {
+		project, _, err := askProject(r.Context(), s.deps.Store.Pool, askID)
+		return project, err
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
 	tx, err := s.begin(r.Context())

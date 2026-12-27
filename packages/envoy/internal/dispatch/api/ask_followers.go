@@ -134,19 +134,22 @@ func (s *server) askFollowerActor(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, person bool, sessionID string, named *model.Actor,
 ) (model.Actor, bool) {
 	asTheSession, sessionErr := bearerSessionActor(r, actor, named)
-	switch {
-	case sessionErr == nil && asTheSession.ID == sessionID:
-		return asTheSession, true
-	case person:
+	if askFollowerActsAsPerson(asTheSession, sessionErr, person, sessionID) {
 		acting, ok := s.actingPerson(w, r)
 		if !ok {
 			return model.Actor{}, false
 		}
 		return s.actSessionFromBody(w, r, acting, named)
-	default:
-		s.writeHandlerError(w, r, followerRefusal(asTheSession, sessionErr, sessionID))
+	}
+	if err := followerRefusal(asTheSession, sessionErr, sessionID); err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
+	return asTheSession, true
+}
+
+func askFollowerActsAsPerson(asTheSession model.Actor, sessionErr error, person bool, sessionID string) bool {
+	return person && (sessionErr != nil || asTheSession.ID != sessionID)
 }
 
 func followerRefusal(asTheSession model.Actor, sessionErr error, sessionID string) error {

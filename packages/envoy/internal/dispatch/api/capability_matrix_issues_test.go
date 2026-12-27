@@ -159,6 +159,38 @@ func TestCapabilityMatrixIssueClaims(t *testing.T) {
 	runCapabilityMatrixApart(t, "issues", "dispatch_claim")
 }
 
+func TestCapabilityIssueParentUsesOriginalReadAuthority(t *testing.T) {
+	t.Parallel()
+	fill := capabilityMatrixFixture(t)
+	for _, row := range []struct {
+		name, class, parent string
+		title               string
+		want                matrixWant
+	}{
+		{"listed-private-parent", "project-scoped-unseen", matrixIssuesPrivate + "-1", "", matrixWant{
+			verdict: "at-call", reason: "TARGET_NOT_READABLE", status: http.StatusOK}},
+		{"unlisted-private-parent", "person-broker", matrixIssuesPrivate + "-1", "", wantDenied("PARENT_INPUT")},
+		{"missing-parent", "project-scoped-unseen", matrixIssue(999), "", wantDenied("PARENT_INPUT")},
+		{"readable-parent", "project-scoped-unseen", matrixIssue(matrixPriorityTwo), "", wantRuleAtCallAnswering("ISSUE_CYCLE", http.StatusOK)},
+		{"self-parent", "project-scoped-unseen", matrixIssue(matrixRenamed), "", wantDenied("PARENT_INPUT")},
+		{"invalid-input-before-private-parent", "project-scoped-unseen", matrixIssuesPrivate + "-1", "   ", wantDenied("INVALID_ISSUE")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newCapabilityMatrixRig(t, fill, capabilityMatrixFamilies["issues"], row.class)
+			policy := map[string]any{"parent": row.parent}
+			if row.title != "" {
+				policy["title"] = row.title
+			}
+			want := row.want
+			rig.run(t, capabilityMatrixCase{
+				tool: "dispatch_issue_update", state: row.name,
+				targets: map[string]string{"issue": matrixIssue(matrixRenamed)}, policy: policy,
+				want: func(credentialClass) matrixWant { return want }, unseen: &want,
+			})
+		})
+	}
+}
+
 func TestACloseWhoseCheckCannotBeReadIsAnsweredUnreadableByItsCall(t *testing.T) {
 	t.Parallel()
 	rig := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), capabilityMatrixFamilies["issues"], "browser")
@@ -861,7 +893,7 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 	{tool: "dispatch_issue_update", state: "parent-in-a-private-project",
 		targets: map[string]string{"issue": matrixIssue(matrixRenamed)}, policy: map[string]any{"parent": matrixIssuesPrivate + "-1"},
 		want:   matrixIssuesWant(wantDenied("PARENT_INPUT"), matrixPrivateReaders(wantRuleAtCall("ISSUE_CYCLE"))),
-		unseen: new(wantRuleAtCall("ISSUE_CYCLE"))},
+		unseen: new(matrixWant{verdict: "at-call", reason: "TARGET_NOT_READABLE", status: http.StatusOK})},
 	{tool: "dispatch_issue_update", state: "moved-between-two-issues",
 		targets: map[string]string{"issue": matrixIssue(matrixMoved)}, policy: map[string]any{"after": matrixIssue(matrixOwnP0), "before": matrixIssue(matrixPriorityTwo)},
 		want: matrixIssuesWant(wantAllowed(), nil)},

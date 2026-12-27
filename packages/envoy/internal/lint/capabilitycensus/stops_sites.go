@@ -34,7 +34,7 @@ var walkStops = map[string]WalkStop{
 		"owner locks and events that record them", UnreadWrites: map[string]string{
 		"delivery.Attributor.HeadAttributedTo":                                "21bafedfcf069d76",
 		"delivery.upsertHeadRow":                                              "bc37efe27c946194",
-		"delivery.upsertPullRequestHeadInTx":                                  "ab4658bcc019f175",
+		"delivery.upsertPullRequestHeadInTx":                                  "6692d9e71829dd28",
 		"events.Broker.QueueAppendWithLogins":                                 "672cb24eaa3d6606",
 		"events.lockEventOwner":                                               "1ab14c505aee1f65",
 		"store.QueueLockWait":                                                 "575a5370f31c4a60",
@@ -70,13 +70,13 @@ var walkStops = map[string]WalkStop{
 		"detached work whose failure is logged, so no refusal beneath it is the call's answer"},
 	"api.discardLedger": {Kind: Drops, Reason: "it ends the request's ledger (docs.Ledger.Discard), whose one work that can refuse is the document settlement it " +
 		"arms for a live write whose settlement waited on it (finishLiveWrite, scheduleSettleAfterLocked): that settlement runs on the timer goroutine of the " +
-		"document service's clock (AfterFunc) after the request has answered, and followUpSettlement logs a failed one (retrySettle), so no refusal beneath it " +
+		"document service's clock (AfterFunc), independently of the request's answer, and followUpSettlement logs a failed one (retrySettle), so no refusal beneath it " +
 		"is the call's answer"},
 	"api.server.scheduleSettlement": {Kind: Drops, Reason: "it queues the document's settlement once the request's transaction has committed " +
 		"(docs.Service.ScheduleSettlement, scheduleSettleAfterLocked): that settlement runs on the timer goroutine of the document service's clock (AfterFunc) " +
-		"after the request has answered, and followUpSettlement logs a failed one (retrySettle), so no refusal beneath it is the call's answer"},
+		"independently of the request's answer, and followUpSettlement logs a failed one (retrySettle), so no refusal beneath it is the call's answer"},
 	"docs.Service.scheduleSettleAfterLocked": {Kind: Drops, Reason: "it arms the room's settlement on a timer of the document service's clock " +
-		"(s.clock.AfterFunc) and answers nothing: the settlement runs on that timer's goroutine after the request has answered, wherever a write or a " +
+		"(s.clock.AfterFunc) and answers nothing: the settlement runs on that timer's goroutine independently of the request's answer, wherever a write or a " +
 		"read (a fork's forkPoint) scheduled it, and followUpSettlement logs a failed one and arms it again (retrySettle), so no refusal beneath it is " +
 		"the call's answer"},
 	"api.drainingWriter.begin": {Kind: Holds, Reason: "the drain's answer to a body past the route's limit (BodyLimit), that limit's 413, which it writes in place of whatever " +
@@ -283,7 +283,7 @@ var unreadOrigins = map[string]string{
 	"built encoding/json.UnmarshalTypeError": githubappReason,
 	"built github.com/sjawhar/envoy/internal/dispatch/docs.UndecodableAskError": "an ask value that did not decode (ScanAsk, api's scanAskRead), " +
 		"wrapping encoding/json's error of a model type, model.DecodeAnchor's or asks.ReadNodeAnswer's (asks.ErrNodeAnswerUnreadable over json and " +
-		"time errors): model imports only oauthwire, contracts, text and fold, and its UnmarshalJSON methods answer json's errors or fmt.Errorf " +
+		"time errors): model imports only oauthwire, contracts, blockwire, text and fold, and its UnmarshalJSON methods answer json's errors or fmt.Errorf " +
 		"texts, so writeHandlerError maps none of them",
 	"built github.com/sjawhar/envoy/internal/dispatch/envoy.callWindowError": envoyReason,
 	"built github.com/sjawhar/envoy/internal/dispatch/pmdoc.KeptBlocksDoNotFitError": "pmdoc.ErrKeptBlocksDoNotFit beside keptBreak's ErrSchema " +
@@ -410,7 +410,7 @@ var unreadOrigins = map[string]string{
 	"field url.Error.Err": "the error net/http wraps in a *url.Error, which redact.printedCause hands back alone: redact's callers are envoy's " +
 		"listener client (a clone of Go's transport), embed's and rerank's Azure clients (http.DefaultClient, as nothing outside tests sets their " +
 		"HTTPClient, whose redirect refusal http.ErrUseLastResponse answers the response) and brokertokens' Probe (a clone of Go's transport whose " +
-		"Proxy answers errNoGrant, called only by cmd/dispatch's merge bot): standard library errors and errNoGrant, which writeHandlerError maps none of",
+		"Proxy answers errNoGrant, called by cmd/dispatch's merge bot and merge-window label writer): standard library errors and errNoGrant, which writeHandlerError maps none of",
 	"local err": "markdownReader.parse's table-padding refusal, a type assertion of the parser context's tablePaddingErrorKey, which only " +
 		"recordTablePadding sets, with WriteBudget.add's fmt.Errorf of ErrTablePadding, itself ErrSchema-wrapped: " + pmdocMapped,
 	"local reason": "the reason askReadability hands refuseBrokenAsks's literal, which it wraps in docs.ErrInvalidAskBlock: a fmt.Errorf text " +
@@ -472,6 +472,7 @@ var rowIndependent = map[string]string{
 	"api.missingMessageV2":            "it builds the missing-message refusal from the supplied path id and reads no row",
 	"api.askNotFoundV2":               "it builds the missing-ask refusal from the supplied path id and reads no row",
 	"api.missingResultV2":             "it builds the missing-result refusal from the supplied path id and reads no row",
+	"api.retractedResultMissing":      "it builds the missing-result refusal from constants and reads no row",
 	"api.decodeJSON":                  "it decodes the request's body, the request's shape",
 	"api.server.decodeOptionalJSON":   "it decodes the request's body where it has one, the request's shape",
 	"api.v2Body":                      "it answers the body the body layer decoded for the route, the request's shape",
@@ -485,7 +486,8 @@ var rowIndependent = map[string]string{
 	"api.messageBody":                 "it refuses a blank or an over-bound message body by its text, the request's shape",
 	"api.rewordInputRefusal":          "it refuses an ask edit that names no field, the request's shape",
 	"api.personPodRequest":            "it reads whether the request's credential is a person's pod's token, the caller's class",
-	"api.actsAsPerson":                "it reads the supplied person-scope flag and whether the request's credential is a person's pod's token, the caller's class and scopes",
+	"api.actsAsPerson":                "it reads the supplied person-scope and person-pod flags, the caller's class and scopes",
+	"api.askCloserActsAsPerson":       "it reads the supplied actor's kind and person-scope and person-pod flags, the caller's class and scopes",
 	"api.personPodDecisionRefusal":    "it refuses a person's pod's token a person's own decision, the caller's class",
 	"api.server.callerHoldsScope":     "it reads whether the request's credential holds a scope, the caller's scopes",
 	"api.allowedLogin":                "reads only people for the login the body names (signedIn: select exists(select 1 from people where email = $1)), no row of the ask or its project",
@@ -518,15 +520,6 @@ var rowIndependent = map[string]string{
 	"api.errorf":                  "it builds an apiError of the code and the text its caller hands it",
 	"api.server.refuseKeyed":      "it writes the refusal its caller hands it, through the route's keyed refuse or as an authentication error",
 	"api.server.writeKeyInFlight": "it refuses 409 KEY_IN_FLIGHT a request whose key a first request still holds, read off the key's own record",
-	"api.allowedProjectLogin": "handAskOn calls it before the read check of PATCH /api/v2/asks/{id} and PUT /api/v1/asks/{id}/asked-of: for a caller " +
-		"that is no restricted member it is allowedLogin, which reads only people for the login the body names; for a restricted member it reads the " +
-		"path's ask's project (askProject, or none where ctx marks the ask hidden, hidesID) only through projectNamedPeople, which reads the people of " +
-		"no project wherever the caller's viewer, the read check's own, does not read that project (viewerReads), the answer it gives for an id no ask " +
-		"holds (askProject answers \"\" for one): an ask the caller may not read is answered as a missing one, the login allowed only where it is the " +
-		"caller's own person, so no row the read check guards decides its answer",
-	"api.askProjectUnlessHidden": "it builds the closure allowedProjectLogin reads the path's ask's project through, and reads nothing itself; the " +
-		"closure answers \"\" for an ask ctx marks hidden (hidesID) and askProject's project otherwise, which allowedProjectLogin reads only through " +
-		"projectNamedPeople, under viewerReads (api.allowedProjectLogin's entry)",
 	"api.heldRequestKey.answeredBeforeReadCheck": "the keyed layer's flag on a kept answer, true only where the answer was made before the route's read " +
 		"check passed: a refusal by the request's shape or its caller's class and scopes, which read no row; the flag is read off the key's row, " +
 		"not the route's",

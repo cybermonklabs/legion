@@ -58,6 +58,31 @@ func issueWriterOf(caller ruleCaller, supplied *model.Actor) (issueWriter, error
 	return issueWriter{actor: actor.Recorded(), credential: caller.credential, callerProject: caller.project}, nil
 }
 
+func originalReferenceReadable(ctx context.Context, q queryer, caller ruleCaller, of projectPath, path pathValues) error {
+	found, sees, err := readSightRow(ctx, q, of, path, caller.viewer)
+	if err != nil {
+		return err
+	}
+	if found && !sees {
+		return errStepTargetUnreadable
+	}
+	return nil
+}
+
+func originalIssueReferencesReadable(ctx context.Context, q queryer, caller ruleCaller, parent string, waits issueWaitsInput) error {
+	if parent != "" {
+		if err := originalReferenceReadable(ctx, q, caller, projectPathIssue, stepPath{"key": parent}); err != nil {
+			return err
+		}
+	}
+	for _, key := range waits.targets {
+		if err := originalReferenceReadable(ctx, q, caller, projectPathIssue, stepPath{"key": key}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCaller, call issueWriteCall, afterSteps bool) (*ruleAtCall, error) {
 	input, key, callerProject := call.fields, call.key, call.writer.callerProject
 	if move := input.Rank; move != nil && rankMoveNamesNeighbour(move) {
@@ -65,6 +90,9 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 	}
 	read, err := readIssueWrite(ctx, q, call)
 	if err != nil {
+		return nil, err
+	}
+	if err := originalIssueReferencesReadable(ctx, q, caller, read.parentKey, read.targets); err != nil {
 		return nil, err
 	}
 	var closeEdit *closeBasisEdit

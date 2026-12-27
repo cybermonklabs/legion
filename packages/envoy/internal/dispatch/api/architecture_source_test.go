@@ -1139,11 +1139,11 @@ func TestArchitectureSyncThatRecordsNothingAnswersAsItsImportEnded(t *testing.T)
 	}
 	internal := apicode.InternalError.Name()
 	for _, form := range []struct {
-		name string
-		body map[string]any
+		name, site string
+		body       map[string]any
 	}{
-		{"naming the source", map[string]any{"repos": []string{repo}}},
-		{"of every source", map[string]any{}},
+		{"naming the source", "api.(*server).syncArchitectureV2", map[string]any{"repos": []string{repo}}},
+		{"of every source", "api.(*server).syncProjectSources", map[string]any{}},
 	} {
 		t.Run(form.name+", a failure its client leaves after", func(t *testing.T) {
 			handler, database, request, closeClient := newSync(t, form.body)
@@ -1187,7 +1187,7 @@ func TestArchitectureSyncThatRecordsNothingAnswersAsItsImportEnded(t *testing.T)
 			if len(faults) != 1 {
 				t.Fatalf("level=ERROR lines %q, want the one that names the import's failure", faults)
 			}
-			for _, want := range []string{`msg="dispatch: API handler failed"`, " project=" + project + " ", " error.sqlstate=" + refusedState + " ", " route=" + route} {
+			for _, want := range []string{`msg="dispatch: API handler failed"`, " project=" + project + " ", " error.sqlstate=" + refusedState + " ", " site=" + form.site + ":", " route=" + route} {
 				if !strings.Contains(faults[0], want) {
 					t.Errorf("the ERROR line %s holds no %q", faults[0], want)
 				}

@@ -212,6 +212,8 @@ func TestEachHiddenRowRouteReadsItsRowAfterItsReadCheck(t *testing.T) {
 			inArgument),
 		reported(file, 483, checkRule, "api.server.requireRowRequestReads", "POST /api/v1/asks/{id}/resolve-in-helper-check: a call of api.server.rowRequest, which reads rows, "+
 			inArgument),
+		reported(file, 493, checkRule, "api.server.requireServiceAccountReads", "POST /api/v1/asks/{id}/resolve-in-guarded-helper: "+operand+"isServiceAccount(r), "+
+			"skips the check where it is false"),
 		reported(file, 4, checkInput, "access.CredentialCovers", ""),
 		reported(file, 4, checkInput, "api.handlerErrorWriters", ""),
 		reported(file, 4, checkInput, "api.refuseMissingScope", ""),
@@ -624,7 +626,7 @@ var inertAdmission = map[string]string{
 }
 
 func inertCensus(t *testing.T) Census {
-	frame := corpusTable{statusAnswerers: frameStatusAnswerers, resultOnlyFuncs: frameResultOnlyFuncs, resultOnly: frameResultOnly,
+	frame := corpusTable{statusAnswerers: frameStatusAnswerers, resultOnly: frameResultOnly,
 		seams: map[string]string{
 			"plantinert.options.hook":   "only the test file of internal/dispatch/plantinert sets it",
 			"plantinert.Client.other":   "only SetOtherForTest sets it, which only plantrig, a package only api's tests import, calls",

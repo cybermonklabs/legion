@@ -515,7 +515,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	}
 	holdsPerson := s.callerHoldsScope(r, model.ScopePerson)
 	var asThePerson *model.Actor
-	if actsAsPerson(r, holdsPerson) {
+	if actsAsPerson(holdsPerson, personPodRequest(r)) {
 		person, held := s.personWithAgent(w, r, input.Actor)
 		if !held {
 			return model.Ask{}, false
@@ -612,8 +612,8 @@ func rewordRefusal(ask model.Ask, actor model.Actor, holdsPerson bool, asThePers
 	return actor, nil
 }
 
-func actsAsPerson(r *http.Request, holdsPerson bool) bool {
-	return holdsPerson && !personPodRequest(r)
+func actsAsPerson(holdsPerson, pod bool) bool {
+	return holdsPerson && !pod
 }
 
 func (s *server) personWithAgent(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {

@@ -345,6 +345,12 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !askCloserActsAsPerson(actor, s.callerHoldsScope(r, model.ScopePerson), personPodRequest(r)) {
+		if err := resolutionInputRefusal(resolutionInput(input.Kind, input.Reason)); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if !s.requireAskReads(w, r) {
 		return
 	}
@@ -362,7 +368,7 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) askCloser(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor, author func() (model.Actor, error)) (model.Actor, bool) {
-	if actor.Kind != "session" || !actsAsPerson(r, s.callerHoldsScope(r, model.ScopePerson)) {
+	if !askCloserActsAsPerson(actor, s.callerHoldsScope(r, model.ScopePerson), personPodRequest(r)) {
 		return actor, true
 	}
 	asker, err := author()
@@ -374,6 +380,10 @@ func (s *server) askCloser(w http.ResponseWriter, r *http.Request, actor model.A
 		return actor, true
 	}
 	return s.personWithAgent(w, r, supplied)
+}
+
+func askCloserActsAsPerson(actor model.Actor, holdsPerson, pod bool) bool {
+	return actor.Kind == "session" && actsAsPerson(holdsPerson, pod)
 }
 
 func resolutionInput(kind, reason string) (string, string) {

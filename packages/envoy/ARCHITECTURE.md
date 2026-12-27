@@ -219,6 +219,7 @@ The three share one module, which pins their dependency versions, and one image;
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
 - Code-rule facts carry the full module dependency closure, because analysis drivers do not forward imported package facts.
+  Each package is forwarded as ordinary gob bytes and decoded once per importing analysis, so shared dependencies do not multiply the decoded closure.
   SQL dependency pins retain known sources and require `BuiltReads` entries to justify named opaque leaves.
   They do not prove collection storage, aliases, receivers or initializer effects.
 

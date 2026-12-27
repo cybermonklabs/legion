@@ -1,41 +1,9 @@
 kind: Fixed
 body: |-
-  Capability checks judge a result carry through the dedicated carry route's
-  predicates instead of reporting an undeclared route. The v2 command caller
-  refuses evidence and verdict fields that the carry route does not accept,
-  rather than dropping them before it sends the request.
-  Body-named checks retain the caller's original read visibility, and document
-  comment paths consume their document input without an undeclared-input gap.
-  The v2 read-first gates retain the UUID admission of their write handlers.
-  Capability transaction proofs observe executed SQL and its connection, bind
-  caller-resolution exceptions to configured credential resolution and reject
-  changed transaction settings, replacement transactions, advisory try-locks
-  and unsupported Unicode-escaped SQL identifiers.
-  SQL-builder and dependency pins follow returned declarations, literal SQL
-  sends, helper calls and known operands of opaque calls. Selected return
-  slots are followed for package-level declarations. Promoted fields,
-  cmp.Or alternatives and called function-variable code remain in the pin.
-  Carry pins cover the function's own code; SQL reasons retain statement
-  dependencies. Opaque values remain named leaves instead of requiring
-  collection-storage or initializer proofs.
-  Recorded call arguments share repeated dependency subtrees within each call,
-  without changing dependency pins, rendered SQL or logical traversal limits.
-  OIDC test deadlines are built inside the issuer package, where the census
-  follows their implementation instead of treating the callback as a test seam.
-  Result checks judge database-backed CI absence and supersession on the
-  capability transaction, preserve mapped SQL failures and local legacy
-  refusals, and retain at-call answers for external CI readers.
-  Deploy checks share the recorder's repository-and-program grant and input
-  predicates before the GitHub commit boundary.
-  Deploy tokens can ask caller-introspection routes for advice without gaining
-  write access. Route-admission refusals list the mounted support routes, while
-  recorder repository-and-program refusals remain distinct.
-  Approved close checks read stored Verification and plan failures before
-  outside CI or deployment state, without replacing live document reads.
-  Derived status-change targets retain the caller's original read visibility
-  before child authorization, empty approved check sets continue to later
-  rules, and CI-attester annotation selects stored-plan refusals in a stable
-  order.
+  Capability advice uses the write routes' checks for result carry, stored
+  close prerequisites and deployment grants, and keeps each credential's
+  read restrictions. Deploys-only tokens can request caller-introspection
+  advice without gaining write permission.
 time: 2026-12-26T00:05:00Z
 custom:
     Issue: INFRA-7640

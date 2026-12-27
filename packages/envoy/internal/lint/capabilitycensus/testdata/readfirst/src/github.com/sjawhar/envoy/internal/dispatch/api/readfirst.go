@@ -488,3 +488,24 @@ func (s *server) resolveAskInHelperCheck(w http.ResponseWriter, r *http.Request)
 		return
 	}
 }
+
+func (s *server) requireServiceAccountReads(w http.ResponseWriter, r *http.Request) bool {
+	return isServiceAccount(r) && s.requireCallerReads(w, r)
+}
+
+func (s *server) resolveAskInGuardedHelper(w http.ResponseWriter, r *http.Request) {
+	if !s.requireServiceAccountReads(w, r) {
+		return
+	}
+}
+
+func (s *server) requireIdentifiedReads(w http.ResponseWriter, r *http.Request) bool {
+	ok := requireUUIDPath(w, r)
+	return ok && s.requireAuthenticated(w, r) && s.requireCallerReads(w, r)
+}
+
+func (s *server) resolveAskInRefusingHelper(w http.ResponseWriter, r *http.Request) {
+	if !s.requireIdentifiedReads(w, r) {
+		return
+	}
+}

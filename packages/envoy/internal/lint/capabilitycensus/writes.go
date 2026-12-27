@@ -22,7 +22,6 @@ const (
 	depsType        = "Deps"
 	docsPath        = report.ModulePath + "/internal/dispatch/docs"
 	graphstorePath  = report.ModulePath + "/internal/dispatch/graphstore"
-	pgtypePath      = pgxModule + "/pgtype"
 	cutEnd          = "store.endRead"
 	asOfAnswers     = "asOfAnswers"
 )

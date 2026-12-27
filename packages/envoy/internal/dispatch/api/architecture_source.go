@@ -379,6 +379,9 @@ func (s *server) unrecordedImport(ctx context.Context, key string, err error) ar
 
 func (s *server) logUnrecordedImport(ctx context.Context, key string, err error) {
 	args := []any{"project", key, "error", docs.LoggedFault(err)}
+	if site := handlerSite("api.(*server).importArchitectureSource", "api.(*server).importProjectSources"); site != "" {
+		args = append(args, "site", site)
+	}
 	if route := accesslog.RouteOf(ctx); route != "" {
 		args = append(args, "route", route)
 	}

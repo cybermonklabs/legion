@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *server) requireCallerReads(w http.ResponseWriter, r *http.Request, missing error, of projectPath) bool {
+func (s *server) requireCallerReads(w http.ResponseWriter, r *http.Request, missing error, of projectPath, beforeMissing ...func() error) bool {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
@@ -16,7 +16,7 @@ func (s *server) requireCallerReads(w http.ResponseWriter, r *http.Request, miss
 	}
 	readable, err := s.callerReadsRow(r, caller, of)
 	if err == nil && !readable {
-		err = s.hiddenRowRefusal(r, missing)
+		err = s.hiddenRowRefusal(r, missing, beforeMissing...)
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -43,9 +43,14 @@ func (s *server) callerReadsRow(r *http.Request, caller model.Actor, of projectP
 	return found && sees, err
 }
 
-func (s *server) hiddenRowRefusal(r *http.Request, missing error) error {
+func (s *server) hiddenRowRefusal(r *http.Request, missing error, beforeMissing ...func() error) error {
 	covers, scoped := s.callerProject(r)
 	if !scoped {
+		for _, refusal := range beforeMissing {
+			if err := refusal(); err != nil {
+				return err
+			}
+		}
 		return missing
 	}
 	token := resolvedCredential(r.Context())

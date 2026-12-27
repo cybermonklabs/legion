@@ -99,3 +99,7 @@ var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/asks/{
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/resolve-in-helper-check", Handler: (*server).resolveAskInHelperCheck, HidesRow: missingRow})
 
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/resolve-in-check-plain", Handler: (*server).resolveAskInCheckPlain, HidesRow: missingRow})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/resolve-in-guarded-helper", Handler: (*server).resolveAskInGuardedHelper, HidesRow: missingRow})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/resolve-in-refusing-helper", Handler: (*server).resolveAskInRefusingHelper, HidesRow: missingRow})

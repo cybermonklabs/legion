@@ -44,6 +44,8 @@ func allowedLogin(ctx context.Context, q queryer, login string) (string, error) 
 	return canonical, nil
 }
 
+const assigneeUnavailable = "%q is not an available assignee on this project"
+
 func allowedProjectLogin(ctx context.Context, q queryer, login string, targetProject func() (string, error)) (string, error) {
 	viewer, restricted := restrictedPersonViewer(ctx)
 	if !restricted {
@@ -63,7 +65,21 @@ func allowedProjectLogin(ctx context.Context, q queryer, login string, targetPro
 			return canonical, nil
 		}
 	}
-	return "", errorf(apicode.AssigneeNotAllowed, "%q is not an available assignee on this project", strings.TrimSpace(login))
+	return "", errorf(apicode.AssigneeNotAllowed, assigneeUnavailable, strings.TrimSpace(login))
+}
+
+func namedPersonRefusal(ctx context.Context, q queryer, login string) error {
+	viewer, restricted := restrictedPersonViewer(ctx)
+	if !restricted {
+		_, err := allowedLogin(ctx, q, login)
+		return err
+	}
+	if canonical := model.CanonicalLogin(login); canonical == viewer.Person {
+		if known, err := signedIn(ctx, q, canonical); err != nil || known {
+			return err
+		}
+	}
+	return errorf(apicode.AssigneeNotAllowed, assigneeUnavailable, strings.TrimSpace(login))
 }
 
 func signedIn(ctx context.Context, q queryer, canonical string) (bool, error) {

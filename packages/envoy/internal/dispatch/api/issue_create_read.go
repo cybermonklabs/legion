@@ -33,6 +33,10 @@ type issueCreate struct {
 }
 
 func (s *server) readIssueCreate(ctx context.Context, q queryer, caller issueWriter, input createIssueInput, outage bool) (issueCreate, error) {
+	return s.readIssueCreateWithWarnings(ctx, q, caller, input, outage, nil)
+}
+
+func (s *server) readIssueCreateWithWarnings(ctx context.Context, q queryer, caller issueWriter, input createIssueInput, outage bool, warn func(string, ...string)) (issueCreate, error) {
 	var create issueCreate
 	var err error
 	if create.waits, err = resolveIssueWaits(input.waits); err != nil {
@@ -123,6 +127,9 @@ func (s *server) readIssueCreate(ctx context.Context, q queryer, caller issueWri
 	}
 	if length := text.Units16(create.title); length > contracts.IssueTitleMax {
 		return issueCreate{}, capExceededError("title", length, contracts.IssueTitleMax)
+	}
+	if warn != nil {
+		warn("labels", input.Labels...)
 	}
 	if create.labels, err = normalizeIssueLabels(input.Labels); err != nil {
 		return issueCreate{}, err

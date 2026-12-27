@@ -246,14 +246,14 @@ func (s *server) approveOnlyAskAnswerRefusal(ctx context.Context, q queryer, cre
 		return false, err
 	}
 	id := path.PathValue("id")
-	found, readable, err := readSightRow(ctx, q, projectPathAsk, path, reads)
-	if err != nil || !found || !readable {
-		return false, err
-	}
 	if route.Version != apiV2 {
 		if _, err := uuid.Parse(id); err != nil {
 			return true, &apiError{code: apicode.AskIDInput, message: idPathProblem("ask")}
 		}
+	}
+	found, readable, err := readSightRow(ctx, q, projectPathAsk, path, reads)
+	if err != nil || !found || !readable {
+		return false, err
 	}
 	kind, err := askKind(ctx, q, id)
 	switch {

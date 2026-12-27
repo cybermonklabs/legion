@@ -110,17 +110,16 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 }
 
 func validDesignGates(r *http.Request, published []issueDesignGateInput) ([]issueDesignGate, error) {
-	gates, err := designGatesOf(published)
-	if err != nil {
-		return nil, err
-	}
-	for _, gate := range published {
-		warnOfALoneCR(r, "artifact_id", gate.ArtifactID)
-	}
-	return gates, nil
+	return designGatesWithWarnings(published, func(field string, values ...string) {
+		warnOfALoneCR(r, field, values...)
+	})
 }
 
 func designGatesOf(published []issueDesignGateInput) ([]issueDesignGate, error) {
+	return designGatesWithWarnings(published, nil)
+}
+
+func designGatesWithWarnings(published []issueDesignGateInput, warn func(string, ...string)) ([]issueDesignGate, error) {
 	gates := make([]issueDesignGate, 0, len(published))
 	for _, entry := range published {
 		gates = append(gates, issueDesignGate(entry))
@@ -138,6 +137,9 @@ func designGatesOf(published []issueDesignGateInput) ([]issueDesignGate, error) 
 		if gate.ArtifactID == "" {
 			return nil, errorf(apicode.InvalidIssue,
 				"%q names no document: artifact_id is the document that step's gate recorded", gate.Step)
+		}
+		if warn != nil {
+			warn("artifact_id", gate.ArtifactID)
 		}
 	}
 	// kept for one release: steps-write-admits

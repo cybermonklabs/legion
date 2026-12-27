@@ -252,21 +252,9 @@ func (s *server) readCloseChecks(ctx context.Context, key, callerProject string,
 	return read, nil
 }
 
-func proposedParentRefusal(ctx context.Context, q queryer, key, callerProject, parent string) error {
-	if _, err := foreignDependencyTargets(ctx, q, callerProject, callerProject, issueWaitsInput{}, parent); err != nil {
-		return err
-	}
-	return validateIssueParent(ctx, q, key, callerProject, parent)
-}
-
 func (s *server) startCloseCheckRead(ctx context.Context, q queryer, key, callerProject string, edit *closeBasisEdit) (*closeCheckRead, error) {
 	if _, open, err := issueStatus(ctx, key, pooledOwnerRead(q)); err != nil || !open {
 		return nil, err
-	}
-	if edit != nil && edit.parent != nil {
-		if err := proposedParentRefusal(ctx, q, key, callerProject, *edit.parent); err != nil {
-			return &closeCheckRead{edit: edit, basisRefused: true, refusal: err}, nil
-		}
 	}
 	inputs, err := s.readCloseCheckInputs(ctx, q, key)
 	if err != nil {
@@ -275,6 +263,18 @@ func (s *server) startCloseCheckRead(ctx context.Context, q queryer, key, caller
 	read := &closeCheckRead{inputs: inputs, edit: edit}
 	moves, _, err := s.proposedCloseBasis(ctx, q, key, inputs, edit)
 	if err != nil {
+		if errors.Is(err, refs.ErrIssueRepoTooDeep) && edit != nil && edit.parent != nil {
+			parentErr := refuseParentTooDeep(ctx, q, key, *edit.parent)
+			var refusal *apiError
+			if errors.As(parentErr, &refusal) && refusal.code == apicode.ParentTooDeep {
+				read.basisRefused = true
+				read.refusal = parentErr
+				return read, nil
+			}
+			if parentErr != nil {
+				return nil, parentErr
+			}
+		}
 		return nil, err
 	}
 	if moves {

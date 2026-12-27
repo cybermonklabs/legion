@@ -33,7 +33,6 @@ const (
 	handlerErrorName     = "api.server.writeHandlerError"
 	apiErrorName         = apiPath + ".apiError"
 	notFoundName         = "github.com/jackc/pgx/v5.ErrNoRows"
-	writeJSONName        = "api.WriteJSON"
 	goingRoutesName      = "goingtools.WritesV2"
 	unreadRoutes         = "routes"
 	errgroupPath         = "golang.org/x/sync/errgroup"

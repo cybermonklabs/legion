@@ -13,7 +13,9 @@ readfirst POST /api/v1/asks/{id}/resolve-chain	api.server.recordResolutionChain 
 readfirst POST /api/v1/asks/{id}/resolve-in-check	api.server.resolveAskInCheck api.server.requireCallerReads	1
 readfirst POST /api/v1/asks/{id}/resolve-in-check-literal	api.server.resolveAskInCheckLiteral api.server.requireCallerReads	1
 readfirst POST /api/v1/asks/{id}/resolve-in-check-plain	api.server.resolveAskInCheckPlain api.server.requireCallerReads	1
+readfirst POST /api/v1/asks/{id}/resolve-in-guarded-helper	api.server.resolveAskInGuardedHelper api.server.requireServiceAccountReads	1
 readfirst POST /api/v1/asks/{id}/resolve-in-helper-check	api.server.resolveAskInHelperCheck api.server.requireRowRequestReads	1
+readfirst POST /api/v1/asks/{id}/resolve-in-refusing-helper	api.server.resolveAskInRefusingHelper api.server.requireIdentifiedReads	1
 readfirst POST /api/v1/asks/{id}/resolve-unchecked	api.server.resolveAskWithoutWorkerCheck api.server.requireCallerReads	1
 readfirst POST /api/v1/checks/{id}/retract	api.server.retractCheckAs api.server.requireCallerReads	1
 readfirst POST /api/v1/comments/{id}/reopen	api.server.reopenCommentAs api.server.requireCommentReads	1
