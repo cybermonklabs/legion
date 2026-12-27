@@ -356,6 +356,7 @@ func (c *captured) loses(label string) {
 func (c *captured) place(dir string) {
 	c.t.Helper()
 	view := c.view()
+	placeRules(c.t, dir, view.kinds)
 	for _, name := range append(view.named, view.gets...) {
 		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(name))); err != nil {
 			put(c.t, dir, name, name)

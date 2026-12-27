@@ -144,17 +144,6 @@ func (r repositories) origin(label string) (from origin, file string) {
 	return fetched, path.Join("external", directory, file)
 }
 
-// hides gives, for each kind of rule whose inputs testkeys knows, the files that the rule takes by itself
-// and that no key holds: cquery leaves those out (--noimplicit_deps). The other inputs of these kinds are
-// at the end of an edge, below bazel/go, or in a Bazel module or the Go toolchain.
-var hides = map[string][]string{
-	"alias": nil, "config_setting": nil, "filegroup": nil, "string_flag": nil, "int_flag": nil, "sh_binary": nil,
-	"go_binary": nil, "go_library": nil, "go_test_binary": nil, "go_srcs": nil, "go_module_command": nil,
-	"go_sdk_tool": nil, "go_sdk_command": nil, "go_coverage_test_binary": nil,
-	"go_module_proxy": {"bazel/tools/go-module-pinned.sh"},
-	"itest_service":   nil, "itest_service_group": nil,
-}
-
 // account gives every file of the list one of three places. It is in the key by something finer: the test's
 // binary, and each Go file that is compiled into it, by the declarations that the test uses, and by its
 // content as well where the test can read it as text (readAsText). Or it is in
@@ -258,8 +247,8 @@ func (g *graph) built(v *bazelView, rules []*configuredRule) (whys []string) {
 		seen[r] = true
 		said, unknown := r.whole()
 		v.settings = append(v.settings, said...)
-		hidden, known := hides[r.RuleClass]
-		v.named = append(v.named, hidden...)
+		_, known := kinds[r.RuleClass]
+		v.kinds = append(v.kinds, r.RuleClass)
 		switch key := r.stamped(); {
 		case unknown != "":
 			whys = append(whys, unknown)
@@ -294,11 +283,20 @@ func (g *graph) built(v *bazelView, rules []*configuredRule) (whys []string) {
 	return whys
 }
 
-// contents gives a line for each named file, with a digest of what it holds, or the reason why one cannot
-// be read. A fetched file is below Bazel's own directory, and any other in the checkout.
+// contents gives a line for each named file and each file that the kinds of rule take by themselves, with a
+// digest of what it holds, or the reason why one cannot be read or a kind is not the one that was read. A
+// fetched file is below Bazel's own directory, and any other in the checkout.
 func (v *bazelView) contents(root, bazel string) (lines []string, why string) {
 	named := slices.Clone(v.named)
-	if v.modules {
+	modules := v.modules
+	for _, name := range slices.Compact(slices.Sorted(slices.Values(v.kinds))) {
+		files, why := kinds[name].inputs(root, name)
+		if why != "" {
+			return nil, why
+		}
+		named, modules = append(named, files...), modules || kinds[name].modules
+	}
+	if modules {
 		files, err := golist.ModuleFiles(root)
 		if err != nil {
 			return nil, fmt.Sprintf("the versions of the modules in what the test runs cannot be read: %v", err)

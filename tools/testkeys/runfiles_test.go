@@ -310,8 +310,7 @@ func TestAFileThatCannotBeReadLeavesNoKey(t *testing.T) {
 }
 
 // The walk starts at the rule that makes a file, also where that rule is of a repository that Bazel fetches,
-// whose name in the list is another than in the graph. Of a rule that takes files by itself, which cquery
-// leaves out, those files are in every key too.
+// whose name in the list is another than in the graph.
 func TestAMadeFileIsInEveryKeyByItsRule(t *testing.T) {
 	for inGraph, inList := range map[string]string{
 		"//tools/quality:proxy":    "//tools/quality:proxy",
@@ -323,9 +322,6 @@ func TestAMadeFileIsInEveryKeyByItsRule(t *testing.T) {
 		view := c.view()
 		if why := view.builds[ownPackage]; why != "" || !slices.Contains(view.settings, "built "+inGraph+" is a go_module_proxy") {
 			t.Errorf("no key says what %s is: %s", inGraph, why)
-		}
-		if !slices.Contains(view.named, "bazel/tools/go-module-pinned.sh") {
-			t.Errorf("with %s, the keys hold the files %q", inGraph, view.named)
 		}
 	}
 }

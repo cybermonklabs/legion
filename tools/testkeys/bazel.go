@@ -75,31 +75,40 @@ func buildInputs(dir string) ([]string, error) {
 			return nil, err
 		}
 	}
-	seen := map[string]bool{}
-	for queue := slices.Clone(buildRoots); len(queue) > 0; queue = queue[1:] {
-		if seen[queue[0]] {
-			continue
-		}
-		seen[queue[0]] = true
-		body, err := add(queue[0])
-		if err != nil {
-			return nil, err
-		}
-		for _, m := range loadPattern.FindAllStringSubmatch(body, -1) {
-			pkg, name, _ := strings.Cut(strings.TrimPrefix(m[1], "//"), ":")
-			if strings.HasPrefix(m[1], ":") {
-				pkg = path.Dir(queue[0])
-			}
-			if file := path.Join(pkg, name); strings.HasPrefix(file, "bazel/") {
-				queue = append(queue, file)
-			}
-		}
+	if err := eachLoaded(buildRoots, func(file string) bool { return strings.HasPrefix(file, "bazel/") }, add); err != nil {
+		return nil, err
 	}
 	var out []string
 	for _, name := range slices.Sorted(maps.Keys(hashes)) {
 		out = append(out, "input "+name+" "+hashes[name])
 	}
 	return out, nil
+}
+
+// eachLoaded reads each of these files and each file of the checkout that they load, once, where follow
+// says so.
+func eachLoaded(files []string, follow func(file string) bool, read func(file string) (string, error)) error {
+	seen := map[string]bool{}
+	for queue := slices.Clone(files); len(queue) > 0; queue = queue[1:] {
+		if seen[queue[0]] {
+			continue
+		}
+		seen[queue[0]] = true
+		body, err := read(queue[0])
+		if err != nil {
+			return err
+		}
+		for _, m := range loadPattern.FindAllStringSubmatch(body, -1) {
+			pkg, name, _ := strings.Cut(strings.TrimPrefix(m[1], "//"), ":")
+			if strings.HasPrefix(m[1], ":") {
+				pkg = path.Dir(queue[0])
+			}
+			if file := path.Join(pkg, name); follow(file) {
+				queue = append(queue, file)
+			}
+		}
+	}
+	return nil
 }
 
 // What testkeys does with each attribute that Bazel writes of a rule, from the public test down to its
@@ -138,7 +147,8 @@ var (
 // account puts there and, once mismatches has run, those of gets that the go command does not compile into
 // the binary and those that Bazel can embed and the go command does not list. gets are the files of the
 // checkout that the test gets, and compiled those of them that mismatches finds in the binary. modules says
-// that go.work and the go.mod and go.sum files are in every key.
+// that go.work and the go.mod and go.sum files are in every key. kinds are the kinds of rule that make what
+// the test gets, for the files that such a rule takes by itself.
 type bazelView struct {
 	run      *launch
 	files    map[string]map[string]bool
@@ -146,6 +156,7 @@ type bazelView struct {
 	builds   map[string]string
 	embedded []string
 	named    []string
+	kinds    []string
 	gets     []string
 	compiled []string
 	modules  bool
