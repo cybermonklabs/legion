@@ -59,6 +59,10 @@ func steps(t *testing.T, writes []action, sandboxName string) []string {
 			out = append(out, "suspend")
 		case w.resource == "sandboxes" && w.verb == "patch" && addressRecordPatch(w.patch):
 			out = append(out, "record addresses")
+		case w.resource == "sandboxes" && w.verb == "patch" && isMergePatch(w.patch):
+			out = append(out, "annotate")
+		case w.resource == "pods" && w.subresource == "eviction":
+			out = append(out, "evict")
 		case w.resource == "sandboxes":
 			out = append(out, w.verb+" sandbox")
 		case w.resource == "secrets":
@@ -212,8 +216,9 @@ func TestSpawnOverAnExistingSandbox(t *testing.T) {
 			podObject(name, "uid-pod-old", "uid-sandbox-kept", labels, runningStatus()),
 		})
 		g.suspendDelay.Store(int64(50 * time.Millisecond))
+		roundDecides(t, g, g.r, testTree, "uid-pod-old")
 		loc := g.spawn(workerSpec(t))
-		expectSteps(t, steps(t, g.writes(), name), "suspend", "create secret", "write template", "run", "record addresses")
+		expectSteps(t, steps(t, g.writes(), name), "annotate", "create secret", "write template", "run", "evict", "record addresses")
 		if loc.Sandbox.PodUID == "uid-pod-old" || loc.Sandbox.PodUID != string(g.pod(name).UID) {
 			t.Fatalf("returned %s; the old pod was uid-pod-old, the pod now is %s", loc.Sandbox.PodUID, g.pod(name).UID)
 		}
@@ -473,7 +478,7 @@ func TestALaunchReplacesTheIssueSandboxOfTheSupersededDiskShape(t *testing.T) {
 	name := SandboxName(workerToken)
 	g := supersededIssue(t)
 	loc := g.spawn(workerSpec(t))
-	expectSteps(t, steps(t, g.writes(), name), "suspend", "delete sandbox", "create sandbox", "create secret", "write template", "run", "record addresses")
+	expectSteps(t, steps(t, g.writes(), name), "annotate", "evict", "delete sandbox", "create sandbox", "create secret", "write template", "run", "record addresses")
 	s := g.sandbox(name)
 	if s == nil || s.UID == "uid-sandbox-superseded" || len(s.Spec.VolumeClaimTemplates) != 0 {
 		t.Fatalf("the issue's Sandbox = %+v, want one this launch created, owning no volume claim template", s)
@@ -511,7 +516,7 @@ func TestALaunchReplacesTheIssueSandboxOfTheSupersededDiskShape(t *testing.T) {
 	}
 	podDisk(t, pod.Spec)
 	if named := s.Annotations[displacedAnnotation]; named != "uid-pod-old" {
-		t.Fatalf("the Sandbox this launch created names %q as the pod the daemon replaced, want uid-pod-old, as the suspension named it on its predecessor", named)
+		t.Fatalf("the Sandbox this launch created names %q as the pod the daemon replaced, want uid-pod-old, as the launch named it on its predecessor", named)
 	}
 	sibling := sandboxLocator(otherToken, "uid-pod-old")
 	obs, err := g.r.Probe(g.ctx, sibling)
@@ -597,7 +602,7 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 		was := r.clock
 		r.clock = clocktest.New(rigNow)
 		defer func() { r.clock = was }()
-		if err := r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}, stillDue); err != nil {
+		if _, err := r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}, stillDue); err != nil {
 			t.Fatalf("ReplacePod: %v", err)
 		}
 	}
@@ -997,7 +1002,7 @@ func TestResumeAfterAFailedPod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expectSteps(t, steps(t, g.writes(), name), "suspend", "update secret", "write template", "run", "record addresses")
+	expectSteps(t, steps(t, g.writes(), name), "update secret", "write template", "run", "evict", "record addresses")
 	if loc.Sandbox.PodUID == "uid-pod-dead" || loc.Sandbox.PodUID != string(g.pod(name).UID) || loc.Sandbox.Generation != 2 {
 		t.Fatalf("resumed at %+v; the pod now is %s", loc.Sandbox, g.pod(name).UID)
 	}
@@ -1710,13 +1715,18 @@ func (o *outageTokens) Token(ctx context.Context, repo ghrepo.Repository) (strin
 	return staticTokens{}.Token(ctx, repo)
 }
 
-func TestOnlyAPodsUnboundLaunchersReplaceItNotAFailedRead(t *testing.T) {
+// TestOnlyAPodsUnboundLaunchersHoldItsLaunchNotAFailedRead holds what the test it replaces held,
+// that a failed read of a role Secret never replaces the pod and only an unbound launcher decides
+// anything about it. What an unbound launcher now decides is a refusal: no launch evicts a live
+// pod with no round's decision of its own, so the launch writes nothing and the round that the
+// sweep opens over that same binding replaces the pod.
+func TestOnlyAPodsUnboundLaunchersHoldItsLaunchNotAFailedRead(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		unbind   func(g *rig, secret string, fail *atomic.Bool)
-		failure  error
-		fails    bool
-		replaced bool
+		unbind  func(g *rig, secret string, fail *atomic.Bool)
+		failure error
+		fails   bool
+		unbound bool
 	}{
 		"a read the client gives up on": {
 			unbind:  func(_ *rig, _ string, fail *atomic.Bool) { fail.Store(true) },
@@ -1733,19 +1743,19 @@ func TestOnlyAPodsUnboundLaunchersReplaceItNotAFailedRead(t *testing.T) {
 					g.t.Fatal(err)
 				}
 			},
-			replaced: true,
+			unbound: true,
 		},
 		"a Secret that is not the Sandbox's": {
 			unbind: func(g *rig, secret string, _ *atomic.Bool) {
 				editSecret(g, secret, func(s *corev1.Secret) { s.OwnerReferences = nil })
 			},
-			replaced: true,
+			unbound: true,
 		},
 		"a Secret that binds another pod": {
 			unbind: func(g *rig, secret string, _ *atomic.Bool) {
 				editSecret(g, secret, func(s *corev1.Secret) { s.Annotations[launcherPodUIDAnnotation] = "uid-another-pod" })
 			},
-			replaced: true,
+			unbound: true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1779,9 +1789,34 @@ func TestOnlyAPodsUnboundLaunchersReplaceItNotAFailedRead(t *testing.T) {
 					t.Fatalf("the tester after its sibling's failed start: %s (%v), want alive", obs.Kind, err)
 				}
 			}
+			if tc.unbound {
+				g.launcher(reviewer.Claim)
+				g.clearActions()
+				err := failedLaunch(t, g, reviewer)
+				var awaiting *runtime.AwaitingPodRound
+				if !errors.As(err, &awaiting) {
+					t.Fatalf("the reviewer's start into a pod whose launchers are not bound to it = %v, want it refused to wait for that pod's update round", err)
+				}
+				if wrote := g.writes(); len(wrote) > 0 {
+					t.Fatalf("the refused start wrote %v, want nothing written", wrote)
+				}
+				if evicted := evictionsOf(g); len(evicted) > 0 {
+					t.Fatalf("the refused start asked to evict %v, want nothing", evicted)
+				}
+				if pod := g.pod(sandboxName); pod == nil || string(pod.UID) != testerLoc.Sandbox.PodUID {
+					t.Fatalf("the refused start left the pod %v, want the tester's %s kept", pod, testerLoc.Sandbox.PodUID)
+				}
+				reasons := driftReasonsOf(t, g, g.r, testerLoc)
+				if !reasons.Breaks() {
+					t.Fatalf("PodDrift of that pod = %+v, want a reason that replaces it, so a round decides it", reasons)
+				}
+				if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, testerLoc.Sandbox.PodUID, stillDue); err != nil {
+					t.Fatalf("the update round over the pod whose launchers are not bound to it: %v", err)
+				}
+			}
 			reviewerLoc := g.spawn(reviewer)
-			if replaced := reviewerLoc.Sandbox.PodUID != testerLoc.Sandbox.PodUID; replaced != tc.replaced {
-				t.Fatalf("the reviewer's start replaced the pod: %t, want %t", replaced, tc.replaced)
+			if replaced := reviewerLoc.Sandbox.PodUID != testerLoc.Sandbox.PodUID; replaced != tc.unbound {
+				t.Fatalf("the reviewer's start replaced the pod: %t, want %t", replaced, tc.unbound)
 			}
 			if fail.Load() {
 				t.Fatalf("the reviewer's start never read %s, want its binding read", reviewerSecret)

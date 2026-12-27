@@ -186,9 +186,9 @@ func (r *lacksRoleRuntime) PodDrift(ctx context.Context, k runtime.Known) (runti
 	return r.pauseRuntime.PodDrift(ctx, k)
 }
 
-func (r *lacksRoleRuntime) ReplacePod(ctx context.Context, k runtime.Known, due func(context.Context) error) error {
+func (r *lacksRoleRuntime) ReplacePod(ctx context.Context, k runtime.Known, due func(context.Context) error) (runtime.RoundMark, error) {
 	replaced := false
-	err := r.pauseRuntime.ReplacePod(ctx, k, func(ctx context.Context) error {
+	mark, err := r.pauseRuntime.ReplacePod(ctx, k, func(ctx context.Context) error {
 		err := due(ctx)
 		replaced = err == nil
 		return err
@@ -196,12 +196,12 @@ func (r *lacksRoleRuntime) ReplacePod(ctx context.Context, k runtime.Known, due 
 	if err == nil && replaced && k.Locator != nil && k.Locator.Sandbox != nil {
 		r.take(k.Locator.Sandbox.PodUID)
 	}
-	return err
+	return mark, err
 }
 
-func (r *lacksRoleRuntime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error {
+func (r *lacksRoleRuntime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) (runtime.RoundMark, error) {
 	replaced := false
-	err := r.pauseRuntime.ReplaceIssuePod(ctx, issue, podUID, func(ctx context.Context) error {
+	mark, err := r.pauseRuntime.ReplaceIssuePod(ctx, issue, podUID, func(ctx context.Context) error {
 		err := due(ctx)
 		replaced = err == nil
 		return err
@@ -209,7 +209,7 @@ func (r *lacksRoleRuntime) ReplaceIssuePod(ctx context.Context, issue, podUID st
 	if err == nil && replaced {
 		r.take(podUID)
 	}
-	return err
+	return mark, err
 }
 
 func (r *lacksRoleRuntime) SuspendIssue(ctx context.Context, issue, sandbox string, authorize func(context.Context) (bool, error),

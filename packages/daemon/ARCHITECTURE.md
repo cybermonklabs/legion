@@ -285,10 +285,10 @@ A fact passes through one pipeline:
   The worker lane's tick deletes ids a week old, longer than a machine keeps any owed result, so no id is forgotten while its result can still be written.
   Like an owed claim write, an owed result lives in the daemon's process, so a daemon that restarts before the store takes it loses it.
 
-- Before an update round suspends a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID, because shutdown can report a turn's end before the runtime sees the pod displaced, and that end must not retire the task the resumed session still needs.
+- Before an update round records its decision to replace a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID, because shutdown can report a turn's end before the runtime sees the pod displaced, and that end must not retire the task the resumed session still needs.
   The claim's state machine restores the record when it is built, before a timer or event can settle the task, even after a refused write; claim writes within the daemon's process keep it, and letting the held process go clears it.
   The sweep reconciles it apart from the replacement notices, which a success may already have deleted.
-  An act that was not made releases it durably before work is sent or retired.
+  An act that was not made releases it durably before work is sent or retired; a pod the runtime reads as decided, which stands until the next launch into its Sandbox evicts it, is an act that was made, so the record stands from the decision until the eviction.
   It reaches no API, tool or state projection.
 
 - `git_base_url` is a deployment's defence, not a boundary: a role can rewrite its clone's remotes.

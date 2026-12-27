@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestARelaunchTakesNoPodThatTheAPIServerDeletedAndThePodStoreStillHolds(t *testing.T) {
+func TestARelaunchAdoptsThePodTheControllerMadeAgainFromTheTemplateItHolds(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(childToken)
 	var armed, picked, suspended, running, confirmed atomic.Bool
@@ -100,8 +100,12 @@ func TestARelaunchTakesNoPodThatTheAPIServerDeletedAndThePodStoreStillHolds(t *t
 	next := g.resumeNext(loc, &spec)
 	openRest()
 	g.hold.Store(false)
-	if next.Sandbox.PodUID == string(recreated) {
-		t.Fatalf("the relaunch took the pod %s, which the API server deleted before the relaunch's Running patch; want the pod that patch made", recreated)
+	if next.Sandbox.PodUID != string(recreated) {
+		t.Fatalf("the relaunch started in %s, want the pod the controller made again from the template the Sandbox holds, %s, adopted: no write ended it",
+			next.Sandbox.PodUID, recreated)
+	}
+	if evicted := evictionsOf(g); len(evicted) > 0 {
+		t.Fatalf("the relaunch asked to evict %v, want nothing: the pod it found is built from the current template", evicted)
 	}
 	if pod := g.pod(name); pod == nil || string(pod.UID) != next.Sandbox.PodUID {
 		t.Fatalf("after the relaunch the issue's pod is %+v, want the relaunch's %s", pod, next.Sandbox.PodUID)

@@ -119,6 +119,7 @@ func (r *liveRig) checkIdentity() error {
 	questions := []question{
 		{true, authzv1.ResourceAttributes{Namespace: r.env.namespace, Verb: "create", Group: "agents.x-k8s.io", Resource: "sandboxes"}},
 		{true, authzv1.ResourceAttributes{Namespace: r.env.namespace, Verb: "watch", Resource: "services"}},
+		{true, authzv1.ResourceAttributes{Namespace: r.env.namespace, Verb: "create", Resource: "pods", Subresource: "eviction"}},
 		{true, authzv1.ResourceAttributes{Namespace: "agent-sandbox-system", Verb: "get", Group: "apps", Resource: "deployments", Name: "agent-sandbox-controller"}},
 	}
 	for _, resource := range []string{"users", "groups", "serviceaccounts", "uids"} {
@@ -129,6 +130,7 @@ func (r *liveRig) checkIdentity() error {
 		question{false, authzv1.ResourceAttributes{Verb: "create", Resource: "serviceaccounts", Subresource: "token"}},
 		question{false, authzv1.ResourceAttributes{Verb: "create", Resource: "pods"}},
 		question{false, authzv1.ResourceAttributes{Verb: "create", Resource: "pods", Subresource: "exec"}},
+		question{false, authzv1.ResourceAttributes{Verb: "create", Resource: "pods", Subresource: "eviction"}},
 		question{false, authzv1.ResourceAttributes{Verb: "list", Resource: "secrets"}},
 		question{false, authzv1.ResourceAttributes{Verb: "create", Resource: "secrets"}},
 		question{false, authzv1.ResourceAttributes{Verb: "get", Resource: "persistentvolumeclaims"}},
@@ -158,7 +160,7 @@ func (r *liveRig) checkIdentity() error {
 			denied++
 		}
 	}
-	note("runtime", "access reviews: %d positive controls allowed; %d denied cluster-wide (impersonation of every kind, serviceaccounts/token, pods and pods/exec, secrets list and create, PVC get, nodes, RBAC create/update/patch/escalate/bind, sandboxes outside %s)", allowed, denied, r.env.namespace)
+	note("runtime", "access reviews: %d positive controls allowed; %d denied cluster-wide (impersonation of every kind, serviceaccounts/token, pods, pods/exec and pods/eviction, secrets list and create, PVC get, nodes, RBAC create/update/patch/escalate/bind, sandboxes outside %s)", allowed, denied, r.env.namespace)
 	return nil
 }
 
@@ -208,7 +210,7 @@ func planGrants(ns, grant string) bool {
 		for _, verb := range []string{"create", "get", "update", "delete"} {
 			legion = append(legion, verb+" /secrets")
 		}
-		legion = append(legion, "get agents.x-k8s.io/sandboxes/status", "get /pods/log", "list /events")
+		legion = append(legion, "get agents.x-k8s.io/sandboxes/status", "get /pods/log", "create /pods/eviction", "list /events")
 		return slices.Contains(legion, grant)
 	case "agent-sandbox-system":
 		return grant == "get apps/deployments agent-sandbox-controller"

@@ -29,7 +29,7 @@ type Runtime interface {
 	LaunchBound() time.Duration
 	PodDrift(ctx context.Context, k Known) (DriftReasons, error)
 	PodRepository(ctx context.Context, k Known) (string, error)
-	ReplacePod(ctx context.Context, k Known, due func(context.Context) error) error
+	ReplacePod(ctx context.Context, k Known, due func(context.Context) error) (RoundMark, error)
 	CleanupTree(ctx context.Context, tree string) error
 }
 
@@ -156,6 +156,11 @@ type ActRead func(ctx context.Context, act RecordedAct) (ActState, error)
 
 var ErrPodGone = errors.New("the pod the locator records is not there")
 
+// ErrPodDecided is answered for the pod a round or a launch decided to replace and that stands
+// until the next launch into its Sandbox evicts it. The decision is the act: no reader may read
+// that pod as gone, no drift of it opens a round, and each member's pod replacement hold stands.
+var ErrPodDecided = errors.New("the daemon decided to replace the pod, which stands until the next launch evicts it")
+
 type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
@@ -265,7 +270,122 @@ type IssuePodDriftReader interface {
 }
 
 type IssuePodReplacer interface {
-	ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error
+	ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) (RoundMark, error)
+}
+
+// CheckedIssuePodReplacer records an update round's decision over the issue's pod podUID names,
+// under that pod's launch turn, as IssuePodReplacer does, but lets apply decide inside the turn
+// whether and when the decision is written: apply calls mark at most once, and the mark lands
+// before apply returns, so a transaction apply holds stays open around it.
+// mark reads the recorded pod again, live, before it writes. Where that pod is no longer the
+// Sandbox's, because it went or another instance stands, mark writes nothing and answers an error
+// wrapping ErrPodGone, and a call whose apply returns that error answers no RoundMark (the zero
+// value) with it.
+type CheckedIssuePodReplacer interface {
+	ReplaceCheckedIssuePod(ctx context.Context, issue, podUID string, op RoundOperation,
+		apply func(ctx context.Context, mark func() error, replay bool) error) (RoundMark, error)
+}
+
+// RoundOperation names the caller's operation, which a round's mark carries beside the pod uid, so
+// that a retry of that operation can tell its own mark from another's: a caller whose own commit is
+// lost after the mark landed calls again with the same operation and replays its own decision.
+// A call that names the pod of a mark its own operation made runs apply with replay true, under the
+// pod's launch turn; that apply's mark writes nothing, answers nil, and the call answers Marked,
+// because the mark stands. Any other mark over that pod, one another operation made, one made with
+// no operation, or a launch's own decision, answers AlreadyMarked and runs no apply. An empty
+// operation records none, so nothing replays it, and the call behaves exactly as IssuePodReplacer
+// does: it reads a round's own mark alone, so a pod that a launch decided, named by displaced-pod
+// only, still reaches apply. A caller that names an operation reads every other decision over that
+// pod as foreign, a launch's own included.
+type RoundOperation string
+
+// ErrMarkSpent is the answer of a round's mark called a second time, or after its apply returned;
+// such a call writes nothing.
+var ErrMarkSpent = errors.New("the round's mark was already written, or its apply returned")
+
+// RoundMark is which branch an update round's replacement took. Only Marked wrote the round's
+// decision, or replayed one its own operation had written. AlreadyMarked and PodGone ran no
+// caller's callback and wrote nothing; Declined ran it,
+// and it wrote nothing. A replacement that fails before its mark answers no RoundMark (the zero
+// value) with its error, its mark's own ErrPodGone included, and one that fails after its mark
+// (its roles' stop, or the caller's apply) answers Marked with that error.
+type RoundMark int
+
+const (
+	// Marked: the caller's callback ran, and the Sandbox records the round's decision over the
+	// recorded pod.
+	Marked RoundMark = iota + 1
+	// AlreadyMarked: the Sandbox already records a decision over the recorded pod that the caller's
+	// own operation did not make, so no callback ran and nothing was written; the roles still
+	// running in the pod were asked to stop.
+	AlreadyMarked
+	// PodGone: the recorded pod is not the Sandbox's (no Sandbox, a Suspended one, or another
+	// instance stands), so no callback ran and nothing was written.
+	PodGone
+	// Declined: the caller's apply returned without calling its mark, so nothing was written and no
+	// role was stopped.
+	Declined
+)
+
+func (m RoundMark) String() string {
+	switch m {
+	case Marked:
+		return "marked"
+	case AlreadyMarked:
+		return "already_marked"
+	case PodGone:
+		return "pod_gone"
+	case Declined:
+		return "declined"
+	}
+	return "none"
+}
+
+// PodIdentity is one instance of an issue's pod: its name, and the UID the caller recorded when it
+// selected that instance. The UID is never read again from the live pod.
+type PodIdentity struct {
+	Name string
+	UID  string
+}
+
+// EvictOutcome is the API server's answer to an eviction of one recorded pod instance. No outcome
+// wrote to any pod other than that instance.
+type EvictOutcome int
+
+const (
+	// Evicted: the recorded instance is ending; its successor is built from the Sandbox's template.
+	Evicted EvictOutcome = iota + 1
+	// Replaced: the pod of that name is another instance, and nothing was written. The caller reads
+	// again and decides again; it never retries with the other instance's UID in the same decision.
+	Replaced
+	// Absent: no pod of that name exists, and nothing was written. The caller reads again.
+	Absent
+	// BudgetRefused: a disruption budget refused the eviction, and nothing was written. The caller
+	// holds and retries within the same bounded decision.
+	BudgetRefused
+)
+
+func (o EvictOutcome) String() string {
+	switch o {
+	case Evicted:
+		return "evicted"
+	case Replaced:
+		return "replaced"
+	case Absent:
+		return "absent"
+	case BudgetRefused:
+		return "budget_refused"
+	}
+	return "unknown"
+}
+
+var ErrNoPodIdentity = errors.New("the eviction names no recorded pod instance")
+
+// IssuePodEvicter ends one recorded instance of an issue's pod with a policy/v1 eviction whose UID
+// precondition is that instance's, so the API server refuses it for any other instance. The caller
+// holds the pod's launch turn from the selection of the instance through the call.
+type IssuePodEvicter interface {
+	EvictIssuePod(ctx context.Context, issue string, pod PodIdentity) (EvictOutcome, error)
 }
 
 type LaunchSessionNamer interface {
@@ -289,10 +409,6 @@ var ErrLaunchRecordMovedOn = errors.New("the launch record names another generat
 type IssueSuspender interface {
 	SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
 		settle ...func(context.Context, ActRead) error) error
-}
-
-type CheckedIssuePodReplacer interface {
-	ReplaceCheckedIssuePod(ctx context.Context, issue, podUID string, apply func(context.Context, func() error) error) error
 }
 
 type IssueVolumeReader interface {
@@ -549,6 +665,24 @@ type SpawnSpec struct {
 
 	CodexFreshGeneration uint64
 	CodexHomeGeneration  uint64
+	// RoundFence is the decision this launch's caller read before it started, and the only one the
+	// launch may carry out. A nil fence is an unguarded start, exactly as before this field.
+	RoundFence *RoundFence
+}
+
+// RoundFence is the round mark a launch's caller owns. The launch re-reads the Sandbox under the
+// pod's launch turn, before it writes a template or asks for an eviction, and goes on only over
+// that mark: with both fields set, the Sandbox's round mark must name PodUID and carry Operation,
+// so another operation's mark, a mark over another pod, and a launch's own decision over another
+// pod each stop it; a pod that is gone whose round mark still names it with that operation is the
+// caller's own replacement, and the launch goes on and judges what stands. With both fields empty,
+// the caller saw no decision, so the launch goes on only while the Sandbox records none. One field
+// set and the other empty is a caller's mistake, answered at once as an error, with no wait and
+// nothing written. A fence that does not hold is answered with *AwaitingPodRound, which the
+// supervisor waits on and retries, and nothing is written.
+type RoundFence struct {
+	PodUID    string
+	Operation RoundOperation
 }
 
 type PhaseCommits struct {

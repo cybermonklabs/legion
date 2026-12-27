@@ -1,0 +1,200 @@
+package sandbox
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+)
+
+const (
+	firstOperation  runtime.RoundOperation = "op-start-1"
+	secondOperation runtime.RoundOperation = "op-start-2"
+)
+
+func markedWith(t *testing.T, g *rig, r *Runtime, pod string, op runtime.RoundOperation) {
+	t.Helper()
+	mark, err := r.ReplaceCheckedIssuePod(g.ctx, testTree, pod, op, func(_ context.Context, write func() error, replay bool) error {
+		if replay {
+			t.Errorf("the first call over pod %s replayed a mark, want it to write its own", pod)
+		}
+		return write()
+	})
+	if err != nil || mark != runtime.Marked {
+		t.Fatalf("the checked replacement of pod %s with operation %s = %s, %v; want %s", pod, op, mark, err, runtime.Marked)
+	}
+}
+
+func TestARoundsMarkAndItsOperationAreWrittenInOnePatch(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := g.spawn(workerSpec(t))
+	name, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
+	g.clearActions()
+	markedWith(t, g, g.r, recorded, firstOperation)
+	s := g.sandbox(name)
+	if s.Annotations[roundDisplacedAnnotation] != recorded || s.Annotations[roundOperationAnnotation] != string(firstOperation) {
+		t.Fatalf("the Sandbox records %q for its round and %q for its operation, want %s and %s",
+			s.Annotations[roundDisplacedAnnotation], s.Annotations[roundOperationAnnotation], recorded, firstOperation)
+	}
+	carried := 0
+	for _, write := range g.writes() {
+		if write.resource != "sandboxes" || write.name != name || !strings.Contains(write.patch, roundDisplacedAnnotation) {
+			continue
+		}
+		carried++
+		if !isMergePatch(write.patch) || !strings.Contains(write.patch, roundOperationAnnotation) || !strings.Contains(write.patch, string(firstOperation)) {
+			t.Fatalf("the patch that records the round's decision is %q, want one merge patch that carries the operation beside the pod", write.patch)
+		}
+	}
+	if carried != 1 {
+		t.Fatalf("%d patches recorded the round's decision, want exactly one carrying both keys", carried)
+	}
+}
+
+func TestARoundsOwnOperationReplaysItsMarkAndAnotherFindsItForeign(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := g.spawn(workerSpec(t))
+	name, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
+	markedWith(t, g, g.r, recorded, firstOperation)
+
+	g.clearActions()
+	replayed := false
+	mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, firstOperation, func(_ context.Context, write func() error, replay bool) error {
+		replayed = replay
+		if err := write(); err != nil {
+			return err
+		}
+		return write()
+	})
+	if err == nil || !strings.Contains(err.Error(), runtime.ErrMarkSpent.Error()) {
+		t.Fatalf("the second mark of a replay = %v, want it spent", err)
+	}
+	if !replayed || mark != runtime.Marked {
+		t.Fatalf("the replacement that names the operation of the mark = %s, replay %t; want %s and a replay", mark, replayed, runtime.Marked)
+	}
+	if wrote := sandboxWrites(g, name); len(wrote) > 0 {
+		t.Fatalf("the replay wrote %v, want nothing: the mark stands", wrote)
+	}
+
+	applied := false
+	mark, err = g.r.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, secondOperation, func(context.Context, func() error, bool) error {
+		applied = true
+		return nil
+	})
+	if err != nil || mark != runtime.AlreadyMarked || applied {
+		t.Fatalf("the replacement that names another operation = %s, %v, applied %t; want %s with no apply", mark, err, applied, runtime.AlreadyMarked)
+	}
+}
+
+func TestAMarkWithNoOperationIsForeignToEveryOperation(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := g.spawn(workerSpec(t))
+	recorded := loc.Sandbox.PodUID
+	if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, recorded, stillDue); err != nil {
+		t.Fatalf("the round that records no operation: %v", err)
+	}
+	if named := g.sandbox(loc.Sandbox.Name).Annotations[roundOperationAnnotation]; named != "" {
+		t.Fatalf("the round records operation %q, want none: it names none", named)
+	}
+	applied := false
+	mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, firstOperation, func(context.Context, func() error, bool) error {
+		applied = true
+		return nil
+	})
+	if err != nil || mark != runtime.AlreadyMarked || applied {
+		t.Fatalf("the replacement over a mark that names no operation = %s, %v, applied %t; want %s with no apply", mark, err, applied, runtime.AlreadyMarked)
+	}
+}
+
+func TestAStaleOperationIsDeletedByTheMarkThatNamesNone(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := g.spawn(workerSpec(t))
+	name, first := loc.Sandbox.Name, loc.Sandbox.PodUID
+	markedWith(t, g, g.r, first, firstOperation)
+	next := resumeTester(t, g, g.r, loc)
+	if next.Sandbox.PodUID == first {
+		t.Fatalf("the launch kept the pod %s, so this case has no second pod", first)
+	}
+	if s := g.sandbox(name); s.Annotations[roundDisplacedAnnotation] != "" || s.Annotations[roundOperationAnnotation] != "" {
+		t.Fatalf("the launch left the round's mark %q and its operation %q, want both cleared",
+			s.Annotations[roundDisplacedAnnotation], s.Annotations[roundOperationAnnotation])
+	}
+	if _, err := g.r.ReplaceIssuePod(g.ctx, testTree, next.Sandbox.PodUID, stillDue); err != nil {
+		t.Fatalf("the round over the pod the launch made: %v", err)
+	}
+	if named := g.sandbox(name).Annotations[roundOperationAnnotation]; named != "" {
+		t.Fatalf("the Sandbox records operation %q over the second pod, want none: the round that marked it names none", named)
+	}
+	applied := false
+	mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, next.Sandbox.PodUID, firstOperation, func(context.Context, func() error, bool) error {
+		applied = true
+		return nil
+	})
+	if err != nil || mark != runtime.AlreadyMarked || applied {
+		t.Fatalf("the replacement that names the operation of an earlier pod's mark = %s, %v, applied %t; want %s with no apply",
+			mark, err, applied, runtime.AlreadyMarked)
+	}
+}
+
+func TestARestartedRuntimeReplaysTheMarkItsOperationMade(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := g.spawn(workerSpec(t))
+	name, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
+	markedWith(t, g, g.r, recorded, firstOperation)
+	r2 := secondRuntime(t, g, func(*Options) {})()
+	g.eventually("the restarted runtime's store to hold the mark and its operation", func() bool {
+		s, err := r2.storedSandbox(name)
+		return err == nil && s != nil && s.Annotations[roundDisplacedAnnotation] == recorded &&
+			s.Annotations[roundOperationAnnotation] == string(firstOperation)
+	})
+	replayed := false
+	mark, err := r2.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, firstOperation, func(_ context.Context, write func() error, replay bool) error {
+		replayed = replay
+		return write()
+	})
+	if err != nil || mark != runtime.Marked || !replayed {
+		t.Fatalf("the restarted runtime's replacement under the same operation = %s, %v, replay %t; want %s and a replay, from the stored annotations alone",
+			mark, err, replayed, runtime.Marked)
+	}
+}
+
+func TestOnlyACallerThatNamesAnOperationReadsALaunchsDecisionAsForeign(t *testing.T) {
+	t.Parallel()
+	for name, op := range map[string]runtime.RoundOperation{"an operation": firstOperation, "no operation": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			loc := g.spawn(workerSpec(t))
+			sandboxName, recorded := loc.Sandbox.Name, loc.Sandbox.PodUID
+			if _, err := g.r.recordEnding(g.ctx, g.sandbox(sandboxName), g.pod(sandboxName), true, launchReplacement, ""); err != nil {
+				t.Fatalf("record a launch's own decision over the pod it replaces: %v", err)
+			}
+			if s := g.sandbox(sandboxName); s.Annotations[displacedAnnotation] != recorded || s.Annotations[roundDisplacedAnnotation] != "" {
+				t.Fatalf("the Sandbox names %q displaced and %q for a round, want the launch's decision alone",
+					s.Annotations[displacedAnnotation], s.Annotations[roundDisplacedAnnotation])
+			}
+			applied := false
+			mark, err := g.r.ReplaceCheckedIssuePod(g.ctx, testTree, recorded, op, func(_ context.Context, write func() error, _ bool) error {
+				applied = true
+				return write()
+			})
+			if op == "" {
+				if err != nil || mark != runtime.Marked || !applied {
+					t.Fatalf("the replacement that names no operation over a pod a launch decided = %s, %v, applied %t; want %s with its apply run, as the daemon's rounds have it",
+						mark, err, applied, runtime.Marked)
+				}
+				return
+			}
+			if err != nil || mark != runtime.AlreadyMarked || applied {
+				t.Fatalf("the replacement that names an operation over a pod a launch decided = %s, %v, applied %t; want %s with no apply",
+					mark, err, applied, runtime.AlreadyMarked)
+			}
+		})
+	}
+}

@@ -204,6 +204,7 @@ func TestAReplacingLaunchMakesNoMoreCallsThanTheBoundCounts(t *testing.T) {
 	editSecret(g, roleSecretName(tester.Sandbox.Name, claim.RoleMerger), func(s *corev1.Secret) {
 		s.Annotations[launcherPodUIDAnnotation] = "uid-another-pod"
 	})
+	roundDecides(t, g, g.r, testTree, tester.Sandbox.PodUID)
 	g.clearActions()
 	mints.Store(0)
 	renders.Store(0)

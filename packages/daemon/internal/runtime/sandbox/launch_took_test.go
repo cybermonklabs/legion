@@ -126,12 +126,13 @@ func TestALaunchThatCannotReadAKeptPodsTemplateSaysWhatItTook(t *testing.T) {
 	if drifted := driftOf(t, g, r2, loc); len(drifted) == 0 {
 		t.Fatalf("the pod has drifted from nothing, so this case proves nothing")
 	}
+	roundDecides(t, g, r2, testTree, loc.Sandbox.PodUID)
 	forgetPodContainers(t, g, r2, loc.Sandbox.Name)
 	fresh := resumeTester(t, g, r2, loc)
 	if fresh.Sandbox.PodUID == loc.Sandbox.PodUID {
 		t.Fatalf("Resume kept the pod %s, whose stored template says nothing of what it was built with", loc.Sandbox.PodUID)
 	}
-	took.want(t, readTaken(workerToken, loc.Sandbox.PodUID, runtime.PodAct(loc.Sandbox.PodUID), workerSpec(t).Repository.String()), "stored template", "")
+	took.want(t, readTaken(workerToken, loc.Sandbox.PodUID, runtime.PodAct(loc.Sandbox.PodUID), workerSpec(t).Repository.String()), "an update round decided", "")
 }
 
 func TestALaunchIntoAPodWithUnboundLaunchersReadsThroughALauncherThatCan(t *testing.T) {
@@ -142,11 +143,12 @@ func TestALaunchIntoAPodWithUnboundLaunchersReadsThroughALauncherThatCan(t *test
 	editSecret(g, roleSecretName(testerLoc.Sandbox.Name, claim.RoleReviewer), func(s *corev1.Secret) {
 		s.Annotations[launcherPodUIDAnnotation] = "uid-another-pod"
 	})
+	roundDecides(t, g, g.r, testTree, testerLoc.Sandbox.PodUID)
 	reviewerLoc := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
 	if reviewerLoc.Sandbox.PodUID == testerLoc.Sandbox.PodUID {
 		t.Fatalf("the reviewer's start kept the pod %s, whose reviewer launcher binds another pod", testerLoc.Sandbox.PodUID)
 	}
-	took.want(t, readTaken(otherToken, testerLoc.Sandbox.PodUID, runtime.PodAct(testerLoc.Sandbox.PodUID), workerSpec(t).Repository.String()), "not bound", "")
+	took.want(t, readTaken(otherToken, testerLoc.Sandbox.PodUID, runtime.PodAct(testerLoc.Sandbox.PodUID), workerSpec(t).Repository.String()), "an update round decided", "")
 }
 
 func TestALaunchIntoAPodWithUnboundLaunchersAndNoReaderSaysNoReadCouldBeMade(t *testing.T) {
@@ -157,6 +159,7 @@ func TestALaunchIntoAPodWithUnboundLaunchersAndNoReaderSaysNoReadCouldBeMade(t *
 	editSecret(g, roleSecretName(testerLoc.Sandbox.Name, claim.RoleReviewer), func(s *corev1.Secret) {
 		s.Annotations[launcherPodUIDAnnotation] = "uid-another-pod"
 	})
+	roundDecides(t, g, g.r, testTree, testerLoc.Sandbox.PodUID)
 	reviewerLoc := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
 	if reviewerLoc.Sandbox.PodUID == testerLoc.Sandbox.PodUID {
 		t.Fatalf("the reviewer's start kept the pod %s, whose reviewer launcher binds another pod", testerLoc.Sandbox.PodUID)
@@ -164,7 +167,7 @@ func TestALaunchIntoAPodWithUnboundLaunchersAndNoReaderSaysNoReadCouldBeMade(t *
 	pod := testerLoc.Sandbox.PodUID
 	took.wantRead(t, runtime.TakenPod{Claim: otherToken, Issue: testTree, PodUID: pod, Act: runtime.PodAct(pod),
 		Repository: workerSpec(t).Repository.String(), Work: runtime.WorkspaceWork{PodUID: pod}},
-		"not bound", "a read that no reader of pod "+pod+" can make", func(err error) bool {
+		"an update round decided", "a read that no reader of pod "+pod+" can make", func(err error) bool {
 			var noReader *runtime.NoWorkspaceReaderError
 			return errors.Is(err, runtime.ErrNoWorkspaceReader) && errors.As(err, &noReader) && noReader.Issue == testTree && noReader.PodUID == pod
 		})
@@ -191,6 +194,7 @@ func TestALaunchsOwnReplacementReadsWithTheMergedHeadsItsSpecCarries(t *testing.
 			})
 			spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 			spec.MergedHeads = tc.heads
+			roundDecides(t, g, g.r, testTree, testerLoc.Sandbox.PodUID)
 			if reviewerLoc := g.spawn(spec); reviewerLoc.Sandbox.PodUID == testerLoc.Sandbox.PodUID {
 				t.Fatalf("the reviewer's start kept the pod %s, whose reviewer launcher binds another pod", testerLoc.Sandbox.PodUID)
 			}
@@ -198,13 +202,13 @@ func TestALaunchsOwnReplacementReadsWithTheMergedHeadsItsSpecCarries(t *testing.
 			want := readTaken(otherToken, pod, runtime.PodAct(pod), workerSpec(t).Repository.String())
 			if tc.because != "" {
 				want.Work = runtime.WorkspaceWork{PodUID: pod}
-				took.want(t, want, "not bound", tc.because)
+				took.want(t, want, "an update round decided", tc.because)
 				if sent := g.workspaceReadsSent(); len(sent) != 0 {
 					t.Fatalf("the pod's launchers were sent %+v, want no read: its frame is over the bound", sent)
 				}
 				return
 			}
-			took.want(t, want, "not bound", "")
+			took.want(t, want, "an update round decided", "")
 			if sent := g.workspaceReadsSent(); len(sent) != 1 || !slices.Equal(sent[0].MergedHeads, tc.heads) {
 				t.Fatalf("the pod's launchers were sent %+v, want the one read, carrying the spec's merged heads %q", sent, tc.heads)
 			}
@@ -224,12 +228,12 @@ func suspendedKept(t *testing.T, failInit bool, options ...rigOption) (*rig, run
 			}}}
 		})
 	}
-	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}, stillDue); err != nil {
-		t.Fatalf("ReplacePod: %v", err)
+	if _, err := g.r.suspendOver(g.ctx, g.sandbox(loc.Sandbox.Name), g.pod(loc.Sandbox.Name), daemonEnd{}); err != nil {
+		t.Fatalf("suspend the issue's Sandbox: %v", err)
 	}
-	g.eventually("the replaced pod to go", func() bool { return g.r.storedPod(loc.Sandbox.Name) == nil })
+	g.eventually("the suspended pod to go", func() bool { return g.r.storedPod(loc.Sandbox.Name) == nil })
 	if s := g.sandbox(loc.Sandbox.Name); s == nil || s.mode() != modeSuspended || len(s.Spec.VolumeClaimTemplates) != 1 {
-		t.Fatalf("after ReplacePod the issue's Sandbox is %+v, want it Suspended with its kept volume", s)
+		t.Fatalf("after its suspension the issue's Sandbox is %+v, want it Suspended with its kept volume", s)
 	}
 	return g, loc
 }

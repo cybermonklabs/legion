@@ -123,3 +123,38 @@ func TestAPodTheRuntimeFindsGoneAtTheReplacementIsTold(t *testing.T) {
 		t.Fatalf("the store holds %d records of the replacement once its notice is queued, want none", records)
 	}
 }
+
+// TestTheRoundEndsOverAPodTheRuntimeFoundAlreadyMarkedAsOverOneGone holds the ordinary round to its
+// behaviour before the runtime said which branch ran: an answer of AlreadyMarked or PodGone runs no
+// last word and is no error, and the round ends as it does over a pod the runtime finds gone.
+func TestTheRoundEndsOverAPodTheRuntimeFoundAlreadyMarkedAsOverOneGone(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		answer func(rig *podUpdateRig)
+		method string
+	}{
+		"already marked": {answer: func(rig *podUpdateRig) { rig.rt.FindPodAlreadyMarked(true) }, method: "ReplacePodAlreadyMarked"},
+		"gone":           {answer: func(rig *podUpdateRig) { rig.rt.FindNoPodToReplace(true) }, method: "ReplacePodNoPod"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+			rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
+			tc.answer(rig)
+			rig.answerRound(roundBreakingDrift, claim.RoleImplementer, claim.RoleTester)
+			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
+				rig.awaitSwept(role, "its round to end as over a pod the runtime finds gone", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+			}
+			rig.wantToldOnce("once the runtime found no pod to replace")
+			if asked := rig.rt.CallsOf(tc.method); len(asked) != 1 {
+				t.Fatalf("the runtime answered %s %d times, want once", tc.method, len(asked))
+			}
+			if refused := rig.rt.CallsOf("ReplacePodNotDue"); len(refused) != 0 {
+				t.Fatalf("the runtime ran the last word %d times, want none", len(refused))
+			}
+			if records := rig.replacementRecords(); records != 0 {
+				t.Fatalf("the store holds %d records of the replacement once its notice is queued, want none", records)
+			}
+		})
+	}
+}
