@@ -1,0 +1,14 @@
+# nats-release-no-roll: the release render keeps main's pod-template annotations, with no deny-render annotation, so the release reloads where it must roll.
+# package: ./infra/core/
+# must fail: TestTheReleaseRenderRollsTheHubOnce
+--- a/packages/envoy/infra/core/deny_render.go
++++ b/packages/envoy/infra/core/deny_render.go
+@@ -266,7 +266,7 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	annotations := map[string]string{DenyRenderAnnotation: digest}
++	annotations, _ := map[string]string{}, digest
+ 	if a.NoAuthUser != "" {
+ 		fallback, _ := a.user(a.NoAuthUser) // Render has validated that it names a keyed user
+ 		annotations[NoAuthUserAnnotation] = fallback.NKey
