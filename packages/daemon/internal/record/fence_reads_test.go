@@ -346,7 +346,6 @@ var silentEmpty = []string{
 	"store Store.GrantClaim",
 	"store Store.IssuesClaims",
 	"store Store.IssuesClaimsTx",
-	"store Store.IssuesThatWait",
 }
 
 func methodCalls(pkg string, receiver any) map[string]readCall {

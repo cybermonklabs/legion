@@ -170,28 +170,6 @@ func (s *Store) ClaimStatesIn(ctx context.Context, project, issue string) (Claim
 	return states, nil
 }
 
-func (s *Store) IssuesThatWait(ctx context.Context, keys []string) (map[string]bool, error) {
-	if len(keys) == 0 {
-		return nil, nil
-	}
-	return ReadOnly(ctx, s.pool, fmt.Sprintf("read which of %d issues wait on another issue", len(keys)), func(ctx context.Context, tx pgx.Tx) (map[string]bool, error) {
-		rows, err := tx.Query(ctx, `select key from issues where key = any($1)
-			and (released_for_wait_at is not null or exists (select 1 from slot_waits where slot_waits.issue = issues.key))`, keys)
-		if err != nil {
-			return nil, fmt.Errorf("read which of %d issues wait on another issue: %w", len(keys), err)
-		}
-		keyed, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return nil, fmt.Errorf("read which of %d issues wait on another issue: %w", len(keys), err)
-		}
-		waiting := make(map[string]bool, len(keyed))
-		for _, key := range keyed {
-			waiting[key] = true
-		}
-		return waiting, nil
-	})
-}
-
 type PodRecords struct {
 	store   *Store
 	project string
