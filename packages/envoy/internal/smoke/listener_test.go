@@ -370,13 +370,10 @@ func startSmokeListener(t *testing.T, net *testcontainers.DockerNetwork, image s
 	if err != nil {
 		t.Fatalf("start listener: %v", err)
 	}
-	address, err := testbridge.Address(ctx, listenerC, net.Name)
+	baseURL, err := awaitHealthy(ctx, testbridge.Client.Transport, func(ctx context.Context) (string, error) {
+		return testbridge.Address(ctx, listenerC, net.Name)
+	}, listenerC.State)
 	if err != nil {
-		t.Fatalf("read the listener container's address: %v", err)
-	}
-	baseURL := "http://" + address + ":9020"
-
-	if err := awaitHealthy(ctx, testbridge.Client.Transport, baseURL, listenerC.State); err != nil {
 		failInContainer(t, ctx, listenerC, "start listener: %v", err)
 	}
 	return baseURL, listenerC
@@ -384,22 +381,27 @@ func startSmokeListener(t *testing.T, net *testcontainers.DockerNetwork, image s
 
 // awaitHealthy keeps the bounds of testcontainers' wait.ForHTTP, which cannot ask a container on a Docker
 // network: it sends each request to the proxy that the environment names, and no proxy reaches that network.
-func awaitHealthy(ctx context.Context, direct http.RoundTripper, baseURL string, state func(context.Context) (*container.State, error)) error {
+func awaitHealthy(ctx context.Context, direct http.RoundTripper, address func(context.Context) (string, error), state func(context.Context) (*container.State, error)) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
+	host, err := address(ctx)
+	if err != nil {
+		return "", fmt.Errorf("read the container's address: %w", err)
+	}
+	baseURL := "http://" + host + ":9020"
 	client := &http.Client{Transport: direct, Timeout: time.Second}
 	last := "none"
 	for {
 		listener, err := state(ctx)
 		if err != nil {
-			return fmt.Errorf("read the container's state: %w; the last answer to /healthz: %s", err, last)
+			return "", fmt.Errorf("read the container's state: %w; the last answer to /healthz: %s", err, last)
 		}
 		if !listener.Running {
-			return fmt.Errorf("the container is %s, exit code %d; the last answer to /healthz: %s", listener.Status, listener.ExitCode, last)
+			return "", fmt.Errorf("the container is %s, exit code %d; the last answer to /healthz: %s", listener.Status, listener.ExitCode, last)
 		}
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/healthz", nil)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if response, err := client.Do(request); err != nil {
 			last = err.Error()
@@ -407,12 +409,12 @@ func awaitHealthy(ctx context.Context, direct http.RoundTripper, baseURL string,
 			healthy := response.StatusCode == http.StatusOK && healthySmokeBody(response.Body)
 			_ = response.Body.Close()
 			if healthy {
-				return nil
+				return baseURL, nil
 			}
 			last = response.Status + ", not healthy"
 		}
 		if _, over := testwait.Within(ctx.Done(), testwait.Poll); over {
-			return fmt.Errorf("no healthy answer to /healthz within a minute, the last: %s", last)
+			return "", fmt.Errorf("no healthy answer to /healthz within a minute, the last: %s", last)
 		}
 	}
 }
@@ -429,10 +431,12 @@ func TestTheListenersReadinessWaitIsBounded(t *testing.T) {
 		<-request.Context().Done()
 		return nil, request.Context().Err()
 	}
+	listener := func(context.Context) (string, error) { return "listener", nil }
 	for _, c := range []struct {
 		name    string
 		answer  func(asked int, request *http.Request) (*http.Response, error)
 		exits   bool
+		address func(context.Context) (string, error)
 		want    string
 		longest time.Duration
 	}{
@@ -441,19 +445,23 @@ func TestTheListenersReadinessWaitIsBounded(t *testing.T) {
 				return hang(request)
 			}
 			return answer(http.StatusOK, "healthy")
-		}, false, "", 2 * time.Second},
-		{"an exited container ends the wait", func(_ int, request *http.Request) (*http.Response, error) { return hang(request) }, true, "exit code 3", 2 * time.Second},
+		}, false, listener, "", 2 * time.Second},
+		{"an exited container ends the wait", func(_ int, request *http.Request) (*http.Response, error) { return hang(request) }, true, listener, "exit code 3", 2 * time.Second},
 		{"a listener that stays unhealthy ends it after a minute", func(int, *http.Request) (*http.Response, error) {
 			return answer(http.StatusServiceUnavailable, "starting")
-		}, false, "within a minute", time.Minute},
+		}, false, listener, "within a minute", time.Minute},
+		{"an address lookup that hangs ends after a minute", nil, false, func(ctx context.Context) (string, error) {
+			<-ctx.Done()
+			return "", ctx.Err()
+		}, "read the container's address", time.Minute},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			testwait.Bubble(t, func(t testing.TB) {
 				asked, began := 0, time.Now()
-				err := awaitHealthy(t.Context(), answers(func(request *http.Request) (*http.Response, error) {
+				baseURL, err := awaitHealthy(t.Context(), answers(func(request *http.Request) (*http.Response, error) {
 					asked++
 					return c.answer(asked, request)
-				}), "http://listener:9020", func(context.Context) (*container.State, error) {
+				}), c.address, func(context.Context) (*container.State, error) {
 					if c.exits && asked > 0 {
 						return &container.State{Status: "exited", ExitCode: 3}, nil
 					}
@@ -461,6 +469,9 @@ func TestTheListenersReadinessWaitIsBounded(t *testing.T) {
 				})
 				if (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
 					t.Errorf("the wait ended with %v, want %q", err, c.want)
+				}
+				if err == nil && baseURL != "http://listener:9020" {
+					t.Errorf("the wait answered %q, not the listener it asked", baseURL)
 				}
 				if took := time.Since(began); took > c.longest {
 					t.Errorf("the wait took %s, want at most %s", took, c.longest)
