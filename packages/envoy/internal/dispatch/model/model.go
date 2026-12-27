@@ -8,16 +8,15 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/fold"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The OAuth scopes a credential can hold. ScopePerson is "this credential acts as its person",
@@ -3147,28 +3146,16 @@ func DeliveryTaken(state string) bool {
 // new index too.
 const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')"
 
-// DispatchFormSessionSQL is the SQL expression of the session that subject, a SQL expression of a
-// subject, names as Dispatch's form of a session's copy (native.DispatchAgentSubject): the session
-// of a subject native.ParseDispatchAgentSubject accepts, and null for every other subject. Each
-// query that reads a session from a recorded subject reads this one definition; deliveryaudit's
-// comments.sql, a script psql runs, holds its text for d.subject.
+// DispatchFormSessionSQL is subjectnames.DispatchFormSessionSQL, the session that Dispatch's form of
+// a session's copy names.
 func DispatchFormSessionSQL(subject string) string {
-	session := `substring(` + subject + ` from '^` + regexp.QuoteMeta(native.DispatchAgentPrefix) +
-		`(?:` + regexp.QuoteMeta(contracts.NoProject) + `|` + unanchored(contracts.ProjectKeyPattern) + `)\.(` + native.SessionIDShape + `)$')`
-	return `(case when octet_length(` + session + `) <= ` + strconv.Itoa(native.NativeSessionIDMaxBytes) + ` then ` + session + ` end)`
+	return subjectnames.DispatchFormSessionSQL(subject)
 }
 
-// SessionOfTopicSQL is the SQL expression of the session that topic, a SQL expression of a
-// recorded topic, names on either form of a session's copy: what follows contracts.AgentTopicPrefix
-// on a session's own topic, the session of Dispatch's form (DispatchFormSessionSQL), and null for
-// every other topic.
+// SessionOfTopicSQL is subjectnames.AgentSessionSQL, the session that a topic the outbox recorded
+// names on any form of a session's copy.
 func SessionOfTopicSQL(topic string) string {
-	return `(case when ` + topic + ` like '` + contracts.AgentTopicPrefix + `%' then substr(` + topic + `, ` +
-		strconv.Itoa(len(contracts.AgentTopicPrefix)+1) + `) else ` + DispatchFormSessionSQL(topic) + ` end)`
-}
-
-func unanchored(pattern string) string {
-	return strings.TrimSuffix(strings.TrimPrefix(pattern, "^"), "$")
+	return subjectnames.AgentSessionSQL(topic)
 }
 
 // PersonWordsSQL is the actor-and-type condition that the partial indexes PersonWordsEventTypesSQL's
