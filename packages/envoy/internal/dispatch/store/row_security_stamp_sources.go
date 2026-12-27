@@ -480,7 +480,9 @@ func (c *stampSourceCache) readSQL(guardParent bool) (string, error) {
 	var sql strings.Builder
 	for _, source := range c.sources {
 		order := c.classes[source.Table].KeyOrder
-		lock := c.classes.sourceLock(source.stampSource, guardParent)
+		live := c.classes[c.name].Surface == "live" || c.name == "events" && source.Table == "events"
+		requires := guardParent || live
+		lock := c.classes.sourceLock(source.stampSource, requires)
 		when := ""
 		var err error
 		if source.auxiliary {
@@ -517,8 +519,12 @@ func (c *stampSourceCache) readSQL(guardParent bool) (string, error) {
 			sql.WriteString(read)
 		}
 		sql.WriteString("end if;\n")
-		if source.Required != "" && guardParent && !source.auxiliary {
-			fmt.Fprintf(&sql, "if (tg_op = 'INSERT' or replacing) and (%s) and not %s then\n  raise exception 'the named parent of %s is missing' using errcode = 'foreign_key_violation';\nend if;\n", source.Required, source.present, c.name)
+		if source.Required != "" && requires && !source.auxiliary {
+			written := "tg_op = 'INSERT' or replacing"
+			if live {
+				written += " or copy_replacing"
+			}
+			fmt.Fprintf(&sql, "if (%s) and (%s) and not %s then\n  raise exception 'the named parent of %s is missing' using errcode = 'foreign_key_violation';\nend if;\n", written, source.Required, source.present, c.name)
 		}
 	}
 	return sql.String(), nil

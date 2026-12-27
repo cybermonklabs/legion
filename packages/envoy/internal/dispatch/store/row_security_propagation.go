@@ -271,7 +271,7 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 		marks = "  if " + l.firstKeys(parent) + " then\n    started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);\n  end if;\n"
 	}
 	planCache := ""
-	if parent == "comments" {
+	if parent == "comments" || slices.Contains(graphRowSecurityRelations, parent) {
 		planCache = " set plan_cache_mode = force_generic_plan"
 	}
 	// The fill of a table that has not started gives its rows their keys, so a row's first keys pass that table over. The

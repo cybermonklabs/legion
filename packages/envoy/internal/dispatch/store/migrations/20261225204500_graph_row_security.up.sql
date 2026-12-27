@@ -1,7 +1,7 @@
 -- Graph, workflow, priority and backlink rows retain their endpoint protection, and repository rows their targets.
 set local lock_timeout = '500ms';
 create or replace function public.ask_block_refs_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.ask_block_refs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
@@ -379,7 +379,7 @@ end
 $$;
 revoke all on function public.ask_block_refs_row_security_stamp() from public;
 create or replace function public.block_refs_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.block_refs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
@@ -1052,7 +1052,7 @@ end
 $$;
 revoke all on function public.ci_workflow_runs_row_security_stamp() from public;
 create or replace function public.comment_block_refs_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.comment_block_refs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
@@ -1790,7 +1790,7 @@ end
 $$;
 revoke all on function public.deploys_row_security_stamp() from public;
 create or replace function public.graph_nodes_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.graph_nodes; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
@@ -2124,7 +2124,7 @@ end
 $$;
 revoke all on function public.graph_nodes_row_security_stamp() from public;
 create or replace function public.graph_tuples_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.graph_tuples; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
@@ -2575,7 +2575,7 @@ end
 $$;
 revoke all on function public.graph_tuples_row_security_stamp() from public;
 create or replace function public.issue_resolved_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.issue_resolved; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
@@ -3086,7 +3086,7 @@ end
 $$;
 revoke all on function public.merge_window_stack_lending_row_security_stamp() from public;
 create or replace function public.message_block_refs_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.message_block_refs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
@@ -3451,7 +3451,7 @@ end
 $$;
 revoke all on function public.message_block_refs_row_security_stamp() from public;
 create or replace function public.priority_members_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.priority_members; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
@@ -3481,7 +3481,7 @@ end
 $$;
 revoke all on function public.priority_members_row_security_stamp() from public;
 create or replace function public.priority_nodes_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.priority_nodes; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 
@@ -3506,7 +3506,7 @@ end
 $$;
 revoke all on function public.priority_nodes_row_security_stamp() from public;
 create or replace function public.priority_tuples_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.priority_tuples; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
@@ -4133,7 +4133,7 @@ end
 $$;
 revoke all on function public.pull_request_window_files_row_security_stamp() from public;
 create or replace function public.refs_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.refs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
@@ -4750,7 +4750,7 @@ end
 $$;
 revoke all on function public.refs_row_security_stamp() from public;
 create or replace function public.workflow_nodes_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.workflow_nodes; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
@@ -4808,7 +4808,7 @@ end
 $$;
 revoke all on function public.workflow_nodes_row_security_stamp() from public;
 create or replace function public.workflow_tuples_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.workflow_tuples; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
@@ -6551,7 +6551,7 @@ end
 $$;
 revoke all on function public.going_runs_row_security_propagate() from public;
 create or replace function public.graph_nodes_row_security_propagate() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare started text[];
 begin
 if tg_op = 'INSERT' then
@@ -6734,7 +6734,7 @@ end
 $$;
 revoke all on function public.messages_row_security_propagate() from public;
 create or replace function public.priority_nodes_row_security_propagate() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare started text[];
 begin
 if tg_op = 'INSERT' then
@@ -6975,7 +6975,7 @@ end
 $$;
 revoke all on function public.search_text_versions_row_security_propagate() from public;
 create or replace function public.workflow_nodes_row_security_propagate() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare started text[];
 begin
 if tg_op = 'INSERT' then
@@ -6997,7 +6997,7 @@ end
 $$;
 revoke all on function public.workflow_nodes_row_security_propagate() from public;
 create or replace function public.workflow_tuples_row_security_propagate() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare started text[];
 begin
 if tg_op = 'INSERT' then

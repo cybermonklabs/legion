@@ -31,7 +31,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	}
 	var body strings.Builder
 	planCache := ""
-	if name == "comments" || name == "events" {
+	if name == "comments" || name == "events" || slices.Contains(graphRowSecurityRelations, name) {
 		planCache = " set plan_cache_mode = force_generic_plan"
 	}
 	unfilled := l.unfilledRow(name, "old")

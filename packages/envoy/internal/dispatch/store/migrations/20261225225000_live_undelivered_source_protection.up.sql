@@ -1,7 +1,7 @@
 -- Undelivered role notices retain every copied source's project, owner and reader protection.
 set local lock_timeout = '500ms';
 create or replace function public.ask_block_refs_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.ask_block_refs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
@@ -385,7 +385,7 @@ end
 $$;
 revoke all on function public.ask_block_refs_row_security_stamp() from public;
 create or replace function public.block_refs_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.block_refs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
@@ -855,7 +855,7 @@ end
 $$;
 revoke all on function public.broadcasts_row_security_stamp() from public;
 create or replace function public.comment_block_refs_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.comment_block_refs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
@@ -1883,6 +1883,9 @@ if true then
   end if;
 end if;
 end if;
+if (tg_op = 'INSERT' or replacing or copy_replacing) and (t.type = 'role.undelivered') and not source_11_present then
+  raise exception 'the named parent of events is missing' using errcode = 'foreign_key_violation';
+end if;
 if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or new.copied_reader_people is null) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.payload is distinct from old.payload or new.type is distinct from old.type) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or new.copied_reader_people is null) then
 if (t.type = 'message.delivery') then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.payload is distinct from old.payload or new.type is distinct from old.type) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or new.copied_reader_people is null then
@@ -2588,7 +2591,7 @@ end
 $$;
 revoke all on function public.going_requests_row_security_stamp() from public;
 create or replace function public.graph_nodes_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.graph_nodes; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
@@ -2928,7 +2931,7 @@ end
 $$;
 revoke all on function public.graph_nodes_row_security_stamp() from public;
 create or replace function public.graph_tuples_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.graph_tuples; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
@@ -3583,7 +3586,7 @@ end
 $$;
 revoke all on function public.kept_delivery_expiries_row_security_stamp() from public;
 create or replace function public.message_block_refs_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.message_block_refs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
@@ -4480,10 +4483,25 @@ if (tg_op = 'INSERT' or copy_replacing) and not exists (select from public.event
   (p.issue_key = new.issue_key or (p.issue_key is null and exists (select from public.artifacts a where a.id = p.artifact_id and a.issue_key = new.issue_key)))) then
   raise exception 'the undelivered note source is missing or belongs to another issue' using errcode = 'foreign_key_violation';
 end if;
+if (true) or (tg_op = 'INSERT' or replacing) then
 if true then
-if true then
-  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.issue_key) order by p.key) select (select count(*) <> 0 from source_rows), coalesce(source_home_2.present, false), source_home_2.project, source_home_2.owner, source_home_2.parties into source_0_present, source_fact_2_present, source_fact_2_project, source_fact_2_owner, source_fact_2_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_2 on true;
+  if tg_op = 'INSERT' or replacing then
+    with source_rows as materialized (
+      select p.project_key
+      from public.issues p
+      where (p.key = t.issue_key)
+      order by p.key
+      for key share
+    )
+    select (select count(*) <> 0 from source_rows), coalesce(source_home_2.present, false), source_home_2.project, source_home_2.owner, source_home_2.parties
+      into source_0_present, source_fact_2_present, source_fact_2_project, source_fact_2_owner, source_fact_2_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_2 on true;
+  else
+    with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.issue_key) order by p.key) select (select count(*) <> 0 from source_rows), coalesce(source_home_2.present, false), source_home_2.project, source_home_2.owner, source_home_2.parties into source_0_present, source_fact_2_present, source_fact_2_project, source_fact_2_owner, source_fact_2_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_2 on true;
+  end if;
 end if;
+end if;
+if (tg_op = 'INSERT' or replacing or copy_replacing) and (t.issue_key is not null) and not source_0_present then
+  raise exception 'the named parent of outbox_role_undelivered_notes is missing' using errcode = 'foreign_key_violation';
 end if;
 if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or new.copied_reader_people is null) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or new.copied_reader_people is null) then
 if true then
@@ -4503,6 +4521,9 @@ if true then
 		where not exists (select from (select p.parties as parties from source_rows p where p.subject_project is null and p.owner is not null) required where not coalesce(candidates.person = any(required.parties), false)) order by person) into source_1_present, source_fact_1_exists, source_fact_5_values, source_fact_9_required, source_fact_9_parties;
   end if;
 end if;
+end if;
+if (tg_op = 'INSERT' or replacing or copy_replacing) and (t.artifact_id is not null) and not source_1_present then
+  raise exception 'the named parent of outbox_role_undelivered_notes is missing' using errcode = 'foreign_key_violation';
 end if;
 if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null or new.copied_reader_people is null) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.event_id is distinct from old.event_id) or was_unfilled or new.copied_project_keys is null or new.copied_owner_required is null or new.copied_reader_people is null) then
 if true then
@@ -4526,6 +4547,9 @@ if true then
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), array(select (p.reader_person)::text from source_rows p where p.reader_person is not null) into source_2_present, source_fact_0_exists, source_fact_3_values, source_fact_4_values, source_fact_6_required, source_fact_6_parties, source_fact_7_required, source_fact_7_parties, source_fact_8_required, source_fact_8_parties, source_fact_10_values;
   end if;
 end if;
+end if;
+if (tg_op = 'INSERT' or replacing or copy_replacing) and (true) and not source_2_present then
+  raise exception 'the named parent of outbox_role_undelivered_notes is missing' using errcode = 'foreign_key_violation';
 end if;
 if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing then
   new.copied_reader_people := array(select distinct person from (select unnest(new.copied_reader_people) as person union all select unnest(source_fact_10_values) as person union all select unnest(source_fact_10_values) as person) readers where person is not null order by person);
@@ -4700,7 +4724,7 @@ end
 $$;
 revoke all on function public.project_access_changes_row_security_stamp() from public;
 create or replace function public.refs_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.refs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
@@ -6281,7 +6305,7 @@ end
 $$;
 revoke all on function public.word_questions_row_security_stamp() from public;
 create or replace function public.workflow_tuples_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.workflow_tuples; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
@@ -8493,7 +8517,7 @@ end
 $$;
 revoke all on function public.going_runs_row_security_propagate() from public;
 create or replace function public.graph_nodes_row_security_propagate() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare started text[];
 begin
 if tg_op = 'INSERT' then
@@ -8676,7 +8700,7 @@ end
 $$;
 revoke all on function public.messages_row_security_propagate() from public;
 create or replace function public.priority_nodes_row_security_propagate() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare started text[];
 begin
 if tg_op = 'INSERT' then
@@ -8917,7 +8941,7 @@ end
 $$;
 revoke all on function public.search_text_versions_row_security_propagate() from public;
 create or replace function public.workflow_nodes_row_security_propagate() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare started text[];
 begin
 if tg_op = 'INSERT' then
@@ -8939,7 +8963,7 @@ end
 $$;
 revoke all on function public.workflow_nodes_row_security_propagate() from public;
 create or replace function public.workflow_tuples_row_security_propagate() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare started text[];
 begin
 if tg_op = 'INSERT' then

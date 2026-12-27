@@ -1343,7 +1343,7 @@ end
 $$;
 revoke all on function public.going_runs_row_security_propagate() from public;
 create or replace function public.graph_nodes_row_security_propagate() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare started text[];
 begin
 if tg_op = 'INSERT' then
@@ -1526,7 +1526,7 @@ end
 $$;
 revoke all on function public.messages_row_security_propagate() from public;
 create or replace function public.priority_nodes_row_security_propagate() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare started text[];
 begin
 if tg_op = 'INSERT' then
@@ -1767,7 +1767,7 @@ end
 $$;
 revoke all on function public.search_text_versions_row_security_propagate() from public;
 create or replace function public.workflow_nodes_row_security_propagate() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare started text[];
 begin
 if tg_op = 'INSERT' then
@@ -1789,7 +1789,7 @@ end
 $$;
 revoke all on function public.workflow_nodes_row_security_propagate() from public;
 create or replace function public.workflow_tuples_row_security_propagate() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare started text[];
 begin
 if tg_op = 'INSERT' then
