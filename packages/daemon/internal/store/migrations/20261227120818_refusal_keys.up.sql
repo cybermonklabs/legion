@@ -1,4 +1,4 @@
--- 20261222215111_refusal_keys.up.sql — a message the Envoy listener refused goes out again under a
+-- 20261227120818_refusal_keys.up.sql — a message the Envoy listener refused goes out again under a
 -- key no earlier attempt of it sent.
 --
 -- outbox.refusals counts the attempts of the row the listener refused, or gave a session other
@@ -38,7 +38,7 @@
 -- update outbox set first_publish = null where refusals > 0;
 -- alter table outbox drop column if exists refusals;
 -- alter table answer_questions drop column if exists forward_refusals;
--- delete from schema_version where version = 20261222215111;
+-- delete from schema_version where version = 20261227120818;
 -- commit;
 alter table outbox add column refusals integer not null default 0;
 alter table answer_questions add column forward_refusals integer not null default 0;

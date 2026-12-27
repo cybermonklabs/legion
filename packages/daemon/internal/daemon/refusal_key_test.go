@@ -1726,7 +1726,7 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 			at := runner.now().Add(5 * time.Minute)
 			runner.now = func() time.Time { return at }
 			row := claimedRow(t, runner, copied)
-			back, err := migrations.WayBack(20261222215111)
+			back, err := migrations.WayBack(20261227120818)
 			if err != nil {
 				t.Fatal(err)
 			}

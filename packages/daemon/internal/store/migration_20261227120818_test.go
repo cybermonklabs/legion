@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-const refusalKeysVersion = 20261222215111
+const refusalKeysVersion = 20261227120818
 
-// The way back of 20261222215111_refusal_keys (migrations.WayBack) goes up, back and up again: on a
+// The way back of 20261227120818_refusal_keys (migrations.WayBack) goes up, back and up again: on a
 // database migrated to just below it, holding a queued controller notice with no count that kept
 // its first publish, the migration, its way back and the migration again leave the schema, the
 // versions recorded, the triggers and every row as they stood before the first application and
@@ -30,7 +30,7 @@ const refusalKeysVersion = 20261222215111
 // clear no row, every row, only a count of 1 or only controller notices.
 func TestTheRefusalKeysMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
-	t.Run("installed after the later conversation migration", func(t *testing.T) {
+	t.Run("installed after the conversation migration", func(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
 		st := emptyStore(t)
@@ -50,9 +50,9 @@ func TestTheRefusalKeysMigrationAndItsWayBack(t *testing.T) {
 		if _, err := st.migrate(ctx, previous); err != nil {
 			t.Fatalf("migrate the release without refusal counts: %v", err)
 		}
-		const later = 20261226063429
-		if got := timesRecorded(t, st, later); got != 1 {
-			t.Fatalf("the later conversation migration is recorded %d times, want one", got)
+		const conversationVersion = 20261226063429
+		if got := timesRecorded(t, st, conversationVersion); got != 1 {
+			t.Fatalf("the conversation migration is recorded %d times, want one", got)
 		}
 		if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('role_message', 'LEGION-208', '{"role":"legion-legion-legion-208-implementer","body":"the check finished"}', 0, now(), '');
@@ -73,8 +73,8 @@ func TestTheRefusalKeysMigrationAndItsWayBack(t *testing.T) {
 			Scan(&outboxCount, &questionCount); err != nil || outboxCount != 0 || questionCount != 0 {
 			t.Fatalf("existing rows have refusal counts %d/%d, error %v, want both zero", outboxCount, questionCount, err)
 		}
-		if timesRecorded(t, st, refusalKeysVersion) != 1 || timesRecorded(t, st, later) != 1 {
-			t.Fatal("the upgrade must record both refusal counts and the later conversation migration once")
+		if timesRecorded(t, st, refusalKeysVersion) != 1 || timesRecorded(t, st, conversationVersion) != 1 {
+			t.Fatal("the upgrade must record both refusal counts and the conversation migration once")
 		}
 		if _, err := st.Pool().Exec(ctx, `update outbox set refusals = 2 where issue = 'LEGION-208';
 			update answer_questions set forward_refusals = 3 where id = 'earlier-question'`); err != nil {
