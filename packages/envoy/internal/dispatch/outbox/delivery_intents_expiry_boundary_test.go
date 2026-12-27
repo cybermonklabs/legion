@@ -288,7 +288,7 @@ func TestAMessageForARunningSessionIsNotSentAfterItsFirstDay(t *testing.T) {
 				}
 				if path == "intent pass" {
 					if _, err := rig.database.Pool.Exec(t.Context(), `update events set published_at = now() where id = $1`,
-						eventOfPost(t, rig.database, "message.created", post)); err != nil {
+						eventOfPost(t, rig.database, "comment.created", post)); err != nil {
 						t.Fatalf("publish message %s's event for the intent pass: %v", post, err)
 					}
 				}
@@ -299,9 +299,10 @@ func TestAMessageForARunningSessionIsNotSentAfterItsFirstDay(t *testing.T) {
 			if sends := listener.sendsUnder(intents[2].DedupeID); len(sends) != 1 || sends[0].answered != sendStored || got.State != model.IntentSent {
 				t.Errorf("the ordinary message 30 hours old: sends = %v, intent = %+v; want one stored send", sends, got)
 			}
-			for index, name := range []string{"the message with connected_only", "the typed model switch"} {
+			for index, session := range []string{markedSession, switchSession} {
+				name := []string{"the message with connected_only", "the typed model switch"}[index]
 				got := awaitIntentSettled(t, rig.database, intents[index].ID)
-				sends, attempt := listener.sendsUnder(intents[index].DedupeID), messageAttempt(t, rig.database, posts[index], 1)
+				sends, attempt := listener.sendsUnder(intents[index].DedupeID), commentAttempt(t, rig.database, posts[index], "session:"+session, 1)
 				if len(sends) != 0 || got.State != model.IntentFailed || got.LastError == nil ||
 					attempt.state != model.DeliveryStateFailed || attempt.failure == nil || *attempt.failure != *got.LastError {
 					t.Errorf("%s 30 hours old: sends = %v, intent = %+v, attempt = %+v; want no send and both failed with one reason",

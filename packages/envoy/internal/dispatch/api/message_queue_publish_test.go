@@ -762,13 +762,13 @@ func TestAQueueFallbackWhoseRenewalWaitsPastTheBoundPublishesNothing(t *testing.
 	testwait.UntilBeforeAnswer(t, "the relay's send at the listener", "the relay", relayed, func() (bool, bool) {
 		return sent.Load(), sent.Load()
 	})
-	const attemptLock = `select 1 from message_deliveries where message_id = $1 and attempt = $2 for update`
+	const attemptLock = `select 1 from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update`
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the attempt: %v", err)
 	}
 	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, attemptLock, message.ID, 1); err != nil {
+	if _, err := holder.Exec(ctx, attemptLock, message.ID, "session:s1", 1); err != nil {
 		t.Fatalf("hold the attempt's row: %v", err)
 	}
 	answerSend()

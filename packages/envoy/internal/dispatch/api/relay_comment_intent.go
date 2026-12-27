@@ -309,10 +309,16 @@ func (c *commentRelay) answer(ctx context.Context, outcome sendOutcome) (relayAn
 		}
 		if held {
 			c.renewed = renewed
-			outcome, answer.cutoff = c.s.queueForUnknownSession(ctx, queuedSend{
-				sessionID: session, delivery: c.target.Delivery, body: c.send.body, urgency: c.send.urgency, frame: c.send.frame,
-			}, c.intent.DedupeID, c.send.wanted, outcome.failure)
-			answered.sessionID, answered.resolveError = &session, nil
+			now, err := c.s.relayNow(ctx)
+			if err != nil {
+				return relayAnswer{}, err
+			}
+			if now.Before(c.claimed.deadline(c.intent, c.createdAt(), now)) {
+				outcome, answer.cutoff = c.s.queueForUnknownSession(ctx, queuedSend{
+					sessionID: session, delivery: c.target.Delivery, body: c.send.body, urgency: c.send.urgency, frame: c.send.frame,
+				}, c.intent.DedupeID, c.send.wanted, outcome.failure)
+				answered.sessionID, answered.resolveError = &session, nil
+			}
 		}
 		answer.handOn = held
 	}

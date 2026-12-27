@@ -43,9 +43,9 @@ func dueIntentOf(t *testing.T, outbox *Outbox, id string) (model.DeliveryIntent,
 	return model.DeliveryIntent{}, false
 }
 
-// ageIntent moves intent's commit, its attempt's creation and its first try back by the hours
-// given, as the database's clock moved ahead reads them; a negative first try leaves it untried.
-func ageIntent(t *testing.T, database *store.Store, id string, committed, created, firstTried float64) {
+// dateIntent dates intent's commit, its attempt's creation and its first try the hours given ago,
+// as the database's clock moved ahead reads them; a negative first try leaves it untried.
+func dateIntent(t *testing.T, database *store.Store, id string, committed, created, firstTried float64) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		with intent as (
@@ -58,7 +58,7 @@ func ageIntent(t *testing.T, database *store.Store, id string, committed, create
 		update comment_deliveries d set created_at = now() - make_interval(secs => $3::float8 * 3600)
 		from intent where d.comment_id = intent.post_id and d.target = intent.target and d.attempt = intent.attempt`,
 		id, committed, created, firstTried); err != nil {
-		t.Fatalf("age the delivery intent %s: %v", id, err)
+		t.Fatalf("date the delivery intent %s: %v", id, err)
 	}
 }
 
@@ -131,7 +131,7 @@ func TestTheRelayGivesUpNoIntentBeforeItsBound(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			post := rig.directPost(t, session, "A direct post: "+row.name)
 			intent := requireCommittedIntents(t, rig.database, post, 1)[0]
-			ageIntent(t, rig.database, intent.ID, row.committed, row.created, row.firstTried)
+			dateIntent(t, rig.database, intent.ID, row.committed, row.created, row.firstTried)
 			due, read := dueIntentOf(t, outbox, intent.ID)
 			if !read {
 				t.Fatalf("the intent pass does not read the intent %s", intent.ID)
@@ -152,7 +152,7 @@ func TestTheRelayGivesUpNoIntentBeforeItsBound(t *testing.T) {
 	t.Run("an intent first tried at 1 h and backed off across IntentMaxRetryAge is settled failed at it", func(t *testing.T) {
 		post := rig.directPost(t, backedOff, "A direct post backed off across its bound")
 		intent := requireCommittedIntents(t, rig.database, post, 1)[0]
-		ageIntent(t, rig.database, intent.ID, day, day, day-1)
+		dateIntent(t, rig.database, intent.ID, day, day, day-1)
 		if _, err := rig.database.Pool.Exec(ctx, `
 			update delivery_intents set next_attempt_at = now() + interval '1 hour' where id = $1`, intent.ID); err != nil {
 			t.Fatalf("back the intent off: %v", err)
@@ -168,9 +168,9 @@ func TestTheRelayGivesUpNoIntentBeforeItsBound(t *testing.T) {
 	t.Run("an intent first tried at 1 h that waited for its turn across IntentMaxRetryAge", func(t *testing.T) {
 		post := rig.directPost(t, session, "A direct post that waits for its turn")
 		intent := requireCommittedIntents(t, rig.database, post, 1)[0]
-		ageIntent(t, rig.database, intent.ID, day-0.01, day-0.01, day-1.01)
+		dateIntent(t, rig.database, intent.ID, day-0.01, day-0.01, day-1.01)
 		due := requireDueInsideBound(t, intent.ID)
-		ageIntent(t, rig.database, intent.ID, day+0.01, day+0.01, day-0.99)
+		dateIntent(t, rig.database, intent.ID, day+0.01, day+0.01, day-0.99)
 		due.CreatedAt = due.CreatedAt.Add(-time.Minute)
 		first := due.CreatedAt.Add(time.Hour)
 		due.FirstTriedAt = &first
@@ -185,7 +185,7 @@ func TestTheRelayGivesUpNoIntentBeforeItsBound(t *testing.T) {
 		intent := requireCommittedIntents(t, rig.database, post, 1)[0]
 		// The bound falls halfway between this try and the next.
 		committed := (model.IntentMaxRetryAge - retry.Delay(tries+1)/2).Hours()
-		ageIntent(t, rig.database, intent.ID, committed, committed, committed-1)
+		dateIntent(t, rig.database, intent.ID, committed, committed, committed-1)
 		if _, err := rig.database.Pool.Exec(ctx, `update delivery_intents set attempt_count = $2 where id = $1`,
 			intent.ID, tries); err != nil {
 			t.Fatalf("count the intent's earlier tries: %v", err)
@@ -205,7 +205,7 @@ func TestTheRelayGivesUpNoIntentBeforeItsBound(t *testing.T) {
 		intent := requireCommittedIntents(t, rig.database, post, 1)[0]
 		// The claim taken below lapses at least half a lease after the bound.
 		committed := (model.IntentMaxRetryAge - model.DeliveryClaimLapse/2).Hours()
-		ageIntent(t, rig.database, intent.ID, committed, committed, committed-1)
+		dateIntent(t, rig.database, intent.ID, committed, committed, committed-1)
 		due := requireDueInsideBound(t, intent.ID)
 		if _, err := rig.database.Pool.Exec(ctx, `
 			update comment_deliveries d set claimed_at = now()

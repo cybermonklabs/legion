@@ -328,8 +328,8 @@ func releaseOneTarget(t *testing.T, answer httpAnswer) string {
 // written as the base's writer leaves one, is recorded failed with no publish by the base; and a
 // release-1 intent the base leaves alone, untried past its bound, the base never fails and never
 // sends, and release 1 settles it failed with no send, counted on the session subjects. Both builds
-// bound an untried intent by the duplicate window from its commit (contracts.DeliveryDuplicateWindow;
-// model.Bound in release 1, model.RetryDeadline in the guard's base), not by model.IntentMaxRetryAge,
+// bound an untried intent by the duplicate window from its commit (contracts.DeliveryDuplicateWindow,
+// model.DeliveryIntent.RetryDeadline), not by model.IntentMaxRetryAge,
 // which bounds an intent first tried inside it, so both intents are written past that window.
 func TestAnIntentPastItsBoundIsFailedAndNeverSent(t *testing.T) {
 	t.Parallel()

@@ -391,13 +391,13 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 }
 
 // TestTheEdgePassesADirectPostToItsOwnSession holds the edge's frame rule to a post to one
-// session that a later Dispatch build writes as a comment with no issue and no document
+// session, which Dispatch writes as a comment with no issue and no document
 // (dispatchDirectPost): its targeted comment.created frame on the session's own agent subject, in
 // either form, passes for each of the six frames of such a conversation - the post that starts it,
 // a reply in it, a broadcast's copy and an Ask Rewrite side question, each under the header of its
 // stored event, a Define side question, which records no attempt and no event, under a header whose
 // id, seq and created_at are zero, and the attempt of a post carried over from a direct message,
-// whose header the later build builds from the comment with id and seq 0, and the two side
+// whose header Dispatch builds from the comment with id and seq 0, and the two side
 // questions the reviewer's - when the event names no issue, document or project and states
 // issue_key and artifact_id as null, its payload names the session in direct_session_id, states
 // issue_key, artifact_id and ask_id as null, artifact_name as the empty string and broadcast_id as
@@ -409,8 +409,8 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 // list is withheld as of that project. On any subject but the session's own - another session's,
 // or a topic of the edge's project, whether its envelope names the session's subject in either
 // form or that topic - each of the six is withheld as a frame the edge cannot place in a project;
-// a carried post's attempt to a role, on the role's subject, is withheld as before. Today's direct
-// message and a comment of a listed project's issue still pass.
+// a carried post's attempt to a role, on the role's subject, is withheld too. A direct message of
+// the release before direct posts and a comment of a listed project's issue still pass.
 func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)
@@ -418,7 +418,7 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 	unread := frameDrops(withheldDispatchProjectUnread)
 	notHeld := frameDrops(withheldProjectNotHeld)
 	target := "session:" + payloadSession
-	key := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer"))
+	key := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	sessionID := payloadSession
 	other := "ses_w"
 	issue := "PRIV-1"
@@ -597,7 +597,7 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 				payload["deliveries"] = []model.CommentDelivery{{CommentID: commentID, Target: "role:PRIV:tester", Attempt: 1, Delivery: "steer", State: "pending"}}
 				delivery["attempt"], delivery["target"] = 1, "role:PRIV:tester"
 			}), unread},
-		verdictCase{"control: today's direct message", own, sent(t, apiEvent("", "message.created", message("", "Look at the build.", target)),
+		verdictCase{"control: a direct message of the release before direct posts", own, sent(t, apiEvent("", "message.created", message("", "Look at the build.", target)),
 			map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""), framePasses()},
 		verdictCase{"control: a comment of a listed project's issue", own, sent(t, apiEvent(issue, "comment.created", comment(issue, "@ses_v please look")),
 			map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": target}, key, ""), framePasses()},
