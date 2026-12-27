@@ -122,10 +122,11 @@ type RequestOptions struct {
 //
 // A window keeps no order of its own between its sends. Its answers come back in whatever order
 // the server and the stream give them, and a JetStream publish NATS did not acknowledge may still
-// be stored after sends made later. Order per (owner, destination) is the caller's: the outbox
-// makes the next send of one owner to one destination only once the answer to the one before it
-// is in (internal/dispatch/outbox, planChains and sendChains), so no two sends of one (owner,
-// destination) are ever in flight on a window, and lets everything else proceed side by side.
+// be stored after sends made later. Order per (owner, destination) is the caller's: outside a fast
+// batch, the outbox makes the next send of one owner to one destination only once the answer to
+// the one before it is in (internal/dispatch/outbox, planChains and sendChains), and lets
+// everything else proceed side by side. So only a fast batch has several sends of one (owner,
+// destination) in flight on a window, and the stream keeps their order.
 //
 // PublishBatchAsync sends one fast batch: the stream stores its envelopes in order and never
 // past a missing message. Its outcome names the prefix covered by the stream's answers.
@@ -136,9 +137,10 @@ type RequestOptions struct {
 // order: the envelope is then written on the reconnected connection, and its answer - the
 // stream's acknowledgement of the copy it stored, of a publish or of a Request alike - comes on
 // that connection and answers for it truly, as for any send made after the reconnect. An earlier
-// send lost with the old connection is answered ErrUnavailable and sent again by its caller;
-// since it is of another (owner, destination), the envelope that landed ahead of it is ahead of
-// nothing it must follow.
+// send lost with the old connection is answered ErrUnavailable and sent again by its caller. It is
+// of another (owner, destination), so the envelope that landed ahead of it is ahead of nothing it
+// must follow, or an earlier message of the same fast batch, past whose loss the stream stores
+// nothing.
 //
 // PublishAsync sends only to the stream, under the MsgId Publish would use: a topic the stream does
 // not capture answers ErrNotCaptured, and a core forward goes through Request. An outcome decided
@@ -158,9 +160,12 @@ type RequestOptions struct {
 // window's stop (window.Stop), whose ErrWindowStopped is in the channel when the send returns: a
 // send past the deadline answers ErrWindowDeadline whatever else is wrong with its message, the
 // answer on which a caller stops its batch and counts nothing, not a refusal it counts once per
-// event (internal/dispatch/outbox's sendChains). Then come a send's own refusals, each before
-// the wait for a connection: a Request with no message id, a subject NATS does not take or one
-// past 4,032 bytes, a topic the stream does not capture (PublishAsync, PublishStoredAsync), then,
+// event (internal/dispatch/outbox's sendChains). Next comes the loss of the connection the window
+// pinned, again whatever else is wrong with the message: the next connection's server may take a
+// size this one's refuses, so the caller sends the message again rather than count it refused for
+// good (window.pinLost). Then come a send's own refusals, each before the wait for a connection:
+// a Request with no message id, a subject NATS does not take or one past 4,032 bytes, a topic the
+// stream does not capture (PublishAsync, PublishStoredAsync), then,
 // on the message built, a protocol line the server would close the connection for: past its 4,096
 // bytes with the reply the send carries (a publish's acknowledgement inbox, a Request's own inbox)
 // and the decimal digits of the message's own sizes. Last comes a message past the max payload,
@@ -310,6 +315,9 @@ func (w *window) sendMessage(subject string, item contracts.Envelope, msgID stri
 	if err := w.expired(); err != nil {
 		return nil, unsentBy(err)
 	}
+	if err := w.pinLost(); err != nil {
+		return nil, unsentBy(err)
+	}
 	if err := checkSubject(subject); err != nil {
 		return nil, err
 	}
@@ -348,10 +356,14 @@ func (w *window) pin(wait time.Duration) error {
 			return err
 		}
 	}
-	if !w.current() {
-		return fmt.Errorf("bus: %w: the window's connection was lost or reconnected since its first send", ErrUnavailable)
+	return w.pinLost()
+}
+
+func (w *window) pinLost() error {
+	if w.current() {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("bus: %w: the window's connection was lost or reconnected since its first send", ErrUnavailable)
 }
 
 func (w *window) pinFirst(wait time.Duration) error {
@@ -540,6 +552,9 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		return nil, unsentBy(ErrWindowStopped)
 	}
 	if err := w.expired(); err != nil {
+		return nil, unsentBy(err)
+	}
+	if err := w.pinLost(); err != nil {
 		return nil, unsentBy(err)
 	}
 	if opts.MsgID == "" {
@@ -788,10 +803,7 @@ func (w *window) Probe(timeout time.Duration) error {
 	if err := w.probeFlush(timeout); err != nil {
 		return fmt.Errorf("bus: %w: the flush probe failed: %w", ErrUnavailable, err)
 	}
-	if !w.current() {
-		return fmt.Errorf("bus: %w: the window's connection was lost or reconnected since its first send", ErrUnavailable)
-	}
-	return nil
+	return w.pinLost()
 }
 
 func (w *window) probeFlush(timeout time.Duration) error {

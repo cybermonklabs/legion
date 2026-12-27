@@ -531,8 +531,8 @@ func TestADenialDuringALaneBatchBacksOffOnlyTheDeniedEvent(t *testing.T) {
 			"Destinations of an outbox publish attempt that did not reach NATS"),
 	})).scan(t.Context(), unfenced{})
 
-	if calls, _ := publisher.snapshot(); len(calls) != 1 || len(calls[0].items) != 8 {
-		t.Fatalf("batches %+v, want the lane's 8 topic sends handed to one fast batch", calls)
+	if calls, _ := publisher.snapshot(); len(calls) != 1 || len(calls[0].items) != 8 || !calls[0].answered || calls[0].outcome.Sent == 0 {
+		t.Fatalf("batches %+v, want the lane's 8 topic sends handed to one fast batch that sent to NATS", calls)
 	}
 	for _, event := range written[:3] {
 		if row := readRefusedRow(t, database, event.ID); row.publishedAt == nil || row.attempts != 0 {

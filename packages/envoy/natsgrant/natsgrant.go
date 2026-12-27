@@ -494,7 +494,7 @@ func DispatchReservedDurables() []string {
 
 // DispatchOutboxInbox is the inbox prefix of the one connection envoy-dispatch's outbox sends on,
 // for the Dispatch whose user holds Dispatch(machineID) (cmd/dispatch's dispatch-outbox client,
-// bus.WithInboxPrefix), so every answer its sends wait for arrives under it: the stream's
+// bus.DialReplyPath), so every answer its sends wait for arrives under it: the stream's
 // acknowledgement of each topic send and role forward, a fast batch's flow acknowledgements and
 // commit, and the answers to that connection's JetStream API calls. It is the outbox token of
 // Dispatch's reply prefix (DispatchReplyPrefix), outside _INBOX., where a session's grant
@@ -667,10 +667,10 @@ func ServiceMachineID(id string) bool {
 }
 
 // DispatchMachineID reports whether id is a machine id Dispatch can run as (ENVOY_MACHINE_ID): an
-// id MachineIDToken takes whose outbox inbox (DispatchOutboxInbox) bus.QuotedAsItIs holds, as
-// bus.DialReplyPath requires. The reason is bus.QuotedAsItIs's.
+// id MachineIDToken and bus.CheckListenerMachineID take whose outbox inbox (DispatchOutboxInbox)
+// bus.QuotedAsItIs holds, as bus.DialReplyPath requires.
 func DispatchMachineID(id string) bool {
-	return MachineIDToken(id) && bus.QuotedAsItIs(DispatchOutboxInbox(id))
+	return MachineIDToken(id) && bus.CheckListenerMachineID(id) == nil && bus.QuotedAsItIs(DispatchOutboxInbox(id))
 }
 
 func Daemon() Permissions {

@@ -272,8 +272,10 @@ Get the column on that list before the release reaches production, since a deplo
 
 `event_message_ids` is append-owned metadata, committed atomically with its event and removed by that event's cascading deletion.
 The outbox updates only its recorded form; an earlier build's event without a companion remains a single publish under the existing form.
-The migration takes its `duty_holds` alteration lock before the companion foreign key's bounded `SHARE ROW EXCLUSIVE` lock on `events`.
-An image rollback preserves this metadata; the paired down script requires every metadata-using process stopped because removing the foreign key takes `ACCESS EXCLUSIVE` on `events`.
+Migration `20261223233629_duty_holds_build_holder` adds `duty_holds.build_holder`, which names a hold's build, and takes `ACCESS EXCLUSIVE` on `duty_holds` alone; `20261223233630_message_id_values` then creates the companion, whose foreign key takes a bounded `SHARE ROW EXCLUSIVE` on `events` alone.
+Neither may hold both locks: a relay's settlement appends its event and then locks the publisher hold's row in one transaction, so a migration that held `duty_holds` while it waited for `events` would deadlock with it, and the runner retries a lock timeout but not a deadlock.
+An image rollback preserves the companion and the column.
+Each paired down script requires every process that uses what it drops stopped: removing the foreign key takes `ACCESS EXCLUSIVE` on `events`, and dropping `build_holder` takes it on `duty_holds`.
 `reader-preparation.json` beside this schema declares the exact deployment capability and excluded column required before companion creation in the protected database.
 The declaration is resolved from the selected image's verified source, not from a mutable tag or an operator override.
 The deployment component owns admission; the readiness publisher supplies execution evidence and does not choose deployment policy.

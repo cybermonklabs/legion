@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -181,6 +180,11 @@ func TestEachTopicSendTakesTheNewForm(t *testing.T) {
 			}
 			scene.publisher.mu.Lock()
 			defer scene.publisher.mu.Unlock()
+			if window == 200 && !slices.ContainsFunc(scene.publisher.calls, func(call laneBatchCall) bool {
+				return call.answered && call.outcome.Sent > 0
+			}) {
+				t.Fatalf("batches %+v, want at least one fast batch that handed sends to NATS", scene.publisher.calls)
+			}
 			for _, preflight := range scene.publisher.preflights {
 				for _, item := range preflight.items {
 					if !strings.HasPrefix(item.MsgID, "dispatch-m1-") {
@@ -555,18 +559,14 @@ func TestARevertPastTheHoldsExpiryChangesNothing(t *testing.T) {
 		box.clock = fake
 		lapsed := make(chan error, 1)
 		box.beforeRevert = sync.OnceFunc(func() { lapsed <- lapseMessageIDHolder(context.Background(), database, box.instance) })
-		listening := make(chan struct{})
-		box.afterListening = sync.OnceFunc(func() { close(listening) })
-		var waits atomic.Int64
-		box.afterStandbyWait = func() { waits.Add(1) }
+		waits := standbyWaits(box)
 		base := startBaseProcess(t, database)
 		takes := func() int { return len(trace.matching("insert into duty_holds")) }
+		since := waits()
 		stop := runOn(t, box)
 		defer stop()
-		testwait.Receive(t, "the outbox's LISTEN connection", listening)
-		since := waits.Load()
 		waitFor(t, "the standby waiting with its LISTEN catch-up wake taken", func() bool {
-			return waits.Load() > since && len(box.standbyWake) == 0
+			return waits() > since
 		})
 		base.stop(t)
 		if err := testwait.Receive(t, "the take's revert meeting its lapsed hold", lapsed); err != nil {

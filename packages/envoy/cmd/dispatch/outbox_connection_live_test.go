@@ -265,6 +265,15 @@ func forgeOnALaneWindow(t *testing.T, adminURL string, proxy *testnats.Proxy, da
 	}
 	held := proxy.Withhold("", fmt.Sprintf("%s-forged-%02d-only", issue, len(written)))
 	t.Cleanup(held.Drop)
+	testwait.Until(t, "the publisher hold naming its build before the lane's events are appended", func() (bool, bool) {
+		var named bool
+		if err := database.Pool.QueryRow(t.Context(), `
+			select exists (select from duty_holds where name = 'dispatch-outbox' and build_holder = holder)
+		`).Scan(&named); err != nil {
+			t.Fatal(err)
+		}
+		return named, named
+	})
 	appendEvents(t, database, broker, written)
 	testwait.Until(t, issue+": both sends of the lane's last event, the batch's commit among them, held at the proxy", func() (int, bool) {
 		count := held.Count()

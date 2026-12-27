@@ -102,22 +102,29 @@ type Deps struct {
 	// RoleClaims and Sessions are where a role route's holder is resolved (roles.ResolveHolder,
 	// resolveRoleHolders): role claims read from the role bucket and holders read from the
 	// session bucket, neither of which the resolution writes to. cmd/dispatch passes one
-	// roles.Buckets for both, reading on the shared client, not on the connection the outbox
-	// publishes through (Publisher).
+	// roles.Buckets for both, reading on the connection the outbox publishes through (Publisher),
+	// so the publisher hold's test of that connection covers these reads too.
 	RoleClaims roles.ClaimStore
 	Sessions   roles.SessionLookup
+	// WatchControllerClaims calls wake with a project whose controller role a session claims,
+	// until ctx ends or the watch does, so that project's pending controller feeds are sent at
+	// the claim rather than at their next timed retry (startControllerWakes). It only wakes the
+	// outbox and decides no send, so cmd/dispatch runs it on the shared client
+	// (roles.WatchControllerClaims). Nil watches nothing, and each turn as the holder with
+	// RoleClaims set then logs that no watch is wired.
+	WatchControllerClaims func(ctx context.Context, wake func(project string)) error
 	// KeptLanes is where the handover behind a keep reads the role's kept lane and its drain
 	// cursor, to tell whether the copy just kept is the one that lane's drain would hand over
 	// next (handOverKept), and where the expiry pass reads the listeners' expiry notices, the
 	// copies they name and the stream's identity (passKeptExpiries). cmd/dispatch passes the
-	// shared bus.Client, not the connection the outbox publishes through (Publisher), and its
-	// grant covers those reads. A nil reader makes no handover at all, as a nil role reader is
-	// errNoRoleReaders: the kept copy then waits for the listener's next handover of the lane -
-	// the role's next claim, a keep, the registration that makes a session holding the role live
-	// again or the claim route's refresh that does, or the sweep (handOverKept) - which is what
-	// this package's tests that publish through a stand-in with no stream behind it leave it to. A
-	// nil reader reads no notice either. New bounds each of its calls at probeTimeout
-	// (boundedKeptLanes).
+	// bus.ReplyPath it publishes through (Publisher), whose grant covers those reads, so the
+	// publisher hold's test of that connection covers them too. A nil reader makes no handover at
+	// all, as a nil role reader is errNoRoleReaders: the kept copy then waits for the listener's
+	// next handover of the lane - the role's next claim, a keep, the registration that makes a
+	// session holding the role live again or the claim route's refresh that does, or the sweep
+	// (handOverKept) - which is what this package's tests that publish through a stand-in with no
+	// stream behind it leave it to. A nil reader reads no notice either. New bounds each of its
+	// calls at probeTimeout (boundedKeptLanes).
 	KeptLanes KeptLaneReader
 	// PostIssueMessage posts message, written by actor, a system actor, on the issue
 	// message.IssueKey names, under the id message.ID, and answers the id of the message it

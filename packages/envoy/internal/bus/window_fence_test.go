@@ -227,6 +227,7 @@ func waitsInStop(id uint64) bool {
 type stopHeldCommit struct {
 	added      int
 	committing chan struct{}
+	closed     bool
 }
 
 func (p *stopHeldCommit) AddMsg(*nats.Msg, ...jetstreamext.BatchMsgOpt) (*jetstreamext.FastPubAck, error) {
@@ -241,10 +242,11 @@ func (p *stopHeldCommit) CommitMsg(ctx context.Context, _ *nats.Msg, _ ...jetstr
 }
 
 func (p *stopHeldCommit) Close(context.Context) (*jetstreamext.BatchAck, error) {
+	p.closed = true
 	return &jetstreamext.BatchAck{Stream: Stream, BatchSize: 3}, nil
 }
 
-func (p *stopHeldCommit) IsClosed() bool { return false }
+func (p *stopHeldCommit) IsClosed() bool { return p.closed }
 
 type stopHeldAdd struct {
 	stopHeldCommit
@@ -674,6 +676,7 @@ type markOnFirstAdd struct {
 	mark      func()
 	added     int
 	committed bool
+	closed    bool
 }
 
 func (p *markOnFirstAdd) AddMsg(*nats.Msg, ...jetstreamext.BatchMsgOpt) (*jetstreamext.FastPubAck, error) {
@@ -690,10 +693,11 @@ func (p *markOnFirstAdd) CommitMsg(context.Context, *nats.Msg, ...jetstreamext.B
 }
 
 func (p *markOnFirstAdd) Close(context.Context) (*jetstreamext.BatchAck, error) {
+	p.closed = true
 	return nil, jetstreamext.ErrBatchClosed
 }
 
-func (p *markOnFirstAdd) IsClosed() bool { return false }
+func (p *markOnFirstAdd) IsClosed() bool { return p.closed }
 
 // TestABatchHandsOffNothingOnceItsWindowsStopIsMarked marks a window's stop as the window's batch
 // adds its first message, as Stop marks its book before its end of the batch's context lands on a

@@ -630,7 +630,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			return
 		}
 		if errors.Is(err, errIntentSettledUnsent) {
-			send.err, err = nil, nil
+			err = nil
 		}
 		if send.batched && errors.Is(err, bus.ErrBatchStopped) {
 			c.stopRun()

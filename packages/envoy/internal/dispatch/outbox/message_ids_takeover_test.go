@@ -2,6 +2,8 @@ package outbox
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -9,8 +11,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -150,32 +155,58 @@ func publishMessageIDToday(t *testing.T, scene *laneScene, written []model.Event
 	}
 }
 
-// publishRecordedMessageIDLane stores written's topic sends under their recorded forms, as a head
-// that dies between the stream's answer and its mark leaves them.
-func publishRecordedMessageIDLane(t *testing.T, scene *laneScene, written []model.Event) {
-	t.Helper()
-	rows := readMessageIDRows(t, scene.database, eventMessageIDs(written))
-	window := scene.client.WindowUntil(nil)
-	for _, event := range written {
-		item, subjects, err := Envelope(event, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, subject := range subjects {
-			item.Topic = subject
-			if err := testwait.Receive(t, "the head's stored, unmarked topic send", window.PublishStoredAsync(subject, item, topicSendID(rows[event.ID], item))); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-}
-
-func recordNewMessageIDLane(t *testing.T, scene *laneScene) []model.Event {
+func stopHeadWithAnUnsentNewFormSuffix(t *testing.T, scene *laneScene, lapse bool) []model.Event {
 	t.Helper()
 	commitMessageIDCutoff(t, scene.database)
+	scene.proxy.SetLatency(10 * time.Millisecond)
+	scene.publisher.firstGate = make(chan struct{})
 	written := scene.append(t, 20, 0, 0, 0)
-	recordFormsAs(t, scene.outbox.deps, scene.outbox.instance, scene.database, written...)
+	held := scene.proxy.Withhold(laneSubjects()[0], "lane-event-005-only")
+	defer held.Drop()
+	hold := takeMessageIDHold(t, scene.outbox)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		scene.outbox.publish(ctx, hold)
+	}()
+	stop := func() {
+		cancel()
+		testwait.Receive(t, "the head's interrupted publisher turn ending", done)
+	}
+	defer stop()
+	testwait.Receive(t, "the head's fifth event withheld inside its fast batch", held.Held())
+	call := testwait.Until(t, "the head's fast batch stopping at the missing fifth event", func() (laneBatchCall, bool) {
+		calls, _ := scene.publisher.snapshot()
+		if len(calls) != 0 && calls[0].answered {
+			return calls[0], true
+		}
+		return laneBatchCall{}, false
+	})
+	if !errors.Is(call.outcome.Err, bus.ErrBatchStopped) || call.outcome.Sent < 16 || call.outcome.Stored > 8 {
+		t.Fatalf("the head's interrupted batch = %+v, want a stopped batch with a sent prefix and no coverage past the fourth event", call.outcome)
+	}
+	scene.assertStored(t, written[:4], "")
+	scene.publisher.releaseFirst()
+	testwait.Until(t, "the head retrying the fifth event alone before its window stops", func() (int, bool) {
+		count := held.Count()
+		return count, count >= 2
+	})
+	if lapse {
+		if err := hold.Lapse(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop()
+	scene.assertStored(t, written[:4], "")
+	scene.assertPublishedWithoutAttempts(t, written[:4])
 	assertMessageIDForms(t, scene.database, eventMessageIDs(written), idFormNew)
+	for _, event := range written[4:] {
+		if row := readEventRow(t, scene.database, event.ID); row.publishedAt != nil || row.attempts != 0 || row.nextAttempt != nil {
+			t.Fatalf("event %d has published_at %v, attempt_count %d and next_attempt_at %v, want the head's unpublished, released suffix",
+				event.ID, row.publishedAt, row.attempts, row.nextAttempt)
+		}
+	}
 	return written
 }
 
@@ -184,17 +215,46 @@ func TestATakeOverFromAnEarlierBuildRevertsTheUnsentNewForm(t *testing.T) {
 	for _, end := range []string{"the earlier build's hold lapses", "the earlier build releases its hold", "a head takes and dies before its revert", "the earlier build takes a head's lapsed hold"} {
 		t.Run(end, func(t *testing.T) {
 			t.Parallel()
-			scene := newLaneScene(t)
-			written := recordNewMessageIDLane(t, scene)
-			if end == "the earlier build takes a head's lapsed hold" {
-				if err := takeMessageIDHold(t, scene.outbox).Lapse(t.Context()); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				lapseMessageIDHold(t, scene.database, scene.outbox.instance)
-			}
+			acknowledgements := clocktest.New(time.Now())
+			scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(acknowledgements))
+			written := stopHeadWithAnUnsentNewFormSuffix(t, scene, end == "the earlier build takes a head's lapsed hold")
 			base := startBaseProcess(t, scene.database)
-			publishMessageIDToday(t, scene, written)
+			suffix := written[4:]
+			publishMessageIDToday(t, scene, suffix[:len(suffix)-1])
+			item, subjects, err := Envelope(suffix[len(suffix)-1], "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			window := scene.client.WindowUntil(nil)
+			item.Topic = subjects[0]
+			if err := testwait.Receive(t, "the earlier build's last event on its first subject", window.PublishAsync(item)); err != nil {
+				t.Fatal(err)
+			}
+			held := scene.proxy.WithholdPublishAck(bus.Stream, 40)
+			defer held.Drop()
+			item.Topic = subjects[1]
+			answer := window.PublishAsync(item)
+			testwait.Receive(t, "the earlier build's final send stored with its answer withheld", held.Held())
+			held.Drop()
+			err = testwait.Until(t, "the earlier build's dropped publish answer timing out", func() (error, bool) {
+				fireArmed(acknowledgements)
+				select {
+				case err := <-answer:
+					return err, true
+				default:
+					return nil, false
+				}
+			})
+			if !errors.Is(err, bus.ErrNotAcknowledged) {
+				t.Fatalf("the earlier build's dropped answer = %v, want %v", err, bus.ErrNotAcknowledged)
+			}
+			scene.assertStored(t, written, "")
+			assertMessageIDForms(t, scene.database, eventMessageIDs(suffix), idFormNew)
+			for _, event := range suffix {
+				if publishedAt(t, scene.database, event.ID) != nil {
+					t.Fatalf("the earlier build marked event %d published despite leaving its suffix unmarked", event.ID)
+				}
+			}
 			if end == "the earlier build's hold lapses" || end == "the earlier build takes a head's lapsed hold" {
 				base.die(t)
 				base.prune(t)
@@ -214,7 +274,19 @@ func TestATakeOverFromAnEarlierBuildRevertsTheUnsentNewForm(t *testing.T) {
 			if cutoff := readMessageIDCutoff(t, scene.database); cutoff == nil || *cutoff != last {
 				t.Fatalf("the head's revert once the base's process had left recorded the cutoff %s, want %d", cutoffText(cutoff), last)
 			}
-			assertMessageIDHeaders(t, scene, written, idFormToday)
+			assertMessageIDForms(t, scene.database, eventMessageIDs(written[:4]), idFormNew)
+			assertMessageIDForms(t, scene.database, eventMessageIDs(suffix), idFormToday)
+			forms := readMessageIDRows(t, scene.database, eventMessageIDs(written))
+			for _, message := range streamMessages(t, scene.conn) {
+				var item contracts.Envelope
+				if err := json.Unmarshal(message.Data, &item); err != nil {
+					t.Fatal(err)
+				}
+				row := forms[sourceEventID(t, item)]
+				if got, want := message.Header.Get(natsgo.MsgIdHdr), topicSendID(row, item); got != want {
+					t.Fatalf("event %s on %s has message id %q, want its recorded form's %q", item.SourceEventID, message.Subject, got, want)
+				}
+			}
 		})
 	}
 	t.Run("an earlier build still registered clears the cutoff", func(t *testing.T) {
@@ -338,21 +410,57 @@ func TestATakeOverBetweenTwoProcessesOfThisBuildRevertsNothing(t *testing.T) {
 
 func firstDiesBetweenItsAnswerAndItsMark(t *testing.T, scene *laneScene) []model.Event {
 	t.Helper()
-	written := recordNewMessageIDLane(t, scene)
-	publishRecordedMessageIDLane(t, scene, written)
-	lapseMessageIDHold(t, scene.database, scene.outbox.instance)
-	return written
+	return stopHeadWithUnmarkedMessageIDs(t, scene, true)
 }
 
 func firstStopsCleanly(t *testing.T, scene *laneScene) []model.Event {
 	t.Helper()
-	written := recordNewMessageIDLane(t, scene)
-	publishRecordedMessageIDLane(t, scene, written)
+	return stopHeadWithUnmarkedMessageIDs(t, scene, false)
+}
+
+func stopHeadWithUnmarkedMessageIDs(t *testing.T, scene *laneScene, lapse bool) []model.Event {
+	t.Helper()
+	commitMessageIDCutoff(t, scene.database)
+	scene.publisher.firstGate = make(chan struct{})
+	held := scene.proxy.WithholdPublishAck(bus.Stream, 40)
+	defer held.Drop()
+	written := scene.append(t, 20, 0, 0, 0)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	hold := takeMessageIDHold(t, scene.outbox)
-	ctx, stop := context.WithCancel(t.Context())
-	stop()
-	if got := scene.outbox.publish(ctx, hold); got != stopping {
-		t.Fatalf("the stopped holder ended %q, want %q", got, stopping)
+	done := make(chan struct{})
+	var end holdEnd
+	go func() {
+		defer close(done)
+		end = scene.outbox.publish(ctx, hold)
+	}()
+	defer func() {
+		cancel()
+		testwait.Receive(t, "the head's publisher turn ending", done)
+	}()
+	testwait.Receive(t, "the head's new-form lane stored before its final answer or mark", held.Held())
+	held.Drop()
+	wantEnd := stopping
+	if lapse {
+		if err := hold.Lapse(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		scene.publisher.releaseFirst()
+		wantEnd = holdLost
+	} else {
+		cancel()
+	}
+	testwait.Receive(t, "the head stopping with its final send unmarked", done)
+	if end != wantEnd {
+		t.Fatalf("the head's publisher turn ended %q, want %q", end, wantEnd)
+	}
+	calls, _ := scene.publisher.snapshot()
+	if len(calls) != 1 || !calls[0].answered || calls[0].outcome.Sent != 40 {
+		t.Fatalf("the head's batches = %+v, want its forty new-form topic sends in one fast batch", calls)
+	}
+	assertMessageIDForms(t, scene.database, eventMessageIDs(written), idFormNew)
+	if at := publishedAt(t, scene.database, written[len(written)-1].ID); at != nil {
+		t.Fatalf("the head marked its final event published at %s without its answer", at)
 	}
 	return written
 }

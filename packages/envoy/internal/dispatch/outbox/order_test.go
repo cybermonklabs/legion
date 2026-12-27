@@ -1284,7 +1284,28 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 	t.Logf("the batch ran %d document credit reads for %d documents, one broken", reads, n)
 }
 
-func TestPublishedEventsRecordEveryDestinationInTopicFirstOrder(t *testing.T) {
+// A backend's pending statistics are local to its connection, so each idle connection must
+// flush its own counters before the table's update count is read.
+func eventUpdates(t *testing.T, database *store.Store) int64 {
+	t.Helper()
+	ctx := context.Background()
+	func() {
+		for _, conn := range database.Pool.AcquireAllIdle(ctx) {
+			defer conn.Release()
+			if _, err := conn.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
+				t.Fatalf("flush this session's statistics: %v", err)
+			}
+		}
+	}()
+	var count int64
+	if err := database.Pool.QueryRow(ctx,
+		`select n_tup_upd from pg_stat_user_tables where relid = 'events'::regclass`).Scan(&count); err != nil {
+		t.Fatalf("read the events table's updates: %v", err)
+	}
+	return count
+}
+
+func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	for _, tc := range []struct {
@@ -1334,6 +1355,7 @@ func TestPublishedEventsRecordEveryDestinationInTopicFirstOrder(t *testing.T) {
 			for range published {
 				seeded = append(seeded, tc.seed(t, database, broker))
 			}
+			before := eventUpdates(t, database)
 			holding(t, withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}})).scan(ctx, unfenced{})
 			for _, event := range seeded {
 				if publishedAt(t, database, event.ID) == nil {
@@ -1343,6 +1365,10 @@ func TestPublishedEventsRecordEveryDestinationInTopicFirstOrder(t *testing.T) {
 				if destinations, _ := publishedDestinations(t, database, event.ID); len(destinations) != tc.destinations || !slices.Equal(destinations[:len(issue)], issue) {
 					t.Fatalf("event %d reached %v, want %d destinations, T-1's issue subjects %v first", event.ID, destinations, tc.destinations, issue)
 				}
+			}
+			if written := eventUpdates(t, database) - before; written != published {
+				t.Fatalf("publishing %d events of %d destinations each updated events %d times, want %d: one write per event",
+					published, tc.destinations, written, published)
 			}
 		})
 	}

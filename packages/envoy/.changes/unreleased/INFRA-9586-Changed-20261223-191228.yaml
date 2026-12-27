@@ -26,16 +26,21 @@ body: |-
   `_INBOX_envoy.dispatch.<machine id>.outbox`, which only Dispatch's grant subscribes to and no
   grant publishes to, so no session can answer a send in the stream's place. Dispatch now requires
   `ENVOY_MACHINE_ID` while NATS is on: the machine id of Dispatch's NATS grant, which
-  `gcp:Dispatch` renders from the machine id it gives Dispatch's listener. Unset, or holding a
-  wildcard, a space, a double quote, a character that does not print, such as a control character
-  or U+200B, or a byte that is not UTF-8, it refuses startup, and `envoy-dispatch config check` and
-  `migrate` refuse it too. `aws:Dispatch` refuses a name that holds any of these, since it runs
-  Dispatch as the machine id of its name.
+  `gcp:Dispatch` renders from the machine id it gives Dispatch's listener. Unset, holding a
+  wildcard, a space, a percent sign, a double quote, a character that does not print, such as a
+  control character or U+200B, or a byte that is not UTF-8, or making a durable name
+  `listener-<machine id>` over NATS's 255-byte limit, it refuses startup, and `envoy-dispatch config
+  check` and `migrate` refuse it too. `aws:Dispatch` refuses a name that breaks any of these rules,
+  since it runs Dispatch as the machine id of its name.
 
   One type of the bus, the reply path, holds that connection, its inbox and the subscription that
   hears the stream's answers. For each life of the connection, from a connect to the next
   disconnect, the subscription is not yet sent, sent and not yet confirmed, confirmed or refused,
   and across lives the reply path keeps the last settled outcome, confirmed or refused.
+  The kept-lane, cursor, stream identity, role claim and holder reads use that connection too,
+  so a lost or silent outbox connection releases the publisher hold even while the server's
+  shared connection stays up. The controller-claims bucket watch and the API's role reads
+  remain on the shared connection.
   `/healthz` and `/readyz` read that outcome directly, with no cache: a confirmed subscription is
   ready and a refused one is not, and before any outcome has settled a subscription sent and not
   yet confirmed is not ready and one not yet sent is ready, so a Dispatch started while NATS is
@@ -106,17 +111,19 @@ body: |-
   Within the 72-hour duplicate window a resend under the recorded form is a repeat the stream
   drops, and after it the stream stores it again. No step a person runs changes the form: a
   take-over of the publisher hold from an earlier build restores the derived form on every
-  unpublished row before it sends, and a rollback sends again, under the derived form, a row the
-  newer build sent under the private id and had not marked published, which arises only where the
+  non-pending unpublished row that holds a companion before it sends (leaving pending commands and
+  events without a companion as they are), and a rollback sends again, under the derived form, a row
+  the newer build sent under the private id and had not marked published, which arises only where the
   earlier build's process had no registry row when the newer build recorded the row's form. The
   outbox now gives the publisher hold up by letting it lapse, which keeps the row, rather than
   deleting it. The read-only database logins must not read `event_message_ids.message_id_value`.
 
-  The companion migration rewrites no event and takes no `ACCESS EXCLUSIVE` lock on `events`.
-  It takes the `duty_holds` alteration lock before the foreign key's bounded `SHARE ROW EXCLUSIVE`
-  writer exclusion on `events`. Event deletion cascades to its companion. Image rollback preserves
-  values and forms; the manual down script requires every metadata-using process stopped because
-  dropping the foreign key takes `ACCESS EXCLUSIVE` on `events`.
+  The `duty_holds` column alteration and the companion table creation run in two separate
+  migrations so neither holds `duty_holds` `ACCESS EXCLUSIVE` and `events` `SHARE ROW EXCLUSIVE`
+  together. Neither migration rewrites an event or takes `ACCESS EXCLUSIVE` on `events`. Event
+  deletion cascades to its companion. Image rollback preserves values and forms; each manual down
+  requires every process that uses the metadata it drops stopped, because removing the foreign key
+  takes `ACCESS EXCLUSIVE` on `events`, and removing `build_holder` takes it on `duty_holds`.
 
   The application declares its required reader-preparation capability and withheld column in
   `internal/dispatch/store/reader-preparation.json` for deployment consumers to read from the

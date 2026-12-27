@@ -83,7 +83,9 @@ func WithReplyPathHooks(hooks ReplyPathHooks) ConnectOption {
 // outbox's sends. For each life of the connection it holds that subscription in one of four
 // states (ReplyPathState), and the outcome last settled across lives (ReplyOutcome), under a lock
 // of its own that no nats.go call runs under. It gives named operations only: its status, its
-// fence, a window on its connection and its close; no connection or subscription.
+// fence, a window on its connection, the reads that decide what the outbox sends (NextStoredMessage,
+// ReadKeptRoleCursor, StreamID and single keys through a KeyReader) and its close; no connection,
+// JetStream context, subscription or KeyValue.
 //
 // A probe confirms each life: a fresh SubscribeSync on <inbox>.>, a flush within
 // coreSendAnswerWait and a read of the probe's own record, which the server's refusal reaches

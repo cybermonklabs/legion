@@ -115,12 +115,12 @@ func (e *BatchStopError) BatchesNotAllowed() bool {
 func (w *window) payloadLimit() int64 {
 	w.payloadMu.Lock()
 	defer w.payloadMu.Unlock()
-	if w.payloadKnown {
-		return w.payloadMax
-	}
 	life := w.lifeEnded()
 	if life == nil || !lifeCurrent(life) {
 		return w.client.payloadLimit()
+	}
+	if w.payloadKnown {
+		return w.payloadMax
 	}
 	limit, answered := w.client.payloadLimitOf(w.conn)
 	if answered && limit > 0 && lifeCurrent(life) {
@@ -216,7 +216,8 @@ func (w *window) BatchRefusals(items []BatchItem) ([]error, error) {
 // where it never did, and the outcome keeps what the batch came to, for counting. A batch whose
 // item BatchRefusals refuses, ErrBatchSubjectTooLong included, stops with nothing sent
 // (*BatchStopError). A batch asked of a stopped window answers ErrUnsent wrapping ErrWindowStopped
-// for each item as the call returns, with nothing sent.
+// for each item as the call returns, with nothing sent, and one asked of a window whose pinned
+// connection was lost answers ErrUnsent wrapping ErrUnavailable so, before any item is checked.
 func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) BatchSends {
 	sends, answers, give := w.batchAnswers(len(items))
 	refuse := func(err error) BatchSends {
@@ -227,6 +228,9 @@ func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) Batch
 		return refuse(ErrWindowStopped)
 	}
 	if err := w.expired(); err != nil {
+		return refuse(err)
+	}
+	if err := w.pinLost(); err != nil {
 		return refuse(err)
 	}
 	if len(items) < 2 || len(items) > MaxBatchMessages {
@@ -356,19 +360,20 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 		if outcome.Err == nil || outcome.Sent == 0 || publisher.IsClosed() {
 			return
 		}
-		if w.current() && !w.answers.isStopped() {
-			closeCtx, closeCancel := context.WithTimeout(context.Background(), wait)
-			ack, _ := publisher.Close(closeCtx)
-			closeCancel()
-			if ack != nil {
-				outcome.Stored = max(outcome.Stored, min(len(messages), int(ack.BatchSize)))
-				cover()
-			}
-			if publisher.IsClosed() {
-				return
-			}
+		if w.answers.isStopped() {
+			go func() {
+				closeBatch(publisher, life, wait)
+				w.closeOnNextLife(publisher, life)
+			}()
+			return
 		}
-		go w.closeOnNextLife(publisher, wait)
+		if ack := closeBatch(publisher, life, wait); ack != nil {
+			outcome.Stored = max(outcome.Stored, min(len(messages), int(ack.BatchSize)))
+			cover()
+		}
+		if !publisher.IsClosed() {
+			go w.closeOnNextLife(publisher, life)
+		}
 	}()
 	if err := w.fenced(); err != nil {
 		outcome.Err = err
@@ -464,18 +469,47 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 	return outcome
 }
 
-func (w *window) closeOnNextLife(publisher fastPublisher, wait time.Duration) {
-	for {
+// closeBatch closes the batch only within life, its wait for the answer included: orbit.go v0.4.0
+// pings as it waits, and the close and each ping are empty messages on the batch's first subject,
+// which a server before 2.14, reached by a reconnect, would store as messages of their own.
+func closeBatch(publisher fastPublisher, life <-chan struct{}, wait time.Duration) *jetstreamext.BatchAck {
+	if !lifeCurrent(life) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	go func() {
+		select {
+		case <-life:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	ack, _ := publisher.Close(ctx)
+	return ack
+}
+
+func (w *window) closeOnNextLife(publisher fastPublisher, original <-chan struct{}) {
+	if publisher.IsClosed() {
+		return
+	}
+	<-original
+	for !publisher.IsClosed() {
 		_ = waitWhileConnecting(context.Background(), w.conn)
+		life := CurrentLife(w.conn)
 		if w.conn.IsClosed() {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), wait)
-		_, err := publisher.Close(ctx)
-		cancel()
-		if !errors.Is(err, nats.ErrReconnectBufExceeded) {
+		endBatchLocally(publisher)
+		if publisher.IsClosed() {
 			return
 		}
+		recheck := w.client.ownClock().NewTimer(reconnectRecheck)
+		select {
+		case <-life:
+		case <-recheck.C():
+		}
+		recheck.Stop()
 	}
 }
 

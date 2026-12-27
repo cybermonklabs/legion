@@ -320,7 +320,7 @@ What the two processes share, and what each keeps to itself:
   A [sign-in issuer](/legion/dispatch/server/identity/) or [service-account issuer](/legion/dispatch/server/credentials-and-scopes/#bearer-credentials) that cannot be reached is discovered in the background.
   Until then only what needs it answers `503`.
   `/healthz` reports `nats`, `missing_streams`, `signin`, `service_tokens` and `outbox_nats`, and none of these fields fails the probe.
-  `outbox_inbox_refused` does: from the outbox connection's first subscription of its inbox until the server confirms it, and while the server refuses it, `/healthz` answers `503` naming it, and the outbox sends nothing.
+  `outbox_inbox` and `outbox_inbox_refused` do: before the first answer settles, `/healthz` answers `503` with `outbox_inbox` `pending` and `outbox_inbox_refused` `null`; while the server refuses the inbox, `/healthz` answers `503` with `outbox_inbox` `refused` and `outbox_inbox_refused` naming the refusal, and in both states the outbox sends nothing.
   `missing_streams` is `[]` when the last accepted stream read found `ENVOY_NOTIFICATIONS`, `["ENVOY_NOTIFICATIONS"]` when it found no stream, and `null` when presence is unknown or NATS is disabled.
   The probe sends NATS no request.
   The metric `envoy_dispatch_nats_stream_missing{stream="ENVOY_NOTIFICATIONS"}` is `1` when missing and `0` when present, with no sample while presence is unknown and no metric family when NATS is disabled.
@@ -757,10 +757,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
   the Legion daemon drops the repeat by its owner's sequence, and a session's host by the envelope's unchanged dedupe key.
   Deleting an event deletes its companion through the cascading foreign key; unrestricted recovery backups retain both.
   The migration changes no existing event row.
-  It locks `duty_holds` before foreign-key creation takes `SHARE ROW EXCLUSIVE` on `events`, and retains both locks until commit under the migration runner's existing bounds.
-  Reads continue during that brief exclusion of event writers.
-  An image rollback leaves values and forms intact.
-  The paired down script is an offline operation after every process using the metadata stops, because dropping the foreign key takes `ACCESS EXCLUSIVE` on `events`.
+  `20261223233629_duty_holds_build_holder` takes `ACCESS EXCLUSIVE` on `duty_holds` alone, then `20261223233630_message_id_values` takes `SHARE ROW EXCLUSIVE` on `events` alone, each in its own migration transaction under the runner's existing bounds.
+  Neither holds both relation locks, so a relay that appends an event and then locks the publisher hold cannot deadlock with them.
+  Reads continue during the companion migration's brief exclusion of event writers.
+  An image rollback leaves values, forms and the hold column intact.
+  Each paired down script is an offline operation after every process that uses what it removes stops: removing the companion takes `ACCESS EXCLUSIVE` on `events`, and removing `build_holder` takes it on `duty_holds`.
 
 - **Settings.**
   A loop interval may change: a periodic loop records its passes per lease and period (`duty_passes`, the row `<lease>/<period_ns>`;

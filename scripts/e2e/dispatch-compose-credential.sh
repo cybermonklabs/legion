@@ -98,7 +98,7 @@ stack_pid=$!
 
 stamp "building the Envoy image from this checkout with dispatch.compose.yml's build (log $evidence/image-build.log)"
 printf '%s\n' "ENVOY_IMAGE_TAG=$image_tag" DATABASE_URL=postgres://placeholder DISPATCH_AGENT_TOKEN=placeholder \
-  DISPATCH_SERVER_URL=http://placeholder NATS_URLS=nats://placeholder:4222 >"$work/compose.env"
+  DISPATCH_SERVER_URL=http://placeholder NATS_URLS=nats://placeholder:4222 ENVOY_MACHINE_ID=placeholder >"$work/compose.env"
 image_built=true
 compose build --build-arg "LEGION_COMMIT=$(git -C "$root" rev-parse HEAD)" dispatch >"$evidence/image-build.log" 2>&1 ||
   refuse "the Envoy image did not build; see $evidence/image-build.log"
@@ -114,7 +114,7 @@ stack_ready() {
 }
 wait_for 1200 stack_ready || refuse "dev-stack.sh was not ready within 20 minutes; see $stack_log"
 rig_banner_read "$stack_log" "${DEV_STACK_BANNER[@]}" || refuse "the banner of $stack_log was not read"
-for required in NATS_URLS ENVOY_URL ENVOY_TOKEN DEV_STACK_DIR DEV_STACK_CALLOUT DEV_STACK_NATS_MONITOR_URL; do
+for required in NATS_URLS ENVOY_URL ENVOY_TOKEN DEV_STACK_DIR DEV_STACK_CALLOUT DEV_STACK_DISPATCH_MACHINE_ID DEV_STACK_NATS_MONITOR_URL; do
   [ -n "${!required:-}" ] || refuse "dev-stack.sh exported no $required"
 done
 dev_token=$DEV_STACK_DIR/dispatch-nats-token
@@ -154,7 +154,7 @@ failed() {
 
 render() {
   env -i PATH="$PATH" HOME="$work" ${1:+DISPATCH_NATS_TOKEN_DIR=$1} ENVOY_IMAGE_TAG=placeholder DATABASE_URL=postgres://placeholder \
-    DISPATCH_AGENT_TOKEN=placeholder DISPATCH_SERVER_URL=http://placeholder NATS_URLS=nats://placeholder:4222 \
+    DISPATCH_AGENT_TOKEN=placeholder DISPATCH_SERVER_URL=http://placeholder NATS_URLS=nats://placeholder:4222 ENVOY_MACHINE_ID=placeholder \
     docker compose --env-file /dev/null -f "$compose_file" config --format json
 }
 render_holds() {
@@ -182,7 +182,8 @@ dispatch_up() {
   {
     printf '%s\n' "ENVOY_IMAGE_TAG=$image_tag" "DATABASE_URL=$database_url" \
       "DISPATCH_AGENT_TOKEN=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')" "DISPATCH_LISTEN_HOST=127.0.0.1" \
-      "DISPATCH_PORT=$port" "DISPATCH_SERVER_URL=http://127.0.0.1:$port" "NATS_URLS=$NATS_URLS" "ENVOY_URL=$ENVOY_URL" \
+      "DISPATCH_PORT=$port" "DISPATCH_SERVER_URL=http://127.0.0.1:$port" "NATS_URLS=$NATS_URLS" \
+      "ENVOY_MACHINE_ID=$DEV_STACK_DISPATCH_MACHINE_ID" "ENVOY_URL=$ENVOY_URL" \
       "ENVOY_TOKEN=$ENVOY_TOKEN" "ENVOY_ACCOUNT_TOKEN_FILE=$closed/listener-token"
     [ -z "$directory" ] || printf '%s\n' "DISPATCH_NATS_TOKEN_DIR=$directory"
   } >"$work/compose.env"

@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"strings"
 
@@ -32,4 +33,15 @@ func orbitUnsent(err error) bool {
 
 func orbitAnswerTimedOut(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "ack timeout")
+}
+
+// endBatchLocally ends an open batch and its acknowledgement subscription with no write on an event
+// subject. orbit.go v0.4.0's CommitMsg publishes its message on that message's own subject before it
+// reads its context, and on a cancelled one closes the batch and unsubscribes. Its Close publishes
+// an empty message on the batch's first subject, which a server before 2.14 would store. A publish
+// nats.go refuses leaves the batch open.
+func endBatchLocally(publisher fastPublisher) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _ = publisher.CommitMsg(ctx, nats.NewMsg(jsAPI("STREAM.INFO", Stream)))
 }

@@ -847,7 +847,7 @@ func TestDispatchMachineIDIsAnIDWhoseOutboxInboxTheServerNamesAsItIs(t *testing.
 		require.True(t, natsgrant.MachineIDToken(id), "MachineIDToken(%q)", id)
 		require.False(t, natsgrant.DispatchMachineID(id), "DispatchMachineID(%q)", id)
 	}
-	for _, id := range []string{"", "a b", "a*", "a>", "a\tb", "a\x00b"} {
+	for _, id := range []string{"", "a b", "a*", "a>", "a\tb", "a\x00b", "host%2e1", strings.Repeat("a", 250)} {
 		require.False(t, natsgrant.DispatchMachineID(id), "DispatchMachineID(%q)", id)
 	}
 }

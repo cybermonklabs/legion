@@ -101,15 +101,17 @@ The three share one module, which pins their dependency versions, and one image;
   Each topic send uses its companion's recorded form, so a resend by any process that reads it is a repeat while the stream's 72-hour duplicate window (`contracts.DeliveryDuplicateWindow`) holds the id, and is stored again after it.
   An absent companion means today's form, already settled: its event stays in its lane, ends the preceding window and goes alone before the next window.
   The cutoff is the last event id when it is recorded: an agreement pass records it in its announcing transaction (`startup.Deps.Agreed`) only where none stands, while the publisher hold names this build and the registry holds no process of an earlier build, and the revert after a take-over of the hold records it, or clears it while the registry holds a process of an earlier build (`internal/dispatch/outbox/message_ids.go`).
-  A take-over of the publisher hold from an earlier build restores the derived form on every unpublished row before it sends.
+  A take-over of the publisher hold from an earlier build restores the derived form on every non-pending unpublished row that holds a companion before it sends, leaving pending commands and events without a companion as they are.
   Within the duplicate window the one resend that is no repeat is a rollback's: an earlier build sends again, under the derived form, a row a newer build sent under the private id and had not marked published, which arises only where the earlier build's process had no registry row when the newer build recorded the row's form.
   The companion's cascading foreign key preserves event deletion and unrestricted recovery backups without a second cleanup owner.
-  Creating it briefly excludes event writers with `SHARE ROW EXCLUSIVE`, bounded by the migration runner; it takes the `duty_holds` alteration lock first, matching publisher hold-before-event order.
-  The migration takes no `ACCESS EXCLUSIVE` lock on `events`, and an image rollback keeps the metadata.
+  Altering `duty_holds` runs in its own migration ahead of the companion migration, which creates `event_message_ids` and briefly excludes event writers with `SHARE ROW EXCLUSIVE` bounded by the migration runner, so neither migration holds both locks together.
+  Neither migration takes `ACCESS EXCLUSIVE` on `events`, and an image rollback keeps the metadata.
   Dropping the companion is an offline operator action after every metadata-using process stops, because removal of its foreign key takes `ACCESS EXCLUSIVE` on `events`.
 
 - The outbox sends on a NATS connection of its own whose replies come under `natsgrant.DispatchOutboxInbox`, outside `_INBOX.`, which only Dispatch's grant names: a fast batch takes any message on its inbox as the stream's answer, so no session may publish there.
   One type of `internal/bus`, `ReplyPath`, owns that connection, its inbox and the subscription that hears the stream's answers, and gives Dispatch named operations alone, never the connection or a subscription, so the outbox's sends and Dispatch's probes read one record of whether the server takes the inbox.
+  The kept-lane, cursor, stream identity, role claim and holder reads that decide the outbox's sends use that connection too, so its loss or silence decides the publisher hold without depending on another connection.
+  The controller-claims bucket watch only wakes the outbox and stays on the shared client, as do the API's role reads and the server's other work.
   In each life of the connection, from a connect to the next disconnect, the subscription is `ReplyNotSubscribed` (no life, or a subscription not yet sent), `ReplyPending` (sent and not yet confirmed), `ReplyConfirmed` or `ReplyRefused`.
   Across lives and connections the type keeps the last settled outcome, `ConfirmedOutcome` or `RefusedOutcome`, and none before the first settles.
   The latest event decides, under the type's lock: a confirmation counts only for the send it answers and only while no refusal, resend or new life has come after that send, and an event of an earlier life or of a replaced connection changes nothing.

@@ -138,6 +138,32 @@ func TestASendLeavesRoomForTheReplyOfTheOutboxsInboxPrefix(t *testing.T) {
 	if held := storedMessages(t, client); held != 3 {
 		t.Fatalf("the stream holds %d messages, want the batch's two and the single publish", held)
 	}
+	const bucket, readBound = "outbox_inbox_keys", 4026
+	if _, err := client.JS().CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
+	kv, err := OpenKeyValue(testwait.Context(t), client.Conn, client.JS(), bucket)
+	if err != nil {
+		t.Fatalf("open the bucket on the client's connection: %v", err)
+	}
+	longest := strings.Repeat("k", readBound-getOverhead(bucket))
+	if _, err := kv.Legacy().Put(longest, []byte("held")); err != nil {
+		t.Fatalf("setup: store the key of %d bytes past the handle's shorter write bound: %v", len(longest), err)
+	}
+	for _, read := range []struct {
+		name string
+		get  func(key string) (nats.KeyValueEntry, error)
+	}{
+		{"Get", kv.Get},
+		{"GetWithin", func(key string) (nats.KeyValueEntry, error) { return kv.GetWithin(testwait.Context(t), key) }},
+	} {
+		if entry, err := read.get(longest); err != nil || string(entry.Value()) != "held" {
+			t.Fatalf("%s of a key of %d bytes = %v, %v, want its value", read.name, len(longest), entry, err)
+		}
+		if _, err := read.get(longest + "k"); !errors.Is(err, ErrTooLarge) {
+			t.Fatalf("%s of a key of %d bytes = %v, want it refused too large", read.name, len(longest)+1, err)
+		}
+	}
 	if reconnects := client.Conn.Stats().Reconnects; !client.Conn.IsConnected() || reconnects != 0 {
 		t.Fatalf("the connection is %v after %d reconnects, want it up with none", client.Conn.Status(), reconnects)
 	}

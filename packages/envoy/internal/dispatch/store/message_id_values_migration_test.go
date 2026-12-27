@@ -2,32 +2,39 @@ package store
 
 import (
 	"context"
-	"io/fs"
-	"path"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-func messageIDValuesVersion(t *testing.T) int {
+func shippedMigrationNamed(t *testing.T, name string) pgmigrate.Migration {
 	t.Helper()
-	files, err := fs.Glob(migrationFiles, "migrations/*_message_id_values.up.sql")
-	if err != nil || len(files) != 1 {
-		t.Fatalf("find the message ID values migration: files %v, error %v; want one", files, err)
+	for _, migration := range shippedMigrations(t) {
+		if _, file, _ := strings.Cut(migration.Name, "_"); file == name+".up.sql" {
+			return migration
+		}
 	}
-	prefix, _, _ := strings.Cut(path.Base(files[0]), "_")
-	version, err := strconv.Atoi(prefix)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return version
+	t.Fatalf("the embedded set holds no migration named %s", name)
+	return pgmigrate.Migration{}
 }
 
-func TestTheMessageIDMigrationKeepsLegacyEventsValuelessWithoutRewritingThem(t *testing.T) {
+func buildHolderMigration(t *testing.T) pgmigrate.Migration {
+	t.Helper()
+	return shippedMigrationNamed(t, "duty_holds_build_holder")
+}
+
+func messageIDValuesMigration(t *testing.T) pgmigrate.Migration {
+	t.Helper()
+	return shippedMigrationNamed(t, "message_id_values")
+}
+
+func TestTheMessageIDMigrationsKeepLegacyRowsUnnamedWithoutRewritingEvents(t *testing.T) {
 	t.Parallel()
-	version := messageIDValuesVersion(t)
-	database := openMigratedTestStore(t, version-1)
+	database := openMigratedTestStore(t, buildHolderMigration(t).Version-1)
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	var id int64
@@ -42,8 +49,8 @@ func TestTheMessageIDMigrationKeepsLegacyEventsValuelessWithoutRewritingThem(t *
 		values ('legacy', gen_random_uuid(), now())`); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.migrate(ctx, migrationsThrough(t, version)); err != nil {
-		t.Fatalf("apply the message ID values migration: %v", err)
+	if err := database.migrate(ctx, migrationsThrough(t, messageIDValuesMigration(t).Version)); err != nil {
+		t.Fatalf("apply the message ID migrations: %v", err)
 	}
 	var hasCompanion bool
 	var afterTuple, afterTransaction string
@@ -184,10 +191,10 @@ func TestTheMessageIDCompanionKeepsItsParentIdentityAndCascadesDeletion(t *testi
 	}
 }
 
-func TestTheMessageIDMigrationGrantsOnlyItsAllowedReaderColumns(t *testing.T) {
+func TestTheMessageIDMigrationsGrantOnlyTheirAllowedReaderColumns(t *testing.T) {
 	t.Parallel()
-	version := messageIDValuesVersion(t)
-	database := openMigratedTestStore(t, version-1)
+	buildHolder, messageIDs := buildHolderMigration(t), messageIDValuesMigration(t)
+	database := openMigratedTestStore(t, buildHolder.Version-1)
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	tx, err := database.Pool.Begin(ctx)
@@ -204,16 +211,10 @@ func TestTheMessageIDMigrationGrantsOnlyItsAllowedReaderColumns(t *testing.T) {
 	`); err != nil {
 		t.Fatal(err)
 	}
-	files, err := fs.Glob(migrationFiles, "migrations/*_message_id_values.up.sql")
-	if err != nil || len(files) != 1 {
-		t.Fatalf("find the companion migration: files %v, error %v", files, err)
-	}
-	sql, err := fs.ReadFile(migrationFiles, files[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, string(sql)); err != nil {
-		t.Fatalf("apply the companion migration with an existing reader role: %v", err)
+	for _, migration := range []pgmigrate.Migration{buildHolder, messageIDs} {
+		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+			t.Fatalf("apply %s with an existing reader role: %v", migration.Name, err)
+		}
 	}
 	for _, column := range []struct{ table, name string }{
 		{"event_message_ids", "event_id"},
@@ -252,10 +253,10 @@ func TestTheMessageIDMigrationGrantsOnlyItsAllowedReaderColumns(t *testing.T) {
 	}
 }
 
-func TestTheMessageIDDownPreservesEventsAndAllowsReapply(t *testing.T) {
+func TestTheMessageIDDownsPreserveRowsAndAllowReapply(t *testing.T) {
 	t.Parallel()
-	version := messageIDValuesVersion(t)
-	database := openMigratedTestStore(t, version)
+	buildHolder, messageIDs := buildHolderMigration(t), messageIDValuesMigration(t)
+	database := openMigratedTestStore(t, messageIDs.Version)
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	var id int64
@@ -272,42 +273,46 @@ func TestTheMessageIDDownPreservesEventsAndAllowsReapply(t *testing.T) {
 	`).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	files, err := fs.Glob(migrationFiles, "migrations/*_message_id_values.down.sql")
-	if err != nil || len(files) != 1 {
-		t.Fatalf("find the companion down script: files %v, error %v", files, err)
-	}
-	down, err := fs.ReadFile(migrationFiles, files[0])
-	if err != nil {
+	if _, err := database.Pool.Exec(ctx, `insert into duty_holds (name, holder, expires_at, build_holder)
+		select 'down', named.holder, now(), named.holder from gen_random_uuid() as named(holder)`); err != nil {
 		t.Fatal(err)
 	}
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
+	for _, migration := range []pgmigrate.Migration{messageIDs, buildHolder} {
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, migration.Down)
+			return err
+		}); err != nil {
+			t.Fatalf("run %s in one transaction: %v", migration.DownName, err)
+		}
 	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
-	if _, err := tx.Exec(ctx, string(down)); err != nil {
-		t.Fatalf("run the manual down in one transaction: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var eventPresent, companionPresent, versionPresent bool
+	var eventPresent, holdPresent, companionPresent, columnPresent bool
+	var versions int
 	if err := database.Pool.QueryRow(ctx, `select
 		exists (select from events where id = $1),
+		exists (select from duty_holds where name = 'down'),
 		to_regclass('public.event_message_ids') is not null,
-		exists (select from schema_migrations where version = $2)`, id, version).
-		Scan(&eventPresent, &companionPresent, &versionPresent); err != nil {
+		exists (select from pg_attribute where attrelid = 'public.duty_holds'::regclass
+			and attname = 'build_holder' and not attisdropped),
+		(select count(*) from schema_migrations where version = any($2))`,
+		id, []int{buildHolder.Version, messageIDs.Version}).
+		Scan(&eventPresent, &holdPresent, &companionPresent, &columnPresent, &versions); err != nil {
 		t.Fatal(err)
 	}
-	if !eventPresent || companionPresent || versionPresent {
-		t.Fatalf("after down: event = %t, companion relation = %t, migration record = %t; want true, false, false", eventPresent, companionPresent, versionPresent)
+	if !eventPresent || !holdPresent || companionPresent || columnPresent || versions != 0 {
+		t.Fatalf("after both downs: event = %t, hold = %t, companion relation = %t, build_holder = %t, migration records = %d; want true, true, false, false, none",
+			eventPresent, holdPresent, companionPresent, columnPresent, versions)
 	}
-	if err := database.migrate(ctx, migrationsThrough(t, version)); err != nil {
-		t.Fatalf("reapply the companion migration: %v", err)
+	if err := database.migrate(ctx, migrationsThrough(t, messageIDs.Version)); err != nil {
+		t.Fatalf("reapply the message ID migrations: %v", err)
 	}
-	if err := database.Pool.QueryRow(ctx, `select exists (select from event_message_ids where event_id = $1)`, id).
-		Scan(&companionPresent); err != nil || companionPresent {
-		t.Errorf("reapply created a companion for the retained event = %t, error %v; want none", companionPresent, err)
+	var build *string
+	if err := database.Pool.QueryRow(ctx, `select exists (select from event_message_ids where event_id = $1),
+		(select build_holder::text from duty_holds where name = 'down')`, id).
+		Scan(&companionPresent, &build); err != nil {
+		t.Fatal(err)
+	}
+	if companionPresent || build != nil {
+		t.Errorf("after the reapply, the retained event's companion = %t and the retained hold's build = %v; want neither", companionPresent, build)
 	}
 }
 

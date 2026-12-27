@@ -46,7 +46,7 @@ When neither `NATS_URLS` nor `DISPATCH_NATS_DISABLED=1` is set, Dispatch reads t
 from `envoy.natsUrls` in `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`, the file agents use,
 whatever that file's `envoy.enabled` says, so set one of them explicitly.
 With NATS on, Dispatch also needs `ENVOY_MACHINE_ID`, the machine id its NATS grant is built for: the hub's `dispatchMachineId` user or the broker's `dispatch/<machine id>` entry, which is its listener's machine id, and envoy-infra's `gcp:Dispatch` renders it from `hostname`.
-Against a NATS server that grants nothing, any id serves that holds no wildcard, space, double quote or character that does not print, such as a control character or U+200B, and no byte that is not UTF-8; Dispatch refuses any other id at startup, and `envoy-dispatch config check` and `migrate` refuse it too.
+Against a NATS server that grants nothing, any id serves that holds no wildcard, space, percent sign, double quote or character that does not print, such as a control character or U+200B, and no byte that is not UTF-8, and whose durable name `listener-<machine id>` is within NATS's 255-byte limit; Dispatch refuses any other id at startup, and `envoy-dispatch config check` and `migrate` refuse it too.
 A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet sidecar's, sets
 `ENVOY_NATS_SOCKS5_PROXY` to the proxy's `host:port` (for example `127.0.0.1:1055`) with
 `ENVOY_ALLOW_REMOTE_NATS=1`, and every NATS connection then goes through the proxy, which is
@@ -764,14 +764,14 @@ counted here too, and logged at INFO (`dispatch outbox: an expired copy waits fo
 holder`); a mention's fallback copy held in them counts with the failures above, as `holder`. An
 event that reaches the dead-letter threshold logs at ERROR however it was held.
 
-`envoy_dispatch_outbox_send_seconds` is a histogram, with no label, of the seconds from each acknowledged send of the outbox's NATS client to its answer: a one-at-a-time publish counts once, and a fast batch counts twice, its first message and its commit.
+`envoy_dispatch_outbox_send_seconds` is a histogram, with no label, of the seconds from each acknowledged topic send of the outbox's NATS client to its answer, leaving out role forwards: a one-at-a-time publish counts once, and a fast batch counts twice, its first message and its commit.
 Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and are coarser above, so its median reads the round trip to NATS.
-`envoy_dispatch_outbox_windows_total` counts each run of one issue's topic publishes the outbox handed to a JetStream fast batch, labelled `outcome`: `batch` where the batch covered the run whole, `stopped` where it stopped or went unanswered part-way with some of it sent, and `one_at_a_time` where none of it was sent.
+`envoy_dispatch_outbox_windows_total` counts each run of one owner's topic publishes the outbox handed to a JetStream fast batch, labelled `outcome`: `batch` where the batch covered the run whole, `stopped` where it stopped or went unanswered part-way with some of it sent, and `one_at_a_time` where none of it was sent.
 `DISPATCH_OUTBOX_LANE_WINDOW` sets how many publishes a run holds: a whole number from 1 to 1000, default 200.
-`1` sends one publish at a time and hands nothing to a batch; a value outside the permitted range refuses startup.
-A stopped run's rest goes again at once, one publish at a time.
+`1` sends one publish at a time and hands nothing to a batch; a window of `2` also never batches because a batch requires at least three sends; a value outside the permitted range refuses startup.
+A stopped run's rest goes again at once, one publish at a time, while a run that went unanswered is released lost and sent again on the next scan.
 So does every event that an earlier pass or holder may have sent, one whose form was recorded before the pass read it: on a stream with more than one copy a fast batch counts as stored a message the stream has not committed yet, where a single publish answers that it is still in process and the outbox backs it off.
-After a take of the publisher hold that names no build of this server's, a take-over from an earlier build or the first take on a database with no hold row, the revert records today's form on every unsent event, so that backlog goes one publish at a time and events committed after the take go in runs again.
+After a take of the publisher hold that names no build of this server's, a take-over from an earlier build or the first take on a database with no hold row, the revert records today's form on every non-pending unsent event with a companion, so that backlog goes one publish at a time and events committed after the take go in runs again.
 `one_at_a_time` means none of the run was sent, whether a gate or a pre-send refusal stopped it.
 When the stream or its server disallows fast batches, the outbox logs `dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time` at WARN once, then `dispatch outbox: the stream takes fast batches again` once a batch goes whole.
 

@@ -57,14 +57,16 @@ See the [shared network example](aws-nats-and-webhooks.md#the-defaults).
 Dispatch connects to `natsUrl` with no NATS credential and runs as the machine id `<N>`, the
 component's name, which the task gets as `ENVOY_MACHINE_ID`. The component refuses, naming
 `name`, every name Dispatch refuses as its machine id at startup (`natsgrant.DispatchMachineID`):
-one that holds a wildcard (`*`, `>`), a space, a double quote, a character that does not print,
-such as a control character or U+200B, or a byte that is not UTF-8. Dispatch's outbox takes the
-replies to its sends under its inbox, `_INBOX_envoy.dispatch.<N>.outbox` (`<inbox>` below), with
+one that holds a wildcard (`*`, `>`), a space, a percent sign, a double quote, a character that does
+not print, such as a control character or U+200B, or a byte that is not UTF-8, and one whose durable
+name, `listener-<N>`, is over NATS's 255-byte limit. Dispatch's outbox takes the replies to its sends under its inbox,
+`_INBOX_envoy.dispatch.<N>.outbox` (`<inbox>` below), with
 `<N>` spelled as the listener spells a machine id in its NATS names (each `.`, `/` or `\` written
 as `%` and two hex digits). A NATS server that grants Dispatch's connection by hand, such as an
 `aws:NatsService` `authorization` whose `noAuthUser` Dispatch becomes, must let it subscribe
 `_INBOX_envoy.dispatch.<N>.>` (`natsgrant.ReplyRoot + ".dispatch." + <N> + ".>"`, the row of
-Dispatch's own grant) as that one `.>` entry. Dispatch confirms its inbox with a subscription to
+Dispatch's own grant) as that one `.>` entry. Under `noAuthUser`, every client connecting without
+a credential shares Dispatch's grant, its inbox included. Dispatch confirms its inbox with a subscription to
 all of it, `<inbox>.>`, and under a grant that refuses that subscription, Dispatch's `/healthz`
 and `/readyz` answer `503` naming the refusal (`outbox_inbox_refused`, `outbox_inbox`) and
 Dispatch sends no event. A grant split into

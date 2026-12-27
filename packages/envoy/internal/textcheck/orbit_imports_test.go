@@ -16,7 +16,7 @@ import (
 func TestOnlyTheBusImportsOrbit(t *testing.T) {
 	t.Parallel()
 	const orbit = "github.com/synadia-io/orbit.go"
-	const bus = "packages/envoy/internal/bus/"
+	const busDir = "packages/envoy/internal/bus"
 	const root = "../../../.."
 	type source struct {
 		at, rel   string
@@ -62,7 +62,7 @@ func TestOnlyTheBusImportsOrbit(t *testing.T) {
 					src.err = fmt.Errorf("unquote import in %s: %w", src.rel, err)
 					break
 				}
-				if (importPath == orbit || strings.HasPrefix(importPath, orbit+"/")) && !strings.HasPrefix(src.rel, bus) {
+				if (importPath == orbit || strings.HasPrefix(importPath, orbit+"/")) && filepath.Dir(src.rel) != busDir {
 					src.forbidden = append(src.forbidden, importPath)
 				}
 			}
@@ -72,7 +72,7 @@ func TestOnlyTheBusImportsOrbit(t *testing.T) {
 	_ = group.Wait()
 	for _, src := range sources {
 		for _, importPath := range src.forbidden {
-			t.Errorf("%s imports %q outside %s", src.rel, importPath, bus)
+			t.Errorf("%s imports %q outside %s", src.rel, importPath, busDir)
 		}
 		if src.err != nil {
 			t.Fatalf("read the Go files under %s: %v", root, src.err)

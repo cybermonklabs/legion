@@ -2098,6 +2098,13 @@ func (c *Client) lineFits(msg *nats.Msg, reply replyShape) error {
 }
 
 func protocolLineFits(subject string, replyBytes, headerBytes, totalBytes int) error {
+	if limit := protocolLineLimit(replyBytes, headerBytes, totalBytes); len(subject) > limit {
+		return fmt.Errorf("%w: a subject of %d bytes, past %d", ErrTooLarge, len(subject), limit)
+	}
+	return nil
+}
+
+func protocolLineLimit(replyBytes, headerBytes, totalBytes int) int {
 	rest := len(" ") + decimalDigits(totalBytes)
 	if replyBytes > 0 {
 		rest += replyBytes + len(" ")
@@ -2105,11 +2112,7 @@ func protocolLineFits(subject string, replyBytes, headerBytes, totalBytes int) e
 	if headerBytes > 0 {
 		rest += decimalDigits(headerBytes) + len(" ")
 	}
-	limit := min(maxSubjectBytes, native.NatsMaxControlLineBytes-rest)
-	if len(subject) > limit {
-		return fmt.Errorf("%w: a subject of %d bytes, past %d", ErrTooLarge, len(subject), limit)
-	}
-	return nil
+	return min(maxSubjectBytes, native.NatsMaxControlLineBytes-rest)
 }
 
 func decimalDigits(n int) int {

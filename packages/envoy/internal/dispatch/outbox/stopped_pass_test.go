@@ -513,7 +513,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 				close(p.relays["third"])
 			},
 			want:  [][]sendState{{reached, reached, reached}},
-			sent:  []int64{1, 2, 3},
+			sent:  []int64{1, 3},
 			check: terminalReached,
 		},
 		{

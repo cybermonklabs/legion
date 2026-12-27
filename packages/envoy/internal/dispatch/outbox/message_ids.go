@@ -125,8 +125,7 @@ func recordChainForms(ctx context.Context, deps Deps, holder uuid.UUID, events [
 	}), true, nil
 }
 
-var deciding = `case when m.message_id_value is not null
-		and e.id > (select event_cutoff from outbox_message_id_state where id)
+var deciding = `case when e.id > (select event_cutoff from outbox_message_id_state where id)
 		and not ` + processes.EarlierMessageIDBuildRegisteredSQL + `
 		then ` + idFormNew.sql() + ` else ` + idFormToday.sql() + ` end`
 
