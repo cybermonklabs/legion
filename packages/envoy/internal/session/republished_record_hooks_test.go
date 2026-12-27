@@ -13,7 +13,7 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestPutClearingGapKeepsNothingFromAWritersRecordNamingAnotherSession(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	r := openBindingRegistry(t, client)
 	ctx := testwait.Context(t)
 	const sessionID = "ses_clear_foreign"
@@ -41,7 +41,7 @@ func TestPutClearingGapKeepsNothingFromAWritersRecordNamingAnotherSession(t *tes
 // If this test fails because it is brittle, delete it.
 func TestPutClearingGapAnswersNoRecordOverNoneAndOverOneNamingNoKey(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	r := openBindingRegistry(t, client)
 	ctx := testwait.Context(t)
 	const none, noKey = "ses_clear_none", "ses_clear_no_key"
