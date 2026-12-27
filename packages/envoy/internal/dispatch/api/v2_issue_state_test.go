@@ -620,7 +620,9 @@ func TestIssueStateJudgesPendingVerificationWithoutSavingARefusedClose(t *testin
 	}
 	artifact := read.VerificationArtifactID
 	versions := versionHashes(t, rig.database, artifact)
+	stored := storedUpdateCount(t, rig.database, artifact)
 	writeBrowserDocument(t, documents, artifact, initial+"\n"+ciCheckBlock("k2", ciCheckOrdinary))
+	awaitStoredUpdates(t, rig.database, artifact, stored+1)
 	live := liveTree(t, documents, artifact)
 	before := databaseFingerprint(t, rig.database)
 	response := rig.asPerson(t, http.MethodPut, issueStatePath(parent), map[string]any{
