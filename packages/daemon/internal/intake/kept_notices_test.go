@@ -1,6 +1,7 @@
 package intake
 
 //ci:reads packages/contracts/fixtures/role-notices/daemon.json TestEachDaemonReadsOnlyItsOwnProjectsKeptNotices publishes the subjects and bodies internal/bus's TestWriteTheKeptDaemonNoticeFixture writes (keptNoticeCases, os.ReadFile, ../../../contracts/fixtures/role-notices)
+//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestAStoredNoticeWithNoStreamMetadataApplies delivers one of those notices (keptNoticeCases)
 //ci:reads packages/contracts/fixtures/role-notices/daemon.json TestTheKeptDurableRunsUnderTheAuthServicesDaemonGrant publishes one of those notices (keptNoticeCases)
 //ci:reads packages/contracts/fixtures/role-notices/daemon.json TestTheSweepGivesUpAFailingStoredNoticeItsDurableWasMadeAgainPast publishes one of those notices (keptNoticeCases)
 
@@ -113,6 +114,26 @@ func (r *keptNoticeRecorder) recorded() []KeptNotice {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.notices)
+}
+
+// A stored notice whose stream metadata cannot be read still applies, under the id its header carries.
+func TestAStoredNoticeWithNoStreamMetadataApplies(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	notice := keptNoticeNamed(t, "expired")
+	delivery := newDelivery(t, keptConsumerName("CAPTURE"), keptNoticeOn(t, notice, "CAPTURE"), []byte(notice.Body), 1, time.Now())
+	delivery.headers = nats.Header{jetstream.MsgIDHeader: []string{notice.NatsMsgID}}
+	logs, recorder := &lockedBuffer{}, &keptNoticeRecorder{}
+	run := productionRun(t, pool, logs, clocktest.New(time.Now()))
+	if !consumeMessage(t.Context(), delivery, nil, run, []Handler{recorder}) {
+		t.Fatalf("the notice was not handled:\n%s", logs)
+	}
+	if got := recorder.recorded(); len(got) != 1 || got[0].ID != notice.NatsMsgID {
+		t.Errorf("applied %+v, want the one notice %s:\n%s", got, notice.NatsMsgID, logs)
+	}
+	if acks, terms, naks := delivery.asked(); acks != 1 || terms != 0 || len(naks) != 0 {
+		t.Errorf("asked %d acks, %d terms and naks %v of JetStream, want one ack", acks, terms, naks)
+	}
 }
 
 // Two projects' daemons on one hub each read their own project's stored notices and no other's:

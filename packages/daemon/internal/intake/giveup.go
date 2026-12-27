@@ -155,9 +155,12 @@ func logicalConsumer(metadata *jetstream.MsgMetadata) string {
 }
 
 func (r consumerRun) intakeMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata, source, eventID string) record.IntakeMessage {
-	return record.IntakeMessage{Project: r.spec.Project, Consumer: logicalConsumer(metadata), Subject: message.Subject(),
-		StreamSeq: metadata.Sequence.Stream, StreamCreated: r.created, StoredAt: metadata.Timestamp, Headers: record.IntakeHeaders(message.Headers()),
-		Payload: message.Data(), EventSource: source, EventID: eventID}
+	stored := record.IntakeMessage{Project: r.spec.Project, Subject: message.Subject(), StreamCreated: r.created,
+		Headers: record.IntakeHeaders(message.Headers()), Payload: message.Data(), EventSource: source, EventID: eventID}
+	if metadata != nil {
+		stored.Consumer, stored.StreamSeq, stored.StoredAt = logicalConsumer(metadata), metadata.Sequence.Stream, metadata.Timestamp
+	}
+	return stored
 }
 
 func (r consumerRun) mayHaveFailed(metadata *jetstream.MsgMetadata) bool {

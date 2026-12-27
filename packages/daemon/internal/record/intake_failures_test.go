@@ -625,3 +625,23 @@ func TestIntakeFailuresKeepTheHeaderBlockInTheNATSForm(t *testing.T) {
 		t.Errorf("IntakeHeaders of no header = %q, want nil, which the column keeps as null", got)
 	}
 }
+
+func TestIntakeHeaderReadsTheFirstValueOfItsExactKey(t *testing.T) {
+	t.Parallel()
+	block := IntakeHeaders(map[string][]string{"Nats-Msg-Id": {"a: b\x00\xff", "second"}, "Nats-Msg": {"shorter"}, "Empty": {""}})
+	for key, want := range map[string]string{
+		"Nats-Msg-Id": "a: b\x00\xff",
+		"Nats-Msg":    "shorter",
+		"Empty":       "",
+		"nats-msg-id": "",
+		"NATS/1.0":    "",
+		"Absent":      "",
+	} {
+		if got := IntakeHeader(block, key); got != want {
+			t.Errorf("IntakeHeader(%q) = %q, want %q", key, got, want)
+		}
+	}
+	if got := IntakeHeader(nil, "Nats-Msg-Id"); got != "" {
+		t.Errorf("IntakeHeader of no block = %q, want none", got)
+	}
+}

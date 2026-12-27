@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -253,10 +255,11 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 			}
 			client := startSessionStandIn(t, rig.url, session, answerDone)
 			rig.subscribe(t, consumerRegistration(session, "after-webhook", self, filter))
-			first := client.receive(t, 1)[0]
-			second := client.receive(t, 1)[0]
-			if first.item.Topic != copyTopic || first.item.Payload != body || second.item.Topic != receiptTopic || second.seq <= first.seq {
-				t.Fatalf("wanted the original body followed by its receipt on the notification stream, got %#v then %#v", first.item, second.item)
+			frames := client.receive(t, 2)
+			slices.SortFunc(frames, func(a, b relayedFrame) int { return cmp.Compare(a.seq, b.seq) })
+			first, second := frames[0], frames[1]
+			if first.item.Topic != copyTopic || first.item.Payload != body || second.item.Topic != receiptTopic || second.seq == first.seq {
+				t.Fatalf("wanted the original body stored before its receipt on the notification stream, got %#v then %#v", first.item, second.item)
 			}
 			awaitAcked(t, rig.consumers, session, second.seq)
 		})

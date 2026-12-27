@@ -583,6 +583,8 @@ func TestTheDaemonAppliesAStoredExpiryNoticeOnce(t *testing.T) {
 	}
 	names := []string{"expired", "expired-read-state-unknown", "expired-read-state-unfamiliar", "expired-read-state-empty", "expired-recovered-unsettled",
 		"expired-rebuilt-orphan", "lost-read-state-unfamiliar"}
+	ended := make(chan struct{})
+	t.Cleanup(func() { close(ended) })
 	for _, name := range names {
 		c := storedNoticeNamed(t, name)
 		seq := r.publish(c)
@@ -590,7 +592,10 @@ func TestTheDaemonAppliesAStoredExpiryNoticeOnce(t *testing.T) {
 		conn := r.connect()
 		committed, closed := make(chan struct{}), make(chan struct{})
 		go func() {
-			<-committed
+			select {
+			case <-committed:
+			case <-ended:
+			}
 			conn.Close()
 			close(closed)
 		}()
