@@ -113,6 +113,17 @@ fn a_run_that_is_not_watched_gives_results_and_keeps_nothing() {
 }
 
 #[test]
+fn a_plug_in_that_is_not_watched_gets_the_variables_that_are_named() {
+    let mut project = Project::new(&["env=shell:echo \"$DEMO_LEVEL\" > level.txt"], &[]);
+    project.level = Some("1");
+    for (options, found) in [(vec![], "1\n"), (vec!["--give", "HOME"], "\n"), (vec!["--give", "DEMO_LEVEL"], "1\n")] {
+        project.options = options;
+        project.run();
+        assert_eq!(project.scratch.read("level.txt"), found, "{:?}", project.options);
+    }
+}
+
+#[test]
 fn a_variable_that_nobody_gave_when_the_record_was_made() {
     let mut project = Project::new(&["level=variable:DEMO_LEVEL"], &["--watch"]);
     let found = |project: &Project| {

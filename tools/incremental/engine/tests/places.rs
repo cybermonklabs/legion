@@ -106,11 +106,12 @@ fn an_output_that_holds_its_own_directory_stays_where_it_is() {
 
 #[test]
 fn a_unit_that_looked_at_the_place_stays_where_it_is() {
-    let looks: [fn(&str) -> Question; 4] = [
+    let looks: [fn(&str) -> Question; 5] = [
         |at| Question::Dir(at.to_owned()),
         |at| file(&format!("{at}/list")),
         |at| Question::Link(format!("{at}/../{at}/list")),
         |at| Question::Tree(format!("./{at}")),
+        |at| Question::OthersIn(at.to_owned(), vec!["list".to_owned()]),
     ];
     for look in looks {
         let project = Project::new();

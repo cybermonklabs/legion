@@ -81,11 +81,14 @@ one read it.
 `src/filter.rs` is the list of calls that bring nothing in and pass without a stop. Every other call stops, **also one that
 no list here names**, so a call that the recorder does not know becomes a named gap and never passes unseen.
 
-Two things are different for the work when it is watched:
+Three things are different for the work when it is watched:
 
 - `io_uring` seems not to be there (`ENOSYS`), since files that are opened through a ring make no call that stops. Node and
   others do without then, as they do in most containers.
 - A program gets no rights from its file (set-user-ID, capabilities), since the filter needs that. It is a named gap.
+- A signal can end a call that never fails for that else, such as a look at a path, if it comes before the recorder has
+  taken the call. If its handler has `SA_RESTART`, the kernel makes the call again and nobody notices. Else the program
+  sees `EINTR`, and that is a named gap (`signal`). In Python, `signal.siginterrupt(number, False)` sets the flag.
 
 ## Try it
 

@@ -184,6 +184,9 @@ struct Line {
     above: Vec<Root>,
     /// Whose use it is what it does. That changes only at a mark or where a program starts, and then the line is forgotten.
     target: Option<usize>,
+    /// A process in the chain asked for a program, and the kernel has not started it, or has refused it. So this line can be
+    /// another one at the next look.
+    is_open: bool,
 }
 
 /// A list of uses that is new: whose it is, its name, and the uses.
@@ -206,6 +209,10 @@ pub struct Spans {
     families: HashMap<Root, usize>,
     /// The processes that started a program, with when they began.
     programs: HashMap<i32, Program>,
+    /// The threads whose program is about to start, with whose use its files are.
+    starting: HashMap<i32, usize>,
+    /// The processes that set a handler after which the kernel does not make an interrupted call again.
+    endable: HashMap<i32, Program>,
     /// The processes that take in the orphans below them, and when each process of the work made another one.
     reapers: HashSet<i32>,
     forks: HashMap<i32, Vec<u64>>,
@@ -233,6 +240,8 @@ impl Spans {
             by_family,
             families: HashMap::new(),
             programs: HashMap::new(),
+            starting: HashMap::new(),
+            endable: HashMap::new(),
             reapers: HashSet::new(),
             forks: HashMap::new(),
             known: HashSet::new(),
@@ -249,14 +258,21 @@ impl Spans {
         };
         // The kernel uses its process numbers again, so what was learnt of the tree before a mark is not trusted after it.
         self.lines.clear();
-        if let Some(old) = self.units.get(&unit).map(|one| one.target) {
-            self.open.values_mut().for_each(|open| open.retain(|one| *one != old));
+        let old = self.units.get(&unit).map(|one| one.target).filter(|_| begins);
+        if let Some(target) = self.units.get(&unit).map(|one| one.target) {
+            self.open.values_mut().for_each(|open| open.retain(|one| *one != target));
         }
         if begins {
             let line = self.line(tid).clone();
             let by = *line.chain.first().unwrap_or(&tid);
             let target = self.targets.len();
             self.targets.push(Target { root: line.root, above: line.above, is_unit: true, ..Target::default() });
+            // The same unit once more: this time can go on from what the first time left in the memory of the process.
+            if let Some(old) = old {
+                let (items, gaps) = (self.targets[old].items.clone(), self.targets[old].gaps.clone());
+                items.into_iter().for_each(|item| self.targets[target].note(item));
+                self.targets[target].gaps = gaps;
+            }
             self.open.entry(by).or_default().push(target);
             self.units.insert(unit, Unit { target, ended: false, is_split: false, by, at: mem::now(), lives_on: None });
             return;
@@ -304,22 +320,74 @@ impl Spans {
         self.lines.clear();
     }
 
+    /// A process sets a handler after which the kernel does not make an interrupted call again.
+    pub fn can_be_ended(&mut self, tid: i32) {
+        let who = mem::group(tid);
+        if let Some((began, stack)) = mem::program(who) {
+            self.endable.insert(who, Program { began, stack, is_one: true });
+        }
+    }
+
+    /// Whose use it is what the processes do that have such a handler now. A new program has none, and a fork has all that the
+    /// process had which made it.
+    pub fn where_a_signal_ends_calls(&mut self) -> Vec<usize> {
+        let Self { endable, .. } = self;
+        endable.retain(|who, one| mem::program(*who).is_some_and(|now| now == (one.began, one.stack)));
+        if endable.is_empty() {
+            return Vec::new();
+        }
+        let mut found = Vec::new();
+        for pid in mem::below(self.first).into_iter().chain([self.first]) {
+            let mut at = pid;
+            let has_one = loop {
+                if self.endable.contains_key(&at) {
+                    break true;
+                }
+                let is_program = at == self.first || self.programs.get(&at).is_some_and(|one| one.is_one);
+                match mem::process(at) {
+                    Some((parent, _)) if !is_program => at = parent,
+                    _ => break false,
+                }
+            };
+            if has_one {
+                found.push(self.target(pid));
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
     /// A process says that it takes in the orphans below it.
     pub fn reaps(&mut self, tid: i32) {
         self.reapers.insert(mem::group(tid));
     }
 
-    /// A process is about to become another program. It keeps nothing of the memory that it had.
-    pub fn exec(&mut self, tid: i32) {
-        let who = self.line(tid).chain.first().copied().unwrap_or(tid);
-        if let Some((began, stack)) = mem::program(who) {
-            let before = self.programs.get(&who).filter(|one| one.began == began);
-            let is_one = before.is_some_and(|one| one.is_one || one.stack != stack);
-            self.programs.insert(who, Program { began, stack, is_one });
+    /// A process is about to become another program. It keeps nothing of the memory that it had. Gives whose use the files of
+    /// the new program are, where that is another family than the one that starts it.
+    pub fn exec(&mut self, tid: i32) -> Option<usize> {
+        let line = self.line(tid).clone();
+        let who = line.chain.first().copied().unwrap_or(tid);
+        let (began, stack) = mem::program(who)?;
+        let before = self.programs.get(&who).filter(|one| one.began == began);
+        let is_one = before.is_some_and(|one| one.is_one || one.stack != stack);
+        self.programs.insert(who, Program { began, stack, is_one });
+        if !self.by_family {
+            return None;
         }
         // Only the process itself and what is below it are of another family now.
-        if self.by_family {
-            self.lines.retain(|_, line| !line.chain.contains(&who));
+        self.lines.retain(|_, line| !line.chain.contains(&who));
+        let has_unit = line.chain.iter().any(|who| self.open.get(who).is_some_and(|open| !open.is_empty()));
+        let old = line.root.filter(|root| *root != (who, began) && !has_unit)?;
+        let above = [&[old][..], &line.above].concat();
+        Some(self.family((who, began), above))
+    }
+
+    /// Says whose use it is what is asked for this thread, until it is said again with `None`.
+    pub fn starts(&mut self, tid: i32, target: Option<usize>) {
+        match target {
+            Some(target) => drop(self.starting.insert(tid, target)),
+            None => drop(self.starting.remove(&tid)),
         }
     }
 
@@ -336,6 +404,9 @@ impl Spans {
     fn line(&mut self, tid: i32) -> &Line {
         let (programs, first, by_family) = (&self.programs, self.first, self.by_family);
         let known = &mut self.known;
+        if self.lines.get(&tid).is_some_and(|line| line.is_open) {
+            self.lines.remove(&tid);
+        }
         self.lines.entry(tid).or_insert_with(|| {
             let mut line = Line { chain: mem::parents(tid), ..Line::default() };
             known.extend(&line.chain);
@@ -351,6 +422,9 @@ impl Spans {
                 let mut roots = line.chain.iter().filter_map(is_program);
                 line.root = roots.next();
                 line.above = roots.collect();
+                let of_root = line.root.into_iter().chain(line.above.iter().copied());
+                let started: Vec<i32> = of_root.map(|(who, _)| who).collect();
+                line.is_open = line.chain.iter().any(|who| programs.contains_key(who) && !started.contains(who));
             }
             line
         })
@@ -361,7 +435,10 @@ impl Spans {
         if !self.by_family && self.open.values().all(Vec::is_empty) {
             return SHARED;
         }
-        if let Some(target) = self.lines.get(&tid).and_then(|line| line.target) {
+        if let Some(target) = self.starting.get(&tid) {
+            return *target;
+        }
+        if let Some(target) = self.lines.get(&tid).filter(|line| !line.is_open).and_then(|line| line.target) {
             return target;
         }
         let target = self.find_target(tid);
