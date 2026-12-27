@@ -79,6 +79,8 @@ func TestTheEngineAsksAgainWhereSomethingBehindAnAnswerChanged(t *testing.T) {
 	h.edit("shape/special.go", "//go:build special\n", "")
 	expect("an edit that brings a left-out file in", 1, "all")
 	h.write("shape/named_windows.go", "package shape\n\nvar Named = make([]int, len(\"x\"))\n")
+	expect("a new file of another system", 1)
+	// Nothing but the variable changes here, so nothing else can make the engine ask again.
 	h.env = []string{"GOFLAGS=-tags=special"}
 	expect("a variable that changes how the go command builds", 1, "all")
 	h.edit("go.mod", "go 1.24", "go 1.25")
