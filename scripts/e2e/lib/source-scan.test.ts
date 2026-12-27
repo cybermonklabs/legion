@@ -2,9 +2,9 @@
  *  shell reads there, or refuses the command by name. Each row plants scripts in a tree of its own,
  *  laid out as the checkout is, and reads what the scan read and refused.
  *
- *  The scan helper prepends a shebang to each plant, so expected refusal locations include that
- *  extra line. A plant marked `run` is executable, which the scan reads as a script that runs;
- *  any other is a library, whose caller is whichever script sources it. The scan
+ *  The scan helper prepends one line to each plant, so expected refusal locations include it: `#!`
+ *  for a plant marked `run`, which the scan reads as a script that runs, and a comment for any
+ *  other, which is a library, whose caller is whichever script sources it. The scan
  *  is given only the plants marked `run` or `scanned`, so a library is read only where a source
  *  reaches it: given every plant, a row would count a library as read that no source reached.
  */
@@ -55,9 +55,8 @@ function scan(plants: readonly Plant[], assumptions: ScanAssumptions = {}): Scan
   for (const { path, text, run } of plants) {
     const file = join(tree, path);
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, `#!/usr/bin/env bash\n${text}\n${controlPlantMark}\n`, {
-      mode: run === true ? 0o755 : 0o644,
-    });
+    const first = run === true ? "#!/usr/bin/env bash" : "# shellcheck shell=bash";
+    writeFileSync(file, `${first}\n${text}\n${controlPlantMark}\n`, { mode: 0o755 });
   }
   const scripts = plants
     .filter(({ run, scanned }) => run === true || scanned === true)
@@ -1125,7 +1124,7 @@ describe("the parser", () => {
 test("control: a sourced path that is a link to a library is read", () => {
   const tree = trees();
   mkdirSync(join(tree, "scripts", "e2e", "lib"), { recursive: true });
-  writeFileSync(join(tree, "scripts/e2e/lib/demo.sh"), "#!/usr/bin/env bash\n: a library\n");
+  writeFileSync(join(tree, "scripts/e2e/lib/demo.sh"), "# shellcheck shell=bash\n: a library\n");
   symlinkSync("demo.sh", join(tree, "scripts/e2e/lib/link.sh"));
   const script = join(tree, "scripts/e2e/entry.sh");
   writeFileSync(script, `#!/usr/bin/env bash\n${bindRoot}\n. "$root/scripts/e2e/lib/link.sh"\n`, {

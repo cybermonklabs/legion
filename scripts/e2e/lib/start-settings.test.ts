@@ -1507,7 +1507,7 @@ function programsOf(args: readonly ShellNode[]): Program[] {
     at = next + skip;
   }
   // A shell's program: its `-c` text and the words after it, or its standard input.
-  const shellAt = (at: number): void => {
+  const shellAt = (at: number, runs = true): void => {
     let next = at + 1;
     let string = false;
     let stdin = false;
@@ -1530,7 +1530,8 @@ function programsOf(args: readonly ShellNode[]): Program[] {
     const command = literals[at] ?? nameAt(at) ?? "a command word that may be a shell, with";
     if (string && operand !== undefined)
       found.push({ kind: "string", command, text: operand, args: args.slice(next + 1), own: true });
-    else if (!string && (stdin || operand === undefined)) found.push({ kind: "stdin", command });
+    else if (runs && !string && (stdin || operand === undefined))
+      found.push({ kind: "stdin", command });
   };
   for (const at of candidates) {
     const word = args[at] as ShellNode;
@@ -1566,12 +1567,7 @@ function programsOf(args: readonly ShellNode[]): Program[] {
   }
   // A shell named among another command's arguments with a `-c` (a wrapper's `"$@"` runs it).
   for (let at = first + 1; at < args.length; at++)
-    if (
-      !candidates.includes(at) &&
-      shells.test(nameAt(at) ?? "") &&
-      /^-[A-Za-z]*c/.test(literals[at + 1] ?? "")
-    )
-      shellAt(at);
+    if (!candidates.includes(at) && shells.test(nameAt(at) ?? "")) shellAt(at, false);
   return found;
 }
 
@@ -2324,7 +2320,8 @@ const channelLibraries: readonly { readonly path: string; readonly text: string 
 
 /** Writes `files`, each a path under a fresh tree and the text of a script, with the mark every
  *  plant carries, and runs `body` on that tree. A file directly in scripts/e2e is a script that
- *  runs, as the tree's are; any other is a library. A file's text starts on its second line. */
+ *  runs, as the tree's are, and begins with `#!`; any other is a library. A file's text starts on
+ *  its second line. */
 function inTree(
   files: readonly { readonly path: string; readonly text: string }[],
   body: (tree: string) => void
@@ -2333,9 +2330,9 @@ function inTree(
   mkdirSync(join(tree, "scripts", "e2e", "lib"), { recursive: true });
   for (const { path, text } of files) {
     mkdirSync(dirname(join(tree, path)), { recursive: true });
-    writeFileSync(join(tree, path), `#!/usr/bin/env bash\n${text}\n${controlPlantMark}\n`, {
-      mode: /^scripts\/e2e\/[^/]+\.sh$/.test(path) ? 0o755 : 0o644,
-    });
+    const runs = /^scripts\/e2e\/[^/]+\.sh$/.test(path);
+    const first = runs ? "#!/usr/bin/env bash" : "# shellcheck shell=bash";
+    writeFileSync(join(tree, path), `${first}\n${text}\n${controlPlantMark}\n`, { mode: 0o755 });
   }
   body(tree);
 }
@@ -4131,6 +4128,12 @@ describe("start settings controls", () => {
       refused: [
         "2: bash $'env DISPATCH_TOKEN=\"$T\" true\\n((': a command string that does not parse as shell, which this reader does not read",
       ],
+    },
+    {
+      title: "a shell program: a wrapper of the script's own, bash p c",
+      lines: ["with_lock bash --norc -p -c 'env DATABASE_URL=\"$t\" true'"],
+      names: ["2: DATABASE_URL"],
+      refused: [],
     },
     {
       title: "a command's input: bash rematch",

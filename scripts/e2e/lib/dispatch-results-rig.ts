@@ -126,7 +126,7 @@ export async function awaitDeliveryIntake(
   }
 }
 
-// Every user of the machine can read a process's arguments, and only its owner its environment.
+/** Every user of the machine can read a process's arguments, and only its owner its environment. */
 export function psqlTarget(databaseUrl: string): { url: string; env: NodeJS.ProcessEnv } {
   const { url, password } = splitDatabaseUrl(databaseUrl);
   return {

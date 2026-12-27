@@ -2121,10 +2121,11 @@ function evaluateSubstitution(
   return unknown("a command substitution this scan does not run");
 }
 
-/** Walks each script of `scripts`, read in the checkout `tree`. A script that is executable
+/** Walks each script of `scripts`, read in the checkout `tree`. A script whose text begins with `#!`
  *  runs: its `$0` and `${BASH_SOURCE[0]}` are itself, and nothing outside it is known but what
- *  `assumptions` says. A script that is not executable and that no source of the walk reaches is
- *  a library with a caller the scan cannot see, so nothing is known in it, its `$0` and working
+ *  `assumptions` says. Its mode is not read, since a remote build gives every file the executable
+ *  bit. A script without `#!` that no source of the walk reaches is a library with a caller the
+ *  scan cannot see, so nothing is known in it, its `$0` and working
  *  directory included. At the end of each script, each trap it set runs (`Trap`). A function is
  *  walked only where something calls it: by name, through a value the scan knows, or from a
  *  trap's text. */
@@ -2187,9 +2188,12 @@ export function scanSources(
       run(walk, trap.key, trap.text, list(trap.tree, "Stmts"), when);
     }
   };
-  const executable = (path: string): boolean => ((fileAt(walk, path)?.mode ?? 0) & 0o111) !== 0;
-  for (const path of scripts) if (executable(path)) start(path, true);
-  for (const path of scripts) if (!executable(path) && !walk.read.has(path)) start(path, false);
+  const runs = (path: string): boolean => {
+    const script = parse(path);
+    return "tree" in script && script.text.startsWith("#!");
+  };
+  for (const path of scripts) if (runs(path)) start(path, true);
+  for (const path of scripts) if (!runs(path) && !walk.read.has(path)) start(path, false);
   return {
     read: [...walk.read],
     refused: [...walk.refused].map(([at, why]) => `${at}: ${why}`),
