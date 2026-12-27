@@ -256,7 +256,22 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 			}
 		}
 		for _, gap := range parts {
-			id, wrote, err := writeCIGap(ctx, tx, gap, gap.reason == ciGapRetentionPrefix)
+			var id int64
+			err := tx.QueryRow(ctx, `with prior as materialized (
+				select id from ci_event_gaps where stream_epoch = $1 and closed_at is null
+				order by id desc limit 1 for update
+			)
+			update ci_event_gaps set
+				first_seq = least(first_seq, $2), last_seq = greatest(last_seq, $3),
+				gap_from = least(gap_from, $4), gap_to = greatest(gap_to, $5)
+			where id = (select id from prior) and (not $6 or (first_seq <= $3 + 1 and last_seq + 1 >= $2))
+			returning id`,
+				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, gap.reason == ciGapRetentionPrefix).Scan(&id)
+			wrote := false
+			if errors.Is(err, pgx.ErrNoRows) {
+				id, err = insertCIGap(ctx, tx, gap)
+				wrote = err == nil
+			}
 			if err != nil {
 				return nil, nil, false, err
 			}
@@ -305,24 +320,12 @@ func uncoveredCIGaps(ctx context.Context, tx pgx.Tx, gap ciGap) ([]ciGap, error)
 	return parts, nil
 }
 
-func writeCIGap(ctx context.Context, tx pgx.Tx, gap ciGap, extendOnlyWhereItMeets bool) (id int64, inserted bool, err error) {
-	err = tx.QueryRow(ctx, `with prior as materialized (
-		select id from ci_event_gaps where stream_epoch = $1 and closed_at is null
-			and (not $6 or (first_seq <= $3 + 1 and last_seq + 1 >= $2))
-		order by id desc limit 1 for update
-	)
-	update ci_event_gaps set
-		first_seq = least(first_seq, $2), last_seq = greatest(last_seq, $3),
-		gap_from = least(gap_from, $4), gap_to = greatest(gap_to, $5)
-	where id = (select id from prior) returning id`,
-		gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, extendOnlyWhereItMeets).Scan(&id)
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return id, false, err
-	}
-	err = tx.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
+func insertCIGap(ctx context.Context, tx pgx.Tx, gap ciGap) (int64, error) {
+	var id int64
+	err := tx.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
 		values ($1, $2, $3, $4, $5) returning id`,
 		gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to).Scan(&id)
-	return id, err == nil, err
+	return id, err
 }
 
 func countCIGaps(ctx context.Context, tx pgx.Tx, now time.Time, inserted map[int64]string, epochs []int64) ([]ciGap, error) {
