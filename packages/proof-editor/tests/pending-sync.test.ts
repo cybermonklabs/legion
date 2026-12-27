@@ -822,8 +822,6 @@ test("a stale row does not let a later row from the same lost history through", 
   expect(states.at(-1)?.kept).toBe(2);
 });
 
-/** A server document holding one paragraph: the text "See " and then a linked image, with its
- *  link and link title as this build's editor writes them on the image element. */
 function serverWithLinkedImage(clientId: number): Y.Doc {
   const server = new Y.Doc();
   server.clientID = clientId;
@@ -839,7 +837,6 @@ function serverWithLinkedImage(clientId: number): Y.Doc {
   return server;
 }
 
-/** The paragraph of a document `serverWithLinkedImage` seeded. */
 function firstParagraph(doc: Y.Doc): Y.XmlElement {
   const paragraph = doc.getXmlFragment("prosemirror").get(0);
   if (!(paragraph instanceof Y.XmlElement)) {
@@ -848,7 +845,6 @@ function firstParagraph(doc: Y.Doc): Y.XmlElement {
   return paragraph;
 }
 
-/** The image element of a document `serverWithLinkedImage` seeded. */
 function linkedImageOf(doc: Y.Doc): Y.XmlElement {
   const image = firstParagraph(doc).get(1);
   if (!(image instanceof Y.XmlElement) || image.nodeName !== "image") {
@@ -857,14 +853,6 @@ function linkedImageOf(doc: Y.Doc): Y.XmlElement {
   return image;
 }
 
-// An editor built before the image's link and link title, on Milkdown's stock image, builds the
-// image without either, and y-prosemirror (1.3.7, `updateYFragment`) removes from the element each
-// attribute its node lacks when it writes the paragraph back. Such a page is read-only once a
-// process of this build serves, but one that was writable can still save a row in the seconds
-// before the re-check closes its socket. A later writable page restores the rows other pages left:
-// it parks that row and the row of the same client that builds on it, reports both kept, and sends
-// neither, so the stored link and link title stay. A row of this build's editor that edits the
-// same paragraph and keeps the link applies.
 test("a restored row that takes an image's link away parks with the row built on it, and a row that keeps the link applies", async () => {
   const artifact = artifactId();
   const server = serverWithLinkedImage(100);
@@ -907,8 +895,6 @@ test("a restored row that takes an image's link away parks with the row built on
   expect(states.at(-1)).toMatchObject({ count: 1, kept: 2, readOnly: false });
 });
 
-// The judge refuses only the removal of a link from an image that still stands: a row that deletes
-// a linked image whole is a person's edit, and applies.
 test("a restored row that deletes a linked image whole applies", async () => {
   const artifact = artifactId();
   const server = serverWithLinkedImage(100);
@@ -928,11 +914,6 @@ test("a restored row that deletes a linked image whole applies", async () => {
   expect(states.at(-1)).toMatchObject({ count: 1, kept: 0 });
 });
 
-// A person who node-selects a linked picture and pastes another picture over it replaces the
-// picture, but y-prosemirror (1.3.7, `updateYFragment`) matches the two `image` elements by name
-// and writes the new picture's attributes onto the old element, `link: ""` among them, whether the
-// pasted picture has another `src` or the same one. The rows of that edit, as this build's editor
-// writes them, are a person's edit and apply.
 for (const [name, src] of [
   ["another picture", "j.png"],
   ["an unlinked copy of the same picture", "i.png"],
@@ -958,7 +939,6 @@ for (const [name, src] of [
       view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, picture)));
       withHTMLElementGlobal(() => pasteHtml(view, `<img src="${src}" alt="y">`));
     });
-    // The element the server wrote stands, holding the pasted picture and no link.
     expect(firstParagraph(browser).get(1)).toBe(element);
     expect(element.getAttribute("src")).toBe(src);
     expect(element.getAttribute("link")).toBe("");

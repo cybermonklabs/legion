@@ -10,18 +10,14 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// boundFiller is n bytes of paragraphs every build writes as they are, each ending in a blank line.
 func boundFiller(n int) string {
 	line := strings.Repeat("filler ", 13) + "end"
 	paragraphs := n / (len(line) + 2)
 	return strings.Repeat(line+"\n\n", paragraphs-1) + line + strings.Repeat("x", n%(len(line)+2)) + "\n\n"
 }
 
-// titledLink is a paragraph linking x to https://u.test under title, as markdown writes it.
 func titledLink(title string) string { return "see [x](https://u.test \"" + title + "\")\n" }
 
-// The forms of a link title of 200 blank lines: as the tree holds it, which the base's bytes write
-// raw; spelled faithfully, much longer; and within the byte bound, each line break a space.
 var (
 	breaksTitle        = strings.Repeat("a\n\n", 200) + "b"
 	spelledBreaksTitle = strings.Repeat("a\n&#10;", 200) + "b"

@@ -78,18 +78,15 @@ func (e Element) Versions() (BlockElementVersions, bool) {
 // side, and published by storing one pointer (install), so nothing in it is written after it is
 // stored.
 type compiledManifest struct {
-	schema       BlockSchema
-	types        map[string]BlockTypeSchema
-	waitingTypes map[string]bool
-	waitingOrder []string
-	nodes        map[string]bool
-	marks        map[string]bool
-	versions     map[Element]BlockElementVersions
-	uncreatable  map[Element]bool
-	creatable    int
-	// nodeAttributes maps each node whose manifest entry gives some of its attributes versions
-	// (BlockSchemaNode.AttributeVersions) to those attributes' names, sorted: the attributes of a
-	// node that count as elements of their own (eachElement).
+	schema         BlockSchema
+	types          map[string]BlockTypeSchema
+	waitingTypes   map[string]bool
+	waitingOrder   []string
+	nodes          map[string]bool
+	marks          map[string]bool
+	versions       map[Element]BlockElementVersions
+	uncreatable    map[Element]bool
+	creatable      int
 	nodeAttributes map[string][]string
 	// linkKinds is the edge kinds the manifest's `block[]` attributes make, sorted (LinkKinds),
 	// and pointerAttributes maps each typed block declaring such an attribute to those
@@ -170,25 +167,6 @@ func Install(value BlockSchema) error {
 	return nil
 }
 
-// asOfVersion is value as a build of version reads it: at that version, holding each typed
-// block, attribute, enum choice and node attribute whose since is at or below it, and no target
-// of a `block[]` attribute that names a typed block it leaves out. A since the store leaves out is
-// 1, as normalizeVersions reads it. An element it keeps keeps its creatable_since, so one this
-// build reads but may not create yet stays one it does not create. It writes nothing of value's
-// own: every slice and map it changes is a new one.
-//
-// Two of the store's own values cannot stand once the elements they name are gone, and each is
-// answered here rather than left to the validation that would refuse the whole manifest and
-// fail the boot with it (Install, cmd/dispatch's main). An enum default the store moved to a
-// choice added later reads as this build's own default for that attribute
-// (enumDefaultThisBuildReads). A `block[]` attribute every target of which names a typed block
-// this build leaves out goes altogether: an empty target set means "any block"
-// (CheckBlockPointers), so keeping it would let an older build accept at any block the pointers
-// a newer one holds to a type it does not know. An enum attribute every choice of which is newer
-// than this build goes the same way: an enum with no choice is one validateAttributeSchema
-// refuses, which would fail the boot, and no value of it is one this build could read. So does a
-// type every parent of which this build leaves out (BlockTypeSchema.Parents): a type naming no
-// parent stands wherever a block does, which a newer build never let it.
 func asOfVersion(value BlockSchema, version int) BlockSchema {
 	reads := func(since int) bool { return max(since, 1) <= version }
 	dropped := make(map[string]bool)
@@ -296,11 +274,6 @@ func enumDefaultThisBuildReads(typeName, attribute string, attr BlockAttributeSc
 	return nil
 }
 
-// embeddedElements is the nodes and marks the embedded manifest declares, as blocks.json writes
-// them, as a manifest of version reads them: each node keeps the attributes it gives versions to
-// whose since is at or below version, all of them for this build's own version. compileManifest
-// writes 1 for every version an element leaves out, which the served manifest leaves out as the
-// file does. Each call decodes the file again, so nothing it answers is shared.
 func embeddedElements(version int) (nodes []BlockSchemaNode, marks []BlockSchemaElement) {
 	var declared BlockSchema
 	if err := json.Unmarshal(embedded.json, &declared); err != nil {
@@ -427,9 +400,6 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 			return nil, err
 		}
 		compiled.nodes[node.Name] = true
-		// A node attribute is an element of its own: a document that holds it needs the version
-		// that reads it (DocumentSince), a write that adds it needs the version that creates it
-		// (refuseUncreatable), and one this build creates counts toward its creatable version.
 		attributes := slices.Sorted(maps.Keys(node.AttributeVersions))
 		for _, attribute := range attributes {
 			if attribute == "" {
@@ -713,10 +683,6 @@ func DocumentSince(doc *Node) int {
 	return highest
 }
 
-// eachElement calls yield with each element of m that nodes hold, in document order, until yield
-// returns false: each node, mark and typed block, each attribute a typed block holds a value for,
-// each enum attribute's value, and each attribute the manifest gives versions to that a node holds
-// a value for (holdsNodeAttribute). It reports whether yield never returned false.
 func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) bool {
 	for _, node := range nodes {
 		if node == nil {
@@ -761,10 +727,6 @@ func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) 
 	return true
 }
 
-// holdsNodeAttribute reports whether node holds a value for its attribute name other than null and
-// the empty string. The editor writes "" for an image with no link or link title, and the live
-// document holds it (imageFields), so "" is no value of such an attribute. A value this build's
-// attributes of the node do not declare, or declare as another kind, is carried under its name.
 func holdsNodeAttribute(node *Node, name string) bool {
 	if image, ok := node.Attrs.Core.(ImageAttrs); ok {
 		switch {

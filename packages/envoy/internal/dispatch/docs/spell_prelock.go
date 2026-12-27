@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A build that fails, or reads a tree the lock then finds otherwise (a room another process holds,
-// an edit landing in between), costs only a try of the write: the tree under the lock is the one
-// stored, spelled before a later try (SpellingTries). So a build answers nothing.
-
 // SpellUploadBeforeLock spells, into ctx's run, the tree an upload of markdown as the whole text
 // of artifactID stores: a new document's seed where created (SeedText), the replacement of the
 // document's tree otherwise (ReplaceText), with the render of the document it replaces, which the

@@ -99,34 +99,19 @@ type renderer struct {
 	otherListMarker                    bool
 	footnoteLabels                     footnoteLabelSet
 	bareEmptyCode, wroteBlankEmptyCode bool
-	// spanBudget is how many more empty cells the tables' spans may add: maxSpanCells, or none in
-	// a spanless render (renderSpanlessIn).
-	spanBudget   int
-	err          error
-	blockOffsets []BlockOffset
-	layout       *Layout
-	// mode is how the render writes the five writers that write their text as they stand
-	// (renderMode).
-	mode renderMode
-	// inlinePrefix is the prefix the inline run being written writes its later lines behind, which
-	// a title judges the line it opens with (writeTitle).
-	inlinePrefix string
-	// rungs is what the render writes otherwise than its first choice for the nodes Spell stepped
-	// down their ladders (spellRungs), named by topBlock, the index of the top-level block being
-	// written. Where rungs is set, tops records each top-level block's bytes, which Spell reads
-	// back block by block (blockSpeller.check).
-	rungs    *spellRungs
-	topBlock int
-	tops     []topRange
-	// memo is the answers one Spell's renders share (spellMemo); nil outside Spell.
-	memo *spellMemo
-	// budget is the spelling's or render's search the renderer writes for, which counts the bytes
-	// it appends (spellBudget); nil for a render outside a speller.
-	budget *spellBudget
+	spanBudget                         int
+	err                                error
+	blockOffsets                       []BlockOffset
+	layout                             *Layout
+	mode                               renderMode
+	inlinePrefix                       string
+	rungs                              *spellRungs
+	topBlock                           int
+	tops                               []topRange
+	memo                               *spellMemo
+	budget                             *spellBudget
 }
 
-// topRange is where a top-level block's bytes stand in the markdown, the separator after it
-// excluded.
 type topRange struct{ from, to int }
 
 type BlockOffset struct {
@@ -145,16 +130,8 @@ func Render(doc *Node) (string, error) {
 	return r.b.String(), nil
 }
 
-// renderSpanlessIn is Render writing no cell for a table's spans, its search made through q
-// (searcher): each cell once, and the header as wide as the widest row as it holds cells
-// (tableGrid). The read-back of one document-level block at a time (ReadBackBlock) reads it so. It
-// runs once for each block a write changed, where a budget for each render would let a write across
-// many tables add maxSpanCells cells for every one of them; a render of the whole document, the one
-// a write stores or reads back (NewMisread), spends one budget in all. It writes each node no
-// markdown spells as LossyAsBaseBytes does, as the release before wrote it, so a write that leaves
-// one is refused where that release refuses it.
 func renderSpanlessIn(doc *Node, q *searcher) (string, error) {
-	r, err := renderDocumentWithIn(doc, 0, true, false, renderAsGiven, nil, q)
+	r, err := renderAsGivenIn(doc, 0, q)
 	if err != nil {
 		return "", err
 	}
@@ -196,41 +173,22 @@ func render(doc *Node, spanCells int) (*renderer, error) {
 	return renderDocument(doc, spanCells, true, false)
 }
 
-// renderIn is render making its search through q (searcher).
 func renderIn(doc *Node, spanCells int, q *searcher) (*renderer, error) {
 	return renderDocumentIn(doc, spanCells, true, false, q)
 }
 
-// renderMode is how a render writes the five writers that write their text as they stand.
 type renderMode int
 
 const (
-	// renderSpelled writes a tree in this build's spelling (writeTitle, spelledLanguage, heading),
-	// with each rung Spell gave its nodes (spellRungs).
 	renderSpelled renderMode = iota
-	// renderAsGiven writes a tree no spelling replaced anything in: each node of the five writers
-	// that no markdown spells as the release before wrote it, a level-one or level-two heading whose
-	// code span's line feed no markdown spells ATX among them, and every other node in this build's
-	// spelling (LossyAsBaseBytes).
 	renderAsGiven
-	// renderBase writes each of the five writers as the release before wrote it, never spelled
-	// (BaseBytes): a title's line feeds raw, a language's lines after its first in the code
-	// (languagesAsTheBaseWrites), and a heading setext only where it holds a hard break.
 	renderBase
 )
 
-// renderDocument is render, validating doc first only when validate says so and recording the
-// renderer's layout as well when recordLayout says so: ValidDocument's rendering passes false for
-// the tree it validated once already. It writes doc as Spell stores it: a tree holding a candidate
-// (HoldsCandidate) down each node's ladder until each block reads back (documentSpeller), and any
-// other tree in one render. A nil or non-doc tree is refused either way, every refusal of the
-// renderer's own runs either way, and a panic is an ErrPanic either way.
 func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
 	return renderDocumentIn(doc, spanCells, validate, recordLayout, nil)
 }
 
-// renderDocumentIn is renderDocument making its search through q (searcher): the renderer it
-// answers is the one q's memo keeps where q is a write's, which the caller only reads.
 func renderDocumentIn(doc *Node, spanCells int, validate, recordLayout bool, q *searcher) (r *renderer, err error) {
 	defer recoverPanic(&r, &err, "rendering a document")
 	if err := checkedDoc(doc, validate); err != nil {
@@ -253,30 +211,26 @@ func renderDocumentIn(doc *Node, spanCells int, validate, recordLayout bool, q *
 	return s.r, nil
 }
 
-// renderDocumentWith is renderDocument writing doc once, the five writers as mode says: a render of
-// a tree as given (renderAsGiven) at the rungs Spell writes its faithful nodes at (asGivenRungs).
-// The spelling u, where a spelling's judgement renders doc, counts what the render writes and reads.
 func renderDocumentWith(doc *Node, spanCells int, validate, recordLayout bool, mode renderMode, u *spellBudget) (r *renderer, err error) {
-	return renderDocumentWithIn(doc, spanCells, validate, recordLayout, mode, u, nil)
-}
-
-// renderDocumentWithIn is renderDocumentWith making the search for a tree's rungs as given through
-// q (searcher).
-func renderDocumentWithIn(doc *Node, spanCells int, validate, recordLayout bool, mode renderMode, u *spellBudget, q *searcher) (r *renderer, err error) {
 	defer recoverPanic(&r, &err, "rendering a document")
 	if err := checkedDoc(doc, validate); err != nil {
 		return nil, err
 	}
-	var rungs *spellRungs
-	if mode == renderAsGiven {
-		if rungs, err = asGivenRungsIn(doc, spanCells, q); err != nil {
-			return nil, err
-		}
-	}
-	return writeDocumentDeciding(doc, spanCells, recordLayout, mode, rungs, true, u)
+	return writeDocumentDeciding(doc, spanCells, recordLayout, mode, nil, true, u)
 }
 
-// checkedDoc refuses a nil or non-doc tree, and an invalid one where validate says so.
+func renderAsGivenIn(doc *Node, spanCells int, q *searcher) (r *renderer, err error) {
+	defer recoverPanic(&r, &err, "rendering a document")
+	if err := checkedDoc(doc, true); err != nil {
+		return nil, err
+	}
+	rungs, err := asGivenRungsIn(doc, spanCells, q)
+	if err != nil {
+		return nil, err
+	}
+	return writeDocumentDeciding(doc, spanCells, false, renderAsGiven, rungs, true, nil)
+}
+
 func checkedDoc(doc *Node, validate bool) error {
 	if doc == nil {
 		return fmt.Errorf("%w: Render wants a doc, got nil", ErrSchema)
@@ -290,15 +244,10 @@ func checkedDoc(doc *Node, validate bool) error {
 	return nil
 }
 
-// writeDocument is one render of doc, whose rungs and writers mode says.
 func writeDocument(doc *Node, spanCells int, recordLayout bool, mode renderMode, rungs *spellRungs) (*renderer, error) {
 	return writeDocumentDeciding(doc, spanCells, recordLayout, mode, rungs, true, nil)
 }
 
-// writeDocumentDeciding is writeDocument deciding whether its empty code blocks are written bare
-// (emptyCodeWrittenBare) only where decide says: a caller that reads only blocks holding no such
-// block reads the same bytes for them either way. The spelling u, where a spelling makes the render,
-// counts what it writes and reads.
 func writeDocumentDeciding(doc *Node, spanCells int, recordLayout bool, mode renderMode, rungs *spellRungs, decide bool, u *spellBudget) (*renderer, error) {
 	written := asWritten(doc)
 	if mode == renderBase {
@@ -319,10 +268,6 @@ func writeDocumentDeciding(doc *Node, spanCells int, recordLayout bool, mode ren
 	labels := definedFootnoteLabels(doc)
 	r := renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout, mode, rungs, u)
 	blankEmptyCode := r.wroteBlankEmptyCode
-	// An empty code block in a typed block in a spread list item is written with a line between its
-	// fences, except in a document holding a shape this parser reads only as the browser editor
-	// does, where that line is refused (emptyCodeWrittenBare): there the document is written again
-	// with the fences alone.
 	if decide && r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes(), u) {
 		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout, mode, rungs, u)
 	}
@@ -348,11 +293,6 @@ func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bo
 	return r
 }
 
-// openingRule writes a rule opening doc, which r rendered, `---`, as it always was, except where
-// that is misread; there it is `***`, the same length. A `---` there opens front matter: a later
-// line that is `---` - a second rule, a code line - closes it and everything up to there reads as
-// front matter, and with no such line the browser editor's parser, having tried the front matter
-// to the document's end, reads no list, quote, footnote definition or typed block in the rest.
 func (r *renderer) openingRule(doc *Node) {
 	if doc.Children[0].Type == "hr" {
 		if front, _, _ := parseFrontmatterBlock(r.b.Bytes()); front != nil || holdsAContainerTheBrowserDrops(doc) {
@@ -361,8 +301,6 @@ func (r *renderer) openingRule(doc *Node) {
 	}
 }
 
-// holdsBrowserOnlyShape reports whether markdown holds a shape only the browser editor's parser
-// reads (browserOnlyShape), the empty-code decision's reading, which the spelling u counts.
 func holdsBrowserOnlyShape(markdown []byte, u *spellBudget) bool {
 	_, rest, unclosed := parseFrontmatterBlock(markdown)
 	root, err := blockReader.parse(markdown[rest:], unclosed, u.reading(readBackBudget()), fromStart)
@@ -634,17 +572,6 @@ func typedFence(n *Node, column int) int {
 	return max(3, closingColons(n, column)+1)
 }
 
-// heading writes heading n. An ATX heading is one line, so a heading holding a line break is
-// written setext, its lines as a paragraph's and an underline after them, as the browser editor
-// writes it. Only levels one and two have that form; past them the break is written as a space, as
-// the browser editor also writes it. A code span holding a line feed in a level-one or level-two
-// heading forces the setext form too; a render of the tree as given (renderAsGiven) writes it so
-// only where Spell wrote that code span faithful (spellRungs.writesSetext), and ATX, as the
-// release before does, where it is lossy. An HTML value holding a line feed, which the ATX form's
-// one line cannot hold, forces the setext form too, except in a render of the tree as given. A
-// title holding a line break takes the setext form where that is shorter than the ATX form, whose
-// one line writes every such break as a reference (writeTitle), and a code span that took its
-// heading's other form takes it as well (spellRungs.otherHeadingForm).
 func (r *renderer) heading(n *Node, prefix string) {
 	level := HeadingLevel(n)
 	if holdsHardBreak(n.Children) {
@@ -687,8 +614,6 @@ func (r *renderer) setextHeading(nodes []*Node, prefix string, level int) {
 	r.writeSyntax("\n" + prefix + underline)
 }
 
-// shorterHeading writes a level-one or level-two heading holding a title with a line break in the
-// shorter of its two forms, ATX on a tie.
 func (r *renderer) shorterHeading(n *Node, prefix string, level int) {
 	start := r.b.Len()
 	r.setextHeading(n.Children, prefix, level)
@@ -705,7 +630,6 @@ func (r *renderer) shorterHeading(n *Node, prefix string, level int) {
 	}
 }
 
-// holdsCodeLineFeed reports whether a textblock's nodes hold a code span holding a line feed.
 func holdsCodeLineFeed(nodes []*Node) bool {
 	for _, node := range nodes {
 		if isCodeText(node) && strings.IndexByte(node.Text, '\n') >= 0 {
@@ -715,7 +639,6 @@ func holdsCodeLineFeed(nodes []*Node) bool {
 	return false
 }
 
-// holdsHTMLLineFeed reports whether a textblock's nodes hold an HTML value holding a line feed.
 func holdsHTMLLineFeed(nodes []*Node) bool {
 	for _, node := range nodes {
 		if node.Type == "html" && strings.IndexByte(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value(), '\n') >= 0 {
@@ -725,8 +648,6 @@ func holdsHTMLLineFeed(nodes []*Node) bool {
 	return false
 }
 
-// holdsTitleLineBreak reports whether a textblock's nodes hold a link's or an image's title holding
-// a line feed.
 func holdsTitleLineBreak(nodes []*Node) bool {
 	for _, node := range nodes {
 		if node.Type == "image" && imageTitleLineFeed(node) {
@@ -818,8 +739,6 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 		if index > 0 {
 			blanks := 0
 			previous := blocks[index-1]
-			// A block of HTML on the line after a paragraph, or a block after one that ends on its
-			// own last line, needs no blank line, which would spread a tight item.
 			joins := afterParagraph && (r.interruptsParagraph(child) || r.closedHTMLBlock(previous))
 			if spread || afterParagraph && child.Type == "paragraph" && !joins || previous.Type == "table" && continuesTable(child) ||
 				!opensAfterBlock(previous, child) && blockEndsInParagraph(previous) && !joins || mergesIntoQuote(previous, child) {
@@ -852,26 +771,16 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 	}
 }
 
-// interruptsParagraph reports whether paragraph is a block of HTML that opens on the line after a
-// paragraph (interruptsAParagraph), as the browser editor's writer writes it there.
 func (r *renderer) interruptsParagraph(paragraph *Node) bool {
 	_, kind := r.blockOfHTML(paragraph)
 	return interruptsAParagraph(kind)
 }
 
-// closedHTMLBlock reports whether paragraph is a block of HTML whose last line holds the end
-// marker of the kind its first line opens (htmlFlowEnds), so the line after it opens a block of
-// its own in both parsers, as the browser editor's writer writes it there.
 func (r *renderer) closedHTMLBlock(paragraph *Node) bool {
 	value, kind := r.blockOfHTML(paragraph)
 	return htmlFlowEnds(kind, value[strings.LastIndexByte(value, '\n')+1:])
 }
 
-// blockOfHTML is the value of paragraph's one html node and the kind of block of HTML its first
-// line opens (htmlFlowKind), 0 for none, where paragraph holds that node alone; the renderer writes
-// such a value as the block of HTML a document's read takes it as (browserReadsBlockOfHTML). A
-// render in the release before's bytes (renderBase) writes every paragraph apart, a blank line
-// between two of them in a tight item too, so it takes none.
 func (r *renderer) blockOfHTML(paragraph *Node) (string, ast.HTMLBlockType) {
 	if r.mode == renderBase || paragraph.Type != "paragraph" || len(paragraph.Children) != 1 || paragraph.Children[0].Type != "html" {
 		return "", 0
@@ -1075,18 +984,6 @@ func asciiControl(char rune) bool {
 	return char < ' ' || char == 0x7f
 }
 
-// writeTitle writes a link's or an image's title, and a linked image's link title, delimited, so
-// that both readers, which decode a title's escapes and character references, read it back: a
-// backslash and the delimiter are escaped, an ampersand only where it would open a character
-// reference (characterReferenceAt), in a table a pipe as well, and a carriage return, which a
-// reader that normalizes line endings (LineFeeds) reads as a line feed and every reader of stored
-// text reads as a line ending where it is lone (loneCRAt), is written as its reference `&#13;`
-// (titleText). A title holding no line feed, and one whose raw line feeds each open a line that
-// reads on as the title's text, keeps the bytes the release before wrote, in double quotes
-// (quotedTitle). Any other is written in its shortest faithful spelling (spelledTitle) in the
-// delimiter, `"`, `'` or `(…)`, that makes it shortest, `"` on a tie. A title that took its
-// references rung (spellRungs.titleReferences) writes every line feed as `&#10;`, in that shortest
-// delimiter. A base render (BaseBytes) writes the release before's bytes for every title.
 func (r *renderer) writeTitle(title string, context inlineContext) {
 	if title == "" {
 		return
@@ -1123,8 +1020,6 @@ func (r *renderer) writeTitle(title string, context inlineContext) {
 	r.writeSyntax(written)
 }
 
-// quotedTitle is title as the release before writes it, a line feed as it stands, between
-// delimiter and its closer (titleText).
 func quotedTitle(title string, delimiter byte, escapePipes bool) string {
 	return " " + string(delimiter) + titleText(title, 0, len(title), delimiter, escapePipes) + string(titleCloser(delimiter))
 }
@@ -1136,10 +1031,6 @@ func titleCloser(delimiter byte) byte {
 	return delimiter
 }
 
-// titleText is title[from:to] written inside a title delimited by delimiter: a backslash, the
-// delimiter (and for `(…)` either parenthesis), a pipe in a table and an ampersand opening a
-// character reference escaped, a carriage return as its reference, and every other character as
-// it stands.
 func titleText(title string, from, to int, delimiter byte, escapePipes bool) string {
 	var written strings.Builder
 	written.Grow(to - from)
@@ -1161,7 +1052,6 @@ func titleText(title string, from, to int, delimiter byte, escapePipes bool) str
 	return written.String()
 }
 
-// titleLines is a title's text between its line feeds, each written inside delimiter (titleText).
 func titleLines(title string, delimiter byte, escapePipes bool) []string {
 	var lines []string
 	for from := 0; ; {
@@ -1174,9 +1064,6 @@ func titleLines(title string, delimiter byte, escapePipes bool) []string {
 	}
 }
 
-// titleLinesReadOn reports whether each raw line feed of title, written in double quotes as the
-// release before writes it after lineSoFar (titleLine), opens a line that reads on as the title's
-// text after the line before it as written, the title's raw line before it (titleLineReadsOn).
 func (r *renderer) titleLinesReadOn(lineSoFar, title string, escapePipes bool) bool {
 	lines := titleLines(title, '"', escapePipes)
 	before := titleHead(lineSoFar, lines[0], '"')
@@ -1193,9 +1080,6 @@ func (r *renderer) titleLinesReadOn(lineSoFar, title string, escapePipes bool) b
 	return true
 }
 
-// titleLine is the line of markdown a title is written on, as written up to the title: the
-// textblock's current line, past the prefix its later lines are written behind where it opens with
-// that prefix.
 func (r *renderer) titleLine() string {
 	written := r.b.Bytes()
 	start := markdownLineStart(written, len(written))
@@ -1203,9 +1087,6 @@ func (r *renderer) titleLine() string {
 	return strings.TrimPrefix(string(line), r.inlinePrefix)
 }
 
-// titleHead is the line of markdown a title's first line is written on, as written: line
-// (titleLine), then the title's delimiter and first line, cut to lineBeforeBytes as appendToLine
-// cuts it.
 func titleHead(line, first string, delimiter byte) string {
 	if len(line) >= lineBeforeBytes {
 		return line[:lineBeforeBytes]
@@ -1219,10 +1100,6 @@ func titleHead(line, first string, delimiter byte) string {
 	return head.String()[:min(head.Len(), lineBeforeBytes)]
 }
 
-// heldEscaped is the markdown written from from to to with the current line's first text
-// character, held until the line ends (heldLineStart), escaped: it is escaped then where it would
-// open a block, so a line judged after it reads it as the paragraph's line either way. BaseBytes
-// reads it as the release before did, as written.
 func (r *renderer) heldEscaped(from, to int) []byte {
 	written := r.b.Bytes()[from:to]
 	if held := r.heldLineStart; r.mode != renderBase && held != nil && held.at >= from && held.at < to {
@@ -1231,10 +1108,6 @@ func (r *renderer) heldEscaped(from, to int) []byte {
 	return written
 }
 
-// titleLineReadsOn reports whether line, a title's text written raw after a line feed, reads on as
-// the title's after before, the line as written ahead of it: it opens with no whitespace, which a
-// paragraph's line drops, and opens nothing other than the paragraph's next line
-// (paragraphLineOpens).
 func (r *renderer) titleLineReadsOn(before, line string) bool {
 	if line == "" || line[0] == ' ' || line[0] == '\t' {
 		return false
@@ -1242,9 +1115,6 @@ func (r *renderer) titleLineReadsOn(before, line string) bool {
 	return !paragraphLineOpens(func() string { return before }, line, len(r.scopes) > 0, r.budget)
 }
 
-// oneLineTitle is title on one line, each line feed its reference, `&#10;`, in the delimiter that
-// makes it shortest, `"` on a tie: how a heading's or a table cell's title is written, and every
-// title at its references rung.
 func oneLineTitle(title string, escapePipes bool) string {
 	var written string
 	for _, delimiter := range []byte{'"', '\'', '('} {
@@ -1257,23 +1127,11 @@ func oneLineTitle(title string, escapePipes bool) string {
 	return written
 }
 
-// spelledTitle is title's shortest faithful spelling in delimiter, written after lineSoFar
-// (titleLine), outside a heading and a table cell. Each line feed in turn takes its cheapest
-// spelling that reads back after the line before it as written: raw, a byte, where the line it
-// opens reads on as the title's (titleLineReadsOn); raw with one backslash before that line's first
-// punctuation, two bytes, where that reads on (titleBackslashed); and `&#10;`, five bytes,
-// otherwise, which joins the line to the one before. A raw line feed opening an
-// empty line makes the next one a reference, since a raw one would write a blank line, which ends
-// the paragraph; a reference in its place costs no less with the line feed after it and leaves the
-// one after those no freer, so the cheapest spelling at each line feed writes the fewest bytes, and
-// the first line feeds are raw where two spellings cost the same: `a\n\nb` is `a\n&#10;b`.
 func (r *renderer) spelledTitle(lineSoFar, title string, delimiter byte, escapePipes bool) string {
 	lines := titleLines(title, delimiter, escapePipes)
 	closer := string(titleCloser(delimiter))
 	var written strings.Builder
 	written.WriteString(" " + string(delimiter) + lines[0])
-	// before is the line of markdown the next line feed ends, as written: empty only where a raw
-	// line feed opened an empty line.
 	before := titleHead(lineSoFar, lines[0], delimiter)
 	for index := 1; index < len(lines); index++ {
 		next, tail := lines[index], ""
@@ -1281,7 +1139,6 @@ func (r *renderer) spelledTitle(lineSoFar, title string, delimiter byte, escapeP
 			tail = closer + ")"
 		}
 		if before != "" {
-			// An empty line opens with the closer or with the next line feed, a reference.
 			if next == "" || r.titleLineReadsOn(before, next+tail) {
 				written.WriteString("\n" + next)
 				before = appendToLine("", next)
@@ -1300,8 +1157,6 @@ func (r *renderer) spelledTitle(lineSoFar, title string, delimiter byte, escapeP
 	return written.String()
 }
 
-// titleBackslashed is a title's line with one backslash before the punctuation that makes it open
-// a block: an ordered list marker's `.` or `)`, or its first character.
 func titleBackslashed(line string) (string, bool) {
 	digits := 0
 	for digits < len(line) && digits < 9 && line[digits] >= '0' && line[digits] <= '9' {
@@ -1516,13 +1371,6 @@ func attrsHoldNul(attrs map[string]any) bool {
 	return false
 }
 
-// charactersWrittenTree is node with each character under it that markdown cannot carry as the
-// tree holds it written as markdown reads it back: each U+0000 as U+FFFD (withNulsWritten), and
-// each lone carriage return of code, raw HTML or front matter as a line feed (literalLineFeeds).
-// It is node itself where it writes none of them. literalBlocks is whether a code block or front
-// matter is written so too, as the rendering writes it (asWritten), or kept as the tree holds it,
-// as an exchange writes its text and attributes byte for byte (RenderExchange), which refuses
-// what it cannot write so (exchangeTreeError, exchangeAttributeFault).
 func charactersWrittenTree(node *Node, literalBlocks bool) *Node {
 	if !literalBlocks && exchangeBodyOf(node.Type) == exchangeTextBody {
 		return node
@@ -1548,15 +1396,6 @@ func charactersWrittenTree(node *Node, literalBlocks bool) *Node {
 	return literalLineFeeds(written)
 }
 
-// literalLineFeeds is node with each lone carriage return (loneCRAt) of a literal it holds - a
-// code span's text, raw HTML, a code block's text, front matter - written as a line feed, and node
-// itself where it holds none. Every reader of stored text reads a raw lone carriage return as a
-// line ending (parseMarkdown), and a literal reads no character reference, so the writer writes the
-// line feed, behind the prefix of the containers around it as it writes every line feed of code. A
-// carriage return a line feed follows is half of a CR LF and stays. A code block's language reads
-// its references (decodeLanguages), so its line endings are written as references
-// (spelledLanguage). Text outside code keeps its carriage return, which the writer escapes as a
-// character reference (needsInlineEscape).
 func literalLineFeeds(node *Node) *Node {
 	switch node.Type {
 	case "text":
@@ -1582,7 +1421,6 @@ func literalLineFeeds(node *Node) *Node {
 	return node
 }
 
-// codeBlockLineFeeds is code block node with each lone carriage return of its text a line feed.
 func codeBlockLineFeeds(node *Node) *Node {
 	children, changed := textLineFeeds(node.Children)
 	if !changed {
@@ -1591,9 +1429,6 @@ func codeBlockLineFeeds(node *Node) *Node {
 	return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children, source: node.source}
 }
 
-// languagesAsTheBaseWrites is node, a tree as written (asWritten), with each code block's language
-// as the release before writes it (BaseBytes, languageLinesAsCode); node itself where no language
-// holds a line ending.
 func languagesAsTheBaseWrites(node *Node) *Node {
 	if node.Type == "code_block" {
 		return languageLinesAsCode(node)
@@ -1615,11 +1450,6 @@ func languagesAsTheBaseWrites(node *Node) *Node {
 	return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children, source: node.source}
 }
 
-// languageLinesAsCode is code block node with the lines after its language's first line ending
-// moved into the code text, as the release before writes such a language, whose info string ends
-// there. They then take the code's container prefixes and count toward its fence length. They are
-// the whole code where the block holds none, and the code's first lines otherwise, ended by a line
-// feed.
 func languageLinesAsCode(node *Node) *Node {
 	core := attrsOf[CodeBlockAttrs](node.Attrs.Core)
 	language, held := core.Language.Get()
@@ -1646,9 +1476,6 @@ func languageLinesAsCode(node *Node) *Node {
 	return &Node{Type: node.Type, Attrs: attrs, Text: node.Text, Marks: node.Marks, Children: children, source: node.source}
 }
 
-// languageLines is a code block's language cut where the release before ends its info string, at
-// its first line ending: that first line, and the lines after it, which that release writes as the
-// code's (languageLinesAsCode).
 func languageLines(language string) (first, rest string) {
 	first, rest, _ = strings.Cut(LoneCRLineFeeds(language), "\n")
 	return strings.TrimSuffix(first, "\r"), rest

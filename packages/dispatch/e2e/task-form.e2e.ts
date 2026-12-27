@@ -139,13 +139,10 @@ function readingsRow(entry: Entry, pages: TaskFormPages): void {
           getArtifactVersionBlocks(id, seeded.version.number, trees)
         );
         record.reads.version_blocks = blocks;
-        // A version's read takes a near fixture's block of HTML as the browser editor reads it, a
-        // paragraph holding one html node, so no fixture's blocks are refused.
         if ("refused" in blocks) {
           throw new Error(`the version's blocks were refused (${blocks.code}): ${blocks.error}`);
         }
         expectFormReading(blocks.markdown_tree as Node, entry);
-        // VersionBlocks lists typed blocks only, not the version's ordinary headings/lists.
         const typed: string[] = [];
         walk(entry.pm_json, (node) => {
           if (

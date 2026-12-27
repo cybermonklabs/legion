@@ -271,39 +271,95 @@ type goingDocumentPreviewKey struct {
 }
 
 type goingDocumentPreview struct {
-	artifact, before, after, token string
+	artifact, before, after string
+	base                    goingDocumentBase
 }
 
 type goingDocumentPreviews map[goingDocumentPreviewKey]goingDocumentPreview
 
 var errGoingDocumentPreviewNeeded = errors.New("the document preview must be prepared before locking the run")
 
-func withGoingDocumentPreviews(ctx context.Context, prepare func(context.Context, goingDocumentPreviews) error, write func(context.Context, goingDocumentPreviews) error, changed error) error {
-	if err := write(ctx, nil); !errors.Is(err, errGoingDocumentPreviewNeeded) {
-		return err
+func withGoingDocumentPreviews[T any](
+	ctx context.Context,
+	prepare func(context.Context, goingDocumentPreviews) error,
+	write func(context.Context, goingDocumentPreviews) (T, error),
+	changed error,
+) (T, error) {
+	result, err := write(ctx, nil)
+	if !errors.Is(err, errGoingDocumentPreviewNeeded) {
+		return result, err
 	}
-	mismatches := 0
-	for range resolutionAttempts {
-		previews := make(goingDocumentPreviews)
-		if err := prepare(ctx, previews); err != nil {
-			return err
+	type prepared struct {
+		previews goingDocumentPreviews
+		refused  error
+	}
+	return resolveThenLock(ctx,
+		func(ctx context.Context) (prepared, error) {
+			previews := make(goingDocumentPreviews)
+			if err := prepare(ctx, previews); err != nil {
+				return prepared{refused: err}, nil
+			}
+			return prepared{previews: previews}, nil
+		},
+		func(ctx context.Context, resolved prepared) (T, error) {
+			result, err := write(ctx, resolved.previews)
+			if resolved.refused != nil && errors.Is(err, errGoingDocumentPreviewNeeded) {
+				err = resolved.refused
+			}
+			return result, err
+		},
+		changed,
+	)
+}
+
+func (b *planBackend) documentTarget(ctx context.Context, issueRef, artifactRef string) (goingplan.Observation, model.Artifact, int, error) {
+	var shown goingplan.Observation
+	issue, artifact, err := b.document(ctx, issueRef, artifactRef)
+	if err != nil {
+		return shown, artifact, 0, err
+	}
+	heads, err := readArtifactHeads(ctx, b.q, []string{artifact.ID})
+	if err != nil {
+		return shown, artifact, 0, err
+	}
+	version := heads[artifact.ID].newest()
+	if version == 0 {
+		return shown, artifact, 0, goingplan.Refusal{Reason: "the document has no version to review"}
+	}
+	shown.Item, shown.Issue = artifact.ID, issue.Key
+	shown.Fields = []string{string(goingtools.DocumentEdit)}
+	if issue.Claim != nil {
+		shown.Claim = &goingplan.Holder{Kind: issue.Claim.Actor.Kind, ID: issue.Claim.Actor.ID}
+	}
+	return shown, artifact, version, nil
+}
+
+func (b *planBackend) observeApproved(ctx context.Context, row goingplan.Row) (goingplan.Observation, error) {
+	if row.Class == goingtools.DocumentEdit {
+		var args struct {
+			Issue    string `json:"issue"`
+			Artifact string `json:"artifact"`
 		}
-		err := write(ctx, previews)
-		switch {
-		case errors.Is(err, errStaleResolution):
-			mismatches++
-		case !errors.Is(err, errGoingDocumentPreviewNeeded):
-			return err
+		if err := json.Unmarshal(row.Arguments, &args); err != nil {
+			return goingplan.Observation{}, err
+		}
+		shown, artifact, version, err := b.documentTarget(ctx, args.Issue, args.Artifact)
+		if err != nil {
+			return shown, err
+		}
+		token, err := b.server.deps.Docs.DocumentToken(ctx, artifact.ID)
+		if err != nil {
+			return shown, err
+		}
+		shown.Before = goingValue(goingDocumentBase{Token: token, Version: version})
+		if goingplan.SameBefore(row.Observation, shown) {
+			return row.Observation, nil
 		}
 	}
-	if mismatches < resolutionAttempts {
-		return errGoingDocumentPreviewNeeded
-	}
-	return changed
+	return b.Observe(ctx, row.Change())
 }
 
 func (b *planBackend) observeDocument(ctx context.Context, change agentwire.PlanChange) (goingplan.Observation, error) {
-	var shown goingplan.Observation
 	var args struct {
 		editArtifactInput
 		Issue       string `json:"issue"`
@@ -314,28 +370,16 @@ func (b *planBackend) observeDocument(ctx context.Context, change agentwire.Plan
 		Body        string `json:"body"`
 	}
 	if err := json.Unmarshal(change.Arguments, &args); err != nil {
-		return shown, goingplan.Refusal{Reason: "invalid document operation arguments"}
+		return goingplan.Observation{}, goingplan.Refusal{Reason: "invalid document operation arguments"}
 	}
-	issue, artifact, err := b.document(ctx, args.Issue, args.Artifact)
+	shown, artifact, version, err := b.documentTarget(ctx, args.Issue, args.Artifact)
 	if err != nil {
 		return shown, err
 	}
-	heads, err := readArtifactHeads(ctx, b.q, []string{artifact.ID})
-	if err != nil {
-		return shown, err
-	}
-	base := goingDocumentBase{Version: heads[artifact.ID].newest()}
-	if base.Version == 0 {
-		return shown, goingplan.Refusal{Reason: "the document has no version to review"}
-	}
-	var before, after string
-	summary := args.Summary
-	descriptor := "Edit " + artifact.Name + " directly"
-	if change.Tool == "dispatch_suggest" {
+	suggests := change.Tool == "dispatch_suggest"
+	descriptor, summary := "Edit "+artifact.Name+" directly", args.Summary
+	if suggests {
 		descriptor, summary = "Suggest an edit of "+artifact.Name, args.Body
-		if !b.previewOnly {
-			before, after, base.Token, err = b.server.deps.Docs.PreviewSuggestion(ctx, artifact.ID, args.Quote, args.ReplaceWith, args.Occurrence)
-		}
 	} else {
 		if args.Precondition == nil {
 			return shown, goingplan.Refusal{Reason: "a direct document edit needs a precondition"}
@@ -343,55 +387,51 @@ func (b *planBackend) observeDocument(ctx context.Context, change agentwire.Plan
 		if err := replaceFieldsRefusal(args.Ops, change.Arguments); err != nil {
 			return shown, goingPlanPermission(err)
 		}
-		if !b.previewOnly {
-			before, after, base.Token, err = b.server.deps.Docs.PreviewEdit(ctx, artifact.ID, args.Ops, *args.Precondition)
-		}
 	}
+	documents := b.server.deps.Docs
 	key := goingDocumentPreviewKey{tool: change.Tool, arguments: string(change.Arguments)}
+	preview := goingDocumentPreview{artifact: artifact.ID, base: goingDocumentBase{Version: version}}
 	if b.previewOnly {
 		if b.previews == nil {
 			return shown, errGoingDocumentPreviewNeeded
 		}
-		preview, found := b.previews[key]
-		if !found {
-			return shown, errGoingDocumentPreviewNeeded
+		preview.base.Token, err = documents.DocumentToken(ctx, artifact.ID)
+		if err != nil {
+			return shown, err
 		}
-		if artifact.ID != preview.artifact {
+		kept := b.previews[key]
+		if kept.artifact != preview.artifact || kept.base != preview.base {
 			return shown, errStaleResolution
 		}
-		current, tokenErr := b.server.deps.Docs.DocumentToken(ctx, artifact.ID)
-		if tokenErr != nil {
-			return shown, tokenErr
+		preview = kept
+	} else {
+		if suggests {
+			preview.before, preview.after, preview.base.Token, err = documents.PreviewSuggestion(ctx, artifact.ID, args.Quote, args.ReplaceWith, args.Occurrence)
+		} else {
+			preview.before, preview.after, preview.base.Token, err = documents.PreviewEdit(ctx, artifact.ID, args.Ops, *args.Precondition)
 		}
-		if current != preview.token {
-			return shown, errStaleResolution
+		if err != nil {
+			if docs.IsProposalRefusal(err) {
+				return shown, goingplan.Refusal{Reason: err.Error()}
+			}
+			return shown, err
 		}
-		before, after, base.Token = preview.before, preview.after, preview.token
-	} else if err == nil && b.previews != nil {
-		b.previews[key] = goingDocumentPreview{artifact: artifact.ID, before: before, after: after, token: base.Token}
+		if b.previews != nil {
+			b.previews[key] = preview
+		}
 	}
-	if err != nil {
-		if docs.IsProposalRefusal(err) {
-			return shown, goingplan.Refusal{Reason: err.Error()}
-		}
-		return shown, err
-	}
-	if before == after {
+	if preview.before == preview.after {
 		return shown, goingplan.Refusal{Reason: "the operation does not change the document"}
 	}
-	shown.Item, shown.Issue = artifact.ID, issue.Key
-	shown.Fields = []string{string(goingtools.DocumentEdit)}
-	if issue.Claim != nil {
-		shown.Claim = &goingplan.Holder{Kind: issue.Claim.Actor.Kind, ID: issue.Claim.Actor.ID}
-	}
-	shown.Before = goingValue(base)
+	shown.Before = goingValue(preview.base)
 	shown.After = goingValue(struct {
 		Title   string `json:"title"`
 		Summary string `json:"summary"`
 		Diff    string `json:"diff"`
-	}{descriptor, summary, text.UnifiedDiff(before, after)})
+	}{descriptor, summary, text.UnifiedDiff(preview.before, preview.after)})
 	return shown, nil
 }
+
 func (b *planBackend) release(ctx context.Context, plan *goingplan.Plan) error {
 	for i := range plan.Rows {
 		if err := b.releaseRow(ctx, &plan.Rows[i]); err != nil {

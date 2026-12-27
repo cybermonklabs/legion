@@ -2091,7 +2091,7 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 		valid, err := tree.validated("MoveBlock")
 		var out *pmdoc.Node
 		if err == nil {
-			out, err = valid.MoveBlock(op.Block, target, after)
+			out, err = valid.MoveBlock(op.Block, target, after, tree.w.agreeWithReadBack)
 		}
 		err = blockNotFound(tree, op, "block", op.Block, err)
 		var doesNotFit *pmdoc.MoveDoesNotFitError
@@ -3133,18 +3133,12 @@ func markInlineReplacement(tree *batchTree, r pmdoc.Range, with *pmdoc.Node, spe
 	pmdoc.AddSpanMarks(with, pmdoc.WithoutWholeLinkWrittenAsItsText(tree.node, pmdoc.WithoutQuotedMarkup(spans, spelled), r))
 }
 
-// withRoute is the way a replace's `with` is written where it lands.
 type withRoute int
 
 const (
-	// withInline writes it as the text of the textblock it lands in (inlineReplacement).
 	withInline withRoute = iota
-	// withInlineDefinitions writes it as that text where it holds HTML that opens a block, its link
-	// reference definitions read as every write reads one (pmdoc.ParseInlineReadingDefinitions).
 	withInlineDefinitions
-	// withDefinitions writes one paragraph holding a link reference definition (spelledReplacement).
 	withDefinitions
-	// withBlocks writes blocks of its own (blockReplacement).
 	withBlocks
 )
 
@@ -3156,8 +3150,6 @@ type replacementWith struct {
 	route    withRoute
 }
 
-// textOf is the `with` written as the text of the textblock at holds, on every route but
-// withBlocks.
 func (read replacementWith) textOf(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
 	if read.route == withDefinitions {
 		return spelledReplacement(tree.w, read.markdown, edgesOf(at, r), opensDocument(tree.node, r.From), budget, tree.node)
@@ -3193,10 +3185,6 @@ func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 		switch {
 		case !pmdoc.EmptyDocument(parsed) && !isInlineDocument(parsed):
 			read.route = withBlocks
-		// The inline path's parse reads no link reference definition, where this parse takes each
-		// out of the text and writes its address into every link and image that names it: the
-		// inline path would refuse a definition a blank line parts from the paragraph as a second
-		// paragraph, and write one on the paragraph's own lines as the paragraph's text.
 		case definitions:
 			read.route = withDefinitions
 		}

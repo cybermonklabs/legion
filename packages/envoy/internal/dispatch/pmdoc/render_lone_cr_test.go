@@ -56,7 +56,6 @@ func TestRenderWritesACodeLanguagesLineEndingsAsReferences(t *testing.T) {
 		{"an empty text", func() []*Node { return []*Node{{Type: "text", Text: ""}} }, "", "o"},
 		{"no text", func() []*Node { return nil }, "", "o"},
 	}
-	// codeBlockOf is the one code block back holds, with its language and its code.
 	codeBlockOf := func(back *Node) (language, text string) {
 		Walk(back, func(node *Node) bool {
 			if node.Type == "code_block" {

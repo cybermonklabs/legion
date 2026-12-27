@@ -14,16 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// schemaPage is the schema a page presents on its document socket: version is C, the
-// schema_version it reads, and creatable is R, the schema_creatable it may create up to. A page
-// that presents no number, a number that does not parse, a schema_creatable below 1, which no
-// manifest has, or no schema_creatable at all, is not valid, and is admitted read-only: a live
-// process of a build before the fleet columns counts as reading version 0 (schemaFleet), so an R
-// at or below 0 would pass that bound. A page that sends no schema_creatable is one built before
-// the manifest, which fetched GET /api/v1/schema/blocks and presented the version that answered:
-// it can present this build's version while it knows none of the elements added since, such as
-// the image's link (pmdoc's node attributes), so no number it sends says what it can represent,
-// and an edit it saves drops what it does not know. Every page built since sends one.
 type schemaPage struct {
 	version, creatable int
 	valid              bool
@@ -41,23 +31,6 @@ func schemaPageOf(query url.Values) schemaPage {
 	return schemaPage{version: version, creatable: creatable, valid: true}
 }
 
-// schemaFleet is what the server processes serving the database read and create: the lowest
-// schema version and the highest creatable version among this process and every live process.
-// A process of a build that predates the fleet columns registers neither number
-// (processes.Process.PredatesFleetColumns), and its row's zeros are what it counts as: a process
-// that reads version 0. Nothing in the registry says what such a build reads, and it may read
-// less than a page creates, so no page is writable while one lives. That build's own server
-// answers the same way from the other side: it knows no fleet and holds read-only every page
-// whose version is not exactly its own (schemaReadOnly, in the builds that carry it). A build
-// that writes no row at all (every release before migration 0135_server_processes) is in no
-// fleet and cannot be counted.
-//
-// The fleet's numbers are all that separate an editor that knows an element from one that does
-// not, so a page is judged by the numbers it presents and by nothing else: an editor built before
-// the image's link (manifest version 23, creating up to 18) presents 23, below the 24 every
-// process of this build creates up to, and is read-only while one serves. A page that sends no
-// schema_creatable presents no R to judge, so it is read-only on every fleet (schemaPage); a
-// process of a build before this rule counts it as creating up to 1.
 type schemaFleet struct {
 	minVersion, maxCreatable int
 }

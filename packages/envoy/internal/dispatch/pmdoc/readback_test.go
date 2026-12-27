@@ -393,7 +393,7 @@ func TestAnEditsTableCellsTakeTheAlignmentTheirMarkdownReadsBackWith(t *testing.
 	cellIn(added).Children[0].Children = []*Node{{Type: "text", Text: "new"}}
 	doc.Children[0].Children = append(doc.Children[0].Children, added)
 	EnsureBlockIDs(doc)
-	settled := SettleDerived(before, doc, nil)
+	settled := SettleDerived(before, doc, ReadBackBlock)
 	rows := settled.Children[0].Children
 	if alignment := attrsOf[TableCellAttrs](cellIn(rows[3]).Attrs.Core).Alignment.Value(); alignment != "left" {
 		t.Errorf("the new cell's alignment = %v, want left", alignment)

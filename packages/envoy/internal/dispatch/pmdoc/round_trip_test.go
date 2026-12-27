@@ -128,8 +128,6 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 			"code/line-feed")
 	})
 
-	// The controls: each reads back in the bytes the release before writes, and keeps them:
-	// ParseForWrite takes them, and they render again byte for byte.
 	t.Run("controls", func(t *testing.T) {
 		t.Parallel()
 		for _, row := range []struct {
@@ -174,8 +172,6 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 		}
 	})
 
-	// The shortest faithful spelling: no shorter spelling of the same title, over each line feed's
-	// three spellings and the three delimiters, reads back.
 	t.Run("shortest faithful spelling", func(t *testing.T) {
 		t.Parallel()
 		for _, row := range []struct {
@@ -213,12 +209,9 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 				}
 			})
 		}
-		// A level-one heading holding a title with a line feed is shorter setext.
 		requireSpelling(t, roundTripDoc(roundTripHeading(1, roundTripLink("x", "a\nb"))), "[x](https://u.test \"a\nb\")\n===\n", nil)
 	})
 
-	// Every shape in every block it can stand in reads back as written, or as its nearest spelling's
-	// tree where no markdown spells it, and spelling that tree again loses nothing.
 	t.Run("every shape in every block", func(t *testing.T) {
 		t.Parallel()
 		shapes := []struct {
@@ -295,10 +288,6 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 		}
 	})
 
-	// Each line feed of a title, a code span and an HTML value is judged after the line before it as
-	// the render writes it: backslashed, joined to the line before by a reference or a space, after
-	// escaped text, a pasted line break (a space) or a link's syntax, and inside the containers
-	// around it.
 	t.Run("each line feed is judged after the line as written", func(t *testing.T) {
 		t.Parallel()
 		title := func(title string) *Node { return roundTripParagraph(roundTripText("see "), roundTripLink("x", title)) }
@@ -360,11 +349,6 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 		}
 	})
 
-	// A line a paragraph's earlier line reads otherwise than alone, a code span's delimiter at a line
-	// start, an HTML value whose text the paragraph reads otherwise, and fallbacks near the base's
-	// bytes. Each is stored so that both parses read Spell's bytes back as Spell's tree, which Render
-	// writes too; a shape markdown spells is stored as written, and a write within the base's bytes
-	// fits.
 	t.Run("a block read back as the parse reads it", func(t *testing.T) {
 		t.Parallel()
 		spell := func(t *testing.T, tree *Node, room int) DocumentSpelling {
@@ -429,9 +413,6 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 				spell(t, row.tree, 0)
 			})
 		}
-		// Each fallback is no longer than the base's bytes for its block, so a write
-		// within the base's bytes fits. A title's blank line takes the room; the node after it,
-		// from the document's end, takes its fallback first.
 		for _, row := range []struct {
 			name string
 			node []*Node
@@ -451,9 +432,6 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 				}
 			})
 		}
-		// A code span holding line feeds before a hard break and a line the base writes raw after
-		// it: on one line, its fallback makes that line a setext underline or a delimiter row, which
-		// the head escapes, so the block steps on to the node's removal to fit the base's bytes.
 		long := strings.Repeat("y", 1030)
 		spanAndOpener := func(before ...*Node) *Node {
 			return roundTripParagraph(append(before, roundTripText("1. "), roundTripCode("<x>\n'\n10. b"), roundTripHardBreak(), roundTripText("==="))...)
@@ -491,8 +469,6 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 				}
 			})
 		}
-		// An HTML value that opens a construct running past it, into the text after a hard break,
-		// reads back otherwise there: it steps to its fallback, and the loss is logged.
 		for _, row := range []struct {
 			name string
 			tree *Node
@@ -510,12 +486,6 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 		}
 	})
 
-	// The last rung: a block whose nodes all stand at their removal and that still reads back
-	// otherwise becomes the block the parse gives only where a parse gives one and its reading runs
-	// past none of its bytes. Its text is read here as the release before writes it, raw, since
-	// this build's renderer escapes each such text: text opening an HTML block of kind 1 or a fence
-	// keeps the removal's tree before two paragraphs, into which it runs, and where it ends the
-	// document takes the block the parse gives, a paragraph holding the HTML or a code block.
 	t.Run("the last rung", func(t *testing.T) {
 		t.Parallel()
 		for _, row := range []struct {
@@ -551,9 +521,6 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 		}
 	})
 
-	// A one-byte HTML value between `a*` and `*b`, whose removal joins the two texts into a
-	// delimiter run, in a document whose base bytes stand one byte under the bound: the write fits,
-	// and no block of it is longer than the base's bytes for it.
 	t.Run("a one-byte HTML value between a* and *b, one byte under the bound", func(t *testing.T) {
 		t.Parallel()
 		filler := strings.TrimSpace(strings.Repeat("filler ", 140))
@@ -597,7 +564,6 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 		}
 	})
 
-	// Both parses read the check's large mixed documents back as their stored trees.
 	t.Run("the time of the check", func(t *testing.T) {
 		t.Parallel()
 		filler := " " + strings.Repeat("words ", 75)
@@ -656,8 +622,6 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 			"frontmatter/carriage-return")
 	})
 
-	// The fallbacks: from the document's end, each node holding one of the five writers' shapes
-	// takes its own fallback until the rendering fits.
 	t.Run("fallbacks", func(t *testing.T) {
 		t.Parallel()
 		filler := roundTripParagraph(roundTripText(strings.Repeat("filler ", 40)))
@@ -678,9 +642,6 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 			return spelling
 		}
 		t.Run("the rule loses more than the fewest", func(t *testing.T) {
-			// One blank line written as spaces would fit; the node's fallback writes all three so.
-			// Every render writes a title's carriage return as `&#13;`, the base's too, so blank
-			// lines are the title's shape that the fallback shortens.
 			tree := roundTripDoc(filler, roundTripParagraph(roundTripText("see "), roundTripLink("x", "a\n\nb\n\nc\n\nd")))
 			faithful, err := Render(tree)
 			if err != nil {
@@ -697,7 +658,6 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 			}
 		})
 		t.Run("the rule walks from the document's end", func(t *testing.T) {
-			// Either node's fallback alone fits; only the later one takes it.
 			tree := roundTripDoc(roundTripCodeBlock("a\nb", "x"), filler, roundTripParagraph(roundTripText("see "), roundTripLink("x", "a\n\nb")))
 			faithful, err := Render(tree)
 			if err != nil {
@@ -740,10 +700,6 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 				t.Fatalf("Spell() fits %v, lost %v, %v, want the faithful spelling, not fitting", spelling.Fits, spelling.Losses, err)
 			}
 		})
-		// A write within its room spells a shape no markdown spells in its nearest spelling, and from
-		// the document's end takes each node's fallback until it fits, lost with the bound, on one
-		// loss. An HTML value that takes its fallback is lost once, with the fallback's shape, though
-		// its text holds nothing a paragraph keeps.
 		for _, row := range []struct {
 			name   string
 			tree   *Node
@@ -786,11 +742,6 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 				requireReadsBack(t, spelling.Markdown, row.stored)
 			})
 		}
-		// Each kind of fallback, for one node, takes no write past the base's bytes for it: a
-		// language's fallback is the base's first line of it, so a backtick on a later line forces no
-		// tilde fence the base never wrote, front matter's and an HTML value's drop a U+FEFF, which
-		// the render writes `&#xFEFF;` where it opens the document, and a block whose fallback is
-		// longer than the base's bytes for it takes its removal.
 		t.Run("each fallback kind within the base's bytes", func(t *testing.T) {
 			image := &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("i.png"), Alt: Some("x"), Title: Some("a\n\nb")}}}
 			for _, row := range []struct {
@@ -825,9 +776,6 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 				})
 			}
 		})
-		// Over the corpus and layout_test.go's generated documents, each node's fallback changes that
-		// node alone, and a write within the base's bytes of a document holding no linked image,
-		// whose link the base drops, fits.
 		t.Run("each fallback over the corpus", func(t *testing.T) {
 			documents := roundTripCorpus(t)
 			documents = append(documents, generatedDocument(t, 1<<14))

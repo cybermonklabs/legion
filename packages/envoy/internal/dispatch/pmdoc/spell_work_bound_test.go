@@ -11,39 +11,21 @@ import (
 	"github.com/sjawhar/envoy/internal/alonetest"
 )
 
-// craftedParagraph is the paragraph of 300 nodes whose spellings conflict, drawn from seed 11 as
-// manyCandidateTrees draws its rows (craftedInline), as pmdoctest.CraftedParagraph draws it too:
-// unstopped, its spelling works several times past its bound, and more with its room one byte
-// under its first choice.
 func craftedParagraph() *Node {
 	source := seededSource{state: 11}
 	return seededParagraph(craftedInline(&source, 300)...)
 }
 
-// craftedDocument is the crafted paragraph and a paragraph after it, its block ids stamped.
 func craftedDocument() *Node {
 	doc := roundTripDoc(craftedParagraph(), seededParagraph(seededText("after")))
 	EnsureBlockIDs(doc)
 	return doc
 }
 
-// workBoundSlack is how far past its bound a spelling's work can stand where the bound stopped it:
-// the work of the one step that crossed it, since the last check found it within the bound, which
-// is one write of the block being spelled, its renderer's read-backs of the runs it writes among
-// them, and that block's reading in both parses. The crafted rows' block is nearly their whole
-// first choice, and that step stays within eight times it.
 func workBoundSlack(firstChoice int) uint64 {
 	return 8 * uint64(firstChoice)
 }
 
-// requireStoppedAtTheBound holds a spelling the work bound stopped: its bound is the first choice's
-// (WorkBound), it stopped at the first check that found its work past the bound, by no more than
-// the step that crossed it (workBoundSlack), each node that stands lossy in a block that is the
-// stop's (blockSpeller.stoppedShort) is named with CauseWorkBound, or with CauseBound where the
-// room's fit took it, and no other loss is named. A node the stop names holds its nearest
-// spelling: it stands at its removal only where its removal is its nearest lossy rung. Which
-// losses report a node the stop cut (Loss.Cut) is held by
-// TestTheNodesTheStopCutAreReportedWhateverTheFitDoes.
 func requireStoppedAtTheBound(t *testing.T, name string, spelling DocumentSpelling, s *documentSpeller, first int) {
 	t.Helper()
 	if !spelling.Stopped || spelling.Bound != WorkBound(first) || s.budget.under > spelling.Bound || spelling.Work <= spelling.Bound ||
@@ -129,8 +111,6 @@ func TestAStoppedSpellingsTreeIsTheParseOfItsBytes(t *testing.T) {
 	}
 }
 
-// requireTreeIsTheWriteParse fails unless spelling's tree is the write parse of its markdown, block
-// for block, ids aside.
 func requireTreeIsTheWriteParse(t *testing.T, name string, spelling DocumentSpelling) {
 	t.Helper()
 	parsed, err := parseForWrite(spelling.Markdown, nil, NewWriteBudget())
@@ -213,15 +193,12 @@ func TestASpellingWithNoWorkBoundRunsPastIt(t *testing.T) {
 	}
 }
 
-// fencedThenPlain is a paragraph whose code span holds a line ~~~, which misreads at its first
-// choice and reads back at a later rung, and a paragraph of plain holding no candidate after it.
 func fencedThenPlain(plain string) *Node {
 	doc := roundTripDoc(seededParagraph(seededText("x "), seededCodeSpan("a\n~~~"), seededText(" y")), roundTripParagraph(roundTripText(plain)))
 	EnsureBlockIDs(doc)
 	return doc
 }
 
-// spelledWithin is Spell of tree within bound, a work bound of its own, and the budget it spelled in.
 func spelledWithin(t *testing.T, tree *Node, bound uint64) (DocumentSpelling, *spellBudget) {
 	t.Helper()
 	budget := &spellBudget{bound: bound}
@@ -383,7 +360,6 @@ func TestEachSpellingHasAWorkBudgetOfItsOwn(t *testing.T) {
 	}
 }
 
-// renderedAndParsed is the bytes the process's render and parse counters count while do runs.
 func renderedAndParsed(do func()) uint64 {
 	before := spellRenderWork.Load() + spellParseWork.Load()
 	do()
@@ -445,10 +421,6 @@ func TestASpellingCountsEveryByteItRendersAndParses(t *testing.T) {
 	alonetest.Measured(t, "%d spellings counted every byte their renders and parses count", spellings)
 }
 
-// quotedHTMLValues is a tree only a room writes, nested past what a parse reads: a paragraph of
-// values distinct inline HTML values, a space between each two, inside depth nested quotes. The
-// walk probes each value inside every quote around it (htmlProbeReadsBack), so each probe writes
-// and reads two bytes for each quote, which the first choice writes once for the whole paragraph.
 func quotedHTMLValues(depth, values int) *Node {
 	children := make([]*Node, 0, 2*values)
 	for index := range values {
@@ -466,10 +438,6 @@ func quotedHTMLValues(depth, values int) *Node {
 	return doc
 }
 
-// requireValuesCut fails unless spelling loses each of its values HTML values, and only those, with
-// cause=work-bound and reported cut, and answers how many it loses as their text, which a value the
-// walk did not probe takes (nearestHTML), as one whose probe refused it does. A value whose removal
-// took out the whitespace beside it names that whitespace as well.
 func requireValuesCut(t *testing.T, spelling DocumentSpelling, values int) (asText int) {
 	t.Helper()
 	lost := 0
@@ -530,10 +498,6 @@ func TestAWalkTheWorkBoundStopsStoresWhatItsBytesRead(t *testing.T) {
 	requireTreeIsTheWriteParse(t, "quoted values", spelling)
 }
 
-// longLineCode is a paragraph whose code span's later lines each open a heading, after a line of a
-// thousand bytes: the walk judges each line feed of the span after the line it ends
-// (codeFeedsKept), up to a thousand bytes of it, so each judgement parses about a thousand bytes
-// twice, where the first choice writes two.
 func longLineCode(lines int) *Node {
 	doc := roundTripDoc(roundTripParagraph(roundTripText(strings.Repeat("a", 1000)), roundTripCode("x"+strings.Repeat("\n#", lines))))
 	EnsureBlockIDs(doc)
@@ -560,9 +524,6 @@ func TestTheWorkBoundStopsAWalksLineJudgements(t *testing.T) {
 	requireTreeIsTheWriteParse(t, "long line code", spelling)
 }
 
-// requireUnprobed fails unless block holds values HTML values, none of which its walk probed: a
-// probe reads each back where it stands, and a value the walk does not probe takes its text there
-// (nearestHTML), so its ladder holds that spelling (rungNearest), and starts untried.
 func requireUnprobed(t *testing.T, b *blockSpeller, values int) {
 	t.Helper()
 	count := 0

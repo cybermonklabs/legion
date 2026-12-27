@@ -206,15 +206,11 @@ func TestDocumentSinceIsTheHighestSinceTheDocumentHolds(t *testing.T) {
 	}
 }
 
-// linkedImageMarkdown is a paragraph of one image inside a link, each with a title, and
-// plainImageMarkdown the same image with no link.
 const (
 	linkedImageMarkdown = "[![x](i.png \"t\")](https://u.com \"lt\")\n"
 	plainImageMarkdown  = "![x](i.png \"t\")\n"
 )
 
-// manifestWithImageAttributes is the manifest SchemaJSON serves with the image node's attribute
-// versions replaced by what change answers for them, in blocks.json's format.
 func manifestWithImageAttributes(t *testing.T, change func(held map[string]BlockElementVersions) map[string]BlockElementVersions) []byte {
 	t.Helper()
 	var value BlockSchema

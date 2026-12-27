@@ -1,38 +1,3 @@
-/**
- * A link around one whole image: `[![x](i.png)](https://u.com "lt")`, a README badge.
- *
- * The commonmark preset reads that as an image under a link mark, and the editor drops every mark
- * on an image (./leaf-marks.ts). Here the image keeps the link as two attributes of its own, `link`
- * and `linkTitle`, as Go's reader of the same document
- * (`packages/envoy/internal/dispatch/pmdoc/parse.go`) reads them:
- *
- * - `remarkLinkedImages` reads a link as a linked image when its label is exactly one image and
- *   its destination is not empty. Every other shape - text beside the image, white space around it,
- *   a mark between the link and the image, an empty destination - is left as it was, and its image
- *   holds no link. A mark around the link (`**[![x](i.png)](u)**`) keeps the link, and the image
- *   drops the mark as it drops every mark. It runs before the nested-link hoist
- *   (../../nested-links.ts), which splits a label that holds another link, so such a label
- *   (`[![x](i.png)<https://u.test>](u)`) is not one whole image.
- * - The image schema declares both attributes as the preset declares `title` (default `""`), and
- *   its readers use that string default for an absent link or link title.
- *   Its writer puts a link around the image when `link` is set, its title left out when empty,
- *   and writes each line feed and carriage return of the link title as `&#10;` and `&#13;`: a raw
- *   line ending would end a heading or a table row, and two would end the paragraph
- *   (`linkedImageToMarkdown`).
- * - Drawn, the `<img>` carries the link as `data-link` and `data-link-title`: the preset's drawing
- *   spreads every attribute onto the `<img>`, which has no `link` attribute. An address a text link
- *   would draw (the preset's `sanitizeLinkHref`, or a `dispatch://` address, ../../dispatch-links.ts)
- *   wraps the picture in an anchor; any other draws the picture bare, so nothing can be clicked.
- * - Read from HTML, the picture takes its link from those attributes, else from an anchor whose
- *   only child it is (a paste of a rendered README), and the link mark skips that anchor, so the
- *   picture holds no link mark. A pasted picture holds no link mark at all
- *   (`withoutImageLinkMarks`): an anchor around a picture and text links the text alone.
- *
- * The specs here are plain (`linkedImageNodeSpec`, `linkedImageLinkSpec`), and this module loads no
- * Milkdown editor package, so the headless engine takes them in place of its preset copies
- * (../../proof-schema.ts) and the live editor wraps them (../../milkdown-plugins.ts).
- */
-
 import {
   type Attrs,
   Fragment,
@@ -57,14 +22,11 @@ type MdastNode = {
   position?: unknown;
 };
 
-/** What `remarkLinkedImages` puts in a linked image's mdast `data`, for the schema's reader. */
 interface LinkedImageData {
   link?: string;
   linkTitle?: string | null;
 }
 
-/** `node` as the linked image it stands for, or undefined when it is no link around one whole
- *  image. The image takes the link's place, and its source span, which is the whole of both. */
 function asLinkedImage(node: MdastNode): MdastNode | undefined {
   if (node.type !== "link" || !node.url || node.children?.length !== 1) return undefined;
   const [image] = node.children;
@@ -83,25 +45,10 @@ function readLinkedImages(node: MdastNode): void {
   }
 }
 
-/** The mdast node the writer puts around the link of a linked image whose link title holds a line
- *  ending: `linkedImageToMarkdown` writes its one child, that `link`. A writer that does not know
- *  it - an Ask span's own text (../../dispatch-marks.ts) - writes its children, so the link is
- *  written as that writer writes any link. */
 const LINE_ENDS_TITLED_LINK = "linkedImageLink";
 
 type Handle = NonNullable<NonNullable<RemarkStringifyOptions["handlers"]>["link"]>;
 
-/**
- * Writes the link a `linkedImageLink` holds as remark-stringify writes a `link`, except that each
- * line feed and carriage return of its title is `&#10;` or `&#13;`. remark-stringify writes a line
- * ending in a title raw, and would escape an `&#10;` the title held as text (`\&#10;`), which
- * reads back as those five characters. The label and the destination are the link handler's own:
- * it writes the link with a one-letter title, and the title is written where that letter stands.
- * Each run between line endings uses the same escapes and its immediate neighbors: the opening
- * quote or the previous entity's semicolon, and the next entity's ampersand or the closing quote.
- * No run contains a raw line ending, so no at-break pattern can reach across those neighbors;
- * the pinned title and extension patterns need no earlier context.
- */
 const writeLineEndsTitledLink: Handle = (node: MdastNode, parent, state, info) => {
   const [link] = node.children ?? [];
   if (link?.type !== "link") {
@@ -131,8 +78,6 @@ const writeLineEndsTitledLink: Handle = (node: MdastNode, parent, state, info) =
   return `${value}${runs.join("")}${quote})`;
 };
 
-/** The mdast-util-to-markdown extension that writes a `linkedImageLink`
- *  (`writeLineEndsTitledLink`); every other link is a `link` its own handler writes. */
 const linkedImageToMarkdown = {
   handlers: {
     [LINE_ENDS_TITLED_LINK]: Object.assign(writeLineEndsTitledLink, { peek: () => "[" }),
@@ -155,7 +100,6 @@ export function remarkLinkedImages(this: Processor) {
   };
 }
 
-/** Whether `element` is an anchor whose only child is a picture: the anchor of a linked image. */
 function linksOnePicture(element: Element): boolean {
   const only = element.firstChild;
   return (
@@ -167,8 +111,6 @@ function linksOnePicture(element: Element): boolean {
   );
 }
 
-/** The link a drawn or pasted picture holds: its own `data-link`, else its anchor's. A link with
- *  no address is none, and takes no title, which no reader shows and no writer writes. */
 function pictureLink(picture: HTMLElement): LinkedImageData {
   const own = picture.getAttribute("data-link");
   const anchor = picture.parentElement;
@@ -290,7 +232,6 @@ export function linkedImageLinkSpec(link: MarkSchema): MarkSchema {
   };
 }
 
-/** `fragment` with no link mark on any image in it; the same fragment when none holds one. */
 function imagesWithoutLinkMarks(fragment: Fragment, image: NodeType, link: MarkType): Fragment {
   let children: ProseMirrorNode[] | null = null;
   for (let index = 0; index < fragment.childCount; index += 1) {

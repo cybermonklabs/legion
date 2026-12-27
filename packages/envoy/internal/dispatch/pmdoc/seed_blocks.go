@@ -18,8 +18,7 @@ type Seeds struct {
 	blocks []*Node
 	sums   []uint64
 	sizes  []int
-	// bySum is the index of each stored block under its sum, in document order.
-	bySum map[uint64][]int
+	bySum  map[uint64][]int
 }
 
 // StoredSeeds reads markdown, a stored version, as a room's read of it does (ParseRendering), and
@@ -96,9 +95,6 @@ func (s *Seeds) Seed(tree *Node) int {
 	}
 	seeded := 0
 	for at, block := range blocks {
-		// A block the alignment left unmatched takes the seeds of the first stored block of its
-		// sum where that block is equal; one that is not shares the sum by a collision, and the
-		// room's block is then spelled from its first choice.
 		if stored := s.bySum[sums[at]]; !matched[at] && len(stored) > 0 && s.same(block, stored[0]) {
 			copySeeds(block, s.blocks[stored[0]])
 			matched[at] = true
@@ -110,9 +106,6 @@ func (s *Seeds) Seed(tree *Node) int {
 	return seeded
 }
 
-// same reports whether block equals the stored block at index node for node, a typed block's id
-// included: stored markdown writes a typed block's id, and none of an untyped block's, whose parse
-// mints a fresh one.
 func (s *Seeds) same(block *Node, index int) bool {
 	spellScanWork.Add(uint64(s.sizes[index]))
 	stored := s.blocks[index]
@@ -124,10 +117,6 @@ func (s *Seeds) same(block *Node, index int) bool {
 
 var blockSumSeed = maphash.MakeSeed()
 
-// blockSums is a sum of each block over what Equal compares, the attributes it holds included,
-// with a typed block's id and no untyped one's, so blocks Seed takes as equal have one sum, and the
-// bytes each sum read. Equal takes a null attribute, which a room's live read makes of the
-// editor's empty one, as an absent one, which a parse leaves, so neither is in the sum.
 func blockSums(blocks []*Node) ([]uint64, []int) {
 	sums, sizes := make([]uint64, len(blocks)), make([]int, len(blocks))
 	var count [8]byte
@@ -181,9 +170,6 @@ func blockSums(blocks []*Node) ([]uint64, []int) {
 	return sums, sizes
 }
 
-// writeAttrValue writes value, an attribute a node holds, into sum, and answers the bytes it
-// read: a string as its bytes, a number as its float64 bits, zero and NaN each as one, a bool as a
-// byte, and a list or a map as fmt prints it, its keys sorted.
 func writeAttrValue(sum *maphash.Hash, value any) int {
 	switch v := value.(type) {
 	case string:
@@ -214,8 +200,6 @@ func writeAttrValue(sum *maphash.Hash, value any) int {
 	return len(text)
 }
 
-// increasingStored answers the indexes, in order, of a longest run of n items whose stored(i)
-// increases.
 func increasingStored(n int, stored func(int) int) []int {
 	var tails []int
 	previous := make([]int, n)
@@ -241,8 +225,6 @@ func increasingStored(n int, stored func(int) int) []int {
 	return run
 }
 
-// copySeeds gives each node of to the seed of the node of from in its place; the two are equal
-// node for node.
 func copySeeds(to, from *Node) {
 	to.source = from.source
 	for index, child := range to.Children {

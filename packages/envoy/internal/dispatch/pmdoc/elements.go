@@ -25,11 +25,8 @@ const nodeGuard = 2
 var ErrTooManyElements = errors.New("document too large to store")
 
 type elementCount struct {
-	limit, made int
-	nodes       int
-	// inlinedBytes is the bytes that spelling resolved reference-style links and images inline
-	// adds (each resolved use's destination and title) across the write's parses. Refused once
-	// past MaxDocumentBytes, before conversion and rendering.
+	limit, made  int
+	nodes        int
 	inlinedBytes int
 }
 
@@ -92,20 +89,13 @@ func countedElements(pc parser.Context) *parseCount {
 }
 
 const (
-	inlineWeight       = 1
-	autolinkWeight     = 2
-	blockWeight        = 3
-	impliedBlockWeight = blockWeight
-	tableCellWeight    = 4
-	hardbreakWeight    = 3
-	rawHTMLWeight      = 2
-	// imageWeight is an image: the Proof tree makes it a node of its own carrying its source, its
-	// alt text and its title as attributes, and the live document an element with all three and
-	// with its `link` and `linkTitle` (linkedImage, imageFields), splitting its textblock's text, so
-	// it costs what a block does. A linked image weighs what it weighed before it kept its link:
-	// this and its link's inlineWeight, one for each of the two nodes goldmark makes of it.
-	// Weighed as one inline node, the heaviest document of `![](u)` the limit admitted held 327 to
-	// 383 MiB to store, and four cold reads of it at once up to 1,044 MiB.
+	inlineWeight            = 1
+	autolinkWeight          = 2
+	blockWeight             = 3
+	impliedBlockWeight      = blockWeight
+	tableCellWeight         = 4
+	hardbreakWeight         = 3
+	rawHTMLWeight           = 2
 	imageWeight             = 3
 	footnoteReferenceWeight = 2
 	escapeWeight            = 1
@@ -294,10 +284,6 @@ func (b *WriteBudget) RefusePlainText(texts ...string) error {
 		ErrTooManyElements, weight, plainTextSyntax, b.elements.limit, weights)
 }
 
-// chargeReferenceSpelling charges b the bytes that spelling each resolved reference-style link or
-// image in root inline adds (its destination and its title), refusing once the write's charged
-// bytes pass MaxDocumentBytes, before conversion and rendering. A budget that counts no elements
-// (readBackBudget) charges nothing.
 func (b *WriteBudget) chargeReferenceSpelling(root ast.Node, source []byte, at origin) error {
 	if b == nil || b.elements.limit == 0 {
 		return nil

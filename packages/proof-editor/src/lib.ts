@@ -529,9 +529,6 @@ async function theConstruction(
     .config(nord)
     .use(linkSchema)
     .use(commonmarkPreset)
-    // After the commonmark preset, whose image and link schemas these two replace in place, so
-    // `link` keeps rank 0: the image gains `link` and `linkTitle`, the link around a whole image
-    // (./editor/schema/linked-image.ts).
     .use(linkedImageSchemas)
     .use(clipboardPastePlugin)
     .use(gfmPreset)
@@ -560,7 +557,6 @@ async function theConstruction(
     .use(collab)
     .use(cursor)
     .use(clipboard)
-    // A pasted or dropped picture holds no link mark: its link is its own `link` attribute.
     .use(linkedImagePastePlugin)
     .use(proofMarkPlugins)
     .use(dispatchMarkPlugins)

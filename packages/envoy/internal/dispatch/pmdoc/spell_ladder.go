@@ -8,44 +8,23 @@ import (
 	"github.com/yuin/goldmark/parser"
 )
 
-// rung is a spelling of a node of the five writers, in the order a ladder tries them. The rungs
-// before rungNearest are faithful; from rungNearest on, each loses the node (a Loss).
 type rung uint8
 
 const (
-	// rungAsWritten is the node as written, in the renderer's first choice: the shortest faithful
-	// spelling the line judgement predicts (writeTitle, spelledLanguage, the heading's form).
 	rungAsWritten rung = iota
-	// rungReferences is a title with each line feed `&#10;` and each carriage return `&#13;`.
 	rungReferences
-	// rungDelimiter is a code span behind a delimiter of one or two backticks, the shorter that
-	// equals no run of backticks in its text, which opens no fence at a line start.
 	rungDelimiter
-	// rungHeadingForm is a code span in a level-one or level-two heading, the heading setext where
-	// its first choice is ATX.
 	rungHeadingForm
-	// rungNearest is the nearest spelling where spellWalk predicts that the node as written
-	// misreads.
 	rungNearest
 	rungFallback
-	// rungRemoval takes the node out, with the whitespace its removal exposes (removeEntry).
 	rungRemoval
-	// rungSpace is one space in the place of a node between two texts, which no removal there
-	// joins into a delimiter run or a construct.
 	rungSpace
 )
 
-// sourceRungs is the rung the markdown a parse read writes a node at, where the node's bytes there
-// are exactly that rung's, for each ladder the node can stand on: a code span's (code), and a
-// link's or an image's titles' (title). Spell starts the node there (ladderNode.startAt), so an
-// upload of a document's stored bytes spells each node as those bytes stand and its read-back
-// judges that spelling. Its zero value is every ladder's first choice, where a node no markdown
-// wrote, or one whose bytes no rung writes, starts: a room's edit's, a JSON write's.
 type sourceRungs struct {
 	code, title rung
 }
 
-// ladderKind is the writer a ladderNode's node is of.
 type ladderKind uint8
 
 const (
@@ -71,7 +50,6 @@ func (k ladderKind) writer() string {
 	return WriterFrontmatter
 }
 
-// fallbackShape is the shape a Loss names for a node of the kind in its fallback.
 func (k ladderKind) fallbackShape() string {
 	switch k {
 	case ladderLinkTitle, ladderImageTitle, ladderCode:
@@ -82,56 +60,31 @@ func (k ladderKind) fallbackShape() string {
 	return "paragraph-text"
 }
 
-// ladderNode is one node of a top-level block holding one of the five writers' shapes, with its
-// ladder of rungs and the rung it stands at. path is its place under the block: the textblock
-// holding an inline node, whose children from to it is in the block's nearest spelling, or the
-// block itself (from -1).
 type ladderNode struct {
-	kind     ladderKind
-	blockID  string
-	path     []int
-	from, to int
-	// written is the node as written, a run of inline nodes or the block, and spelled its nearest
-	// spelling (written itself where spellWalk predicts no loss).
-	written, spelled []*Node
-	// texts is a code span's texts as written, each carriage return as the line feed it reads as
-	// (codeSpans), and returns whether the node holds a carriage return no spelling keeps.
-	texts   []string
-	returns bool
-	// nearest is the shapes the nearest spelling loses, and delimiter rungDelimiter's.
-	nearest   []string
-	delimiter string
-	ladder    []rung
-	at        int
-	// first is the rung the node starts at (startAt): a faithful node is never restored past it,
-	// so a node a parse read keeps the spelling its markdown wrote wherever that reads back.
-	first int
-	// bound reports that the document byte bound took the node to its fallback (documentSpeller.fit),
-	// and cutWhenBound that it stood lossy in a block the work bound stopped (stoppedShort) when the
-	// bound first took it, so it stays a node the stop cut (Loss.Cut).
+	kind                ladderKind
+	blockID             string
+	path                []int
+	from, to            int
+	written, spelled    []*Node
+	texts               []string
+	returns             bool
+	nearest             []string
+	delimiter           string
+	ladder              []rung
+	at                  int
+	first               int
 	bound, cutWhenBound bool
-	// untried reports that each faithful rung of the node writes a line no paragraph keeps
-	// (holdsUnkeptLine), or that the walk stopped judging before it judged them (spellBudget.judges):
-	// it starts at its first lossy rung, and no restore tries a faithful one.
-	untried bool
-	// trimmed reports that the node's removal took out the whitespace it exposed (removeEntry),
-	// which its loss names.
-	trimmed bool
-	// upper is the most bytes the node's fallback can save.
-	upper int
+	untried             bool
+	trimmed             bool
+	upper               int
 }
 
-// startAt starts the node at r, the rung the markdown it was parsed from writes it at
-// (sourceRungs), where r is on its ladder, and at its first choice otherwise.
 func (n *ladderNode) startAt(r rung) {
 	if at := slices.Index(n.ladder, r); at > 0 {
 		n.at, n.first = at, at
 	}
 }
 
-// startShared starts at its first choice each node a parse started past it (startAt) whose title
-// or code span's text another node of its block starts at another rung: a render reads one rung for
-// each such text of a block (spellRungs), so neither keeps the spelling its markdown wrote.
 func startShared(nodes []*ladderNode) {
 	starts := map[string]rung{}
 	shared := map[string]bool{}
@@ -153,9 +106,6 @@ func startShared(nodes []*ladderNode) {
 	}
 }
 
-// rungKeys is each text a render keys the node's rung by in its block (addRung): a title node's
-// titles and a code span's text, apart by kind, and none for a node untried, which no render reads
-// at a faithful rung.
 func (n *ladderNode) rungKeys() []string {
 	var keys []string
 	switch {
@@ -170,8 +120,6 @@ func (n *ladderNode) rungKeys() []string {
 	return keys
 }
 
-// keyedTitles is each of a title node's titles that a render keys its rung by: every one that is
-// not empty.
 func (n *ladderNode) keyedTitles() iter.Seq[string] {
 	return func(yield func(string) bool) {
 		for _, title := range n.titles() {
@@ -182,22 +130,12 @@ func (n *ladderNode) keyedTitles() iter.Seq[string] {
 	}
 }
 
-// startUntried sets the node at its first lossy rung where no faithful rung of its reads back in
-// any place (untried).
 func (n *ladderNode) startUntried(untried bool) {
 	if n.untried = untried; untried {
 		n.at = slices.IndexFunc(n.ladder, func(r rung) bool { return r >= rungNearest })
 	}
 }
 
-// oneHTMLConstruct reports whether value, read as inline content after a text, is exactly one
-// HTML node of that value. No faithful rung of an HTML value changes its bytes, and text written
-// after it cannot make it one node of the same value, so a value that is not reads back as other
-// nodes wherever a line holds it with other content; alone on its line it can still read back as
-// a block of HTML, which htmlLadder leaves to the walk's judgement. A value holding a carriage
-// return or a U+0000, which a read changes, and one whose read is refused, such as a later line a
-// directive's syntax opens, are not judged here: holdsUnkeptLine judges their lines. The spelling u
-// counts what it reads; once u stops judging (spellBudget.judges), no value is one.
 func oneHTMLConstruct(value string, u *spellBudget) bool {
 	if !u.judges() {
 		return false
@@ -212,9 +150,6 @@ func oneHTMLConstruct(value string, u *spellBudget) bool {
 	return err != nil || len(nodes) == 2 && nodes[1].Type == "html" && attrsOf[HTMLAttrs](nodes[1].Attrs.Core).Value.Value() == value
 }
 
-// breakLinePlace is where an HTML value stands as to the line a hard break opens: off it, on it, or
-// either, where only a code span's or an HTML value's line feed stands between the two, which ends
-// that line at that node's faithful rungs alone, so the other nodes' rungs decide.
 type breakLinePlace int
 
 const (
@@ -223,20 +158,6 @@ const (
 	eitherBreakLine
 )
 
-// holdsUnkeptLine reports whether text, a code span's (code) or an HTML value's at place, holds a
-// later line that no faithful rung of its writer keeps in its paragraph, whatever that paragraph
-// holds: each line between two line feeds, and a code span's last line too, before the backtick
-// every rung closes it with. A code span's rungs, and an HTML value's off the line a hard break
-// opens, write each later line raw, so such a line is unkept where codeLineReadsOn refuses it in the
-// node's containers (context) both after a line of one table cell and after a line of two, since
-// only a table's delimiter row reads otherwise for another line before it. In a list, a quote or a
-// footnote that line is lazy, which reads no setext underline, so there it is unkept only where it
-// is refused after such a line inside a quote as well. An HTML value on the line a hard break opens
-// has each later line written four columns in where that keeps it (writeInlineHTML), so there a
-// line is unkept only where no indentation keeps it: spaces and tabs alone, which end the paragraph,
-// a typed block's opening, and, where no quote's marker opens the line, any line the browser
-// editor's parser refuses as a directive (paragraphDirectiveReason). An HTML value either place may
-// hold is untried only where each holds an unkept line.
 func holdsUnkeptLine(text string, code bool, place breakLinePlace, context blockContext) bool {
 	lines := strings.Split(LineFeeds(text), "\n")
 	spellScanWork.Add(uint64(2 * len(text)))
@@ -279,8 +200,6 @@ func (n *ladderNode) rung() rung { return n.ladder[n.at] }
 
 func (n *ladderNode) faithful() bool { return n.rung() < rungNearest }
 
-// removal is the index of the node's removal on its ladder: its last rung where it has none (front
-// matter inside a block).
 func (n *ladderNode) removal() int {
 	if index := slices.Index(n.ladder, rungRemoval); index >= 0 {
 		return index
@@ -288,8 +207,6 @@ func (n *ladderNode) removal() int {
 	return len(n.ladder) - 1
 }
 
-// shapes is what the node loses at its rung: at its removal, or at a fallback that writes nothing
-// (removes), the node, and the whitespace its removal took out where it took any (trimmed).
 func (n *ladderNode) shapes() []string {
 	switch {
 	case n.removes() && n.trimmed:
@@ -307,14 +224,10 @@ func (n *ladderNode) shapes() []string {
 	return nil
 }
 
-// nearestLossy is the place in the node's ladder of its nearest spelling that loses it, its first
-// rung from rungNearest on, which every ladder holds: the spelling the work bound leaves it at.
 func (n *ladderNode) nearestLossy() int {
 	return slices.IndexFunc(n.ladder, func(r rung) bool { return r >= rungNearest })
 }
 
-// fallback is the place in the node's ladder of its fallback, or of its removal where it has none,
-// -1 for neither.
 func (n *ladderNode) fallback() int {
 	if index := slices.Index(n.ladder, rungFallback); index >= 0 {
 		return index
@@ -322,10 +235,8 @@ func (n *ladderNode) fallback() int {
 	return slices.Index(n.ladder, rungRemoval)
 }
 
-// movesToFallback reports whether the node stands before its fallback, which toFallback takes it to.
 func (n *ladderNode) movesToFallback() bool { return n.at < n.fallback() }
 
-// toFallback takes the node to its fallback, and reports whether that moved it.
 func (n *ladderNode) toFallback() bool {
 	moves := n.movesToFallback()
 	if moves {
@@ -334,22 +245,15 @@ func (n *ladderNode) toFallback() bool {
 	return moves
 }
 
-// movesPastFallback reports whether the node stands at its fallback or past it, below its last
-// rung, where a step past its fallback takes it one byte rung on.
 func (n *ladderNode) movesPastFallback() bool {
 	fallback := n.fallback()
 	return fallback >= 0 && n.at >= fallback && n.at < len(n.ladder)-1
 }
 
-// removes reports whether the node writes nothing at its rung: its removal, or an HTML value whose
-// text holds nothing a paragraph keeps at its fallback, which takes out what its removal takes out.
 func (n *ladderNode) removes() bool {
 	return n.rung() == rungRemoval || n.kind == ladderHTML && n.rung() == rungFallback && plainText(attrsOf[HTMLAttrs](n.written[0].Attrs.Core).Value.Value()) == ""
 }
 
-// bytesAt is the markdown an inline node writes at the at-th rung of its ladder, as far as the
-// bound's savings (savedBy) read it: its delimiters, the text it writes as it stands and its line
-// breaks, with no escape of a text it holds.
 func (n *ladderNode) bytesAt(at int) string {
 	held := n.at
 	n.at = at
@@ -415,8 +319,6 @@ func (n *ladderNode) bytesAt(at int) string {
 	return ""
 }
 
-// titleAt is a title as the node's rung writes it after a destination: none where it is empty or
-// taken out, each line break as its reference at rungReferences and as a space at its fallback.
 func (n *ladderNode) titleAt(title string) string {
 	switch r := n.rung(); {
 	case title == "" || r >= rungRemoval:
@@ -432,12 +334,10 @@ func (n *ladderNode) titleAt(title string) string {
 	return ` "` + title + `"`
 }
 
-// savedBy is how many bytes the node's step to the at-th rung of its ladder saves (bytesAt).
 func (n *ladderNode) savedBy(at int) int {
 	return len(n.bytesAt(n.at)) - len(n.bytesAt(at))
 }
 
-// titles is each title a title node writes: a link's, or an image's title and link title.
 func (n *ladderNode) titles() []string {
 	if n.kind == ladderLinkTitle {
 		link, _ := titledLinkBreak(n.written[0])
@@ -447,8 +347,6 @@ func (n *ladderNode) titles() []string {
 	return []string{image.Title.Value(), image.LinkTitle.Value()}
 }
 
-// codeKey is a code span's text as a render writes it: as written in a render of the tree as
-// given, and with each carriage return as its line feed in Spell's own.
 func (n *ladderNode) codeKey(asGiven bool) string {
 	if !asGiven {
 		text := strings.Join(n.texts, "")
@@ -463,8 +361,6 @@ func (n *ladderNode) codeKey(asGiven bool) string {
 	return text.String()
 }
 
-// ladderNodes is each node of block, written in its nearest spelling as spelled, that holds one
-// of the five writers' shapes, in document order, with its ladder. w is the walk that spelled it.
 func ladderNodes(spelled *Node, w *spellWalk) []*ladderNode {
 	var nodes []*ladderNode
 	writtenOf := func(node *Node) *Node {
@@ -536,13 +432,6 @@ func languageLadder(block *Node, path []int, blockID string) *ladderNode {
 	return n
 }
 
-// inlineLadders is the ladder nodes among textblock's inline nodes, by where each starts. prefix
-// is the most bytes its containers write ahead of a line, which a code span's or an HTML value's
-// later line written behind it adds, and context names those containers. An HTML value stands on
-// the line a hard break opens as htmlOnBreakLines finds it (walkBreakLines), in a paragraph outside
-// a table cell or in a heading of level one or two: on it where no line ending stands between the
-// two at the faithful rungs of the nodes between, and on either where only a code span's or an HTML
-// value's line feed does (breakLinePlace).
 func inlineLadders(textblock *Node, path []int, blockID string, prefix int, context blockContext, writtenOf func(*Node) *Node, w *spellWalk) []*ladderNode {
 	children := textblock.Children
 	var nodes []*ladderNode
@@ -630,17 +519,10 @@ func htmlLadder(written, spelled *Node, index, prefix int, place breakLinePlace,
 		n.ladder = append(n.ladder, rungNearest)
 	}
 	n.ladder = append(n.ladder, rungFallback)
-	// A value the walk keeps where it stands (nearestHTML) reads back there, a block of HTML alone on
-	// its line among them, which is no one inline construct and whose later lines no paragraph holds.
-	// Once the walk stops judging, one it did not keep starts untried with no parse, at the spelling
-	// the stop leaves it at (leaveUnread).
 	n.startUntried(spelled != written && (holdsUnkeptLine(value, false, place, context) || !oneHTMLConstruct(value, context.spelling)))
 	return n
 }
 
-// codeLadder is the ladder node of the code span of textblock's run of code text nodes from index,
-// or nil where the span holds no line break and no run of two backticks, which every render writes
-// as it is.
 func codeLadder(textblock *Node, index, prefix int, context blockContext, writtenOf func(*Node) *Node, w *spellWalk) *ladderNode {
 	children := textblock.Children
 	end := index
@@ -689,7 +571,6 @@ func codeLadder(textblock *Node, index, prefix int, context blockContext, writte
 	if breaks > 0 {
 		n.ladder = append(n.ladder, rungFallback)
 	}
-	// A run of several code nodes was not read from one span, so no one fence stands for it.
 	if len(written) == 1 {
 		n.startAt(written[0].source.code)
 	}
@@ -697,10 +578,6 @@ func codeLadder(textblock *Node, index, prefix int, context blockContext, writte
 	return n
 }
 
-// codeSourceRung is the rung codeLadder starts a code span holding text at, read from the fence
-// backticks its markdown opens and closes it with: rungDelimiter behind shortDelimiter's,
-// rungHeadingForm behind the first choice's in a heading written setext, and its first choice
-// otherwise. tally is the record of the parse's counts, nil for none (tallyKey).
 func codeSourceRung(text string, fence int, setext bool, tally *parseTally) rung {
 	switch {
 	case fence == longestRun(text, '`')+1:
@@ -715,10 +592,6 @@ func codeSourceRung(text string, fence int, setext bool, tally *parseTally) rung
 	return rungAsWritten
 }
 
-// shortDelimiter is rungDelimiter's delimiter for a code span holding text, or "" where the first
-// choice's, one backtick more than the longest run, is one or two backticks already, or where text
-// holds a run of one and a run of two. Where a parse asks, tally is the record of its counts
-// (tallyKey), nil for none.
 func shortDelimiter(text string, tally *parseTally) string {
 	if longestRun(text, '`') < 2 {
 		return ""
@@ -750,15 +623,11 @@ func shortDelimiter(text string, tally *parseTally) string {
 	return ""
 }
 
-// titledLinkBreak is the link mark of text node whose title holds a line break, and whether it has
-// one.
 func titledLinkBreak(node *Node) (Mark, bool) {
 	mark, _, titled := linkTitled(node, holdsLineBreak)
 	return mark, titled
 }
 
-// linkTitled is the first link mark of text node for whose title holds reports true, the bytes of
-// the titles it read, and whether it has one.
 func linkTitled(node *Node, holds func(title string) bool) (Mark, int, bool) {
 	read := 0
 	for _, mark := range node.Marks {
@@ -772,7 +641,6 @@ func linkTitled(node *Node, holds func(title string) bool) (Mark, int, bool) {
 	return Mark{}, read, false
 }
 
-// literalText is the text of a block holding text nodes alone: front matter, a code block.
 func literalText(block *Node) string {
 	var text strings.Builder
 	for _, child := range block.Children {

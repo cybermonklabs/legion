@@ -27,10 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// editAnswer is one build's whole answer to an edit through the edits route: the status, the code
-// and the error it served, the document's versions before and after, and the latest version's
-// markdown. Main's comes from main's harness (zz_mainholds.sh's TestZZMainEditAnswers), in the JSON
-// these tags name.
 type editAnswer struct {
 	Status         int    `json:"status"`
 	Code           string `json:"code"`
@@ -40,9 +36,6 @@ type editAnswer struct {
 	Stored         string `json:"stored"`
 }
 
-// mainEditAnswers is main's answer to each edit of the held edit row, by its row's name
-// ("readable", "misread"), from the JSON file SPELLINGJOB_MAIN_EDIT_ANSWERS names, which main's
-// harness writes in the same Job; nil where it names none, which fails the full run.
 func mainEditAnswers(t *testing.T) map[string]editAnswer {
 	t.Helper()
 	path := os.Getenv("SPELLINGJOB_MAIN_EDIT_ANSWERS")
@@ -63,8 +56,6 @@ func mainEditAnswers(t *testing.T) map[string]editAnswer {
 	return answers
 }
 
-// spellingEventCountsOf is each event of docs.SpellingEventsMetric registry serves, as /metrics
-// scrapes it.
 func spellingEventCountsOf(t *testing.T, registry *metrics.Registry) map[string]int {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -85,7 +76,6 @@ func spellingEventCountsOf(t *testing.T, registry *metrics.Registry) map[string]
 	return counts
 }
 
-// loggingJobServer is jobServer whose document service writes its lines to logger.
 func loggingJobServer(t *testing.T, settle time.Duration, logger *slog.Logger) (http.Handler, *docs.Service, model.Issue) {
 	t.Helper()
 	var service *docs.Service

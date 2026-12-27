@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// placeWatch polls a service's places every millisecond: the most held at once, and how long the
-// write that first waited for one waited.
 type placeWatch struct {
 	stop    chan struct{}
 	done    chan struct{}
@@ -27,7 +25,6 @@ type placeWatch struct {
 	waiting time.Time
 }
 
-// watchPlaces watches places until stop.
 func watchPlaces(places *spellPlaces) *placeWatch {
 	watch := &placeWatch{stop: make(chan struct{}), done: make(chan struct{})}
 	go func() {
@@ -56,15 +53,12 @@ func watchPlaces(places *spellPlaces) *placeWatch {
 	return watch
 }
 
-// end stops the watch and answers the most places held at once.
 func (w *placeWatch) end() int {
 	close(w.stop)
 	<-w.done
 	return w.most
 }
 
-// craftedRooms makes count documents of the service's database whose rooms hold tree(), each a
-// browser's write over "Start.", unsettled, the first artifactID.
 func craftedRooms(t *testing.T, service *Service, artifactID string, count int, tree func() *pmdoc.Node) []string {
 	t.Helper()
 	ids := []string{artifactID}
@@ -77,8 +71,6 @@ func craftedRooms(t *testing.T, service *Service, artifactID string, count int, 
 	return ids
 }
 
-// commentParagraph is a paragraph of count inline HTML comments, which reads back at its first
-// reading and whose reading pmdoc's parse counts (pmdoc.ParseWork, the walks to `-->`).
 func commentParagraph(count int) *pmdoc.Node {
 	var inline []*pmdoc.Node
 	for range count {
@@ -87,9 +79,6 @@ func commentParagraph(count int) *pmdoc.Node {
 	return &pmdoc.Node{Type: "paragraph", Children: inline}
 }
 
-// readSpelling is artifactID's room spelled as a read spells it (spellRead): the room's tree,
-// seeded from the document's latest stored version, spelled with no room within place, nil for
-// none.
 func readSpelling(t *testing.T, service *Service, artifactID string, place pmdoc.Place) pmdoc.DocumentSpelling {
 	t.Helper()
 	tree := liveTree(t, service, artifactID)
@@ -104,9 +93,6 @@ func readSpelling(t *testing.T, service *Service, artifactID string, place pmdoc
 	return spelling
 }
 
-// requireReadsAsRoomOrItsStop fails unless text, a read of artifactID's room, reads back as the
-// room's tree, or, where the work bound stopped the read's spelling, which its line names, as the
-// tree that spelling parses to (readSpelling). It reports whether the read took the second.
 func requireReadsAsRoomOrItsStop(t *testing.T, service *Service, logs interface{ String() string }, artifactID, text string) bool {
 	t.Helper()
 	back, err := pmdoc.ParseRendering(text)
@@ -231,9 +217,6 @@ func TestJobRowKeystrokesInCraftedRooms(t *testing.T) {
 		fmt.Sprintf("rooms=%d places=%d most_held=%d keys=%d stopped_reads=%d comment_reading=%d", len(ids), capacity, most, keys, stopped, reading))
 }
 
-// realShaped is a document of the real documents' shape, built here with no production text, at
-// about target bytes of first choice: plain paragraphs and candidates paragraphs holding a title
-// that does not read back at its first reading, which markdown spells.
 func realShaped(t *testing.T, target, candidates int) *pmdoc.Node {
 	t.Helper()
 	plain := len(pmdoctest.PlainParagraph().Children[0].Text) + len("\n\n")
@@ -250,8 +233,6 @@ func realShaped(t *testing.T, target, candidates int) *pmdoc.Node {
 	return doc
 }
 
-// realShapedRoom is a room of the service holding realShaped's document over "Start.", which keeps
-// no rendering, and the time of the test's own spelling of it.
 func realShapedRoom(t *testing.T, service *Service, artifactID string) time.Duration {
 	t.Helper()
 	doc := realShaped(t, jobSize(914903, 128<<10), 13)
@@ -432,9 +413,6 @@ func TestJobRowARealWriteBesideAStreamOfReads(t *testing.T) {
 		tries, err := editRequestOf(service, real, []model.EditOp{{Op: "insert", After: "end", Markdown: "Real write."}})
 		written <- realWrite{tries, err}
 	}()
-	// The write waits for its place at most waitBound, and then spells within H and the hold path's
-	// bound: past both and a margin, it is still waiting for its place, which the stream would keep
-	// from it for as long as the stream runs.
 	var wrote realWrite
 	select {
 	case wrote = <-written:

@@ -75,14 +75,10 @@ func OtherRenderer(stamp *int) bool {
 	return stamp == nil || *stamp != RendererVersion
 }
 
-// readBackWritten is what doc's rendering reads back as, its tables' spans adding at most spanCells
-// cells, with the markdown it read back, so a caller that stores that markdown shares this reading
-// of it.
 func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
 	return readBackWrittenIn(doc, spanCells, nil)
 }
 
-// readBackWrittenIn is readBackWritten making its search through q (searcher).
 func readBackWrittenIn(doc *Node, spanCells int, q *searcher) (WrittenReadBack, error) {
 	r, err := renderIn(doc, spanCells, q)
 	if err != nil {
@@ -91,8 +87,6 @@ func readBackWrittenIn(doc *Node, spanCells int, q *searcher) (WrittenReadBack, 
 	return readStoredIn(doc, r.b.String(), q)
 }
 
-// readStoredIn is what markdown, the text a write stores as doc, reads back as, read through q's
-// memo, which every read of the same bytes in the write shares (writeMemo.read).
 func readStoredIn(doc *Node, markdown string, q *searcher) (WrittenReadBack, error) {
 	back, err := q.reads().parseRendering(markdown)
 	return WrittenReadBack{Markdown: markdown, Tree: back}, renderedNesting(doc, err)
@@ -107,9 +101,6 @@ func newMisread(before, after *Node, spanCells int) (misread, error) {
 	return newMisreadIn(before, after, spanCells, nil)
 }
 
-// newMisreadIn is newMisread making its searches through q (searcher). A block of after that a
-// stop at q's work bound or deadline left in its nearest spelling is not judged (searcher.cut): the
-// write's spelling stores it with that loss.
 func newMisreadIn(before, after *Node, spanCells int, q *searcher) (misread, error) {
 	readAfter, err := readBackWrittenIn(after, spanCells, q)
 	if err != nil && !errors.Is(err, ErrSchema) {
@@ -160,9 +151,6 @@ func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused er
 	return documentMisreadIn(doc, nil)
 }
 
-// documentMisreadIn is documentMisread making its search through q (searcher). A block that a stop
-// at q's work bound or deadline left in its nearest spelling is not judged (searcher.cut): the
-// write's spelling stores it with that loss.
 func documentMisreadIn(doc *Node, q *searcher) (read WrittenReadBack, found misread, refused error, err error) {
 	r, err := renderIn(doc, maxSpanCells, q)
 	if err != nil {
@@ -223,8 +211,6 @@ type misread struct {
 	spreadAlone               bool
 }
 
-// misreads lists the blocks under want, a block as written, that read back otherwise in got, in
-// document order (walkMisreads).
 func misreads(want, got *Node, ignore skip) []misread {
 	var found []misread
 	add := func(id, differs, kind, reason string) {
@@ -256,13 +242,6 @@ func misreads(want, got *Node, ignore skip) []misread {
 	return found
 }
 
-// walkMisreads calls visit with each block under want, a block as written, that reads back
-// otherwise in got, in document order and each as far down as the two still pair: children pair
-// one to one when both hold as many, and otherwise as alignChildren pairs them. It gives the
-// block's path of child indexes from want, which visit copies to keep, the block as written, the
-// block it reads back as with how the two differ (selfDifference), or nil and why for a child
-// pairChildren pairs with nothing. Under a block whose kind differs, and inside a textblock, it
-// looks no further.
 func walkMisreads(want, got *Node, ignore skip, visit func(path []int, want, got *Node, own ownDifference, unpaired string)) {
 	var path []int
 	var walk func(want, got *Node)
@@ -349,14 +328,14 @@ func differingSpan(wanted, read string) string {
 	return fmt.Sprintf("%q as %q", string(w[prefix:len(w)-suffix]), string(r[prefix:len(r)-suffix]))
 }
 
-func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
-	out, _ := agreeWithReadBackIn(before, doc, first, last, halves, nil)
-	return out
+// Agreement brings the top-level blocks of doc from first to last, written over before, to what
+// doc's markdown reads back as.
+type Agreement func(before, doc *Node, first, last int, halves bool) (*Node, error)
+
+func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) (*Node, error) {
+	return agreeWithReadBackIn(before, doc, first, last, halves, nil)
 }
 
-// agreeWithReadBackIn is AgreeWithReadBack making its searches through q (searcher): a lookup-only
-// view's *NeedsSpelling is its error, and any other failure of a read-back leaves the spreads as
-// AgreeWithReadBack leaves them.
 func agreeWithReadBackIn(before, doc *Node, first, last int, halves bool, q *searcher) (*Node, error) {
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
 	for index := first; index <= last; index++ {
@@ -408,9 +387,6 @@ func agreeWithReadBackIn(before, doc *Node, first, last int, halves bool, q *sea
 	return out, nil
 }
 
-// staleSpreadsIn is the block ids of before's lists and list items whose spread already read back
-// otherwise (spreadIDs), and whether before read back, its search made through q (searcher), with a
-// lookup-only view's *NeedsSpelling as its error.
 func staleSpreadsIn(before *Node, q *searcher) (map[string]bool, bool, error) {
 	read, err := readBackWrittenIn(before, maxSpanCells, q)
 	if need := (*NeedsSpelling)(nil); errors.As(err, &need) {

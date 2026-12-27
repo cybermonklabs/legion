@@ -22,18 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The rows of c-round-trip that run in a build Job with production's CPU and memory limits, and in
-// the issue pod for the ratio of the two times. Each write prints one line `JOBROW <row> key=value
-// ...`: its path, each spelling its run kept with its work (the unit, bytes), its work bound and
-// whether the bound stopped it or it took the hold path, its server time, the owner-lock holds of
-// the write summed, GOMAXPROCS, the container's CPU and memory limits and the machine (jobNode).
-// The rows run at their full size where SPELLINGJOB_FULL=1, as the Job runs them, and reduced
-// otherwise.
-
-// jobFull reports whether the rows run at their full size.
 func jobFull() bool { return os.Getenv("SPELLINGJOB_FULL") == "1" }
 
-// jobSize is full at the rows' full size and reduced otherwise.
 func jobSize[T any](full, reduced T) T {
 	if jobFull() {
 		return full
@@ -41,8 +31,6 @@ func jobSize[T any](full, reduced T) T {
 	return reduced
 }
 
-// jobInt is the environment variable name as a positive whole number where it is one, otherwise
-// fallback.
 func jobInt(name string, fallback int) int {
 	if value, err := strconv.Atoi(os.Getenv(name)); err == nil && value > 0 {
 		return value
@@ -50,9 +38,6 @@ func jobInt(name string, fallback int) int {
 	return fallback
 }
 
-// mainHold is main's owner-lock hold for the write a row names, as SPELLINGJOB_MAIN_HOLDS gives it
-// ("name=ms,name=ms"). It is measured at main on the machine the row runs on, so a row that holds
-// its write to main's hold and 250 ms fails without it.
 func mainHold(t *testing.T, name string) time.Duration {
 	t.Helper()
 	for _, pair := range strings.Split(os.Getenv("SPELLINGJOB_MAIN_HOLDS"), ",") {
@@ -64,8 +49,6 @@ func mainHold(t *testing.T, name string) time.Duration {
 	return 0
 }
 
-// mainHoldValue reads milliseconds from either the recorded holds or the paired main command.
-// NaN would pass the hold comparison; both sources must leave room for its 250 ms allowance.
 func mainHoldValue(t *testing.T, source, row, raw string) time.Duration {
 	t.Helper()
 	hold, ok := parseMainHold(raw)
@@ -116,8 +99,6 @@ func TestMainHoldValueRejectsUnrepresentableComparisonBounds(t *testing.T) {
 	}
 }
 
-// cgroupLimits is the container's CPU limit (cgroup v2's cpu.max, else v1's quota and period) and
-// memory limit (memory.max, else v1's limit_in_bytes), as the files hold them.
 func cgroupLimits() (cpu, memory string) {
 	read := func(path string) string {
 		raw, err := os.ReadFile(path)
@@ -144,8 +125,6 @@ func cgroupLimits() (cpu, memory string) {
 	return cpu, memory
 }
 
-// jobNode is the machine a row runs on: the node name the Job's environment gives (NODE_NAME,
-// "-" without one) and the CPU model /proc/cpuinfo names.
 func jobNode() string {
 	name := os.Getenv("NODE_NAME")
 	if name == "" {
@@ -163,22 +142,12 @@ func jobNode() string {
 	return name + ", " + model
 }
 
-// raisedH is the places' deadline of a reference write and of the work-bound rows (workBoundService):
-// 3 × H, so the work bound stops the write rather than the hold path at H.
 const raisedH = 3 * holdBound
 
-// slowedRatios is, by its crafted paragraphs, how many times its reference room write
-// (referenceRoomWrite) a near-bound document's write slowed past H may work after H, both written
-// in the same process.
 var slowedRatios = map[int]float64{25: 0.355, 40: 0.387}
 
-// referenceWrite is the 25-paragraph near-bound document's room write time on the build node H was
-// set from; a row's machine factor (machineFactor) is its own room write of that document over this.
 const referenceWrite = 14070 * time.Millisecond
 
-// referenceRoomWrite writes doc, unslowed, into the room of a fresh document whose places' deadline
-// is raisedH, and answers its settlement's time from its start to its commit: the reference a
-// slowed write's bound scales by.
 func referenceRoomWrite(t *testing.T, doc *pmdoc.Node) time.Duration {
 	t.Helper()
 	service, artifactID, _, _ := workBoundService(t)
@@ -188,30 +157,22 @@ func referenceRoomWrite(t *testing.T, doc *pmdoc.Node) time.Duration {
 	return time.Since(started)
 }
 
-// referenceFields are the fields naming a line's reference write: its path, its H and its time.
 func referenceFields(reference time.Duration) string {
 	return fmt.Sprintf("reference_path=room reference_h_ms=%d reference_ms=%d", raisedH.Milliseconds(), reference.Milliseconds())
 }
 
-// machineFactor writes the 25-paragraph near-bound document as a reference room write and answers
-// that write's time and the machine factor f, its time over referenceWrite.
 func machineFactor(t *testing.T) (time.Duration, float64) {
 	t.Helper()
 	reference := referenceRoomWrite(t, pmdoctest.NearBoundDocument(t, 25))
 	return reference, float64(reference) / float64(referenceWrite)
 }
 
-// scaledHoldPath is the hold path's bound scaled by the machine factor f.
 func scaledHoldPath(f float64) time.Duration { return time.Duration(f * float64(holdPathBound)) }
 
-// factorFields are the fields of a line judged by the machine factor: the reference write, f, and
-// the bound.
 func factorFields(reference time.Duration, f float64, bound time.Duration) string {
 	return fmt.Sprintf("%s f=%.3f bound_ms=%d", referenceFields(reference), f, bound.Milliseconds())
 }
 
-// jobSpelling is one spelling a write's run kept (SpellingsForTest), with the goroutine that ran
-// the run (goroutineID), which names the settlement it belongs to.
 type jobSpelling struct {
 	artifactID, path string
 	spelling         pmdoc.DocumentSpelling
@@ -219,18 +180,14 @@ type jobSpelling struct {
 	goroutine        uint64
 }
 
-// jobHold is one owner-lock hold of a write under a spelling run (OwnerLockHoldsForTest).
 type jobHold struct{ start, end time.Time }
 
-// jobRecord is what the writes of a row left: their owner-lock holds and their runs' spellings.
 type jobRecord struct {
 	mu        sync.Mutex
 	holds     []jobHold
 	spellings []jobSpelling
 }
 
-// recordJob records every owner-lock hold and every kept spelling of the process until the test
-// ends.
 func recordJob(t *testing.T) *jobRecord {
 	t.Helper()
 	record := &jobRecord{}
@@ -251,7 +208,6 @@ func recordJob(t *testing.T) *jobRecord {
 	return record
 }
 
-// take answers and forgets what the record holds.
 func (r *jobRecord) take() ([]jobHold, []jobSpelling) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -260,7 +216,6 @@ func (r *jobRecord) take() ([]jobHold, []jobSpelling) {
 	return holds, spellings
 }
 
-// summed is holds' total.
 func summed(holds []jobHold) time.Duration {
 	var total time.Duration
 	for _, hold := range holds {
@@ -269,19 +224,14 @@ func summed(holds []jobHold) time.Duration {
 	return total
 }
 
-// jobWrite is one write of a row as its line prints it.
 type jobWrite struct {
-	path  string
-	took  time.Duration
-	holds []jobHold
-	// settlements is how many settlements a room write ran until one versioned it, 0 for a write
-	// that is no settlement.
+	path        string
+	took        time.Duration
+	holds       []jobHold
 	settlements int
 	spellings   []jobSpelling
 }
 
-// stopped reports whether the work bound stopped one of the write's spellings, and held whether
-// one took the hold path.
 func (w jobWrite) stopped() bool {
 	for _, s := range w.spellings {
 		if s.spelling.Stopped {
@@ -300,7 +250,6 @@ func (w jobWrite) held() bool {
 	return false
 }
 
-// printRow prints w's line, extra adding key=value fields of the row's own.
 func printRow(row string, w jobWrite, extra ...string) {
 	var works, bounds, atStop []string
 	for _, s := range w.spellings {
@@ -323,7 +272,6 @@ func printRow(row string, w jobWrite, extra ...string) {
 		runtime.GOMAXPROCS(0), os.Getenv("GOMEMLIMIT"), cpu, memory, jobNode(), jobFull(), strings.Join(extra, " "))
 }
 
-// jobLines is the lines of logs that hold message and name artifactID.
 func jobLines(logs *storetest.LockedLog, message, artifactID string) []string {
 	var lines []string
 	for line := range strings.Lines(linesHolding(linesHolding(logs.String(), message), "artifact="+artifactID+" ")) {
@@ -332,19 +280,10 @@ func jobLines(logs *storetest.LockedLog, message, artifactID string) []string {
 	return lines
 }
 
-// referencesTitle is a link title to https://u.test written in double quotes, the spelling the
-// title ladder's references rung writes, which an upload's parse starts the title at.
 var referencesTitle = regexp.MustCompile(`\(https://u\.test "([^"]*)"\)`)
 
-// seedlessBlocks is each crafted block's seedless markdown (seedlessBlock), by its first choice.
 var seedlessBlocks sync.Map
 
-// seedlessUpload is doc's markdown as an upload carries it with its candidates written in spellings
-// that seed nothing (pmdoc's sourceRungs), so that the upload's speller starts each at its first
-// choice: each block holding no candidate at its first choice, and each block holding one as its
-// spelling with no work bound standing (seedlessBlock). Where that passes pmdoc.MaxDocumentBytes,
-// which the upload route refuses before it parses the body, it leaves out plain blocks from the
-// document's start until it fits.
 func seedlessUpload(t *testing.T, doc *pmdoc.Node) string {
 	t.Helper()
 	blocks := make([]string, 0, len(doc.Children))
@@ -377,10 +316,6 @@ func seedlessUpload(t *testing.T, doc *pmdoc.Node) string {
 	return upload
 }
 
-// seedlessBlock is block's markdown in a spelling the work bound does not stop, which a document
-// padded with plain paragraphs gives it, its titles written in single quotes, which no rung writes
-// (pmdoc's titleSourceRung reads the references rung's double quotes alone). Its parse is the one
-// of that spelling.
 func seedlessBlock(t *testing.T, block *pmdoc.Node, first string) string {
 	t.Helper()
 	if markdown, kept := seedlessBlocks.Load(first); kept {
@@ -414,8 +349,6 @@ func seedlessBlock(t *testing.T, block *pmdoc.Node, first string) string {
 	return seedless
 }
 
-// eventCountsOf is SpellingEventsMetric's counts on registry, nil-safe for a row that registered
-// none.
 func eventCountsOf(t *testing.T, registry *metrics.Registry) map[string]int {
 	t.Helper()
 	if registry == nil {
@@ -424,7 +357,6 @@ func eventCountsOf(t *testing.T, registry *metrics.Registry) map[string]int {
 	return spellingEventCounts(t, registry)
 }
 
-// countsField is counts as a row's field.
 func countsField(counts map[string]int) string {
 	var fields []string
 	for _, event := range spellingEvents {

@@ -1359,8 +1359,6 @@ func TestAReplaceWithAReferenceLinkIsSpelledInline(t *testing.T) {
 		})
 	}
 	t.Run("a batch pays for each spelling", func(t *testing.T) {
-		// One replace spells just over half of what one write may add, so one is stored and
-		// the second of two in one batch passes the bound.
 		address := "https://example.com/" + strings.Repeat("a", 980)
 		uses := pmdoc.MaxDocumentBytes/len(address)/2 + 1
 		with := strings.Repeat("[r] ", uses) + "\n\n[r]: " + address + "\n"

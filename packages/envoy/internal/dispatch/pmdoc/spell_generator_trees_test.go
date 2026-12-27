@@ -11,29 +11,15 @@ import (
 	"testing"
 )
 
-// The seeded trees are each of the five writers' nodes (a link's, an image's and a linked image's
-// title, a code span, an HTML value, a code block's language and front matter) in each place a
-// writer's node can stand, beside text that opens a block or a construct wherever a spelling of the
-// node, or its removal, brings that text to a line start or beside a delimiter, drawn from a fixed
-// seed; and fixed trees, each a shape whose lines a spelling must judge as they stand in place.
-// This file uses only API that commit 3161ca6b, the release before the writers' spellings, has too,
-// so that a run there writes that release's bytes for each tree (TestWriteBaseBytesGoldens).
-
-// seededGoldensDir holds a golden file for each group of seeded trees (seededGroups).
 var seededGoldensDir = filepath.Join("testdata", "basebytes")
 
-// seededGroups are the golden files' groups, in the order seededTrees makes their trees.
 var seededGroups = []string{"fixed", "title", "code", "html", "language", "frontmatter"}
 
-// seededSeed is the generator's seed, and seededVariants how many trees it draws of each writer's
-// node in each place.
 const (
 	seededSeed     = 1
 	seededVariants = 8
 )
 
-// seededSource is splitmix64, written out so that the trees the golden files hold change with no
-// release of Go.
 type seededSource struct{ state uint64 }
 
 func (s *seededSource) intn(n int) int {
@@ -46,12 +32,6 @@ func (s *seededSource) intn(n int) int {
 
 func seededPick[T any](s *seededSource, choices []T) T { return choices[s.intn(len(choices))] }
 
-// seededLines are the lines a writer's text is made of: plain text, a blank line, indented lines,
-// lines that open a block at a line start or after the line above them (a heading, a setext
-// underline, a rule, list items empty and not, an ordered item 10., a quote, fences and a code
-// span's backticks, an HTML block of each kind, table rows of one to three cells, a typed block's
-// colons, a footnote's and a link's definition), and lines that join a delimiter run, an entity, an
-// escape or a title's delimiter with the text beside them.
 var seededLines = []string{
 	"a", "b c", "", " ", "  b", "    code", "\tb",
 	"# b", "## c", "===", "---", "***", "- b", "+ b", "* b", "*", "-", "1.", "1. b", "10. b", "2) b", "> d",
@@ -62,46 +42,25 @@ var seededLines = []string{
 	"a\\", "&", "&amp;", "a*", "*b", "**", "_", "~~", "\"", "'", ")",
 }
 
-// seededLineBreaks are the breaks between a writer's lines, the carriage returns the browser editor
-// can hold among them.
 var seededLineBreaks = []string{"\n", "\n", "\n", "\r\n", "\r"}
 
-// seededHTMLValues are HTML values that are one construct of each kind, and values that are none.
 var seededHTMLValues = []string{
 	"<b>", "</b>", "<span>", "<x>", `<a id="x">`, "<br/>", "<div>", "<!-- c -->", "<?p?>", "<!x>", "<![CDATA[x]]>",
 	"~~~", "#\n", "   # b\r", "***\n  ", "<\ufeffa", "<span\rtitle=\"x\">", "x", "<",
 }
 
-// seededLanguages are languages a fence writes as they stand, and languages it writes escaped, with
-// a reference, over lines, or under a fence of the other character.
 var seededLanguages = []string{"a", "c++", "a b", "a\tb", "~note", "~~a`b", "a\n`", "a\\b", "a&b", "&amp;", "a\nb", "a\rb", "`", " a", "a "}
 
-// seededCodeTexts are a code block's text, among them runs of a fence's characters.
 var seededCodeTexts = []string{"x", "~~~", "```", "~~~~~~~~~~", "````", "a\n~~~\nb", "x\n```"}
 
-// seededFrontmatterTexts are front matter between its fences and without them.
 var seededFrontmatterTexts = []string{"x", "---\na: 1\n---", "---\n---\n- one\n---", "---\na\rb\n---", "---\r\na: 1\r\n---", "\ufeffx", "---\na\nb\n---"}
 
-// seededLongLine is a line of 1,030 bytes whose pipes, past its first 1,024 bytes, make it a
-// table's head row of two or three cells where the line after it is a delimiter row of as many.
 var seededLongLine = strings.Repeat("a", 1024) + " | b |"
 
-// seededBefore is text a writer's node follows in its textblock: text that a fence, a heading, a
-// list marker, a table row, a setext underline or a delimiter run opens where the node's spelling
-// or removal brings what follows it beside that text, a line before it, and seededLongLine.
 var seededBefore = []string{"see ", "~~~ see ", "# ", "- ", "10. ", "~~~ ", "a | b ", "===", "a*", "**", "x ", "!", "a\n", "<x>\n", seededLongLine}
 
-// seededAfter is text that follows a writer's node in its textblock: text that opens a heading, a
-// list item, a setext underline, a delimiter row, a fence or a delimiter run where the node's
-// spelling or removal brings it to a line start or beside the text before the node, on the node's
-// last line and on a line after it, and seededLongLine.
 var seededAfter = []string{" y", "*b", " #", "# b", "- b", "===", "|-|-|", "~~~", "\n===", "\n- b", "\n|-|-|", "\n# b", "\n~~~", "\n10. b", seededLongLine}
 
-// seededContext is a place a writer's inline nodes stand: blocks is the document's blocks with
-// inline, the nodes and the text around them, in its textblock. opens marks a place where the nodes
-// open their textblock, or follow its hard break, and closes one where they end it. oneLine marks a
-// textblock of one line, a table cell, whose text around the nodes holds no line feed, which reads
-// back otherwise there in every release.
 type seededContext struct {
 	name                   string
 	opens, closes, oneLine bool
@@ -140,7 +99,6 @@ var seededContexts = []seededContext{
 	{name: "table cell", oneLine: true, blocks: func(inline []*Node) []*Node { return []*Node{seededTable(inline...)} }},
 }
 
-// seededInlineWriters are the writers whose nodes stand in a textblock, each drawing its node.
 var seededInlineWriters = []struct {
 	group, name string
 	node        func(g *seededGenerator) *Node
@@ -154,7 +112,6 @@ var seededInlineWriters = []struct {
 	{"html", "html value", func(g *seededGenerator) *Node { return seededHTML(g.htmlValue()) }},
 }
 
-// seededTree is a tree of the generator, its name, and the group whose golden file holds it.
 type seededTree struct {
 	group, name string
 	tree        *Node
@@ -166,7 +123,6 @@ type seededGenerator struct {
 	trees  []seededTree
 }
 
-// seededTrees is every seeded tree, in the order of seededGroups.
 func seededTrees(t testing.TB) []seededTree {
 	t.Helper()
 	g := &seededGenerator{t: t, source: seededSource{state: seededSeed}}
@@ -179,8 +135,6 @@ func seededTrees(t testing.TB) []seededTree {
 			}
 		}
 	}
-	// A code block stands in each container a place holds it in, after the textblock there, or
-	// before it where the place opens the textblock; and before or after a heading or a table.
 	for _, context := range seededContexts {
 		for variant := range seededVariants {
 			code := seededCodeBlock(g.language(), seededPick(&g.source, seededCodeTexts))
@@ -189,7 +143,6 @@ func seededTrees(t testing.TB) []seededTree {
 			g.add("language", fmt.Sprintf("language/%s/%d", context.name, variant), g.later(blocks)...)
 		}
 	}
-	// Front matter opens the document, before each place.
 	for _, context := range seededContexts {
 		for variant := range seededVariants {
 			front := seededFrontmatter(g.frontmatterText())
@@ -200,11 +153,6 @@ func seededTrees(t testing.TB) []seededTree {
 	return g.trees
 }
 
-// fixed adds the fixed trees: shapes whose lines a writer must judge after the line above them as
-// written, beside the line-start escape held before them, past a line's 1,024th byte, after a hard
-// break or a lone complete tag; fallbacks no longer than the base's bytes for their node; text an
-// HTML value is written as that its textblock reads back otherwise; and a short node between two
-// texts that join into a delimiter run without it.
 func (g *seededGenerator) fixed() {
 	see := func(node *Node) *Node { return seededParagraph(seededText("see "), node) }
 	link := func(title string) *Node { return seededLink("x", title) }
@@ -253,7 +201,6 @@ func (g *seededGenerator) fixed() {
 	add("front matter that is not the first block", seededParagraph(text("x")), seededFrontmatter("---\na: 1\n---"))
 }
 
-// add adds the tree of blocks, each block given an id of its own, as its JSON reads it back.
 func (g *seededGenerator) add(group, name string, blocks ...*Node) {
 	g.t.Helper()
 	tree := &Node{Type: "doc", Children: blocks}
@@ -273,7 +220,6 @@ func (g *seededGenerator) add(group, name string, blocks ...*Node) {
 	g.trees = append(g.trees, seededTree{group: group, name: name, tree: read})
 }
 
-// text is a writer's text: one to four lines.
 func (g *seededGenerator) text() string {
 	var text strings.Builder
 	for line := range 1 + g.source.intn(4) {
@@ -288,8 +234,6 @@ func (g *seededGenerator) text() string {
 	return text.String()
 }
 
-// htmlValue is an HTML value: one of seededHTMLValues, a tag whose attribute or a comment that holds
-// a writer's lines, the opening of a tag before them, or the lines alone.
 func (g *seededGenerator) htmlValue() string {
 	switch g.source.intn(5) {
 	case 0:
@@ -321,9 +265,6 @@ func (g *seededGenerator) frontmatterText() string {
 	return g.text()
 }
 
-// around is nodes with text before them, where the place lets any stand there, and after them,
-// where it lets any follow, each drawn or left out; or the text a alone where that leaves nothing.
-// No text ends its textblock in a line feed, which reads back as nothing in every release.
 func (g *seededGenerator) around(context seededContext, nodes ...*Node) []*Node {
 	text := func(choices []string) *Node {
 		drawn := seededPick(&g.source, choices)
@@ -353,8 +294,6 @@ func (g *seededGenerator) around(context seededContext, nodes ...*Node) []*Node 
 	return inline
 }
 
-// later is blocks with a paragraph after them, drawn or left out: a block that runs past the
-// writer's own can take it in.
 func (g *seededGenerator) later(blocks []*Node) []*Node {
 	if g.source.intn(3) == 0 {
 		return append(blocks, seededParagraph(seededText("after")))
@@ -362,9 +301,6 @@ func (g *seededGenerator) later(blocks []*Node) []*Node {
 	return blocks
 }
 
-// seededPlaceBlock is blocks with block beside the block holding marker, in the nearest container
-// around marker that holds blocks: after it, or before it where before says so; and with inline in
-// marker's place. A list item holding the two is spread, as a parse reads the blank line between.
 func seededPlaceBlock(blocks []*Node, marker, block *Node, before bool, inline []*Node) []*Node {
 	doc := &Node{Type: "doc", Children: blocks}
 	var path []*Node
@@ -419,8 +355,6 @@ func seededHardBreak() *Node {
 
 func seededQuote(children ...*Node) *Node { return &Node{Type: "blockquote", Children: children} }
 
-// seededItem is a tight list item with the attributes a parse reads one with, in either kind of
-// list.
 func seededItem(children ...*Node) *Node {
 	return &Node{Type: "list_item", Attrs: seededItemAttrs(false), Children: children}
 }
@@ -437,7 +371,6 @@ func seededOrderedList(order int, items ...*Node) *Node {
 	return &Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(float64(order)), Spread: Some(false)}}, Children: items}
 }
 
-// seededFootnote is a paragraph referring to the footnote n and n's definition holding children.
 func seededFootnote(children ...*Node) []*Node {
 	label := Attrs{Core: FootnoteAttrs{Label: Some("n")}}
 	return []*Node{
@@ -450,7 +383,6 @@ func seededCallout(children ...*Node) *Node {
 	return &Node{Type: "callout", Attrs: Attrs{Block: BlockValues{"kind": "note", "title": "T"}}, Children: children}
 }
 
-// seededTable is a table of one column, its head h, with inline in its one cell.
 func seededTable(inline ...*Node) *Node {
 	cell := Attrs{Core: TableCellAttrs{Alignment: Null[string](), Colspan: Some(1.0), Colwidth: Null[[]float64](), Rowspan: Some(1.0)}}
 	return &Node{Type: "table", Children: []*Node{
@@ -467,8 +399,6 @@ func seededImage(title string) *Node {
 	return &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("i.png"), Alt: Some("x"), Title: Some(title)}}}
 }
 
-// seededLinkedImage is an image with a link around it, built from its attributes by name: the
-// release before declares neither link nor linkTitle on an image, and keeps them as it reads them.
 func seededLinkedImage(title, link, linkTitle any) *Node {
 	return &Node{Type: "image", Attrs: decodeNodeAttrs("image", map[string]any{"src": "i.png", "alt": "x", "title": title, "link": link, "linkTitle": linkTitle}, false, false)}
 }
@@ -489,8 +419,6 @@ func seededFrontmatter(text string) *Node {
 	return &Node{Type: "frontmatter", Children: []*Node{seededText(text)}}
 }
 
-// seededGolden is a tree of a golden file: its name, the tree, and the release before's rendering of
-// it with its block offsets.
 type seededGolden struct {
 	Name     string          `json:"name"`
 	Tree     json.RawMessage `json:"tree"`
@@ -498,8 +426,6 @@ type seededGolden struct {
 	Offsets  json.RawMessage `json:"offsets"`
 }
 
-// seededJSON is value's JSON as the golden files hold it: compact, its HTML as it is rather than
-// escaped.
 func seededJSON(t testing.TB, value any) []byte {
 	t.Helper()
 	var out bytes.Buffer
@@ -511,7 +437,6 @@ func seededJSON(t testing.TB, value any) []byte {
 	return bytes.TrimSuffix(out.Bytes(), []byte("\n"))
 }
 
-// readSeededGoldens is every golden of testdata/basebytes, in the order of seededGroups.
 func readSeededGoldens(t testing.TB) []seededGolden {
 	t.Helper()
 	var goldens []seededGolden

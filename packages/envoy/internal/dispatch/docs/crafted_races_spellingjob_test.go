@@ -26,8 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// typist is a browser's own document, synced from a room once, typing at the end of one top-level
-// paragraph's text and sending each keystroke to the room as a peer's update.
 type typist struct {
 	mu     sync.Mutex
 	peer   *crdt.Doc
@@ -35,8 +33,6 @@ type typist struct {
 	update []byte
 }
 
-// newTypist syncs a browser from artifactID's resident room, typing into its block-th top-level
-// block, a paragraph.
 func newTypist(t *testing.T, service *Service, artifactID string, block int) *typist {
 	t.Helper()
 	room := service.srv.GetDoc(artifactID)
@@ -61,7 +57,6 @@ func newTypist(t *testing.T, service *Service, artifactID string, block int) *ty
 	return typing
 }
 
-// key types keys at the end of the typist's text and applies the update to the room, as a peer's.
 func (p *typist) key(service *Service, artifactID, keys string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -73,7 +68,6 @@ func (p *typist) key(service *Service, artifactID, keys string) error {
 	return crdt.ApplyUpdateV1(room, p.update, "peer")
 }
 
-// editRequestOf is editRequest's request with its error answered, for a goroutine of a row's own.
 func editRequestOf(service *Service, artifactID string, ops []model.EditOp) (tries int, err error) {
 	var tryErr error
 	err = service.SpellingTries(context.Background(), func(ctx context.Context) {
@@ -85,12 +79,6 @@ func editRequestOf(service *Service, artifactID string, ops []model.EditOp) (tri
 	return tries, errors.Join(err, tryErr)
 }
 
-// steadyDocument is the steady-edit row's document, built here with no production text at about
-// the first choice of the larger real document (914,903 bytes; 128 KiB at the reduced size): plain
-// paragraphs, crafted crafted paragraphs among them, a paragraph holding an HTML value no markdown
-// spells, which the first settlement repairs (htmlAfterText), a paragraph an API edit changes, and
-// a paragraph the bursts type into, last. Its candidate blocks are crafted and one, 13 at the full
-// size as the larger real document's.
 func steadyDocument(t *testing.T, target, crafted int) *pmdoc.Node {
 	t.Helper()
 	doc := nearBoundAt(t, target, crafted)
@@ -99,21 +87,14 @@ func steadyDocument(t *testing.T, target, crafted int) *pmdoc.Node {
 	return doc
 }
 
-// steadyRun is one settlement run of the steady-edit row: from its start to its last
-// transaction's end, its first read before the lock, its tries before the lock, and when it wrote
-// a version; and, for the read its transaction went on with (afterSettleTreeRead), the last
-// keystroke that read holds and the document's head version under its lock (head -1 where no
-// read went on, or the head's query failed).
 type steadyRun struct {
 	start, read, end, versioned time.Time
 	tries, readKey, head        int
 	goroutine                   uint64
 }
 
-// keystroke is a keystroke the steady-edit row types, " k<n>.", whose n counts up from 1.
 var keystroke = regexp.MustCompile(` k(\d+)\.`)
 
-// lastKeystroke is the highest n of the keystrokes text holds, 0 where it holds none.
 func lastKeystroke(text string) int {
 	last := 0
 	for _, match := range keystroke.FindAllStringSubmatch(text, -1) {
@@ -124,7 +105,6 @@ func lastKeystroke(text string) int {
 	return last
 }
 
-// treeText is the text of tree's nodes, joined with nothing between them.
 func treeText(tree *pmdoc.Node) string {
 	var text strings.Builder
 	var walk func(node *pmdoc.Node)
@@ -138,7 +118,6 @@ func treeText(tree *pmdoc.Node) string {
 	return text.String()
 }
 
-// goroutineID is the id of the calling goroutine, the number its stack's first line names.
 func goroutineID() uint64 {
 	var buf [64]byte
 	line := string(buf[:runtime.Stack(buf[:], false)])
@@ -146,7 +125,6 @@ func goroutineID() uint64 {
 	return id
 }
 
-// timeField is the time= field of a text log line.
 func timeField(t *testing.T, line string) time.Time {
 	t.Helper()
 	_, rest, _ := strings.Cut(line, "time=")
@@ -192,9 +170,6 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 	seedServiceText(t, service, artifactID, "Start.\n")
 	settleBrowserWrite(t, service, artifactID)
 
-	// Two settlements of the room can overlap: a timer armed by a keystroke starts the next while
-	// the last still runs. Each runs its hooks on its own goroutine, so each hook names its run by
-	// the calling goroutine (goroutineID).
 	var mu sync.Mutex
 	var runs []*steadyRun
 	active := map[uint64]*steadyRun{}
@@ -204,9 +179,6 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 		}
 		return &steadyRun{}
 	}
-	// settledSince reports whether a settlement has written a version since since and ended its
-	// transaction: one whose transaction is still open can version keystrokes typed after its
-	// read, which it reads again after its repairs.
 	settledSince := func(since time.Time) bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -237,8 +209,6 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 		bursts.Add(1)
 		lastBurst.Store(time.Now().UnixNano())
 	}
-	// While the API edit runs, a settlement that arms waits to start until the edit is stored: the
-	// edit's commits would outdate that settlement's read, and it would start again and defer.
 	var apiGate atomic.Pointer[chan struct{}]
 	service.beforeSettleStart = func(string) {
 		if gate := apiGate.Load(); gate != nil {
@@ -262,7 +232,6 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 			burst()
 		}
 	}
-	// It runs under the document's owner lock, where no other write can version the document.
 	service.afterSettleTreeRead = func(_ string, read *pmdoc.Node) {
 		head := -1
 		if err := service.store.Pool.QueryRow(context.Background(), `select coalesce(max(number), 0) from artifact_versions where artifact_id = $1`, artifactID).Scan(&head); err != nil {
@@ -309,9 +278,6 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 	began := time.Now()
 	bursting.Store(true)
 	burst()
-	// The first settlement to read the room is the one that repairs it: the bursts go on until its
-	// first try has spelled and one more burst has landed after it, which outdates that try on any
-	// node.
 	var outdated *steadyRun
 	testwait.Until(t, "the bursts until the first settlement to read has spelled its first try and one more burst has landed after it", func() (int32, bool) {
 		landed := time.Unix(0, lastBurst.Load())
@@ -330,8 +296,6 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 	testwait.Until(t, "the long pause, twice the settle delay plus the document's spelling", func() (time.Duration, bool) {
 		return time.Since(longStart), time.Since(longStart) >= pause
 	})
-	// The bursts and the API edit resume once no settlement that overlapped the one versioning in
-	// the pause is still running.
 	testwait.Until(t, "no settlement running or armed after the long pause", func() (string, bool) {
 		err := service.IdleForTest(context.Background())
 		return fmt.Sprint(err), err == nil
@@ -348,8 +312,6 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 		tries, err := editRequestOf(service, artifactID, []model.EditOp{{Op: "replace", Find: "API target.", With: "API edited."}})
 		api <- apiOutcome{tries, time.Since(apiStarted), err}
 	}()
-	// Each of the API edit's tries finds the tree typed into, so after its tries before the lock it
-	// spells under the lock; a request that never did would retry for as long as the typing ran.
 	var edit apiOutcome
 	select {
 	case edit = <-api:
@@ -361,7 +323,6 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 	if edit.err != nil {
 		t.Fatalf("the API edit ended with %v, want it stored", edit.err)
 	}
-	// A burst after the edit's version gives the settlement it held off a tree to version.
 	burst()
 	release()
 	testwait.Until(t, "the bursts until a minute has passed and one more settlement has versioned", func() (int32, bool) {
@@ -379,8 +340,6 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 	duration, durationErr := strconv.Atoi(lossField(strings.TrimSpace(under), "duration_ms"))
 	mu.Lock()
 	defer mu.Unlock()
-	// A settlement whose arming a later keystroke replaced stops before its read and settles
-	// nothing; the row's settlements are those that read the room.
 	runs = slices.DeleteFunc(runs, func(run *steadyRun) bool { return run.tries == 0 })
 	repair := -1
 	for index, run := range runs {
@@ -452,11 +411,6 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 	if runs[repair].tries < 2 {
 		t.Fatalf("the repairing settlement made %d tries, want it to start again at least once", runs[repair].tries)
 	}
-	// The settlements after the repair are those whose read before the lock came after the
-	// repairing settlement's commit: one that read the room before it holds the unrepaired value,
-	// repairs it again, and is the repairing settlement's own overlap. Each of them versions the
-	// tree it read: the version it writes, the one after its head, holds the keystrokes it read and
-	// no later one, and one that writes none read nothing its head version lacks. None defers.
 	repairCommit := runs[repair].end
 	timeline := func() string {
 		var lines []string
@@ -496,10 +450,6 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 		if line == "" || !timeField(t, line).After(runs[repair].versioned) {
 			continue
 		}
-		// A settlement logs its deferral once its last transaction has ended: the deferring one
-		// is the unversioned settlement whose last transaction ended last before the line. The
-		// line's time is cut to the millisecond, so a run that ended within that millisecond
-		// counts as before it.
 		at, deferring := timeField(t, line).Add(time.Millisecond), -1
 		for index, run := range runs {
 			if run.versioned.IsZero() && !run.end.IsZero() && !run.end.After(at) && (deferring < 0 || run.end.After(runs[deferring].end)) {
@@ -510,8 +460,6 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 			t.Fatalf("a settlement deferred after the repair, run %d: %s\n%s", deferring, line, timeline())
 		}
 	}
-	// A settlement that overlaps the repairing one keeps spellings of its own between the repairing
-	// settlement's tries, so its tries are the spellings kept on its goroutine.
 	var tries []uint64
 	for _, s := range spellings {
 		if s.path == pathSettlement && s.goroutine == runs[repair].goroutine {
@@ -598,9 +546,6 @@ func TestJobRowAnEditLandingWhileASettlementSpells(t *testing.T) {
 	}
 }
 
-// underLockCopies is how many crafted paragraphs the forced-race row's document holds: enough that
-// a spelling takes over 2 s. SPELLINGJOB_UNDER_LOCK_COPIES sets another count for a node type whose
-// cores run faster or slower.
 func underLockCopies() int {
 	return jobInt("SPELLINGJOB_UNDER_LOCK_COPIES", jobSize(47, 20))
 }
@@ -697,7 +642,6 @@ func TestJobRowASettlementOutdatedThreeTimesDefers(t *testing.T) {
 	record := recordJob(t)
 	ctx := context.Background()
 	service, artifactID, _, registry := craftedService(t)
-	// The writes the hook makes spell within places of their own while the settlement holds one.
 	service.SetSpellPlacesForTest(4, holdBound)
 	written, err := pmdoc.ParseForWrite(seedlessUpload(t, pmdoctest.CraftedDocument()), nil)
 	if err != nil {

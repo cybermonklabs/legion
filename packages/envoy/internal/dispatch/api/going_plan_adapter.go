@@ -19,10 +19,6 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 	if request.Proposal == nil || request.Step < 1 || request.Row != nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a plan call needs a proposal and a positive step, not an approved row")
 	}
-	var (
-		body []byte
-		plan *goingplan.Plan
-	)
 	prepare := func(ctx context.Context, previews goingDocumentPreviews) error {
 		pool := a.s.deps.Store.Pool
 		caller, refused := a.authorizeCallOn(ctx, pool, request, false)
@@ -41,8 +37,12 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		_, err = goingplan.Build(ctx, run, *request.Proposal, backend)
 		return err
 	}
-	err := withGoingDocumentPreviews(ctx, prepare, func(ctx context.Context, previews goingDocumentPreviews) error {
-		return goingrun.WithLeasedPlan(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
+	body, err := withGoingDocumentPreviews(ctx, prepare, func(ctx context.Context, previews goingDocumentPreviews) ([]byte, error) {
+		var (
+			body []byte
+			plan *goingplan.Plan
+		)
+		err := goingrun.WithLeasedPlan(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
 			caller, refused := a.authorizeCallOn(ctx, tx, request, true)
 			if refused != nil {
 				return 0, refused
@@ -83,6 +83,7 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 			body, err = json.Marshal(goingPlanCallAnswer(plan))
 			return err
 		})
+		return body, err
 	}, goingplan.Refusal{Reason: "the document changed while preparing the plan; propose it again"})
 	if err != nil {
 		var refused *agentwire.Error

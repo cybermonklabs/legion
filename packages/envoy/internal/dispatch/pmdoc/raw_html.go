@@ -69,8 +69,6 @@ func (p inlineRawHTMLParser) parseWalk(parent ast.Node, walked *walkedLines, pc 
 	}
 }
 
-// walkedLines is a reader whose lines a walk for an inline HTML closer reads, each counted in
-// ParseWork, and in tally, the record of the parse's counts where it keeps one (tallyKey).
 type walkedLines struct {
 	text.Reader
 	tally *parseTally
@@ -136,24 +134,6 @@ func (u *unclosedRawHTML) noCloserFrom(kind, at int) {
 	u.from[kind] = at
 }
 
-// declarationBlockParser is goldmark's HTML block parser opening its type 4, a declaration block,
-// wherever CommonMark 0.31 and the browser editor's engine (micromark) open one: `<!` and an ASCII
-// letter, after up to three spaces of indentation. goldmark opens that type only after an
-// uppercase letter (parser/html_block.go:88 at v1.8.6), so a line holding a lone `<!a>` was a
-// paragraph of inline raw HTML to the reader, stored unescaped, where the engine reads an HTML
-// block. Opening the block here has the two readers agree instead of disagreeing silently: Parse
-// refuses it (ErrBlockHTML), as it refuses a line holding a lone `<b>`, and a document's read takes
-// it as the engine does (blocksOfHTMLRead).
-//
-// It asks opensDeclaration, the one definition of `<!` and an ASCII letter, which the inline
-// reader (inlineRawHTMLParser) and the writer ask too, so block and inline cannot drift.
-//
-// The real parser answers first, so every line it already opened - `<!DOCTYPE html>`, `<!A>`, a
-// comment, a CDATA section, a processing instruction, a tag - opens exactly the block it opened
-// before, and only a line goldmark declines is looked at again. Everything else is the embedded
-// parser's: Trigger, Continue and Close read a type 4 block from the node alone
-// (parser/html_block.go:157-218), closing it at the first `>` however many lines that takes, and
-// CanInterruptParagraph stays true, as CommonMark has a type 4 block interrupt a paragraph.
 type declarationBlockParser struct{ parser.BlockParser }
 
 func (p declarationBlockParser) Open(parent ast.Node, reader text.Reader, pc parser.Context) (ast.Node, parser.State) {

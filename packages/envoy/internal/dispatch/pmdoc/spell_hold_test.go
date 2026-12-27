@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-// testPlace is a place a test spells within: its deadline, the refusal its hook answers, and how
-// many searches it was told of.
 type testPlace struct {
 	deadline time.Time
 	refusal  error
@@ -24,9 +22,6 @@ func (p *testPlace) Searching() error {
 	return p.refusal
 }
 
-// blankEmptyCode is a blank empty code block: an empty code block in a typed block in a spread
-// list item, which the renderer writes with a line between its fences and whose form a document
-// decides once (writeDocument's empty-code decision).
 func blankEmptyCode() *Node {
 	code := &Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Null[string]()}}}
 	callout := &Node{Type: "callout", Attrs: Attrs{Block: BlockValues{"kind": "note", "title": ""}}, Children: []*Node{code}}
@@ -34,8 +29,6 @@ func blankEmptyCode() *Node {
 	return seededBulletList(item)
 }
 
-// heldWithin is tree spelled within a place whose deadline is wait away, every spelling slowed
-// past it (SlowSpellingsForTest), with the budget that counted its readings and how long it took.
 func heldWithin(t *testing.T, tree *Node, wait time.Duration) (DocumentSpelling, *spellBudget, *testPlace, time.Duration, error) {
 	t.Helper()
 	restore := SlowSpellingsForTest(time.Hour)
@@ -168,9 +161,6 @@ func TestAHeldSpellingTakesARefusedBlockToItsLastRungs(t *testing.T) {
 	}
 }
 
-// heldPastDeadline is tree spelled in form within a place whose deadline has passed, every
-// spelling slowed past it (SlowSpellingsForTest), as a write's place gives it (In), with how many
-// readings it made past the deadline (ReadingsPastDeadlineForTest).
 func heldPastDeadline(t *testing.T, within func(Place) Form, tree *Node) (DocumentSpelling, uint64, error) {
 	t.Helper()
 	restore := SlowSpellingsForTest(time.Hour)

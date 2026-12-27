@@ -178,8 +178,6 @@ func TestAnEditThatRemovesAnOldUnreadableBlockBesideAStaleSpreadIsStored(t *test
 				}
 				before := documentText(t, service, artifactID)
 				tree := liveTree(t, service, artifactID)
-				// The room's text writes the old block-HTML paragraph in its nearest spelling, its
-				// value as text; the release before wrote it as it stands, which the parser refuses.
 				if base, err := pmdoc.LossyAsBaseBytes(tree); err != nil {
 					t.Fatal(err)
 				} else if _, err := pmdoc.ParseForWrite(base, nil); err == nil {

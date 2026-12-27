@@ -6,14 +6,6 @@ import (
 	"strings"
 )
 
-// The five writers of the renderer that write their text as it stands: a front-matter node's text,
-// an inline HTML node's value, a code block's language, a link's or an image's title (and a linked
-// image's link title), and a code span's text. A tree that markdown spells is written so that both
-// parses read it back as written; a shape no markdown spells is written in its nearest spelling.
-// Spell is the write's entry, and proves its spelling by reading it back (spell_check.go): it
-// returns the tree a write stores, which is what its rendering parses to, its losses, its
-// rendering and that rendering's parse.
-
 // The writer a Loss names.
 const (
 	WriterFrontmatter = "frontmatter"
@@ -94,11 +86,6 @@ func Spell(doc ValidDocument, room int) (DocumentSpelling, error) {
 	return spelling, err
 }
 
-// spellWithBudget is tree spelled within room, as Spell spells it, its search counted in budget:
-// stopped at the work bound of tree's first choice (WorkBound), where budget holds no bound of its
-// own, and at budget's place's deadline, past which the hold path stores it (holdSpelling). It
-// answers the speller that spelled it, and the blocks that read back on their own but not in the
-// document's whole reading (documentSpeller.spelling).
 func spellWithBudget(tree *Node, room int, budget *spellBudget) (spelling DocumentSpelling, s *documentSpeller, missed []int, err error) {
 	defer recoverPanic(&spelling, &err, "spelling a document")
 	budget.slowPending = true
@@ -126,13 +113,6 @@ func spellWithBudget(tree *Node, room int, budget *spellBudget) (spelling Docume
 	return spelling, s, missed, nil
 }
 
-// spellWithinRoom is the documentSpeller of tree spelled within room in budget, with fits set on
-// its spelling's speller and, where its rendering with no room passes room, that rendering on it
-// (unbound) before the fit: where the fit still does not bring it within room, its nodes stand
-// where they did before the fit. Its settle reads no room: room is first read after it
-// (fitWithin). A spelling whose budget stands fresh (settlesAlike) takes a copy of the settle of a
-// search of the same tree the write's Spellings keeps, where it stands for its own
-// (settledBefore).
 func spellWithinRoom(tree *Node, room int, budget *spellBudget) (*documentSpeller, error) {
 	if budget.settlesAlike() {
 		if s := budget.settledBefore(budget.write.searchedOf(tree, maxSpanCells), tree, room); s != nil {
@@ -146,8 +126,6 @@ func spellWithinRoom(tree *Node, room int, budget *spellBudget) (*documentSpelle
 	return s, s.fitWithin(room)
 }
 
-// fitWithin sets fits on s, a settled speller, and where its rendering passes room, fits it
-// (spellWithinRoom).
 func (s *documentSpeller) fitWithin(room int) error {
 	s.fits = fitsWithin(s, room)
 	if !s.fits {
@@ -166,13 +144,10 @@ func (s *documentSpeller) fitWithin(room int) error {
 	return nil
 }
 
-// fitsWithin reports whether s's rendering is within room, 0 for no bound.
 func fitsWithin(s *documentSpeller, room int) bool {
 	return room <= 0 || s.r.b.Len() <= room
 }
 
-// unboundRendering is a document's rendering with no room, kept where its fit runs
-// (DocumentSpelling.Unbound).
 type unboundRendering struct {
 	markdown string
 	offsets  []BlockOffset
@@ -186,8 +161,6 @@ func NearestLosses(doc *Node) []Loss {
 	return losses
 }
 
-// nearestLossesIn is NearestLosses making its search through q (searcher), with the search's
-// failure, which NearestLosses answers as no loss.
 func nearestLossesIn(doc *Node, q *searcher) ([]Loss, error) {
 	if doc == nil || !HoldsCandidate(doc) {
 		return nil, nil
@@ -226,8 +199,6 @@ func (f Form) Spell(tree *Node) (DocumentSpelling, error) {
 	return f.spell(tree, nil)
 }
 
-// spell is Spell sharing its settle and its whole reading with write, the memo of the write's
-// Spellings, where it is not nil (Spellings.SpellBeside).
 func (f Form) spell(tree *Node, write *writeMemo) (DocumentSpelling, error) {
 	valid, err := ValidateDocument(f.Tree(tree), "Spell")
 	if err != nil {
@@ -258,18 +229,14 @@ func LossyAsBaseBytes(tree *Node) (string, error) {
 	return lossyAsBaseBytesIn(tree, nil)
 }
 
-// lossyAsBaseBytesIn is LossyAsBaseBytes making its search through q (searcher).
 func lossyAsBaseBytesIn(tree *Node, q *searcher) (string, error) {
-	r, err := renderDocumentWithIn(tree, maxSpanCells, true, false, renderAsGiven, nil, q)
+	r, err := renderAsGivenIn(tree, maxSpanCells, q)
 	if err != nil {
 		return "", err
 	}
 	return r.b.String(), nil
 }
 
-// asGivenRungsIn is the rung Spell writes each faithful node of tree at, for a render of tree as
-// given (renderAsGiven), searched through q (searcher); nil where tree holds no candidate, or is no
-// valid document, which the render then refuses.
 func asGivenRungsIn(tree *Node, spanCells int, q *searcher) (*spellRungs, error) {
 	if tree == nil || tree.Type != "doc" || tree.Validate() != nil || !HoldsCandidate(tree) {
 		return nil, nil
@@ -314,8 +281,6 @@ func HoldsCandidate(doc *Node) bool {
 	return held
 }
 
-// nodeIsCandidate reports whether node is one HoldsCandidate looks for, and the bytes of its text
-// and attributes it read to tell, each whole.
 func nodeIsCandidate(node *Node) (bool, int) {
 	switch node.Type {
 	case "frontmatter", "html":
@@ -340,9 +305,6 @@ func nodeIsCandidate(node *Node) (bool, int) {
 	return false, 0
 }
 
-// languageCandidate reports whether a code block's language holds a character its info string may
-// write otherwise (languageCharacterSpelling) or that ends its first word: whitespace, a line
-// break, a backslash, an ampersand, or a leading tilde.
 func languageCandidate(language string) bool {
 	return strings.ContainsAny(language, " \t\n\r\\&") || strings.HasPrefix(language, "~")
 }
@@ -355,19 +317,15 @@ func holdsLineFeed(text string) bool {
 	return strings.IndexByte(text, '\n') >= 0
 }
 
-// imageTitleLineFeed reports whether image node's title or link title holds a line feed.
 func imageTitleLineFeed(node *Node) bool {
 	image := attrsOf[ImageAttrs](node.Attrs.Core)
 	return holdsLineFeed(image.Title.Value()) || holdsLineFeed(image.LinkTitle.Value())
 }
 
-// unlinkedTitle reports whether an image holds a link title but no link, which no markdown writes
-// it on (imageLink).
 func unlinkedTitle(image ImageAttrs) bool {
 	return image.LinkTitle.Value() != "" && image.Link.Value() == ""
 }
 
-// titledLink is the link mark of text node whose title holds a line feed, and whether it has one.
 func titledLink(node *Node) (Mark, bool) {
 	mark, _, titled := linkTitled(node, holdsLineFeed)
 	return mark, titled

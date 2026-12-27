@@ -16,16 +16,6 @@ var (
 	longReferenceParagraphKey = parser.NewContextKey()
 )
 
-// linkReferenceDefinitions is goldmark's link reference definition transformer reading no more of a
-// paragraph than its first maxReferenceLines lines. Goldmark takes each definition it parses out of
-// the paragraph's lines by copying every line after it (parser/link_ref.go:41-50 at v1.8.6), so a
-// paragraph of n definitions costs n² line copies: a mebibyte of `[a]: b` lines took a minute to
-// refuse. Without the write parse option (Parse, ParseWithSourceStarts, ParseRendering), a
-// definition is still refused (convertedBlocks); the display read keeps the bound and refuses
-// nothing. Under the write parse option (inlineReferenceLinksKey), a paragraph longer than
-// maxReferenceLines lines from whose first maxReferenceLines lines goldmark took a definition is
-// recorded (longReferenceParagraphKey) and refused, because a definition or title crossing the cut
-// would otherwise be read as literal text rather than as the browser editor reads it.
 type linkReferenceDefinitions struct{ parser.ParagraphTransformer }
 
 func (t linkReferenceDefinitions) Transform(node *ast.Paragraph, reader gmtext.Reader, pc parser.Context) {
@@ -47,8 +37,6 @@ func (t linkReferenceDefinitions) Transform(node *ast.Paragraph, reader gmtext.R
 		pc.Set(longReferenceParagraphKey, firstStart)
 	}
 	if node.Parent() == nil {
-		// Every line it read was a definition, and goldmark took the paragraph out: the rest is a
-		// paragraph of its own where that one stood.
 		node = ast.NewParagraph()
 		node.SetLines(gmtext.NewSegments())
 		if next != nil {
@@ -62,11 +50,6 @@ func (t linkReferenceDefinitions) Transform(node *ast.Paragraph, reader gmtext.R
 	node.SetLines(kept)
 }
 
-// removeLinkReferenceDefinitions removes every LinkReferenceDefinition block from root's tree, and
-// reports whether it removed one. Under the write parse option, goldmark has already resolved
-// every reference use into a Link or Image node carrying the definition's destination and title;
-// dropping the definition nodes before browserListSpacing, refuseBlocks, convert, sourceStarts and
-// outlineOf leaves every downstream walk seeing one goldmark block per tree child.
 func removeLinkReferenceDefinitions(root ast.Node) (removed bool) {
 	for node := root.FirstChild(); node != nil; {
 		next := node.NextSibling()

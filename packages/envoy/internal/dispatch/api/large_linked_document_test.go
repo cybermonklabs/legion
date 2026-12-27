@@ -39,10 +39,6 @@ func TestALargeDocumentThatKeepsItsLinksIsStoredAsTheBaseStoresIt(t *testing.T) 
 			Artifact model.Artifact `json:"artifact"`
 		}](t, response).Artifact.ID
 	}
-	// baseForm is the text the head's own base form of markdown renders: the tree its write parse
-	// reads without any image's link (pmdoc.BaseForm). It checks the bound the row turns on: the
-	// markdown is one an upload may send, its rendering with the links passes what a document may
-	// hold, and its rendering without them fits.
 	baseForm := func(t *testing.T, markdown string) string {
 		t.Helper()
 		tree, err := pmdoc.ParseForWrite(markdown, nil)
@@ -63,8 +59,6 @@ func TestALargeDocumentThatKeepsItsLinksIsStoredAsTheBaseStoresIt(t *testing.T) 
 		}
 		return base
 	}
-	// A destination's `\&amp;` is the text `&amp;`, which the renderer writes `&amp;amp;` so that it
-	// reads back as that text: six bytes sent are nine stored with the link.
 	escaped := strings.Repeat(`\&amp;`, 1000)
 	linkedImages := func(count int, destination string) string {
 		return strings.Repeat("[![](i)]("+destination+")\n\n", count)
@@ -74,12 +68,8 @@ func TestALargeDocumentThatKeepsItsLinksIsStoredAsTheBaseStoresIt(t *testing.T) 
 		name, markdown, stored string
 		over                   bool
 	}{
-		// 703,404 bytes sent, 1,054,403 rendered with the links, 935 without.
 		{"bytes.md", linkedImages(117, escaped), strings.TrimSuffix(pictures(117), "\n"), false},
-		// The same over a document that holds a line of text.
 		{"replaced.md", linkedImages(117, escaped), strings.TrimSuffix(pictures(117), "\n"), true},
-		// 9,320 linked images beside 64 paragraphs of `a_`, whose `_` the rendering escapes: 65,496
-		// elements sent, 65,560 rendered with the links, 56,240 without.
 		{"elements.md", linkedImages(9320, "v") + strings.Repeat("a_\n\n", 64), pictures(9320) + strings.TrimSuffix(strings.Repeat("a\\_\n\n", 64), "\n"), false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -96,8 +86,6 @@ func TestALargeDocumentThatKeepsItsLinksIsStoredAsTheBaseStoresIt(t *testing.T) 
 		})
 	}
 
-	// 104 linked images take a document to 937,247 bytes with their links, which it holds; an edit
-	// adding 150,000 bytes of prose takes it to 1,087,248 with them and 150,832 without.
 	t.Run("an edit", func(t *testing.T) {
 		prose := strings.TrimSpace(strings.Repeat("word ", 30_000))
 		edited := uploaded(t, "edited.md", linkedImages(104, escaped))
@@ -118,8 +106,6 @@ func TestALargeDocumentThatKeepsItsLinksIsStoredAsTheBaseStoresIt(t *testing.T) 
 		}
 	})
 
-	// 16,000 headings and a linked image: 1,040,013 bytes sent, 1,056,012 rendered with the link and
-	// 1,056,007 without, which the base refuses in those words.
 	t.Run("past the bound either way", func(t *testing.T) {
 		heading := "# " + strings.Repeat("a", 62) + "\n"
 		if response := upload(t, "past.md", strings.Repeat(heading, 16_000)+"\n[![](i)](v)\n"); !refusedTooLarge(t, response) ||

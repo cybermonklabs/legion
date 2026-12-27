@@ -80,8 +80,6 @@ func TestEachSeededTreeIsStoredAsItReadsBackWithinTheReleaseBeforesBytes(t *test
 	}
 }
 
-// seededStored is the markdown a write stores tree as, and its block offsets: spelling's rendering,
-// or Render's where Spell rendered nothing.
 func seededStored(t *testing.T, tree *Node, spelling DocumentSpelling) (string, []BlockOffset) {
 	t.Helper()
 	if spelling.Rendered {
@@ -94,12 +92,6 @@ func seededStored(t *testing.T, tree *Node, spelling DocumentSpelling) (string, 
 	return markdown, offsets
 }
 
-// requireWithinTheReleaseBeforesBytes holds tree spelled in BaseForm within the release before's
-// bytes for it: the spelling fits, both parses read it back as its tree, each top-level block
-// holding a node the bound took a step from is no longer than golden's span for that block, and R4
-// holds near the bound too: no node lossy for its own reading has a listed spelling that reads back
-// (requireNoListedSpellingReadsBack), and the bound needed the earliest node it took
-// (requireTheBoundNeededItsEarliestNode).
 func requireWithinTheReleaseBeforesBytes(t *testing.T, tree *Node, golden seededGolden) {
 	t.Helper()
 	room := len(golden.Markdown)
@@ -139,8 +131,6 @@ func requireWithinTheReleaseBeforesBytes(t *testing.T, tree *Node, golden seeded
 	requireReadsBack(t, markdown, spelling.Tree)
 }
 
-// seededTopLevelBlock is the id of tree's top-level block that is the block id names or holds it,
-// or "" where none does.
 func seededTopLevelBlock(tree *Node, id string) string {
 	if id == "" {
 		return ""
@@ -158,7 +148,6 @@ func seededTopLevelBlock(tree *Node, id string) string {
 	return ""
 }
 
-// seededSpan is the bytes offsets give the block id names, 0 for a block they do not hold.
 func seededSpan(offsets []BlockOffset, id string) int {
 	for _, offset := range offsets {
 		if offset.ID == id {

@@ -966,8 +966,6 @@ test("a click on a person in a document opens nothing and keeps the reader's pla
   }
 });
 
-/** The past version with `html` drawn in its editor, as the editor draws a linked picture: the
- *  schema's anchor around the picture, or around a Dispatch picture's wrapper. */
 async function versionDrawing(html: string, options: Parameters<typeof renderVersion>[2] = {}) {
   const rendered = renderVersion(TEXT, "/", options);
   await waitFor(() => expect(rendered.editors).toHaveLength(1));
@@ -980,15 +978,6 @@ async function versionDrawing(html: string, options: Parameters<typeof renderVer
   return { ...rendered, root, route };
 }
 
-/**
- * A click dispatched as the browser dispatches it after a press and a release on `target`, which
- * leaves the page's selection as the press made it; answers whether the page's handlers took it
- * (`defaultPrevented`). happy-dom follows a link as the click passes its anchor on the way up
- * (`HTMLAnchorElement.dispatchEvent`, `window.open(href, "_self")`), before a handler above the
- * anchor - React's, at the root - can take it, where a browser follows one only once the whole
- * dispatch is done. So the test window is put back where it was, or every later row would run
- * off the origin its answers are for.
- */
 function click(target: Element, modifiers: MouseEventInit = {}): boolean {
   const event = new MouseEvent("click", {
     bubbles: true,
@@ -1009,7 +998,6 @@ function click(target: Element, modifiers: MouseEventInit = {}): boolean {
   return event.defaultPrevented;
 }
 
-/** Selects `node` whole, as ProseMirror's node selection of a picture leaves the page's selection. */
 function selectWhole(node: Node): void {
   const range = document.createRange();
   range.selectNode(node);
@@ -1142,7 +1130,6 @@ test("a dispatch:// text link keeps its handling: a drag that ends on it and a m
       'a[data-dispatch-href="dispatch://CORE-2"]:not(:has(img, span))'
     );
     if (words === null) throw new Error("no text link");
-    // A drag selection from the words before the link into its own words.
     const range = document.createRange();
     range.setStart(words.previousSibling ?? root, 1);
     range.setEnd(words.firstChild ?? words, 3);

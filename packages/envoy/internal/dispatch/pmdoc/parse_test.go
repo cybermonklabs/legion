@@ -170,8 +170,6 @@ func TestParseKeepsALinkedImagesLink(t *testing.T) {
 		})
 		return found
 	}
-	// attrsOfImage is image's link, link title and title as its JSON writes them, "" for one it does
-	// not hold: the JSON is a seam the tree has whether or not its attribute struct names the two.
 	attrsOfImage := func(t *testing.T, image *Node) (link, linkTitle, title string) {
 		t.Helper()
 		raw, err := image.JSON()
@@ -199,7 +197,6 @@ func TestParseKeepsALinkedImagesLink(t *testing.T) {
 		{"[![x](i.png \"it\")](https://u.com)\n", "[![x](i.png \"it\")](https://u.com)\n", "https://u.com", "", "it"},
 		{"[![x](i.png)](https://u.com \"lt\")\n", "[![x](i.png)](https://u.com \"lt\")\n", "https://u.com", "lt", ""},
 		{"[![x](i.png \"it\")](https://u.com \"lt\")\n", "[![x](i.png \"it\")](https://u.com \"lt\")\n", "https://u.com", "lt", "it"},
-		// The destination is decoded as a text link's href is.
 		{"[![x](i.png)](https://u.com/a\\_b?c=1&amp;d)\n", "[![x](i.png)](https://u.com/a_b?c=1&d)\n", "https://u.com/a_b?c=1&d", "", ""},
 		{"- **[![x](i.png)](https://u.com)**\n", "- [![x](i.png)](https://u.com)\n", "https://u.com", "", ""},
 	} {

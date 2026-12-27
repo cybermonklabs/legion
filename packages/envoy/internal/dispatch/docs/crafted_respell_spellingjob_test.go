@@ -20,18 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// heldStatements keeps queries reported by pgx.QueryTracer, not statements sent through SendBatch:
-// when each query started, on which connection, its first six words, and which respell read it
-// is (respelledBlocks): 1 for the texts recorded for a version's respell candidates, 2 for the
-// stored markdown of versions by number (versions.Form.Texts), which no other step of the row's
-// write sends, 0 for any other.
 type heldStatements struct {
 	mu         sync.Mutex
 	conns      map[*pgx.Conn]int
 	statements []heldStatement
 }
 
-// heldStatement is one QueryTracer query heldStatements kept.
 type heldStatement struct {
 	at   time.Time
 	conn int
@@ -65,7 +59,6 @@ func (h *heldStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 
 func (h *heldStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// take answers and forgets the queries kept so far.
 func (h *heldStatements) take() []heldStatement {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -74,12 +67,8 @@ func (h *heldStatements) take() []heldStatement {
 	return statements
 }
 
-// respellCounts is how many reads of each respell kind started in a write's holds, and in how many
-// of its holds one did.
 type respellCounts struct{ first, second, holds int }
 
-// listHolds prints row's hold listing: each of holds, with every QueryTracer query of statements
-// that started in it.
 func listHolds(row string, holds []jobHold, statements []heldStatement) respellCounts {
 	var counts respellCounts
 	for index, hold := range holds {
@@ -106,16 +95,10 @@ func listHolds(row string, holds []jobHold, statements []heldStatement) respellC
 	return counts
 }
 
-// renderer12Paragraphs is how many paragraphs the renderer-12 row's document holds: at the full
-// size, fewer than the blocks a settlement indexes in its own transaction (deferBlockIndexBlocks),
-// since the settlement that stores the document leaves a larger version's blocks to the
-// block-index reconciliation, and the timed edit would then find no row stamped 12 to respell. The
-// edit indexes its own blocks in its request at any size (SnapshotVersion).
 func renderer12Paragraphs() int {
 	return jobInt("SPELLINGJOB_RENDERER12_PARAGRAPHS", jobSize(deferBlockIndexBlocks-1, 200))
 }
 
-// renderer12Markdown is paragraphs paragraphs, each with one emphasised word.
 func renderer12Markdown(paragraphs int) string {
 	var b strings.Builder
 	for index := range paragraphs {
@@ -124,11 +107,6 @@ func renderer12Markdown(paragraphs int) string {
 	return b.String()
 }
 
-// stampAtRenderer12 makes the document's stored versions read as renderer version 12 wrote them:
-// it checks that the latest version holds the bytes that release writes of its tree
-// (pmdoc.BaseBytes), the bytes main's renderer stores, and stamps every version 12. It answers the
-// latest version's sha256 and how many of the document's blocks last changed in a version stamped
-// 12.
 func stampAtRenderer12(t *testing.T, service *Service, artifactID string) (string, int) {
 	t.Helper()
 	ctx := context.Background()
@@ -165,8 +143,6 @@ func stampAtRenderer12(t *testing.T, service *Service, artifactID string) (strin
 	return markdownSum(stored), stamped
 }
 
-// editEveryParagraph appends " Edited." to every paragraph of the document's room, as a browser's
-// edits that no settlement has versioned yet.
 func editEveryParagraph(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
@@ -180,8 +156,6 @@ func editEveryParagraph(t *testing.T, service *Service, artifactID string) {
 	waitForLandedAppends(t, service, artifactID)
 }
 
-// writtenVersion is the document's latest version's markdown and how many block texts that
-// version recorded (document_block_texts).
 func writtenVersion(t *testing.T, service *Service, artifactID string) (string, int) {
 	t.Helper()
 	markdown := latestVersionMarkdown(t, service, artifactID)

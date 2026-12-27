@@ -139,7 +139,7 @@ function copyReferences(event: ClipboardEvent): void {
   }
   const markup = inert.createElement("div");
   markup.append(cloneSelected(rich, (element) => pictures.get(element), inert));
-  data.setData("text/html", absoluteAddresses(markup).innerHTML);
+  data.setData("text/html", absoluteAddresses(markup).innerHTML.replaceAll("\r", "&#13;"));
   event.preventDefault();
 }
 

@@ -8,10 +8,6 @@ import (
 	"time"
 )
 
-// craftedInline is count candidates drawn from source, each a title that misreads at its first
-// choice, a code span or an HTML value whose lines conflict (a fence one opens runs into the next, a
-// raw delimiter row inside a code span, a backtick fence run an HTML value's last line opens), each
-// after a text, and a text after the last.
 func craftedInline(source *seededSource, count int) []*Node {
 	titles := []string{"a\n<span>\n+ b", "a\n# b", "a\n10. b", "a\n```\nb", "a\n|-|-|\nb", "a\n- b"}
 	codes := []string{"&\n``", "a\n```\nb", "x\n|-|-|\ny", "a``b", "a\n~~~", "```", "x\n|-|\ny\nz", "a | b\n|-|-|\nc"}
@@ -32,9 +28,6 @@ func craftedInline(source *seededSource, count int) []*Node {
 	return append(nodes, seededText(" end"))
 }
 
-// manyCandidateTrees are textblocks holding many candidates each (craftedInline), from a fixed
-// seed, in a paragraph, a list item, a quote, a level-two heading and a heading's code spans that
-// want different forms; and a list of code blocks whose languages misread.
 func manyCandidateTrees() []seededTree {
 	source := seededSource{state: 11}
 	inline := func(count int) []*Node { return craftedInline(&source, count) }
@@ -58,8 +51,6 @@ func manyCandidateTrees() []seededTree {
 	return trees
 }
 
-// requireSpelledWithinBudget checks both parses, the block/document boundary and every lossy
-// node's earlier rungs. Byte work is measured separately in an isolated process.
 func requireSpelledWithinBudget(t *testing.T, tree *Node) (DocumentSpelling, *documentSpeller) {
 	t.Helper()
 	EnsureBlockIDs(tree)
@@ -135,8 +126,6 @@ func TestLongBlocksOfCandidatesAreSpelledWithinTheRestoresBudget(t *testing.T) {
 			roundTripHTML("<pre title=\"a\n```\">"), roundTripText(" a "), roundTripHTML("<pre title=\"a\n```\">"), roundTripText(" a "), roundTripCode("c")}, []*Node{
 			roundTripText("pre title a"), roundTripText(" a "), roundTripText("pre title a"), roundTripText(" a "), roundTripCode("c")}, true},
 	}
-	// The rows run one after another inside the case, so the case holds one parallel slot and waits
-	// for no other between its rows, which the case cap would count.
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			build := func(nodes []*Node) *Node {
@@ -177,7 +166,6 @@ func TestLongBlocksOfCandidatesAreSpelledWithinTheRestoresBudget(t *testing.T) {
 	}
 }
 
-// The long fixtures cannot afford a separate search of every lost occurrence.
 func requireSpelledWithinBudgetOnce(t *testing.T, tree *Node) (DocumentSpelling, *documentSpeller) {
 	t.Helper()
 	spelling, s, missed := spelledWith(t, tree, 0)
@@ -329,8 +317,6 @@ func requireLongReadsBack(t *testing.T, markdown string, want *Node) {
 	}
 }
 
-// spliceEdit measures an edit through an unsearched splice when available, otherwise through a
-// whole spelling or unsearched render. It does not reproduce settlement's eligibility checks.
 func spliceEdit(t *testing.T, doc *Node, base DocumentSpelling, check func(*testing.T, *Node) (DocumentSpelling, *documentSpeller)) (time.Duration, string) {
 	t.Helper()
 	after := &Node{Type: "doc", Children: slices.Clone(doc.Children)}

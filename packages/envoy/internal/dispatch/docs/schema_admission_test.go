@@ -407,8 +407,6 @@ func TestATokenIsAnsweredFromTheAdmissionItsSocketCarries(t *testing.T) {
 //
 //nolint:paralleltest // it installs pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer, pmdoc.UseManifestForTest in newBeforeLinkedImagesServer).
 func TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits(t *testing.T) {
-	// Each case builds its server inside its own subtest, so the first case's service is shut down,
-	// and its manifest put back, before the second stages its own.
 	shippedVersion, shippedCreatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
 	t.Run("an older page once a process of the build after this one joins", func(t *testing.T) {
 		service, artifactID, server := newAdmissionServer(t, false)
@@ -458,12 +456,6 @@ func TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits(t *testing.T) {
 	})
 }
 
-// newBeforeLinkedImagesServer is a document service on its own database, with a document on an
-// open issue, served over HTTP, whose process acts as one of the release before the image's link
-// and link title: it installs the shipped manifest as of that release's version
-// (pmdoc.ManifestAsOfForTest), so it reads and creates what that release does and registers its
-// numbers (pmdoctest.BeforeLinkedImages*). The manifest is installed before any service is built,
-// and put back after the service's shutdown, since cleanups run last in first out.
 func newBeforeLinkedImagesServer(t *testing.T) (*Service, string, *httptest.Server) {
 	t.Helper()
 	manifest, err := pmdoc.ManifestAsOfForTest(pmdoctest.BeforeLinkedImagesSchemaVersion)

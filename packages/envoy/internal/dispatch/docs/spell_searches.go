@@ -48,9 +48,6 @@ func (w writeSearches) renderingOf(markdown string) rendering {
 	return rendering{bytes: len(markdown), measured: func() pmdoc.DocumentSize { return run.measure(markdown) }}
 }
 
-// The memo answers a tree equal to one it stamped with the same ids, so two equal blocks given
-// fresh ids in one try would share them: each stamp is keyed by its place among the try's fresh
-// stamps as well (spellRun.freshStamps), which the tries take in the same order.
 func (w writeSearches) stampFresh(tree *pmdoc.Node) {
 	run := spellRunFrom(w.ctx)
 	if run == nil {

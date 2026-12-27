@@ -7,12 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// skillScenariosReadBackSearches are the searches of a write that runs under no spelling run, on
-// a service that holds nothing but the places NewService gives one.
 var skillScenariosReadBackSearches = (&Service{places: newSpellPlaces(spellPlaceCapacity(), holdBound, time.Now)}).searchesOf(context.Background())
 
-// skillScenariosReadBack follows finishBatch: render the valid document once,
-// then let readBack cut its excerpts from that exact rendering and its offsets.
 func skillScenariosReadBack(batch editBatch, outcome EditOutcome, written pmdoc.ValidDocument) (EditOutcome, error) {
 	markdown, offsets, _, err := skillScenariosReadBackSearches.documentRendering(written)
 	if err != nil {

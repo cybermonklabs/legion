@@ -275,7 +275,7 @@ func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	if l != nil && keepsEvery(runs, len(l.ends)) {
 		return markdown, offsets, l, true
 	}
-	spliced, err := l.splice(markdown, offsets, runs, read, &spellBudget{})
+	spliced, err := l.splice(markdown, offsets, runs, read, newSpellBudget(nil))
 	if err != nil || spliced == nil {
 		return "", nil, nil, false
 	}
@@ -338,9 +338,6 @@ type splicedRendering struct {
 	readsBack bool
 }
 
-// splice is Splice, its blocks spelled in budget: one that reads nothing back writes each changed
-// and inserted block at its nodes' starting rungs and reads it back once (SpliceUnsearched), after
-// every decline, so that a splice that declines has read no block the whole render reads again.
 func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error), budget *spellBudget) (spliced *splicedRendering, err error) {
 	defer recoverPanic(&spliced, &err, "splicing a document's blocks")
 	if l == nil || !l.incremental || read == nil || len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+len("\n") {
@@ -438,13 +435,6 @@ func (l *Layout) movesALeadingMark(markdown string, runs []BlockRun) bool {
 	return false
 }
 
-// labelsAfter is the label set of the document after runs, read through read from the kept blocks
-// l flags as holding a footnote definition, as render reads it from the document as written
-// (definedFootnoteLabels over asWritten), at each one's index in the new document. It checks first
-// what the old layout alone tells and the first block, so a change that declines reads no more:
-// ok false where a changed or deleted block holds a footnote definition or charged span cells (G4,
-// G6), where an old block other than the first comes first and is a rule (G3), or where a kept
-// front-matter block moves into the first place or out of it (G10).
 func (l *Layout) labelsAfter(runs []BlockRun, read func(index int) (*Node, error)) (footnoteLabelSet, bool) {
 	var defining []*Node
 	old, index := 0, 0
@@ -486,12 +476,6 @@ func (l *Layout) labelsAfter(runs []BlockRun, read func(index int) (*Node, error
 	return definedFootnoteLabels(&Node{Type: "doc", Children: defining}), true
 }
 
-// splicer is one Splice under way: the old rendering, the old offsets of the old blocks it has not
-// taken yet, the renderer writing the new markdown and recording the new offsets, the new layout so
-// far, the list markers of the new blocks so far, and how many blocks the new document holds and
-// the footnotes a block spelled in place reads around it (blockSpeller.check); the search its
-// blocks are spelled in, the blocks it wrote and is still to read (unread), and whether each block
-// it read read back.
 type splicer struct {
 	l         *Layout
 	markdown  string
@@ -507,8 +491,6 @@ type splicer struct {
 	readsBack bool
 }
 
-// unreadBlock is a block holding a candidate that a splice reading nothing back wrote, from to in
-// its new markdown, opening the document where first says and ending it where last says.
 type unreadBlock struct {
 	b           *blockSpeller
 	from, to    int
@@ -563,14 +545,6 @@ func (s *splicer) keep(from, to int) bool {
 	return true
 }
 
-// render reads and renders the new document's next block, which changes old block old, or stands
-// for no old block where old is -1 (G3, G4, G5, G6, G7, G8). The renderer records the offsets of
-// the blocks it identifies as it writes them. A block holding a ladder node (HoldsCandidate) is
-// spelled in place as the whole render spells it (blockSpeller.spellAt), each rung a function of
-// the block alone; one whose reading runs past its bytes, that takes its last rung, that is taken
-// out or that changes its list marker class declines, and the document is rendered whole. A
-// splice that reads nothing back writes such a block at its nodes' starting rungs and leaves it to
-// splice to read once (unread).
 func (s *splicer) render(old int) bool {
 	index := len(s.next.ends)
 	s.separate()
@@ -644,9 +618,6 @@ func (s *splicer) render(old int) bool {
 	return true
 }
 
-// unreadReadsBack reports whether b, whose bytes at its nodes' starting rungs are markdown, reads
-// back at that first reading: as written, or otherwise only where none of its nodes stands
-// (innocent), which a spelling keeps as it is.
 func unreadReadsBack(b *blockSpeller, markdown []byte, first, last bool, notes footnoteContext) (bool, error) {
 	if err := b.budget.firstReading(); err != nil {
 		return false, err

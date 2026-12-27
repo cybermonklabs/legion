@@ -5371,8 +5371,6 @@ func TestShutdownCompletesCompactionBeforeTestStoreCloses(t *testing.T) {
 	seedServiceText(t, service, artifactID, "before")
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
 	waitForDocumentVersion(t, database, artifactID, 2)
-	// A settlement versions the room as it read it before its lock, so version 2 can hold the
-	// seed's state while the edit's append is still on its way (settlement.superseded).
 	waitForPersistedUpdates(t, service, artifactID, 2)
 	ageUpdatesThrough(t, database, artifactID, everyVersion, time.Hour)
 

@@ -34,8 +34,6 @@ func TestAStoredSpellingWithinARoomIsTakenAndSpelledAgainAsStored(t *testing.T) 
 	}
 }
 
-// writerRungRows are a block of each writer's node that markdown writes at a faithful rung past
-// its first choice: stored is its markdown, first its spelling from first choice.
 var writerRungRows = []struct{ name, stored, first string }{
 	{"a link title written with its references", "[x](https://u.test \"a&#10;b\")\n", "[x](https://u.test \"a\nb\")\n"},
 	{"an image title written with its references", "![x](i.png \"a&#10;b\")\n", "![x](i.png \"a\nb\")\n"},
@@ -122,7 +120,6 @@ func TestASeededNodeThatMisreadsIsReadAtItsFirstChoiceNext(t *testing.T) {
 	}
 }
 
-// spelledLossless is Spell of tree with no room, which must lose nothing.
 func spelledLossless(t *testing.T, tree *Node) DocumentSpelling {
 	t.Helper()
 	spelling, _, _ := spelledWith(t, tree, 0)

@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
-// The callers of pmdoc's renderer (rendererCallerTable) that read a stored text holding the
-// titled paragraph (pmdoctest.TitledParagraph), or compare two trees, each meet it here, and an
-// HTML value `~~~`, which no markdown spells. A stored version's parse carries the rung each node
-// was written at, so a render with no search writes the stored bytes again. A comparison at first
-// choices finds two spellings of one tree the same.
-
-// storedParse is markdown read as a stored version is read (pmdoc.ParseRendering).
 func storedParse(t *testing.T, markdown string) *pmdoc.Node {
 	t.Helper()
 	tree, err := pmdoc.ParseRendering(markdown)
@@ -27,8 +20,6 @@ func storedParse(t *testing.T, markdown string) *pmdoc.Node {
 	return tree
 }
 
-// requireAnswersStored fails unless answer, what read answered for the stored text stored, is
-// stored, which reads back as the document of blocks written.
 func requireAnswersStored(t *testing.T, read, answer, stored string, blocks ...*pmdoc.Node) {
 	t.Helper()
 	if answer != stored {
@@ -37,7 +28,6 @@ func requireAnswersStored(t *testing.T, read, answer, stored string, blocks ...*
 	pmdoctest.RequireReadsBackAs(t, read, answer, blocks...)
 }
 
-// craftedVersion is a stored version holding the crafted paragraph after a plain one.
 const craftedVersion = "Plan.\n\n" + pmdoctest.TitledParagraph + "\n"
 
 func planParagraph() *pmdoc.Node {

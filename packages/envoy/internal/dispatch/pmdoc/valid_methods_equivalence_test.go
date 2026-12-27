@@ -49,7 +49,7 @@ func TestTheZeroValidDocumentRefusesTheBlockAndTableOperations(t *testing.T) {
 		{
 			name: "MoveBlock",
 			want: func() error { _, err := MoveBlock(nil, "b", Range{}, true); return err },
-			got:  func() error { _, err := zero.MoveBlock("b", Range{}, true); return err },
+			got:  func() error { _, err := zero.MoveBlock("b", Range{}, true, AgreeWithReadBack); return err },
 		},
 		{
 			name: "FindHeading",

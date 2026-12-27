@@ -8,11 +8,6 @@ import (
 	"testing"
 )
 
-// The five writers that write their text as it stands: a front-matter node's text,
-// an inline HTML node's value, a code block's language, a link's or an image's title, and a code
-// span's text. A tree markdown spells is written so both parses read it back as written; a tree no
-// markdown spells is written in its nearest spelling, whose tree Spell returns with the loss.
-
 func roundTripDoc(blocks ...*Node) *Node { return &Node{Type: "doc", Children: blocks} }
 
 func roundTripParagraph(children ...*Node) *Node {
@@ -49,22 +44,17 @@ func roundTripHardBreak() *Node {
 	return &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
 }
 
-// roundTripPastedBreak is a hard break the browser editor pasted, which the render writes as a space.
 func roundTripPastedBreak() *Node {
 	return &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(true)}}}
 }
 
 func roundTripQuote(children ...*Node) *Node { return &Node{Type: "blockquote", Children: children} }
 
-// roundTripItem is a tight bullet list of one item holding children, with the attributes a parse
-// reads it with.
 func roundTripItem(children ...*Node) *Node {
 	item := &Node{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Checked: Null[bool](), Label: Some("•"), ListType: Some("bullet"), Spread: Some(false)}}, Children: children}
 	return &Node{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}}, Children: []*Node{item}}
 }
 
-// roundTripContexts are the blocks an inline shape is written in: each template's `X` is the
-// shape's nodes.
 var roundTripContexts = []struct{ name, template string }{
 	{"paragraph", "X\n"},
 	{"ATX heading", "### X\n"},
@@ -77,7 +67,6 @@ var roundTripContexts = []struct{ name, template string }{
 	{"typed block", ":::callout{#c1 kind=\"note\" title=\"T\"}\nX\n:::\n"},
 }
 
-// inContext is template's tree with its `X` text node replaced by nodes.
 func inContext(t *testing.T, template string, nodes ...*Node) *Node {
 	t.Helper()
 	doc, err := Parse(template)
@@ -103,7 +92,6 @@ func inContext(t *testing.T, template string, nodes ...*Node) *Node {
 	return doc
 }
 
-// lossKey is a loss as a row names it: its writer, shape and cause.
 func lossKeys(losses []Loss) []string {
 	keys := make([]string, 0, len(losses))
 	for _, loss := range losses {
@@ -113,7 +101,6 @@ func lossKeys(losses []Loss) []string {
 	return keys
 }
 
-// requireReadsBack fails unless both parses of markdown read it back as want, block ids aside.
 func requireReadsBack(t *testing.T, markdown string, want *Node) {
 	t.Helper()
 	wanted := asWritten(want)
@@ -133,7 +120,6 @@ func requireReadsBack(t *testing.T, markdown string, want *Node) {
 	}
 }
 
-// requireSpelling holds tree's rendering to markdown, and its spelling to requireSpelledTree.
 func requireSpelling(t *testing.T, tree *Node, markdown string, lossy *Node, losses ...string) {
 	t.Helper()
 	if rendered, err := Render(tree); err != nil || rendered != markdown {
@@ -142,9 +128,6 @@ func requireSpelling(t *testing.T, tree *Node, markdown string, lossy *Node, los
 	requireSpelledTree(t, tree, lossy, losses...)
 }
 
-// requireSpelledTree holds tree's spelling: its losses to losses (writer/shape, each the nearest
-// spelling's), Spell's tree to lossy where it is not nil and to tree otherwise, its rendering to
-// Render's, both parses of that rendering to Spell's tree, and spelling that tree again to no loss.
 func requireSpelledTree(t *testing.T, tree, lossy *Node, losses ...string) {
 	t.Helper()
 	rendered, err := Render(tree)
@@ -189,15 +172,12 @@ func requireSpelledTree(t *testing.T, tree, lossy *Node, losses ...string) {
 	}
 }
 
-// The spellings of a title's line feed (spelledTitle), in the order everyTitleSpelling counts them.
 const (
 	titleRaw = iota
 	titleBackslash
 	titleReference
 )
 
-// everyTitleSpelling is every spelling of title in each of the three delimiters, each line feed
-// raw, raw before a backslash, or `&#10;`, and each carriage return `&#13;`.
 func everyTitleSpelling(title string, escapePipes bool) []string {
 	var spellings []string
 	for _, delimiter := range []byte{'"', '\'', '('} {
@@ -241,8 +221,6 @@ func everyTitleSpelling(title string, escapePipes bool) []string {
 	return spellings
 }
 
-// roundTripCorpus is every corpus document's tree, read back as a rendering, with
-// writer-spellings.md's shapes no markdown spells added to its trees.
 func roundTripCorpus(t *testing.T) []*Node {
 	t.Helper()
 	paths, err := filepath.Glob("testdata/corpus/*.md")
@@ -267,8 +245,6 @@ func roundTripCorpus(t *testing.T) []*Node {
 	return documents
 }
 
-// changedPaths is the path of each node of after that does not hold what the node of before at the
-// same place holds.
 func changedPaths(before, after *Node) [][]int {
 	var changed [][]int
 	var walk func(before, after *Node, path []int)
@@ -288,9 +264,6 @@ func changedPaths(before, after *Node) [][]int {
 	return changed
 }
 
-// pathsOn reports whether every path is the ladder node's block or a node under it (a block's
-// fallback is a node of its own), a path on the way to it, or, for an inline node, one of its
-// textblock's inline nodes from to.
 func pathsOn(paths [][]int, n *ladderNode) bool {
 	target := n.path
 	for _, path := range paths {

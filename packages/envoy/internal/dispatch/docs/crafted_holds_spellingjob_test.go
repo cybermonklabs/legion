@@ -26,10 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// The decode-cap rows run again with each spelling slowed by 1 s, and the hold path's rows, each
-// slowed past the real H (holdBound), which the Verification times them against. Each slows every
-// spelling of the process (pmdoc.SlowSpellingsForTest), so none runs beside another test.
-
 // The two decode-cap rows of c-round-trip, an insert into a document whose live history is within
 // a few items of the decode cap, with no room open and with one open, run as an edit request, each
 // spelling slowed by 1 s: the write is stored as those rows hold it, and its owner lock, summed over
@@ -68,11 +64,8 @@ func TestJobRowTheDecodeCapRowsSlowed(t *testing.T) {
 	}
 }
 
-// decodeCapRounds is how many paired rounds judge a decode-cap row.
 const decodeCapRounds = 5
 
-// decodeCapWrite runs one decode-cap row's write in a new document, with a room open where open
-// says so, checks that it is stored as the row holds it, and answers its owner-lock holds summed.
 func decodeCapWrite(t *testing.T, record *jobRecord, open bool) time.Duration {
 	t.Helper()
 	service, artifactID, logs, registry := craftedService(t)
@@ -116,9 +109,6 @@ func decodeCapWrite(t *testing.T, record *jobRecord, open bool) time.Duration {
 	return summed(holds)
 }
 
-// mainHoldOnce is main's owner-lock hold of one write of row, measured once on the machine the row
-// runs on: SPELLINGJOB_MAIN_HOLD_COMMAND is run by sh with SPELLINGJOB_MAIN_HOLD set to row, and
-// its stdout's last line is the hold in milliseconds. Its stderr is the row's.
 func mainHoldOnce(t *testing.T, row string) time.Duration {
 	t.Helper()
 	command := os.Getenv("SPELLINGJOB_MAIN_HOLD_COMMAND")
@@ -136,15 +126,10 @@ func mainHoldOnce(t *testing.T, row string) time.Duration {
 	return mainHoldValue(t, "SPELLINGJOB_MAIN_HOLD_COMMAND", row, lines[len(lines)-1])
 }
 
-// linkedText is the text text linking to https://u.test under title.
 func linkedText(text, title string) *pmdoc.Node {
 	return &pmdoc.Node{Type: "text", Text: text, Marks: []pmdoc.Mark{{Type: "link", Attrs: pmdoc.MarkAttrs{Core: pmdoc.LinkAttrs{Href: pmdoc.Some("https://u.test"), Title: pmdoc.Some(title)}}}}}
 }
 
-// heldDocument is a document whose first choice the reader takes: a title whose first choice reads
-// back, a blank empty code block, a title holding a line feed, and a code span whose raw second line
-// opens a tilde fence at its first choice, so that block's stored parse differs from the block
-// written.
 func heldDocument() *pmdoc.Node {
 	fenced := &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{
 		{Type: "text", Text: "x "}, {Type: "text", Text: "a\n~~~", Marks: []pmdoc.Mark{{Type: "inlineCode"}}}, {Type: "text", Text: " y"},
@@ -159,7 +144,6 @@ func heldDocument() *pmdoc.Node {
 	return doc
 }
 
-// heldLine is the one hold-bound line logged for artifactID, its blocks and its passes.
 func heldLine(t *testing.T, logs *storetest.LockedLog, artifactID string) (blocks []string, passes string) {
 	t.Helper()
 	lines := jobLines(logs, holdBoundStopMessage, artifactID)
@@ -174,8 +158,6 @@ func heldLine(t *testing.T, logs *storetest.LockedLog, artifactID string) (block
 	return blocks, lossField(lines[0], "passes")
 }
 
-// differingBlocks is the id of each top-level block of written whose block in stored's parse
-// differs from it, sorted.
 func differingBlocks(t *testing.T, stored string, written *pmdoc.Node) []string {
 	t.Helper()
 	back, err := pmdoc.ParseRendering(stored)
@@ -195,8 +177,6 @@ func differingBlocks(t *testing.T, stored string, written *pmdoc.Node) []string 
 	return blocks
 }
 
-// heldWrite runs write, a room's settlement or an upload, slowed past the real H, and answers how
-// long it took and the series' counts.
 func heldWrite(t *testing.T, write func() time.Duration, registry *metrics.Registry) (time.Duration, map[string]int) {
 	t.Helper()
 	restore := sync.OnceFunc(pmdoc.SlowSpellingsForTest(holdBound + 2*time.Second))
@@ -206,10 +186,6 @@ func heldWrite(t *testing.T, write func() time.Duration, registry *metrics.Regis
 	return took, spellingEventCounts(t, registry)
 }
 
-// requireHeld fails unless a write slowed past H that took took was stored after H and within
-// afterH after it, its hold counted once with no retry and no deferral; a refused write already
-// failed in its write. before is what the write does before it takes its place, which H does not
-// count: an upload's parse of its body (parseTime).
 func requireHeld(t *testing.T, took, before, afterH time.Duration, counts map[string]int) {
 	t.Helper()
 	if took < holdBound || took > before+holdBound+afterH {
@@ -220,8 +196,6 @@ func requireHeld(t *testing.T, took, before, afterH time.Duration, counts map[st
 	}
 }
 
-// parseTime is how long the write's parse of markdown takes, which an upload makes before it takes
-// its place.
 func parseTime(t *testing.T, markdown string) time.Duration {
 	t.Helper()
 	started := time.Now()
@@ -387,16 +361,8 @@ func TestJobRowTheHoldPathAnswersAsTheReleaseBeforeForAnUnreadableBlock(t *testi
 	}
 }
 
-// plantedText is the text of the planted paragraph a near-bound row's document holds
-// (plantedNearBound), whose readings pmdoc.PlantHoldRefusalForTest refuses.
 const plantedText = "Planted."
 
-// plantedNearBound is the near-bound crafted document of crafted paragraphs
-// (pmdoctest.NearBoundDocument) with the planted paragraph after its last block: a plain
-// paragraph, which no write's spelling reads otherwise until a test plants its refusal. Its block
-// ids are stamped in document order rather than at random, since a typed block writes its id in
-// its markdown, so its upload (plantedUpload) is the same bytes on every run, which main's answer
-// to it is keyed by (mainUploadAnswers).
 func plantedNearBound(t *testing.T, crafted int) *pmdoc.Node {
 	t.Helper()
 	doc := pmdoctest.NearBoundDocument(t, crafted)
@@ -413,7 +379,6 @@ func plantedNearBound(t *testing.T, crafted int) *pmdoc.Node {
 	return doc
 }
 
-// plantedUpload is doc's seedless upload (seedlessUpload), holding its planted paragraph.
 func plantedUpload(t *testing.T, doc *pmdoc.Node) string {
 	t.Helper()
 	markdown := seedlessUpload(t, doc)
@@ -423,18 +388,12 @@ func plantedUpload(t *testing.T, doc *pmdoc.Node) string {
 	return markdown
 }
 
-// mainUploadAnswer is main's whole answer to a planted upload, as main's build in the same Job
-// gives it: the sha256 of the markdown it was given, in hex, and the markdown it stored or its
-// refusal's whole text.
 type mainUploadAnswer struct {
 	SHA256 string `json:"sha256"`
 	Stored string `json:"stored"`
 	Error  string `json:"error"`
 }
 
-// mainUploadAnswers is main's answer to each planted upload (plantedUpload), by its row's name
-// ("crafted=25"), from the JSON file SPELLINGJOB_MAIN_UPLOAD_ANSWERS names, which main's harness
-// (zz_mainholds.sh) writes in the same Job; nil where it names none, which fails the full run.
 func mainUploadAnswers(t *testing.T) map[string]mainUploadAnswer {
 	t.Helper()
 	path := os.Getenv("SPELLINGJOB_MAIN_UPLOAD_ANSWERS")
@@ -455,7 +414,6 @@ func mainUploadAnswers(t *testing.T) map[string]mainUploadAnswer {
 	return answers
 }
 
-// answerText is an upload's whole answer: its refusal's text, or else the markdown it stored.
 func answerText(answer string, refusal error) string {
 	if refusal != nil {
 		return refusal.Error()
@@ -463,16 +421,11 @@ func answerText(answer string, refusal error) string {
 	return answer
 }
 
-// sha256Hex is text's sha256, in hex.
 func sha256Hex(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])
 }
 
-// mainAnswerMismatch is how this build's answer to an upload of markdown, the markdown it stored
-// or its refusal from the same layer as main's (ReplaceText), differs from main's answer, "" where
-// it does not: main answered those very bytes, and this build refused them in main's very words
-// where main refused them, or stored main's very bytes where main stored them.
 func mainAnswerMismatch(main mainUploadAnswer, markdown, answer string, refusal error) string {
 	if sum := sha256Hex(markdown); sum != main.SHA256 {
 		return fmt.Sprintf("main answered an upload of sha256 %s, and this one's is %s", main.SHA256, sum)
@@ -487,8 +440,6 @@ func mainAnswerMismatch(main mainUploadAnswer, markdown, answer string, refusal 
 	return ""
 }
 
-// mainAnswerFields are a line's fields of main's answer and this build's: each one's kind, sha256
-// and length, and a refusal's words in full, so a reader compares the two refusals themselves.
 func mainAnswerFields(main mainUploadAnswer, answer string, refusal error) string {
 	mainText, mainKind := main.Stored, "stored"
 	if main.Error != "" {
@@ -509,9 +460,6 @@ func mainAnswerFields(main mainUploadAnswer, answer string, refusal error) strin
 	return line
 }
 
-// withPlantedRefusal is write with the hold path's readings of a document holding the planted
-// paragraph refused (pmdoc.PlantHoldRefusalForTest): its first readings, or every one where
-// readings is negative, at that paragraph's line where namesLine says, and at none otherwise.
 func withPlantedRefusal(write func() time.Duration, readings int, namesLine bool) func() time.Duration {
 	return func() time.Duration {
 		defer pmdoc.PlantHoldRefusalForTest(plantedText, readings, namesLine)()
@@ -534,8 +482,6 @@ func withPlantedRefusal(write func() time.Duration, readings int, namesLine bool
 //nolint:paralleltest // it records every spelling and owner-lock hold of the process (recordJob: SpellingsForTest, OwnerLockHoldsForTest) and plants a refusal of its hold path (pmdoc.PlantHoldRefusalForTest).
 func TestJobRowTheNearBoundDocumentsSlowedPastH(t *testing.T) {
 	record := recordJob(t)
-	// held runs setUp's write slowed past H, its passes forced where forced says, and holds its work
-	// after H to ratio times reference. before is the write's work before its place.
 	held := func(t *testing.T, name, path string, forced bool, ratio float64, reference, before time.Duration, setUp func() (artifactID string, logs *storetest.LockedLog, registry *metrics.Registry, write func() time.Duration)) {
 		t.Helper()
 		if reference == 0 {
@@ -621,22 +567,17 @@ func TestJobRowTheNearBoundDocumentsSlowedPastH(t *testing.T) {
 func TestJobRowTheNearBoundDocumentsWithAnUnreadableBlockSlowedPastH(t *testing.T) {
 	record := recordJob(t)
 	answers := mainUploadAnswers(t)
-	// heldWriteReadings is heldWrite of write with the readings it made past H.
 	heldWriteReadings := func(t *testing.T, write func() time.Duration, registry *metrics.Registry) (time.Duration, map[string]int, uint64) {
 		t.Helper()
 		readings := pmdoc.ReadingsPastDeadlineForTest()
 		took, counts := heldWrite(t, write, registry)
 		return took, counts, pmdoc.ReadingsPastDeadlineForTest() - readings
 	}
-	// fields are the line's fields of a write that took took, before of it before its place,
-	// judged by ratio times reference, that read readings times past H where it should want.
 	fields := func(outcome string, took, before, reference time.Duration, ratio float64, blocks int, readings, want uint64) string {
 		afterH, bound := took-before-holdBound, time.Duration(ratio*float64(reference))
 		return fmt.Sprintf("outcome=%s before_ms=%d %s after_h_ms=%d ratio=%.3f ratio_bound=%.3f bound_ms=%d held_blocks=%d readings_after_h=%d readings_after_h_want=%d", outcome, before.Milliseconds(),
 			referenceFields(reference), afterH.Milliseconds(), float64(afterH)/float64(reference), ratio, bound.Milliseconds(), blocks, readings, want)
 	}
-	// requireAsBase fails unless each spelling the hold path held of the write's kept spellings is
-	// the release before's outcome, and one is.
 	requireAsBase := func(t *testing.T, spellings []jobSpelling) {
 		t.Helper()
 		based := 0
@@ -652,8 +593,6 @@ func TestJobRowTheNearBoundDocumentsWithAnUnreadableBlockSlowedPastH(t *testing.
 			t.Fatal("the write kept no spelling the hold path held as the release before's outcome")
 		}
 	}
-	// requireHeldBlocks fails unless the write's one hold-bound line names every top-level block of
-	// written, and the write read want times past H.
 	requireHeldBlocks := func(t *testing.T, blocks []string, written *pmdoc.Node, readings, want uint64) {
 		t.Helper()
 		if len(blocks) != len(written.Children) {
@@ -677,7 +616,6 @@ func TestJobRowTheNearBoundDocumentsWithAnUnreadableBlockSlowedPastH(t *testing.
 		})
 		for _, forced := range []bool{false, true} {
 			name := fmt.Sprintf("crafted=%d forced=%t", crafted, forced)
-			// readings is the hold path's whole readings past H: its first and one after each pass.
 			readings := map[bool]uint64{false: 2, true: 3}[forced]
 			t.Run(name+"/room", func(t *testing.T) {
 				if reference == 0 {
@@ -748,8 +686,6 @@ func TestJobRowTheNearBoundDocumentsWithAnUnreadableBlockSlowedPastH(t *testing.
 				requireHeld(t, took, before, time.Duration(ratio*float64(reference)), counts)
 				requireHeldBlocks(t, blocks, written, read, readings+1)
 				if baseErr != nil {
-					// The upload's answer is the release before's refusal in its words after the
-					// write's own refusal (renderTreeError), which keeps no kind of it.
 					if refusal == nil || !strings.HasSuffix(refusal.Error(), baseErr.Error()) {
 						t.Fatalf("the upload answered %v, want the release before's refusal %v", refusal, baseErr)
 					}

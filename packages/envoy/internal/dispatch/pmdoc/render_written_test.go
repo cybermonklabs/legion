@@ -178,8 +178,6 @@ func writtenRealSizeDoc(t *testing.T, size int) *Node {
 		t.Fatalf("parse the corpus repeated to %d bytes: %v", size, err)
 	}
 	addWrittenBranches(doc)
-	// The old pipeline builds its nodes anew (StripAnchorMarks), which start at their first choice as
-	// no parse's nodes do: the comparison is of asWritten, not of the rungs a parse records.
 	Walk(doc, func(node *Node) bool {
 		node.source = sourceRungs{}
 		return true
@@ -463,9 +461,6 @@ func TestVisibleMarksGivesEveryArrangementInWritingOrder(t *testing.T) {
 	}
 }
 
-// oracleVisibleMarks is the writing order of marks: their rendered marks (renderedMarks) in a copy,
-// sorted (sortMarks), with each then swapped with every later mark of a lower rank
-// (renderMarkRank).
 func oracleVisibleMarks(marks []Mark) []Mark {
 	var out []Mark
 	for _, mark := range marks {

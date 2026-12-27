@@ -500,7 +500,7 @@ func writtenAsItsText(mark Mark, runs []*Node) bool {
 }
 
 func lineMarkdown(paragraph *Node) string {
-	markdown, err := Render(&Node{Type: "doc", Children: []*Node{paragraph}})
+	markdown, _, err := RenderUnsearched(&Node{Type: "doc", Children: []*Node{paragraph}})
 	if err != nil {
 		return ""
 	}
@@ -535,15 +535,11 @@ func markDelimiter(mark Mark) byte {
 	return 0
 }
 
-// visibleMarks is the rendered marks of marks in writing order, nil when there are none. It is
-// marks itself where every mark is rendered and they stand in that order already.
 func visibleMarks(marks []Mark) []Mark {
 	out, kept := renderedMarks(marks)
 	if len(out) == 0 {
 		return nil
 	}
-	// The rank pass below leaves marks whose ranks all differ in the order of their ranks alone,
-	// whatever order the sort gives them.
 	if ranksAscend(out) {
 		return out
 	}
@@ -555,8 +551,6 @@ func visibleMarks(marks []Mark) []Mark {
 	return out
 }
 
-// ranksAscend reports whether each mark of marks has a higher rank (renderMarkRank) than the one
-// before it.
 func ranksAscend(marks []Mark) bool {
 	for i := 1; i < len(marks); i++ {
 		if renderMarkRank(marks[i].Type) <= renderMarkRank(marks[i-1].Type) {
@@ -637,8 +631,6 @@ func openMark(mark Mark) string {
 	}
 }
 
-// closeMark is how a mark other than a link closes: with the delimiter it opened with. A link
-// closes with its destination and title (renderer.closeInlineMark, writeTitle).
 func closeMark(mark Mark) string {
 	return openMark(mark)
 }

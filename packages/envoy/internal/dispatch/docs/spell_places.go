@@ -12,15 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// holdBound is H: 1.5 times the longest crafted write measured unsandboxed at production's limits
-// (14.07 s on the slowest node type the build cluster gave).
 const holdBound = 21100 * time.Millisecond
 
 const holdPathBound = 5 * time.Second
 
-// A waiting read takes the next free place before any waiting write, except a write that has
-// waited H for a place, which goes next, so a stream of reads delays a write by at most 2 × H and
-// the hold path's bound.
 type spellPlaces struct {
 	capacity int
 	hold     time.Duration

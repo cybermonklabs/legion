@@ -252,13 +252,6 @@ func versionBlockTexts(stored versions.Stored) map[string]struct{} {
 	return texts
 }
 
-// versionBlockOffsets is a version's stored text as the renderer cuts it for the block index: the
-// version read back (versions.Stored.Tree, which admits it by the schema version it declares
-// before the parse) and rendered with its block offsets, which index that rendering; false for a
-// file version, which holds no text, for a version whose declared schema version this build does
-// not read, and for a version that does not read back. The render runs no search
-// (pmdoc.RenderUnsearched): the read-back's nodes carry the rungs the markdown wrote them at,
-// which it writes again.
 func versionBlockOffsets(stored versions.Stored) (string, []pmdoc.BlockOffset, bool) {
 	if stored.File {
 		return "", nil, false

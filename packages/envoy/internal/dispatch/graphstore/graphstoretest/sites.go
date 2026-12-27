@@ -163,20 +163,11 @@ func StoreWriteCallSites() map[string]string {
 		// the retractions. graphcensus' TestEveryBackfillBatchTakesTheStoreLockOrder holds it to those
 		// steps.
 		"graphcensus/backfill.go#writeEndedPreventions": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
-		// The node of every issue, document, ask and message a request creates, in the project or
-		// between the parties it belongs to: written before its row, and caused by the event the
-		// create appends after it. createIssueInTry, storeArtifactInTransaction with docs'
-		// QueueNewArtifact, and openAskInTry are listed above for their block index and follow, and
-		// their drivers hold the node step too; these are the others. Their order - the owner lock their
-		// path already takes, the node before the row, the event before the tuples - is the order of the
-		// write they share (QueueNodes, then QueueCaused; a route that appends its event at once queues
-		// the cause in the event's own batch, appendCausingEvent), and api's
-		// TestEveryObjectNodeWriterTakesTheStoreLockOrder drives each of them through it.
-		"api/broadcasts.go#writeBroadcast":           "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-		"api/message_delivery.go#insertSessionReply": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-		"api/messages.go#createStoredMessage":        "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-		"api/reviews.go#openApprovalAsk":             "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-		"docs/ask_blocks.go#createAskBlock":          "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+		"api/broadcasts.go#writeBroadcast":              "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+		"api/message_delivery.go#insertSessionReply":    "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+		"api/messages.go#createStoredMessage":           "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+		"api/reviews.go#openApprovalAsk":                "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+		"docs/ask_blocks.go#createAskBlock":             "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 		// The removal of an untouched document, under the issue's owner lock it holds from the start:
 		// Write of the node the document's create would have written, for a document an earlier build
 		// made with none, then the document's node stated gone in a node write it holds for its cause

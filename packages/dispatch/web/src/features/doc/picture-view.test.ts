@@ -350,15 +350,12 @@ test("a picture from elsewhere, or a reference the grammar refuses, is drawn by 
   }
 });
 
-/** An image node of the editor's own schema holding `link`, whose drawing puts a picture a text
- *  link would draw inside that link's anchor (`@legion/proof-editor`'s `linked-image.ts`). */
 function linkedPicture(src: string, alt: string, link: string, linkTitle = "") {
   const schema = loadedEngine()?.schema;
   if (schema === undefined) throw new Error("the Markdown engine did not load");
   return schema.node("image", { alt, link, linkTitle, src });
 }
 
-/** The anchor a linked picture's view is, with the wrapper the picture is drawn in. */
 function linkedView(src: string, link: string, watch: WatchPicture = noWatch, caret = noCaret) {
   const view = pictureView(linkedPicture(src, "shot.png", link, "lt"), document, caret, watch);
   const anchor = view.dom as HTMLElement;
@@ -404,8 +401,6 @@ test("a linked Dispatch picture at a version is drawn inside its link, whose cli
   const img = pictureOf(wrapper);
   expect(img.getAttribute("src")).toBe("/api/v1/issues/CORE-1/artifacts/shot-png/versions/1");
   expect(img.className).toBe(pictureClassName);
-  // A plain click opens no full-size layer and is left to the link: the editor selects the
-  // picture, and a past version's link handler opens the link.
   const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
   img.dispatchEvent(click);
   expect(click.defaultPrevented).toBe(false);
@@ -424,7 +419,6 @@ test("a linked Dispatch picture that pins no version is its short form inside th
     latest.watch
   );
 
-  // Words, not a link: no anchor holds another.
   expect(wrapper.textContent).toBe("CORE-1 shot-png");
   expect(wrapper.firstElementChild?.tagName).toBe("SPAN");
   expect(anchor.querySelectorAll("a")).toHaveLength(0);
@@ -471,8 +465,6 @@ test("a Dispatch picture linked to dispatch:// carries the address its click ope
   );
 });
 
-// A browser starts to load an `<img>` as soon as its `src` is set, in the document or not, and it
-// cannot load `dispatch://`: the view makes a picture of the version's bytes route alone.
 test("a linked Dispatch picture makes no picture of its dispatch:// source", () => {
   const made = spyOn(document, "createElement");
   let pictures: HTMLElement[];
@@ -509,7 +501,6 @@ test("a link no text link would draw draws no anchor: the picture is drawn as an
   const wrapper = dispatch.dom as HTMLElement;
   expect(wrapper.tagName).toBe("SPAN");
   expect(wrapper.querySelector("a")).toBeNull();
-  // Unlinked, its plain click opens it at full size, as every unlinked picture's does.
   const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
   pictureOf(wrapper).dispatchEvent(click);
   expect(click.defaultPrevented).toBe(true);

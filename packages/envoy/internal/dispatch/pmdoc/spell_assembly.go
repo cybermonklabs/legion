@@ -16,7 +16,6 @@ type boundBlock struct {
 	safe                  bool
 }
 
-// Prefix totals keep a block trial independent of the bytes and block count before it.
 type boundTotals struct {
 	bytes, spans, blocks []int
 }
@@ -53,28 +52,22 @@ func (t *boundTotals) block(rank int) int {
 }
 
 type boundRendering struct {
-	s           *documentSpeller
-	totals      boundTotals
-	bare        bool
-	dirty       bool
-	context     []boundBlock
-	different   []bool
-	differences int
-	pending     []int
-	recorded    []bool
-	browserOnly bool
-	contextKey  string
-	// blankCandidates is how many blocks holding a candidate wrote an empty code block with a
-	// line between its fences (blank): only those depend on emptyCode between two length checks.
+	s               *documentSpeller
+	totals          boundTotals
+	bare            bool
+	dirty           bool
+	context         []boundBlock
+	different       []bool
+	differences     int
+	pending         []int
+	recorded        []bool
+	browserOnly     bool
+	contextKey      string
 	blankCandidates int
-	// other is each blank part's length written the other way than bare, less its length as
-	// written, where counted; otherSum is the counted parts' sum, as of sumBare, and stale is each
-	// blank part replaced since (otherTotal). They are kept only where the document holds a blank
-	// block.
-	other    []otherLength
-	otherSum int
-	sumBare  bool
-	stale    []int
+	other           []otherLength
+	otherSum        int
+	sumBare         bool
+	stale           []int
 }
 
 type otherLength struct {
@@ -133,7 +126,6 @@ func sameBoundBytes(a, b boundBlock) bool {
 	if a.removed != b.removed || len(a.bytes) != len(b.bytes) {
 		return false
 	}
-	// A part kept since the snapshot holds the very bytes the snapshot does.
 	if len(a.bytes) == 0 || &a.bytes[0] == &b.bytes[0] {
 		return true
 	}
@@ -187,8 +179,6 @@ func (t *boundRendering) replace(index int, next boundBlock) {
 	t.dirty = t.dirty || !sameBoundBytes(old, next) || old.first != next.first || old.marker != next.marker || old.spans != next.spans || old.tree.Type != next.tree.Type
 }
 
-// otherLength is the length of the blank part at index written the other way than bare. Only a
-// part holding no candidate is read so, whose render moves no rung.
 func (t *boundRendering) otherLength(index int) (int, error) {
 	t.bare = !t.bare
 	part, err := t.render(index, false)
@@ -199,9 +189,6 @@ func (t *boundRendering) otherLength(index int) (int, error) {
 	return len(part.bytes), nil
 }
 
-// otherTotal is how many bytes longer the rendering is with each blank part written the other way
-// than bare. It counts again only the parts replaced since its last call (stale), and every blank
-// part where bare changed since, so a length check reads each part once for each change of it.
 func (t *boundRendering) otherTotal() (int, error) {
 	if t.sumBare != t.bare {
 		for index, part := range t.s.parts {
@@ -227,11 +214,6 @@ func (t *boundRendering) otherTotal() (int, error) {
 	return t.otherSum, nil
 }
 
-// excess is how many bytes the rendering passes room by, its blank blocks written as the
-// empty-code decision (emptyCode) writes them. Where no block holding a candidate is blank, the
-// decision changes only the lengths of blank blocks, which hold no candidate, so it is made only
-// where the two ways of writing them would act otherwise: one fits room and the other does not,
-// or same reports that the two excesses take otherwise (a nil same, that they never do).
 func (t *boundRendering) excess(room int, same func(low, high int) bool) (int, error) {
 	if t.blankCandidates == 0 && t.dirty && t.s.blankCode && t.other != nil {
 		other, err := t.otherTotal()
@@ -254,8 +236,6 @@ func (t *boundRendering) excess(room int, same func(low, high int) bool) (int, e
 	return t.length() - room, nil
 }
 
-// A separator ends every backward line read in the renderer; only the document's first
-// block lacks it. List markers, footnote labels and the remaining span budget are explicit.
 func (t *boundRendering) render(index int, rawTitles bool) (boundBlock, error) {
 	s, old := t.s, t.s.parts[index]
 	rank := boundPrefix(t.totals.blocks, index)
@@ -334,8 +314,6 @@ func boundContextKey(parts []boundBlock) string {
 	return first.Type
 }
 
-// emptyCodeBetween is emptyCode where no length check follows: there only a block holding a
-// candidate reads its decision, a blank one's bytes and rungs, so it runs only where one is blank.
 func (t *boundRendering) emptyCodeBetween() error {
 	if t.blankCandidates == 0 {
 		return nil
@@ -343,9 +321,6 @@ func (t *boundRendering) emptyCodeBetween() error {
 	return t.emptyCode()
 }
 
-// The parser's empty-code decision can change when a fallback changes another block.
-// Only this global decision needs trial bytes assembled before the final result. The hold path
-// keeps the decision it made on its first-choice rendering.
 func (t *boundRendering) emptyCode() error {
 	if !t.dirty || !t.s.blankCode {
 		return nil

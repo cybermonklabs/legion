@@ -324,8 +324,6 @@ func taskFormNearRefusesHTML(name string) bool {
 	return name != "inline-escaped-box" && name != "inline-two-spaces" && name != "task-form-typed-plan_role" && name != "plan-role-outside-task"
 }
 
-// renderingReadsBack reports whether doc's rendering, the markdown a write stores it as, reads back
-// as doc.
 func renderingReadsBack(t *testing.T, doc *Node) bool {
 	t.Helper()
 	markdown, err := Render(doc)
@@ -545,11 +543,6 @@ func TestTaskFormReadings(t *testing.T) {
 							}
 						})
 						t.Run("ParseWritten", func(t *testing.T) {
-							// This build creates plan_role, so a write over no document takes the
-							// fixtures that hold one as it takes every other fixture. A near
-							// fixture's block of HTML, which Parse refuses, a document's write reads
-							// as the browser editor does (blocksOfHTMLRead); the write then refuses
-							// it only where its stored rendering reads back as another tree.
 							doc, readback, err := ParseWritten(spelling.markdown, nil)
 							if refused && !renderingReadsBack(t, oracle) {
 								if !errors.Is(err, ErrMisreadRendering) {

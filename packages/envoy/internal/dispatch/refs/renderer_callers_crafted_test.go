@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// The refs callers of pmdoc's renderer (docs' rendererCallerTable) each render again a stored
-// version, or a block cut from one, that holds the titled paragraph (pmdoctest.TitledParagraph),
-// whose title markdown spells only with character references.
-
 // The block index cuts a version's blocks from its rendering (versionBlockOffsets): a version
 // holding a crafted paragraph renders as stored, and its paragraph's offsets cut the bytes stored
 // for it.

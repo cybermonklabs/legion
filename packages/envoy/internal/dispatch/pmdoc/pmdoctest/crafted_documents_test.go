@@ -101,8 +101,6 @@ func TestANearBoundDocumentsStoppedTreeIsTheParseOfItsBytes(t *testing.T) {
 	requireTreeIsTheWriteParse(t, spelling)
 }
 
-// requireTreeIsTheWriteParse fails unless spelling's tree is the write parse of its markdown
-// (pmdoc.ParseForWrite), block for block, ids aside.
 func requireTreeIsTheWriteParse(t *testing.T, spelling pmdoc.DocumentSpelling) {
 	t.Helper()
 	parsed, err := pmdoc.ParseForWrite(spelling.Markdown, nil)

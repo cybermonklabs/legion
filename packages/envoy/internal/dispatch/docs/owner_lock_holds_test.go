@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// recordOwnerLockHolds records every owner-lock hold the package's runs record until the test
-// ends (OwnerLockHoldsForTest), and answers those recorded so far.
 func recordOwnerLockHolds(t *testing.T) func() []ownerLockHold {
 	t.Helper()
 	var mu sync.Mutex
@@ -32,8 +30,6 @@ func recordOwnerLockHolds(t *testing.T) func() []ownerLockHold {
 	}
 }
 
-// ownerLockHeld reports whether a transaction holds owner's lock: a try of it on the pool, outside
-// a transaction and outside any run, which lets go of what it takes at its statement's end.
 func ownerLockHeld(t *testing.T, service *Service, owner store.Owner) bool {
 	t.Helper()
 	taken, err := store.TryLockOwners(context.Background(), service.store.Pool, owner)
@@ -43,7 +39,6 @@ func ownerLockHeld(t *testing.T, service *Service, owner store.Owner) bool {
 	return len(taken) == 0
 }
 
-// holdsText is holds as their spans, for a failure message.
 func holdsText(holds []ownerLockHold) string {
 	spans := make([]string, len(holds))
 	for i, hold := range holds {

@@ -73,11 +73,6 @@ func SkillScenariosRoundTrip(route string, body []byte) (int, http.Header, []byt
 	return answer.Code, answer.Header(), answer.Body.Bytes(), nil
 }
 
-// skillScenariosRenderings is the document service of a round trip's server: its SeedRendering and
-// ReplacementRendering are the docs glue's form's (docs.SkillScenariosSeed and
-// docs.SkillScenariosReplacement), which a commit whose round trip reads them through its server's
-// document service calls, and a commit that calls the docs package's functions itself does not.
-// Every other method is the nil docs.API's, which a round trip does not call.
 type skillScenariosRenderings struct {
 	docs.API
 }

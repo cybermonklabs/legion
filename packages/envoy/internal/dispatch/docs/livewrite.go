@@ -74,8 +74,6 @@ func (s *stagedSpelling) rendering() *renderedTree {
 	return &renderedTree{tree: s.spelling.Tree, markdown: s.spelling.Markdown, offsets: s.spelling.Offsets, layout: s.spelling.Layout, losses: spelledLosses(s.spelling), base: heldAsBase(s.spelling)}
 }
 
-// None is an empty list: nil stands for a render of a tree as it stands, whose losses a version
-// reads again (renderedTree.versionLosses).
 func spelledLosses(spelling pmdoc.DocumentSpelling) []pmdoc.Loss {
 	if spelling.Losses == nil {
 		return []pmdoc.Loss{}

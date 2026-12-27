@@ -113,8 +113,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	})
 }
 
-// createIssueInTry is createIssueFrom's transaction, which a create whose spec's tree changed under
-// its owner lock runs again (spellingTries).
 func (s *server) createIssueInTry(w http.ResponseWriter, r *http.Request, input createIssueInput, outage *outageCreate) {
 	// The caller's credential rides with the actor the create records, which carries none
 	// (model.Actor.Recorded), for the p0 check below. The one project the credential names rides

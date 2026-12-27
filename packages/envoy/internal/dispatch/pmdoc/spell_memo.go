@@ -5,29 +5,17 @@ import (
 	"encoding/binary"
 )
 
-// spellMemo is what one Spell's renders would otherwise judge again on each reading of a block: a
-// title's spelling (writeTitle), whether a line reads as text with its first character escaped
-// (endLine), and how far a run's or a group's markdown reads back (readsBackUnder). Each answer is
-// a function of its key alone, so a block read again at other rungs reuses the answers for the
-// nodes, lines and runs its new rungs leave as they were. A render outside Spell holds none and
-// judges each time.
 type spellMemo struct {
 	titles map[titleKey]string
 	lines  map[lineKey]bool
 	reads  map[[sha256.Size]byte]int
 }
 
-// titleKey is what writeTitle's spelling of a title reads: the title, the line it is written on so
-// far (titleLine), whether it writes a pipe escaped, whether each line feed is its reference
-// (oneLine), and whether the block stands in a container, which paragraphLineOpens reads.
 type titleKey struct {
 	title, lineSoFar                  string
 	escapePipes, oneLine, inContainer bool
 }
 
-// lineKey is what a line's reading as text reads (lineReadsAsText, or the block kinds after a line
-// of inline HTML, htmlLine): the lines as written and as rewritten, the line above, the prefix and
-// the footnote label the read begins with.
 type lineKey struct {
 	before, judged, rewritten, prefix, footnote string
 	afterHTML                                   bool
@@ -35,7 +23,6 @@ type lineKey struct {
 
 func newSpellMemo() *spellMemo { return &spellMemo{} }
 
-// spelledTitle is the spelling the memo holds for key, and whether it holds one.
 func (m *spellMemo) spelledTitle(key titleKey) (string, bool) {
 	if m == nil {
 		return "", false
@@ -55,8 +42,6 @@ func (m *spellMemo) keepTitle(key titleKey, spelled string) {
 	m.titles[key] = spelled
 }
 
-// lineReads is whether the line key names reads as text, as the memo holds it, and whether it
-// holds it.
 func (m *spellMemo) lineReads(key lineKey) (reads, held bool) {
 	if m == nil {
 		return false, false
@@ -76,9 +61,6 @@ func (m *spellMemo) keepLine(key lineKey, reads bool) {
 	m.lines[key] = reads
 }
 
-// readsBackUnder is readsBackUnder's answer for written read with prefix, labels and signature,
-// read once per Spell: its key is the digest of all four, each part behind its length. The
-// spelling u, where a spelling's render asks, counts what it reads.
 func (m *spellMemo) readsBackUnder(written []byte, prefix string, labels, signature []string, u *spellBudget) int {
 	if m == nil {
 		return readsBackUnderIn(written, prefix, labels, signature, u)

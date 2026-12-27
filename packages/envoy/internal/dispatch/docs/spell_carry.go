@@ -7,10 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// Each build of a write mints afresh the ids of the blocks it adds (a block an edit inserts, one a
-// browser added with no id, a new block of a parse), so the tree a write builds under its lock
-// names other ids than the one it spelled before the lock, and its spelling, made of the same
-// text, differs only in them. So the ids are carried.
 func carriedSpelling(spelled *runSpelling, form pmdoc.Form, tree *pmdoc.Node) (pmdoc.DocumentSpelling, bool) {
 	toSpelled, toTree, typed, ok := carriedIDs(spelled.tree, tree)
 	if !ok || len(toSpelled) == 0 {

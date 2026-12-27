@@ -18,9 +18,6 @@ func firstChoiceSize(t testing.TB, tree *Node) int {
 	return r.b.Len()
 }
 
-// requireSpellByteBudget fails unless work is at most 40 times the larger of the first choice's
-// and the final rendering's bytes, plus 256 KiB for the fixed number of whole passes a spelling
-// makes.
 func requireSpellByteBudget(t testing.TB, name string, first, final int, work spellWork) {
 	t.Helper()
 	limit := uint64(40*max(first, final) + 256*1024)
@@ -30,13 +27,10 @@ func requireSpellByteBudget(t testing.TB, name string, first, final int, work sp
 	}
 }
 
-// workPerByte is work per byte of the larger of the first choice and the final rendering.
 func workPerByte(first, final int, work spellWork) float64 {
 	return float64(work.total()) / float64(max(first, final))
 }
 
-// requireWorkGrowsLinearly fails unless a cost row's work per byte at four times the candidates,
-// large, is at most a tenth above its work per byte at the smaller count, small.
 func requireWorkGrowsLinearly(t testing.TB, name string, small, large float64) {
 	t.Helper()
 	if large > small*1.1 {
@@ -115,8 +109,6 @@ func TestSpellAndSpliceKeepTheirByteWorkBudget(t *testing.T) {
 			}
 			build := func(inline []*Node) *Node {
 				blocks := []*Node{roundTripParagraph(inline...)}
-				// The filler scales with the candidates, so a row whose work grows linearly reads
-				// the same work per byte at both counts.
 				filler := strings.TrimSpace(strings.Repeat("filler text ", 30))
 				for range (MaxDocumentBytes - 64*1024) / (len(filler) + 2) * count / 1_000 {
 					blocks = append(blocks, roundTripParagraph(roundTripText(filler)))
@@ -163,7 +155,6 @@ func TestSpellAndSpliceKeepTheirByteWorkBudget(t *testing.T) {
 				}
 				name := fmt.Sprintf("%s/%s splice", kind, row.name)
 				requireSpellByteBudget(t, fmt.Sprintf("%s, %d candidates", name, count), first, len(got), work)
-				// A splice reads the block it writes, so its work is per byte of that block.
 				block := firstChoiceSize(t, roundTripDoc(&changed))
 				perByte[name] = append(perByte[name], float64(work.total())/float64(block))
 				want, err := Render(&after)

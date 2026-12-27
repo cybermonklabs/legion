@@ -183,8 +183,6 @@ func TestTryLockOwnersDoesNotSkipAnOwnerWhoseRowIsHeld(t *testing.T) {
 	}
 }
 
-// ownerLockHeldElsewhere reports whether a session other than the test's holds owner's lock: a
-// try of it on the pool, outside a transaction, which lets go of what it takes at its statement's end.
 func ownerLockHeldElsewhere(t *testing.T, s *Store, owner Owner) bool {
 	t.Helper()
 	taken, err := TryLockOwners(t.Context(), s.Pool, owner)
@@ -194,9 +192,6 @@ func ownerLockHeldElsewhere(t *testing.T, s *Store, owner Owner) bool {
 	return len(taken) == 0
 }
 
-// takeLog is an OwnerLockObserver that logs what it hears, each line with whether a session other
-// than the test's holds the lock of probed then (ownerLockHeldElsewhere). Its takes are numbered
-// from loggedTake, its savepoints marked loggedMark.
 type takeLog struct {
 	t      *testing.T
 	s      *Store
@@ -241,8 +236,7 @@ func TestAnOwnerLockTakeReportsToItsContextsObserverBeforeAndAfterItsStatement(t
 	t.Parallel()
 	s, owners := openOwnerLockStore(t)
 	for _, take := range []struct {
-		name string
-		// probed is an owner whose lock the take takes.
+		name   string
 		probed Owner
 		lock   func(ctx context.Context, tx pgx.Tx) error
 	}{

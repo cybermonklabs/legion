@@ -148,10 +148,7 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) keepGoingReview(ctx context.Context, id string, person model.Actor, signIn goingGrant, input goingReviewInput) (*goingplan.Plan, error) {
-	var (
-		plan   *goingplan.Plan
-		caller model.Actor
-	)
+	var caller model.Actor
 	prepare := func(ctx context.Context, previews goingDocumentPreviews) error {
 		pool := s.deps.Store.Pool
 		current, err := goingplan.PlanOf(ctx, pool, id, model.CanonicalLogin(person.ID))
@@ -169,12 +166,9 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 		_, _, err = goingplan.Review(ctx, *current, input.Rows, reader)
 		return err
 	}
-	err := withGoingDocumentPreviews(ctx, prepare, func(ctx context.Context, previews goingDocumentPreviews) error {
-		var err error
-		plan, err = s.keepGoingReviewInTry(ctx, id, person, signIn, input, previews, &caller)
-		return err
+	return withGoingDocumentPreviews(ctx, prepare, func(ctx context.Context, previews goingDocumentPreviews) (*goingplan.Plan, error) {
+		return s.keepGoingReviewInTry(ctx, id, person, signIn, input, previews, &caller)
 	}, errorf(apicode.GoingPlanChanged, "the document changed while reviewing the plan; read the current plan"))
-	return plan, err
 }
 
 func (s *server) keepGoingReviewInTry(ctx context.Context, id string, person model.Actor, signIn goingGrant, input goingReviewInput, previews goingDocumentPreviews, preparing *model.Actor) (*goingplan.Plan, error) {

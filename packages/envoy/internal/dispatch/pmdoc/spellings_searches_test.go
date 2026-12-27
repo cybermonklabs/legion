@@ -22,8 +22,6 @@ func errText(err error) string {
 	return err.Error()
 }
 
-// writeCalls is each function a write path calls under its owner's lock that searches or mints ids,
-// as the package's functions answer it or as a write's Spellings does.
 type writeCalls struct {
 	render                         func(ValidDocument) (string, []BlockOffset, *Layout, error)
 	nearestLosses                  func(*Node) ([]Loss, error)
@@ -45,15 +43,13 @@ type writeCalls struct {
 
 func functionCalls() writeCalls {
 	return writeCalls{
-		render:             func(d ValidDocument) (string, []BlockOffset, *Layout, error) { return d.RenderWithLayout() },
-		nearestLosses:      func(doc *Node) ([]Loss, error) { return NearestLosses(doc), nil },
-		lossyAsBaseBytes:   LossyAsBaseBytes,
-		readBackBlock:      ReadBackBlock,
-		refuseMisreadWrite: RefuseMisreadWrite,
-		newMisread:         NewMisread,
-		agreeWithReadBack: func(before, doc *Node, first, last int, halves bool) (*Node, error) {
-			return AgreeWithReadBack(before, doc, first, last, halves), nil
-		},
+		render:                         func(d ValidDocument) (string, []BlockOffset, *Layout, error) { return d.RenderWithLayout() },
+		nearestLosses:                  func(doc *Node) ([]Loss, error) { return NearestLosses(doc), nil },
+		lossyAsBaseBytes:               LossyAsBaseBytes,
+		readBackBlock:                  ReadBackBlock,
+		refuseMisreadWrite:             RefuseMisreadWrite,
+		newMisread:                     NewMisread,
+		agreeWithReadBack:              AgreeWithReadBack,
 		parseWritten:                   ParseWritten,
 		parseForWrite:                  ParseForWrite,
 		parseAsReplacement:             ParseWrittenAsReplacement,
@@ -93,16 +89,12 @@ func spellingsCalls(s *Spellings, form Form) writeCalls {
 	}
 }
 
-// writeAnswer is one call's answer: its bytes, verdicts and errors (values), and the trees a parse
-// made (trees), whose minted ids a fresh parse makes again otherwise.
 type writeAnswer struct {
 	call   string
 	values []any
 	trees  []*Node
 }
 
-// answers is every call of c of tree, written over before where a call takes two documents, and of
-// tree's rendering where it parses.
 func (c writeCalls) answers(t *testing.T, before, tree *Node) []writeAnswer {
 	t.Helper()
 	markdown, offsets, layout, err := c.render(mustValid(t, tree))
@@ -145,8 +137,6 @@ func (c writeCalls) answers(t *testing.T, before, tree *Node) []writeAnswer {
 	return answers
 }
 
-// requireSameAnswers fails unless got and want answer alike, their trees compared as equal holds
-// them (Node.Equal or Node.EqualWithBlockIDs).
 func requireSameAnswers(t *testing.T, name string, got, want []writeAnswer, equal func(a, b *Node) bool) {
 	t.Helper()
 	for index := range want {
@@ -161,10 +151,6 @@ func requireSameAnswers(t *testing.T, name string, got, want []writeAnswer, equa
 	}
 }
 
-// spellingsRows is the trees a write's Spellings is held to the package's functions on: each
-// generated tree holding a candidate, and the crafted paragraph as a write of its stored bytes reads
-// it (every title and code span seeded) and as a room holds it (no node seeded), whose render
-// searches within its bound.
 func spellingsRows(t *testing.T) []seededTree {
 	t.Helper()
 	var rows []seededTree
@@ -211,16 +197,12 @@ func TestEachSpellingsCallAnswersAsItsFunction(t *testing.T) {
 	}
 }
 
-// lookupCall is one call through a write's Spellings, its answer as text, and a lookup-only view's
-// *NeedsSpelling as its error.
 type lookupCall struct {
 	name   string
 	parses bool
 	call   func(s *Spellings, form Form) (string, error)
 }
 
-// needsSpelling is err where it is a lookup-only view's *NeedsSpelling, and nil otherwise: the
-// answer of a call that searched is its text.
 func needsSpelling(err error) (*NeedsSpelling, error) {
 	need := (*NeedsSpelling)(nil)
 	if errors.As(err, &need) {
@@ -358,8 +340,6 @@ func TestALookupOnlyViewSearchesNothingAndFillMakesTheNextCallAHit(t *testing.T)
 			if err := s.Fill(need, Form{}.In(fill)); err != nil {
 				t.Fatal(err)
 			}
-			// The write parse seeds each node at the rung its markdown wrote it at, so its read-back
-			// reads each block once; the tree as given misreads at its first reading.
 			if len(s.memo.searched)+len(s.memo.spelled) != kept+1 || !row.parses && fill.searches == 0 {
 				t.Fatalf("%s: Fill kept %d searches and told its place of %d, want one kept, searching where the tree misreads", row.name, len(s.memo.searched)+len(s.memo.spelled)-kept, fill.searches)
 			}
@@ -552,8 +532,6 @@ func TestAWritesSearchStopsAtItsPlacesDeadline(t *testing.T) {
 	}
 }
 
-// settleCount is what a budget counted settling a tree, which a settle that stands for it counts
-// the same (spellBudget.countedAs).
 type settleCount struct {
 	bound, work, excluded, atStop, under, prefix               uint64
 	stopped, stopsAtDeadline, inexact, firstPassDone, measured bool
@@ -568,10 +546,6 @@ func settleCountOf(u *spellBudget) settleCount {
 	}
 }
 
-// requireSameCount fails unless got, a spelling of written, is want in its tree, losses, rendering,
-// offsets, fit and read-back, and in its work, bound, stop and hold. The trees are compared with the
-// ids written holds, since a block the spelling takes from its whole reading holds the ids that
-// reading's parse minted, which each parse mints afresh.
 func requireSameCount(t *testing.T, name string, written *Node, got, want DocumentSpelling) {
 	t.Helper()
 	differ := spellingDifferences(got, want)
@@ -587,7 +561,6 @@ func requireSameCount(t *testing.T, name string, written *Node, got, want Docume
 	}
 }
 
-// mintedIDsCleared is a copy of tree with each block id that written does not hold cleared.
 func mintedIDsCleared(tree, written *Node) *Node {
 	held := map[string]bool{}
 	Walk(written, func(node *Node) bool {
@@ -791,7 +764,6 @@ func TestAWritesReadsKeepEachParseAsItWasMade(t *testing.T) {
 	}
 }
 
-// processCounters is every work counter of the process.
 func processCounters() [8]uint64 {
 	return [8]uint64{spellRenderWork.Load(), spellParseWork.Load(), spellScanWork.Load(), spellCopyWork.Load(), ParseWork(), RenderWork(), ScanWork(), UpdateWork()}
 }

@@ -6,8 +6,6 @@ import (
 	"strings"
 )
 
-// wholeReading is a rendering read back whole in both parses, with each top-level block's start,
-// and the blocks it rendered, as written, with their places.
 type wholeReading struct {
 	tree, written     *Node
 	starts, lineFeeds []int
@@ -17,8 +15,6 @@ type wholeReading struct {
 	nextNonempty      []int
 }
 
-// readWhole reads markdown, the speller's rendering, whole in both parses, each through the
-// write's reads where the spelling shares them (writeMemo.read, spellBudget.write).
 func (s *documentSpeller) readWhole(markdown string) (*wholeReading, error) {
 	if err := s.budget.searching(); err != nil {
 		return nil, err
@@ -64,7 +60,6 @@ func (s *documentSpeller) readWhole(markdown string) (*wholeReading, error) {
 	if strings.IndexByte(markdown, '\r') >= 0 {
 		lineFed = LineFeeds(markdown)
 		reading.lineFeedTops = lineFeedRanges(markdown, s.r.tops)
-		// LineFeeds reads markdown and copies it, and lineFeedRanges reads it again.
 		spellScanWork.Add(uint64(2 * len(markdown)))
 		spellCopyWork.Add(uint64(len(lineFed)))
 	}
@@ -81,11 +76,6 @@ func (s *documentSpeller) readWhole(markdown string) (*wholeReading, error) {
 	return reading, nil
 }
 
-// excludeFirstReadings takes out of the unit the bytes a parse of the whole reading read, at tops,
-// of each block holding no candidate: its first reading, which no reading of its own makes, so that
-// it is no part of the unit as each block's own first reading is not (spellAt). The whole reading
-// runs once in a spelling's budget (spellWithBudget), so each such reading there is the block's
-// first.
 func (s *documentSpeller) excludeFirstReadings(tops []topRange) {
 	for index, at := range s.rendered {
 		if at >= 0 && s.blocks[index] == nil {
@@ -94,9 +84,6 @@ func (s *documentSpeller) excludeFirstReadings(tops []topRange) {
 	}
 }
 
-// lineFeedRanges is tops, ranges in ascending order of markdown, as they stand in
-// LineFeeds(markdown), which writes each CR LF as one line feed: each offset less the CR LF pairs
-// that end before it, counted in one pass.
 func lineFeedRanges(markdown string, tops []topRange) []topRange {
 	moved := make([]topRange, len(tops))
 	pairs, scanned := 0, 0
@@ -114,9 +101,6 @@ func lineFeedRanges(markdown string, tops []topRange) []topRange {
 	return moved
 }
 
-// block reports whether the at-th block rendered reads back as written in both whole readings,
-// the blocks ParseRendering's gives for its bytes, and whether a reading runs past them into a
-// later block.
 func (reading *wholeReading) block(at int) (readsBack bool, parsed []*Node, crossing bool) {
 	if reading.tree == nil {
 		return false, nil, true

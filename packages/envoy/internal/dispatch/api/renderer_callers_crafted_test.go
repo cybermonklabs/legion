@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// The api callers of pmdoc's renderer (docs' rendererCallerTable) each read a stored text holding
-// the titled paragraph (pmdoctest.TitledParagraph), whose title markdown spells only with
-// character references.
-
 // The results and coverage reads hand a typed block that the document's read gives no text for its
 // own content (blockContent), rendered from the parse of the document's rendering: a crafted
 // paragraph in it is answered as stored.
@@ -85,8 +81,6 @@ func TestTheDuplicatesGateHoldsACraftedSpecAsItsSeedStoresIt(t *testing.T) {
 	pmdoctest.RequireReadsBackAs(t, "gate's stored spec", stored, pmdoctest.TitledParagraphTree())
 }
 
-// craftedCheck is a check block whose body is the titled paragraph, as a Verification version
-// stores it.
 const craftedCheck = `:::check{#k1 run="go test ./..." when="before_merge"}` + "\n" + pmdoctest.TitledParagraph + "\n:::"
 
 // An approved Verification version's checks are stamped with the digest of each check's text in
@@ -122,8 +116,6 @@ func TestARecordedChecksWordsAreItsCraftedParagraphAsStored(t *testing.T) {
 	}
 }
 
-// craftedVersionQueryer answers a document that records no block text and whose version 3 stores
-// craftedCheck.
 type craftedVersionQueryer struct{}
 
 func (craftedVersionQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {

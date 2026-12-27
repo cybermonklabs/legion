@@ -9,15 +9,6 @@ import (
 	"github.com/yuin/goldmark/parser"
 )
 
-// A search for spellings is every reading of a block beyond its first, of a block alone or of the
-// whole document, the restore's, the fit's and the hold path's among them: a write's spelling
-// (Form.Spell) searches, and so does a render of a tree one of whose blocks does not read back at
-// its first reading. Each runs on one goroutine, and a crafted document can make it long, so a
-// server runs each one within a Place of its own (docs' places), outside every lock, and stops it
-// at two bounds: the work bound (WorkBound), counted in each spelling, and its place's deadline,
-// the hold bound, at which the hold path stores it. Every other render a server makes runs no
-// search (RenderUnsearched and the renders built on it).
-
 // Place is the place a spelling runs within, which its caller holds from before the spelling's
 // first search to its end: its deadline, the hold bound H counted from the moment the place was
 // taken, at which the spelling stops searching and takes the hold path (HeldSpelling); and the
@@ -54,8 +45,6 @@ func (f Form) Settling() Form {
 // takes its nearest spelling unread.
 const CauseWorkBound = "work-bound"
 
-// The work bound of one spelling is workBoundFactor times the bytes of the whole document's
-// first-choice rendering, plus workBoundMargin (WorkBound).
 const (
 	workBoundFactor = 112
 	workBoundMargin = 16 * 1024
@@ -164,7 +153,6 @@ func SlowSpellingsForTest(d time.Duration) (restore func()) {
 	return func() { slowSpellings.Store(previous) }
 }
 
-// slowSpellings is the wait SlowSpellingsForTest set, in nanoseconds.
 var slowSpellings atomic.Int64
 
 // FitSearchesAfterStopForTest is how many searches the room's fit (documentSpeller.fit) made in this
@@ -194,76 +182,37 @@ func ReadingsForTest() uint64 { return readings.Load() }
 
 var readings atomic.Uint64
 
-// errHoldBound unwinds a spelling whose place reached its deadline, which then takes the hold path
-// (holdSpelling).
 var errHoldBound = errors.New("pmdoc: the spelling's place reached its deadline")
 
-// spellBudget is one spelling's search as it goes, or one render's: the place it runs within and
-// that place's deadline, its work bound and the work counted against it, and how far it may still
-// search. Every render of its speller counts into it (renderer.budget), and so does every reading
-// of a block or of the whole document. The work is the bytes those renders append, the escape
-// spellings they write and take back among them, and the bytes those readings parse; excluded is
-// each block's first write and first reading in it, which seen marks.
 type spellBudget struct {
 	spellGuard
-	place    Place
-	deadline time.Time
-	// bound is the work bound, 0 for none (a render's); stopped is whether the work passed it,
-	// which stops the search for good, atStop the work counted when it did, and under the work
-	// counted at the last check that found it within the bound, so that what passed it is the one
-	// step between the two.
-	bound, work, excluded, atStop, under uint64
-	stopped                              bool
-	seen                                 map[int]bool
-	// unread writes each block at the rungs its nodes start at and reads none back; firstChoice
-	// starts every node at its first choice. The unsearched renders read nothing, and the hold
-	// path, past its place's deadline (hold), only its own whole readings. stopsAtDeadline stops a
-	// write's searching render (Spellings) at its place's deadline as at its work bound, since such
-	// a render has no hold path to take.
+	place                                      Place
+	deadline                                   time.Time
+	bound, work, excluded, atStop, under       uint64
+	stopped                                    bool
+	seen                                       map[int]bool
 	unread, firstChoice, hold, stopsAtDeadline bool
-	// readings is every reading of a block or of the document, its blocks' first readings among
-	// them, and searches those beyond the first; fitting is whether the room's fit is running,
-	// whose searches after the stop FitSearchesAfterStopForTest counts.
-	readings, searches int
-	fitting            bool
-	// tree is the document whose first choice measures the bound, while the bound is still to be
-	// measured: no check needs it while the work stands within the bound of the first choice's
-	// bytes known so far (floor), and the speller's first pass writes each block as the first choice
-	// does where every node of it starts at its first choice, so its first writes measure most
-	// documents' first choice with no render of their own. prefix is the bytes of the blocks the
-	// first pass wrote, in order, with the blank line between two, and blocks how many; inexact
-	// says a first write was not the block as the first choice writes it, or wrote it elsewhere,
-	// and firstPassDone that the first pass ended. measured says the first choice was rendered,
-	// and err is that render's refusal.
-	tree                   *Node
-	prefix                 uint64
-	blocks                 int
-	inexact, firstPassDone bool
-	measured               bool
-	err                    error
-	// slowPending says the spelling's wait (SlowSpellingsForTest) is still to come, at its first
-	// reading (waitIfSlowed).
-	slowPending bool
-	// write is the memo of the write's Spellings a spelling shares its settle and its whole
-	// reading with (Spellings.SpellBeside), nil for none.
-	write *writeMemo
+	readings, searches                         int
+	fitting                                    bool
+	tree                                       *Node
+	prefix                                     uint64
+	blocks                                     int
+	inexact, firstPassDone                     bool
+	measured                                   bool
+	err                                        error
+	slowPending                                bool
+	write                                      *writeMemo
 }
 
-// boundFrom is u measuring its work bound on tree's first choice (WorkBound) once a check needs it
-// or the spelling reports it (finishBound).
 func (u *spellBudget) boundFrom(tree *Node) *spellBudget {
 	u.tree = tree
 	return u
 }
 
-// measuresFirstPass reports whether the speller's first pass, still to end, measures the first
-// choice its bound is still to be measured on.
 func (u *spellBudget) measuresFirstPass() bool {
 	return u != nil && u.tree != nil && !u.firstPassDone
 }
 
-// firstWrite records the first write of the next block of the first pass, length bytes long, and
-// whether it wrote the block as the first choice writes it.
 func (u *spellBudget) firstWrite(length int, asFirstChoice bool) {
 	if u == nil || u.tree == nil || u.firstPassDone {
 		return
@@ -278,8 +227,6 @@ func (u *spellBudget) firstWrite(length int, asFirstChoice bool) {
 	u.blocks++
 }
 
-// endFirstPass ends the first pass over a document of blocks blocks, which wrote each as the first
-// choice writes it in the first choice's context where exact says.
 func (u *spellBudget) endFirstPass(blocks int, exact bool) {
 	if u == nil || u.firstPassDone {
 		return
@@ -290,8 +237,6 @@ func (u *spellBudget) endFirstPass(blocks int, exact bool) {
 	}
 }
 
-// floor is a bound no greater than the work bound still to be measured: that of the first choice's
-// bytes the first pass measured so far, where its first writes measure them.
 func (u *spellBudget) floor() uint64 {
 	if u.inexact {
 		return WorkBound(0)
@@ -299,8 +244,6 @@ func (u *spellBudget) floor() uint64 {
 	return WorkBound(int(u.prefix))
 }
 
-// measure renders tree's first choice and takes the work bound of its bytes, or keeps the render's
-// refusal, past which nothing stops the spelling, which then answers it (finishBound).
 func (u *spellBudget) measure() {
 	u.measured = true
 	first, err := firstChoice(u.tree)
@@ -312,9 +255,6 @@ func (u *spellBudget) measure() {
 	u.bound = WorkBound(first.b.Len())
 }
 
-// finishBound is the spelling's work bound where no check measured it: the first pass's bytes with
-// the line feed after the last block, where its first writes measure the first choice, and
-// otherwise the first choice's render. It answers that render's refusal.
 func (u *spellBudget) finishBound() error {
 	if u.tree != nil {
 		if u.firstPassDone && !u.inexact {
@@ -326,8 +266,6 @@ func (u *spellBudget) finishBound() error {
 	return u.err
 }
 
-// newSpellBudget is the budget of one spelling within place (nil for none), with no bound until
-// the spelling measures its first choice.
 func newSpellBudget(place Place) *spellBudget {
 	u := &spellBudget{place: place}
 	if place != nil {
@@ -336,11 +274,8 @@ func newSpellBudget(place Place) *spellBudget {
 	return u
 }
 
-// unit is the work counted against the bound.
 func (u *spellBudget) unit() uint64 { return u.work - u.excluded }
 
-// reported is the work a spelling reports: what was counted when the bound stopped it, and
-// otherwise all of it.
 func (u *spellBudget) reported() uint64 {
 	if u.stopped {
 		return u.atStop
@@ -354,10 +289,6 @@ func (u *spellBudget) count(bytes int) {
 	}
 }
 
-// firstSeen reports whether the first write in this budget of the top-level block at index, its
-// place in the one tree the budget spells, is the one about to be made, and marks it made. A block
-// is counted by its place, not its pointer, so a tree that holds one block at two places counts each
-// as an equal tree with two blocks does.
 func (u *spellBudget) firstSeen(index int) bool {
 	if u == nil || u.seen[index] {
 		return false
@@ -376,16 +307,12 @@ func (u *spellBudget) mark() uint64 {
 	return u.work
 }
 
-// exclude takes the work counted since mark out of the unit: a block's first write and reading.
 func (u *spellBudget) exclude(mark uint64) {
 	if u != nil {
 		u.excluded += u.work - mark
 	}
 }
 
-// over reports whether the work passed the bound, or, for a budget that stops at its deadline,
-// whether that deadline has passed. A bound still to be measured is measured only where the work
-// passes the floor of the first choice's bytes known so far.
 func (u *spellBudget) over() bool {
 	if u == nil {
 		return false
@@ -416,8 +343,6 @@ func (u *spellBudget) pastDeadline() bool {
 
 func (u *spellBudget) isUnread() bool { return u != nil && u.unread }
 
-// atDeadline is errHoldBound where the place's deadline has passed and the hold path has not begun,
-// for a budget that does not stop there instead (stopsAtDeadline).
 func (u *spellBudget) atDeadline() error {
 	if u != nil && !u.hold && !u.stopsAtDeadline && u.pastDeadline() {
 		return errHoldBound
@@ -425,26 +350,15 @@ func (u *spellBudget) atDeadline() error {
 	return nil
 }
 
-// judges reports whether a spelling's walk and ladders (spellWalk, ladderNodes) may still render or
-// parse to judge a node: neither its place's deadline nor its work bound has passed. Once passed,
-// either stays passed, so each node met after takes its spelling unjudged: a stop at the work bound,
-// or at the deadline of a search that stops there (stopsAtDeadline), leaves its block unread
-// (spellAt), and past the deadline any other spelling's next reading takes the hold path
-// (atDeadline), which writes each node at its first choice. The deadline is read first, so the
-// hold path, which runs past it, records no stop at the bound (over) by judging.
 func (u *spellBudget) judges() bool {
 	return u == nil || !u.pastDeadline() && !u.over()
 }
 
-// reading is budget, a parse's, made for the spelling u, which then counts the bytes the parse
-// reads (spellingKey).
 func (u *spellBudget) reading(budget *WriteBudget) *WriteBudget {
 	budget.spelling = u
 	return budget
 }
 
-// withSpelling is context, a parse's, counting the bytes the parse reads into u where u is a
-// spelling's (spellingKey).
 func withSpelling(context parser.Context, u *spellBudget) parser.Context {
 	if u != nil {
 		context.Set(spellingKey, u)
@@ -452,8 +366,6 @@ func withSpelling(context parser.Context, u *spellBudget) parser.Context {
 	return context
 }
 
-// firstReading comes before a block's first reading, which is no search: the spelling still stops
-// there where its place's deadline has passed.
 func (u *spellBudget) firstReading() error {
 	if u == nil {
 		return nil
@@ -466,8 +378,6 @@ func (u *spellBudget) firstReading() error {
 	return nil
 }
 
-// searching comes before each search, past the place's deadline the hold path's readings alone:
-// it stops a spelling whose deadline has passed, and runs the path-wide check of the search.
 func (u *spellBudget) searching() error {
 	if u == nil {
 		return nil
@@ -489,8 +399,6 @@ func (u *spellBudget) searching() error {
 	return nil
 }
 
-// read counts a reading (ReadingsForTest), past the place's deadline among them once the hold path
-// began (ReadingsPastDeadlineForTest).
 func (u *spellBudget) read() {
 	u.readings++
 	readings.Add(1)
@@ -499,8 +407,6 @@ func (u *spellBudget) read() {
 	}
 }
 
-// waitIfSlowed is the wait SlowSpellingsForTest set, of a spelling within a place, ended at its
-// deadline: once, at the spelling's first reading or search (slowPending).
 func (u *spellBudget) waitIfSlowed() {
 	if !u.slowPending {
 		return

@@ -94,10 +94,6 @@ func (op *liveOperation) retriesInBaseForm(tree *pmdoc.Node) bool {
 	return op.retries && pmdoc.BaseFormDiffers(tree)
 }
 
-// liveForm is the form a live operation stores its tree in, and whether its spellings keep the tree
-// as written (asWrittenSpelling), which its write carries for them (liveWrite.asWritten): a write
-// whose spelled tree's update the decode cap refuses runs again so (recordLiveOperation), and the
-// history keeps the written tree.
 type liveForm struct {
 	pmdoc.Form
 	asWritten bool
@@ -124,8 +120,6 @@ func (s *Service) openLiveOperation(ctx context.Context, artifactID string) (liv
 	if err != nil {
 		return liveOperation{}, err
 	}
-	// What an earlier operation of the transaction spelled and did not record goes, and the form it
-	// spelled in: this operation's own spelling is the only one its record takes.
 	write.spelled, write.asWritten = nil, false
 	return liveOperation{tx: tx, write: write, fork: fork, read: write.forkRead, loss: write.loss, logger: s.logger}, nil
 }
@@ -219,8 +213,6 @@ type liveWriteOptions struct {
 	refuse        *batchWrite
 }
 
-// Each form a retry names holds more than the form it was refused in - a room, the base's form,
-// the tree as written - so the runs end.
 func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, actor model.Actor, opts liveWriteOptions, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error) error {
 	var form liveForm
 	for {
@@ -360,10 +352,6 @@ func (s *Service) applyLiveOperationIn(ctx context.Context, artifactID string, a
 	return nil
 }
 
-// The stored text is judged on the tree as written, not its spelling (spelled), whether or not the
-// spelling lost anything: the spelling's tree is what its rendering reads back as
-// (pmdoc.DocumentSpelling.Tree), so a misread no writer spells, such as an emptied task item,
-// already stands in it, and judging it would take the misread as written.
 func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID string, g growth, written renderedTree, spelled *stagedSpelling, judge *batchWrite) ([]pmdoc.StoredMisread, error) {
 	if err := refuseGrowth(g); err != nil {
 		return nil, err
@@ -660,8 +648,6 @@ func (s *Service) logUnspelledLosses(w writeSearches, artifactID string, tree *p
 	}
 }
 
-// A loss is the node's (block, writer, shape), and inline nodes share their block's id, so one
-// paragraph can lose two nodes of the same writer and shape: each staged loss covers one of them.
 func unstagedLosses(losses, staged []pmdoc.Loss) []pmdoc.Loss {
 	type lossNode struct{ blockID, writer, shape string }
 	nodeOf := func(loss pmdoc.Loss) lossNode { return lossNode{loss.BlockID, loss.Writer, loss.Shape} }
@@ -872,7 +858,6 @@ func (s *Service) seedInForm(ctx context.Context, artifactID, path string, tree 
 		return renderedTree{}, form, nil, err
 	}
 	form = within
-	// A spelling the bound did not bring within is the one just refused.
 	if spelling.Fitted && weighs.weighRendering("", seeded.markdown) == nil {
 		return seeded, form, spelling.Losses, nil
 	}
@@ -1696,9 +1681,6 @@ func renderDocumentTree(tree *pmdoc.Node) (renderedDocument, error) {
 	return assembleRenderedBlocks(valid, rows, func() (*layoutRendering, error) { return versionTreeRendering(valid) })
 }
 
-// Each node of a tree read back from a stored version's markdown carries the rung that markdown
-// wrote it at, which a render with no search writes it at again, so it reads back as the version
-// did.
 func versionTreeRendering(tree pmdoc.ValidDocument) (*layoutRendering, error) {
 	markdown, offsets, layout, err := tree.RenderUnsearched()
 	countDocumentRender(markdown)
@@ -2820,10 +2802,7 @@ type renderedTree struct {
 	layout   *pmdoc.Layout
 	head     *int64
 	losses   []pmdoc.Loss
-	// base says the rendering is the release before's bytes, which no layout of this build's
-	// describes: a warm operation takes them with none (writtenRendering), and a read serves them
-	// without offering them to its room as reading back as the tree (readValidRendering).
-	base bool
+	base     bool
 }
 
 func (r renderedTree) versionLosses(w writeSearches) ([]pmdoc.Loss, error) {

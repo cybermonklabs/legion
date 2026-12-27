@@ -278,10 +278,6 @@ func (f *RoomFlush) markStored(locked func(*roomState) bool) (unlanded []*Update
 	return unlanded
 }
 
-// noteReads runs where f's transaction has committed and before the writer that stored f lets
-// other writers read the room's queue: the room's own batch holds the document's lock until it
-// returns (appendRoomTx), and a joined transaction holds the room's state lock from before its
-// commit (commitConsuming).
 func (f *RoomFlush) noteReads() {
 	cursor := f.cursor
 	if cursor == nil {

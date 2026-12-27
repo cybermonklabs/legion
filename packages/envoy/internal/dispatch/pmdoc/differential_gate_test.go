@@ -1,29 +1,5 @@
 package pmdoc
 
-// The pmdoc differential's judgment, run in the head's binary alone (gen/differential.sh, which
-// copies differential_test.go into the base revision and this file nowhere): it may name what this
-// revision holds, where the reading beside it may not.
-//
-// Among what TestDifferentialCompare counts: a document the head reads as the engine but its
-// writer refuses, because of the rendering it would store, is reported ("refused by the writer")
-// and gates where the base stores it ("newly refused by the writer"); any other document the base
-// stores and the head does not gates too ("newly refused"), since no write the base takes may be
-// refused. A document the engine itself threw on is reported ("engine cannot read"), the throw
-// being the engine's own; one whose reading Go's schema refuses gates ("engine reading Go's schema
-// refuses"), since no other gate can judge a document Go cannot hold. A document Parse refuses
-// and the write takes is judged by the write's tree (diffDump.TreeFrom), and the head's count of
-// them is reported ("judged by the write's tree"). A link around one whole image gates unless the
-// head stores its document correctly ("head loses a whole-image link"), and the images, not the
-// documents, are counted: each the engine reads with a link of its own ("engine links a whole
-// image") and each of those the head keeps ("linked image kept"). A document goldmark opens a
-// block of HTML in gates unless the head stores it correctly ("head loses a block of HTML"), and
-// such documents are counted ("block of HTML read", "block of HTML stored").
-//
-// With no base (PMDOC_DIFF_NO_BASE=1, which gen/differential.sh sets under the no-base fact
-// CI_COMPARISON_KIND=none) there is no base revision: the comparison reads the head's dump alone
-// and judges each document by every gate and report but those of flagAgainstBase, which compare
-// the head with the base and which it prints as NO-BASE lines that judge nothing.
-
 import (
 	"bufio"
 	"encoding/json"
@@ -40,12 +16,11 @@ import (
 )
 
 type diffSide struct {
-	dump       diffDump
-	stores     bool
-	correct    bool
-	renders    bool
-	engineOnly bool
-	// tree: dump's tree, the one judged; nil where the revision reads none.
+	dump                           diffDump
+	stores                         bool
+	correct                        bool
+	renders                        bool
+	engineOnly                     bool
 	tree                           *Node
 	ReadsAsEngine, EngineReadsBack bool
 }
@@ -118,8 +93,6 @@ func differs(base, head *string) bool {
 	return base == nil || head == nil || *base != *head
 }
 
-// linkedImages is each image under doc that holds a link of its own (imageLink), a link around
-// one whole image, in document order.
 func linkedImages(doc *Node) []*Node {
 	var images []*Node
 	if doc == nil {
@@ -134,14 +107,11 @@ func linkedImages(doc *Node) []*Node {
 	return images
 }
 
-// keepsLink reports whether kept holds image's `link` and `linkTitle`, each as image holds it.
 func keepsLink(image, kept *Node) bool {
 	want, got := attrsOf[ImageAttrs](image.Attrs.Core), attrsOf[ImageAttrs](kept.Attrs.Core)
 	return equalAttr(want.Link, got.Link) && equalAttr(want.LinkTitle, got.LinkTitle)
 }
 
-// opensBlockOfHTML reports whether goldmark opens a block of HTML in markdown past its front
-// matter, read with Parse's reader, which refuses such a block (ErrBlockHTML).
 func opensBlockOfHTML(markdown string) bool {
 	source := []byte(LineFeeds(markdown))
 	_, rest, unclosed := parseFrontmatterBlock(source)
@@ -345,11 +315,6 @@ func TestDifferentialCompare(t *testing.T) {
 				counts[name+" judged by the write's tree"]++
 			}
 		}
-		// The base reads a link around one whole image as the image alone, so it stores none of
-		// these documents correctly, and no gate that holds the head to the base sees a head that
-		// loses the link as the base does: such a document gates unless the head stores it
-		// correctly. Each image the engine reads with a link of its own is counted, and counted kept
-		// where the head stores its document correctly with that image's link and link title.
 		engineLinks := linkedImages(source)
 		counts["engine links a whole image"] += len(engineLinks)
 		if len(engineLinks) > 0 && !head.correct {
@@ -363,11 +328,6 @@ func TestDifferentialCompare(t *testing.T) {
 				}
 			}
 		}
-		// Parse refuses a block of HTML goldmark opens, and the base's write does too, where a
-		// document's read takes it as the engine reads it, a paragraph holding one html node
-		// (blocksOfHTMLRead): no gate that holds the head to the base sees a head that refuses or
-		// misreads such a document as the base does, so it gates unless the head stores it
-		// correctly.
 		if source != nil && opensBlockOfHTML(written.MD) {
 			counts["block of HTML read"]++
 			if head.correct {
@@ -498,10 +458,6 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 	paragraph := func(text string) string {
 		return fmt.Sprintf(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":%q}]}]}`, text)
 	}
-	// files writes the comparison's inputs for the documents ids under names starting prefix.
-	// The engine reads none of them but schema-refused, whose reading Go's schema refuses,
-	// loses-image-link, a link around a whole image, and loses-html-block, a block of HTML, of
-	// which the head's dump holds no tree.
 	files := func(prefix string, ids ...string) []string {
 		var corpus, engine, readOnly, dumps, readings []string
 		for _, id := range ids {
@@ -550,8 +506,6 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the comparison with no base of a clean head failed: %v\n%s%s", err, out, stderr)
 	}
-	// Seven gates read the head alone; of the base-against-head ones, three are reported under
-	// PMDOC_DIFF_RENDERING_REPORTED=1 with a base and none without one.
 	if gates, noBase := lines(out, "GATE "), lines(out, "NO-BASE "); gates != 7 || noBase != 8 {
 		t.Errorf("the comparison with no base printed %d GATE and %d NO-BASE lines, want 7 and 8:\n%s", gates, noBase, out)
 	}

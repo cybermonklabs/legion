@@ -24,8 +24,6 @@ func TestTheBoundRemovesTheLastTitlesTheRoomNeeds(t *testing.T) {
 				blocks = append(blocks, roundTripParagraph(roundTripText(filler)))
 			}
 			var inline []*Node
-			// Each faithful title costs four bytes past the base. A touched title must
-			// therefore reach removal, which saves eleven bytes, before this block fits.
 			removed := (2*count + 10) / 11
 			var wanted strings.Builder
 			wanted.WriteString("```a&#10;b\nx\n```\n\n")
@@ -160,16 +158,12 @@ func TestBoundTrialsKeepTheirByteWorkBudget(t *testing.T) {
 				inline = append(inline, roundTripText(" see "), roundTripLink("x", "a\n\nb"))
 			}
 			blocks = append(blocks, roundTripParagraph(inline...))
-			// The filler scales with the candidates, so a row whose work grows linearly reads the
-			// same work per byte at both counts; at 1,000 the document stands near the bound.
 			filler := strings.TrimSpace(strings.Repeat("filler text ", 30))
 			for range (MaxDocumentBytes - 64*1024) / (len(filler) + 2) * count / 1_000 {
 				blocks = append(blocks, paragraph(filler))
 			}
 			tree := roundTripDoc(blocks...)
 			first := firstChoiceSize(t, tree)
-			// The excess scales with the candidates as well, so the bound takes the same share of
-			// the titles at both counts, and work it does for each node it takes shows as growth.
 			room := first - 2*count
 			before, started := spellWorkSnapshot(), time.Now()
 			spelling, s, missed := spelledWith(t, tree, room)

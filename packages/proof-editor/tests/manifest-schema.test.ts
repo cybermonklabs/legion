@@ -26,8 +26,6 @@ test("the ProseMirror schema the editor builds has exactly the manifest's nodes 
   const wantMarks = names(manifest.marks);
   expect(names(manifest.nodes)).toHaveLength(21);
   expect(wantMarks).toHaveLength(11);
-  // The editor reads past the image's attribute_versions: it builds each node from the entry's
-  // name, and the image's attributes from its own schema (linked-image.ts).
   const image = manifest.nodes?.find(({ name }) => name === "image");
   expect(Object.keys(image?.attribute_versions ?? {}).sort()).toEqual(["link", "linkTitle"]);
 

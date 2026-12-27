@@ -316,8 +316,6 @@ func AskBlockQuestionMarkdown(markdown, blockID string) (string, error) {
 }
 
 func AskBlockWording(markdown, blockID string) (string, []model.AskOption, error) {
-	// A stored document version is read as a document: a code language it holds may be written in
-	// character references that only the document readers decode (pmdoc.ParseRendering).
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
 		return "", nil, fmt.Errorf("parse the document: %w", err)

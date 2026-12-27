@@ -1,13 +1,5 @@
 package pmdoc
 
-// The unsearched renders write a document as the speller first writes it and search no further:
-// each block holding a candidate with each of its nodes at the rung its speller starts it at, its
-// seed (the rung its stored bytes wrote it at, source), its first lossy rung where no faithful rung
-// of it reads back anywhere (untried), and otherwise its first choice, with no step and no restore,
-// and the empty-code form decided once on that rendering. A block that reads back at that first
-// reading is written as a spelling writes it, since neither steps nor restores it, so a rendering
-// whose blocks all read back there is the one a spelling stores.
-
 // RenderUnsearched is doc's rendering with each node of the five writers at its seed (the rung its
 // stored bytes wrote it at, source) or its first choice, reading nothing back: it runs no search.
 // A node no faithful rung of which reads back anywhere is written at its first lossy rung, as a
@@ -55,9 +47,6 @@ func (b *SpanBudget) RenderUnsearched(doc *Node) (string, error) {
 	return r.b.String(), nil
 }
 
-// renderUnsearched is the unsearched rendering of doc, its tables' spans adding at most spanCells
-// cells, validating doc where validate says and recording its layout where recordLayout says, and
-// whether each candidate block read names reads back at its first reading, counted in budget.
 func renderUnsearched(doc *Node, spanCells int, validate, recordLayout bool, read func(index int) bool, budget *spellBudget) (r *renderer, readsBack bool, err error) {
 	defer recoverPanic(&r, &err, "rendering a document")
 	if err := checkedDoc(doc, validate); err != nil {

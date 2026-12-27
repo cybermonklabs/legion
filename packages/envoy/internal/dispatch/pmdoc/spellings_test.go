@@ -70,11 +70,6 @@ func TestAWriteSpellsATreeOnceInOneFormAndRoom(t *testing.T) {
 	}
 }
 
-// requireSpellingAsRendered fails unless Spell of tree within room, within one byte less than its
-// render and within one byte, which no rendering fits, are what a write that spells a tree once
-// takes them for (DocumentSpelling.Fitted): a spelling is Fitted exactly where the render passes
-// the room and the spelling fits it, and then keeps that render, its offsets included, as
-// Unbound; and one that is not writes that render and is the spelling with no room.
 func requireSpellingAsRendered(t *testing.T, tree *Node, room int) {
 	t.Helper()
 	markdown, offsets, err := RenderWithBlockOffsets(tree)
@@ -136,8 +131,6 @@ func TestASpellingItsTitlesBringWithinItsRoomIsFitted(t *testing.T) {
 	}
 }
 
-// requireSameSpelling fails unless got is want: its tree, losses, rendering, offsets, fit, its
-// rendering with no room and read-back.
 func requireSameSpelling(t *testing.T, got, want DocumentSpelling) {
 	t.Helper()
 	if differ := spellingDifferences(got, want); len(differ) > 0 {
@@ -147,7 +140,6 @@ func requireSameSpelling(t *testing.T, got, want DocumentSpelling) {
 
 func sameSpelling(got, want DocumentSpelling) bool { return len(spellingDifferences(got, want)) == 0 }
 
-// spellingDifferences names each part of a spelling in which got is not want.
 func spellingDifferences(got, want DocumentSpelling) []string {
 	var differ []string
 	for _, part := range []struct {

@@ -136,8 +136,6 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 }
 
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
-	// A try that found its tree changed under its owner lock is run again (spellingTries), so it
-	// answers nothing and logs no fault.
 	if docs.UnwoundForSpelling(err) {
 		return
 	}

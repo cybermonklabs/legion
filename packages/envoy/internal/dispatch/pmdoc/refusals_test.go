@@ -83,8 +83,6 @@ func TestParseRefusesACodeLanguageTheBrowserDecodes(t *testing.T) {
 			t.Errorf("Parse(%q) language = %v, want %q", markdown, got, language)
 		}
 	}
-	// A document's reads - the write parse and the read back of a rendering - read the language
-	// decoded, as the browser editor's parser does, and refuse none.
 	for markdown, language := range map[string]string{
 		"```a\\*b\nx\n```\n":         "a*b",
 		"```a&amp;b\nx\n```\n":       "a&b",
@@ -352,8 +350,6 @@ func TestParseInlineReadingDefinitionsReadsTheDefinitionsAWriteTakesOut(t *testi
 	}
 }
 
-// htmlParagraphPath is the types from node down to the first paragraph under it holding one html
-// node of value alone, node's own first, or nil where none holds it.
 func htmlParagraphPath(node *Node, value string) []string {
 	if node.Type == "paragraph" && len(node.Children) == 1 && node.Children[0].Type == "html" &&
 		attrsOf[HTMLAttrs](node.Children[0].Attrs.Core).Value.Value() == value {

@@ -94,13 +94,6 @@ func (st *settlement) unspelled() (settleStep, settleOutcome) {
 	return settleOn, settleOutcome{}
 }
 
-// restartsLocked reports, with state.mu held, whether a settlement whose room's supersede mark
-// moved past its read starts again: only where a finished live write alone moved it, which moves
-// no generation, and no live write is open now. A supersede that moved the generation too (a close,
-// a reload, an eviction, a quiesce, a live write's start, the arming a deferred write's finish
-// makes) ends it as a settlement of an older room, and an open live write defers it to that
-// write's finish. A new arming alone moves the generation and not the supersede mark, and leaves
-// the settlement to version what it read.
 func (st *settlement) restartsLocked() bool {
 	state := st.state
 	if state.liveWriter != nil {
@@ -473,9 +466,6 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 	st.versioned = st.reconciled
 	versionRead := st.reconciledAt
 	versionRead.tree = st.reconciled
-	// Another writer can give the read's blocks their ids first: the stamp then writes nothing,
-	// and the tree it leaves in reconciled is the room as it stood, which holds updates the read
-	// lacks, so that tree is versioned from an exact read as a repaired one is.
 	reread := len(st.slots) > 0 || st.reconciled != st.read
 	if reread {
 		if len(st.slots) > 0 {
@@ -515,12 +505,6 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
-	// A room that committed after the read, before the lock, may have had its persistence store
-	// those updates, at versions no record ties to the room's commits, so the head can stand past
-	// an update the read lacks. Where a store of a commit past the read committed before the lock,
-	// the version records the head at which the read's last update was stored (storedAtRead,
-	// readLocked); otherwise no update after the read is stored, and the head is the read's
-	// position.
 	if st.owesAfterRead && st.storedAtRead >= 0 && !reread {
 		snapshotCursor = st.storedAtRead
 	}

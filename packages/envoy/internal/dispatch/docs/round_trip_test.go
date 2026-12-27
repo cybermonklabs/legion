@@ -22,19 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The renderer's round trip on every write path. The five writers that write their text as it
-// stands - a front-matter node's text, an inline HTML node's value, a code block's language, a
-// link's title and a code span's text - store a tree markdown spells so it reads back as written,
-// and a tree no markdown spells in its nearest spelling, whose tree the room and the write's answer
-// then hold, with one log line naming the writer and the shape.
-
-// roundTripLossLine is the line a write that stored a nearest spelling logs.
 const roundTripLossLine = "dispatch: a write stored a tree that no markdown spells, in its nearest spelling"
 
-// roundTripLossyRoom is a document a browser's edit can leave in a room, holding six shapes: front
-// matter holding a line `---` and a line `- one`, an HTML value `~~~` before a paragraph, a code
-// span holding a line `~~~`, a language holding a line feed, a language opening with tildes and
-// holding a backtick, and a title holding a blank line.
 func roundTripLossyRoom() *pmdoc.Node {
 	text := func(value string) *pmdoc.Node { return &pmdoc.Node{Type: "text", Text: value} }
 	paragraph := func(children ...*pmdoc.Node) *pmdoc.Node { return &pmdoc.Node{Type: "paragraph", Children: children} }
@@ -51,18 +40,10 @@ func roundTripLossyRoom() *pmdoc.Node {
 	return tree
 }
 
-// roundTripSpelledRoom is roundTripLossyRoom's nearest spelling: the front matter's inner `---`
-// written ` ---`, the HTML value written as its text, the code span's line `~~~` joined to the line
-// before by a space, and the three shapes markdown spells as they are.
 const roundTripSpelledRoom = "---\n ---\n- one\n---\n\n\\~~~\n\nafter\n\n`a ~~~\nb`\n\n```a&#10;b\nx\n```\n\n~~~\\~~a`b\nx\n~~~\n\nsee [x](https://u.test \"a\n&#10;b\")\n"
 
-// roundTripLosses is each writer and shape roundTripLossyRoom loses.
 var roundTripLosses = []string{"writer=frontmatter shape=fence-line", "writer=html shape=not-one-construct", "writer=code shape=line-feed"}
 
-// roundTripSpells is markdown an upload carries holding the shapes markdown spells: a title holding
-// a blank line, one holding a carriage return, a language holding a line feed, one opening with
-// tildes and holding a backtick, and a level-one heading holding a code span's line feed. Each is
-// written at a rung its writer lists, so an upload stores it as it stands.
 const roundTripSpells = "see [x](https://u.test \"a&#10;&#10;b\")\n\nsee [y](https://u.test \"a&#13;b\")\n\n```a&#10;b\nx\n```\n\n~~~\\~~a`b\nx\n~~~\n\n`c\nd`\n===\n"
 
 func roundTripService(t *testing.T) (*Service, string, *storetest.LockedLog) {
@@ -73,12 +54,10 @@ func roundTripService(t *testing.T) (*Service, string, *storetest.LockedLog) {
 	return service, artifactID, logs
 }
 
-// roundTripLossLines is the loss lines logged under path.
 func roundTripLossLines(logs *storetest.LockedLog, path string) string {
 	return linesHolding(linesHolding(logs.String(), roundTripLossLine), "path="+path)
 }
 
-// lossField is the value of key on a loss line (logLoss), "" where the line holds none.
 func lossField(line, key string) string {
 	_, value, found := strings.Cut(line, " "+key+"=")
 	if !found {
@@ -88,8 +67,6 @@ func lossField(line, key string) string {
 	return value
 }
 
-// requireLossLines fails unless the loss lines logged under path name exactly each of losses, the
-// writer and shape of one line each, with cause.
 func requireLossLines(t *testing.T, logs *storetest.LockedLog, path, cause string, losses ...string) {
 	t.Helper()
 	lines := roundTripLossLines(logs, path)
@@ -109,8 +86,6 @@ func requireLossLines(t *testing.T, logs *storetest.LockedLog, path, cause strin
 	}
 }
 
-// requireLossCauses fails unless the loss lines logged under path name each node once, and are,
-// counted by their writer, shape and cause, want: a key `writer=W shape=S cause=C` for each.
 func requireLossCauses(t *testing.T, logs *storetest.LockedLog, path string, want map[string]int) {
 	t.Helper()
 	lines := linesHolding(linesHolding(logs.String(), roundTripLossLine), "path="+path+" ")
@@ -125,10 +100,6 @@ func requireLossCauses(t *testing.T, logs *storetest.LockedLog, path string, wan
 	}
 }
 
-// requireBothCauses fails unless the loss lines logged under path are, and are only, one for each
-// of a near-cap history's HTML values (nearCapHTML) with cause=decode-cap, and one for a title with
-// cause=bound+decode-cap: the bound took the title's fallback for the store, and the decode cap
-// left the room and the history the title as written.
 func requireBothCauses(t *testing.T, logs *storetest.LockedLog, path string) {
 	t.Helper()
 	requireLossCauses(t, logs, path, map[string]int{
@@ -137,10 +108,6 @@ func requireBothCauses(t *testing.T, logs *storetest.LockedLog, path string) {
 	})
 }
 
-// requireNamedLossVersion fails unless the latest version of a near-cap room holding the link title
-// title reads back as the room's tree with the losses the row names (withNamedLosses), is two bytes
-// short of the byte bound, as the base's bytes of the room are, and the room and the stored history
-// keep the title, and where html is set the HTML values, as written.
 func requireNamedLossVersion(t *testing.T, service *Service, artifactID, title string, html bool) {
 	t.Helper()
 	room := pmdoc.StripAnchorMarks(liveTree(t, service, artifactID))
@@ -158,10 +125,6 @@ func requireNamedLossVersion(t *testing.T, service *Service, artifactID, title s
 	}
 }
 
-// requireStored fails unless the latest version stores markdown, its parse is written where written
-// is not nil (the tree the write wrote, for a row whose writers read back), and the room holds the
-// stored version's tree and renders its bytes, each block it holds unchanged at the stored
-// version's spelling, as the room's next write starts it (pmdoc.Seeds).
 func requireStored(t *testing.T, service *Service, artifactID, markdown string, written *pmdoc.Node) {
 	t.Helper()
 	stored := latestVersionMarkdown(t, service, artifactID)
@@ -191,7 +154,6 @@ func requireStored(t *testing.T, service *Service, artifactID, markdown string, 
 	}
 }
 
-// parsed is markdown as the write parse reads it.
 func parsed(t *testing.T, markdown string) *pmdoc.Node {
 	t.Helper()
 	tree, err := pmdoc.ParseForWrite(markdown, nil)
@@ -201,8 +163,6 @@ func parsed(t *testing.T, markdown string) *pmdoc.Node {
 	return tree
 }
 
-// seedRoom seeds artifactID's room with markdown and settles it, then writes tree into the room as
-// a browser does, unsettled.
 func seedRoom(t *testing.T, service *Service, artifactID, markdown string, tree *pmdoc.Node) {
 	t.Helper()
 	seedServiceText(t, service, artifactID, markdown)
@@ -213,7 +173,6 @@ func seedRoom(t *testing.T, service *Service, artifactID, markdown string, tree 
 	}
 }
 
-// snapshot writes the room's version as an edit route does after its write, in one transaction.
 func snapshot(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	if err := joinedWrite(service, func(ctx context.Context) error {
@@ -224,9 +183,6 @@ func snapshot(t *testing.T, service *Service, artifactID string) {
 	}
 }
 
-// roundTripGroups splits roundTripRows between top-level tests, each within one small Bazel target:
-// the rows of the byte bound run a few to a test, and each row of the decode cap is a test of its
-// own.
 var roundTripGroups = rowGroups{
 	"TestTheRenderersWritersRoundTripOnEveryWritePath": {
 		"a seed upload",
@@ -378,7 +334,6 @@ func TestTheRenderersWritersRoundTripAnEditPastTheCapAsWritten(t *testing.T) {
 	roundTripRows(t)
 }
 
-// roundTripRows runs t's rows of roundTripGroups.
 func roundTripRows(t *testing.T) {
 	rows := roundTripGroups.runner(t)
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -466,8 +421,6 @@ func roundTripRows(t *testing.T) {
 		}
 	})
 
-	// The line a hard break opens is written four columns in, so HTML that the delete brings to
-	// its start stays inline HTML: the tree reads back as written, and nothing is lost.
 	rows.run(t, "an inline delete that brings an HTML tag to the line a hard break opens", func(t *testing.T) {
 		t.Parallel()
 		service, artifactID, logs := roundTripService(t)
@@ -536,8 +489,6 @@ func roundTripRows(t *testing.T) {
 		requireLossLines(t, logs, "settlement-repair", "nearest-spelling", roundTripLosses...)
 	})
 
-	// The version writes that take the room as it stands, with no write of their transaction: each
-	// logs what it stores otherwise than as written under its own path.
 	versionWrites := []struct {
 		path  string
 		write func(ctx context.Context, service *Service, artifactID string) error
@@ -552,8 +503,6 @@ func roundTripRows(t *testing.T) {
 		}},
 	}
 
-	// A version of a room no settlement has repaired yet stores the room's shapes no markdown spells
-	// in their nearest spelling.
 	for _, version := range versionWrites {
 		rows.run(t, "a "+version.path+" of the unsettled room", func(t *testing.T) {
 			t.Parallel()
@@ -590,9 +539,6 @@ func roundTripRows(t *testing.T) {
 				t.Fatalf("no repair line for the peer's HTML value:\n%s", logs.String())
 			}
 		})
-		// A peer's edit lands on every read after the first, so each repair's following read holds a
-		// new loss; one landing on the first read leaves the settlement superseded (treePoint) before
-		// it repairs anything.
 		t.Run("on every read after the first", func(t *testing.T) {
 			service, artifactID, logs := roundTripService(t)
 			seedRoom(t, service, artifactID, "Start.\n", roundTripLossyRoom())
@@ -623,10 +569,6 @@ func roundTripRows(t *testing.T) {
 		})
 	})
 
-	// The bound rows: each document sits within a few bytes of pmdoc.MaxDocumentBytes. plain(n) is
-	// n bytes of paragraphs that every build writes as they are, each ending in a blank line; an
-	// upload's own bytes stay within the bound by references (referenced), each usage of which every
-	// build writes inline, longer than the upload sends it.
 	rows.within(t, "the byte bound", func(t *testing.T, rows rowRunner) {
 		t.Parallel()
 		plain := func(n int) string {
@@ -677,8 +619,6 @@ func roundTripRows(t *testing.T) {
 			requireStored(t, service, artifactID, filler+titled(spacedBreaks), nil)
 			requireLossLines(t, logs, "settlement-repair", "bound", "writer=title shape=line-break")
 		})
-		// A version of the room the browser left, which no settlement has repaired, stores it within
-		// the bound as the settlement would, the room as written.
 		for _, version := range versionWrites {
 			rows.run(t, "a "+version.path+" of a browser's title of many line breaks", func(t *testing.T) {
 				t.Parallel()
@@ -755,19 +695,10 @@ func roundTripRows(t *testing.T) {
 			requireStored(t, service, artifactID, markdown, parsed(t, markdown))
 			requireLossLines(t, logs, "seed", "")
 		})
-		// A browser's edit whose titles a reading stepped to their references beside a code span,
-		// though each reads back raw once that code span stands at its own rung, after a title
-		// holding a blank line, which this build writes with a reference and the base writes raw,
-		// four bytes shorter. The render with no bound, which reads back as written too, passes the
-		// bound by three bytes while the base's bytes are within it, so an upload of the same tree,
-		// which like the room holds no seed of a parse, is spelled within the bound (seedInForm):
-		// the fit writes the last stepped title raw again, which loses nothing. The settlement
-		// versions that spelling, the bytes the upload stores.
 		rows.run(t, "a browser's edit the fit brings within by writing a stepped title raw", func(t *testing.T) {
 			t.Parallel()
 			service, artifactID, logs := roundTripService(t)
 			stepped := titled("a\n&#10;b") + "\n" + strings.Repeat("` &\n`` ` [x](https://u.test \"a\nb\")\n\n", 10)
-			// seedless is markdown's tree as a room holds it once written, with no seed of a parse.
 			seedless := func(markdown string) *pmdoc.Node {
 				scratch := crdt.New()
 				writeTreeInto(t, scratch, parsed(t, markdown))
@@ -822,12 +753,6 @@ func roundTripRows(t *testing.T) {
 				t.Fatalf("an upload of the room's tree stores %d bytes, %v, want the version's %d", len(seeded.markdown), err, len(stored))
 			}
 		})
-		// A parsed node starts at the rung its own bytes are (pmdoc's sourceRungs), so an upload whose
-		// faithful spelling of a node is no rung of its ladder starts that node at its first choice:
-		// here a title of double quotes and a raw line feed, in single quotes, whose first choice is
-		// the release before's double quotes, two bytes longer. The release before takes the upload,
-		// since it writes the two titles after it a byte shorter each, as they misread, and near the
-		// bound those two titles lose their line breaks, though the upload fit and read back.
 		rows.run(t, "an upload spelled at no rung loses near the bound", func(t *testing.T) {
 			t.Parallel()
 			service, artifactID, logs := roundTripService(t)
@@ -930,8 +855,6 @@ func roundTripRows(t *testing.T) {
 		})
 	})
 
-	// The decode-cap rows hold a history within a few structs of maxUpdateItems each, and run alone:
-	// such a history peaked at 535 MiB resident (TestAnUploadPastTheDecodeCapRebuildsTheDocument).
 	rows.within(t, "the decode cap", func(t *testing.T, rows rowRunner) {
 		htmlLosses := slices.Repeat([]string{"writer=html shape=not-one-construct"}, nearCapHTML)
 		for _, open := range []bool{false, true} {
@@ -984,15 +907,6 @@ func roundTripRows(t *testing.T) {
 				requireHistoryKept(t, service, artifactID, head)
 			})
 		}
-		// A browser wrote a link title holding a blank line, which this build spells `a\n&#10;b`, four
-		// bytes longer than the base's `a\n\nb`. The insert takes the base's bytes of the document to
-		// two short of the bound, so this build's faithful spelling passes it and the title's fallback
-		// brings it within, and its spelling's rewrite of the title and of every HTML value passes the
-		// cap where the insert as written does not. The base's bytes of the document it leaves fit the
-		// bound, so the write keeps the tree as written within the bound: the history keeps the
-		// written tree, and the store holds the rendering the fallbacks bring within the bound. A
-		// version in the base's bytes fits, so the next settlement, whose repair would pass the cap
-		// too, versions that rendering of its read.
 		for _, open := range []bool{false, true} {
 			name := "no room open"
 			if open {
@@ -1018,9 +932,6 @@ func roundTripRows(t *testing.T) {
 				}
 				requireNamedLossVersion(t, service, artifactID, title, true)
 				requireBothCauses(t, logs, "edit")
-				// A browser's edit of the inserted paragraph, which keeps the document's bytes, leaves
-				// the next settlement a read whose repair would pass the cap: it versions the read's
-				// spelling within the bound, and the room and the history keep the written tree.
 				versions := versionNumber(t, service, artifactID)
 				editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 					text := tree.Children[len(tree.Children)-1].Children[0]
@@ -1036,10 +947,6 @@ func roundTripRows(t *testing.T) {
 				requireHistoryKept(t, service, artifactID, head)
 			})
 		}
-		// The same insert where an HTML value after the title is the document's last shape: from the
-		// document's end the bound takes that value's fallback, which writes nothing, and the title
-		// keeps its faithful spelling. The write logs that value once, as removed, and a version in
-		// its transaction stores the write's rendering, so it logs no node the write logged.
 		for _, version := range versionWrites {
 			rows.run(t, "an insert at the byte bound whose HTML value takes its fallback, then a "+version.path, func(t *testing.T) {
 				service, artifactID, logs := roundTripService(t)
@@ -1062,14 +969,6 @@ func roundTripRows(t *testing.T) {
 				requireHistoryKept(t, service, artifactID, head)
 			})
 		}
-		// A browser wrote a link title holding a blank line, the document's only shape. The insert
-		// takes the base's bytes of the document to two short of the bound, so the title's fallback
-		// brings this build's faithful spelling within it, and that fallback's rewrite of the title
-		// passes the cap where the insert as written does not: the write keeps the tree as written
-		// within the bound, and the next settlement, whose repair would rewrite the title past the
-		// cap too, versions that rendering of its read. Each logs the title once with both causes:
-		// the bound gave the store the fallback, and the decode cap left the room and the history the
-		// title as written.
 		rows.run(t, "an insert at the byte bound whose only shape is a title, its fallback past the cap", func(t *testing.T) {
 			service, artifactID, logs := roundTripService(t)
 			const title = "a\n\nb"
@@ -1116,11 +1015,6 @@ func roundTripRows(t *testing.T) {
 			}
 			requireHistoryKept(t, service, artifactID, head)
 		})
-		// A browser's paragraph takes this build's faithful spelling of the document two bytes past
-		// the byte bound, so the read's spelling within it takes the title's fallback. The capped
-		// settlement versions that spelling, which fits as the base's own bytes do, the room as
-		// written, and logs what it stores: each HTML value at the decode cap, the title at both the
-		// bound and the decode cap.
 		rows.run(t, "a settlement at the cap of a document past the byte bound", func(t *testing.T) {
 			service, artifactID, logs := roundTripService(t)
 			written := nearCapHistory(t, service, artifactID, func(*pmdoc.Node) int { return 16 }, nearBoundText(), titledParagraph("a\n\nb"))
@@ -1148,8 +1042,6 @@ func roundTripRows(t *testing.T) {
 			requireLossLines(t, logs, "settlement-repair", "nearest-spelling", "writer=html shape=not-one-construct")
 			nearCapStoredTree(t, service, artifactID)
 		})
-		// An edit whose tree as written passes the cap is stored as a fresh history where no room of
-		// the document may be open, as the base stores it (rebuildUpload).
 		rows.run(t, "past the cap as written", func(t *testing.T) {
 			service, artifactID, _ := roundTripService(t)
 			nearCapHistory(t, service, artifactID, nil)
@@ -1220,8 +1112,6 @@ func TestEveryWriteOfALiveTreeSpellsIt(t *testing.T) {
 			return true
 		})
 	}
-	// spells is every function of the package that spells a tree: one that calls Spell or
-	// spellWrite, or calls one that does.
 	spells := map[string]bool{"spellWrite": true, "Spell": true}
 	for changed := true; changed; {
 		changed = false
@@ -1255,7 +1145,6 @@ func TestEveryWriteOfALiveTreeSpellsIt(t *testing.T) {
 		}
 		switch current := expr.(type) {
 		case *ast.CallExpr:
-			// A tree validated for its write (pmdoc.ValidateDocument) is the tree it validated.
 			if callee(current) == "ValidateDocument" && len(current.Args) > 0 {
 				return spelled(fn, current.Args[0], depth+1)
 			}
@@ -1286,7 +1175,6 @@ func TestEveryWriteOfALiveTreeSpellsIt(t *testing.T) {
 					return !found
 				}
 				for index, lhs := range assign.Lhs {
-					// A field a write sets (batchWrite.valid) is set on its holder's name.
 					for selector, ok := lhs.(*ast.SelectorExpr); ok; selector, ok = lhs.(*ast.SelectorExpr) {
 						lhs = selector.X
 					}

@@ -595,8 +595,6 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 	return written, refused, err
 }
 
-// writeRunRewriteInTry is writeRunRewrite's transaction, which a write whose tree changed under its
-// owner lock runs again (spellingTriesOf).
 func (s *server) writeRunRewriteInTry(ctx context.Context, run askRewriteRun, rewrite reviewer.Text, record model.AskRewriteEdit,
 	takes func(model.Ask, askRewriteRunRow) (bool, string), mark func(askRewriteWrite) (string, []any)) (askRewriteWrite, string, error) {
 	tx, err := s.begin(ctx)

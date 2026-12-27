@@ -42,7 +42,6 @@ func TestAReadWatchHoldsTheVersionItsReadsLastUpdateWasStoredAt(t *testing.T) {
 		t.Fatalf("the cursor keeps %d watches after the read's watch ended, want none", len(cursor.reads))
 	}
 
-	// A read of a document no room load listed has no cursor, and so no watch.
 	var unlisted *roomCursor
 	none := unlisted.watchRead()
 	none.place(1)

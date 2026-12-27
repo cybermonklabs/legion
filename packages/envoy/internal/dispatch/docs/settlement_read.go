@@ -112,8 +112,6 @@ func (st *settlement) readBeforeLock(ctx context.Context) (settleStep, settleOut
 	state.mu.Lock()
 	st.supersede = state.supersede
 	s.unlockState(room, state)
-	// Registered before the tree is read: a store that commits an update the read lacks commits
-	// after the read, so the watch notes it (readLocked).
 	st.watch = s.cursorOf(st.doc).watchRead()
 	first, err := s.readSettlementTree(state, st.doc, room, s.afterSettleAuthorsTake, false)
 	if err != nil {
@@ -210,10 +208,6 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 		storedAt, passed := st.watch.stored()
 		s.unlockState(room, state)
 		st.storedAtRead = -1
-		// Every writer stores the instance's updates in commit order (flushRun, storeRepair), so
-		// while an update the read holds is unstored, none after it is. A version committed since
-		// that records a later head holds updates the read lacks, and this one would follow it with
-		// older text.
 		switch {
 		case unstored:
 		case !known || st.watch == nil || (passed && storedAt < latest.docUpdateVersion):

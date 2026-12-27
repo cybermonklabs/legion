@@ -129,8 +129,6 @@ func displayChildren(body []byte, root ast.Node, context parser.Context, mode Di
 		return nil, err
 	}
 	drawDisplayBlocks(root, body, mode)
-	// A document's reading decodes a code block's language as the browser's engines do; a
-	// body's keeps goldmark's reading, which refuses a language the decoding would change.
 	if mode != DisplayBody {
 		decodeLanguages(root)
 	}
@@ -287,19 +285,6 @@ func (n *displayHTML) Kind() ast.NodeKind {
 
 var displayFillAttr = []byte("pmdoc-display-fill-paragraph")
 
-// drawDisplayBlocks rewrites the blocks of parent the display read does not convert as they
-// stand, innermost first, as the browser's read-only engine decides them (decideTypedBlocks,
-// proof-editor's typed-block-drawing.ts): a container directive the schema refuses, or whose
-// content its content rule refuses, is drawn as its opening fence line, the blocks it held, and
-// its closing fence where the markdown closes it; a directive the schema takes keeps the
-// attribute values the conversion writes. A block of HTML, which the Proof schema carries inline
-// only, is drawn as a paragraph holding that block as an inline `html` node (drawDisplayHTML),
-// or, read in DisplayBody and left with nothing once its comments are gone, dropped; a link
-// reference definition is dropped in DisplayLatest and DisplayVersion, as both browser engines
-// draw it as nothing, and shown as its own text in DisplayBody; every other block conversion has
-// no node for is shown as its own text. Each is decided after the blocks inside it, so a drawn
-// block's lines are weighed against its parent's content rule in turn, and a directive's content
-// rule against the blocks the body reading left it.
 func drawDisplayBlocks(parent ast.Node, source []byte, mode DisplayMode) {
 	for child := parent.FirstChild(); child != nil; {
 		next := child.NextSibling()

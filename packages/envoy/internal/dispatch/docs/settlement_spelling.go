@@ -70,10 +70,6 @@ func (st *settlement) repairSpellings(ctx context.Context, read settlementRead) 
 		return read, fmt.Errorf("store the room's updates through the settlement's spelled read: %w", err)
 	}
 	st.versioned = read.tree
-	// A read after the repair that holds the very tree the repair wrote is versioned in the
-	// spelling the repair wrote and spelled no more: spelled again, its blocks that the stored
-	// version does not hold would start at their first choice, and could lose where that spelling
-	// did not.
 	if wrote := repair.wrote; wrote != nil && wrote.ReadBack.Tree != nil &&
 		read.tree.EqualWithBlockIDs(wrote.Tree) && read.tree.Equal(wrote.ReadBack.Tree) {
 		spelling := *wrote
@@ -246,9 +242,6 @@ func (st *settlement) repairSpelling(doc *crdt.Doc, origin any, read *pmdoc.Node
 		s.afterSettleRepairCounted(room)
 	}
 	err = doc.TransactE(func(txn *crdt.Transaction) error {
-		// An update in the log is a commit or a parked arrival that landed after the log opened,
-		// before any read; an empty drain says the room holds the state the count was taken on, so
-		// the counted spelling is the repair.
 		if _, updates := log.Drain(); len(updates) > 0 {
 			repair.changed = true
 			return nil

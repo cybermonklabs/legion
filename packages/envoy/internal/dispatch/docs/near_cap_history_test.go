@@ -11,29 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// nearCapHTML is how many paragraphs, each the text x and an HTML value `~~~`, the last tree of a
-// history nearCapHistory builds holds: each one's spelling rewrites its paragraph, so the rewrite of
-// them all adds that many structs or more. The value follows text so that the release before reads
-// it back inside its own paragraph: an API write beside it is then judged as that release judges
-// it, and taken. Alone in its paragraph, `~~~` would open a fence there, and that release refuses
-// every write that changes the blocks after it.
 const nearCapHTML = 20
 
-// nearCapHistory stores a history of artifactID whose state holds maxUpdateItems structs less what
-// room answers for its last tree (none for a nil room). It is built as
-// TestAnUploadPastTheDecodeCapRebuildsTheDocument builds one - versions of letter paragraphs each
-// written over the last in a scratch document (pmdoc.Update), stored as one update - with a last
-// tree of nearCapHTML paragraphs each the text x and an HTML value `~~~`, then a paragraph, the
-// blocks of extra, a paragraph of padding text, and filler paragraphs and the deletions of
-// characters of the padding that bring the state to the count, one struct at a time at the end.
-// It returns that last tree.
 func nearCapHistory(t *testing.T, service *Service, artifactID string, room func(last *pmdoc.Node) int, extra ...*pmdoc.Node) *pmdoc.Node {
 	t.Helper()
 	return nearCapHistoryHolding(t, service, artifactID, nearCapHTML, room, extra...)
 }
 
-// nearCapHistoryHolding is nearCapHistory whose last tree opens with html paragraphs of the text x
-// and an HTML value `~~~` (htmlAfterText) in place of nearCapHTML.
 func nearCapHistoryHolding(t *testing.T, service *Service, artifactID string, html int, room func(last *pmdoc.Node) int, extra ...*pmdoc.Node) *pmdoc.Node {
 	t.Helper()
 	write := func(doc *crdt.Doc, tree *pmdoc.Node) { writeTreeInto(t, doc, tree) }
@@ -127,7 +111,6 @@ func nearCapHistoryHolding(t *testing.T, service *Service, artifactID string, ht
 	return tree
 }
 
-// writeTreeInto writes tree into doc's document fragment in one transaction (pmdoc.Update).
 func writeTreeInto(t *testing.T, doc *crdt.Doc, tree *pmdoc.Node) {
 	t.Helper()
 	fragment := doc.GetXmlFragment(fragmentName)
@@ -136,9 +119,6 @@ func writeTreeInto(t *testing.T, doc *crdt.Doc, tree *pmdoc.Node) {
 	}
 }
 
-// insertRoom is the room nearCapHistory leaves for an insert of inserted after its last tree: the
-// structs a write of that tree with inserted after it adds, and half of nearCapHTML more, so the
-// insert as written fits and its spelling's rewrite of every HTML value too does not.
 func insertRoom(t *testing.T, inserted *pmdoc.Node) func(*pmdoc.Node) int {
 	return func(last *pmdoc.Node) int {
 		pmdoc.EnsureBlockIDs(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{inserted}})
@@ -150,10 +130,6 @@ func insertRoom(t *testing.T, inserted *pmdoc.Node) func(*pmdoc.Node) int {
 	}
 }
 
-// titleFallbackRoom is the room nearCapHistory leaves for an insert of inserted after its last tree
-// that the fallback of each of that tree's link titles passes by one struct: the structs a write of
-// that tree with inserted after it adds, each title's line feeds spaces (withSpacedTitles), less
-// one, so the insert as written fits and its spelling within the byte bound does not.
 func titleFallbackRoom(t *testing.T, inserted *pmdoc.Node) func(*pmdoc.Node) int {
 	return func(last *pmdoc.Node) int {
 		pmdoc.EnsureBlockIDs(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{inserted}})
@@ -165,9 +141,6 @@ func titleFallbackRoom(t *testing.T, inserted *pmdoc.Node) func(*pmdoc.Node) int
 	}
 }
 
-// deletedText stores a history of artifactID whose clock sum passes maxUpdateItems through long
-// text written and deleted, while its structs stay far under it, its tree holding an HTML value
-// `~~~` before a paragraph, each block with its id.
 func deletedText(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	long := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: strings.Repeat("long ", maxUpdateItems/5+1024)}}}}}
@@ -175,8 +148,6 @@ func deletedText(t *testing.T, service *Service, artifactID string) {
 	storeTrees(t, service, artifactID, long, htmlBeforeAParagraph())
 }
 
-// storeTrees stores a history of artifactID that writes each of trees in turn in a scratch document
-// of client 7, as one update.
 func storeTrees(t *testing.T, service *Service, artifactID string, trees ...*pmdoc.Node) {
 	t.Helper()
 	writer := crdt.New(crdt.WithClientID(7))
@@ -186,18 +157,14 @@ func storeTrees(t *testing.T, service *Service, artifactID string, trees ...*pmd
 	appendUpdates(t, NewPgVersioned(service.store), artifactID, crdt.EncodeStateAsUpdateV1(writer, nil))
 }
 
-// htmlNode is an inline HTML node of value.
 func htmlNode(value string) *pmdoc.Node {
 	return &pmdoc.Node{Type: "html", Attrs: pmdoc.Attrs{Core: pmdoc.HTMLAttrs{Value: pmdoc.Some(value)}}}
 }
 
-// htmlAfterText is a paragraph of the text x and an HTML value `~~~`, as nearCapHistory writes each
-// of its HTML values.
 func htmlAfterText() *pmdoc.Node {
 	return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "x"}, htmlNode("~~~")}}
 }
 
-// htmlBeforeAParagraph is a tree holding an HTML value `~~~` before a paragraph, with block ids.
 func htmlBeforeAParagraph() *pmdoc.Node {
 	tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
 		{Type: "paragraph", Children: []*pmdoc.Node{htmlNode("~~~")}},
@@ -207,15 +174,12 @@ func htmlBeforeAParagraph() *pmdoc.Node {
 	return tree
 }
 
-// withHTMLParagraph is tree with a paragraph holding an HTML node of value after its blocks, given
-// a block id as a browser's editor gives each block it adds.
 func withHTMLParagraph(tree *pmdoc.Node, value string) *pmdoc.Node {
 	tree.Children = append(tree.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{htmlNode(value)}})
 	pmdoc.EnsureBlockIDs(tree)
 	return tree
 }
 
-// holdsHTML reports whether tree holds an HTML node of value.
 func holdsHTML(tree *pmdoc.Node, value string) bool {
 	held := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
@@ -226,7 +190,6 @@ func holdsHTML(tree *pmdoc.Node, value string) bool {
 	return held
 }
 
-// holdsTitle reports whether tree holds a link whose title is title.
 func holdsTitle(tree *pmdoc.Node, title string) bool {
 	held := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
@@ -240,8 +203,6 @@ func holdsTitle(tree *pmdoc.Node, title string) bool {
 	return held
 }
 
-// titledParagraph is a paragraph holding a link whose title is title, as a browser's editor writes a
-// title holding a line feed.
 func titledParagraph(title string) *pmdoc.Node {
 	return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{
 		{Type: "text", Text: "see "},
@@ -249,15 +210,10 @@ func titledParagraph(title string) *pmdoc.Node {
 	}}
 }
 
-// nearBoundText is a paragraph of plain text 48 KiB short of pmdoc.MaxDocumentBytes, one struct in
-// a history however long: the rest of a near-cap history's last tree, its fillers among them, and a
-// paragraph a row sizes (paddedParagraph) take the document to within a few bytes of the bound.
 func nearBoundText() *pmdoc.Node {
 	return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: strings.Repeat("filler ", (pmdoc.MaxDocumentBytes-48<<10)/7) + "end"}}}
 }
 
-// paddedParagraph is text and as many x after it as bring measure of tree, with a paragraph of
-// them after its blocks, to want bytes.
 func paddedParagraph(t *testing.T, tree *pmdoc.Node, text string, want int, measure func(*pmdoc.Node) (string, error)) string {
 	t.Helper()
 	measured := func(text string) int {
@@ -279,8 +235,6 @@ func paddedParagraph(t *testing.T, tree *pmdoc.Node, text string, want int, meas
 	return padded
 }
 
-// nearCapStoredTree is the stored history's tree, read in newDocumentCopy, which fails unless it
-// decodes.
 func nearCapStoredTree(t *testing.T, service *Service, artifactID string) *pmdoc.Node {
 	t.Helper()
 	loaded, err := NewPgVersioned(service.store).Load(context.Background(), artifactID)
@@ -298,8 +252,6 @@ func nearCapStoredTree(t *testing.T, service *Service, artifactID string) *pmdoc
 	return tree
 }
 
-// historyHead is the lowest stored update version of a document and the count of its retired
-// clients, which a rebuild would replace and add to.
 type historyHead struct{ first, retired int }
 
 func historyHeadOf(t *testing.T, service *Service, artifactID string) historyHead {
@@ -314,8 +266,6 @@ func historyHeadOf(t *testing.T, service *Service, artifactID string) historyHea
 	return head
 }
 
-// requireHistoryKept fails unless artifactID's stored history was neither replaced nor given a
-// retired client since head, and it decodes.
 func requireHistoryKept(t *testing.T, service *Service, artifactID string, head historyHead) {
 	t.Helper()
 	if now := historyHeadOf(t, service, artifactID); now != head {
@@ -333,8 +283,6 @@ func versionNumber(t *testing.T, service *Service, artifactID string) int {
 	return number
 }
 
-// heldAs is tree as a document holds it: written into a scratch document and read back, which joins
-// the adjacent text a spelling leaves where it replaced a node with text.
 func heldAs(t *testing.T, tree *pmdoc.Node) *pmdoc.Node {
 	t.Helper()
 	doc := crdt.New()
@@ -346,14 +294,10 @@ func heldAs(t *testing.T, tree *pmdoc.Node) *pmdoc.Node {
 	return held
 }
 
-// withNamedLosses is a copy of tree with the losses the near-cap rows name: each HTML node is the
-// text of its value, and each line feed of a link's title a space.
 func withNamedLosses(tree *pmdoc.Node) *pmdoc.Node {
 	return withSpacedTitles(tree, true)
 }
 
-// withSpacedTitles is a copy of tree with each line feed of a link's title a space and, where
-// htmlText is set, each HTML node the text of its value.
 func withSpacedTitles(tree *pmdoc.Node, htmlText bool) *pmdoc.Node {
 	if html, ok := tree.Attrs.Core.(pmdoc.HTMLAttrs); ok && htmlText && tree.Type == "html" {
 		return &pmdoc.Node{Type: "text", Text: html.Value.Value()}
@@ -373,10 +317,6 @@ func withSpacedTitles(tree *pmdoc.Node, htmlText bool) *pmdoc.Node {
 	return &copied
 }
 
-// namedLossRendering is the rendering of tree with each link title's line feeds spaces
-// (withSpacedTitles), as long as the base's rendering of tree: the base writes a title's line
-// feeds as they stand, in the bytes the spaces take, and an HTML value after text in the bytes this
-// build's nearest spelling writes it in.
 func namedLossRendering(tree *pmdoc.Node) (string, error) {
 	return pmdoc.Render(withSpacedTitles(tree, false))
 }

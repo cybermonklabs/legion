@@ -84,10 +84,6 @@ func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) err
 	return nil
 }
 
-// writeDocument refuses a write that makes an element this build may not create yet, or sets or
-// changes a `minutes` value to one this build may not write, judged against held, the document the
-// write starts from (refuseUncreatable), and then writes want's children into frag in form f. It
-// is what every writer here does once the tree it writes is validated and in f's form.
 func (f Form) writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, held func() *Node) error {
 	if err := refuseUncreatable(want.Children, held); err != nil {
 		return err

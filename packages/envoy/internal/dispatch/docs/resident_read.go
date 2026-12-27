@@ -29,8 +29,6 @@ type residentReadFlight struct {
 
 type roomReadRendering func(ctx context.Context, tree pmdoc.ValidDocument) (*layoutRendering, bool, error)
 
-// A reader whose build's lead ended with its own context's error, while the reader's own context
-// goes on, reads again, leading a build of its own.
 func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAskTree bool, render roomReadRendering) (read *documentRead, tree *pmdoc.Node, err error) {
 	for {
 		read, tree, err = r.residentReadOnce(ctx, live, wantAskTree, render)

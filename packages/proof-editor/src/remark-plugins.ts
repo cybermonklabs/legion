@@ -173,10 +173,6 @@ const STEPS: readonly RemarkStep[] = [
   { plugin: remarkRawHtmlPolicy, fromPolicy: ({ rawHtml }) => ({ rawHtml }) },
   { plugin: remarkHtmlBlockParagraphs },
   { plugin: remarkInlineLinks },
-  // After `remarkInlineLinks`, so a reference-style link around an image is already a link, and
-  // before `remarkHoistNestedLinks`, which splits a label holding another link, so a link whose
-  // label is one whole image becomes that image holding the link, as Go's reader reads it. Its
-  // writer puts `&#10;` or `&#13;` for each line ending of a linked image's link title.
   { plugin: remarkLinkedImages, writesSyntax: true },
   { plugin: remarkHoistNestedLinks },
   { plugin: remarkSoftBreakPolicy, fromPolicy: ({ softBreaks }) => ({ softBreaks }) },

@@ -271,8 +271,6 @@ func TestALongParagraphOfDefinitionsIsRefused(t *testing.T) {
 		return b.String()
 	}
 
-	// 1,025 lines opening with a definition, placed after a leading paragraph so its first line
-	// is line 3 rather than line 1.
 	longDefs := "Intro [a].\n\n[a]: /u\n" + strings.Repeat("trailing line\n", maxReferenceLines)
 	if _, err := ParseForWrite(longDefs, nil); !errors.Is(err, ErrSchema) ||
 		!strings.Contains(err.Error(), "line 3") ||
@@ -283,7 +281,6 @@ func TestALongParagraphOfDefinitionsIsRefused(t *testing.T) {
 		t.Fatalf("ReadForDisplay(longDefs) invalid: %v", doc)
 	}
 
-	// 1,024 lines of definitions are stored.
 	atBound := "Use [r0] and [r1023].\n\n" + definitions(maxReferenceLines)
 	doc, err := ParseForWrite(atBound, nil)
 	if err != nil {
@@ -301,7 +298,6 @@ func TestALongParagraphOfDefinitionsIsRefused(t *testing.T) {
 		t.Fatalf("ReadForDisplay(atBound) invalid: %v", d)
 	}
 
-	// 1,025 lines of prose with no definition are stored as at the base.
 	longProse := strings.Repeat("plain line\n", maxReferenceLines+1)
 	if _, err := ParseForWrite(longProse, nil); err != nil {
 		t.Fatalf("1,025 lines of prose: ParseForWrite() = %v, want accepted", err)
@@ -310,10 +306,6 @@ func TestALongParagraphOfDefinitionsIsRefused(t *testing.T) {
 		t.Fatalf("ReadForDisplay(longProse) invalid: %v", d)
 	}
 
-	// A definition whose title sits on line 1,025: the first 1,023 lines are definitions, line
-	// 1,024 opens [last]: /last, and line 1,025 carries its title "title". Goldmark takes
-	// definitions from the first 1,024 lines, so the paragraph is refused rather than leaving the
-	// title as literal text.
 	titleOn1025 := definitions(maxReferenceLines-1) + "[last]: /last\n\"title\"\n"
 	if _, err := ParseForWrite(titleOn1025, nil); !errors.Is(err, ErrSchema) ||
 		!strings.Contains(err.Error(), "line 1") ||

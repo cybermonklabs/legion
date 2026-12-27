@@ -823,6 +823,67 @@ func noteRunSpelling(spelled runSpelling) {
 	}
 }
 
+// OwnerLockRunForTest identifies one request's or settlement's spelling run across every try,
+// including runs that spell no candidate. Context is the run's parent context; a settlement's
+// artifact is fixed when its run starts, independent of documents it later spells.
+type OwnerLockRunForTest struct {
+	Context              context.Context
+	ID                   uint64
+	SettlementArtifactID string
+}
+
+var ownerLockRuns atomic.Uint64
+var ownerLockHolds atomic.Pointer[func(OwnerLockRunForTest, time.Time, time.Time)]
+
+// OwnerLockHoldsForTest records, through record, each span in which a try of a write under a
+// spelling run held an owner lock: the union of its takes, each from before its statement to its
+// statement's failure, the rollback to a savepoint begun before it or its transaction's end. One
+// try's spans do not overlap, so a test sums every try's holds for the same run. Run identities
+// cover runs started while record is installed; restore puts the previous record back.
+func OwnerLockHoldsForTest(record func(run OwnerLockRunForTest, start, end time.Time)) (restore func()) {
+	previous := ownerLockHolds.Swap(&record)
+	return func() { ownerLockHolds.Store(previous) }
+}
+
+// SetSpellPlacesForTest replaces the service's places with capacity places whose spellings search
+// for at most hold (H), so a test brings a spelling past H without waiting 21.1 s.
+func (s *Service) SetSpellPlacesForTest(capacity int, hold time.Duration) {
+	s.places = newSpellPlaces(capacity, hold, time.Now)
+}
+
+// SpellPlacesHeldForTest is how many of the service's places spellings hold now, and how many it
+// has, so a test whose requests must run while writes spell waits for those writes to hold their
+// places.
+func (s *Service) SpellPlacesHeldForTest() (held, capacity int) {
+	s.places.mu.Lock()
+	defer s.places.mu.Unlock()
+	return s.places.held, s.places.capacity
+}
+
+// SpellPlacesWaitingForTest reports requests waiting to take a spelling place.
+func (s *Service) SpellPlacesWaitingForTest() int {
+	s.places.mu.Lock()
+	defer s.places.mu.Unlock()
+	return len(s.places.reads) + len(s.places.writes)
+}
+
+// ForgetSpellingsForTest makes the first tries tries of each request find their trees unspelled
+// under their locks, as tries whose spellings before the lock went stale do, so a test brings a
+// request to run again; forgotten answers how many tries it has made forget.
+func (s *Service) ForgetSpellingsForTest(tries int) (forgotten func() int) {
+	var count atomic.Int32
+	s.beforeSpellingTry = func(number int, run *spellRun) {
+		if number > tries {
+			return
+		}
+		run.mu.Lock()
+		run.spelled = nil
+		run.mu.Unlock()
+		count.Add(1)
+	}
+	return func() int { return int(count.Load()) }
+}
+
 // RoomCapsForTest is the service's room and connection caps (reserveRoom, reserveConnection).
 // cmd/dispatch's settings test reads it to see DISPATCH_MAX_LIVE_ROOMS and
 // DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.

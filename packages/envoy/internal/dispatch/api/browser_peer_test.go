@@ -64,10 +64,6 @@ type syncedPeer struct {
 	scope    string
 }
 
-// A page whose creatable version is the release before's (pmdoctest.MarkdownAnswersSchemaCreatable)
-// is writable on a fleet of this build alone and beside that release (registerTwoBuilds), as a page
-// creating nothing past that release's version is in a roll (docs' schemaFleet.admits); a page of
-// this build creates past it, and is read-only beside it.
 func browserPageQuery() string {
 	return "schema_version=" + strconv.Itoa(pmdoc.SchemaVersion()) + "&schema_creatable=" + strconv.Itoa(pmdoctest.MarkdownAnswersSchemaCreatable)
 }
@@ -201,9 +197,6 @@ func (p *syncedPeer) transact(t *testing.T, change func(*crdt.Transaction, *crdt
 	p.mu.Lock()
 	scope := p.scope
 	p.mu.Unlock()
-	// A room that admitted the peer read-only drops the update, and a test waiting for it would wait
-	// until the test binary's deadline, so the edit fails at once with the room's answer; a test of
-	// that drop sends through send.
 	if scope != "read-write" {
 		t.Fatalf("browser peer edit: the room admitted the peer's page (%s) with scope %q, so it takes no edit", browserPageQuery(), scope)
 	}
@@ -268,9 +261,6 @@ func replaceTextAsABrowserDoes(t *testing.T, documentService *docs.Service, arti
 	return peer
 }
 
-// The release before stored the peer's tree as it stands, where this build stores its nearest
-// spelling (pmdoc.Spell), which reads back: the bytes a document of that release still holds are
-// the release before's.
 func (p *syncedPeer) requireRefusedAsTheReleaseBeforeWritesIt(t *testing.T, reason string) {
 	t.Helper()
 	tree, err := pmdoc.Read(p.doc.GetXmlFragment("prosemirror"))

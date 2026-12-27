@@ -61,17 +61,10 @@ func SettleReuses() uint64 { return settleReuses.Load() }
 // again.
 func ParseReuses() uint64 { return parseReuses.Load() }
 
-// parseTally is what one parse counted into the process's counters: the bytes its reads parsed
-// (spellParseWork, which a spelling the parse is made for counts as well), the bytes its scans read
-// (ScanWork) and the lines its walks for an inline HTML closer read (ParseWork), and the bytes its
-// reading of a code span's rung scanned and copied (spellScanWork, spellCopyWork). A parse a
-// write's Spellings answers again counts them again (charge).
 type parseTally struct {
 	parsed, scanned, walked, spellScanned, spellCopied uint64
 }
 
-// charge counts t into the process's counters and into spelling, the spelling a parse of the same
-// bytes is made for, as that parse would have counted it.
 func (t *parseTally) charge(spelling *spellBudget) {
 	spellParseWork.Add(t.parsed)
 	spelling.count(int(t.parsed))
@@ -99,17 +92,13 @@ func (t *parseTally) spellCopy(bytes uint64) {
 	}
 }
 
-// tallyOf is the record of what the parse context is made for counts (tallyKey), nil for none.
 func tallyOf(context parser.Context) *parseTally {
 	tally, _ := context.Get(tallyKey).(*parseTally)
 	return tally
 }
 
-// tallyAttr marks the root of a parse that keeps a record of its counts with that record
-// (tallyKey), which the conversion of its nodes counts into.
 var tallyAttr = []byte("pmdoc-tally")
 
-// tallyIn is the record of the counts of the parse node stands in (tallyAttr), nil for none.
 func tallyIn(node ast.Node) *parseTally {
 	value, _ := parseRoot(node).Attribute(tallyAttr)
 	tally, _ := value.(*parseTally)

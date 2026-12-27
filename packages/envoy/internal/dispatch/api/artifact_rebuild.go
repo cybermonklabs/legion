@@ -40,8 +40,6 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 	})
 }
 
-// rebuildDocumentInTry is rebuildDocument's transaction, which a rebuild whose tree changed under
-// its owner lock runs again (spellingTries).
 func (s *server) rebuildDocumentInTry(w http.ResponseWriter, r *http.Request, actor model.Actor, input rebuildArtifactInput) {
 	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {

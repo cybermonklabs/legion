@@ -16,12 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// misreadTitle is a link title whose first choice reads back as another tree, which a later rung of
-// its ladder spells (pmdoc's spelling cost tests draw a thousand of them).
 const misreadTitle = "a\n<span>\n+ b"
 
-// misreadingParagraph is a paragraph holding a link titled misreadTitle: a block that does not read
-// back at its first reading, which markdown spells.
 func misreadingParagraph() *pmdoc.Node {
 	return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{
 		{Type: "text", Text: "see "},
@@ -29,13 +25,10 @@ func misreadingParagraph() *pmdoc.Node {
 	}}
 }
 
-// plainParagraph is a paragraph of text, which reads back at its first reading.
 func plainParagraph(text string) *pmdoc.Node {
 	return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: text}}}
 }
 
-// readRuleService is a service whose document holds two plain paragraphs, settled and resident in a
-// room that keeps its rendering, its lines written to logs, and no settlement armed.
 func readRuleService(t *testing.T) (*Service, string, *storetest.LockedLog) {
 	t.Helper()
 	logs, logger := testLogger(slog.LevelInfo)
@@ -51,8 +44,6 @@ func readRuleService(t *testing.T) (*Service, string, *storetest.LockedLog) {
 	return service, artifactID, logs
 }
 
-// misreadInRoom writes, through the room as a browser does, a block that does not read back at its
-// first reading in place of the document's second paragraph.
 func misreadInRoom(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
@@ -62,7 +53,6 @@ func misreadInRoom(t *testing.T, service *Service, artifactID string) {
 	waitForLandedAppends(t, service, artifactID)
 }
 
-// roomRenderingOf is artifactID's resident room's rendering state.
 func roomRenderingOf(t *testing.T, service *Service, artifactID string) (*crdt.Doc, *roomRendering) {
 	t.Helper()
 	live := service.srv.GetDoc(artifactID)
@@ -76,7 +66,6 @@ func roomRenderingOf(t *testing.T, service *Service, artifactID string) (*crdt.D
 	return live, rendering
 }
 
-// roomKeepsRendering reports whether artifactID's resident room keeps a rendering of its state.
 func roomKeepsRendering(t *testing.T, service *Service, artifactID string) bool {
 	t.Helper()
 	live, rendering := roomRenderingOf(t, service, artifactID)
@@ -85,7 +74,6 @@ func roomKeepsRendering(t *testing.T, service *Service, artifactID string) bool 
 	return kept
 }
 
-// requireReadsAsRoom fails unless text reads back as the room's tree.
 func requireReadsAsRoom(t *testing.T, service *Service, artifactID, text string) {
 	t.Helper()
 	back, err := pmdoc.ParseRendering(text)

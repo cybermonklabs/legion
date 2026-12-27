@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// editNearTheDecodeCapGroups splits editNearTheDecodeCapRows between top-level tests, each within
-// one small Bazel target: each builds the history its rows write over or size their edits by.
 var editNearTheDecodeCapGroups = rowGroups{
 	"TestAnEditNearTheDecodeCapIsTakenWhereTheBaseTakesIt":               {"pictures near the cap"},
 	"TestAnEditOfLinkedImagesNearTheDecodeCapIsTakenWhereTheBaseTakesIt": {"linked images near the cap"},
@@ -34,23 +32,6 @@ func TestAnEditBelowTheDecodeCapKeepsThisBuildsForm(t *testing.T) {
 	editNearTheDecodeCapRows(t)
 }
 
-// editNearTheDecodeCapRows runs t's rows of editNearTheDecodeCapGroups. An edit near the decode cap
-// is taken where the base, the build before linked images, takes it. This build writes every image
-// element with its `link` and `linkTitle`, "" where the image has none and a linked image's link as
-// its value: two items an element the base writes without. So an edit whose images take a history
-// just under the cap past it in this build's form, and leave it within the cap in the base's form,
-// runs again in the base's form and is taken, as the base takes it: its picture elements hold
-// neither key in the stored history, and a linked image is stored without its link, as the base
-// stores it. Below the cap the same edits keep this build's form: the "" of both keys, and the link.
-// An edit whose pictures pass the cap in the base's form too is stored as a fresh history where no
-// room of the document may be open, as the base stores it (rebuildUpload).
-//
-// The history is built as TestAnUploadPastTheDecodeCapRebuildsTheDocument builds its own, versions
-// of 4,096 paragraphs written each over the last, to within the room of one version past margin
-// under the cap. Each edit inserts one paragraph of pictures, each picture the element and its
-// attributes: four items in the base's form, six in this build's. The near edits take a fifth of
-// the room left: in the base's form four fifths of it, in this build's six fifths. A build that
-// wrote every write in this build's form alone refused both near edits at the cap.
 func editNearTheDecodeCapRows(t *testing.T) {
 	rows := editNearTheDecodeCapGroups.runner(t)
 	service, pictures := newTestService(t)
@@ -59,8 +40,6 @@ func editNearTheDecodeCapRows(t *testing.T) {
 	const margin = 1024
 	var stored []byte
 	var room, near int
-	// build builds the stored history once for the rows of t, and the room it leaves under the
-	// cap.
 	build := func(t *testing.T) {
 		t.Helper()
 		if stored != nil {
@@ -112,9 +91,6 @@ func editNearTheDecodeCapRows(t *testing.T) {
 		_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: markdown}}, editor, nil)
 		return err
 	}
-	// requireStored fails unless artifactID's stored document ends in holds, the markdown the edit
-	// left at its end, and its image elements hold keys beside their source, alt text and title:
-	// none in the base's form.
 	requireStored := func(t *testing.T, what, artifactID, holds string, keys []map[string]any) {
 		t.Helper()
 		loaded := loadDocument(t, NewPgVersioned(service.store), artifactID)
@@ -141,7 +117,6 @@ func editNearTheDecodeCapRows(t *testing.T) {
 			t.Errorf("an edit of %d pictures into a history %d items under the cap, within it in the base's form and past it in this build's: %v, want it taken as the base takes it", near, room, err)
 		}
 		requireStored(t, "pictures near the cap", pictures, picturesOf(near)+"\n", repeatedKeys(near, nil))
-		// Past the cap in the base's form too: rebuilt, as the base rebuilds it.
 		head := historyHeadOf(t, service, pictures)
 		if err := insert(pictures, picturesOf(room/2)); err != nil {
 			t.Fatalf("an edit of %d pictures past the cap in either form: %v, want it rebuilt as the base rebuilds it", room/2, err)
@@ -184,8 +159,6 @@ func repeatedKeys(count int, keys map[string]any) []map[string]any {
 	return repeated
 }
 
-// imageKeys is, for each image element doc's fragment holds in document order, its attributes but
-// the source, the alt text and the title every image element holds.
 func imageKeys(doc *crdt.Doc) []map[string]any {
 	var images []map[string]any
 	var walk func(fragment *crdt.YXmlFragment)

@@ -26,16 +26,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// craftedDocument holds a link whose title holds a line break, a node of the five writers, so
-// every write of it spells its tree.
 const craftedDocument = "see [x](https://u.test \"a&#10;b\")\n\nFirst.\n"
 
-// insertOneBlock is an edit batch inserting one new block at the document's end.
 var insertOneBlock = []model.EditOp{{Op: "insert", After: "end", Markdown: "Inserted."}}
 
 var spellRunAuthor = model.Actor{Kind: "user", ID: "alice"}
 
-// spellingEventCounts is each event of SpellingEventsMetric registry serves, as /metrics scrapes it.
 func spellingEventCounts(t *testing.T, registry *metrics.Registry) map[string]int {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -56,8 +52,6 @@ func spellingEventCounts(t *testing.T, registry *metrics.Registry) map[string]in
 	return counts
 }
 
-// editInTry is one try of an edit request (SpellingTries' try): ops applied and versioned in a
-// transaction of its own under ctx's run, and committed.
 func editInTry(ctx context.Context, service *Service, artifactID string, ops []model.EditOp) error {
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
@@ -75,9 +69,6 @@ func editInTry(ctx context.Context, service *Service, artifactID string, ops []m
 	return ledger.Commit(ctx)
 }
 
-// editRequest runs ops as an edit request does (api's applyEdits): built and spelled before its
-// lock, then tried until a try finds its tree spelled. beforeTry runs ahead of each try, with the
-// try's number from 1, and its run.
 func editRequest(t *testing.T, service *Service, artifactID string, ops []model.EditOp, beforeTry func(try int, run *spellRun)) (tries int) {
 	t.Helper()
 	ctx := context.Background()
@@ -97,8 +88,6 @@ func editRequest(t *testing.T, service *Service, artifactID string, ops []model.
 	return tries
 }
 
-// appendParagraph is a browser's edit that adds text as the document's last paragraph, under an id
-// the browser minted, as its editor writes a new block, so no settlement stamps one into it.
 func appendParagraph(text string) func(*pmdoc.Node) *pmdoc.Node {
 	return func(tree *pmdoc.Node) *pmdoc.Node {
 		paragraph := &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: text}}}
@@ -453,8 +442,6 @@ func TestARequestRetriedTwiceLeavesWhatOneTryLeaves(t *testing.T) {
 		if err := service.warmLiveDocument(ctx, artifactID); err != nil {
 			t.Fatalf("load the document's room: %v", err)
 		}
-		// An open comment whose stored quote is stale, so the request's write refreshes its anchor
-		// and appends that refresh's event.
 		if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkComment, ID: markID, By: spellRunAuthor}, "First", nil); err != nil {
 			t.Fatalf("mark the comment's quote: %v", err)
 		}
@@ -466,7 +453,6 @@ func TestARequestRetriedTwiceLeavesWhatOneTryLeaves(t *testing.T) {
 		lastEvent := latestEventID(t, service.store)
 		tries := editRequest(t, service, artifactID, insertOneBlock, func(try int, run *spellRun) {
 			if retried && try <= 2 {
-				// The try finds no spelling of its tree, as one whose pre-read went stale does.
 				run.mu.Lock()
 				run.spelled = nil
 				run.mu.Unlock()
@@ -514,8 +500,6 @@ func TestARequestRetriedTwiceLeavesWhatOneTryLeaves(t *testing.T) {
 	}
 }
 
-// documentAnchors is each open or closed anchored ask and comment row of artifactID, by its id,
-// with its stored anchor less the document's id, which differs between two services' databases.
 func documentAnchors(t *testing.T, service *Service, artifactID string) []string {
 	t.Helper()
 	rows, err := service.store.Pool.Query(context.Background(), `
@@ -534,14 +518,10 @@ func documentAnchors(t *testing.T, service *Service, artifactID string) []string
 	return anchors
 }
 
-// markdownOf is the markdown a whole-text write stored, from its answer.
 func markdownOf(stored Stored, err error) (string, error) {
 	return stored.Markdown, err
 }
 
-// uploadRequest runs an upload replacing artifactID's text with markdown as the upload route does
-// (api's storeArtifact): spelled before its lock, then tried until a try finds its tree spelled.
-// It answers the upload's answer, the markdown it stored.
 func uploadRequest(t *testing.T, service *Service, artifactID, markdown string) string {
 	t.Helper()
 	answer, err := uploadAnswer(t, service, artifactID, markdown)
@@ -551,8 +531,6 @@ func uploadRequest(t *testing.T, service *Service, artifactID, markdown string) 
 	return answer
 }
 
-// uploadAnswer is uploadRequest's upload of markdown, answering the refusal its last try met
-// rather than failing on it.
 func uploadAnswer(t *testing.T, service *Service, artifactID, markdown string) (string, error) {
 	t.Helper()
 	var answer string
@@ -580,8 +558,6 @@ func uploadAnswer(t *testing.T, service *Service, artifactID, markdown string) (
 	return answer, tryErr
 }
 
-// withoutBlockIDs is tree with every block id cleared, as a browser's editor that writes blocks
-// with none leaves them.
 func withoutBlockIDs(tree *pmdoc.Node) *pmdoc.Node {
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.ID() != "" {

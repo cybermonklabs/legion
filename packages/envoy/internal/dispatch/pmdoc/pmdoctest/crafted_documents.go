@@ -7,14 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The crafted documents of the work bound and the hold bound (pmdoc.WorkBound, pmdoc.HeldSpelling),
-// with no production text, which pmdoc's tests and docs' and api's rows write alike: the paragraph
-// of 300 nodes whose spellings conflict, a document near the byte bound holding as many of them as
-// it takes for its work to reach the bound, the largest document of copies of it that fits the
-// element bound, and a document dominated by parsing. Beside them, the titled paragraph that the
-// tests of the renderer's callers send through each caller (TitledParagraph).
-
-// craftedSource is splitmix64, the seeded source pmdoc's generator draws its trees from.
 type craftedSource struct{ state uint64 }
 
 func (s *craftedSource) intn(n int) int {
@@ -33,7 +25,6 @@ func paragraph(children ...*pmdoc.Node) *pmdoc.Node {
 	return &pmdoc.Node{Type: "paragraph", Children: children}
 }
 
-// titledLink is the text x linking to https://u.test under title.
 func titledLink(title string) *pmdoc.Node {
 	link := pmdoc.Mark{Type: "link", Attrs: pmdoc.MarkAttrs{Core: pmdoc.LinkAttrs{Href: pmdoc.Some("https://u.test"), Title: pmdoc.Some(title)}}}
 	return &pmdoc.Node{Type: "text", Text: "x", Marks: []pmdoc.Mark{link}}
@@ -87,8 +78,6 @@ func BlankEmptyCode() *pmdoc.Node {
 	return &pmdoc.Node{Type: "bullet_list", Attrs: pmdoc.Attrs{Core: pmdoc.BulletListAttrs{Spread: pmdoc.Some(false)}}, Children: []*pmdoc.Node{item}}
 }
 
-// nearBoundMargin is how far under pmdoc.MaxDocumentBytes the near-bound documents' first choice
-// stands.
 const nearBoundMargin = 6 * 1024
 
 // NearBoundDocument is a blank empty code block, then crafted crafted paragraphs, each after plain
@@ -108,13 +97,9 @@ func PastBoundDocument(t testing.TB, crafted, past int) *pmdoc.Node {
 	return craftedWithin(t, crafted, pmdoc.MaxDocumentBytes+past)
 }
 
-// craftedWithin is a blank empty code block, then crafted crafted paragraphs, each after plain
-// paragraphs, as many in all as bring the document's first choice within one plain paragraph under
-// size bytes, its block ids stamped.
 func craftedWithin(t testing.TB, crafted, size int) *pmdoc.Node {
 	t.Helper()
 	blank, one, plain := blockFirstChoice(t, BlankEmptyCode()), blockFirstChoice(t, CraftedParagraph()), blockFirstChoice(t, PlainParagraph())
-	// The first choice writes each block, a blank line between two, and a line feed after the last.
 	plains := (size - blank - 1 - crafted*(one+2)) / (plain + 2)
 	blocks := []*pmdoc.Node{BlankEmptyCode()}
 	for index := range crafted {
@@ -173,7 +158,6 @@ func FirstChoice(t testing.TB, doc *pmdoc.Node) string {
 	return markdown
 }
 
-// blockFirstChoice is the bytes block writes at its first choice, standing alone.
 func blockFirstChoice(t testing.TB, block *pmdoc.Node) int {
 	t.Helper()
 	return len(FirstChoice(t, stamped(block))) - len("\n")

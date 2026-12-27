@@ -200,7 +200,6 @@ type OwnerLockObserver interface {
 	OwnerLocksRolledBack(mark int)
 }
 
-// ownerLockObserverKey is the context key WithOwnerLockObserver carries its observer under.
 type ownerLockObserverKey struct{}
 
 // WithOwnerLockObserver is ctx carrying observer, which hears of each take of an owner lock made
@@ -227,7 +226,6 @@ func BeginSavepoint(ctx context.Context, tx pgx.Tx) (pgx.Tx, error) {
 	return &observedSavepoint{Tx: savepoint, observer: observer, mark: mark}, nil
 }
 
-// observedSavepoint is a savepoint whose rollback BeginSavepoint's observer hears of.
 type observedSavepoint struct {
 	pgx.Tx
 	observer OwnerLockObserver

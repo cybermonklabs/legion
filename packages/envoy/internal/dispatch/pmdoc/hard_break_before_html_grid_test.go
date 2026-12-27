@@ -99,12 +99,6 @@ func (e hardBreakGridEnding) underline() string {
 	return ""
 }
 
-// hardBreakGridValue is an html node's value and what follows it in the paragraph. asHeld marks a
-// value one of whose later lines no text holds as the paragraph's (hardBreakGridLater) in every
-// container, and heldUnquoted one whose line no text holds where no quote's marker opens it, at the
-// top level and in a bullet list item: no reader reads the value back as it is, so the browser
-// editor writes that line, and every one after it, as the value holds it, and Go writes the value
-// in its nearest spelling, as text.
 type hardBreakGridValue struct {
 	html                 string
 	ending               hardBreakGridEnding

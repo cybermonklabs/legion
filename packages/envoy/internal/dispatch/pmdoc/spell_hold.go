@@ -13,26 +13,8 @@ import (
 	"github.com/yuin/goldmark/ast"
 )
 
-// The hold path is what a spelling stores once its place reaches its deadline, the hold bound,
-// with no further search: the document at its first choices, the byte bound's fallbacks taken by
-// bytes where that passes its room, the empty-code form decided once on that rendering, and one
-// whole reading in both parses. Where the reader refuses it, the candidate nodes of the refused
-// top-level block take the last rung of their ladders and the document is read again, and where
-// it still refuses, every candidate node does; then the write takes the release before's outcome
-// (baseHeld). So it reads the whole document at most three times and no block alone, and the
-// release before's outcome reads its own bytes back once more where the form does not settle,
-// each counted past the deadline (ReadingsPastDeadlineForTest). Past the deadline the stored text
-// can read back as another tree, which HeldSpelling names block by block.
-
-// errHoldUnreadable is the hold path's answer where no rendering it may store reads back in both
-// parses, which Form.Spell answers with the release before's outcome (baseHeld).
 var errHoldUnreadable = errors.New("pmdoc: no rendering of the hold path reads back")
 
-// holdSpelling is tree as the hold path stores it within room, its readings counted in budget
-// (searching), with the speller that wrote it. Its tree is the write's parse of the stored bytes,
-// which an upload's answer holds. Its losses are the byte bound's fallbacks alone: the blocks its
-// passes took to their last rungs are named in Held with every other block whose parse differs.
-// Where no rendering it may store reads back, it answers errHoldUnreadable.
 func holdSpelling(tree *Node, room int, budget *spellBudget) (DocumentSpelling, *documentSpeller, error) {
 	budget.hold, budget.unread, budget.firstChoice = true, true, true
 	budget.endFirstPass(0, false)
@@ -81,16 +63,6 @@ func holdSpelling(tree *Node, room int, budget *spellBudget) (DocumentSpelling, 
 	}
 }
 
-// baseHeld is the spelling a write of tree takes where the hold path found no rendering the reader
-// takes (errHoldUnreadable): what the release before stores for tree, as a spelling the hold path
-// held, or that release's refusal of it (HeldRefusal). Where that release stored a write in its
-// bytes reading nothing back (BaseBytesWithOffsets), as at every capture of a room, the write's
-// form settles (settles, Form.Settling), and it is never refused for them and reads nothing more
-// past H; where it read the caller's markdown back, it stored the write's bytes or refused them
-// (BaseOutcome), its read-back of them one more reading past H in budget, the spelling's
-// (searching), and the offsets then a render's with no search where that render writes the same
-// bytes. Its tree is the tree as written, which that release keeps, and every top-level block is
-// named held (HeldSpelling.Base).
 func baseHeld(tree *Node, settles bool, budget *spellBudget) (DocumentSpelling, error) {
 	held := &HeldSpelling{Base: true}
 	for index, block := range tree.Children {
@@ -117,8 +89,6 @@ func baseHeld(tree *Node, settles bool, budget *spellBudget) (DocumentSpelling, 
 	return DocumentSpelling{Tree: tree, Markdown: markdown, Offsets: offsets, Rendered: true, Fits: true, Held: held}, nil
 }
 
-// heldBlockID is the name HeldSpelling gives the index-th top-level block: its id, or its index in
-// decimal where it carries none.
 func heldBlockID(block *Node, index int) string {
 	if id := block.ID(); id != "" {
 		return id
@@ -141,7 +111,6 @@ func PlantHoldRefusalForTest(text string, readings int, namesLine bool) (restore
 	return func() { plantedHoldRefusal.Store(previous) }
 }
 
-// holdRefusalPlant is the refusal PlantHoldRefusalForTest set.
 type holdRefusalPlant struct {
 	text      string
 	readings  int
@@ -150,11 +119,8 @@ type holdRefusalPlant struct {
 
 var plantedHoldRefusal atomic.Pointer[holdRefusalPlant]
 
-// errPlantedRefusal is the refusal PlantHoldRefusalForTest plants.
 var errPlantedRefusal = fmt.Errorf("%w: the test's planted block, which no rendering lets the reader take", ErrSchema)
 
-// plantedRefusal is the refusal PlantHoldRefusalForTest plants for the hold path's reading of
-// markdown, s's rendering after passes passes, nil where it plants none.
 func (s *documentSpeller) plantedRefusal(markdown string, passes int) error {
 	plant := plantedHoldRefusal.Load()
 	if plant == nil || (plant.readings >= 0 && passes >= plant.readings) {
@@ -172,16 +138,11 @@ func (s *documentSpeller) plantedRefusal(markdown string, passes int) error {
 	return nil
 }
 
-// holdRead is one whole reading of the hold path: ParseRendering's tree, the write's parse of the
-// same bytes, and where that parse's top-level blocks start in them as LineFeeds writes them.
 type holdRead struct {
 	rendering, tree *Node
 	starts          []int
 }
 
-// holdReading reads markdown whole in both parses, ParseRendering's and the write's without
-// ParseForWrite's read-back, which would render the tree again with the whole search. refusal is
-// the first parse's refusal, nil where both read it; err is the budget's.
 func (s *documentSpeller) holdReading(markdown string) (read holdRead, refusal, err error) {
 	if err := s.budget.searching(); err != nil {
 		return holdRead{}, nil, err
@@ -198,14 +159,8 @@ func (s *documentSpeller) holdReading(markdown string) (read holdRead, refusal, 
 	return read, nil, nil
 }
 
-// refusedLinePattern finds the line a refusal names: a refusal of a document's markdown names the
-// line of it that it refused at (parseMarkdown's origin), the one place it says where.
 var refusedLinePattern = regexp.MustCompile(`\bline (\d+)\b`)
 
-// refusedBlock is the index of the top-level block holding a candidate that refusal, of markdown,
-// refused: the one standing on the line it names, or where that one holds none, the nearest before
-// it, whose bytes can run on into it. It is -1 where the refusal names no line in a block written
-// at or after such a block.
 func (s *documentSpeller) refusedBlock(markdown string, refusal error) int {
 	match := refusedLinePattern.FindStringSubmatch(refusal.Error())
 	if match == nil {
@@ -232,8 +187,6 @@ func (s *documentSpeller) refusedBlock(markdown string, refusal error) int {
 	return -1
 }
 
-// toLastRungs takes each candidate node of the blocks at indexes to the last rung of its ladder,
-// and reports whether a node moved.
 func (s *documentSpeller) toLastRungs(indexes []int) bool {
 	moved := false
 	for _, index := range indexes {
@@ -251,10 +204,6 @@ func (s *documentSpeller) toLastRungs(indexes []int) bool {
 	return moved
 }
 
-// held is the spelling the hold path stores, markdown, which read read in both parses after passes
-// fallback passes: its tree the write's parse, and in Held each top-level block whose parse differs
-// from the block as written, or that the markdown writes as nothing where it was no empty
-// paragraph.
 func (s *documentSpeller) held(markdown string, read holdRead, passes int) DocumentSpelling {
 	tops := s.r.tops
 	if strings.IndexByte(markdown, '\r') >= 0 {
@@ -276,8 +225,6 @@ func (s *documentSpeller) held(markdown string, read holdRead, passes int) Docum
 		Fits: s.fits, ReadBack: WrittenReadBack{Markdown: markdown, Tree: read.rendering}, Held: &HeldSpelling{Blocks: blocks, Passes: passes}}
 }
 
-// heldReadsBack reports whether the index-th top-level block reads back as written in the write's
-// parse read, its bytes standing at tops there: alone in its place, and running into no later block.
 func (s *documentSpeller) heldReadsBack(index int, read holdRead, tops []topRange) bool {
 	at := s.rendered[index]
 	if at < 0 || at >= len(tops) {

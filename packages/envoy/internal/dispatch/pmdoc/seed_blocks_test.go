@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/alonetest"
 )
 
-// roomTreeOf is the tree a room holds of markdown: its parse with no node seeded, as no room
-// keeps markdown.
 func roomTreeOf(t *testing.T, markdown string) *Node {
 	t.Helper()
 	tree, err := ParseRendering(markdown)
@@ -21,7 +19,6 @@ func roomTreeOf(t *testing.T, markdown string) *Node {
 	return withoutSeeds(tree)
 }
 
-// withoutSeeds is tree with no node seeded.
 func withoutSeeds(tree *Node) *Node {
 	Walk(tree, func(node *Node) bool {
 		node.source = sourceRungs{}
@@ -182,7 +179,6 @@ func TestARoomReadOfASpellingStoredNearItsRoomIsSpelledAgainAsStored(t *testing.
 	}
 }
 
-// spelledWithNoBound is Spell of tree within room with no work bound.
 func spelledWithNoBound(t *testing.T, tree *Node, room int) DocumentSpelling {
 	t.Helper()
 	valid, err := ValidateDocument(tree, "test")

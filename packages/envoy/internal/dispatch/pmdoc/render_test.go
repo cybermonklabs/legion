@@ -136,10 +136,6 @@ var typedFenceRun = regexp.MustCompile(`(?m)^(\s*):{3,}`)
 func plain(markdown string) string {
 	markdown = typedFenceRun.ReplaceAllString(markdown, "$1:::")
 	markdown = emptyAttribute.ReplaceAllString(markdown, "$1")
-	// A setext underline is syntax, as an ATX heading's `#` is: the two writers can choose
-	// different forms for one heading (the renderer writes a level-one heading holding a title's
-	// line feed setext where that is shorter), and the engine writes one `=` where the renderer
-	// writes three.
 	markdown = setextEquals.ReplaceAllString(markdown, "$1")
 	markdown = html.UnescapeString(markdown)
 	markdown = orderedMarker.ReplaceAllString(markdown, "")
@@ -504,8 +500,6 @@ func TestRenderWritesALinkedImage(t *testing.T) {
 			}
 		})
 	}
-	// block's want writes the title's spelling (S) and the inline it stands in (I) in its block: a
-	// level-two heading holding a raw line feed is setext, as the shorter of its two forms.
 	blocks := []struct {
 		name, template string
 		want           func(inline, spelled string, setext bool) string
@@ -521,7 +515,6 @@ func TestRenderWritesALinkedImage(t *testing.T) {
 		{"list item", "- X\n", func(inline, _ string, _ bool) string { return "- " + inline + "\n" }},
 		{"quote", "> X\n", func(inline, _ string, _ bool) string { return "> " + inline + "\n" }},
 	}
-	// in is the tree of the block template holding inline, with set applied to each of its nodes.
 	in := func(t *testing.T, template, inline string, set func(*Node)) *Node {
 		t.Helper()
 		doc, err := Parse(strings.Replace(template, "X", inline, 1))
@@ -590,8 +583,6 @@ func TestRenderWritesALinkedImage(t *testing.T) {
 	}
 }
 
-// attrsWithJSONValue is node's attributes with name set to value through the node's JSON, a seam
-// every revision of the tree has whether or not its attribute struct names the attribute.
 func attrsWithJSONValue(t *testing.T, node *Node, name string, value any) Attrs {
 	t.Helper()
 	raw, err := node.JSON()

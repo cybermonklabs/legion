@@ -25,7 +25,6 @@ func TestASettlementOutdatedThreeTimesDefersAndSettlesAtItsNextRun(t *testing.T)
 	service, artifactID, _ := roundTripService(t)
 	registry := metrics.New()
 	service.RegisterSpellingEvents(registry)
-	// The writes the hook makes spell within places of their own while the settlement holds one.
 	service.SetSpellPlacesForTest(4, holdBound)
 	seedRoom(t, service, artifactID, craftedDocument, nil)
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
@@ -166,13 +165,9 @@ func TestAnEditLandingWhileASettlementSpellsIsVersionedByALaterSettlement(t *tes
 						}
 						return version
 					}
-					// beforeEdit lets go of whatever holds the read's updates or the room's
-					// persistence at the read, once the settlement has read and spelled the room.
 					beforeEdit := func() {}
 					switch read {
 					case storedDuring:
-						// The room's persistence takes Before. and waits at its flush, so the read
-						// holds it unstored.
 						taken, release := make(chan struct{}), make(chan struct{})
 						var holding atomic.Bool
 						service.beforeFlushMeasure = func(room string) {
@@ -185,8 +180,6 @@ func TestAnEditLandingWhileASettlementSpellsIsVersionedByALaterSettlement(t *tes
 						testwait.Receive(t, "the room's persistence to take Before.", taken)
 						beforeEdit = func() { close(release) }
 					case slotAtRead:
-						// A catch-up that applies nothing holds such a slot and cancels it
-						// (applyRemoteBatch).
 						editAsPeer(t, service, artifactID, appendParagraph("Before."))
 						waitForLandedAppends(t, service, artifactID)
 						slot := service.prepareSuppressedPersistence(artifactID)
@@ -205,7 +198,6 @@ func TestAnEditLandingWhileASettlementSpellsIsVersionedByALaterSettlement(t *tes
 						waitForLandedAppends(t, service, room)
 						headBeforeEdit = head("before the edit")
 						if !editStored {
-							// The edit's append waits until the settlement has committed.
 							if err := service.HoldRoomPersistenceUntilFlush(room, time.Hour); err != nil {
 								t.Errorf("hold the room's persistence: %v", err)
 							}
@@ -304,8 +296,6 @@ func TestASettlementsRepairSpellsNothingInsideTheRoomsLock(t *testing.T) {
 	requireStored(t, service, artifactID, roundTripSpelledRoom, nil)
 }
 
-// settleCountingTries settles artifactID's room as a browser's write arms it and answers how many
-// tries the settlement made: each reads and spells its room before its lock.
 func settleCountingTries(t *testing.T, service *Service, artifactID string) int {
 	t.Helper()
 	var tries atomic.Int32
@@ -315,8 +305,6 @@ func settleCountingTries(t *testing.T, service *Service, artifactID string) int 
 	return int(tries.Load())
 }
 
-// requireVersionedInOneTry fails unless the settlement made one try and wrote one version over
-// before, counting no retry and no deferral and leaving the document owing no settlement.
 func requireVersionedInOneTry(t *testing.T, service *Service, registry *metrics.Registry, artifactID string, before, tries int) {
 	t.Helper()
 	counts := spellingEventCounts(t, registry)

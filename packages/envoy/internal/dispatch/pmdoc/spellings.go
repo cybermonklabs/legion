@@ -13,16 +13,13 @@ package pmdoc
 // same bytes in the write shares (writeMemo.read). The zero Spellings is empty, and one Spellings is
 // one write's: it is not safe for concurrent use.
 type Spellings struct {
-	memo *writeMemo
-	// lookupOnly answers a search the memo lacks with *NeedsSpelling instead of making it.
+	memo       *writeMemo
 	lookupOnly bool
 }
 
-// writeMemo is what one write's Spellings keeps, which its lookup-only views share.
 type writeMemo struct {
-	spelled  []spelledTree
-	searched []*searchedRender
-	// stopped is how many of searched a stop at the work bound or the deadline cut short.
+	spelled   []spelledTree
+	searched  []*searchedRender
 	stopped   int
 	parses    []*writeParse
 	reads     []*sharedRead
@@ -31,7 +28,6 @@ type writeMemo struct {
 	agreed    []agreedTree
 }
 
-// shared is s's memo, made where s has none yet.
 func (s *Spellings) shared() *writeMemo {
 	if s.memo == nil {
 		s.memo = &writeMemo{}
@@ -39,9 +35,6 @@ func (s *Spellings) shared() *writeMemo {
 	return s.memo
 }
 
-// spelledTree is one spelling of Spellings: the form and a copy of the tree it spelled, and whether
-// the spelling's tree was the tree given (Spell's tree where nothing of it is lost), which the
-// tree given again stands in for.
 type spelledTree struct {
 	form     Form
 	tree     *Node
@@ -66,8 +59,6 @@ func (s *Spellings) SpellBeside(write *Spellings, form Form, tree *Node) (Docume
 	return s.spell(write.shared(), form, tree)
 }
 
-// spell is Spell sharing with write, the memo of the write's Spellings, where it is not nil
-// (SpellBeside).
 func (s *Spellings) spell(write *writeMemo, form Form, tree *Node) (DocumentSpelling, error) {
 	if spelling, ok := s.Lookup(form, tree); ok {
 		return spelling, nil
@@ -125,8 +116,6 @@ func (s *Spellings) LookupOnly() *Spellings {
 // NeedsSpelling is a lookup-only view's answer to a search its memo lacks (LookupOnly): a tree's
 // spelling in a form, or the search of a render of a tree. Fill makes it.
 type NeedsSpelling struct {
-	// spell says it is form's spelling of tree (Spellings.Spell), and otherwise the search a render
-	// of tree with tables' spans adding at most spanCells cells makes (searcher).
 	spell     bool
 	form      Form
 	tree      *Node
@@ -154,8 +143,6 @@ func (s *Spellings) Fill(need *NeedsSpelling, form Form) error {
 	return err
 }
 
-// spellsAlike reports whether Spell writes b as it writes a: the same document, block ids included
-// (EqualWithBlockIDs), with each node seeded at the same rungs.
 func spellsAlike(a, b *Node) bool {
 	return equalNode(a, b, func(x, y *Node) bool { return x.source == y.source && attrsEqual(x.Attrs, y.Attrs) })
 }

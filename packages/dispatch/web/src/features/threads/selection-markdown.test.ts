@@ -103,6 +103,11 @@ test("a link keeps its text and where it goes; a bare address stays bare", () =>
   expect(
     markdownOf('<p><a href="https://example.com/a_b">https://example.com/a_b</a></p>')
   ).toEqual(["https://example.com/a_b"]);
+  expect(
+    markdownOf(
+      '<blockquote><p><a href="https://example.com/a&#13;&#13;Approved">https://example.com/a&#13;&#13;Approved</a></p></blockquote>'
+    )
+  ).toEqual(["> [https://example.com/a Approved](<https://example.com/a&#13;&#13;Approved>)"]);
   expect(markdownOf('<p><a href="/files/my plan (v2).md">plan</a></p>')).toEqual([
     "[plan](</files/my plan (v2).md>)",
   ]);
@@ -366,6 +371,76 @@ test("a linked picture escapes both titles without adding quote lines", () => {
     '[![chart](https://images.example/chart.png "image \\"title\\" \\\\ &amp;quot;&#10;&#13;end")](https://docs.example/chart "link \\"title\\" \\\\ &amp;quot;&#10;&#13;end")',
   ]);
 });
+for (const { name, address, written } of [
+  {
+    name: "carriage returns",
+    address: "https://docs.example/a\r\rApproved\r\rx",
+    written: "<https://docs.example/a&#13;&#13;Approved&#13;&#13;x>",
+  },
+  {
+    name: "line feeds",
+    address: "https://docs.example/a\n\nApproved\n\nx",
+    written: "<https://docs.example/a&#10;&#10;Approved&#10;&#10;x>",
+  },
+  {
+    name: "literal character references",
+    address: "https://docs.example/a&amp;#13;",
+    written: "https://docs.example/a&amp;amp;#13;",
+  },
+  {
+    name: "no ampersand of a query",
+    address: "https://docs.example/a?b=1&c=2",
+    written: "https://docs.example/a?b=1&c=2",
+  },
+  {
+    name: "backslashes",
+    address: "https://docs.example/a\\!b",
+    written: "https://docs.example/a\\\\!b",
+  },
+]) {
+  for (const { kind, html, selector, attribute, markdown } of [
+    {
+      kind: "text link",
+      html: '<a href="">read</a>',
+      selector: "a",
+      attribute: "href",
+      markdown: `[read](${written})`,
+    },
+    {
+      kind: "picture source",
+      html: '<img alt="chart" src="">',
+      selector: "img",
+      attribute: "src",
+      markdown: `![chart](${written})`,
+    },
+    {
+      kind: "picture link",
+      html: '<a href=""><img alt="chart" src="i.png"></a>',
+      selector: "a",
+      attribute: "href",
+      markdown: `[![chart](i.png)](${written})`,
+    },
+  ]) {
+    test(`a quoted ${kind} escapes ${name} without changing its address`, async () => {
+      const quoted = markdownOf(`<blockquote><p>${html}</p></blockquote>`, (root) => {
+        const target = root.querySelector(selector);
+        if (target === null) throw new Error("the address has no element");
+        target.setAttribute(attribute, address);
+        const range = document.createRange();
+        range.selectNodeContents(root);
+        return range;
+      });
+      expect(quoted).toEqual([`> ${markdown}`]);
+      const { parseMarkdown } = await engine;
+      const node = parseMarkdown(quoted.join("\n\n")).firstChild?.firstChild?.firstChild;
+      expect(
+        kind === "text link"
+          ? node?.marks.find((mark) => mark.type.name === "link")?.attrs.href
+          : node?.attrs[kind === "picture source" ? "src" : "link"]
+      ).toBe(address);
+    });
+  }
+}
 
 test("selecting words beside an unselected picture keeps only the selected link text", () => {
   expect(

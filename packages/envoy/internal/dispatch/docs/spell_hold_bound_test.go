@@ -107,8 +107,6 @@ func TestASpellingSlowedPastTheHoldBoundIsStoredAndOwesNoSettlement(t *testing.T
 		if room := liveTree(t, service, artifactID); !room.Equal(back) {
 			t.Fatal("the room holds another tree than the parse of the upload's answer")
 		}
-		// The upload hands its room the rendering it stored, which the settlement after it
-		// versions with no spelling of its own.
 		settleBrowserWrite(t, service, artifactID)
 		if stored := latestVersionMarkdown(t, service, artifactID); stored != answer {
 			t.Fatalf("the settlement after the upload versions %q, want the bytes the upload answered, %q", stored, answer)
@@ -138,14 +136,6 @@ func TestASpellingSlowedPastTheHoldBoundIsStoredAndOwesNoSettlement(t *testing.T
 		requireOwesNothing(t, service, artifactID)
 	})
 
-	// An upload holding a block no rendering of the hold path lets the reader take (every reading
-	// refused, pmdoc.PlantHoldRefusalForTest), whose title's second line opens a heading, which
-	// the release before's bytes read back otherwise: it is refused as that release refuses it
-	// (pmdoc.HeldRefusal), the caller's markdown to fix (ErrInvalidMarkdown) as that release's parse
-	// of the upload answered it, not the write's own refusal (ErrDocSchema), and stores nothing,
-	// logs its stop at the hold bound once, naming every top-level block, and counts it once,
-	// retrying nothing; past H it reads the hold path's two readings and the release before's bytes
-	// once more (pmdoc.ReadingsPastDeadlineForTest).
 	t.Run("an upload whose hold path finds no readable rendering and whose base bytes misread", func(t *testing.T) {
 		service, artifactID, logs, registry := pastHold(t)
 		seedRoom(t, service, artifactID, "Start.\n", nil)
@@ -193,11 +183,6 @@ func TestASpellingSlowedPastTheHoldBoundIsStoredAndOwesNoSettlement(t *testing.T
 		}
 	})
 
-	// An upload as above whose title's second line is plain text, which the release before's
-	// bytes read back, on the room its seed left warm: it stores those bytes as that release
-	// stored them, its answer and its version alike, though no layout of this build's describes
-	// them, renders nothing of them again, and so logs its stop at the hold bound once and counts
-	// it once, retries nothing, and logs no loss.
 	t.Run("an upload whose hold path finds no readable rendering and whose base bytes read back", func(t *testing.T) {
 		service, artifactID, logs, registry := pastHold(t)
 		seedRoom(t, service, artifactID, "Start.\n", nil)
@@ -237,8 +222,6 @@ func TestASpellingSlowedPastTheHoldBoundIsStoredAndOwesNoSettlement(t *testing.T
 		if err != nil || tryErr != nil {
 			t.Fatalf("the upload request ended with %v, its last try with %v, want it stored", err, tryErr)
 		}
-		// The write's own rendering is the version's bytes too, so the version's index takes it
-		// rather than leaving the blocks to the reconciliation (IndexDocumentReferences).
 		otherwise := linesHolding(logs.String(), "does not render as the version's markdown")
 		if stored := latestVersionMarkdown(t, service, artifactID); written.Markdown != base || stored != base || otherwise != "" {
 			t.Errorf("the upload answered %q and stored %q, its write's rendering otherwise: %q, want the release before's bytes %q", written.Markdown, stored, otherwise, base)
@@ -256,21 +239,11 @@ func TestASpellingSlowedPastTheHoldBoundIsStoredAndOwesNoSettlement(t *testing.T
 		}
 	})
 
-	// A room holding a block no rendering of the hold path lets the reader take, a plan task of
-	// size zero (plantZeroSizedTask): a settlement, a snapshot and a named version each version what
-	// the release before versions for the room, its bytes with no read-back (pmdoc.BaseBytes), and
-	// count their stop at the hold bound once. A title whose second line opens a heading is one
-	// that release's bytes read back otherwise, which its upload refused (pmdoc.BaseOutcome) and
-	// its versions versioned all the same. A settlement retries and defers nothing, keeps the room's
-	// tree and owes nothing after; a snapshot or a named version reads nothing beyond the hold
-	// path's readings, not even the losses of those bytes, so it logs no loss, and its stop names
-	// every top-level block.
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	for _, row := range []struct {
 		name, path, title string
 		misread           bool
-		// version writes a snapshot or a named version; nil settles the room.
-		version func(ctx context.Context, service *Service, artifactID string) error
+		version           func(ctx context.Context, service *Service, artifactID string) error
 	}{
 		{name: "a settlement whose hold path finds no readable rendering", path: pathSettlement, title: "a\nb"},
 		{name: "a settlement whose hold path finds no readable rendering and whose base bytes misread", path: pathSettlement, title: "a\n# b", misread: true},
@@ -346,10 +319,6 @@ func TestASpellingSlowedPastTheHoldBoundIsStoredAndOwesNoSettlement(t *testing.T
 	}
 }
 
-// plantZeroSizedTask appends to artifactID's room a plan task whose size is 0 minutes, written into
-// the room's document as a crafted client writes it (pmdoc.Update refuses it): a count a stored
-// document may keep but no write may set, which the hold path's parse, judging the stored bytes
-// against no document, refuses on every pass.
 func plantZeroSizedTask(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
@@ -379,8 +348,7 @@ func TestAnEditPastTheHoldBoundWithNoReadableRenderingTakesTheReleaseBeforesOutc
 	const planted = "Planted."
 	for _, row := range []struct {
 		name, title string
-		// stored is the version the release before stores for the edit, "" where it refuses it.
-		stored string
+		stored      string
 	}{
 		{name: "a title the release before's bytes read back", title: "a&#10;b", stored: planted + "\n\nsee [x](https://u.test \"a\nb\")\n"},
 		{name: "a title whose second line opens a heading in the release before's bytes", title: "a&#10;# b"},

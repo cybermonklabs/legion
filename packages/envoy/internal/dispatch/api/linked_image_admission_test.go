@@ -84,12 +84,8 @@ func TestAnEditorBuiltBeforeLinkedImagesCannotRemoveALink(t *testing.T) {
 					return pmdoc.Update(txn, fragment, tree)
 				})
 			} else {
-				// What the editor built before linked images saves: the image element without the
-				// two keys its schema lacks.
 				sendFromPeer(t, peer, removeImageLinks)
 			}
-			// The room answers one connection in order, so its answer to this request comes after
-			// it has taken or dropped the update sent before it.
 			if err := peer.AskForDocument(); err != nil {
 				t.Fatalf("ask the room for its document: %v", err)
 			}
@@ -110,9 +106,6 @@ func TestAnEditorBuiltBeforeLinkedImagesCannotRemoveALink(t *testing.T) {
 	}
 }
 
-// sendFromPeer runs change on the peer's copy of the document in one transaction, and sends the
-// room the update it made, as a page's keystroke does. The fragment is taken before the
-// transaction opens, as syncedPeer.transact takes it: the document's lock is held inside it.
 func sendFromPeer(t *testing.T, peer *docstest.Peer, change func(*crdt.Transaction, *crdt.YXmlFragment) error) {
 	t.Helper()
 	fragment := peer.Doc.GetXmlFragment("prosemirror")
@@ -124,8 +117,6 @@ func sendFromPeer(t *testing.T, peer *docstest.Peer, change func(*crdt.Transacti
 	}
 }
 
-// removeImageLinks deletes the link and link title of every image element in fragment, as
-// y-prosemirror does to a node its schema gives neither attribute.
 func removeImageLinks(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
 	removed := 0
 	var walk func(*crdt.YXmlFragment)
@@ -153,7 +144,6 @@ func removeImageLinks(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error 
 	return nil
 }
 
-// artifactMarkdown is the document's markdown as GET /api/v1/artifacts/{id}/text serves it.
 func artifactMarkdown(t *testing.T, handler http.Handler, artifactID string) string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", nil, "alice")

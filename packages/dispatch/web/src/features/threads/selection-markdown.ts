@@ -102,15 +102,21 @@ function codeSpan(text: string): string {
   return `${fence}${pad}${text}${pad}${fence}`;
 }
 
-function destination(href: string, title = ""): string {
-  const address = /[\s()<>]/.test(href) ? `<${href.replace(/[<>]/g, encodeURIComponent)}>` : href;
-  if (title === "") return address;
-  const escaped = title
-    .replace(/&/g, "&amp;")
-    .replace(/[\\"]/g, "\\$&")
+function escapeDestinationText(value: string): string {
+  return value
+    .replace(/&(?=#?\w+;)/g, "&amp;")
+    .replace(/\\/g, "\\\\")
     .replace(/\n/g, "&#10;")
     .replace(/\r/g, "&#13;");
-  return `${address} "${escaped}"`;
+}
+
+function destination(href: string, title = ""): string {
+  const escaped = escapeDestinationText(href);
+  const address = /[\s()<>]/.test(href)
+    ? `<${escaped.replace(/[<>]/g, encodeURIComponent)}>`
+    : escaped;
+  if (title === "") return address;
+  return `${address} "${escapeDestinationText(title).replace(/"/g, '\\"')}"`;
 }
 
 interface Context {
@@ -339,7 +345,12 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
     children(anchor, ctx);
     if (href === "") return;
     const plain = selectedText(anchor).trim();
-    if (!selectedPicture && plain === href && /^(https?:|mailto:|dispatch:)/.test(href)) {
+    if (
+      !selectedPicture &&
+      plain === href &&
+      !/[\n\r]/.test(href) &&
+      /^(https?:|mailto:|dispatch:)/.test(href)
+    ) {
       writer.replaceSince(start, href);
       return;
     }

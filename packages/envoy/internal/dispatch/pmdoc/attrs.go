@@ -619,12 +619,6 @@ func codeBlockFields(a CodeBlockAttrs, v attrVisit) (CodeBlockAttrs, attrVisit) 
 	return a, v
 }
 
-// imageFields declares an image's attributes. link and linkTitle are a linked image's, the address
-// and title of a link around the whole image (linkedImage), declared as the browser editor's
-// schema declares them (default "", packages/proof-editor/src/editor/schema/linked-image.ts): the
-// live document holds "" for an image with none, which a live read gives back as null. The display
-// wire writes either wherever the tree holds it, since a parse sets them only on a linked image
-// and never to "", so an image with no link carries neither key there.
 func imageFields(a ImageAttrs, v attrVisit) (ImageAttrs, attrVisit) {
 	visitAttr(&v, def("src", "", true), &a.Src, valueAs[string])
 	visitAttr(&v, def("alt", "", true), &a.Alt, valueAs[string])

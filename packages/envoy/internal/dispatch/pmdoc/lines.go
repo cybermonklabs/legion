@@ -77,35 +77,24 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 	return root, nil
 }
 
-// decodedLanguagesAttr marks the root of a parse that reads a code block's language decoded
-// (parseOptions.decodeLanguages): the conversion reads it decoded and the refusals refuse none.
 var decodedLanguagesAttr = []byte("pmdoc-decoded-languages")
 
-// decodeLanguages marks root's parse as one that reads a code block's language decoded.
 func decodeLanguages(root ast.Node) {
 	root.SetAttribute(decodedLanguagesAttr, true)
 }
 
-// languagesDecoded reports whether the parse node stands in reads a code block's language decoded
-// (decodeLanguages), which its root records.
 func languagesDecoded(node ast.Node) bool {
 	_, decoded := parseRoot(node).Attribute(decodedLanguagesAttr)
 	return decoded
 }
 
-// blocksOfHTMLReadAttr marks the root of a parse that reads a block of HTML as a paragraph holding
-// one html node (parseOptions.readBlockHTML): the conversion converts it and the refusals refuse
-// none the browser editor reads so (browserReadsBlockOfHTML).
 var blocksOfHTMLReadAttr = []byte("pmdoc-blocks-of-html-read")
 
-// blocksOfHTMLRead reports whether the parse node stands in reads a block of HTML
-// (blocksOfHTMLReadAttr), which its root records.
 func blocksOfHTMLRead(node ast.Node) bool {
 	_, read := parseRoot(node).Attribute(blocksOfHTMLReadAttr)
 	return read
 }
 
-// parseRoot is the root of the parse node stands in, where the parse records what it read.
 func parseRoot(node ast.Node) ast.Node {
 	for node.Parent() != nil {
 		node = node.Parent()
@@ -133,7 +122,6 @@ func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *Write
 	if reader.written {
 		pc.Set(writtenTextKey, true)
 	}
-	// The write parse records a long paragraph of definitions it refuses (linkReferenceDefinitions).
 	if reader.options.inlineReferenceLinks {
 		pc.Set(inlineReferenceLinksKey, true)
 	}
@@ -548,12 +536,6 @@ func parseSource(p parser.Parser, source []byte, context parser.Context) (ast.No
 	return root, nil
 }
 
-// readSource is the read parseSource holds its bounds against: source parsed with context, each
-// footnote definition back where it is written (definitionsInPlace), and the lines
-// lineRecordingParagraph recorded left on the document root. It is goldmark's tree as goldmark
-// read it, before any bound is held against it, which a reader that answers no refusal reads
-// instead of the refusal (FindDecisionCard). A spelling that makes the parse counts its bytes
-// (spellingKey), and so does the parse's record of its counts where it keeps one (tallyKey).
 func readSource(p parser.Parser, source []byte, context parser.Context) ast.Node {
 	spellParseWork.Add(uint64(len(source)))
 	spelling, _ := context.Get(spellingKey).(*spellBudget)

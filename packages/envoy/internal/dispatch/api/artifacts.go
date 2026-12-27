@@ -1854,7 +1854,6 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	s.pauseContentWrite(r.Context(), artifact.ID)
 	release := func() {}
 	if input.Precondition != nil {
-		// Reading the live document can wait behind a writer, so admission after spelling would leave that wait uncounted.
 		acquired, err := s.deps.Docs.AcquireConditionalEdit(r.Context(), artifact.ID)
 		if err != nil {
 			s.writeHandlerError(w, r, err)

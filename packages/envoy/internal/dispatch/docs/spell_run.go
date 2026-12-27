@@ -96,8 +96,6 @@ func withSpellRun(ctx context.Context, run *spellRun) context.Context {
 	return store.WithOwnerLockObserver(context.WithValue(ctx, spellRunKey{}, run), run)
 }
 
-// spellRunFrom is ctx's run while it runs. A context can outlive its request (spellRun.end), so an
-// ended run is none.
 func spellRunFrom(ctx context.Context) *spellRun {
 	run, _ := ctx.Value(spellRunKey{}).(*spellRun)
 	if run == nil || run.ended.Load() {
@@ -146,8 +144,6 @@ func (s *Service) spellInRun(ctx context.Context, artifactID, path string, form 
 	return s.spellInRunAs(ctx, artifactID, path, form, false, tree)
 }
 
-// spellInRunAs is spellInRun's spelling of tree, kept as written where asWritten is set
-// (asWrittenSpelling): the run keeps one spelling of tree in form for both.
 func (s *Service) spellInRunAs(ctx context.Context, artifactID, path string, form pmdoc.Form, asWritten bool, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
 	form = heldForm(path, form)
 	var spelling pmdoc.DocumentSpelling
@@ -197,9 +193,6 @@ func heldForm(path string, form pmdoc.Form) pmdoc.Form {
 	return form.Settling()
 }
 
-// A rebuild from the latest version shares pathRebuild with a rebuild from markdown, which heldForm
-// leaves unsettled, but it restores the server's own text, as the release before rendered it, so
-// past H it takes that release's bytes unread (pmdoc.Form.Settling), as a room's version does.
 var rebuildLatestForm = pmdoc.Form{}.Settling()
 
 func asWrittenRefusal(markdown string, err error) error {
@@ -215,18 +208,11 @@ func heldAsBase(spelling pmdoc.DocumentSpelling) bool {
 	return spelling.Held != nil && spelling.Held.Base
 }
 
-// The causes of a spelling kept as written (asWrittenSpelling).
 const (
 	causeDecodeCap         = "decode-cap"
 	causeBoundAndDecodeCap = "bound+decode-cap"
 )
 
-// asWrittenSpelling is spelling, form's spelling of tree, with tree as written in form for its tree:
-// the store holds the rendering, while the room and the history keep each node as written, which
-// the decode cap leaves them, so a loss of a shape no markdown spells names causeDecodeCap and one
-// of a fallback causeBoundAndDecodeCap. A write whose spelled tree's update the decode cap refuses
-// runs again so (liveForm). The release before's outcome the hold path took keeps the tree as
-// written and loses nothing already (heldAsBase).
 func asWrittenSpelling(form pmdoc.Form, tree *pmdoc.Node, spelling pmdoc.DocumentSpelling) pmdoc.DocumentSpelling {
 	if heldAsBase(spelling) {
 		return spelling
@@ -390,8 +376,6 @@ func (r *spellRun) keep(spelled runSpelling) int {
 	return len(r.spelled) - 1
 }
 
-// takePlace takes the run's place, which the run holds until it ends. A run that ended takes none
-// (errSpellRunEnded): end released the place the run held, and nothing after it releases another.
 func (r *spellRun) takePlace(ctx context.Context) error {
 	if r.place != nil {
 		return nil
@@ -549,10 +533,6 @@ func (r *spellRun) missed() bool {
 	return r.wanted != nil || len(r.needs) > 0
 }
 
-// end releases the run's place and lets go of every tree, spelling and measure it kept for its
-// tries. A context it rode on can outlive the request: pgx keeps a connection's last pipeline
-// context until the connection's next pipeline, so a pooled connection would otherwise keep a
-// request's spellings alive while it sits idle.
 func (r *spellRun) end() {
 	r.ended.Store(true)
 	r.mu.Lock()
@@ -617,71 +597,10 @@ func (r *spellRun) letGo(first, last int, at time.Time) {
 	}
 }
 
-// OwnerLockRunForTest identifies one request's or settlement's spelling run across every try,
-// including runs that spell no candidate. Context is the run's parent context; a settlement's
-// artifact is fixed when its run starts, independent of documents it later spells.
-type OwnerLockRunForTest struct {
-	Context              context.Context
-	ID                   uint64
-	SettlementArtifactID string
-}
-
-var ownerLockRuns atomic.Uint64
-var ownerLockHolds atomic.Pointer[func(OwnerLockRunForTest, time.Time, time.Time)]
-
-// OwnerLockHoldsForTest records, through record, each span in which a try of a write under a
-// spelling run held an owner lock: the union of its takes, each from before its statement to its
-// statement's failure, the rollback to a savepoint begun before it or its transaction's end. One
-// try's spans do not overlap, so a test sums every try's holds for the same run. Run identities
-// cover runs started while record is installed; restore puts the previous record back.
-func OwnerLockHoldsForTest(record func(run OwnerLockRunForTest, start, end time.Time)) (restore func()) {
-	previous := ownerLockHolds.Swap(&record)
-	return func() { ownerLockHolds.Store(previous) }
-}
-
 func (r *spellRun) noteOwnerLockHold(start, end time.Time) {
 	if record := ownerLockHolds.Load(); record != nil {
 		(*record)(r.observation, start, end)
 	}
-}
-
-// SetSpellPlacesForTest replaces the service's places with capacity places whose spellings search
-// for at most hold (H), so a test brings a spelling past H without waiting 21.1 s.
-func (s *Service) SetSpellPlacesForTest(capacity int, hold time.Duration) {
-	s.places = newSpellPlaces(capacity, hold, time.Now)
-}
-
-// SpellPlacesHeldForTest is how many of the service's places spellings hold now, and how many it
-// has, so a test whose requests must run while writes spell waits for those writes to hold their
-// places.
-func (s *Service) SpellPlacesHeldForTest() (held, capacity int) {
-	s.places.mu.Lock()
-	defer s.places.mu.Unlock()
-	return s.places.held, s.places.capacity
-}
-
-// SpellPlacesWaitingForTest reports requests waiting to take a spelling place.
-func (s *Service) SpellPlacesWaitingForTest() int {
-	s.places.mu.Lock()
-	defer s.places.mu.Unlock()
-	return len(s.places.reads) + len(s.places.writes)
-}
-
-// ForgetSpellingsForTest makes the first tries tries of each request find their trees unspelled
-// under their locks, as tries whose spellings before the lock went stale do, so a test brings a
-// request to run again; forgotten answers how many tries it has made forget.
-func (s *Service) ForgetSpellingsForTest(tries int) (forgotten func() int) {
-	var count atomic.Int32
-	s.beforeSpellingTry = func(number int, run *spellRun) {
-		if number > tries {
-			return
-		}
-		run.mu.Lock()
-		run.spelled = nil
-		run.mu.Unlock()
-		count.Add(1)
-	}
-	return func() int { return int(count.Load()) }
 }
 
 func (r *spellRun) logUsed(issue func(artifactID string) string) {

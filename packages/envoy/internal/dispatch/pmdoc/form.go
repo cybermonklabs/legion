@@ -26,8 +26,6 @@ type Form struct {
 // BaseForm is the form the release before linked images stores a write in (Form).
 var BaseForm = Form{base: true}
 
-// baseUnknownImageAttributes is the image's attributes this build writes that the release before it
-// does not know: a tree in BaseForm holds neither, and its live document holds no value of either.
 var baseUnknownImageAttributes = []string{"link", "linkTitle"}
 
 // BaseFormDiffers reports whether a write of tree can be stored otherwise in BaseForm than in this
@@ -92,9 +90,6 @@ func withoutImageLinks(node *Node) *Node {
 	return out
 }
 
-// liveEntries is node's attributes as form f writes them into the live document, read into the
-// write's buffers (writeBuffers.attributes): BaseForm writes no value of an attribute the release
-// before does not know, whose value for none that release never writes.
 func (f Form) liveEntries(node *Node, buffers *writeBuffers) []attrEntry {
 	entries := buffers.attributes(node)
 	if !f.base || node.Type != "image" {

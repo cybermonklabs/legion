@@ -15,27 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// The crafted writes of c-round-trip's Job rows: the paragraph of 300 nodes whose spellings
-// conflict, the near-bound document holding as many of them as it takes for the work to reach the
-// bound, the 47 copies, the 1,000 titled links, and the near-bound document past the byte bound.
-// Each is written once as an upload of its markdown with its candidates in spellings that seed
-// nothing (seedlessUpload) and once into the room, whose settlement is timed from its start to its
-// commit, the settle delay not counted.
-//
-// The upload halves of the crafted paragraph's rows do not assert the stop at the work bound. A
-// parse cannot carry the shapes that make the work: measured at the head in the issue pod
-// (GOMAXPROCS=2), the 300-node document spelled with no bound reads back with 61 of its 96 HTML
-// values as text, since no markdown spells them, and its upload, every title in single quotes,
-// which seeds nothing, spells from its first choice to a work of 134,961 against a bound of 761,520
-// in 84 ms, unstopped. The same titles in single quotes with raw line feeds break the paragraph
-// (119 titles read as 7). So those upload halves record their work and bound, and the room halves,
-// whose trees hold those shapes, assert the stop. The writes whose work stays within the bound
-// assert no stop.
-
-// craftedService is a service whose lines go to its log, its spelling events counted, no
-// settlement armed but the ones a row runs, and its rooms resident for the row's run, as a typing
-// browser's connection keeps them (holdRoomsResident): the rows' typists write into rooms with no
-// connection.
 func craftedService(t *testing.T) (*Service, string, *storetest.LockedLog, *metrics.Registry) {
 	t.Helper()
 	service, artifactID, logs := roundTripService(t)
@@ -45,9 +24,6 @@ func craftedService(t *testing.T) (*Service, string, *storetest.LockedLog, *metr
 	return service, artifactID, logs, registry
 }
 
-// workBoundService is craftedService whose places' deadline is raisedH: a work-bound row's write is
-// judged against H itself, and a build whose work bound does not stop the write runs on past H
-// until that deadline rather than taking the hold path at H.
 func workBoundService(t *testing.T) (*Service, string, *storetest.LockedLog, *metrics.Registry) {
 	t.Helper()
 	service, artifactID, logs, registry := craftedService(t)
@@ -55,9 +31,6 @@ func workBoundService(t *testing.T) (*Service, string, *storetest.LockedLog, *me
 	return service, artifactID, logs, registry
 }
 
-// uploadWrite uploads markdown over a document holding "Start.", as the upload route does, and
-// answers the write, timed from the request's start to its commit, and its answer. The settlement
-// after it versions the upload's rendering.
 func uploadWrite(t *testing.T, service *Service, record *jobRecord, artifactID, markdown string) (jobWrite, string) {
 	t.Helper()
 	seedRoom(t, service, artifactID, "Start.\n", nil)
@@ -70,10 +43,6 @@ func uploadWrite(t *testing.T, service *Service, record *jobRecord, artifactID, 
 	return jobWrite{path: "upload", took: took, holds: holds, spellings: spellings}, answer
 }
 
-// roomWrite writes tree into the room of a document holding "Start." as a browser does, and
-// answers its settlement, timed from its start to the commit of the version holding the write,
-// every spelling made included. A settlement that versions nothing is followed by the next, up to
-// three, so the line records how many it took (requireOneSettlement).
 func roomWrite(t *testing.T, service *Service, record *jobRecord, artifactID string, tree *pmdoc.Node) jobWrite {
 	t.Helper()
 	seedRoom(t, service, artifactID, "Start.\n", tree)
@@ -90,8 +59,6 @@ func roomWrite(t *testing.T, service *Service, record *jobRecord, artifactID str
 	return jobWrite{path: "room", took: took, holds: holds, spellings: spellings, settlements: settlements}
 }
 
-// requireOneSettlement fails unless the room write's first settlement versioned it: R4 defers a
-// settlement after its repair only where an edit landed after that repair, and none did.
 func requireOneSettlement(t *testing.T, w jobWrite) {
 	t.Helper()
 	if w.settlements != 1 {
@@ -99,9 +66,6 @@ func requireOneSettlement(t *testing.T, w jobWrite) {
 	}
 }
 
-// workStop is what a row asserts of the work bound's stop on one write, beyond what every write
-// holds (requireCraftedWrite): nothing (anyStop), that the bound stopped the write's spelling
-// (mustStop), or that it stopped none of the write's spellings (noStop).
 type workStop int
 
 const (
@@ -110,28 +74,13 @@ const (
 	noStop
 )
 
-// craftedCheck is what requireCraftedWrite holds of one write.
 type craftedCheck struct {
-	// written is the tree the write wrote: the room's, or the write's parse of the upload.
 	written *pmdoc.Node
-	// answer is the upload's answer, "" for a room write.
-	answer string
-	// stop is what the row asserts of the work bound's stop.
-	stop workStop
-	// named is the stored markdown the test's own spelling of written gives, "" for none.
-	named string
+	answer  string
+	stop    workStop
+	named   string
 }
 
-// requireCraftedWrite holds a crafted write: stored, under the raised H (workBoundService), by no
-// hold, within the byte bound and never in the base's spelling, its answer the stored bytes, the
-// room's tree the parse of the stored bytes, each work-bound line naming a node one of the write's
-// spellings reports the stop cut (pmdoc.Loss.Cut), by its writer, shape and block, whatever cause
-// the byte fit gave it, or no node where none of the write's spellings cut one (a stop at the final
-// whole reading), the series counting each stop, each spelling the bound did not stop within its
-// bound, the stop or its absence where the row asserts one (craftedCheck.stop), each top-level
-// block no line names reading back as written, and where named is given the stored bytes the
-// test's own spelling. It prints the write's line, its time and node among its fields, extra too,
-// whether or not the write holds.
 func requireCraftedWrite(t *testing.T, service *Service, artifactID string, logs *storetest.LockedLog, registry *metrics.Registry, w jobWrite, check craftedCheck, row string, extra ...string) {
 	t.Helper()
 	stored := latestVersionMarkdown(t, service, artifactID)
@@ -214,8 +163,6 @@ func requireCraftedWrite(t *testing.T, service *Service, artifactID string, logs
 	}
 }
 
-// treeDifference names the first top-level block where got and want differ, with both blocks'
-// JSON around the first byte that differs.
 func treeDifference(got, want *pmdoc.Node) string {
 	if len(got.Children) != len(want.Children) {
 		return fmt.Sprintf("%d blocks against %d", len(got.Children), len(want.Children))
@@ -236,7 +183,6 @@ func treeDifference(got, want *pmdoc.Node) string {
 	return "no block differs"
 }
 
-// lossCauses is the count of the write's spellings' losses by cause, as a row's field.
 func lossCauses(w jobWrite) string {
 	causes := map[string]int{}
 	for _, s := range w.spellings {
@@ -255,8 +201,6 @@ func lossCauses(w jobWrite) string {
 	return "losses=" + strings.Join(fields, ",")
 }
 
-// namedSpelling is the test's own spelling of tree as a settlement of a document holding "Start."
-// spells it, the bytes it stores.
 func namedSpelling(t *testing.T, tree *pmdoc.Node) string {
 	t.Helper()
 	spelling, err := settlementForm.Spell(tree)
@@ -266,9 +210,6 @@ func namedSpelling(t *testing.T, tree *pmdoc.Node) string {
 	return spelling.Markdown
 }
 
-// writeBoth writes doc as an upload of its seedless markdown and into the room, each on a service
-// of its own, and holds each write: upload is what it asserts of the work bound's stop on the
-// upload, and room on the room write.
 func writeBoth(t *testing.T, row string, doc *pmdoc.Node, upload, room workStop, extra ...string) {
 	t.Helper()
 	record := recordJob(t)
@@ -285,8 +226,6 @@ func writeBoth(t *testing.T, row string, doc *pmdoc.Node, upload, room workStop,
 	t.Run("room", func(t *testing.T) { writeRoom(t, record, row, doc, room, extra...) })
 }
 
-// writeRoom writes doc into the room of a service of its own and holds the write, stop being what
-// it asserts of the work bound's stop.
 func writeRoom(t *testing.T, record *jobRecord, row string, doc *pmdoc.Node, stop workStop, extra ...string) {
 	t.Helper()
 	service, artifactID, logs, registry := workBoundService(t)
@@ -296,9 +235,6 @@ func writeRoom(t *testing.T, record *jobRecord, row string, doc *pmdoc.Node, sto
 	requireOneSettlement(t, w)
 }
 
-// pastTheBound is the 300-node document padded with plain paragraphs to a first choice of
-// pmdoc.MaxDocumentBytes and one byte: a write's spelling is limited by the byte bound alone, so
-// this is the one way a write spells the paragraph with its limit one byte below its first choice.
 func pastTheBound(t *testing.T) *pmdoc.Node {
 	t.Helper()
 	crafted := pmdoctest.CraftedDocument()
@@ -337,8 +273,6 @@ func TestJobRowTheThreeHundredNodeParagraph(t *testing.T) {
 	})
 }
 
-// nearBoundAt is pmdoctest.NearBoundDocument's composition at a first choice of about target
-// bytes: a blank empty code block, then crafted crafted paragraphs, each after plain paragraphs.
 func nearBoundAt(t *testing.T, target, crafted int) *pmdoc.Node {
 	t.Helper()
 	alone := func(block *pmdoc.Node) int {
@@ -363,8 +297,6 @@ func nearBoundAt(t *testing.T, target, crafted int) *pmdoc.Node {
 	return doc
 }
 
-// reachingCount is the fewest crafted paragraphs, from start, whose document build gives a spelling
-// within the byte bound that the work bound stops: the slowest write the bound allows.
 func reachingCount(t *testing.T, build func(crafted int) *pmdoc.Node, start int) int {
 	t.Helper()
 	stops := func(crafted int) bool {
@@ -423,8 +355,6 @@ func TestJobRowTheTitledLinksDocument(t *testing.T) {
 	writeBoth(t, "titled-links", doc, noStop, noStop, fmt.Sprintf("first_choice=%d", len(pmdoctest.FirstChoice(t, doc))))
 }
 
-// toFirstChoice is doc with a paragraph of y after its blocks that brings its first choice to
-// target bytes, where it stands short of it by more than a paragraph's separator.
 func toFirstChoice(t *testing.T, doc *pmdoc.Node, target int) *pmdoc.Node {
 	t.Helper()
 	if short := target - len(pmdoctest.FirstChoice(t, doc)) - len("\n\n"); short > 0 {

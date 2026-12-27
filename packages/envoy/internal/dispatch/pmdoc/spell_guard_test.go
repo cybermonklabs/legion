@@ -10,16 +10,12 @@ import (
 	"time"
 )
 
-// misreadingTitle is a document whose block misreads at its first reading, so that its render
-// searches: the first of the crafted rows (manyCandidateTrees).
 func misreadingTitle() *Node {
 	doc := manyCandidateTrees()[0].tree
 	EnsureBlockIDs(doc)
 	return doc
 }
 
-// callFromOutsideTheTests calls f with args from reflect's own code, a caller that is neither a
-// test's file nor this package's: as a server's code calls the renderer.
 func callFromOutsideTheTests(f any, args ...any) {
 	values := make([]reflect.Value, len(args))
 	for index, arg := range args {

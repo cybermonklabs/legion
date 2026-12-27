@@ -29,15 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The rows of c-round-trip that run through the server's routes in a build Job with production's
-// CPU and memory limits: crafted writes beside an issue read, a document read, a write with no
-// candidate and a read of a room that keeps no rendering; and a comment on an issue while a crafted
-// write of it spells. Each write prints one line `JOBROW <row> key=value ...` as docs' rows do. They
-// run at their full size where SPELLINGJOB_FULL=1, and reduced otherwise.
-
 func jobFull() bool { return os.Getenv("SPELLINGJOB_FULL") == "1" }
 
-// cgroupLimits is the container's CPU and memory limits as cgroup v2 (else v1) holds them.
 func cgroupLimits() (cpu, memory string) {
 	read := func(path string) string {
 		raw, err := os.ReadFile(path)
@@ -65,8 +58,6 @@ func orNone(value, none string) string {
 	return value
 }
 
-// jobNode is the machine a row runs on: the node name the Job's environment gives (NODE_NAME) and
-// the CPU model /proc/cpuinfo names, "-" for either it lacks.
 func jobNode() string {
 	model := ""
 	if raw, err := os.ReadFile("/proc/cpuinfo"); err == nil {
@@ -80,8 +71,6 @@ func jobNode() string {
 	return orNone(os.Getenv("NODE_NAME"), "-") + ", " + orNone(model, "-")
 }
 
-// placesOf is the places a document service of this container runs (docs' spellPlaceCapacity):
-// half its CPU limit rounded up, at least one.
 func placesOf() int {
 	cpu, _ := cgroupLimits()
 	limit := runtime.NumCPU()
@@ -95,7 +84,6 @@ func placesOf() int {
 	return max(limit/2, 1)
 }
 
-// jobSpelling is one spelling a write's run kept (docs.SpellingsForTest).
 type jobSpelling struct {
 	artifactID, path string
 	spelling         pmdoc.DocumentSpelling
@@ -109,8 +97,6 @@ type jobHold struct {
 
 type jobRequestKey struct{}
 
-// jobRecord is the owner-lock holds of writes under a spelling run and the spellings their runs
-// kept, from recordJob to the test's end.
 type jobRecord struct {
 	mu        sync.Mutex
 	holds     []jobHold
@@ -183,10 +169,6 @@ func checkMainHold(holds []jobHold, main time.Duration) error {
 	return nil
 }
 
-// mainHold is main's owner-lock hold for the write a row names, as SPELLINGJOB_MAIN_HOLDS gives it
-// ("name=ms,name=ms"). It is measured at main on the machine the row runs on, so a row that holds
-// its write to main's hold and 250 ms fails without it. NaN would pass the comparison, and the
-// allowance must not overflow the parsed duration.
 func mainHold(t *testing.T, name string) time.Duration {
 	t.Helper()
 	for _, pair := range strings.Split(os.Getenv("SPELLINGJOB_MAIN_HOLDS"), ",") {
@@ -212,8 +194,6 @@ func parseMainHold(raw string) (time.Duration, bool) {
 	return hold, hold > 0 && hold <= time.Duration(math.MaxInt64)-250*time.Millisecond
 }
 
-// printRow prints one write's line: its path, its run's spellings' work, bound, stop and hold, its
-// server time, its owner-lock holds summed, and the process's and container's limits.
 func printRow(row, path string, took time.Duration, holds []jobHold, spellings []jobSpelling, extra ...string) {
 	var works, bounds, atStop []string
 	stopped, held := false, false
@@ -239,13 +219,8 @@ func printRow(row, path string, took time.Duration, holds []jobHold, spellings [
 		runtime.GOMAXPROCS(0), os.Getenv("GOMEMLIMIT"), cpu, memory, jobNode(), jobFull(), strings.Join(extra, " "))
 }
 
-// referencesTitle is a title written in the references rung's double quotes.
 var referencesTitle = regexp.MustCompile(`\(https://u\.test "([^"]*)"\)`)
 
-// seedlessCrafted is the 300-node document's markdown as an upload carries it with its candidates
-// in spellings that seed nothing, as docs' seedlessUpload writes it: the paragraph's spelling with
-// no work bound standing, which a document padded with plain paragraphs gives it, its titles in
-// single quotes, then the paragraph after it.
 func seedlessCrafted(t *testing.T) string {
 	t.Helper()
 	crafted := pmdoctest.CraftedDocument()
@@ -267,12 +242,8 @@ func seedlessCrafted(t *testing.T) string {
 	return referencesTitle.ReplaceAllString(spelling.Markdown[:cut], `(https://u.test '$1')`) + "\n\nafter\n"
 }
 
-// misreadingTitle is a link title whose first choice reads back as another tree, which a later rung
-// spells: a real-shaped block that does not read back at its first reading.
 const misreadingTitle = "a\n<span>\n+ b"
 
-// jobServer is a server whose document service settles a browser's write after settle and admits a
-// browser's socket by the person its header names (browserDocumentServerLoggingTo), with an issue.
 func jobServer(t *testing.T, settle time.Duration) (http.Handler, *docs.Service, model.Issue) {
 	t.Helper()
 	var service *docs.Service
@@ -284,7 +255,6 @@ func jobServer(t *testing.T, settle time.Duration) (http.Handler, *docs.Service,
 	return handler, service, createArtifactIssue(t, handler)
 }
 
-// servedTimed answers request through handler, timed.
 func servedTimed(handler http.Handler, request *http.Request) (*httptest.ResponseRecorder, time.Duration) {
 	recorder := httptest.NewRecorder()
 	started := time.Now()
@@ -292,8 +262,6 @@ func servedTimed(handler http.Handler, request *http.Request) (*httptest.Respons
 	return recorder, time.Since(started)
 }
 
-// awaitIdle waits until the document service runs and arms no settlement and every room's updates
-// have landed.
 func awaitIdle(t *testing.T, service *docs.Service) {
 	t.Helper()
 	testwait.Until(t, "the document service to settle every room", func() (string, bool) {
@@ -304,8 +272,6 @@ func awaitIdle(t *testing.T, service *docs.Service) {
 	})
 }
 
-// mostOverlapping is the most of spans, each one document's, that cover one moment: spans of one
-// document merge first, since one document's writes spell one after another.
 func mostOverlapping(spans map[string][][2]time.Time) int {
 	type edge struct {
 		at    time.Time
@@ -347,8 +313,6 @@ func maxTime(a, b time.Time) time.Time {
 	return b
 }
 
-// browserTree writes tree as the whole of artifactID's live document through a browser peer that
-// stays connected, as an open editor does.
 func browserTree(t *testing.T, service *docs.Service, artifactID string, tree *pmdoc.Node) *syncedPeer {
 	t.Helper()
 	peer := connectBrowserPeer(t, service, artifactID)
@@ -433,9 +397,6 @@ func TestJobRowCraftedWritesBesideReads(t *testing.T) {
 			return nil
 		})
 	}
-	// The commit of a block that misreads at its first reading leaves the room no rendering until
-	// its settlement, which waits for a place behind the crafted writes, versions it. The reads
-	// start once the crafted writes hold every place, so each runs beside them.
 	misreadPeer.edit(t, func(current *pmdoc.Node) error {
 		current.Children = misreadTree.Children
 		return nil
@@ -497,7 +458,6 @@ func TestJobRowCraftedWritesBesideReads(t *testing.T) {
 		fmt.Sprintf("places=%d crafted=%d most_holding=%d slowed_ms=%d", places, crafted, most, slowed.Milliseconds()))
 }
 
-// misreadPeerTree is the browser peer's tree, which its room holds.
 func misreadPeerTree(t *testing.T, peer *syncedPeer) *pmdoc.Node {
 	t.Helper()
 	peer.barrier(t)
@@ -636,7 +596,6 @@ func TestJobRowACommentWhileACraftedWriteSpells(t *testing.T) {
 	})
 }
 
-// timedAnswer is a request's answer and how long it took, or err where the request was never made.
 type timedAnswer struct {
 	response *httptest.ResponseRecorder
 	took     time.Duration

@@ -279,7 +279,6 @@ func TestDifferentialDump(t *testing.T) {
 	}
 }
 
-// diffRender renders tree and reports whether readBack reads the rendering back as tree.
 func diffRender(dump *diffDump, name string, tree *Node, readBack func(string) (*Node, error)) (*string, string, bool) {
 	var markdown string
 	if err := diffStep(dump, name, func() (err error) { markdown, err = Render(tree); return err }); err != nil {

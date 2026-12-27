@@ -51,8 +51,6 @@ function proofNodes(options: ProofSchemaOptions): [string, NodeSchema][] {
   const nodes: [string, NodeSchema][] = [];
   const named: NamedNodeSchema[] = [
     ...commonmarkNodes,
-    // In the preset image's place: the image gains `link` and `linkTitle`, the link around a whole
-    // image (./editor/schema/linked-image.ts).
     ["image", linkedImageNodeSpec(specNamed(commonmarkNodes, "image"))],
     ...gfmNodes,
     ["frontmatter", frontmatterSpec],
@@ -73,8 +71,6 @@ function proofMarks(): [string, MarkSchema][] {
   const named: NamedMarkSchema[] = [
     ...commonmarkMarks.filter(([name]) => name === "link"),
     ...commonmarkMarks,
-    // In the preset link's place, so `link` keeps rank 0: its `a[href]` rule skips a linked
-    // image's anchor (./editor/schema/linked-image.ts).
     ["link", linkedImageLinkSpec(specNamed(commonmarkMarks, "link"))],
     ...gfmMarks,
     ...proofMarkSpecs,

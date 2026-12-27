@@ -110,7 +110,6 @@ func TestARestoreTakesBackEachTextblockThatReadsBack(t *testing.T) {
 		}
 		requireRestoreFixedPoint(t, b)
 	}
-	// The local batch, every node back to its first choice, read together and by halves alone.
 	batch := func(restore func(*blockSpeller, *renderer, blockPlace, []restoreMove) (bool, bool, error)) (uint64, string) {
 		b := speller(local)
 		r, at := renderedRestoreBlock(t, b)

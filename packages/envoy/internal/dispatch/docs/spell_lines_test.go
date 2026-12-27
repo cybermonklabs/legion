@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// The six lines are the forms the deployment's spelling alert matches: a change to a message, a
-// level, a key or an order here changes that contract, and the alert's policies with it.
 const (
 	spellingAlertTextLines = `time=2026-12-20T18:00:00.000Z level=WARN msg="dispatch: a write stopped at the work bound" artifact=0b6f1c2e-0000-4000-8000-000000000001 issue=INFRA-1 path=upload cause=work-bound writer=title shape=line-break block=4d1c2e3f-0000-4000-8000-000000000002
 time=2026-12-20T18:00:00.000Z level=WARN msg="dispatch: a write took the hold path at the hold bound" artifact=0b6f1c2e-0000-4000-8000-000000000001 issue=INFRA-1 path=read cause=hold-bound blocks=4d1c2e3f-0000-4000-8000-000000000002 passes=0
@@ -121,8 +119,6 @@ func TestABlockWhoseCutNodeTheFitMovedIsJudgedAsStored(t *testing.T) {
 	}
 }
 
-// fixedTimeHandler stamps each record with the examples' time, 2026-12-20T18:00:00Z, before its
-// handler writes it, so the cloud handler's own time attribute renders as the examples do.
 type fixedTimeHandler struct {
 	slog.Handler
 }

@@ -515,8 +515,6 @@ func readsBackUnder(written []byte, prefix string, labels, signature []string) i
 	return readsBackUnderIn(written, prefix, labels, signature, nil)
 }
 
-// readsBackUnderIn is readsBackUnder made for the spelling u, which counts the bytes its parses
-// read.
 func readsBackUnderIn(written []byte, prefix string, labels, signature []string, u *spellBudget) int {
 	var lines strings.Builder
 	lines.Grow(len(written))

@@ -6,17 +6,6 @@ import (
 	"slices"
 )
 
-// A write's renders that search (renderDocument's speller, the rungs a render as given writes at,
-// the nearest losses, the read-backs) run through its Spellings, each within the place of the form
-// the write passes: the memo answers a search it keeps, a lookup-only view answers one it lacks
-// with *NeedsSpelling and searches nothing, and otherwise the search runs within the place and is
-// kept. Each such search stops at its work bound (WorkBound) and at the place's deadline, and in a
-// search the stop cut short, a block holding a node at its nearest spelling is not judged by a
-// read-back (searcher.cut): the write's spelling stores it with that loss. Where no stop cuts a
-// search, each method answers what the function of its name answers, bytes and verdicts alike.
-
-// searcher makes a render's searches through s within form's place. A nil searcher makes them as
-// the functions without Spellings do, with no place and no bound.
 type searcher struct {
 	s    *Spellings
 	form Form
@@ -26,7 +15,6 @@ func (s *Spellings) searcher(form Form) *searcher {
 	return &searcher{s: s, form: form}
 }
 
-// reads is the memo q reads renderings through (writeMemo.read), nil for a nil searcher.
 func (q *searcher) reads() *writeMemo {
 	if q == nil {
 		return nil
@@ -34,10 +22,6 @@ func (q *searcher) reads() *writeMemo {
 	return q.s.shared()
 }
 
-// searchedRender is one search a write's Spellings keeps: a copy of the tree it searched, the cells
-// its tables' spans may add, the documentSpeller settled on that copy, which no settle writes in,
-// and the ids of every block in a top-level block that is the stop's (cut, cutBlocks), nil where no
-// stop cut it short.
 type searchedRender struct {
 	tree      *Node
 	spanCells int
@@ -45,9 +29,6 @@ type searchedRender struct {
 	cut       map[string]bool
 }
 
-// settled is the search of a render of doc, its tables' spans adding at most spanCells cells: the
-// one q's memo keeps of an equal tree (spellsAlike), or *NeedsSpelling from a lookup-only view, or
-// the search made within q's place and kept.
 func (q *searcher) settled(doc *Node, spanCells int) (*searchedRender, error) {
 	m := q.s.shared()
 	if searched := m.searchedOf(doc, spanCells); searched != nil {
@@ -69,7 +50,6 @@ func (q *searcher) settled(doc *Node, spanCells int) (*searchedRender, error) {
 	return searched, nil
 }
 
-// searchedOf is the search m keeps of a tree equal to doc, nil for none.
 func (m *writeMemo) searchedOf(doc *Node, spanCells int) *searchedRender {
 	if m == nil {
 		return nil
@@ -82,37 +62,12 @@ func (m *writeMemo) searchedOf(doc *Node, spanCells int) *searchedRender {
 	return nil
 }
 
-// A spelling and a search of the same tree settle it alike (newDocumentSpellerIn, settle): the
-// same speller of an equal tree, its tables' spans adding maxSpanCells cells, its layout recorded,
-// in a budget each makes fresh in its place (newSpellBudget) whose work bound is measured on the
-// first choice of its own tree (boundFrom, settledWithin and spellWithBudget), so each counts the
-// same work at each check and stops at the same one. The two budgets part only at the place's
-// deadline, where the search's stops (stopsAtDeadline) and the spelling's takes the hold path
-// (atDeadline), and at the spelling's wait (SlowSpellingsForTest, waitIfSlowed), which the search
-// makes none of. So a settle the work bound did not stop, made in the same place while its
-// deadline has not passed and no wait is set, stands for the other's: a spelling takes a search's
-// (settledBefore) where the rendering it settled on fits the spelling's room, since the room's fit
-// writes into the speller after the settle. A settle so taken finished earlier in the same place:
-// a write whose second settle would have crossed the deadline stores what the first settled.
-
-// settlesAlike reports whether u, a spelling's budget, still stands as the fresh budget it settles
-// in, measuring its bound on its tree's first choice, sharing with a write's Spellings, with no wait
-// set and its place's deadline not passed: a settle in a search's budget of the same place stands
-// for one in it, where it does not stop.
 func (u *spellBudget) settlesAlike() bool {
 	return u.write != nil && u.bound == 0 && u.tree != nil && u.work == 0 && u.readings == 0 && !u.stopped &&
 		!u.unread && !u.firstChoice && !u.hold && !u.stopsAtDeadline && !u.inexact && !u.measured &&
 		(slowSpellings.Load() <= 0 || u.place == nil) && !u.pastDeadline()
 }
 
-// settledBefore is a copy of the settle searched made of tree, the search of an equal tree a
-// write's Spellings keeps, standing for the settle a spelling in u, which stands fresh
-// (settlesAlike), is about to make of tree within room (spellWithinRoom), u then counting what that
-// settle would have left it counting (countedAs); nil where searched is nil or does not stand for
-// it: made in another place, stopped, or passing room. The copy is the spelling's own, on tree and
-// u, and shares with searched what no fit or reading of the spelling writes, since none runs a fit;
-// its result tree shares the search's nodes, as a spelling given again shares the first's, which no
-// write changes (Spellings).
 func (u *spellBudget) settledBefore(searched *searchedRender, tree *Node, room int) *documentSpeller {
 	if searched == nil {
 		return nil
@@ -128,10 +83,6 @@ func (u *spellBudget) settledBefore(searched *searchedRender, tree *Node, room i
 	return &own
 }
 
-// countedAs puts on u what from counted settling a tree equal to tree, which a settle of tree in u
-// would have counted (settlesAlike): u keeps its own place, deadline, path-wide check and write,
-// stops at its deadline as it did, and waits where its wait was still to come and from read
-// nothing. The blocks from saw first are those at the same places of tree (firstSeen).
 func (u *spellBudget) countedAs(from *spellBudget, tree *Node) {
 	counted := *from
 	counted.spellGuard, counted.place, counted.deadline = u.spellGuard, u.place, u.deadline
@@ -145,8 +96,6 @@ func (u *spellBudget) countedAs(from *spellBudget, tree *Node) {
 	*u = counted
 }
 
-// cut is the ids of the blocks that are the stop's in q's search of doc (searchedRender.cut), nil
-// for a nil searcher or where no stop cut that search short.
 func (q *searcher) cut(doc *Node, spanCells int) map[string]bool {
 	if q == nil || q.s.memo == nil || q.s.memo.stopped == 0 {
 		return nil
@@ -157,10 +106,6 @@ func (q *searcher) cut(doc *Node, spanCells int) map[string]bool {
 	return nil
 }
 
-// settledWithin is doc's documentSpeller settled within place, its layout recorded: its work bound
-// is that of doc's first choice (WorkBound), and it stops there and at the place's deadline
-// (stopsAtDeadline). Its first pass measures the first choice only where it writes tables with as
-// many span cells as the first choice does.
 func settledWithin(place Place, doc *Node, spanCells int) (s *documentSpeller, err error) {
 	defer recoverPanic(&s, &err, "spelling a document")
 	budget := newSpellBudget(place).boundFrom(doc)
@@ -176,8 +121,6 @@ func settledWithin(place Place, doc *Node, spanCells int) (s *documentSpeller, e
 	return s, nil
 }
 
-// cutBlocks is the ids of every block inside each top-level block of s that is the stop's
-// (blockSpeller.stoppedShort), nil where no stop cut s's search short.
 func cutBlocks(s *documentSpeller) map[string]bool {
 	if !s.budget.stopped {
 		return nil
@@ -242,8 +185,6 @@ func (s *Spellings) RefuseMisreadStored(form Form, before *Node, previous string
 	return refuseMisreadStoredIn(before, previous, after, markdown, s.searcher(form))
 }
 
-// blockReadBack is one read-back of a block a write's Spellings keeps (Spellings.ReadBackBlock): a
-// copy of the block and what it read back as, whose tree's ids the parse minted.
 type blockReadBack struct {
 	block *Node
 	read  BlockReadBack
@@ -271,8 +212,6 @@ func (s *Spellings) ReadBackBlock(form Form, block *Node) BlockReadBack {
 	return read
 }
 
-// agreedTree is one AgreeWithReadBack a write's Spellings keeps: copies of its documents, its other
-// arguments, and a copy of its answer.
 type agreedTree struct {
 	before, doc *Node
 	first, last int
@@ -298,7 +237,6 @@ func (s *Spellings) AgreeWithReadBack(form Form, before, doc *Node, first, last 
 	return out, nil
 }
 
-// clone is a copy of l that shares nothing with it, nil for nil.
 func (l *Layout) clone() *Layout {
 	if l == nil {
 		return nil

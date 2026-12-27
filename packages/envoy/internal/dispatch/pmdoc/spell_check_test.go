@@ -7,9 +7,6 @@ import (
 	"time"
 )
 
-// spelledWith is Spell of tree within room, with the speller that spelled it and the top-level
-// blocks that read back on their own but not in the document's whole reading; the speller is nil
-// where tree holds no candidate, which Spell renders nothing for.
 func spelledWith(t testing.TB, tree *Node, room int) (DocumentSpelling, *documentSpeller, []int) {
 	t.Helper()
 	valid, err := ValidateDocument(tree, "test")
@@ -30,8 +27,6 @@ func spelledWith(t testing.TB, tree *Node, room int) (DocumentSpelling, *documen
 	return spelling, s, missed
 }
 
-// requireNoListedSpellingReadsBack checks each lossy node's earlier rungs with the other nodes as
-// stored. Faithful reference titles need not return to raw spelling outside the byte bound.
 func requireNoListedSpellingReadsBack(t testing.TB, s *documentSpeller) {
 	t.Helper()
 	if s == nil {
@@ -79,11 +74,6 @@ func requireNoListedSpellingReadsBack(t testing.TB, s *documentSpeller) {
 	}
 }
 
-// requireTheBoundNeededItsEarliestNode checks the bound's rule within room: it takes nodes from the
-// document's end until the rendering fits, so the earliest node it took, back at the rung it stands
-// at with no room (unbound, the same tree spelled with none), with every node after it as stored,
-// still writes past room. The rule loses more than the fewest where an earlier node saved enough
-// for a later one to stand faithful, which it does not undo, so a later node is not checked.
 func requireTheBoundNeededItsEarliestNode(t testing.TB, s, unbound *documentSpeller, room int) {
 	t.Helper()
 	if s == nil {
@@ -114,9 +104,6 @@ func requireTheBoundNeededItsEarliestNode(t testing.TB, s, unbound *documentSpel
 	}
 }
 
-// requireSpelledAsTheWholeRender fails unless, for each top-level block of doc, a splice that
-// renders that block again, in place, writes what a whole render of doc writes, byte for byte, and
-// reports how many of the blocks it spliced held a candidate.
 func requireSpelledAsTheWholeRender(t *testing.T, name string, doc *Node) int {
 	t.Helper()
 	whole, wholeOffsets, layout, err := RenderWithLayout(doc)

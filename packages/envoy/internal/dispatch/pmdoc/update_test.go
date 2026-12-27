@@ -94,8 +94,6 @@ func TestNewBlocksKeepOnlyTheirOwnAttributes(t *testing.T) {
 	}
 }
 
-// asTheLiveDocumentHoldsIt is doc with each table cell's null alignment written "none", and each
-// code block's null language and image's null title, link and link title "".
 func asTheLiveDocumentHoldsIt(doc *Node) *Node {
 	out := *doc
 	switch doc.Type {
@@ -394,7 +392,6 @@ func TestALinkedImageKeepsItsLinkThroughALiveUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The base wrote an image element with neither key: this one is written so by taking both off.
 	base := crdt.New(crdt.WithClientID(2))
 	update(base, plain)
 	element := imageElement(base)
@@ -419,13 +416,11 @@ func TestALinkedImageKeepsItsLinkThroughALiveUpdate(t *testing.T) {
 	}
 }
 
-// holdsLinkAndTitles reports whether image holds link, linkTitle and title.
 func holdsLinkAndTitles(image *Node, link, linkTitle, title string) bool {
 	core := attrsOf[ImageAttrs](image.Attrs.Core)
 	return core.Link == Some(link) && core.LinkTitle == Some(linkTitle) && core.Title == Some(title)
 }
 
-// holdsALink reports whether image holds a link or a link title: either, null or absent, is none.
 func holdsALink(image *Node) bool {
 	core := attrsOf[ImageAttrs](image.Attrs.Core)
 	_, link := core.Link.Get()

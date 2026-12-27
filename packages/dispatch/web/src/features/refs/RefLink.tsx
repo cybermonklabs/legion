@@ -99,12 +99,19 @@ export function RefLink({
       anchor.setAttribute("href", href);
     }
   }, [anchor, href, missing]);
+  const linkedPicture = anchor !== undefined && holdsPicture ? wholeLinkPicture(anchor) : undefined;
   useLayoutEffect(() => {
     if (anchor === undefined || !missing) {
       return;
     }
     return unlinkMissingReference(anchor, holdsPicture);
   }, [anchor, holdsPicture, missing]);
+  useLayoutEffect(() => {
+    if (linkedPicture === undefined || !missing) {
+      return;
+    }
+    return suppressPaintedAttributes(linkedPicture, PICTURE_LINK_ATTRIBUTES);
+  }, [linkedPicture, missing]);
   useLayoutEffect(() => {
     if (anchor === undefined || !holdsPicture || !missing) return;
     const authored = authoredPaintAttribute(anchor, "data-dispatch-href");
@@ -267,6 +274,14 @@ function markedWords(text: string, marked: readonly WordStretch[]): ReactNode {
 }
 
 const LINK_ATTRIBUTES = ["href", "data-dispatch-ref", "data-dispatch-href", "data-markdown-link"];
+const PICTURE_LINK_ATTRIBUTES = ["data-link", "data-link-title"];
+
+function wholeLinkPicture(anchor: HTMLElement): HTMLImageElement | undefined {
+  const picture = anchor.firstChild;
+  return anchor.childNodes.length === 1 && picture instanceof HTMLImageElement
+    ? picture
+    : undefined;
+}
 
 function unlinkMissingReference(anchor: HTMLElement, holdsPicture: boolean): () => void {
   const reference =
@@ -275,27 +290,18 @@ function unlinkMissingReference(anchor: HTMLElement, holdsPicture: boolean): () 
     anchor.getAttribute("data-dispatch-href") ??
     "";
   const restoreLink = suppressPaintedAttributes(anchor, LINK_ATTRIBUTES);
-  const picture =
-    anchor.childNodes.length === 1 && anchor.firstChild instanceof HTMLImageElement
-      ? anchor.firstChild
-      : null;
-  const restorePicture =
-    picture === null
-      ? undefined
-      : suppressPaintedAttributes(picture, ["data-link", "data-link-title"]);
   anchor.setAttribute("data-dispatch-missing", reference);
   return () => {
     anchor.removeAttribute("data-dispatch-missing");
     restoreLink();
-    restorePicture?.();
   };
 }
 
-function rejectReferenceLink(anchor: HTMLAnchorElement): void {
-  const picture = anchor.firstChild;
-  if (anchor.childNodes.length === 1 && picture instanceof HTMLImageElement) {
-    picture.removeAttribute("data-link");
-    picture.removeAttribute("data-link-title");
+/** Unwraps a link that the body does not keep, clearing any link metadata on its picture. */
+export function rejectReferenceLink(anchor: HTMLAnchorElement): void {
+  const picture = wholeLinkPicture(anchor);
+  if (picture !== undefined) {
+    for (const name of PICTURE_LINK_ATTRIBUTES) picture.removeAttribute(name);
   }
   anchor.replaceWith(...anchor.childNodes);
 }

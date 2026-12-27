@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// recordSpellings records every spelling of a whole document tree holding a candidate that the
-// package makes from here to the end of the test (documentSpellings), as recordRenders records
-// its renders.
 func recordSpellings(t *testing.T) *renderRecord {
 	t.Helper()
 	record := &renderRecord{}
@@ -24,10 +21,6 @@ func recordSpellings(t *testing.T) *renderRecord {
 	return record
 }
 
-// seedPastTheBound is a seed within pmdoc.MaxDocumentBytes whose spelling with no bound passes
-// it, and the markdown the seed stores: forty links sent as references, which every build writes
-// inline, then filler paragraphs, then a title of two hundred line breaks, whose fallback writes
-// each as two spaces.
 func seedPastTheBound() (seed, stored string) {
 	target := "https://u.test/" + strings.Repeat("a", 45)
 	sent := "[r]: " + target + "\n\n" + strings.Repeat("[x][r]\n\n", 40)

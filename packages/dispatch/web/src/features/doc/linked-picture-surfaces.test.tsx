@@ -15,36 +15,16 @@ import { parseNodeReference, referenceHref } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { pictureNodeView } from "./picture-view";
 
-/**
- * The class "each place Dispatch draws a picture": every place draws a link around one whole
- * picture (`[![x](i.png)](https://u.com "lt")`, the image node's `link` and `linkTitle`) as a text
- * link is drawn there. A web link and a `dispatch://` link are one anchor around the picture,
- * which stays drawn; an address no text link would draw (`javascript:`) is no anchor at all, and
- * the picture is drawn as an unlinked one. A new place that draws a picture joins `SURFACES`.
- *
- * Each place draws a picture on another website and a Dispatch artifact picture pinned to its
- * version: the document editor's picture view (`pictureNodeView`) in the live document and in a
- * past version, which is that view in a read-only editor (`VersionView.tsx`); the body a comment,
- * a message and an ask are drawn in (`MarkdownBody` over a stored text's tree, the engine's
- * `pictureSerializer`, `collectReferenceAnchors` and `DispatchPicture`); and the preview drawn
- * inside another control, which draws no link of its own at all (`MarkdownPreview`).
- */
-
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** CORE-1's summary, whose pictures the rows draw, and CORE-2's, which the `dispatch://` link
- *  names: the reads a body's references make. */
 function summary(key: string): IssueReferenceSummary {
   return { documents: [], key, project: "CORE", status: "in_progress", title: `Issue ${key}` };
 }
 
-// The dashboard is served from an origin, where a picture's same-origin bytes route resolves;
-// happy-dom's page starts at `about:blank`, where every Dispatch picture would fail at once.
 const testWindow = window as unknown as HappyDOMWindow;
 let pageBefore = "about:blank";
-/** The editor views a row mounted, which the row's end destroys. */
 const editors: EditorView[] = [];
 
 beforeEach(() => {
@@ -61,13 +41,10 @@ afterEach(() => {
   testWindow.happyDOM.setURL(pageBefore);
 });
 
-/** A picture each place draws: its Markdown and the `src` its `<img>` loads. */
 interface Picture {
   readonly name: string;
   readonly markdown: string;
   readonly src: string;
-  /** Where the picture's own link opens where a place draws one for an unlinked picture: a body
-   *  links a Dispatch picture to its artifact's page, and the editor draws none. */
   readonly ownLink: (surface: Surface) => string | null;
 }
 
@@ -86,19 +63,13 @@ const PICTURES: readonly Picture[] = [
   },
 ];
 
-/** A place that draws a picture: `draw` puts `markdown` on the page and answers the element it
- *  drew it into. */
 interface Surface {
   readonly name: string;
-  /** The document editor, whose links its click handler opens from `data-dispatch-href`
-   *  (`useReferenceClick`); every other place's links are the browser's, opened by `href`. */
   readonly editor: boolean;
-  /** Draws no link at all: a preview inside another control. */
   readonly inert: boolean;
   readonly draw: (markdown: string) => HTMLElement;
 }
 
-/** The document editor's view of `markdown`, with the picture node view the page installs. */
 function editorView(markdown: string, editable: boolean): HTMLElement {
   const doc = loadedEngine()?.parse(markdown);
   if (doc === undefined) throw new Error(`the engine refused ${markdown}`);
@@ -119,7 +90,6 @@ function editorView(markdown: string, editable: boolean): HTMLElement {
   return view.dom;
 }
 
-/** A stored text drawn as `surface`'s record draws it: from the tree the server sends with it. */
 function body(surface: "margin-comment-body" | "conversation-message" | "ask-card-question") {
   return (markdown: string): HTMLElement =>
     renderWithQueries(
@@ -166,8 +136,6 @@ const SURFACES: readonly Surface[] = [
   },
 ];
 
-/** Where `anchor` opens: its `dispatch://` target's dashboard path, which the editor's click
- *  handler opens (its sanitized `href` is empty), or its `href`. */
 function opens(anchor: Element, surface: Surface): string | null {
   const target = anchor.getAttribute("data-dispatch-href");
   if (!surface.editor || target === null) return anchor.getAttribute("href");
@@ -175,7 +143,6 @@ function opens(anchor: Element, surface: Surface): string | null {
   return route === undefined ? null : (referenceHref(route) ?? null);
 }
 
-/** The picture `root` draws, once it is drawn. */
 async function drawnPicture(root: HTMLElement, picture: Picture): Promise<HTMLImageElement> {
   return waitFor(() => {
     const img = root.querySelector<HTMLImageElement>(`img[src="${picture.src}"]`);
@@ -193,7 +160,6 @@ for (const surface of SURFACES) {
       for (const picture of PICTURES) {
         const row = `${surface.name}, ${picture.name}`;
 
-        // A web link: one anchor around the picture, with the link's address and title.
         const web = await drawnPicture(
           surface.draw(`See [${picture.markdown}](https://u.com "lt") here.`),
           picture
@@ -207,7 +173,6 @@ for (const surface of SURFACES) {
           expect(webLink?.parentElement?.closest("a") ?? null, row).toBeNull();
         }
 
-        // An address no text link draws: no anchor, and the picture drawn as an unlinked one.
         const unsafe = surface.draw(`See [${picture.markdown}](javascript:alert(1)) here.`);
         const bare = await drawnPicture(unsafe, picture);
         expect(bare.closest("a")?.getAttribute("href") ?? null, row).toBe(
@@ -215,7 +180,6 @@ for (const surface of SURFACES) {
         );
         expect(unsafe.querySelector('[href^="javascript"]'), row).toBeNull();
 
-        // A `dispatch://` link: one anchor that opens the issue it names, around the picture.
         const dispatch = await drawnPicture(
           surface.draw(`See [${picture.markdown}](dispatch://CORE-2) here.`),
           picture

@@ -472,8 +472,6 @@ func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, tra
 	return ask, err
 }
 
-// closeAskInTry is closeAsk's transaction, which a write whose tree changed under its owner lock
-// runs again (spellingTriesOf).
 func (s *server) closeAskInTry(ctx context.Context, id string, actor model.Actor, transition askTransition, readBack askReadBack) (model.Ask, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {

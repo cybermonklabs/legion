@@ -205,8 +205,6 @@ type storedRender struct {
 	renders  bool
 }
 
-// The check runs from an operator's command (cmd/dispatch storedorder), which no request of the
-// server starts, so its spelling takes no place.
 func renderStoredFold(doc *crdt.Doc) storedRender {
 	tree, err := readFragmentForRendering(doc.GetXmlFragment(fragmentName))
 	if err != nil {

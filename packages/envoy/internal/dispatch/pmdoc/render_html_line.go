@@ -27,26 +27,6 @@ func (r *renderer) htmlProbeHead() string {
 	return opener.String()
 }
 
-// writeInlineHTML writes an inline HTML value. A value on the line a hard break opens
-// (onBreakLine, htmlOnBreakLines) that holds a line feed has each later line judged after the real
-// line above it, as Go's reader reads the two in their containers: the line the value starts on,
-// as the run wrote it, the text and the marks before the value included (indentHTMLLine indents it
-// where the value stands right after the break), then each later line as written. A later line
-// loses its leading whitespace and is written bare where Go reads that as the paragraph's line,
-// else behind the container prefix where that is, else four columns past the paragraph's content,
-// where no reader opens a block, ends the paragraph or makes a heading or a table of the lines
-// above. A line no text holds as the paragraph's, and every line after it, is written as the value
-// holds it, behind the prefix: a line of whitespace alone ends the paragraph however it is
-// indented, and where even four columns in do not keep the line in the paragraph - a typed block's
-// opening, and, where no quote's marker opens the line, any directive, each of which Go's reader
-// refuses in a paragraph however it is indented (paragraphDirectiveReason) - no other indentation
-// does. Each probe reads the containers' openers, a lone `|`, which is a paragraph line no table
-// heads, the line above and the candidate: one line of the value besides the candidate, so the
-// probes and the writing are linear in the value's size. A value that htmlBlock says is alone in
-// its paragraph and opens a block of HTML on its first line (renderer.blockOfHTML, which a render in
-// the release before's bytes never takes) is that block: it ends where a line does not continue its
-// containers, which a lazy line cannot do, so each later line is written behind the containers'
-// prefix, which both readers take off the block's lines. Every other value is written as it is.
 func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine, htmlBlock bool) {
 	first, rest, multiline := strings.Cut(value, "\n")
 	if multiline && prefix != "" {
@@ -168,9 +148,6 @@ func htmlOnBreakLines(doc, written *Node) map[*Node]bool {
 	return found
 }
 
-// walkBreakLines calls on with each of a textblock's inline nodes and whether it stands on the line
-// a hard break opens: after a hard break that is no soft break, with no line ending between the
-// two, where ends reports whether a node other than a hard break ends that line.
 func walkBreakLines(children []*Node, ends func(*Node) bool, on func(index int, open bool)) {
 	open := false
 	for index, child := range children {
@@ -183,8 +160,6 @@ func walkBreakLines(children []*Node, ends func(*Node) bool, on func(index int, 
 	}
 }
 
-// writtenLineEnd reports whether node, as a render writes it, ends the line it stands on: a text,
-// code included, or an HTML value holding a line feed.
 func writtenLineEnd(node *Node) bool {
 	switch node.Type {
 	case "text":
@@ -197,14 +172,6 @@ func writtenLineEnd(node *Node) bool {
 
 const pastAnyBlock = "    "
 
-// indentHTMLLine ends the line inline HTML opens after a hard break (htmlLineAt), which runs from
-// there to the end of the markdown written: where Parse refuses the HTML's line, as written
-// and unindented, as a paragraph's later line (refusesBlockHTML), four spaces are written before
-// it, and each offset recorded on it (shiftOffsets) moves with them. The line is asked about after
-// the line `x\`, with no container around it: it stands past its containers' prefix, which both
-// readers take off before they decide whether a block opens on it. A value holding a line feed
-// ends its first line here before writeInlineHTML writes its later lines. No text character starts
-// the line, so nothing is held on it (heldLineStart). The line after it is read after it (htmlLine).
 func (r *renderer) indentHTMLLine() {
 	at := r.htmlLineAt
 	if at == 0 {
@@ -228,12 +195,6 @@ func (r *renderer) indentHTMLLine() {
 	r.htmlLine = markdownLineStart(written, at)
 }
 
-// refusesBlockHTML reports whether Parse refuses source for a block of HTML (ErrBlockHTML): one
-// that goldmark's block parser, which the reader keeps, opens, or one that the browser editor's
-// parser opens on a line goldmark gives a paragraph (htmlFlowRefusal). Either ends the paragraph
-// above it, which a document's read of the first (blocksOfHTMLRead) does too. It reads source with
-// the reader Parse reads with and refuses its blocks as Parse does (refuseBlocks). The spelling u
-// counts what it reads.
 func refusesBlockHTML(source []byte, u *spellBudget) bool {
 	root, err := blockReader.parse(source, false, u.reading(readBackBudget()), fromStart)
 	if err == nil {

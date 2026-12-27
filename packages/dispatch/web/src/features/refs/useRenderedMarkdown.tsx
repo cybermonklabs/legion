@@ -46,6 +46,7 @@ import {
   type ReferenceAnchor,
   type ReferenceLinking,
   RefLink,
+  rejectReferenceLink,
 } from "./RefLink";
 import {
   type PaintOutlet,
@@ -259,7 +260,7 @@ function prepareDraftMarkdown(body: ParentNode): void {
       link.protocol === "dispatch:" ||
       (link.getAttribute("href")?.startsWith("#") !== true && origins.includes(link.origin))
     ) {
-      link.replaceWith(...link.childNodes);
+      rejectReferenceLink(link);
     }
   }
 }

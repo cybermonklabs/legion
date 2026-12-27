@@ -56,16 +56,14 @@ func runeAfter(nodes []*Node, index, offset int) (rune, bool) {
 }
 
 type runSegments struct {
-	nodes     []*Node
-	prefix    string
-	cuts      []runCut
-	spellings []runSpelling
-	from      int
-	at        []int
-	fused     []bool
-	broken    bool
-	// memo is the Spell's memo, which reads each group's markdown once across the Spell's renders,
-	// and budget the spelling that counts what those readings read.
+	nodes                        []*Node
+	prefix                       string
+	cuts                         []runCut
+	spellings                    []runSpelling
+	from                         int
+	at                           []int
+	fused                        []bool
+	broken                       bool
 	memo                         *spellMemo
 	budget                       *spellBudget
 	groups                       []int

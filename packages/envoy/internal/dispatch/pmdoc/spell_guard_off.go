@@ -2,9 +2,6 @@
 
 package pmdoc
 
-// The path-wide check records nothing outside the spellguard build (spell_guard_on.go): a search
-// walks no stack and keeps nothing.
-
 type spellGuard struct{}
 
 func (*spellGuard) guardWithoutPlace() {}

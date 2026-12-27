@@ -63,9 +63,6 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
-	// A settlement that deferred after its spelling repairs (repairSpellings) versions nothing: its
-	// read still holds a loss the room does not, and the settlement it arms after its commit
-	// versions the room once a read of it holds none.
 	versioning := contentChanged && !st.latest.holds(markdown) && !st.deferred
 	if versioning && st.owner.Retired {
 		s.log().Warn("dispatch: settlement stores the updates of a retired document and writes no version of it",
@@ -82,8 +79,6 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	}
 	switch {
 	case st.deferred || st.owesAfterRead:
-		// The document still owes the settlement this one leaves to the next: the edits a read
-		// before the lock lacks are past the position its version records (commitRepairs).
 	case st.issueClosed && kept == nil && st.savedNothing(versioning):
 		if err := clearSettlementPendingRow(ctx, tx, room); err != nil {
 			return settleDone, st.abandon(err)
