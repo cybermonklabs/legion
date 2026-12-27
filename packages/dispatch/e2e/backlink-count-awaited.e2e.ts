@@ -177,9 +177,13 @@ test.describe("awaited saves", () => {
           let requestWindow: RequestWindowRecord | undefined;
           const watch = await watchDrawn(page, name, prepared.drawnWhen);
           const started = performance.now();
+          let clicked = started;
+          let clickPageNow = watch.installedAt;
           try {
             await prepared.save();
             stamps = await watch.read();
+            clickPageNow = stamps.input_at;
+            clicked = clickOnTestClock(started, watch.installedAt, clickPageNow);
             await prepared.drawn();
             playwrightMs = performance.now() - started;
             await watch.agree();
@@ -214,7 +218,7 @@ test.describe("awaited saves", () => {
               requestWindow = await awaitEventFeedFlush({
                 actLastEventId,
                 beforeEventId,
-                clickPageNow: stamps.input_at,
+                clickPageNow,
                 finishedAt,
                 inFlight,
                 onWindowEnd: () => {
@@ -222,7 +226,7 @@ test.describe("awaited saves", () => {
                 },
                 page,
                 sent,
-                started: clickOnTestClock(started, watch.installedAt, stamps.input_at),
+                started: clicked,
               });
               detachRequestWatchers();
             }
@@ -232,7 +236,6 @@ test.describe("awaited saves", () => {
             await prepared.pageClock?.stop?.();
           }
           const elapsedMs = stamps.drawn_at - stamps.input_at;
-          const clicked = clickOnTestClock(started, watch.installedAt, stamps.input_at);
           const windowEndMs = requestWindow?.window_end_ms;
           const requests = sent
             .filter(({ at }) => windowEndMs === undefined || at - clicked <= windowEndMs)
