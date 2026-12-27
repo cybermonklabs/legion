@@ -44,6 +44,14 @@ const CIRepairReadPace = 100 * time.Millisecond
 // CIRepairReadWorkers is how many object reads of one installation a pass has in flight at once.
 const CIRepairReadWorkers = 6
 
+// CIRepairClaimLease is how long a receipt's claim holds its object for a read the repair has not
+// ended: the claim commits before the object request goes out, and a process that stops between
+// the two, or before it publishes the answer, ends nothing. Each pass first releases the claims
+// older than this whose reads did not end, so their receipts are owed again. A read ends when the
+// repair releases its claim, publishes its answer, or finds GitHub's answer refused or not of the
+// object; the claim then stays, so an object GitHub answers with 404 is not read again every lease.
+const CIRepairClaimLease = 30 * time.Minute
+
 // RepairStep reads the objects named by unapplied receipts only when their raw
 // copies are proved lost. Delivery reconciliation runs it under its existing
 // lease; the CI intake applies the answers.
@@ -137,11 +145,14 @@ func (s *RepairStep) log() *slog.Logger {
 // refused or a redirect's follow-up refused, and a read GitHub refused with a rate limit, release
 // their claim under the object's lock; a receipt that inherits the claim takes the lock too and
 // copies the claim again, so the receipt stays owed. One whose object request may have reached
-// GitHub otherwise keeps its claim. A range the pass reaches with an installation's allowance spent
-// keeps its turn, so the next pass reaches it first. After the reads the pass records and logs, for
-// each installation, the objects it still owes and how long they take to read at its allowance
-// (RegisterMetrics), within 10 seconds of the reads; at an allowance of 0, how long from the
-// window's reset at CIRepairReadsPerPass a pass.
+// GitHub otherwise keeps its claim, and the claim's time, which a receipt that inherits the claim
+// inherits too: once the read ends (CIRepairClaimLease), for as long as the receipt is kept; until
+// then, for CIRepairClaimLease, after which the pass releases it under the object's lock before its
+// reads, as it does a claim of a process that stopped mid-read. A range the pass reaches with an
+// installation's allowance spent keeps its turn, so the next pass reaches it first. After the reads
+// the pass records and logs, for each installation, the objects it still owes and how long they
+// take to read at its allowance (RegisterMetrics), within 10 seconds of the reads; at an allowance
+// of 0, how long from the window's reset at CIRepairReadsPerPass a pass.
 func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	if s == nil || s.Pool == nil || s.Publisher == nil {
 		return
@@ -150,6 +161,9 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	s.unsettled.retire(start)
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	if err := s.releaseLapsedClaims(ctx); err != nil {
+		s.log().Error("dispatch ci loss recovery: release lapsed claims", "error", err)
+	}
 	pass := newRepairPass(start, deadline.Sub(start))
 	if err := s.recoverLoss(ctx, pass); err != nil {
 		s.log().Error("dispatch ci loss recovery: pass failed", "error", err)
