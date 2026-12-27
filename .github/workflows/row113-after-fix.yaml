@@ -1,0 +1,73 @@
+name: Row 113 after the fix, two script sites
+
+on:
+  push:
+    branches: ['scratch/infra-8094-after-fix']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  sites:
+    runs-on: ubuntu-24.04
+    cache-mode: none
+    timeout-minutes: 60
+    env:
+      MERGE: 59bad9c0ef9083b4622439ed40ea8557560fa0ff
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.MERGE }}
+          persist-credentials: false
+      - name: Bind the source and the harness
+        run: |
+          set -Eeuo pipefail
+          out="$RUNNER_TEMP/proof"; mkdir -p "$out" "$RUNNER_TEMP/kit"
+          test "$(git rev-parse HEAD)" = "$MERGE"
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:kit/rig-postgres.sh" > "$RUNNER_TEMP/kit/rig-postgres.sh"
+          { echo "tested $MERGE"; echo "workflow $GITHUB_SHA"; echo "harness $(sha256sum < "$RUNNER_TEMP/kit/rig-postgres.sh" | cut -c1-64)"; } | tee "$out/source.txt"
+          docker version > "$out/docker-version.txt"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: ./.github/actions/setup-bun
+      - name: start_docker_postgres and its select 1
+        run: |
+          set -Eeuo pipefail
+          out="$RUNNER_TEMP/proof"
+          watch() { while :; do docker ps -a --no-trunc --format '{{.Names}} [{{.Ports}}]' >> "$1" || :; sleep 0.3; done; }
+          watch "$out/rig-postgres.ports" & watcher=$!
+          status=0; bash "$RUNNER_TEMP/kit/rig-postgres.sh" "$GITHUB_WORKSPACE" 2>&1 | tee "$out/rig-postgres.log" || status=$?
+          kill "$watcher"; sort -u -o "$out/rig-postgres.ports" "$out/rig-postgres.ports"; cat "$out/rig-postgres.ports"
+          echo "rig-postgres exit $status" | tee -a "$out/result.txt"
+          grep -q 'answered 1$' "$out/rig-postgres.log" && grep -q '^row113-rig-postgres-' "$out/rig-postgres.ports" && ! grep -q -- '->' "$out/rig-postgres.ports" && [ "$status" = 0 ]
+      - name: daemon-dispatch-skew.sh with two tests that need no model
+        if: ${{ !cancelled() }}
+        run: |
+          set -Eeuo pipefail
+          out="$RUNNER_TEMP/proof"
+          watch() { while :; do docker ps -a --no-trunc --format '{{.Names}} [{{.Ports}}]' >> "$1" || :; sleep 1; done; }
+          watch "$out/skew.ports" & watcher=$!
+          status=0; scripts/e2e/daemon-dispatch-skew.sh --daemon-ref "$MERGE" --dispatch-ref "$MERGE" --out "$out/skew" \
+            --run '^(TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel|TestAStatusWriteLandsOnScratchDispatchWithNoDetailRead)$' 2>&1 | tee "$out/skew.log" || status=$?
+          kill "$watcher"; sort -u -o "$out/skew.ports" "$out/skew.ports"; cat "$out/skew.ports"
+          echo "skew exit $status" | tee -a "$out/result.txt"
+          grep -q '^SKEW PASS$' "$out/skew.log" && grep -q 'SUMMARY tests=2 pass=2 fail=0 skip=0 missing=0' "$out/skew.log" && grep -q '^daemon-dispatch-skew-' "$out/skew.ports" && ! grep -q -- '->' "$out/skew.ports" && [ "$status" = 0 ]
+      - name: Hash the evidence
+        if: always()
+        run: cd "$RUNNER_TEMP/proof" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: row113-after-fix-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/proof
+          if-no-files-found: error
+          retention-days: 30
