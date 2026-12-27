@@ -472,7 +472,27 @@ func (s *server) readQuestionMapWithTag(
 	if !ok {
 		return referenceQuestions{}, nil, false
 	}
-	scope, mapMeta, err := s.readSourceQuestionMap(r.Context(), caller.Recorded(), kind, id)
+	who := caller.Recorded()
+	var (
+		beside       []refs.ScopeBeside
+		sourceAccess string
+		stored       bool
+	)
+	if kind != "artifact" && !isPrefix {
+		argument, err := cacheViewerArgument(r.Context())
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return referenceQuestions{}, nil, false
+		}
+		beside = append(beside, refs.ScopeBeside{
+			Select: func(id string, param func(value any) string) string {
+				return scopeCacheReadWith(param(argument), param(refs.VisibilityArg(who))) +
+					`select ` + questionSourceEvidenceSQL(param(kind), param(id)) + `, ` + refs.ScopeCacheReadySQL
+			},
+			Into: []any{&sourceAccess, &stored},
+		})
+	}
+	scope, mapMeta, err := s.readSourceQuestionMap(r.Context(), who, kind, id, beside...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return referenceQuestions{}, nil, false
@@ -492,22 +512,10 @@ func (s *server) readQuestionMapWithTag(
 			s.writeHandlerError(w, r, err)
 			return referenceQuestions{}, nil, false
 		}
-		argument, err := cacheViewerArgument(r.Context())
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return referenceQuestions{}, nil, false
-		}
-		var stored bool
-		if err := s.scopeCacheQueryer(r.Context()).QueryRow(r.Context(), scopeCacheReadWith("$3", "$4")+
-			`select `+questionSourceEvidenceSQL("$1", "$2")+`, `+refs.ScopeCacheReadySQL,
-			kind, id, argument, refs.VisibilityArg(caller.Recorded())).Scan(&state.SourceAccess, &stored); err != nil {
-			s.writeHandlerError(w, r, err)
-			return referenceQuestions{}, nil, false
-		}
 		if !stored {
 			state = nil
 		} else {
-			state.SourceKind, state.SourceID, state.SourceViewer = kind, id, string(access.VisibilityArgument(viewer))
+			state.SourceKind, state.SourceID, state.SourceAccess, state.SourceViewer = kind, id, sourceAccess, string(access.VisibilityArgument(viewer))
 		}
 	}
 	return answer, state, true
@@ -575,13 +583,13 @@ func holdQuestionMapTo(viewer model.Viewer, kind string, scope refs.ScopeMeta, m
 	return scope, refs.QuestionMapMeta{}
 }
 
-func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
+func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kind, id string, beside ...refs.ScopeBeside) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
 	if tx, bound := ctx.Value(scopeCacheSnapshotKey{}).(pgx.Tx); bound {
 		viewer, err := s.requestViewer(ctx)
 		if err != nil {
 			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 		}
-		return s.sourceQuestionMapIn(ctx, tx, viewer, who, kind, id)
+		return s.sourceQuestionMapIn(ctx, tx, viewer, who, kind, id, beside...)
 	}
 	if kind == "artifact" {
 		parsed, err := uuid.Parse(id)
@@ -617,14 +625,14 @@ func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 	if err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
-	scope, mapMeta, err := s.sourceQuestionMapIn(ctx, tx, viewer, who, kind, id)
+	scope, mapMeta, err := s.sourceQuestionMapIn(ctx, tx, viewer, who, kind, id, beside...)
 	if err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
 	return scope, mapMeta, tx.Commit(ctx)
 }
 
-func (s *server) sourceQuestionMapIn(ctx context.Context, q store.Queryer, viewer model.Viewer, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
+func (s *server) sourceQuestionMapIn(ctx context.Context, q store.Queryer, viewer model.Viewer, who model.Actor, kind, id string, beside ...refs.ScopeBeside) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
 	hooks := s.questionMapHooks
 	var scope refs.ScopeMeta
 	if kind == "artifact" {
@@ -637,7 +645,7 @@ func (s *server) sourceQuestionMapIn(ctx context.Context, q store.Queryer, viewe
 		reader := who
 		reader.Viewer = &viewer
 		var err error
-		if scope, err = refs.ScopeOf(ctx, q, reader, kind, id); err != nil || scope.Document == "" {
+		if scope, err = refs.ScopeOf(ctx, q, reader, kind, id, beside...); err != nil || scope.Document == "" {
 			return scope, refs.QuestionMapMeta{}, err
 		}
 		if hooks != nil && hooks.afterScope != nil {

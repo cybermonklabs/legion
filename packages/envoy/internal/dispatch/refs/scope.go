@@ -32,8 +32,25 @@ var commentSpecJoin = issueSpecJoin("left join", "cs", "c")
 
 var messageScopeJoin = issueSpecJoin("join", "s", "m")
 
-func ScopeOf(ctx context.Context, q store.Queryer, who model.Actor, kind, id string) (ScopeMeta, error) {
-	return scopeOf(ctx, q, &who, kind, id)
+func ScopeOf(ctx context.Context, q store.Queryer, who model.Actor, kind, id string, beside ...ScopeBeside) (ScopeMeta, error) {
+	return scopeOf(ctx, q, &who, kind, id, beside...)
+}
+
+// ScopeBeside is a select of one row that ScopeOf reads in its own statement, whether or not that
+// statement finds the source. Select writes it for the source's canonical id and binds each value
+// with param; Into takes its columns. A source ScopeOf answers without a statement leaves Into as
+// it was.
+type ScopeBeside struct {
+	Select func(id string, param func(value any) string) string
+	Into   []any
+}
+
+func (args *queryArgs) scopeBeside(id string, beside []ScopeBeside) (before, after string, into []any) {
+	if len(beside) == 0 {
+		return "", "", nil
+	}
+	return `with beside as materialized (` + beside[0].Select(id, args.param) + `)
+		select scope.*, beside.* from beside left join (`, `) scope on true`, beside[0].Into
 }
 
 type ScopeMeta struct {
@@ -87,7 +104,7 @@ func AskScopeOf(ask model.Ask, spec string) string {
 	return spec
 }
 
-func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id string) (ScopeMeta, error) {
+func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id string, beside ...ScopeBeside) (ScopeMeta, error) {
 	id, ok := canonicalUUID(id)
 	if !ok {
 		return ScopeMeta{}, nil
@@ -96,7 +113,7 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 		return ScopeMeta{Document: id}, nil
 	}
 	if kind == "comment" {
-		return commentScope(ctx, q, who, id)
+		return commentScope(ctx, q, who, id, beside...)
 	}
 	if kind != "ask" && kind != "message" {
 		return ScopeMeta{}, nil
@@ -115,28 +132,29 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 		with = `with ` + reader
 	}
 	askDocument, messageDocument := scope.document(askScope), scope.document(`s.id`)
+	before, after, into := args.scopeBeside(id, beside)
 	var row pgx.Row
 	if kind == "ask" {
-		row = q.QueryRow(ctx, with+`
+		row = q.QueryRow(ctx, before+with+`
 			select `+askDocument+`::text, k.issue_key, k.artifact_id::text,
 			       `+ownerRevisionSQL(`k.issue_key`, `k.artifact_id`)+`
 			from asks k `+askScopeJoin+`
 			left join artifacts s on s.id = `+askScope+`
 			where k.id = `+key+` and `+scope.visible("ask", `k.id::text`)+` and `+scope.itemReadable("k")+`
-			  and `+scope.visible("artifact", `s.ref_key`), args.values...)
+			  and `+scope.visible("artifact", `s.ref_key`)+after, args.values...)
 	} else {
-		row = q.QueryRow(ctx, with+`
+		row = q.QueryRow(ctx, before+with+`
 			select `+messageDocument+`::text, m.issue_key, null::text,
 			       `+ownerRevisionSQL(`m.issue_key`, `null::uuid`)+`
 			from messages m `+messageScopeJoin+`
 			where m.id = `+key+` and `+scope.visible("message", `m.id::text`)+` and `+scope.messageReadable("m")+`
-			  and `+scope.visible("artifact", `s.ref_key`), args.values...)
+			  and `+scope.visible("artifact", `s.ref_key`)+after, args.values...)
 	}
 	var (
 		doc, ownerIssue, ownerArtifact *string
-		ownerRev                       int64
+		ownerRev                       *int64
 	)
-	err := row.Scan(&doc, &ownerIssue, &ownerArtifact, &ownerRev)
+	err := row.Scan(append([]any{&doc, &ownerIssue, &ownerArtifact, &ownerRev}, into...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ScopeMeta{}, nil
 	}
@@ -146,8 +164,11 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 	return scopeMetaOf(doc, ownerIssue, ownerArtifact, ownerRev), nil
 }
 
-func scopeMetaOf(doc, ownerIssue, ownerArtifact *string, ownerRev int64) ScopeMeta {
-	meta := ScopeMeta{OwnerRev: ownerRev}
+func scopeMetaOf(doc, ownerIssue, ownerArtifact *string, ownerRev *int64) ScopeMeta {
+	var meta ScopeMeta
+	if ownerRev != nil {
+		meta.OwnerRev = *ownerRev
+	}
 	if doc != nil {
 		meta.Document = *doc
 	}
@@ -160,7 +181,7 @@ func scopeMetaOf(doc, ownerIssue, ownerArtifact *string, ownerRev int64) ScopeMe
 	return meta
 }
 
-func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id string) (ScopeMeta, error) {
+func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id string, beside ...ScopeBeside) (ScopeMeta, error) {
 	var args queryArgs
 	key := args.param(id)
 	scope := loaderScopeAccess{}
@@ -176,10 +197,11 @@ func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id str
 	walk := scope.commentWalk(key)
 	var (
 		doc, ownerIssue, ownerArtifact *string
-		ownerRev                       int64
-		crossedOwner                   bool
+		ownerRev                       *int64
+		crossedOwner                   *bool
 	)
-	err := q.QueryRow(ctx, `
+	before, after, into := args.scopeBeside(id, beside)
+	err := q.QueryRow(ctx, before+`
 		with recursive `+reader+walk+`,
 		start_row as (
 			select issue_key, artifact_id from walk where depth = 1
@@ -195,7 +217,7 @@ func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id str
 		              or (w.ask_present and (w.ask_issue_key is distinct from s.issue_key or w.ask_artifact_id is distinct from s.artifact_id))
 		       )
 		from start_row s
-		cross join resolved r`, args.values...).Scan(&doc, &ownerIssue, &ownerArtifact, &ownerRev, &crossedOwner)
+		cross join resolved r`+after, args.values...).Scan(append([]any{&doc, &ownerIssue, &ownerArtifact, &ownerRev, &crossedOwner}, into...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ScopeMeta{}, nil
 	}
@@ -203,7 +225,7 @@ func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id str
 		return ScopeMeta{}, fmt.Errorf("read the scope of comment %s: %w", id, err)
 	}
 	meta := scopeMetaOf(doc, ownerIssue, ownerArtifact, ownerRev)
-	meta.CrossedOwner = crossedOwner
+	meta.CrossedOwner = crossedOwner != nil && *crossedOwner
 	return meta, nil
 }
 
