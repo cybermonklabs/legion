@@ -90,7 +90,7 @@ export function MembersSection(): ReactNode {
                   <TableCell>
                     <select
                       aria-label={`Member kind for ${member.email}`}
-                      className={`min-h-11 ${settingsMonoInput}`}
+                      className={settingsMonoInput}
                       aria-disabled={held || undefined}
                       onChange={(event) => {
                         if (held) return;

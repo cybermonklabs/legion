@@ -386,7 +386,7 @@ export function AgentTokensSection(): ReactNode {
               {shownToken.token}
             </code>
             <button
-              className={`min-h-11 rounded-md px-4 py-2 font-medium ${primaryButtonBg} ${primaryButtonHoverBg}`}
+              className={settingsSubmitButton}
               onClick={copyToken}
               type="button"
             >

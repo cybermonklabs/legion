@@ -32,6 +32,7 @@ import {
   TableRow,
   TableShell,
 } from "../../components/TableShell";
+import { controlPadding } from "../../components/control-names";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { dangerHoverText, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -201,7 +202,7 @@ export function ProjectsSection(): ReactNode {
               Name
               <input
                 {...heldField(createProject.isPending)}
-                className={`rounded-md px-3 py-2 text-ellipsis ${inputClasses(false)} ${textPrimaryOnSurface}`}
+                className={`${controlPadding.comfortable} rounded-md text-ellipsis ${inputClasses(false)} ${textPrimaryOnSurface}`}
                 id="project-name"
                 maxLength={PROJECT_NAME_MAX}
                 onChange={(event) => setProjectName(event.target.value)}

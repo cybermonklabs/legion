@@ -1,6 +1,7 @@
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 
 import type { AgentToken } from "../../api/types";
+import { glyphTarget } from "../../components/control-names";
 import { heldPress } from "../../components/held-press";
 import { FixedTimestamp, Timestamp } from "../../components/list/age";
 import { relativeTimeLabel } from "../../components/list/relative-time";
@@ -253,7 +254,7 @@ function TokenRow({
       <TableCell align="right" wrap="nowrap">
         {}
         <div className="flex items-center justify-end">
-          <TokenButtons actions={actions} live={live} size="min-h-11 px-1" token={token} />
+          <TokenButtons actions={actions} live={live} size={`${glyphTarget.comfortable} px-1`} token={token} />
         </div>
       </TableCell>
     </TableRow>
@@ -287,7 +288,7 @@ function TokenCard({
             {token.name}
           </TruncatedText>
         </button>
-        <TokenButtons actions={actions} live={live} size="px-1" token={token} />
+        <TokenButtons actions={actions} live={live} size={`${glyphTarget.comfortable} px-1`} token={token} />
       </div>
       <div
         className={`flex min-w-0 items-center gap-2 text-xs xl:mt-2 ${tight ? "tracking-tighter" : ""}`}

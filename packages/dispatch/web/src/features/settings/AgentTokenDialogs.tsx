@@ -1,17 +1,20 @@
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
 
 import type { AgentToken, DispatchTokenScope } from "../../api/types";
+import { controlPadding } from "../../components/control-names";
 import { heldChoice, heldField } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import {
   hasFocusVisibleRing,
-  primaryButton,
+  primaryButtonDisabled,
   selectedCardBg,
   selectedCardBorder,
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
   inputClasses,
+  primaryButtonBg,
+  primaryButtonEnabledHoverBg,
   secondaryButton,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
@@ -40,7 +43,7 @@ import {
 } from "./agent-token-scopes";
 import type { DispatchScopeChoice } from "./dispatch-scope-choices";
 
-const submitButton = `min-h-11 ${primaryButton}`;
+const submitButton = `${controlPadding.comfortable} rounded-lg text-sm font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`;
 
 const groupLegend = `text-xs font-semibold ${textSecondaryOnSurface}`;
 
@@ -197,7 +200,7 @@ export function NewTokenDialog({
         Label
         {/* biome-ignore lint/plugin: a native input; the shared design's migration replaces it */}
         <input
-          className={`mt-1 block min-h-11 w-full rounded-lg border px-3 py-2 text-sm font-normal outline-none ${inputClasses(true)} ${textPrimaryOnSurface}`}
+          className={`mt-1 block w-full ${controlPadding.comfortable} rounded-lg border text-sm font-normal outline-none ${inputClasses(true)} ${textPrimaryOnSurface}`}
           onChange={(event) => {
             onLabelChange();
             setName(event.target.value);
@@ -239,7 +242,7 @@ export function NewTokenDialog({
         <div className="flex flex-wrap gap-2">
           {EXPIRY_CHOICES.map(({ id, label }) => (
             <label
-              className={`inline-flex min-h-11 cursor-pointer items-center rounded-lg border px-3 text-sm has-focus-visible:ring-2 has-refused:opacity-50 ${hasFocusVisibleRing} ${
+              className={`inline-flex ${controlPadding.comfortable} cursor-pointer items-center rounded-lg border text-sm has-focus-visible:ring-2 has-refused:opacity-50 ${hasFocusVisibleRing} ${
                 choice === id
                   ? `${selectedCardBorder} ${selectedCardBg} ${textPrimaryOnSurface}`
                   : `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`
@@ -265,7 +268,7 @@ export function NewTokenDialog({
             {...heldField(minting)}
             aria-invalid={date !== "" && expiry === undefined ? true : undefined}
             aria-label="Expiry date"
-            className={`block min-h-11 rounded-lg border px-3 py-2 text-sm outline-none refused:opacity-50 ${inputClasses(true)} ${textPrimaryOnSurface}`}
+            className={`block ${controlPadding.comfortable} rounded-lg border text-sm outline-none refused:opacity-50 ${inputClasses(true)} ${textPrimaryOnSurface}`}
             max={range.max}
             min={range.min}
             onChange={(event) => setDate(event.target.value)}
