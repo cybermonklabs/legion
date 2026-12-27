@@ -68,9 +68,7 @@ func (w *wakeHolds) hold(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	wait := min(heldWakeWait(pass-1), max(expiry.Sub(clk.Now()), 0))
 	cfg.logger.DeliveryLog(slog.LevelWarn, heldWakeLine, sessionID, item.Topic, item.EventID, "wake_held",
 		slog.Uint64("delivered", message.metadata.NumDelivered), slog.Duration("retry_in", wait))
-	w.running.Add(1)
 	go func() {
-		defer w.running.Done()
 		defer w.forget(seq, pass)
 		stopBeat := w.beat(func() error { return message.msg.InProgress() })
 		defer stopBeat()
