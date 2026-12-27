@@ -200,13 +200,6 @@ html[data-issue-page-drawn] {
 }
 
 @media (any-pointer: coarse) {
-  .field-search + [role="listbox"] {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
-    padding-block: 8px 4px;
-  }
-
   .field-control {
     isolation: isolate;
   }
@@ -221,13 +214,6 @@ html[data-issue-page-drawn] {
 
   .field-search > input {
     position: relative;
-  }
-}
-
-@media (any-pointer: coarse) and (pointer: fine) {
-  .field-search + [role="listbox"] {
-    gap: 16px;
-    padding-block: 16px 8px;
   }
 }
 

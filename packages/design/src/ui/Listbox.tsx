@@ -4,8 +4,15 @@ export type ListboxProps = Omit<ComponentPropsWithRef<"div">, "role" | "aria-mul
   readonly multiple?: boolean;
 };
 
-export function Listbox({ multiple = false, ...props }: ListboxProps) {
-  return <div {...props} aria-multiselectable={multiple ? "true" : undefined} role="listbox" />;
+export function Listbox({ multiple = false, className = "", ...props }: ListboxProps) {
+  return (
+    <div
+      {...props}
+      aria-multiselectable={multiple ? "true" : undefined}
+      className={`any-pointer-coarse:grid any-pointer-coarse:grid-cols-1 any-pointer-coarse:gap-2 any-pointer-coarse:pt-2 any-pointer-coarse:pb-1 any-pointer-coarse:pointer-fine:gap-4 any-pointer-coarse:pointer-fine:pt-4 any-pointer-coarse:pointer-fine:pb-2 ${className}`}
+      role="listbox"
+    />
+  );
 }
 
 export type ListboxSearchProps = Omit<
@@ -17,7 +24,7 @@ export type ListboxSearchProps = Omit<
 };
 
 const SEARCH =
-  "block w-full rounded-md border border-border-strong bg-bg px-2 text-sm text-text placeholder:text-text-muted";
+  "block min-h-7 w-full rounded-md border border-border-strong bg-bg px-2 text-sm text-text placeholder:text-text-muted pointer-coarse:min-h-9";
 
 export function ListboxSearch({ className, ...props }: ListboxSearchProps) {
   return (
@@ -50,7 +57,7 @@ const OPTION =
   "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-text hover:bg-surface-hover data-[active]:bg-surface-hover data-[active]:ring-1 data-[active]:ring-accent data-[active]:ring-inset aria-disabled:cursor-default aria-disabled:text-text-disabled";
 
 const ROW =
-  "relative min-h-7! pointer-coarse:min-h-9! any-pointer-coarse:after:absolute any-pointer-coarse:after:inset-x-0 any-pointer-coarse:after:inset-y-[min(0px,calc(50%_-_22px))] any-pointer-coarse:after:-z-1";
+  "relative isolate min-h-7! pointer-coarse:min-h-9! any-pointer-coarse:after:absolute any-pointer-coarse:after:inset-x-0 any-pointer-coarse:after:inset-y-[min(0px,calc(50%_-_22px))] any-pointer-coarse:after:-z-1";
 
 export type ListboxActionProps = Omit<ComponentPropsWithRef<"button">, "children" | "type"> & {
   readonly children: ReactNode;

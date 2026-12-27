@@ -232,6 +232,9 @@ async function expectReferenceIcons(
     drawn.add(await mark.innerHTML());
   }
   expect(drawn.size, `${where}: one icon for each status`).toBe(SHOWN.length);
+  if (process.env.STATUS_MEDIA) {
+    await page.screenshot({ path: `${process.env.STATUS_MEDIA}/references-${where}.png`, fullPage: true });
+  }
 }
 
 async function expectListIcons(page: Page, where: string): Promise<void> {
@@ -252,6 +255,10 @@ async function expectListIcons(page: Page, where: string): Promise<void> {
     expect
       .soft(await mark.getAttribute("data-testid"), `${where}: ${status}'s row`)
       .toBe(`status-icon-rings-${status}`);
+    if (process.env.STATUS_MEDIA) {
+      await mark.scrollIntoViewIfNeeded();
+      await mark.locator("..").screenshot({ path: `${process.env.STATUS_MEDIA}/row-${where}-${status}.png` });
+    }
     const colour = await drawnColour(mark, "color");
     expect
       .soft(toneOf(colour), `${where}: ${status}'s row icon is ${TONES[status]} (${said(colour)})`)
@@ -301,6 +308,9 @@ async function expectInboxGrey(
     await expect(row).toBeVisible();
     const priority = row.locator("[data-inbox-priority]").first();
     await expect(priority, `${where}: ${urgency}'s row draws its priority`).toBeVisible();
+    if (process.env.STATUS_MEDIA) {
+      await row.screenshot({ path: `${process.env.STATUS_MEDIA}/inbox-${where}-${urgency}.png` });
+    }
     for (const property of ["color", "backgroundColor"] as const) {
       const colour = await drawnColour(priority, property);
       expect

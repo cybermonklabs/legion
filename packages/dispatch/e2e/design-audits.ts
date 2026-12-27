@@ -172,16 +172,39 @@ export async function designFindings(
         };
         const pressed = [...elements].filter(
           (element) =>
-            element.matches(controls) && drawn(element) && !inline(element) && inView(element)
+            element.matches(controls) &&
+            drawn(element) &&
+            !inline(element) &&
+            (element.matches('[role="option"]') || inView(element))
         );
         if (pressed.length === 0) return [`${nothing} no drawn control under ${roots}`];
         for (const element of pressed) {
           const scroller = element.closest('[role="listbox"]')?.parentElement;
           const savedTop = scroller?.scrollTop ?? 0;
+          if (scroller && inView(element)) {
+            const face = element.getBoundingClientRect();
+            const x = face.left + face.width / 2;
+            const y = face.top + face.height / 2;
+            const footer = scroller.querySelector(":scope > :last-child:not([role=listbox])");
+            const floor = footer?.getBoundingClientRect().top ?? scroller.getBoundingClientRect().bottom;
+            const ceiling = scroller.querySelector(":scope > label")?.getBoundingClientRect().bottom ??
+              scroller.getBoundingClientRect().top;
+            for (const dy of [1 - pressSquare / 2, 0, pressSquare / 2 - 1]) {
+              if (y + dy < ceiling || y + dy >= floor) continue;
+              if (!element.contains(document.elementFromPoint(x, y + dy))) {
+                report(`${nameOf(element)} misses a press before the list is scrolled`);
+              }
+            }
+          }
           if (scroller && scroller.scrollHeight > scroller.clientHeight) {
             const row = element.getBoundingClientRect();
             const panel = scroller.getBoundingClientRect();
             scroller.scrollTop += row.top + row.height / 2 - (panel.top + panel.height / 2);
+          }
+          if (!inView(element)) {
+            report(`${nameOf(element)} cannot be brought into view for a press`);
+            if (scroller) scroller.scrollTop = savedTop;
+            continue;
           }
           const box = element.getBoundingClientRect();
           const across = Math.max(box.width, pressSquare);
