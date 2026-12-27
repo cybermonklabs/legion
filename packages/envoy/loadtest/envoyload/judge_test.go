@@ -1277,9 +1277,9 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			if !r.Passed || !slices.Equal(r.ExpectFail, []string{"drives.handback"}) || statusOf(r, "drives.handback") != ClauseFail {
 				t.Fatalf("the reading proxy control reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
 			}
-			delete(m["drives"].(jobj), "role_holder_kill")
-			if r := judgeOK(t, sideAJudges(), "h-v-drive-events", m, JudgeOptions{}); r.Passed || statusOf(r, "drives.role-kill") != ClauseFail {
-				t.Fatalf("the reading proxy control forgives another missing drive\n%s", verdictText(r))
+			delete(m["drives"].(jobj), "takeover_stalled_handback")
+			if r := judgeOK(t, sideAJudges(), "h-v-drive-events", m, JudgeOptions{}); r.Passed || statusOf(r, "drives.event-exists") != ClauseFail {
+				t.Fatalf("the reading proxy control forgives its missing drive\n%s", verdictText(r))
 			}
 		})
 		t.Run("an empty session row left behind after deregistration passes", func(t *testing.T) {
