@@ -89,6 +89,11 @@ type generation struct {
 	// says the reaper took it.
 	launcher *reaper.Client
 	reaper   *exec.Cmd
+
+	// forker is the reaper's own identity, as the log recorded it at the handoff. An inside
+	// right of this generation is granted only to this tuple, so a call the executor forked
+	// itself can never consume one.
+	forker sessionlog.Forker
 }
 
 // killGroup ends every process of this generation's cgroup. It refuses outright for a shared
@@ -178,13 +183,58 @@ func (e *Executor) openGeneration(ctx context.Context, s *sessionState, session 
 		}
 		return nil, err
 	}
-	// The reaper this generation will fork through is started by startReaper, which is built and
-	// tested as a separate binary. It is deliberately not attached here yet: startToolwrap still
-	// forks the helper in this process, so attaching a launcher would let a call fork under a
-	// right that says the reaper took it. Until the handover is wired the launcher stays nil and
-	// Run refuses with ErrNoReaperLaunch rather than forking under an inside ticket.
-	s.gen = &generation{number: first, cgroupID: cgroupID, instance: instance, scope: scope}
+	// The executor is the process that will clone the reaper, so it consumes the reaper's own
+	// right with its own identity. That right is outside: the reaper does not exist yet.
+	granted, err := e.cfg.Log.ConsumeLaunchTicket(ctx, session, reporter, request.AttemptID, request.LauncherID, e.forker())
+	if err != nil || !granted {
+		if instance != nil {
+			_ = instance.Close()
+		}
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("executor: the log did not grant the right to start this session's reaper")
+	}
+	cmd, launcher, err := e.startReaper(session, first, cgroupID)
+	if err != nil {
+		if abortErr := e.cfg.Log.AbortLaunchTicket(ctx, session, reporter, request.AttemptID, request.LauncherID, "the reaper did not start"); abortErr != nil {
+			e.cfg.Logf("executor: abort the unstarted reaper's right: %v", abortErr)
+		}
+		if instance != nil {
+			_ = instance.Close()
+		}
+		return nil, err
+	}
+	identity, err := launcher.Identity()
+	if err == nil {
+		err = e.cfg.Log.HandoffLaunchTicket(ctx, session, reporter, request.AttemptID, request.LauncherID,
+			ReaperName, forkerOf(identity))
+	}
+	if err != nil {
+		_ = launcher.Close()
+		if cmd != nil {
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+		}
+		if instance != nil {
+			_ = instance.Close()
+		}
+		return nil, fmt.Errorf("executor: hand this generation's fork right to its reaper: %w", err)
+	}
+	s.gen = &generation{
+		number: first, cgroupID: cgroupID, instance: instance, scope: scope,
+		launcher: launcher, reaper: cmd, forker: forkerOf(identity),
+	}
 	return s.gen, nil
+}
+
+// forkerOf is the reaper's identity as the log records a forker: the same five fields, taken
+// from the reaper itself rather than assembled from anything this process knows.
+func forkerOf(child reaper.Child) sessionlog.Forker {
+	return sessionlog.Forker{
+		PID: child.PID, StartTicks: int64(child.Start), BootID: child.BootID,
+		PIDNamespace: child.PIDNS, CgroupNamespace: child.CgroupNS,
+	}
 }
 
 // admitLaunch asks the log to admit one call's fork and then takes the fork right for it. It
@@ -217,7 +267,10 @@ func (e *Executor) admitLaunch(ctx context.Context, session uuid.UUID, epoch int
 		}
 		return uuid.Nil, uuid.Nil, err
 	}
-	granted, err := e.cfg.Log.ConsumeLaunchTicket(ctx, session, reporter, attempt, launcher, e.forker())
+	// The reaper is the process that will fork this tool, so the right is consumed with the
+	// reaper's identity. Passing this executor's own would be refused, and rightly: it is not
+	// the process the record would then be describing.
+	granted, err := e.cfg.Log.ConsumeLaunchTicket(ctx, session, reporter, attempt, launcher, gen.forker)
 	if err != nil {
 		return uuid.Nil, uuid.Nil, err
 	}
