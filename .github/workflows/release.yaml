@@ -464,15 +464,6 @@ jobs:
   worker_image:
     if: github.event_name == 'push' || github.ref != 'refs/heads/main'
     runs-on: ubuntu-24.04
-    # The safety timeout, unchanged: it stops a hung run and is never raised. The retry ladder
-    # packages/daemon/docker/worker.Dockerfile installs (INFRA-1545 R1) is budgeted against it as
-    # follows, from events.ci_jobs_public over the last 7 days: this job's own maximum is 1364 s
-    # (22m44s) and its recent runs are 807-1137 s, so 1800 s leaves 436 s of headroom at the worst
-    # run measured. R1's case is recovery from about a minute of fast failures, which costs only
-    # the ladder's waits before the attempt that succeeds: 10, 30, 70 or 150 s, so the worst
-    # measured run plus a full set of waits is 1514 s and still fits. Exhausting a ladder is the
-    # other case and is not budgeted to fit: the longest, apk add at 5 x (420 + 5) + 150 = 2275 s,
-    # is only reached when a host stays down for that long, and this timeout is what ends it.
     timeout-minutes: 30
     permissions:
       contents: read
@@ -503,12 +494,7 @@ jobs:
         run: |
           stamp=$(bash scripts/daemon-contract-order.sh --stamp "$GITHUB_SHA")
           printf 'stamp=%s\n' "$stamp" >> "$GITHUB_OUTPUT"
-      # R1 asks this retried step for a limit of its own too. It stages 34 checksum-pinned notice
-      # sources before Docker starts; across the 31 successful jobs that stage them, everything
-      # outside the Docker build took at most 417 s, and a staging that recovers adds at most the
-      # ladder's 150 s of waits, so 567 s is the most a recovering stage needs. 10 minutes sits
-      # above that. It and the build's 20 are safety limits, not a budget: the job's own 30
-      # minutes is what cuts first when both run long.
+      # Long enough for a source whose every attempt runs to its bound to reach its fifth attempt.
       - uses: ./.github/actions/worker-notice-sources
         timeout-minutes: 10
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -516,11 +502,7 @@ jobs:
           driver-opts: |
             provenance-add-gha=false
             image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
-      # R1 asks the retried step for a limit of its own, apart from the job's. Measured over the
-      # 31 successful release worker_image jobs that stage notices: the Docker build itself took
-      # at most 773 s and everything else in the job at most 417 s. The build's measured maximum
-      # plus a full set of the ladder's waits is 923 s, and the job's 1800 s cap leaves 1383 s for
-      # this step, so 20 minutes sits above what a recovering build needs and below the cap.
+      # Long enough for the build and one download's full set of retry waits, short of the job's limit.
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         timeout-minutes: 20
         env:

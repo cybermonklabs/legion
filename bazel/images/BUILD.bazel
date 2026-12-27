@@ -1,5 +1,6 @@
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
 load(":defs.bzl", "ci_image_loaders")
 
 exports_files(
@@ -21,13 +22,15 @@ pkg_tar(
     visibility = ["//packages/daemon:__pkg__"],
 )
 
-# The staging action reads this from bazel-bin, the way it already reads the tar beside it: a
-# cquery over a source file in an external repository prints no path, and the repository's own
-# directory name carries a module-extension prefix that is not stable to depend on.
-genrule(
-    name = "worker_notice_manifest",
-    srcs = ["@worker_notice_manifest//:manifest.json"],
-    outs = ["worker-notice-manifest.json"],
-    cmd = "cp $< $@",
-    visibility = ["//visibility:public"],
+harness_test(
+    name = "fetch_notice_test",
+    size = "small",
+    src = "fetch-notice.test.sh",
+    data = [
+        "fetch-notice.sh",
+        "//:.github/scripts/ci-log-guard.sh",
+        "//:.github/scripts/ci-retry.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
 )

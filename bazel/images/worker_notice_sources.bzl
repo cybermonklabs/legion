@@ -16,41 +16,40 @@ def _github_pin(pin):
         fail("expected a GitHub tool pin, got %s" % pin)
     return (repo, "v" + version)
 
-# Bazel's own downloader gives eight attempts inside about fourteen seconds against a sustained
-# 5xx, which is below the floor every retry of this repository's CI keeps: at least five attempts,
-# the last starting at least 120 seconds after the first. Neither
-# --http_connector_retry_max_timeout nor --experimental_repository_downloader_retries moves that,
-# so the ladder is here, on the same 10/20/40/80 waits the Dockerfiles' retry() uses. A warm
-# repository cache answers from disk and reaches none of this.
-#
-# The sha256 stays on the call. Bazel consults the repository cache only for a download that names
-# an expected checksum, and the release job restores that cache, so taking it off to read the
-# digest from the return instead cost every fresh job its cache hits. That means an answer no
-# retry changes cannot be told from a transient one here: ctx.download reports success or failure
-# alone, it takes no timeout, and a separate HEAD is its own request that can disagree with the GET
-# beside it. So a refused source spends the ladder before it fails. See the pull request for the
-# measurements and for what that leaves open against R1's one-attempt check.
-_WAITS = [10, 20, 40, 80]
-
 def _download(ctx, url, output, sha256):
-    for attempt in range(len(_WAITS) + 1):
-        if ctx.download(
-            url = url,
-            output = output,
-            sha256 = sha256,
-            # A new ref must prove its bytes even when the old ref used the same digest.
-            canonical_id = url,
-            allow_fail = True,
-        ).success:
-            return
-        if attempt < len(_WAITS):
-            ctx.execute(["sleep", str(_WAITS[attempt])], timeout = _WAITS[attempt] + 10)
-    fail("worker notice source did not download after %d attempts: %s" % (len(_WAITS) + 1, url))
+    # ctx.download consults the repository cache before it reads a URL, so a URL that cannot be
+    # read makes this a lookup that never reaches the network: a warm cache stages offline.
+    if ctx.download(
+        url = "file://%s" % ctx.path("cache-lookup-only"),
+        output = output,
+        sha256 = sha256,
+        canonical_id = url,
+        allow_fail = True,
+    ).success:
+        return
+    fetched = output + ".fetched"
+    result = ctx.execute(
+        ["bash", ctx.path(ctx.attr._fetch), ctx.path(ctx.attr._retry), output, url, ctx.path(fetched)],
+        # fetch-notice.sh's five attempts: 5 x (40 + 5) s plus 150 s of waits.
+        timeout = 420,
+        quiet = False,
+    )
+    if result.return_code:
+        fail("worker notice source did not download: " + url)
+    ctx.download(
+        url = "file://%s" % ctx.path(fetched),
+        output = output,
+        sha256 = sha256,
+        # A new ref must prove its bytes even when the old ref used the same digest.
+        canonical_id = url,
+    )
+    ctx.delete(fetched)
 
-# One reading of the pins, shared by the rule that downloads the sources and the rule that
-# only lists them, so the list has a single definition.
-def _notice_sources(ctx):
+def _worker_notice_sources_impl(ctx):
     pins = _docker_args(ctx.read(ctx.attr.dockerfile))
+    ctx.watch(ctx.attr._fetch)
+    ctx.watch(ctx.attr._retry)
+    ctx.watch(ctx.path(ctx.attr._retry).dirname.get_child("ci-log-guard.sh"))
     cli_manifest = json.decode(ctx.read(ctx.attr.codegraph_install))
     cli_version = cli_manifest["dependencies"]["@colbymchenry/codegraph"]
     node = ctx.path(ctx.attr.codegraph_install).dirname.get_child("node_modules/@colbymchenry/codegraph-linux-x64/node")
@@ -135,10 +134,6 @@ def _notice_sources(ctx):
             ("pnpm-lock.yaml", "agent-browser-pnpm-lock.yaml", "ec845b230dfe9a24acb3a4bb8ca99c23c1c00cc8cc05e68fc68aac4930a85d29"),
         ]),
     ]
-    return node_version, sources
-
-def _worker_notice_sources_impl(ctx):
-    node_version, sources = _notice_sources(ctx)
     files = ["codegraph-node-version"]
     ctx.file(files[0], node_version + "\n", executable = False)
     for (repo, ref), entries in sources:
@@ -158,38 +153,13 @@ pkg_files(
 )
 """ % json.encode(files))
 
-def _worker_notice_manifest_impl(ctx):
-    _node_version, sources = _notice_sources(ctx)
-    entries = []
-    for (repo, ref), items in sources:
-        for path, output, sha256 in items:
-            entries.append({
-                "url": "https://raw.githubusercontent.com/%s/%s/%s" % (repo, ref, path),
-                "sha256": sha256,
-                "output": output,
-                # --distdir matches a file by the URL's basename, and these sources collide on
-                # it: several pins carry a LICENSE or a Cargo.lock, and one pin carries two
-                # THIRD-PARTY-NOTICES.txt of different content. The output name is unique by
-                # construction, so one directory per output is the only collision-free key.
-                "distdir": output,
-            })
-    ctx.file("manifest.json", json.encode(entries))
-    ctx.file("BUILD.bazel", 'exports_files(["manifest.json"])')
-
-worker_notice_manifest = repository_rule(
-    implementation = _worker_notice_manifest_impl,
-    attrs = {
-        "codegraph_install": attr.label(allow_single_file = True, mandatory = True),
-        "dockerfile": attr.label(allow_single_file = True, mandatory = True),
-        "omp_pin": attr.label(allow_single_file = True, mandatory = True),
-    },
-)
-
 worker_notice_sources = repository_rule(
     implementation = _worker_notice_sources_impl,
     attrs = {
         "codegraph_install": attr.label(allow_single_file = True, mandatory = True),
         "dockerfile": attr.label(allow_single_file = True, mandatory = True),
         "omp_pin": attr.label(allow_single_file = True, mandatory = True),
+        "_fetch": attr.label(default = Label("//bazel/images:fetch-notice.sh"), allow_single_file = True),
+        "_retry": attr.label(default = Label("//:.github/scripts/ci-retry.sh"), allow_single_file = True),
     },
 )

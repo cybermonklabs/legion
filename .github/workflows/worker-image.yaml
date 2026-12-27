@@ -15,10 +15,6 @@ permissions: {}
 jobs:
   publish:
     runs-on: ubuntu-24.04
-    # The safety timeout, unchanged. This job publishes the OCI archive that release.yaml's
-    # worker_image already built, so none of the retry ladder of
-    # packages/daemon/docker/worker.Dockerfile runs here; the arithmetic is beside that job's
-    # own timeout in release.yaml.
     timeout-minutes: 15
     environment:
       name: release

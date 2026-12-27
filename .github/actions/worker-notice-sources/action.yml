@@ -19,43 +19,9 @@ runs:
     - name: Build the worker notice source context
       shell: bash
       run: |
-        set -euo pipefail
-        . "$GITHUB_WORKSPACE/.github/scripts/ci-retry.sh"
         prefix="$RUNNER_TEMP/worker-notice-bazel-"
-        cache="$RUNNER_TEMP/worker-notice-repository-cache"
-        dist="$RUNNER_TEMP/worker-notice-distdir"
-        # Bazel makes no network request of its own here: --repository_disable_download leaves the
-        # warm repository cache as the only way a source can arrive, so a cache hit stages the
-        # notices offline and a miss fails rather than fetching unbounded and unclassified.
-        build() { bazel build --symlink_prefix="$prefix" --repository_cache="$cache" \
-          --repository_disable_download "$@"; }
-        if ! build //bazel/images:worker_notice_sources; then
-          # Cold cache. The list comes from the rule that only lists, so it downloads nothing, and
-          # every source is then fetched by the bounded helper, where an attempt has a real
-          # deadline and a refusal is read from curl's own status.
-          # The manifest build is the one invocation that does not carry
-          # --repository_disable_download. The manifest rule downloads nothing itself, but it reads
-          # the codegraph and Node pins, so it depends on an ordinary Bazel repository whose
-          # acquisition is the module graph's business and not one of the notice sources R1 covers.
-          # Blocking downloads here would leave a cold cache unable to produce the very list the
-          # cold path needs.
-          bazel build --symlink_prefix="$prefix" --repository_cache="$cache" \
-            //bazel/images:worker_notice_manifest
-          manifest="${prefix}bin/bazel/images/worker-notice-manifest.json"
-          mkdir -p "$dist"
-          flags=()
-          while IFS=$'\t' read -r url sha256 output dir; do
-            mkdir -p "$dist/$dir"
-            target="$dist/$dir/$(basename "$url")"
-            retry_fetch "the notice source $output" 120 -- \
-              curl -fsSL --connect-timeout 15 --max-time 110 -o "$target" "$url" >&2
-            printf '%s  %s\n' "$sha256" "$target" | sha256sum --check --strict --quiet
-            flags+=("--distdir=$dist/$dir")
-          done < <(jq -r '.[] | [.url, .sha256, .output, .distdir] | @tsv' "$manifest")
-          # Downloads stay disabled: --distdir is a local supplier, so Bazel checks each file
-          # against the sha256 the rule pins and still makes no request.
-          build "${flags[@]}" //bazel/images:worker_notice_sources
-        fi
+        bazel build --symlink_prefix="$prefix" --repository_cache="$RUNNER_TEMP/worker-notice-repository-cache" \
+          //bazel/images:worker_notice_sources
         mkdir "$RUNNER_TEMP/worker-notice-sources"
         tar -xf "${prefix}bin/bazel/images/worker-notice-sources.tar" -C "$RUNNER_TEMP/worker-notice-sources"
     - name: Save the worker notice repository cache on main
