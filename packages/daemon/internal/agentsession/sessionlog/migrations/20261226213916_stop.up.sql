@@ -1174,19 +1174,19 @@ begin
     if retired then
         return false;
     end if;
-    -- An inside right is the reaper's to take: the forker must be the process that consumed this
-    -- generation's reaper ticket, which the reaper recorded under its own credential. A tuple a
-    -- caller supplies grants nothing by itself.
+    -- An inside right belongs to the reaper the generation handed its ticket to, which is a
+    -- different process from the one that took the right to create it. The forker must be that
+    -- tracked child, and a tuple a caller supplies grants nothing by itself.
     if not held.outside then
         if not exists (select 1 from public.launch_tickets r
             where r.session_id = p_sid and r.incarnation = held.incarnation
                 and r.generation = held.generation and r.launch_kind = 'reaper'
-                and r.consumed_at is not null
-                and r.pid is not distinct from nullif(p_pid, 0)
-                and r.start_ticks is not distinct from nullif(p_start, 0)
-                and r.boot_id is not distinct from nullif(p_boot, '')
-                and r.pid_ns is not distinct from nullif(p_pid_ns, 0)
-                and r.cgroup_ns is not distinct from nullif(p_cgroup_ns, 0)) then
+                and r.closed_reason = 'handoff'
+                and r.child_pid is not distinct from nullif(p_pid, 0)
+                and r.child_start_ticks is not distinct from nullif(p_start, 0)
+                and r.child_boot_id is not distinct from nullif(p_boot, '')
+                and r.child_pid_ns is not distinct from nullif(p_pid_ns, 0)
+                and r.child_cgroup_ns is not distinct from nullif(p_cgroup_ns, 0)) then
             return false;
         end if;
     end if;
@@ -1202,7 +1202,8 @@ grant execute on function public.agentsession_consume_launch_ticket(uuid, text, 
 
 create function public.agentsession_close_launch_ticket(
     p_sid uuid, p_id text, p_reporter uuid, p_token text, p_attempt uuid, p_launcher uuid,
-    p_reason text, p_detail text
+    p_reason text, p_detail text, p_child_pid bigint, p_child_start bigint, p_child_boot text,
+    p_child_pid_ns bigint, p_child_cgroup_ns bigint
 ) returns boolean language plpgsql security definer set search_path = public, pg_temp as $$
 declare
     held public.launch_tickets%rowtype;
@@ -1222,12 +1223,15 @@ begin
         return held.closed_reason = p_reason and held.closed_detail is not distinct from nullif(p_detail, '');
     end if;
     update public.launch_tickets set state = 'closed', closed_reason = p_reason,
-        closed_detail = nullif(p_detail, '') where attempt_id = p_attempt;
+        closed_detail = nullif(p_detail, ''), child_pid = nullif(p_child_pid, 0),
+        child_start_ticks = nullif(p_child_start, 0), child_boot_id = nullif(p_child_boot, ''),
+        child_pid_ns = nullif(p_child_pid_ns, 0), child_cgroup_ns = nullif(p_child_cgroup_ns, 0)
+    where attempt_id = p_attempt;
     return true;
 end
 $$;
-revoke execute on function public.agentsession_close_launch_ticket(uuid, text, uuid, text, uuid, uuid, text, text) from public;
-grant execute on function public.agentsession_close_launch_ticket(uuid, text, uuid, text, uuid, uuid, text, text) to agentsession_executor;
+revoke execute on function public.agentsession_close_launch_ticket(uuid, text, uuid, text, uuid, uuid, text, text, bigint, bigint, text, bigint, bigint) from public;
+grant execute on function public.agentsession_close_launch_ticket(uuid, text, uuid, text, uuid, uuid, text, text, bigint, bigint, text, bigint, bigint) to agentsession_executor;
 
 create function public.agentsession_confirm_drained(
     p_sid uuid, p_id text, p_reporter uuid, p_token text, p_request bigint, p_incarnation uuid,
@@ -1313,6 +1317,61 @@ $$;
 revoke execute on function public.agentsession_settle_reaper(uuid, text, bigint) from public;
 grant execute on function public.agentsession_settle_reaper(uuid, text, bigint)
     to agentsession_gateway, agentsession_driver, agentsession_executor;
+
+alter table public.launch_tickets
+    add column child_pid bigint,
+    add column child_start_ticks bigint,
+    add column child_boot_id text,
+    add column child_pid_ns bigint,
+    add column child_cgroup_ns bigint;
+
+create function public.agentsession_retire_directory(p_host text, p_dir text, p_taker text)
+returns bigint language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    claimant uuid;
+    made bigint;
+begin
+    select s.id into claimant from public.sessions s
+    where s.workspace is not null and s.workspace ->> 'executor_id' = p_host
+        and (s.workspace ->> 'dir' = p_dir or s.workspace ->> 'dir' like p_dir || '/%'
+            or p_dir like (s.workspace ->> 'dir') || '/%')
+    limit 1;
+    if claimant is not null then
+        raise sqlstate 'P1018' using message = format('session %s claims a directory under %s', claimant, p_dir);
+    end if;
+    if exists (select 1 from public.directory_retirements r where r.host = p_host and r.ended_at is null
+        and (r.directory = p_dir or r.directory like p_dir || '/%' or p_dir like r.directory || '/%')) then
+        raise sqlstate 'P1009' using message = format('a retirement of %s is unfinished', p_dir);
+    end if;
+    insert into public.directory_retirements (host, directory, taker)
+    values (p_host, p_dir, p_taker) returning directory_retirements.id into made;
+    return made;
+end
+$$;
+revoke execute on function public.agentsession_retire_directory(text, text, text) from public;
+grant execute on function public.agentsession_retire_directory(text, text, text)
+    to agentsession_gateway, agentsession_driver;
+
+create function public.agentsession_finish_retire(p_id bigint, p_removed boolean, p_taker text)
+returns boolean language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    holder text;
+begin
+    select taker into holder from public.directory_retirements where id = p_id for update;
+    if not found then
+        return false;
+    end if;
+    if holder <> p_taker then
+        raise sqlstate 'P1019' using message = format('the retirement belongs to %s', holder);
+    end if;
+    update public.directory_retirements set ended_at = clock_timestamp(), removed = p_removed
+    where id = p_id and ended_at is null;
+    return true;
+end
+$$;
+revoke execute on function public.agentsession_finish_retire(bigint, boolean, text) from public;
+grant execute on function public.agentsession_finish_retire(bigint, boolean, text)
+    to agentsession_gateway, agentsession_driver;
 
 -- agentsession-stop-upgrade
 alter table public.sessions drop column state, drop column close_pending,

@@ -79,14 +79,30 @@ func TestLateChildResultSettledAtDelivery(t *testing.T) {
 	ctx := testwait.Context(t)
 	l := openLog(t, time.Minute)
 	parent := newSession(t, l)
-	parentEpoch := acquire(t, l, parent, "parent-driver")
-	child, err := l.CreateWithOpts(ctx, testOwner, SessionSpec{Parent: &parent, Agent: "implementer",
-		AgentDigest: "sha256:test", Depth: 1}, CreateOpts{ParentEpoch: &parentEpoch})
+	dir, err := canonicalDirectory(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	parentEpoch := acquire(t, l, parent, "parent-driver")
+	child, err := l.CreateWithOpts(ctx, testOwner, SessionSpec{Parent: &parent, Agent: "implementer",
+		AgentDigest: "sha256:test", Depth: 1, Workspace: &event.WorkspaceRef{ExecutorID: "late-result-exec", Dir: dir}},
+		CreateOpts{ParentEpoch: &parentEpoch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	incarnation, err := l.RegisterExecutor(ctx, testRegistration(Executor{
+		ID: "late-result-exec", URL: "http://127.0.0.1:1", Token: "test"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := openGenerationFor(t, l, child, "late-result-exec", dir, incarnation)
+	start.CallID, start.CgroupID = "call-1", 91
 	childEpoch := acquire(t, l, child, "child-driver")
-	mustWrite(t, l, child, childEpoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}))
+	mustWrite(t, l, child, childEpoch,
+		mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}),
+		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
+			Turn: 1, CallID: "call-1", Name: "bash", Placement: event.PlacementExecutor}),
+		mustEvent(t, event.KindToolStarted, event.AuthorExecutor, start))
 	request, _ := mustAppend(t, l, child, mustEvent(t, event.KindStopRequested, event.AuthorGateway,
 		event.StopRequested{DeliveryID: "stop-child", Reason: "test"}), AppendOpts{})
 

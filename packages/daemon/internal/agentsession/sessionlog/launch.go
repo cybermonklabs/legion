@@ -95,24 +95,27 @@ func (l *PG) ConsumeLaunchTicket(ctx context.Context, sid uuid.UUID, reporter Ex
 	return granted, nil
 }
 
-// AbortLaunchTicket closes a right with the proof that no fork can follow it.
+// AbortLaunchTicket closes a right with the proof that no fork can follow it. It is also the
+// close for a consumed right whose child never came to exist.
 func (l *PG) AbortLaunchTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, attemptID, launcherID uuid.UUID, proof string) error {
-	return l.closeTicket(ctx, sid, reporter, attemptID, launcherID, "abort", proof)
+	return l.closeTicket(ctx, sid, reporter, attemptID, launcherID, "abort", proof, Forker{})
 }
 
-// HandoffLaunchTicket closes a right against the child it became. The generation still owes the
-// evidence that the child ended.
-func (l *PG) HandoffLaunchTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, attemptID, launcherID uuid.UUID, child string) error {
-	return l.closeTicket(ctx, sid, reporter, attemptID, launcherID, "handoff", child)
+// HandoffLaunchTicket closes a right against the child it became, whose identity the holder read
+// from that child itself. The generation still owes the evidence that the child ended, and an
+// inside right of that generation is granted only to this child.
+func (l *PG) HandoffLaunchTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, attemptID, launcherID uuid.UUID, detail string, child Forker) error {
+	return l.closeTicket(ctx, sid, reporter, attemptID, launcherID, "handoff", detail, child)
 }
 
-func (l *PG) closeTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, attemptID, launcherID uuid.UUID, reason, detail string) error {
+func (l *PG) closeTicket(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, attemptID, launcherID uuid.UUID, reason, detail string, child Forker) error {
 	var closed bool
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 		if err := tx.QueryRow(ctx, pg.Write(`select public.agentsession_close_launch_ticket(
-				$1, $2, $3, $4, $5, $6, $7, $8)`,
+				$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 			sid, reporter.ExecutorID, reporter.Incarnation, reporter.Token, attemptID, launcherID,
-			reason, detail)).Scan(&closed); err != nil {
+			reason, detail, int64(child.PID), child.StartTicks, child.BootID,
+			int64(child.PIDNamespace), int64(child.CgroupNamespace))).Scan(&closed); err != nil {
 			return err
 		}
 		if !closed {

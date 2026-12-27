@@ -66,8 +66,14 @@ func registeredToolWorkspace(t *testing.T, l *PG, id string) (uuid.UUID, event.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A tool starts only in a generation its reaper opened, and an inside right is the reaper's
-	// to take, so the fixture opens generation 1 and consumes its reaper ticket as the reaper.
+	return sid, openGenerationFor(t, l, sid, id, dir, incarnation)
+}
+
+// openGenerationFor opens generation 1 of an executor on a session the way production does: the
+// executor takes the right to create its reaper, then hands that right to the reaper it started.
+func openGenerationFor(t *testing.T, l *PG, sid uuid.UUID, id, dir string, incarnation uuid.UUID) event.ToolStarted {
+	t.Helper()
+	ctx := testwait.Context(t)
 	epoch := acquire(t, l, sid, "fixture")
 	reporter := ExecutorCredential{ExecutorID: id, Incarnation: incarnation, Token: "test"}
 	reaper := fixtureReaperRequest(sid, id)
@@ -75,19 +81,29 @@ func registeredToolWorkspace(t *testing.T, l *PG, id string) (uuid.UUID, event.T
 		t.Fatalf("open the fixture's generation: %v", err)
 	}
 	if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, reaper.AttemptID, reaper.LauncherID,
-		reaperForker()); err != nil || !granted {
-		t.Fatalf("the fixture's reaper took its own right: %v, %v", granted, err)
+		executorForker()); err != nil || !granted {
+		t.Fatalf("the executor took the right to create its reaper: %v, %v", granted, err)
+	}
+	if err := l.HandoffLaunchTicket(ctx, sid, reporter, reaper.AttemptID, reaper.LauncherID,
+		"reaper", reaperForker()); err != nil {
+		t.Fatalf("hand the fixture's reaper ticket to the reaper: %v", err)
 	}
 	if err := l.Release(ctx, sid, epoch); err != nil {
 		t.Fatal(err)
 	}
-	return sid, event.ToolStarted{ExecutorID: id, WorkspaceDir: dir, Generation: 1,
+	return event.ToolStarted{ExecutorID: id, WorkspaceDir: dir, Generation: 1,
 		ExecutorIncarnation: incarnation.String()}
 }
 
 // reaperForker is the identity the fixture's reaper records when it takes its own fork right.
 func reaperForker() Forker {
 	return Forker{PID: 4100, StartTicks: 991, BootID: "boot-1", PIDNamespace: 4026531836, CgroupNamespace: 4026531835}
+}
+
+// executorForker is the executor's own process, which takes the right to create the reaper and
+// is never the process that forks a tool.
+func executorForker() Forker {
+	return Forker{PID: 4040, StartTicks: 77, BootID: "boot-1", PIDNamespace: 4026531836, CgroupNamespace: 4026531835}
 }
 
 // fixtureReaperRequest is the reaper reservation registeredToolWorkspace takes, named so that a

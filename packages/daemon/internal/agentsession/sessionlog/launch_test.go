@@ -178,11 +178,7 @@ func TestDrainWaitsForEveryOutsideRight(t *testing.T) {
 	if _, err := l.ConfirmDrained(ctx, sid, reporter, drain); !errors.Is(err, ErrNotDrained) {
 		t.Fatalf("a drain while an outside right can fork: %v, want ErrNotDrained", err)
 	}
-	fixtureReaper := fixtureReaperRequest(sid, reporter.ExecutorID)
-	if err := l.AbortLaunchTicket(ctx, sid, reporter, fixtureReaper.AttemptID, fixtureReaper.LauncherID, "the fixture's reaper ended"); err != nil {
-		t.Fatalf("close the fixture's reaper right: %v", err)
-	}
-	if err := l.HandoffLaunchTicket(ctx, sid, reporter, helper.AttemptID, helper.LauncherID, "child-1"); err != nil {
+	if err := l.HandoffLaunchTicket(ctx, sid, reporter, helper.AttemptID, helper.LauncherID, "child-1", testForker(5151)); err != nil {
 		t.Fatalf("handoff: %v", err)
 	}
 	first, err := l.ConfirmDrained(ctx, sid, reporter, drain)
@@ -224,11 +220,7 @@ func TestAnUnchallengedReportIsRefusedAndSettlementIsTheAggregate(t *testing.T) 
 	startSeq := mustWrite(t, l, sid, epoch, started)[0]
 	request, _ := mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway,
 		event.StopRequested{DeliveryID: "stop-settle", Reason: "test"}), AppendOpts{})
-	fixtureReaper := fixtureReaperRequest(sid, reporter.ExecutorID)
-	if err := l.AbortLaunchTicket(ctx, sid, reporter, fixtureReaper.AttemptID, fixtureReaper.LauncherID, "the fixture's reaper ended"); err != nil {
-		t.Fatalf("close the fixture's reaper right: %v", err)
-	}
-	if err := l.HandoffLaunchTicket(ctx, sid, reporter, req.AttemptID, req.LauncherID, "call-1"); err != nil {
+	if err := l.HandoffLaunchTicket(ctx, sid, reporter, req.AttemptID, req.LauncherID, "call-1", testForker(6101)); err != nil {
 		t.Fatal(err)
 	}
 	drain, err := l.ConfirmDrained(ctx, sid, reporter, DrainRequest{
