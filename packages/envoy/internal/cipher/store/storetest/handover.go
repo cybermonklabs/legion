@@ -109,6 +109,7 @@ func (h *handover) copyTemplate(t testing.TB, admin *testdb.AdminPool, server ur
 	}
 	ctx, cancel := untilGiveUp(t)
 	defer cancel()
+	defer testdb.Cost("learn", database.name, time.Now(), "")
 	state, err := readPristine(ctx, testdb.DatabaseURL(server, database.name), h.mark)
 	if err != nil {
 		t.Fatalf("read the template's state on its first copy: %v", err)
@@ -131,7 +132,9 @@ func (h *handover) reuse(t testing.TB, admin *testdb.AdminPool, server url.URL) 
 		database := h.idle[0]
 		h.idle = h.idle[1:]
 		h.mu.Unlock()
+		began := time.Now()
 		refused := h.template.handOn(t, admin, server, &database)
+		testdb.Cost("hand-over", database.name, began, refused)
 		if refused == "" {
 			return database, true
 		}
@@ -144,9 +147,13 @@ func (p *pristine) handOn(t testing.TB, admin *testdb.AdminPool, server url.URL,
 	t.Helper()
 	ctx, cancel := untilGiveUp(t)
 	defer cancel()
-	if left := openSessions(ctx, t, admin, database.name, time.Second); left != 0 {
+	began := time.Now()
+	left := openSessions(ctx, t, admin, database.name, time.Second)
+	testdb.Cost("h.sessions", database.name, began, "")
+	if left != 0 {
 		return fmt.Sprintf("the test before left %d session(s) open in it", left)
 	}
+	began = time.Now()
 	next, err := testdb.NewDatabaseName("broker_test")
 	if err != nil {
 		return err.Error()
@@ -154,6 +161,7 @@ func (p *pristine) handOn(t testing.TB, admin *testdb.AdminPool, server url.URL,
 	admin.Do(t, database.name, func(conn *pgx.Conn, _ string) {
 		_, err = conn.Exec(ctx, "alter database "+pgx.Identifier{database.name}.Sanitize()+" rename to "+pgx.Identifier{next}.Sanitize())
 	})
+	testdb.Cost("h.rename", database.name, began, "")
 	if err != nil {
 		return "rename it: " + err.Error()
 	}
@@ -161,17 +169,23 @@ func (p *pristine) handOn(t testing.TB, admin *testdb.AdminPool, server url.URL,
 	if refused := p.reset(ctx, testdb.DatabaseURL(server, next), database.newestRole); refused != "" {
 		return refused
 	}
+	began = time.Now()
 	openSessions(ctx, t, admin, next, testdb.NoDeadlineConnectTimeout)
+	testdb.Cost("h.closed", next, began, "")
 	return ""
 }
 
 func (p *pristine) reset(ctx context.Context, databaseURL string, roleBefore uint32) (refused string) {
+	began := time.Now()
 	conn, err := connectOnce(ctx, databaseURL)
+	testdb.Cost("h.connect", "", began, "")
 	if err != nil {
 		return "connect to it: " + err.Error()
 	}
 	defer conn.Close(ctx)
+	began = time.Now()
 	emptied, err := p.restore(ctx, conn)
+	testdb.Cost("h.restore", "", began, fmt.Sprintf("%d tables", len(emptied)))
 	if err != nil {
 		return err.Error()
 	}
@@ -179,7 +193,9 @@ func (p *pristine) reset(ctx context.Context, databaseURL string, roleBefore uin
 	for _, table := range emptied {
 		read += " union all select 'rows left in " + table + "', count(*)::text from " + table + " having count(*) > 0"
 	}
+	began = time.Now()
 	state, err := readState(ctx, conn, read)
+	testdb.Cost("h.state", "", began, "")
 	if err != nil {
 		return err.Error()
 	}
