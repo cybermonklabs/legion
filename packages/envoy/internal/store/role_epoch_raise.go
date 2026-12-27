@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -10,7 +11,7 @@ import (
 
 func OpenRoleClaims(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registry, error) {
 	opts := newOpenOpts(options)
-	js, err := conn.JetStream(nats.MaxWait(opts.requestWait))
+	js, err := bus.JetStreamOn(conn, nats.MaxWait(opts.requestWait))
 	if err != nil {
 		return nil, err
 	}
@@ -25,7 +26,7 @@ type HolderEpochRaise struct {
 	Raised     int
 	Changed    int
 	Unreadable int
-	Failed     int
+	Failures   []error
 }
 
 func (r *Registry) RaiseHolderEpochs(ctx context.Context) (HolderEpochRaise, error) {
@@ -34,6 +35,9 @@ func (r *Registry) RaiseHolderEpochs(ctx context.Context) (HolderEpochRaise, err
 		return HolderEpochRaise{}, err
 	}
 	var result HolderEpochRaise
+	fail := func(role string, err error) {
+		result.Failures = append(result.Failures, fmt.Errorf("raise role %s's holder epoch: %w", role, err))
+	}
 	for _, scanned := range claims {
 		if scanned.Err != nil {
 			result.Unreadable++
@@ -42,14 +46,14 @@ func (r *Registry) RaiseHolderEpochs(ctx context.Context) (HolderEpochRaise, err
 		claim := scanned.Claim
 		newEpoch, _, err := r.raiseHolderEpoch(ctx, claim.epochFloor())
 		if err != nil {
-			result.Failed++
+			fail(scanned.Role, err)
 			continue
 		}
 		raised := claim
 		applyRaisedEpoch(&raised, newEpoch)
 		data, err := encodeRoleClaim(raised)
 		if err != nil {
-			result.Failed++
+			fail(scanned.Role, err)
 			continue
 		}
 		viewEpoch := r.roleViewEpoch()
@@ -59,14 +63,14 @@ func (r *Registry) RaiseHolderEpochs(ctx context.Context) (HolderEpochRaise, err
 		})
 		switch {
 		case !answered:
-			result.Failed++
+			fail(scanned.Role, err)
 		case err == nil:
 			r.setOwnRoleHolder(scanned.Role, raised.HolderSessionID, revision, viewEpoch)
 			result.Raised++
 		case bus.IsCASConflict(err), errors.Is(err, nats.ErrKeyNotFound):
 			result.Changed++
 		default:
-			result.Failed++
+			fail(scanned.Role, err)
 		}
 	}
 	return result, nil

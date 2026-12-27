@@ -257,14 +257,7 @@ func (kv stalledSessionGetKV) Get(key string) (natsgo.KeyValueEntry, error) {
 
 func callPastStalledReads(t *testing.T, rig *edgeRig, fake *clocktest.Fake, began *testwait.Stream[stalledRead], method, token, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	request := brokerTokenRequest(t, rig.caller, method, path, token, body)
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		recorder := httptest.NewRecorder()
-		rig.handler.ServeHTTP(recorder, request)
-		answered <- recorder
-		began.Add(stalledRead{})
-	}()
+	answered := rig.callBesideStall(t, began, method, token, path, body)
 	asked := method + " " + path
 	for {
 		read := testwait.Next(t, "a read of the stalled session under "+asked+" to begin, or the answer to it", began, func(stalledRead) bool { return true })
