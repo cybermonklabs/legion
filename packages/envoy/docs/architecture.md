@@ -2478,7 +2478,7 @@ Its first delivery is sent back for `ENVOY_UNPLACEABLE_RETRY_WINDOW` (default 60
 A later delivery of a message younger than that wait is sent back for the rest of it, counted from when the stream stored the message: a pod that took the message over may be the first to handle it.
 The handler's last try does not wait.
 It is the server's 200th delivery (`durableMaxDeliver`), or the 20th or a later one (`consumerMaxDeliver`) in a receive term at least five minutes old (`lastTry`).
-In a younger term a message with 20 deliveries or more goes back for 30 s, because a connection that died can have spent those deliveries unseen.
+In a younger term a message with 20 deliveries or more that has to go back waits 30 s, because a connection that died can have spent those deliveries unseen.
 When the session still has no record at a delivery after the wait, the listener decides the message (`decideNoRecordAgentMessage`): a listener whose user holds the session consumers' calls reads the
 session's consumer first, and a message that consumer took before the session went is acknowledged
 and counted `skipped` with no wake. The listener beside envoy-dispatch makes no such read: it

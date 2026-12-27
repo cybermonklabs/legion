@@ -160,9 +160,9 @@ The server and the handler each have a limit on the deliveries of one message.
 The server's is `MaxDeliver` (`durableMaxDeliver`, 200): it drops a message at that count, and it also counts the deliveries it sends to a connection that died without closing, one per ack wait.
 At 200 that takes 20 minutes, longer than a hub with nats-server's default pings keeps such a connection.
 The handler's is 20 (`consumerMaxDeliver`), and it holds only in a receive term at least five minutes old (`lastTry`, `delivery.go`), since a new term can first see a message with its deliveries already spent on a dead connection.
-In a younger term a message with 20 deliveries or more goes back for 30 s, whatever its wait.
+In a younger term a message with 20 deliveries or more that has to go back waits 30 s, whatever its wait would be.
 A try that is the last by either limit ends the message: if it fails, the listener acknowledges the message and logs a WARN, `listener ended a message whose last try failed` where no line of the failure itself says so.
-A stop's hand-back is no try: it gives such a message to the next holder too.
+A stop's hand-back is no try: below the server's limit it gives such a message to the next holder too.
 A listener without a lease keeps its term across a reconnect in place, so a message whose deliveries a cut link spent gets one try there.
 
 The listener needs nats-server v2.15.0 or later, and the production hubs run v2.15.4 (the deployment's `nats:2.15.4-alpine`, and the clustered hub's chart).

@@ -77,19 +77,22 @@ func TestALeaseWhoseOwnLinkGoesSilentRenewsItsRecordAgainWithinSeconds(t *testin
 // A connection that goes silent keeps the durable's deliver subject subscribed until the server's
 // pings end it, minutes later on a hub with default pings, and the server spends one delivery of
 // each message on it per ack wait. The row shortens the ack wait while the link is silent, so the
-// message spends more deliveries there than the handler's own limit in a moment. The relay still
-// passes on the first bytes a client sends after the stall, so the lost pod sends some at once:
-// the unsubscribe it sends when its lease lapses must not reach the server.
+// message spends more deliveries there than the handler's own limit in a moment. No unsubscribe of
+// the lost pod may reach the server: its lease clock is held, so its term does not lapse before the
+// stall, and it sends other bytes right after it, since the relay still passes on the first ones.
 func TestAMessageOutlivesADeadConnectionThatSpentMoreThanTwentyDeliveries(t *testing.T) {
 	t.Parallel()
 	const machineID = "box-dead-connection"
 	uri := testnats.URL(t)
 	relay := testnats.StartStallRelay(t, uri)
-	lost := startReceiverRig(t, relay.URL(), machineID, "pod-lost", func(_ context.Context, msg *natsgo.Msg) {
+	lost := startReceiverRigOnHeldLeaseClock(t, relay.URL(), machineID, "pod-lost", func(_ context.Context, msg *natsgo.Msg) {
 		t.Errorf("the lost pod handled %q behind its silent link", msg.Data)
 	}, testReceiveTiming(), testLeaseTiming())
 	lost.awaitState(t, receiveActive, 10*time.Second)
-	t.Cleanup(relay.Move)
+	t.Cleanup(func() {
+		lost.lease.bucket().Conn().Close()
+		lost.client.Connection().Close()
+	})
 	owner := connectStreamOwner(t, uri)
 	durable, err := owner.JS().ConsumerInfo(bus.Stream, lost.consumer)
 	if err != nil {

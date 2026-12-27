@@ -141,7 +141,7 @@ func TestAStopThatCancelsAMessageToASessionWithNoRecordStillStoresItsOneWake(t *
 	}{
 		{name: "the first delivery, which still owes its wait", delivered: 1},
 		{name: "an early delivery past its wait", delivered: 2},
-		{name: "the handler's last try", delivered: consumerMaxDeliver},
+		{name: "the server's last delivery", delivered: durableMaxDeliver},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

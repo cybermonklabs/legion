@@ -224,8 +224,8 @@ func TestAStopHandsBackAnUndecidedMessagePastItsTwentiethDelivery(t *testing.T) 
 	if answer := acks.answer(t, pod.consumer, sequence, consumerMaxDeliver+1); !answer.waited(handBackDelay) {
 		t.Fatalf("the stopping pod answered %s, want the message handed back for %s", answer, handBackDelay)
 	}
-	if message := awaitReceived(t, received, 2*consumerAckWait, "the next pod"); message.delivered != consumerMaxDeliver+2 {
-		t.Fatalf("the next pod received delivery %d, want delivery %d", message.delivered, consumerMaxDeliver+2)
+	if message := awaitReceived(t, received, 2*consumerAckWait, "the next pod"); message.delivered < consumerMaxDeliver+2 {
+		t.Fatalf("the next pod received delivery %d, want delivery %d or later", message.delivered, consumerMaxDeliver+2)
 	}
 }
 

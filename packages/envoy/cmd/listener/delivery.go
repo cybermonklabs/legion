@@ -866,7 +866,8 @@ func fanoutRefusalOutcome(sessionID string, item contracts.Envelope, verdict fol
 func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	items := cfg.registry.Match(cfg.machineID, item.Topic)
 	if reportFollowedWakes(cfg, message, item, items) {
-		cfg.retryFailed(message, item)
+		cfg.messagesNAKed.Inc()
+		message.finalize(true)
 		return
 	}
 	if len(items) == 0 {
