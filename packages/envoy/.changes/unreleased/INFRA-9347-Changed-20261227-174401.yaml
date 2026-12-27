@@ -1,0 +1,11 @@
+kind: Changed
+body: >-
+  The approvalreaders and itemwriters analyzers, and the route reader the code rules about routes
+  share, read their per-package lists from tables in the packages they cover
+  (approvalreaders_exemptions.go, itemwriters_exemptions.go, and package api's routes_exemptions.go)
+  rather than from the shared analyzer executable, so a new entry no longer rebuilds it.
+  They still reject unlisted sites and stale entries, and now also reject repeated, ambiguous and
+  invalid entries. Package-owned tables must remain in the typed Go build.
+time: 2026-12-27T17:44:01Z
+custom:
+  Issue: INFRA-9347

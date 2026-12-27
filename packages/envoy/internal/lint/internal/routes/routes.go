@@ -63,82 +63,18 @@ var readFields = map[string][]string{
 	"routeRow":  {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey},
 }
 
-// Unmodelled is each field of routeDecl and routeRow the reader leaves unread, by its struct, with
-// why no rule about routes depends on it: none changes a route's method, pattern, handler or
-// scopes, the versions that serve it, whether the decoder reads it, its query and body types, or
-// whether register keys it. The reader lists as unreadable each field of either struct that it
-// neither reads nor names here, so a field that comes to decide one of those, as NoRequestKey
-// decides keyedMethod, is reported by every rule about routes until the reader reads it.
-var Unmodelled = map[string]map[string]string{
-	"routeDecl": {
-		"Auth":                  "who may call the route, which its handler checks",
-		"OAuthAlternative":      "the rule a credential may meet instead of OAuthScopes (controllerRule), which gateRouteScopes applies",
-		"Description":           "the route's prose",
-		"VariesOnAsks":          "that its answer depends on the Dispatch-Asks header",
-		"Successor":             "the /api/v2 route its Link header names",
-		"WriteClass":            "the write class the project check reads",
-		"ID":                    "what the {id} of its pattern names",
-		"Read":                  "the read class of a GET route",
-		"ResultsScope":          "that a results token may call it",
-		"DeploysScope":          "that a deploy-only token may call it, which the limited-token gate checks",
-		"CreatesCredential":     "that a box sign-in with approve cannot call it",
-		"ApproveOnly":           "that an approve-only token may call it",
-		"ApproveState":          "the state an approve-only token may send its successor",
-		"ApproveApprovalAsks":   "that an approve-only token may answer an approval request",
-		"Sight":                 "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
-		"ResolvesQueryIDPrefix": "that its handler answers a short id its query names, which two items or more carry, 409 ID_AMBIGUOUS",
-		"Delegation":            "the one text answer operation a delegated token may call on it, and on its successor",
-		"DelegationState":       "the one state of a successor with several that a delegated token may send",
-		"DelegationRead":        "that a delegated token may call this computation, which stores nothing",
-		"WritesContent":         "that it writes a document's content, which the delete-count check and its tests read",
-	},
-	"routeRow": {
-		"Auth":                    "who may call the route, which its handler checks",
-		"OAuthAlternative":        "the rule a credential may meet instead of OAuthScopes (controllerRule), which gateRouteScopes applies",
-		"Description":             "the route's prose",
-		"VariesOnAsks":            "that its answer depends on the Dispatch-Asks header",
-		"Resource":                "the noun its path names",
-		"Kind":                    "what its resource is",
-		"Key":                     "the path segments that name one item",
-		"TimeFields":              "the time fields a windowed read takes",
-		"Position":                "the field a log's after and before read",
-		"CrossProject":            "that it reads across projects",
-		"Refusals":                "the refusals it answers",
-		"List":                    "a list's limit bounds",
-		"Authorities":             "the scopes one value of a request needs beside OAuthScopes",
-		"CreatesCredential":       "that a box sign-in with approve cannot call it",
-		"CreatesCredentialStates": "the states of it a box sign-in with approve cannot call",
-		"DelegationRead":          "that a delegated token may call this computation, which stores nothing, at each version that mounts the row",
-		"Scope":                   "the write class the project check reads",
-		"ProjectOf":               "the path object whose project its write belongs to",
-		"SessionPath":             "the path value that names the session its write belongs to",
-		"NoSession":               "that the decoder refuses the implicit session query key and OpenAPI omits it; querykeys exempts the key independently of the route's query type",
-		"IDs":                     "what the {id} of its pattern names",
-		"Read":                    "the read class of a GET route",
-		"CallerIntrospection":     "that every credential class reaches it",
-		"DeploysScope":            "that a deploy-only token may call it, which the limited-token gate checks",
-		"CLI":                     "the commands that call it",
-		"NoCommand":               "why no command calls it",
-		"DataChecks":              "the checks its handler makes on the data, for clients",
-		"BodyLimit":               "the largest body it reads",
-		"RefusesClosedOwner":      "that an owner's closed state refuses its upload",
-		"AuthorizeRequestKey":     "the caller and request checks before the route judges a key",
-		"AuthorizeStoredSuccess":  "the visibility check before releasing a kept keyed success",
-		"Replay":                  "how a repeat of its keyed write is answered",
-		"Reread":                  "how a repeat of its keyed write is read again",
-		"Resumes":                 "that its keyed write commits its steps one by one",
-		"RefuseKey":               "how its keyed write refuses a key",
-		"KeyedFor":                "the recovery a body variant of its keyed write selects",
-		"AnswerHoldsSecret":       "that its answer carries a credential, which no key keeps",
-		"DocumentOwner":           "whose documents its path looks a slug up among",
-		"WritesContent":           "that it writes a document's content, which the delete-count check and its tests read",
-		"Sight":                   "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
-		"AdminsReach":             "that an administrator reaches whatever project its path names, which the sight gate holds and register checks (sightClassRefusals)",
-		"AccessAccountsReach":     "that an access account reaches whatever project its path names, which the sight gate holds and register checks (sightClassRefusals)",
-		"PrivacyStoresReach":      "that a listed store reaches the project its path names, which the sight gate holds and register checks (sightClassRefusals)",
-		"ProjectScopedCallers":    "that every caller holds a project-scoped credential, which the route tour reads",
-	},
-}
+// ExemptionFile is package api's table of each field of routeDecl and routeRow the reader leaves
+// unread: a //routes:exempt row names the struct, the field and why no rule about routes depends
+// on it, since none changes a route's method, pattern, handler or scopes, the versions that serve
+// it, whether the decoder reads it, its query and body types, or whether register keys it. The
+// reader lists as unreadable each field of either struct that it neither reads nor finds a row
+// for, so a field that comes to decide one of those, as NoRequestKey decides keyedMethod, is
+// reported by every rule about routes until the reader reads it. It lists as unreadable, too, a
+// table the typed build leaves out or the reader cannot read, and a row that is invalid, repeats
+// another, names a field the reader reads, or names no field of its struct.
+const ExemptionFile = "routes_exemptions.go"
+
+const exemptionDirective = "//routes:exempt"
 
 // Analyzer reads the route table of package api, and carries it to every package that imports
 // one carrying it.
@@ -208,10 +144,11 @@ func (d *Declaration) Unknown(field string) bool {
 }
 
 // Unread is each call of declareRoute or declareRow the reader could not read as a declaration at
-// all, each of the two functions the package does not declare and each field of routeDecl and
-// routeRow it neither reads nor names in Unmodelled (Table.Unreadable), then each field it could
-// not read of each declaration of the table that is one of fields, in the table's order and then
-// each declaration's: what a rule that reads those fields reports, never passing a row over.
+// all, each of the two functions the package does not declare, each field of routeDecl and
+// routeRow it neither reads nor names in package api's ExemptionFile and each fault of that table
+// (Table.Unreadable), then each field it could not read of each declaration of the table that is
+// one of fields, in the table's order and then each declaration's: what a rule that reads those
+// fields reports, never passing a row over.
 func (t *Table) Unread(fields ...string) iter.Seq[Unread] {
 	return func(yield func(Unread) bool) {
 		for _, unread := range t.Unreadable {
@@ -479,28 +416,86 @@ func (r *reader) table() {
 	for index := range r.result.Declared {
 		r.result.Declared[index].Declaration = &r.result.Table.Declarations[index]
 	}
+	unmodelled := r.unmodelled()
 	for _, name := range []string{"routeDecl", "routeRow"} {
-		r.coverFields(name)
+		r.coverFields(name, unmodelled[name])
 	}
 }
 
-func (r *reader) coverFields(name string) {
+// structOf is the struct type package api declares as name, or nil.
+func (r *reader) structOf(name string) *types.Struct {
 	declared, ok := r.pass.Pkg.Scope().Lookup(name).(*types.TypeName)
 	if !ok {
-		return
+		return nil
 	}
-	shape, ok := declared.Type().Underlying().(*types.Struct)
-	if !ok {
+	shape, _ := declared.Type().Underlying().(*types.Struct)
+	return shape
+}
+
+// unmodelled reads package api's ExemptionFile into the fields of routeDecl and routeRow its rows
+// name, by struct. Each fault it finds is unreadable, and a table it cannot read names no field.
+func (r *reader) unmodelled() map[string]map[string]bool {
+	rows, problem := astread.ReadPackageTable(r.pass, ExemptionFile, exemptionDirective, 3)
+	if problem != nil {
+		r.unreadable(problem.At, problem.Message)
+		return nil
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	if table := r.site(rows[0].At); table.Path != strings.TrimPrefix(APIPackage, report.ModulePath+"/")+"/"+ExemptionFile {
+		r.unreadable(rows[0].At, fmt.Sprintf("%s must be in package api's own directory", ExemptionFile))
+		return nil
+	}
+	unmodelled := map[string]map[string]bool{}
+	seen := map[[2]string]bool{}
+	for _, row := range rows {
+		name, field := row.Fields[0], row.Fields[1]
+		read, known := readFields[name]
+		switch {
+		case !known:
+			r.unreadable(row.At, fmt.Sprintf("a row of %s names %q, which is neither routeDecl nor routeRow", ExemptionFile, name))
+			continue
+		case slices.Contains(read, field):
+			r.unreadable(row.At, fmt.Sprintf("a row of %s names %s's field %s, which the route reader reads: take the row out", ExemptionFile, name, field))
+			continue
+		case seen[[2]string{name, field}]:
+			r.unreadable(row.At, fmt.Sprintf("%s repeats its row for %s's field %s", ExemptionFile, name, field))
+			continue
+		}
+		seen[[2]string{name, field}] = true
+		declared := false
+		if shape := r.structOf(name); shape != nil {
+			for index := range shape.NumFields() {
+				declared = declared || shape.Field(index).Name() == field
+			}
+		}
+		if !declared {
+			r.unreadable(row.At, fmt.Sprintf("a row of %s names %s's field %s, which package api's %s does not declare: take the row out, or name the field it means",
+				ExemptionFile, name, field, name))
+			continue
+		}
+		if unmodelled[name] == nil {
+			unmodelled[name] = map[string]bool{}
+		}
+		unmodelled[name][field] = true
+	}
+	return unmodelled
+}
+
+func (r *reader) coverFields(name string, unmodelled map[string]bool) {
+	shape := r.structOf(name)
+	if shape == nil {
 		return
 	}
 	for index := range shape.NumFields() {
 		field := shape.Field(index)
-		if _, unmodelled := Unmodelled[name][field.Name()]; unmodelled || slices.Contains(readFields[name], field.Name()) {
+		if unmodelled[field.Name()] || slices.Contains(readFields[name], field.Name()) {
 			continue
 		}
-		r.unreadable(field.Pos(), fmt.Sprintf("%s's field %s is one the route reader neither reads nor names in routes.Unmodelled: "+
+		r.unreadable(field.Pos(), fmt.Sprintf("%s's field %s is one the route reader neither reads nor names in %s: "+
 			"read it into the declaration where it changes what a rule about routes reads of a route, as NoRequestKey decides whether register keys it, "+
-			"or name it in routes.Unmodelled with why no such rule depends on it", name, field.Name()))
+			"or name it in %s with why no such rule depends on it", name, field.Name(), ExemptionFile, ExemptionFile))
 	}
 }
 

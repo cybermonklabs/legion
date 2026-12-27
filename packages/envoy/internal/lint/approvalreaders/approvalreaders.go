@@ -13,117 +13,32 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-var Analyzer = newAnalyzer(Anchors)
-
-func newAnalyzer(anchors []Anchor) *analysis.Analyzer {
-	return &analysis.Analyzer{
-		Name:     "approvalreaders",
-		Doc:      "reports a declaration of a non-test file that holds model.ArtifactReview, and a non-test file outside the packages approvalreaders.Excluded names whose string names artifact_reviews, in which no anchor in approvalreaders.Anchors starts, and an anchor of a non-test file, or of a package directory, that cites text its file, or each non-test file of the directory, does not hold",
-		Requires: []*analysis.Analyzer{sqltext.Analyzer},
-		Run:      func(pass *analysis.Pass) (any, error) { return nil, run(pass, anchors) },
-	}
+var Analyzer = &analysis.Analyzer{
+	Name: "approvalreaders",
+	Doc: "reports a declaration of a non-test file that holds model.ArtifactReview, and a non-test file outside the packages approvalreaders.Excluded names whose string names artifact_reviews, " +
+		"in which no anchor of its package's approvalreaders_exemptions.go starts, and an anchor of that table that names no non-test file of the package, repeats another, " +
+		"or cites text its file, or for *.go the package's non-test files, does not hold or holds more than once",
+	Requires: []*analysis.Analyzer{sqltext.Analyzer},
+	Run:      func(pass *analysis.Pass) (any, error) { return nil, run(pass) },
 }
 
-type Anchor struct {
-	ID, File, Text string
-}
+// exemptionFile is a package's table of approval reader anchors. Each //approvalreaders:exempt row
+// names an anchor's ID, the non-test Go file of the package it stands in, or anyFile, and the text
+// that stands there once.
+const (
+	exemptionFile      = "approvalreaders_exemptions.go"
+	exemptionDirective = "//approvalreaders:exempt"
+	anyFile            = "*.go"
+)
 
-var Anchors = []Anchor{
-	{"G1", "envoy/internal/dispatch/model/", "type ArtifactReview struct {"},
-	{"G2", "envoy/internal/dispatch/docs/approval_review.go", "func ScanReview("},
-	{"G2", "envoy/internal/dispatch/docs/approval_review.go", "const ReviewColumns ="},
-	{"G2", "envoy/internal/dispatch/docs/approval_review.go", "func LatestApprovedReview("},
-	{"G2", "envoy/internal/dispatch/docs/approval_review.go", "func NewestReview("},
-	{"G2", "envoy/internal/dispatch/docs/approval_review.go", "func namedDocumentsApproved("},
-	{"G2", "envoy/internal/dispatch/docs/approval_review.go", "func newestReview("},
-	{"G2", "envoy/internal/dispatch/docs/approval_review.go", "func changesRequestedSince("},
-	{"G3", "envoy/internal/dispatch/api/reviews.go", "func (s *server) loadReviews("},
-	{"G3", "envoy/internal/dispatch/api/reviews.go", "func applyApprovals("},
-	{"G3", "envoy/internal/dispatch/api/reviews.go", "type approvalFacts struct {"},
-	{"G3", "envoy/internal/dispatch/inbox/inboxsql/gates.go", "var GateReviews ="},
-	{"G3", "envoy/internal/dispatch/api/approval_gate.go", "func queueApprovalGates("},
-	{"G3", "envoy/internal/dispatch/inbox/statement.go", "func build("},
-	{"G3", "envoy/internal/dispatch/api/me_inbox.go", "func decodeInboxGates("},
-	{"G3", "envoy/internal/dispatch/api/reviews.go", "func scanLatestReviews("},
-	{"G3", "envoy/internal/dispatch/api/reviews.go", "func queueApprovalFacts("},
-	{"G3", "envoy/internal/dispatch/api/reviews.go", "func (s *server) listArtifactReviews("},
-	{"G3", "envoy/internal/dispatch/api/v2_documents.go", "func (s *server) listArtifactReviewsV2("},
-	{"G3", "envoy/internal/dispatch/api/artifacts.go", "var latestArtifactVersionsStatement ="},
-	{"G4", "envoy/internal/dispatch/api/display_trees.go", "type artifactReviewRead struct {"},
-	{"G4", "envoy/internal/dispatch/displaymodel/approvals.go", "type ArtifactApprovalWithTree struct {"},
-	{"G4", "envoy/internal/dispatch/api/display_trees.go", "type artifactRead struct {"},
-	{"G4", "envoy/internal/dispatch/api/display_trees.go", "func artifactReviewReads("},
-	{"G5", "envoy/internal/dispatch/api/v2_documents.go", "type artifactV2 struct {"},
-	{"G5", "envoy/internal/dispatch/api/openapi_tables.go", "\"ArtifactApprovalWithTrees\""},
-	{"G6", "envoy/internal/dispatch/docs/ledger.go", "func (l *Ledger) PendingReview("},
-	{"G6", "envoy/internal/dispatch/api/write_advice.go", "ledger.PendingReview(artifactID)"},
-	{"G6", "envoy/internal/dispatch/docs/ledger.go", "type Ledger struct {"},
-	{"G6", "envoy/internal/dispatch/docs/ledger.go", "func recordPendingReview("},
-	{"G6", "envoy/internal/dispatch/docs/settlement.go", "type settlement struct {"},
-	{"G6", "envoy/internal/dispatch/docs/ask_roll_window.go", "type blockWriteReads struct {"},
-	{"G6", "envoy/internal/dispatch/api/write_advice.go", "func newestReviewAsApproval("},
-	{"G6", "envoy/internal/dispatch/api/write_advice.go", "func supersededBy("},
-	{"G7", "envoy/internal/dispatch/docs/approval_carry.go", "func writeCarriedReview("},
-	{"G7", "envoy/internal/dispatch/docs/approval_carry.go", "func approvalOrigin(newest model.ArtifactReview) int {"},
-	{"G7", "envoy/internal/dispatch/docs/approval_carry.go", "func (s *Service) carryApproval("},
-	{"G7", "envoy/internal/dispatch/docs/approval_carry.go", "func CarryUploadedApproval("},
-	{"G7", "envoy/internal/dispatch/docs/ask_lifecycle.go", "func (s *Service) followVersion("},
-	{"G7", "envoy/internal/dispatch/docs/approval_carry.go", "func (s *Service) carryStandingApproval("},
-	{"G7", "envoy/internal/dispatch/docs/approval_carry.go", "func carryNewestApproval("},
-	{"G7", "envoy/internal/dispatch/docs/approval_carry.go", "func restoredReason("},
-	{"G7", "envoy/internal/dispatch/docs/approval_carry.go", "func approverAnswers("},
-	{"G9", "envoy/internal/dispatch/api/document_as_of.go", "func approvalAtTheCut("},
-	{"G10", "envoy/internal/dispatch/model/", "type ArtifactApproval struct {"},
-	{"G11", "envoy/internal/dispatch/model/", "type ArtifactReviewEventPayload struct {"},
-	{"G12", "envoy/internal/dispatch/docs/approval_review.go", "func queueReview("},
-	{"G12", "envoy/internal/dispatch/docs/approval_review.go", "func QueueReview("},
-	{"G12", "envoy/internal/dispatch/docs/approval_review.go", "func (l *Ledger) QueueReview("},
-	{"G13", "envoy/internal/dispatch/outbox/batch_read.go", "json.Unmarshal(payload, &item.event.Payload)"},
-	{"G13", "envoy/internal/dispatch/outbox/publisher.go", "func publishBatch("},
-	{"G14", "envoy/internal/contracts/dispatch_frame_generated.go", "const dispatchFrameSchemaJSON"},
-	{"G14", "envoy/cmd/listener/edge_frames.go", "contracts.DispatchPayloadIsEvent(payload)"},
-	{"G15", "envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_reviews+post.go", "Response: model.ArtifactReview{}"},
-	{"G15", "envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_versions_{number}_reviews+post.go", "Response: model.ArtifactReview{}"},
-	{"G15", "envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_plan-reviews+post.go", "Response: model.ArtifactReview{}"},
-	{"G15", "envoy/internal/dispatch/api/route_api_v2_artifacts_{id}_reviews+post.go", "Response: model.ArtifactReview{}"},
-	{"G15", "envoy/internal/dispatch/api/route_api_v2_artifacts_{id}_plan-reviews+post.go", "Response: model.ArtifactReview{}"},
-	{"G16", "envoy/internal/dispatch/api/reviews_mine.go", "func (s *server) listMyReviews("},
-	{"G16", "envoy/internal/dispatch/api/reviews_mine.go", "func (s *server) readMyReviews("},
-	{"G16", "envoy/internal/dispatch/api/reviews_mine.go", "type myReviewRead struct {"},
-	{"G16", "envoy/internal/dispatch/api/reviews_mine.go", "type myReviewsRead struct {"},
-	{"G16", "envoy/internal/dispatch/api/route_api_v1_me_reviews+get.go", "\"/api/v1/me/reviews\""},
-	{"G16", "envoy/internal/dispatch/api/route_api_v1_me_reviews+get.go", "Response: myReviewsRead{}"},
-	{"G17", "envoy/internal/dispatch/api/spec_terms.go", "func (f SpecForm) approvedSpecTexts("},
-	{"G17", "envoy/internal/dispatch/api/spec_terms.go", "var definitionJoinsQuery ="},
-	{"G18", "envoy/internal/dispatch/texttreefill/texttreefill.go", "textSource(kindReview, \"artifact_reviews\", \"reason\")"},
-	{"G18", "envoy/internal/dispatch/texttreefill/texttreefill.go", "func readSource("},
-	{"G19", "envoy/internal/dispatch/api/artifact_removal.go", "func artifactIsUntouched("},
-	{"G20", "envoy/internal/dispatch/asof/shadows.go", "{Table: \"artifact_reviews\", Definition: createdByTheCut(\"artifact_reviews\")}"},
-	{"G20", "envoy/internal/dispatch/asof/shadows.go", "func createdByTheCut("},
-	{"G20", "envoy/internal/dispatch/asof/shadows.go", "func shadowList("},
-	{"G21", "envoy/internal/dispatch/docs/decision_writes.go", "func newestApproval("},
-	{"G21", "envoy/internal/dispatch/docs/decision_writes.go", "func (r *issueRestore) reportApprovals("},
-	{"G22", "envoy/internal/dispatch/api/reviews.go", "func (s *server) recordReview("},
-	{"G22", "envoy/internal/dispatch/api/reviews.go", "func (s *server) queueApprovalReviews("},
-	{"G22", "envoy/internal/dispatch/api/reviews.go", "func (s *server) openApprovalAsk("},
-	{"G22", "envoy/internal/dispatch/api/reviews.go", "func (s *server) recordPlanReview("},
-	{"G23", "envoy/internal/dispatch/api/results_settled_check.go", "var latestVerificationApprovalSQL ="},
-	{"G23", "envoy/internal/dispatch/docs/approval_review.go", "func StandingDesignVersionSQL("},
-	{"G23", "envoy/internal/dispatch/api/results.go", "func indexedCheckBlock("},
-	{"G23", "envoy/internal/dispatch/api/check_states.go", "func (c *checkStatesSettler) beforeMergeChecks("},
-	{"G24", "envoy/internal/dispatch/api/parent_approval.go", "type parentApprovalResponse struct"},
-	{"G24", "envoy/internal/dispatch/api/parent_approval.go", "func unrecordedParentApproval("},
-	{"G24", "envoy/internal/dispatch/api/parent_approval.go", "type parentApprovalDocument struct"},
-	{"G24", "envoy/internal/dispatch/api/parent_approval.go", "func (s *server) takeParentApproval("},
-	{"G24", "envoy/internal/dispatch/api/parent_approval.go", "func readNewestDesignReview("},
-	{"G24", "envoy/internal/dispatch/api/parent_approval.go", "func readParentApprovalBasis("},
-	{"G24", "envoy/internal/dispatch/docs/approval_review.go", "func (l *Ledger) PlanParentReview("},
-	{"C9", "envoy/internal/dispatch/api/openapi.go", "additionalProperties"},
-	{"T12", "envoy/cmd/listener/edge_frames.go", "contracts.DispatchPayloadIsEvent(payload)"},
+type anchor struct {
+	at             token.Pos
+	id, file, text string
 }
 
 var Excluded = map[string]string{
@@ -133,7 +48,6 @@ var Excluded = map[string]string{
 const (
 	modelPath  = report.ModulePath + "/internal/dispatch/model"
 	reviewName = "ArtifactReview"
-	anchorFile = "packages/envoy/internal/lint/approvalreaders/approvalreaders.go"
 	fileRoot   = "envoy/"
 )
 
@@ -154,13 +68,11 @@ type reading struct {
 	in, text string
 }
 
-func run(pass *analysis.Pass, anchors []Anchor) error {
+func run(pass *analysis.Pass) error {
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 	files := map[*token.File]*ast.File{}
 	names := map[*ast.File]string{}
-	offsets := map[string][]int{}
-	dirs := map[string]bool{}
-	held := map[int]bool{}
+	var sources []*ast.File
 	for _, file := range pass.Files {
 		filename := pass.Fset.File(file.Pos()).Name()
 		if strings.HasSuffix(filename, "_test.go") {
@@ -170,21 +82,16 @@ func run(pass *analysis.Pass, anchors []Anchor) error {
 		if !ok {
 			continue
 		}
-		name := fileRoot + site.Path
 		files[pass.Fset.File(file.Pos())] = file
-		names[file] = name
-		dirs[path.Dir(name)+"/"] = true
-		offsets[name] = anchorOffsets(pass, file, filename, name, anchors, held)
+		names[file] = fileRoot + site.Path
+		sources = append(sources, file)
 	}
 	if len(files) == 0 {
 		return nil
 	}
-	for i, anchor := range anchors {
-		if dirs[anchor.File] && !held[i] {
-			report.Absence(pass, token.NoPos, "approval reader anchor %s (%s) cites %q, which no non-test file of %s holds: correct it in approvalreaders.Anchors",
-				anchor.ID, anchorFile, anchor.Text, anchor.File)
-		}
-	}
+	dir := strings.TrimPrefix(strings.TrimPrefix(pass.Pkg.Path(), report.ModulePath), "/")
+	table := path.Join("packages/envoy", dir, exemptionFile)
+	offsets := anchorOffsets(pass, sources, names, dir, table, packageAnchors(pass, sources, names, dir))
 	anchoredWithin := func(file *ast.File, start, end token.Pos) bool {
 		from, to := pass.Fset.PositionFor(start, false).Offset, pass.Fset.PositionFor(end, false).Offset
 		return slices.ContainsFunc(offsets[names[file]], func(offset int) bool { return offset >= from && offset < to })
@@ -225,8 +132,8 @@ func run(pass *analysis.Pass, anchors []Anchor) error {
 			continue
 		}
 		reported[declared.start] = true
-		report.Reportf(pass, declared.start, "%s holds model.ArtifactReview (%s), and no approval reader anchor stands in it: give approvalreaders.Anchors (%s) an anchor whose text stands in it",
-			declared.name, held.what, anchorFile)
+		report.Reportf(pass, declared.start, "%s holds model.ArtifactReview (%s), and no approval reader anchor stands in it: give %s (%s) an anchor whose text stands in it",
+			declared.name, held.what, exemptionFile, table)
 	}
 
 	if excluded(pass.Pkg.Path()) {
@@ -261,43 +168,98 @@ func run(pass *analysis.Pass, anchors []Anchor) error {
 		if selectsTable.MatchString(first.text) {
 			how = "selects from artifact_reviews"
 		}
-		report.Reportf(pass, first.pos, "%s %s, in %s: %q, and no approval reader anchor stands in the file: give approvalreaders.Anchors (%s) an anchor whose text stands in the file",
-			names[file], how, first.in, first.text, anchorFile)
+		report.Reportf(pass, first.pos, "%s %s, in %s: %q, and no approval reader anchor stands in the file: give %s (%s) an anchor whose text stands in the file",
+			names[file], how, first.in, first.text, exemptionFile, table)
 	}
 	return nil
 }
 
-func anchorOffsets(pass *analysis.Pass, file *ast.File, filename, name string, anchors []Anchor, held map[int]bool) []int {
-	var offsets []int
-	var content []byte
-	dir := path.Dir(name) + "/"
-	for i, anchor := range anchors {
-		if anchor.File != name && anchor.File != dir {
+// packageAnchors reads the anchors of the package's exemptionFile, reporting each row that names
+// no non-test Go file of the package, or anyFile, and each row that repeats another.
+func packageAnchors(pass *analysis.Pass, sources []*ast.File, names map[*ast.File]string, dir string) []anchor {
+	rows := astread.PackageTable(pass, exemptionFile, exemptionDirective, 3)
+	if len(rows) == 0 {
+		return nil
+	}
+	if site, ok := report.SiteOf(pass, rows[0].At); !ok || site.Path != path.Join(dir, exemptionFile) {
+		report.Reportf(pass, rows[0].At, "%s must be in its owning package directory", exemptionFile)
+		return nil
+	}
+	production := map[string]bool{}
+	for _, file := range sources {
+		if name := strings.TrimPrefix(names[file], fileRoot); path.Dir(name) == dir && path.Base(name) != exemptionFile {
+			production[path.Base(name)] = true
+		}
+	}
+	var anchors []anchor
+	seen := map[[3]string]bool{}
+	for _, row := range rows {
+		id, file, text := row.Fields[0], row.Fields[1], row.Fields[2]
+		if file != anyFile && (!strings.HasSuffix(file, ".go") || file == ".go" || strings.HasSuffix(file, "_test.go") || strings.ContainsAny(file, `/\`) || file == exemptionFile) {
+			report.Reportf(pass, row.At, "an approval reader anchor must name a non-test .go basename or %s, not %q", anyFile, file)
 			continue
 		}
-		if content == nil {
-			read, err := pass.ReadFile(filename)
-			if err != nil {
-				report.Reportf(pass, file.Package, "the rule cannot read %s for its anchors: %v", name, err)
-				return nil
-			}
-			content = read
+		key := [3]string{id, file, text}
+		if seen[key] {
+			report.Reportf(pass, row.At, "duplicate approval reader anchor %s for %s %q", id, file, text)
+			continue
 		}
-		found := len(offsets)
-		for offset := 0; anchor.Text != ""; {
-			index := strings.Index(string(content[offset:]), anchor.Text)
-			if index < 0 {
-				break
-			}
-			offsets = append(offsets, offset+index)
-			offset += index + len(anchor.Text)
+		seen[key] = true
+		if file != anyFile && !production[file] {
+			report.Reportf(pass, row.At, "approval reader anchor %s for %s names no production file in this package", id, file)
+			continue
 		}
+		anchors = append(anchors, anchor{at: row.At, id: id, file: file, text: text})
+	}
+	return anchors
+}
+
+// anchorOffsets finds where each anchor's text stands in the package's non-test files, by file
+// name, reporting an anchor whose text does not stand in its file, or for anyFile in any of them,
+// and an anchor whose text stands there more than once, which could anchor a reader it never meant.
+func anchorOffsets(pass *analysis.Pass, sources []*ast.File, names map[*ast.File]string, dir, table string, anchors []anchor) map[string][]int {
+	offsets := map[string][]int{}
+	if len(anchors) == 0 {
+		return offsets
+	}
+	stands := make([]int, len(anchors))
+	for _, file := range sources {
+		name := names[file]
+		if path.Dir(strings.TrimPrefix(name, fileRoot)) != dir || path.Base(name) == exemptionFile {
+			continue
+		}
+		content, err := pass.ReadFile(pass.Fset.File(file.Pos()).Name())
+		if err != nil {
+			report.Reportf(pass, file.Package, "the rule cannot read %s for its anchors: %v", name, err)
+			continue
+		}
+		for i, anchor := range anchors {
+			if anchor.file != anyFile && anchor.file != path.Base(name) {
+				continue
+			}
+			for offset := 0; ; {
+				index := strings.Index(string(content[offset:]), anchor.text)
+				if index < 0 {
+					break
+				}
+				offsets[name] = append(offsets[name], offset+index)
+				stands[i]++
+				offset += index + len(anchor.text)
+			}
+		}
+	}
+	for i, anchor := range anchors {
+		where := fileRoot + path.Join(dir, anchor.file)
 		switch {
-		case anchor.File == dir:
-			held[i] = held[i] || len(offsets) > found
-		case len(offsets) == found:
-			report.Reportf(pass, file.Package, "approval reader anchor %s (%s) cites %q, which %s does not hold: correct it in approvalreaders.Anchors",
-				anchor.ID, anchorFile, anchor.Text, name)
+		case stands[i] == 0 && anchor.file == anyFile:
+			report.Reportf(pass, anchor.at, "approval reader anchor %s (%s) cites %q, which no non-test file of %s holds: correct it in %s",
+				anchor.id, table, anchor.text, fileRoot+dir+"/", exemptionFile)
+		case stands[i] == 0:
+			report.Reportf(pass, anchor.at, "approval reader anchor %s (%s) cites %q, which %s does not hold: correct it in %s",
+				anchor.id, table, anchor.text, where, exemptionFile)
+		case stands[i] > 1:
+			report.Reportf(pass, anchor.at, "approval reader anchor %s cites %q, which stands %d times in %s: cite text that stands once",
+				anchor.id, anchor.text, stands[i], where)
 		}
 	}
 	return offsets
