@@ -586,11 +586,59 @@ function installMarkHolders(
         }),
       posts: [...posts]
         .filter((each) => shown(each))
-        .map((each) => ({
-          body: [...each.querySelectorAll(body)].filter((held) => shown(held) && demanded(held))
-            .length,
-          id: postOf(each) ?? "",
-        })),
+        .map((each) => {
+          const rect = (element: Element) => {
+            const r = element.getBoundingClientRect();
+            return [Math.round(r.top * 10) / 10, Math.round(r.bottom * 10) / 10];
+          };
+          const lines = (element: Element) => {
+            const range = page.document.createRange();
+            range.selectNodeContents(element);
+            const all = [...range.getClientRects()];
+            const first = all[0];
+            const last = all.at(-1);
+            return first === undefined || last === undefined
+              ? null
+              : [first.top, first.bottom, last.top, last.bottom].map((n) => Math.round(n * 10) / 10);
+          };
+          const scroller = each.closest("[data-inbox-pane-scroller]");
+          const style = scroller === null ? null : page.getComputedStyle(scroller);
+          return {
+            body: [...each.querySelectorAll(body)].filter((held) => shown(held) && demanded(held))
+              .length,
+            diag: {
+              blocks: [...each.querySelectorAll(body)].map((held) => ({
+                lines: lines(held),
+                rect: rect(held),
+                shown: shown(held),
+              })),
+              byline: [...each.querySelectorAll("[data-agent-name]")].map((held) => ({
+                lines: lines(held),
+                shown: shown(held),
+              })),
+              post: rect(each),
+              scroller:
+                scroller === null
+                  ? null
+                  : {
+                      clientHeight: scroller.clientHeight,
+                      paddingTop: style?.paddingTop,
+                      rect: rect(scroller),
+                      scrollHeight: scroller.scrollHeight,
+                      scrollPaddingTop: style?.scrollPaddingTop,
+                      scrollTop: scroller.scrollTop,
+                    },
+              sticky: [...(scroller?.querySelectorAll('header, [class*="sticky"]') ?? [])]
+                .filter((element) => {
+                  const position = page.getComputedStyle(element).position;
+                  return position === "sticky" || position === "fixed";
+                })
+                .map((element) => ({ rect: rect(element), tag: element.localName })),
+              viewport: page.innerHeight,
+            },
+            id: postOf(each) ?? "",
+          };
+        }),
     };
   };
   Object.assign(page, { __markHolders: markHolders });
