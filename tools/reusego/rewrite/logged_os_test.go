@@ -20,7 +20,8 @@ func osBodies(t *testing.T) map[string]string {
 	dir := filepath.Join(build.Default.GOROOT, "src", "os")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		t.Skipf("the Go release's os sources are not here (%v), so this check reads nothing", err)
+		// Never a skip: a run that reads nothing would report this derivation as checked.
+		t.Fatalf("the os sources of the Go release at %s cannot be read (%v), so loggedOS is checked against nothing", dir, err)
 	}
 	bodies := map[string]string{}
 	for _, entry := range entries {

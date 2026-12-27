@@ -27,6 +27,10 @@ type pkgLine struct {
 	Skipped int      `json:"skipped,omitempty"`
 	Decls   []string `json:"decls"`
 	Hashes  []string `json:"hashes"`
+	// Unseen[i] is the kinds of operation declaration i makes that Go's test logger does not
+	// report, comma-separated and empty where it makes none. A reader of the raw files then
+	// classifies a test's declarations by the rewriter's own reading rather than its own.
+	Unseen []string `json:"unseen"`
 }
 
 type testLine struct {
@@ -140,7 +144,7 @@ func appendLine(ids []int, line any) error {
 }
 
 func writePkg(p *Pkg) error {
-	if err := write(pkgLine{Kind: "pkg", Base: p.base, Path: p.path, Skipped: p.skipped, Decls: p.decls, Hashes: p.hashes}); err != nil {
+	if err := write(pkgLine{Kind: "pkg", Base: p.base, Path: p.path, Skipped: p.skipped, Decls: p.decls, Hashes: p.hashes, Unseen: p.unseen}); err != nil {
 		return err
 	}
 	p.written = true

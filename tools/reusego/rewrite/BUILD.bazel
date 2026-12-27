@@ -5,10 +5,12 @@ go_library(
     srcs = [
         "decls.go",
         "hash.go",
+        "logged_os.go",
         "main.go",
         "report.go",
         "rewrite.go",
         "testwrap.go",
+        "unseen.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/reusego/rewrite",
     visibility = ["//visibility:private"],
@@ -26,7 +28,9 @@ go_test(
     srcs = [
         "build_test.go",
         "hash_test.go",
+        "logged_os_test.go",
         "rewrite_test.go",
+        "unseen_test.go",
     ],
     data = [
         "//tools/reusego/rechook:go_files",  # keep
