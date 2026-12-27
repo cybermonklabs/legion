@@ -15,9 +15,12 @@
 // with any of those performs operations that this declaration does not hold, so the declaration
 // names those settings in Program.Unset.
 //
-// Add a need here in the change that adds the call. infra/core's
+// Add a need here in the change that adds the call. Two tests ask for it. This package's test names
+// each entry of Dispatch's grant that no need uses, with the reason, so a permission added for a new
+// call must be declared here or explained there. A permission that is granted ahead of its code is in no
+// image's declaration, so its absence says nothing against it. infra/core's
 // TestDispatchRequirementsOnRealServers runs each program with its needs as its whole grant: the
-// server refuses an operation that is missing here and that the run reaches. The test logs each need
+// server refuses an operation that is missing here and that the run reaches. The test records each need
 // that its run does not reach, and those rest on reading the code alone.
 package dispatchneeds
 
@@ -34,7 +37,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// Schema is the version of Document's shape.
+// Schema is the version of Document's shape and of what its values mean. The workflow that publishes an
+// image refuses another one, since the type it attests under names this version.
 const Schema = 1
 
 // The programs that connect as Dispatch's NATS user, by the names of their executables.
@@ -49,8 +53,9 @@ const (
 	Subscribe = "subscribe"
 )
 
-// Callout is the sign-in of a need that a program has only when the auth service answers for it. A
-// program that connects with a static NATS key never performs the operation.
+// Callout is the sign-in of a need that a program has unless it connects with a static NATS key
+// (bus.ConnectsAsStaticUser): one of NATS_NKEY_SEED and NATS_NKEY_SEED_FILE set, and neither
+// NATS_SERVICE_TOKEN_FILE nor NATS_SERVICE_GOOGLE_AUDIENCE.
 const Callout = "callout"
 
 // Machine stands in a subject or a queue for the listener's machine id as bus.ListenerSpelling
@@ -67,8 +72,9 @@ type Document struct {
 }
 
 // Program is one program's needs. One image holds both programs, so its digest does not say which
-// of them a container runs. Needs holds only where the program runs with each environment variable
-// of Unset unset. Unset is empty where no setting is known to add a need.
+// of them a container runs, and it holds other programs that this declaration does not cover. Needs
+// holds only where the program runs with each environment variable of Unset absent or empty, or, for
+// consumernames.ModeEnvVar, fixed. Unset is empty where reading the code found no setting that adds a need.
 type Program struct {
 	Program string   `json:"program"`
 	Unset   []string `json:"unset"`
@@ -123,6 +129,7 @@ func dispatch() []Need {
 		jsAPI+"STREAM.INFO."+bus.Stream,
 		jsAPI+"STREAM.MSG.GET."+bus.Stream,
 		jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable,
+		jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.DispatchCIDurable,
 		bus.DispatchTopicPrefix+">",
 		contracts.AgentTopicPrefix+"*",
 		bus.KeptRoleSubjectPrefix+"*",
@@ -198,6 +205,10 @@ func listener() []Need {
 	needs = append(needs, bucket(bus.SessionBucket, reads, leaderReads, writes, watches, raises)...)
 	needs = append(needs, bucket(bus.LegionAgentBucket, reads, leaderReads, writes, watches, creates, raises)...)
 	needs = append(needs, bucket(bus.DPoPProofBucket, creates, raises)...)
+	// The bus client's keeper raises every one of bus.ListenerBuckets where the deployment keeps more than
+	// one copy, the two that only the GitHub webhook route reads included.
+	needs = append(needs, bucket(bus.CIStateBucket, raises)...)
+	needs = append(needs, bucket(bus.MergeStateBucket, raises)...)
 	return append(needs, throughCallout(bucket(bus.PrivateProjectsBucket, leaderReads, watches))...)
 }
 

@@ -21,10 +21,11 @@ gh attestation verify oci://ghcr.io/cybermonklabs/legion/envoy@sha256:… --repo
   --source-ref refs/heads/main --deny-self-hosted-runners
 ```
 
-Such an image also carries a list of the NATS operations that `envoy-dispatch` and the `envoy-listener`
-beside it perform, attested to the same digest by the same workflow. The list is declared from the calls
-in their code, and a live test checks the part of it that the test reaches. Read it before you take a
-NATS permission away from Dispatch while an image still serves:
+An image that `main` tagged since this list was added also carries a list of the NATS operations that
+`envoy-dispatch` and the `envoy-listener` beside it perform, attested to the same digest by the same
+workflow. The list is declared from the calls in their code, and a live test checks the part of it that
+the test reaches. Read it before you take a NATS permission away from Dispatch while an image still
+serves:
 
 ```bash
 gh attestation verify oci://ghcr.io/cybermonklabs/legion/envoy@sha256:… --repo cybermonklabs/legion \
@@ -34,14 +35,43 @@ gh attestation verify oci://ghcr.io/cybermonklabs/legion/envoy@sha256:… --repo
   --format json --jq '.[0].verificationResult.statement.predicate'
 ```
 
-Use the list only for the image that serves. Start from the digest that the deployment pins: the command
-above needs the image index's digest, and finds nothing for a platform's digest. A running container can
-report either one, so its digest must be the list's `image.digest` or one under `image.platforms`. Each
-setting under a program's `unset` must be unset there. A release's `dispatch-requirements.json` holds
-the same list. Refuse it in the same way if it names another image.
+Start from the digest that the deployment pins: the command above needs the image index's digest, and
+finds nothing for a platform's digest. A running container can report either one, so its digest must be
+the list's `image.digest` or one under `image.platforms`.
+
+A permission is in use while any listed operation can use it. To compare the list with
+`dispatch-grant.json` or with a NATS user's permissions:
+
+- `act` is `publish` or `subscribe`. A JetStream or key-value call publishes on its API subject.
+- `subject` is a NATS pattern. A permission is in use if its own pattern and an operation's pattern can
+  match one subject. The two texts need not be equal.
+- An operation with a `queue` matches the permission written as the subject, a space and the queue.
+- `{machine}` stands for the listener's machine id, `ENVOY_MACHINE_ID`. Put the id in before you compare,
+  with each space as `-`, and each tab, line break, form feed, `.`, `*`, `>`, `\` and `/` as `%` and its two hex
+  digits, such as `%2E` for a dot. `dispatch-grant.json` is written for the id `dispatch`.
+- An operation with `sign_in: callout` is one that the program performs unless it connects with a static
+  NATS key: `NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE` is present, even if empty, and neither
+  `NATS_SERVICE_TOKEN_FILE` nor `NATS_SERVICE_GOOGLE_AUDIENCE` is.
+- A program's operations hold only while each setting under its `unset` is absent or empty there.
+  `ENVOY_CONSUMER_NAMES` may also be `fixed`. With any other value the listener needs more than the list
+  says. `envoy-dispatch` has no such setting that reading its code found.
+- Refuse a list whose `schema` is not 1, or that holds an `act` or a `sign_in` that this page does not name.
+
+The list covers those two programs. The image holds others, such as the broker and `envoy-probe`, and says
+nothing about what they need. A permission can also be granted before the code that will use it is
+released. It is then in no list, so ask who added it before you remove it.
+
+A release's `dispatch-requirements.json` is a copy to read. Verify the file itself, and check that its
+`image.digest` is the image that serves:
+
+```bash
+gh attestation verify dispatch-requirements.json --repo cybermonklabs/legion \
+  --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/release-envoy-listener.yaml@refs/heads/main \
+  --source-ref refs/heads/main --deny-self-hosted-runners
+```
 
 An image from before these lists carries none, and neither does a branch's `test-<commit>` image. An
-image that a failed push left without a tag can carry one. In every case, rely on a list only after the
+image that a failed push left without a tag can carry one. In every case, rely on a list only after a
 command above verifies it for the exact image that serves.
 
 One image's list is never enough to take a permission away. Check the verified list of every image that

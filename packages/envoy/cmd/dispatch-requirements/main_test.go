@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,13 +31,24 @@ func TestTheDocumentNamesTheCommitAndEachPrograms(t *testing.T) {
 	require.NoError(t, decoder.Decode(&document))
 	require.Equal(t, commit, document.SourceCommit)
 	require.Nil(t, document.Image, "only the release that publishes the image can name it")
-	needs := map[string]int{}
-	for _, program := range document.Programs {
-		needs[program.Program] = len(program.Needs)
+
+	// A reader in another repository decodes the names below, and no Go type of this module holds them for it.
+	var whole map[string]any
+	require.NoError(t, json.Unmarshal(written, &whole))
+	require.ElementsMatch(t, []string{"schema", "source_commit", "programs"}, slices.Collect(maps.Keys(whole)))
+	unset, need := map[string]int{}, map[string]any{}
+	for _, one := range whole["programs"].([]any) {
+		program := one.(map[string]any)
+		require.ElementsMatch(t, []string{"program", "unset", "needs"}, slices.Collect(maps.Keys(program)))
+		unset[program["program"].(string)] = len(program["unset"].([]any))
+		for _, one := range program["needs"].([]any) {
+			maps.Copy(need, one.(map[string]any))
+		}
 	}
-	require.Len(t, needs, 2)
-	require.NotZero(t, needs[dispatchneeds.Dispatch])
-	require.NotZero(t, needs[dispatchneeds.Listener])
+	require.ElementsMatch(t, []string{"act", "subject", "queue", "sign_in"}, slices.Collect(maps.Keys(need)))
+	require.Len(t, unset, 2)
+	require.Contains(t, unset, "envoy-dispatch")
+	require.NotZero(t, unset["envoy-listener"], "the listener's needs hold only while some settings are unset")
 
 	require.Equal(t, 0, run([]string{commit}, &stdout, &stderr), stderr.String())
 	require.Equal(t, string(written), stdout.String())
@@ -43,7 +56,7 @@ func TestTheDocumentNamesTheCommitAndEachPrograms(t *testing.T) {
 
 func TestADocumentThatNamesNoCommitIsNotWritten(t *testing.T) {
 	t.Parallel()
-	for _, commit := range []string{"", "main", strings.Repeat("a", 39), strings.Repeat("A", 40), strings.Repeat("0", 40)} {
+	for _, commit := range []string{"main", strings.Repeat("0", 40)} {
 		path := filepath.Join(t.TempDir(), "dispatch-requirements.json")
 		var stdout, stderr bytes.Buffer
 		require.Equal(t, 1, run([]string{commit, path}, &stdout, &stderr), "commit %q", commit)

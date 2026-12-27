@@ -591,7 +591,8 @@ def dispatch_requirements():
     """Each image that main pushes carries its own Dispatch requirements, a release ships that same file, and a fault in
     them withholds the envoy image's tags and its release, and no other product's."""
     jobs = yaml.safe_load((workflows / "release.yaml").read_text())["jobs"]
-    build = jobs.get("dispatch_requirements_build", {}).get("steps", [])
+    job = jobs.get("dispatch_requirements_build", {})
+    build = job.get("steps", [])
     listener = publish_steps("release-envoy-listener.yaml")
     kept = "requirements/dispatch-requirements.json"
 
@@ -620,8 +621,11 @@ def dispatch_requirements():
     for step in (go, render, upload, others, built, download, bind, attest, tag):
         assert "if" not in step, f"a push without a version skips {step.get('name', step.get('uses'))}"
         assert "continue-on-error" not in step, f"a push goes on without {step.get('name', step.get('uses'))}"
-    assert build.index(go) < build.index(render) < build.index(upload)
-    assert '"$RUNNER_TEMP/dispatch-requirements.json"' in render["run"], render
+    assert job.get("if") == jobs["envoy_archive_build"]["if"] and "needs" not in job, "a push can skip the job that builds the Dispatch requirements"
+    checkout = one(build, "check out the pushed commit", lambda step: step.get("uses", "").startswith("actions/checkout@"))
+    assert checkout["with"]["ref"] == "${{ github.sha }}", f"the list is built from {checkout['with']['ref']}, and names the pushed commit"
+    assert build.index(checkout) < build.index(go) < build.index(render) < build.index(upload)
+    assert './cmd/dispatch-requirements "$GITHUB_SHA" "$RUNNER_TEMP/dispatch-requirements.json"' in render["run"], render
     assert upload["with"]["path"] == "${{ runner.temp }}/dispatch-requirements.json", upload
     caller = jobs["envoy_publish"]
     users = [name for name, job in jobs.items() if "dispatch_requirements_build" in job.get("needs", [])]
@@ -636,7 +640,7 @@ def dispatch_requirements():
     assert (listener.index(others) < listener.index(built) < listener.index(download) < listener.index(bind)
             < listener.index(attest) < listener.index(tag))
     early = [step.get("name") for step in listener[:listener.index(attest)]
-             if re.search(r"imagetools create|:\$\{?GITHUB_SHA", step.get("run", "")) and step is not others]
+             if re.search(r"imagetools create|skopeo copy|:\$\{?GITHUB_SHA", step.get("run", "")) and step is not others]
     assert not early, f"{early} can tag the Listener image before its requirements are attested"
     # release-registry-image.test.sh runs this script and refuses every write but to a digest. It reads only the first
     # --tag of a command, so this list guards the rest. Neither sees a write that hides its own failure.
@@ -682,10 +686,14 @@ def dispatch_requirements():
     index = index_of(("linux", "amd64", amd64), ("unknown", "unknown", "sha256:" + "6" * 64), ("linux", "arm64", arm64))
     unnamed = index_of(("unknown", "unknown", "sha256:" + "6" * 64))
     commit, digest = "1" * 40, digest_of(index)
-    programs = [{"program": "example", "needs": [{"act": "publish", "subject": "example.>"}]}]
+    programs = [{"program": name, "unset": [], "needs": [{"act": "publish", "subject": "example.>"}]}
+                for name in ("envoy-dispatch", "envoy-listener")]
 
-    def run(declared=commit, built=commit, published=digest, stored=index, named=programs):
-        unbound = json.dumps({"schema": 1, "source_commit": declared, "programs": named})
+    def altered(**change):
+        return [programs[0], {**programs[1], **change}]
+
+    def run(declared=commit, built=commit, published=digest, stored=index, named=programs, schema=1):
+        unbound = json.dumps({"schema": schema, "source_commit": declared, "programs": named})
         document.write_text(unbound)
         env = dict(os.environ, PATH=f"{docker.parent}:{os.environ['PATH']}", GITHUB_SHA=built, IMAGE=image,
                    DIGEST=published, INDEX=stored, RUNNER_TEMP=str(root))
@@ -699,11 +707,18 @@ def dispatch_requirements():
         "a build of another commit": {"built": "3" * 40},
         "another image's digest": {"published": digest_of(other)},
         "another image's index": {"stored": other},
+        "another schema": {"schema": 2},
         "no digest": {"published": ""},
         "an index of no platform": {"published": digest_of(unnamed), "stored": unnamed},
         "requirements of no program": {"named": []},
-        "a program of no needs": {"named": [*programs, {"program": "empty", "needs": []}]},
-        "a program whose needs are missing": {"named": [*programs, {"program": "empty", "needs": None}]},
+        "requirements of one program": {"named": programs[:1]},
+        "programs that are no list": {"named": {"first": programs[0], "second": programs[1]}},
+        "a program of no needs": {"named": altered(needs=[])},
+        "a program whose needs are missing": {"named": altered(needs=None)},
+        "a program whose settings are missing": {"named": altered(unset=None)},
+        "a need of an unknown act": {"named": altered(needs=[{"act": "request", "subject": "example.>"}])},
+        "a need of no subject": {"named": altered(needs=[{"act": "publish"}])},
+        "a need of an unknown sign-in": {"named": altered(needs=[{"act": "publish", "subject": "example.>", "sign_in": "other"}])},
     }.items():
         result, unbound = run(**faults)
         assert result.returncode not in (0, 127) and document.read_text() == unbound, f"the release accepts {case}: {result}"

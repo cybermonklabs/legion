@@ -5,6 +5,7 @@ package core_test
 import (
 	"encoding/json"
 	"net/http"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strconv"
@@ -31,9 +32,9 @@ func TestDispatchRequirementsOnRealServers(t *testing.T) {
 	t.Parallel()
 	document, err := dispatchneeds.Of(strings.Repeat("0123456789", 4))
 	require.NoError(t, err)
-	needs := map[string][]dispatchneeds.Need{}
+	needs, unset := map[string][]dispatchneeds.Need{}, map[string][]string{}
 	for _, program := range document.Programs {
-		needs[program.Program] = program.Needs
+		needs[program.Program], unset[program.Program] = program.Needs, program.Unset
 	}
 
 	t.Run("envoy-dispatch performs its needs and is refused nothing", func(t *testing.T) {
@@ -87,6 +88,28 @@ func TestDispatchRequirementsOnRealServers(t *testing.T) {
 			{act: dispatchneeds.Publish, subject: "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers"},
 		})
 	})
+	t.Run("a listener with GitHub's webhook route is refused an operation that the list leaves to a setting", func(t *testing.T) {
+		t.Parallel()
+		const setting = "ENVOY_WEBHOOKS"
+		require.Contains(t, unset[dispatchneeds.Listener], setting)
+		binary := buildEnvoyCommand(t, "listener")
+		live := startRequirementsServer(t, needs[dispatchneeds.Listener])
+		held := cmdtest.HoldPort(t)
+		env, err := core.ListenerConfig{MachineID: dispatchMachineID, Port: held.Port}.Env([]string{live.uri})
+		require.NoError(t, err)
+		cmd := exec.Command(binary)
+		cmd.Env = append(env, setting+"=github", "ENVOY_GITHUB_WEBHOOK_SECRET=example", "ENVOY_VERDICT_APP_ID=1")
+		held.Pass(cmd, "ENVOY_LISTEN_FD")
+		cmdtest.Start(t, "the listener", cmd)
+		// The listener watches this bucket only for the route. Its keeper asks for the bucket's stream without it,
+		// so that call is a need. Without the refusal, neither the setting nor this file's reading of a refusal
+		// means anything.
+		refusal := regexp.MustCompile(tracedClient + `Publish Violation - Subject "\$JS\.API\.CONSUMER\.CREATE\.KV_` + bus.CIStateBucket + `\.`)
+		testwait.Until(t, "the server to refuse the route's bucket", func() (string, bool) {
+			log := live.server.Output.String()
+			return log, refusal.MatchString(log)
+		})
+	})
 }
 
 type requirementsServer struct {
@@ -99,15 +122,7 @@ type requirementsServer struct {
 
 func startRequirementsServer(t *testing.T, needs []dispatchneeds.Need) requirementsServer {
 	t.Helper()
-	var grant core.Permissions
-	for _, need := range needs {
-		need = onMachine(need, dispatchMachineID)
-		if need.Act == dispatchneeds.Publish {
-			grant.Publish.Allow = append(grant.Publish.Allow, need.Subject)
-		} else {
-			grant.Subscribe.Allow = append(grant.Subscribe.Allow, strings.TrimSpace(need.Subject+" "+need.Queue))
-		}
-	}
+	grant := grantOf(needs, dispatchMachineID)
 	_, program := testnats.User(t)
 	operatorSeed, operator := liveOperator(t)
 	config, err := core.Authorization{
@@ -128,26 +143,26 @@ func startRequirementsServer(t *testing.T, needs []dispatchneeds.Need) requireme
 	return requirementsServer{server: started, uri: uri, operator: conn, operatorSeed: operatorSeed, js: js}
 }
 
-func onMachine(need dispatchneeds.Need, machineID string) dispatchneeds.Need {
-	machine := strings.NewReplacer(dispatchneeds.Machine, bus.ListenerSpelling(machineID))
-	need.Subject, need.Queue = machine.Replace(need.Subject), machine.Replace(need.Queue)
-	return need
-}
-
 func requireNeedsPerformed(t *testing.T, started *releaseServer, process *cmdtest.Process, needs []dispatchneeds.Need, notPerformed map[string][]string, refused []operation) {
 	t.Helper()
+	require.NotEmpty(t, needs)
 	for _, made := range refused {
 		require.False(t, slices.ContainsFunc(natsgrant.Dispatch(dispatchMachineID).Publish, func(entry string) bool {
 			return server.SubjectMatchesFilter(made.subject, entry)
 		}), "Dispatch's user may now perform %+v, so the program's use of it is a need", made)
 	}
 	excused := map[string]bool{}
-	for reason, subjects := range notPerformed {
+	for _, subjects := range notPerformed {
 		for _, subject := range subjects {
-			require.True(t, slices.ContainsFunc(needs, func(need dispatchneeds.Need) bool { return need.Subject+need.Queue == subject }),
-				"%s is no need, so nothing excuses it (%s)", subject, reason)
 			excused[subject] = true
+			require.True(t, slices.ContainsFunc(needs, func(need dispatchneeds.Need) bool {
+				return strings.TrimSpace(need.Subject+" "+need.Queue) == subject
+			}), "%s is no need, so nothing excuses it", subject)
 		}
+	}
+	meets := func(made operation, need dispatchneeds.Need) bool {
+		on := onMachine(need, dispatchMachineID)
+		return made.act == on.Act && made.queue == on.Queue && server.SubjectMatchesFilter(made.subject, on.Subject)
 	}
 	read := func() needsSeen {
 		seen := tracedOperations(t, started.Output.String())
@@ -155,6 +170,9 @@ func requireNeedsPerformed(t *testing.T, started *releaseServer, process *cmdtes
 			require.Contains(t, refused, made, "the program performs an operation that is no need of its build")
 		}
 		for _, made := range seen.allowed {
+			// This reads no refusal, so it still holds if the server words one in a way that tracedRefusal misses.
+			require.True(t, slices.Contains(refused, made) || slices.ContainsFunc(needs, func(need dispatchneeds.Need) bool { return meets(made, need) }),
+				"the program performs %+v, which is no need of its build", made)
 			tokens := strings.Split(made.subject, ".")
 			if len(tokens) < 6 || !strings.HasPrefix(made.subject, "$JS.API.CONSUMER.CREATE.KV_") {
 				continue
@@ -167,10 +185,8 @@ func requireNeedsPerformed(t *testing.T, started *releaseServer, process *cmdtes
 		}
 		var found needsSeen
 		for _, need := range needs {
-			on, name := onMachine(need, dispatchMachineID), need.Subject+need.Queue
-			performed := slices.ContainsFunc(seen.allowed, func(made operation) bool {
-				return made.act == on.Act && made.queue == on.Queue && server.SubjectMatchesFilter(made.subject, on.Subject)
-			})
+			name := strings.TrimSpace(need.Subject + " " + need.Queue)
+			performed := slices.ContainsFunc(seen.allowed, func(made operation) bool { return meets(made, need) })
 			switch {
 			case performed && excused[name]:
 				found.ExcusedButPerformed = append(found.ExcusedButPerformed, need.Act+" "+name)
@@ -190,7 +206,16 @@ func requireNeedsPerformed(t *testing.T, started *releaseServer, process *cmdtes
 	})
 	process.Terminate(t)
 	process.WaitExit(t, "SIGTERM")
-	last := read()
+	last := testwait.Until(t, "the server to see each watch end that a clean stop ends", func() (needsSeen, bool) {
+		seen := read()
+		return seen, !slices.ContainsFunc(notPerformed[atStop], func(subject string) bool {
+			return !slices.Contains(seen.ExcusedButPerformed, dispatchneeds.Publish+" "+subject)
+		})
+	})
+	if len(refused) > 0 {
+		require.Contains(t, tracedOperations(t, started.Output.String()).refused, refused[0],
+			"the program asks for this at every start, so a log without the refusal is a log that this test cannot read")
+	}
 	// CI keeps a passing test's attributes and drops its log.
 	t.Attr("legion.needs.performed", strings.Join(last.Performed, "; "))
 	t.Attr("legion.needs.excused_but_performed", strings.Join(last.ExcusedButPerformed, "; "))
@@ -251,6 +276,10 @@ func tracedOperations(t *testing.T, log string) observed {
 	return seen
 }
 
+// atStop excuses an operation until the program stops, and then requires it. A program that stops cleanly
+// waits for the answer to each such delete before it drains its connection (kvwatch.Watcher.End).
+const atStop = "only when its watch ends, as at a clean stop"
+
 var dispatchNotPerformed = map[string][]string{
 	"only after a write or a stored publication that no stream answers": {"$JS.API.STREAM.NAMES"},
 	"only after the server refuses the first form (internal/dispatch/delivery's takeover_fallback_test.go)": {
@@ -268,6 +297,9 @@ var dispatchNotPerformed = map[string][]string{
 	"only once a minute, and the publication only when ClickHouse's durable reads the lane": {
 		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
 		"notifications.envoy.github_rate.*.*",
+	},
+	"only while the repair of a lost CI event waits for the lane that an older release read": {
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.dispatch-ci",
 	},
 	"only for a CI event, or a repair of a lost one": {
 		"notifications.github.*.*.ci.repair",
@@ -288,12 +320,11 @@ var dispatchNotPerformed = map[string][]string{
 		"$JS.API.STREAM.INFO.KV_envoy_sessions",
 		"$JS.API.DIRECT.GET.KV_envoy_sessions.$KV.envoy_sessions.>",
 	},
-	"only when its watch ends, as at a stop": {"$JS.API.CONSUMER.DELETE.KV_envoy_roles.*"},
+	"only when its watch ends, which a stop can cut short": {"$JS.API.CONSUMER.DELETE.KV_envoy_roles.*"},
 	"only for a listed key that the scan did not deliver": {
 		"$JS.API.STREAM.MSG.GET.KV_envoy_webhook_redelivery",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
 	},
-	"only for a window of due records longer than one filter covers":        {"$JS.API.CONSUMER.CREATE.KV_envoy_webhook_redelivery.*"},
 	"only when it raises the bucket's copies, or loses a race to create it": {"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery"},
 	"only when the server asks a watch for flow control": {
 		"$JS.FC.KV_envoy_roles.>",
@@ -310,7 +341,7 @@ var listenerNotPerformed = map[string][]string{
 	"only on a stream that still captures the role lanes, where the start then fails, since Dispatch's user may not purge them": {
 		"$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS",
 	},
-	"only after the server refuses the shared queue": {"notifications.role.>envoy-listener-{machine}"},
+	"only after the server refuses the shared queue": {"notifications.role.> envoy-listener-{machine}"},
 	"only for a send that Dispatch signs":            {"envoy.private.direct_send.origin.*.*.*"},
 	"only when it raises a bucket's copies, changes the sessions' age, or loses a race to create one of the last two": {
 		"$JS.API.STREAM.UPDATE.KV_envoy_interests",
@@ -319,6 +350,12 @@ var listenerNotPerformed = map[string][]string{
 		"$JS.API.STREAM.UPDATE.KV_envoy_sessions",
 		"$JS.API.STREAM.UPDATE.KV_legion_agents",
 		"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
+	},
+	"only where the deployment keeps more than one copy of each bucket": {
+		"$JS.API.STREAM.INFO.KV_envoy_ci_state",
+		"$JS.API.STREAM.UPDATE.KV_envoy_ci_state",
+		"$JS.API.STREAM.INFO.KV_envoy_merge_state",
+		"$JS.API.STREAM.UPDATE.KV_envoy_merge_state",
 	},
 	"only for markers old enough to purge": {
 		"$JS.API.STREAM.PURGE.KV_envoy_interests",
@@ -345,7 +382,7 @@ var listenerNotPerformed = map[string][]string{
 		"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_sessions",
 	},
-	"only when its watch ends, as at a stop": {
+	atStop: {
 		"$JS.API.CONSUMER.DELETE.KV_envoy_known_sessions.*",
 		"$JS.API.CONSUMER.DELETE.KV_envoy_sessions.*",
 	},

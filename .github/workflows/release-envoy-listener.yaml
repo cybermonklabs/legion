@@ -139,8 +139,15 @@ jobs:
             | if .source_commit != $commit then
                 error("the Dispatch requirements name commit \(.source_commit), and this image is built from \($commit)")
               elif $platforms == [] then error("\($image)@\($digest) names no platform")
-              elif (.programs | length) == 0 or any(.programs[]; (.needs | length) == 0) then
-                error("the Dispatch requirements name a program without an operation, or no program")
+              elif .schema != 1 then
+                error("the Dispatch requirements have schema \(.schema), and this step attests schema 1")
+              elif (.programs | type) != "array" or ([.programs[].program] | sort) != ["envoy-dispatch", "envoy-listener"] then
+                error("the Dispatch requirements do not name envoy-dispatch and envoy-listener, once each")
+              elif any(.programs[]; (.unset | type) != "array" or (.needs | type) != "array" or .needs == []) then
+                error("the Dispatch requirements name a program without its settings or without an operation")
+              elif any(.programs[].needs[]; (.act != "publish" and .act != "subscribe") or (.subject | type) != "string" or .subject == ""
+                  or (has("sign_in") and .sign_in != "callout")) then
+                error("the Dispatch requirements name an operation that the Running Dispatch page does not explain")
               else .image = {repository: $image, digest: $digest, platforms: $platforms} end' requirements/dispatch-requirements.json)
           printf '%s\n' "$bound" > requirements/dispatch-requirements.json
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
