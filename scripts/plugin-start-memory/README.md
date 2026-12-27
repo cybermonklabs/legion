@@ -203,6 +203,7 @@ Each start fails, and `pair` stops there with exit 1, naming the arm and the rea
 - The reading is late: taken more than 1 000 ms after the 25 000 ms mark, because `omp`'s load ran past it.
 
 `pair` still writes `<file.json>` with every accepted reading before the failure and the failure itself.
+SIGINT or SIGTERM during a start is such a failure: `pair` ends `omp`, writes the file with the reason `interrupted by <signal>`, and exits 130 or 143.
 No later arm starts, and `combine` refuses that file.
 
 `pair` does not retry.
@@ -236,7 +237,7 @@ difference (both - none): <n> MiB
 - `differenceMiB`: the plugin arm's `anonKiB` less the no-plugin arm's, in MiB, or `null` when a start failed.
 
 - `failure`: `null` when both starts gave an accepted reading.
-  Otherwise the failed start's `arm`, `spawnedAtMs` (`null` when the harness itself failed before the start ended, such as a cache copy that failed), `reason` (the message `pair` printed) and `reading` (what the probe wrote, such as a late reading or one beside a load failure, or `null`).
+  Otherwise the failed start's `arm`, `spawnedAtMs` (`null` when the harness itself failed or a signal came before the start ended, such as a cache copy that failed), `reason` (the message `pair` printed, or the signal) and `reading` (what the probe wrote, such as a late reading or one beside a load failure, or `null`).
 
 ### combine
 
@@ -388,6 +389,7 @@ Each reading's line, with the columns of `pair`'s, is printed as its start ends.
 A start fails for the reasons a `pair` start fails: a line with `Failed to load extension` on `omp`'s stderr, no reading within 60 000 ms of the spawn or before `omp` exits, or a reading taken more than 1 000 ms after the 25 000 ms mark.
 The round stops at the first failed start, and no later arm starts.
 `round` names the round, the arm and the reason with the last 20 lines of `omp`'s stderr, still writes `<file.json>` with the readings taken before the failure and the failure itself, and exits 1.
+SIGINT or SIGTERM during a start is recorded the same way as in `pair`, with exit 130 or 143.
 It prints no summary, and `attribute` refuses that file.
 `round` does not retry; the worked example below says when to run a round again.
 
@@ -398,7 +400,7 @@ It prints no summary, and `attribute` refuses that file.
 - `readings`: each accepted start's `arm`, `spawnedAtMs` (the epoch ms of its spawn) and the probe's whole `reading`, in the order the starts ran.
 
 - `failure`: `null` when all four starts gave a reading.
-  Otherwise the failed start's `arm`, `spawnedAtMs` (`null` when the harness itself failed before the start ended, such as a cache copy that failed), `reason` (the message `round` printed) and `reading` (what the probe wrote, such as a late reading, or `null`).
+  Otherwise the failed start's `arm`, `spawnedAtMs` (`null` when the harness itself failed or a signal came before the start ended, such as a cache copy that failed), `reason` (the message `round` printed, or the signal) and `reading` (what the probe wrote, such as a late reading, or `null`).
 
 ### attribute
 
@@ -475,6 +477,9 @@ It writes `<summary.json>`, one object: `conditions` (`ompSha256`, `argv`, `vers
 
 - 1: a build step failed, a start measured nothing, or the cache `prime` filled lacks a file.
   `pair` and `round` exit 1 after writing their files with the failure.
+
+- 130 or 143: SIGINT or SIGTERM ended it.
+  `pair` and `round` first write their files with the failure when a start was running.
 
 ## Worked example: five warm-cache sets
 

@@ -275,6 +275,8 @@ interface Launch {
 /** Every scratch path not yet removed, and the omp now running: a signal removes and ends them. */
 const scratch = new Set<string>();
 let running: Subprocess | undefined;
+/** Writes the running pair's or round's file when a signal ends it: its readings and the start cut off. */
+let recordInterrupted: ((signal: string) => void) | undefined;
 
 const progress = (line: string) => console.error(`plugin-start-memory: ${line}`);
 const mib = (kib: number) => (kib / 1024).toFixed(1);
@@ -937,32 +939,38 @@ async function pair(argv: string[]): Promise<void> {
         : `wrote ${out}: the ${readings.length} readings before arm ${failure.arm} failed, and its failure`
     );
   };
+  // Keeps the accepted readings and the failed start without retrying; combine refuses it.
+  const writeFailure = (arm: Arm, launched: Launch | null, reason: string) => {
+    try {
+      write(
+        {
+          arm,
+          spawnedAtMs: launched?.spawnedAtMs ?? null,
+          reason,
+          reading: launched?.reading ?? null,
+        },
+        null
+      );
+    } catch (writeError) {
+      progress(`${out} was not written: ${(writeError as Error).message}`);
+    }
+  };
   for (const arm of arms) {
     const label = `arm ${arm}`;
     let launched: Launch | null = null;
+    recordInterrupted = (signal) =>
+      writeFailure(arm, launched, `${label}: interrupted by ${signal}`);
     try {
       launched = await measure(label, argvs[arm], parseCache?.dir ?? null);
       const reading = accept(label, launched, true);
       readings.push({ arm, reading });
       console.log(readingRow(arm, reading));
     } catch (error) {
-      // Keep the accepted readings and the failed start without retrying; combine refuses it.
-      try {
-        write(
-          {
-            arm,
-            spawnedAtMs: launched?.spawnedAtMs ?? null,
-            reason: error instanceof Error ? error.message : String(error),
-            reading: launched?.reading ?? null,
-          },
-          null
-        );
-      } catch (writeError) {
-        progress(`${out} was not written: ${(writeError as Error).message}`);
-      }
+      writeFailure(arm, launched, error instanceof Error ? error.message : String(error));
       throw error;
     }
   }
+  recordInterrupted = undefined;
   const anonKiB = Object.fromEntries(readings.map(({ arm, reading }) => [arm, reading.anonKiB]));
   const differenceMiB = (anonKiB[pluginArm] - anonKiB.none) / 1024;
   console.log(`difference (${pluginArm} - none): ${differenceMiB.toFixed(1)} MiB`);
@@ -1360,30 +1368,36 @@ async function round(argv: string[]): Promise<void> {
         : `wrote ${out}: the ${readings.length} readings before arm ${failure.arm} failed, and its failure`
     );
   };
+  // The round ends at its first failed start, which is not retried; the file keeps what the round
+  // measured before it and why it failed, and attribute refuses it.
+  const writeFailure = (arm: Arm, launched: Launch | null, reason: string) => {
+    try {
+      write({
+        arm,
+        spawnedAtMs: launched?.spawnedAtMs ?? null,
+        reason,
+        reading: launched?.reading ?? null,
+      });
+    } catch (writeError) {
+      progress(`${out} was not written: ${(writeError as Error).message}`);
+    }
+  };
   for (const arm of order) {
     const label = `round ${index} arm ${arm}`;
     let launched: Launch | null = null;
+    recordInterrupted = (signal) =>
+      writeFailure(arm, launched, `${label}: interrupted by ${signal}`);
     try {
       launched = await measure(label, argvs[arm], parseCache.dir);
       const reading = accept(label, launched, true);
       readings.push({ arm, spawnedAtMs: launched.spawnedAtMs, reading });
       console.log(readingRow(arm, reading));
     } catch (error) {
-      // The round ends at its first failed start, which is not retried; the file keeps what the
-      // round measured before it and why it failed, and attribute refuses it.
-      try {
-        write({
-          arm,
-          spawnedAtMs: launched?.spawnedAtMs ?? null,
-          reason: error instanceof Error ? error.message : String(error),
-          reading: launched?.reading ?? null,
-        });
-      } catch (writeError) {
-        progress(`${out} was not written: ${(writeError as Error).message}`);
-      }
+      writeFailure(arm, launched, error instanceof Error ? error.message : String(error));
       throw error;
     }
   }
+  recordInterrupted = undefined;
   write(null);
 }
 
@@ -1637,6 +1651,7 @@ if (import.meta.main) {
   ] as const) {
     process.on(signal, () => {
       running?.kill("SIGKILL");
+      recordInterrupted?.(signal);
       removeScratch();
       process.exit(code);
     });
