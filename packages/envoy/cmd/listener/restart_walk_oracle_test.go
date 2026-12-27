@@ -194,10 +194,11 @@ func (o *walkOracle) reasons(c *walkConsumer, now uint64) []walkReason {
 	}
 	var right []walkReason
 	if began == nil && o.began != nil && o.began.made == nil && !(by != nil && by.known) {
-		for began = o.began; began != nil && (began.old == c || !began.sure); began = began.before {
-			if began.old != c {
-				right = append(right, of(by, began))
-			}
+		began = o.began
+	}
+	for ; began != nil && (began.old == c || !began.sure); began = began.before {
+		if began.old != c {
+			right = append(right, of(by, began))
 		}
 	}
 	right = append(right, of(by, began))

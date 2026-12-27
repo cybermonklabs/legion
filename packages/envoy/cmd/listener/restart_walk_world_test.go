@@ -101,6 +101,7 @@ const (
 
 type walkOperation struct {
 	creates bool
+	deletes bool
 	sent    *walkCreate
 	landed  *walkConsumer
 }
@@ -366,11 +367,15 @@ func (w *walkWorld) missesCurrent(a *walkAnswer) {
 func (w *walkWorld) restarts(pass *walkPass, replaces, awaiting bool, deletes walkDelete, end walkEnd) (a walkAnswer) {
 	a.reading = w.seq
 	call := walkCall{by: walkRelay, pass: pass}
+	if end != endUnread {
+		w.finishesDelete(&a)
+	}
 	switch {
 	case end == endUnread:
 		return a
 	case w.open != nil && w.open.landed != nil:
 		w.publish(w.open.landed)
+		a.found(w.current)
 		a.ends, a.created = w.current, true
 		return a
 	case w.open != nil:
@@ -438,13 +443,27 @@ const (
 	deleteOutraced   walkDelete = "never comes, since another process reserved the name first"
 )
 
+func (w *walkWorld) finishesDelete(a *walkAnswer) {
+	if w.open == nil || !w.open.deletes {
+		return
+	}
+	if w.current == nil {
+		a.none(false)
+	}
+	w.current, w.recorded, w.open, w.adrift = nil, "", nil, nil
+}
+
 func (w *walkWorld) ensures(by walkCaller, fails bool, end walkEnd) (a walkAnswer) {
 	a.reading = w.seq
+	if end != endUnread {
+		w.finishesDelete(&a)
+	}
 	switch {
 	case end == endUnread:
 		return a
 	case w.open != nil && w.open.landed != nil:
 		w.publish(w.open.landed)
+		a.found(w.current)
 		a.ends, a.created, a.given = w.current, true, !fails
 		return a
 	case w.open != nil:

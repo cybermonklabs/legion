@@ -551,7 +551,7 @@ func (w *walk) passEvents(add func(string, func(*walk) []string), creates bool) 
 	switch {
 	case w.open != nil && w.open.landed != nil:
 		calls("takes the consumer of the open operation", false, true, deleteLands, "")
-	case w.open == nil && creates && !w.pending:
+	case (w.open == nil || w.open.deletes) && creates && !w.pending:
 		calls("finds none", false, true, deleteLands, "")
 	case creates:
 		for _, end := range w.ends(walkRelay) {
@@ -614,6 +614,8 @@ func (w *walk) otherProcess(add func(string, func(*walk) []string)) {
 	}
 	makes := func(w *walk) { w.publish(w.consumer(w.name(), nil)) }
 	switch {
+	case w.open != nil && w.open.deletes:
+		quiet("another process finishes the open delete", func(w *walk) { w.finishesDelete(&walkAnswer{}) })
 	case w.open != nil:
 		quiet("another process finishes the open operation", func(w *walk) {
 			if w.open.landed != nil {
@@ -627,6 +629,9 @@ func (w *walk) otherProcess(add func(string, func(*walk) []string)) {
 		quiet("another process makes the consumer", makes)
 	default:
 		quiet("another process replaces the consumer", makes)
+	}
+	if w.mode == walkFresh && w.open == nil && w.current != nil {
+		quiet("another process reserves the consumer's delete and stops", func(w *walk) { w.open = &walkOperation{deletes: true} })
 	}
 	if w.mode == walkFresh && w.open == nil {
 		quiet("another process begins an operation and stops", func(w *walk) { w.open = &walkOperation{creates: w.current == nil} })

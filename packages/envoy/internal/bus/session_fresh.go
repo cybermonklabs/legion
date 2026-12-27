@@ -339,7 +339,6 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 	if created {
 		return s.published(ctx, sel, result, filters)
 	}
-	stepFound(ctx, sel.Info)
 	changed, err := s.update(ctx, sessionID, sel.Record.Current, sel.Info, filters)
 	return SessionConsumerStart{Name: sel.Record.Current, StartSeq: sel.Info.Config.OptStartSeq, AckFloor: ackFloor(sel.Info), Updated: changed, CreatedAt: sel.Info.Created}.withPrior(sel.Info), err
 }
@@ -433,7 +432,6 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return s.publishedOnItsStream(ctx, sel, result, filters, nil)
 		}
 		name, info := sel.Record.Current, sel.Info
-		stepFound(ctx, info)
 		if mayKeepAtFloor(info, dropRequests) {
 			start, kept, past, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
 			if err != nil || kept {

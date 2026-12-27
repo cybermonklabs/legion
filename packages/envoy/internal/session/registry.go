@@ -305,7 +305,7 @@ type SessionRegistry struct {
 // the cache held for it before the change, nil where it held none (an entry it first loads), and
 // the entry the change left, nil where the change removed it. Both point into rows the cache no
 // longer changes, and are for reading only. Order is the change's place among all that this cache
-// recorded, from 1 on (Changes): the calls can run out of order, and an entry's revision orders
+// recorded, from 1 on (GetOrdered): the calls can run out of order, and an entry's revision orders
 // none across a bucket that was made again.
 type Change struct {
 	SessionID string
@@ -330,7 +330,7 @@ type Change struct {
 //
 // changed runs outside the registry's lock, on the goroutine that made the change: the watcher's,
 // the expiry timer's, or a caller's of Put, Delete, Refresh or PruneLapsed. Calls can therefore run
-// concurrently and out of revision order, so a caller that acts on the session's current state reads
+// concurrently and out of their order (Change.Order), so a caller that acts on the session's current state reads
 // it (Get) rather than trusting the order of its calls, and changed must not block. stop
 // unregisters it.
 func (r *SessionRegistry) OnChange(changed func(Change)) (stop func()) {
@@ -403,13 +403,6 @@ func (r *SessionRegistry) changedLocked(change Change) {
 	r.changes++
 	change.Order = r.changes
 	r.changed = append(r.changed, change)
-}
-
-// Changes is the Order of the newest change that the cache recorded, 0 where it recorded none.
-func (r *SessionRegistry) Changes() uint64 {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.changes
 }
 
 func (r *SessionRegistry) lapsedLocked(change Change) {
@@ -1342,6 +1335,21 @@ func (r *SessionRegistry) Get(sessionID string) (SessionEntry, error) {
 		return SessionEntry{}, nats.ErrKeyNotFound
 	}
 	return cs.entry, nil
+}
+
+// GetOrdered is Get with the Order of the newest change that this cache recorded, 0 where it
+// recorded none. Both come from one read of the cache, so each change of a later Order came after
+// the entry that it answers.
+func (r *SessionRegistry) GetOrdered(sessionID string) (SessionEntry, uint64, error) {
+	now := r.now()
+	r.mu.RLock()
+	cs, ok := r.cache.Get(sessionID)
+	order := r.changes
+	r.mu.RUnlock()
+	if !ok || cs.expired(now) {
+		return SessionEntry{}, order, nats.ErrKeyNotFound
+	}
+	return cs.entry, order, nil
 }
 
 // GetRevision is Get with the revision of the newest record of sessionID this cache took: its

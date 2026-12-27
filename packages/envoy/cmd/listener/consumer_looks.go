@@ -221,9 +221,8 @@ func (r *relayLooks) starts(ran relayRan) {
 
 type consumerLooks struct {
 	relayed   func(session.SessionEntry) bool
-	relays    func(sessionID string) (ours bool, why relayCancelReason, revision uint64)
+	relays    func(sessionID string) (ours bool, why relayCancelReason, order uint64)
 	recorded  func(sessionID string) bool
-	changes   func() uint64
 	restarted func(reason string)
 	write     func([]relayRecreation)
 	onLook    func(consumerLook)
@@ -231,7 +230,7 @@ type consumerLooks struct {
 	mu        sync.Mutex
 	keepEnded time.Duration
 	seen      map[string]*consumerSeen
-	relay     map[string]*relayLooks
+	latest    map[string]*relayLooks
 	holds     int
 	called    map[string]struct{}
 }
@@ -241,11 +240,7 @@ func (l *consumerLooks) seenLocked(sessionID string, look consumerLook) (seen *c
 		return nil, false
 	}
 	seen = l.seen[sessionID]
-	var order uint64
-	if l.changes != nil {
-		order = l.changes()
-	}
-	ours, why, _ := l.relays(sessionID)
+	ours, why, order := l.relays(sessionID)
 	ended := seen != nil && !seen.ended.IsZero()
 	switch {
 	case look.by == lookDelete:
@@ -284,7 +279,7 @@ func (l *consumerLooks) look(sessionID string, look consumerLook) {
 	seen, finds := l.seenLocked(sessionID, look)
 	relay := look.relay
 	if !relay.running() {
-		relay = l.relay[sessionID]
+		relay = l.latest[sessionID]
 	}
 	find := func(name string, created time.Time) {
 		if !finds || created.IsZero() {
@@ -365,15 +360,15 @@ func (l *consumerLooks) changed(change session.Change, now func() time.Time) {
 }
 
 func (l *consumerLooks) leavesLocked(sessionID string) {
-	if l.seen[sessionID] == nil && !l.relay[sessionID].running() && l.recorded != nil && !l.recorded(sessionID) {
-		delete(l.relay, sessionID)
+	if l.seen[sessionID] == nil && !l.latest[sessionID].running() && l.recorded != nil && !l.recorded(sessionID) {
+		delete(l.latest, sessionID)
 	}
 }
 
 func (l *consumerLooks) dropLocked(sessionID string) (owed []relayRecreation) {
 	if seen := l.seen[sessionID]; seen != nil {
 		var ran relayRan
-		if relay := l.relay[sessionID]; relay != nil {
+		if relay := l.latest[sessionID]; relay != nil {
 			ran = relay.ran
 		}
 		owed = ran.writes(seen.owed)
@@ -452,13 +447,13 @@ func (l *consumerLooks) relayBegins(sessionID, relayID string) *relayLooks {
 	if seen := l.seen[sessionID]; seen != nil {
 		relay.owed, seen.owed = seen.owed, nil
 	}
-	if before := l.relay[sessionID]; before != nil {
+	if before := l.latest[sessionID]; before != nil {
 		relay.ran, before.next = before.ran, relay
 	}
-	if l.relay == nil {
-		l.relay = map[string]*relayLooks{}
+	if l.latest == nil {
+		l.latest = map[string]*relayLooks{}
 	}
-	l.relay[sessionID] = relay
+	l.latest[sessionID] = relay
 	return relay
 }
 

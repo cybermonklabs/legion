@@ -10,7 +10,8 @@ They run in process, with no server, timer or wait.
   `restart_walk_rows_test.go` keeps each order that the listener once got wrong.
 
 - **The names' walk** (`consumernames/names_found_none_walk_test.go`) plays one call of the fresh names and one other process that acts between any two of its requests.
-  It judges what the call says about a missing consumer.
+  It judges what the call tells of each consumer that it reads, and of a missing one.
+  The call must tell of each current that it reads or adopts, before it says "none", and only a delete may tell of a consumer whose delete is open.
   It groups the orders by what the call could see: the call must say "none" where there was none in every order that looks the same to it, and must not where there was none in no such order.
 
 When an order is found that a walk does not play, add its event to the walk, and correct the tables below.
@@ -43,12 +44,12 @@ They list each thing that a walk leaves out, and why no fault can hide there or 
 | An unsubscribe's filter write | With fixed names it changes the filter alone. With fresh names it first settles an open operation, which to the count is "another process finishes the open operation" or "gives it up". A start on the gain's list compares the filter (`KeepListed`) and also hears of the call |
 | `RestartAtFloorDroppingRequests` | It is the same call with one more reason to replace, so its steps are those of a replacement |
 | A replacement with nothing awaiting is played with an answered create alone | Whether messages await sets the cause when the replacement begins, and nothing reads it later |
-| Another process's delete that it began and left open, and its replacement that deleted the old consumer | To the listener each is "the consumer vanishes", before or after "another process begins an operation and stops". The names' walk plays the difference |
+| Another process's replacement that deleted the old consumer and is still open | To the listener it is "the consumer vanishes", before or after "another process begins an operation and stops". The names' walk plays the difference |
 | Two calls of this listener at the same time | The lock orders them. The race build runs every test on a real server |
 | The cache of the session's records and the bucket always agree | The listener acts on its cache, and a move that the cache has not seen is one that comes later. Two reads of the bucket leave the cache as it was: one that a new watch has made obsolete, and one that finds no record at all. After either, a delete can count nothing for a consumer that it reads, which the list of wrong cases allows at a move or an end |
 | A second listener that counts | It counts from its own looks. `TestARecreationIsReportedByOneProcess`, and the cases `between-listeners` and `two-listeners` |
 | A stream that is made again | `TestALandedCreateRaisesTheBoundaryOfTheStreamItsConsumerIsFoundOn`, `TestALandedCreateKeepsItsFactsForTheRelaysNextStart`, `TestARecordKeepsTheReadingZeroOfACreateOnAnEmptyStream` |
-| A session bucket that is made again | The registry reports that each session's record is gone, and orders that change among its own (`session.Change.Order`), so it is "the session ends". `TestTheRestartCountInEachOrderOfTheLooks` makes one again |
+| A session bucket that is made again | Where the new bucket does not hold the session, the registry reports its record as gone, so it is "the session ends". Where it does, the registry reports the new record in place of the old one, and the relay runs on. Each change has its place among the registry's own (`session.Change.Order`, `TestChangesKeepTheirOrderInABucketMadeAgain`). `TestTheRestartCountInEachOrderOfTheLooks` makes one again |
 | The time that an ended session is kept | The walk's timed drop always comes late enough. `TestTheRestartCountInEachOrderOfTheLooks` plays both sides of it |
 
 ### Limits of size
@@ -78,6 +79,7 @@ They list each thing that a walk leaves out, and why no fault can hide there or 
 | Changes past two in one order. A change is an act of the other process or a request that fails | One act of the other process is a whole call of it, or that call stopped after any of its writes, creates and deletes |
 | Whether the call should have said "none" is judged only in orders of one change | An order that looks the same can need one change more, and past two the walk has none to give. Whether it said "none" wrongly is judged in orders of two |
 | Whether a `Delete` should have said "none" | One that deleted no consumer says so by its answer. One that failed is made again, and reads again. One that meets a consumer that another process made meanwhile counts `other`, as the architecture says of a loss that another process repairs between two reads |
+| A consumer that the call read as the candidate of an open operation, and that another process adopted first, need not be told | It was no current when it was read. The call starts over from the new record, and tells of the current once it reads it |
 | A third process | The call sees only the record and the consumers, so two others look to it like one that acts twice |
 | What the call says of a consumer that it replaced or created | `TestTheRestartCountInEachOrderOfTheLooks`, on a real server with another process. That the call tells of each current that it reads, and before a later "none", is judged in every order. The same test also plays one ordinary replacement between the two reads of a call, which here is excused: an order with one more change can look the same |
 | A cutover that begins while the call runs | It begins before any record names a current consumer. The walk plays a call that meets one that is open |

@@ -269,7 +269,7 @@ func (r *restartRig) takesOver() {
 	r.relays.runExited(r.run, relayCancelNotOurs)
 	r.relays.looks.forget(landedCreateSession)
 	r.relays.looks.mu.Lock()
-	delete(r.relays.looks.relay, landedCreateSession)
+	delete(r.relays.looks.latest, landedCreateSession)
 	r.relays.looks.mu.Unlock()
 	r.run = &relayRun{id: r.run.id, sessionID: landedCreateSession, done: make(chan struct{}), resume: make(chan uint64, 1), gain: &bindEvidence{}}
 	r.relays.relayFor(landedCreateSession, nil, r.run, relayStartRegistration)
@@ -735,6 +735,16 @@ func restartRows() []restartRow {
 		}},
 		{name: "the session ends, its consumer is deleted, and it registers again", play: func(t *testing.T, r *restartRig) { r.ends(t); r.deletes(t); r.registers(t) }},
 		{name: "the session ends, another listener deletes its consumer, and it registers again", play: func(t *testing.T, r *restartRig) { r.vanishes(t); r.ends(t); r.registers(t) }},
+		{name: "the session ends, another listener reserves its consumer's delete and stops, and it registers again", only: consumernames.ModeFresh, play: func(t *testing.T, r *restartRig) {
+			before := r.info(t)
+			r.ends(t)
+			other := r.otherProcess(t, r.mode)
+			other.SetDeleteSendFault(func(string) error { return errors.New("the delete was not sent") })
+			if _, _, err := other.DeleteAnswered(testwait.Context(t), landedCreateSession, nil); err == nil || !r.info(t).Created.Equal(before.Created) {
+				t.Fatalf("the plant did not take: the other process's delete = %v", err)
+			}
+			r.registers(t)
+		}},
 		{name: "the session ends and comes back through another process of the machine", play: func(t *testing.T, r *restartRig) {
 			entry := r.recordNow(t)
 			r.ends(t)

@@ -127,11 +127,11 @@ func (rig *sessionConsumerRig) relaysItsSessions() {
 	relayed := func(entry session.SessionEntry) bool { return entry.MachineID == rig.harness.config.machineID }
 	looks := &consumerLooks{relayed: relayed, write: func([]relayRecreation) {}}
 	looks.relays = func(sessionID string) (bool, relayCancelReason, uint64) {
-		_, revision, err := rig.harness.sessions.GetRevision(sessionID)
+		_, order, err := rig.harness.sessions.GetOrdered(sessionID)
 		if err != nil {
-			return false, relayCancelSessionGone, revision
+			return false, relayCancelSessionGone, order
 		}
-		return true, relayCancelUnknown, revision
+		return true, relayCancelUnknown, order
 	}
 	looks.restarted = func(reason string) { rig.deps.consumers.consumerCounts.restarted(reason) }
 	rig.deps.consumers.looks = looks

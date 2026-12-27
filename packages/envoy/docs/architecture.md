@@ -1132,7 +1132,7 @@ It does the same where the server answered the create with that consumer: the se
 
 A replacement that a pass of the relay began explains one consumer (`begunReplacement`).
 It begins once its reservation is written with fresh names, and once its delete may have reached the server with fixed names: a delete that no server took began nothing.
-It does not explain the consumer that it set out to replace.
+It does not explain the consumer that it set out to replace: the replacement before it does, where the listener has found no consumer since that one began.
 It ends at the first consumer that its create is answered with or that a look finds, the old one included, and where a call finds no consumer while no replacement is open.
 A consumer that an answered create made keeps the replacement that the create was sent for, also where the relay has begun another since.
 Open is the operation in the session's record with fresh names, and the kept start of a restart with fixed names, so a replacement that was given up, as at the consumer limit, does not hide a loss.

@@ -18,6 +18,9 @@ func lookTrace(look consumerLook) string {
 	for _, step := range look.steps {
 		switch step.Kind {
 		case bus.ConsumerFound:
+			if again := len(steps) > 0 && steps[len(steps)-1] == "found one" && step.CreatedAt.Equal(found); again {
+				continue
+			}
 			found = step.CreatedAt
 			steps = append(steps, "found one")
 		case bus.ConsumerMissing:

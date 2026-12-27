@@ -86,7 +86,10 @@ type foundNoneWalk struct {
 	ids     map[string]int
 	writes  map[uint64]int
 	said    bool
+	deletes bool
+	looks   bool
 	current string
+	last    string
 	read    string
 	told    string
 	merged  bool
@@ -377,19 +380,33 @@ func (w *foundNoneWalk) observes(text []byte) {
 	}
 }
 
+func (w *foundNoneWalk) holds(record Record) {
+	w.current, w.looks = record.Current, w.deletes || record.Op == nil || record.Op.Kind != OpDelete
+}
+
+func (w *foundNoneWalk) owes() {
+	if w.looks && w.last == w.current && w.last != w.told && w.last != w.read {
+		w.requireTold("read another consumer")
+		w.read = w.last
+	}
+}
+
 func (w *foundNoneWalk) finds(info *jetstream.ConsumerInfo) {
-	if info == nil {
-		return
+	if !w.looks && !w.merged {
+		w.untold("the call is no delete and told of a consumer whose delete is open")
 	}
 	if w.told = info.Name; w.read == info.Name {
 		w.read = ""
 	}
 }
 
+func (w *foundNoneWalk) untold(wrong string) {
+	w.s.untold[wrong] = append(w.s.untold[wrong], slices.Clone(w.order))
+}
+
 func (w *foundNoneWalk) requireTold(then string) {
 	if w.read != "" && !w.merged {
-		wrong := "the call read the session's consumer and " + then + " before it told so"
-		w.s.untold[wrong] = append(w.s.untold[wrong], slices.Clone(w.order))
+		w.untold("the call read the session's consumer and " + then + " before it told so")
 	}
 	w.read = ""
 }
@@ -423,7 +440,8 @@ func (c caller) Read(ctx context.Context, logical string) (Record, uint64, error
 		return Record{}, 0, errWalkFault
 	}
 	record, revision, err := c.store.Read(ctx, logical)
-	c.current = record.Current
+	c.holds(record)
+	c.last = ""
 	c.observes(fmt.Appendf(recordText(c.ids, record), " at %d: %s", c.write(revision), kindOf(err)))
 	return record, revision, err
 }
@@ -438,6 +456,10 @@ func (c caller) Write(ctx context.Context, logical string, record Record, revisi
 	if !answered {
 		return 0, errWalkFault
 	}
+	if err == nil {
+		c.holds(record)
+		c.owes()
+	}
 	c.observes(fmt.Appendf(recordText(c.ids, record), " written at %d: %s", c.write(written), kindOf(err)))
 	return written, err
 }
@@ -447,9 +469,9 @@ func (c caller) Info(ctx context.Context, name string) (*jetstream.ConsumerInfo,
 		return nil, errWalkFault
 	}
 	info, err := c.server.Info(ctx, name)
-	if err == nil && name == c.current && name != c.told {
-		c.requireTold("reads another consumer")
-		c.read = name
+	if err == nil {
+		c.last = name
+		c.owes()
 	}
 	c.observes(fmt.Appendf(nil, "consumer %d: %s", nameIn(c.ids, name), kindOf(err)))
 	return info, err
@@ -494,14 +516,12 @@ type foundNoneCall func(ctx context.Context, n *Names, c caller) (judged bool)
 
 var foundNoneCalls = map[string]foundNoneCall{
 	"ensures": func(ctx context.Context, n *Names, c caller) bool {
-		sel, _, _ := n.Ensure(ctx, foundNoneLogical, CreateRequest{Create: c.create, First: c.first, Lower: 5})
-		c.finds(sel.Info)
+		_, _, _ = n.Ensure(ctx, foundNoneLogical, CreateRequest{Create: c.create, First: c.first, Lower: 5})
 		return true
 	},
 	"restarts": func(ctx context.Context, n *Names, c caller) bool {
 		for range 3 {
 			sel, err := n.SelectExisting(ctx, foundNoneLogical, c.create)
-			c.finds(sel.Info)
 			switch {
 			case err != nil || sel.Created:
 				return true
@@ -516,9 +536,7 @@ var foundNoneCalls = map[string]foundNoneCall{
 		return true
 	},
 	"selects": func(ctx context.Context, n *Names, c caller) bool {
-		sel, err := n.Select(ctx, foundNoneLogical, nil)
-		c.finds(sel.Info)
-		if err == nil && sel.Record.Current == "" {
+		if sel, err := n.Select(ctx, foundNoneLogical, nil); err == nil && sel.Record.Current == "" {
 			c.says()
 		}
 		return true
@@ -553,12 +571,12 @@ var foundNoneSetups = [][]string{
 	{fixedReplaced}, {fixedReplaced, ensures + after1}, {fixedReplaced, ensures + after2}, {fixedReplaced, ensures + after3}, {fixedReplaced, ensures + after3, vanishes}, {fixedReplaced, ensures}, {fixedReplaced, ensures, vanishes},
 }
 
-func (s *foundNoneSearch) plays(t *testing.T, call foundNoneCall, capacity int) {
+func (s *foundNoneSearch) plays(t *testing.T, name string, call foundNoneCall, capacity int) {
 	for _, setup := range foundNoneSetups {
 		choices := &walkChoices{}
 		for more := true; more; more = choices.next(s.changes) {
 			s.runs++
-			w := &foundNoneWalk{harness: newHarness(), t: t, s: s, choices: choices, now: time.Unix(1000, 0), ids: map[string]int{}, writes: map[uint64]int{}}
+			w := &foundNoneWalk{harness: newHarness(), t: t, s: s, deletes: name == "deletes", choices: choices, now: time.Unix(1000, 0), ids: map[string]int{}, writes: map[uint64]int{}}
 			for _, act := range setup {
 				w.acts(act)
 			}
@@ -605,7 +623,7 @@ func TestTheNamesSayTheyFoundNoneInEveryShortOrder(t *testing.T) {
 			t.Run(fmt.Sprintf("the call %s, consumer limit %d", name, capacity), func(t *testing.T) {
 				t.Parallel()
 				s := &foundNoneSearch{worlds: map[uint64]struct{}{}, none: map[uint64]bool{}, never: map[uint64]bool{}, said: map[uint64][]string{}, silent: map[uint64][]string{}, untold: map[string][][]string{}, changes: foundNoneChanges}
-				s.plays(t, call, capacity)
+				s.plays(t, name, call, capacity)
 				t.Logf("%d orders over %d worlds, of which the call tells %d apart", s.runs, len(s.worlds), len(s.never))
 				if len(s.worlds) < foundNoneWorlds {
 					t.Errorf("the walk reached %d worlds, want at least %d", len(s.worlds), foundNoneWorlds)

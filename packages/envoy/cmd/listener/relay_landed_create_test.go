@@ -119,14 +119,14 @@ func (l *consumerLooks) relaysBy(relays func(sessionID string) (bool, relayCance
 
 func (m *sessionRelays) looksAsHolder() {
 	m.looks.relaysBy(func(sessionID string) (bool, relayCancelReason, uint64) {
-		entry, revision, err := m.sessions.GetRevision(sessionID)
+		entry, order, err := m.sessions.GetOrdered(sessionID)
 		switch {
 		case err != nil:
-			return false, relayCancelSessionGone, revision
+			return false, relayCancelSessionGone, order
 		case entry.MachineID != m.machineID:
-			return false, relayCancelNotOurs, revision
+			return false, relayCancelNotOurs, order
 		}
-		return true, relayCancelUnknown, revision
+		return true, relayCancelUnknown, order
 	})
 }
 

@@ -857,8 +857,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 	m.handOverCtx, m.handOverEnd = context.WithCancelCause(context.Background())
 	m.moves.epoch = m.bindEpoch
 	m.gaps.epoch = m.bindEpoch
-	m.looks.relayed, m.looks.relays = m.relaysEntry, m.wanted
-	m.looks.changes = m.sessions.Changes
+	m.looks.relayed, m.looks.relays = m.relaysEntry, m.wantedInOrder
 	m.looks.recorded = func(sessionID string) bool {
 		_, err := m.sessions.Get(sessionID)
 		return err == nil
@@ -1173,20 +1172,28 @@ func (m *sessionRelays) relaysEntry(entry session.SessionEntry) bool {
 }
 
 func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason, uint64) {
+	return m.wantedBy(sessionID, m.sessions.GetRevision)
+}
+
+func (m *sessionRelays) wantedInOrder(sessionID string) (bool, relayCancelReason, uint64) {
+	return m.wantedBy(sessionID, m.sessions.GetOrdered)
+}
+
+func (m *sessionRelays) wantedBy(sessionID string, get func(string) (session.SessionEntry, uint64, error)) (bool, relayCancelReason, uint64) {
 	if !m.owned.Load() {
 		return false, relayCancelBindingLost, 0
 	}
 	if m.wantedRead != nil {
 		return m.wantedRead(sessionID)
 	}
-	entry, revision, err := m.sessions.GetRevision(sessionID)
+	entry, place, err := get(sessionID)
 	if err != nil {
-		return false, relayCancelSessionGone, revision
+		return false, relayCancelSessionGone, place
 	}
 	if !m.relaysEntry(entry) {
-		return false, relayCancelNotOurs, revision
+		return false, relayCancelNotOurs, place
 	}
-	return true, relayCancelUnknown, revision
+	return true, relayCancelUnknown, place
 }
 
 func (m *sessionRelays) receiptReceiver(sessionID string) string {

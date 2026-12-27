@@ -141,6 +141,9 @@ var walkRows = []walkRow{
 		thePassReplaces + "answered", "a new run takes the relay over", theBindingIsLost, theLoopHears, theBindingReturns, theLoopHears,
 		theOldPassLooks, "the stopped run's pass cannot settle the filter, and starts nothing", theOldRunEnds, thePassKeeps, thePassLooks, thePassStarts,
 	}},
+	{name: "a registration finishes another process's delete of the ended session's consumer", modes: []walkMode{walkFresh}, events: []string{
+		"the session ends", theChangeIsHeard, "another process reserves the consumer's delete and stops", "a registration creates, and that is answered",
+	}},
 	{name: "a relay starts after the next one began, which never starts", modes: []walkMode{walkFixed, walkFresh}, events: []string{
 		thePassKeeps, thePassLooks, theBindingIsLost, theLoopHears, theBindingReturns, theLoopHears, theOtherReplaces, "a registration finds the consumer",
 		"the stopped run's pass starts the relay", theOldRunEnds,

@@ -52,9 +52,8 @@ func newWalkProduct(w *walkWorld) *walkProduct {
 		case w.entry == walkElsewhere:
 			return false, relayCancelNotOurs, 0
 		}
-		return true, relayCancelUnknown, 0
+		return true, relayCancelUnknown, w.order
 	}
-	looks.changes = func() uint64 { return w.order }
 	looks.restarted = func(cause string) { p.causes = append(p.causes, cause) }
 	looks.write = p.relays.log.consumersRecreated
 	p.delivery.looks = looks
@@ -66,7 +65,7 @@ func newWalkProduct(w *walkWorld) *walkProduct {
 func (p *walkProduct) disturbs() []string {
 	looks := &p.relays.looks
 	seen := looks.seen[walkStill]
-	if seen == nil || !seen.created.Equal(time.Unix(1, 0)) || len(p.still.owed) > 0 || looks.relay[walkStill] != p.still || looks.hasCalled(walkStill) {
+	if seen == nil || !seen.created.Equal(time.Unix(1, 0)) || len(p.still.owed) > 0 || looks.latest[walkStill] != p.still || looks.hasCalled(walkStill) {
 		return []string{"another session's looks changed"}
 	}
 	return nil
@@ -255,6 +254,6 @@ func (p *walkProduct) prunes() {
 
 func (p *walkProduct) remembers() (consumer, runs, ran bool) {
 	looks := &p.relays.looks
-	relay := looks.relay[walkSessionID]
+	relay := looks.latest[walkSessionID]
 	return looks.remembers(walkSessionID), relay.running(), relay != nil
 }
