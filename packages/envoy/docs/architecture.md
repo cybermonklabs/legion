@@ -1860,7 +1860,7 @@ when the stream does not give that list - no answer within `roleKeepDrainWindow`
 lost with its connection is sent again within that window) or a stream error - a claim's
 handover drains only the default lane, and a sweep's handover the lanes on which the sweep
 found copies left, and the default lane),
-under the role's guard, each from its own cursor under its own claims, in turns
+under the role's guard, each past its own cursor under its own claims, in turns
 (`handOverKeptLanes`): each pass of a lane runs in turn, and a lane whose next pass must wait - a
 read or a walk that failed, on its own widening pauses, or the default lane under another walk's
 claim, walked again after `bus.KeptRoleClaimWindow` - waits while the role's other
@@ -1868,7 +1868,7 @@ lanes are walked, so no lane holds another back. A copy
 that waits for a live holder, and a keep-time lane another walk holds a claim on, end that lane's
 part, the second left to that walk and the sweep. Copies of one lane reach the holder in stream
 order, and two lanes carry no order between them. The sweep reads
-the default lanes and the keep-time lanes with two filters from its one position, keys each lane by
+the default lanes and the keep-time lanes with one filter from its one position, keys each lane by
 role and keep time, and holds that position at the lowest copy any lane still holds unfinished; a
 lane's copies wake their role while 20 minutes of their own keep are left. A copy's kind is its
 owner's: unless it is already an outbox or a Dispatch post copy, a copy with a keep time whose
