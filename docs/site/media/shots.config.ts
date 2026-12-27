@@ -1,3 +1,4 @@
+import { revealStatusMark, showStatusColumns } from "@legion/dispatch-e2e/filters";
 import type { Locator, Page } from "@playwright/test";
 
 import { type DispatchWorkspace, dispatchApi, expect, seedDispatchWorkspace } from "./harness";
@@ -144,10 +145,21 @@ const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.fl
   const id = (name: string) => (desktop ? name : `${name}-${at.suffix}`);
   const shots: Omit<Shot<DispatchWorkspace>, "theme" | "viewport">[] = [
     {
-      alt: `A project's Issues list ${where}: each row's status pill with its rings icon, the status bar and the control bar.`,
+      alt: at.viewport === "phone"
+        ? "The phone's project table with Key and Status selected in Columns."
+        : `A project's Issues list ${where}: each row's status pill with its rings icon, the status bar and the control bar.`,
       id: id("issues-list"),
       ready: issuesTableReady,
       route: "/projects/CORE/issues",
+      steps: async (page) => {
+        const row = page.getByRole("table", { name: "Project issues table" })
+          .locator('[data-list-part="status"] svg[data-status-glyph]').first();
+        await expect(row).toBeVisible();
+        if (at.viewport === "phone") {
+          await showStatusColumns(page);
+          await revealStatusMark(row);
+        }
+      },
     },
     {
       alt: `The Issues list's Status filter open as the compact popover ${where}.`,

@@ -71,7 +71,7 @@ test('shared Inter, monospace and notices on each registered route', async ({bro
         const broken=await matchesFont();
         expect(broken.body).toBe('Dispatch Inter');
         expect(broken.wrong.some(line=>line.includes('system-ui')),route.id).toBe(true);
-        await wrong.evaluate(node=>node.remove());
+        await wrong.evaluate(node => node.parentNode?.removeChild(node));
         const address=await typefaceAddress(page);
         const asset=await page.request.get(address);
         expect(asset.status()).toBe(200);
