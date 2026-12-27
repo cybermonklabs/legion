@@ -186,7 +186,7 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           set -euo pipefail
-          echo 'startup --host_jvm_args=-Xmx6g' >> "$HOME/.bazelrc"
+          echo 'startup --host_jvm_args=-Xmx5g' >> "$HOME/.bazelrc"
           # Read the proposed pins as data with the target's loader. For a Bazel upgrade, verify
           # the pinned bytes against the release publisher before inventory reads the new graph.
           source "$GITHUB_WORKSPACE/.github/scripts/ci-tools.sh"
