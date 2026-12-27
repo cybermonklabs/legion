@@ -70,6 +70,9 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswersOnAccessTree(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update issues set route = null where route is not null`); err != nil {
 		t.Fatalf("clear AccessTree's routes: %v", err)
 	}
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'public'`); err != nil {
+		t.Fatalf("make every project of AccessTree public: %v", err)
+	}
 	recordV2ChainFills(t, database, true)
 	if _, err := database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
 		t.Fatalf("vacuum and analyze AccessTree: %v", err)
