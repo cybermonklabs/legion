@@ -37,12 +37,15 @@ const issueKeyPathType = "path"
 
 const issueKeyMarkRoute = http.MethodPatch + " /api/v2/me/marks/{kind}/{id}"
 
-var issueKeyPathCodes = map[string]string{
-	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}":             "ISSUE_NOT_FOUND",
-	"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}":          "ISSUE_NOT_FOUND",
-	"PUT /api/v2/issues/{key}/runs/{run}/report":                        "ISSUE_NOT_FOUND",
-	"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}":      "ISSUE_NOT_FOUND",
-	"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}": "ISSUE_NOT_FOUND",
+var issueKeyPathAnswers = map[string]struct {
+	status int
+	code   string
+}{
+	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}":             {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}":          {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"PUT /api/v2/issues/{key}/runs/{run}/report":                        {http.StatusNotFound, "ISSUE_NOT_FOUND"},
+	"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}":      {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}": {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 }
 
 // The two tests below send each write that takes an issue key the next key of a project, which no
@@ -86,8 +89,8 @@ func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *te
 						row.code = missing.Code.Name()
 					}
 				}
-				if row.code == "" {
-					row.code = issueKeyPathCodes[row.route]
+				if answer, declared := issueKeyPathAnswers[row.route]; declared && row.code == "" {
+					row.status, row.code = answer.status, answer.code
 				}
 				issues.run(t, tour.served, row, route, request, unborn)
 				twin := route.Method + " /api/v1" + step.Pattern
