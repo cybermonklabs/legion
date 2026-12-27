@@ -158,8 +158,20 @@ tags = "purego,math_big_pure_go"
 "Perennial/Code/time.lean" = { from = "2d4a9a1818576826e8c8bcdebc4fb6a86844c4e22b717ac94eb3ba9bad1138a0", to = "d9aa1fb4a367ba7e486c045b2f95a2ff804f07c630313f57437949c354590a22" }
 "Perennial/GeneratedProof/time.lean" = { from = "04ee2a3212be12b35422081f5fb3acf122d0e5c9c2192a8f131fbbc4d9af0e11", to = "89f0ce7727b4ec96980b3919968eb7d1ff490cdf2508c1cc6dd2f7ec74b6deb6" }
 
-# Each file the generators write. `sorry` counts the holes proofgen leaves: AxiomCheckBridge.lean
-# shows that no theorem of this project rests on one.
+# Goose writes out a constant expression of an untyped float where Go computes it, and cedar-go's types
+# has two. The patch makes Goose fold it, as it does other constants, and says why. It is applied to a
+# copy of Goose at the revision above, for this translation alone. `unpatched` is what Goose writes
+# without it: every other file below is the same with and without the patch.
+[goose_patch]
+file = "goose-untyped-float.patch"
+sha256 = "4a4621f9b033549241a42a1449f188fc6dce1ae0f82431da68ea56dbc32dbe33"
+
+[goose_patch.unpatched]
+"Perennial/Code/github_com/cedar_policy/cedar_go/types.lean" = "0f482a810bcafbe6b33ea2cc7a38ddba5cbd03554d06984e33de5c3e6262fed1"
+
+# Each file the generators write. `sorry` counts the holes proofgen leaves in its instances, fmt's and
+# regexp's among them. A theorem that uses one rests on sorryAx, and AxiomCheckBridge.lean refuses it.
+
 
 [generated."Perennial/Code/fmt.lean"]
 sha256 = "95a7dccd1a61703a769bb369c08e99263763c7fa07b708903e22fae9b3d330a2"
@@ -182,7 +194,7 @@ sha256 = "781acf70b036a70f3b61bbdc32a0abfa36de92e95e7d5f5387a0eb4a16daab51"
 sorry = 0
 
 [generated."Perennial/Code/github_com/cedar_policy/cedar_go/types.lean"]
-sha256 = "0f482a810bcafbe6b33ea2cc7a38ddba5cbd03554d06984e33de5c3e6262fed1"
+sha256 = "bab23f2aa9df411503ed89ac892fba2b1fa849f1fbd9314717af37538c017492"
 sorry = 0
 
 [generated."Perennial/Code/github_com/cedar_policy/cedar_go/x/exp/ast.lean"]

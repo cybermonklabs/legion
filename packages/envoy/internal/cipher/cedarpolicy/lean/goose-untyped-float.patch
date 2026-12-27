@@ -1,0 +1,23 @@
+Fold a constant expression of an untyped float, as Goose does for the other untyped constants.
+
+Go computes a constant expression at compile time. Goose does so for untyped int, rune and string, and
+for an untyped float it writes out the operation. cedar-go's types passes 807*1e6 as an int, and the
+translation multiplied two fractions there, which has no rule in Perennial's semantics.
+
+The value then comes from constantLiteral, which Goose uses for every other constant. It takes the
+exact value that Go's type checker computed. At an integer type it writes an integer only when that
+value is one, and stops otherwise. translation-controls.py compares what it writes with what Go
+computes.
+
+diff --git a/goose/goose.go b/goose/goose.go
+--- a/goose/goose.go
++++ b/goose/goose.go
+@@ -882,7 +882,7 @@
+ 
+ 	if t, ok := compType.(*types.Basic); ok {
+ 		switch t.Kind() {
+-		case types.UntypedInt, types.UntypedRune, types.UntypedString:
++		case types.UntypedInt, types.UntypedRune, types.UntypedString, types.UntypedFloat:
+ 			return ctx.constantLiteral(e)
+ 		}
+ 	}

@@ -33,6 +33,73 @@ def substitute(text: str, pattern: str, new: str) -> str:
     return text
 
 
+# Constant expressions of an untyped float at each kind of type. The fourth needs more digits than a
+# float64 has, and the last ones are not integers.
+CONSTANTS = [("int", "807 * 1e6"), ("int", "192 * 1e6"), ("int", "-1.5 * 2"),
+             ("int64", "9.007199254740993e15 * 1"), ("uint64", "1.8446744073709551615e19 * 1"),
+             ("int32", "2.147483647e9 * 1"), ("uint16", "6.5535e4 * 1"), ("uint8", "2.55e2 * 1"),
+             ("bool", "1.5*2 < 3.5"), ("bool", "1.5*2 > 3.5"),
+             ("float64", "0.1 * 3"), ("float64", "1.0 / 3"), ("float32", "0.1 * 3")]
+# Go refuses these, so they must stop the generator: an integer here would be a value cut short.
+NOT_INTEGERS = [("int", "1.5 * 3"), ("int", "807.5 * 1.0"), ("uint8", "2.555e2 * 1")]
+
+
+def check_constants(work: Path) -> bool:
+    """Compare each constant that the patched Goose writes with the one Go computes."""
+    module = work / "constants"
+    (module / "cmd").mkdir(parents=True)
+    (module / "config").mkdir()
+    (module / "go.mod").write_text("module example.com/constants\n\ngo 1.26\n")
+
+    def translate(tool: str, cases: list[tuple[str, str]], out: str) -> tuple[int, list[list[str]]]:
+        functions = "".join(f"func F{i}() {t} {{ return {e} }}\n" for i, (t, e) in enumerate(cases))
+        (module / "constants.go").write_text(f"package constants\n\n{functions}")
+        done = subprocess.run([tool, "-out", str(module / out), "-configdir", str(module / "config"), "-dir", str(module), "."],
+                              cwd=module, capture_output=True, text=True)
+        file = module / out / "example_com/constants.lean"
+        if done.returncode != 0 or not file.is_file():
+            return done.returncode or 1, []
+        found = []
+        for i in range(len(cases)):
+            body = re.search(rf"def F{i}\.impl\b.*?(?=\n\n|\Z)", file.read_text(), re.S)
+            found.append(re.findall(r"W\d+ \(?-?\d+\)?|#true|#false|untypedFloat", body[0]) if body else [])
+        return 0, found
+
+    built = sorted((work / "unmodified-generate").glob("patched-*/goose"))
+    if len(built) != 1:
+        print(f"BAD  constants: {len(built)} patched generators, 1 wanted")
+        return False
+    code, patched = translate(str(built[0]), CONSTANTS, "patched")
+    # Go's own values, as the bits of a float and the number itself otherwise.
+    show = {"float64": "math.Float64bits(c.F{0}())", "float32": "math.Float32bits(c.F{0}())"}
+    lines = "".join(f"\tfmt.Println({show.get(t, 'c.F{0}()').format(i)})\n" for i, (t, _) in enumerate(CONSTANTS))
+    (module / "cmd/main.go").write_text('package main\n\nimport (\n\t"fmt"\n\t"math"\n\n\tc "example.com/constants"\n)\n\n'
+                                        f"func main() {{\n{lines}}}\n")
+    ran = subprocess.run(["go", "run", "./cmd"], cwd=module, capture_output=True, text=True)
+    computed = ran.stdout.split()
+    good = code == 0 and ran.returncode == 0 and len(patched) == len(computed) == len(CONSTANTS)
+    for (t, e), wrote, value in zip(CONSTANTS, patched, computed):
+        width = {"int32": 32, "float32": 32, "uint16": 16, "uint8": 8}.get(t, 64)
+        want = f"#{value}" if t == "bool" else (width, int(value))
+        one = wrote[0] if len(wrote) == 1 else ""
+        number = re.fullmatch(r"W(\d+) \(?(-?\d+)\)?", one)
+        same = (int(number[1]), int(number[2])) == want if number else one == want
+        good &= same
+        print(f"{'ok  ' if same else 'BAD '} constant {t} {e}: Goose {wrote}, Go {value}")
+    if not good and ran.returncode != 0:
+        print(ran.stderr[-300:])
+    for i, case in enumerate(NOT_INTEGERS):
+        code, wrote = translate(str(built[0]), [case], f"refused-{i}")
+        refused = code != 0
+        good &= refused
+        print(f"{'ok  ' if refused else 'BAD '} constant {case[0]} {case[1]}: refused with {code}" + ("" if refused else f", wrote {wrote}"))
+    # Goose as it is writes the operation, so this comparison can fail.
+    code, plain = translate("goose", CONSTANTS[:2], "plain")
+    fires = code == 0 and all("untypedFloat" in wrote for wrote in plain)
+    print(f"{'ok  ' if fires else 'BAD '} constants without the patch: {plain}")
+    return good and fires
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for name in ("module", "project", "work"):
@@ -53,8 +120,12 @@ def main() -> int:
     source = next(iter(lock["source"]["sha256"]))
     failed = 0
 
+    # The checker reads each patch beside the lock it is given.
+    for table in ("perennial_patch", "goose_patch"):
+        shutil.copy(HERE / lock[table]["file"], args.work)
+
     def arm(name: str, code: int, lines: list[str], lock_text: str = text, module: Path | None = None,
-            project: Path | None = None, gomodcache: Path | None = None, perennial: Path | None = None) -> None:
+            project: Path | None = None, gomodcache: Path | None = None, patch: bool = False) -> None:
         """`lines` are the starts of the lines the check must print, all of them, in order."""
         nonlocal failed
         path = args.work / f"{name}.lock"
@@ -62,12 +133,11 @@ def main() -> int:
         argv = [sys.executable, str(HERE / "translation-check.py"), "--lock", str(path)]
         if project is not None:
             argv += ["consumed", "--project", str(project)]
-        elif perennial is not None:
-            argv += ["patch", "--work", str(args.work / name), "--perennial", str(perennial)]
         else:
-            argv += ["generate", "--work", str(args.work / name), "--module", str(module or args.module)]
+            argv += ["patch" if patch else "generate", "--work", str(args.work / name), "--perennial", str(args.perennial)]
+            argv += [] if patch else ["--module", str(module or args.module)]
         env = dict(os.environ, GOMODCACHE=str(gomodcache or args.gomodcache))
-        if perennial is not None:
+        if patch:
             env["PATH"] = f"{args.perennial_tools}{os.pathsep}{env['PATH']}"
         done = subprocess.run(argv, capture_output=True, text=True, env=env)
         printed = done.stdout.splitlines()
@@ -160,21 +230,20 @@ def main() -> int:
         target.write_text(original)
         extra.unlink(missing_ok=True)
 
-    # The patch of Perennial. It is read beside the lock, so each arm has its own copy.
-    recorded = lock["perennial_patch"]
+    # The patch of Perennial. A patch is read beside the lock, so each arm has its own copy.
     config = "Perennial/Code/time.toml"
-    original_patch = (HERE / recorded["file"]).read_text()
+    original_patch = (HERE / lock["perennial_patch"]["file"]).read_text()
 
     def patch_arm(name: str, code: int, lines: list[str], patch: str | None = original_patch,
-                  record: bool = False, lock_text: str = text) -> None:
-        file = f"{name}.patch"
+                  record: bool = False, lock_text: str = text, table: str = "perennial_patch") -> None:
+        recorded, file = lock[table], f"{name}.patch"
         if patch is not None:
             (args.work / file).write_text(patch)
         lock_text = substitute(lock_text, rf'^file = "{re.escape(recorded["file"])}"', f'file = "{file}"')
         if record:
             digest = hashlib.sha256(patch.encode()).hexdigest()
             lock_text = substitute(lock_text, rf'^sha256 = "{recorded["sha256"]}"', f'sha256 = "{digest}"')
-        arm(name, code, lines, lock_text, perennial=args.perennial)
+        arm(name, code, lines, lock_text, patch=table == "perennial_patch")
 
     patch_arm("patch-unmodified", 0, ["MATCHES patch"])
     patch_arm("patch-missing", 2, ["UNKNOWN Unknown: no patch at patch-missing.patch"], patch=None)
@@ -192,6 +261,21 @@ def main() -> int:
         arm("patch-not-in-the-project", 1, [f"DIFFERS consumed {config}: recorded"], project=args.project)
     finally:
         config_file.write_text(patched_config)
+
+    # The patch of Goose, with the same faults.
+    original_goose = (HERE / lock["goose_patch"]["file"]).read_text()
+    altered = original_goose.replace("types.UntypedString, types.UntypedFloat:", "types.UntypedString, types.UntypedNil:", 1)
+    constants_file = "Perennial/Code/github_com/cedar_policy/cedar_go/types.lean"
+    patch_arm("goose-patch-missing", 2, ["UNKNOWN Unknown: no patch at goose-patch-missing.patch"], patch=None, table="goose_patch")
+    patch_arm("goose-patch-altered", 1, ["DIFFERS patch: recorded"], altered, table="goose_patch")
+    patch_arm("goose-patch-altered-and-recorded", 1, [f"DIFFERS generated {constants_file}: recorded"], altered,
+              record=True, table="goose_patch")
+    # What Goose writes without the patch is recorded too, so the patch cannot be the reason for more.
+    unpatched = lock["goose_patch"]["unpatched"][constants_file]
+    arm("goose-unpatched-digest-changed", 1, [f"DIFFERS unpatched {constants_file}: recorded"],
+        substitute(text, rf'= "{unpatched}"', f'= "{ZERO}"'))
+
+    failed += not check_constants(args.work)
 
     print(f"{'every arm did what it must' if not failed else f'{failed} arms did not do what they must'}")
     return 1 if failed else 0

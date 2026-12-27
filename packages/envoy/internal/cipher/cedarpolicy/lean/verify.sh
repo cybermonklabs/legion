@@ -175,7 +175,8 @@ phase patch bash "$P/apply-upstream-patch.sh" "$P/.lake/packages/Cedar/cedar-lea
 
 phase perennial-patch env PATH="$PERENNIAL_TOOLS:$PATH" python3 "$P/translation-check.py" patch \
   --perennial "$W/perennial-src" --work "$W/tp" --install "$P"
-phase check-generate python3 "$P/translation-check.py" generate --module "$MOD" --work "$W/tc" --install "$P"
+phase check-generate python3 "$P/translation-check.py" generate --module "$MOD" --perennial "$W/perennial-src" \
+  --work "$W/tc" --install "$P"
 GENERATED=$P/.lake/packages/perennial/Perennial/Code/github_com/sjawhar/envoy/internal/cipher/cedarpolicy.lean
 wrote installed-translation "$GENERATED"
 
@@ -216,6 +217,17 @@ must_fail gate-cedar-control-no-list 2 bash "$P/axioms-gate.sh" AxiomCheck.lean 
 must_fail gate-go-control-no-list 2 bash "$P/axioms-gate.sh" AxiomCheckBridge.lean "$W/there-is-no-list.txt"
 must_fail gate-cedar-control-absent-name 2 bash "$P/axioms-gate.sh" AxiomCheck.lean "$W/control-claims.txt"
 must_fail gate-go-control-absent-name 2 bash "$P/axioms-gate.sh" AxiomCheckBridge.lean "$W/control-claims.txt"
+# And a gate that answers unknown to everything would pass all four. So it is also given two claims to
+# refuse: one on an axiom that is not admitted, and one on a hole, as proofgen leaves in the instances.
+sed 's/^open Lean$/axiom CipherControl.planted : True\
+theorem CipherControl.restsOnAnAxiom : True := CipherControl.planted\
+theorem CipherControl.restsOnAHole : True := sorry\
+\
+open Lean/' "$P/AxiomCheckBridge.lean" >"$P/AxiomCheckPlanted.lean"
+printf 'CipherControl.restsOnAnAxiom\n' >"$W/axiom-claims.txt"
+printf 'CipherControl.restsOnAHole\n' >"$W/hole-claims.txt"
+must_fail gate-go-control-axiom 1 bash "$P/axioms-gate.sh" AxiomCheckPlanted.lean "$W/axiom-claims.txt"
+must_fail gate-go-control-hole 1 bash "$P/axioms-gate.sh" AxiomCheckPlanted.lean "$W/hole-claims.txt"
 phase gate-cedar bash "$P/axioms-gate.sh" AxiomCheck.lean
 phase gate-go bash "$P/axioms-gate.sh" AxiomCheckBridge.lean
 

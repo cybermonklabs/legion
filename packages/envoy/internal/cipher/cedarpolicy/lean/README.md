@@ -106,13 +106,33 @@ files in the Lake project, and its Lean toolchain and Perennial revision from th
 so the files Lean read are the recorded ones. A difference prints one line for each; a missing
 input, a failed generator or a missing table answers unknown, which is not a pass.
 
+Three things in the lock change what a generator would do by itself.
+
+- `embeds` names a variable that `//go:embed` fills. Goose has no model of the directive: it gives
+  the variable no value and says nothing. The checker writes the file's bytes into a Go declaration
+  that only the translation reads. That the built program holds the same bytes is not checked here.
+- `perennial-time.patch` gives Perennial's `time` a body for `Date`, which cedar-go calls in an
+  initialiser, and proves that `UTC` is not nil. The checker applies it to a checkout of the pinned
+  revision, generates `time` again with the Go that Perennial uses, and compares every file.
+- `goose-untyped-float.patch` changes one line of Goose, so that it folds `807*1e6` as it folds other
+  constants. The checker applies it to a copy, builds that copy, and translates with it. It then
+  translates with Goose as it is, and only the file the lock names may differ.
+
+proofgen leaves a `sorry` where it cannot state a type's instances, in the modules it writes for `fmt`
+and `regexp` among others. The lock records how many each file has. A theorem that used one would rest
+on `sorryAx`, and the gate refuses that; `verify.sh` gives the gate such a theorem and requires the
+refusal.
+
 `translation-controls.py` shows that the check can fail, and for each fault's own reason. The
 unmodified inputs run first and must pass, because a fault that goes red for a neighbour's reason
 shows nothing. Each arm then changes one thing — a digest, a removed row, a removed table, a
 generated file edited or added under the project, the package at a later commit, cedar-go's
 version, its checksum, a replacement of it, a byte of its resolved directory, the recorded Go
-version, the recorded generator revision — and the check must print that arm's lines and no other
-line.
+version, the recorded generator revision, the name of the embedded file, either patch missing,
+altered, or altered with its new digest recorded — and the check must print that arm's lines and no
+other line. The script also compares each constant that the patched Goose folds with the value Go
+computes, at each kind of type and at the ends of the integer types, and requires Goose to stop at
+one that is not an integer where Go needs an integer.
 
 The `imports` list of a package decides which Lean imports the generated module emits. A reference
 whose package that list leaves out has nowhere to resolve, however completely the closure was
@@ -134,9 +154,12 @@ By hand, in such a project directory, the same steps are:
 ```sh
 lake update
 bash apply-upstream-patch.sh .lake/packages/Cedar/cedar-lean
-python3 translation-check.py generate --module PATH/TO/THE/GO/MODULE --work WORK --install .
-lake build CipherProof.Proof.Bridge CipherProof.Proof.Subset CipherProof.Controls.Instances \
-  CipherProof.Statements.Compile
+# with Go 1.26.11, and goose and proofgen built by it, first in PATH
+python3 translation-check.py patch --perennial PERENNIAL_CHECKOUT --work WORK_A --install .
+# with Go 1.27.3, and goose and proofgen built by it, first in PATH
+python3 translation-check.py generate --module PATH/TO/THE/GO/MODULE --perennial PERENNIAL_CHECKOUT \
+  --work WORK_B --install .
+# then the two `lake build` lines of verify.sh
 python3 translation-check.py consumed --project .
 bash axioms-gate.sh AxiomCheck.lean && bash axioms-gate.sh AxiomCheckBridge.lean
 ```
@@ -158,9 +181,15 @@ that is missing, listed twice or not a theorem answers unknown rather than passi
   proof of it exists in this project, and nothing listed in `expected-claims-bridge.txt` entails
   it. A reader who sees the statement and the passing gates together should read the gates as
   saying nothing about it.
-- **The Go-side gate covers `scopeCanMatch` and the scope relation around it, not the compiler
-  loop.** `expected-claims-bridge.txt` lists the entity and scope relations, the `GoScopeKeeps`
-  lemmas, `RetainsExactlyGo.cedar` and the six `wp_scopeCanMatch` triples: one translated
-  function and the facts that tie its Boolean to Cedar's `canMatch`. The loop in `compile` that
-  builds the per-key views, the row loop above it, and the error paths are outside every claim
-  that gate checks.
+- **The Go-side gate covers parts of `compile`, not `compile`.** `expected-claims-bridge.txt` lists
+  what it checks: `scopeCanMatch` and the facts that tie its Boolean to Cedar's `canMatch`; the loop
+  over the views, for one row; four small functions that `compile` uses; and one pass of the
+  loop over the credentials, for a row whose name is not empty and is new. The loop over the
+  credentials, the loop over the profiles, the loop over the rows, and every path on which `compile`
+  returns an error are outside every claim. A theorem's premises are part of what it says: those
+  about a row's scopes ask that a scope's Go type is what it says it is, which cedar-go's parser
+  gives and nothing here proves.
+- That every package `compile` reaches is initialised. The initialisers of cedar-go's `internal` and
+  `x/exp/ast` are proved on the premise that the package each imports is, and those premises are not
+  discharged. The facts that `CipherProof/Proof/Bridge.lean` gives for `fmt`, `record` and `policy`
+  say nothing of those packages' variables, and the one for `regexp` leaves out its pools.

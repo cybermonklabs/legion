@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Check that the theorems about the Go are about the Go that translation.lock records.
 
-generate  Check the inputs, run the lock's generators into a new directory, and compare every file
-          they write. --install then copies those files into a Lake project.
+generate  Check the inputs, build the generators with goose-untyped-float.patch from a Perennial
+          checkout, run them into a new directory, and compare every file they write. Then do it with
+          the generators as they are: only the files that the patch is recorded to change may differ.
+          --install copies the files of the first run into a Lake project.
 patch     Check perennial-time.patch, apply it to a copy of a Perennial checkout, and generate the
           package it changes again, with the Go that Perennial uses. Without the patch that must give
           Perennial's own files, and with it the lock's. --install copies the patched files.
@@ -140,15 +142,21 @@ def describe(sha: str, sorries: int) -> str:
     return f'sha256 = "{sha}", sorry = {sorries}'
 
 
-def check_generated(kind: str, lock: dict, root: Path, fresh: bool = False) -> list[str]:
+def check_generated(kind: str, lock: dict, root: Path, fresh: bool = False, patched: bool = True) -> list[str]:
     """`root` holds Perennial/Code and Perennial/GeneratedProof. In a fresh one every file is read. A
     Lake project also holds Perennial's own generated files, so there only the files of the lock's Go
-    modules are, and of the standard library those the lock records."""
+    modules are, and of the standard library those the lock records. `patched` is false for what Goose
+    writes without goose_patch."""
     recorded = {}
     for name, row in get(lock, "generated").items():
         if not isinstance(row, dict) or row.keys() != {"sha256", "sorry"}:
             raise Unknown(f"generated {name}: a row is a sha256 and a sorry count")
         recorded[name] = describe(row["sha256"], row["sorry"])
+    if not patched:
+        for name, digest in get(lock, "goose_patch", "unpatched").items():
+            if name not in recorded or digest == lock["generated"][name]["sha256"]:
+                raise Unknown(f"goose_patch {name}: not a generated file that the patch changes")
+            recorded[name] = describe(digest, lock["generated"][name]["sorry"])
     files = {root / name for name in recorded}
     if fresh:
         files |= set((root / "Perennial").rglob("*.lean"))
@@ -189,7 +197,7 @@ def model_embeds(embeds: dict[str, str], package: Path, models: Path, directory:
     return f"\n[model]\ndir = {json.dumps(directory)}\nreplaces = {json.dumps(list(embeds))}\n"
 
 
-def generate(lock: dict, trees: dict[str, Path], work: Path) -> Path:
+def generate(lock: dict, trees: dict[str, Path], work: Path, tools: dict[str, str]) -> Path:
     out = Path(tempfile.mkdtemp(prefix="generated-", dir=work))
     for tree, packages in get(lock, "generators", "packages").items():
         config, models = out / f"config-{tree}", out / f"models-{tree}"
@@ -204,7 +212,7 @@ def generate(lock: dict, trees: dict[str, Path], work: Path) -> Path:
                 text += model_embeds(spec["embeds"], trees[tree] / path, models, f"model-{len(list(models.iterdir()))}")
             target.write_text(text)
         for tool, directory in KINDS.items():
-            argv = [tool, "-out", str(out / "Perennial" / directory), "-configdir", str(config),
+            argv = [tools[tool], "-out", str(out / "Perennial" / directory), "-configdir", str(config),
                     "-model-root", str(models), "-dir", str(trees[tree])]
             done = subprocess.run([*argv, *packages], cwd=trees[tree], capture_output=True, text=True)
             if done.returncode != 0:
@@ -246,16 +254,47 @@ def generate_library(lock: dict, checkout: Path, out: Path) -> None:
             raise Unknown(f"{tool} on {package} exited {done.returncode}: {(done.stdout + done.stderr).strip()[-600:]}")
 
 
-def apply_patch(lock: dict, lock_path: Path, perennial: Path, work: Path) -> tuple[Path, list[str]]:
-    """Apply the patch to a copy of the checkout and generate its package again. The package is first
-    generated without the patch. That must give Perennial's own files, or a difference made by the
-    patch could not be told from one made by the generation."""
-    patch = lock_path.resolve().with_name(get(lock, "perennial_patch", "file"))
+def read_patch(lock: dict, lock_path: Path, table: str, perennial: Path) -> tuple[Path, list[str]]:
+    """The patch beside the lock, and what is wrong with it or with the checkout it is for."""
+    patch = lock_path.resolve().with_name(get(lock, table, "file"))
     if not patch.is_file():
         raise Unknown(f"no patch at {patch.name}")
-    found = compare("patch", get(lock, "perennial_patch", "sha256"), sha256(patch))
+    found = compare("patch", get(lock, table, "sha256"), sha256(patch))
     found += compare("perennial checkout", get(lock, "generators", "perennial"),
                      output(["git", "rev-parse", "HEAD"], cwd=perennial).strip())
+    found += compare("perennial checkout changes", "", output(["git", "status", "--porcelain"], cwd=perennial).strip())
+    return patch, found
+
+
+def patched_copy(patch: Path, perennial: Path, work: Path) -> Path:
+    copy = Path(tempfile.mkdtemp(prefix="patched-", dir=work)) / "perennial"
+    shutil.copytree(perennial, copy, ignore=shutil.ignore_patterns(".git", ".lake"))
+    # Outside any repository: inside one, `git apply` skips a path it takes to be elsewhere, and exits 0.
+    done = subprocess.run(["git", "apply", str(patch)], cwd=copy, capture_output=True, text=True,
+                          env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(copy.parent)))
+    if done.returncode != 0:
+        raise Unknown(f"the patch does not apply: {done.stderr.strip()[-300:]}")
+    return copy
+
+
+def patched_generators(lock: dict, lock_path: Path, perennial: Path, work: Path) -> tuple[dict[str, str], list[str]]:
+    """Build the generators from the lock's Perennial with goose_patch applied. They carry no revision,
+    so what identifies them is that they are built here, from a checkout and a patch that were checked."""
+    patch, found = read_patch(lock, lock_path, "goose_patch", perennial)
+    if found:
+        return {}, found
+    source = patched_copy(patch, perennial, work) / "goose"
+    tools = {tool: str(source.parent.with_name(tool)) for tool in KINDS}
+    for tool, program in tools.items():
+        output(["go", "build", "-buildvcs=false", "-o", program, f"./cmd/{tool}"], cwd=source)
+    return tools, []
+
+
+def apply_patch(lock: dict, lock_path: Path, perennial: Path, work: Path) -> tuple[Path, list[str]]:
+    """Apply perennial_patch to a copy of the checkout and generate its package again. The package is
+    first generated without the patch. That must give Perennial's own files, or a difference made by the
+    patch could not be told from one made by the generation."""
+    patch, found = read_patch(lock, lock_path, "perennial_patch", perennial)
     found += check_patched("pinned", lock, perennial, "from")
     if found:
         return perennial, found
@@ -264,13 +303,7 @@ def apply_patch(lock: dict, lock_path: Path, perennial: Path, work: Path) -> tup
     found = check_patched("generated without the patch", lock, plain, "from", "generated")
     if found:
         return perennial, found
-    patched = Path(tempfile.mkdtemp(prefix="patched-", dir=work)) / "perennial"
-    shutil.copytree(perennial, patched, ignore=shutil.ignore_patterns(".git", ".lake"))
-    # Outside any repository: inside one, `git apply` skips a path it takes to be elsewhere, and exits 0.
-    done = subprocess.run(["git", "apply", str(patch)], cwd=patched, capture_output=True, text=True,
-                          env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(patched.parent)))
-    if done.returncode != 0:
-        raise Unknown(f"the patch does not apply: {done.stderr.strip()[-300:]}")
+    patched = patched_copy(patch, perennial, work)
     generate_library(lock, patched, patched)
     return patched, check_patched("patched", lock, patched, "to")
 
@@ -299,8 +332,16 @@ def run(args: argparse.Namespace) -> list[str]:
         return found
     args.work.mkdir(parents=True, exist_ok=True)
     library = Path(output(["go", "env", "GOROOT"]).strip()) / "src"
-    out = generate(lock, {"cedargo": cedargo, "envoy": args.module, "library": library}, args.work)
+    trees = {"cedargo": cedargo, "envoy": args.module, "library": library}
+    tools, found = patched_generators(lock, args.lock, args.perennial.resolve(), args.work.resolve())
+    if found:
+        return found
+    out = generate(lock, trees, args.work, tools)
     found = check_generated("generated", lock, out, fresh=True)
+    if not found:
+        # Goose as it is, from PATH: it must differ in the recorded files and in no other.
+        plain = generate(lock, trees, args.work, {tool: tool for tool in KINDS})
+        found = check_generated("unpatched", lock, plain, fresh=True, patched=False)
     if not found and args.install:
         shutil.copytree(out / "Perennial", args.install / ".lake/packages/perennial/Perennial", dirs_exist_ok=True)
     return found
@@ -312,6 +353,7 @@ def main() -> int:
     modes = parser.add_subparsers(dest="mode", required=True)
     g = modes.add_parser("generate")
     g.add_argument("--module", type=Path, required=True, help="the Go module that holds the package")
+    g.add_argument("--perennial", type=Path, required=True, help="a checkout of the lock's Perennial, unmodified")
     g.add_argument("--work", type=Path, required=True)
     g.add_argument("--install", type=Path, help="a Lake project to copy the checked files into")
     p = modes.add_parser("patch")
