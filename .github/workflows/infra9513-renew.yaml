@@ -1,8 +1,8 @@
-name: test server stop comparison
+name: sending renewal trace
 
 on:
   push:
-    branches: ['scratch/INFRA-9513-stall']
+    branches: ['scratch/INFRA-9513-renew']
 
 permissions:
   contents: read
@@ -19,14 +19,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 1
-          sparse-checkout: .github/infra9513-stall
+          sparse-checkout: .github/infra9513-renew
           persist-credentials: false
-      - name: Repeat the stall case with each build
-        run: bash .github/infra9513-stall/run.sh "$RUNNER_TEMP/results"
+      - name: Repeat the two failed cases with each build
+        run: bash .github/infra9513-renew/run.sh "$RUNNER_TEMP/results"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
-          name: stall-${{ matrix.runner }}
+          name: renew-${{ matrix.runner }}
           path: ${{ runner.temp }}/results/
           retention-days: 14
           if-no-files-found: error
