@@ -13,6 +13,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -76,6 +77,7 @@ func newUndecidedPod(t *testing.T, uri, instance string) *undecidedPod {
 	timing.settleCap = 500 * time.Millisecond
 	pod := &undecidedPod{}
 	pod.receiverRig = newReceiverRig(t, uri, undecidedMachine, instance, func(ctx context.Context, msg *natsgo.Msg) { (*deliver.Load())(ctx, msg) }, timing, patientLeaseTiming())
+	pod.lease.now = clocktest.New(time.Now()).Now
 	harness := newListenerDeliveryHarnessOn(t, pod.client)
 	putWakeFollower(t, harness, undecidedFollower, followedTeamTopic, true)
 
@@ -163,7 +165,7 @@ func heldUntilTheStop(ctx context.Context, msg *natsgo.Msg) {
 
 func leftOutstanding(t *testing.T, uri string, handle durableHandler, topics ...string) []uint64 {
 	t.Helper()
-	before := startReceiverRig(t, uri, undecidedMachine, "pod-before", handle, testReceiveTiming(), patientLeaseTiming())
+	before := startReceiverRigOnHeldLeaseClock(t, uri, undecidedMachine, "pod-before", handle, testReceiveTiming(), patientLeaseTiming())
 	before.awaitState(t, receiveActive, 10*time.Second)
 	sequences := make([]uint64, len(topics))
 	for i, topic := range topics {

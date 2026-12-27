@@ -1138,8 +1138,10 @@ func TestAFreshDeleteOfAConsumerThatOwesMessagesReportsTheDeleteAndWhatItOwed(t 
 		}
 		stored := []uint64{publishStored(t, owner, agent, "owed 1"), publishStored(t, owner, agent, "owed 2")}
 		pull := pullSessionNamed(t, consumers, session, created.Name)
-		if msg := next(t, pull); msg.StreamSeq != stored[0] {
-			t.Fatalf("the session's consumer delivered %d, want %d", msg.StreamSeq, stored[0])
+		for _, owed := range stored {
+			if msg := next(t, pull); msg.StreamSeq != owed {
+				t.Fatalf("the session's consumer delivered %d, want %d", msg.StreamSeq, owed)
+			}
 		}
 		pull.Stop()
 		waitForAckPending(t, consumers, session, len(stored))
