@@ -60,7 +60,7 @@ docker_call_register() {
 
 docker_call() {
   local seconds=$1 deadline_message=$2 control input pid status=0 before sig saved received='' signals=0 record
-  local call identity
+  local call identity handler
   local -A dispositions
   shift 2
   docker_call_unreported
@@ -139,7 +139,15 @@ docker_call() {
   rmdir -- "$cleanup"
   for sig in HUP INT TERM; do
     saved=${dispositions[$sig]}
-    if [ -n "$saved" ]; then eval "$saved"; else trap -- - "$sig"; fi
+    if [ -n "$saved" ]; then
+      # `trap -p` prints trap -- 'HANDLER' SIGNAME, quoting each ' of HANDLER as '\''; undo that
+      # rather than evaluate the line.
+      handler=${saved#"trap -- '"}
+      handler=${handler%"' SIG$sig"}
+      trap -- "${handler//"'\''"/"'"}" "$sig"
+    else
+      trap -- - "$sig"
+    fi
   done
   if [ -n "$received" ]; then
     # A returning caller trap can run another call and replace the shell's result.
