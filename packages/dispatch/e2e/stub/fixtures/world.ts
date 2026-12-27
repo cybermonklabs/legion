@@ -1,3 +1,5 @@
+import type { Actor } from "../../../web/src/api/types";
+
 export interface Person {
   readonly login: string;
 }
@@ -13,6 +15,25 @@ export interface Issue {
   readonly pinned: boolean;
 }
 
+export interface ThreadReply {
+  readonly id: string;
+  readonly author: Actor;
+  readonly body: string;
+  readonly at: string;
+}
+
+export interface AskThread {
+  readonly id: string;
+  readonly issue: Issue & { readonly project: string };
+  readonly author: Actor;
+  readonly at: string;
+  readonly question: string;
+  readonly options: readonly string[];
+  readonly answer: { readonly by: string; readonly selected: readonly string[] } | null;
+  readonly replies: readonly ThreadReply[];
+  readonly readThrough: string | null;
+}
+
 export interface World {
   readonly agentSessions: readonly unknown[];
   readonly asksBySession: readonly unknown[];
@@ -23,6 +44,7 @@ export interface World {
   readonly asksWaiting: number;
   readonly inbox: readonly unknown[];
   readonly credentialRequests: readonly unknown[];
+  readonly threads: readonly AskThread[];
   readonly at: string;
 }
 
@@ -36,6 +58,7 @@ export interface WorldInput {
   readonly asksWaiting?: number;
   readonly inbox?: readonly unknown[];
   readonly credentialRequests?: readonly unknown[];
+  readonly threads?: readonly AskThread[];
   readonly at?: string;
 }
 
@@ -63,6 +86,7 @@ export function world(given: WorldInput = {}): World {
     pods: [],
     projects: [],
     signedInAs: person(),
+    threads: [],
     ...given,
   };
 }
@@ -93,5 +117,41 @@ export function agentSession(given: AgentSessionInput): Record<string, unknown> 
     ...given,
     host: given.host ?? given.machine_id ?? "",
     machine_id: given.machine_id ?? given.host ?? "",
+  };
+}
+
+export interface AskThreadInput {
+  readonly id: string;
+  readonly issue: Issue & { readonly project: string };
+  readonly author: Actor;
+  readonly at: string;
+  readonly question: string;
+  readonly options?: readonly string[];
+  readonly answer?: AskThread["answer"];
+  readonly replies: readonly string[];
+  readonly replyIds: readonly string[];
+  readonly readThrough: number;
+}
+
+/** An ask and its thread of replies, one second apart and each by the ask's author, read through
+ *  the `readThrough`th reply (0 for none). */
+export function askThread(given: AskThreadInput): AskThread {
+  const start = Date.parse(given.at);
+  const replies = given.replies.map((body, at) => ({
+    at: new Date(start + (at + 1) * 1000).toISOString(),
+    author: given.author,
+    body,
+    id: given.replyIds[at] ?? "",
+  }));
+  return {
+    answer: given.answer ?? null,
+    at: given.at,
+    author: given.author,
+    id: given.id,
+    issue: given.issue,
+    options: given.options ?? [],
+    question: given.question,
+    readThrough: given.readThrough === 0 ? null : (replies[given.readThrough - 1]?.at ?? null),
+    replies,
   };
 }
