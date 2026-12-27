@@ -485,12 +485,12 @@ func readJUnit(path string) (map[string]string, error) {
 // cache on the job's own loopback, which reads from the R2 bucket whatever its disk lacks, and
 // its disk is empty when the job starts; so a call waits on the network far longer than it
 // computes, and the count is not bounded by the processors. Measured over cistore_test's 371
-// tests, with 30 ms added to each call, where the code that made them one at a time took 52 s:
-// 50.8 s with one worker, 12.8 s with four, 4.4 s with twelve and 2.3 s with twenty-four. With
-// the delay moved behind the job's own cache, where it falls on the reads alone as it does in
-// CI, the same tests took 30.0 s one at a time and 2.9 s with twelve. Twelve takes the gain
-// that counts for a step whose limit is five minutes, and six jobs sharing one bucket then ask
-// it for 72 requests at once rather than 144.
+// tests, through a bazel-remote of the job's own whose bucket answered in 42 ms, where the code
+// that made the calls one at a time took 52.3 s: 4.8 s with twelve workers, and for six jobs
+// sharing one bucket 53.6 s against 8.9 s. With the wait in front of the job's own cache
+// instead, so that a write waits as a read does, one worker took 50.8 s, four 12.8 s, twelve
+// 4.4 s and twenty-four 2.3 s. Twelve takes the gain that counts for a step whose limit is five
+// minutes, and six jobs then ask the bucket for 72 requests at once rather than 144.
 const storeWorkers = 12
 
 // compared is what the store said about one test, as the table counts it. Each worker fills its

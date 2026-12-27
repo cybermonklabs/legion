@@ -975,6 +975,12 @@ func TestAPassIsWrittenAgainOnlyByAnotherKindOfRun(t *testing.T) {
 	if r := ran("workflow_dispatch", "refs/heads/main", "by-hand"); r.written != 1 || r.kept != 0 {
 		t.Fatalf("a run started by hand on main wrote %d passes and kept %d over a push's record of the same ref, want it written over: the events differ", r.written, r.kept)
 	}
+	if r := ran("push", "", "no-ref"); r.written != 1 || r.kept != 0 {
+		t.Fatalf("a run wrote %d passes and kept %d over a record that names an event and no ref, want it written over", r.written, r.kept)
+	}
+	if r := ran("", "refs/heads/main", "no-event"); r.written != 1 || r.kept != 0 {
+		t.Fatalf("a run wrote %d passes and kept %d over a record that names a ref and no event, want it written over", r.written, r.kept)
+	}
 	last := ran("pull_request", "refs/pull/14502/merge", "commit-pr-again")
 	if last.written != 1 || last.kept != 0 {
 		t.Fatalf("a pull request's job wrote %d passes and kept %d over a push's record, want it written over: the kinds differ", last.written, last.kept)
@@ -1101,17 +1107,7 @@ func TestAPassNamesTheTreeOfTheCommitTheJobTested(t *testing.T) {
 	t.Setenv("GITHUB_EVENT_NAME", "push")
 	t.Setenv("GITHUB_REF", "refs/heads/automation/merge-bot/staging/3")
 	dir := t.TempDir()
-	git := func(args ...string) string {
-		t.Helper()
-		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
-		// The temporary directory can lie inside a checkout, and git walks up to its root.
-		cmd.Env = append(os.Environ(), "GIT_CEILING_DIRECTORIES="+filepath.Dir(dir))
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("git %v: %v", args, err)
-		}
-		return strings.TrimSpace(string(out))
-	}
+	git := func(args ...string) string { return gitIn(t, dir, args...) }
 	git("init", "-q", "-b", "main")
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -1140,7 +1136,71 @@ func TestAPassNamesTheTreeOfTheCommitTheJobTested(t *testing.T) {
 	if edited := treeOf(context.Background(), dir); edited == tree {
 		t.Fatalf("an edited file left the tree at %q", edited)
 	}
+	empty := t.TempDir()
+	t.Setenv("GIT_CEILING_DIRECTORIES", empty)
+	if none := treeOf(context.Background(), empty); none != "" {
+		t.Fatalf("a directory that is no repository has the tree %q, want none", none)
+	}
 	if none := treeOf(context.Background(), filepath.Join(dir, "no-such-directory")); none != "" {
 		t.Fatalf("a directory that is not there has the tree %q, want none", none)
 	}
+}
+
+// The tree reaches the record through report.run, which reads it from the checkout it keyed.
+func TestCiStoresTheTreeOfTheCheckoutItTested(t *testing.T) {
+	dir, cache := t.TempDir(), t.TempDir()
+	for name, value := range map[string]string{
+		"CGO_ENABLED": "0", "GOWORK": "off", "GOFLAGS": "", "GOPROXY": "off", "GOTOOLCHAIN": "local", "GOENV": "off",
+		"GOCACHE": filepath.Join(cache, "build"), "GOPATH": filepath.Join(cache, "path"), "GOMODCACHE": filepath.Join(cache, "mod"),
+		"LEGION_PLATFORM": "test", "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/automation/merge-bot/staging/3",
+	} {
+		t.Setenv(name, value)
+	}
+	for name, body := range map[string]string{
+		"go.mod":              "module example.com/ci\n\ngo 1.27\n",
+		"pkg/sub/sub.go":      "package sub\n\nfunc Read() int { return 1 }\n",
+		"pkg/sub/sub_test.go": "package sub\n\nimport \"testing\"\n\nfunc TestRead(t *testing.T) { _ = Read() }\n",
+	} {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	capture(t, cistoreTest).place(dir)
+	c := capture(t, cistoreTest).moved([]string{"//pkg/sub:sub.go"}, []string{"//pkg/sub:sub_test.go"})
+	bep, reports := c.ran(shard{number: 1, cases: map[string]string{"TestRead": "passed"}})
+	cquery := c.write(dir)
+	gitIn(t, dir, "init", "-q", "-b", "main")
+	gitIn(t, dir, "add", "-A")
+	gitIn(t, dir, "commit", "-qm", "the checkout the job tested")
+	st := store.NewMemory()
+	r := &report{target: target}
+	if err := r.run(context.Background(), &common{}, st, dir, cquery, bep, reports, "abc"); err != nil {
+		t.Fatal(err)
+	}
+	tree := gitIn(t, dir, "rev-parse", "HEAD^{tree}")
+	if r.tree != tree || r.written != 1 {
+		t.Fatalf("the run read the tree %q and wrote %d passes, want %q and 1", r.tree, r.written, tree)
+	}
+	for _, k := range r.keys.Tests {
+		if got := storedPass(t, st, k); got.Tree != tree || got.Event != "push" {
+			t.Fatalf("the stored pass of %s is %+v, want the tree %q and the run that wrote it", k.Name, got, tree)
+		}
+	}
+}
+
+// gitIn runs git in dir, a repository of its own even where the temporary directory lies inside
+// another checkout.
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_CEILING_DIRECTORIES="+filepath.Dir(dir))
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+	return strings.TrimSpace(string(out))
 }
