@@ -336,7 +336,7 @@ func (a *r3Answer) read(row pgx.CollectableRow) error {
 // versions reaches a version B, C and D hold narrowed, and a cut after its last version the whole
 // latest one. The four databases differ in their issue rows alone, and each row is ranked by
 // itself, so their answers can part only where a version of an issue starts: the cuts are those
-// (r3Cuts) and the log's last, and the test requires every issue version of B read at one of them.
+// (r3Cuts) and the log's last, and the test requires every issue version of B in an answer of A.
 // At each cut and for each query of the list (r3Queries), the test builds the keyword statement at
 // that cut as the route builds it on each database (TextVersionsAt, then searchAsOfQuery with
 // ranksFirstAtACut as the route reads it), and runs it there. B, C and D must answer every row A
@@ -469,17 +469,20 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		t.Errorf("%d answers of B, C and D differed from A's, the first ten above", mismatches)
 	}
 
-	narrowed, latest, read := 0, 0, map[string]bool{}
+	narrowed, latest, returned := 0, 0, map[string]bool{}
 	for index, at := range cuts {
 		if answered[0][index].refused != nil {
 			continue
 		}
-		narrowedAt, latestAt := r3IssueVersionsAt(t, b, at.cut, read)
+		narrowedAt, latestAt, versionAt := r3IssueVersionsAt(t, b, at.cut)
 		for q, query := range queries {
 			if !query.sent {
 				continue
 			}
 			items := answered[0][index].answers[q].items
+			for _, item := range items {
+				returned[versionAt[item]] = true
+			}
 			if slices.ContainsFunc(items, func(item string) bool { return narrowedAt[item] }) {
 				narrowed++
 			}
@@ -492,8 +495,8 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		t.Errorf("of the (cut, query) pairs A answered, %d answered an issue version B holds narrowed and %d an issue's whole latest version; want both above zero",
 			narrowed, latest)
 	}
-	if missed := r3IssueVersionsNotIn(t, b, read); len(missed) > 0 {
-		t.Errorf("no cut A answered reads the issue versions %s, want every one the keyword table holds read", strings.Join(missed, ", "))
+	if missed := r3IssueVersionsNotIn(t, b, returned); len(missed) > 0 {
+		t.Errorf("no answer of A holds the issue versions %s, want each one the keyword table holds in an answer", strings.Join(missed, ", "))
 	}
 
 	routed := 0
@@ -723,9 +726,9 @@ func r3RankOnStored(statement string) (string, error) {
 	return strings.ReplaceAll(statement, ranked, searchKeywordRank("v.match_search")+" as r\n"), nil
 }
 
-func r3IssueVersionsNotIn(t *testing.T, b *store.Store, read map[string]bool) []string {
+func r3IssueVersionsNotIn(t *testing.T, b *store.Store, returned map[string]bool) []string {
 	t.Helper()
-	rows, err := b.Pool.Query(t.Context(), `select `+r3IssueVersionName+` from public.search_text_versions v where v.kind = 'issue' order by v.event_id`)
+	rows, err := b.Pool.Query(t.Context(), `select `+r3IssueVersionName+` from public.search_text_versions v where v.kind = 'issue' order by v.id, v.event_seq`)
 	if err != nil {
 		t.Fatalf("read B's issue versions: %v", err)
 	}
@@ -733,12 +736,12 @@ func r3IssueVersionsNotIn(t *testing.T, b *store.Store, read map[string]bool) []
 	if err != nil {
 		t.Fatalf("read B's issue versions: %v", err)
 	}
-	return slices.DeleteFunc(held, func(version string) bool { return read[version] })
+	return slices.DeleteFunc(held, func(version string) bool { return returned[version] })
 }
 
-const r3IssueVersionName = `v.id || ' of event ' || v.event_id`
+const r3IssueVersionName = `v.id || ' at ' || v.event_seq`
 
-func r3IssueVersionsAt(t *testing.T, b *store.Store, cut asof.Cut, read map[string]bool) (narrowed, latest map[string]bool) {
+func r3IssueVersionsAt(t *testing.T, b *store.Store, cut asof.Cut) (narrowed, latest map[string]bool, version map[string]string) {
 	t.Helper()
 	rows, err := b.Pool.Query(t.Context(), `
 		select v.id, `+r3IssueVersionName+`,
@@ -752,20 +755,19 @@ func r3IssueVersionsAt(t *testing.T, b *store.Store, cut asof.Cut, read map[stri
 		t.Fatalf("read B's issue versions at the cut %s: %v", cut, err)
 	}
 	defer rows.Close()
-	narrowed, latest = map[string]bool{}, map[string]bool{}
+	narrowed, latest, version = map[string]bool{}, map[string]bool{}, map[string]string{}
 	for rows.Next() {
-		var key, version string
+		var key, name string
 		var isNarrowed, isLatest bool
-		if err := rows.Scan(&key, &version, &isNarrowed, &isLatest); err != nil {
+		if err := rows.Scan(&key, &name, &isNarrowed, &isLatest); err != nil {
 			t.Fatalf("read B's issue versions at the cut %s: %v", cut, err)
 		}
-		read[version] = true
-		narrowed["issue/"+key], latest["issue/"+key] = isNarrowed, isLatest
+		narrowed["issue/"+key], latest["issue/"+key], version["issue/"+key] = isNarrowed, isLatest, name
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read B's issue versions at the cut %s: %v", cut, err)
 	}
-	return narrowed, latest
+	return narrowed, latest, version
 }
 
 func r3RouteAnswer(t *testing.T, world *searchAtCutWorld, query string, cut asof.Cut) map[string]string {
