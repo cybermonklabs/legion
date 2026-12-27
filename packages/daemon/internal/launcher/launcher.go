@@ -682,11 +682,12 @@ func (c *child) sweep() error {
 	c.userMu.Lock()
 	defer c.userMu.Unlock()
 	if c.unheld {
-		if err := c.endUnheld(); err != nil {
+		user, err := holdRoleNamespace(c.pid)
+		if err != nil {
 			return fmt.Errorf("%w: %w", errRoleMayRun, err)
 		}
-		c.unheld = false
-		return nil
+		c.user, c.unheld = user, false
+		_ = c.process.Kill()
 	}
 	if c.user == nil {
 		return nil
@@ -694,17 +695,10 @@ func (c *child) sweep() error {
 	return sweepUserNamespace(c.user)
 }
 
-func (c *child) endUnheld() error {
-	if err := c.process.Signal(syscall.SIGSTOP); err != nil {
-		return fmt.Errorf("stop role-init %d: %w", c.pid, err)
-	}
-	if err := endStoppedRole(c.pid); err != nil {
-		return err
-	}
-	if err := c.process.Kill(); err != nil {
-		return fmt.Errorf("kill role-init %d: %w", c.pid, err)
-	}
-	return nil
+func (c *child) awaitsHold() bool {
+	c.userMu.Lock()
+	defer c.userMu.Unlock()
+	return c.unheld
 }
 
 func (c *child) release() {
@@ -952,15 +946,16 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		if err != nil {
 			refusal := fmt.Errorf("hold role-init's user namespace, which the launcher ends the role's processes by: %w", err)
 			active.unheld = true
+			_ = active.process.Signal(syscall.SIGSTOP)
 			if ended := active.sweep(); ended != nil {
 				m.child = active
 				m.mu.Unlock()
 				go keeper.run()
 				go m.wait(process.cmd, active)
-				go m.sweepUntilEnded(active)
 				_ = m.state()
 				return refuse(fmt.Errorf("%w; end role-init and the processes it started: %w", refusal, ended))
 			}
+			active.release()
 			_ = process.cmd.Wait()
 			_ = process.status.Close()
 			flushRoleOutput(process.output)
@@ -1119,6 +1114,10 @@ func reapingShim(argv []string) []string {
 }
 
 func (m *manager) wait(cmd *exec.Cmd, active *child) {
+	for active.awaitsHold() {
+		time.Sleep(roleEndRetry)
+		_ = active.sweep()
+	}
 	var reported *syscall.WaitStatus
 	if active.status != nil {
 		raw, _ := io.ReadAll(active.status)

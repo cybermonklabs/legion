@@ -1102,6 +1102,85 @@ func TestAStopIsAnsweredOKWhereRoleInitEndedItsRoleAndTheLauncherCannotLook(t *t
 	}
 }
 
+const unheldHelperEnv = "LEGION_TEST_UNHELD_ROLE_INIT"
+
+func TestARoleInitThatDiesBeforeTheLauncherHoldsItIsNotForgotten(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper := exec.Command(self, reentry(t, "TestUnheldRoleInitHelper")...)
+	helper.Env = append(os.Environ(), unheldHelperEnv+"=1")
+	if output, err := helper.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, output)
+	}
+}
+
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
+func TestUnheldRoleInitHelper(t *testing.T) {
+	if os.Getenv(unheldHelperEnv) == "" {
+		return
+	}
+	started := filepath.Join(t.TempDir(), "started")
+	out := &lockedBuffer{}
+	m := &manager{role: "tester", namespaced: true, private: t.TempDir(), log: &roleLog{stdout: out, stderr: out}, requests: map[string]request{},
+		cfg: Config{RolesDir: t.TempDir(), MicroVM: true, StopGrace: time.Second, roleInitLaunch: func(RoleInitConfig) ([]string, []string, error) {
+			return []string{"/bin/sh", "-c", "/bin/sleep 600 >/dev/null 2>&1 3>&- & echo $! > " + started + ".new; mv " + started + ".new " + started + "; wait"}, nil, nil
+		}}}
+	_, m.stderr = m.log.writers("tester")
+	open := holdRoleNamespace
+	var refuse atomic.Bool
+	refuse.Store(true)
+	var watch pidfdWatch
+	holdRoleNamespace = func(roleInit int) (*os.File, error) {
+		if !refuse.Load() {
+			return open(roleInit)
+		}
+		if watch == nil {
+			if !awaitPath(started, nil, time.Now().Add(waitBound(t))) {
+				t.Error("role-init's stand-in started no process")
+			}
+			raw, _ := os.ReadFile(started)
+			pid, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
+			watch, _ = watchProcesses(map[string]int{"left": pid})
+			_ = syscall.Kill(roleInit, syscall.SIGKILL)
+			for state := ""; !exitedState(state); state, _, _, _ = statStateParentAndGroup("/proc", roleInit) {
+				time.Sleep(time.Millisecond)
+			}
+		}
+		return nil, syscall.EMFILE
+	}
+	start := func(generation uint64) shimwire.LauncherStartResult {
+		return m.start(context.Background(), shimwire.LauncherStart{ID: fmt.Sprintf("start-%d-%t", generation, refuse.Load()), Generation: generation, Argv: []string{"/bin/true"}}, startMark{received: time.Now()})
+	}
+	if first := start(1); first.OK {
+		t.Fatalf("start 1 = %+v, want it refused: its role-init was never held", first)
+	}
+	defer watch.close()
+	stopped := m.stop(shimwire.LauncherStop{ID: "stop-1", Generation: 1, GraceMs: 200})
+	next := start(2)
+	if alive := watch.alive(); alive != "yes" {
+		t.Fatalf("what the dead role-init started is alive: %s, want yes: the case needs it", alive)
+	}
+	if stopped.OK || !strings.Contains(stopped.Error, "cannot yet tell") || next.OK {
+		t.Fatalf("with what role-init started still running, stop 1 = %+v and start 2 = %+v, want both refused", stopped, next)
+	}
+	m.mu.Lock()
+	kept := m.child
+	m.mu.Unlock()
+	refuse.Store(false)
+	testwait.Receive(t, "the launcher to end what the dead role-init started", kept.done)
+	if gone := watch.gone(); gone != "yes" {
+		t.Fatalf("what the dead role-init started is gone: %s, want yes", gone)
+	}
+	if again := start(2); !again.OK {
+		t.Fatalf("start 2 once nothing of generation 1 is left = %+v, want OK", again)
+	}
+	m.stopActive()
+}
+
 const roleEndHelperEnv = "LEGION_TEST_ROLE_END"
 
 func TestRoleInitSaysThatItCannotLookForWhatItsRoleLeft(t *testing.T) {

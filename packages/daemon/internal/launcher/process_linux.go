@@ -27,21 +27,18 @@ func roleDescendants(self int) ([]descendant, error) {
 		return nil, fmt.Errorf("list the role's processes: %w", err)
 	}
 	read := make(map[int]descendant, len(pids))
+	var unread error
 	for _, pid := range pids {
 		state, ppid, _, ok, err := readStat("/proc", pid)
-		if err != nil {
-			return nil, err
-		}
+		unread = cmp.Or(unread, err)
 		if !ok {
 			continue
 		}
 		task, err := readLiveTask("/proc", pid, state)
-		if err != nil {
-			return nil, err
-		}
+		unread = cmp.Or(unread, err)
 		read[pid] = descendant{pid: pid, parent: ppid, live: task != 0}
 	}
-	return descendantsIn(read, self), nil
+	return descendantsIn(read, self), unread
 }
 
 func descendantsIn(read map[int]descendant, self int) []descendant {
@@ -102,11 +99,7 @@ func signalThroughPidfd(pid int, sig syscall.Signal, verb string, still func() (
 }
 
 func signalDescendants(self int, sig syscall.Signal) error {
-	listed, err := roleDescendants(self)
-	if err != nil {
-		return err
-	}
-	var first error
+	listed, first := roleDescendants(self)
 	for _, process := range listed {
 		if !process.live {
 			continue
@@ -164,20 +157,12 @@ func endUnheldRoleInit(roleInit int) error {
 	var ended error
 	if err := syscall.Kill(roleInit, syscall.SIGSTOP); err != nil {
 		ended = fmt.Errorf("stop role-init %d: %w", roleInit, err)
-	} else {
-		ended = endStoppedRole(roleInit)
 	}
-	if err := syscall.Kill(roleInit, syscall.SIGKILL); err != nil {
-		return errors.Join(ended, fmt.Errorf("kill role-init %d: %w", roleInit, err))
-	}
-	return ended
-}
-
-func endStoppedRole(roleInit int) error {
-	for {
+	for ended == nil {
 		listed, err := roleDescendants(roleInit)
 		if err != nil {
-			return err
+			ended = err
+			break
 		}
 		live := false
 		for _, process := range listed {
@@ -186,14 +171,19 @@ func endStoppedRole(roleInit int) error {
 			}
 			live = true
 			if err := signalDescendant(roleInit, process.pid, len(listed)+1, syscall.SIGKILL); err != nil {
-				return err
+				ended = err
+				break
 			}
 		}
 		if !live {
-			return nil
+			break
 		}
 		time.Sleep(namespaceReapPoll)
 	}
+	if err := syscall.Kill(roleInit, syscall.SIGKILL); err != nil {
+		return errors.Join(ended, fmt.Errorf("kill role-init %d: %w", roleInit, err))
+	}
+	return ended
 }
 
 func namespaceParent(file *os.File) (*os.File, error) {
