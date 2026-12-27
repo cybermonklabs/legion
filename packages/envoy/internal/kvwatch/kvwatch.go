@@ -25,12 +25,11 @@ type ScanEnd interface {
 }
 
 type Read struct {
-	Epoch      uint64
-	Recreated  bool
-	MaxAge     time.Duration
-	Stream     time.Time
-	LastSeq    uint64
-	StreamRead uint64
+	Epoch     uint64
+	Recreated bool
+	MaxAge    time.Duration
+	Stream    time.Time
+	LastSeq   uint64
 }
 
 type Watcher struct {
@@ -82,7 +81,6 @@ type Watcher struct {
 	bound           time.Duration
 	applied         uint64
 	appliedChanged  chan struct{}
-	streamReads     uint64
 	waitSince       time.Time
 	incompleteSince time.Time
 	incompleteRuns  int
@@ -224,12 +222,6 @@ func (w *Watcher) Epoch() uint64 {
 	return w.epoch
 }
 
-func (w *Watcher) StreamReads() uint64 {
-	w.mu.RLock()
-	defer w.mu.RUnlock()
-	return w.streamReads
-}
-
 func (w *Watcher) Err() error {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
@@ -263,8 +255,6 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 		w.watching++
 	}
 	disconnects := w.disconnects
-	w.streamReads++
-	streamRead := w.streamReads
 	w.mu.Unlock()
 	if stopped {
 		return nil
@@ -343,7 +333,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	idleSince := w.now()
 	w.armIdle(w.scanIdle, idle)
 	w.waitSince = time.Time{}
-	read := Read{Epoch: w.epoch, Recreated: recreated, MaxAge: state.MaxAge, Stream: stream, LastSeq: state.LastSeq, StreamRead: streamRead}
+	read := Read{Epoch: w.epoch, Recreated: recreated, MaxAge: state.MaxAge, Stream: stream, LastSeq: state.LastSeq}
 	w.mu.Unlock()
 	w.cache.BeginRead(read)
 	w.applyMu.Unlock()

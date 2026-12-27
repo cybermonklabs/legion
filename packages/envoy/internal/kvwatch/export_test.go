@@ -32,12 +32,6 @@ func TakeWithinAfter[T any](ctx context.Context, c <-chan T, ended func()) (T, b
 	return takeWithinAfter(ctx, c, ended)
 }
 
-func SetStreamReads(w *Watcher, n uint64) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.streamReads = n
-}
-
 // Waiting reports whether w's current read waits for its consumer to deliver the newest record of
 // its keys (completeRead's settle): from when the wait is armed until it ends.
 func Waiting(w *Watcher) bool {
